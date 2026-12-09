@@ -57,11 +57,17 @@ function json(body: unknown, status = 200): Response {
   return { ok: status < 300, status, json: () => Promise.resolve(body) } as unknown as Response;
 }
 
-async function mount(): Promise<ScionChatStarredList> {
+async function mount(initialItems: StarItem[] = []): Promise<ScionChatStarredList> {
   const el = document.createElement('scion-chat-starred-list') as ScionChatStarredList;
   el.conversationKey = 'topic-1';
+  apiFetch.mockResolvedValueOnce(json({ items: initialItems }));
   document.body.appendChild(el);
-  await el.updateComplete;
+  await vi.waitFor(() => expect(apiFetch).toHaveBeenCalled());
+  for (let i = 0; i < 4; i++) {
+    await Promise.resolve();
+    await el.updateComplete;
+  }
+  apiFetch.mockClear();
   return el;
 }
 
@@ -85,24 +91,32 @@ describe('scion-chat-starred-list', () => {
     document.body.innerHTML = '';
   });
 
-  it('is a labelled, collapsed button until opened', async () => {
-    const el = await mount();
+  it('is a labelled, collapsed button until opened and probes presence on mount', async () => {
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
+    const el = document.createElement('scion-chat-starred-list') as ScionChatStarredList;
+    el.conversationKey = 'topic-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+    await el.updateComplete;
     const b = button(el);
     expect(b).toBeInstanceOf(HTMLButtonElement);
     expect(b.getAttribute('aria-label')).toBe('Starred messages in this conversation');
     expect(b.getAttribute('aria-haspopup')).toBe('dialog');
     expect(b.getAttribute('aria-expanded')).toBe('false');
+    expect(b.classList.contains('has-starred')).toBe(false);
     b.focus();
     expect(el.shadowRoot!.activeElement).toBe(b);
-    expect(apiFetch).not.toHaveBeenCalled();
+    expect(String(apiFetch.mock.calls[0][0])).toBe(
+      '/api/v1/chat/stars?conversationKey=topic-1&limit=1'
+    );
     expect(el.shadowRoot!.querySelector('.panel')).toBeNull();
   });
 
   it('opens a labelled dialog listing this conversation, newest star first, with Load more', async () => {
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(2), item(1)], nextCursor: 'c1.next' }))
       .mockResolvedValueOnce(json({ items: [item(1), item(0)] }));
-    const el = await mount();
     await openPanel(el);
     expect(String(apiFetch.mock.calls[0][0])).toBe(
       '/api/v1/chat/stars?conversationKey=topic-1&limit=20'
@@ -135,8 +149,8 @@ describe('scion-chat-starred-list', () => {
   });
 
   it('drops a deleted message at once, from any conversation, without a request', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [item(2), item(1)] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [item(2), item(1)] }));
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(2));
     // The state manager wraps SSE payloads as { state, data }.
@@ -153,9 +167,9 @@ describe('scion-chat-starred-list', () => {
   });
 
   it('a page already in flight when a message is deleted cannot bring its row back', async () => {
+    const el = await mount();
     let release!: (r: Response) => void;
     apiFetch.mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)));
-    const el = await mount();
     await openPanel(el);
     // The first page is in flight; the message is deleted meanwhile.
     fakeStateManager.dispatchEvent(
@@ -181,7 +195,10 @@ describe('scion-chat-starred-list', () => {
     const el = document.createElement('scion-chat-starred-list') as ScionChatStarredList;
     el.conversationKey = 'dm:user:a:user:b';
     document.body.appendChild(el);
+    await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
     await el.updateComplete;
+    apiFetch.mockClear();
+    apiFetch.mockResolvedValueOnce(json({ items: [dm] }));
     await openPanel(el);
     expect(String(apiFetch.mock.calls[0][0])).toBe(
       '/api/v1/chat/stars?conversationKey=dm%3Auser%3Aa%3Auser%3Ab&limit=20'
@@ -191,8 +208,8 @@ describe('scion-chat-starred-list', () => {
   });
 
   it('shows the empty state with the action hint', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     await openPanel(el);
     await vi.waitFor(() =>
       expect(el.shadowRoot!.querySelector('.status')?.textContent).toContain(
@@ -202,8 +219,8 @@ describe('scion-chat-starred-list', () => {
   });
 
   it('shows a retryable error', async () => {
-    apiFetch.mockResolvedValueOnce(json({}, 500)).mockResolvedValueOnce(json({ items: [item(1)] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({}, 500)).mockResolvedValueOnce(json({ items: [item(1)] }));
     await openPanel(el);
     await vi.waitFor(() => expect(el.shadowRoot!.querySelector('[role="alert"]')).not.toBeNull());
     (el.shadowRoot!.querySelector('[role="alert"] sl-button') as HTMLElement).click();
@@ -211,8 +228,8 @@ describe('scion-chat-starred-list', () => {
   });
 
   it('closes and fires starred-message-open when an entry is chosen', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
     const opened = vi.fn();
     el.addEventListener('starred-message-open', opened);
     await openPanel(el);
@@ -229,8 +246,8 @@ describe('scion-chat-starred-list', () => {
   });
 
   it('closes on Escape', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     await openPanel(el);
     el.shadowRoot!.querySelector('.panel')!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
@@ -242,11 +259,11 @@ describe('scion-chat-starred-list', () => {
   });
 
   it('refetches while open on the SSE invalidation and on a local change here', async () => {
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(1)] }))
       .mockResolvedValueOnce(json({ items: [item(2), item(1)] }))
       .mockResolvedValueOnce(json({ items: [item(2)] }));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
     fakeStateManager.dispatchEvent(new CustomEvent('chat-stars-updated'));
@@ -262,12 +279,16 @@ describe('scion-chat-starred-list', () => {
     await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
   });
 
-  it('does not fetch on invalidations while closed', async () => {
+  it('re-checks presence with limit=1 on invalidations while closed', async () => {
     const el = await mount();
+    expect(button(el).classList.contains('has-starred')).toBe(false);
+    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
     fakeStateManager.dispatchEvent(new CustomEvent('chat-stars-updated'));
-    await new Promise((r) => setTimeout(r, 10));
-    expect(apiFetch).not.toHaveBeenCalled();
-    expect(el).toBeTruthy();
+    await vi.waitFor(() => expect(button(el).classList.contains('has-starred')).toBe(true));
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(String(apiFetch.mock.calls[0][0])).toBe(
+      '/api/v1/chat/stars?conversationKey=topic-1&limit=1'
+    );
   });
 });
 
@@ -303,8 +324,8 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('renders each entry as two compact lines with the saved date, author and full sent time', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [{ ...item(1), edited: true }] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [{ ...item(1), edited: true }] }));
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
     const entry = entries(el)[0];
@@ -325,11 +346,11 @@ describe('scion-chat-starred-list: final presentation', () => {
     const first = Array.from({ length: 20 }, (_, n) => item(40 - n));
     const second = Array.from({ length: 20 }, (_, n) => item(20 - n));
     let release: (r: Response) => void = () => {};
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: first, nextCursor: 'c1' }))
       .mockResolvedValueOnce(json({ items: second, nextCursor: 'c2' }))
       .mockImplementationOnce(() => new Promise<Response>((r) => (release = r)));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(20));
     slButton(el, 'Load more')!.click();
@@ -354,8 +375,8 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('stops at a short page: the rest of a hub scan runs only on Load more', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [], nextCursor: 'scan.1' }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [], nextCursor: 'scan.1' }));
     await openPanel(el);
     await vi.waitFor(() =>
       expect(el.shadowRoot!.querySelector('.status')?.textContent).toContain(
@@ -372,10 +393,10 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('a failed reconcile keeps the rows and offers a retry; a failed Load more offers its own', async () => {
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(2)], nextCursor: 'c1' }))
       .mockResolvedValueOnce(json({}, 503));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
     slButton(el, 'Load more')!.click();
@@ -396,6 +417,7 @@ describe('scion-chat-starred-list: final presentation', () => {
 
   it('an invalidation during Load more drops that page and reloads instead', async () => {
     let releaseMore: (r: Response) => void = () => {};
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(2)], nextCursor: 'c1' }))
       .mockImplementationOnce(
@@ -408,7 +430,6 @@ describe('scion-chat-starred-list: final presentation', () => {
           })
       )
       .mockResolvedValueOnce(json({ items: [item(5), item(2)] }));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
     slButton(el, 'Load more')!.click();
@@ -422,26 +443,28 @@ describe('scion-chat-starred-list: final presentation', () => {
 
   it('a conversation switch drops a request still in flight', async () => {
     let release: (r: Response) => void = () => {};
-    apiFetch.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)));
     const el = await mount();
+    apiFetch.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)));
     await openPanel(el);
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     el.conversationKey = 'topic-2';
     await el.updateComplete;
     release(json({ items: [item(1)] }));
     await new Promise((r) => setTimeout(r, 20));
     expect(el.isOpen).toBe(false);
+    expect(button(el).classList.contains('has-starred')).toBe(false);
     apiFetch.mockResolvedValueOnce(json({ items: [] }));
     await openPanel(el);
-    await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
-    expect(String(apiFetch.mock.calls[1][0])).toContain('conversationKey=topic-2');
+    await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(3));
+    expect(String(apiFetch.mock.calls[2][0])).toContain('conversationKey=topic-2');
     expect(entries(el)).toHaveLength(0);
   });
 
   it('moves keyboard focus to the first new row after Load more', async () => {
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(3), item(2)], nextCursor: 'c1' }))
       .mockResolvedValueOnce(json({ items: [item(1)] }));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(2));
     const more = slButton(el, 'Load more')!;
@@ -452,10 +475,10 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('keeps focus in the list when the focused row disappears', async () => {
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(3), item(2), item(1)] }))
       .mockResolvedValueOnce(json({ items: [item(3), item(1)] }));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(3));
     entries(el)[1].focus();
@@ -465,10 +488,10 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('closes when focus moves outside the nonmodal panel, without taking focus back', async () => {
+    const el = await mount();
     apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
     const outside = document.createElement('button');
     document.body.appendChild(outside);
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
     entries(el)[0].dispatchEvent(
@@ -481,8 +504,8 @@ describe('scion-chat-starred-list: final presentation', () => {
 
   it('reconciles once a minute while open and visible, and never while closed', async () => {
     vi.useFakeTimers();
-    apiFetch.mockResolvedValue(json({ items: [item(1)] }));
     const el = await mount();
+    apiFetch.mockResolvedValue(json({ items: [item(1)] }));
     await openPanel(el);
     await vi.advanceTimersByTimeAsync(10);
     expect(apiFetch).toHaveBeenCalledTimes(1);
@@ -498,8 +521,8 @@ describe('scion-chat-starred-list: final presentation', () => {
 
   it('on a narrow screen opens a modal sheet with a heading and Close, and returns focus on close', async () => {
     setNarrow(true);
-    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
     await openPanel(el);
     const dialog = el.shadowRoot!.querySelector<HTMLDialogElement>('dialog.sheet')!;
     expect(dialog).not.toBeNull();
@@ -521,8 +544,8 @@ describe('scion-chat-starred-list: final presentation', () => {
 
   it('the sheet closes on Escape (dialog cancel) and keeps touches to itself', async () => {
     setNarrow(true);
-    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
     const swipe = vi.fn();
     document.body.addEventListener('touchmove', swipe);
     await openPanel(el);
@@ -537,8 +560,8 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('Back/Forward closes the list', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     await openPanel(el);
     window.dispatchEvent(new PopStateEvent('popstate'));
     await el.updateComplete;
@@ -546,8 +569,8 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('names its panel in aria-controls only while open', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     expect(button(el).hasAttribute('aria-controls')).toBe(false);
     await openPanel(el);
     const panel = el.shadowRoot!.querySelector('.panel')!;
@@ -555,8 +578,8 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('Escape with focus on the star closes the open list', async () => {
-    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     const el = await mount();
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
     await openPanel(el);
     button(el).focus();
     button(el).dispatchEvent(
@@ -579,10 +602,10 @@ describe('scion-chat-starred-list: final presentation', () => {
   });
 
   it('a background reconcile keeps keyboard focus on Load more', async () => {
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(2)], nextCursor: 'c1' }))
       .mockImplementationOnce(() => new Promise<Response>(() => {}));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(slButton(el, 'Load more')).toBeDefined());
     const more = slButton(el, 'Load more')!;
@@ -597,10 +620,10 @@ describe('scion-chat-starred-list: final presentation', () => {
 
   it('keeps focus in the desktop panel through empty-list Retry and recovery so Escape still closes it', async () => {
     let releaseRetry: (r: Response) => void = () => {};
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({}, 500))
       .mockImplementationOnce(() => new Promise<Response>((r) => (releaseRetry = r)));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(slButton(el, 'Retry')).toBeDefined());
 
@@ -630,11 +653,11 @@ describe('scion-chat-starred-list: final presentation', () => {
 
   it('keeps focus in the desktop panel through inline-error Retry and recovery so Escape still closes it', async () => {
     let releaseRetry: (r: Response) => void = () => {};
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(2)] }))
       .mockResolvedValueOnce(json({}, 503))
       .mockImplementationOnce(() => new Promise<Response>((r) => (releaseRetry = r)));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
 
@@ -669,11 +692,11 @@ describe('scion-chat-starred-list: final presentation', () => {
 
   it('does not steal focus back if the user moves focus while Retry is in flight', async () => {
     let releaseRetry: (r: Response) => void = () => {};
+    const el = await mount();
     apiFetch
       .mockResolvedValueOnce(json({ items: [item(2)] }))
       .mockResolvedValueOnce(json({}, 503))
       .mockImplementationOnce(() => new Promise<Response>((r) => (releaseRetry = r)));
-    const el = await mount();
     await openPanel(el);
     await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
 
@@ -693,5 +716,130 @@ describe('scion-chat-starred-list: final presentation', () => {
     await vi.waitFor(() => expect(entries(el)).toHaveLength(2));
     // Focus stays on the surviving entry rather than jumping to the panel.
     expect(el.shadowRoot!.activeElement).toBe(entries(el)[1]);
+  });
+});
+
+describe('scion-chat-starred-list: toolbar highlight', () => {
+  beforeEach(() => {
+    apiFetch.mockReset();
+    setNarrow(false);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
+  });
+
+  it('highlights the star icon on mount when the conversation has starred messages', async () => {
+    const el = await mount([item(1)]);
+    expect(button(el).classList.contains('has-starred')).toBe(true);
+  });
+
+  it('probes presence once when conversationKey is assigned after connection (template binding order)', async () => {
+    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
+    const el = document.createElement('scion-chat-starred-list') as ScionChatStarredList;
+    document.body.appendChild(el);
+    el.conversationKey = 'topic-1';
+    await vi.waitFor(() => expect(button(el).classList.contains('has-starred')).toBe(true));
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(String(apiFetch.mock.calls[0][0])).toBe(
+      '/api/v1/chat/stars?conversationKey=topic-1&limit=1'
+    );
+  });
+
+  it('keeps the star icon neutral on mount when the conversation has no starred messages', async () => {
+    const el = await mount([]);
+    expect(button(el).classList.contains('has-starred')).toBe(false);
+  });
+
+  it('updates the highlight when stars are added or removed locally in this conversation', async () => {
+    const el = await mount([]);
+    expect(button(el).classList.contains('has-starred')).toBe(false);
+
+    // Local star change in another conversation does not trigger a probe.
+    chatStarsLocalChanges.dispatchEvent(
+      new CustomEvent('changed', { detail: { conversationKey: 'other' } })
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    // Star added in this conversation -> turns blue.
+    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
+    chatStarsLocalChanges.dispatchEvent(
+      new CustomEvent('changed', { detail: { conversationKey: 'topic-1' } })
+    );
+    await vi.waitFor(() => expect(button(el).classList.contains('has-starred')).toBe(true));
+
+    // Last star removed in this conversation -> returns to neutral.
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
+    chatStarsLocalChanges.dispatchEvent(
+      new CustomEvent('changed', { detail: { conversationKey: 'topic-1' } })
+    );
+    await vi.waitFor(() => expect(button(el).classList.contains('has-starred')).toBe(false));
+  });
+
+  it('resets the highlight immediately on conversation switch and drops stale probes', async () => {
+    const el = await mount([item(1)]);
+    expect(button(el).classList.contains('has-starred')).toBe(true);
+
+    let releaseTopic2!: (r: Response) => void;
+    apiFetch.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (releaseTopic2 = resolve))
+    );
+    el.conversationKey = 'topic-2';
+    await el.updateComplete;
+    // Cleared immediately on switch before topic-2's probe finishes.
+    expect(button(el).classList.contains('has-starred')).toBe(false);
+
+    // Switch again to topic-3 before topic-2 resolves; late topic-2 answer is ignored.
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
+    el.conversationKey = 'topic-3';
+    await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    releaseTopic2(json({ items: [item(2)] }));
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+    expect(button(el).classList.contains('has-starred')).toBe(false);
+
+    // Switch to topic-4 which has stars -> turns blue.
+    apiFetch.mockResolvedValueOnce(json({ items: [item(3)] }));
+    el.conversationKey = 'topic-4';
+    await vi.waitFor(() => expect(button(el).classList.contains('has-starred')).toBe(true));
+  });
+
+  it('clears the highlight when the last starred message is deleted', async () => {
+    const el = await mount([item(1)]);
+    expect(button(el).classList.contains('has-starred')).toBe(true);
+
+    apiFetch.mockResolvedValueOnce(json({ items: [] }));
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-deleted', {
+        detail: { data: { conversationKey: 'topic-1', messageId: item(1).messageId } },
+      })
+    );
+    await vi.waitFor(() => expect(button(el).classList.contains('has-starred')).toBe(false));
+  });
+
+  it('keeps highlight in sync when opening and reconciling the panel', async () => {
+    const el = await mount([]);
+    expect(button(el).classList.contains('has-starred')).toBe(false);
+
+    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
+    await openPanel(el);
+    await vi.waitFor(() => expect(button(el).classList.contains('has-starred')).toBe(true));
+
+    // Closing the panel preserves the active highlight.
+    button(el).click();
+    await el.updateComplete;
+    expect(el.isOpen).toBe(false);
+    expect(button(el).classList.contains('has-starred')).toBe(true);
+  });
+
+  it('ignores transient presence probe errors without throwing', async () => {
+    apiFetch.mockResolvedValueOnce(json({}, 500));
+    const el = document.createElement('scion-chat-starred-list') as ScionChatStarredList;
+    el.conversationKey = 'topic-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+    await el.updateComplete;
+    expect(button(el).classList.contains('has-starred')).toBe(false);
   });
 });
