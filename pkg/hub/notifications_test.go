@@ -1413,6 +1413,277 @@ func TestNotificationDispatcher_DeduplicateAcrossScopes(t *testing.T) {
 	assert.Len(t, notifs, 1)
 }
 
+// TestNotificationDispatcher_DropsDeleteClaimCompletedStatus reproduces the
+// coordinator workflow where an agent completes and is deleted: claiming the
+// delete sets Phase=stopping + DeletionState=deleting while retaining
+// Activity=completed and publishes that snapshot on agent.status. The
+// dispatcher must drop that non-DELETED notice instead of sending a post-delete
+// COMPLETED notice (ptone/scion#11505).
+func TestNotificationDispatcher_DropsDeleteClaimCompletedStatus(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityCompleted),
+	}))
+
+	// Simulate claimAgentDeletion: transition to deleting + stopping while
+	// retaining Activity=completed, then publish the post-claim snapshot.
+	deleting := store.DeletionStateDeleting
+	stopping := string(state.PhaseStopping)
+	lease := time.Now().Add(time.Minute)
+	n, err := env.store.UpdateAgentDeletion(ctx, env.watched.ID,
+		store.DeletionPredicate{States: []string{store.DeletionStateNone}, DeletedAtNull: true},
+		store.DeletionFields{State: &deleting, Phase: &stopping, LeaseAt: &lease, BumpClaim: true})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	snapshot, err := env.store.GetAgent(ctx, env.watched.ID)
+	require.NoError(t, err)
+	require.Equal(t, string(state.PhaseStopping), snapshot.Phase)
+	require.Equal(t, string(state.ActivityCompleted), snapshot.Activity)
+
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	env.pub.PublishAgentStatus(ctx, snapshot)
+
+	assert.Never(t, func() bool { return len(env.dispatcher.getCalls()) > 0 },
+		200*time.Millisecond, 10*time.Millisecond,
+		"delete-claim status publish must not dispatch COMPLETED")
+
+	notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+	require.NoError(t, err)
+	assert.Empty(t, notifs)
+}
+
+// TestNotificationDispatcher_DropsDelayedCompletedAfterDelete reproduces a
+// delayed or racing COMPLETED status event whose watched agent is deleted or
+// being deleted before the dispatcher handles it (soft-deleted, deleting with
+// live lease, finalizing, capture-held, or hard-deleted), while confirming that
+// a failed delete or expired deleting lease still delivers (ptone/scion#11505).
+func TestNotificationDispatcher_DropsDelayedCompletedAfterDelete(t *testing.T) {
+	type tc struct {
+		name        string
+		setup       func(t *testing.T, env *notificationTestEnv)
+		wantDeliver bool
+	}
+
+	cases := []tc{
+		{
+			name: "soft_deleted",
+			setup: func(t *testing.T, env *notificationTestEnv) {
+				now := time.Now()
+				n, err := env.store.FinalizeAgentDeletion(context.Background(), env.watched.ID,
+					store.DeletionPredicate{}, store.DeletionFinalizeSoft,
+					store.DeletionFields{DeletedAt: &now}, nil)
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			},
+			wantDeliver: false,
+		},
+		{
+			name: "deleting_live_lease",
+			setup: func(t *testing.T, env *notificationTestEnv) {
+				deleting := store.DeletionStateDeleting
+				lease := time.Now().Add(time.Minute)
+				n, err := env.store.UpdateAgentDeletion(context.Background(), env.watched.ID,
+					store.DeletionPredicate{States: []string{store.DeletionStateNone}, DeletedAtNull: true},
+					store.DeletionFields{State: &deleting, LeaseAt: &lease, BumpClaim: true})
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			},
+			wantDeliver: false,
+		},
+		{
+			name: "finalizing",
+			setup: func(t *testing.T, env *notificationTestEnv) {
+				finalizing := store.DeletionStateFinalizing
+				lease := time.Now().Add(-time.Minute) // finalizing holds the row even if lease expired
+				n, err := env.store.UpdateAgentDeletion(context.Background(), env.watched.ID,
+					store.DeletionPredicate{States: []string{store.DeletionStateNone}, DeletedAtNull: true},
+					store.DeletionFields{State: &finalizing, LeaseAt: &lease, BumpClaim: true})
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			},
+			wantDeliver: false,
+		},
+		{
+			name: "capture_held",
+			setup: func(t *testing.T, env *notificationTestEnv) {
+				held := store.DeletionStateHeld
+				n, err := env.store.UpdateAgentDeletion(context.Background(), env.watched.ID,
+					store.DeletionPredicate{States: []string{store.DeletionStateNone}, DeletedAtNull: true},
+					store.DeletionFields{State: &held, BumpClaim: true})
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			},
+			wantDeliver: false,
+		},
+		{
+			name: "hard_deleted",
+			setup: func(t *testing.T, env *notificationTestEnv) {
+				require.NoError(t, env.store.DeleteAgent(context.Background(), env.watched.ID))
+			},
+			wantDeliver: false,
+		},
+		{
+			name: "failed_delete_still_delivers",
+			setup: func(t *testing.T, env *notificationTestEnv) {
+				failed := store.DeletionStateFailed
+				n, err := env.store.UpdateAgentDeletion(context.Background(), env.watched.ID,
+					store.DeletionPredicate{States: []string{store.DeletionStateNone}, DeletedAtNull: true},
+					store.DeletionFields{State: &failed, BumpClaim: true})
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			},
+			wantDeliver: true,
+		},
+		{
+			name: "expired_deleting_lease_still_delivers",
+			setup: func(t *testing.T, env *notificationTestEnv) {
+				deleting := store.DeletionStateDeleting
+				expired := time.Now().Add(-time.Minute)
+				n, err := env.store.UpdateAgentDeletion(context.Background(), env.watched.ID,
+					store.DeletionPredicate{States: []string{store.DeletionStateNone}, DeletedAtNull: true},
+					store.DeletionFields{State: &deleting, LeaseAt: &expired, BumpClaim: true})
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			},
+			wantDeliver: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := setupNotificationTest(t)
+			ctx := context.Background()
+
+			// Add a project-scoped subscription too so hard-delete (which
+			// cascades agent-scoped subscriptions) still enters storeAndDispatch.
+			projectSub := &store.NotificationSubscription{
+				ID:                api.NewUUID(),
+				Scope:             store.SubscriptionScopeProject,
+				SubscriberType:    store.SubscriberTypeAgent,
+				SubscriberID:      env.subscriber.Slug,
+				ProjectID:         env.project.ID,
+				TriggerActivities: []string{"COMPLETED"},
+				CreatedAt:         time.Now().Add(-time.Minute),
+				CreatedBy:         "test",
+			}
+			require.NoError(t, env.store.CreateNotificationSubscription(ctx, projectSub))
+
+			c.setup(t, env)
+
+			env.nd.Start()
+			defer env.nd.Stop()
+
+			// Publish a pre-delete COMPLETED status event (as if queued before
+			// the delete happened).
+			env.publishStatus("completed")
+
+			if c.wantDeliver {
+				require.Eventually(t, func() bool {
+					return len(env.dispatcher.getCalls()) == 1
+				}, 2*time.Second, 20*time.Millisecond)
+			} else {
+				assert.Never(t, func() bool { return len(env.dispatcher.getCalls()) > 0 },
+					200*time.Millisecond, 10*time.Millisecond,
+					"must not dispatch COMPLETED for deleted/deleting agent")
+				notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+				require.NoError(t, err)
+				assert.Empty(t, notifs)
+			}
+		})
+	}
+}
+
+// TestNotificationDispatcher_DispatchToAgentDropsWhenWatchedDeleted verifies
+// that even if a non-DELETED notification row was persisted just before the
+// watched agent was deleted or claimed for deletion, dispatchToAgent drops it
+// with watched_agent_gone (without waking a suspended subscriber or calling the
+// broker), while DELETED notifications still deliver (ptone/scion#11505).
+func TestNotificationDispatcher_DispatchToAgentDropsWhenWatchedDeleted(t *testing.T) {
+	t.Run("drops_completed_and_does_not_wake_suspended_subscriber", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+
+		// Suspend subscriber to verify autoWakeFn is not invoked for a dropped notice.
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.subscriber.ID, store.AgentStatusUpdate{
+			Phase: string(state.PhaseSuspended),
+		}))
+		wakeOffered := false
+		env.nd.autoWakeFn = func(*store.Agent) bool {
+			wakeOffered = true
+			return true
+		}
+
+		notif := &store.Notification{
+			ID:             api.NewUUID(),
+			SubscriptionID: env.sub.ID,
+			AgentID:        env.watched.ID,
+			ProjectID:      env.project.ID,
+			SubscriberType: store.SubscriberTypeAgent,
+			SubscriberID:   env.subscriber.Slug,
+			Status:         "COMPLETED",
+			Message:        "watched-agent has reached a state of COMPLETED",
+			CreatedAt:      time.Now(),
+		}
+		require.NoError(t, env.store.CreateNotification(ctx, notif))
+
+		// Soft-delete the watched agent after the notification was stored.
+		now := time.Now()
+		n, err := env.store.FinalizeAgentDeletion(ctx, env.watched.ID,
+			store.DeletionPredicate{}, store.DeletionFinalizeSoft,
+			store.DeletionFields{DeletedAt: &now}, nil)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		env.nd.dispatchToAgent(ctx, env.sub, notif, env.watched.ID, env.watched.Slug)
+
+		assert.Empty(t, env.dispatcher.getCalls())
+		assert.False(t, wakeOffered, "must not wake suspended subscriber for deleted watched agent")
+
+		notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		require.Len(t, notifs, 1)
+		assert.True(t, notifs[0].Dispatched)
+		assert.Equal(t, store.NotificationOutcomeFailed, notifs[0].DispatchOutcome)
+		assert.Equal(t, store.NotificationReasonWatchedAgentGone, notifs[0].DispatchReason)
+	})
+
+	t.Run("deleted_notice_still_delivers_after_soft_delete", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+
+		notif := &store.Notification{
+			ID:             api.NewUUID(),
+			SubscriptionID: env.sub.ID,
+			AgentID:        env.watched.ID,
+			ProjectID:      env.project.ID,
+			SubscriberType: store.SubscriberTypeAgent,
+			SubscriberID:   env.subscriber.Slug,
+			Status:         "DELETED",
+			Message:        "watched-agent has been DELETED",
+			CreatedAt:      time.Now(),
+		}
+		require.NoError(t, env.store.CreateNotification(ctx, notif))
+
+		now := time.Now()
+		n, err := env.store.FinalizeAgentDeletion(ctx, env.watched.ID,
+			store.DeletionPredicate{}, store.DeletionFinalizeSoft,
+			store.DeletionFields{DeletedAt: &now}, nil)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		env.nd.dispatchToAgent(ctx, env.sub, notif, env.watched.ID, env.watched.Slug)
+
+		require.Len(t, env.dispatcher.getCalls(), 1)
+		assert.Contains(t, env.dispatcher.getCalls()[0].Message, "DELETED")
+	})
+}
+
 // staticChannelRegistry returns a channelRegistryFn that always returns r.
 func staticChannelRegistry(r *ChannelRegistry) func() *ChannelRegistry {
 	return func() *ChannelRegistry { return r }

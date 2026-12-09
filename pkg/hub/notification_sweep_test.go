@@ -246,6 +246,94 @@ func TestRetryDispatch_WatchedAgentDeleted(t *testing.T) {
 	}
 }
 
+func TestRetryDispatch_WatchedAgentSoftDeletedOrDeleting(t *testing.T) {
+	t.Run("soft_deleted_drops_completed", func(t *testing.T) {
+		env := setupRetryTest(t)
+		ctx := context.Background()
+
+		notifs, err := env.store.GetUndispatchedAgentNotifications(ctx, "")
+		require.NoError(t, err)
+		require.Len(t, notifs, 1)
+
+		now := time.Now()
+		n, err := env.store.FinalizeAgentDeletion(ctx, env.watched.ID,
+			store.DeletionPredicate{}, store.DeletionFinalizeSoft,
+			store.DeletionFields{DeletedAt: &now}, nil)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		env.nd.RetryDispatch(ctx, &notifs[0])
+
+		assert.Empty(t, env.dispatcher.getCalls())
+		allNotifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		require.Len(t, allNotifs, 1)
+		assert.True(t, allNotifs[0].Dispatched)
+		assert.Equal(t, store.NotificationOutcomeFailed, allNotifs[0].DispatchOutcome)
+		assert.Equal(t, store.NotificationReasonWatchedAgentGone, allNotifs[0].DispatchReason)
+		assert.Zero(t, allNotifs[0].DispatchAttempts)
+	})
+
+	t.Run("deleting_drops_completed", func(t *testing.T) {
+		env := setupRetryTest(t)
+		ctx := context.Background()
+
+		notifs, err := env.store.GetUndispatchedAgentNotifications(ctx, "")
+		require.NoError(t, err)
+		require.Len(t, notifs, 1)
+
+		deleting := store.DeletionStateDeleting
+		lease := time.Now().Add(time.Minute)
+		n, err := env.store.UpdateAgentDeletion(ctx, env.watched.ID,
+			store.DeletionPredicate{States: []string{store.DeletionStateNone}, DeletedAtNull: true},
+			store.DeletionFields{State: &deleting, LeaseAt: &lease, BumpClaim: true})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		env.nd.RetryDispatch(ctx, &notifs[0])
+
+		assert.Empty(t, env.dispatcher.getCalls())
+		allNotifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		require.Len(t, allNotifs, 1)
+		assert.True(t, allNotifs[0].Dispatched)
+		assert.Equal(t, store.NotificationOutcomeFailed, allNotifs[0].DispatchOutcome)
+		assert.Equal(t, store.NotificationReasonWatchedAgentGone, allNotifs[0].DispatchReason)
+		assert.Zero(t, allNotifs[0].DispatchAttempts)
+	})
+
+	t.Run("soft_deleted_still_delivers_deleted_notice", func(t *testing.T) {
+		env := setupRetryTest(t)
+		ctx := context.Background()
+
+		// Replace the default COMPLETED notification with a parked DELETED notice.
+		deletedNotif := &store.Notification{
+			ID:             api.NewUUID(),
+			SubscriptionID: env.sub.ID,
+			AgentID:        env.watched.ID,
+			ProjectID:      env.project.ID,
+			SubscriberType: store.SubscriberTypeAgent,
+			SubscriberID:   env.subscriber.Slug,
+			Status:         "DELETED",
+			Message:        "watched-agent has been DELETED",
+			CreatedAt:      time.Now().Add(-time.Minute),
+		}
+		require.NoError(t, env.store.CreateNotification(ctx, deletedNotif))
+
+		now := time.Now()
+		n, err := env.store.FinalizeAgentDeletion(ctx, env.watched.ID,
+			store.DeletionPredicate{}, store.DeletionFinalizeSoft,
+			store.DeletionFields{DeletedAt: &now}, nil)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		env.nd.RetryDispatch(ctx, deletedNotif)
+
+		require.Len(t, env.dispatcher.getCalls(), 1)
+		assert.Contains(t, env.dispatcher.getCalls()[0].Message, "DELETED")
+	})
+}
+
 func TestSweepHandler_QueriesAndRetries(t *testing.T) {
 	env := setupRetryTest(t)
 	ctx := context.Background()

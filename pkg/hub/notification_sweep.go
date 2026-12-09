@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -474,6 +475,16 @@ func (nd *NotificationDispatcher) retryDispatch(ctx context.Context, notif *stor
 	if watchedAgent == nil {
 		nd.log.Error("retry: watched agent lookup returned nil with no error", "agentID", notif.AgentID)
 		nd.revertClaim(ctx, notif.ID)
+		return retryNotAttempted, ""
+	}
+	if !strings.EqualFold(notif.Status, "DELETED") && deletedOrDeleteHeld(watchedAgent) {
+		// Watched agent is soft-deleted or being deleted — drop non-DELETED
+		// state-change notices so subscribers do not receive stale notices
+		// after deletion (ptone/scion#11505).
+		nd.log.Info("retry: watched agent deleted or being deleted, leaving claimed",
+			"agentID", notif.AgentID, "notificationID", notif.ID,
+			"status", notif.Status, "deletion_state", watchedAgent.DeletionState)
+		nd.setOutcome(ctx, notif.ID, store.NotificationOutcomeFailed, store.NotificationReasonWatchedAgentGone)
 		return retryNotAttempted, ""
 	}
 
