@@ -4539,7 +4539,7 @@ func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
 	assert.Equal(t, ErrCodeRevisionConflict, code)
 	require.True(t, hasCur, "409 body must include details.currentRevision: %s", stalePause.Body.String())
 	assert.Equal(t, int64(2), curRev)
-	row, err := f.store.GetTrigger(ctx, created.ID)
+	row, err = f.store.GetTrigger(ctx, created.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.TriggerStatusActive, row.Status)
 	assert.Equal(t, int64(2), row.Revision)
