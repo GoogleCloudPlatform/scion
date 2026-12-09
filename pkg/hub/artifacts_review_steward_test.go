@@ -814,3 +814,100 @@ func TestArtifactReviewSteward_PostWakeDeletionRace(t *testing.T) {
 	assert.Equal(t, "post-wake race note", notifs[0].Excerpt)
 	assert.Empty(t, recDisp.getCalls(), "deleted agent must not receive a message dispatch")
 }
+
+type stewardFailingWakeDispatcher struct {
+	*recordingDispatcher
+	onStart func(ctx context.Context, agent *store.Agent) error
+}
+
+func (d *stewardFailingWakeDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, cont bool) error {
+	if d.onStart != nil {
+		return d.onStart(ctx, agent)
+	}
+	return d.recordingDispatcher.DispatchAgentStart(ctx, agent, task, cont)
+}
+
+// TestArtifactReviewSteward_WakeFailureWithCanceledRequestContext verifies that
+// when an explicit wake fails because the owning agent was deleted and the
+// caller's HTTP request context is canceled at that moment, the steward still
+// receives the fallback review notification via a detached context.
+func TestArtifactReviewSteward_WakeFailureWithCanceledRequestContext(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+
+	p := artifactProject(t, st, "steward-wakefail-ctx-p")
+	broker := &store.RuntimeBroker{
+		ID:     tid("st-wfc-broker"),
+		Name:   "Steward Wake-Fail Broker",
+		Slug:   "st-wfc-broker",
+		Status: store.BrokerStatusOnline,
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  p.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	createTestUserWithProjectRole(t, st, tid("st-wfc-steward"), "st-wfc-steward@test.com", p.ID, store.ProjectRoleMember)
+	steward, err := st.GetUser(ctx, tid("st-wfc-steward"))
+	require.NoError(t, err)
+	createTestUserWithProjectRole(t, st, tid("st-wfc-caller"), "st-wfc-caller@test.com", p.ID, store.ProjectRoleOwner)
+	caller, err := st.GetUser(ctx, tid("st-wfc-caller"))
+	require.NoError(t, err)
+
+	agent, _ := artifactAgent(t, srv, st, p.ID, "st-wfc-agent", AgentRoleBaseline)
+	agent.RuntimeBrokerID = broker.ID
+	require.NoError(t, st.UpdateAgent(ctx, agent))
+	require.NoError(t, st.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:         string(state.PhaseSuspended),
+		SuspendReason: string(state.SuspendReasonUser),
+	}))
+
+	reqCtx, cancelReq := context.WithCancel(contextWithIdentity(ctx, NewAuthenticatedUser(caller.ID, caller.Email, caller.DisplayName, caller.Role, "web")))
+	defer cancelReq()
+
+	var wakeDispatched atomic.Bool
+	recDisp := &recordingDispatcher{}
+	srv.SetDispatcher(&stewardFailingWakeDispatcher{
+		recordingDispatcher: recDisp,
+		onStart: func(_ context.Context, a *store.Agent) error {
+			wakeDispatched.Store(true)
+			if derr := st.DeleteAgent(context.Background(), a.ID); derr != nil {
+				return fmt.Errorf("delete agent: %w", derr)
+			}
+			// Simulate client disconnect right as the explicit wake fails.
+			cancelReq()
+			return errors.New("agent deleted during wake")
+		},
+	})
+
+	info := srv.notifyArtifactReviewWithDelivery(reqCtx, nil, artifacts.ReviewNotice{
+		ArtifactID:       stewardReviewArtifactID,
+		Seq:              5,
+		ScopeKind:        artifacts.ScopeKindProject,
+		ScopeRef:         p.ID,
+		OwnerKind:        artifacts.PrincipalKindAgent,
+		OwnerRef:         agent.ID,
+		SponsorRef:       steward.ID,
+		ReviewerKind:     artifacts.PrincipalKindUser,
+		ReviewerRef:      caller.ID,
+		Note:             "wake-failure canceled ctx note",
+		SubmitAuthorized: true,
+		Wake:             true,
+	})
+
+	require.True(t, wakeDispatched.Load(), "precondition: explicit wake dispatch must have run")
+	require.ErrorIs(t, reqCtx.Err(), context.Canceled, "precondition: request context must be canceled")
+	require.NotNil(t, info)
+	assert.Equal(t, artifacts.ReviewDeliveryWakeFailed, info.Status)
+
+	notifs, err := st.GetNotifications(ctx, store.SubscriberTypeUser, steward.ID, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 1, "steward must still receive fallback notification when request context is canceled on wake failure")
+	assert.Equal(t, stewardReviewArtifactID, notifs[0].ResourceID)
+	assert.Equal(t, "wake-failure canceled ctx note", notifs[0].Excerpt)
+	assert.Contains(t, notifs[0].Message, "of an artifact you steward")
+	assert.Empty(t, recDisp.getCalls(), "deleted agent must not receive a message dispatch")
+}

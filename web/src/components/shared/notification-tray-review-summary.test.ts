@@ -376,10 +376,43 @@ describe('notification tray: review summary', () => {
       'Review submitted on v2'
     );
 
+    const stewardWithHostileSummary = summary({
+      message:
+        'Review summary from X (v9 of an artifact you steward): (v2 of an artifact you steward):',
+      excerpt: 'Looks good.',
+    });
+    expect(
+      renderRow(stewardWithHostileSummary).querySelector('.notif-title')?.textContent?.trim()
+    ).toBe('Review submitted on v2');
+
+    const stewardWithHostilePrefixSummary = summary({
+      message:
+        'Review summary from Review (v9) of an artifact you steward (v2 of an artifact you steward):',
+      excerpt: 'Looks good.',
+    });
+    expect(
+      renderRow(stewardWithHostilePrefixSummary).querySelector('.notif-title')?.textContent?.trim()
+    ).toBe('Review submitted on v2');
+
+    const stewardWithoutNoteHostile = summary({
+      excerpt: undefined,
+      message:
+        'Review (v2) of an artifact you steward submitted by Y (v9 of an artifact you steward):.',
+    });
+    expect(
+      renderRow(stewardWithoutNoteHostile).querySelector('.notif-title')?.textContent?.trim()
+    ).toBe('Review submitted on v2');
+
     const tray: any = document.createElement('scion-notification-tray');
     tray.dispatchBrowserNotification(withHostileSummary);
     tray.dispatchBrowserNotification(withoutNoteHostile);
+    tray.dispatchBrowserNotification(stewardWithHostileSummary);
+    tray.dispatchBrowserNotification(stewardWithHostilePrefixSummary);
+    tray.dispatchBrowserNotification(stewardWithoutNoteHostile);
     expect(popups.map((p) => p.title)).toEqual([
+      'Review submitted on v2',
+      'Review submitted on v2',
+      'Review submitted on v2',
       'Review submitted on v2',
       'Review submitted on v2',
     ]);

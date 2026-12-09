@@ -216,8 +216,10 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 		defer endWakeDelivery()
 		wakeRes, wakeErr := s.wakeAgentForDMAuthorized(wakeCtx, agent, s.explicitWakeAuthorize(wakeCtx, caller))
 		if wakeErr != nil {
-			if s.ownerAgentDeleted(ctx, n.OwnerRef) {
-				s.notifyArtifactReviewSteward(ctx, n)
+			sctx, cancelSteward := context.WithTimeout(context.WithoutCancel(ctx), artifactReviewNoticeTimeout)
+			defer cancelSteward()
+			if s.ownerAgentDeleted(sctx, n.OwnerRef) {
+				s.notifyArtifactReviewSteward(sctx, n)
 			}
 			status := artifacts.ReviewDeliveryWakeFailed
 			if isWakeRefusal(wakeErr) {
