@@ -556,12 +556,14 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 				projUUID = "00000000-0000-0000-0000-000000000001"
 				evUUID   = "00000000-0000-0000-0000-000000000002"
 			)
+			overflowPath, err := trigger.OverflowPayloadObjectPath(projUUID, evUUID)
+			require.NoError(t, err)
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projUUID+"/trigger-events/"+evUUID+"?payload=1", nil).WithContext(devCtx)
 			tc.svc.streamTriggerEventPayload(w, r, projUUID, &store.TriggerEvent{
 				ID:         evUUID,
 				ProjectID:  projUUID,
-				PayloadRef: trigger.OverflowPayloadObjectPath(projUUID, evUUID),
+				PayloadRef: overflowPath,
 			})
 			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		})
