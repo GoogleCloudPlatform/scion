@@ -1174,9 +1174,7 @@ func TestPreCleanForRun_NFSHome_PerRunSecretsOfPreviousPodAfterStop(t *testing.T
 		}
 		list, _ := cs.CoreV1().Secrets("default").List(context.Background(), metav1.ListOptions{})
 		secretsAtStop = len(list.Items)
-		p, _ := cs.CoreV1().Pods("default").Get(context.Background(), "a", metav1.GetOptions{})
-		p.Status.ContainerStatuses[0].State = stTerminated
-		_, _ = cs.CoreV1().Pods("default").UpdateStatus(context.Background(), p, metav1.UpdateOptions{})
+		_ = cs.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "default", "a")
 		stopped = true
 	}
 	rt.execReadyClock = fc.clock()
@@ -1459,11 +1457,7 @@ func TestK8sRun_NoRunID_NFSHome_RemovesPreviousRunObjectsAfterStop(t *testing.T)
 		if now.Sub(start) < 30*time.Second {
 			return
 		}
-		p, _ := cs.CoreV1().Pods("default").Get(context.Background(), "a", metav1.GetOptions{})
-		if p != nil && p.Status.ContainerStatuses[0].State.Terminated == nil {
-			p.Status.ContainerStatuses[0].State = stTerminated
-			_, _ = cs.CoreV1().Pods("default").UpdateStatus(context.Background(), p, metav1.UpdateOptions{})
-		}
+		_ = cs.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "default", "a")
 	}
 	rt.execReadyClock = fc.clock()
 	cfg := nfsHomeTestConfig(true)

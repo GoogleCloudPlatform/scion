@@ -712,49 +712,30 @@ func k8sHomeMarkSeededCommand(home, agentID, startID string) []string {
 // Termination wait.
 //
 // Before a start creates the agent's pod, the previous pod of the agent
-// must have stopped, so two pods never write to the same home. The
+// must have finished terminating and disappeared from Kubernetes, so two
+// pods never write to the same home and pod creation does not collide with
+// a terminating pod object (AlreadyExists: "object is being deleted"). The
 // previous NFS-home pod is deleted with its grace period; the start then
-// waits until termination is confirmed, for at most the grace period plus
-// the configured wait. A pod whose node is lost is refused at once.
+// waits until the pod object is gone (NotFound), for at most the grace
+// period plus the configured wait. A pod whose node is lost is refused at
+// once.
 
 // errPreviousPodUnconfirmed is the retryable refusal when the previous pod
-// of an NFS-home agent has not been confirmed stopped.
+// of an NFS-home agent has not finished terminating.
 var errPreviousPodUnconfirmed = errors.New("previous_pod_unconfirmed")
+
+// previousPodUnconfirmedFailure wraps an errPreviousPodUnconfirmed error as
+// a typed LaunchFailure so the broker classifies it as retryable
+// previous_pod_unconfirmed rather than terminal runtime_error.
+func previousPodUnconfirmedFailure(step string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return newLaunchFailure(api.LaunchCodePreviousPodUnconfirmed, step, "", err)
+}
 
 // k8sTerminationPollInterval is how often the wait reads the previous pod.
 var k8sTerminationPollInterval = time.Second
-
-// podTerminationConfirmed reports whether pod's containers are confirmed
-// stopped: the pod was never bound to a node, or every container named in
-// its spec (init, main and ephemeral) has a status entry and that entry is
-// terminated. Empty or partial status lists are not confirmation.
-func podTerminationConfirmed(pod *corev1.Pod) bool {
-	if pod.Spec.NodeName == "" {
-		return true
-	}
-	states := map[string]bool{}
-	for _, list := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses, pod.Status.EphemeralContainerStatuses} {
-		for _, cs := range list {
-			states[cs.Name] = cs.State.Terminated != nil
-		}
-	}
-	var names []string
-	for _, c := range pod.Spec.InitContainers {
-		names = append(names, c.Name)
-	}
-	for _, c := range pod.Spec.Containers {
-		names = append(names, c.Name)
-	}
-	for _, c := range pod.Spec.EphemeralContainers {
-		names = append(names, c.Name)
-	}
-	for _, n := range names {
-		if terminated, ok := states[n]; !ok || !terminated {
-			return false
-		}
-	}
-	return true
-}
 
 // k8sNodeNotReadyReason is the Ready condition reason the node lifecycle
 // controller sets on pods of a node that stopped reporting.
@@ -790,9 +771,14 @@ func homeTerminationGrace(hs *HomeStorageRealization) int {
 	return defaultHomeStopGraceSeconds
 }
 
-// waitForPodTermination waits until the pod with uid is gone or confirmed
-// stopped, for at most bound. It refuses with errPreviousPodUnconfirmed at
-// once when the pod shows a lost node, and when the bound runs out.
+// waitForPodTermination waits until the pod object with uid is gone
+// (NotFound or replaced by a different UID), for at most bound. Even after
+// every container in a terminating pod reports State.Terminated, the pod
+// object remains in etcd while kubelet unmounts volumes and finalizes
+// deletion; creating a new pod with the same name before NotFound fails
+// with AlreadyExists ("object is being deleted"). It refuses with
+// errPreviousPodUnconfirmed at once when the pod shows a lost node, and
+// when the bound runs out.
 func (r *KubernetesRuntime) waitForPodTermination(ctx context.Context, namespace, podName string, uid types.UID, bound time.Duration) error {
 	clock := r.execReadyClock
 	if clock.now == nil || clock.sleep == nil {
@@ -812,17 +798,105 @@ func (r *KubernetesRuntime) waitForPodTermination(ctx context.Context, namespace
 		case pod.UID != uid:
 			// The name now belongs to another pod: the one we waited for is gone.
 			return nil
-		case podTerminationConfirmed(pod):
-			return nil
 		case podNodeLost(pod):
 			return fmt.Errorf("%w: the previous pod %s is on a node that is not reachable; retry once the node is back or the pod is gone", errPreviousPodUnconfirmed, podName)
 		}
 		if !clock.now().Before(deadline) {
-			return fmt.Errorf("%w: the previous pod %s did not stop within %s; retry later", errPreviousPodUnconfirmed, podName, bound)
+			return fmt.Errorf("%w: the previous pod %s did not finish terminating within %s; retry later", errPreviousPodUnconfirmed, podName, bound)
 		}
 		if err := clock.sleep(ctx, k8sTerminationPollInterval); err != nil {
 			return err
 		}
+	}
+}
+
+// createPodWithTerminationWait creates pod, handling the immediate-resume
+// race where the previous pod object is still being deleted in Kubernetes
+// (AlreadyExists: "object is being deleted"). While the existing pod is
+// terminating, it waits within the configured termination bound for the pod
+// object to disappear (NotFound) and retries Create; if the bound expires,
+// the node is lost, or the pod cannot be read, it returns a retryable
+// previous_pod_unconfirmed LaunchFailure rather than a terminal runtime_error.
+func (r *KubernetesRuntime) createPodWithTerminationWait(ctx context.Context, namespace string, pod *corev1.Pod, config RunConfig, nfsHomeStart bool) (*corev1.Pod, error) {
+	pods := r.Client.Clientset.CoreV1().Pods(namespace)
+	clock := r.execReadyClock
+	if clock.now == nil || clock.sleep == nil {
+		clock = realExecReadyClock()
+	}
+	runID := config.Labels[api.LabelRunID]
+	var deadline time.Time
+	seenTerminating := false
+	notFoundRetries := 0
+	for {
+		createdPod, err := pods.Create(ctx, pod, metav1.CreateOptions{})
+		if err == nil {
+			return createdPod, nil
+		}
+		if !k8serrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("failed to create pod: %w", err)
+		}
+		existing, gerr := pods.Get(ctx, pod.Name, metav1.GetOptions{})
+		if k8serrors.IsNotFound(gerr) {
+			if deadline.IsZero() {
+				deadline = clock.now().Add(nfsHomeTerminationBound(pod, config.HomeStorage))
+			}
+			if !clock.now().Before(deadline) {
+				if seenTerminating || nfsHomeStart {
+					return nil, previousPodUnconfirmedFailure(api.LaunchStepPodCreate,
+						opaqueStartError(errPreviousPodUnconfirmed.Error()+": the previous agent pod has not finished terminating; retry later",
+							fmt.Errorf("%w: %w", errPreviousPodUnconfirmed, err),
+							"pod", pod.Name, "namespace", namespace, "run_id", runID))
+				}
+				return nil, fmt.Errorf("failed to create pod: %w", err)
+			}
+			notFoundRetries++
+			if notFoundRetries > 1 {
+				if serr := clock.sleep(ctx, k8sTerminationPollInterval); serr != nil {
+					return nil, serr
+				}
+			}
+			continue
+		}
+		if gerr != nil {
+			if nfsHomeStart || seenTerminating {
+				return nil, previousPodUnconfirmedFailure(api.LaunchStepPodCreate,
+					opaqueStartError(errPreviousPodUnconfirmed.Error()+": failed to read the previous agent pod; retry later",
+						fmt.Errorf("%w: %w", errPreviousPodUnconfirmed, gerr),
+						"pod", pod.Name, "namespace", namespace, "run_id", runID))
+			}
+			return nil, fmt.Errorf("failed to create pod: %w", err)
+		}
+		if existing.DeletionTimestamp != nil {
+			seenTerminating = true
+			if deadline.IsZero() {
+				deadline = clock.now().Add(nfsHomeTerminationBound(existing, config.HomeStorage))
+			}
+			remaining := deadline.Sub(clock.now())
+			if remaining <= 0 {
+				return nil, previousPodUnconfirmedFailure(api.LaunchStepPodCreate,
+					opaqueStartError(errPreviousPodUnconfirmed.Error()+": the previous agent pod has not finished terminating; retry later",
+						fmt.Errorf("%w: %w", errPreviousPodUnconfirmed, err),
+						"pod", pod.Name, "namespace", namespace, "run_id", runID))
+			}
+			runtimeLog().Info("Waiting for terminating pod to disappear before pod create",
+				"pod", pod.Name, "namespace", namespace, "run_id", runID, "bound", remaining.String(), "phase", "home-wait")
+			if werr := r.waitForPodTermination(ctx, namespace, pod.Name, existing.UID, remaining); werr != nil {
+				if errors.Is(werr, errPreviousPodUnconfirmed) {
+					return nil, previousPodUnconfirmedFailure(api.LaunchStepPodCreate,
+						opaqueStartError(errPreviousPodUnconfirmed.Error()+": the previous agent pod has not finished terminating; retry later",
+							werr, "pod", pod.Name, "namespace", namespace, "run_id", runID))
+				}
+				return nil, werr
+			}
+			continue
+		}
+		if runID != "" {
+			if podRun := existing.Labels[api.LabelRunID]; podRun != "" && podRun != runID {
+				return nil, runConflictError("Start refused: a live pod of another run holds the agent name",
+					"pod", pod.Name, "namespace", namespace, "run_id", runID, "pod_run_id", podRun, "phase", existing.Status.Phase)
+			}
+		}
+		return nil, fmt.Errorf("failed to create pod: %w", err)
 	}
 }
 
