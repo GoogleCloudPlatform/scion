@@ -28,8 +28,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
 // TriggerPresetFieldErrorView is the seam-local representation of a
@@ -96,6 +98,36 @@ func (noOpTriggerRevealer) ResolveEffectiveDispatchGitHubToken(stored, _ string)
 	return firepayload.DispatchAgentGitHubTokenUserPreferred
 }
 
+// AgentAuthoringFlipOutcome reports whether a trigger write path may proceed
+// directly or was already handled (proposed, refused, or errored) by the
+// authoring-flip gate (enforced by hack/checktriggerflip).
+type AgentAuthoringFlipOutcome int
+
+const (
+	AgentAuthoringFlipContinue AgentAuthoringFlipOutcome = iota
+	AgentAuthoringFlipHandled
+)
+
+// AgentAuthoringFlipRequest describes a trigger-mutating operation evaluated
+// by triggerServiceDeps.AgentAuthoringFlip.
+type AgentAuthoringFlipRequest struct {
+	ProjectID          string
+	Verb               string
+	Target             *store.Trigger
+	RawPayload         []byte
+	MatchRules         []store.TriggerMatchRule
+	ActionSpecs        []TriggerActionSpec
+	Notify             *TriggerNotifySpec
+	CreateReq          *CreateTriggerRequest
+	UpdateReq          *UpdateTriggerRequest
+	EnableTarget       *bool
+	RequireCreateCheck bool
+	DeferredDirectAuth bool
+	RefuseIfNotDirect  bool
+	RefuseField        string
+	RefuseMessage      string
+}
+
 // triggerServiceDeps is the hub-side dependency boundary for triggerService
 // (ptone/scion#11464, R2-3). Methods are added only when a consumer in the
 // trigger handler surface calls them — no speculative methods.
@@ -123,6 +155,12 @@ type triggerServiceDeps interface {
 	NewTriggerRevealer(ctx context.Context) TriggerRevealer
 	Logger() *slog.Logger
 	ScheduledInitiator(attr store.InitiatorAttribution) firepayload.ScheduledInitiator
+	TriggerRules() *triggerrule.Rules
+	RuleEngine() *ruleengine.Engine
+	RuleProposalsEnabled() bool
+	AgentHoldsDirectRuleAuthoring(ctx context.Context, projectID, opPerm string) bool
+	ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution
+	AgentAuthoringFlip(w http.ResponseWriter, r *http.Request, req AgentAuthoringFlipRequest) AgentAuthoringFlipOutcome
 }
 
 // triggerService holds trigger HTTP and authoring handlers decoupled from

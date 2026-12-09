@@ -26,8 +26,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
 // triggerDeps is the live view of *Server that implements triggerServiceDeps
@@ -220,6 +222,70 @@ func (d triggerDeps) ScheduledInitiator(attr store.InitiatorAttribution) firepay
 	return d.s.scheduledInitiator(attr)
 }
 
+func (d triggerDeps) TriggerRules() *triggerrule.Rules {
+	if d.s == nil {
+		return nil
+	}
+	return d.s.TriggerRules()
+}
+
+func (d triggerDeps) RuleEngine() *ruleengine.Engine {
+	if d.s == nil {
+		return nil
+	}
+	return d.s.rules
+}
+
+func (d triggerDeps) RuleProposalsEnabled() bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.ruleProposalsEnabled()
+}
+
+func (d triggerDeps) AgentHoldsDirectRuleAuthoring(ctx context.Context, projectID, opPerm string) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.agentHoldsDirectRuleAuthoring(ctx, projectID, opPerm)
+}
+
+func (d triggerDeps) ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution {
+	if d.s == nil {
+		return store.InitiatorAttribution{}
+	}
+	return reattributeInitiator(ctx, prev)
+}
+
+func (d triggerDeps) AgentAuthoringFlip(w http.ResponseWriter, r *http.Request, req AgentAuthoringFlipRequest) AgentAuthoringFlipOutcome {
+	if d.s == nil || r == nil {
+		if w != nil {
+			writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		}
+		return AgentAuthoringFlipHandled
+	}
+	out := d.s.agentAuthoringFlip(w, r, req.ProjectID, agentAuthoringFlipRequest{
+		Verb:               req.Verb,
+		Target:             req.Target,
+		RawPayload:         req.RawPayload,
+		MatchRules:         req.MatchRules,
+		ActionSpecs:        req.ActionSpecs,
+		Notify:             req.Notify,
+		CreateReq:          req.CreateReq,
+		UpdateReq:          req.UpdateReq,
+		EnableTarget:       req.EnableTarget,
+		RequireCreateCheck: req.RequireCreateCheck,
+		DeferredDirectAuth: req.DeferredDirectAuth,
+		RefuseIfNotDirect:  req.RefuseIfNotDirect,
+		RefuseField:        req.RefuseField,
+		RefuseMessage:      req.RefuseMessage,
+	})
+	if out == agentAuthoringFlipHandled {
+		return AgentAuthoringFlipHandled
+	}
+	return AgentAuthoringFlipContinue
+}
+
 func triggerPresetCompileErrorView(cErr *TriggerPresetCompileError) *TriggerPresetCompileErrorView {
 	if cErr == nil {
 		return nil
@@ -277,4 +343,30 @@ func (s *Server) pauseTriggersTargetingAgent(ctx context.Context, agent *store.A
 
 func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
 	return s.triggerSvc().pauseTriggerWithReason(ctx, ts, tr, reason)
+}
+
+func (s *Server) triggerDialectCapabilities(ctx context.Context, projectID string) ([]TriggerDialectCapability, error) {
+	return s.triggerSvc().triggerDialectCapabilities(ctx, projectID)
+}
+
+func (s *Server) compileTriggerMatchRule(ctx context.Context, dialect, expr string) error {
+	return s.triggerSvc().compileTriggerMatchRule(ctx, dialect, expr)
+}
+
+func (s *Server) lintStoredTriggerRules(ctx context.Context, tr store.Trigger) []TriggerLintWarning {
+	return s.triggerSvc().lintStoredTriggerRules(ctx, tr)
+}
+
+func (s *Server) writeAndValidateTriggerMatch(
+	w http.ResponseWriter,
+	ctx context.Context,
+	projectID string,
+	spec *TriggerMatchSpec,
+	opts TriggerMatchValidationOpts,
+) ([]string, []store.TriggerMatchRule, bool) {
+	return s.triggerSvc().writeAndValidateTriggerMatch(w, ctx, projectID, spec, opts)
+}
+
+func (s *Server) writeAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
+	return s.triggerSvc().writeAndValidateTriggerSubject(w, ctx, spec, explicitDialect)
 }

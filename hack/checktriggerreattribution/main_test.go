@@ -154,7 +154,19 @@ func reattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) 
 func newInitiatorAttribution(ctx context.Context) store.InitiatorAttribution {
 	return store.InitiatorAttribution{}
 }
-func (s *Server) reattributeTriggerRevision(tr *store.Trigger, ceiling store.EffectCeiling) (store.InitiatorAttribution, bool) {
+func (s *Server) triggerSvc() triggerService {
+	return triggerService{}
+}
+type triggerServiceDeps interface {
+	ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution
+}
+type triggerService struct {
+	d triggerServiceDeps
+}
+type triggerDeps struct {
+	s *Server
+}
+func (svc triggerService) reattributeTriggerRevision(tr *store.Trigger, ceiling store.EffectCeiling) (store.InitiatorAttribution, bool) {
 	return store.InitiatorAttribution{}, true
 }
 type schedulerServiceDeps = scheduler.Deps
@@ -561,7 +573,7 @@ func (s *Server) createTriggerCore(id string, ceiling store.EffectCeiling) {
 	_ = &store.Trigger{ID: id, AuthorityCeiling: ceiling}
 }
 func (s *Server) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, ceiling store.EffectCeiling) {
-	attr, _ := s.reattributeTriggerRevision(tr, ceiling)
+	attr, _ := s.triggerSvc().reattributeTriggerRevision(tr, ceiling)
 	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &attr)
 }`,
 			"trigger_creator_pause.go": `package hub
@@ -659,6 +671,58 @@ func (svc Service) ResumeSchedule(ctx context.Context, schedule *store.Schedule)
 		got := runWithTargetSpecs(".", []string{"./testdata/violates"}, missingSpecs, true, io.Discard, &stderr)
 		assert.Equal(t, 2, got, "missing required iface target row must exit 2; stderr=%s", stderr.String())
 		assert.Contains(t, stderr.String(), "ReattributeDeps.DoesNotExist")
+	})
+
+	t.Run("triggerServiceDeps_ReattributeInitiator_enforced_outside_allowlist", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"trigger_rules.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (svc triggerService) rogueTriggerHelper(ctx context.Context, tr *store.Trigger) {
+	_ = svc.d.ReattributeInitiator(ctx, tr.InitiatorAttribution)
+}
+func (svc triggerService) aliasTriggerIface(ctx context.Context, tr *store.Trigger) {
+	f := svc.d.ReattributeInitiator
+	_ = f(ctx, tr.InitiatorAttribution)
+}
+func (svc triggerService) methodExprTriggerIface(ctx context.Context, tr *store.Trigger) {
+	me := triggerServiceDeps.ReattributeInitiator
+	_ = me(svc.d, ctx, tr.InitiatorAttribution)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 3, "must flag direct call, method value alias, and method expr of triggerServiceDeps.ReattributeInitiator: %v", violations)
+		joined := strings.Join(violations, "\n")
+		assert.Contains(t, joined, "triggerServiceDeps.ReattributeInitiator in trigger_rules.go:(triggerService).rogueTriggerHelper")
+		assert.Contains(t, joined, "triggerServiceDeps.ReattributeInitiator in trigger_rules.go:(triggerService).aliasTriggerIface")
+		assert.Contains(t, joined, "triggerServiceDeps.ReattributeInitiator in trigger_rules.go:(triggerService).methodExprTriggerIface")
+	})
+
+	t.Run("triggerService_and_triggerDeps_allowlisted_pass", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"deps_triggers.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (d triggerDeps) ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution {
+	return reattributeInitiator(ctx, prev)
+}`,
+			"trigger_rules.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (svc triggerService) allowedReattribBody(ctx context.Context, tr *store.Trigger, ceiling store.EffectCeiling) {
+	_ = svc.d.ReattributeInitiator(ctx, tr.InitiatorAttribution)
+}`,
+		}, nil)
+		allow := defaultTriggerReattributionAllowLists()
+		allow.reattribAllowed["trigger_rules.go"] = map[string]bool{"(triggerService).allowedReattribBody": true}
+		violations := checkTriggerReattributionPackages(checked, targets, allow, false)
+		assert.Empty(t, violations, "allow-listed triggerService helper and triggerDeps adapter must pass")
 	})
 }
 

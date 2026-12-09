@@ -33,8 +33,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -116,12 +118,30 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.False(t, foundNil)
 	assert.NoError(t, resolveErrNil)
 
+	// P2c methods on nil *Server must fail closed without panicking.
+	assert.Nil(t, nilDeps.TriggerRules(), "nil *Server TriggerRules() must return nil")
+	assert.Nil(t, nilDeps.RuleEngine(), "nil *Server RuleEngine() must return nil")
+	assert.False(t, nilDeps.RuleProposalsEnabled(), "nil *Server RuleProposalsEnabled() must fail closed")
+	assert.False(t, nilDeps.AgentHoldsDirectRuleAuthoring(ctx, "proj-1", "trigger.create"), "nil *Server AgentHoldsDirectRuleAuthoring must fail closed")
+	assert.Equal(t, store.InitiatorAttribution{}, nilDeps.ReattributeInitiator(ctx, store.InitiatorAttribution{AuthorizationRevision: 3}), "nil *Server ReattributeInitiator must fail closed")
+	wNilFlip := httptest.NewRecorder()
+	reqNilFlip := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers", nil)
+	assert.Equal(t, AgentAuthoringFlipHandled, nilDeps.AgentAuthoringFlip(wNilFlip, reqNilFlip, AgentAuthoringFlipRequest{ProjectID: "proj-1", Verb: store.RuleProposalVerbCreate}),
+		"nil *Server AgentAuthoringFlip must fail closed")
+	assert.Equal(t, http.StatusServiceUnavailable, wNilFlip.Code)
+	assert.Equal(t, AgentAuthoringFlipHandled, nilDeps.AgentAuthoringFlip(nil, nil, AgentAuthoringFlipRequest{ProjectID: "proj-1"}),
+		"nil *Server + nil ResponseWriter/Request AgentAuthoringFlip must fail closed without panicking")
+
 	// Unset fields on a non-nil *Server must also return untyped nil (no typed nil).
 	uninitSrv := &Server{}
 	uninitDeps := triggerDeps{s: uninitSrv}
 	assert.True(t, uninitDeps.Store() == nil, "unset Server.store must return untyped nil")
 	assert.True(t, uninitDeps.Authz() == nil, "unset Server.authzService must return untyped nil")
 	assert.True(t, uninitDeps.Storage() == nil, "unset Server.storage must return untyped nil")
+	assert.Nil(t, uninitDeps.TriggerRules(), "unset Server.triggerRules must return nil")
+	assert.Nil(t, uninitDeps.RuleEngine(), "unset Server.rules must return nil")
+	assert.Equal(t, AgentAuthoringFlipHandled, uninitDeps.AgentAuthoringFlip(nil, nil, AgentAuthoringFlipRequest{ProjectID: "proj-1"}),
+		"nil *http.Request AgentAuthoringFlip must fail closed")
 	assert.Equal(t, baseDeps{}, uninitDeps.Callers())
 	uninitRev := uninitDeps.NewTriggerRevealer(ctx)
 	require.NotNil(t, uninitRev, "nil-store Server NewTriggerRevealer must return non-nil fail-closed revealer")
@@ -245,6 +265,79 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	srv.setExperimentRegistry(regOn)
 	assert.True(t, deps.ExperimentEnabled(experiments.Triggers), "ExperimentEnabled must observe live registry change")
 	srv.setExperimentRegistry(nil)
+
+	// Live read-after-set for TriggerRules(), RuleEngine(), RuleProposalsEnabled(),
+	// AgentHoldsDirectRuleAuthoring(), ReattributeInitiator(), and AgentAuthoringFlip().
+	assert.Nil(t, deps.RuleEngine())
+	assert.Nil(t, deps.TriggerRules())
+	liveRuleEng := ruleengine.NewEngine()
+	liveTrRules, err := triggerrule.New(liveRuleEng)
+	require.NoError(t, err)
+	srv.rules = liveRuleEng
+	srv.triggerRules = liveTrRules
+	assert.Same(t, liveRuleEng, deps.RuleEngine(), "live srv.rules set after construction must be observed by RuleEngine()")
+	assert.Same(t, liveTrRules, deps.TriggerRules(), "live srv.triggerRules set after construction must be observed by TriggerRules()")
+	srv.rules = nil
+	srv.triggerRules = nil
+	assert.Nil(t, deps.RuleEngine(), "clearing srv.rules must immediately return nil")
+	assert.Nil(t, deps.TriggerRules(), "clearing srv.triggerRules must immediately return nil")
+
+	rpRegOff, err := experiments.NewRegistry([]experiments.Experiment{
+		{
+			Name:        experiments.RuleProposals,
+			Title:       "Rule Proposals",
+			Description: "Test rule proposals experiment",
+			Issue:       "ptone/scion#11473",
+			Owner:       "@test",
+			ReviewBy:    "2027-01-01",
+			Stage:       experiments.StageAlpha,
+			Layers:      []experiments.Layer{experiments.LayerServer},
+			Default:     false,
+		},
+	}, nil)
+	require.NoError(t, err)
+	rpRegOn, err := experiments.NewRegistry([]experiments.Experiment{
+		{
+			Name:        experiments.RuleProposals,
+			Title:       "Rule Proposals",
+			Description: "Test rule proposals experiment",
+			Issue:       "ptone/scion#11473",
+			Owner:       "@test",
+			ReviewBy:    "2027-01-01",
+			Stage:       experiments.StageAlpha,
+			Layers:      []experiments.Layer{experiments.LayerServer},
+			Default:     true,
+		},
+	}, nil)
+	require.NoError(t, err)
+	srv.setExperimentRegistry(rpRegOff)
+	assert.False(t, deps.RuleProposalsEnabled(), "RuleProposalsEnabled must reflect disabled registry")
+	assert.False(t, deps.AgentHoldsDirectRuleAuthoring(ctx, "proj-1", "trigger.create"), "AgentHoldsDirectRuleAuthoring must return false when flag off")
+	wFlipContinue := httptest.NewRecorder()
+	reqFlipContinue := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers", nil)
+	assert.Equal(t, AgentAuthoringFlipContinue, deps.AgentAuthoringFlip(wFlipContinue, reqFlipContinue, AgentAuthoringFlipRequest{
+		ProjectID: "proj-1",
+		Verb:      store.RuleProposalVerbCreate,
+	}), "AgentAuthoringFlip must continue when rule_proposals is off")
+	srv.setExperimentRegistry(rpRegOn)
+	assert.True(t, deps.RuleProposalsEnabled(), "RuleProposalsEnabled must observe live registry change")
+	agentIdent := &storedAgentIdentity{agent: targetAgent}
+	agentReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers", nil).WithContext(contextWithIdentity(ctx, agentIdent))
+	wFlipHandled := httptest.NewRecorder()
+	assert.Equal(t, AgentAuthoringFlipHandled, deps.AgentAuthoringFlip(wFlipHandled, agentReq, AgentAuthoringFlipRequest{
+		ProjectID:         "proj-1",
+		Verb:              store.RuleProposalVerbCreate,
+		RefuseIfNotDirect: true,
+		RefuseMessage:     "must propose",
+	}), "AgentAuthoringFlip must return Handled when agent caller is refused under live rule_proposals")
+	assert.Equal(t, http.StatusBadRequest, wFlipHandled.Code)
+	srv.setExperimentRegistry(nil)
+
+	prevAttr := store.InitiatorAttribution{AuthorizationRevision: 2, InitiatorPrincipalID: "old-user"}
+	devCtxForReattrib := contextWithIdentity(ctx, &DevUser{id: DevUserID})
+	gotReattrib := deps.ReattributeInitiator(devCtxForReattrib, prevAttr)
+	assert.Equal(t, 3, gotReattrib.AuthorizationRevision)
+	assert.Equal(t, DevUserID, gotReattrib.InitiatorPrincipalID)
 
 	// Live read-after-set for authz/access forwarders and NewTriggerRevealer.
 	devCtx := contextWithIdentity(ctx, &DevUser{id: DevUserID})
@@ -390,8 +483,14 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotCErr       *TriggerPresetCompileErrorView
 		gotFound      bool
 		gotResolveErr error
+		gotTrRules    *triggerrule.Rules
+		gotRuleEng    *ruleengine.Engine
+		gotReattr     store.InitiatorAttribution
+		gotFlipOut    AgentAuthoringFlipOutcome
 	)
 	validQuery := url.Values{"limit": {"10"}}
+	samplePrevAttr := store.InitiatorAttribution{AuthorizationRevision: 1}
+	sampleFlipReq := AgentAuthoringFlipRequest{ProjectID: "proj-1", Verb: store.RuleProposalVerbCreate}
 	allocs := testing.AllocsPerRun(100, func() {
 		gotStore = deps.Store()
 		gotStore = nilDeps.Store()
@@ -428,10 +527,22 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotBool = deps.WebhookEndpointAccessDecision(ctx, "proj-1", ActionRead, sampleEndpoint)
 		gotNilRev = nilDeps.NewTriggerRevealer(ctx)
 		gotNilRev = uninitDeps.NewTriggerRevealer(ctx)
+		gotTrRules = deps.TriggerRules()
+		gotTrRules = nilDeps.TriggerRules()
+		gotRuleEng = deps.RuleEngine()
+		gotRuleEng = nilDeps.RuleEngine()
+		gotBool = nilDeps.RuleProposalsEnabled()
+		gotBool = nilDeps.AgentHoldsDirectRuleAuthoring(ctx, "proj-1", "trigger.create")
+		gotReattr = nilDeps.ReattributeInitiator(ctx, samplePrevAttr)
+		gotFlipOut = nilDeps.AgentAuthoringFlip(nil, nil, sampleFlipReq)
 		gotSvc = srv.triggerSvc()
 	})
 	srv.authzService = nil
 	assert.Equal(t, float64(0), allocs, "triggerDeps zero-alloc forwarders and triggerSvc() must be zero-alloc")
+	_ = gotTrRules
+	_ = gotRuleEng
+	_ = gotReattr
+	_ = gotFlipOut
 	_ = gotStore
 	_ = gotAuthz
 	_ = gotNilAuthz
@@ -561,6 +672,91 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	})
 	assert.Equal(t, directPauseAllocs, fwdPauseAllocs,
 		"(*Server).pauseTriggerWithReason forwarder must not allocate more than triggerService.pauseTriggerWithReason")
+
+	// P2c live forwarders add 0 allocs beyond the underlying *Server methods.
+	var directRP, depsRP bool
+	directRPAllocs := testing.AllocsPerRun(100, func() {
+		directRP = srv.ruleProposalsEnabled()
+	})
+	depsRPAllocs := testing.AllocsPerRun(100, func() {
+		depsRP = deps.RuleProposalsEnabled()
+	})
+	assert.Equal(t, directRPAllocs, depsRPAllocs,
+		"triggerDeps.RuleProposalsEnabled must not allocate more than Server.ruleProposalsEnabled")
+	_ = directRP
+	_ = depsRP
+
+	var directDirectAuth, depsDirectAuth bool
+	directAuthAllocs := testing.AllocsPerRun(100, func() {
+		directDirectAuth = srv.agentHoldsDirectRuleAuthoring(ctx, "proj-1", "trigger.create")
+	})
+	depsAuthAllocs := testing.AllocsPerRun(100, func() {
+		depsDirectAuth = deps.AgentHoldsDirectRuleAuthoring(ctx, "proj-1", "trigger.create")
+	})
+	assert.Equal(t, directAuthAllocs, depsAuthAllocs,
+		"triggerDeps.AgentHoldsDirectRuleAuthoring must not allocate more than Server.agentHoldsDirectRuleAuthoring")
+	_ = directDirectAuth
+	_ = depsDirectAuth
+
+	var directFlipOut agentAuthoringFlipOutcome
+	var depsFlipOut AgentAuthoringFlipOutcome
+	directFlipAllocs := testing.AllocsPerRun(100, func() {
+		directFlipOut = srv.agentAuthoringFlip(wDiscard, reqNoIdent, "proj-1", agentAuthoringFlipRequest{Verb: store.RuleProposalVerbCreate})
+	})
+	depsFlipAllocs := testing.AllocsPerRun(100, func() {
+		depsFlipOut = deps.AgentAuthoringFlip(wDiscard, reqNoIdent, sampleFlipReq)
+	})
+	assert.Equal(t, directFlipAllocs, depsFlipAllocs,
+		"triggerDeps.AgentAuthoringFlip must not allocate more than Server.agentAuthoringFlip")
+	_ = directFlipOut
+	_ = depsFlipOut
+
+	var directLint, fwdLint []TriggerLintWarning
+	directLintAllocs := testing.AllocsPerRun(100, func() {
+		directLint = srv.triggerSvc().lintStoredTriggerRules(ctx, *sampleTrigger)
+	})
+	fwdLintAllocs := testing.AllocsPerRun(100, func() {
+		fwdLint = srv.lintStoredTriggerRules(ctx, *sampleTrigger)
+	})
+	assert.Equal(t, directLintAllocs, fwdLintAllocs,
+		"Server.lintStoredTriggerRules forwarder must not allocate")
+	_ = directLint
+	_ = fwdLint
+
+	var directReattr, depsReattr store.InitiatorAttribution
+	directReattrAllocs := testing.AllocsPerRun(100, func() {
+		directReattr = reattributeInitiator(devCtx, samplePrevAttr)
+	})
+	depsReattrAllocs := testing.AllocsPerRun(100, func() {
+		depsReattr = deps.ReattributeInitiator(devCtx, samplePrevAttr)
+	})
+	assert.Equal(t, directReattrAllocs, depsReattrAllocs,
+		"triggerDeps.ReattributeInitiator must not allocate more than reattributeInitiator")
+	_ = directReattr
+	_ = depsReattr
+
+	var directCaps, fwdCaps []TriggerDialectCapability
+	var directCapsErr, fwdCapsErr error
+	directCapsAllocs := testing.AllocsPerRun(100, func() {
+		directCaps, directCapsErr = srv.triggerSvc().triggerDialectCapabilities(ctx, "proj-1")
+	})
+	fwdCapsAllocs := testing.AllocsPerRun(100, func() {
+		fwdCaps, fwdCapsErr = srv.triggerDialectCapabilities(ctx, "proj-1")
+	})
+	assert.Equal(t, directCapsAllocs, fwdCapsAllocs,
+		"Server.triggerDialectCapabilities forwarder must not allocate")
+	_, _, _, _ = directCaps, fwdCaps, directCapsErr, fwdCapsErr
+
+	var directCompileErr, fwdCompileErr error
+	directCompileAllocs := testing.AllocsPerRun(100, func() {
+		directCompileErr = srv.triggerSvc().compileTriggerMatchRule(ctx, ruleengine.DialectCEL, "true")
+	})
+	fwdCompileAllocs := testing.AllocsPerRun(100, func() {
+		fwdCompileErr = srv.compileTriggerMatchRule(ctx, ruleengine.DialectCEL, "true")
+	})
+	assert.Equal(t, directCompileAllocs, fwdCompileAllocs,
+		"Server.compileTriggerMatchRule forwarder must not allocate")
+	_, _ = directCompileErr, fwdCompileErr
 }
 
 func TestTriggerService_NilFailClosed(t *testing.T) {
@@ -813,4 +1009,74 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 			}
 		})
 	}
+
+	// P2c trigger_rules methods: zero-value and nil-deps triggerService must fail closed.
+	for _, tc := range []struct {
+		name string
+		svc  triggerService
+	}{
+		{name: "zero_value", svc: zeroSvc},
+		{name: "nil_deps", svc: nilDepsSvc},
+	} {
+		t.Run("rules_"+tc.name, func(t *testing.T) {
+			caps, err := tc.svc.triggerDialectCapabilities(devCtx, "proj-1")
+			assert.Nil(t, caps)
+			assert.ErrorIs(t, err, errTriggerRuleEngineNotInitialized)
+
+			usable, err := tc.svc.hasUsableProjectSystemOneInstance(devCtx, "proj-1")
+			assert.False(t, usable)
+			assert.NoError(t, err)
+
+			assert.ErrorIs(t, tc.svc.compileTriggerMatchRule(devCtx, ruleengine.DialectCEL, "true"), errTriggerRuleEngineNotInitialized)
+			assert.ErrorIs(t, tc.svc.compileTriggerSubjectRule(devCtx, ruleengine.DialectCEL, `"s"`), errTriggerRuleEngineNotInitialized)
+			assert.Nil(t, tc.svc.lintStoredTriggerRules(devCtx, store.Trigger{ID: "tr-1"}))
+
+			wAuthz := httptest.NewRecorder()
+			assert.False(t, tc.svc.authorizeTriggerSystemOneReattribution(wAuthz, devCtx, "proj-1", nil))
+			assert.Equal(t, http.StatusServiceUnavailable, wAuthz.Code)
+
+			tr := &store.Trigger{
+				ID:                   "tr-1",
+				InitiatorAttribution: store.InitiatorAttribution{AuthorizationRevision: 1, InitiatorPrincipalID: "orig"},
+			}
+			wReattr := httptest.NewRecorder()
+			attr, ok := tc.svc.reattributeTriggerRevision(wReattr, devCtx, "proj-1", tr, nil, store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
+			assert.False(t, ok)
+			assert.Equal(t, store.InitiatorAttribution{}, attr)
+			assert.Equal(t, http.StatusServiceUnavailable, wReattr.Code)
+			assert.Equal(t, "orig", tr.InitiatorPrincipalID, "nil-deps reattributeTriggerRevision must not mutate trigger")
+
+			assert.NotNil(t, tc.svc.authorizeNewOrChangedTriggerMatchElement(devCtx, "proj-1", 1, store.TriggerMatchRule{Dialect: triggerDialectSystemOne}, true))
+
+			wMatch := httptest.NewRecorder()
+			_, _, okMatch := tc.svc.writeAndValidateTriggerMatch(wMatch, devCtx, "proj-1", nil, TriggerMatchValidationOpts{DefaultTypes: true})
+			assert.False(t, okMatch)
+			assert.Equal(t, http.StatusServiceUnavailable, wMatch.Code)
+
+			wSubj := httptest.NewRecorder()
+			_, _, _, _, okSubj := tc.svc.writeAndValidateTriggerSubject(wSubj, devCtx, nil, false)
+			assert.False(t, okSubj)
+			assert.Equal(t, http.StatusServiceUnavailable, wSubj.Code)
+		})
+	}
+
+	// Nil *Server forwarders for P2c fail closed without panicking.
+	t.Run("rules_nil_server_forwarders", func(t *testing.T) {
+		caps, err := nilSrv.triggerDialectCapabilities(devCtx, "proj-1")
+		assert.Nil(t, caps)
+		assert.ErrorIs(t, err, errTriggerRuleEngineNotInitialized)
+
+		assert.ErrorIs(t, nilSrv.compileTriggerMatchRule(devCtx, ruleengine.DialectCEL, "true"), errTriggerRuleEngineNotInitialized)
+		assert.Nil(t, nilSrv.lintStoredTriggerRules(devCtx, store.Trigger{ID: "tr-1"}))
+
+		wMatch := httptest.NewRecorder()
+		_, _, okMatch := nilSrv.writeAndValidateTriggerMatch(wMatch, devCtx, "proj-1", nil, TriggerMatchValidationOpts{DefaultTypes: true})
+		assert.False(t, okMatch)
+		assert.Equal(t, http.StatusInternalServerError, wMatch.Code)
+
+		wSubj := httptest.NewRecorder()
+		_, _, _, _, okSubj := nilSrv.writeAndValidateTriggerSubject(wSubj, devCtx, nil, false)
+		assert.False(t, okSubj)
+		assert.Equal(t, http.StatusInternalServerError, wSubj.Code)
+	})
 }
