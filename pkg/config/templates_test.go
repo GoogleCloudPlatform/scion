@@ -70,12 +70,14 @@ func TestCreateTemplate(t *testing.T) {
 	files := []string{
 		"scion-agent.yaml",
 		"agents.md",
-		"system-prompt.md",
 	}
 	for _, f := range files {
 		if _, err := os.Stat(filepath.Join(expectedPath, f)); os.IsNotExist(err) {
 			t.Errorf("expected file %s to exist in template", f)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(expectedPath, "system-prompt.md")); !os.IsNotExist(err) {
+		t.Errorf("expected system-prompt.md not to exist in newly created template, stat err=%v", err)
 	}
 
 	// Test creating a global template
@@ -354,12 +356,14 @@ func TestCloneTemplate(t *testing.T) {
 	files := []string{
 		"scion-agent.yaml",
 		"agents.md",
-		"system-prompt.md",
 	}
 	for _, f := range files {
 		if _, err := os.Stat(filepath.Join(expectedPath, f)); os.IsNotExist(err) {
 			t.Errorf("expected file %s to exist in cloned template", f)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(expectedPath, "system-prompt.md")); !os.IsNotExist(err) {
+		t.Errorf("expected system-prompt.md not to exist in cloned template, stat err=%v", err)
 	}
 
 	// Test cloning to global

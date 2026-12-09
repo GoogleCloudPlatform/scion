@@ -45,6 +45,16 @@ func TestBuiltinTemplates(t *testing.T) {
 			}
 			assertSourceURL(t, tmpl)
 			assertFileReadable(t, tmpl, "scion-agent.yaml")
+			cfgData, err := fs.ReadFile(tmpl.FS, path.Join(tmpl.Root, "scion-agent.yaml"))
+			if err != nil {
+				t.Fatalf("reading default scion-agent.yaml: %v", err)
+			}
+			if strings.Contains(string(cfgData), "system_prompt:") {
+				t.Errorf("default template scion-agent.yaml must not set system_prompt, got:\n%s", string(cfgData))
+			}
+			if _, err := fs.Stat(tmpl.FS, path.Join(tmpl.Root, "system-prompt.md")); err == nil {
+				t.Error("default template must not bundle a placeholder system-prompt.md")
+			}
 		}
 	}
 	if !found {
