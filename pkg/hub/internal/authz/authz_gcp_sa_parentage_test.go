@@ -303,6 +303,11 @@ func TestEvaluateBearerGate_HubBoundaryTokenDeniedOnHubScopedSA(t *testing.T) {
 		{"read", authzkernel.ActionRead, "gcp_service_account:read", "gcp_service_account.read"},
 		{"verify", authzkernel.ActionVerify, "gcp_service_account:verify", "gcp_service_account.verify"},
 		{"assign", authzkernel.ActionAssign, "gcp_service_account:assign", "gcp_service_account.assign"},
+		{"delete", authzkernel.ActionDelete, "", "gcp_service_account.delete"},
+		{"create", authzkernel.ActionCreate, "", "gcp_service_account.create"},
+		{"list", authzkernel.ActionList, "gcp_service_account:list", "gcp_service_account.list"},
+		{"mint", authzkernel.ActionMint, "", "gcp_service_account.mint"},
+		{"use", authzkernel.ActionUse, "", "gcp_service_account.use"},
 	}
 
 	for _, tc := range cases {

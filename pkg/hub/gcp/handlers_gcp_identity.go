@@ -250,40 +250,74 @@ func (svc *Service) projectGCPServiceAccountManageDecision(ctx context.Context, 
 	}, authzkernel.ActionManage)
 }
 
-// projectGCPServiceAccountCapabilities makes the capabilities a list reports
-// for project-scoped GCP service accounts agree with the handlers that act on
-// them. The generic capability computation evaluates gcp_service_account
-// permissions on the account, but the project register, mint, delete and
-// verify handlers authorize with projectGCPServiceAccountManageDecision, so
-// on its own it hid those actions from project owners and admins and showed
-// delete and verify to a member who registered an account without being able
-// to use them.
+// projectGCPServiceAccountCapabilities makes the capabilities reported for GCP
+// service accounts agree with the handlers that act on them. The generic
+// capability computation evaluates gcp_service_account permissions on the
+// account, but:
+//   - project-scoped register, mint, delete and verify authorize via
+//     projectGCPServiceAccountManageDecision;
+//   - user-scoped read, delete and verify authorize only the creator via
+//     gcpServiceAccountVerdict (no admin bypass), and user-scoped accounts are
+//     never assignable;
+//   - hub-scoped read, delete and verify authorize via gcpServiceAccountVerdict
+//     (which requires a user identity);
+//   - malformed project-scoped (empty ScopeID) and unknown/empty scopes are not
+//     manageable or assignable.
 //
-// Each of those four actions is therefore re-decided here by the exact call
-// its handler makes: gcpServiceAccountVerdict for delete and verify on every
-// project-scoped item, and projectGCPServiceAccountManageDecision for create
-// and mint on a project-scope collection (mint additionally only when minting
-// is configured, which the mint handler requires before it authorizes). Every
-// other action keeps the value the generic computation produced, and hub- and
-// user-scoped items are left untouched.
-//
-// scopeProject is the project ID when the collection is a project's, or ""
-// when it is not (in which case scopeCap is left untouched).
+// Each item's capabilities are reconciled here against gcpServiceAccountVerdict
+// and scope reachability (narrowing non-project scopes so already-denied
+// actions stay denied). When scopeProject is non-empty, collection-level
+// create and mint on scopeCap are also re-decided via
+// projectGCPServiceAccountManageDecision (mint additionally only when minting
+// is configured).
 func (svc *Service) projectGCPServiceAccountCapabilities(ctx context.Context, items []GCPServiceAccountWithCapabilities, scopeCap *authz.Capabilities, scopeProject string) {
 	if svc == nil || svc.d == nil {
 		return
 	}
 	for i := range items {
 		sa := &items[i].GCPServiceAccount
-		if sa.Scope != store.ScopeProject || items[i].Cap == nil {
+		if items[i].Cap == nil {
 			continue
 		}
-		items[i].Cap = overrideCapabilities(authz.ResourceActions["gcp_service_account"], items[i].Cap, func(action authzkernel.Action) (bool, bool) {
-			if action != authzkernel.ActionDelete && action != authzkernel.ActionVerify {
-				return false, false
+		cap := items[i].Cap
+		items[i].Cap = overrideCapabilities(authz.ResourceActions["gcp_service_account"], cap, func(action authzkernel.Action) (bool, bool) {
+			switch sa.Scope {
+			case store.ScopeProject:
+				if sa.ScopeID == "" {
+					return false, true
+				}
+				if action != authzkernel.ActionDelete && action != authzkernel.ActionVerify {
+					return false, false
+				}
+				verdict, err := svc.gcpServiceAccountVerdict(ctx, sa, action)
+				return err == nil && verdict.allowed, true
+
+			case store.ScopeHub:
+				if action != authzkernel.ActionRead && action != authzkernel.ActionDelete && action != authzkernel.ActionVerify {
+					return false, false
+				}
+				if !authz.CapabilityAllows(cap, action) {
+					return false, true
+				}
+				verdict, err := svc.gcpServiceAccountVerdict(ctx, sa, action)
+				return err == nil && verdict.allowed, true
+
+			case store.ScopeUser:
+				if action == authzkernel.ActionAssign {
+					return false, true
+				}
+				if action != authzkernel.ActionRead && action != authzkernel.ActionDelete && action != authzkernel.ActionVerify {
+					return false, true
+				}
+				if !authz.CapabilityAllows(cap, action) {
+					return false, true
+				}
+				verdict, err := svc.gcpServiceAccountVerdict(ctx, sa, action)
+				return err == nil && verdict.allowed, true
+
+			default:
+				return false, true
 			}
-			verdict, err := svc.gcpServiceAccountVerdict(ctx, sa, action)
-			return err == nil && verdict.allowed, true
 		})
 	}
 

@@ -544,16 +544,17 @@ func (svc *Service) getGCPServiceAccountByID(w http.ResponseWriter, r *http.Requ
 	// user arm is what stops one user reading another's account, and the
 	// nested route never had to answer that question because a user-scoped
 	// account is not reachable from any project at all.
-	item := GCPServiceAccountWithCapabilities{GCPServiceAccount: *sa}
+	items := []GCPServiceAccountWithCapabilities{{GCPServiceAccount: *sa}}
 	if callers := svc.d.Callers(); callers != nil {
 		if identity := callers.Identity(r.Context()); identity != nil {
 			if authzSvc := svc.d.Authz(); authzSvc != nil {
-				item.Cap = authzSvc.ComputeCapabilities(r.Context(), identity, authz.GcpServiceAccountResource(sa))
+				items[0].Cap = authzSvc.ComputeCapabilities(r.Context(), identity, authz.GcpServiceAccountResource(sa))
+				svc.projectGCPServiceAccountCapabilities(r.Context(), items, nil, "")
 			}
 		}
 	}
 
-	apierr.WriteJSON(w, http.StatusOK, item)
+	apierr.WriteJSON(w, http.StatusOK, items[0])
 }
 
 // deleteGCPServiceAccountByID removes one parentless account.
