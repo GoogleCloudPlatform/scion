@@ -83,6 +83,13 @@ type Options struct {
 	// host leaves it false, because host paths can legitimately contain
 	// symlinks (for example /var on macOS, or a symlinked home).
 	NoFollowParent bool
+	// OwnerUID and OwnerGID, when OwnerUID > 0 and the caller is root
+	// (euid == 0), fchown a newly created or root-owned single-link
+	// regular lock file on its open fd so root-run callers (sciontool
+	// init) do not leave a root-owned lock file in the agent home.
+	// Ignored when OwnerUID <= 0, when non-root, or on non-unix platforms.
+	OwnerUID int
+	OwnerGID int
 }
 
 // TestWaitEnv sets the lock wait in test binaries only (it is ignored

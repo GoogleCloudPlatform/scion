@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -49,6 +50,14 @@ type StatusHandler struct {
 	// pre-suspend file (ptone/scion#10319).
 	InitRunID string
 
+	// OwnerUID and OwnerGID, when OwnerUID > 0 and the process is running
+	// as root (euid == 0), set the ownership of agent-info.json (via
+	// fd-based fchown on the temp file before rename) and its sibling lock
+	// file. When OwnerUID <= 0 or the process is non-root, files keep the
+	// process's own ownership and no fchown is attempted.
+	OwnerUID int
+	OwnerGID int
+
 	// lockOpts tunes the agent-info lock. Tests shorten the wait.
 	lockOpts agentinfolock.Options
 
@@ -68,6 +77,40 @@ func (h *StatusHandler) updateWithMessage(mutate func(info map[string]interface{
 	return h.updateWithOptions(true, mutate)
 }
 
+// statusGeteuid and statusFchown are os.Geteuid and syscall.Fchown as package
+// vars so unit tests can exercise the root-owned write path without needing
+// real CAP_CHOWN. Production code always leaves them at their defaults.
+var (
+	statusGeteuid = os.Geteuid
+	statusFchown  = syscall.Fchown
+)
+
+// SetStatusChownForTest replaces the effective-UID and fd-chown hooks used by
+// StatusHandler and returns a restore function. For tests only.
+func SetStatusChownForTest(geteuid func() int, fchown func(fd, uid, gid int) error) (restore func()) {
+	prevEuid, prevChown := statusGeteuid, statusFchown
+	if geteuid != nil {
+		statusGeteuid = geteuid
+	}
+	if fchown != nil {
+		statusFchown = fchown
+	}
+	return func() {
+		statusGeteuid, statusFchown = prevEuid, prevChown
+	}
+}
+
+// targetOwner returns the uid:gid that StatusHandler should fchown onto newly
+// written agent-info.json and its sibling lock file. Ownership transfer only
+// runs when OwnerUID > 0 and the process is root (euid == 0); non-root callers
+// and zero OwnerUID return (0, 0) so no fchown is attempted.
+func (h *StatusHandler) targetOwner() (int, int) {
+	if h.OwnerUID > 0 && statusGeteuid() == 0 {
+		return h.OwnerUID, h.OwnerGID
+	}
+	return 0, 0
+}
+
 func (h *StatusHandler) updateWithOptions(explicitMessage bool, mutate func(info map[string]interface{}) bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -75,6 +118,7 @@ func (h *StatusHandler) updateWithOptions(explicitMessage bool, mutate func(info
 	// The workload owns $HOME: refuse a symlink anywhere in the lock
 	// file's path, as readAgentInfoMap and writeAgentInfoLocked do.
 	opts.NoFollowParent = true
+	opts.OwnerUID, opts.OwnerGID = h.targetOwner()
 	if opts.Logf == nil {
 		opts.Logf = log.Debug
 	}
@@ -1398,8 +1442,11 @@ func (h *StatusHandler) writeAgentInfoLocked(info map[string]interface{}) error 
 
 	// Widen to 0644 (CreateExclAt's own default is 0600) so the broker
 	// process — which may run as a different uid than the container init —
-	// can read and converge the file after the container exits.
-	if err := dirfd.WriteFileNoFollow(h.StatusPath, data, 0644, 0, 0, dirfd.ReplaceLeaf); err != nil {
+	// can read and converge the file after the container exits. When running
+	// as root with a non-zero OwnerUID, fchown the temp fd before the atomic
+	// rename so agent-info.json is never left root-owned in $HOME.
+	uid, gid := h.targetOwner()
+	if err := dirfd.WriteFileNoFollowWithChown(h.StatusPath, data, 0644, uid, gid, dirfd.ReplaceLeaf, statusFchown); err != nil {
 		return fmt.Errorf("writing %s: %w", h.StatusPath, err)
 	}
 	return nil
