@@ -210,7 +210,7 @@ func TestOAuthCallback_RedirectsToLocalReturnToOnly(t *testing.T) {
 		"/%5Cevil.example":           "/",
 		"/ok%0d%0aSet-Cookie:%20x=1": "/",
 		"/ok\r\nSet-Cookie: x=1":     "/",
-		"/a/..//evil.example":        "/evil.example",
+		"/a/..//evil.example":        "/",
 		"//user@evil.example/x":      "/",
 		" //evil.example/x":          "/",
 		"/\x7f/evil.example/x":       "/",

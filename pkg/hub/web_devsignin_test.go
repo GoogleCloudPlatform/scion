@@ -490,6 +490,8 @@ func TestLocalRedirectPath(t *testing.T) {
 		"data:text/html,<script>alert(1)</script>": "/",
 		"/ok\r\nSet-Cookie: x=1":                   "/",
 		devSignInPath + "?code=abc":                "/",
+		"/auth/./dev-signin":                       "/",
+		"/auth/../auth/dev-signin":                 "/",
 		devLaunchPath:                              "/",
 		"\\evil.example":                           "/",
 		"/\t/evil.example":                         "/",
@@ -515,6 +517,85 @@ func TestLocalRedirectPath(t *testing.T) {
 		"/\uFF3Cevil.example":                      "/\uFF3Cevil.example",
 	} {
 		assert.Equal(t, want, localRedirectPath(in), in)
+	}
+}
+
+// TestLocalRedirectPath_SameOriginParityVectors verifies that server-side
+// localRedirectPath produces the exact same accept/reject decisions as the
+// mirrored table in web/src/client/navigation.test.ts.
+func TestLocalRedirectPath_SameOriginParityVectors(t *testing.T) {
+	vectors := []struct {
+		label  string
+		input  string
+		accept bool
+	}{
+		{"root path", "/", true},
+		{"simple app path", "/projects/p1", true},
+		{"path with trailing slash", "/api/v1/agents/a1/ports/8080/proxy/", true},
+		{"path with query", "/projects/p1?tab=agents", true},
+		{"path with query and fragment", "/projects/p1?tab=agents#logs", true},
+		{"path with encoded slash in query", "/projects/p1/agents/a1?tab=logs&q=a%2Fb#sec", true},
+		{"path with encoded space", "/projects/my%20project?next=%2Fagents#top", true},
+		{"path with dots in segment names", "/projects/.hidden/v1.2/a..b/...", true},
+		{"path with dot-segments only in query and fragment", "/projects/p1?path=../foo#..", true},
+		{"base-prefixed path", "/scion/projects/p1?tab=agents#logs", true},
+		{"empty string", "", false},
+		{"relative without leading slash", "projects/p1", false},
+		{"leading space", " /projects/p1", false},
+		{"https absolute URL", "https://evil.example/path", false},
+		{"http absolute URL", "http://evil.example/path", false},
+		{"scheme with single slash", "https:/evil.example", false},
+		{"scheme-relative //host", "//evil.example/path", false},
+		{"scheme-relative with userinfo", "//user@evil.example/", false},
+		{"backslash after slash", "/\\evil.example", false},
+		{"leading backslash", "\\evil.example", false},
+		{"encoded double slash lowercase", "/%2f%2fevil.example/x", false},
+		{"encoded double slash uppercase", "/%2F%2Fevil.example/x", false},
+		{"encoded single slash after leading slash", "/%2fevil.example", false},
+		{"encoded double slash mid-path", "/projects/%2F%2Fevil.example?tab=a", false},
+		{"encoded double slash without leading slash", "%2f%2fevil.example", false},
+		{"encoded backslash lowercase", "/%5cevil.example", false},
+		{"encoded backslash uppercase", "/%5Cevil.example", false},
+		{"encoded backslash mid-path", "/projects/%5Cevil.example?tab=a", false},
+		{"javascript scheme", "javascript:alert(1)", false},
+		{"data scheme", "data:text/html,<script>alert(1)</script>", false},
+		{"CRLF control chars", "/ok\r\nSet-Cookie: x=1", false},
+		{"LF control char", "/projects/p1\n/bad", false},
+		{"tab control char", "/\t/evil.example", false},
+		{"NUL control char", "/ok\x00", false},
+		{"DEL control char", "/\x7f/evil.example", false},
+		{"encoded CRLF in path", "/ok%0d%0aSet-Cookie:%20x=1", false},
+		{"encoded NUL in path", "/%00", false},
+		{"malformed percent encoding", "/%ZZ", false},
+		{"single dot segment root", "/.", false},
+		{"double dot segment root", "/..", false},
+		{"single dot segment leading", "/./projects", false},
+		{"single dot segment middle", "/a/./b", false},
+		{"single dot segment trailing", "/a/.", false},
+		{"double dot segment leading", "/../projects", false},
+		{"double dot segment middle", "/a/../b", false},
+		{"double dot segment trailing", "/a/..", false},
+		{"double dot segment with query and fragment", "/a/../b?tab=1#top", false},
+		{"double dot segment scheme-relative", "/..//evil.example", false},
+		{"double dot segment mid-path scheme-relative", "/a/..//evil.example", false},
+		{"encoded single dot lowercase", "/a/%2e/b", false},
+		{"encoded single dot uppercase", "/a/%2E/b", false},
+		{"encoded single dot trailing", "/a/%2e", false},
+		{"encoded double dot lowercase", "/a/%2e%2e/b", false},
+		{"encoded double dot uppercase", "/a/%2E%2E/b", false},
+		{"mixed encoded double dot leading", "/a/%2e./b", false},
+		{"mixed encoded double dot trailing", "/a/.%2e/b", false},
+		{"encoded double dot root", "/%2e%2e", false},
+		{"encoded double dot with encoded slash", "/a/%2e%2e%2fb", false},
+		{"encoded double dot scheme-relative", "/%2e%2e//evil.example", false},
+	}
+
+	for _, tc := range vectors {
+		want := "/"
+		if tc.accept {
+			want = tc.input
+		}
+		assert.Equal(t, want, localRedirectPath(tc.input), "%s (%q)", tc.label, tc.input)
 	}
 }
 

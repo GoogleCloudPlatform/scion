@@ -487,10 +487,21 @@ func (ws *WebServer) webOAuthConfigured() bool {
 	return false
 }
 
+// hasRelativeDotSegment reports whether any slash-delimited segment in p is "." or "..".
+func hasRelativeDotSegment(p string) bool {
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // localRedirectPath returns next when it is a same-origin relative path on
 // this server, and "/" otherwise (empty, absolute or scheme-relative URLs,
-// backslash forms, encoded slash/backslash variants in the path, control
-// characters, or the sign-in paths themselves).
+// backslash forms, encoded slash/backslash variants in the path, dot-segments
+// including percent-encoded forms, control characters, or the sign-in paths
+// themselves).
 func localRedirectPath(next string) string {
 	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, "\\") || hasControlChar(next, false) {
 		return "/"
@@ -499,7 +510,7 @@ func localRedirectPath(next string) string {
 	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
 		return "/"
 	}
-	if !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, "\\") || hasControlChar(u.Path, false) {
+	if !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, "\\") || hasControlChar(u.Path, false) || hasRelativeDotSegment(u.Path) {
 		return "/"
 	}
 	rawPath := next

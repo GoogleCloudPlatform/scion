@@ -36,12 +36,20 @@ function hasAsciiControlChar(value: string): boolean {
   return false;
 }
 
+function hasRelativeDotSegment(pathname: string): boolean {
+  for (const seg of pathname.split('/')) {
+    if (seg === '.' || seg === '..') return true;
+  }
+  return false;
+}
+
 /**
  * Report whether `target` is a same-origin relative path: starts with a single
  * `/`, no `//` or backslash forms (raw or percent-encoded in the path), no
- * scheme or host, no ASCII control characters (raw or percent-encoded in the
- * path), and unchanged under URL pathname normalization. Query strings and
- * fragments are allowed.
+ * dot-segments (`.` or `..`, raw or percent-encoded in the path), no scheme or
+ * host, no ASCII control characters (raw or percent-encoded in the path), and
+ * unchanged under URL pathname normalization. Query strings and fragments are
+ * allowed.
  */
 export function isSafeSameOriginPath(target: string | null | undefined): target is string {
   if (typeof target !== 'string' || target.length === 0) return false;
@@ -64,7 +72,8 @@ export function isSafeSameOriginPath(target: string | null | undefined): target 
     !decodedPathname.startsWith('/') ||
     decodedPathname.startsWith('//') ||
     decodedPathname.includes('\\') ||
-    hasAsciiControlChar(decodedPathname)
+    hasAsciiControlChar(decodedPathname) ||
+    hasRelativeDotSegment(decodedPathname)
   ) {
     return false;
   }
@@ -83,9 +92,11 @@ export function isSafeSameOriginPath(target: string | null | undefined): target 
 /**
  * Return `target` when it is a same-origin relative path (see
  * {@link isSafeSameOriginPath}), or `fallback` (default `'/'`) otherwise.
+ * If `fallback` itself is not a safe same-origin path, returns `'/'`.
  */
 export function safeSameOriginPath(target: string | null | undefined, fallback = '/'): string {
-  return isSafeSameOriginPath(target) ? target : fallback;
+  if (isSafeSameOriginPath(target)) return target;
+  return isSafeSameOriginPath(fallback) ? fallback : '/';
 }
 
 /**
