@@ -1942,13 +1942,15 @@ describe('scion-trigger-list', () => {
 
     // 1. Expanded details must display Rev 2 (revision), not Rev 1 (authorizationRevision).
     const expandBtn = el.shadowRoot?.querySelector(
-      `tr[data-trigger-id="tr-ac10-edit"] button, .expand-btn`
+      '[data-expand-trigger="tr-ac10-edit"]'
     ) as HTMLElement | null;
-    if (expandBtn) {
-      expandBtn.click();
-      await el.updateComplete;
-      expect(el.shadowRoot?.textContent).toContain('Rev 2');
-    }
+    expect(expandBtn).toBeTruthy();
+    expandBtn?.click();
+    await el.updateComplete;
+    const detail = el.shadowRoot?.querySelector('[data-trigger-detail="tr-ac10-edit"]');
+    expect(detail).toBeTruthy();
+    expect(detail?.textContent).toContain('Rev 2');
+    expect(detail?.textContent).not.toContain('Rev 1');
 
     // 2. Web edit PATCH must send expectedRevision=2 (revision), not 1 (authorizationRevision).
     (el.shadowRoot?.querySelector('[data-edit-trigger="tr-ac10-edit"]') as HTMLElement).click();
