@@ -16,6 +16,7 @@ package entadapter
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -950,7 +951,8 @@ func (r *RoleStore) createRoleBinding(ctx context.Context, rb *store.RoleBinding
 
 		// Check for existing built-in membership in the same project.
 		// Option B: if the existing binding has the exact same role_definition_id,
-		// fall through to Save() so the Ent unique index produces ErrAlreadyExists
+		// fall through to the conflict-ignoring insert so it returns
+		// ErrAlreadyExists without aborting an enclosing PostgreSQL transaction
 		// (preserving idempotent retry semantics for callers like
 		// createProjectOwnerRoleBindingTx, seed backfill, etc.). Only block when
 		// a *different* built-in membership role already exists.
@@ -964,8 +966,8 @@ func (r *RoleStore) createRoleBinding(ctx context.Context, rb *store.RoleBinding
 			).
 			First(ctx)
 		if qErr == nil && existing != nil {
-			// Exact same role definition → idempotent retry; let Save()
-			// hit the Ent unique index and return ErrAlreadyExists.
+			// Exact same role definition → idempotent retry; fall through to
+			// the conflict-ignoring insert below, which returns ErrAlreadyExists.
 			if existing.RoleDefinitionID != nil && *existing.RoleDefinitionID == rdUID {
 				// Fall through — the existing binding is for the same role.
 			} else {
@@ -985,15 +987,19 @@ func (r *RoleStore) createRoleBinding(ctx context.Context, rb *store.RoleBinding
 		rb = &stored
 	}
 
+	createdAt := time.Now().UTC().Truncate(time.Microsecond)
+	issuanceID := issuanceStamp(shaping)
+
 	builder := r.client.RoleBinding.Create().
 		SetNillableRoleDefinitionID(&rdUID).
 		SetPrincipalType(rolebinding.PrincipalType(rb.PrincipalType)).
 		SetPrincipalID(rb.PrincipalID).
 		SetScopeType(rolebinding.ScopeType(rb.ScopeType)).
 		SetScopeID(rb.ScopeID).
+		SetCreated(createdAt).
 		SetNillableMembershipKind(membershipKind).
 		SetNillableSourceRuleID(sourceRuleUID).
-		SetNillableIssuanceID(issuanceStamp(shaping))
+		SetNillableIssuanceID(issuanceID)
 
 	if rb.ID != "" {
 		uid, err := parseUUID(rb.ID)
@@ -1014,20 +1020,59 @@ func (r *RoleStore) createRoleBinding(ctx context.Context, rb *store.RoleBinding
 		builder.SetExpiresAt(*rb.ExpiresAt)
 	}
 
-	created, err := builder.Save(ctx)
+	// Single-row Create + OnConflictColumns + DoNothing emits
+	// INSERT ... ON CONFLICT (role_definition_id, principal_type, principal_id,
+	// scope_type, scope_id) DO NOTHING RETURNING id:
+	// - When inserted, RETURNING yields the new ID in one statement.
+	// - When (role_definition_id, principal_type, principal_id, scope_type,
+	//   scope_id) already exists, DO NOTHING suppresses only that unique
+	//   conflict without aborting an enclosing PostgreSQL transaction
+	//   (SQLSTATE 25P02) and RETURNING yields sql.ErrNoRows, which maps to
+	//   store.ErrAlreadyExists.
+	// - Other constraint errors (such as a concurrent race on the built-in
+	//   membership partial unique index for a different built-in role, or a
+	//   duplicate explicit primary-key ID) still surface via mapError.
+	insertedID, err := builder.
+		OnConflictColumns(
+			rolebinding.FieldRoleDefinitionID,
+			rolebinding.FieldPrincipalType,
+			rolebinding.FieldPrincipalID,
+			rolebinding.FieldScopeType,
+			rolebinding.FieldScopeID,
+		).
+		DoNothing().
+		ID(ctx)
 	if err != nil {
-		// The application-level membership check (above) handles "different
-		// built-in role already exists" → ErrBuiltInMembershipConflict.
-		// When Save() fails here for a membership binding, it's either:
-		//  (a) exact duplicate (same role) that fell through the app check →
-		//      Ent unique index produces ErrAlreadyExists (idempotent path), or
-		//  (b) concurrent race where another goroutine inserted a different
-		//      built-in role between the app check and Save() → partial unique
-		//      index produces ErrAlreadyExists (correct rejection, acceptable
-		//      as a generic "already exists" since the race is rare).
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, store.ErrAlreadyExists
+		}
 		return nil, mapError(err)
 	}
-	return entRoleBindingToStore(created), nil
+
+	result := &store.RoleBinding{
+		ID:               insertedID.String(),
+		RoleDefinitionID: rdUID.String(),
+		PrincipalType:    rb.PrincipalType,
+		PrincipalID:      rb.PrincipalID,
+		ScopeType:        rb.ScopeType,
+		ScopeID:          rb.ScopeID,
+		CreatedBy:        rb.CreatedBy,
+		CreatedAt:        createdAt,
+		IssuanceID:       issuanceID,
+	}
+	if rb.NotBefore != nil {
+		nb := *rb.NotBefore
+		result.NotBefore = &nb
+	}
+	if rb.ExpiresAt != nil {
+		exp := *rb.ExpiresAt
+		result.ExpiresAt = &exp
+	}
+	if sourceRuleUID != nil {
+		ruleID := sourceRuleUID.String()
+		result.SourceRuleID = &ruleID
+	}
+	return result, nil
 }
 
 // DeleteRoleBinding deletes a role binding by ID.
