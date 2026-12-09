@@ -127,7 +127,60 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 
 	// Store() reads Server.store without snapshotting; verify distinct stores
 	// without reassigning srv.store (check-hub-store-reassign).
-	st1 := &hubstorefakes.HookStore{}
+	targetAgent := &store.Agent{ID: "agent-1", ProjectID: "proj-1", Name: "worker"}
+	st1 := &hubstorefakes.HookStore{
+		OnGetAgent: func(_ context.Context, id string) (*store.Agent, error) {
+			if id == targetAgent.ID {
+				return targetAgent, nil
+			}
+			return nil, store.ErrNotFound
+		},
+		OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+			if id == DevUserID {
+				return &store.User{
+					ID:     DevUserID,
+					Email:  "dev@localhost",
+					Role:   store.UserRoleAdmin,
+					Status: store.UserStatusActive,
+				}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+		OnGetProject: func(_ context.Context, id string) (*store.Project, error) {
+			if id == "proj-1" {
+				return &store.Project{ID: "proj-1", Name: "proj-1"}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+		OnGetEffectiveGroups: func(_ context.Context, _ string) ([]string, error) {
+			return nil, nil
+		},
+		OnListRoleBindingsForPrincipals: func(_ context.Context, _ []store.PrincipalRef, _, _ []string) ([]*store.RoleBinding, error) {
+			return []*store.RoleBinding{
+				{
+					ID:               "rb-dev-trig",
+					RoleDefinitionID: "rd-dev-trig",
+					PrincipalType:    store.RoleBindingPrincipalUser,
+					PrincipalID:      DevUserID,
+					ScopeType:        store.RoleScopeSystem,
+				},
+			}, nil
+		},
+		OnGetRoleDefinitionsByIDs: func(_ context.Context, _ []string) (map[string]*store.RoleDefinition, error) {
+			return map[string]*store.RoleDefinition{
+				"rd-dev-trig": {
+					ID:          "rd-dev-trig",
+					Name:        store.SystemRoleHubAdmin,
+					ScopeType:   store.RoleScopeSystem,
+					Permissions: []string{"trigger.read", "webhook_endpoint.read", "agent.attach"},
+					System:      true,
+				},
+			}, nil
+		},
+		OnListAccessConstraints: func(_ context.Context, _, _ int) ([]*store.AccessConstraint, error) {
+			return nil, nil
+		},
+	}
 	st2 := &hubstorefakes.HookStore{}
 	assert.Same(t, st1, triggerDeps{s: &Server{store: st1}}.Store())
 	assert.Same(t, st2, triggerDeps{s: &Server{store: st2}}.Store())
@@ -210,7 +263,9 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	require.NotNil(t, rev)
 	_, isExecRev := rev.(*execRevealer)
 	assert.True(t, isExecRev, "live Server with store must return *execRevealer from NewTriggerRevealer")
+	assert.True(t, rev.Reveals(targetAgent.ID), "live authzService set after construction must be observed by NewTriggerRevealer")
 	srv.authzService = nil
+	assert.False(t, deps.NewTriggerRevealer(devCtx).Reveals(targetAgent.ID), "clearing authzService must immediately fail closed for NewTriggerRevealer")
 
 	// RefuseVisitor allows non-visitors without writing and refuses *VisitorIdentity.
 	wDev := httptest.NewRecorder()
