@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"sort"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -96,14 +97,22 @@ func rejectRemovedProfileTimezone(w http.ResponseWriter, rawBody []byte) bool {
 
 // ProfileTimezoneRetireInput describes where the retirement step looks.
 type ProfileTimezoneRetireInput struct {
-	// DBTier is true when hub_settings is authoritative (postgres). The
-	// step then migrates the stored rows. Otherwise settings.yaml is
-	// authoritative and the step only logs.
+	// DBTier is true when hub_settings is authoritative for agent_defaults
+	// (postgres). When true, a copied timezone writes agent_defaults as
+	// managed in hub_settings. When false (SQLite) and ops is non-nil,
+	// stored profiles.<name>.timezone keys are still stripped, and a copied
+	// timezone is written into settings.yaml (default_timezone) with the
+	// comment-preserving editor so settings.yaml keeps owning agent_defaults
+	// (unless agent_defaults is already managed in the DB).
 	DBTier bool
-	// File is the raw scan of the global settings file. On the DB tier its
-	// profile values count only while the hub_settings profiles row is
-	// seeded from that file (the seed extraction no longer carries them).
+	// File is the raw scan of the global settings file. Its profile values
+	// count only while the hub_settings profiles row is seeded from that
+	// file (the seed extraction no longer carries them).
 	File config.SettingsFileProfileTimezoneScan
+	// SettingsDir is the directory containing settings.yaml for in-place
+	// edits on SQLite hubs. If empty, falls back to filepath.Dir(File.Path)
+	// when File.Path is set.
+	SettingsDir string
 }
 
 // profileTZDecision is the outcome of the design's five-case table for one
@@ -170,27 +179,34 @@ func decideProfileTimezones(def string, zones []string) profileTZDecision {
 // operational settings are loaded and seeded and before the agent
 // dispatcher is wired; once the values are gone it finds nothing to do.
 //
-// DB tier: the five-case table decides whether the single unambiguous zone
-// is copied into agent_defaults.default_timezone, then every
-// profiles.<name>.timezone key is stripped from the hub_settings profiles
-// row. Writes go through OperationalSettings.Update with each section's
-// current revision and updatedBy profileTimezoneRetireUpdatedBy.
+// DB tier (DBTier == true, Postgres): the five-case table decides whether the
+// single unambiguous zone is copied into agent_defaults.default_timezone as
+// admin-managed, then every profiles.<name>.timezone key is stripped from the
+// hub_settings profiles row. Writes go through OperationalSettings.Update with
+// each section's current revision and updatedBy profileTimezoneRetireUpdatedBy.
 // agent_defaults is written before profiles, so a crash between the two
 // writes reruns as "zone equals default": the rerun only strips.
 //
-// File tier: settings.yaml is operator-owned and is not rewritten. The step
-// logs each value, and the line to add when the table would have copied it.
+// SQLite with operational settings (DBTier == false, ops != nil): strips every
+// profiles.<name>.timezone key from the hub_settings profiles row and, in the
+// copy case while agent_defaults is not already admin-managed, writes
+// default_timezone into settings.yaml with the comment-preserving editor
+// (config.PrepareSettingsPathEdits) and updates the seeded agent_defaults row
+// with updatedBy "seed" so settings.yaml keeps owning agent_defaults.
+//
+// File-only mode (ops == nil): settings.yaml is not rewritten. The step logs
+// each value, and the line to add when the table would have copied it.
 func RetireProfileTimezones(ctx context.Context, ops *OperationalSettings, in ProfileTimezoneRetireInput, log *slog.Logger) error {
 	if log == nil {
 		log = slog.Default()
 	}
-	if !in.DBTier || ops == nil {
+	if ops == nil {
 		logFileTierProfileTimezones(in.File, log)
 		return nil
 	}
 	var err error
 	for attempt := 0; attempt < profileTimezoneRetireAttempts; attempt++ {
-		err = retireDBTierProfileTimezones(ctx, ops, in.File, log)
+		err = retireProfileTimezones(ctx, ops, in, log)
 		if !errors.Is(err, store.ErrRevisionConflict) {
 			return err
 		}
@@ -243,7 +259,35 @@ func hubSettingDoc(ctx context.Context, st store.HubSettingStore, section string
 	return row, doc, nil
 }
 
-func retireDBTierProfileTimezones(ctx context.Context, ops *OperationalSettings, file config.SettingsFileProfileTimezoneScan, log *slog.Logger) error {
+// writeDefaultTimezoneToSettingsFile writes top-level default_timezone into
+// settings.yaml in dir using the comment-preserving in-place editor under
+// config.LockSettingsDir. Lock order: acquired and released before any DB
+// write or s.mu acquisition.
+func writeDefaultTimezoneToSettingsFile(dir, zone string) (string, bool, error) {
+	lock, err := config.LockSettingsDir(dir)
+	if err != nil {
+		return "", false, fmt.Errorf("locking settings directory %s: %w", dir, err)
+	}
+	defer lock.Unlock()
+
+	staged, err := config.PrepareSettingsPathEdits(dir, []config.SettingsPathEdit{
+		{Path: []string{"default_timezone"}, Value: zone},
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("preparing default_timezone edit in %s: %w", dir, err)
+	}
+	if err := staged.Commit(lock); err != nil {
+		return "", false, fmt.Errorf("writing default_timezone to %s: %w", dir, err)
+	}
+	settingsPath := config.GetSettingsPath(dir)
+	if settingsPath == "" {
+		settingsPath = filepath.Join(dir, "settings.yaml")
+	}
+	return settingsPath, len(staged.Changed) > 0, nil
+}
+
+func retireProfileTimezones(ctx context.Context, ops *OperationalSettings, in ProfileTimezoneRetireInput, log *slog.Logger) error {
+	file := in.File
 	profRow, profDoc, err := hubSettingDoc(ctx, ops.store, "profiles")
 	if err != nil {
 		return err
@@ -266,6 +310,9 @@ func retireDBTierProfileTimezones(ctx context.Context, ops *OperationalSettings,
 		return err
 	}
 	def, _ := adDoc["default_timezone"].(string)
+	if !in.DBTier && def == "" && (adRow == nil || adRow.Origin != "managed") && file.DefaultTimezone != "" {
+		def = file.DefaultTimezone
+	}
 
 	zones := make([]string, 0, len(rowValues)+len(fileValues))
 	for _, v := range rowValues {
@@ -276,9 +323,13 @@ func retireDBTierProfileTimezones(ctx context.Context, ops *OperationalSettings,
 	}
 	decision := decideProfileTimezones(def, zones)
 
-	// 1. agent_defaults first (copy case only). Written as "managed" so the
-	// every-boot seed sync, which never seeds default_timezone, does not
-	// overwrite the copied value.
+	// 1. agent_defaults first (copy case only).
+	// On Postgres (DBTier), or when agent_defaults is already admin-managed,
+	// write agent_defaults as "managed" in hub_settings.
+	// On SQLite while settings.yaml owns agent_defaults, write default_timezone
+	// into settings.yaml with the comment-preserving editor and update the
+	// seeded agent_defaults row with updatedBy "seed" so settings.yaml keeps
+	// owning agent_defaults (including across BackfillOrigin on subsequent boots).
 	if decision.copyZone != "" {
 		adDoc["default_timezone"] = decision.copyZone
 		doc, err := json.Marshal(adDoc)
@@ -298,21 +349,43 @@ func retireDBTierProfileTimezones(ctx context.Context, ops *OperationalSettings,
 		if adRow != nil {
 			rev = adRow.Revision
 		}
-		if _, err := ops.Update(ctx, "agent_defaults", doc, profileTimezoneRetireUpdatedBy, rev, "managed"); err != nil {
-			return fmt.Errorf("writing agent_defaults.default_timezone: %w", err)
+		if !in.DBTier && (adRow == nil || adRow.Origin != "managed") {
+			settingsDir := in.SettingsDir
+			if settingsDir == "" && file.Path != "" {
+				settingsDir = filepath.Dir(file.Path)
+			}
+			if settingsDir == "" {
+				return fmt.Errorf("writing default_timezone to settings file: settings directory not set")
+			}
+			settingsPath, changed, err := writeDefaultTimezoneToSettingsFile(settingsDir, decision.copyZone)
+			if err != nil {
+				return err
+			}
+			if _, err := ops.Update(ctx, "agent_defaults", doc, "seed", rev, "seeded"); err != nil {
+				return fmt.Errorf("updating seeded agent_defaults.default_timezone: %w", err)
+			}
+			if changed {
+				log.Warn("runtime-profile timezone copied into settings.yaml default_timezone (agent_defaults.default_timezone); "+
+					"it now applies to every agent with no pinned timezone and no TZ environment variable. "+
+					"Remove default_timezone from the file to undo",
+					"file", settingsPath, "default_timezone", decision.copyZone)
+			}
+		} else {
+			if _, err := ops.Update(ctx, "agent_defaults", doc, profileTimezoneRetireUpdatedBy, rev, "managed"); err != nil {
+				return fmt.Errorf("writing agent_defaults.default_timezone: %w", err)
+			}
+			log.Warn("runtime-profile timezone copied into agent_defaults.default_timezone; it now applies to every agent "+
+				"with no pinned timezone and no TZ environment variable. Clear Default timezone in admin server config to undo. "+
+				"agent_defaults is now admin-managed: settings.yaml no longer seeds it on this hub",
+				"default_timezone", decision.copyZone)
 		}
-		log.Warn("runtime-profile timezone copied into agent_defaults.default_timezone; it now applies to every agent "+
-			"with no pinned timezone and no TZ environment variable. Clear Default timezone in admin server config to undo. "+
-			"agent_defaults is now admin-managed: settings.yaml no longer seeds it on this hub",
-			"default_timezone", decision.copyZone)
 	}
 
 	// 2. Then strip the profiles row, keeping its origin. This write is
 	// outside the image_registry persistence rule (ptone/scion#3916): it
-	// keeps the origin and only deletes timezone keys. A seeded row never
-	// reaches it today (the boot sync re-seeds it without timezones first);
-	// if it ever does, write updated_by "seed", or the next boot's origin
-	// backfill adopts the row, file copies included, as managed.
+	// keeps the origin and only deletes timezone keys. If a seeded row
+	// reaches this step, write updated_by "seed" so the next boot's
+	// BackfillOrigin does not adopt the row as managed.
 	if len(rowValues) > 0 {
 		for _, v := range rowValues {
 			if p, ok := profDoc[v.Profile].(map[string]any); ok {
@@ -331,7 +404,11 @@ func retireDBTierProfileTimezones(ctx context.Context, ops *OperationalSettings,
 		if err != nil {
 			return fmt.Errorf("encoding profiles: %w", err)
 		}
-		if _, err := ops.Update(ctx, "profiles", doc, profileTimezoneRetireUpdatedBy, profRow.Revision, profRow.Origin); err != nil {
+		profUpdatedBy := profileTimezoneRetireUpdatedBy
+		if profRow.Origin == "seeded" {
+			profUpdatedBy = "seed"
+		}
+		if _, err := ops.Update(ctx, "profiles", doc, profUpdatedBy, profRow.Revision, profRow.Origin); err != nil {
 			return fmt.Errorf("stripping profiles.*.timezone: %w", err)
 		}
 		for _, v := range rowValues {

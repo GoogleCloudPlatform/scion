@@ -4339,8 +4339,9 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// dispatcher is wired. Non-fatal: a failure leaves the values in place
 	// (nothing reads them) and the next start retries.
 	if err := hub.RetireProfileTimezones(ctx, ops, hub.ProfileTimezoneRetireInput{
-		DBTier: hubSrv.IsPostgres(),
-		File:   tzScan,
+		DBTier:      hubSrv.IsPostgres(),
+		File:        tzScan,
+		SettingsDir: globalDir,
 	}, slog.Default()); err != nil {
 		slog.Error("Retiring runtime-profile timezones failed; will retry at the next start", "error", err)
 	}
