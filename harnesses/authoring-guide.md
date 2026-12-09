@@ -34,7 +34,7 @@ Users install a bundle from a local checkout or straight from GitHub:
 
 ```sh
 scion harness-config install harnesses/codex
-scion harness-config install github.com/GoogleCloudPlatform/scion/tree/main/harnesses/codex
+scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnesses/codex
 ```
 
 Installed bundles live at `~/.scion/harness-configs/<name>/` (global) or

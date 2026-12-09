@@ -24,7 +24,7 @@ section covers the `ready` and `delivery` blocks.
 Or install directly from GitHub (no local checkout needed):
 
 ```sh
-scion harness-config install github.com/GoogleCloudPlatform/scion/tree/main/harnesses/<name>
+scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnesses/<name>
 ```
 
 ## Bundle Layout

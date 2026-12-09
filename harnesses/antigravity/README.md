@@ -16,7 +16,7 @@ scion harness-config install harnesses/antigravity
 Or directly from GitHub:
 
 ```sh
-scion harness-config install github.com/GoogleCloudPlatform/scion/tree/main/harnesses/antigravity
+scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnesses/antigravity
 ```
 
 ## Auth Modes

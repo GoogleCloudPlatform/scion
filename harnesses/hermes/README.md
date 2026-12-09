@@ -14,7 +14,7 @@ scion harness-config install harnesses/hermes
 Or directly from GitHub:
 
 ```sh
-scion harness-config install github.com/GoogleCloudPlatform/scion/tree/main/harnesses/hermes
+scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnesses/hermes
 ```
 
 ## Auth Modes

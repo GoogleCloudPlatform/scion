@@ -17,7 +17,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -39,9 +43,10 @@ import (
 //
 // These tests pin today's behaviour on purpose. Whether a re-imported row
 // keeps receiving bundled updates on a hosted hub depends only on
-// IsBuiltinManaged(row.SourceURL), a prefix check in resource_source.go: the
-// canonical harness URL matches, while a /tree/<ref>/ URL (including a tag
-// pin) and any URL for the default template do not, so those rows stay a
+// IsBuiltinManaged(row.SourceURL) in resource_source.go: both the canonical
+// harness URL and the documented /tree/main/harnesses/<name> URL on
+// GoogleCloudPlatform/scion match, while a pinned /tree/<ref>/ URL (such as a
+// tag pin) and any URL for the default template do not, so those rows stay a
 // frozen, user-managed copy. Workstation hubs sync existing rows from disk and
 // update every case. If IsBuiltinManaged or the bootstrap overwrite policy
 // changes, these tests fail and the user docs (harness-settings.md, the
@@ -69,13 +74,14 @@ type reimportCase struct {
 	builtinManaged bool
 }
 
-// reimportCases are the five cases the docs describe. Only the first one,
-// the canonical unpinned harness URL, is built-in-managed.
+// reimportCases are the five cases the docs describe. The canonical unpinned
+// harness URL and the official /tree/main/harnesses/<name> URL are
+// built-in-managed; pinned refs and template URLs stay user-managed.
 var reimportCases = []reimportCase{
 	{"CanonicalHarnessURL", storage.ResourceKindHarnessConfig, "claude",
 		reimportCanonicalClaudeURL, true},
 	{"HarnessTreeMainURL", storage.ResourceKindHarnessConfig, "claude",
-		"https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
+		"https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", true},
 	{"HarnessTagPinnedURL", storage.ResourceKindHarnessConfig, "claude",
 		"https://github.com/GoogleCloudPlatform/scion/tree/v0.9.0/harnesses/claude", false},
 	{"DefaultTemplateURL", storage.ResourceKindTemplate, "default",
@@ -224,10 +230,12 @@ func hostedBootstrap(t *testing.T, srv *Server) {
 // ledger lists the deleted built-in:
 //
 //	(a) the re-import creates the global row;
-//	(b) IsBuiltinManaged(row.SourceURL) is true only for the canonical URL;
+//	(b) IsBuiltinManaged(row.SourceURL) is true for built-in-managed harness
+//	    URLs (canonical and official /tree/main/harnesses/<name>) and false for
+//	    pinned refs and template URLs;
 //	(c) the next bootstrap keeps the row (same ID);
-//	(d) the next bootstrap updates the row only for the canonical URL; every
-//	    other case stays a frozen, user-managed copy with its source URL.
+//	(d) the next bootstrap updates built-in-managed rows; every other case
+//	    stays a frozen, user-managed copy with its source URL.
 func TestReimportBuiltinFromURL_Hosted(t *testing.T) {
 	for _, tc := range reimportCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -385,6 +393,132 @@ func TestReimportBuiltinFromURL_Workstation(t *testing.T) {
 			assert.Equal(t, row.id, after.id, "(c)")
 			assert.NotEqual(t, "stale", after.contentHash,
 				"(d) workstation bootstrap must update the re-imported row from disk")
+		})
+	}
+}
+
+// TestBootstrapBundledResources_RefreshesProvisionPyOnHubUpgrade verifies that
+// re-running hosted Hub startup bootstrap (simulating a Hub upgrade) refreshes
+// a built-in harness-config's stored provision.py bytes and manifest hash when
+// its sourceUrl is either the canonical URL or the official /tree/main/ form,
+// while leaving pinned tag URLs untouched.
+func TestBootstrapBundledResources_RefreshesProvisionPyOnHubUpgrade(t *testing.T) {
+	const canonicalAntigravityURL = "https://github.com/GoogleCloudPlatform/scion/harnesses/antigravity"
+	staleProvisionPy := []byte("# stale pre-upgrade provision.py\n")
+
+	cases := []struct {
+		name            string
+		sourceURL       string
+		wantRefreshed   bool
+		wantFinalSource string
+	}{
+		{
+			name:            "CanonicalSourceURL",
+			sourceURL:       canonicalAntigravityURL,
+			wantRefreshed:   true,
+			wantFinalSource: canonicalAntigravityURL,
+		},
+		{
+			name:            "TreeMainSourceURL",
+			sourceURL:       "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/antigravity",
+			wantRefreshed:   true,
+			wantFinalSource: canonicalAntigravityURL,
+		},
+		{
+			name:            "PinnedTagSourceURL",
+			sourceURL:       "https://github.com/GoogleCloudPlatform/scion/tree/v0.9.0/harnesses/antigravity",
+			wantRefreshed:   false,
+			wantFinalSource: "https://github.com/GoogleCloudPlatform/scion/tree/v0.9.0/harnesses/antigravity",
+		},
+	}
+
+	readStoredFile := func(t *testing.T, stor *mockStorage, objectPath string) []byte {
+		t.Helper()
+		rc, _, err := stor.Download(context.Background(), objectPath)
+		require.NoError(t, err, "download %s", objectPath)
+		defer func() { _ = rc.Close() }()
+		data, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		return data
+	}
+
+	findProvisionFile := func(t *testing.T, files []store.TemplateFile) store.TemplateFile {
+		t.Helper()
+		for _, f := range files {
+			if f.Path == "provision.py" {
+				return f
+			}
+		}
+		t.Fatalf("provision.py not found in harness-config manifest (%d files)", len(files))
+		return store.TemplateFile{}
+	}
+
+	staleHash := fmt.Sprintf("sha256:%x", sha256.Sum256(staleProvisionPy))
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s := testServer(t)
+			stor := newMockStorage("test-bucket")
+			srv.SetStorage(stor)
+			ctx := context.Background()
+
+			// Initial bootstrap populates the current bundled antigravity config.
+			hostedBootstrap(t, srv)
+
+			hc, err := s.GetHarnessConfigBySlug(ctx, "antigravity", store.HarnessConfigScopeGlobal, "")
+			require.NoError(t, err)
+			require.NotNil(t, hc)
+
+			expectedProvisionFile := findProvisionFile(t, hc.Files)
+			expectedProvisionBytes := readStoredFile(t, stor, srv.harnessConfigObjectPath(hc, expectedProvisionFile))
+			require.NotEmpty(t, expectedProvisionBytes)
+			require.NotEqual(t, staleProvisionPy, expectedProvisionBytes)
+			expectedContentHash := hc.ContentHash
+
+			// Simulate a pre-upgrade Hub row with older provision.py content and the
+			// case's stored sourceUrl.
+			hc.SourceURL = tc.sourceURL
+			require.NoError(t, s.UpdateHarnessConfig(ctx, hc))
+
+			hc.ContentHash = "stale-pre-upgrade-hash"
+			var staleEntry store.TemplateFile
+			for i := range hc.Files {
+				if hc.Files[i].Path == "provision.py" {
+					hc.Files[i].Hash = staleHash
+					hc.Files[i].Size = int64(len(staleProvisionPy))
+					staleEntry = hc.Files[i]
+				}
+			}
+			staleObjPath := srv.harnessConfigObjectPath(hc, staleEntry)
+			_, err = stor.Upload(ctx, staleObjPath, bytes.NewReader(staleProvisionPy), storage.UploadOptions{})
+			require.NoError(t, err)
+			require.Equal(t, staleProvisionPy, readStoredFile(t, stor, staleObjPath))
+			require.NoError(t, setHarnessConfigContentForTest(ctx, s, hc))
+
+			// Simulate Hub upgrade by re-running hosted startup bootstrap.
+			hostedBootstrap(t, srv)
+
+			after, err := s.GetHarnessConfigBySlug(ctx, "antigravity", store.HarnessConfigScopeGlobal, "")
+			require.NoError(t, err)
+			require.NotNil(t, after)
+			assert.Equal(t, hc.ID, after.ID, "bootstrap must update existing row in place")
+			assert.Equal(t, tc.wantFinalSource, after.SourceURL)
+
+			afterProvisionFile := findProvisionFile(t, after.Files)
+			gotProvisionBytes := readStoredFile(t, stor, srv.harnessConfigObjectPath(after, afterProvisionFile))
+			if tc.wantRefreshed {
+				assert.Equal(t, expectedContentHash, after.ContentHash,
+					"hub upgrade bootstrap must refresh contentHash for built-in-managed harness-config")
+				assert.Equal(t, expectedProvisionFile.Hash, afterProvisionFile.Hash,
+					"hub upgrade bootstrap must refresh provision.py manifest hash")
+				assert.Equal(t, expectedProvisionBytes, gotProvisionBytes,
+					"hub upgrade bootstrap must refresh stored provision.py bytes")
+			} else {
+				assert.Equal(t, "stale-pre-upgrade-hash", after.ContentHash,
+					"hub upgrade bootstrap must not overwrite pinned user-managed harness-config")
+				assert.Equal(t, staleHash, afterProvisionFile.Hash)
+				assert.Equal(t, staleProvisionPy, gotProvisionBytes)
+			}
 		})
 	}
 }
