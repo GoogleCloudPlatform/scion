@@ -389,6 +389,7 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotFound      bool
 		gotResolveErr error
 	)
+	validQuery := url.Values{"limit": {"10"}}
 	allocs := testing.AllocsPerRun(100, func() {
 		gotStore = deps.Store()
 		gotStore = nilDeps.Store()
@@ -400,8 +401,8 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotStorage = uninitDeps.Storage()
 		gotCallers = deps.Callers()
 		gotCallers = nilDeps.Callers()
-		gotListOpts = deps.ListOptionsFromQuery(nil)
-		gotListOpts = nilDeps.ListOptionsFromQuery(nil)
+		gotListOpts = deps.ListOptionsFromQuery(validQuery)
+		gotListOpts = nilDeps.ListOptionsFromQuery(validQuery)
 		gotBool = nilDeps.ExperimentEnabled(experiments.Triggers)
 		gotBool = deps.RefuseVisitor(wDiscard, nil)
 		gotBool = deps.RefuseVisitor(wDiscard, devIdent)
