@@ -265,6 +265,7 @@ func TestMaskedServerFields_Golden(t *testing.T) {
 		"server.oauth.device.google.client_secret",
 		"server.oauth.web.github.client_secret",
 		"server.oauth.web.google.client_secret",
+		"server.oidc_login.client_secret",
 		"server.secrets.gcp_credentials",
 	}
 	got := make([]string, 0, len(maskedServerFields))
@@ -290,6 +291,7 @@ func TestMaskedServerFields_EveryFieldHasBlock(t *testing.T) {
 		"server.secrets.gcp_credentials":   "gcp_project_id",
 		"server.github_app.private_key":    "app_id",
 		"server.github_app.webhook_secret": "app_id",
+		"server.oidc_login.client_secret":  "client_id",
 	}
 	for _, f := range maskedServerFields {
 		if f.block == nil {
@@ -370,6 +372,7 @@ func fullServerConfig() *config.V1ServerConfig {
 		Database:  &config.V1DatabaseConfig{},
 		Secrets:   &config.V1SecretsConfig{},
 		GitHubApp: &config.V1GitHubAppConfig{AppID: 42, APIBaseURL: "https://ghe.example.test/api/v3"},
+		OIDCLogin: &config.V1OIDCLoginConfig{ClientID: "oidc-client", IssuerURL: "https://idp.example.test"},
 	}
 }
 
@@ -487,6 +490,7 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 			{"server.broker.broker_token", func(s *config.V1ServerConfig) { s.Broker.Port = 9999 }},
 			{"server.database.url", func(s *config.V1ServerConfig) { s.Database.Driver = "postgres" }},
 			{"server.secrets.gcp_credentials", func(s *config.V1ServerConfig) { s.Secrets.GCPProjectID = "other-project" }},
+			{"server.oidc_login.client_secret", func(s *config.V1ServerConfig) { s.OIDCLogin.ClientID = "other-oidc-client" }},
 		}
 		for _, tc := range cases {
 			t.Run(tc.field, func(t *testing.T) {
@@ -998,6 +1002,8 @@ func fieldSiblingEdit(name string) (string, string) {
 		return "driver", "postgres"
 	case "server.secrets.gcp_credentials":
 		return "gcp_project_id", "other-project"
+	case "server.oidc_login.client_secret":
+		return "client_id", "other-oidc-client"
 	default: // github_app
 		return "installation_url", "https://github.com/apps/other"
 	}
@@ -1156,4 +1162,263 @@ func maskedFieldFromJSON(t *testing.T, server map[string]interface{}, f maskedSe
 		t.Fatalf("%s absent from GET", f.name)
 	}
 	return p
+}
+
+// schemaSensitiveServerPaths walks properties.server in the v1 settings JSON
+// Schema (resolving #/$defs/ references) and returns every dotted path marked
+// with "x-sensitive": true, sorted.
+func schemaSensitiveServerPaths(t *testing.T) []string {
+	t.Helper()
+	raw, err := config.GetSettingsSchemaJSON("1")
+	if err != nil {
+		t.Fatalf("GetSettingsSchemaJSON: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatalf("unmarshal settings schema: %v", err)
+	}
+	defs, _ := root["$defs"].(map[string]any)
+	resolve := func(node map[string]any) map[string]any {
+		seen := map[string]bool{}
+		for node != nil {
+			ref, ok := node["$ref"].(string)
+			if !ok || !strings.HasPrefix(ref, "#/$defs/") || seen[ref] {
+				return node
+			}
+			seen[ref] = true
+			target, _ := defs[strings.TrimPrefix(ref, "#/$defs/")].(map[string]any)
+			if target == nil {
+				return node
+			}
+			merged := make(map[string]any, len(target)+len(node))
+			for k, v := range target {
+				merged[k] = v
+			}
+			for k, v := range node {
+				if k != "$ref" {
+					merged[k] = v
+				}
+			}
+			node = merged
+		}
+		return node
+	}
+
+	var paths []string
+	var walk func(node map[string]any, path string)
+	walk = func(node map[string]any, path string) {
+		node = resolve(node)
+		if node == nil {
+			return
+		}
+		if sensitive, _ := node["x-sensitive"].(bool); sensitive {
+			paths = append(paths, path)
+		}
+		if props, ok := node["properties"].(map[string]any); ok {
+			for k, v := range props {
+				if child, ok := v.(map[string]any); ok {
+					walk(child, path+"."+k)
+				}
+			}
+		}
+		if items, ok := node["items"].(map[string]any); ok {
+			walk(items, path+"[]")
+		}
+		if addl, ok := node["additionalProperties"].(map[string]any); ok {
+			walk(addl, path+".*")
+		}
+	}
+
+	rootProps, _ := root["properties"].(map[string]any)
+	serverSchema, _ := rootProps["server"].(map[string]any)
+	if serverSchema == nil {
+		t.Fatal("settings schema missing properties.server")
+	}
+	walk(serverSchema, "server")
+	sort.Strings(paths)
+	return paths
+}
+
+// TestMaskedServerFields_MatchesSettingsSchema verifies that every server.*
+// setting marked "x-sensitive": true in settings-v1.schema.json is either
+// masked by maskSensitiveFields (via maskedServerFields) or hidden on GET by
+// hideNeverShownServerKeys, and that every entry in maskedServerFields is
+// marked "x-sensitive": true in the schema.
+func TestMaskedServerFields_MatchesSettingsSchema(t *testing.T) {
+	sensitivePaths := schemaSensitiveServerPaths(t)
+	if len(sensitivePaths) == 0 {
+		t.Fatal("expected at least one x-sensitive server.* path in settings schema")
+	}
+
+	maskedSet := make(map[string]bool, len(maskedServerFields))
+	for _, f := range maskedServerFields {
+		maskedSet[f.name] = true
+	}
+	sensitiveSet := make(map[string]bool, len(sensitivePaths))
+	for _, p := range sensitivePaths {
+		sensitiveSet[p] = true
+	}
+
+	for _, path := range sensitivePaths {
+		t.Run("schema/"+path, func(t *testing.T) {
+			sentinel := "SENSITIVE-SENTINEL-" + strings.NewReplacer(".", "-", "_", "-").Replace(path)
+			vs, err := config.DecodeSettingsKey(newEnvKoanf(t, map[string]any{path: sentinel}), path)
+			if err != nil {
+				t.Fatalf("DecodeSettingsKey(%s): %v", path, err)
+			}
+			resp := serverConfigResponseFromSettings(vs)
+			hideNeverShownServerKeys(resp.Server)
+			maskSensitiveFields(&resp)
+
+			body, err := json.Marshal(resp)
+			if err != nil {
+				t.Fatalf("marshal response: %v", err)
+			}
+			if strings.Contains(string(body), sentinel) {
+				t.Fatalf("x-sensitive setting %s was returned unmasked in ServerConfigResponse", path)
+			}
+
+			flat, err := config.FlattenSettingsJSON(resp)
+			if err != nil {
+				t.Fatalf("FlattenSettingsJSON: %v", err)
+			}
+			got, present := flat[path]
+			if maskedSet[path] {
+				if !present || got != maskedValue {
+					t.Errorf("%s is in maskedServerFields: got (%v, present=%v), want (%q, true)", path, got, present, maskedValue)
+				}
+			} else if present {
+				t.Errorf("%s is x-sensitive in schema and not in maskedServerFields, but still appears in GET response as %v", path, got)
+			}
+		})
+	}
+
+	for _, f := range maskedServerFields {
+		if !sensitiveSet[f.name] {
+			t.Errorf("maskedServerFields entry %s is not marked x-sensitive: true in settings-v1.schema.json", f.name)
+		}
+	}
+}
+
+// TestMaskSensitiveFields_Characterization pins the masked output for every
+// masked scalar server field, notification channel params, and telemetry cloud
+// headers, while preserving empty values and non-secret sibling fields.
+func TestMaskSensitiveFields_Characterization(t *testing.T) {
+	srv := storedWithAllSecrets()
+	srv.NotificationChannels[0].Params["channel"] = ""
+	resp := ServerConfigResponse{
+		Server: srv,
+		Telemetry: &opsettings.TelemetrySettings{
+			V1TelemetryConfig: config.V1TelemetryConfig{
+				Cloud: &config.V1TelemetryCloudConfig{
+					Endpoint: "https://otel.example.test",
+					Headers: map[string]string{
+						"Authorization": "Bearer real-otel-token",
+						"X-Empty":       "",
+					},
+				},
+			},
+		},
+	}
+
+	maskSensitiveFields(&resp)
+
+	for _, f := range maskedServerFields {
+		if got := *f.get(resp.Server); got != maskedValue {
+			t.Errorf("%s = %q, want %q", f.name, got, maskedValue)
+		}
+	}
+	if got := resp.Server.NotificationChannels[0].Params["webhook_url"]; got != maskedValue {
+		t.Errorf("notification_channels[0].params.webhook_url = %q, want %q", got, maskedValue)
+	}
+	if got := resp.Server.NotificationChannels[0].Params["channel"]; got != "" {
+		t.Errorf("empty notification_channels[0].params.channel = %q, want empty", got)
+	}
+	if got := resp.Telemetry.Cloud.Headers["Authorization"]; got != maskedValue {
+		t.Errorf("telemetry.cloud.headers.Authorization = %q, want %q", got, maskedValue)
+	}
+	if got := resp.Telemetry.Cloud.Headers["X-Empty"]; got != "" {
+		t.Errorf("empty telemetry.cloud.headers.X-Empty = %q, want empty", got)
+	}
+	// Representative non-secret sibling fields stay unchanged.
+	if resp.Server.OAuth.Web.Google.ClientID != "web-google" {
+		t.Errorf("oauth client_id modified: %q", resp.Server.OAuth.Web.Google.ClientID)
+	}
+	if resp.Server.OIDCLogin.ClientID != "oidc-client" {
+		t.Errorf("oidc_login client_id modified: %q", resp.Server.OIDCLogin.ClientID)
+	}
+	if resp.Server.Database.Driver != "sqlite" {
+		t.Errorf("database driver modified: %q", resp.Server.Database.Driver)
+	}
+	if resp.Telemetry.Cloud.Endpoint != "https://otel.example.test" {
+		t.Errorf("telemetry endpoint modified: %q", resp.Telemetry.Cloud.Endpoint)
+	}
+
+	body, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"real-0", "https://hooks.example.test/real", "Bearer real-otel-token"} {
+		if strings.Contains(string(body), raw) {
+			t.Errorf("masked response still contains raw value %q", raw)
+		}
+	}
+
+	// Empty scalar secrets stay empty rather than turning into maskedValue.
+	emptyResp := ServerConfigResponse{Server: fullServerConfig()}
+	maskSensitiveFields(&emptyResp)
+	for _, f := range maskedServerFields {
+		if got := *f.get(emptyResp.Server); got != "" {
+			t.Errorf("empty %s = %q, want empty", f.name, got)
+		}
+	}
+}
+
+// TestGetServerConfig_MasksOIDCLoginClientSecret verifies that GET
+// /api/v1/admin/server-config masks server.oidc_login.client_secret in both
+// file mode and DB mode.
+func TestGetServerConfig_MasksOIDCLoginClientSecret(t *testing.T) {
+	const rawSecret = "oidc-client-secret-placeholder-value"
+	settingsPath := setTempScionHome(t)
+	fileSettings := "schema_version: \"1\"\nserver:\n  oidc_login:\n    enabled: true\n    issuer_url: https://idp.example.test\n    client_id: oidc-client\n    client_secret: " + rawSecret + "\n"
+	if err := os.WriteFile(settingsPath, []byte(fileSettings), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("file mode", func(t *testing.T) {
+		srv := &Server{}
+		rr := httptest.NewRecorder()
+		srv.handleAdminServerConfig(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET: expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		if strings.Contains(rr.Body.String(), rawSecret) {
+			t.Fatalf("file-mode GET response contains raw oidc_login.client_secret")
+		}
+		server := getServerSection(t, rr.Body.Bytes())
+		oidc, _ := server["oidc_login"].(map[string]any)
+		if got := oidc["client_secret"]; got != maskedValue {
+			t.Errorf("oidc_login.client_secret = %v, want %q", got, maskedValue)
+		}
+		if got := oidc["client_id"]; got != "oidc-client" {
+			t.Errorf("oidc_login.client_id = %v, want oidc-client", got)
+		}
+	})
+
+	t.Run("db mode", func(t *testing.T) {
+		srv, _, ops := newTestDBServer(t)
+		rr := httptest.NewRecorder()
+		srv.handleGetServerConfigDB(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET: expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		if strings.Contains(rr.Body.String(), rawSecret) {
+			t.Fatalf("db-mode GET response contains raw oidc_login.client_secret")
+		}
+		server := getServerSection(t, rr.Body.Bytes())
+		oidc, _ := server["oidc_login"].(map[string]any)
+		if got := oidc["client_secret"]; got != maskedValue {
+			t.Errorf("oidc_login.client_secret = %v, want %q", got, maskedValue)
+		}
+	})
 }

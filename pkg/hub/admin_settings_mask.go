@@ -160,6 +160,17 @@ var maskedServerFields = []maskedServerField{
 		}
 		return &s.GitHubApp.WebhookSecret
 	}, block: gitHubAppBlock},
+	{name: "server.oidc_login.client_secret", get: func(s *config.V1ServerConfig) *string {
+		if s.OIDCLogin == nil {
+			return nil
+		}
+		return &s.OIDCLogin.ClientSecret
+	}, block: func(s *config.V1ServerConfig) any {
+		if s.OIDCLogin != nil {
+			return s.OIDCLogin
+		}
+		return nil
+	}},
 }
 
 // maskSensitiveFields redacts secrets from the response before sending to the
