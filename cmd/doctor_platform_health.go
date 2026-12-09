@@ -468,7 +468,12 @@ func healthSummaryDispatchLine(s *hubclient.HealthSummary) string {
 }
 
 func healthSummaryReadinessStreaksLine(rs *hubclient.HealthSummaryReadinessStreaks, verbose bool) string {
-	line := fmt.Sprintf("%d agent(s) with repeated not_ready delivery failures", rs.Total)
+	var line string
+	if rs.ScanLimited && rs.Total == 0 {
+		line = "0 visible agent(s) with repeated not_ready delivery failures"
+	} else {
+		line = fmt.Sprintf("%d agent(s) with repeated not_ready delivery failures", rs.Total)
+	}
 	if rs.Threshold > 0 {
 		line += fmt.Sprintf(" (>=%d consecutive)", rs.Threshold)
 	}

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -244,17 +246,19 @@ func TestHandleHealthSummary_ReadinessStreaksFollowAgentListAuthorization(t *tes
 	})
 }
 
-// Raw/arbitrary stored LastReason values (e.g. paths, secrets, newlines) are
-// stripped on read by sanitizeReadyDiag, and LastDetail is never exposed.
+// Raw/arbitrary stored LastReason values (e.g. paths, secrets, newlines, ANSI
+// escapes) are stripped on read by sanitizeReadyDiag, and LastDetail is never exposed.
 func TestHandleHealthSummary_ReadinessStreaksSanitizesReason(t *testing.T) {
 	srv, s := testServer(t)
 	tickHubInstance(t, srv)
 	proj := createReadinessHealthProject(t, s, "san-proj")
-	ag := createReadinessHealthAgent(t, s, proj.ID, "san-agent", string(state.PhaseRunning), "run-san")
+	agPath := createReadinessHealthAgent(t, s, proj.ID, "san-agent", string(state.PhaseRunning), "run-san")
+	agANSI := createReadinessHealthAgent(t, s, proj.ID, "san-ansi-agent", string(state.PhaseRunning), "run-ansi")
 	base := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
 
-	// Simulate an unsanitized reason directly in the store (path + secret + newline).
-	recordReadinessFailures(t, s, ag.ID, "run-san", "/etc/secret/token=sk-12345\ninjected", "raw-pane-secret-999", 3, base)
+	// Simulate unsanitized reasons directly in the store (path + secret + newline, and ANSI CSI).
+	recordReadinessFailures(t, s, agPath.ID, "run-san", "/etc/secret/token=sk-12345\ninjected", "raw-pane-secret-999", 3, base)
+	recordReadinessFailures(t, s, agANSI.ID, "run-ansi", "\x1b[31mpane_unmatched\x1b[0m\u009b31m", "raw-ansi-pane-secret", 3, base.Add(time.Minute))
 
 	rr := doRequest(t, srv, http.MethodGet, "/api/v1/admin/health/summary", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -263,12 +267,18 @@ func TestHandleHealthSummary_ReadinessStreaksSanitizesReason(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
 
 	require.NotNil(t, resp.ReadinessStreaks)
-	require.Len(t, resp.ReadinessStreaks.Items, 1)
-	assert.Empty(t, resp.ReadinessStreaks.Items[0].LastReason)
-	assert.Empty(t, resp.ReadinessStreaks.Items[0].LastReasonHint)
+	require.Len(t, resp.ReadinessStreaks.Items, 2)
+	for _, it := range resp.ReadinessStreaks.Items {
+		assert.Empty(t, it.LastReason)
+		assert.Empty(t, it.LastReasonHint)
+	}
 	assert.NotContains(t, body, "/etc/secret")
 	assert.NotContains(t, body, "sk-12345")
 	assert.NotContains(t, body, "raw-pane-secret-999")
+	assert.NotContains(t, body, "raw-ansi-pane-secret")
+	assert.NotContains(t, body, "\x1b")
+	assert.NotContains(t, body, "\\u001b")
+	assert.NotContains(t, body, "\u009b")
 }
 
 // A failed readiness streak store read fails soft: HTTP 200, null section,
@@ -354,4 +364,76 @@ func TestHandleHealthSummary_ReadinessStreaksBoundedScanAndBatchedLookup(t *test
 		Subject:  HealthAttentionSubject{Type: HealthSubjectAgents},
 		Message:  "At least 1 more agent has repeated not_ready delivery failures",
 	})
+}
+
+type stubAgentTypeIdentity struct {
+	id string
+}
+
+func (s stubAgentTypeIdentity) ID() string   { return s.id }
+func (s stubAgentTypeIdentity) Type() string { return "agent" }
+
+// healthSummaryReadinessStreaks must fail closed without reading streaks when
+// the caller has no identity or is any kind of agent caller (including an
+// AgentIdentity holding ScopeProjectRead).
+func TestHealthSummaryReadinessStreaks_FailsClosedForNilAndAgentCallers(t *testing.T) {
+	var listCalls atomic.Int32
+	srv, s, _, sw := testServerWithStoreFault(t, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: sw,
+			OnListReadinessStreaks: func(ctx context.Context, minConsecutive, limit int) ([]store.ReadinessStreak, error) {
+				listCalls.Add(1)
+				return inner.ListReadinessStreaks(ctx, minConsecutive, limit)
+			},
+		}
+	})
+	sw.Arm()
+
+	proj := createReadinessHealthProject(t, s, "fail-closed-proj")
+	ag := createReadinessHealthAgent(t, s, proj.ID, "stuck-agent", string(state.PhaseRunning), "run-fc")
+	base := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+	recordReadinessFailures(t, s, ag.ID, "run-fc", tmuxdeliver.ReadyReasonPaneUnmatched, "pane-detail", 4, base)
+
+	cases := []struct {
+		name string
+		ctx  context.Context
+	}{
+		{
+			name: "nil identity",
+			ctx:  context.Background(),
+		},
+		{
+			name: "agent identity with ScopeProjectRead",
+			ctx: contextWithIdentity(context.Background(), &agentIdentityWrapper{&AgentTokenClaims{
+				Claims:    jwt.Claims{Subject: ag.ID},
+				ProjectID: proj.ID,
+				Scopes:    []AgentTokenScope{ScopeProjectRead},
+			}}),
+		},
+		{
+			name: "agent identity without ScopeProjectRead",
+			ctx: contextWithIdentity(context.Background(), &agentIdentityWrapper{&AgentTokenClaims{
+				Claims:    jwt.Claims{Subject: ag.ID},
+				ProjectID: proj.ID,
+			}}),
+		},
+		{
+			name: "agent-type identity without AgentIdentity",
+			ctx:  contextWithIdentity(context.Background(), stubAgentTypeIdentity{id: ag.ID}),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			listCalls.Store(0)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/health/summary", nil).WithContext(tc.ctx)
+			sec, err := srv.healthSummaryReadinessStreaks(req)
+			require.NoError(t, err)
+			require.NotNil(t, sec)
+			assert.Equal(t, 0, sec.Total)
+			assert.Empty(t, sec.Items)
+			assert.Equal(t, int32(0), listCalls.Load(), "must fail closed before querying readiness streaks")
+		})
+	}
 }

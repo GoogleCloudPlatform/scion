@@ -559,6 +559,7 @@ func TestHealthAttentionKindMirror(t *testing.T) {
 	assert.Equal(t, hub.HealthAttentionBrokerVersionMismatch, hubclient.HealthAttentionBrokerVersionMismatch)
 	assert.Equal(t, hub.HealthAttentionBrokerVersionUnknown, hubclient.HealthAttentionBrokerVersionUnknown)
 	assert.Equal(t, hub.HealthAttentionIntegrationVersionIncompatible, hubclient.HealthAttentionIntegrationVersionIncompatible)
+	assert.Equal(t, hub.HealthAttentionAgentReadiness, hubclient.HealthAttentionAgentReadiness)
 }
 
 func TestRenderDoctorHealthSummary_IntegrationVersionCompatibility(t *testing.T) {
@@ -1081,4 +1082,50 @@ func TestRenderDoctorHealthSummary_ReadinessStreaks(t *testing.T) {
 	assert.Contains(t, verboseLine.Message, "ops / repo-maintenance: 25 consecutive not_ready")
 	assert.Contains(t, verboseLine.Message, "last reason harness pane did not match ready prompt [pane_unmatched]")
 	assert.Contains(t, verboseLine.Message, "scion look repo-maintenance")
+
+	// ScanLimited with 0 visible items uses "0 visible agent(s)" wording.
+	sScanOnly := degradedSummary()
+	sScanOnly.ReadinessStreaks = &hubclient.HealthSummaryReadinessStreaks{
+		Threshold:   3,
+		Total:       0,
+		Truncated:   true,
+		ScanLimited: true,
+		Items:       []hubclient.HealthReadinessStreak{},
+	}
+	scanLine := findCheck(t, renderDoctorHealthSummary(&sScanOnly, false), "readiness-streaks")
+	assert.Equal(t, "0 visible agent(s) with repeated not_ready delivery failures (>=3 consecutive) (list truncated)", scanLine.Message)
+
+	// Hostile ANSI, C0/C1 control, bidi, and newline inputs from a Hub response
+	// must be sanitized through singleLineHealthSummary before rendering.
+	sHostile := degradedSummary()
+	sHostile.ReadinessStreaks = &hubclient.HealthSummaryReadinessStreaks{
+		Threshold: 3,
+		Total:     1,
+		Items: []hubclient.HealthReadinessStreak{{
+			AgentID:        "a-hostile",
+			AgentName:      "agent\x1b[31m-1\u202e\nfake-check",
+			AgentSlug:      "agent-1",
+			ProjectID:      "p-ops",
+			ProjectSlug:    "ops\u009b31m\x07\rproj",
+			Consecutive:    4,
+			LastReason:     "pane\x1b[0m_unmatched\n",
+			LastReasonHint: "hint\u202e\x07\r\nsecond",
+			LastFailureAt:  &lastAt,
+			Remedy:         "Inspect\x1b[2J\u009b31m\nfake-remedy",
+		}},
+	}
+	for _, verboseMode := range []bool{false, true} {
+		rendered := renderDoctorHealthSummary(&sHostile, verboseMode)
+		line := findCheck(t, rendered, "readiness-streaks")
+		assert.NotContains(t, line.Message, "\x1b")
+		assert.NotContains(t, line.Message, "\u009b")
+		assert.NotContains(t, line.Message, "\x07")
+		assert.NotContains(t, line.Message, "\u202e")
+		assert.NotContains(t, line.Message, "\r")
+		if verboseMode {
+			assert.Equal(t, 1, strings.Count(line.Message, "\n"), "verbose line must contain only the single item separator newline: %q", line.Message)
+		} else {
+			assert.NotContains(t, line.Message, "\n")
+		}
+	}
 }

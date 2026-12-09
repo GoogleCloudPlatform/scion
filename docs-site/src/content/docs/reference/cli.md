@@ -2256,8 +2256,8 @@ available inside agent containers.
   `--section hub,platform`). Defaults to all sections. Selecting `platform` still connects to the
   Hub and reads its health summary even when `hub` is not selected.
 - `--verbose`: Add the per-runtime-broker and per-Hub-instance tables, agent counts by phase,
-  and integration details to the Platform Health section. Text output only: JSON output carries
-  the full summary under `healthSummary` instead.
+  integration details, and per-agent readiness streak details to the Platform Health section. Text
+  output only: JSON output carries the full summary under `healthSummary` instead.
 - `--format json`: Print one JSON object and nothing else on stdout (see below).
 
 **Sections:**
@@ -2291,8 +2291,10 @@ available inside agent containers.
   failed restart attempts; see [Message-Bus Plugin Supervision](/scion/hosted/user/external-channels/#message-bus-plugin-supervision)),
   then one line each for the Hub fleet, runtime brokers, agents, dispatch and integrations
   (`N total: H healthy, D degraded, U unhealthy, K unknown`, plus per-integration lines under
-  `--verbose`), the service account check when it cannot run, and the test identity settings when
-  any is on. Doctor shows the summary as the Hub computed it and does not recompute the status.
+  `--verbose`), a `readiness-streaks` line when active running agents you can read reach `>=3`
+  consecutive `not_ready` delivery failures (with per-agent reason, timestamp, and remedy details
+  under `--verbose`), the service account check when it cannot run, and the test identity settings
+  when any is on. Doctor shows the summary as the Hub computed it and does not recompute the status.
   - Reading the summary needs the `hub.health.read` permission (hub admins). Without it, the
     section shows `requires hub.health.read`, and Hub Health checks runtime brokers and agents
     from the lists you can see instead. That agent check uses the same rule as the dashboard:

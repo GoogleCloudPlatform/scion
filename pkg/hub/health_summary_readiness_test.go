@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
@@ -141,4 +142,35 @@ func TestDeriveHealthSummaryStatus_ReadinessStreaksDoNotDegradeStatus(t *testing
 	require.Len(t, items, 1)
 	assert.Equal(t, HealthAttentionAgentReadiness, items[0].Kind)
 	assert.Equal(t, HealthAttentionWarning, items[0].Severity)
+}
+
+func TestHealthReadinessRemedy_SanitizesTarget(t *testing.T) {
+	hostile := "agent\x1b[31m-1\u009b31m\x07\u202e\nline2\rline3"
+	cases := []struct {
+		name         string
+		slug, agName string
+		id           string
+	}{
+		{name: "hostile slug", slug: hostile, agName: "clean-name", id: "clean-id"},
+		{name: "hostile name fallback", slug: "", agName: hostile, id: "clean-id"},
+		{name: "hostile id fallback", slug: "", agName: "", id: hostile},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := healthReadinessRemedy(tmuxdeliver.ReadyReasonPaneUnmatched, tc.slug, tc.agName, tc.id)
+			assert.Contains(t, got, "scion look ")
+			assert.NotContains(t, got, "\x1b")
+			assert.NotContains(t, got, "\u009b")
+			assert.NotContains(t, got, "\x9b")
+			assert.NotContains(t, got, "\x07")
+			assert.NotContains(t, got, "\u202e")
+			assert.False(t, strings.ContainsAny(got, "\n\r"), "remedy must stay single-line: %q", got)
+		})
+	}
+
+	t.Run("control-only target falls back to generic remedy", func(t *testing.T) {
+		got := healthReadinessRemedy("", "\x1b\x07\u202e\n\r", "", "")
+		assert.Equal(t, "Inspect the agent's pane or restart the agent", got)
+	})
 }

@@ -24,7 +24,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/google/uuid"
 )
 
 // The readiness streaks section of the health summary (ptone/scion#11451):
@@ -118,22 +117,7 @@ func (s *Server) healthSummaryReadinessStreaks(r *http.Request) (*HealthSummaryR
 	}
 
 	identity := GetIdentityFromContext(ctx)
-	if identity == nil {
-		return out, nil
-	}
-
-	var agentProjectID string
-	if agent := GetAgentIdentityFromContext(ctx); agent != nil {
-		if !agent.HasScope(ScopeProjectRead) {
-			return out, nil
-		}
-		if _, err := uuid.Parse(agent.ProjectID()); err != nil {
-			return out, nil
-		}
-		agentProjectID = agent.ProjectID()
-	} else if identity.Type() == "agent" {
-		// An agent-type identity without its agent context cannot be checked
-		// for project isolation: fail closed.
+	if identity == nil || GetAgentIdentityFromContext(ctx) != nil || identity.Type() == "agent" {
 		return out, nil
 	}
 
@@ -197,7 +181,7 @@ func (s *Server) healthSummaryReadinessStreaks(r *http.Request) (*HealthSummaryR
 	liveAgents := make([]store.Agent, 0, len(filtered))
 	for _, st := range filtered {
 		ag := agentsByID[st.AgentID]
-		if !readinessStreakMatchesLiveAgent(st, ag, agentProjectID) {
+		if !readinessStreakMatchesLiveAgent(st, ag) {
 			continue
 		}
 		live = append(live, candidate{streak: st, agent: *ag})
@@ -271,9 +255,8 @@ func (s *Server) healthSummaryReadinessStreaks(r *http.Request) (*HealthSummaryR
 }
 
 // readinessStreakMatchesLiveAgent reports whether st belongs to an existing,
-// non-deleted, currently running agent on its active RunID (and within
-// agentProjectID when an agent caller is scoped to a project).
-func readinessStreakMatchesLiveAgent(st store.ReadinessStreak, ag *store.Agent, agentProjectID string) bool {
+// non-deleted, currently running agent on its active RunID.
+func readinessStreakMatchesLiveAgent(st store.ReadinessStreak, ag *store.Agent) bool {
 	if ag == nil || !ag.DeletedAt.IsZero() {
 		return false
 	}
@@ -283,9 +266,6 @@ func readinessStreakMatchesLiveAgent(st store.ReadinessStreak, ag *store.Agent, 
 	// Reset on restart is lazy inside RecordNotReady (W6); drop rows from a
 	// prior run so a restarted agent does not show a stale attention item.
 	if ag.RunID != "" && st.RunID != ag.RunID {
-		return false
-	}
-	if agentProjectID != "" && ag.ProjectID != agentProjectID {
 		return false
 	}
 	return true
