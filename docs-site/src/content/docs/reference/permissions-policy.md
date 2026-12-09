@@ -159,7 +159,7 @@ The `scion server recover-authz` command allows a platform operator to bypass th
 * **Direct Database Connection**: The command bypasses the active HTTP authorization checks by communicating directly with the database.
 * **Exclusive Maintenance Lock**: It acquires an exclusive lock and will fail to execute if an active Scion Hub server or another recovery process is running.
 * **Nuclear Warning**: Disabling all constraints requires passing a specific confirmation phrase.
-* **Audit Trail**: Every recovery action records a permanent mutation audit log entry.
+* **Audit Trail**: After disabling each constraint, the command makes a best-effort write of an `offline_recovery.disable_constraint` record to the `mutation_audits` database table (subject to [`server.hub.audit_retention_days`](/scion/reference/server-config/#hub-settings-serverhub), not the per-boundary `access_constraint_history` timeline). The audit write runs outside the disable operation; if it fails, the command prints a warning and still succeeds with the constraint disabled.
 * **Grants Prevention**: The command **never** creates users, roles, or RoleBindings. It only removes restrictive boundaries so that pre-existing positive grants can function.
 
 #### Usage Examples
