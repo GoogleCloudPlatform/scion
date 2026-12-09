@@ -87,7 +87,6 @@ var SelfOperationPermissionIDs = []string{
 // of the self-operation set, which applies to every bounded ceiling and only
 // to the bearer itself.
 var NonSelfOperationPermissionIDs = []string{
-	"project.secret_read",
 	"secret.use",
 	"agent.identity_token",
 }
