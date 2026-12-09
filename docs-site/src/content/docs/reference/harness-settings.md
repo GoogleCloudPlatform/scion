@@ -284,11 +284,12 @@ The URL fetches the repository's main branch. A config re-imported this way coun
 built-in again: at its next start the Hub brings it to the version bundled in the Hub binary,
 and later upgrades keep updating it.
 
-Use exactly that URL form. On a **hosted** Hub, a copy from any other URL for the same config,
-such as a `/tree/<ref>/` URL
-(`https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude`), or from a local path,
-is usable but **user-managed**, so it never receives the content bundled with later releases.
-This applies whether you import or install it.
+Use that canonical URL form. On a **hosted** Hub, the official `main`-branch form
+(`https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/<name>`) is also recognised as
+built-in-managed and updated on upgrade, whereas a copy from any pinned `/tree/<ref>/` URL (such as
+`https://github.com/GoogleCloudPlatform/scion/tree/v0.9.0/harnesses/claude`), a fork, another
+branch, or a local path is usable but **user-managed**, so it never receives the content bundled
+with later releases. This applies whether you import or install it.
 
 To turn such a copy back into an updating built-in, re-import the canonical URL over it, either
 through the web UI or API import above, with

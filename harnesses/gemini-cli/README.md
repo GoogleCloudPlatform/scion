@@ -14,7 +14,7 @@ scion harness-config install harnesses/gemini-cli
 Or directly from GitHub:
 
 ```sh
-scion harness-config install github.com/GoogleCloudPlatform/scion/tree/main/harnesses/gemini-cli
+scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnesses/gemini-cli
 ```
 
 ## Auth Modes

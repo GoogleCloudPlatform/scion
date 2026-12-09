@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,13 +80,63 @@ type BootstrapResult struct {
 }
 
 // IsBuiltinManaged returns true if sourceURL identifies a resource managed by
-// the built-in bundled catalog.  It recognises both the current https:// prefix
-// and the legacy git+https:// prefix for backward compatibility with existing
-// hub databases.
+// the built-in bundled catalog. It recognises the internal builtin://scion/
+// prefix, the canonical GitHub harnesses URL, the legacy git+https:// prefix,
+// and the documented /tree/main/harnesses/<name> form for the official
+// GoogleCloudPlatform/scion repository.
 func IsBuiltinManaged(sourceURL string) bool {
-	return strings.HasPrefix(sourceURL, "builtin://scion/") ||
-		strings.HasPrefix(sourceURL, "https://github.com/GoogleCloudPlatform/scion/harnesses/") ||
-		strings.HasPrefix(sourceURL, "git+https://github.com/GoogleCloudPlatform/scion/harnesses/")
+	if strings.HasPrefix(sourceURL, "builtin://scion/") {
+		return true
+	}
+
+	raw := sourceURL
+	if strings.HasPrefix(raw, "git+https://") {
+		raw = strings.TrimPrefix(raw, "git+")
+	}
+	if !strings.HasPrefix(raw, "https://") {
+		return false
+	}
+	if strings.ContainsAny(raw, " \t\r\n?#\\%") {
+		return false
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "https" || u.Opaque != "" || u.User != nil || !strings.EqualFold(u.Host, "github.com") {
+		return false
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.RawPath != "" {
+		return false
+	}
+	if !strings.HasPrefix(u.Path, "/") || strings.Contains(u.Path, "//") {
+		return false
+	}
+
+	p := strings.TrimSuffix(u.Path, "/")
+	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+
+	var harnessName string
+	switch len(parts) {
+	case 4:
+		// /GoogleCloudPlatform/scion/harnesses/<name>
+		if parts[0] != "GoogleCloudPlatform" || parts[1] != "scion" || parts[2] != "harnesses" {
+			return false
+		}
+		harnessName = parts[3]
+	case 6:
+		// /GoogleCloudPlatform/scion/tree/main/harnesses/<name>
+		if parts[0] != "GoogleCloudPlatform" || parts[1] != "scion" ||
+			parts[2] != "tree" || parts[3] != "main" || parts[4] != "harnesses" {
+			return false
+		}
+		harnessName = parts[5]
+	default:
+		return false
+	}
+
+	return harnessName != "" && harnessName != "." && harnessName != ".."
 }
 
 // FSResourceSource implements ResourceSource for a bundled BundledResource.

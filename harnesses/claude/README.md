@@ -14,7 +14,7 @@ scion harness-config install harnesses/claude
 Or directly from GitHub:
 
 ```sh
-scion harness-config install github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude
+scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnesses/claude
 ```
 
 ## Auth Modes

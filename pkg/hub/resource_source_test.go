@@ -86,20 +86,92 @@ func TestFSResourceSource_Metadata(t *testing.T) {
 
 func TestIsBuiltinManaged(t *testing.T) {
 	tests := []struct {
+		name      string
 		sourceURL string
 		want      bool
 	}{
-		{"builtin://scion/dev/template/default", true},
-		{"builtin://scion/v1.0.0/harness-config/claude", true},
-		{"https://github.com/GoogleCloudPlatform/scion/harnesses/claude", true},
-		{"git+https://github.com/GoogleCloudPlatform/scion/harnesses/claude", true},
-		{"https://github.com/example/templates", false},
-		{"", false},
+		// Accepted: internal builtin:// prefix
+		{"builtin template", "builtin://scion/dev/template/default", true},
+		{"builtin harness-config", "builtin://scion/v1.0.0/harness-config/claude", true},
+
+		// Accepted: canonical official GitHub harnesses URL
+		{"canonical claude", "https://github.com/GoogleCloudPlatform/scion/harnesses/claude", true},
+		{"canonical antigravity", "https://github.com/GoogleCloudPlatform/scion/harnesses/antigravity", true},
+		{"canonical trailing slash", "https://github.com/GoogleCloudPlatform/scion/harnesses/claude/", true},
+		{"canonical mixed-case host", "https://GitHub.com/GoogleCloudPlatform/scion/harnesses/claude", true},
+		{"legacy git+https canonical", "git+https://github.com/GoogleCloudPlatform/scion/harnesses/claude", true},
+
+		// Accepted: documented /tree/main/harnesses/<name> on official repo
+		{"tree/main claude", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", true},
+		{"tree/main antigravity", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/antigravity", true},
+		{"tree/main trailing slash", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude/", true},
+		{"legacy git+https tree/main", "git+https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", true},
+
+		// Rejected: empty / unrelated / missing scheme / insecure scheme
+		{"empty", "", false},
+		{"other repo", "https://github.com/example/templates", false},
+		{"missing scheme", "github.com/GoogleCloudPlatform/scion/harnesses/claude", false},
+		{"missing scheme tree/main", "github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
+		{"http scheme", "http://github.com/GoogleCloudPlatform/scion/harnesses/claude", false},
+		{"http tree/main", "http://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
+		{"git+http scheme", "git+http://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
+		{"double git+ prefix", "git+git+https://github.com/GoogleCloudPlatform/scion/harnesses/claude", false},
+
+		// Rejected: forks, other repos, wrong owner/repo casing, .git suffix
+		{"fork repo", "https://github.com/ptone/scion/harnesses/claude", false},
+		{"fork tree/main", "https://github.com/ptone/scion/tree/main/harnesses/claude", false},
+		{"different repo under org", "https://github.com/GoogleCloudPlatform/scion-fork/tree/main/harnesses/claude", false},
+		{"scion.git repo", "https://github.com/GoogleCloudPlatform/scion.git/tree/main/harnesses/claude", false},
+		{"wrong owner casing", "https://github.com/googlecloudplatform/scion/tree/main/harnesses/claude", false},
+		{"wrong repo casing", "https://github.com/GoogleCloudPlatform/Scion/tree/main/harnesses/claude", false},
+
+		// Rejected: other branches, tags, commit SHAs, non-tree paths
+		{"tag ref", "https://github.com/GoogleCloudPlatform/scion/tree/v0.9.0/harnesses/claude", false},
+		{"other branch", "https://github.com/GoogleCloudPlatform/scion/tree/develop/harnesses/claude", false},
+		{"branch prefix main-dev", "https://github.com/GoogleCloudPlatform/scion/tree/main-dev/harnesses/claude", false},
+		{"uppercase branch MAIN", "https://github.com/GoogleCloudPlatform/scion/tree/MAIN/harnesses/claude", false},
+		{"commit sha ref", "https://github.com/GoogleCloudPlatform/scion/tree/0123456789abcdef0123456789abcdef01234567/harnesses/claude", false},
+		{"blob instead of tree", "https://github.com/GoogleCloudPlatform/scion/blob/main/harnesses/claude", false},
+
+		// Rejected: non-harnesses paths, missing name, extra subpaths
+		{"template canonical", "https://github.com/GoogleCloudPlatform/scion/resources/templates/default", false},
+		{"template tree/main", "https://github.com/GoogleCloudPlatform/scion/tree/main/resources/templates/default", false},
+		{"missing harness name canonical", "https://github.com/GoogleCloudPlatform/scion/harnesses/", false},
+		{"missing harness name tree/main", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/", false},
+		{"extra subpath canonical", "https://github.com/GoogleCloudPlatform/scion/harnesses/claude/sub", false},
+		{"extra subpath tree/main", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude/sub", false},
+
+		// Rejected: traversal, double slashes, percent-encoding, backslashes
+		{"dotdot harness name", "https://github.com/GoogleCloudPlatform/scion/harnesses/..", false},
+		{"dot harness name", "https://github.com/GoogleCloudPlatform/scion/harnesses/.", false},
+		{"dotdot tree/main", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/..", false},
+		{"dot tree/main", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/.", false},
+		{"traversal after harness", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude/../../other", false},
+		{"traversal into main", "https://github.com/GoogleCloudPlatform/scion/tree/other/../main/harnesses/claude", false},
+		{"percent-encoded dotdot", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/%2e%2e", false},
+		{"percent-encoded slash", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude%2fextra", false},
+		{"double slash", "https://github.com/GoogleCloudPlatform/scion/tree/main//harnesses/claude", false},
+		{"trailing double slash", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude//", false},
+		{"backslash", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses\\claude", false},
+
+		// Rejected: query, fragment, userinfo, port, spoofed host, whitespace
+		{"query param", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude?ref=evil", false},
+		{"bare query", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude?", false},
+		{"fragment", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude#frag", false},
+		{"bare fragment", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude#", false},
+		{"userinfo", "https://user@github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
+		{"explicit port", "https://github.com:443/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
+		{"subdomain host", "https://evil.github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
+		{"suffix host", "https://github.com.evil.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
+		{"trailing space", "https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude ", false},
+		{"leading space", " https://github.com/GoogleCloudPlatform/scion/tree/main/harnesses/claude", false},
 	}
 	for _, tt := range tests {
-		if got := IsBuiltinManaged(tt.sourceURL); got != tt.want {
-			t.Errorf("IsBuiltinManaged(%q) = %v, want %v", tt.sourceURL, got, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsBuiltinManaged(tt.sourceURL); got != tt.want {
+				t.Errorf("IsBuiltinManaged(%q) = %v, want %v", tt.sourceURL, got, tt.want)
+			}
+		})
 	}
 }
 

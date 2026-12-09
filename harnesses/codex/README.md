@@ -14,7 +14,7 @@ scion harness-config install harnesses/codex
 Or directly from GitHub:
 
 ```sh
-scion harness-config install github.com/GoogleCloudPlatform/scion/tree/main/harnesses/codex
+scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnesses/codex
 ```
 
 ## Auth Modes
