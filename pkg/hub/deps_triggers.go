@@ -17,11 +17,14 @@ package hub
 import (
 	"context"
 	"net/http"
+	"net/url"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -39,6 +42,8 @@ type triggerDeps struct {
 var (
 	_ triggerServiceDeps = triggerDeps{}
 	_ triggerAuthz       = (*AuthzService)(nil)
+	_ TriggerRevealer    = (*execRevealer)(nil)
+	_ TriggerRevealer    = noOpTriggerRevealer{}
 )
 
 func (d triggerDeps) Store() store.Store {
@@ -57,6 +62,24 @@ func (d triggerDeps) Authz() triggerAuthz {
 
 func (d triggerDeps) Callers() hubdeps.Callers {
 	return baseDeps{}
+}
+
+func (d triggerDeps) Storage() storage.Storage {
+	if d.s == nil {
+		return nil
+	}
+	return d.s.GetStorage()
+}
+
+func (d triggerDeps) ExperimentEnabled(name string) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.experimentEnabled(name)
+}
+
+func (d triggerDeps) ListOptionsFromQuery(query url.Values) store.ListOptions {
+	return listOptionsFromQuery(query)
 }
 
 func (d triggerDeps) RefuseVisitor(w http.ResponseWriter, identity principal.Identity) bool {
@@ -124,6 +147,60 @@ func (d triggerDeps) CompileTriggerPreset(ctx context.Context, kind, projectID, 
 	return compiled, nil, true, nil
 }
 
+func (d triggerDeps) AuthorizeTriggerAccess(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeTriggerAccess(w, r, projectID, action)
+}
+
+func (d triggerDeps) TriggerAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, tr *store.Trigger) bool {
+	if d.s == nil {
+		return false
+	}
+	var row *triggerRow
+	if tr != nil {
+		r := triggerRow{attribution: tr.InitiatorAttribution}
+		row = &r
+	}
+	return d.s.triggerAccessDecision(ctx, projectID, action, row).allowed
+}
+
+func (d triggerDeps) AuthorizeTriggerEventAccess(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeTriggerEventAccess(w, r, projectID, action)
+}
+
+func (d triggerDeps) AuthorizeTriggerEventRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, ev *store.TriggerEvent) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeTriggerEventRow(w, r, projectID, action, ev)
+}
+
+func (d triggerDeps) TriggerEventAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, ev *store.TriggerEvent) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.triggerEventAccessDecision(ctx, projectID, action, ev).allowed
+}
+
+func (d triggerDeps) WebhookEndpointAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, ep *store.WebhookEndpoint) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.webhookEndpointAccessDecision(ctx, projectID, action, ep).allowed
+}
+
+func (d triggerDeps) NewTriggerRevealer(ctx context.Context) TriggerRevealer {
+	if d.s == nil || d.s.store == nil {
+		return noOpTriggerRevealer{}
+	}
+	return d.s.newExecRevealer(ctx)
+}
+
 func triggerPresetCompileErrorView(cErr *TriggerPresetCompileError) *TriggerPresetCompileErrorView {
 	if cErr == nil {
 		return nil
@@ -153,4 +230,16 @@ func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Request) {
 	s.triggerSvc().handleCompileTriggerPreset(w, r)
+}
+
+func (s *Server) handleTriggerEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
+	s.triggerSvc().handleTriggerEvents(w, r, projectID, eventPath)
+}
+
+func (s *Server) handleTriggerFires(w http.ResponseWriter, r *http.Request, projectID, firePath string) {
+	s.triggerSvc().handleTriggerFires(w, r, projectID, firePath)
+}
+
+func (s *Server) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
+	return s.triggerSvc().buildTriggerFireResponsesWithFacts(ctx, fires, hydrateChatFacts)
 }

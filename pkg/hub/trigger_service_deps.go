@@ -17,13 +17,17 @@ package hub
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -48,6 +52,49 @@ type triggerAuthz interface {
 	CheckAccess(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action) Decision
 }
 
+// TriggerRevealer is the area-facing contract for per-request exec argv
+// redaction and live dispatch_agent effective role/token presentation.
+// Implemented in package hub by *execRevealer.
+type TriggerRevealer interface {
+	firepayload.Revealer
+	EffectiveDispatchAgentRole(tr store.Trigger, spec TriggerActionSpec) string
+	ResolveEffectiveDispatchGitHubToken(stored, sourceKind string) string
+}
+
+// noOpTriggerRevealer is a zero-alloc fail-closed TriggerRevealer returned
+// when *Server or its store is nil, or when a caller passes a nil revealer.
+// Its exec redaction matches noOpExecRevealer byte-for-byte.
+type noOpTriggerRevealer struct{}
+
+var _ TriggerRevealer = noOpTriggerRevealer{}
+
+func (noOpTriggerRevealer) PayloadFor(eventType, raw string) string {
+	if eventType != firepayload.ScheduledEventTypeExec && !firepayload.PayloadHasExecContent(raw) {
+		return raw
+	}
+	return firepayload.RedactExecPayload(raw)
+}
+
+func (noOpTriggerRevealer) ResolveCreator(string) (string, string) { return "", "" }
+
+func (noOpTriggerRevealer) PreloadCreators([]store.Schedule) {}
+
+func (noOpTriggerRevealer) Reveals(string) bool { return false }
+
+func (noOpTriggerRevealer) EffectiveDispatchAgentRole(_ store.Trigger, spec TriggerActionSpec) string {
+	if spec.NoAuth {
+		return string(agentrole.AgentRoleNone)
+	}
+	return spec.AgentRole
+}
+
+func (noOpTriggerRevealer) ResolveEffectiveDispatchGitHubToken(stored, _ string) string {
+	if stored != "" {
+		return stored
+	}
+	return firepayload.DispatchAgentGitHubTokenUserPreferred
+}
+
 // triggerServiceDeps is the hub-side dependency boundary for triggerService
 // (ptone/scion#11464, R2-3). Methods are added only when a consumer in the
 // trigger handler surface calls them — no speculative methods.
@@ -58,11 +105,21 @@ type triggerServiceDeps interface {
 	Store() store.Store
 	Authz() triggerAuthz
 	Callers() hubdeps.Callers
+	Storage() storage.Storage
+	ExperimentEnabled(name string) bool
+	ListOptionsFromQuery(query url.Values) store.ListOptions
 	RefuseVisitor(w http.ResponseWriter, identity principal.Identity) bool
 	SourceKindPolicyEnabled(ctx context.Context, policy trigger.SourceKindPolicy) bool
 	RegisteredTriggerSourcePresetKinds() []string
 	LookupTriggerPresetCatalog(kind string) source.Presets
 	CompileTriggerPreset(ctx context.Context, kind, projectID, presetID string, fields map[string]any) (compiled any, compileErr *TriggerPresetCompileErrorView, found bool, resolveErr error)
+	AuthorizeTriggerAccess(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action) bool
+	TriggerAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, tr *store.Trigger) bool
+	AuthorizeTriggerEventAccess(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action) bool
+	AuthorizeTriggerEventRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, ev *store.TriggerEvent) bool
+	TriggerEventAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, ev *store.TriggerEvent) bool
+	WebhookEndpointAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, ep *store.WebhookEndpoint) bool
+	NewTriggerRevealer(ctx context.Context) TriggerRevealer
 }
 
 // triggerService holds trigger HTTP and authoring handlers decoupled from
@@ -109,6 +166,12 @@ func (svc triggerService) agentIdentityFromContext(ctx context.Context) principa
 		return agent
 	}
 	return nil
+}
+
+// isAgentCaller reports whether the authenticated identity in ctx is an agent.
+func (svc triggerService) isAgentCaller(ctx context.Context) bool {
+	id := svc.identityFromContext(ctx)
+	return id != nil && id.Type() == "agent"
 }
 
 // checkAgentReadScope enforces that agent callers hold ScopeProjectRead.

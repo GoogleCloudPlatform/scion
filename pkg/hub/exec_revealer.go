@@ -330,3 +330,13 @@ func (rev *execRevealer) effectiveDispatchAgentRole(tr store.Trigger, spec Trigg
 	}
 	return string(eff)
 }
+
+// EffectiveDispatchAgentRole implements TriggerRevealer.
+func (rev *execRevealer) EffectiveDispatchAgentRole(tr store.Trigger, spec TriggerActionSpec) string {
+	return rev.effectiveDispatchAgentRole(tr, spec)
+}
+
+// ResolveEffectiveDispatchGitHubToken implements TriggerRevealer.
+func (rev *execRevealer) ResolveEffectiveDispatchGitHubToken(stored, sourceKind string) string {
+	return resolveEffectiveDispatchGitHubToken(stored, sourceKind)
+}
