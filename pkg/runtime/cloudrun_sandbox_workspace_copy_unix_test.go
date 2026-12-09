@@ -33,20 +33,24 @@ func TestCopyDirContents_PreservesRegularPermissions(t *testing.T) {
 	dst := t.TempDir()
 
 	cases := []struct {
-		name string
-		mode fs.FileMode
+		name     string
+		srcMode  fs.FileMode
+		wantMode fs.FileMode
 	}{
-		{name: "private.txt", mode: 0o600},
-		{name: "script.sh", mode: 0o755},
-		{name: "readme.md", mode: 0o644},
+		{name: "private.txt", srcMode: 0o600, wantMode: 0o600},
+		{name: "script.sh", srcMode: 0o755, wantMode: 0o755},
+		{name: "readme.md", srcMode: 0o644, wantMode: 0o644},
+		{name: "world-writable.txt", srcMode: 0o666, wantMode: 0o644},
+		{name: "world-exec.sh", srcMode: 0o777, wantMode: 0o755},
+		{name: "group-writable.txt", srcMode: 0o664, wantMode: 0o644},
 	}
 
 	for _, tc := range cases {
 		p := filepath.Join(src, tc.name)
-		if err := os.WriteFile(p, []byte(tc.name), tc.mode); err != nil {
+		if err := os.WriteFile(p, []byte(tc.name), tc.srcMode); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(p, tc.mode); err != nil {
+		if err := os.Chmod(p, tc.srcMode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -60,8 +64,11 @@ func TestCopyDirContents_PreservesRegularPermissions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lstat %s: %v", tc.name, err)
 		}
-		if got := info.Mode().Perm(); got != tc.mode {
-			t.Errorf("%s mode = %04o, want %04o", tc.name, got, tc.mode)
+		if got := info.Mode().Perm(); got != tc.wantMode {
+			t.Errorf("%s mode = %04o, want %04o", tc.name, got, tc.wantMode)
+		}
+		if info.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0 {
+			t.Errorf("%s has unexpected special mode bits: %v", tc.name, info.Mode())
 		}
 	}
 }

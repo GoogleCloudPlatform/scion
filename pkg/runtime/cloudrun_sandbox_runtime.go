@@ -24,7 +24,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -1167,17 +1166,21 @@ func prepareScionLayout(ctx context.Context, rootDir, slug string, cfg RunConfig
 
 	// Create agent home and workspace directories through pinned no-follow
 	// handles rooted at rootDir so pre-existing symlinks under rootDir are
-	// never followed.
+	// never followed. Use raw slash concatenation rather than path.Join so
+	// scionfs validates every component without prior lexical cleaning.
 	if err := os.MkdirAll(rootDir, 0755); err != nil {
 		return p, fmt.Errorf("mkdir %s: %w", rootDir, err)
 	}
-	homeDirHandle, err := scionfs.OpenCreate(rootDir, path.Join("agents", slug, "home"), 0755, scionfs.Options{})
+	homeDirHandle, err := scionfs.OpenCreate(rootDir, "agents/"+slug+"/home", 0755, scionfs.Options{})
 	if err != nil {
 		return p, fmt.Errorf("mkdir %s: %w", p.agentHome, err)
 	}
 	_ = homeDirHandle.Close()
 
-	wsDirHandle, err := scionfs.OpenCreate(rootDir, path.Join("agents", slug, "workspace"), 0755, scionfs.Options{})
+	wsDirHandle, err := scionfs.OpenCreate(rootDir, "agents/"+slug+"/workspace", 0755, scionfs.Options{
+		Policy:       scionfs.PolicyProjectReadOnly,
+		ExplicitMode: true,
+	})
 	if err != nil {
 		return p, fmt.Errorf("mkdir %s: %w", p.workspace, err)
 	}
@@ -1238,8 +1241,8 @@ func prepareScionLayout(ctx context.Context, rootDir, slug string, cfg RunConfig
 			return p, err
 		}
 		if resolvedWorkspace != p.workspace && resolvedWorkspace != rootDir && !strings.HasPrefix(resolvedWorkspace, rootDir+string(filepath.Separator)) {
-			if copyErr := copyDirContents(resolvedWorkspace, p.workspace); copyErr != nil {
-				if errors.Is(copyErr, fs.ErrNotExist) {
+			if copyErr := copyDirContentsToDir(resolvedWorkspace, wsDirHandle, sandboxWorkspaceCopyMaxFileBytes, sandboxWorkspaceCopyMaxTotalBytes); copyErr != nil {
+				if errors.Is(copyErr, errSourceWorkspaceNotExist) {
 					// Non-fatal when the source workspace directory does not exist yet.
 					runtimeLog().Debug("workspace content not copied to /scion",
 						"workspace", resolvedWorkspace, "scionWorkspace", p.workspace, "error", copyErr)
@@ -1252,7 +1255,7 @@ func prepareScionLayout(ctx context.Context, rootDir, slug string, cfg RunConfig
 
 	// Create shared dirs under /scion/shared/<name>.
 	for _, sd := range cfg.SharedDirs {
-		sdHandle, sdErr := scionfs.OpenCreate(rootDir, path.Join("shared", sd.Name), 0755, scionfs.Options{})
+		sdHandle, sdErr := scionfs.OpenCreate(rootDir, "shared/"+sd.Name, 0755, scionfs.Options{})
 		if sdErr != nil {
 			runtimeLog().Warn("failed to create shared dir in /scion layout",
 				"name", sd.Name, "error", sdErr)
@@ -1265,7 +1268,7 @@ func prepareScionLayout(ctx context.Context, rootDir, slug string, cfg RunConfig
 		// the .scion-volumes/<name> subdirectory through the pinned
 		// workspace handle without following symlinks.
 		if sd.InWorkspace {
-			if err := wsDirHandle.MkdirAll(path.Join(".scion-volumes", sd.Name), 0755); err != nil {
+			if err := wsDirHandle.MkdirAll(".scion-volumes/"+sd.Name, 0755); err != nil {
 				runtimeLog().Warn("failed to create in-workspace shared dir",
 					"name", sd.Name, "path", filepath.Join(p.workspace, ".scion-volumes", sd.Name), "error", err)
 			}
@@ -1404,6 +1407,8 @@ const (
 	sandboxWorkspaceCopyMaxTotalBytes int64 = 64 << 20
 )
 
+var errSourceWorkspaceNotExist = errors.New("source workspace directory does not exist")
+
 // copyDirContents copies top-level regular files from src to dst through
 // pinned no-follow directory handles, refusing symbolic links, special files,
 // and hard links on both sides and enforcing per-file and total byte limits.
@@ -1412,6 +1417,19 @@ func copyDirContents(src, dst string) error {
 }
 
 func copyDirContentsWithLimits(src, dst string, maxFileBytes, maxTotalBytes int64) error {
+	dstDir, err := scionfs.Open(dst, scionfs.Options{
+		Policy:       scionfs.PolicyProjectReadOnly,
+		ExplicitMode: true,
+	})
+	if err != nil {
+		return fmt.Errorf("open destination workspace %s: %w", dst, err)
+	}
+	defer func() { _ = dstDir.Close() }()
+
+	return copyDirContentsToDir(src, dstDir, maxFileBytes, maxTotalBytes)
+}
+
+func copyDirContentsToDir(src string, dstDir *scionfs.Dir, maxFileBytes, maxTotalBytes int64) error {
 	if maxFileBytes <= 0 {
 		maxFileBytes = sandboxWorkspaceCopyMaxFileBytes
 	}
@@ -1424,18 +1442,12 @@ func copyDirContentsWithLimits(src, dst string, maxFileBytes, maxTotalBytes int6
 		MaxReadBytes: maxFileBytes,
 	})
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("open source workspace %s: %w: %w", src, errSourceWorkspaceNotExist, err)
+		}
 		return fmt.Errorf("open source workspace %s: %w", src, err)
 	}
 	defer func() { _ = srcDir.Close() }()
-
-	dstDir, err := scionfs.Open(dst, scionfs.Options{
-		Policy:       scionfs.PolicyProjectReadOnly,
-		ExplicitMode: true,
-	})
-	if err != nil {
-		return fmt.Errorf("open destination workspace %s: %w", dst, err)
-	}
-	defer func() { _ = dstDir.Close() }()
 
 	entries, err := srcDir.ReadDir(".")
 	if err != nil {
@@ -1497,9 +1509,11 @@ func readWorkspaceCopyFile(srcDir *scionfs.Dir, name string, maxFileBytes, maxTo
 		return nil, 0, fmt.Errorf("%w: total workspace copy exceeds %d bytes", scionfs.ErrTooLarge, maxTotalBytes)
 	}
 
-	perm := info.Mode().Perm()
+	// Strip group- and world-writable bits so ExplicitMode does not bypass
+	// process umask when copying permissive source files.
+	perm := info.Mode().Perm() &^ 0o022
 	if perm == 0 {
-		perm = 0644
+		perm = 0o644
 	}
 	return data, perm, nil
 }

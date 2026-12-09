@@ -427,4 +427,19 @@ func TestPrepareScionLayout_FailsClosedOnWorkspaceCopyRefusal(t *testing.T) {
 			t.Errorf("expected directory not to be created through symlinked .scion-volumes, got statErr = %v", statErr)
 		}
 	})
+
+	t.Run("absent source workspace directory is non-fatal", func(t *testing.T) {
+		rootDir := t.TempDir()
+		absentWorkspace := filepath.Join(t.TempDir(), "not-created-yet")
+
+		paths, err := prepareScionLayout(context.Background(), rootDir, "test-agent", RunConfig{
+			Workspace: absentWorkspace,
+		})
+		if err != nil {
+			t.Fatalf("prepareScionLayout() unexpected error for absent workspace = %v", err)
+		}
+		if _, statErr := os.Stat(paths.workspace); statErr != nil {
+			t.Errorf("expected destination workspace dir to exist: %v", statErr)
+		}
+	})
 }
