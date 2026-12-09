@@ -17,8 +17,12 @@
 package hub
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -133,4 +137,101 @@ func TestAdminServerConfigPut_CloudRunValidation(t *testing.T) {
 			t.Fatalf("stored instances: %+v", got)
 		}
 	})
+}
+
+// TestAdminServerConfigGet_CloudRunCredentialsFileContentsNeverReturned verifies
+// that GET /api/v1/admin/server-config never reads or returns the contents of a
+// flat Cloud Run runtime_target.credentials_file (at most the file path itself).
+func TestAdminServerConfigGet_CloudRunCredentialsFileContentsNeverReturned(t *testing.T) {
+	const (
+		uniqueMarker = "CLOUDRUN-SA-PRIVATE-KEY-SENTINEL-9f4e2a1c"
+		privateKeyID = "key-id-9876543210fedcba"
+		clientEmail  = "cloudrun-deployer-secret@example-project.iam.gserviceaccount.com"
+	)
+
+	credPath := filepath.Join(t.TempDir(), "cloudrun-sa.json")
+	credJSON := fmt.Sprintf(`{
+  "type": "service_account",
+  "project_id": "example-project",
+  "private_key_id": %q,
+  "private_key": "-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n",
+  "client_email": %q,
+  "client_id": "109876543210987654321",
+  "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+  "token_uri": "https://oauth2.googleapis.com/token"
+}`, privateKeyID, uniqueMarker, clientEmail)
+	if err := os.WriteFile(credPath, []byte(credJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	settingsYAML := fmt.Sprintf(`schema_version: "1"
+server:
+  broker:
+    enabled: true
+    broker_id: b-cr-1
+    broker_token: tok-secret
+    instances:
+      - key: cr-a
+        name: cloudrun-a
+        runtime_target:
+          type: cloudrun
+          project_id: example-project
+          region: us-central1
+          service_account: agents@example-project.iam.gserviceaccount.com
+          block_service_account: no-role-block@example-project.iam.gserviceaccount.com
+          subnetwork: agents-subnet
+          credentials_file: %q
+`, credPath)
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) *Server
+	}{
+		{
+			name:  "file mode",
+			setup: func(t *testing.T) *Server { return &Server{} },
+		},
+		{
+			name: "db mode",
+			setup: func(t *testing.T) *Server {
+				srv, _, _ := newSQLiteHubInMode(t, true, nil)
+				return srv
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flatSettingsHome(t, settingsYAML)
+			if got := storedInstances(t); len(got) != 1 || got[0].RuntimeTarget == nil || got[0].RuntimeTarget.CredentialsFile != credPath {
+				t.Fatalf("stored instances not valid: %+v", got)
+			}
+
+			srv := tc.setup(t)
+			rr := httptest.NewRecorder()
+			srv.handleAdminServerConfig(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("GET /api/v1/admin/server-config: want 200, got %d %s", rr.Code, rr.Body.String())
+			}
+
+			body := rr.Body.String()
+			for _, forbidden := range []string{uniqueMarker, privateKeyID, clientEmail, "BEGIN PRIVATE KEY"} {
+				if strings.Contains(body, forbidden) {
+					t.Errorf("response body leaked credential file content %q", forbidden)
+				}
+			}
+
+			var resp ServerConfigResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if resp.Server == nil || resp.Server.Broker == nil || len(resp.Server.Broker.Instances) != 1 ||
+				resp.Server.Broker.Instances[0].Key != "cr-a" ||
+				resp.Server.Broker.Instances[0].RuntimeTarget == nil {
+				t.Fatalf("expected configured flat cloudrun instance in response, got %+v", resp.Server)
+			}
+			gotCred := resp.Server.Broker.Instances[0].RuntimeTarget.CredentialsFile
+			if gotCred != "" && gotCred != credPath {
+				t.Fatalf("runtime_target.credentials_file = %q, want empty or %q", gotCred, credPath)
+			}
+		})
+	}
 }
