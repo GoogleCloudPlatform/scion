@@ -2076,7 +2076,7 @@ func TestPostPreStartOwnershipFixup_ForwardsRequirePrivilegeDrop(t *testing.T) {
 				return 0, 0, nil
 			}
 
-			postPreStartOwnershipFixup(1000, 1001, agentHome, want)
+			postPreStartOwnershipFixup(1000, 1001, agentHome, want, true)
 
 			wantCalls := []call{{workspace, 1000, 1001, want}, {agentHome, 1000, 1001, want}}
 			if !reflect.DeepEqual(calls, wantCalls) {

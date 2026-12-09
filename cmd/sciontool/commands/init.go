@@ -1232,8 +1232,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// created as root. Provisioning runs before privilege drop, so scripts
 	// may write files owned by root:root into the bind-mounted workspace
 	// or the agent home directory. The non-root broker cannot delete
-	// root-owned files later, so we chown them now.
-	runPostPreStartOwnershipFixup(targetUID, targetGID, agentHome, opts.RequirePrivilegeDrop)
+	// root-owned files later, so we chown them now — skipping the walk
+	// when no pre-start hook ran as root on this start.
+	runPostPreStartOwnershipFixup(targetUID, targetGID, agentHome, opts.RequirePrivilegeDrop, lifecycleManager.PreStartRanAsRoot())
 
 	// Resolve the harness working directory now — after runGitCloneWorkspace
 	// and the post-pre-start-hook ownership fixup above have both run, and
@@ -3438,22 +3439,37 @@ var runChownTreeRootOwned = chownTreeRootOwned
 
 // postPreStartOwnershipFixup chowns root-owned files that pre-start hooks
 // (which run before the privilege drop) left in the workspace or agent home.
-func postPreStartOwnershipFixup(targetUID, targetGID int, agentHome string, requirePrivilegeDrop bool) {
+// When preStartRanAsRoot is false, the walk is skipped and logged.
+func postPreStartOwnershipFixup(targetUID, targetGID int, agentHome string, requirePrivilegeDrop, preStartRanAsRoot bool) {
 	if targetUID == 0 || postPreStartGeteuid() != 0 {
+		return
+	}
+	if !preStartRanAsRoot {
+		slog.Info("sciontool init: ownership fixup skipped", "reason", "no_root_pre_start_hook")
 		return
 	}
 	workspacePath := os.Getenv("SCION_WORKSPACE_PATH")
 	if workspacePath == "" {
 		workspacePath = "/workspace"
 	}
+	start := time.Now()
+	var totalWalked, totalChanged int
 	for _, dir := range []string{workspacePath, agentHome} {
 		if dir == "" {
 			continue
 		}
-		if _, _, err := runChownTreeRootOwned(dir, targetUID, targetGID, requirePrivilegeDrop); err != nil {
+		walked, changed, err := runChownTreeRootOwned(dir, targetUID, targetGID, requirePrivilegeDrop)
+		totalWalked += walked
+		totalChanged += changed
+		if err != nil {
 			log.Error("Failed to chown %s after pre-start hooks: %v", dir, err)
 		}
 	}
+	slog.Info("sciontool init: ownership fixup complete",
+		"elapsed_ms", time.Since(start).Milliseconds(),
+		"walked", totalWalked,
+		"changed", totalChanged,
+	)
 }
 
 // runServicesStart is (*services.Manager).Start's call site as a package
