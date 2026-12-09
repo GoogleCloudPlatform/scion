@@ -16,6 +16,7 @@ package hubclient
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -123,4 +124,42 @@ func TestHarnessConfigService_GetAndList_DecodeSourceCommit(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listResp.HarnessConfigs, 1)
 	assert.Equal(t, wantCommit, listResp.HarnessConfigs[0].SourceCommit)
+}
+
+func TestHarnessConfigService_WithHarnessConfigAgentID(t *testing.T) {
+	var gotQueries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQueries = append(gotQueries, r.URL.Path+"?"+r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/harness-configs/hc-1":
+			_ = json.NewEncoder(w).Encode(HarnessConfig{ID: "hc-1", Name: "user-hc"})
+		case "/api/v1/harness-configs/hc-1/download":
+			_ = json.NewEncoder(w).Encode(DownloadResponse{Files: []DownloadURLInfo{{Path: "config.yaml", URL: "https://example.invalid/f"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	require.NoError(t, err)
+
+	ctxWithAgent := WithHarnessConfigAgentID(context.Background(), "agent-uuid-123")
+	_, err = client.HarnessConfigs().Get(ctxWithAgent, "hc-1")
+	require.NoError(t, err)
+	_, err = client.HarnessConfigs().RequestDownloadURLs(ctxWithAgent, "hc-1")
+	require.NoError(t, err)
+	_, err = client.HarnessConfigs().Get(context.Background(), "hc-1")
+	require.NoError(t, err)
+	_, err = client.HarnessConfigs().RequestDownloadURLs(WithHarnessConfigAgentID(context.Background(), ""), "hc-1")
+	require.NoError(t, err)
+
+	want := []string{
+		"/api/v1/harness-configs/hc-1?agentId=agent-uuid-123",
+		"/api/v1/harness-configs/hc-1/download?agentId=agent-uuid-123",
+		"/api/v1/harness-configs/hc-1?",
+		"/api/v1/harness-configs/hc-1/download?",
+	}
+	assert.Equal(t, want, gotQueries)
 }

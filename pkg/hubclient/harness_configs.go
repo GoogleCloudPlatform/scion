@@ -26,6 +26,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
@@ -221,9 +222,33 @@ func (s *harnessConfigService) List(ctx context.Context, opts *ListHarnessConfig
 	}, nil
 }
 
+type harnessConfigAgentIDCtxKey struct{}
+
+// WithHarnessConfigAgentID attaches the Hub agent UUID to ctx so broker
+// harness-config reads (Get and RequestDownloadURLs) include ?agentId=<id> in
+// the signed request for agent-bound user-scoped harness-config authorization
+// (ptone/scion#5775).
+func WithHarnessConfigAgentID(ctx context.Context, agentID string) context.Context {
+	if agentID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, harnessConfigAgentIDCtxKey{}, agentID)
+}
+
+func harnessConfigAgentIDQuerySuffix(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	agentID, _ := ctx.Value(harnessConfigAgentIDCtxKey{}).(string)
+	if agentID == "" {
+		return ""
+	}
+	return "?" + api.AgentIDQueryParam + "=" + url.QueryEscape(agentID)
+}
+
 // Get returns a single harness config by ID.
 func (s *harnessConfigService) Get(ctx context.Context, id string) (*HarnessConfig, error) {
-	resp, err := s.c.get(ctx, "/api/v1/harness-configs/"+url.PathEscape(id), nil)
+	resp, err := s.c.get(ctx, "/api/v1/harness-configs/"+url.PathEscape(id)+harnessConfigAgentIDQuerySuffix(ctx), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +312,7 @@ func (s *harnessConfigService) Finalize(ctx context.Context, id string, manifest
 
 // RequestDownloadURLs requests signed URLs for downloading harness config files.
 func (s *harnessConfigService) RequestDownloadURLs(ctx context.Context, id string) (*DownloadResponse, error) {
-	resp, err := s.c.get(ctx, "/api/v1/harness-configs/"+url.PathEscape(id)+"/download", nil)
+	resp, err := s.c.get(ctx, "/api/v1/harness-configs/"+url.PathEscape(id)+"/download"+harnessConfigAgentIDQuerySuffix(ctx), nil)
 	if err != nil {
 		return nil, err
 	}

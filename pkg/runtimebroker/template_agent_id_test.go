@@ -180,3 +180,98 @@ func TestApplyStartTemplateEnvSource_PassesAgentID(t *testing.T) {
 		t.Fatal("expected TemplateEnvSource to be populated from cache hit")
 	}
 }
+
+func TestHydrateHarnessConfig_CarriesAgentIDQueryParam(t *testing.T) {
+	fileContent := []byte("harness: claude\n")
+	fileHash := transfer.HashBytes(fileContent)
+
+	var mu sync.Mutex
+	var gotAgentIDs []string
+	var serverURL string
+
+	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAgentIDs = append(gotAgentIDs, r.URL.Path+"|"+r.URL.Query().Get(api.AgentIDQueryParam))
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/api/v1/harness-configs/user-hc-1":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.HarnessConfig{
+				ID:          "user-hc-1",
+				Name:        "user-hc",
+				Scope:       "user",
+				Harness:     "claude",
+				ContentHash: fileHash,
+				Files: []hubclient.TemplateFile{
+					{Path: "config.yaml", Size: int64(len(fileContent)), Hash: fileHash, Mode: "0644"},
+				},
+			})
+		case "/api/v1/harness-configs/user-hc-1/download":
+			agentID := r.URL.Query().Get(api.AgentIDQueryParam)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.DownloadResponse{
+				ContentHash: fileHash,
+				Files: []hubclient.DownloadURLInfo{
+					{
+						Path: "config.yaml",
+						URL:  serverURL + "/api/v1/harness-configs/user-hc-1/files/config.yaml?raw=1&agentId=" + agentID,
+						Size: int64(len(fileContent)),
+						Hash: fileHash,
+						Mode: "0644",
+					},
+				},
+			})
+		case "/api/v1/harness-configs/user-hc-1/files/config.yaml":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(fileContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hubSrv.Close()
+	serverURL = hubSrv.URL
+
+	hc, err := hubclient.New(hubSrv.URL)
+	if err != nil {
+		t.Fatalf("hubclient.New: %v", err)
+	}
+	cache, err := templatecache.New(t.TempDir(), 1024*1024)
+	if err != nil {
+		t.Fatalf("templatecache.New: %v", err)
+	}
+	conn := &HubConnection{
+		HubClient:  hc,
+		HCResolver: templatecache.NewHarnessConfigResolver(cache, hc),
+	}
+
+	srv := &Server{}
+	ctx := hubclient.WithHarnessConfigAgentID(context.Background(), "agent-uuid-99")
+	path, err := srv.hydrateHarnessConfig(ctx, &CreateAgentConfig{
+		HarnessConfig:     "user-hc",
+		HarnessConfigID:   "user-hc-1",
+		HarnessConfigHash: fileHash,
+	}, conn)
+	if err != nil {
+		t.Fatalf("hydrateHarnessConfig: %v", err)
+	}
+	if path == "" {
+		t.Fatal("expected non-empty hydrated harness-config path")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		"/api/v1/harness-configs/user-hc-1|agent-uuid-99",
+		"/api/v1/harness-configs/user-hc-1/download|agent-uuid-99",
+		"/api/v1/harness-configs/user-hc-1/files/config.yaml|agent-uuid-99",
+	}
+	if len(gotAgentIDs) != len(want) {
+		t.Fatalf("got requests %v, want %v", gotAgentIDs, want)
+	}
+	for i := range want {
+		if gotAgentIDs[i] != want[i] {
+			t.Errorf("request[%d] = %q, want %q", i, gotAgentIDs[i], want[i])
+		}
+	}
+}

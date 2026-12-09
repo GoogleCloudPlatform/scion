@@ -1351,7 +1351,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 			}
 		}
 	} else if hubConn != nil && in.Config != nil {
-		hcPath, err := s.hydrateHarnessConfig(ctx, in.Config, hubConn)
+		hcPath, err := s.hydrateHarnessConfig(hubclient.WithHarnessConfigAgentID(ctx, in.AgentID), in.Config, hubConn)
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
 			return nil, &startContextError{

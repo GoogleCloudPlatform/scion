@@ -520,6 +520,34 @@ func (s *AuthorizeService) BrokerMayReadCatalogResource(ctx context.Context, bro
 	}
 }
 
+// brokerBoundAgent returns the live, non-halted agent named by agentID if it is
+// assigned to broker (matching RuntimeBrokerID and, when set,
+// PinnedRuntimeBrokerID). Returns nil otherwise.
+func (s *AuthorizeService) brokerBoundAgent(ctx context.Context, broker principal.BrokerIdentity, agentID string) *store.Agent {
+	if principal.IsNilIdentity(broker) {
+		return nil
+	}
+	st := s.store()
+	if st == nil || agentID == "" {
+		return nil
+	}
+	agent, err := st.GetAgent(ctx, agentID)
+	if err != nil || agent == nil {
+		return nil
+	}
+	if !agent.DeletedAt.IsZero() || agent.Phase == string(state.PhaseHalted) {
+		return nil
+	}
+	brokerID := broker.BrokerID()
+	if brokerID == "" || agent.RuntimeBrokerID != brokerID {
+		return nil
+	}
+	if agent.PinnedRuntimeBrokerID != "" && agent.PinnedRuntimeBrokerID != brokerID {
+		return nil
+	}
+	return agent
+}
+
 // BrokerMayReadUserTemplateForAgent reports whether an authenticated runtime
 // broker may read a user-scoped template on behalf of a specific dispatched
 // agent (ptone/scion#5770). The signed request must name a live, non-halted
@@ -527,28 +555,26 @@ func (s *AuthorizeService) BrokerMayReadCatalogResource(ctx context.Context, bro
 // matches template.ID. Never matches by template slug, and never applies to
 // list or directory-listing endpoints.
 func (s *AuthorizeService) BrokerMayReadUserTemplateForAgent(ctx context.Context, broker principal.BrokerIdentity, template *store.Template, agentID string) bool {
-	if principal.IsNilIdentity(broker) || template == nil || template.Scope != store.TemplateScopeUser || template.ID == "" {
+	if template == nil || template.Scope != store.TemplateScopeUser || template.ID == "" {
 		return false
 	}
-	st := s.store()
-	if st == nil || agentID == "" {
+	agent := s.brokerBoundAgent(ctx, broker, agentID)
+	return agent != nil && agent.AppliedConfig != nil && agent.AppliedConfig.TemplateID == template.ID
+}
+
+// BrokerMayReadUserHarnessConfigForAgent reports whether an authenticated
+// runtime broker may read a user-scoped harness config on behalf of a specific
+// dispatched agent (ptone/scion#5775). The signed request must name a live,
+// non-halted agent assigned to this exact broker whose Hub-recorded
+// AppliedConfig.HarnessConfigID matches hc.ID. Never matches by harness-config
+// slug or name, and never applies to list, directory-listing, validate, image,
+// or mutation endpoints.
+func (s *AuthorizeService) BrokerMayReadUserHarnessConfigForAgent(ctx context.Context, broker principal.BrokerIdentity, hc *store.HarnessConfig, agentID string) bool {
+	if hc == nil || hc.Scope != store.HarnessConfigScopeUser || hc.ID == "" {
 		return false
 	}
-	agent, err := st.GetAgent(ctx, agentID)
-	if err != nil || agent == nil {
-		return false
-	}
-	if !agent.DeletedAt.IsZero() || agent.Phase == string(state.PhaseHalted) {
-		return false
-	}
-	brokerID := broker.BrokerID()
-	if brokerID == "" || agent.RuntimeBrokerID != brokerID {
-		return false
-	}
-	if agent.PinnedRuntimeBrokerID != "" && agent.PinnedRuntimeBrokerID != brokerID {
-		return false
-	}
-	return agent.AppliedConfig != nil && agent.AppliedConfig.TemplateID == template.ID
+	agent := s.brokerBoundAgent(ctx, broker, agentID)
+	return agent != nil && agent.AppliedConfig != nil && agent.AppliedConfig.HarnessConfigID == hc.ID
 }
 
 // AgentCreateDenyMessage is the client message for a denied agent creation.

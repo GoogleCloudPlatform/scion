@@ -468,7 +468,7 @@ func (s *Server) handleHarnessConfigByID(w http.ResponseWriter, r *http.Request)
 	// SECURITY-GATE: CheckAccess — authorize this specific harness config
 	// before any arm runs. The gate is above the switch so that no arm,
 	// including one added later, is reachable without it.
-	if !s.authorizeHarnessConfigRoute(w, r, hc, harnessConfigRouteAction(action, r.Method)) {
+	if !s.authorizeHarnessConfigRoute(w, r, hc, harnessConfigRouteAction(action, r.Method), harnessConfigAllowsAgentBoundBrokerRead(action, r.Method)) {
 		return
 	}
 	if harnessConfigProfileWrite(hc, action, r.Method) && !requireProfileWriter(w, r) {
@@ -558,6 +558,22 @@ func harnessConfigProfileWrite(hc *store.HarnessConfig, action, method string) b
 	return false
 }
 
+// harnessConfigAllowsAgentBoundBrokerRead reports whether a request on
+// /api/v1/harness-configs/{id}[/action] is one of the per-ID read surfaces a
+// runtime broker uses to hydrate a user-scoped harness config on behalf of a
+// bound agent: metadata GET, download URL generation, and single-file read.
+// Directory listing (/files and /files/), validate, image actions, and
+// write/delete/clone/reimport routes are never eligible.
+func harnessConfigAllowsAgentBoundBrokerRead(action, method string) bool {
+	if method != http.MethodGet {
+		return false
+	}
+	if action == "" || action == "download" {
+		return true
+	}
+	return strings.HasPrefix(action, "files/") && len(action) > len("files/")
+}
+
 // authorizeHarnessConfigRoute applies the dispatcher gate. Runtime brokers
 // read harness configs during agent creation over HMAC auth; they are not
 // user principals, so the authorization kernel cannot evaluate them. They are
@@ -565,6 +581,13 @@ func harnessConfigProfileWrite(hc *store.HarnessConfig, action, method string) b
 // scoped by brokerMayReadCatalogResource to the projects the broker serves
 // plus the hub-wide catalog, not every project's or user's private harness
 // config.
+//
+// When allowAgentBound is true (per-ID get, download, and single-file read,
+// but not directory listing, validate, image actions, or mutation routes), a
+// broker whose signed request carries ?agentId= naming a live, non-halted
+// agent assigned to that broker with AppliedConfig.HarnessConfigID matching
+// this user-scoped harness config is also admitted
+// (brokerMayReadUserHarnessConfigForAgent, ptone/scion#5775).
 //
 // A read denial reads as 404 (ptone/scion#1916), matching the skill fix: a
 // harness config a caller may not read (get, download, validate, files,
@@ -576,10 +599,13 @@ func harnessConfigProfileWrite(hc *store.HarnessConfig, action, method string) b
 // ahead of the ordinary authorizeRead/CheckAccess call — see the matching
 // comment on authorizeTemplateReadRoute (template_handlers.go) for why this
 // lives here rather than in the shared authorization kernel.
-func (s *Server) authorizeHarnessConfigRoute(w http.ResponseWriter, r *http.Request, hc *store.HarnessConfig, action Action) bool {
+func (s *Server) authorizeHarnessConfigRoute(w http.ResponseWriter, r *http.Request, hc *store.HarnessConfig, action Action, allowAgentBound bool) bool {
 	if action == ActionRead {
 		if broker := GetBrokerIdentityFromContext(r.Context()); broker != nil {
 			if s.brokerMayReadCatalogResource(r.Context(), broker, hc.Scope, hc.ScopeID) {
+				return true
+			}
+			if allowAgentBound && s.brokerMayReadUserHarnessConfigForAgent(r.Context(), broker, hc, r.URL.Query().Get(api.AgentIDQueryParam)) {
 				return true
 			}
 			NotFound(w, "HarnessConfig")
@@ -1372,6 +1398,9 @@ func (s *Server) handleHarnessConfigDownload(w http.ResponseWriter, r *http.Requ
 	// that blob even after a later commit replaced the file.
 	if stor.Provider() == storage.ProviderLocal {
 		downloadURLs = rewriteLocalBlobDownloadURLs(downloadURLs, s.proxyBaseURL(r), "harness-configs", hc.ID, isHarnessConfigBlobLayout(hc))
+		if GetBrokerIdentityFromContext(ctx) != nil && hc.Scope == store.HarnessConfigScopeUser {
+			downloadURLs = appendAgentIDToDownloadURLs(downloadURLs, r.URL.Query().Get(api.AgentIDQueryParam))
+		}
 	}
 
 	// ContentHash names the version the URLs were signed for, so a broker

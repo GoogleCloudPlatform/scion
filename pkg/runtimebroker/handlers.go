@@ -1604,7 +1604,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		if req.Config != nil && (req.Config.HarnessConfigID != "" || req.Config.HarnessConfigHash != "") {
 			hubConn := s.resolveHubConnection(r)
 			if hubConn != nil {
-				hydrateCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				hydrateCtx, cancel := context.WithTimeout(hubclient.WithHarnessConfigAgentID(ctx, req.ID), 10*time.Second)
 				hcPath, err := s.hydrateHarnessConfig(hydrateCtx, req.Config, hubConn)
 				cancel()
 				if err != nil {
@@ -1799,7 +1799,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				hydratedTemplatePath, tplHydrated = tplPath, true
 			}
 			if !hcHydrated && (req.Config.HarnessConfigID != "" || req.Config.HarnessConfigHash != "") {
-				hcPath, err := s.hydrateHarnessConfig(ctx, req.Config, hubConn)
+				hcPath, err := s.hydrateHarnessConfig(hubclient.WithHarnessConfigAgentID(ctx, req.ID), req.Config, hubConn)
 				if err != nil {
 					failHydrate("harness-config", err)
 					return
