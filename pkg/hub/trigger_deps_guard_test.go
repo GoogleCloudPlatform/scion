@@ -130,6 +130,16 @@ func setOther() {
 				wantErr: false,
 			},
 			{
+				name: "valid_unrelated_trigger_service_in_other_pkg_passes",
+				files: withOverlay(map[string]string{
+					"pkg/hubclient/triggers.go": `package hubclient
+type triggerService struct { c int }
+func newClientTriggers() triggerService { return triggerService{c: 1} }
+`,
+				}),
+				wantErr: false,
+			},
+			{
 				name: "a_planted_second_implementer_in_hub",
 				files: withOverlay(map[string]string{
 					"pkg/hub/rogue_trig_deps.go": `package hub
@@ -394,18 +404,21 @@ func (inv *trigGuardPkgInventory) hasAllMethods(typeName string, required []stri
 	return true
 }
 
-func trigGuardIsServiceType(expr ast.Expr) bool {
+func trigGuardIsServiceType(expr ast.Expr, pkgDir string) bool {
+	if pkgDir != "pkg/hub" {
+		return false
+	}
 	switch t := expr.(type) {
 	case *ast.StarExpr:
-		return trigGuardIsServiceType(t.X)
+		return trigGuardIsServiceType(t.X, pkgDir)
 	case *ast.Ident:
 		return t.Name == "triggerService"
 	case *ast.SelectorExpr:
 		return t.Sel != nil && t.Sel.Name == "triggerService"
 	case *ast.IndexExpr:
-		return trigGuardIsServiceType(t.X)
+		return trigGuardIsServiceType(t.X, pkgDir)
 	case *ast.IndexListExpr:
-		return trigGuardIsServiceType(t.X)
+		return trigGuardIsServiceType(t.X, pkgDir)
 	default:
 		return false
 	}
@@ -505,7 +518,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							}
 						}
 					}
-					if d.Name.Name == "newTriggerService" && displayPath != "pkg/hub/trigger_service_deps.go" {
+					if pkgDir == "pkg/hub" && d.Name.Name == "newTriggerService" && displayPath != "pkg/hub/trigger_service_deps.go" {
 						pos := fset.Position(d.Name.Pos())
 						violations = append(violations, fmt.Sprintf(
 							"%s:%d: newTriggerService declared outside pkg/hub/trigger_service_deps.go",
@@ -521,7 +534,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							continue
 						}
 						declIdents[ts.Name] = true
-						if trigGuardIsServiceType(ts.Type) && displayPath != "pkg/hub/trigger_service_deps.go" {
+						if trigGuardIsServiceType(ts.Type, pkgDir) && displayPath != "pkg/hub/trigger_service_deps.go" {
 							pos := fset.Position(ts.Pos())
 							violations = append(violations, fmt.Sprintf(
 								"%s:%d: type %s wraps or aliases triggerService outside pkg/hub/trigger_service_deps.go",
@@ -553,7 +566,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 								if len(field.Names) != 0 {
 									continue
 								}
-								if trigGuardIsServiceType(field.Type) && displayPath != "pkg/hub/trigger_service_deps.go" {
+								if trigGuardIsServiceType(field.Type, pkgDir) && displayPath != "pkg/hub/trigger_service_deps.go" {
 									pos := fset.Position(field.Pos())
 									violations = append(violations, fmt.Sprintf(
 										"%s:%d: struct %s embeds triggerService outside pkg/hub/trigger_service_deps.go",
@@ -569,12 +582,12 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 				}
 			}
 
-			trigSvcVars := trigGuardLocalServiceVars(decl)
+			trigSvcVars := trigGuardLocalServiceVars(decl, pkgDir)
 			seenSelIdents := make(map[*ast.Ident]bool)
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch node := n.(type) {
 				case *ast.CompositeLit:
-					if trigGuardIsServiceType(node.Type) {
+					if trigGuardIsServiceType(node.Type, pkgDir) {
 						if displayPath == "pkg/hub/trigger_service_deps.go" && enclosing == "newTriggerService" {
 							observed["triggerServiceLit@"+displayPath+":"+enclosing]++
 						} else {
@@ -588,7 +601,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 								displayPath, pos.Line, where,
 							))
 						}
-					} else if trigGuardHasElidedServiceLit(node) {
+					} else if trigGuardHasElidedServiceLit(node, pkgDir) {
 						pos := fset.Position(node.Pos())
 						where := enclosing
 						if where == "" {
@@ -605,7 +618,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 						if !ok || sel.Sel == nil || sel.Sel.Name != "d" {
 							continue
 						}
-						if trigGuardLooksLikeService(sel.X, trigSvcVars) {
+						if trigGuardLooksLikeService(sel.X, trigSvcVars, pkgDir) {
 							if displayPath == "pkg/hub/trigger_service_deps.go" && enclosing == "newTriggerService" {
 								continue
 							}
@@ -623,7 +636,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 				case *ast.SelectorExpr:
 					if node.Sel != nil {
 						seenSelIdents[node.Sel] = true
-						if node.Sel.Name == "newTriggerService" {
+						if pkgDir == "pkg/hub" && node.Sel.Name == "newTriggerService" {
 							checkTrigNewRef(fset, displayPath, enclosing, node.Sel, &violations, observed)
 						}
 					}
@@ -631,7 +644,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 					if declIdents[node] || seenSelIdents[node] {
 						return true
 					}
-					if node.Name == "newTriggerService" {
+					if pkgDir == "pkg/hub" && node.Name == "newTriggerService" {
 						checkTrigNewRef(fset, displayPath, enclosing, node, &violations, observed)
 					}
 				}
@@ -691,7 +704,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 	return violations, observed, filesScanned, nil
 }
 
-func trigGuardHasElidedServiceLit(cl *ast.CompositeLit) bool {
+func trigGuardHasElidedServiceLit(cl *ast.CompositeLit, pkgDir string) bool {
 	if cl == nil || cl.Type == nil {
 		return false
 	}
@@ -712,11 +725,11 @@ func trigGuardHasElidedServiceLit(cl *ast.CompositeLit) bool {
 	}
 	switch t := cl.Type.(type) {
 	case *ast.ArrayType:
-		if trigGuardIsServiceType(t.Elt) {
+		if trigGuardIsServiceType(t.Elt, pkgDir) {
 			return containsElided(cl.Elts)
 		}
 	case *ast.MapType:
-		if trigGuardIsServiceType(t.Value) {
+		if trigGuardIsServiceType(t.Value, pkgDir) {
 			return containsElided(cl.Elts)
 		}
 	case *ast.StructType:
@@ -724,7 +737,7 @@ func trigGuardHasElidedServiceLit(cl *ast.CompositeLit) bool {
 			return false
 		}
 		for _, f := range t.Fields.List {
-			if trigGuardIsServiceType(f.Type) {
+			if trigGuardIsServiceType(f.Type, pkgDir) {
 				return containsElided(cl.Elts)
 			}
 		}
@@ -732,14 +745,17 @@ func trigGuardHasElidedServiceLit(cl *ast.CompositeLit) bool {
 	return false
 }
 
-func trigGuardLocalServiceVars(decl ast.Decl) map[string]bool {
+func trigGuardLocalServiceVars(decl ast.Decl, pkgDir string) map[string]bool {
 	vars := map[string]bool{}
+	if pkgDir != "pkg/hub" {
+		return vars
+	}
 	addFields := func(fl *ast.FieldList) {
 		if fl == nil {
 			return
 		}
 		for _, f := range fl.List {
-			if trigGuardIsServiceType(f.Type) {
+			if trigGuardIsServiceType(f.Type, pkgDir) {
 				for _, n := range f.Names {
 					vars[n.Name] = true
 				}
@@ -763,16 +779,16 @@ func trigGuardLocalServiceVars(decl ast.Decl) map[string]bool {
 					if !ok {
 						continue
 					}
-					if trigGuardIsServiceSource(t.Rhs[i], vars) {
+					if trigGuardIsServiceSource(t.Rhs[i], vars, pkgDir) {
 						vars[id.Name] = true
 					}
 				}
 			case *ast.ValueSpec:
 				for i, id := range t.Names {
-					if trigGuardIsServiceType(t.Type) {
+					if trigGuardIsServiceType(t.Type, pkgDir) {
 						vars[id.Name] = true
 					}
-					if i < len(t.Values) && trigGuardIsServiceSource(t.Values[i], vars) {
+					if i < len(t.Values) && trigGuardIsServiceSource(t.Values[i], vars, pkgDir) {
 						vars[id.Name] = true
 					}
 				}
@@ -783,20 +799,23 @@ func trigGuardLocalServiceVars(decl ast.Decl) map[string]bool {
 	return vars
 }
 
-func trigGuardIsServiceSource(e ast.Expr, vars map[string]bool) bool {
+func trigGuardIsServiceSource(e ast.Expr, vars map[string]bool, pkgDir string) bool {
+	if pkgDir != "pkg/hub" {
+		return false
+	}
 	switch t := e.(type) {
 	case *ast.UnaryExpr:
-		return trigGuardIsServiceSource(t.X, vars)
+		return trigGuardIsServiceSource(t.X, vars, pkgDir)
 	case *ast.ParenExpr:
-		return trigGuardIsServiceSource(t.X, vars)
+		return trigGuardIsServiceSource(t.X, vars, pkgDir)
 	case *ast.CompositeLit:
-		return trigGuardIsServiceType(t.Type)
+		return trigGuardIsServiceType(t.Type, pkgDir)
 	case *ast.Ident:
 		return vars[t.Name]
 	case *ast.CallExpr:
 		switch f := t.Fun.(type) {
 		case *ast.Ident:
-			if f.Name == "new" && len(t.Args) == 1 && trigGuardIsServiceType(t.Args[0]) {
+			if f.Name == "new" && len(t.Args) == 1 && trigGuardIsServiceType(t.Args[0], pkgDir) {
 				return true
 			}
 			return f.Name == "newTriggerService" || f.Name == "triggerSvc"
@@ -809,16 +828,19 @@ func trigGuardIsServiceSource(e ast.Expr, vars map[string]bool) bool {
 	return false
 }
 
-func trigGuardLooksLikeService(x ast.Expr, vars map[string]bool) bool {
+func trigGuardLooksLikeService(x ast.Expr, vars map[string]bool, pkgDir string) bool {
+	if pkgDir != "pkg/hub" {
+		return false
+	}
 	switch t := x.(type) {
 	case *ast.Ident:
 		return vars[t.Name]
 	case *ast.ParenExpr:
-		return trigGuardLooksLikeService(t.X, vars)
+		return trigGuardLooksLikeService(t.X, vars, pkgDir)
 	case *ast.StarExpr:
-		return trigGuardLooksLikeService(t.X, vars)
+		return trigGuardLooksLikeService(t.X, vars, pkgDir)
 	case *ast.CallExpr:
-		return trigGuardIsServiceSource(t, vars)
+		return trigGuardIsServiceSource(t, vars, pkgDir)
 	}
 	return false
 }
