@@ -251,22 +251,30 @@ func TestRuleProposals_RevisionBinding_HappyPathsBumpOnce(t *testing.T) {
 	assert.Equal(t, int64(5), afterResume.Revision, "resume approval must bump Revision by exactly 1")
 	assert.Equal(t, store.TriggerStatusActive, afterResume.Status)
 
-	// 4. Delete verb (CAS with Revision 5).
+	// 4. Delete verb on a trigger held by agentA (resume above re-attributed
+	// tr to owner, so create a fresh trigger held by agentA and bump it to
+	// Revision=2 via a name-only edit first).
+	trDel := createProposalTargetTrigger(t, f, epID, "rev-happy-del")
+	delRenamed := "rev-happy-del-v2"
+	require.Equal(t, http.StatusOK, oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPatch,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+trDel.ID,
+		UpdateTriggerRequest{Name: &delRenamed}).Code)
+
 	subDel := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodDelete,
-		"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID, nil)
+		"/api/v1/projects/"+f.projectID+"/triggers/"+trDel.ID, nil)
 	require.Equal(t, http.StatusAccepted, subDel.Code, subDel.Body.String())
 	var delResp RuleProposalSubmitResponse
 	require.NoError(t, json.Unmarshal(subDel.Body.Bytes(), &delResp))
-	require.Equal(t, int64(5), *delResp.Proposal.BaseRevision)
+	require.Equal(t, int64(2), *delResp.Proposal.BaseRevision)
 
 	seenDeleteRev.Store(-1)
 	appDel := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
 		fmt.Sprintf("/api/v1/projects/%s/rule-proposals/%s/approve", f.projectID, delResp.Proposal.ID),
 		map[string]any{"contentDigest": delResp.Proposal.ContentDigest})
 	require.Equal(t, http.StatusOK, appDel.Code, appDel.Body.String())
-	assert.Equal(t, int64(5), seenDeleteRev.Load(), "delete apply must pass *prop.BaseRevision (5), not 0")
+	assert.Equal(t, int64(2), seenDeleteRev.Load(), "delete apply must pass *prop.BaseRevision (2), not 0")
 
-	_, err = f.store.GetTrigger(ctx, tr.ID)
+	_, err = f.store.GetTrigger(ctx, trDel.ID)
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
@@ -332,6 +340,7 @@ func TestRuleProposals_RevisionBinding_AC5_DriftAndR2ConcurrentDelete(t *testing
 		var subResp RuleProposalSubmitResponse
 		require.NoError(t, json.Unmarshal(subRec.Body.Bytes(), &subResp))
 
+		var updateCalled atomic.Bool
 		f.srv.ruleProposalApproveBeforeTxHook = func(context.Context) {
 			tmp := "rt-intx-tmp"
 			orig := "rt-intx"
@@ -339,10 +348,12 @@ func TestRuleProposals_RevisionBinding_AC5_DriftAndR2ConcurrentDelete(t *testing
 				"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID, UpdateTriggerRequest{Name: &tmp}).Code)
 			require.Equal(t, http.StatusOK, oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPatch,
 				"/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID, UpdateTriggerRequest{Name: &orig}).Code)
+			// Reset after the out-of-band PATCHes so we only observe calls made
+			// inside the approval transaction itself.
+			updateCalled.Store(false)
 		}
 		defer func() { f.srv.ruleProposalApproveBeforeTxHook = nil }()
 
-		var updateCalled atomic.Bool
 		hs.OnWithTx = func(wctx context.Context, fn func(tx store.Store) error) error {
 			return hs.Store.WithTx(wctx, func(tx store.Store) error {
 				wrapped := &hubstorefakes.HookStore{

@@ -368,7 +368,11 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 	baseBinding, rawPayload, envErr := extractProposalEnvelope(prop)
 	if envErr != nil {
 		_, _, _ = s.store.TransitionRuleProposalStatus(ctx, prop.ID, store.RuleProposalStatusPending, store.RuleProposalStatusStale, store.RuleProposalTransition{DecidedAt: &now})
-		s.closeRuleProposalDecisionCard(ctx, prop, "proposal stale (corrupt envelope)")
+		closeReason := "proposal stale (corrupt envelope)"
+		if errors.Is(envErr, errProposalPredatesRevisionBinding) {
+			closeReason = "proposal stale (predates revision binding)"
+		}
+		s.closeRuleProposalDecisionCard(ctx, prop, closeReason)
 		writeError(w, http.StatusConflict, ErrCodeProposalStale, envErr.Error(), nil)
 		return
 	}
@@ -421,13 +425,16 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 						}
 						return terr
 					}
-					if curTr.ProjectID != projectID || int64(curTr.AuthorizationRevision) != *prop.BaseRevision {
+					if curTr.ProjectID != projectID || curTr.Revision != *prop.BaseRevision || baseBinding.Revision != *prop.BaseRevision {
 						return errProposalStale
 					}
 					liveDigest, derr := computeTriggerTargetDigest(curTr)
 					if derr != nil || liveDigest != baseBinding.TargetDigest {
 						return errProposalStale
 					}
+				}
+				if s.ruleProposalApproveBeforeWriteHook != nil {
+					s.ruleProposalApproveBeforeWriteHook(ctx)
 				}
 				return nil
 			},
@@ -464,7 +471,8 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 				case errors.Is(txErr, errApproverPermissionRevoked):
 					writeForbidden(w, "Approver no longer holds required trigger permissions in this project")
 					return true
-				case errors.Is(txErr, errProposalStale), errors.Is(txErr, store.ErrRevisionConflict):
+				case errors.Is(txErr, errProposalStale), errors.Is(txErr, store.ErrRevisionConflict),
+					(checkExistingTarget && errors.Is(txErr, store.ErrNotFound)):
 					markStaleAndWrite("proposal is stale due to target or content drift")
 					return true
 				case errors.Is(txErr, errProposalExpired):
@@ -501,7 +509,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 			return nil, false
 		}
 		liveDigest, derr := computeTriggerTargetDigest(tr)
-		if derr != nil || int64(tr.AuthorizationRevision) != *prop.BaseRevision || liveDigest != baseBinding.TargetDigest {
+		if derr != nil || tr.Revision != *prop.BaseRevision || baseBinding.Revision != *prop.BaseRevision || liveDigest != baseBinding.TargetDigest {
 			markStaleAndWrite("target trigger changed since proposal was created; proposal marked stale")
 			return nil, false
 		}
@@ -532,7 +540,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 			markStaleAndWrite("stored update proposal content is not canonical: " + err.Error())
 			return
 		}
-		updated, ok := s.updateTriggerCore(w, r, projectID, tr, &ureq, tr.Revision, makeApprovalHooks(true))
+		updated, ok := s.updateTriggerCore(w, r, projectID, tr, &ureq, *prop.BaseRevision, makeApprovalHooks(true))
 		if !ok {
 			return
 		}
@@ -553,7 +561,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 				markStaleAndWrite("target trigger is no longer paused; proposal marked stale")
 				return
 			}
-			resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, tr.Revision, makeApprovalHooks(true))
+			resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, *prop.BaseRevision, makeApprovalHooks(true))
 			if !ok {
 				return
 			}
@@ -563,7 +571,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 				markStaleAndWrite("target trigger is no longer active; proposal marked stale")
 				return
 			}
-			paused, ok := s.pauseTriggerCore(w, r, projectID, tr, tr.Revision, makeApprovalHooks(true))
+			paused, ok := s.pauseTriggerCore(w, r, projectID, tr, *prop.BaseRevision, makeApprovalHooks(true))
 			if !ok {
 				return
 			}
@@ -575,7 +583,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 		if !ok {
 			return
 		}
-		if !s.deleteTriggerCore(w, r, projectID, tr, tr.Revision, makeApprovalHooks(true)) {
+		if !s.deleteTriggerCore(w, r, projectID, tr, *prop.BaseRevision, makeApprovalHooks(true)) {
 			return
 		}
 
