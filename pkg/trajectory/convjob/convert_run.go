@@ -1310,7 +1310,9 @@ func (s *spoolTrackingWriter) Write(p []byte) (int, error) {
 }
 
 // reassembleSegments groups segments by (native_relative_path, generation),
-// checks contiguity starting at byte_start=0, enforces per-segment and per-run
+// checks contiguity (starting at byte_start=0 for whole-file snapshot/export
+// artifacts, or at the first segment's non-negative byte_start for
+// jsonl_append delta artifacts), enforces per-segment and per-run
 // raw byte budgets, downloads strictly from the authoritative listed path,
 // streams each decompressed segment through io.LimitReader(gz, wantLen+1) to
 // prevent decompression bombs, and verifies exact length and non-empty
@@ -1391,7 +1393,16 @@ func reassembleSegments(
 			return converterArtifact{}, fmt.Errorf("create spool file: %w", err)
 		}
 
-		var expectedOffset int64
+		var baseOffset int64
+		if !isWholeFile && len(segs) > 0 {
+			if segs[0].Manifest.ByteStart < 0 {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has negative byte_start %d", segs[0].ListedPath, segs[0].Manifest.ByteStart))
+			}
+			baseOffset = segs[0].Manifest.ByteStart
+		}
+		expectedOffset := baseOffset
 		var genDeclaredBytes int64
 		wholeSHA := sha256.New()
 
@@ -1565,10 +1576,10 @@ func reassembleSegments(
 			Kind:           artifactKind,
 			SnapshotMethod: snapshotMethod,
 			Generation:     k.gen,
-			Size:           expectedOffset,
-			ParsedOffset:   0,
+			Size:           genDeclaredBytes,
+			ParsedOffset:   baseOffset,
 			EndOffset:      expectedOffset,
-			FileOffsetBase: 0,
+			FileOffsetBase: baseOffset,
 		}, nil
 	}
 

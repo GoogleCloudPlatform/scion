@@ -131,14 +131,22 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 		raw: budgetRaw.Bytes(), committedAt: tCommit, v2: true,
 	})
 
-	// Hostile 1–3: auth-looking native_relative_path combined with contiguity gap.
+	// Hostile 1–3: auth-looking native_relative_path combined with an intra-run contiguity gap.
 	for i, hostileName := range []string{"permission denied", "unauthenticated", "invalid_grant"} {
+		rel := fmt.Sprintf(".claude/projects/x/%s.jsonl", hostileName)
 		writeRawSegment(t, loc, testSegmentSpec{
 			hubID: hubID, projectID: "p1", agentID: fmt.Sprintf("a%d", i+1),
 			runID:   fmt.Sprintf("run-1-authstr-%d", i),
-			harness: "claude", relPath: fmt.Sprintf(".claude/projects/x/%s.jsonl", hostileName),
-			generation: 0, byteStart: 10, // gap (starts at 10 instead of 0)
+			harness: "claude", relPath: rel,
+			generation: 0, byteStart: 0,
 			raw: goodRaw, committedAt: tCommit, v2: true,
+		})
+		writeRawSegment(t, loc, testSegmentSpec{
+			hubID: hubID, projectID: "p1", agentID: fmt.Sprintf("a%d", i+1),
+			runID:   fmt.Sprintf("run-1-authstr-%d", i),
+			harness: "claude", relPath: rel,
+			generation: 0, byteStart: int64(len(goodRaw)) + 10, // genuine gap inside the run
+			raw: goodRaw, committedAt: tCommit.Add(time.Minute), v2: true,
 		})
 	}
 
