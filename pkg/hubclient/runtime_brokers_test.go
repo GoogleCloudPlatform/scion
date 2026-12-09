@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 )
 
 func TestListBrokerProjectsResponse_MarshalJSON(t *testing.T) {
@@ -251,4 +253,74 @@ func TestRuntimeBrokers_ListAndGetVersionStatus(t *testing.T) {
 	if list.HubVersion != "" || list.Brokers[0].VersionStatus != "" {
 		t.Errorf("older Hub: hubVersion %q, versionStatus %q; want both empty", list.HubVersion, list.Brokers[0].VersionStatus)
 	}
+}
+
+func TestMessageFailure_ReadyDiagJSON(t *testing.T) {
+	t.Run("round_trip_with_ready_diag", func(t *testing.T) {
+		orig := MessageFailure{
+			MessageID: "msg-1",
+			AgentID:   "agent-1",
+			ProjectID: "proj-1",
+			Code:      MessageFailureCodeAwaitingSession,
+			Reason:    "not_ready",
+			ReadyDiag: &tmuxdeliver.ReadyDiag{
+				Reason:  tmuxdeliver.ReadyReasonPaneUnmatched,
+				Detail:  "line1 ⏎ ∅",
+				Cleared: true,
+			},
+		}
+		data, err := json.Marshal(orig)
+		if err != nil {
+			t.Fatalf("Marshal failed: %v", err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Fatalf("Unmarshal map failed: %v", err)
+		}
+		if _, ok := raw["readyDiag"]; !ok {
+			t.Fatalf("expected readyDiag key in JSON: %s", string(data))
+		}
+
+		var decoded MessageFailure
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("Unmarshal failed: %v", err)
+		}
+		if decoded.ReadyDiag == nil {
+			t.Fatalf("decoded ReadyDiag is nil")
+		}
+		if decoded.ReadyDiag.Reason != orig.ReadyDiag.Reason ||
+			decoded.ReadyDiag.Detail != orig.ReadyDiag.Detail ||
+			decoded.ReadyDiag.Cleared != orig.ReadyDiag.Cleared {
+			t.Fatalf("decoded ReadyDiag = %+v, want %+v", decoded.ReadyDiag, orig.ReadyDiag)
+		}
+	})
+
+	t.Run("omitempty_and_mixed_version_decode", func(t *testing.T) {
+		orig := MessageFailure{
+			MessageID: "msg-2",
+			Code:      MessageFailureCodeAwaitingSession,
+			Reason:    "not_ready",
+		}
+		data, err := json.Marshal(orig)
+		if err != nil {
+			t.Fatalf("Marshal failed: %v", err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Fatalf("Unmarshal map failed: %v", err)
+		}
+		if _, ok := raw["readyDiag"]; ok {
+			t.Fatalf("nil ReadyDiag must be omitted from JSON: %s", string(data))
+		}
+
+		// Older broker payload without readyDiag decodes cleanly.
+		legacy := `{"messageId":"msg-legacy","code":"awaiting_session","reason":"not_ready","futureField":"ignored"}`
+		var decoded MessageFailure
+		if err := json.Unmarshal([]byte(legacy), &decoded); err != nil {
+			t.Fatalf("Unmarshal legacy failed: %v", err)
+		}
+		if decoded.MessageID != "msg-legacy" || decoded.ReadyDiag != nil {
+			t.Fatalf("unexpected legacy decode: %+v", decoded)
+		}
+	})
 }

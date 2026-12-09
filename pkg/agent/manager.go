@@ -1736,7 +1736,7 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				}
 				return nil
 			case tmuxdeliver.OutcomeNotReadyTimeout:
-				return &finalDeliveryError{Err: fmt.Errorf("harness not ready (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
+				return &finalDeliveryError{Err: &HarnessNotReadyError{Diag: res.ReadyDiag}}
 			case tmuxdeliver.OutcomeDisabled:
 				return &finalDeliveryError{Err: fmt.Errorf("agent %q does not support message delivery", agent.Name)}
 			default:

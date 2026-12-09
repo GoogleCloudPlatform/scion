@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
+	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -128,11 +129,12 @@ func (s *Server) messageSuspendedHoldTTL() time.Duration {
 
 // messageDeliveryFailure is one failed delivery reported by a broker.
 type messageDeliveryFailure struct {
-	MessageID string `json:"messageId"`
-	AgentID   string `json:"agentId,omitempty"`
-	ProjectID string `json:"projectId,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	MessageID string                 `json:"messageId"`
+	AgentID   string                 `json:"agentId,omitempty"`
+	ProjectID string                 `json:"projectId,omitempty"`
+	Code      string                 `json:"code,omitempty"`
+	Reason    string                 `json:"reason,omitempty"`
+	ReadyDiag *tmuxdeliver.ReadyDiag `json:"readyDiag,omitempty"`
 }
 
 // messageDeliveryConfirmation is one delivery outcome reported by a broker
@@ -435,6 +437,10 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 	// Conduit runtimes.
 	isNotReady := f.Code == messageFailureCodeAwaitingSession &&
 		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonNotReady)
+	var readyReason, readyDetail string
+	if isNotReady {
+		readyReason, readyDetail = sanitizeReadyDiag(f.ReadyDiag)
+	}
 	if isNotReady && msg.DispatchState == store.MessageDispatchDelivering {
 		// Another delivery attempt is already actively bound in /deliver; a
 		// stale async not_ready report from an earlier attempt must never fail
@@ -443,6 +449,11 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 	}
 	if isNotReady &&
 		(msg.DispatchState == store.MessageDispatchDispatched || msg.DispatchState == store.MessageDispatchPending) {
+		outcomeBytes, _ := json.Marshal(store.DeliveryOutcome{
+			Outcome:     agentcontrol.OutcomeNotReady,
+			Stage:       agentcontrol.StageReady,
+			ReadyReason: readyReason,
+		})
 		finCtx, finCancel := finalizationContext(ctx)
 		held, hErr := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
 			MessageID:       msg.ID,
@@ -450,7 +461,7 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 			HoldTTL:         s.messageReadyHoldTTL(),
 			MaxHeld:         s.heldMessagesCap(),
 			HoldKind:        store.MessageHoldKindReady,
-			DeliveryOutcome: `{"outcome":"not_ready","stage":"ready"}`,
+			DeliveryOutcome: string(outcomeBytes),
 		})
 		finCancel()
 		if hErr != nil {
@@ -463,6 +474,8 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 					"agent_id", agent.ID,
 					"project_id", agent.ProjectID,
 					"broker_id", brokerID,
+					"ready_reason", readyReason,
+					"ready_detail", readyDetail,
 				)
 			}
 			// Wait for a readiness/activity change or backoff rather than
@@ -546,16 +559,36 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 		return brokerFailureIgnored
 	}
 	if s.messageLog != nil {
-		s.messageLog.Warn("message delivery failed after broker acceptance; marked failed",
+		logAttrs := []any{
 			"message_id", msg.ID,
 			"agent_id", agent.ID,
 			"project_id", agent.ProjectID,
 			"broker_id", brokerID,
 			"reason", reason,
-		)
+		}
+		if isNotReady && (readyReason != "" || readyDetail != "") {
+			logAttrs = append(logAttrs, "ready_reason", readyReason, "ready_detail", readyDetail)
+		}
+		s.messageLog.Warn("message delivery failed after broker acceptance; marked failed", logAttrs...)
 	}
 
-	s.notifyStoredMessageSenderFailed(ctx, agent, msg, reason)
+	noticeReason := reason
+	if isNotReady {
+		outcome := msg.DeliveryOutcome
+		if readyReason != "" {
+			outcome = &store.DeliveryOutcome{
+				Outcome:     agentcontrol.OutcomeNotReady,
+				Stage:       agentcontrol.StageReady,
+				ReadyReason: readyReason,
+			}
+		}
+		recipientSlug := agent.Slug
+		if recipientSlug == "" {
+			recipientSlug = strings.TrimPrefix(msg.Recipient, "agent:")
+		}
+		noticeReason = formatNotReadyReason(reason, outcome, recipientSlug)
+	}
+	s.notifyStoredMessageSenderFailed(ctx, agent, msg, noticeReason)
 	return brokerFailureMarked
 }
 

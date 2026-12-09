@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
@@ -222,11 +223,12 @@ const MessageFailureCodeAwaitingSession = "awaiting_session"
 
 // MessageFailure is one buffered delivery that failed on the broker.
 type MessageFailure struct {
-	MessageID string `json:"messageId"`
-	AgentID   string `json:"agentId,omitempty"`
-	ProjectID string `json:"projectId,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	MessageID string                 `json:"messageId"`
+	AgentID   string                 `json:"agentId,omitempty"`
+	ProjectID string                 `json:"projectId,omitempty"`
+	Code      string                 `json:"code,omitempty"`
+	Reason    string                 `json:"reason,omitempty"`
+	ReadyDiag *tmuxdeliver.ReadyDiag `json:"readyDiag,omitempty"`
 }
 
 // AttachmentOutcome is the outcome of one attachment delivered with a message

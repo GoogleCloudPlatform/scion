@@ -170,7 +170,7 @@ func TestDeliverExec_OutcomeMapping(t *testing.T) {
 				if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
 					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
 				}
-				return `{"v":1,"outcome":"not_ready_timeout","stage":"ready","verified":false,"attempts":1}`, nil
+				return `{"v":1,"outcome":"not_ready_timeout","stage":"ready","verified":false,"attempts":1,"ready_diag":{"reason":"pane_unmatched","detail":"top ⏎ ∅"}}`, nil
 			},
 		}
 		mgr := NewManager(rt)
@@ -179,6 +179,47 @@ func TestDeliverExec_OutcomeMapping(t *testing.T) {
 		err := mgr.Message(context.Background(), "a1", "", "hello", true)
 		if !errors.Is(err, ErrAwaitingSession) || !errors.Is(err, ErrHarnessNotReady) {
 			t.Fatalf("expected ErrAwaitingSession + ErrHarnessNotReady, got %v", err)
+		}
+		var notReadyErr *HarnessNotReadyError
+		if !errors.As(err, &notReadyErr) {
+			t.Fatalf("expected *HarnessNotReadyError via errors.As, got %T (%v)", err, err)
+		}
+		if notReadyErr.Diag == nil || notReadyErr.Diag.Reason != tmuxdeliver.ReadyReasonPaneUnmatched || notReadyErr.Diag.Detail != "top ⏎ ∅" {
+			t.Fatalf("unexpected ReadyDiag: %+v", notReadyErr.Diag)
+		}
+	})
+}
+
+func TestHarnessNotReadyError_UnwrapAndError(t *testing.T) {
+	t.Run("with_diag", func(t *testing.T) {
+		err := &HarnessNotReadyError{
+			Diag: &tmuxdeliver.ReadyDiag{
+				Reason: tmuxdeliver.ReadyReasonSettling,
+				Detail: "tail",
+			},
+		}
+		if !errors.Is(err, ErrHarnessNotReady) {
+			t.Fatalf("errors.Is(err, ErrHarnessNotReady) = false, want true")
+		}
+		if !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("errors.Is(err, ErrAwaitingSession) = false, want true")
+		}
+		if !strings.Contains(err.Error(), tmuxdeliver.ReadyReasonSettling) {
+			t.Fatalf("Error() = %q, want reason %q", err.Error(), tmuxdeliver.ReadyReasonSettling)
+		}
+		var got *HarnessNotReadyError
+		if !errors.As(err, &got) || got.Diag == nil || got.Diag.Reason != tmuxdeliver.ReadyReasonSettling {
+			t.Fatalf("errors.As failed: got=%+v", got)
+		}
+	})
+
+	t.Run("nil_diag", func(t *testing.T) {
+		err := &HarnessNotReadyError{}
+		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("errors.Is failed for nil diag: %v", err)
+		}
+		if !strings.Contains(err.Error(), ErrHarnessNotReady.Error()) {
+			t.Fatalf("Error() = %q, want fallback containing %q", err.Error(), ErrHarnessNotReady.Error())
 		}
 	})
 }

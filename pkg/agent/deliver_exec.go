@@ -34,6 +34,25 @@ import (
 // verified delivery times out waiting for harness readiness (not_ready_timeout).
 var ErrHarnessNotReady = errors.New("not_ready")
 
+// HarnessNotReadyError reports that in-container readiness checks timed out
+// before the harness became ready, optionally carrying structured diagnostics
+// from the container (design §4.3, ptone/scion#11376). It unwraps to both
+// ErrHarnessNotReady and ErrAwaitingSession so existing errors.Is checks hold.
+type HarnessNotReadyError struct {
+	Diag *tmuxdeliver.ReadyDiag
+}
+
+func (e *HarnessNotReadyError) Error() string {
+	if e != nil && e.Diag != nil && e.Diag.Reason != "" {
+		return fmt.Sprintf("harness not ready (%s): %s", e.Diag.Reason, ErrAwaitingSession)
+	}
+	return fmt.Sprintf("harness not ready (%s): %s", ErrHarnessNotReady, ErrAwaitingSession)
+}
+
+func (e *HarnessNotReadyError) Unwrap() []error {
+	return []error{ErrHarnessNotReady, ErrAwaitingSession}
+}
+
 // ErrContainerNotRunning reports that message delivery failed provably before
 // any paste occurred because the target container was stopped or absent
 // (ptone/scion#9593). Never wrapped on post-paste / PartialDeliveryError or
