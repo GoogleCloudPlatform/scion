@@ -54,14 +54,17 @@ func TestReadyz_ShuttingDown(t *testing.T) {
 	assert.Equal(t, "shutting down", body["reason"])
 }
 
-// ptone/scion#5054 (R5): once the hub begins shutting down, an
-// authenticated user request is refused with 503 unavailable, Retry-After
-// and Connection: close, while /healthz still answers. The refusal runs
+// ptone/scion#5054 (R5) & ptone/scion#11452: once the hub begins shutting
+// down, an authenticated user request is refused with 503 unavailable,
+// Retry-After and Connection: close, and /healthz returns 503 unhealthy so
+// load balancers stop routing before the listener closes. The refusal runs
 // after authentication: it is keyed on the authenticated principal.
 func TestRefuseDuringShutdown_HubAPI(t *testing.T) {
 	srv, _ := testServer(t)
 	rec := doRequest(t, srv, http.MethodGet, "/api/v1/agents", nil)
 	require.Equal(t, http.StatusOK, rec.Code, "served before the mark")
+	rec = doRequestNoAuth(t, srv, http.MethodGet, "/healthz", nil)
+	require.Equal(t, http.StatusOK, rec.Code, "/healthz 200 before shutdown")
 
 	srv.BeginShutdown()
 	rec = doRequest(t, srv, http.MethodGet, "/api/v1/agents", nil)
@@ -77,7 +80,37 @@ func TestRefuseDuringShutdown_HubAPI(t *testing.T) {
 	assert.Equal(t, ErrCodeUnavailable, body.Error.Code)
 
 	rec = doRequestNoAuth(t, srv, http.MethodGet, "/healthz", nil)
-	assert.Equal(t, http.StatusOK, rec.Code, "health endpoints stay reachable")
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "/healthz returns 503 during shutdown")
+	var health HealthResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &health))
+	assert.Equal(t, HealthStatusUnhealthy, health.Status)
+	assert.Equal(t, "unhealthy: shutting down", health.Checks["shutdown"])
+}
+
+// TestHealthz_ShuttingDown_WebServer verifies that WebServer /healthz returns
+// 200 while serving and 503 unhealthy once BeginShutdown has run.
+func TestHealthz_ShuttingDown_WebServer(t *testing.T) {
+	ws := NewWebServer(WebServerConfig{Host: "127.0.0.1", Port: 0})
+	h := ws.Handler()
+
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	ws.BeginShutdown()
+	req = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	var health struct {
+		Status string         `json:"status"`
+		Web    *WebHealthInfo `json:"web"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &health))
+	assert.Equal(t, HealthStatusUnhealthy, health.Status)
+	require.NotNil(t, health.Web)
+	assert.Equal(t, "shutting_down", health.Web.Status)
 }
 
 // R5: the exemption is keyed on the authenticated broker principal in the

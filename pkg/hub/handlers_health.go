@@ -148,6 +148,17 @@ type HealthStats struct {
 // This can be called directly by co-located components (e.g., the WebServer)
 // to build composite health responses without making an HTTP round-trip.
 func (s *Server) GetHealthInfo(ctx context.Context) *HealthResponse {
+	if s.ShuttingDown() {
+		return &HealthResponse{
+			Status:       HealthStatusUnhealthy,
+			Version:      "0.1.0", // TODO: Get from build info
+			ScionVersion: version.Short(),
+			HubID:        s.HubID(),
+			HubName:      s.HubName(),
+			Uptime:       time.Since(s.startTime).Round(time.Second).String(),
+			Checks:       map[string]string{"shutdown": "unhealthy: shutting down"},
+		}
+	}
 	checks := s.healthChecks(ctx)
 	return &HealthResponse{
 		Status:       deriveHealthStatus(checks),
@@ -731,6 +742,10 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := s.GetHealthInfo(r.Context())
+	if s.ShuttingDown() {
+		writeJSON(w, http.StatusServiceUnavailable, resp)
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

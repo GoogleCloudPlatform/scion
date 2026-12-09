@@ -17,11 +17,13 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -484,6 +486,7 @@ func drainOnExec(arrivals, drains *atomic.Int32, ls *atomic.Pointer[conduit.Loca
 // one RPC in flight, so a GoAway leaves it draining instead of closing it.
 type drainRetryWorld struct {
 	client *HybridBrokerClient
+	tun    *routedBrokerTunnel
 	legacy *mockControlChannelTunnel
 	execs  []*atomic.Int32 // exec requests each session ran
 	drains *atomic.Int32   // sessions that refused an exec while draining
@@ -546,11 +549,12 @@ func newDrainRetryWorld(t *testing.T, n int, drainFirst int32) *drainRetryWorld 
 		controlChannel: &ControlChannelBrokerClient{manager: d.legacy, signer: &mockBrokerSigner{}},
 		httpClient:     &mockRuntimeBrokerClient{},
 	}
-	d.client.SetConduitRouting(&routedBrokerTunnel{
+	d.tun = &routedBrokerTunnel{
 		router:    func() brokerRPCRouter { return rt },
 		enabled:   func() bool { return true },
 		execScope: func(context.Context, string) (string, error) { return "", nil },
-	})
+	}
+	d.client.SetConduitRouting(d.tun)
 	return d
 }
 
@@ -954,6 +958,114 @@ func TestRoutedBrokerRPC_RegistryUnavailableFallsBack(t *testing.T) {
 	assert.Equal(t, 1, f.legacy.calls)
 	assert.Equal(t, 0, b.total())
 	assert.Equal(t, int64(1), count(brokerRPCFallbackRegistryUnavailable))
+}
+
+// TestRoutedBrokerRPC_DrainingStaleRouteObservability verifies
+// ptone/scion#11452: when a broker RPC resolves to a draining session on a
+// graceful drain, an Info-level structured log line (with broker_id,
+// session_id, relay_id, operation, outcome) and the
+// scion.hub.conduit.broker_rpc_draining_stale_route counter are emitted for
+// both the first draining refusal (outcome="reroute") and a second draining
+// refusal (outcome="fallback").
+func TestRoutedBrokerRPC_DrainingStaleRouteObservability(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	metrics, err := NewOTelConduitBrokerRPCMetrics(mp)
+	require.NoError(t, err)
+
+	readCounter := func(outcome, op string) int64 {
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		var total int64
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name != "scion.hub.conduit.broker_rpc_draining_stale_route" {
+					continue
+				}
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				require.True(t, ok, "counter data %T", m.Data)
+				for _, dp := range sum.DataPoints {
+					ov, ook := dp.Attributes.Value("outcome")
+					opv, opok := dp.Attributes.Value("operation")
+					if ook && opok && ov.AsString() == outcome && opv.AsString() == op {
+						total += dp.Value
+					}
+				}
+			}
+		}
+		return total
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	srv := &Server{}
+	srv.SetConduitBrokerRPCMetrics(metrics)
+
+	// Subtest 1: first session drains on arrival -> rerouted to second session.
+	t.Run("reroute_on_first_draining_session", func(t *testing.T) {
+		logBuf.Reset()
+		w := newDrainRetryWorld(t, 2, 1)
+		w.tun.onDrainingStaleRoute = srv.recordBrokerRPCDrainingStaleRoute
+
+		out, _, err := w.client.ExecAgent(context.Background(), "broker-dr", "", "a1", "p1", []string{"true"}, 5)
+		require.NoError(t, err)
+		assert.Equal(t, "routed", out)
+		assert.Equal(t, int32(1), w.drains.Load())
+		assert.Equal(t, int64(1), readCounter(brokerRPCDrainingOutcomeReroute, conduit.RPCAgentExec))
+		assert.Equal(t, int64(0), readCounter(brokerRPCDrainingOutcomeFallback, conduit.RPCAgentExec))
+
+		var found bool
+		for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var rec map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &rec))
+			if rec["msg"] == "Conduit broker RPC resolved to draining session" {
+				found = true
+				assert.Equal(t, "INFO", rec["level"])
+				assert.Equal(t, "broker-dr", rec["broker_id"])
+				assert.NotEmpty(t, rec["session_id"])
+				assert.NotEmpty(t, rec["relay_id"])
+				assert.Equal(t, conduit.RPCAgentExec, rec["operation"])
+				assert.Equal(t, brokerRPCDrainingOutcomeReroute, rec["outcome"])
+			}
+		}
+		assert.True(t, found, "expected Info log for draining stale route, got:\n%s", logBuf.String())
+	})
+
+	// Subtest 2: two sessions drain -> first reroutes, second falls back.
+	t.Run("fallback_on_second_draining_session", func(t *testing.T) {
+		logBuf.Reset()
+		w := newDrainRetryWorld(t, 3, 2)
+		w.tun.onDrainingStaleRoute = srv.recordBrokerRPCDrainingStaleRoute
+
+		out, _, err := w.client.ExecAgent(context.Background(), "broker-dr", "", "a1", "p1", []string{"true"}, 5)
+		require.NoError(t, err)
+		assert.Equal(t, "legacy", out)
+		assert.Equal(t, int32(2), w.drains.Load())
+		assert.Equal(t, int64(2), readCounter(brokerRPCDrainingOutcomeReroute, conduit.RPCAgentExec))
+		assert.Equal(t, int64(1), readCounter(brokerRPCDrainingOutcomeFallback, conduit.RPCAgentExec))
+
+		var outcomes []string
+		for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var rec map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &rec))
+			if rec["msg"] == "Conduit broker RPC resolved to draining session" {
+				if o, ok := rec["outcome"].(string); ok {
+					outcomes = append(outcomes, o)
+				}
+			}
+		}
+		assert.Equal(t, []string{brokerRPCDrainingOutcomeReroute, brokerRPCDrainingOutcomeFallback}, outcomes)
+	})
 }
 
 // waitSignal waits for one value on ch.

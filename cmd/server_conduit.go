@@ -240,6 +240,17 @@ func conduitShutdownDrainSetting(cfg *config.GlobalConfig) (time.Duration, bool)
 	return d, set
 }
 
+// conduitShutdownLameDuckSetting returns the configured lame-duck window
+// (server.hub.conduit.shutdown_lame_duck) and whether it was explicitly set.
+// validateServerPreflight has already rejected a malformed value.
+func conduitShutdownLameDuckSetting(cfg *config.GlobalConfig) (time.Duration, bool) {
+	d, set, err := cfg.Hub.Conduit.ShutdownLameDuckDuration()
+	if err != nil {
+		return 0, false
+	}
+	return d, set
+}
+
 // Test seams for startConduit and its shutdown step.
 var (
 	// startConduitRelayFn starts the relay (startConduitRelay).

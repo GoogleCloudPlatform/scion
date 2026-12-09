@@ -1770,8 +1770,15 @@ func (ws *WebServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	status := http.StatusOK
+	if ws.shutdownMark.shuttingDown() {
+		webHealth.Status = "shutting_down"
+		resp.Status = HealthStatusUnhealthy
+		status = http.StatusServiceUnavailable
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(resp)
 }
 

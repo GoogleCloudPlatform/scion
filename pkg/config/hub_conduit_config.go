@@ -193,6 +193,14 @@ type HubConduitConfig struct {
 	// SIGTERM drain deadline is the usual one (30s); set, it is cut to
 	// shutdown_grace - 2s (1ms at or below 2s). Read at startup.
 	ShutdownGrace string `json:"shutdownGrace,omitempty" yaml:"shutdownGrace,omitempty" koanf:"shutdownGrace"`
+	// ShutdownLameDuck is how long the hub keeps its HTTP listeners open
+	// after marking itself shutting down (/healthz and /readyz return 503;
+	// new non-broker requests get retryable 503 + Retry-After) before
+	// closing listeners for HTTP drain. Unset defaults to 0s when
+	// shutdown_grace is unset, or min(6s, clamp) when shutdown_grace is
+	// set; "0s" disables it even when shutdown_grace is set. Read at
+	// startup.
+	ShutdownLameDuck string `json:"shutdownLameDuck,omitempty" yaml:"shutdownLameDuck,omitempty" koanf:"shutdownLameDuck"`
 	// ProxySessionMaxAge bounds how long a user conduit session admitted
 	// through trusted-proxy authentication (no bearer credential, so no
 	// expiry of its own) may open new tunnels, counted from admission
@@ -296,7 +304,7 @@ func (c HubConduitConfig) IsZero() bool {
 		len(c.DenyPorts) == 0 && !c.DisableSSHSocketForwarding && c.InternalListen == "" &&
 		c.InternalAdvertise == "" && c.PeerAuth == "" && len(c.PeerServiceAccounts) == 0 && c.PeerAudience == "" &&
 		c.ReconnectWindow == "" && c.InstanceID == "" && c.AuthzRecheckInterval == "" && c.LifetimeCap == "" &&
-		c.ShutdownGrace == "" && c.ProxySessionMaxAge == "" && c.StreamAuthzMax.IsZero() &&
+		c.ShutdownGrace == "" && c.ShutdownLameDuck == "" && c.ProxySessionMaxAge == "" && c.StreamAuthzMax.IsZero() &&
 		c.RelayMode == "" && c.Ingress == "" && c.TargetStreamDeadlines == "" && c.PeerSecret == "" &&
 		c.InternalTLSCertFile == "" && c.InternalTLSKeyFile == "" && c.InternalTLSCAFile == "" &&
 		c.InternalTLSServerName == "" && c.PeerKeyFile == "" && len(c.Peers) == 0
@@ -408,6 +416,25 @@ func (c HubConduitConfig) ShutdownGraceDuration() (grace time.Duration, set bool
 		return 0, true, fmt.Errorf("invalid server.hub.conduit.shutdown_grace %q: must be greater than 0", c.ShutdownGrace)
 	}
 	return d, true, nil
+}
+
+// ShutdownLameDuckDuration parses ShutdownLameDuck. Unset ("") returns
+// (0, false, nil) so the shutdown budget applies its default (0s when
+// shutdown_grace is unset; min(6s, clamp) when shutdown_grace is set).
+// "0s" returns (0, true, nil) to explicitly disable the lame-duck window.
+// A set value must be a duration >= 0.
+func (c HubConduitConfig) ShutdownLameDuckDuration() (d time.Duration, set bool, err error) {
+	if c.ShutdownLameDuck == "" {
+		return 0, false, nil
+	}
+	parsed, err := time.ParseDuration(c.ShutdownLameDuck)
+	if err != nil {
+		return 0, true, fmt.Errorf("invalid server.hub.conduit.shutdown_lame_duck %q: %w", c.ShutdownLameDuck, err)
+	}
+	if parsed < 0 {
+		return 0, true, fmt.Errorf("invalid server.hub.conduit.shutdown_lame_duck %q: must be greater than or equal to 0", c.ShutdownLameDuck)
+	}
+	return parsed, true, nil
 }
 
 // StreamAuthzMaxDurations parses StreamAuthzMax, applying the defaults
@@ -538,6 +565,9 @@ func (c HubConduitConfig) Validate() error {
 		errs = append(errs, err)
 	}
 	if _, _, err := c.ShutdownGraceDuration(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, _, err := c.ShutdownLameDuckDuration(); err != nil {
 		errs = append(errs, err)
 	}
 	if _, err := c.ProxySessionMaxAgeDuration(); err != nil {
