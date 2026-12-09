@@ -677,105 +677,140 @@ func (c *customDoneCtx) Err() error {
 	}
 }
 
+// onDoneHookCtx wraps a context and invokes onDone once when armed and Done()
+// is called. EvaluateGroup calls cascadeAllCanceledContext (which inspects
+// each member's Inline.Ctx.Done()) right after Step 1a unlocks all runs and
+// immediately before the claim loop, giving tests a deterministic rendezvous
+// before any member is claimed.
+type onDoneHookCtx struct {
+	context.Context
+	armed  atomic.Bool
+	once   sync.Once
+	onDone func()
+}
+
+func (c *onDoneHookCtx) Done() <-chan struct{} {
+	if c.armed.Load() {
+		c.once.Do(c.onDone)
+	}
+	return c.Context.Done()
+}
+
+func waitRunState(t *testing.T, r *ruleengine.ChainRun, want int, name string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ruleengine.HookState(r) == want {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("%s did not reach state %d (got %d)", name, want, ruleengine.HookState(r))
+}
+
 // TestC1_R1_AllMembersTerminateDuringClaimCancelsGroupCtx (R-1 probe ii):
 // Every claimed member terminates before dispatch (before releaseDispatcher):
 // releasing the claim-phase guard drops remaining to 0, evalCtx cancels, and
 // 0 dialect calls are made.
 func TestC1_R1_AllMembersTerminateDuringClaimCancelsGroupCtx(t *testing.T) {
-	if prev := runtime.GOMAXPROCS(0); prev < 4 {
-		runtime.GOMAXPROCS(4)
-		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	io := newCountingFakeIODialect("io_r1_all", 5*time.Second)
+	var dialectStarted atomic.Bool
+	io.setHandler("b", func(ctx context.Context, c ruleengine.Compiled, _ ruleengine.Input, _ ruleengine.Budget) (ruleengine.Decision, error) {
+		dialectStarted.Store(true)
+		return ruleengine.Decision{Kind: c.Kind(), Bool: true}, nil
+	})
+	eng, _ := newChainTestEngine(t, "r1_all", io)
+	c1 := mustCompile(t, eng, "r1_all", "io_r1_all", "a", ruleengine.KindFilter)
+	c2 := mustCompile(t, eng, "r1_all", "io_r1_all", "b", ruleengine.KindFilter)
+	ioDom := ruleengine.Domain{Ctx: context.Background(), Budget: ruleengine.Budget{MaxEvalTime: 5 * time.Second}}
+
+	beforeClaim := make(chan struct{})
+	r2Locked := make(chan struct{})
+	inCtx1 := &onDoneHookCtx{
+		Context: context.Background(),
+		onDone: func() {
+			close(beforeClaim)
+			<-r2Locked
+		},
 	}
-	const maxAttempts = 500
-	for range maxAttempts {
-		io := newCountingFakeIODialect("io_r1_all", 5*time.Second)
-		var dialectStarted atomic.Bool
-		io.setHandler("b", func(ctx context.Context, c ruleengine.Compiled, _ ruleengine.Input, _ ruleengine.Budget) (ruleengine.Decision, error) {
-			dialectStarted.Store(true)
-			return ruleengine.Decision{Kind: c.Kind(), Bool: true}, nil
-		})
-		eng, _ := newChainTestEngine(t, "r1_all", io)
-		c1 := mustCompile(t, eng, "r1_all", "io_r1_all", "a", ruleengine.KindFilter)
-		c2 := mustCompile(t, eng, "r1_all", "io_r1_all", "b", ruleengine.KindFilter)
-		ioDom := ruleengine.Domain{Ctx: context.Background(), Budget: ruleengine.Budget{MaxEvalTime: 5 * time.Second}}
-		inDom := ruleengine.Domain{Ctx: context.Background()}
 
-		mk := func() (*ruleengine.ChainRun, *ruleengine.PendingStep, *ruleengine.PendingStep) {
-			r, err := eng.NewChainRun(ruleengine.ChainDomains{Inline: inDom, IO: ioDom},
-				ruleengine.Chain{Elements: []ruleengine.ChainElement{{Index: 1, Compiled: c1}, {Index: 2, Compiled: c2, GroupKey: "gk"}}},
-				ruleengine.Input{Activation: map[string]any{"x": 1}, AdmittedInputKey: "k1"}, ruleengine.ChainLimits{}, nil, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, p1, _, _ := r.Next()
-			_ = eng.EvaluatePending(p1)
-			_, _ = r.Resume()
-			_, p2, _, _ := r.Next()
-			return r, p1, p2
+	mk := func(inCtx context.Context) (*ruleengine.ChainRun, *ruleengine.PendingStep, *ruleengine.PendingStep) {
+		r, err := eng.NewChainRun(ruleengine.ChainDomains{Inline: ruleengine.Domain{Ctx: inCtx}, IO: ioDom},
+			ruleengine.Chain{Elements: []ruleengine.ChainElement{{Index: 1, Compiled: c1}, {Index: 2, Compiled: c2, GroupKey: "gk"}}},
+			ruleengine.Input{Activation: map[string]any{"x": 1}, AdmittedInputKey: "k1"}, ruleengine.ChainLimits{}, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		r1, r1p1, r1p2 := mk()
-		r2, r2p1, r2p2 := mk()
-		calls0 := io.callCount()
+		_, p1, _, _ := r.Next()
+		_ = eng.EvaluatePending(p1)
+		_, _ = r.Resume()
+		_, p2, _, _ := r.Next()
+		return r, p1, p2
+	}
+	r1, r1p1, r1p2 := mk(inCtx1)
+	r2, r2p1, r2p2 := mk(context.Background())
+	calls0 := io.callCount()
 
-		done := make(chan error, 1)
-		go func() { _, err := eng.EvaluateGroup(r1p2, []*ruleengine.PendingStep{r2p2}); done <- err }()
+	inCtx1.armed.Store(true)
+	done := make(chan error, 1)
+	go func() { _, err := eng.EvaluateGroup(r1p2, []*ruleengine.PendingStep{r2p2}); done <- err }()
 
-		hit := false
-		deadline := time.Now().Add(200 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			unlockR2 := ruleengine.HookLockRun(r2)
-			s1 := ruleengine.HookState(r1)
-			if s1 == ruleengine.HookStateDispatched && ruleengine.HookStateLocked(r2) == ruleengine.HookStatePending {
-				// r1 is claimed, r2 not yet claimed: terminate r1 first.
-				_ = eng.EvaluatePending(r1p1)
-				// Now hold r1.mu so EvaluateGroup pauses in Step 1b right after
-				// claiming r2 (before releaseDispatcher).
-				unlockR1 := ruleengine.HookLockRun(r1)
-				unlockR2()
-				for time.Now().Before(deadline) {
-					s2 := ruleengine.HookState(r2)
-					if s2 == ruleengine.HookStateDispatched {
-						_ = eng.EvaluatePending(r2p1)
-						hit = true
-						break
-					}
-					if s2 != ruleengine.HookStatePending {
-						break
-					}
-					runtime.Gosched()
-				}
-				unlockR1()
-				break
-			}
-			if s1 != ruleengine.HookStatePending {
-				unlockR2()
-				break
-			}
-			unlockR2()
-			runtime.Gosched()
-		}
-		if err := <-done; err != nil {
+	// Pause EvaluateGroup after Step 1a unlocks all runs and before the claim
+	// loop so we hold r2.mu before r1 is claimed.
+	select {
+	case <-beforeClaim:
+	case <-time.After(5 * time.Second):
+		t.Fatal("EvaluateGroup did not reach pre-claim context check")
+	}
+
+	var unlockR2Once sync.Once
+	rawUnlockR2 := ruleengine.HookLockRun(r2)
+	unlockR2 := func() { unlockR2Once.Do(rawUnlockR2) }
+	defer unlockR2()
+	close(r2Locked)
+
+	// EvaluateGroup claims r1 and then blocks on r2.mu in claimAndDispatchGroup.
+	waitRunState(t, r1, ruleengine.HookStateDispatched, "r1")
+	if got := ruleengine.HookStateLocked(r2); got != ruleengine.HookStatePending {
+		t.Fatalf("expected r2 pending while r2.mu held, got %d", got)
+	}
+	// Terminate r1 while r2 is still unclaimed.
+	_ = eng.EvaluatePending(r1p1)
+
+	// Hold r1.mu before releasing r2.mu so EvaluateGroup claims r2 and then
+	// pauses in Step 1b (before releaseDispatcher).
+	var unlockR1Once sync.Once
+	rawUnlockR1 := ruleengine.HookLockRun(r1)
+	unlockR1 := func() { unlockR1Once.Do(rawUnlockR1) }
+	defer unlockR1()
+	unlockR2()
+
+	waitRunState(t, r2, ruleengine.HookStateDispatched, "r2")
+	_ = eng.EvaluatePending(r2p1)
+	unlockR1()
+
+	select {
+	case err := <-done:
+		if err != nil {
 			t.Fatalf("EvaluateGroup: %v", err)
 		}
-		if !hit {
-			continue
-		}
-		if dialectStarted.Load() || io.callCount() != calls0 {
-			t.Fatalf("expected 0 dialect calls when all members terminated before dispatch; started=%v calls=%d",
-				dialectStarted.Load(), io.callCount()-calls0)
-		}
-		for name, r := range map[string]*ruleengine.ChainRun{"r1": r1, "r2": r2} {
-			if ruleengine.HookHasInflight(r) {
-				t.Fatalf("%s still has inflight after terminal", name)
-			}
-			res, _ := r.Result()
-			if !res.Stopped || res.Steps[len(res.Steps)-1].Reason != ruleengine.ReasonInvalidCompletion {
-				t.Fatalf("%s expected terminal invalid_completion, got %+v", name, res)
-			}
-		}
-		return
+	case <-time.After(5 * time.Second):
+		t.Fatal("EvaluateGroup did not return")
 	}
-	t.Fatal("failed to force all-members-terminate-before-dispatch interleaving")
+
+	if dialectStarted.Load() || io.callCount() != calls0 {
+		t.Fatalf("expected 0 dialect calls when all members terminated before dispatch; started=%v calls=%d",
+			dialectStarted.Load(), io.callCount()-calls0)
+	}
+	for name, r := range map[string]*ruleengine.ChainRun{"r1": r1, "r2": r2} {
+		if ruleengine.HookHasInflight(r) {
+			t.Fatalf("%s still has inflight after terminal", name)
+		}
+		res, _ := r.Result()
+		if !res.Stopped || res.Steps[len(res.Steps)-1].Reason != ruleengine.ReasonInvalidCompletion {
+			t.Fatalf("%s expected terminal invalid_completion, got %+v", name, res)
+		}
+	}
 }
 
 // TestC1_R1_DispatcherInterestReleasedOnAllPaths (R-1 variant):
