@@ -88,6 +88,11 @@ type HealthSummaryResponse struct {
 	// health_summary_triggers.go.
 	Triggers *HealthSummaryTriggers `json:"triggers,omitempty"`
 
+	// ReadinessStreaks lists active running agents with repeated not_ready
+	// delivery failures the caller may read; nil when they could not be
+	// listed. See health_summary_readiness.go.
+	ReadinessStreaks *HealthSummaryReadinessStreaks `json:"readiness_streaks"`
+
 	// Links holds operator-configured links for the Health page. It is
 	// omitted when no link is configured. The route requires
 	// hub.health.read, so only those callers receive it.
@@ -433,6 +438,7 @@ func (s *Server) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		HubInstances:        hubInstances,
 		Schedules:           s.healthSummaryScheduleSection(r),
 		Triggers:            s.healthSummaryTriggerSection(r),
+		ReadinessStreaks:    s.healthSummaryReadinessStreakSection(r),
 		Links:               s.healthSummaryLinks(),
 	}
 	// The policy sees the full integration list, so the status does not

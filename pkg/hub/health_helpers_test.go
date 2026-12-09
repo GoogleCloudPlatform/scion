@@ -56,10 +56,11 @@ func healthyPolicyResp() *HealthSummaryResponse {
 		Brokers: HealthSummaryBrokers{Items: []HealthSummaryBroker{
 			{ID: "b-ok", Name: "ok", Status: store.BrokerStatusOnline},
 		}, Total: 1},
-		Agents:       &HealthSummaryAgents{ByPhase: []HealthPhaseCount{}, Problems: []HealthAgentGroup{}},
-		Dispatch:     &HealthSummaryDispatch{},
-		Integrations: []HealthSummaryIntegration{},
-		Schedules:    &HealthSummarySchedules{Failing: []HealthFailingSchedule{}},
+		Agents:           &HealthSummaryAgents{ByPhase: []HealthPhaseCount{}, Problems: []HealthAgentGroup{}},
+		Dispatch:         &HealthSummaryDispatch{},
+		Integrations:     []HealthSummaryIntegration{},
+		Schedules:        &HealthSummarySchedules{Failing: []HealthFailingSchedule{}},
+		ReadinessStreaks: &HealthSummaryReadinessStreaks{Threshold: HealthReadinessStreakThreshold, Items: []HealthReadinessStreak{}},
 	}
 	setPolicyFleet(r, policyRow("1", HealthStatusHealthy, time.Second, map[string]string{"database": "healthy"}))
 	return r

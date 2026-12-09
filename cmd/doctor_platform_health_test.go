@@ -1038,3 +1038,47 @@ func TestRenderDoctorHealthSummary_CommandPath(t *testing.T) {
 	assert.NotContains(t, brief, "cannot receive commands")
 	assert.NotContains(t, findCheck(t, renderDoctorHealthSummary(&s, true), "runtime-brokers").Message, "commands no")
 }
+
+func TestRenderDoctorHealthSummary_ReadinessStreaks(t *testing.T) {
+	s := degradedSummary()
+	// Nil or empty readiness streaks emit no readiness-streaks line.
+	assert.NotContains(t, checkNames(renderDoctorHealthSummary(&s, false)), "readiness-streaks")
+	s.ReadinessStreaks = &hubclient.HealthSummaryReadinessStreaks{Threshold: 3, Items: []hubclient.HealthReadinessStreak{}}
+	assert.NotContains(t, checkNames(renderDoctorHealthSummary(&s, false)), "readiness-streaks")
+
+	lastAt := time.Date(2026, 12, 9, 5, 30, 0, 0, time.UTC)
+	s.ReadinessStreaks = &hubclient.HealthSummaryReadinessStreaks{
+		Threshold: 3,
+		Total:     2,
+		Truncated: true,
+		Items: []hubclient.HealthReadinessStreak{{
+			AgentID:        "a-stuck",
+			AgentName:      "repo-maintenance",
+			AgentSlug:      "repo-maintenance",
+			ProjectID:      "p-ops",
+			ProjectSlug:    "ops",
+			Consecutive:    25,
+			LastReason:     "pane_unmatched",
+			LastReasonHint: "harness pane did not match ready prompt",
+			LastFailureAt:  &lastAt,
+			Remedy:         "Inspect with 'scion look repo-maintenance' (clear any text in the input box or blocking prompt) or restart the agent",
+		}},
+	}
+	s.Attention = append(s.Attention, hubclient.HealthAttentionItem{
+		Severity: "warning",
+		Kind:     hubclient.HealthAttentionAgentReadiness,
+		Subject:  hubclient.HealthAttentionSubject{Type: "agent", ID: "a-stuck", Name: "repo-maintenance", ProjectID: "p-ops"},
+		Message:  "Agent ops / repo-maintenance has 25 consecutive not_ready delivery failures (last reason: harness pane did not match ready prompt [pane_unmatched]). Inspect with 'scion look repo-maintenance'",
+	})
+
+	brief := renderDoctorHealthSummary(&s, false)
+	briefLine := findCheck(t, brief, "readiness-streaks")
+	assert.Equal(t, "info", briefLine.Status)
+	assert.Equal(t, "2 agent(s) with repeated not_ready delivery failures (>=3 consecutive) (list truncated)", briefLine.Message)
+
+	verbose := renderDoctorHealthSummary(&s, true)
+	verboseLine := findCheck(t, verbose, "readiness-streaks")
+	assert.Contains(t, verboseLine.Message, "ops / repo-maintenance: 25 consecutive not_ready")
+	assert.Contains(t, verboseLine.Message, "last reason harness pane did not match ready prompt [pane_unmatched]")
+	assert.Contains(t, verboseLine.Message, "scion look repo-maintenance")
+}

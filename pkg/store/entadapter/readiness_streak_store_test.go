@@ -236,3 +236,65 @@ func TestReadinessStreakStore_PurgeCascades(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, stOther2, "PurgeDeletedAgents must not touch live agents' streaks")
 }
+
+func TestReadinessStreakStore_ListReadinessStreaks(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	base := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+
+	recordN := func(agentID, runID, reason string, n int, start time.Time) {
+		for i := 0; i < n; i++ {
+			_, err := cs.RecordNotReady(ctx, agentID, runID, reason, "detail", start.Add(time.Duration(i)*30*time.Second))
+			require.NoError(t, err)
+		}
+	}
+
+	// Empty table returns empty non-nil slice.
+	empty, err := cs.ListReadinessStreaks(ctx, 3, 10)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+
+	// Zero or negative limit returns empty without error.
+	zeroLim, err := cs.ListReadinessStreaks(ctx, 3, 0)
+	require.NoError(t, err)
+	assert.Empty(t, zeroLim)
+
+	// Populate streaks: below threshold (2), at threshold (3), above threshold (5),
+	// and a tie on last_failure_at to verify deterministic agent_id ASC tie-break.
+	recordN("agent-below", "run-1", "pane_unmatched", 2, base)
+	recordN("agent-old", "run-1", "settling", 3, base)                                   // last = base + 60s
+	recordN("agent-tie-b", "run-1", "composer_extra_lines", 4, base.Add(30*time.Second)) // last = base + 120s
+	recordN("agent-tie-a", "run-1", "no_session", 5, base)                               // last = base + 120s
+
+	// Threshold 3 returns only >=3, ordered by last_failure_at DESC, agent_id ASC.
+	got, err := cs.ListReadinessStreaks(ctx, 3, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	assert.Equal(t, "agent-tie-a", got[0].AgentID)
+	assert.Equal(t, 5, got[0].Consecutive)
+	assert.Equal(t, "no_session", got[0].LastReason)
+	assert.Equal(t, time.UTC, got[0].FirstFailureAt.Location())
+	assert.Equal(t, time.UTC, got[0].LastFailureAt.Location())
+
+	assert.Equal(t, "agent-tie-b", got[1].AgentID)
+	assert.Equal(t, 4, got[1].Consecutive)
+
+	assert.Equal(t, "agent-old", got[2].AgentID)
+	assert.Equal(t, 3, got[2].Consecutive)
+
+	// Limit bounds the result count.
+	limited, err := cs.ListReadinessStreaks(ctx, 3, 2)
+	require.NoError(t, err)
+	require.Len(t, limited, 2)
+	assert.Equal(t, "agent-tie-a", limited[0].AgentID)
+	assert.Equal(t, "agent-tie-b", limited[1].AgentID)
+
+	// Resetting a streak removes it from the list.
+	require.NoError(t, cs.ResetReadinessStreak(ctx, "agent-tie-a"))
+	afterReset, err := cs.ListReadinessStreaks(ctx, 3, 10)
+	require.NoError(t, err)
+	require.Len(t, afterReset, 2)
+	assert.Equal(t, "agent-tie-b", afterReset[0].AgentID)
+	assert.Equal(t, "agent-old", afterReset[1].AgentID)
+}

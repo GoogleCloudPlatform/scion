@@ -143,6 +143,7 @@ type HookStore struct {
 	OnRecordNotReady                                   func(ctx context.Context, agentID, runID, reason, detail string, now time.Time) (store.ReadinessStreak, error)
 	OnResetReadinessStreak                             func(ctx context.Context, agentID string) error
 	OnGetReadinessStreak                               func(ctx context.Context, agentID string) (*store.ReadinessStreak, error)
+	OnListReadinessStreaks                             func(ctx context.Context, minConsecutive, limit int) ([]store.ReadinessStreak, error)
 	OnHasOutstandingBrokerDispatch                     func(ctx context.Context, agentID, op string) (bool, error)
 	OnIncrementSkillVersionDownloadCount               func(ctx context.Context, versionID string) error
 	OnIsEmailAllowListed                               func(ctx context.Context, email string) (bool, error)
@@ -831,6 +832,13 @@ func (h *HookStore) GetReadinessStreak(ctx context.Context, agentID string) (*st
 		return h.OnGetReadinessStreak(ctx, agentID)
 	}
 	return h.Store.GetReadinessStreak(ctx, agentID)
+}
+
+func (h *HookStore) ListReadinessStreaks(ctx context.Context, minConsecutive, limit int) ([]store.ReadinessStreak, error) {
+	if h.OnListReadinessStreaks != nil && h.Fault.Active() {
+		return h.OnListReadinessStreaks(ctx, minConsecutive, limit)
+	}
+	return h.Store.ListReadinessStreaks(ctx, minConsecutive, limit)
 }
 
 func (h *HookStore) HasOutstandingBrokerDispatch(ctx context.Context, agentID, op string) (bool, error) {
