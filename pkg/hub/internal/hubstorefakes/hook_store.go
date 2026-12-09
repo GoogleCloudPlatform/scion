@@ -208,7 +208,7 @@ type HookStore struct {
 	OnUpdateProject                                    func(ctx context.Context, project *store.Project) error
 	OnUpdateRuntimeBroker                              func(ctx context.Context, broker *store.RuntimeBroker) error
 	OnUpdateSkill                                      func(ctx context.Context, skill *store.Skill) error
-	OnUpdateTrigger                                    func(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error
+	OnUpdateTrigger                                    func(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, expectedRevision int64, attribution *store.InitiatorAttribution) error
 	OnUpdateUser                                       func(ctx context.Context, user *store.User) error
 	OnUpdateUserLastLogin                              func(ctx context.Context, id string, t time.Time) error
 	OnUpsertConversationByExternalRef                  func(ctx context.Context, conv *store.Conversation) (*store.Conversation, error)
@@ -1180,11 +1180,11 @@ func (h *HookStore) UpdateRuntimeBroker(ctx context.Context, broker *store.Runti
 	return h.Store.UpdateRuntimeBroker(ctx, broker)
 }
 
-func (h *HookStore) UpdateTrigger(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error {
+func (h *HookStore) UpdateTrigger(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, expectedRevision int64, attribution *store.InitiatorAttribution) error {
 	if h.OnUpdateTrigger != nil && h.Fault.Active() {
-		return h.OnUpdateTrigger(ctx, trigger, fields, prevRevision, prevRevisionKnown, attribution)
+		return h.OnUpdateTrigger(ctx, trigger, fields, expectedRevision, attribution)
 	}
-	return h.Store.UpdateTrigger(ctx, trigger, fields, prevRevision, prevRevisionKnown, attribution)
+	return h.Store.UpdateTrigger(ctx, trigger, fields, expectedRevision, attribution)
 }
 
 func (h *HookStore) UpdateUser(ctx context.Context, user *store.User) error {

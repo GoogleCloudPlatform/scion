@@ -85,7 +85,7 @@ func TestTriggerNotifyStore_CRUDRoundTrip(t *testing.T) {
 	}
 	nextAttr := got.InitiatorAttribution
 	nextAttr.AuthorizationRevision = 2
-	require.NoError(t, cs.UpdateTrigger(ctx, got, store.TriggerFieldMask{Notify: true}, 1, true, &nextAttr))
+	require.NoError(t, cs.UpdateTrigger(ctx, got, store.TriggerFieldMask{Notify: true}, 1, &nextAttr))
 
 	got2, err := cs.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
@@ -98,7 +98,7 @@ func TestTriggerNotifyStore_CRUDRoundTrip(t *testing.T) {
 	// Clearing Notify stores empty column and reads back nil.
 	got2.Notify = nil
 	nextAttr.AuthorizationRevision = 3
-	require.NoError(t, cs.UpdateTrigger(ctx, got2, store.TriggerFieldMask{Notify: true}, 2, true, &nextAttr))
+	require.NoError(t, cs.UpdateTrigger(ctx, got2, store.TriggerFieldMask{Notify: true}, 2, &nextAttr))
 
 	got3, err := cs.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)

@@ -524,6 +524,20 @@ func (_c *TriggerCreate) SetNillableStatusReason(v *string) *TriggerCreate {
 	return _c
 }
 
+// SetRevision sets the "revision" field.
+func (_c *TriggerCreate) SetRevision(v int64) *TriggerCreate {
+	_c.mutation.SetRevision(v)
+	return _c
+}
+
+// SetNillableRevision sets the "revision" field if the given value is not nil.
+func (_c *TriggerCreate) SetNillableRevision(v *int64) *TriggerCreate {
+	if v != nil {
+		_c.SetRevision(*v)
+	}
+	return _c
+}
+
 // SetLastFireAt sets the "last_fire_at" field.
 func (_c *TriggerCreate) SetLastFireAt(v time.Time) *TriggerCreate {
 	_c.mutation.SetLastFireAt(v)
@@ -761,6 +775,10 @@ func (_c *TriggerCreate) defaults() {
 		v := trigger.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
+	if _, ok := _c.mutation.Revision(); !ok {
+		v := trigger.DefaultRevision
+		_c.mutation.SetRevision(v)
+	}
 	if _, ok := _c.mutation.FireCount(); !ok {
 		v := trigger.DefaultFireCount
 		_c.mutation.SetFireCount(v)
@@ -868,6 +886,9 @@ func (_c *TriggerCreate) check() error {
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "Trigger.status"`)}
+	}
+	if _, ok := _c.mutation.Revision(); !ok {
+		return &ValidationError{Name: "revision", err: errors.New(`ent: missing required field "Trigger.revision"`)}
 	}
 	if _, ok := _c.mutation.FireCount(); !ok {
 		return &ValidationError{Name: "fire_count", err: errors.New(`ent: missing required field "Trigger.fire_count"`)}
@@ -1068,6 +1089,10 @@ func (_c *TriggerCreate) createSpec() (*Trigger, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.StatusReason(); ok {
 		_spec.SetField(trigger.FieldStatusReason, field.TypeString, value)
 		_node.StatusReason = value
+	}
+	if value, ok := _c.mutation.Revision(); ok {
+		_spec.SetField(trigger.FieldRevision, field.TypeInt64, value)
+		_node.Revision = value
 	}
 	if value, ok := _c.mutation.LastFireAt(); ok {
 		_spec.SetField(trigger.FieldLastFireAt, field.TypeTime, value)
@@ -1696,6 +1721,24 @@ func (u *TriggerUpsert) UpdateStatusReason() *TriggerUpsert {
 // ClearStatusReason clears the value of the "status_reason" field.
 func (u *TriggerUpsert) ClearStatusReason() *TriggerUpsert {
 	u.SetNull(trigger.FieldStatusReason)
+	return u
+}
+
+// SetRevision sets the "revision" field.
+func (u *TriggerUpsert) SetRevision(v int64) *TriggerUpsert {
+	u.Set(trigger.FieldRevision, v)
+	return u
+}
+
+// UpdateRevision sets the "revision" field to the value that was provided on create.
+func (u *TriggerUpsert) UpdateRevision() *TriggerUpsert {
+	u.SetExcluded(trigger.FieldRevision)
+	return u
+}
+
+// AddRevision adds v to the "revision" field.
+func (u *TriggerUpsert) AddRevision(v int64) *TriggerUpsert {
+	u.Add(trigger.FieldRevision, v)
 	return u
 }
 
@@ -2510,6 +2553,27 @@ func (u *TriggerUpsertOne) UpdateStatusReason() *TriggerUpsertOne {
 func (u *TriggerUpsertOne) ClearStatusReason() *TriggerUpsertOne {
 	return u.Update(func(s *TriggerUpsert) {
 		s.ClearStatusReason()
+	})
+}
+
+// SetRevision sets the "revision" field.
+func (u *TriggerUpsertOne) SetRevision(v int64) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetRevision(v)
+	})
+}
+
+// AddRevision adds v to the "revision" field.
+func (u *TriggerUpsertOne) AddRevision(v int64) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.AddRevision(v)
+	})
+}
+
+// UpdateRevision sets the "revision" field to the value that was provided on create.
+func (u *TriggerUpsertOne) UpdateRevision() *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateRevision()
 	})
 }
 
@@ -3511,6 +3575,27 @@ func (u *TriggerUpsertBulk) UpdateStatusReason() *TriggerUpsertBulk {
 func (u *TriggerUpsertBulk) ClearStatusReason() *TriggerUpsertBulk {
 	return u.Update(func(s *TriggerUpsert) {
 		s.ClearStatusReason()
+	})
+}
+
+// SetRevision sets the "revision" field.
+func (u *TriggerUpsertBulk) SetRevision(v int64) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetRevision(v)
+	})
+}
+
+// AddRevision adds v to the "revision" field.
+func (u *TriggerUpsertBulk) AddRevision(v int64) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.AddRevision(v)
+	})
+}
+
+// UpdateRevision sets the "revision" field to the value that was provided on create.
+func (u *TriggerUpsertBulk) UpdateRevision() *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateRevision()
 	})
 }
 

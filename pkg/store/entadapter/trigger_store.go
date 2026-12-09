@@ -633,6 +633,7 @@ func (s *TriggerStore) DeleteWebhookEndpoint(ctx context.Context, projectID, id 
 				Where(trigger.IDIn(depIDs...)).
 				SetStatus(store.TriggerStatusPaused).
 				SetStatusReason(store.TriggerStatusReasonSourceDeleted).
+				AddRevision(1).
 				SetUpdated(now).
 				Save(ctx); uErr != nil {
 				return mapError(uErr)
@@ -755,6 +756,7 @@ func (s *TriggerStore) DeleteWebhookEndpointForBoundAgent(ctx context.Context, p
 				Where(trigger.IDIn(pauseIDs...)).
 				SetStatus(store.TriggerStatusPaused).
 				SetStatusReason(store.TriggerStatusReasonSourceDeleted).
+				AddRevision(1).
 				SetUpdated(now).
 				Save(ctx); uErr != nil {
 				return mapError(uErr)
@@ -1197,6 +1199,7 @@ func entTriggerToStore(e *ent.Trigger) *store.Trigger {
 		Notify:                  unmarshalTriggerNotify(e.Notify),
 		Status:                  e.Status,
 		StatusReason:            e.StatusReason,
+		Revision:                e.Revision,
 		LastFireAt:              e.LastFireAt,
 		LastFireStatus:          e.LastFireStatus,
 		LastFireError:           e.LastFireError,
@@ -1504,6 +1507,7 @@ func (s *TriggerStore) CreateTrigger(ctx context.Context, tr *store.Trigger) err
 	tr.CreatedAt = created.Created
 	tr.UpdatedAt = created.Updated
 	tr.Status = created.Status
+	tr.Revision = created.Revision
 	tr.MatchDialect = created.MatchDialect
 	tr.SubjectDialect = created.SubjectDialect
 	tr.SubjectMode = created.SubjectMode
@@ -1661,11 +1665,17 @@ func (s *TriggerStore) ProjectsWithTriggersBySourceKind(ctx context.Context, pro
 
 func (s *TriggerStore) UpdateTrigger(
 	ctx context.Context, tr *store.Trigger, fields store.TriggerFieldMask,
-	prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution,
+	expectedRevision int64, attribution *store.InitiatorAttribution,
 ) error {
 	uid, err := parseUUID(tr.ID)
 	if err != nil {
 		return err
+	}
+	if expectedRevision < 0 {
+		return fmt.Errorf("%w: expected revision must be non-negative", store.ErrInvalidInput)
+	}
+	if fields == (store.TriggerFieldMask{}) && attribution == nil {
+		return fmt.Errorf("%w: update trigger requires at least one field or attribution", store.ErrInvalidInput)
 	}
 	if attribution != nil {
 		if err := validateEdgeCeiling(tr.AuthorityCeiling); err != nil {
@@ -1674,11 +1684,9 @@ func (s *TriggerStore) UpdateTrigger(
 	}
 
 	now := time.Now().UTC()
-	update := s.client.Trigger.Update().Where(trigger.IDEQ(uid)).SetUpdated(now)
-	if prevRevisionKnown {
-		update = update.Where(trigger.AuthorizationRevisionEQ(prevRevision))
-	} else {
-		update = update.Where(trigger.AuthorizationRevisionIsNil())
+	update := s.client.Trigger.Update().Where(trigger.IDEQ(uid)).AddRevision(1).SetUpdated(now)
+	if expectedRevision > 0 {
+		update = update.Where(trigger.RevisionEQ(expectedRevision))
 	}
 
 	if fields.Name {
@@ -1789,6 +1797,8 @@ func (s *TriggerStore) UpdateTrigger(
 	if affected == 0 {
 		if _, getErr := s.client.Trigger.Get(ctx, uid); ent.IsNotFound(getErr) {
 			return store.ErrNotFound
+		} else if getErr != nil {
+			return mapError(getErr)
 		}
 		return store.ErrRevisionConflict
 	}
@@ -1803,6 +1813,7 @@ func (s *TriggerStore) UpdateTrigger(
 	tr.UpdatedAt = updated.Updated
 	tr.Status = updated.Status
 	tr.StatusReason = updated.StatusReason
+	tr.Revision = updated.Revision
 	if fields.MatchRules {
 		tr.MatchRules, tr.MatchRulesCorrupt = unmarshalMatchRules(updated.MatchRules)
 	}
@@ -1818,18 +1829,40 @@ func (s *TriggerStore) UpdateTrigger(
 	return nil
 }
 
-func (s *TriggerStore) UpdateTriggerStatus(ctx context.Context, id, status, reason string) error {
+func (s *TriggerStore) UpdateTriggerStatus(ctx context.Context, id, status, reason string, expectedRevision int64) (int64, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	update := s.client.Trigger.UpdateOneID(uid).SetStatus(status).SetUpdated(time.Now().UTC())
+	if expectedRevision < 0 {
+		return 0, fmt.Errorf("%w: expected revision must be non-negative", store.ErrInvalidInput)
+	}
+	update := s.client.Trigger.Update().Where(trigger.IDEQ(uid)).SetStatus(status).AddRevision(1).SetUpdated(time.Now().UTC())
+	if expectedRevision > 0 {
+		update = update.Where(trigger.RevisionEQ(expectedRevision))
+	}
 	if reason != "" {
 		update = update.SetStatusReason(reason)
 	} else {
 		update = update.ClearStatusReason()
 	}
-	return mapError(update.Exec(ctx))
+	affected, err := update.Save(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	if affected == 0 {
+		if _, getErr := s.client.Trigger.Get(ctx, uid); ent.IsNotFound(getErr) {
+			return 0, store.ErrNotFound
+		} else if getErr != nil {
+			return 0, mapError(getErr)
+		}
+		return 0, store.ErrRevisionConflict
+	}
+	updated, err := s.client.Trigger.Get(ctx, uid)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return updated.Revision, nil
 }
 
 func (s *TriggerStore) RecordTriggerFire(ctx context.Context, id string, firedAt time.Time, status, errMsg string) error {
@@ -2023,12 +2056,31 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 	})
 }
 
-func (s *TriggerStore) DeleteTrigger(ctx context.Context, id string) error {
+func (s *TriggerStore) DeleteTrigger(ctx context.Context, id string, expectedRevision int64) error {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
 	}
-	return mapError(s.client.Trigger.DeleteOneID(uid).Exec(ctx))
+	if expectedRevision < 0 {
+		return fmt.Errorf("%w: expected revision must be non-negative", store.ErrInvalidInput)
+	}
+	del := s.client.Trigger.Delete().Where(trigger.IDEQ(uid))
+	if expectedRevision > 0 {
+		del = del.Where(trigger.RevisionEQ(expectedRevision))
+	}
+	affected, err := del.Exec(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if affected == 0 {
+		if _, getErr := s.client.Trigger.Get(ctx, uid); ent.IsNotFound(getErr) {
+			return store.ErrNotFound
+		} else if getErr != nil {
+			return mapError(getErr)
+		}
+		return store.ErrRevisionConflict
+	}
+	return nil
 }
 
 func (s *TriggerStore) DeleteTriggersByProject(ctx context.Context, projectID string) (int, error) {

@@ -61,16 +61,70 @@ func (s *Server) triggerAuthorityPrincipal(tr store.Trigger) store.ScheduleAutho
 	return store.ScheduleAuthorityPrincipal{Kind: initiator.PrincipalKind, ID: initiator.PrincipalID}
 }
 
+const triggerAutoPauseMaxAttempts = 3
+
 // pauseTriggerWithReason pauses tr with a system status reason, conditioned on
-// the authorization revision tr was read with so a concurrent resume or edit
-// is never clobbered.
+// the revision tr was read with so a concurrent resume or edit is never clobbered.
 func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
-	prevRevision := tr.AuthorizationRevision
-	prevRevisionKnown := tr.AuthorizationRevision != 0
 	tr.Status = store.TriggerStatusPaused
 	tr.StatusReason = reason
 	fields := store.TriggerFieldMask{Status: true}
-	return ts.UpdateTrigger(ctx, &tr, fields, prevRevision, prevRevisionKnown, nil)
+	return ts.UpdateTrigger(ctx, &tr, fields, tr.Revision, nil)
+}
+
+// pauseTriggerWithRetry attempts to pause tr with reason using revision CAS,
+// retrying up to triggerAutoPauseMaxAttempts times on ErrRevisionConflict.
+// On conflict it re-reads the row and re-checks stillMatches: it skips silently
+// only when the row was deleted or the predicate no longer holds (e.g. already
+// paused, re-attributed to a live principal, or retargeted). Exhausting the
+// retry bound logs a Warn with trigger_id.
+func (s *Server) pauseTriggerWithRetry(
+	ctx context.Context,
+	ts store.TriggerStore,
+	tr store.Trigger,
+	reason string,
+	stillMatches func(store.Trigger) bool,
+	log *slog.Logger,
+	failMsg string,
+) bool {
+	for attempt := 1; attempt <= triggerAutoPauseMaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			log.Warn(failMsg, "trigger_id", tr.ID, "error", err)
+			return false
+		}
+		err := s.pauseTriggerWithReason(ctx, ts, tr, reason)
+		switch {
+		case err == nil:
+			return true
+		case errors.Is(err, store.ErrNotFound):
+			// Deleted since it was listed or re-read.
+			return false
+		case errors.Is(err, store.ErrRevisionConflict):
+			if attempt == triggerAutoPauseMaxAttempts {
+				log.Warn(failMsg+": revision conflict retry limit exhausted",
+					"trigger_id", tr.ID, "attempts", attempt, "error", err)
+				return false
+			}
+			fresh, gErr := ts.GetTrigger(ctx, tr.ID)
+			if errors.Is(gErr, store.ErrNotFound) {
+				// Deleted concurrently before re-read.
+				return false
+			}
+			if gErr != nil {
+				log.Warn(failMsg, "trigger_id", tr.ID, "error", gErr)
+				return false
+			}
+			if fresh == nil || !stillMatches(*fresh) {
+				// No longer active or no longer satisfies the pause predicate.
+				return false
+			}
+			tr = *fresh
+		default:
+			log.Warn(failMsg, "trigger_id", tr.ID, "error", err)
+			return false
+		}
+	}
+	return false
 }
 
 // pauseTriggersWithAuthority pauses, with status reason creator_deleted, every
@@ -106,6 +160,10 @@ func (s *Server) pauseTriggersWithAuthority(ctx context.Context, projectID strin
 		opts.Cursor = page.NextCursor
 	}
 
+	stillMatches := func(cur store.Trigger) bool {
+		return cur.Status == store.TriggerStatusActive && s.triggerAuthorityPrincipal(cur) == principal
+	}
+
 	paused := 0
 	for i, tr := range matches {
 		if err := ctx.Err(); err != nil {
@@ -113,15 +171,9 @@ func (s *Server) pauseTriggersWithAuthority(ctx context.Context, projectID strin
 				"unpaused", len(matches)-i, "error", err)
 			break
 		}
-		err := s.pauseTriggerWithReason(ctx, ts, tr, store.TriggerStatusReasonCreatorDeleted)
-		switch {
-		case err == nil:
+		if s.pauseTriggerWithRetry(ctx, ts, tr, store.TriggerStatusReasonCreatorDeleted, stillMatches, log,
+			"Failed to pause trigger whose authority is a deleted principal") {
 			paused++
-		case errors.Is(err, store.ErrRevisionConflict), errors.Is(err, store.ErrNotFound):
-			// Resumed (re-attributed) or deleted since it was read.
-		default:
-			log.Warn("Failed to pause trigger whose authority is a deleted principal",
-				"trigger_id", tr.ID, "error", err)
 		}
 	}
 	if paused > 0 {
@@ -180,6 +232,9 @@ func (s *Server) pauseTriggersTargetingAgent(ctx context.Context, agent *store.A
 		return
 	}
 	log := s.agentLifecycleLog.With("agent_id", agent.ID, "project_id", agent.ProjectID)
+	stillMatches := func(cur store.Trigger) bool {
+		return cur.Status == store.TriggerStatusActive && triggerTargetsAgent(cur, agent.ID)
+	}
 
 	paused := 0
 	opts := store.ListOptions{Limit: scheduleCreatorPausePageSize, SkipTotalCount: true}
@@ -210,15 +265,9 @@ func (s *Server) pauseTriggersTargetingAgent(ctx context.Context, agent *store.A
 				stopped = true
 				break
 			}
-			pErr := s.pauseTriggerWithReason(ctx, ts, tr, store.TriggerStatusReasonTargetDeleted)
-			switch {
-			case pErr == nil:
+			if s.pauseTriggerWithRetry(ctx, ts, tr, store.TriggerStatusReasonTargetDeleted, stillMatches, log,
+				"Failed to pause trigger targeting deleted agent") {
 				paused++
-			case errors.Is(pErr, store.ErrRevisionConflict), errors.Is(pErr, store.ErrNotFound):
-				// Edited/resumed or deleted since it was listed.
-			default:
-				log.Warn("Failed to pause trigger targeting deleted agent",
-					"trigger_id", tr.ID, "error", pErr)
 			}
 		}
 		if stopped || page.NextCursor == "" || page.NextCursor == opts.Cursor {

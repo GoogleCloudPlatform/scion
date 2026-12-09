@@ -868,7 +868,7 @@ export class ScionTriggerList extends LitElement {
     subjectPayload: Record<string, unknown>
   ): Record<string, unknown> {
     const body: Record<string, unknown> = {
-      expectedRevision: orig.authorizationRevision,
+      expectedRevision: orig.revision,
     };
 
     const nextName = this.formName.trim();
@@ -1194,7 +1194,7 @@ export class ScionTriggerList extends LitElement {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             match: { form: null },
-            expectedRevision: target.authorizationRevision,
+            expectedRevision: target.revision,
           }),
         }
       );
@@ -1557,7 +1557,7 @@ export class ScionTriggerList extends LitElement {
                                   <div>
                                     <div class="detail-label">Revision &amp; Last Outcome</div>
                                     <div class="rule-meta">
-                                      Rev ${tr.authorizationRevision}
+                                      Rev ${tr.revision}
                                       ${tr.lastFireStatus
                                         ? html` ·
                                             <sl-badge

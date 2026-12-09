@@ -220,6 +220,7 @@ type TriggerResponse struct {
 	Notify                  *TriggerNotifySpec   `json:"notify,omitempty"`
 	Status                  string               `json:"status"`
 	StatusReason            string               `json:"statusReason,omitempty"`
+	Revision                int64                `json:"revision"`
 	AuthorizationRevision   int                  `json:"authorizationRevision"`
 	LastFireAt              *time.Time           `json:"lastFireAt,omitempty"`
 	LastFireStatus          string               `json:"lastFireStatus,omitempty"`
@@ -664,6 +665,7 @@ func buildTriggerResponse(rev *execRevealer, tr store.Trigger) TriggerResponse {
 		Notify:                  notifySpec,
 		Status:                  tr.Status,
 		StatusReason:            tr.StatusReason,
+		Revision:                tr.Revision,
 		AuthorizationRevision:   tr.AuthorizationRevision,
 		LastFireAt:              tr.LastFireAt,
 		LastFireStatus:          tr.LastFireStatus,

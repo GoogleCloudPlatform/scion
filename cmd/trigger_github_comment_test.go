@@ -775,7 +775,8 @@ func TestTriggerUpdate_GitHubComment(t *testing.T) {
 			ID:                    trigID,
 			ProjectID:             "proj-1",
 			Name:                  "gh-comment-rule",
-			AuthorizationRevision: 7,
+			Revision:              7,
+			AuthorizationRevision: 2,
 			Source:                hubclient.TriggerSourceSpec{Kind: "github"},
 			Match:                 hubclient.TriggerMatchSpec{Types: []string{"github.pull_request_review_comment.created"}},
 			Action: hubclient.TriggerActionSpec{

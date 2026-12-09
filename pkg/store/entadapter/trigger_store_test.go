@@ -222,7 +222,7 @@ func TestTriggerStore_TriggerAttributionCASAndCounters(t *testing.T) {
 
 	// Stale revision fails with ErrRevisionConflict.
 	tr.Description = "updated"
-	err = cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Description: true}, 99, true, nil)
+	err = cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Description: true}, 99, nil)
 	require.ErrorIs(t, err, store.ErrRevisionConflict)
 
 	// Matching revision succeeds; re-attribution updates revision atomically.
@@ -236,7 +236,7 @@ func TestTriggerStore_TriggerAttributionCASAndCounters(t *testing.T) {
 	}
 	tr.AuthorityCeiling = store.EffectCeiling{Kind: store.EffectCeilingPrincipal}
 	tr.MatchTypes = []string{"webhook.received"}
-	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Description: true, MatchTypes: true}, 1, true, &newAttr))
+	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Description: true, MatchTypes: true}, 1, &newAttr))
 
 	got2, err := cs.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
@@ -1208,7 +1208,7 @@ func TestTriggerStore_OrderedMatchRulesRoundTripAndEmptyScalars(t *testing.T) {
 	got.MatchRules = reordered
 	newAttr := got.InitiatorAttribution
 	newAttr.AuthorizationRevision = 2
-	require.NoError(t, cs.UpdateTrigger(ctx, got, store.TriggerFieldMask{MatchRules: true}, 1, true, &newAttr))
+	require.NoError(t, cs.UpdateTrigger(ctx, got, store.TriggerFieldMask{MatchRules: true}, 1, &newAttr))
 
 	got2, err := cs.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
@@ -1220,7 +1220,7 @@ func TestTriggerStore_OrderedMatchRulesRoundTripAndEmptyScalars(t *testing.T) {
 	// Clear MatchRules back to empty (Types-only).
 	got2.MatchRules = nil
 	newAttr.AuthorizationRevision = 3
-	require.NoError(t, cs.UpdateTrigger(ctx, got2, store.TriggerFieldMask{MatchRules: true}, 2, true, &newAttr))
+	require.NoError(t, cs.UpdateTrigger(ctx, got2, store.TriggerFieldMask{MatchRules: true}, 2, &newAttr))
 
 	got3, err := cs.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
@@ -1259,7 +1259,7 @@ func TestTriggerStore_OrderedMatchRulesRoundTripAndEmptyScalars(t *testing.T) {
 	require.True(t, corruptToRepair.MatchRulesCorrupt)
 	corruptToRepair.MatchRules = []store.TriggerMatchRule{{Dialect: "cel", Expr: "true"}}
 	newAttr.AuthorizationRevision = 4
-	require.NoError(t, cs.UpdateTrigger(ctx, corruptToRepair, store.TriggerFieldMask{MatchRules: true}, 3, true, &newAttr))
+	require.NoError(t, cs.UpdateTrigger(ctx, corruptToRepair, store.TriggerFieldMask{MatchRules: true}, 3, &newAttr))
 	assert.False(t, corruptToRepair.MatchRulesCorrupt)
 	repaired, err := cs.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
@@ -1704,7 +1704,7 @@ func TestTriggerStore_MatchFormRoundTripAndClear(t *testing.T) {
 
 	// Updating name without MatchForm mask preserves MatchForm.
 	got.Name = "preset-renamed"
-	require.NoError(t, cs.UpdateTrigger(ctx, got, store.TriggerFieldMask{Name: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, got, store.TriggerFieldMask{Name: true}, 1, nil))
 	afterRename, err := cs.GetTrigger(ctx, trID)
 	require.NoError(t, err)
 	assert.Equal(t, "preset-renamed", afterRename.Name)
@@ -1712,7 +1712,7 @@ func TestTriggerStore_MatchFormRoundTripAndClear(t *testing.T) {
 
 	// Clearing MatchForm with MatchForm: true removes it.
 	afterRename.MatchForm = ""
-	require.NoError(t, cs.UpdateTrigger(ctx, afterRename, store.TriggerFieldMask{MatchForm: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, afterRename, store.TriggerFieldMask{MatchForm: true}, afterRename.Revision, nil))
 	assert.Empty(t, afterRename.MatchForm)
 	afterClear, err := cs.GetTrigger(ctx, trID)
 	require.NoError(t, err)
@@ -1832,7 +1832,7 @@ func TestTriggerStore_CoalesceWindowAndCoalescingLifecycle(t *testing.T) {
 
 	// Update CoalesceWindowSeconds via UpdateTrigger.
 	got.CoalesceWindowSeconds = 45
-	require.NoError(t, cs.UpdateTrigger(ctx, got, store.TriggerFieldMask{CoalesceWindowSeconds: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, got, store.TriggerFieldMask{CoalesceWindowSeconds: true}, 1, nil))
 	got2, err := cs.GetTrigger(ctx, trID)
 	require.NoError(t, err)
 	assert.Equal(t, 45, got2.CoalesceWindowSeconds)

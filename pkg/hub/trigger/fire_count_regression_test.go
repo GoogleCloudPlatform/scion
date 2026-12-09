@@ -525,7 +525,8 @@ func TestFireCount_MultiActionCancelStrandedCoalescingCountsOnce(t *testing.T) {
 	require.False(t, res1.Done)
 
 	// Pause trigger so Pass 2 does not match it and cancels both stranded rows.
-	require.NoError(t, cs.UpdateTriggerStatus(ctx, tr.ID, store.TriggerStatusPaused, "paused during coalesce"))
+	_, err = cs.UpdateTriggerStatus(ctx, tr.ID, store.TriggerStatusPaused, "paused during coalesce", 0)
+	require.NoError(t, err)
 
 	now = t0.Add(2 * time.Minute)
 	res2 := disp.HandleItem(ctx, item, nil)

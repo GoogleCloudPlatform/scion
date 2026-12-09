@@ -532,7 +532,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 			markStaleAndWrite("stored update proposal content is not canonical: " + err.Error())
 			return
 		}
-		updated, ok := s.updateTriggerCore(w, r, projectID, tr, &ureq, int(*prop.BaseRevision), true, makeApprovalHooks(true))
+		updated, ok := s.updateTriggerCore(w, r, projectID, tr, &ureq, tr.Revision, makeApprovalHooks(true))
 		if !ok {
 			return
 		}
@@ -553,7 +553,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 				markStaleAndWrite("target trigger is no longer paused; proposal marked stale")
 				return
 			}
-			resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, int(*prop.BaseRevision), true, makeApprovalHooks(true))
+			resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, tr.Revision, makeApprovalHooks(true))
 			if !ok {
 				return
 			}
@@ -563,7 +563,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 				markStaleAndWrite("target trigger is no longer active; proposal marked stale")
 				return
 			}
-			paused, ok := s.pauseTriggerCore(w, r, projectID, tr, makeApprovalHooks(true))
+			paused, ok := s.pauseTriggerCore(w, r, projectID, tr, tr.Revision, makeApprovalHooks(true))
 			if !ok {
 				return
 			}
@@ -575,7 +575,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 		if !ok {
 			return
 		}
-		if !s.deleteTriggerCore(w, r, projectID, tr, makeApprovalHooks(true)) {
+		if !s.deleteTriggerCore(w, r, projectID, tr, tr.Revision, makeApprovalHooks(true)) {
 			return
 		}
 

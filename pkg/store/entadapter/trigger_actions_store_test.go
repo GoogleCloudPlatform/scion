@@ -104,7 +104,7 @@ func TestTriggerActionsStore_CRUDAndFilters(t *testing.T) {
 		AttributionVersion:      1,
 		AuthorizationRevision:   2,
 	}
-	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Actions: true}, 0, false, &newAttr))
+	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Actions: true}, 0, &newAttr))
 	updated, err := cs.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
 	require.Len(t, updated.Actions, 1)

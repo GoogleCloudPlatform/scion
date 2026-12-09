@@ -8,8 +8,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-func pauseOnly(ctx context.Context, ts store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int) error {
-	return ts.UpdateTrigger(ctx, tr, fields, prev, true, nil)
+func pauseOnly(ctx context.Context, ts store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int64) error {
+	return ts.UpdateTrigger(ctx, tr, fields, prev, nil)
 }
 
 func readCeiling(tr *store.Trigger) store.EffectCeiling {

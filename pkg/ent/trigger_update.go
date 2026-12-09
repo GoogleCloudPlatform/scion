@@ -653,6 +653,27 @@ func (_u *TriggerUpdate) ClearStatusReason() *TriggerUpdate {
 	return _u
 }
 
+// SetRevision sets the "revision" field.
+func (_u *TriggerUpdate) SetRevision(v int64) *TriggerUpdate {
+	_u.mutation.ResetRevision()
+	_u.mutation.SetRevision(v)
+	return _u
+}
+
+// SetNillableRevision sets the "revision" field if the given value is not nil.
+func (_u *TriggerUpdate) SetNillableRevision(v *int64) *TriggerUpdate {
+	if v != nil {
+		_u.SetRevision(*v)
+	}
+	return _u
+}
+
+// AddRevision adds value to the "revision" field.
+func (_u *TriggerUpdate) AddRevision(v int64) *TriggerUpdate {
+	_u.mutation.AddRevision(v)
+	return _u
+}
+
 // SetLastFireAt sets the "last_fire_at" field.
 func (_u *TriggerUpdate) SetLastFireAt(v time.Time) *TriggerUpdate {
 	_u.mutation.SetLastFireAt(v)
@@ -1024,6 +1045,12 @@ func (_u *TriggerUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.StatusReasonCleared() {
 		_spec.ClearField(trigger.FieldStatusReason, field.TypeString)
+	}
+	if value, ok := _u.mutation.Revision(); ok {
+		_spec.SetField(trigger.FieldRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRevision(); ok {
+		_spec.AddField(trigger.FieldRevision, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.LastFireAt(); ok {
 		_spec.SetField(trigger.FieldLastFireAt, field.TypeTime, value)
@@ -1708,6 +1735,27 @@ func (_u *TriggerUpdateOne) ClearStatusReason() *TriggerUpdateOne {
 	return _u
 }
 
+// SetRevision sets the "revision" field.
+func (_u *TriggerUpdateOne) SetRevision(v int64) *TriggerUpdateOne {
+	_u.mutation.ResetRevision()
+	_u.mutation.SetRevision(v)
+	return _u
+}
+
+// SetNillableRevision sets the "revision" field if the given value is not nil.
+func (_u *TriggerUpdateOne) SetNillableRevision(v *int64) *TriggerUpdateOne {
+	if v != nil {
+		_u.SetRevision(*v)
+	}
+	return _u
+}
+
+// AddRevision adds value to the "revision" field.
+func (_u *TriggerUpdateOne) AddRevision(v int64) *TriggerUpdateOne {
+	_u.mutation.AddRevision(v)
+	return _u
+}
+
 // SetLastFireAt sets the "last_fire_at" field.
 func (_u *TriggerUpdateOne) SetLastFireAt(v time.Time) *TriggerUpdateOne {
 	_u.mutation.SetLastFireAt(v)
@@ -2109,6 +2157,12 @@ func (_u *TriggerUpdateOne) sqlSave(ctx context.Context) (_node *Trigger, err er
 	}
 	if _u.mutation.StatusReasonCleared() {
 		_spec.ClearField(trigger.FieldStatusReason, field.TypeString)
+	}
+	if value, ok := _u.mutation.Revision(); ok {
+		_spec.SetField(trigger.FieldRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRevision(); ok {
+		_spec.AddField(trigger.FieldRevision, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.LastFireAt(); ok {
 		_spec.SetField(trigger.FieldLastFireAt, field.TypeTime, value)

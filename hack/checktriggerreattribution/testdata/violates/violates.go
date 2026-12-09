@@ -9,9 +9,9 @@ import (
 
 type triggerAlias = store.Trigger
 
-func methodValueSink(ctx context.Context, ts store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, attr store.InitiatorAttribution) error {
+func methodValueSink(ctx context.Context, ts store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int64, attr store.InitiatorAttribution) error {
 	up := ts.UpdateTrigger
-	return up(ctx, tr, fields, prev, true, &attr)
+	return up(ctx, tr, fields, prev, &attr)
 }
 
 func subfieldCeilingWrite(tr *store.Trigger) {
@@ -31,10 +31,10 @@ func aliasCompositeLit(tr *store.Trigger, ceiling store.EffectCeiling) {
 	*tr = triggerAlias{ID: tr.ID, AuthorityCeiling: ceiling}
 }
 
-func genericTypeParamSink[F ~func(context.Context, *store.Trigger, store.TriggerFieldMask, int, bool, *store.InitiatorAttribution) error](
-	up F, ctx context.Context, tr *store.Trigger, fields store.TriggerFieldMask, prev int, attr store.InitiatorAttribution,
+func genericTypeParamSink[F ~func(context.Context, *store.Trigger, store.TriggerFieldMask, int64, *store.InitiatorAttribution) error](
+	up F, ctx context.Context, tr *store.Trigger, fields store.TriggerFieldMask, prev int64, attr store.InitiatorAttribution,
 ) error {
-	return up(ctx, tr, fields, prev, true, &attr)
+	return up(ctx, tr, fields, prev, &attr)
 }
 
 type ReattributeDeps interface {

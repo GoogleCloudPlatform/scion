@@ -596,7 +596,8 @@ func TestTriggerUpdate_DispatchAgentPartialUpdateAndDerivedAllow(t *testing.T) {
 				ID:                    trigID,
 				ProjectID:             "proj-1",
 				Name:                  "pr-fix",
-				AuthorizationRevision: 2,
+				Revision:              2,
+				AuthorizationRevision: 1,
 				Action: hubclient.TriggerActionSpec{
 					Type:     "dispatch_agent",
 					Template: "default",
@@ -613,7 +614,8 @@ func TestTriggerUpdate_DispatchAgentPartialUpdateAndDerivedAllow(t *testing.T) {
 				ID:                    trigID,
 				ProjectID:             "proj-1",
 				Name:                  "pr-fix",
-				AuthorizationRevision: 3,
+				Revision:              3,
+				AuthorizationRevision: 2,
 				Action:                respAction,
 				Status:                "active",
 			})
@@ -655,7 +657,7 @@ func TestTriggerUpdate_DispatchAgentPartialUpdateAndDerivedAllow(t *testing.T) {
 	})
 
 	require.NotNil(t, gotPatch.ExpectedRevision)
-	assert.Equal(t, 2, *gotPatch.ExpectedRevision)
+	assert.Equal(t, int64(2), *gotPatch.ExpectedRevision)
 	require.NotNil(t, gotPatch.Action)
 	assert.Equal(t, "dispatch_agent", gotPatch.Action.Type)
 	assert.Equal(t, "default", gotPatch.Action.Template, "existing template should be preserved on partial update")
@@ -806,7 +808,8 @@ func TestTriggerUpdate_PinsRevisionWhenActionChangedAndMaps409(t *testing.T) {
 				ID:                    trigID,
 				ProjectID:             "proj-1",
 				Name:                  "pr-fix",
-				AuthorizationRevision: 7,
+				Revision:              7,
+				AuthorizationRevision: 2,
 				Action: hubclient.TriggerActionSpec{
 					Type:     "dispatch_agent",
 					Template: "default",
@@ -842,7 +845,7 @@ func TestTriggerUpdate_PinsRevisionWhenActionChangedAndMaps409(t *testing.T) {
 	origTask := triggerUpdateDispatch.task
 	t.Cleanup(func() { triggerUpdateDispatch.task = origTask })
 
-	// Set --task without setting --revision: ExpectedRevision must be pinned to existing.AuthorizationRevision (7).
+	// Set --task without setting --revision: ExpectedRevision must be pinned to existing.Revision (7).
 	require.NoError(t, triggerUpdateCmd.Flags().Set("task", "New task"))
 	t.Cleanup(func() {
 		_ = triggerUpdateCmd.Flags().Set("task", "")
@@ -852,7 +855,7 @@ func TestTriggerUpdate_PinsRevisionWhenActionChangedAndMaps409(t *testing.T) {
 	err = runTriggerUpdate(triggerUpdateCmd, []string{trigID})
 	require.Error(t, err)
 	require.NotNil(t, gotPatch.ExpectedRevision, "ExpectedRevision must be pinned from fetched trigger when --revision is omitted")
-	assert.Equal(t, 7, *gotPatch.ExpectedRevision)
+	assert.Equal(t, int64(7), *gotPatch.ExpectedRevision)
 	assert.Contains(t, err.Error(), "revision conflict")
 }
 
@@ -1235,4 +1238,23 @@ func TestTriggerUpdate_GithubTokenEchoesAgentRoleVerbatim(t *testing.T) {
 		require.NotNil(t, pLeg.Action)
 		assert.Equal(t, "readonly", pLeg.Action.AgentRole)
 	})
+}
+
+func TestTriggerGet_PrintsRevisionAndAuthorizationRevision(t *testing.T) {
+	tr := &hubclient.Trigger{
+		ID:                    "77777777-7777-7777-7777-777777777777",
+		ProjectID:             "proj-1",
+		Name:                  "rev-display-rule",
+		Status:                "active",
+		Revision:              5,
+		AuthorizationRevision: 2,
+		Source:                hubclient.TriggerSourceSpec{Kind: "webhook", ID: "ep-1"},
+		Match:                 hubclient.TriggerMatchSpec{Types: []string{"webhook.received"}},
+		Action:                hubclient.TriggerActionSpec{Type: "message", AgentName: "lead", Message: "hi"},
+	}
+	out := captureStdout(t, func() {
+		printTriggerDetail(tr)
+	})
+	assert.Contains(t, out, "  Revision:    5\n")
+	assert.Contains(t, out, "  Authorization revision: 2\n")
 }
