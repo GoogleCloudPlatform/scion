@@ -4521,7 +4521,15 @@ func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
 		rec := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
 			map[string]string{"If-Match": bad})
 		require.Equal(t, http.StatusBadRequest, rec.Code, "bad If-Match=%s body=%s", bad, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), created.ID)
+		assert.NotContains(t, rec.Body.String(), renamed)
+		assert.NotContains(t, rec.Body.String(), "currentRevision")
+		assert.NotContains(t, rec.Body.String(), "not-a-rev")
 	}
+	row, err := f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(2), row.Revision)
 
 	// Stale If-Match on pause -> 409 revision_conflict with currentRevision=2; row unchanged.
 	stalePause := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
@@ -4546,7 +4554,7 @@ func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
 	assert.Equal(t, store.TriggerStatusPaused, pausedResp.Status)
 	assert.Equal(t, int64(3), pausedResp.Revision)
 
-	// Stale If-Match on already-paused trigger -> 409 revision_conflict (not 400).
+	// Stale If-Match on already-paused trigger -> 409 revision_conflict (not 400); row unchanged.
 	stalePauseAfter := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
 		map[string]string{"If-Match": `"2"`})
 	require.Equal(t, http.StatusConflict, stalePauseAfter.Code, stalePauseAfter.Body.String())
@@ -4554,18 +4562,36 @@ func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
 	assert.Equal(t, ErrCodeRevisionConflict, code)
 	require.True(t, hasCur)
 	assert.Equal(t, int64(3), curRev)
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, row.Status)
+	assert.Equal(t, int64(3), row.Revision)
 
-	// Matching If-Match on already-paused trigger -> 400 validation error.
+	// Matching and absent If-Match on already-paused trigger -> 400 validation error; row unchanged.
 	alreadyPaused := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
 		map[string]string{"If-Match": `"3"`})
 	require.Equal(t, http.StatusBadRequest, alreadyPaused.Code, alreadyPaused.Body.String())
+	alreadyPausedNoHdr := f.doTrigger(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil)
+	require.Equal(t, http.StatusBadRequest, alreadyPausedNoHdr.Code, alreadyPausedNoHdr.Body.String())
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, row.Status)
+	assert.Equal(t, int64(3), row.Revision)
 
 	// --- Resume ---
 	for _, bad := range []string{`"bogus"`, `"0"`, `"-2"`, `"*"`} {
 		rec := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
 			map[string]string{"If-Match": bad})
 		require.Equal(t, http.StatusBadRequest, rec.Code, "bad If-Match=%s body=%s", bad, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), created.ID)
+		assert.NotContains(t, rec.Body.String(), renamed)
+		assert.NotContains(t, rec.Body.String(), "currentRevision")
+		assert.NotContains(t, rec.Body.String(), "bogus")
 	}
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, row.Status)
+	assert.Equal(t, int64(3), row.Revision)
 
 	// Stale If-Match on resume -> 409 revision_conflict with currentRevision=3; row unchanged.
 	staleResume := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
@@ -4590,7 +4616,7 @@ func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
 	assert.Equal(t, store.TriggerStatusActive, resumedResp.Status)
 	assert.Equal(t, int64(4), resumedResp.Revision)
 
-	// Stale If-Match on already-active trigger -> 409 revision_conflict (not 400).
+	// Stale If-Match on already-active trigger -> 409 revision_conflict (not 400); row unchanged.
 	staleResumeAfter := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
 		map[string]string{"If-Match": `"3"`})
 	require.Equal(t, http.StatusConflict, staleResumeAfter.Code, staleResumeAfter.Body.String())
@@ -4598,6 +4624,21 @@ func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
 	assert.Equal(t, ErrCodeRevisionConflict, code)
 	require.True(t, hasCur)
 	assert.Equal(t, int64(4), curRev)
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(4), row.Revision)
+
+	// Matching and absent If-Match on already-active trigger -> 400 validation error; row unchanged.
+	alreadyActive := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
+		map[string]string{"If-Match": `"4"`})
+	require.Equal(t, http.StatusBadRequest, alreadyActive.Code, alreadyActive.Body.String())
+	alreadyActiveNoHdr := f.doTrigger(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil)
+	require.Equal(t, http.StatusBadRequest, alreadyActiveNoHdr.Code, alreadyActiveNoHdr.Body.String())
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(4), row.Revision)
 
 	// Absent If-Match on pause and resume -> succeed against current row with updated ETags.
 	noHdrPause := f.doTrigger(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil)
@@ -4613,7 +4654,15 @@ func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
 		rec := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodDelete, nil,
 			map[string]string{"If-Match": bad})
 		require.Equal(t, http.StatusBadRequest, rec.Code, "bad If-Match=%s body=%s", bad, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), created.ID)
+		assert.NotContains(t, rec.Body.String(), renamed)
+		assert.NotContains(t, rec.Body.String(), "currentRevision")
+		assert.NotContains(t, rec.Body.String(), "nope")
 	}
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(6), row.Revision)
 
 	// Stale If-Match on delete -> 409 revision_conflict with currentRevision=6; row still exists.
 	staleDelete := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodDelete, nil,
