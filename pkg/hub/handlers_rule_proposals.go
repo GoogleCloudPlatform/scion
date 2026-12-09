@@ -389,10 +389,10 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 
 	// Build shared proposal-approval transaction hooks wrapping the ordinary
 	// trigger authoring cores (R3/R4).
-	makeApprovalHooks := func(checkExistingTarget bool) *triggerTxHooks {
-		return &triggerTxHooks{
-			beforeTx: s.ruleProposalApproveBeforeTxHook,
-			beforeWrite: func(tx store.Store) error {
+	makeApprovalHooks := func(checkExistingTarget bool) *TriggerTxHooks {
+		return &TriggerTxHooks{
+			BeforeTx: s.ruleProposalApproveBeforeTxHook,
+			BeforeWrite: func(tx store.Store) error {
 				// 1. Re-check approver permission AT COMMIT inside tx (design §7.3 Q3).
 				if !s.checkApproverPermissionsInTx(ctx, tx, projectID, prop.Verb, userIdent) {
 					return errApproverPermissionRevoked
@@ -431,7 +431,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 				}
 				return nil
 			},
-			afterWrite: func(tx store.Store, auditTargetID string) error {
+			AfterWrite: func(tx store.Store, auditTargetID string) error {
 				// 4. Atomic single-use CAS transition pending -> approved INSIDE the same tx.
 				trProp, transitioned, terr := tx.TransitionRuleProposalStatus(ctx, prop.ID, store.RuleProposalStatusPending, store.RuleProposalStatusApproved, store.RuleProposalTransition{
 					ApproverPrincipalKind: approverKind,
@@ -459,7 +459,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 				})
 				return tx.CreateMutationAudit(ctx, audit)
 			},
-			handleTxErr: func(w http.ResponseWriter, txErr error) bool {
+			HandleTxErr: func(w http.ResponseWriter, txErr error) bool {
 				switch {
 				case errors.Is(txErr, errApproverPermissionRevoked):
 					writeForbidden(w, "Approver no longer holds required trigger permissions in this project")
@@ -479,7 +479,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 					return false
 				}
 			},
-			auditCause: &triggerAuditCause{
+			AuditCause: &triggerAuditCause{
 				ProposalID:  prop.ID,
 				DecisionRef: decisionRef,
 			},

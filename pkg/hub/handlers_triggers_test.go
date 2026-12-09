@@ -4565,8 +4565,8 @@ func TestTriggersRevision_R6_PostRollbackCurrentRevision(t *testing.T) {
 	req = req.WithContext(contextWithIdentity(req.Context(), f.ownerAuth))
 	rec := httptest.NewRecorder()
 
-	_, ok := f.srv.updateTriggerCore(rec, req, f.projectID, tr, &UpdateTriggerRequest{Description: &newDesc}, tr.Revision, &triggerTxHooks{
-		beforeTx: advanceRowToRev3,
+	_, ok := f.srv.updateTriggerCore(rec, req, f.projectID, tr, &UpdateTriggerRequest{Description: &newDesc}, tr.Revision, &TriggerTxHooks{
+		BeforeTx: advanceRowToRev3,
 	})
 	require.False(t, ok)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
@@ -4581,8 +4581,8 @@ func TestTriggersRevision_R6_PostRollbackCurrentRevision(t *testing.T) {
 	reqPause := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers/"+created.ID+"/pause", nil)
 	reqPause = reqPause.WithContext(contextWithIdentity(reqPause.Context(), f.ownerAuth))
 	recPause := httptest.NewRecorder()
-	_, ok = f.srv.pauseTriggerCore(recPause, reqPause, f.projectID, trAt3, trAt3.Revision, &triggerTxHooks{
-		beforeTx: func(ctx context.Context) {
+	_, ok = f.srv.pauseTriggerCore(recPause, reqPause, f.projectID, trAt3, trAt3.Revision, &TriggerTxHooks{
+		BeforeTx: func(ctx context.Context) {
 			require.NoError(t, f.store.DeleteTrigger(ctx, created.ID, 0))
 		},
 	})
@@ -4718,8 +4718,8 @@ func TestTriggersRevision_WriteConflict_ProjectScopeAndReadAccess(t *testing.T) 
 	reqControl := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/pause", nil)
 	reqControl = reqControl.WithContext(contextWithIdentity(reqControl.Context(), f.agentAAuth))
 	recControl := httptest.NewRecorder()
-	_, ok := f.srv.pauseTriggerCore(recControl, reqControl, f.projectID, trRev1, trRev1.Revision, &triggerTxHooks{
-		beforeTx: func(hookCtx context.Context) {
+	_, ok := f.srv.pauseTriggerCore(recControl, reqControl, f.projectID, trRev1, trRev1.Revision, &TriggerTxHooks{
+		BeforeTx: func(hookCtx context.Context) {
 			cur, gErr := f.store.GetTrigger(hookCtx, tr.ID)
 			require.NoError(t, gErr)
 			cur.Description = "meta-edit-same-holder"
@@ -4740,8 +4740,8 @@ func TestTriggersRevision_WriteConflict_ProjectScopeAndReadAccess(t *testing.T) 
 	reqLost := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/pause", nil)
 	reqLost = reqLost.WithContext(contextWithIdentity(reqLost.Context(), f.agentAAuth))
 	recLost := httptest.NewRecorder()
-	_, ok = f.srv.pauseTriggerCore(recLost, reqLost, f.projectID, trRev2, trRev2.Revision, &triggerTxHooks{
-		beforeTx: func(hookCtx context.Context) {
+	_, ok = f.srv.pauseTriggerCore(recLost, reqLost, f.projectID, trRev2, trRev2.Revision, &TriggerTxHooks{
+		BeforeTx: func(hookCtx context.Context) {
 			cur, gErr := f.store.GetTrigger(hookCtx, tr.ID)
 			require.NoError(t, gErr)
 			ownerAttr := store.InitiatorAttribution{

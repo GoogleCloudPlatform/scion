@@ -574,9 +574,9 @@ func TestTriggersAuthoring_AgentD2SystemOnePositionInvariance(t *testing.T) {
 			_, _, ok := f.srv.writeAndValidateTriggerMatch(rec, agentCtx, f.projectID, &TriggerMatchSpec{
 				Types: []string{"webhook.received"},
 				Rules: tc.submitted,
-			}, triggerMatchValidationOpts{
-				allowStoredAdmissionSkip: true,
-				storedRules:              tc.stored,
+			}, TriggerMatchValidationOpts{
+				AllowStoredAdmissionSkip: true,
+				StoredRules:              tc.stored,
 			})
 			if tc.wantOK {
 				assert.True(t, ok, "expected validation to pass; body=%s", rec.Body.String())

@@ -673,40 +673,40 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 		return false
 	}
 
-	var failures []triggerElementFailure
+	var failures []TriggerElementFailure
 	for i, elem := range normalized {
 		elemNum := i + 1
 		if err := validateTriggerDialectName(elem.Dialect); err != nil {
-			failures = append(failures, triggerElementFailure{
-				entry:   map[string]any{"element": elemNum, "category": "dialect", "message": err.Error(), "line": 1, "column": 1},
-				summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
-				kind:    ruleengine.KindFilter,
+			failures = append(failures, TriggerElementFailure{
+				Entry:   map[string]any{"element": elemNum, "category": "dialect", "message": err.Error(), "line": 1, "column": 1},
+				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
+				Kind:    ruleengine.KindFilter,
 			})
 			continue
 		}
 		if err := validateTriggerRuleExpr("match.expr", elem.Expr); err != nil {
-			failures = append(failures, triggerElementFailure{
-				entry:   map[string]any{"element": elemNum, "category": "control_characters", "message": err.Error(), "line": 1, "column": 1},
-				summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
-				kind:    ruleengine.KindFilter,
+			failures = append(failures, TriggerElementFailure{
+				Entry:   map[string]any{"element": elemNum, "category": "control_characters", "message": err.Error(), "line": 1, "column": 1},
+				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
+				Kind:    ruleengine.KindFilter,
 			})
 			continue
 		}
 		if elem.Expr == "" {
 			msg := "match rule expression must not be empty"
-			failures = append(failures, triggerElementFailure{
-				entry:   map[string]any{"element": elemNum, "category": "empty", "message": msg, "line": 1, "column": 1},
-				summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, msg),
-				kind:    ruleengine.KindFilter,
+			failures = append(failures, TriggerElementFailure{
+				Entry:   map[string]any{"element": elemNum, "category": "empty", "message": msg, "line": 1, "column": 1},
+				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, msg),
+				Kind:    ruleengine.KindFilter,
 			})
 			continue
 		}
 		if len(elem.Expr) > triggerrule.MaxMatchRuleBytes {
 			msg := fmt.Sprintf("rule length %d exceeds maximum of %d bytes", len(elem.Expr), triggerrule.MaxMatchRuleBytes)
-			failures = append(failures, triggerElementFailure{
-				entry:   map[string]any{"element": elemNum, "category": "size", "message": msg, "line": 1, "column": 1},
-				summary: fmt.Sprintf("invalid match rule [element %d] at line 1, column 1 (size): %s", elemNum, msg),
-				kind:    ruleengine.KindFilter,
+			failures = append(failures, TriggerElementFailure{
+				Entry:   map[string]any{"element": elemNum, "category": "size", "message": msg, "line": 1, "column": 1},
+				Summary: fmt.Sprintf("invalid match rule [element %d] at line 1, column 1 (size): %s", elemNum, msg),
+				Kind:    ruleengine.KindFilter,
 			})
 			continue
 		}
@@ -716,13 +716,13 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 			if err := s.compileTriggerMatchRule(ctx, ruleengine.DialectCEL, elem.Expr); err != nil {
 				var ce *celengine.CompileError
 				if errors.As(err, &ce) {
-					failures = append(failures, triggerElementFailure{
-						entry: map[string]any{
+					failures = append(failures, TriggerElementFailure{
+						Entry: map[string]any{
 							"element": elemNum, "category": ce.Category, "message": ce.Message, "line": ce.Line, "column": ce.Column,
 						},
-						summary: fmt.Sprintf("invalid match rule [element %d] at line %d, column %d (%s): %s",
+						Summary: fmt.Sprintf("invalid match rule [element %d] at line %d, column %d (%s): %s",
 							elemNum, ce.Line, ce.Column, ce.Category, ce.Message),
-						kind: ruleengine.Kind(ce.Kind),
+						Kind: ruleengine.Kind(ce.Kind),
 					})
 					continue
 				}
@@ -740,25 +740,25 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 					if soCE.Path != "" {
 						entry["path"] = soCE.Path
 					}
-					failures = append(failures, triggerElementFailure{
-						entry:   entry,
-						summary: fmt.Sprintf("invalid match rule [element %d] (%s): %s", elemNum, soCE.Category, soCE.Message),
-						kind:    ruleengine.KindFilter,
+					failures = append(failures, TriggerElementFailure{
+						Entry:   entry,
+						Summary: fmt.Sprintf("invalid match rule [element %d] (%s): %s", elemNum, soCE.Category, soCE.Message),
+						Kind:    ruleengine.KindFilter,
 					})
 					continue
 				}
-				failures = append(failures, triggerElementFailure{
-					entry:   map[string]any{"element": elemNum, "dialect": elem.Dialect, "category": "syntax", "message": err.Error(), "line": 1, "column": 1},
-					summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
-					kind:    ruleengine.KindFilter,
+				failures = append(failures, TriggerElementFailure{
+					Entry:   map[string]any{"element": elemNum, "dialect": elem.Dialect, "category": "syntax", "message": err.Error(), "line": 1, "column": 1},
+					Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
+					Kind:    ruleengine.KindFilter,
 				})
 				continue
 			}
 		default:
-			failures = append(failures, triggerElementFailure{
-				entry:    map[string]any{"element": elemNum, "dialect": elem.Dialect, "reason": "dialect_not_allowed", "category": "dialect_not_allowed"},
-				summary:  fmt.Sprintf("unsupported match dialect %q [element %d]: dialect_not_allowed", elem.Dialect, elemNum),
-				consumer: triggerrule.ConsumerName,
+			failures = append(failures, TriggerElementFailure{
+				Entry:    map[string]any{"element": elemNum, "dialect": elem.Dialect, "reason": "dialect_not_allowed", "category": "dialect_not_allowed"},
+				Summary:  fmt.Sprintf("unsupported match dialect %q [element %d]: dialect_not_allowed", elem.Dialect, elemNum),
+				Consumer: triggerrule.ConsumerName,
 			})
 		}
 	}

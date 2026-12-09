@@ -268,3 +268,65 @@ func (r *execRevealer) PreloadCreators(schedules []store.Schedule) {
 func (r *execRevealer) Reveals(agentID string) bool {
 	return r.reveals(agentID)
 }
+
+// effectiveDispatchAgentRole computes the live effective agentRole for a
+// dispatch_agent action in GET/LIST/POST/PATCH/resume responses (ptone/scion#9837 O-a, RQ-C).
+// For defaulted roles (installation_default or ladder) and empty stored roles
+// ("" = resolved at fire), this returns min(base, project/hub max, parent-agent
+// role, recorded delegation ceiling) so a lowered cap or fire-time ladder value
+// is visible beside the unchanged stored role.
+func (rev *execRevealer) effectiveDispatchAgentRole(tr store.Trigger, spec TriggerActionSpec) string {
+	if spec.NoAuth {
+		return string(AgentRoleNone)
+	}
+	stored := AgentRole(spec.AgentRole)
+	isDefaulted := stored == "" ||
+		spec.AgentRoleSource == AgentRoleSourceInstallationDefault ||
+		spec.AgentRoleSource == AgentRoleSourceLadder
+	if !isDefaulted || rev == nil || rev.s == nil || rev.s.store == nil {
+		return string(stored)
+	}
+	ctx := rev.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if rev.projects == nil {
+		rev.projects = map[string]*store.Project{}
+	}
+	proj, ok := rev.projects[tr.ProjectID]
+	if !ok {
+		if p, err := rev.s.store.GetProject(ctx, tr.ProjectID); err == nil {
+			proj = p
+		}
+		rev.projects[tr.ProjectID] = proj
+	}
+	eff := stored
+	if eff == "" {
+		effTok := resolveEffectiveDispatchGitHubToken(spec.GithubToken, tr.SourceKind)
+		if effTok == DispatchAgentGitHubTokenInstallation {
+			eff = rev.s.projectDefaultInstallationAgentRole(proj)
+		} else {
+			eff = rev.s.projectDefaultAgentRole(proj)
+		}
+	}
+	if proj != nil {
+		eff = minRole(eff, rev.s.effectiveMaxAgentRole(proj))
+	}
+	if tr.InitiatorPrincipalKind == store.DelegationPrincipalAgent && tr.InitiatorPrincipalID != "" {
+		if rev.agentRoleCeilings == nil {
+			rev.agentRoleCeilings = map[string]AgentRole{}
+		}
+		parentRole, cached := rev.agentRoleCeilings[tr.InitiatorPrincipalID]
+		if !cached {
+			parentRole, _ = rev.s.callerAgentRoleCeiling(ctx, tr.InitiatorPrincipalID)
+			rev.agentRoleCeilings[tr.InitiatorPrincipalID] = parentRole
+		}
+		eff = minRole(eff, parentRole)
+	}
+	if tr.AuthorityCeiling.Kind != store.EffectCeilingUnrecorded {
+		if capped, _, fits := childRoleWithinCeiling(tr.AuthorityCeiling, eff, false); fits {
+			eff = capped
+		}
+	}
+	return string(eff)
+}

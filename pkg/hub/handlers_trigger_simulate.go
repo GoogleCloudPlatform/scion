@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
@@ -575,12 +576,12 @@ func (l dryRunLimitsPreviewer) PreviewLimits(
 		})
 		if liveForTrigger, err := l.srv.countLiveAgentsMatching(ctx, store.AgentFilter{
 			ProjectID: tr.ProjectID,
-			Labels:    map[string]string{triggerLabelKeyTrigger: tr.ID},
+			Labels:    map[string]string{firepayload.TriggerLabelKeyTrigger: tr.ID},
 		}); err == nil && liveForTrigger >= maxConc {
 			out.Concurrency = trigger.LimitPreviewWouldSkip
 		} else if liveInProject, err := l.srv.countLiveAgentsMatching(ctx, store.AgentFilter{
 			ProjectID: tr.ProjectID,
-			LabelKeys: []string{triggerLabelKeyTrigger},
+			LabelKeys: []string{firepayload.TriggerLabelKeyTrigger},
 		}); err == nil && liveInProject >= store.MaxLiveTriggerAgentsPerProject {
 			out.Concurrency = trigger.LimitPreviewWouldSkip
 		}
