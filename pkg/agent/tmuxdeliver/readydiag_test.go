@@ -38,6 +38,7 @@ type diagFakeRunner struct {
 	captureOut     string
 	captureErr     error
 	onCaptureCalls int
+	sendKeysCalls  int
 }
 
 func (f *diagFakeRunner) Run(_ context.Context, argv []string, _ io.Reader) (string, error) {
@@ -59,6 +60,9 @@ func (f *diagFakeRunner) Run(_ context.Context, argv []string, _ io.Reader) (str
 				return "", f.captureErr
 			}
 			return f.captureOut, nil
+		case "send-keys":
+			f.sendKeysCalls++
+			return "", nil
 		}
 	}
 	return "", nil
@@ -386,5 +390,194 @@ func TestResult_ReadyDiagJSON(t *testing.T) {
 	}
 	if out.ReadyDiag == nil || *out.ReadyDiag != *in.ReadyDiag {
 		t.Fatalf("round-trip mismatch: got %+v, want %+v", out.ReadyDiag, in.ReadyDiag)
+	}
+}
+
+func TestDeliverVerified_PaneDiagnosticsPrecedence(t *testing.T) {
+	baseTime := time.Unix(1_700_000_000, 0)
+
+	newOpts := func(t *testing.T, runner Runner, hardStop time.Time) (VerifiedOptions, string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		cur := baseTime
+		opts := VerifiedOptions{
+			Runner:            runner,
+			ReadyDeadline:     hardStop,
+			InitRunPath:       filepath.Join(dir, "init-run"),
+			ReadyMarkerPath:   filepath.Join(dir, "ready"),
+			ReadyTimedOutPath: filepath.Join(dir, "ready-timedout"),
+			PromptEventsPath:  filepath.Join(dir, "events"),
+			LockPath:          filepath.Join(dir, "deliver.lock"),
+			ReadyPollInterval: 100 * time.Millisecond,
+			Now:               func() time.Time { return cur },
+			Sleep: func(ctx context.Context, d time.Duration) bool {
+				if ctx.Err() != nil {
+					return false
+				}
+				cur = cur.Add(d)
+				return true
+			},
+		}
+		return opts, opts.InitRunPath, opts.ReadyMarkerPath
+	}
+
+	t.Run("pane_pattern_match_wins_over_diagnostics", func(t *testing.T) {
+		runner := &diagFakeRunner{
+			hasSession: true,
+			createdAt:  fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			captureOut: "──────────\n> \n──────────\n",
+		}
+		opts, _, _ := newOpts(t, runner, baseTime.Add(500*time.Millisecond))
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyDelay,
+			ReadySettle:      time.Second,
+			ReadyTimeout:     5 * time.Second,
+			ReadyPanePattern: `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`,
+			ReadyPaneDiagnostics: []PaneDiagnostic{
+				{Code: "catch_all", Pattern: `.*`},
+			},
+			Verify: state.DeliveryVerifyNone,
+		}, "hi", opts)
+		if res.Outcome != OutcomeDelivered {
+			t.Fatalf("outcome = %q, want %s (pane_pattern match must win over diagnostics)", res.Outcome, OutcomeDelivered)
+		}
+		if res.ReadyDiag != nil {
+			t.Fatalf("expected nil ReadyDiag on ready delivery, got %+v", res.ReadyDiag)
+		}
+	})
+
+	t.Run("first_matching_diagnostic_wins_in_declared_order", func(t *testing.T) {
+		runner := &diagFakeRunner{
+			hasSession: true,
+			createdAt:  fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			captureOut: "──────────\n>\n\n──────────\n? for shortcuts\n",
+		}
+		opts, _, _ := newOpts(t, runner, baseTime.Add(300*time.Millisecond))
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyDelay,
+			ReadySettle:      time.Second,
+			ReadyTimeout:     5 * time.Second,
+			ReadyPanePattern: `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`,
+			ReadyPaneDiagnostics: []PaneDiagnostic{
+				{Code: "first_code", Pattern: `(?m)^─{10,}\r?\n>(?P<clear>[ \t]*(?:\r?\n[ \t]*)+)\r?\n─{10,}`, Clear: true},
+				{Code: "second_code", Pattern: `shortcuts`},
+			},
+			Verify: state.DeliveryVerifyHook,
+		}, "hi", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if res.ReadyDiag.Reason != "first_code" {
+			t.Fatalf("reason = %q, want first_code", res.ReadyDiag.Reason)
+		}
+		wantDetail := "────────── ⏎ > ⏎ ∅ ⏎ ────────── ⏎ ? for shortcuts"
+		if res.ReadyDiag.Detail != wantDetail {
+			t.Fatalf("detail = %q, want %q", res.ReadyDiag.Detail, wantDetail)
+		}
+		// P4 must NOT execute Clear / send-keys.
+		if runner.sendKeysCalls != 0 || res.ReadyDiag.Cleared {
+			t.Fatalf("P4 must not send keys or set Cleared: sendKeysCalls=%d cleared=%v", runner.sendKeysCalls, res.ReadyDiag.Cleared)
+		}
+	})
+
+	t.Run("second_diagnostic_matches_when_first_does_not_under_hook_strategy", func(t *testing.T) {
+		runner := &diagFakeRunner{
+			hasSession: true,
+			createdAt:  fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			captureOut: "How was your session?\n0: Skip\n",
+		}
+		opts, initPath, readyPath := newOpts(t, runner, baseTime.Add(300*time.Millisecond))
+		const nonce = "0123456789abcdef0123456789abcdef"
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   time.Second,
+			Timeout:  30 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, baseTime.Add(-10*time.Second))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyHook,
+			ReadySettle:      time.Second,
+			ReadyTimeout:     30 * time.Second,
+			ReadyPanePattern: `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`,
+			ReadyPaneDiagnostics: []PaneDiagnostic{
+				{Code: "composer_extra_lines", Pattern: `(?m)^─{10,}\r?\n>(?P<clear>[ \t]*(?:\r?\n[ \t]*)+)\r?\n─{10,}`},
+				{Code: "feedback_survey_prompt", Pattern: `How was your session\?`},
+			},
+			Verify: state.DeliveryVerifyHook,
+		}, "hi", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if res.ReadyDiag.Reason != "feedback_survey_prompt" {
+			t.Fatalf("reason = %q, want feedback_survey_prompt", res.ReadyDiag.Reason)
+		}
+		if res.ReadyDiag.Detail != "How was your session? ⏎ 0: Skip" {
+			t.Fatalf("detail = %q", res.ReadyDiag.Detail)
+		}
+	})
+
+	t.Run("unmatched_falls_back_to_pane_unmatched_with_detail", func(t *testing.T) {
+		runner := &diagFakeRunner{
+			hasSession: true,
+			createdAt:  fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			captureOut: "──────────\n> draft text\n\n──────────\n",
+		}
+		opts, _, _ := newOpts(t, runner, baseTime.Add(300*time.Millisecond))
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyDelay,
+			ReadySettle:      time.Second,
+			ReadyTimeout:     5 * time.Second,
+			ReadyPanePattern: `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`,
+			ReadyPaneDiagnostics: []PaneDiagnostic{
+				{Code: "composer_extra_lines", Pattern: `(?m)^─{10,}\r?\n>(?P<clear>[ \t]*(?:\r?\n[ \t]*)+)\r?\n─{10,}`},
+			},
+			Verify: state.DeliveryVerifyHook,
+		}, "hi", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if res.ReadyDiag.Reason != ReadyReasonPaneUnmatched {
+			t.Fatalf("reason = %q, want %s", res.ReadyDiag.Reason, ReadyReasonPaneUnmatched)
+		}
+		wantDetail := "────────── ⏎ > draft text ⏎ ∅ ⏎ ──────────"
+		if res.ReadyDiag.Detail != wantDetail {
+			t.Fatalf("detail = %q, want %q", res.ReadyDiag.Detail, wantDetail)
+		}
+	})
+}
+
+func TestResolveVerifiedSpec_CopiesPaneDiagnostics(t *testing.T) {
+	rawReady := state.FormatReadySpecEnv(api.ReadySpec{
+		Strategy:    state.ReadyStrategyDelay,
+		Settle:      8 * time.Second,
+		PanePattern: `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`,
+		PaneDiagnostics: []api.PaneDiagnostic{
+			{Code: "composer_extra_lines", Pattern: `(?P<clear>\n+)`, Clear: true},
+			{Code: "other_diag", Pattern: `blocked`, Clear: false},
+		},
+	})
+	spec, err := ResolveVerifiedSpec(ResolveSpecOptions{
+		Getenv: func(k string) string {
+			if k == state.HarnessReadyEnv {
+				return rawReady
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("ResolveVerifiedSpec: %v", err)
+	}
+	if len(spec.ReadyPaneDiagnostics) != 2 {
+		t.Fatalf("len(ReadyPaneDiagnostics) = %d, want 2", len(spec.ReadyPaneDiagnostics))
+	}
+	if spec.ReadyPaneDiagnostics[0] != (PaneDiagnostic{Code: "composer_extra_lines", Pattern: `(?P<clear>\n+)`, Clear: true}) {
+		t.Fatalf("diag[0] = %+v", spec.ReadyPaneDiagnostics[0])
+	}
+	if spec.ReadyPaneDiagnostics[1] != (PaneDiagnostic{Code: "other_diag", Pattern: `blocked`, Clear: false}) {
+		t.Fatalf("diag[1] = %+v", spec.ReadyPaneDiagnostics[1])
 	}
 }

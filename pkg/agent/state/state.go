@@ -120,7 +120,10 @@ const (
 	MinReadyTimeout          = 10 * time.Second
 	MaxReadyTimeout          = 10 * time.Minute
 	MaxReadyPanePatternBytes = 512
+	MaxReadyPaneDiagnostics  = 4
 )
+
+var readyDiagCodeRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 
 // HarnessReadyEnv names the environment variable that carries the resolved
 // ready spec from the broker to `sciontool init`, in the JSON form written by
@@ -345,6 +348,43 @@ func CheckReadySpec(spec api.ReadySpec) error {
 			return fmt.Errorf("ready pane_pattern is not a valid regex: %w", err)
 		}
 	}
+	if err := CheckReadyPaneDiagnostics(spec.PaneDiagnostics); err != nil {
+		return err
+	}
+	return nil
+}
+
+// CheckReadyPaneDiagnostics validates harness-declared pane diagnostic entries:
+// at most MaxReadyPaneDiagnostics entries, unique reason codes matching
+// ^[a-z][a-z0-9_]{0,47}$, non-empty regex patterns <= MaxReadyPanePatternBytes
+// that compile under RE2, and a (?P<clear>...) named group whenever Clear is true.
+func CheckReadyPaneDiagnostics(diags []api.PaneDiagnostic) error {
+	if len(diags) > MaxReadyPaneDiagnostics {
+		return fmt.Errorf("ready pane_diagnostics has %d entries, exceeds max %d", len(diags), MaxReadyPaneDiagnostics)
+	}
+	seen := make(map[string]struct{}, len(diags))
+	for i, d := range diags {
+		if !readyDiagCodeRE.MatchString(d.Code) {
+			return fmt.Errorf("ready pane_diagnostics[%d].code %q must match ^[a-z][a-z0-9_]{0,47}$", i, d.Code)
+		}
+		if _, dup := seen[d.Code]; dup {
+			return fmt.Errorf("ready pane_diagnostics[%d]: duplicate code %q", i, d.Code)
+		}
+		seen[d.Code] = struct{}{}
+		if d.Pattern == "" {
+			return fmt.Errorf("ready pane_diagnostics[%d].pattern must not be empty", i)
+		}
+		if len(d.Pattern) > MaxReadyPanePatternBytes {
+			return fmt.Errorf("ready pane_diagnostics[%d].pattern length %d exceeds max %d", i, len(d.Pattern), MaxReadyPanePatternBytes)
+		}
+		re, err := regexp.Compile(d.Pattern)
+		if err != nil {
+			return fmt.Errorf("ready pane_diagnostics[%d].pattern is not a valid regex: %w", i, err)
+		}
+		if d.Clear && re.SubexpIndex("clear") < 0 {
+			return fmt.Errorf("ready pane_diagnostics[%d]: clear=true requires a (?P<clear>...) named group", i)
+		}
+	}
 	return nil
 }
 
@@ -354,25 +394,45 @@ func FormatInitRun(nonce, mode string) string {
 	return "nonce=" + nonce + " mode=" + mode + "\n"
 }
 
+// readyPaneDiagWire is the JSON form of a pane diagnostic in readySpecWire.
+type readyPaneDiagWire struct {
+	Code    string `json:"code"`
+	Pattern string `json:"pattern"`
+	Clear   bool   `json:"clear,omitempty"`
+}
+
 // readySpecWire is the JSON form of a ready spec in HarnessReadyEnv. The
 // broker and the image are different binaries that can be of different
 // versions, so the names and units are fixed here rather than taken from the
 // Go type: whole milliseconds, as in the init-run file's line 2.
 type readySpecWire struct {
-	Strategy    string `json:"strategy"`
-	SettleMs    int64  `json:"settle_ms"`
-	TimeoutMs   int64  `json:"timeout_ms"`
-	PanePattern string `json:"pane_pattern,omitempty"`
+	Strategy        string              `json:"strategy"`
+	SettleMs        int64               `json:"settle_ms"`
+	TimeoutMs       int64               `json:"timeout_ms"`
+	PanePattern     string              `json:"pane_pattern,omitempty"`
+	PaneDiagnostics []readyPaneDiagWire `json:"pane_diagnostics,omitempty"`
 }
 
 // FormatReadySpecEnv renders spec as the HarnessReadyEnv value, for example
 // {"strategy":"hook","settle_ms":1500,"timeout_ms":90000}.
 func FormatReadySpecEnv(spec api.ReadySpec) string {
+	var wireDiags []readyPaneDiagWire
+	if len(spec.PaneDiagnostics) > 0 {
+		wireDiags = make([]readyPaneDiagWire, len(spec.PaneDiagnostics))
+		for i, d := range spec.PaneDiagnostics {
+			wireDiags[i] = readyPaneDiagWire{
+				Code:    d.Code,
+				Pattern: d.Pattern,
+				Clear:   d.Clear,
+			}
+		}
+	}
 	b, _ := json.Marshal(readySpecWire{
-		Strategy:    spec.Strategy,
-		SettleMs:    spec.Settle.Milliseconds(),
-		TimeoutMs:   spec.Timeout.Milliseconds(),
-		PanePattern: spec.PanePattern,
+		Strategy:        spec.Strategy,
+		SettleMs:        spec.Settle.Milliseconds(),
+		TimeoutMs:       spec.Timeout.Milliseconds(),
+		PanePattern:     spec.PanePattern,
+		PaneDiagnostics: wireDiags,
 	})
 	return string(b)
 }
@@ -389,11 +449,23 @@ func ParseReadySpecEnv(raw string) (api.ReadySpec, error) {
 	if w.SettleMs < 0 || w.SettleMs > maxMs || w.TimeoutMs < 0 || w.TimeoutMs > maxMs {
 		return api.ReadySpec{}, fmt.Errorf("%s values out of range: settle_ms=%d timeout_ms=%d", HarnessReadyEnv, w.SettleMs, w.TimeoutMs)
 	}
+	var diags []api.PaneDiagnostic
+	if len(w.PaneDiagnostics) > 0 {
+		diags = make([]api.PaneDiagnostic, len(w.PaneDiagnostics))
+		for i, d := range w.PaneDiagnostics {
+			diags[i] = api.PaneDiagnostic{
+				Code:    d.Code,
+				Pattern: d.Pattern,
+				Clear:   d.Clear,
+			}
+		}
+	}
 	spec := api.ReadySpec{
-		Strategy:    w.Strategy,
-		Settle:      time.Duration(w.SettleMs) * time.Millisecond,
-		Timeout:     time.Duration(w.TimeoutMs) * time.Millisecond,
-		PanePattern: w.PanePattern,
+		Strategy:        w.Strategy,
+		Settle:          time.Duration(w.SettleMs) * time.Millisecond,
+		Timeout:         time.Duration(w.TimeoutMs) * time.Millisecond,
+		PanePattern:     w.PanePattern,
+		PaneDiagnostics: diags,
 	}
 	if err := CheckReadySpec(spec); err != nil {
 		return api.ReadySpec{}, err

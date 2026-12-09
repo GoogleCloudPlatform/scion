@@ -18,6 +18,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -116,7 +117,7 @@ profiles:
 				if err != nil {
 					t.Fatalf("%s: %s = %q does not parse: %v", step, state.HarnessReadyEnv, values[0], err)
 				}
-				if got != tt.want {
+				if !reflect.DeepEqual(got, tt.want) {
 					t.Errorf("%s: %s = %+v, want %+v", step, state.HarnessReadyEnv, got, tt.want)
 				}
 			}

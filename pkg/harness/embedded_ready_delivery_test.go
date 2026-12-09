@@ -86,7 +86,18 @@ func TestEmbeddedHarnessConfigs_ValuesMatchLegacyTable(t *testing.T) {
 	}
 	wantHook := api.ReadySpec{Strategy: "hook", Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second}
 	wantDelay := api.ReadySpec{Strategy: "delay", Settle: 8 * time.Second}
-	wantAntigravityReady := api.ReadySpec{Strategy: "delay", Settle: 8 * time.Second, PanePattern: config.AntigravityReadyPanePattern}
+	wantAntigravityReady := api.ReadySpec{
+		Strategy:    "delay",
+		Settle:      8 * time.Second,
+		PanePattern: config.AntigravityReadyPanePattern,
+		PaneDiagnostics: []api.PaneDiagnostic{
+			{
+				Code:    config.AntigravityComposerExtraLinesCode,
+				Pattern: config.AntigravityComposerExtraLinesPattern,
+				Clear:   false,
+			},
+		},
+	}
 	wantDelivery := api.DeliverySpec{SubmitKeys: []string{"Enter"}, ExtraSubmits: 2, ExtraSubmitDelay: 300 * time.Millisecond}
 	wantAntigravityDelivery := api.DeliverySpec{
 		SubmitKeys:              []string{"Enter"},
@@ -125,7 +136,7 @@ func TestEmbeddedHarnessConfigs_ValuesMatchLegacyTable(t *testing.T) {
 			} else if name == "antigravity" {
 				want = wantAntigravityReady
 			}
-			if got := entry.ResolvedReady(); got != want {
+			if got := entry.ResolvedReady(); !reflect.DeepEqual(got, want) {
 				t.Errorf("ResolvedReady() = %+v, want %+v", got, want)
 			}
 			wantDel := wantDelivery

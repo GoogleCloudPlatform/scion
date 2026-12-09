@@ -33,6 +33,8 @@ var readyReasonHints = map[string]string{
 	tmuxdeliver.ReadyReasonPaneCaptureFailed:   "failed to capture harness pane",
 	tmuxdeliver.ReadyReasonPaneUnmatched:       "harness pane did not match ready prompt",
 	tmuxdeliver.ReadyReasonPanePatternInvalid:  "invalid readiness pane pattern",
+	"composer_extra_lines":                     "composer has leftover blank lines",
+	"feedback_survey_prompt":                   "interactive feedback survey prompt blocking composer",
 }
 
 // formatNotReadyReason renders the reason portion of a not_ready failure
