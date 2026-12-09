@@ -1396,4 +1396,136 @@ func TestDelivery_MarkDispatchedNonRetryableError_StopsImmediately(t *testing.T)
 	attempts := faultStore.dispatchedAttempts
 	faultStore.mu.Unlock()
 	assert.Equal(t, 1, attempts, "non-retryable store error must stop immediately without retry")
+
+	srv.dispatchedMarks.mu.Lock()
+	queued := len(srv.dispatchedMarks.pending)
+	srv.dispatchedMarks.mu.Unlock()
+	assert.Equal(t, 0, queued, "non-retryable store error must not enqueue deferred reconciliation")
+}
+
+func TestDelivery_MarkDispatchedOutlastsSyncRetries_DeferredReconcilerFlipsToDispatched(t *testing.T) {
+	origInit := pendingDispatchedMarkInitialDelay
+	origMax := pendingDispatchedMarkMaxDelay
+	pendingDispatchedMarkInitialDelay = 10 * time.Millisecond
+	pendingDispatchedMarkMaxDelay = 30 * time.Millisecond
+	t.Cleanup(func() {
+		pendingDispatchedMarkInitialDelay = origInit
+		pendingDispatchedMarkMaxDelay = origMax
+	})
+
+	srv, s, faultStore, fault, sender, target, dispatcher := deliverySetupWithFinalizationFault(t)
+
+	// Fail all 3 synchronous attempts plus 1 deferred background attempt to
+	// simulate a DB hold outlasting the synchronous finalization budget, then
+	// let attempt 5 succeed once the store recovers.
+	faultStore.dispatchedErrs = []error{
+		context.DeadlineExceeded,
+		context.DeadlineExceeded,
+		context.DeadlineExceeded,
+		context.DeadlineExceeded,
+	}
+	fault.Arm()
+
+	result, dmErr := srv.ExecuteAgentDM(context.Background(), deliveryDMInput(sender, target, "deferred-reconcile-dm"))
+	require.Nil(t, dmErr)
+	require.NotNil(t, result)
+	assert.Equal(t, AgentDMAmbiguous, result.Outcome,
+		"exhausted synchronous retries must still return ambiguous without blocking the caller")
+	assert.Len(t, dispatcher.getCalls(), 1, "broker dispatch must run only once")
+
+	require.Eventually(t, func() bool {
+		msg, err := s.GetMessage(context.Background(), result.MessageID)
+		return err == nil && msg != nil && msg.DispatchState == store.MessageDispatchDispatched && msg.DispatchedAt != nil
+	}, 2*time.Second, 10*time.Millisecond,
+		"deferred reconciler must flip the row from pending to dispatched once the store recovers")
+
+	assert.Len(t, dispatcher.getCalls(), 1, "deferred reconciliation must never redeliver to the broker")
+
+	faultStore.mu.Lock()
+	attempts := faultStore.dispatchedAttempts
+	faultStore.mu.Unlock()
+	assert.Equal(t, 5, attempts, "expected 3 synchronous attempts plus 2 deferred attempts")
+
+	stuckCount, err := s.CountStuckPendingMessages(context.Background(), time.Now().UTC().Add(time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 0, stuckCount, "reconciled message must no longer appear as stuck pending")
+
+	srv.dispatchedMarks.mu.Lock()
+	remaining := len(srv.dispatchedMarks.pending)
+	srv.dispatchedMarks.mu.Unlock()
+	assert.Equal(t, 0, remaining, "reconciled message ID must be removed from the pending map")
+}
+
+func TestDelivery_MarkDispatchedDeferredReconciler_SweepFlushesBeforeStuckCheck(t *testing.T) {
+	origInit := pendingDispatchedMarkInitialDelay
+	pendingDispatchedMarkInitialDelay = time.Hour
+	t.Cleanup(func() {
+		pendingDispatchedMarkInitialDelay = origInit
+	})
+
+	srv, s, faultStore, fault, sender, target, dispatcher := deliverySetupWithFinalizationFault(t)
+
+	// Fail all 3 synchronous attempts so the message ID is queued for deferred
+	// reconciliation, while the long initial delay keeps the background timer
+	// from firing before the sweep runs.
+	faultStore.dispatchedErrs = []error{
+		context.DeadlineExceeded,
+		context.DeadlineExceeded,
+		context.DeadlineExceeded,
+	}
+	fault.Arm()
+
+	result, dmErr := srv.ExecuteAgentDM(context.Background(), deliveryDMInput(sender, target, "sweep-flush-dm"))
+	require.Nil(t, dmErr)
+	require.NotNil(t, result)
+	assert.Equal(t, AgentDMAmbiguous, result.Outcome)
+	assert.Len(t, dispatcher.getCalls(), 1)
+
+	// All 3 injected errors were consumed by the synchronous attempts, so the
+	// store has now recovered before the sweep runs.
+	srv.brokerMessageSweepHandler()(context.Background())
+
+	msg, err := s.GetMessage(context.Background(), result.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, msg.DispatchState,
+		"sweep pre-flush must transition recovered known-dispatched rows before counting or expiring stuck pending messages")
+	assert.NotNil(t, msg.DispatchedAt)
+	assert.Len(t, dispatcher.getCalls(), 1, "sweep flush must never redeliver to the broker")
+}
+
+func TestDelivery_MarkDispatchedDeferredReconciler_ShutdownStopsCleanly(t *testing.T) {
+	origInit := pendingDispatchedMarkInitialDelay
+	pendingDispatchedMarkInitialDelay = time.Hour
+	t.Cleanup(func() {
+		pendingDispatchedMarkInitialDelay = origInit
+	})
+
+	srv, _, faultStore, fault, sender, target, _ := deliverySetupWithFinalizationFault(t)
+	faultStore.dispatchedErrs = []error{
+		context.DeadlineExceeded,
+		context.DeadlineExceeded,
+		context.DeadlineExceeded,
+	}
+	fault.Arm()
+
+	result, dmErr := srv.ExecuteAgentDM(context.Background(), deliveryDMInput(sender, target, "shutdown-reconciler-dm"))
+	require.Nil(t, dmErr)
+	require.NotNil(t, result)
+	assert.Equal(t, AgentDMAmbiguous, result.Outcome)
+
+	require.NoError(t, srv.CleanupBackgroundResources(context.Background()))
+
+	srv.dispatchedMarks.mu.Lock()
+	stopped := srv.dispatchedMarks.stopped
+	running := srv.dispatchedMarks.running
+	srv.dispatchedMarks.mu.Unlock()
+	assert.True(t, stopped, "CleanupBackgroundResources must stop the deferred reconciler")
+	assert.False(t, running, "deferred reconciler worker must exit before CleanupBackgroundResources returns")
+
+	// Enqueuing after shutdown must be a no-op and must not restart the worker.
+	srv.enqueueDispatchedMarkRetry("late-msg-id")
+	srv.dispatchedMarks.mu.Lock()
+	runningAfter := srv.dispatchedMarks.running
+	srv.dispatchedMarks.mu.Unlock()
+	assert.False(t, runningAfter, "enqueue after shutdown must not restart the worker")
 }

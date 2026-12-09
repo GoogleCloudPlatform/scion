@@ -79,6 +79,11 @@ func (s *Server) brokerMessageSweepHandler() func(ctx context.Context) {
 			s.agentLifecycleLog.Warn("sweep: stale conduit deliveries marked partial", "count", n)
 		}
 
+		// Before counting or expiring stuck pending rows, flush any
+		// known-dispatched messages whose synchronous MarkMessageDispatched
+		// retries exhausted during a store stall (ptone/scion#7495).
+		s.flushPendingDispatchedMarks(ctx)
+
 		// The gauge is a bounded count (ptone/scion#6648): the sweep reads at
 		// most stuckMessageCountCap+1 stuck IDs from the partial pending index
 		// instead of running a full COUNT every run, so a large backlog cannot

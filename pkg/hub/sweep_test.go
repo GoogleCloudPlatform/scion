@@ -386,10 +386,10 @@ func (w *backdatePendingCreateStore) MarkMessageDispatched(ctx context.Context, 
 // TestBrokerMessageSweepHandler_AC3SweepNoticeAndAC4ImmediateFinalization
 // verifies the post-#5058 (ptone/scion#5111) and #5104 (ptone/scion#7405)
 // interaction for both ambiguous outcomes:
-//   - AC-3 (broker accepted, all MarkMessageDispatched retries failed): the row
-//     stays pending until the 10m sweep expires it, which sends one
-//     DELIVERY_UNCONFIRMED notice ("check before resending", never
-//     DELIVERY_FAILED) and never redelivers to the target.
+//   - AC-3 (broker accepted, MarkMessageDispatched continues to fail across sync
+//     and deferred attempts): the row stays pending until the 10m sweep expires
+//     it, which sends one DELIVERY_UNCONFIRMED notice ("check before
+//     resending", never DELIVERY_FAILED) and never redelivers to the target.
 //   - AC-4 (dispatch deadline exceeded mid-flight): ExecuteAgentDM returns
 //     AgentDMAmbiguous synchronously (HTTP 202 "ambiguous") and immediately
 //     finalizes the row as failed with dispatchOutcomeUnknownReason instead of
@@ -484,7 +484,6 @@ func TestBrokerMessageSweepHandler_AC3SweepNoticeAndAC4ImmediateFinalization(t *
 			assert.Equal(t, tc.wantPreSweepState, preSweepMsg.DispatchState, "unexpected dispatch_state before sweep")
 
 			faultStore.backdate.Store(false)
-			faultStore.failMark.Store(false)
 			dispatcher.returnErr = nil
 			srv.brokerMessageSweepHandler()(ctx)
 
