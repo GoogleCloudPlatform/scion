@@ -113,7 +113,7 @@ func requireHarnessSwitchError(t *testing.T, rec *httptest.ResponseRecorder, sta
 // nothing is persisted or stopped.
 func TestReincarnateHarness_ExperimentOff(t *testing.T) {
 	f := newHarnessSwitchFixture(t, nil, nil)
-	setExperimentOverrides(t, f.srv, map[string]bool{})
+	setExperimentOverrides(t, f.srv, map[string]bool{experiments.ReincarnateHarnessSwitch: false})
 	before := snapshotAgent(t, f.s, f.agent.ID)
 	for _, dryRun := range []bool{true, false} {
 		rec := reincarnateAsDev(t, f.srv, f.agent.ID, ReincarnateAgentRequest{DryRun: dryRun, HarnessConfig: "codex-hc"})

@@ -109,7 +109,7 @@ func TestSkillGateExperiments_Dispatched(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s is not registered", id)
 		}
-		wantDefault := id == experiments.Artifacts
+		wantDefault := id == experiments.Artifacts || id == experiments.Decisions
 		if exp.Default != wantDefault {
 			t.Errorf("%s Default = %v, want %v", id, exp.Default, wantDefault)
 		}

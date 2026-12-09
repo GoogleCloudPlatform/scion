@@ -456,8 +456,9 @@ func TestMoveBundleOrphanSweep_T10_RunsWithExperimentOffAndWiredToHandler(t *tes
 	ctx := context.Background()
 
 	// Ensure hub.agent_move_bundle is explicitly OFF.
+	setServerExperimentDefault(t, srv, experiments.AgentMoveBundle, false)
 	require.False(t, srv.experimentEnabled(experiments.AgentMoveBundle),
-		"test precondition: hub.agent_move_bundle should be off by default")
+		"test precondition: hub.agent_move_bundle must be off")
 
 	stor.seedBundle(t, srv.HubID(), "rid-leftover-after-disable")
 

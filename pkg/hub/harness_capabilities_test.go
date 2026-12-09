@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -386,6 +387,7 @@ func TestUpdateAgent_AllowsConfigUpdateWhenStoppedAndRejectsWhenRunning(t *testi
 
 	t.Run("running agent rejects config update with 409 Conflict", func(t *testing.T) {
 		srv, s := testServer(t)
+		setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 		ctx := context.Background()
 
 		agent := seedCreatedAgentForHarnessTest(t, s, "running-model-update", "claude")

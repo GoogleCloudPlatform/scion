@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	sconduit "github.com/GoogleCloudPlatform/scion/pkg/sciontool/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/control"
@@ -200,6 +201,7 @@ func TestHoldA2_WebMessageRedriveTranslatesMentionsOutbound(t *testing.T) {
 	// 1. Live baseline: connect session on liveAgent first and send both forms.
 	liveCA := connectAgentDeliverSession(t, f, liveAgent)
 
+	setServerExperimentDefault(t, f.srv, experiments.CodeSpanMentions, false)
 	emailInput := "Coordinate with @alice.smith@test.com and @hub.peer@test.com; keep `@alice.smith@test.com`."
 	wantEmailDisplay := "Coordinate with @alice-smith and @hub.peer@test.com; keep `@alice.smith@test.com`."
 	slugInput := "Ping @alice-smith and > @alice-smith about deployment."

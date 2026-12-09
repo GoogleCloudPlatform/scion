@@ -82,7 +82,7 @@ func TestShellAgentPatch_S7_EveryFieldTable(t *testing.T) {
 		// Top-level launch-shaping fields (owner-human ActionAttach required)
 		{field: "explicitTimezone", body: `{"explicitTimezone":"UTC"}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},
 		{field: "gcp_identity", body: `{"gcp_identity":{"metadata_mode":"block"}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},
-		{field: "agentRole", body: `{"agentRole":"baseline"}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusOK},
+		{field: "agentRole", body: `{"agentRole":"baseline"}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusConflict},
 
 		// Harness switch fields on a shell agent (refused outright 400 for every caller)
 		{field: "config.harness", configKey: "harness", body: `{"config":{"harness":"claude"}}`, adminStatus: http.StatusBadRequest, ownerStatus: http.StatusBadRequest},

@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
@@ -55,6 +56,7 @@ import (
 func TestApplyAgentUpdate_ExplicitEditsSurviveReincarnate(t *testing.T) {
 	disp := newReincarnateTestDispatcher()
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	ctx := context.Background()
 
 	agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
@@ -274,6 +276,7 @@ func TestApplyAgentUpdate_AbsentVolumesKeptPresentEmptySystemPromptCleared(t *te
 
 	// The raw config object below has no "volumes" key at all (this page
 	// does not render volumes), and an explicit empty "system_prompt".
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	rec := patchAgentConfig(t, srv, agent.ID, map[string]interface{}{
 		"system_prompt": "",
 	})
@@ -970,6 +973,7 @@ func TestApplyAgentUpdate_GitHubTokenNeverTreatedAsRemoved(t *testing.T) {
 func TestApplyAgentUpdate_PresenceDetectionIsCaseInsensitive(t *testing.T) {
 	disp := newReincarnateTestDispatcher()
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	ctx := context.Background()
 
 	agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {

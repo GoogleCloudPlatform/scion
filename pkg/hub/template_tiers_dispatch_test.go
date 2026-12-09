@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -622,6 +623,7 @@ func TestTemplateAgentConfig_LazyDeriveAndBackfill(t *testing.T) {
 func TestTemplateAgentConfig_UnreadableFileReadOnce(t *testing.T) {
 	ctx := context.Background()
 	srv, s := newCommitTestServer(t, newCommitTestStorage(t))
+	setServerExperimentDefault(t, srv, experiments.TemplateConfigValidation, false)
 	broken := tiersCommittedTemplate(t, srv, s, "broken-tmpl", map[string]string{"scion-agent.yaml": "model: [unclosed\n"})
 	require.Nil(t, srv.templateJobConfigByID(ctx, broken.ID))
 

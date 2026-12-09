@@ -169,10 +169,10 @@ func TestTemplateClone_ConcurrentSameName_GlobalScope_ExactlyOneWinner(t *testin
 
 	sourcePath := storage.TemplateStoragePath(srv.HubID(), store.TemplateScopeGlobal, "", "race-source-global")
 	files := []store.TemplateFile{
-		{Path: "scion-agent.yaml", Size: int64(len("scion-agent-config: race\n"))},
+		{Path: "scion-agent.yaml", Size: int64(len("model: claude-sonnet-4-6\n"))},
 		{Path: "README.md", Size: int64(len("hello\n"))},
 	}
-	stor.seedObject(sourcePath+"/scion-agent.yaml", []byte("scion-agent-config: race\n"))
+	stor.seedObject(sourcePath+"/scion-agent.yaml", []byte("model: claude-sonnet-4-6\n"))
 	stor.seedObject(sourcePath+"/README.md", []byte("hello\n"))
 	source := &store.Template{
 		ID: api.NewUUID(), Slug: "race-source-global", Name: "Source", Harness: "claude",
@@ -212,8 +212,8 @@ func TestTemplateClone_ConcurrentSameName_ProjectScope_ExactlyOneWinner(t *testi
 	ctx := context.Background()
 
 	sourcePath := storage.TemplateStoragePath(srv.HubID(), store.TemplateScopeGlobal, "", "race-source-project")
-	files := []store.TemplateFile{{Path: "scion-agent.yaml", Size: int64(len("scion-agent-config: race\n"))}}
-	stor.seedObject(sourcePath+"/scion-agent.yaml", []byte("scion-agent-config: race\n"))
+	files := []store.TemplateFile{{Path: "scion-agent.yaml", Size: int64(len("model: claude-sonnet-4-6\n"))}}
+	stor.seedObject(sourcePath+"/scion-agent.yaml", []byte("model: claude-sonnet-4-6\n"))
 	source := &store.Template{
 		ID: api.NewUUID(), Slug: "race-source-project", Name: "Source", Harness: "claude",
 		Scope: store.TemplateScopeGlobal, Status: store.TemplateStatusActive,
@@ -266,8 +266,8 @@ func TestTemplateClone_ConcurrentSameName_UserScope_SameOwner_ExactlyOneWinner(t
 	ctx := context.Background()
 
 	sourcePath := storage.TemplateStoragePath(srv.HubID(), store.TemplateScopeGlobal, "", "race-source-user")
-	files := []store.TemplateFile{{Path: "scion-agent.yaml", Size: int64(len("scion-agent-config: race\n"))}}
-	stor.seedObject(sourcePath+"/scion-agent.yaml", []byte("scion-agent-config: race\n"))
+	files := []store.TemplateFile{{Path: "scion-agent.yaml", Size: int64(len("model: claude-sonnet-4-6\n"))}}
+	stor.seedObject(sourcePath+"/scion-agent.yaml", []byte("model: claude-sonnet-4-6\n"))
 	source := &store.Template{
 		ID: api.NewUUID(), Slug: "race-source-user", Name: "Source", Harness: "claude",
 		Scope: store.TemplateScopeGlobal, Status: store.TemplateStatusActive,
@@ -458,8 +458,8 @@ func TestTemplateClone_ConcurrentLegacyAndCanonicalScope_OneCanonicalWinnerNoOrp
 	ctx := context.Background()
 
 	sourcePath := storage.TemplateStoragePath(srv.HubID(), store.TemplateScopeGlobal, "", "race-source-legacy-mix")
-	files := []store.TemplateFile{{Path: "scion-agent.yaml", Size: int64(len("scion-agent-config: race\n"))}}
-	stor.seedObject(sourcePath+"/scion-agent.yaml", []byte("scion-agent-config: race\n"))
+	files := []store.TemplateFile{{Path: "scion-agent.yaml", Size: int64(len("model: claude-sonnet-4-6\n"))}}
+	stor.seedObject(sourcePath+"/scion-agent.yaml", []byte("model: claude-sonnet-4-6\n"))
 	source := &store.Template{
 		ID: api.NewUUID(), Slug: "race-source-legacy-mix", Name: "Source", Harness: "claude",
 		Scope: store.TemplateScopeGlobal, Status: store.TemplateStatusActive,

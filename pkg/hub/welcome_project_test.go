@@ -862,7 +862,7 @@ func TestWelcome_TemplateWithDisallowedAuthTypeFailsByName(t *testing.T) {
 	}
 	// jsonAuth writes the config as JSON with the given auth members, in order.
 	jsonAuth := func(members string) wpEntry {
-		return wpEntry{name: "templates/developer/scion-agent.json", body: `{"harness": "claude", ` + members +
+		return wpEntry{name: "templates/developer/scion-agent.json", body: `{"default_harness_config": "claude", ` + members +
 			`, "skills": [{"uri": "gh://scion-frontiers/agent-team/tdd@` + wpTeamSkillAt + `"}]}`}
 	}
 	// The broker's decoder maps hyphenated YAML keys and case variants of JSON

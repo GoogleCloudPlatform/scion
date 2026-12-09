@@ -108,6 +108,7 @@ func TestAgentStatus_HeartbeatOnlyPublishesNothing(t *testing.T) {
 	assert.Equal(t, map[string]int64{
 		"agent.status/change":         2,
 		"project.agent.status/change": 2,
+		"user.inbox/change":           2,
 	}, probe.counts())
 }
 
@@ -154,6 +155,7 @@ func TestBrokerHeartbeat_PublishesOnlyVisibleChanges(t *testing.T) {
 	assert.Equal(t, map[string]int64{
 		"agent.status/change":         1,
 		"project.agent.status/change": 1,
+		"user.inbox/change":           1,
 	}, probe.counts())
 
 	// And the same report again is silent.

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -255,7 +256,8 @@ func TestMentionFanout_CodeSpanMentionsExperimentGated(t *testing.T) {
 	body := "check `" + "@" + bystander.Slug + "` please"
 	in := mentionFanoutBaseInput(sender, target, body)
 
-	// Default off: no delivery.
+	// Experiment off: no delivery.
+	setServerExperimentDefault(t, srv, experiments.CodeSpanMentions, false)
 	require.Empty(t, srv.fanOutAgentMentions(context.Background(), in))
 	require.Empty(t, dispatchesTo(dispatcher, bystander.ID))
 
@@ -1573,7 +1575,7 @@ func TestMentionFanout_HumanMentionHandles(t *testing.T) {
 		},
 		{
 			name: "direct_code_block_and_inline_code_ignored",
-			msg:  "```\n@totally-unknown\n```\ninline `@also-unknown`\n> @quoted-unknown",
+			msg:  "```\n@totally-unknown\n```\ninline `status @also-unknown`\n> @quoted-unknown",
 		},
 		{
 			name:      "direct_unknown_handle_still_not_found",

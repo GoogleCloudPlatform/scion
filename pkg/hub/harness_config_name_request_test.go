@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -272,6 +273,9 @@ func TestReincarnateRefusesHarnessConfigOverride(t *testing.T) {
 	var resp CreateAgentResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 
+	// With hub.reincarnate_harness_switch off, reincarnate refuses harnessConfig
+	// without echoing the invalid value.
+	setServerExperimentDefault(t, srv, experiments.ReincarnateHarnessSwitch, false)
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+resp.Agent.ID+"/reincarnate", ReincarnateAgentRequest{HarnessConfig: "../x"})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "../x")

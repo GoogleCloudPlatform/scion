@@ -354,6 +354,7 @@ func TestTemplateCommit_DeleteAgentConfigClearsIndex(t *testing.T) {
 func TestTemplateCommit_UnparsableAgentConfig(t *testing.T) {
 	ctx := context.Background()
 	srv, s := newCommitTestServer(t, newCommitTestStorage(t))
+	setTemplateValidationExperiment(t, srv, false)
 	tmpl := seedCommittedTemplate(t, srv, "gemini-broken", store.TemplateScopeGlobal, "", map[string]string{"scion-agent.yaml": commitCfgBoth})
 
 	body, _ := json.Marshal(TemplateFileWriteRequest{Content: ": invalid: yaml: ["})
@@ -917,6 +918,7 @@ func TestTemplateCommit_AgentConfigValidation(t *testing.T) {
 	t.Run("clone_and_unchanged_stored_invalid_not_refused", func(t *testing.T) {
 		srv, s := newCommitTestServer(t, newCommitTestStorage(t))
 		// Seed a stored invalid template while the flag is off.
+		setTemplateValidationExperiment(t, srv, false)
 		src := seedCommittedTemplate(t, srv, "tpl-stored-bad", store.TemplateScopeGlobal, "", map[string]string{
 			"scion-agent.yaml": invalidDurationYAML,
 			"extra.md":         "hello",

@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
@@ -186,6 +187,7 @@ func TestAgentConfigPatch_PhaseGate(t *testing.T) {
 		t.Run(string(phase), func(t *testing.T) {
 			disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
 			srv, s, project, broker := setupReincarnateTestServer(t, disp)
+			setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 			agent := newEditTestAgent(t, s, project, broker, phase)
 
 			_, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
@@ -236,6 +238,7 @@ func TestAgentConfigPatch_StaleStateVersionConflicts(t *testing.T) {
 func TestAgentConfigPatch_ReincarnateOnlyWarnings(t *testing.T) {
 	disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	agent := newEditTestAgent(t, s, project, broker, state.PhaseStopped)
 
 	resp, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
@@ -262,6 +265,7 @@ func TestAgentConfigPatch_ReincarnateOnlyWarnings(t *testing.T) {
 func TestAgentConfigPatch_CreatedAgentDispositionByEffect(t *testing.T) {
 	disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	agent := newEditTestAgent(t, s, project, broker, state.PhaseCreated)
 
 	resp, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
@@ -368,6 +372,7 @@ func TestGetAgent_Editability(t *testing.T) {
 	})
 
 	t.Run("running agent locks config edits", func(t *testing.T) {
+		setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 		agent := newEditTestAgent(t, s, project, broker, state.PhaseRunning)
 		ed := getAgentEditability(t, srv, nil, agent.ID)
 		assert.Equal(t, EditLocked, ed.Fields["config.model"].Disposition)
@@ -426,6 +431,7 @@ func TestAgentConfigPatch_FixedKeysRefused(t *testing.T) {
 		t.Run(string(phase), func(t *testing.T) {
 			disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
 			srv, s, project, broker := setupReincarnateTestServer(t, disp)
+			setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 			agent := newEditTestAgent(t, s, project, broker, phase)
 
 			_, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
@@ -764,6 +770,7 @@ func TestAgentPatch_RefusalPrecedence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
 			srv, s, project, broker := setupReincarnateTestServer(t, disp)
+			setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 			agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
 				a.Phase = string(tc.phase)
 				if tc.deleted {
@@ -839,6 +846,7 @@ func TestAgentConfigPatch_NoWarningsForUnchangedValues(t *testing.T) {
 
 	disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
 		a.Phase = string(state.PhaseCreated)
 		a.AppliedConfig.InlineConfig = &api.ScionConfig{Harness: "claude", Model: "golden-model"}
