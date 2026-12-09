@@ -2071,6 +2071,12 @@
               "x-env-var": "SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE",
               "x-since": "1"
             },
+            "shutdown_lame_duck": {
+              "type": "string",
+              "description": "How long the hub keeps its HTTP listeners open after marking itself shutting down (/healthz and /readyz return 503; new non-broker requests get retryable 503 + Retry-After) before closing listeners for HTTP drain, so load balancers observe the unhealthy state before connections break. Unset defaults to 0s when shutdown_grace is unset, or min(6s, clamp) when shutdown_grace is set; '0s' disables it. When shutdown_grace is set, the effective window is clamped to at most (httpDrainEnd - T0) - 1s so HTTP drain, 4503 flush, and the watchdog remain within shutdown_grace. Read at startup (e.g. '8s'; >= 0 when set).",
+              "x-env-var": "SCION_SERVER_HUB_CONDUIT_SHUTDOWNLAMEDUCK",
+              "x-since": "1"
+            },
             "relay_mode": {
               "type": "string",
               "enum": ["in_process", "external"],

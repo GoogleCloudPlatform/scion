@@ -467,3 +467,142 @@ func TestOnceCleanups(t *testing.T) {
 	flush()
 	assert.Equal(t, []int{2, 1}, order, "cleanups run once, in defer order")
 }
+
+// TestShutdownBudget_LameDuckBounds verifies effectiveLameDuck() and its
+// clamp ((httpDrainEnd - T0) - 1s) across G = 15s, 35s, 10s, small G, and
+// unset G, ensuring the lame-duck window always leaves HTTP drain, the
+// 4503 flush unwind window, and the exit watchdog inside shutdown_grace.
+func TestShutdownBudget_LameDuckBounds(t *testing.T) {
+	t0 := shutdownTestT0
+	cases := []struct {
+		name      string
+		budget    serverShutdownBudget
+		wantEff   time.Duration
+		wantClamp time.Duration
+	}{
+		// G = 15s (W4): S = 13s, httpDrainEnd = 9.75s, clamp = 8.75s
+		{
+			name:      "G=15s unset lame_duck defaults to 6s",
+			budget:    serverShutdownBudget{grace: 15 * time.Second, set: true},
+			wantEff:   6 * time.Second,
+			wantClamp: 8750 * time.Millisecond,
+		},
+		{
+			name:      "G=15s explicit 8s fits under clamp",
+			budget:    serverShutdownBudget{grace: 15 * time.Second, set: true, lameDuck: 8 * time.Second, lameDuckSet: true},
+			wantEff:   8 * time.Second,
+			wantClamp: 8750 * time.Millisecond,
+		},
+		{
+			name:      "G=15s explicit 12s clamped to 8.75s",
+			budget:    serverShutdownBudget{grace: 15 * time.Second, set: true, lameDuck: 12 * time.Second, lameDuckSet: true},
+			wantEff:   8750 * time.Millisecond,
+			wantClamp: 8750 * time.Millisecond,
+		},
+		{
+			name:      "G=15s explicit 0s disables lame_duck",
+			budget:    serverShutdownBudget{grace: 15 * time.Second, set: true, lameDuck: 0, lameDuckSet: true},
+			wantEff:   0,
+			wantClamp: 8750 * time.Millisecond,
+		},
+		// G = 35s (Helm default for terminationGracePeriodSeconds=45): S = 33s, httpDrainEnd = 24.75s, clamp = 23.75s
+		{
+			name:      "G=35s unset lame_duck defaults to 6s",
+			budget:    serverShutdownBudget{grace: 35 * time.Second, set: true},
+			wantEff:   6 * time.Second,
+			wantClamp: 23750 * time.Millisecond,
+		},
+		{
+			name:      "G=35s explicit 8s fits under clamp",
+			budget:    serverShutdownBudget{grace: 35 * time.Second, set: true, lameDuck: 8 * time.Second, lameDuckSet: true},
+			wantEff:   8 * time.Second,
+			wantClamp: 23750 * time.Millisecond,
+		},
+		{
+			name:      "G=35s explicit 30s clamped to 23.75s",
+			budget:    serverShutdownBudget{grace: 35 * time.Second, set: true, lameDuck: 30 * time.Second, lameDuckSet: true},
+			wantEff:   23750 * time.Millisecond,
+			wantClamp: 23750 * time.Millisecond,
+		},
+		// G = 10s (Cloud Run): S = 8s, httpDrainEnd = 6s, clamp = 5s
+		{
+			name:      "G=10s unset lame_duck clamped to 5s",
+			budget:    serverShutdownBudget{grace: 10 * time.Second, set: true},
+			wantEff:   5 * time.Second,
+			wantClamp: 5 * time.Second,
+		},
+		{
+			name:      "G=10s explicit 8s clamped to 5s",
+			budget:    serverShutdownBudget{grace: 10 * time.Second, set: true, lameDuck: 8 * time.Second, lameDuckSet: true},
+			wantEff:   5 * time.Second,
+			wantClamp: 5 * time.Second,
+		},
+		// Small G: G = 4s (S = 2s, httpDrainEnd = 1.5s, clamp = 0.5s)
+		{
+			name:      "G=4s unset lame_duck clamped to 500ms",
+			budget:    serverShutdownBudget{grace: 4 * time.Second, set: true},
+			wantEff:   500 * time.Millisecond,
+			wantClamp: 500 * time.Millisecond,
+		},
+		{
+			name:      "G=4s explicit 8s clamped to 500ms",
+			budget:    serverShutdownBudget{grace: 4 * time.Second, set: true, lameDuck: 8 * time.Second, lameDuckSet: true},
+			wantEff:   500 * time.Millisecond,
+			wantClamp: 500 * time.Millisecond,
+		},
+		// Very small G: G = 2s (S = 1s, httpDrainEnd = 750ms, clamp = 0s)
+		{
+			name:      "G=2s clamp floors at 0s",
+			budget:    serverShutdownBudget{grace: 2 * time.Second, set: true, lameDuck: 8 * time.Second, lameDuckSet: true},
+			wantEff:   0,
+			wantClamp: 0,
+		},
+		// Very small G: G = 1s (S = 500ms, httpDrainEnd = 375ms, clamp = 0s)
+		{
+			name:      "G=1s clamp floors at 0s",
+			budget:    serverShutdownBudget{grace: time.Second, set: true},
+			wantEff:   0,
+			wantClamp: 0,
+		},
+		// Unset G: default 0s; explicit honored
+		{
+			name:      "G unset and lame_duck unset defaults to 0s",
+			budget:    serverShutdownBudget{},
+			wantEff:   0,
+			wantClamp: 0,
+		},
+		{
+			name:      "G unset and explicit 5s honored",
+			budget:    serverShutdownBudget{lameDuck: 5 * time.Second, lameDuckSet: true},
+			wantEff:   5 * time.Second,
+			wantClamp: 0,
+		},
+		{
+			name:      "G unset and explicit 0s disables",
+			budget:    serverShutdownBudget{lameDuck: 0, lameDuckSet: true},
+			wantEff:   0,
+			wantClamp: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.wantClamp, tc.budget.lameDuckClamp(), "lameDuckClamp")
+			assert.Equal(t, tc.wantEff, tc.budget.effectiveLameDuck(), "effectiveLameDuck")
+			if tc.budget.set {
+				ldEnd := tc.budget.lameDuckEnd(t0)
+				httpEnd := tc.budget.httpDrainEnd(t0)
+				tdEnd := tc.budget.teardownEnd(t0)
+				exitWait := tc.budget.exitWaitEnd(t0)
+				exitBy := tc.budget.exitBy(t0)
+				if tc.wantEff > 0 {
+					assert.False(t, ldEnd.After(httpEnd.Add(-lameDuckHTTPDrainMargin)),
+						"lameDuckEnd %s must leave >= %s before httpDrainEnd %s", ldEnd, lameDuckHTTPDrainMargin, httpEnd)
+				}
+				assert.False(t, httpEnd.After(tdEnd), "httpDrainEnd <= teardownEnd")
+				assert.False(t, tdEnd.After(exitWait), "teardownEnd <= exitWaitEnd")
+				assert.False(t, exitWait.After(exitBy), "exitWaitEnd <= exitBy")
+				assert.True(t, exitBy.Before(t0.Add(tc.budget.grace)), "exitBy < T0+G")
+			}
+		})
+	}
+}

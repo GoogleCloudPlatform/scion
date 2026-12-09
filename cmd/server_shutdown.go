@@ -32,15 +32,17 @@ import (
 // The graceful shutdown of 'server start' (ptone/scion#5054), in order:
 //
 //  1. Mark (pre-cancel): the hub and web servers mark themselves shutting
-//     down (/readyz 503; new non-broker requests 503; hub dispatches and
-//     the hub's own dispatch producers stopped; streams ended); plugin
-//     exits become expected.
+//     down (/healthz and /readyz 503; new non-broker requests 503; hub
+//     dispatches and the hub's own dispatch producers stopped; streams
+//     ended); plugin exits become expected.
 //  2. Conduit drain (pre-cancel): GoAway to every relay session, while
 //     every listener is open (design §3.3).
 //  3. cancel(): the servers start their shutdown.
-//  4. Broker phase: the co-located Runtime Broker shuts down (bounded by
-//     the broker-phase deadline) while the hub front still serves it, and
-//     the hub front waits for it.
+//  4. Broker phase & lame-duck window (BeforeHTTPDrain): the co-located
+//     Runtime Broker shuts down (bounded by the broker-phase deadline) and
+//     the hub keeps its HTTP listeners open through the bounded lame-duck
+//     window (server.hub.conduit.shutdown_lame_duck) so load balancers
+//     observe /healthz and /readyz 503 before connections close.
 //  5. Hub front: the listener closes and in-flight requests drain
 //     (bounded by the HTTP-drain deadline).
 //  6. Hub background teardown (bounded by the teardown deadline), then
@@ -220,19 +222,80 @@ func consumeSelfInterrupt() bool {
 	}
 }
 
+// defaultShutdownLameDuck is the default lame-duck window when
+// server.hub.conduit.shutdown_grace is set and shutdown_lame_duck is unset:
+// longer than a typical 5s load-balancer health-check interval, clamped
+// inside the HTTP-drain phase.
+const defaultShutdownLameDuck = 6 * time.Second
+
+// lameDuckHTTPDrainMargin is the minimum headroom left between the end of
+// the lame-duck window and httpDrainEnd (T0 + 3S/4) when shutdown_grace is
+// set, so HTTP drain, the 4503 relay_restart flush and the exit watchdog
+// remain inside shutdown_grace.
+const lameDuckHTTPDrainMargin = time.Second
+
 // serverShutdownBudget is the whole-process shutdown budget:
 // server.hub.conduit.shutdown_grace (G), "the time the platform allows
 // between SIGTERM and process kill", when set. It has no default.
+// lameDuck / lameDuckSet record server.hub.conduit.shutdown_lame_duck.
 type serverShutdownBudget struct {
-	grace time.Duration
-	set   bool
+	grace       time.Duration
+	set         bool
+	lameDuck    time.Duration
+	lameDuckSet bool
 }
 
 // serverShutdownBudgetFor returns the shutdown budget of cfg
-// (validateServerPreflight has already rejected a malformed value).
+// (validateServerPreflight has already rejected malformed values).
 func serverShutdownBudgetFor(cfg *config.GlobalConfig) serverShutdownBudget {
 	grace, set := conduitShutdownDrainSetting(cfg)
-	return serverShutdownBudget{grace: grace, set: set}
+	lameDuck, lameDuckSet := conduitShutdownLameDuckSetting(cfg)
+	return serverShutdownBudget{
+		grace:       grace,
+		set:         set,
+		lameDuck:    lameDuck,
+		lameDuckSet: lameDuckSet,
+	}
+}
+
+// lameDuckClamp returns the maximum lame-duck window allowed under a set
+// shutdown_grace: (httpDrainEnd - T0) - lameDuckHTTPDrainMargin, floored
+// at 0.
+func (b serverShutdownBudget) lameDuckClamp() time.Duration {
+	if !b.set {
+		return 0
+	}
+	c := b.span()*3/4 - lameDuckHTTPDrainMargin
+	if c < 0 {
+		return 0
+	}
+	return c
+}
+
+// effectiveLameDuck returns the bounded lame-duck window for this budget:
+//   - shutdown_grace unset, shutdown_lame_duck unset: 0s (no delay on
+//     workstation stop / tests).
+//   - shutdown_grace unset, shutdown_lame_duck set: the configured value.
+//   - shutdown_grace set, shutdown_lame_duck unset: min(6s, clamp).
+//   - shutdown_grace set, shutdown_lame_duck set: min(configured, clamp)
+//     (so "0s" disables it, and large values stay within httpDrainEnd - 1s).
+func (b serverShutdownBudget) effectiveLameDuck() time.Duration {
+	if !b.set {
+		if !b.lameDuckSet {
+			return 0
+		}
+		return b.lameDuck
+	}
+	clamp := b.lameDuckClamp()
+	if !b.lameDuckSet {
+		return min(defaultShutdownLameDuck, clamp)
+	}
+	return min(b.lameDuck, clamp)
+}
+
+// lameDuckEnd is when the lame-duck window ends: T0 + effectiveLameDuck().
+func (b serverShutdownBudget) lameDuckEnd(t0 time.Time) time.Time {
+	return t0.Add(b.effectiveLameDuck())
 }
 
 // span is the teardown span S: G less relay.ShutdownGraceMargin (the
@@ -356,6 +419,36 @@ func (p serverShutdownPlan) httpDrainContext(parent context.Context) (context.Co
 // brokerhost.Config.ShutdownContext.
 func (p serverShutdownPlan) brokerContext() (context.Context, context.CancelFunc) {
 	return p.phaseContext(context.Background(), p.budget.brokerPhaseEnd)
+}
+
+// waitLameDuck holds the hub front's HTTP listener open until
+// T0 + effectiveLameDuck() during a signal-initiated graceful shutdown,
+// while /healthz and /readyz return 503 and new non-broker requests get
+// retryable 503 + Retry-After. It returns immediately if shutdown was not
+// signal-initiated, if the effective window is 0 or already elapsed, or if
+// a second signal forces shutdown or ctx expires.
+func (p serverShutdownPlan) waitLameDuck(ctx context.Context) {
+	t0, begun := p.q.startedAt()
+	if !begun {
+		return
+	}
+	d := p.budget.effectiveLameDuck()
+	if d <= 0 {
+		return
+	}
+	remaining := p.budget.lameDuckEnd(t0).Sub(p.q.clk.Now())
+	if remaining <= 0 {
+		return
+	}
+	fire, stop := clock.After(p.q.clk, remaining)
+	defer stop()
+	select {
+	case <-fire:
+	case <-p.q.forced():
+		log.Printf("Shutdown forced during lame-duck window; closing listener now")
+	case <-ctx.Done():
+		log.Printf("Shutdown deadline reached during lame-duck window; closing listener now")
+	}
 }
 
 // exitSignal returns a channel closed when runServerStart must stop
@@ -574,17 +667,22 @@ func (m *embeddedMCPStop) waitBeforeHubTeardown(ctx context.Context, drainCtx fu
 }
 
 // composeBeforeHTTPDrain builds the Hub front's BeforeHTTPDrain hook so the
-// co-located Runtime Broker and embedded MCP listener both finish draining
-// before the Hub closes its listener and runs background teardown.
+// co-located Runtime Broker, embedded MCP listener, and bounded lame-duck
+// window all finish before the Hub closes its listener and runs background
+// teardown.
 func composeBeforeHTTPDrain(
 	brokerBeforeDrain func(context.Context),
 	mcpStop *embeddedMCPStop,
 	httpDrainCtx func(context.Context) (context.Context, context.CancelFunc),
+	lameDuckWait func(context.Context),
 ) func(context.Context) {
 	return func(drainParent context.Context) {
 		if brokerBeforeDrain != nil {
 			brokerBeforeDrain(drainParent)
 		}
 		mcpStop.waitBeforeHubTeardown(drainParent, httpDrainCtx)
+		if lameDuckWait != nil {
+			lameDuckWait(drainParent)
+		}
 	}
 }

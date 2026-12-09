@@ -31,10 +31,10 @@ const shutdownRetryAfterSeconds = 10
 
 // shutdownState is the "shutting down" mark of a server (ptone/scion#5054).
 // begin is the first step of a graceful shutdown, before any listener or
-// background service stops: from then on /readyz fails, new requests are
-// refused with a retryable 503, and streaming responses end (their
-// contexts are cancelled), so none of them holds the HTTP drain. The zero
-// value is ready to use.
+// background service stops: from then on /healthz and /readyz return 503,
+// new requests are refused with a retryable 503, and streaming responses end
+// (their contexts are cancelled), so none of them holds the HTTP drain. The
+// zero value is ready to use.
 type shutdownState struct {
 	flag atomic.Bool
 
@@ -170,9 +170,9 @@ func isShutdownDrainDispatch(ctx context.Context) bool {
 }
 
 // BeginShutdown is the first step of the hub's graceful shutdown
-// (ptone/scion#5054): /readyz answers 503, new requests are refused with a
-// retryable 503 and streaming responses end. Listeners and background
-// services keep running until Shutdown. It is idempotent.
+// (ptone/scion#5054): /healthz and /readyz answer 503, new requests are
+// refused with a retryable 503 and streaming responses end. Listeners and
+// background services keep running until Shutdown. It is idempotent.
 //
 // It also stops the hub's own dispatches toward the Runtime Brokers, so
 // none reaches a broker that is stopping: every dispatch resolved after

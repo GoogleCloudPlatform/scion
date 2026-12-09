@@ -268,7 +268,7 @@ func TestComposeBeforeHTTPDrain_OrdersBrokerThenMCPBeforeHubTeardown(t *testing.
 
 	hook := composeBeforeHTTPDrain(brokerDrain, mcpStop, func(parent context.Context) (context.Context, context.CancelFunc) {
 		return context.WithTimeout(parent, 2*time.Second)
-	})
+	}, nil)
 	hook(context.Background())
 	events = append(events, "hub_teardown")
 

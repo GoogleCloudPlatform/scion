@@ -268,7 +268,7 @@ func TestStartEmbeddedMCPServer_ExperimentWiringAndBindGuard(t *testing.T) {
 
 		hubSrv.SetShutdownHooks(hub.ShutdownHooks{
 			Context:         shutdownPlan.teardownContext,
-			BeforeHTTPDrain: composeBeforeHTTPDrain(nil, mcpStop, waitDrainCtx),
+			BeforeHTTPDrain: composeBeforeHTTPDrain(nil, mcpStop, waitDrainCtx, nil),
 			HTTPDrainContext: func(parent context.Context) (context.Context, context.CancelFunc) {
 				// hub.Server.Shutdown invokes HTTPDrainContext immediately
 				// after BeforeHTTPDrain returns and before draining its HTTP

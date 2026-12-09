@@ -23,25 +23,33 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-// OTelConduitBrokerRPCMetrics counts routed broker requests that used the
-// fallback because of a hub-side fault, as
-// scion.hub.conduit.broker_rpc_fallback (attributes reason:
-// registry_unavailable or broker_unreadable, and operation).
+// OTelConduitBrokerRPCMetrics counts routed broker request events:
+//   - scion.hub.conduit.broker_rpc_fallback (attributes reason:
+//     registry_unavailable or broker_unreadable, and operation)
+//   - scion.hub.conduit.broker_rpc_draining_stale_route (attributes outcome:
+//     reroute or fallback, and operation)
 type OTelConduitBrokerRPCMetrics struct {
-	total metric.Int64Counter
+	total              metric.Int64Counter
+	drainingStaleRoute metric.Int64Counter
 }
 
-// NewOTelConduitBrokerRPCMetrics creates the counter.
+// NewOTelConduitBrokerRPCMetrics creates the counters.
 func NewOTelConduitBrokerRPCMetrics(mp metric.MeterProvider) (*OTelConduitBrokerRPCMetrics, error) {
 	if mp == nil {
 		return nil, errors.New("otel conduit broker rpc metrics: nil MeterProvider")
 	}
-	c, err := mp.Meter(instrumentationScope).Int64Counter("scion.hub.conduit.broker_rpc_fallback",
+	meter := mp.Meter(instrumentationScope)
+	c, err := meter.Int64Counter("scion.hub.conduit.broker_rpc_fallback",
 		metric.WithUnit("{request}"))
 	if err != nil {
 		return nil, err
 	}
-	return &OTelConduitBrokerRPCMetrics{total: c}, nil
+	d, err := meter.Int64Counter("scion.hub.conduit.broker_rpc_draining_stale_route",
+		metric.WithUnit("{request}"))
+	if err != nil {
+		return nil, err
+	}
+	return &OTelConduitBrokerRPCMetrics{total: c, drainingStaleRoute: d}, nil
 }
 
 // RecordBrokerRPCFallback counts one fallback.
@@ -50,8 +58,15 @@ func (m *OTelConduitBrokerRPCMetrics) RecordBrokerRPCFallback(reason, operation 
 		attribute.String("reason", reason), attribute.String("operation", operation)))
 }
 
-// SetConduitBrokerRPCMetrics wires the scion.hub.conduit.broker_rpc_fallback
-// counter. Until it is set, fallbacks are logged but not counted.
+// RecordBrokerRPCDrainingStaleRoute counts one broker RPC attempt that
+// resolved to a draining session (outcome: "reroute" or "fallback").
+func (m *OTelConduitBrokerRPCMetrics) RecordBrokerRPCDrainingStaleRoute(outcome, operation string) {
+	m.drainingStaleRoute.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("outcome", outcome), attribute.String("operation", operation)))
+}
+
+// SetConduitBrokerRPCMetrics wires the broker RPC counters. Until it is set,
+// events are logged but not counted.
 func (s *Server) SetConduitBrokerRPCMetrics(m *OTelConduitBrokerRPCMetrics) {
 	s.conduitBrokerRPCMetrics.Store(m)
 }
@@ -63,5 +78,20 @@ func (s *Server) recordBrokerRPCFallback(brokerID, op, reason string, err error)
 		"broker_id", brokerID, "operation", op, "reason", reason, "error", err)
 	if m := s.conduitBrokerRPCMetrics.Load(); m != nil {
 		m.RecordBrokerRPCFallback(reason, op)
+	}
+}
+
+// recordBrokerRPCDrainingStaleRoute logs at Info and counts a routed broker
+// RPC attempt that hit a draining session and was re-routed or fell back.
+func (s *Server) recordBrokerRPCDrainingStaleRoute(brokerID, sessionID, relayID, op, outcome string) {
+	slog.Info("Conduit broker RPC resolved to draining session",
+		"broker_id", brokerID,
+		"session_id", sessionID,
+		"relay_id", relayID,
+		"operation", op,
+		"outcome", outcome,
+	)
+	if m := s.conduitBrokerRPCMetrics.Load(); m != nil {
+		m.RecordBrokerRPCDrainingStaleRoute(outcome, op)
 	}
 }

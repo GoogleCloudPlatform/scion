@@ -82,6 +82,10 @@ func TestHubConduitConfig_Validate(t *testing.T) {
 		{name: "shutdown grace zero", cfg: HubConduitConfig{ShutdownGrace: "0s"}, wantErr: []string{"server.hub.conduit.shutdown_grace", "greater than 0"}},
 		{name: "shutdown grace negative", cfg: HubConduitConfig{ShutdownGrace: "-10s"}, wantErr: []string{"server.hub.conduit.shutdown_grace", "greater than 0"}},
 		{name: "shutdown grace malformed", cfg: HubConduitConfig{ShutdownGrace: "ten seconds"}, wantErr: []string{"server.hub.conduit.shutdown_grace"}},
+		{name: "shutdown lame duck 6s", cfg: HubConduitConfig{ShutdownLameDuck: "6s"}},
+		{name: "shutdown lame duck zero disables", cfg: HubConduitConfig{ShutdownLameDuck: "0s"}},
+		{name: "shutdown lame duck negative", cfg: HubConduitConfig{ShutdownLameDuck: "-1s"}, wantErr: []string{"server.hub.conduit.shutdown_lame_duck", "greater than or equal to 0"}},
+		{name: "shutdown lame duck malformed", cfg: HubConduitConfig{ShutdownLameDuck: "six seconds"}, wantErr: []string{"server.hub.conduit.shutdown_lame_duck"}},
 		{name: "proxy session max age at min", cfg: HubConduitConfig{ProxySessionMaxAge: "5m"}},
 		{name: "proxy session max age at max", cfg: HubConduitConfig{ProxySessionMaxAge: "1h"}},
 		{name: "proxy session max age below min", cfg: HubConduitConfig{ProxySessionMaxAge: "4m59s"}, wantErr: []string{"proxy_session_max_age", "between 5m0s and 1h0m0s"}},
@@ -221,6 +225,7 @@ func TestHubConduitConfig_IsZero(t *testing.T) {
 		"recheck":    {AuthzRecheckInterval: "30s"},
 		"cap":        {LifetimeCap: "1h"},
 		"grace":      {ShutdownGrace: "10s"},
+		"lameDuck":   {ShutdownLameDuck: "6s"},
 		"proxy age":  {ProxySessionMaxAge: "30m"},
 		"authz max":  {StreamAuthzMax: HubConduitStreamAuthzMax{Agent: "1h"}},
 	} {
@@ -523,6 +528,69 @@ func TestConduitShutdownGrace_EnvMapping(t *testing.T) {
 			err = cfg.Hub.Conduit.Validate()
 			require.Error(t, err, v)
 			assert.Contains(t, err.Error(), "server.hub.conduit.shutdown_grace", v)
+		}
+	})
+}
+
+// TestConduitShutdownLameDuck_EnvMapping:
+// SCION_SERVER_HUB_CONDUIT_SHUTDOWNLAMEDUCK is the schema's env var for
+// server.hub.conduit.shutdown_lame_duck and maps to that key in both the
+// opsettings keyspace and the hub config. "0s" explicitly disables it;
+// negative and malformed values fail validation.
+func TestConduitShutdownLameDuck_EnvMapping(t *testing.T) {
+	const env = "SCION_SERVER_HUB_CONDUIT_SHUTDOWNLAMEDUCK"
+	assert.Equal(t, env, conduitSchemaEnvVar(t, "shutdown_lame_duck"))
+	assert.Equal(t, "server.hub.conduit.shutdown_lame_duck", serverEnvToOpsettingsKey("HUB_CONDUIT_SHUTDOWNLAMEDUCK"))
+
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	configPath := filepath.Join(tmpDir, "settings.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("schema_version: \"1\"\nserver:\n  hub:\n    conduit:\n      reconnect_window: 3s\n"), 0644))
+
+	t.Run("unset", func(t *testing.T) {
+		cfg, err := LoadGlobalConfig(configPath)
+		require.NoError(t, err)
+		assert.Empty(t, cfg.Hub.Conduit.ShutdownLameDuck)
+		d, set, err := cfg.Hub.Conduit.ShutdownLameDuckDuration()
+		require.NoError(t, err)
+		assert.False(t, set)
+		assert.Zero(t, d)
+		assert.NoError(t, cfg.Hub.Conduit.Validate())
+	})
+
+	t.Run("set", func(t *testing.T) {
+		t.Setenv(env, "8s")
+		k := LoadEnvKoanf()
+		assert.Equal(t, "8s", k.String("server.hub.conduit.shutdown_lame_duck"), "keys: %v", k.Keys())
+		cfg, err := LoadGlobalConfig(configPath)
+		require.NoError(t, err)
+		assert.Equal(t, "8s", cfg.Hub.Conduit.ShutdownLameDuck)
+		d, set, err := cfg.Hub.Conduit.ShutdownLameDuckDuration()
+		require.NoError(t, err)
+		assert.True(t, set)
+		assert.Equal(t, 8*time.Second, d)
+	})
+
+	t.Run("zero_disables", func(t *testing.T) {
+		t.Setenv(env, "0s")
+		cfg, err := LoadGlobalConfig(configPath)
+		require.NoError(t, err)
+		d, set, err := cfg.Hub.Conduit.ShutdownLameDuckDuration()
+		require.NoError(t, err)
+		assert.True(t, set)
+		assert.Zero(t, d)
+		assert.NoError(t, cfg.Hub.Conduit.Validate())
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		for _, v := range []string{"-1s", "soon"} {
+			t.Setenv(env, v)
+			cfg, err := LoadGlobalConfig(configPath)
+			require.NoError(t, err)
+			assert.Equal(t, v, cfg.Hub.Conduit.ShutdownLameDuck)
+			err = cfg.Hub.Conduit.Validate()
+			require.Error(t, err, v)
+			assert.Contains(t, err.Error(), "server.hub.conduit.shutdown_lame_duck", v)
 		}
 	})
 }

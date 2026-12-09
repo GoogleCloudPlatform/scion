@@ -422,18 +422,22 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 	// none: each phase keeps its own bound) and its phase deadlines; see
 	// cmd/server_shutdown.go for the order.
 	shutdownPlan := serverShutdownPlan{q: shutdownSeq, budget: serverShutdownBudgetFor(cfg)}
+	shutdownSeq.addStep(shutdownPhaseMark, func() {
+		log.Printf("Shutdown lame-duck window: %s", shutdownPlan.budget.effectiveLameDuck())
+	})
 	// With the budget set, the process exits within the grace whatever
 	// close is still running.
 	shutdownPlan.armExitWatchdog(signalsCtx.Done())
-	// The hub front waits for the co-located broker and embedded MCP listener
-	// before closing its listener and tearing down the Hub (hub.ShutdownHooks.BeforeHTTPDrain).
+	// The hub front waits for the co-located broker, embedded MCP listener,
+	// and bounded lame-duck window before closing its listener and tearing
+	// down the Hub (hub.ShutdownHooks.BeforeHTTPDrain).
 	brokerStop := newColocatedBrokerStop()
 	mcpStop := newEmbeddedMCPStop()
 	brokerBeforeDrain := brokerStop.beforeHTTPDrain(shutdownClock, brokerStopWaitFallback, shutdownPlan.brokerContext)
 	frontShutdownHooks := hub.ShutdownHooks{
 		Context:          shutdownPlan.teardownContext,
 		HTTPDrainContext: shutdownPlan.httpDrainContext,
-		BeforeHTTPDrain:  composeBeforeHTTPDrain(brokerBeforeDrain, mcpStop, shutdownPlan.httpDrainContext),
+		BeforeHTTPDrain:  composeBeforeHTTPDrain(brokerBeforeDrain, mcpStop, shutdownPlan.httpDrainContext, shutdownPlan.waitLameDuck),
 	}
 
 	var wg sync.WaitGroup

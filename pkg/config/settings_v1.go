@@ -2294,6 +2294,12 @@ type V1ServerHubConduitConfig struct {
 	// shutdown_grace - 2s (1ms at or below 2s); unset, it stays 30s.
 	// Read at startup.
 	ShutdownGrace string `json:"shutdown_grace,omitempty" yaml:"shutdown_grace,omitempty" koanf:"shutdown_grace"`
+	// ShutdownLameDuck is how long the hub keeps its HTTP listeners open
+	// after marking itself shutting down (/healthz and /readyz return 503;
+	// new non-broker requests get retryable 503 + Retry-After) before
+	// closing listeners for HTTP drain (e.g. "6s", "0s" to disable). Read
+	// at startup.
+	ShutdownLameDuck string `json:"shutdown_lame_duck,omitempty" yaml:"shutdown_lame_duck,omitempty" koanf:"shutdown_lame_duck"`
 	// ProxySessionMaxAge bounds how long a user conduit session admitted
 	// through trusted-proxy authentication may open new tunnels, counted
 	// from admission (e.g. "30m"; default "1h", 5m-1h).
@@ -5451,6 +5457,7 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 				AuthzRecheckInterval:       c.AuthzRecheckInterval,
 				LifetimeCap:                c.LifetimeCap,
 				ShutdownGrace:              c.ShutdownGrace,
+				ShutdownLameDuck:           c.ShutdownLameDuck,
 				ProxySessionMaxAge:         c.ProxySessionMaxAge,
 				RelayMode:                  c.RelayMode,
 				Ingress:                    c.Ingress,
@@ -6092,6 +6099,7 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 			AuthzRecheckInterval:       c.AuthzRecheckInterval,
 			LifetimeCap:                c.LifetimeCap,
 			ShutdownGrace:              c.ShutdownGrace,
+			ShutdownLameDuck:           c.ShutdownLameDuck,
 			ProxySessionMaxAge:         c.ProxySessionMaxAge,
 			RelayMode:                  c.RelayMode,
 			Ingress:                    c.Ingress,

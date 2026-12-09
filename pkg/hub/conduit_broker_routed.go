@@ -123,6 +123,12 @@ const (
 	brokerRPCFallbackBrokerUnreadable    = "broker_unreadable"
 )
 
+// Outcomes recorded when a broker RPC resolves to a draining session.
+const (
+	brokerRPCDrainingOutcomeReroute  = "reroute"
+	brokerRPCDrainingOutcomeFallback = "fallback"
+)
+
 // routedBrokerTunnel is the controlChannelTunnel over the conduit Router.
 // A ControlChannelBrokerClient over it builds, signs and decodes broker
 // requests exactly as over the control channel. The operation comes from
@@ -141,6 +147,10 @@ type routedBrokerTunnel struct {
 	// onFallback, when set, sees a fallback forced by a hub-side fault
 	// (reason: brokerRPCFallback*).
 	onFallback func(brokerID, op, reason string, err error)
+	// onDrainingStaleRoute, when set, sees every attempt that hit a
+	// draining session (outcome: "reroute" on the first draining refusal,
+	// "fallback" on a second).
+	onDrainingStaleRoute func(brokerID, sessionID, relayID, op, outcome string)
 	// signer, when set, signs each attempt for the session it is sent on
 	// (signForSession). The broker serves only requests signed for the
 	// receiving session.
@@ -310,16 +320,16 @@ func (t *routedBrokerTunnel) attempt(ctx context.Context, res router.Resolved, r
 			// operation: nothing ran.
 			return nil, errRoutedFallback
 		case conduit.RefusalDraining:
-			return nil, st.drained()
+			return nil, t.drainingStaleRoute(res, spec, st)
 		}
 		return r, nil
 	}
 	var stale *relay.StaleRouteError
 	switch {
 	case errors.Is(err, conduit.ErrDraining):
-		return nil, st.drained()
+		return nil, t.drainingStaleRoute(res, spec, st)
 	case errors.As(err, &stale) && stale.Reason == string(registry.ReasonDraining):
-		return nil, st.drained()
+		return nil, t.drainingStaleRoute(res, spec, st)
 	case errors.Is(err, conduit.ErrRequestNotSent):
 		return nil, &relay.StaleRouteError{Reason: "not_sent"}
 	case errors.As(err, &stale) && relayWideStaleReasons[stale.Reason]:
@@ -440,6 +450,28 @@ func (t *routedBrokerTunnel) signForSession(ctx context.Context, brokerID, sessi
 	return out, nil
 }
 
+// drainingStaleRoute records and handles a draining session refusal on a
+// routed broker RPC attempt.
+func (t *routedBrokerTunnel) drainingStaleRoute(res router.Resolved, spec brokerRPC, st *routedAttempt) error {
+	err := st.drained()
+	outcome := brokerRPCDrainingOutcomeReroute
+	if errors.Is(err, errRoutedFallback) {
+		outcome = brokerRPCDrainingOutcomeFallback
+	}
+	if t.onDrainingStaleRoute != nil {
+		t.onDrainingStaleRoute(res.Record.PrincipalID, res.Record.SessionID, res.Record.RelayInstanceID, spec.op, outcome)
+	} else {
+		slog.Info("Conduit broker RPC resolved to draining session",
+			"broker_id", res.Record.PrincipalID,
+			"session_id", res.Record.SessionID,
+			"relay_id", res.Record.RelayInstanceID,
+			"operation", spec.op,
+			"outcome", outcome,
+		)
+	}
+	return err
+}
+
 // drained handles a draining session's refusal: the first is retried on a
 // replacement session (the router excludes this one), a second falls back.
 func (st *routedAttempt) drained() error {
@@ -476,8 +508,9 @@ func (s *Server) newRoutedBrokerTunnel() *routedBrokerTunnel {
 			}
 			return brokerExecScope(b), nil
 		},
-		onFallback: s.recordBrokerRPCFallback,
-		signer:     &hmacBrokerSigner{store: s.store},
+		onFallback:           s.recordBrokerRPCFallback,
+		onDrainingStaleRoute: s.recordBrokerRPCDrainingStaleRoute,
+		signer:               &hmacBrokerSigner{store: s.store},
 	}
 	if s.controlChannel != nil {
 		t.timeout = s.controlChannel.config.RequestTimeout
