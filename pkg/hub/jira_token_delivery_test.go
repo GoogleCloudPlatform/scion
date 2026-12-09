@@ -1345,7 +1345,7 @@ func TestJiraMCPInjection_EndToEndApplyMCPSettings(t *testing.T) {
 			require.True(t, ok, ".claude.json must contain mcpServers")
 			entry, ok := mcpBlock[jiraMCPServerName].(map[string]any)
 			require.True(t, ok, ".claude.json mcpServers must contain scion-jira")
-			assert.Equal(t, "streamable-http", entry["type"])
+			assert.Equal(t, "http", entry["type"])
 			assert.Equal(t, opsettings.JiraDefaultMCPURL, entry["url"])
 			headers, ok := entry["headers"].(map[string]any)
 			require.True(t, ok)
