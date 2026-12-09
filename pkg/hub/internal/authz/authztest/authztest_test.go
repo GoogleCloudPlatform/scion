@@ -103,3 +103,58 @@ func TestRealDecider_ConstructsNativeService(t *testing.T) {
 	d := svc.CheckAccess(context.Background(), user, authzkernel.Resource{Type: "agent", ID: "a-1"}, authzkernel.ActionRead)
 	assert.False(t, d.Allowed)
 }
+
+func TestRealDecider_AuthorizeReadBatch_FailsLoudly(t *testing.T) {
+	ctx := context.Background()
+	svc := authztest.RealDecider(nil, nil)
+	require.NotNil(t, svc)
+
+	user := principal.NewAuthenticatedUser("u-1", "u1@example.com", "User 1", "member", "web")
+	resources := []authzkernel.Resource{{Type: "agent", ID: "a-1"}}
+
+	// Calling AuthorizeReadBatch directly and through authz.Decider must fail
+	// loudly instead of silently returning []bool{false} with nil error.
+	var dec authz.Decider = svc
+	for _, tc := range []struct {
+		name string
+		id   principal.Identity
+		call func(principal.Identity) ([]bool, error)
+	}{
+		{
+			name: "AuthorizeReadBatch/with_user",
+			id:   user,
+			call: func(id principal.Identity) ([]bool, error) { return svc.AuthorizeReadBatch(ctx, id, resources) },
+		},
+		{
+			name: "AuthorizeReadBatch/nil_identity",
+			id:   nil,
+			call: func(id principal.Identity) ([]bool, error) { return svc.AuthorizeReadBatch(ctx, id, resources) },
+		},
+		{
+			name: "AuthorizeReadBatch/via_Decider_interface",
+			id:   user,
+			call: func(id principal.Identity) ([]bool, error) { return dec.AuthorizeReadBatch(ctx, id, resources) },
+		},
+		{
+			name: "AuthorizeListReadBatch/with_user",
+			id:   user,
+			call: func(id principal.Identity) ([]bool, error) { return svc.AuthorizeListReadBatch(ctx, id, resources) },
+		},
+		{
+			name: "AuthorizeListReadBatch/nil_identity",
+			id:   nil,
+			call: func(id principal.Identity) ([]bool, error) { return svc.AuthorizeListReadBatch(ctx, id, resources) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			allowed, err := tc.call(tc.id)
+			require.Error(t, err, "batch read on RealDecider must fail loudly rather than silently denying")
+			assert.ErrorIs(t, err, authztest.ErrRealDeciderBatchReadUnsupported)
+			assert.Nil(t, allowed)
+			assert.ErrorContains(t, err, "authztest.RealDecider")
+			assert.ErrorContains(t, err, "batch read")
+			assert.ErrorContains(t, err, "no caller identity")
+			assert.ErrorContains(t, err, "C1")
+		})
+	}
+}

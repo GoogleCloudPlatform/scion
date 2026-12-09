@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz/authztest"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
@@ -39,7 +40,7 @@ import (
 // ceiling_error and never reaches an evaluator.
 func TestEvaluateResourceParentCeiling_UnmappedOrMismatchedDenies(t *testing.T) {
 	deps := newTestDeps(t)
-	authzSvc, ok := deps.Authz().(*authz.AuthzService)
+	authzSvc, ok := deps.Authz().(*authztest.RealAuthzService)
 	require.True(t, ok)
 
 	m, ok := authz.ResourceParentCeilingFor("gcp_service_account.use")
@@ -63,7 +64,7 @@ func TestEvaluateResourceParentCeiling_UnmappedOrMismatchedDenies(t *testing.T) 
 // unchecked; so does a typed nil agent.
 func TestApplyResourceParentCeiling_NonAgentIdentityDenies(t *testing.T) {
 	deps := newTestDeps(t)
-	authzSvc, ok := deps.Authz().(*authz.AuthzService)
+	authzSvc, ok := deps.Authz().(*authztest.RealAuthzService)
 	require.True(t, ok)
 
 	m, ok := authz.ResourceParentCeilingFor("gcp_service_account.use")
