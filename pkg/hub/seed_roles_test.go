@@ -1689,6 +1689,115 @@ func TestSyncHubRoleGrants_ExistingMemberInTxDeletesViewerBinding(t *testing.T) 
 	assert.Equal(t, hubRoleGrantState{InHubMembers: true, HubViewerBindings: 0}, observeHubRoleGrants(t, s, u.ID))
 }
 
+// TestCreateRoleBindingTxCallers_DuplicateInTxDoesNotPoisonTransaction is the
+// end-to-end hub regression test for ptone/scion#11520: when a user already
+// holds a role binding and an idempotent WithTx caller invokes
+// CreateRoleBinding and ignores store.ErrAlreadyExists, the duplicate must not
+// poison the transaction on PostgreSQL (SQLSTATE 25P02), so subsequent
+// statements in the same transaction commit cleanly.
+// Runs on SQLite by default and on PostgreSQL under -tags integration with
+// SCION_TEST_POSTGRES_URL set.
+func TestCreateRoleBindingTxCallers_DuplicateInTxDoesNotPoisonTransaction(t *testing.T) {
+	srv, s := testServerWithStore(t, entadapter.NewCompositeStore(enttest.NewClient(t)))
+	ctx := context.Background()
+
+	t.Run("createSuperAdminBindingTx", func(t *testing.T) {
+		u := setupHubRoleGrantState(t, s, "dup-superadmin-tx", store.UserRoleMember)
+
+		superRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+		require.NoError(t, err)
+		existingSuper, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: superRD.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        store.SystemReconcileCreatedBy,
+		})
+		require.NoError(t, err)
+
+		// Give the user a stale hub-viewer binding so syncHubRoleGrants must
+		// execute a DELETE in the same transaction after createSuperAdminBindingTx.
+		viewerRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubViewer, store.RoleScopeSystem)
+		require.NoError(t, err)
+		_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: viewerRD.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        store.SystemBackfillCreatedBy,
+		})
+		require.NoError(t, err)
+		require.Equal(t, hubRoleGrantState{InHubMembers: true, HubViewerBindings: 1, SuperAdminBinding: 1}, observeHubRoleGrants(t, s, u.ID))
+
+		err = s.WithTx(ctx, func(tx store.Store) error {
+			if err := srv.createSuperAdminBindingTx(ctx, tx, u.ID, superRD); err != nil {
+				return err
+			}
+			return syncHubRoleGrants(ctx, tx, u.ID, store.UserRoleAdmin, store.AdminAPICreatedBy)
+		})
+		require.NoError(t, err, "createSuperAdminBindingTx inside WithTx must not abort on existing binding")
+
+		assert.Equal(t, hubRoleGrantState{InHubMembers: true, HubViewerBindings: 0, SuperAdminBinding: 1}, observeHubRoleGrants(t, s, u.ID))
+		gotSuper, err := s.GetRoleBinding(ctx, existingSuper.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.SystemReconcileCreatedBy, gotSuper.CreatedBy)
+	})
+
+	t.Run("createProjectOwnerRoleBindingTx", func(t *testing.T) {
+		u := setupHubRoleGrantState(t, s, "dup-project-owner-tx", store.UserRoleMember)
+
+		projectID := uuid.NewString()
+		require.NoError(t, s.CreateProject(ctx, &store.Project{
+			ID:        projectID,
+			Name:      "Dup Owner Hub Project",
+			Slug:      "dup-owner-hub-project",
+			CreatedBy: u.ID,
+			Created:   time.Now().UTC(),
+			Updated:   time.Now().UTC(),
+		}))
+
+		ownerRD, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+		require.NoError(t, err)
+		existingOwner, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: ownerRD.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          projectID,
+			CreatedBy:        "initial-seed",
+		})
+		require.NoError(t, err)
+
+		// Also create a custom binding to delete in the same transaction after
+		// createProjectOwnerRoleBindingTx hits ErrAlreadyExists.
+		viewerRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubViewer, store.RoleScopeSystem)
+		require.NoError(t, err)
+		followUpTarget, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: viewerRD.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        store.SystemBackfillCreatedBy,
+		})
+		require.NoError(t, err)
+
+		err = s.WithTx(ctx, func(tx store.Store) error {
+			if err := srv.createProjectOwnerRoleBindingTx(ctx, tx, projectID, u.ID); err != nil {
+				return err
+			}
+			return tx.DeleteRoleBinding(ctx, followUpTarget.ID)
+		})
+		require.NoError(t, err, "createProjectOwnerRoleBindingTx inside WithTx must not abort on existing binding")
+
+		_, err = s.GetRoleBinding(ctx, followUpTarget.ID)
+		assert.ErrorIs(t, err, store.ErrNotFound, "subsequent write in the same tx must commit")
+
+		gotOwner, err := s.GetRoleBinding(ctx, existingOwner.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "initial-seed", gotOwner.CreatedBy)
+	})
+}
+
 func TestNormalizedDefaultRole(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                   store.UserRoleMember,
