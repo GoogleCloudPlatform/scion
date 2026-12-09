@@ -305,6 +305,93 @@ func TestAuthMe_PrincipalKind_DevAndAgent(t *testing.T) {
 	})
 }
 
+func TestAuthMe_HubPublicURL(t *testing.T) {
+	t.Run("configured_public_url_for_member_and_agent", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.config.HubEndpoints = &HubEndpoints{
+			Operator: "http://host.docker.internal:8080",
+			Public:   "https://public.scion.example.com/",
+		}
+		ctx := context.Background()
+
+		// Non-admin member user.
+		member := &store.User{
+			ID:          tid("user-authme-puburl"),
+			Email:       "member-puburl@example.com",
+			DisplayName: "Member User",
+			Role:        store.UserRoleMember,
+			Status:      "active",
+		}
+		require.NoError(t, s.CreateUser(ctx, member))
+		userToken, _, _, err := srv.userTokenService.GenerateTokenPair(
+			member.ID, member.Email, member.DisplayName, member.Role, ClientTypeCLI,
+		)
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		req.Header.Set("Authorization", "Bearer "+userToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var userResp UserResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &userResp))
+		assert.Equal(t, "https://public.scion.example.com", userResp.HubPublicURL)
+
+		// Agent token.
+		proj := &store.Project{
+			ID:   tid("proj-authme-puburl"),
+			Name: "AuthMe PublicURL Project",
+			Slug: "authme-puburl",
+		}
+		require.NoError(t, s.CreateProject(ctx, proj))
+		agent := &store.Agent{
+			ID:              tid("agent-authme-puburl"),
+			Name:            "authme-puburl-agent",
+			Slug:            "authme-puburl-agent",
+			ProjectID:       proj.ID,
+			RuntimeBrokerID: tid("broker-authme-puburl"),
+			Phase:           "running",
+			RunID:           "run-authme-puburl-1",
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+		agentToken, agentCred, err := srv.SignAgentToken(AgentTokenGrant{
+			AgentID:   agent.ID,
+			ProjectID: proj.ID,
+			Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		}, "run-authme-puburl-1")
+		require.NoError(t, err)
+		require.NoError(t, s.CreateAgentCredential(ctx, agentCred))
+
+		agentReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		agentReq.Header.Set("X-Scion-Agent-Token", agentToken)
+		agentRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(agentRec, agentReq)
+		require.Equal(t, http.StatusOK, agentRec.Code, agentRec.Body.String())
+
+		var agentResp UserResponse
+		require.NoError(t, json.Unmarshal(agentRec.Body.Bytes(), &agentResp))
+		assert.Equal(t, "https://public.scion.example.com", agentResp.HubPublicURL)
+	})
+
+	t.Run("omitted_when_unset", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.config.HubEndpoint = ""
+		srv.config.HubEndpoints = &HubEndpoints{}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		_, hasField := raw["hubPublicUrl"]
+		assert.False(t, hasField, "hubPublicUrl should be omitted when unset")
+	})
+}
+
 func TestAuthMe_CredentialKindAndScope_PersonalAccessTokens(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()

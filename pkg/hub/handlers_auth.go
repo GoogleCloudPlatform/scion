@@ -67,6 +67,12 @@ type UserResponse struct {
 	// carry secret material, token hashes, or token IDs.
 	CredentialKind  string `json:"credentialKind,omitempty"`
 	CredentialScope string `json:"credentialScope,omitempty"`
+
+	// HubPublicURL is the Hub's user-facing public web URL
+	// (server.hub.public_url / HubEndpoints().Public, trailing slash trimmed),
+	// populated only by handleAuthMe so non-admin CLI callers can build
+	// browser-reachable web links even when connecting via an internal alias.
+	HubPublicURL string `json:"hubPublicUrl,omitempty"`
 }
 
 // AuthTokenRequest is the request body for /api/v1/auth/token.
@@ -832,6 +838,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	credKind, credScope := authMeCredentialMeta(r.Context(), identity, token)
+	hubPublicURL := strings.TrimRight(strings.TrimSpace(s.HubEndpoints().Public), "/")
 	// Check for agent identity first — agent tokens don't implement UserIdentity
 	// but should still be recognized as authenticated callers.
 	if agentIdent := GetAgentIdentityFromContext(r.Context()); agentIdent != nil {
@@ -842,6 +849,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			PrincipalKind:   identity.Type(),
 			CredentialKind:  credKind,
 			CredentialScope: credScope,
+			HubPublicURL:    hubPublicURL,
 		})
 		return
 	}
@@ -869,6 +877,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		Preferences:     prefs,
 		CredentialKind:  credKind,
 		CredentialScope: credScope,
+		HubPublicURL:    hubPublicURL,
 	})
 }
 

@@ -211,7 +211,8 @@ func publishArtifactCmd(cmd *cobra.Command, settings *config.Settings, client hu
 				return fmt.Errorf("--expires-in: %w", err)
 			}
 		}
-		return publishFromAttachment(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), endpoint, file, opts)
+		linkBase := resolveHubPublicURL(ctx, client, endpoint)
+		return publishFromAttachment(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), linkBase, file, opts)
 	}
 	info, err := os.Stat(file)
 	if err != nil {
@@ -232,15 +233,17 @@ func publishArtifactCmd(cmd *cobra.Command, settings *config.Settings, client hu
 		if opts.Title != "" || opts.Key != "" {
 			return errors.New("--title and --key do not apply with --review or --version-of, which add a version to the artifact they name")
 		}
+		linkBase := resolveHubPublicURL(ctx, client, endpoint)
 		if artifactPublishReview != "" {
-			return publishReview(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), endpoint, file, artifactPublishReview, opts)
+			return publishReview(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), linkBase, file, artifactPublishReview, opts)
 		}
-		return publishVersionOf(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), endpoint, file, artifactPublishOf, opts)
+		return publishVersionOf(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), linkBase, file, artifactPublishOf, opts)
 	}
+	linkBase := resolveHubPublicURL(ctx, client, endpoint)
 	if info.Mode().IsRegular() && opts.Key == "" && opts.Note == "" && opts.Entry == "" {
-		return publishArtifactWith(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), endpoint, file, opts.Title, opts.Scope, opts.ExpiresIn)
+		return publishArtifactWith(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), linkBase, file, opts.Title, opts.Scope, opts.ExpiresIn)
 	}
-	return publishBundle(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), endpoint, file, opts)
+	return publishBundle(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), linkBase, file, opts)
 }
 
 var artifactGetCmd = &cobra.Command{

@@ -147,7 +147,7 @@ func executeConversationLink(
 		}
 	}
 
-	base := strings.TrimRight(strings.TrimSpace(hubPublicURL), "/")
+	base := resolveHubPublicURL(ctx, client, hubPublicURL)
 	permalink, err := buildConversationPermalink(base, convProjectID, convKey, messageID)
 	if err != nil {
 		return err
