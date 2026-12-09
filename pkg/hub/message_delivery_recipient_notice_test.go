@@ -321,3 +321,39 @@ func TestNotifyExpiredHeldMessages_LegacyAgentIDFallback(t *testing.T) {
 	assert.Contains(t, notices[0].msg, recipient.Slug)
 	assert.NotContains(t, notices[0].msg, sender.Slug)
 }
+
+// TestDecisionRouteContextForHeldRow_PrefersRecipientIDOverAgentID verifies
+// that decisionRouteContextForHeldRow checks RecipientID (not AgentID) when
+// detecting whether a held decision response was redirected to a supervisor.
+func TestDecisionRouteContextForHeldRow_PrefersRecipientIDOverAgentID(t *testing.T) {
+	ctx := context.Background()
+	srv, _ := testServer(t)
+
+	decision := &store.Decision{
+		AskerAgentID:   "asker-agent-id",
+		AskerAgentName: "asker-worker",
+		ChatKey:        "dm:agent:asker-agent-id:user:u1",
+	}
+
+	// Row where AgentID holds the sender/asker while RecipientID holds the supervisor.
+	redirectedRow := &store.Message{
+		ID:          api.NewUUID(),
+		SenderID:    "asker-agent-id",
+		AgentID:     "asker-agent-id",
+		RecipientID: "supervisor-agent-id",
+	}
+	got := srv.decisionRouteContextForHeldRow(ctx, redirectedRow, decision)
+	require.NotNil(t, got, "redirected row must produce route context even when AgentID == AskerAgentID")
+	assert.Equal(t, "asker-agent-id", got.OriginalAskerID)
+	assert.Equal(t, "asker-worker", got.OriginalAskerName)
+	assert.True(t, got.IsDM)
+
+	// Row addressed to the original asker must not produce redirect context even if AgentID differs.
+	directRow := &store.Message{
+		ID:          api.NewUUID(),
+		SenderID:    "other-agent-id",
+		AgentID:     "other-agent-id",
+		RecipientID: "asker-agent-id",
+	}
+	assert.Nil(t, srv.decisionRouteContextForHeldRow(ctx, directRow, decision))
+}

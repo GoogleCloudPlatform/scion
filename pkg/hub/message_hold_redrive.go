@@ -1423,7 +1423,14 @@ func (s *Server) isProjectChatV2Topic(
 }
 
 func (s *Server) decisionRouteContextForHeldRow(ctx context.Context, row *store.Message, d *store.Decision) *decisionRouteContext {
-	if row == nil || d == nil || d.AskerAgentID == "" || row.AgentID == "" || row.AgentID == d.AskerAgentID {
+	if row == nil || d == nil || d.AskerAgentID == "" {
+		return nil
+	}
+	recipientID := row.RecipientID
+	if recipientID == "" {
+		recipientID = row.AgentID
+	}
+	if recipientID == "" || recipientID == d.AskerAgentID {
 		return nil
 	}
 	chatKey := d.ChatKey

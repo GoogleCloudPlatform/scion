@@ -4147,18 +4147,22 @@ const (
 
 // Message represents a persisted structured message between agents and humans.
 type Message struct {
-	ID             string    `json:"id"`
-	ProjectID      string    `json:"projectId"`
-	Sender         string    `json:"sender"`    // "user:alice", "agent:code-reviewer"
-	SenderID       string    `json:"senderId"`  // UUID or identity key
-	Recipient      string    `json:"recipient"` // "user:alice", "agent:code-reviewer"
-	RecipientID    string    `json:"recipientId"`
-	Msg            string    `json:"msg"`
-	Type           string    `json:"type"` // "instruction", "input-needed", "state-change"
-	Urgent         bool      `json:"urgent,omitempty"`
-	Broadcasted    bool      `json:"broadcasted,omitempty"`
-	Read           bool      `json:"read"`    // Whether recipient has read/acknowledged
-	AgentID        string    `json:"agentId"` // The agent involved (sender or recipient)
+	ID          string `json:"id"`
+	ProjectID   string `json:"projectId"`
+	Sender      string `json:"sender"`    // "user:alice", "agent:code-reviewer"
+	SenderID    string `json:"senderId"`  // UUID or identity key
+	Recipient   string `json:"recipient"` // "user:alice", "agent:code-reviewer"
+	RecipientID string `json:"recipientId"`
+	Msg         string `json:"msg"`
+	Type        string `json:"type"` // "instruction", "input-needed", "state-change"
+	Urgent      bool   `json:"urgent,omitempty"`
+	Broadcasted bool   `json:"broadcasted,omitempty"`
+	Read        bool   `json:"read"` // Whether recipient has read/acknowledged
+	// AgentID is a non-directional "involved agent" filter key: outbound and
+	// agent-to-agent DM writers set it to the sender agent, whereas inbound and
+	// user-to-agent writers set it to the recipient agent. Code that needs the
+	// specific sender or recipient MUST read SenderID or RecipientID instead.
+	AgentID        string    `json:"agentId"`
 	GroupID        string    `json:"groupId,omitempty"`
 	Channel        string    `json:"channel,omitempty"`
 	ConversationID string    `json:"conversationId,omitempty"`
@@ -4307,8 +4311,13 @@ type MessageAttachment struct {
 
 // MessageFilter defines query parameters for listing messages.
 type MessageFilter struct {
-	ProjectID   string // Filter by project
-	AgentID     string // Filter by involved agent
+	ProjectID string // Filter by project
+	// AgentID filters on the non-directional messages.agent_id column (the
+	// single involved-agent key recorded at creation time, which is the sender
+	// on agent-to-agent DMs). Callers needing messages where an agent is
+	// specifically the sender, recipient, or either participant should use
+	// SenderID, RecipientID, or ParticipantID instead.
+	AgentID     string
 	RecipientID string // Filter by recipient
 	SenderID    string // Filter by sender
 	// ParticipantID matches messages where the given ID is either the

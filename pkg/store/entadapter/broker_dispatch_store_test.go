@@ -275,8 +275,8 @@ func TestListPendingMessages_ByBrokerAgent(t *testing.T) {
 	agentB := mustCreateAgent(t, client, projUID, brokerB)
 
 	// Pending message to agentA (on brokerA), and one to agentB (on brokerB).
-	msgA := &store.Message{ID: uuid.NewString(), ProjectID: proj.ID, Sender: "user:x", Recipient: "agent:a", Msg: "for A", AgentID: agentA}
-	msgB := &store.Message{ID: uuid.NewString(), ProjectID: proj.ID, Sender: "user:x", Recipient: "agent:b", Msg: "for B", AgentID: agentB}
+	msgA := &store.Message{ID: uuid.NewString(), ProjectID: proj.ID, Sender: "user:x", Recipient: "agent:a", RecipientID: agentA, Msg: "for A", AgentID: agentA}
+	msgB := &store.Message{ID: uuid.NewString(), ProjectID: proj.ID, Sender: "user:x", Recipient: "agent:b", RecipientID: agentB, Msg: "for B", AgentID: agentB}
 	require.NoError(t, cs.CreateMessage(ctx, msgA))
 	require.NoError(t, cs.CreateMessage(ctx, msgB))
 
@@ -291,6 +291,44 @@ func TestListPendingMessages_ByBrokerAgent(t *testing.T) {
 	pending, err = cs.ListPendingMessages(ctx, brokerA)
 	require.NoError(t, err)
 	assert.Empty(t, pending)
+}
+
+func TestListPendingMessages_AgentDMUsesRecipientIDNotAgentID(t *testing.T) {
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	ctx := context.Background()
+	brokerA := uuid.NewString()
+	brokerB := uuid.NewString()
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	projUID := uuid.MustParse(proj.ID)
+	senderAgent := mustCreateAgent(t, client, projUID, brokerA)
+	recipientAgent := mustCreateAgent(t, client, projUID, brokerB)
+
+	// Agent-to-agent DM row: ExecuteAgentDM sets AgentID to the sender while
+	// RecipientID names the target agent on brokerB.
+	dm := &store.Message{
+		ID:          uuid.NewString(),
+		ProjectID:   proj.ID,
+		Sender:      "agent:sender",
+		SenderID:    senderAgent,
+		Recipient:   "agent:recipient",
+		RecipientID: recipientAgent,
+		AgentID:     senderAgent,
+		Msg:         "cross-broker dm",
+	}
+	require.NoError(t, cs.CreateMessage(ctx, dm))
+
+	// Must appear on the recipient's broker (brokerB), not the sender's broker (brokerA).
+	pendingRecipientBroker, err := cs.ListPendingMessages(ctx, brokerB)
+	require.NoError(t, err)
+	require.Len(t, pendingRecipientBroker, 1)
+	assert.Equal(t, dm.ID, pendingRecipientBroker[0].ID)
+
+	pendingSenderBroker, err := cs.ListPendingMessages(ctx, brokerA)
+	require.NoError(t, err)
+	assert.Empty(t, pendingSenderBroker, "DM must not be attributed to the sender's broker via AgentID")
 }
 
 func TestCountStuckPendingMessages(t *testing.T) {
