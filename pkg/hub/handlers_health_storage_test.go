@@ -459,7 +459,10 @@ func TestStartupWarn_SharedProjectStorageNotVisible(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(func() {
 			cancel()
-			_ = e.srv.Shutdown(context.Background())
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer shutdownCancel()
+			assert.NoError(t, e.srv.Shutdown(shutdownCtx))
+			assert.NoError(t, shutdownCtx.Err(), "timed out waiting for server shutdown")
 			// Wait for the unjoined shared-storage startup passes to finish
 			// before newStorageCleanupEnv's store Close and t.TempDir cleanup run.
 			select {
