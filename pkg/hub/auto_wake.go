@@ -256,11 +256,42 @@ type autoWakeRun struct {
 
 // autoWakeRuns holds the background wakes in flight, one per agent, so
 // concurrent items for one agent share a single resume, as well as a
-// refcounted set of synchronous wake-with-message deliveries in flight.
+// refcounted set of synchronous wake-with-message deliveries in flight and
+// per-agent retry backoff state for failing notification auto-wakes.
 type autoWakeRuns struct {
 	mu             sync.Mutex
 	runs           map[string]*autoWakeRun
 	syncDeliveries map[string]int
+	notifBackoff   map[string]*notifAutoWakeBackoffState
+	now            func() time.Time // clock for backoff scheduling; nil uses time.Now
+}
+
+// notifAutoWakeFailureThreshold is the number of consecutive failed
+// notification auto-wake attempts before the failure streak is surfaced
+// (once per streak) at WARN and as a notice to the subscriber agent's creator.
+const notifAutoWakeFailureThreshold = 3
+
+// maxNotifAutoWakeBackoffEntries bounds the in-memory per-agent notification
+// auto-wake backoff map so churn over expired or deleted agents cannot grow
+// memory unboundedly.
+const maxNotifAutoWakeBackoffEntries = 4096
+
+// notifAutoWakeBackoffState tracks consecutive notification auto-wake failures
+// for one suspended subscriber agent.
+type notifAutoWakeBackoffState struct {
+	failures    int
+	firstFailed time.Time
+	lastFailed  time.Time
+	nextRetryAt time.Time
+	surfaced    bool
+}
+
+// clock returns the current time for auto-wake backoff scheduling.
+func (r *autoWakeRuns) clock() time.Time {
+	if r != nil && r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 // beginWakeDelivery marks an in-process synchronous wake-with-message flow as
@@ -359,7 +390,9 @@ func (s *Server) runAutoWake(ctx context.Context, agent *store.Agent, run *autoW
 	}
 	s.autoWakes.mu.Unlock()
 	woken, stillInit, dmErr := s.autoWakeAgent(withWakeResumeCause(ctx, wakeCause), agent)
-	if dmErr != nil {
+	if dmErr == nil {
+		s.resetNotifAutoWakeBackoff(agent.ID)
+	} else {
 		s.messageLog.Warn("auto-wake: agent not woken; queued work is left as it would be without a wake",
 			"agent_id", agent.ID, "code", dmErr.Code, "error", dmErr.Message)
 	}
@@ -511,30 +544,178 @@ func (s *Server) chatSecondaryAutoWakeItemWithLog(messageID, addressee, content 
 // notifications of agents on its broker are drained
 // (drainUndispatchedNotifications), which delivers them now that it is
 // running; one drain per wake covers every notification that asked. If the
-// wake fails they stay parked, as without auto-wake, and the sweep tries
-// again (autoWakeParkedNotificationSubscribers). It reports whether a wake
+// wake fails they stay parked, as without auto-wake, and the sweep retries
+// with bounded exponential backoff (autoWakeParkedNotificationSubscribers),
+// surfacing repeated failures once per threshold. It reports whether a wake
 // was queued.
 func (s *Server) autoWakeNotificationSubscriber(subscriber *store.Agent) bool {
 	if !s.shouldQueueAutoWake(subscriber) {
 		return false
 	}
+	subSnapshot := *subscriber
 	return s.queueAutoWake(subscriber, autoWakeItem{
 		key:   "notifications",
 		cause: WakeResumeCause{Kind: "a parked notification"},
 		deliver: func(ctx context.Context, woken *store.Agent, _ bool) {
+			s.resetNotifAutoWakeBackoff(woken.ID)
 			s.drainUndispatchedNotifications(ctx, woken.RuntimeBrokerID)
 		},
-		fail: func(_ context.Context, dmErr *AgentDMError) {
-			s.agentLifecycleLog.Warn("auto-wake: notifications stay parked; the subscriber could not be woken",
-				"agent_id", subscriber.ID, "code", dmErr.Code, "error", dmErr.Message)
+		fail: func(ctx context.Context, dmErr *AgentDMError) {
+			s.handleNotifAutoWakeFailure(ctx, &subSnapshot, dmErr)
 		},
 	})
+}
+
+// canRetryNotifAutoWake reports whether the notification sweep may retry a
+// background auto-wake for agentID at now.
+func (s *Server) canRetryNotifAutoWake(agentID string, now time.Time) bool {
+	s.autoWakes.mu.Lock()
+	defer s.autoWakes.mu.Unlock()
+	st, ok := s.autoWakes.notifBackoff[agentID]
+	if !ok {
+		return true
+	}
+	return !now.Before(st.nextRetryAt)
+}
+
+// resetNotifAutoWakeBackoff clears any recorded notification auto-wake failure
+// backoff state for agentID after a successful wake.
+func (s *Server) resetNotifAutoWakeBackoff(agentID string) {
+	if s == nil || agentID == "" {
+		return
+	}
+	s.autoWakes.mu.Lock()
+	delete(s.autoWakes.notifBackoff, agentID)
+	s.autoWakes.mu.Unlock()
+}
+
+// pruneNotifAutoWakeBackoff drops backoff entries for agents that no longer
+// have parked auto-wake notifications (for example after recovery, expiry,
+// deletion, or a hold).
+func (s *Server) pruneNotifAutoWakeBackoff(parked []store.Agent) {
+	s.autoWakes.mu.Lock()
+	defer s.autoWakes.mu.Unlock()
+	if len(s.autoWakes.notifBackoff) == 0 {
+		return
+	}
+	if len(parked) == 0 {
+		clear(s.autoWakes.notifBackoff)
+		return
+	}
+	active := make(map[string]struct{}, len(parked))
+	for i := range parked {
+		active[parked[i].ID] = struct{}{}
+	}
+	for id := range s.autoWakes.notifBackoff {
+		if _, ok := active[id]; !ok {
+			delete(s.autoWakes.notifBackoff, id)
+		}
+	}
+}
+
+// recordNotifAutoWakeFailure records one failed notification auto-wake attempt
+// for agentID, advancing its exponential backoff (store.NotificationRetryBackoff,
+// capped at store.NotificationRetryBackoffMax). It returns the consecutive
+// failure count, when the streak started, the next retry delay, and whether
+// this failure crossed notifAutoWakeFailureThreshold for the first time in the
+// current streak.
+func (s *Server) recordNotifAutoWakeFailure(agentID string) (failures int, firstFailed time.Time, retryIn time.Duration, shouldSurface bool) {
+	now := s.autoWakes.clock()
+	s.autoWakes.mu.Lock()
+	defer s.autoWakes.mu.Unlock()
+	if s.autoWakes.notifBackoff == nil {
+		s.autoWakes.notifBackoff = make(map[string]*notifAutoWakeBackoffState)
+	}
+	st, ok := s.autoWakes.notifBackoff[agentID]
+	if !ok {
+		if len(s.autoWakes.notifBackoff) >= maxNotifAutoWakeBackoffEntries {
+			var oldestID string
+			var oldestTime time.Time
+			for id, entry := range s.autoWakes.notifBackoff {
+				if oldestID == "" || entry.lastFailed.Before(oldestTime) {
+					oldestID = id
+					oldestTime = entry.lastFailed
+				}
+			}
+			if oldestID != "" {
+				delete(s.autoWakes.notifBackoff, oldestID)
+			}
+		}
+		st = &notifAutoWakeBackoffState{firstFailed: now}
+		s.autoWakes.notifBackoff[agentID] = st
+	}
+	st.failures++
+	st.lastFailed = now
+	retryIn = store.NotificationRetryBackoff(st.failures)
+	st.nextRetryAt = now.Add(retryIn)
+	if !st.surfaced && st.failures >= notifAutoWakeFailureThreshold {
+		st.surfaced = true
+		shouldSurface = true
+	}
+	return st.failures, st.firstFailed, retryIn, shouldSurface
+}
+
+// handleNotifAutoWakeFailure updates the per-agent retry backoff and surfaces
+// repeated failures once per failure streak (structured WARN log plus a creator
+// notice via NotificationDispatcher). Non-threshold failures log at Debug so
+// repeated sweeps cannot flood logs.
+func (s *Server) handleNotifAutoWakeFailure(ctx context.Context, subscriber *store.Agent, dmErr *AgentDMError) {
+	if s == nil || subscriber == nil {
+		return
+	}
+	failures, firstFailed, retryIn, shouldSurface := s.recordNotifAutoWakeFailure(subscriber.ID)
+	var code, reason string
+	if dmErr != nil {
+		code = dmErr.Code
+		reason = sanitizeFailureReason(dmErr.Message)
+	}
+	if !shouldSurface {
+		s.agentLifecycleLog.Debug("auto-wake: notifications stay parked; the subscriber could not be woken",
+			"agent_id", subscriber.ID,
+			"agent_slug", subscriber.Slug,
+			"consecutive_failures", failures,
+			"retry_in", retryIn,
+			"code", code,
+			"error", reason,
+		)
+		return
+	}
+	s.agentLifecycleLog.Warn("auto-wake: repeated failures waking suspended notification subscriber; backing off retries",
+		"agent_id", subscriber.ID,
+		"agent_slug", subscriber.Slug,
+		"consecutive_failures", failures,
+		"first_failed_at", firstFailed.UTC().Truncate(time.Second).Format(time.RFC3339),
+		"retry_in", retryIn,
+		"code", code,
+		"error", reason,
+	)
+	s.notifyRepeatedAutoWakeFailure(ctx, subscriber, failures, firstFailed, reason)
+}
+
+// notifyRepeatedAutoWakeFailure surfaces a repeated notification auto-wake
+// failure to subscriber's creator (user or live agent in the same project) via
+// NotificationDispatcher, using the existing creator-fallback mechanism.
+func (s *Server) notifyRepeatedAutoWakeFailure(ctx context.Context, subscriber *store.Agent, consecutiveFailures int, firstFailedAt time.Time, sanitizedReason string) {
+	if s == nil || subscriber == nil || subscriber.ID == "" || subscriber.CreatedBy == "" || subscriber.CreatedBy == subscriber.ID {
+		return
+	}
+	s.mu.RLock()
+	nd := s.notificationDispatcher
+	s.mu.RUnlock()
+	if nd == nil {
+		return
+	}
+	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	msg := formatRepeatedAutoWakeFailureMessage(subscriber, consecutiveFailures, firstFailedAt, sanitizedReason)
+	nd.dispatchRepeatedAutoWakeFailure(dctx, subscriber, msg)
 }
 
 // autoWakeParkedNotificationSubscribers is the notification sweep's
 // auto-wake step: with lifecycle.idle_suspend on, every unheld agent the hub
 // suspended (suspend_reason idle or stalled) that has a parked notification
-// gets a background wake (autoWakeNotificationSubscriber).
+// gets a background wake (autoWakeNotificationSubscriber), subject to
+// per-agent exponential backoff after failed wake attempts.
 func (s *Server) autoWakeParkedNotificationSubscribers(ctx context.Context) {
 	if !s.experimentEnabled(experiments.IdleSuspend) {
 		return
@@ -547,7 +728,12 @@ func (s *Server) autoWakeParkedNotificationSubscribers(ctx context.Context) {
 		s.agentLifecycleLog.Error("notification-dispatch-sweep: parked subscriber query failed", "error", err)
 		return
 	}
+	now := s.autoWakes.clock()
+	s.pruneNotifAutoWakeBackoff(subscribers)
 	for i := range subscribers {
+		if !s.canRetryNotifAutoWake(subscribers[i].ID, now) {
+			continue
+		}
 		s.autoWakeNotificationSubscriber(&subscribers[i])
 	}
 }

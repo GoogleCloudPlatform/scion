@@ -1360,6 +1360,40 @@ func (nd *NotificationDispatcher) dispatchResumed(ctx context.Context, agent *st
 	}
 }
 
+// dispatchRepeatedAutoWakeFailure delivers a creator-fallback DELIVERY_FAILED
+// notification when repeated notification-sweep auto-wake attempts fail for
+// subscriber. Using Phase "" ensures notificationEventStatus selects
+// "DELIVERY_FAILED" rather than "suspended".
+func (nd *NotificationDispatcher) dispatchRepeatedAutoWakeFailure(ctx context.Context, subscriber *store.Agent, message string) {
+	if nd == nil || subscriber == nil || subscriber.ID == "" || subscriber.CreatedBy == "" {
+		return
+	}
+	sub := nd.resolveThirdPartyCreatorSubscription(ctx, subscriber, "DELIVERY_FAILED", false)
+	if sub == nil {
+		return
+	}
+	evt := AgentStatusEvent{
+		AgentID:   subscriber.ID,
+		ProjectID: subscriber.ProjectID,
+		Activity:  "DELIVERY_FAILED",
+	}
+	nd.storeAndDispatchMessage(ctx, sub, evt, subscriber, message)
+}
+
+// formatRepeatedAutoWakeFailureMessage formats the notice sent to an agent's
+// creator after repeated notification auto-wake failures.
+func formatRepeatedAutoWakeFailureMessage(agent *store.Agent, consecutive int, firstFailedAt time.Time, sanitizedReason string) string {
+	ts := firstFailedAt.UTC().Truncate(time.Second).Format(time.RFC3339)
+	msg := fmt.Sprintf(
+		"Repeated auto-wake failures for %s (%d consecutive auto-wake failures since %s); parked notifications cannot be delivered until it resumes (check its runtime broker or run `scion resume %s`)",
+		agent.Slug, consecutive, ts, agent.Slug,
+	)
+	if sanitizedReason != "" {
+		msg += ": " + sanitizedReason
+	}
+	return msg
+}
+
 // formatNotificationMessage formats a notification message based on agent state and status.
 func formatNotificationMessage(agent *store.Agent, status string) string {
 	upper := strings.ToUpper(status)

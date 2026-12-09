@@ -45,7 +45,7 @@ func (s *Server) notificationDispatchSweepHandler() func(ctx context.Context) {
 		// with reason expired, including ones the query below never selects
 		// (a suspended subscriber, or one with no runtime broker), so none
 		// stays pending forever.
-		expired, err := s.store.ExpireStaleAgentNotifications(ctx, time.Now().Add(-notificationRetryMaxAge))
+		expired, err := s.store.ExpireStaleAgentNotifications(ctx, s.autoWakes.clock().Add(-notificationRetryMaxAge))
 		if err != nil {
 			s.agentLifecycleLog.Error("notification-dispatch-sweep: expiry failed", "error", err)
 		} else if expired > 0 {
