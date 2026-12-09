@@ -496,8 +496,8 @@ jobs:
             exit 1
           fi
 
-      - name: Test fast-test shard planner and hang watchdog
-        run: make fastshard-selftest hangwatch-selftest testpart-selftest
+      - name: Test fast-test shard planner, hang watchdog and Playwright install wrapper
+        run: make fastshard-selftest hangwatch-selftest testpart-selftest playwright-install-selftest
 
       - name: Check Annotation Prefix
         run: make check-annotation-prefix
@@ -2300,7 +2300,8 @@ jobs:
         if: steps.browser-cache.outputs.cache-hit != 'true'
         timeout-minutes: 10
         working-directory: ./web
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 180 --backoff 10 -- install --only-shell chromium
+        # Worst-case: 3*(140+15) + 30 backoff = 495s (< 10m step timeout).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install --only-shell chromium
 
       - name: Save Playwright Chromium cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.browser-cache.outputs.cache-hit != 'true'
@@ -2312,7 +2313,8 @@ jobs:
       - name: Install Playwright Chromium system dependencies
         timeout-minutes: 10
         working-directory: ./web
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 180 --backoff 10 -- install-deps chromium
+        # Worst-case: 3*(140+15) + 30 backoff + 2*30 apt cleanup = 555s (< 10m).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       - name: Run chat-mobile suite
         working-directory: ./web
@@ -2401,6 +2403,9 @@ jobs:
         working-directory: ./web
         run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
 
+      # Shares the headless-shell cache key populated by chat-mobile-e2e
+      # (shard 1 on pushes to main). Intentionally omits actions/cache/save
+      # so chat-mobile-e2e shard 1 remains the single writer for this key.
       - name: Restore Playwright Chromium cache
         id: browser-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2412,12 +2417,14 @@ jobs:
         if: steps.browser-cache.outputs.cache-hit != 'true'
         timeout-minutes: 10
         working-directory: ./web
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 180 --backoff 10 -- install --only-shell chromium
+        # Worst-case: 3*(140+15) + 30 backoff = 495s (< 10m step timeout).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install --only-shell chromium
 
       - name: Install Playwright Chromium system dependencies
         timeout-minutes: 10
         working-directory: ./web
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 180 --backoff 10 -- install-deps chromium
+        # Worst-case: 3*(140+15) + 30 backoff + 2*30 apt cleanup = 555s (< 10m).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       - name: Run web perf budgets
         working-directory: ./web

@@ -317,7 +317,8 @@ jobs:
         if: matrix.suite != 'artifacts-review' && steps.browser-cache.outputs.cache-hit != 'true'
         timeout-minutes: 10
         working-directory: ./web
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 180 --backoff 10 -- install --no-shell chromium
+        # Worst-case: 3*(140+15) + 10 + 20 = 495s (< 10m step timeout).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install --no-shell chromium
 
       - name: Save Playwright Chromium cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite == 'iap-driver' && steps.browser-cache.outputs.cache-hit != 'true'
@@ -330,7 +331,8 @@ jobs:
         if: matrix.suite != 'artifacts-review'
         timeout-minutes: 10
         working-directory: ./web
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 180 --backoff 10 -- install-deps chromium
+        # Worst-case: 3*(140+15) + 30 backoff + 2*30 apt cleanup = 555s (< 10m).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       # artifacts-review runs across Chromium, Firefox and WebKit (ptone/scion#6142),
       # so it uses a separate cache key to avoid inflating the Chromium-only cache.
@@ -346,7 +348,8 @@ jobs:
         if: matrix.suite == 'artifacts-review' && steps.all-browsers-cache.outputs.cache-hit != 'true'
         timeout-minutes: 12
         working-directory: ./web
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 210 --backoff 10 -- install --no-shell chromium firefox webkit
+        # Worst-case: 3*(200+15) + 30 backoff = 675s (< 12m step timeout).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 200 --backoff 10 -- install --no-shell chromium firefox webkit
 
       - name: Save Playwright browsers cache (artifacts-review)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite == 'artifacts-review' && steps.all-browsers-cache.outputs.cache-hit != 'true'
@@ -359,7 +362,8 @@ jobs:
         if: matrix.suite == 'artifacts-review'
         timeout-minutes: 15
         working-directory: ./web
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 270 --backoff 10 -- install-deps chromium firefox webkit
+        # Worst-case: 3*(240+15) + 30 backoff + 2*30 apt cleanup = 855s (< 15m).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 240 --backoff 10 -- install-deps chromium firefox webkit
 
       # CHROMIUM_EXECUTABLE / TERMINAL_OWNER_CHROMIUM point every suite at
       # the Playwright full Chromium binary, from chromium.executablePath().

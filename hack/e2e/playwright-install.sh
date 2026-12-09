@@ -17,14 +17,26 @@
 # retries with linear backoff, so a stalled browser or apt-get download
 # fails fast and retries instead of consuming the whole job timeout.
 #
+# Worst-case wall-time budget for N attempts with --attempt-timeout T,
+# --backoff B, kill_after K (15s), and per-retry apt cleanup C (<=30s:
+# up to 10s leftover-process reap + 20s dpkg repair; 0s for browser install):
+#   N*(T + K) + B*N*(N-1)/2 + (N-1)*C
+# Example budgets (N=3, K=15s, B=10s):
+#   Chromium install      (T=140s, C=0s):  3*155 + 30      = 495s (8m15s < 10m step)
+#   Chromium install-deps (T=140s, C=30s): 3*155 + 30 + 60 = 555s (9m15s < 10m step)
+#   All-browsers install  (T=200s, C=0s):  3*215 + 30      = 675s (11m15s < 12m step)
+#   All-browsers deps     (T=240s, C=30s): 3*255 + 30 + 60 = 855s (14m15s < 15m step)
+#
 # Usage:
 #   playwright-install.sh [--max-attempts N] [--attempt-timeout SEC] [--backoff SEC] -- <playwright-args...>
 set -euo pipefail
 
 max_attempts=3
-attempt_timeout=180
+attempt_timeout=140
 backoff=10
 kill_after="${PLAYWRIGHT_KILL_AFTER:-15s}"
+lock_wait_secs="${PLAYWRIGHT_LOCK_WAIT_SECS:-5}"
+repair_timeout="${PLAYWRIGHT_REPAIR_TIMEOUT:-20s}"
 
 is_pos_int() {
   [[ "$1" =~ ^[1-9][0-9]*$ ]]
@@ -74,6 +86,10 @@ if ! is_nonneg_int "$backoff"; then
   echo "::error::playwright-install: --backoff must be a non-negative integer (got '$backoff')" >&2
   exit 2
 fi
+if ! is_nonneg_int "$lock_wait_secs"; then
+  echo "::error::playwright-install: PLAYWRIGHT_LOCK_WAIT_SECS must be a non-negative integer (got '$lock_wait_secs')" >&2
+  exit 2
+fi
 if [ "$#" -eq 0 ]; then
   echo "::error::playwright-install: missing playwright arguments after '--'" >&2
   exit 2
@@ -85,8 +101,16 @@ else
   cmd=(npx playwright "$@")
 fi
 
-# Detect whether this invocation installs OS packages via apt/dpkg so we can
-# repair an interrupted dpkg transaction before retrying.
+# Detect whether this invocation is `install-deps` (OS packages only, no browser
+# download to ~/.cache/ms-playwright) vs any invocation that touches apt/dpkg.
+# Only `install-deps` may elevate `timeout` itself under sudo so that SIGKILL
+# can terminate root-owned apt-get/dpkg children without EPERM; browser
+# downloads must stay unprivileged so binaries land in the runner's cache dir.
+is_install_deps=0
+if [ "$1" = "install-deps" ]; then
+  is_install_deps=1
+fi
+
 uses_apt=0
 for arg in "$@"; do
   if [ "$arg" = "install-deps" ] || [ "$arg" = "--with-deps" ]; then
@@ -95,11 +119,76 @@ for arg in "$@"; do
   fi
 done
 
+run_elevated() {
+  if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+    sudo -n -- env "PATH=$PATH" "DEBIAN_FRONTEND=noninteractive" "$@"
+  else
+    env "DEBIAN_FRONTEND=noninteractive" "$@"
+  fi
+}
+
+reap_leftover_apt() {
+  if ! command -v pgrep >/dev/null 2>&1 || ! command -v pkill >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! pgrep -x 'apt-get|dpkg' >/dev/null 2>&1; then
+    return 0
+  fi
+
+  echo "::warning::playwright-install: cleaning up leftover apt-get/dpkg processes before retry" >&2
+  run_elevated pkill -TERM -x 'apt-get|dpkg' >/dev/null 2>&1 || true
+
+  local waited=0
+  while [ "$waited" -lt "$lock_wait_secs" ]; do
+    if ! pgrep -x 'apt-get|dpkg' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+
+  if pgrep -x 'apt-get|dpkg' >/dev/null 2>&1; then
+    run_elevated pkill -KILL -x 'apt-get|dpkg' >/dev/null 2>&1 || true
+    waited=0
+    while [ "$waited" -lt "$lock_wait_secs" ]; do
+      if ! pgrep -x 'apt-get|dpkg' >/dev/null 2>&1; then
+        return 0
+      fi
+      sleep 1
+      waited=$((waited + 1))
+    done
+  fi
+}
+
+repair_dpkg_if_needed() {
+  if ! command -v dpkg >/dev/null 2>&1; then
+    return 0
+  fi
+  local audit_rc=0
+  local audit_out=""
+  audit_out="$(dpkg --audit 2>&1)" || audit_rc=$?
+  if [ "$audit_rc" -ne 0 ] || [ -n "$audit_out" ]; then
+    echo "playwright-install: repairing interrupted dpkg state before retry"
+    local repair_rc=0
+    run_elevated timeout --signal=TERM --kill-after=5s "$repair_timeout" dpkg --configure -a || repair_rc=$?
+    if [ "$repair_rc" -ne 0 ]; then
+      echo "::warning::playwright-install: dpkg --configure -a exited with code ${repair_rc}" >&2
+    fi
+  fi
+}
+
 rc=0
 for ((attempt = 1; attempt <= max_attempts; attempt++)); do
   echo "playwright-install: attempt ${attempt}/${max_attempts} (timeout ${attempt_timeout}s): ${cmd[*]}"
   rc=0
-  timeout --signal=TERM --kill-after="$kill_after" "${attempt_timeout}s" "${cmd[@]}" || rc=$?
+  timeout_cmd=(timeout --signal=TERM --kill-after="$kill_after" "${attempt_timeout}s" "${cmd[@]}")
+  if [ "$is_install_deps" -eq 1 ] && [ -z "${PLAYWRIGHT_BIN:-}" ] && [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+    # Elevate timeout itself with a minimal env (only PATH and DEBIAN_FRONTEND;
+    # sudo's env_reset strips caller secrets) so Playwright skips inner sudo
+    # and timeout can SIGTERM/SIGKILL root-owned apt-get/dpkg without EPERM.
+    timeout_cmd=(sudo -n -- env "PATH=$PATH" "DEBIAN_FRONTEND=noninteractive" "${timeout_cmd[@]}")
+  fi
+  "${timeout_cmd[@]}" || rc=$?
   if [ "$rc" -eq 0 ]; then
     exit 0
   fi
@@ -111,15 +200,11 @@ for ((attempt = 1; attempt <= max_attempts; attempt++)); do
   fi
 
   if [ "$attempt" -lt "$max_attempts" ]; then
-    if [ "$uses_apt" -eq 1 ] && command -v dpkg >/dev/null 2>&1; then
-      if [ -n "$(dpkg --audit 2>/dev/null || true)" ]; then
-        echo "playwright-install: repairing interrupted dpkg state before retry"
-        if command -v sudo >/dev/null 2>&1; then
-          sudo dpkg --configure -a || true
-        else
-          dpkg --configure -a || true
-        fi
+    if [ "$uses_apt" -eq 1 ]; then
+      if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+        reap_leftover_apt
       fi
+      repair_dpkg_if_needed
     fi
     sleep_secs=$((backoff * attempt))
     if [ "$sleep_secs" -gt 0 ]; then
