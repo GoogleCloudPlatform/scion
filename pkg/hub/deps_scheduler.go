@@ -422,41 +422,41 @@ func (s *Server) schedSvc() schedulerService {
 // --- Thin *Server forwarders to schedulerService ---
 
 func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, projectID, schedulePath string) {
-	s.schedSvc().handleSchedules(w, r, projectID, schedulePath)
+	s.schedSvc().HandleSchedules(w, r, projectID, schedulePath)
 }
 
 func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
-	s.schedSvc().handleScheduledEvents(w, r, projectID, eventPath)
+	s.schedSvc().HandleScheduledEvents(w, r, projectID, eventPath)
 }
 
 func (s *Server) scheduledEventResponses(ctx context.Context, rev firepayload.Revealer, events []store.ScheduledEvent) []ScheduledEventResponse {
-	return s.schedSvc().scheduledEventResponses(ctx, rev, events)
+	return s.schedSvc().ScheduledEventResponses(ctx, rev, events)
 }
 
 func (s *Server) scheduledEventResponse(ctx context.Context, rev firepayload.Revealer, evt store.ScheduledEvent) ScheduledEventResponse {
-	return s.schedSvc().scheduledEventResponse(ctx, rev, evt)
+	return s.schedSvc().ScheduledEventResponse(ctx, rev, evt)
 }
 
 func (s *Server) pauseSchedulesAuthoredByAgent(ctx context.Context, agent *store.Agent) {
-	s.schedSvc().pauseSchedulesAuthoredByAgent(ctx, agent)
+	s.schedSvc().PauseSchedulesAuthoredByAgent(ctx, agent)
 }
 
 func (s *Server) pauseSchedulesTargetingAgent(ctx context.Context, agent *store.Agent) {
-	s.schedSvc().pauseSchedulesTargetingAgent(ctx, agent)
+	s.schedSvc().PauseSchedulesTargetingAgent(ctx, agent)
 }
 
 func (s *Server) pauseSchedulesAuthoredByUser(ctx context.Context, userID string) {
-	s.schedSvc().pauseSchedulesAuthoredByUser(ctx, userID)
+	s.schedSvc().PauseSchedulesAuthoredByUser(ctx, userID)
 }
 
 func (s *Server) pauseScheduleIfAuthorityGone(ctx context.Context, sched store.Schedule, log *slog.Logger) bool {
-	return s.schedSvc().pauseScheduleIfAuthorityGone(ctx, sched, log)
+	return s.schedSvc().PauseScheduleIfAuthorityGone(ctx, sched, log)
 }
 
 func (s *Server) pauseScheduleIfTargetGone(ctx context.Context, sched store.Schedule, log *slog.Logger) bool {
-	return s.schedSvc().pauseScheduleIfTargetGone(ctx, sched, log)
+	return s.schedSvc().PauseScheduleIfTargetGone(ctx, sched, log)
 }
 
 func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
-	s.schedSvc().pauseZonePrefixedSchedules(ctx)
+	s.schedSvc().PauseZonePrefixedSchedules(ctx)
 }

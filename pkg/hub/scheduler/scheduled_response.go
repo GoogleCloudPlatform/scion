@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package scheduler
 
 import (
 	"context"
@@ -40,7 +40,7 @@ type ScheduledEventResponse struct {
 	Payload string `json:"payload"`
 	// ExecSummary is the non-secret summary of an exec event's run, for
 	// every scheduled_event.read holder. Absent until the run is admitted.
-	ExecSummary *ExecSummary `json:"execSummary,omitempty"`
+	ExecSummary *firepayload.ExecSummary `json:"execSummary,omitempty"`
 }
 
 // ScheduleResponse is the API form of one recurring schedule.
@@ -57,10 +57,10 @@ type ScheduleResponse struct {
 	CreatedByType string `json:"createdByType,omitempty"`
 }
 
-// scheduledEventResponses serializes events for the caller of rev. The run
+// ScheduledEventResponses serializes events for the caller of rev. The run
 // summaries of exec events are read in one lookup; a failed lookup omits
 // them.
-func (svc schedulerService) scheduledEventResponses(ctx context.Context, rev firepayload.Revealer, events []store.ScheduledEvent) []ScheduledEventResponse {
+func (svc Service) ScheduledEventResponses(ctx context.Context, rev firepayload.Revealer, events []store.ScheduledEvent) []ScheduledEventResponse {
 	var execIDs []string
 	for i := range events {
 		if events[i].EventType == firepayload.ScheduledEventTypeExec || firepayload.PayloadHasExecContent(events[i].Payload) {
@@ -80,14 +80,14 @@ func (svc schedulerService) scheduledEventResponses(ctx context.Context, rev fir
 	}
 	out := make([]ScheduledEventResponse, 0, len(events))
 	for i := range events {
-		out = append(out, buildScheduledEventResponse(rev, events[i], runs))
+		out = append(out, BuildScheduledEventResponse(rev, events[i], runs))
 	}
 	return out
 }
 
-// scheduledEventResponse serializes one event for the caller of rev.
-func (svc schedulerService) scheduledEventResponse(ctx context.Context, rev firepayload.Revealer, evt store.ScheduledEvent) ScheduledEventResponse {
-	return svc.scheduledEventResponses(ctx, rev, []store.ScheduledEvent{evt})[0]
+// ScheduledEventResponse serializes one event for the caller of rev.
+func (svc Service) ScheduledEventResponse(ctx context.Context, rev firepayload.Revealer, evt store.ScheduledEvent) ScheduledEventResponse {
+	return svc.ScheduledEventResponses(ctx, rev, []store.ScheduledEvent{evt})[0]
 }
 
 // revealPayloadFailClosed returns rev.PayloadFor(eventType, raw), or redacts
@@ -102,7 +102,7 @@ func revealPayloadFailClosed(rev firepayload.Revealer, eventType, raw string) st
 	return firepayload.RedactExecPayload(raw)
 }
 
-func buildScheduledEventResponse(rev firepayload.Revealer, evt store.ScheduledEvent, runs map[string]store.ScheduledExecRun) ScheduledEventResponse {
+func BuildScheduledEventResponse(rev firepayload.Revealer, evt store.ScheduledEvent, runs map[string]store.ScheduledExecRun) ScheduledEventResponse {
 	payload := revealPayloadFailClosed(rev, evt.EventType, evt.Payload)
 	// The embedded copy never carries the stored payload, so no encoder
 	// path can emit it.
@@ -123,20 +123,20 @@ func buildScheduledEventResponse(rev firepayload.Revealer, evt store.ScheduledEv
 	return resp
 }
 
-// scheduleResponses serializes schedules for the caller of rev.
-func scheduleResponses(rev firepayload.Revealer, schedules []store.Schedule) []ScheduleResponse {
+// ScheduleResponses serializes schedules for the caller of rev.
+func ScheduleResponses(rev firepayload.Revealer, schedules []store.Schedule) []ScheduleResponse {
 	if rev != nil {
 		rev.PreloadCreators(schedules)
 	}
 	out := make([]ScheduleResponse, 0, len(schedules))
 	for i := range schedules {
-		out = append(out, buildScheduleResponse(rev, schedules[i]))
+		out = append(out, BuildScheduleResponse(rev, schedules[i]))
 	}
 	return out
 }
 
-// buildScheduleResponse serializes one schedule for the caller of rev.
-func buildScheduleResponse(rev firepayload.Revealer, sc store.Schedule) ScheduleResponse {
+// BuildScheduleResponse serializes one schedule for the caller of rev.
+func BuildScheduleResponse(rev firepayload.Revealer, sc store.Schedule) ScheduleResponse {
 	payload := revealPayloadFailClosed(rev, sc.EventType, sc.Payload)
 	sc.Payload = ""
 	var createdByName, createdByType string

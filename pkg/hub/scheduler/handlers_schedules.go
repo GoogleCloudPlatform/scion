@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package scheduler
 
 import (
 	"bytes"
@@ -25,8 +25,10 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/schedcron"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -101,28 +103,28 @@ type ListSchedulesResponse struct {
 	ServerTime time.Time          `json:"serverTime"`
 }
 
-// handleSchedules routes requests under /api/v1/projects/{projectId}/schedules[/{id}[/{action}]]
-func (svc schedulerService) handleSchedules(w http.ResponseWriter, r *http.Request, projectID, schedulePath string) {
+// HandleSchedules routes requests under /api/v1/projects/{projectId}/schedules[/{id}[/{action}]]
+func (svc Service) HandleSchedules(w http.ResponseWriter, r *http.Request, projectID, schedulePath string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 
 	// Require authentication
 	identity := svc.identityFromContext(r.Context())
 	if identity == nil {
-		Unauthorized(w)
+		apierr.Unauthorized(w)
 		return
 	}
 
-	if !svc.checkAgentReadScope(w, r) {
+	if !svc.CheckAgentReadScope(w, r) {
 		return
 	}
 
 	// For agent identities, enforce project isolation
 	if agentIdentity := svc.agentIdentityFromContext(r.Context()); agentIdentity != nil {
 		if agentIdentity.ProjectID() != projectID {
-			Forbidden(w)
+			apierr.Forbidden(w)
 			return
 		}
 	}
@@ -144,7 +146,7 @@ func (svc schedulerService) handleSchedules(w http.ResponseWriter, r *http.Reque
 			authzAction = authzkernel.ActionCreate
 			authoring = true
 		default:
-			MethodNotAllowed(w, http.MethodGet, http.MethodPost)
+			apierr.MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 			return
 		}
 	} else {
@@ -164,24 +166,24 @@ func (svc schedulerService) handleSchedules(w http.ResponseWriter, r *http.Reque
 			case http.MethodDelete:
 				authzAction = authzkernel.ActionDelete
 			default:
-				MethodNotAllowed(w, http.MethodGet, http.MethodPatch, http.MethodDelete)
+				apierr.MethodNotAllowed(w, http.MethodGet, http.MethodPatch, http.MethodDelete)
 				return
 			}
 		case "pause", "resume", "run":
 			if r.Method != http.MethodPost {
-				MethodNotAllowed(w, http.MethodPost)
+				apierr.MethodNotAllowed(w, http.MethodPost)
 				return
 			}
 			authzAction = authzkernel.ActionUpdate
 			authoring = subAction == "resume" || subAction == "run"
 		case "history":
 			if r.Method != http.MethodGet {
-				MethodNotAllowed(w, http.MethodGet)
+				apierr.MethodNotAllowed(w, http.MethodGet)
 				return
 			}
 			authzAction = authzkernel.ActionRead
 		default:
-			NotFound(w, "Schedule action")
+			apierr.NotFound(w, "Schedule action")
 			return
 		}
 	}
@@ -194,7 +196,7 @@ func (svc schedulerService) handleSchedules(w http.ResponseWriter, r *http.Reque
 
 	// Pause and delete only stop future runs: when the project-level gate
 	// refuses them, the user who created the schedule may still do them
-	// (scheduleCreatorMayStop). The gate is decided once either way;
+	// (ScheduleCreatorMayStop). The gate is decided once either way;
 	// everything else, and every other caller, gets the gate alone.
 	stopOnly := schedulePath != "" &&
 		(((len(pathParts) == 1 || pathParts[1] == "") && r.Method == http.MethodDelete) ||
@@ -206,7 +208,7 @@ func (svc schedulerService) handleSchedules(w http.ResponseWriter, r *http.Reque
 	var creatorRevision *int
 	if stopOnly {
 		creatorStop = func() bool {
-			rev, ok := svc.scheduleCreatorMayStop(r, projectID, pathParts[0])
+			rev, ok := svc.ScheduleCreatorMayStop(r, projectID, pathParts[0])
 			if ok {
 				creatorRevision = &rev
 			}
@@ -224,9 +226,9 @@ func (svc schedulerService) handleSchedules(w http.ResponseWriter, r *http.Reque
 	if schedulePath == "" {
 		switch r.Method {
 		case http.MethodGet:
-			svc.listSchedules(w, r, projectID)
+			svc.ListSchedules(w, r, projectID)
 		case http.MethodPost:
-			svc.createSchedule(w, r, projectID)
+			svc.CreateSchedule(w, r, projectID)
 		}
 		return
 	}
@@ -242,86 +244,86 @@ func (svc schedulerService) handleSchedules(w http.ResponseWriter, r *http.Reque
 		// Individual schedule endpoint
 		switch r.Method {
 		case http.MethodGet:
-			svc.getSchedule(w, r, projectID, scheduleID)
+			svc.GetSchedule(w, r, projectID, scheduleID)
 		case http.MethodPatch:
-			svc.updateSchedule(w, r, projectID, scheduleID)
+			svc.UpdateSchedule(w, r, projectID, scheduleID)
 		case http.MethodDelete:
-			svc.deleteSchedule(w, r, projectID, scheduleID, creatorRevision)
+			svc.DeleteSchedule(w, r, projectID, scheduleID, creatorRevision)
 		}
 	case "pause":
-		svc.pauseSchedule(w, r, projectID, scheduleID, creatorRevision)
+		svc.PauseSchedule(w, r, projectID, scheduleID, creatorRevision)
 	case "resume":
-		svc.resumeSchedule(w, r, projectID, scheduleID)
+		svc.ResumeSchedule(w, r, projectID, scheduleID)
 	case "run":
-		svc.runScheduleNow(w, r, projectID, scheduleID)
+		svc.RunScheduleNow(w, r, projectID, scheduleID)
 	case "history":
-		svc.getScheduleHistory(w, r, projectID, scheduleID)
+		svc.GetScheduleHistory(w, r, projectID, scheduleID)
 	}
 }
 
-// createSchedule handles POST /api/v1/projects/{projectId}/schedules
-func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Request, projectID string) {
+// CreateSchedule handles POST /api/v1/projects/{projectId}/schedules
+func (svc Service) CreateSchedule(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 
 	var req CreateScheduleRequest
-	r.Body = http.MaxBytesReader(w, r.Body, scheduleRequestBodyLimit)
-	if err := readJSON(r, &req); err != nil {
-		BadRequest(w, "Invalid request body: "+err.Error())
+	r.Body = http.MaxBytesReader(w, r.Body, firepayload.ScheduleRequestBodyLimit)
+	if err := apierr.ReadJSON(r, &req); err != nil {
+		apierr.BadRequest(w, "Invalid request body: "+err.Error())
 		return
 	}
 	if len(bytes.TrimSpace(req.Actions)) > 0 && !bytes.Equal(bytes.TrimSpace(req.Actions), []byte("null")) {
-		ValidationError(w, "actions is not supported for schedules", map[string]any{"field": "actions"})
+		apierr.ValidationError(w, "actions is not supported for schedules", map[string]any{"field": "actions"})
 		return
 	}
 
 	// Validate required fields
 	if req.Name == "" {
-		ValidationError(w, "name is required", nil)
+		apierr.ValidationError(w, "name is required", nil)
 		return
 	}
 	if req.CronExpr == "" {
-		ValidationError(w, "cronExpr is required", nil)
+		apierr.ValidationError(w, "cronExpr is required", nil)
 		return
 	}
 	if req.EventType == "" {
-		ValidationError(w, "eventType is required", nil)
+		apierr.ValidationError(w, "eventType is required", nil)
 		return
 	}
-	if !svc.scheduledEventTypeSupported(req.EventType) {
-		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", req.EventType, svc.supportedScheduledEventTypes()), nil)
+	if !svc.ScheduledEventTypeSupported(req.EventType) {
+		apierr.ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", req.EventType, svc.SupportedScheduledEventTypes()), nil)
 		return
 	}
 	if req.NoAuth && req.EventType != "dispatch_agent" {
-		ValidationError(w, "noAuth applies to dispatch_agent events only", nil)
+		apierr.ValidationError(w, "noAuth applies to dispatch_agent events only", nil)
 		return
 	}
-	if req.EventType == scheduledEventTypeExec {
-		svc.createExecSchedule(w, r, projectID, &req)
+	if req.EventType == firepayload.ScheduledEventTypeExec {
+		svc.CreateExecSchedule(w, r, projectID, &req)
 		return
 	}
 	if req.AgentID != "" || req.Command != nil || req.TimeoutSeconds != 0 || req.CaptureOutput != "" {
-		ValidationError(w, "agentId, command, timeoutSeconds and captureOutput apply to exec schedules only", nil)
+		apierr.ValidationError(w, "agentId, command, timeoutSeconds and captureOutput apply to exec schedules only", nil)
 		return
 	}
 	if req.Wake && req.EventType != "message" {
-		ValidationError(w, "wake applies to message events only", nil)
+		apierr.ValidationError(w, "wake applies to message events only", nil)
 		return
 	}
 	if req.NoAuth && req.Payload != "" {
-		ValidationError(w, "give either payload or noAuth, not both", nil)
+		apierr.ValidationError(w, "give either payload or noAuth, not both", nil)
 		return
 	}
 	// Recurring schedules accept (ptone/scion#2200)
 	// the same advanced Payload JSON as one-shot scheduled events and must
-	// be tombstoned the same way (see createScheduledEvent), for both
+	// be tombstoned the same way (see CreateScheduledEvent), for both
 	// supported event types — not just "message". A malformed or non-object
 	// payload is rejected first, with a sanitized 400; see
 	// validateAndRejectScheduledPayload for the required order.
@@ -338,14 +340,14 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 	}
 	// Validate the cron expression (standard 5-field, no zone prefix) and
 	// the time zone it is evaluated in (empty means UTC).
-	if _, err := parseScheduleCron(req.CronExpr); err != nil {
+	if _, err := schedcron.ParseScheduleCron(req.CronExpr); err != nil {
 		writeCronParseError(w, err)
 		return
 	}
-	if !svc.checkScheduleFrequency(w, req.CronExpr) {
+	if !svc.CheckScheduleFrequency(w, req.CronExpr) {
 		return
 	}
-	timeZone, err := normalizeScheduleTimeZone(req.TimeZone)
+	timeZone, err := schedcron.NormalizeScheduleTimeZone(req.TimeZone)
 	if err != nil {
 		writeScheduleTimingError(w, err)
 		return
@@ -355,14 +357,14 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 	payload := req.Payload
 	if payload == "" && req.EventType == "dispatch_agent" {
 		if req.AgentName == "" {
-			ValidationError(w, "agentName is required for dispatch_agent schedules", nil)
+			apierr.ValidationError(w, "agentName is required for dispatch_agent schedules", nil)
 			return
 		}
 		if !svc.d.TemplateRefAllowed(req.Template) {
-			ValidationError(w, svc.d.TemplateRefRefusal(), nil)
+			apierr.ValidationError(w, svc.d.TemplateRefRefusal(), nil)
 			return
 		}
-		p := DispatchAgentEventPayload{
+		p := firepayload.DispatchAgentEventPayload{
 			AgentName: req.AgentName,
 			Template:  req.Template,
 			Task:      req.Task,
@@ -371,21 +373,21 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 		}
 		payloadBytes, marshalErr := json.Marshal(p)
 		if marshalErr != nil {
-			InternalError(w)
+			apierr.InternalError(w)
 			return
 		}
 		payload = string(payloadBytes)
 	}
 	if payload == "" && req.EventType == "message" {
 		if req.Message == "" {
-			ValidationError(w, "message is required for message schedules (or provide raw payload)", nil)
+			apierr.ValidationError(w, "message is required for message schedules (or provide raw payload)", nil)
 			return
 		}
 		if req.AgentName == "" {
-			ValidationError(w, "agentName is required for message schedules", nil)
+			apierr.ValidationError(w, "agentName is required for message schedules", nil)
 			return
 		}
-		p := MessageEventPayload{
+		p := firepayload.MessageEventPayload{
 			AgentName: req.AgentName,
 			Message:   req.Message,
 			Interrupt: req.Interrupt,
@@ -393,7 +395,7 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 		}
 		payloadBytes, marshalErr := json.Marshal(p)
 		if marshalErr != nil {
-			InternalError(w)
+			apierr.InternalError(w)
 			return
 		}
 		payload = string(payloadBytes)
@@ -413,7 +415,7 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Compute next run time
-	nextRunAt, err := scheduleNextRun(req.CronExpr, timeZone, time.Now().UTC())
+	nextRunAt, err := schedcron.ScheduleNextRun(req.CronExpr, timeZone, time.Now().UTC())
 	if err != nil {
 		writeScheduleTimingError(w, err)
 		return
@@ -447,7 +449,7 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 	// principal, never from the request body.
 	if err := svc.d.StampSchedule(r.Context(), &schedule); err != nil {
 		if !svc.d.WriteFixtureRootError(w, err) {
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 		}
 		return
 	}
@@ -456,7 +458,7 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 	// transaction as the insert, under the per-project quota lock.
 	maxActive := svc.d.Config().ScheduleMaxActivePerProject
 	if err := st.CreateScheduleChecked(r.Context(), &schedule, 1, func(snap store.ScheduledExecQuotaSnapshot) error {
-		return scheduleQuotaCheck(snap, maxActive)
+		return schedcron.ScheduleQuotaCheck(snap, maxActive)
 	}); err != nil {
 		if svc.writeScheduleQuotaError(w, err) {
 			return
@@ -465,18 +467,18 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 			svc.writeScheduleNameConflict(w, r, req.Name)
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	// Fetch the created schedule to get the full record
 	created, err := st.GetSchedule(r.Context(), schedule.ID)
 	if err != nil {
-		writeJSON(w, http.StatusCreated, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), schedule))
+		apierr.WriteJSON(w, http.StatusCreated, BuildScheduleResponse(svc.d.NewExecRevealer(r.Context()), schedule))
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *created))
+	apierr.WriteJSON(w, http.StatusCreated, BuildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *created))
 }
 
 // writeScheduleNameConflict writes the 409 Conflict response when creating or
@@ -484,36 +486,36 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 // The message interpolates only the caller's requested name and never loads or
 // discloses any field of the conflicting row (ID, holder, cron, status, or
 // payload).
-func (svc schedulerService) writeScheduleNameConflict(w http.ResponseWriter, r *http.Request, name string) {
-	if svc.isAgentCaller(r.Context()) {
-		Conflict(w, fmt.Sprintf(
+func (svc Service) writeScheduleNameConflict(w http.ResponseWriter, r *http.Request, name string) {
+	if svc.IsAgentCaller(r.Context()) {
+		apierr.Conflict(w, fmt.Sprintf(
 			"Schedule %q already exists in this project; if it does not appear in 'scion schedule list', it is held by another principal and not visible to this agent",
 			name))
 		return
 	}
-	Conflict(w, fmt.Sprintf("Schedule %q already exists in this project", name))
+	apierr.Conflict(w, fmt.Sprintf("Schedule %q already exists in this project", name))
 }
 
 // writeScheduleNotFound writes the per-ID 404 response for schedules. Both
 // missing IDs (including non-UUID names) and cross-project IDs go through this
 // helper so the two cases return the exact same body.
-func (svc schedulerService) writeScheduleNotFound(w http.ResponseWriter, r *http.Request) {
-	if svc.isAgentCaller(r.Context()) {
-		writeError(w, http.StatusNotFound, ErrCodeNotFound,
+func (svc Service) writeScheduleNotFound(w http.ResponseWriter, r *http.Request) {
+	if svc.IsAgentCaller(r.Context()) {
+		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeNotFound,
 			"Schedule not found (per-ID schedule endpoints take a schedule ID, not a name; schedules held by another agent or user are hidden from agent lists and return 403 by ID)", nil)
 		return
 	}
-	NotFound(w, "Schedule")
+	apierr.NotFound(w, "Schedule")
 }
 
-func (svc schedulerService) loadScheduleForProject(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) (*store.Schedule, bool) {
+func (svc Service) LoadScheduleForProject(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) (*store.Schedule, bool) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return nil, false
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return nil, false
 	}
 	schedule, err := st.GetSchedule(r.Context(), scheduleID)
@@ -522,7 +524,7 @@ func (svc schedulerService) loadScheduleForProject(w http.ResponseWriter, r *htt
 			svc.writeScheduleNotFound(w, r)
 			return nil, false
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return nil, false
 	}
 	if schedule.ProjectID != projectID {
@@ -532,7 +534,7 @@ func (svc schedulerService) loadScheduleForProject(w http.ResponseWriter, r *htt
 	return schedule, true
 }
 
-func scheduleRowView(sc *store.Schedule) firepayload.ScheduledRowView {
+func ScheduleRowView(sc *store.Schedule) firepayload.ScheduledRowView {
 	return firepayload.ScheduledRowView{Attribution: sc.InitiatorAttribution}
 }
 
@@ -544,24 +546,24 @@ func scheduleEditRowView(sc *store.Schedule) firepayload.ScheduledRowView {
 // schedules to match payload targets for the targetAgentId list filter.
 const scheduleTargetScanPageSize = 200
 
-// listSchedules handles GET /api/v1/projects/{projectId}/schedules
-func (svc schedulerService) listSchedules(w http.ResponseWriter, r *http.Request, projectID string) {
+// ListSchedules handles GET /api/v1/projects/{projectId}/schedules
+func (svc Service) ListSchedules(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	query := r.URL.Query()
 	scope := svc.scheduleListScope(r.Context())
 
 	// An agent caller lists only the schedules it holds.
-	agentID, ok := svc.agentListFilter(r.Context())
+	agentID, ok := svc.AgentListFilter(r.Context())
 	if !ok {
-		writeJSON(w, http.StatusOK, ListSchedulesResponse{
+		apierr.WriteJSON(w, http.StatusOK, ListSchedulesResponse{
 			Scope:      scope,
 			Schedules:  []ScheduleResponse{},
 			ServerTime: time.Now().UTC(),
@@ -579,39 +581,39 @@ func (svc schedulerService) listSchedules(w http.ResponseWriter, r *http.Request
 	targetAgentID := query.Get("targetAgentId")
 	if targetAgentID != "" {
 		if query.Get("cursor") != "" {
-			ValidationError(w, "cursor cannot be combined with targetAgentId", nil)
+			apierr.ValidationError(w, "cursor cannot be combined with targetAgentId", nil)
 			return
 		}
-		svc.listSchedulesByTargetAgent(w, r, projectID, scope, filter, targetAgentID)
+		svc.ListSchedulesByTargetAgent(w, r, projectID, scope, filter, targetAgentID)
 		return
 	}
 
 	result, err := st.ListSchedules(r.Context(), filter, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
-	schedules, totalCount := visibleScheduledRows(r.Context(), svc, projectID, result.Items, result.TotalCount, scheduleRowView)
-	writeJSON(w, http.StatusOK, ListSchedulesResponse{
+	schedules, totalCount := VisibleScheduledRows(r.Context(), svc, projectID, result.Items, result.TotalCount, ScheduleRowView)
+	apierr.WriteJSON(w, http.StatusOK, ListSchedulesResponse{
 		Scope:      scope,
-		Schedules:  scheduleResponses(svc.d.NewExecRevealer(r.Context()), schedules),
+		Schedules:  ScheduleResponses(svc.d.NewExecRevealer(r.Context()), schedules),
 		NextCursor: result.NextCursor,
 		TotalCount: totalCount,
 		ServerTime: time.Now().UTC(),
 	})
 }
 
-// listSchedulesByTargetAgent filters a project's schedules to those targeting
+// ListSchedulesByTargetAgent filters a project's schedules to those targeting
 // targetAgentID (message by agentId or same-project slug, or exec by agentId),
-// preserving the same read authorization and exec redaction as listSchedules.
+// preserving the same read authorization and exec redaction as ListSchedules.
 //
 // This filter is unpaginated: because payload targets are stored inside JSON
 // rather than an indexed column, it scans the project's schedules in batches
 // of scheduleTargetScanPageSize, ignores limit, rejects cursor (handled by the
 // caller with 400), and returns every matching schedule in one response with
 // NextCursor omitted.
-func (svc schedulerService) listSchedulesByTargetAgent(
+func (svc Service) ListSchedulesByTargetAgent(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID, scope string,
@@ -619,12 +621,12 @@ func (svc schedulerService) listSchedulesByTargetAgent(
 	targetAgentID string,
 ) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	ctx := r.Context()
@@ -632,7 +634,7 @@ func (svc schedulerService) listSchedulesByTargetAgent(
 	if a, err := st.GetAgent(ctx, targetAgentID); err == nil && a != nil && a.ProjectID == projectID {
 		targetAgent = a
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
@@ -641,10 +643,10 @@ func (svc schedulerService) listSchedulesByTargetAgent(
 	for {
 		page, err := st.ListSchedules(ctx, filter, opts)
 		if err != nil {
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return
 		}
-		visible, _ := visibleScheduledRows(ctx, svc, projectID, page.Items, 0, scheduleRowView)
+		visible, _ := VisibleScheduledRows(ctx, svc, projectID, page.Items, 0, ScheduleRowView)
 		for _, sched := range visible {
 			if scheduleTargetsAgent(sched, targetAgent) {
 				matched = append(matched, sched)
@@ -656,30 +658,30 @@ func (svc schedulerService) listSchedulesByTargetAgent(
 		opts.Cursor = page.NextCursor
 	}
 
-	writeJSON(w, http.StatusOK, ListSchedulesResponse{
+	apierr.WriteJSON(w, http.StatusOK, ListSchedulesResponse{
 		Scope:      scope,
-		Schedules:  scheduleResponses(svc.d.NewExecRevealer(ctx), matched),
+		Schedules:  ScheduleResponses(svc.d.NewExecRevealer(ctx), matched),
 		TotalCount: len(matched),
 		ServerTime: time.Now().UTC(),
 	})
 }
 
-// getSchedule handles GET /api/v1/projects/{projectId}/schedules/{id}
-func (svc schedulerService) getSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
-	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
+// GetSchedule handles GET /api/v1/projects/{projectId}/schedules/{id}
+func (svc Service) GetSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
+	schedule, ok := svc.LoadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
-	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, scheduleRowView(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, ScheduleRowView(schedule)) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
+	apierr.WriteJSON(w, http.StatusOK, BuildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
-// updateSchedule handles PATCH /api/v1/projects/{projectId}/schedules/{id}
-func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
-	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
+// UpdateSchedule handles PATCH /api/v1/projects/{projectId}/schedules/{id}
+func (svc Service) UpdateSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
+	schedule, ok := svc.LoadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
@@ -694,17 +696,17 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 	originalPayload := schedule.Payload
 
 	var req UpdateScheduleRequest
-	r.Body = http.MaxBytesReader(w, r.Body, scheduleRequestBodyLimit)
-	if err := readJSON(r, &req); err != nil {
-		BadRequest(w, "Invalid request body: "+err.Error())
+	r.Body = http.MaxBytesReader(w, r.Body, firepayload.ScheduleRequestBodyLimit)
+	if err := apierr.ReadJSON(r, &req); err != nil {
+		apierr.BadRequest(w, "Invalid request body: "+err.Error())
 		return
 	}
 	if len(bytes.TrimSpace(req.Actions)) > 0 && !bytes.Equal(bytes.TrimSpace(req.Actions), []byte("null")) {
-		ValidationError(w, "actions is not supported for schedules", map[string]any{"field": "actions"})
+		apierr.ValidationError(w, "actions is not supported for schedules", map[string]any{"field": "actions"})
 		return
 	}
-	if req.EventType != "" && !svc.scheduledEventTypeSupported(req.EventType) {
-		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", req.EventType, svc.supportedScheduledEventTypes()), nil)
+	if req.EventType != "" && !svc.ScheduledEventTypeSupported(req.EventType) {
+		apierr.ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", req.EventType, svc.SupportedScheduledEventTypes()), nil)
 		return
 	}
 	// effectiveEventType is computed here, ahead of the payload
@@ -717,17 +719,17 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 		effectiveEventType = req.EventType
 	}
 	hasExecFields := req.AgentID != "" || req.AgentName != "" || req.Command != nil || req.TimeoutSeconds != nil || req.CaptureOutput != nil
-	isExecRow := originalEventType == scheduledEventTypeExec || effectiveEventType == scheduledEventTypeExec
+	isExecRow := originalEventType == firepayload.ScheduledEventTypeExec || effectiveEventType == firepayload.ScheduledEventTypeExec
 	if isExecRow && !svc.d.ExecSchedulesEnabled() {
-		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", scheduledEventTypeExec, svc.supportedScheduledEventTypes()), nil)
+		apierr.ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", firepayload.ScheduledEventTypeExec, svc.SupportedScheduledEventTypes()), nil)
 		return
 	}
 	if req.EventType != "" && req.EventType != originalEventType && isExecRow {
-		ValidationError(w, "eventType cannot be changed to or from exec", nil)
+		apierr.ValidationError(w, "eventType cannot be changed to or from exec", nil)
 		return
 	}
-	if effectiveEventType != scheduledEventTypeExec && hasExecFields {
-		ValidationError(w, "agentId, agentName, command, timeoutSeconds and captureOutput apply to exec schedules only", nil)
+	if effectiveEventType != firepayload.ScheduledEventTypeExec && hasExecFields {
+		apierr.ValidationError(w, "agentId, agentName, command, timeoutSeconds and captureOutput apply to exec schedules only", nil)
 		return
 	}
 	// Tombstone a caller-supplied
@@ -785,7 +787,7 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 	zoneChanged := false
 	newTimeZone := originalTimeZone
 	if req.TimeZone != nil {
-		tz, err := normalizeScheduleTimeZone(*req.TimeZone)
+		tz, err := schedcron.NormalizeScheduleTimeZone(*req.TimeZone)
 		if err != nil {
 			writeScheduleTimingError(w, err)
 			return
@@ -798,7 +800,7 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 		if cronChanged {
 			newCronExpr = req.CronExpr
 		}
-		nextRunAt, err := scheduleNextRun(newCronExpr, newTimeZone, time.Now().UTC())
+		nextRunAt, err := schedcron.ScheduleNextRun(newCronExpr, newTimeZone, time.Now().UTC())
 		if err != nil {
 			writeScheduleTimingError(w, err)
 			return
@@ -831,7 +833,7 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 	}
 
 	// An enable transition (any prior status, e.g. paused, back to active)
-	// re-arms future dispatch the same way resumeSchedule does. If this
+	// re-arms future dispatch the same way ResumeSchedule does. If this
 	// request didn't already recompute NextRunAt via a real CronExpr or
 	// TimeZone change, it must be recomputed here from the stored cron
 	// expression and time zone: otherwise a schedule that went stale while
@@ -843,7 +845,7 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 		// A stored expression that no longer parses (for example one with a
 		// zone prefix, which is no longer supported) cannot be enabled; the
 		// user must edit it first.
-		nextRunAt, err := scheduleNextRun(schedule.CronExpr, schedule.TimeZone, time.Now().UTC())
+		nextRunAt, err := schedcron.ScheduleNextRun(schedule.CronExpr, schedule.TimeZone, time.Now().UTC())
 		if err != nil {
 			writeScheduleTimingError(w, err)
 			return
@@ -879,11 +881,11 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 	// dispatch runs full exec authoring (live agent.attach, managed runtime,
 	// rate limit, and active quota) before comparing encoded payload to
 	// originalPayload, so callers without attach get no argv-guessing oracle.
-	var execPayload *scheduledExecPayload
+	var execPayload *firepayload.ScheduledExecPayload
 	if isExecRow && (req.Payload != "" || hasExecFields || changesFutureDispatch) {
 		var encoded string
 		var ok bool
-		execPayload, encoded, ok = svc.prepareExecScheduleUpdate(w, r, projectID, schedule, originalEventType, originalPayload, &req, hasExecFields)
+		execPayload, encoded, ok = svc.PrepareExecScheduleUpdate(w, r, projectID, schedule, originalEventType, originalPayload, &req, hasExecFields)
 		if !ok {
 			return
 		}
@@ -925,13 +927,13 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 	// A schedule that is (re)armed with a new or re-enabled cron expression
 	// must respect the hub's minimum interval.
 	if (fields.CronExpr || enabling) && schedule.Status == store.ScheduleStatusActive &&
-		!svc.checkScheduleFrequency(w, schedule.CronExpr) {
+		!svc.CheckScheduleFrequency(w, schedule.CronExpr) {
 		return
 	}
 
 	var updateErr error
 	maxActive := svc.d.Config().ScheduleMaxActivePerProject
-	if effectiveEventType == scheduledEventTypeExec && schedule.Status == store.ScheduleStatusActive && execPayload != nil {
+	if effectiveEventType == firepayload.ScheduledEventTypeExec && schedule.Status == store.ScheduleStatusActive && execPayload != nil {
 		targetID := execPayload.AgentID
 		scheduleID := schedule.ID
 		updateErr = st.UpdateScheduleChecked(r.Context(), schedule, fields, prevRevision, prevRevisionKnown, attribution,
@@ -942,13 +944,13 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 				if !enabling {
 					return nil
 				}
-				return scheduleQuotaCheck(snap, maxActive)
+				return schedcron.ScheduleQuotaCheck(snap, maxActive)
 			})
 	} else if enabling {
 		// Re-enabling counts against the per-project recurring cap.
 		updateErr = st.UpdateScheduleChecked(r.Context(), schedule, fields, prevRevision, prevRevisionKnown, attribution,
 			1, func(snap store.ScheduledExecQuotaSnapshot) error {
-				return scheduleQuotaCheck(snap, maxActive)
+				return schedcron.ScheduleQuotaCheck(snap, maxActive)
 			})
 	} else {
 		updateErr = st.UpdateSchedule(r.Context(), schedule, fields, prevRevision, prevRevisionKnown, attribution)
@@ -958,7 +960,7 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if errors.Is(updateErr, store.ErrRevisionConflict) {
-			writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
+			apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeRevisionConflict,
 				"schedule was concurrently modified; refresh and retry", nil)
 			return
 		}
@@ -966,31 +968,31 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 			svc.writeScheduleNameConflict(w, r, schedule.Name)
 			return
 		}
-		writeErrorFromErr(w, updateErr, "")
+		apierr.WriteErrorFromErr(w, updateErr, "")
 		return
 	}
 
-	if schedule.EventType == scheduledEventTypeExec {
-		svc.d.AuditScheduleExecMutation(r.Context(), ScheduledExecAuditUpdate, *schedule)
-	} else if originalEventType == scheduledEventTypeExec {
+	if schedule.EventType == firepayload.ScheduledEventTypeExec {
+		svc.d.AuditScheduleExecMutation(r.Context(), firepayload.ScheduledExecAuditUpdate, *schedule)
+	} else if originalEventType == firepayload.ScheduledEventTypeExec {
 		prev := *schedule
 		prev.Payload = originalPayload
-		svc.d.AuditScheduleExecMutation(r.Context(), ScheduledExecAuditUpdate, prev)
+		svc.d.AuditScheduleExecMutation(r.Context(), firepayload.ScheduledExecAuditUpdate, prev)
 	}
 
-	writeJSON(w, http.StatusOK, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
+	apierr.WriteJSON(w, http.StatusOK, BuildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
-// deleteSchedule handles DELETE /api/v1/projects/{projectId}/schedules/{id}.
+// DeleteSchedule handles DELETE /api/v1/projects/{projectId}/schedules/{id}.
 // creatorRevision is non-nil when the creator path allowed it (see
 // creatorStopCurrent).
-func (svc schedulerService) deleteSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string, creatorRevision *int) {
-	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
+func (svc Service) DeleteSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string, creatorRevision *int) {
+	schedule, ok := svc.LoadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
 	st := svc.d.Store()
-	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionDelete, scheduleRowView(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionDelete, ScheduleRowView(schedule)) {
 		return
 	}
 	if !creatorStopCurrent(w, schedule, creatorRevision) {
@@ -1000,7 +1002,7 @@ func (svc schedulerService) deleteSchedule(w http.ResponseWriter, r *http.Reques
 	// No future dispatch is created by a delete, so there is no
 	// re-attribution — just a record of who deleted it, written in the same
 	// transaction as the delete.
-	audit := svc.d.NewSchedulingAudit(r.Context(), mutationTypeScheduleDelete, "schedule", scheduleID)
+	audit := svc.d.NewSchedulingAudit(r.Context(), firepayload.MutationTypeScheduleDelete, "schedule", scheduleID)
 	if err := st.WithTx(r.Context(), func(tx store.Store) error {
 		if creatorRevision != nil {
 			if err := creatorStopGuard(r.Context(), tx, schedule, *creatorRevision); err != nil {
@@ -1016,40 +1018,40 @@ func (svc schedulerService) deleteSchedule(w http.ResponseWriter, r *http.Reques
 			writeCreatorStopConflict(w)
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
-	if schedule.EventType == scheduledEventTypeExec {
-		svc.d.AuditScheduleExecMutation(r.Context(), ScheduledExecAuditDelete, *schedule)
+	if schedule.EventType == firepayload.ScheduledEventTypeExec {
+		svc.d.AuditScheduleExecMutation(r.Context(), firepayload.ScheduledExecAuditDelete, *schedule)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// pauseSchedule handles POST /api/v1/projects/{projectId}/schedules/{id}/pause.
+// PauseSchedule handles POST /api/v1/projects/{projectId}/schedules/{id}/pause.
 // creatorRevision is non-nil when the creator path allowed it (see
 // creatorStopCurrent).
-func (svc schedulerService) pauseSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string, creatorRevision *int) {
-	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
+func (svc Service) PauseSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string, creatorRevision *int) {
+	schedule, ok := svc.LoadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
 	st := svc.d.Store()
-	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionUpdate, scheduleRowView(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionUpdate, ScheduleRowView(schedule)) {
 		return
 	}
 	if !creatorStopCurrent(w, schedule, creatorRevision) {
 		return
 	}
 	if schedule.Status != store.ScheduleStatusActive {
-		ValidationError(w, "only active schedules can be paused", nil)
+		apierr.ValidationError(w, "only active schedules can be paused", nil)
 		return
 	}
 
 	// No future dispatch is created by a pause, so there is no
 	// re-attribution — just a record of who paused it, written in the same
 	// transaction as the status change.
-	audit := svc.d.NewSchedulingAudit(r.Context(), mutationTypeSchedulePause, "schedule", scheduleID)
+	audit := svc.d.NewSchedulingAudit(r.Context(), firepayload.MutationTypeSchedulePause, "schedule", scheduleID)
 	if err := st.WithTx(r.Context(), func(tx store.Store) error {
 		if creatorRevision != nil {
 			// The creator path checked this revision: pause only while it
@@ -1068,32 +1070,32 @@ func (svc schedulerService) pauseSchedule(w http.ResponseWriter, r *http.Request
 			writeCreatorStopConflict(w)
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	schedule.Status, schedule.StatusReason = store.ScheduleStatusPaused, store.ScheduleStatusReasonNone
-	if schedule.EventType == scheduledEventTypeExec {
-		svc.d.AuditScheduleExecMutation(r.Context(), ScheduledExecAuditPause, *schedule)
+	if schedule.EventType == firepayload.ScheduledEventTypeExec {
+		svc.d.AuditScheduleExecMutation(r.Context(), firepayload.ScheduledExecAuditPause, *schedule)
 	}
-	writeJSON(w, http.StatusOK, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
+	apierr.WriteJSON(w, http.StatusOK, BuildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
-// resumeSchedule handles POST /api/v1/projects/{projectId}/schedules/{id}/resume
-func (svc schedulerService) resumeSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
-	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
+// ResumeSchedule handles POST /api/v1/projects/{projectId}/schedules/{id}/resume
+func (svc Service) ResumeSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
+	schedule, ok := svc.LoadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
 	st := svc.d.Store()
-	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionUpdate, scheduleRowView(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionUpdate, ScheduleRowView(schedule)) {
 		return
 	}
 	// Resuming re-arms future dispatch and records the resumer as the
 	// revision's authority, so the resumer is re-authorized as the author
 	// of the stored schedule, for every event type, before any write. On a
 	// denial the attribution, ceiling and revision are left unchanged.
-	var execPayload *scheduledExecPayload
+	var execPayload *firepayload.ScheduledExecPayload
 	switch schedule.EventType {
 	case "dispatch_agent":
 		if !svc.d.AuthorizeScheduledDispatchAgentAuthoring(w, r) {
@@ -1106,15 +1108,15 @@ func (svc schedulerService) resumeSchedule(w http.ResponseWriter, r *http.Reques
 		if !svc.d.AuthorizeScheduledMessageAuthoring(w, r, projectID, schedule.Payload, "", "") {
 			return
 		}
-	case scheduledEventTypeExec:
+	case firepayload.ScheduledEventTypeExec:
 		if !svc.d.ExecSchedulesEnabled() {
-			ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.supportedScheduledEventTypes()), nil)
+			apierr.ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.SupportedScheduledEventTypes()), nil)
 			return
 		}
 		var err error
-		execPayload, err = decodeScheduledExecPayload(schedule.Payload)
+		execPayload, err = firepayload.DecodeScheduledExecPayload(schedule.Payload)
 		if err != nil {
-			BadRequest(w, err.Error())
+			apierr.BadRequest(w, err.Error())
 			return
 		}
 		if execPayload.AgentID != "" {
@@ -1124,11 +1126,11 @@ func (svc schedulerService) resumeSchedule(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	default:
-		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.supportedScheduledEventTypes()), nil)
+		apierr.ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.SupportedScheduledEventTypes()), nil)
 		return
 	}
 	if schedule.Status != store.ScheduleStatusPaused {
-		ValidationError(w, "only paused schedules can be resumed", nil)
+		apierr.ValidationError(w, "only paused schedules can be resumed", nil)
 		return
 	}
 
@@ -1136,14 +1138,14 @@ func (svc schedulerService) resumeSchedule(w http.ResponseWriter, r *http.Reques
 	// A stored expression that no longer parses (for example one with a
 	// zone prefix, which is no longer supported) cannot be resumed; the user
 	// must edit it first.
-	nextRunAt, err := scheduleNextRun(schedule.CronExpr, schedule.TimeZone, time.Now().UTC())
+	nextRunAt, err := schedcron.ScheduleNextRun(schedule.CronExpr, schedule.TimeZone, time.Now().UTC())
 	if err != nil {
 		writeScheduleTimingError(w, err)
 		return
 	}
 	// A schedule created before the hub's minimum interval (or under a
 	// lower one) must be edited before it can be resumed.
-	if !svc.checkScheduleFrequency(w, schedule.CronExpr) {
+	if !svc.CheckScheduleFrequency(w, schedule.CronExpr) {
 		return
 	}
 
@@ -1184,12 +1186,12 @@ func (svc schedulerService) resumeSchedule(w http.ResponseWriter, r *http.Reques
 				if err := svc.d.CheckScheduledExecQuota(snap, targetID, scheduleID); err != nil {
 					return err
 				}
-				return scheduleQuotaCheck(snap, maxActive)
+				return schedcron.ScheduleQuotaCheck(snap, maxActive)
 			})
 	} else {
 		resumeErr = st.UpdateScheduleChecked(r.Context(), schedule, fields, prevRevision, prevRevisionKnown, &newAttr,
 			1, func(snap store.ScheduledExecQuotaSnapshot) error {
-				return scheduleQuotaCheck(snap, maxActive)
+				return schedcron.ScheduleQuotaCheck(snap, maxActive)
 			})
 	}
 	if resumeErr != nil {
@@ -1197,35 +1199,35 @@ func (svc schedulerService) resumeSchedule(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if errors.Is(resumeErr, store.ErrRevisionConflict) {
-			writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
+			apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeRevisionConflict,
 				"schedule was concurrently modified; refresh and retry", nil)
 			return
 		}
-		writeErrorFromErr(w, resumeErr, "")
+		apierr.WriteErrorFromErr(w, resumeErr, "")
 		return
 	}
 
 	if execPayload != nil {
-		svc.d.AuditScheduleExecAuthoring(r.Context(), ScheduledExecAuditResume, *schedule, execPayload)
+		svc.d.AuditScheduleExecAuthoring(r.Context(), firepayload.ScheduledExecAuditResume, *schedule, execPayload)
 	}
-	writeJSON(w, http.StatusOK, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
+	apierr.WriteJSON(w, http.StatusOK, BuildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
-// runScheduleNow handles POST /api/v1/projects/{projectId}/schedules/{id}/run.
+// RunScheduleNow handles POST /api/v1/projects/{projectId}/schedules/{id}/run.
 // It fires the recurring schedule once immediately under the caller's live
 // authority, records the materialized event with Manual=true, and leaves the
 // schedule's cron timing (NextRunAt), status, and stored attribution untouched.
-func (svc schedulerService) runScheduleNow(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
-	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
+func (svc Service) RunScheduleNow(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
+	schedule, ok := svc.LoadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
-	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionUpdate, scheduleRowView(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionUpdate, ScheduleRowView(schedule)) {
 		return
 	}
 
 	// Re-authorize the caller live for the schedule's event type (same rules as
-	// resumeSchedule, minus active-schedule quota since a manual run does not
+	// ResumeSchedule, minus active-schedule quota since a manual run does not
 	// add an active schedule). This prevents a caller with scheduled_event.update
 	// from triggering an exec/message/dispatch_agent run under another author's
 	// broader authority.
@@ -1244,13 +1246,13 @@ func (svc schedulerService) runScheduleNow(w http.ResponseWriter, r *http.Reques
 		}
 	case firepayload.ScheduledEventTypeExec:
 		if !svc.d.ExecSchedulesEnabled() {
-			ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.supportedScheduledEventTypes()), nil)
+			apierr.ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.SupportedScheduledEventTypes()), nil)
 			return
 		}
 		var err error
 		execPayload, err = firepayload.DecodeScheduledExecPayload(schedule.Payload)
 		if err != nil {
-			BadRequest(w, err.Error())
+			apierr.BadRequest(w, err.Error())
 			return
 		}
 		if execPayload.AgentID != "" {
@@ -1260,7 +1262,7 @@ func (svc schedulerService) runScheduleNow(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	default:
-		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.supportedScheduledEventTypes()), nil)
+		apierr.ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.SupportedScheduledEventTypes()), nil)
 		return
 	}
 
@@ -1305,30 +1307,30 @@ func (svc schedulerService) runScheduleNow(w http.ResponseWriter, r *http.Reques
 	outcome := svc.d.RunScheduleNow(r.Context(), *schedule, evt, detachedFire)
 	switch outcome.Status {
 	case RunNowStatusConflict:
-		Conflict(w, "a manual run is already in progress for this schedule")
+		apierr.Conflict(w, "a manual run is already in progress for this schedule")
 	case RunNowStatusStoreError:
-		writeErrorFromErr(w, outcome.Err, "")
+		apierr.WriteErrorFromErr(w, outcome.Err, "")
 	case RunNowStatusAccepted:
-		writeJSON(w, http.StatusAccepted, svc.scheduledEventResponse(r.Context(), svc.d.NewExecRevealer(r.Context()), outcome.Event))
+		apierr.WriteJSON(w, http.StatusAccepted, svc.ScheduledEventResponse(r.Context(), svc.d.NewExecRevealer(r.Context()), outcome.Event))
 	case RunNowStatusCompleted:
 		fireCtx := context.WithoutCancel(r.Context())
-		writeJSON(w, http.StatusOK, svc.scheduledEventResponse(fireCtx, svc.d.NewExecRevealer(fireCtx), outcome.Event))
+		apierr.WriteJSON(w, http.StatusOK, svc.ScheduledEventResponse(fireCtx, svc.d.NewExecRevealer(fireCtx), outcome.Event))
 	default:
 		msg := outcome.Message
 		if msg == "" {
 			msg = "Scheduler service unavailable"
 		}
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, msg, nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, msg, nil)
 	}
 }
 
-// getScheduleHistory handles GET /api/v1/projects/{projectId}/schedules/{id}/history
-func (svc schedulerService) getScheduleHistory(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
-	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
+// GetScheduleHistory handles GET /api/v1/projects/{projectId}/schedules/{id}/history
+func (svc Service) GetScheduleHistory(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
+	schedule, ok := svc.LoadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
-	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, scheduleRowView(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, ScheduleRowView(schedule)) {
 		return
 	}
 
@@ -1340,12 +1342,12 @@ func (svc schedulerService) getScheduleHistory(w http.ResponseWriter, r *http.Re
 		ScheduleID: scheduleID,
 	}, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, ListScheduledEventsResponse{
-		Events:     svc.scheduledEventResponses(r.Context(), svc.d.NewExecRevealer(r.Context()), result.Items),
+	apierr.WriteJSON(w, http.StatusOK, ListScheduledEventsResponse{
+		Events:     svc.ScheduledEventResponses(r.Context(), svc.d.NewExecRevealer(r.Context()), result.Items),
 		NextCursor: result.NextCursor,
 		TotalCount: result.TotalCount,
 		ServerTime: time.Now().UTC(),

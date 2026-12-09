@@ -12,19 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package scheduler
 
 import (
 	"context"
 	"net/http"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// scheduleCreatorMayStop reports whether the request's user may pause or
+// ScheduleCreatorMayStop reports whether the request's user may pause or
 // delete schedule scheduleID of projectID because they created it. It is
 // consulted only after the project-level scheduled_event.update/delete
 // decision refused them (authorizeScheduledEventRowOr), so the normal path
@@ -46,7 +47,7 @@ import (
 // schedule and refuses (creatorStopCurrent) if the revision changed in
 // between, so an owner's re-authorization landing after this check is not
 // overridden.
-func (svc schedulerService) scheduleCreatorMayStop(r *http.Request, projectID, scheduleID string) (int, bool) {
+func (svc Service) ScheduleCreatorMayStop(r *http.Request, projectID, scheduleID string) (int, bool) {
 	if svc.d == nil {
 		return 0, false
 	}
@@ -88,7 +89,7 @@ func (svc schedulerService) scheduleCreatorMayStop(r *http.Request, projectID, s
 
 // creatorStopCurrent reports whether a pause or delete may go ahead on
 // schedule, the row the handler reloaded. creatorRevision is nil unless the
-// creator path (scheduleCreatorMayStop) allowed the request, and then holds
+// creator path (ScheduleCreatorMayStop) allowed the request, and then holds
 // the authorization revision that check saw: when the reloaded row has
 // another one, someone re-authorized the schedule in between, so it answers
 // 409 and returns false. The write that follows is conditioned on the same
@@ -116,6 +117,6 @@ func creatorStopGuard(ctx context.Context, tx store.Store, schedule *store.Sched
 // writeCreatorStopConflict answers 409 for a creator-path pause or delete
 // of a schedule re-authorized after the creator check.
 func writeCreatorStopConflict(w http.ResponseWriter) {
-	writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
+	apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeRevisionConflict,
 		"schedule was re-authorized while this request was checked; refresh and retry", nil)
 }

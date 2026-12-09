@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package scheduler
 
 import (
 	"encoding/json"
@@ -20,7 +20,9 @@ import (
 	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -32,50 +34,50 @@ type ScheduledExecOutputResponse struct {
 	Output       any    `json:"output,omitempty"`
 }
 
-// getScheduledEventOutput handles
+// GetScheduledEventOutput handles
 // GET /api/v1/projects/{projectId}/scheduled-events/{id}/output.
 //
 // Reading captured output requires scheduled_event.read on the event AND live
 // agent.attach on the run's target agent via execRevealer (no creator
 // exemption, SEC-P5). This file is the sole allow-listed caller of
 // GetScheduledExecRunOutput (guarded by TestExecOutputReaders).
-func (svc schedulerService) getScheduledEventOutput(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
+func (svc Service) GetScheduledEventOutput(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
-	evt, ok := svc.loadScheduledEventForProject(w, r, projectID, eventID)
+	evt, ok := svc.LoadScheduledEventForProject(w, r, projectID, eventID)
 	if !ok {
 		return
 	}
-	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, ScheduledRowView{Attribution: evt.InitiatorAttribution}) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, firepayload.ScheduledRowView{Attribution: evt.InitiatorAttribution}) {
 		return
 	}
-	if evt.EventType != scheduledEventTypeExec {
-		NotFound(w, "Scheduled event output")
+	if evt.EventType != firepayload.ScheduledEventTypeExec {
+		apierr.NotFound(w, "Scheduled event output")
 		return
 	}
 	run, err := st.GetScheduledExecRun(r.Context(), eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Scheduled event output")
+			apierr.NotFound(w, "Scheduled event output")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if run == nil || run.CaptureMode == "" {
-		NotFound(w, "Scheduled event output")
+		apierr.NotFound(w, "Scheduled event output")
 		return
 	}
 	rev := svc.d.NewExecRevealer(r.Context())
 	if rev == nil || !rev.Reveals(run.TargetAgentID) {
-		Forbidden(w)
+		apierr.Forbidden(w)
 		return
 	}
 
@@ -86,7 +88,7 @@ func (svc schedulerService) getScheduledEventOutput(w http.ResponseWriter, r *ht
 	if run.OutputStatus == agentcontrol.ExecOutputCaptured || run.OutputStatus == agentcontrol.ExecOutputTruncated {
 		content, err := st.GetScheduledExecRunOutput(r.Context(), run.EventID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return
 		}
 		if len(content) > 0 {
@@ -100,5 +102,5 @@ func (svc schedulerService) getScheduledEventOutput(w http.ResponseWriter, r *ht
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, resp)
+	apierr.WriteJSON(w, http.StatusOK, resp)
 }

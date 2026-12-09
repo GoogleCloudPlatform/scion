@@ -75,7 +75,7 @@ func TestSchedulerDepsGuard(t *testing.T) {
 
 	t.Run("self_test", func(t *testing.T) {
 		validBase := map[string]string{
-			"pkg/hub/scheduler_service_deps.go": `package hub
+			"pkg/hub/scheduler/scheduler_service_deps.go": `package hub
 type schedulerServiceDeps interface {
 	Store() any
 	Callers() any
@@ -514,7 +514,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 							}
 						}
 					}
-					if d.Name.Name == "newSchedulerService" && displayPath != "pkg/hub/scheduler_service_deps.go" {
+					if d.Name.Name == "newSchedulerService" && displayPath != "pkg/hub/scheduler/scheduler_service_deps.go" {
 						pos := fset.Position(d.Name.Pos())
 						violations = append(violations, fmt.Sprintf(
 							"%s:%d: newSchedulerService declared outside pkg/hub/scheduler_service_deps.go",
@@ -530,7 +530,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 							continue
 						}
 						declIdents[ts.Name] = true
-						if schedGuardIsServiceType(ts.Type) && displayPath != "pkg/hub/scheduler_service_deps.go" {
+						if schedGuardIsServiceType(ts.Type) && displayPath != "pkg/hub/scheduler/scheduler_service_deps.go" {
 							pos := fset.Position(ts.Pos())
 							violations = append(violations, fmt.Sprintf(
 								"%s:%d: type %s wraps or aliases schedulerService outside pkg/hub/scheduler_service_deps.go",
@@ -543,7 +543,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 									if len(m.Names) > 0 {
 										for _, n := range m.Names {
 											inv.ifaceMethods[ts.Name.Name] = append(inv.ifaceMethods[ts.Name.Name], n.Name)
-											if displayPath == "pkg/hub/scheduler_service_deps.go" && ts.Name.Name == "schedulerServiceDeps" {
+											if displayPath == "pkg/hub/scheduler/scheduler_service_deps.go" && ts.Name.Name == "schedulerServiceDeps" {
 												requiredMethods = append(requiredMethods, n.Name)
 											}
 										}
@@ -562,7 +562,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 								if len(field.Names) != 0 {
 									continue
 								}
-								if schedGuardIsServiceType(field.Type) && displayPath != "pkg/hub/scheduler_service_deps.go" {
+								if schedGuardIsServiceType(field.Type) && displayPath != "pkg/hub/scheduler/scheduler_service_deps.go" {
 									pos := fset.Position(field.Pos())
 									violations = append(violations, fmt.Sprintf(
 										"%s:%d: struct %s embeds schedulerService outside pkg/hub/scheduler_service_deps.go",
@@ -584,7 +584,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 				switch node := n.(type) {
 				case *ast.CompositeLit:
 					if schedGuardIsServiceType(node.Type) {
-						if displayPath == "pkg/hub/scheduler_service_deps.go" && enclosing == "newSchedulerService" {
+						if displayPath == "pkg/hub/scheduler/scheduler_service_deps.go" && enclosing == "newSchedulerService" {
 							observed["schedulerServiceLit@"+displayPath+":"+enclosing]++
 						} else {
 							pos := fset.Position(node.Pos())
@@ -615,7 +615,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 							continue
 						}
 						if schedGuardLooksLikeService(sel.X, schedSvcVars) {
-							if displayPath == "pkg/hub/scheduler_service_deps.go" && enclosing == "newSchedulerService" {
+							if displayPath == "pkg/hub/scheduler/scheduler_service_deps.go" && enclosing == "newSchedulerService" {
 								continue
 							}
 							pos := fset.Position(sel.Pos())

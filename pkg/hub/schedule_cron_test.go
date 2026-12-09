@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -364,9 +365,9 @@ func TestSchedule_ListCursorPaging(t *testing.T) {
 // setZonePrefixBatchSize lowers the startup pass batch size for one test.
 func setZonePrefixBatchSize(t *testing.T, n int) {
 	t.Helper()
-	prev := zonePrefixPassBatchSize
-	zonePrefixPassBatchSize = n
-	t.Cleanup(func() { zonePrefixPassBatchSize = prev })
+	prev := scheduler.ZonePrefixPassBatchSize
+	scheduler.ZonePrefixPassBatchSize = n
+	t.Cleanup(func() { scheduler.ZonePrefixPassBatchSize = prev })
 }
 
 // runZonePrefixPass runs the startup pass and fails if it does not return.

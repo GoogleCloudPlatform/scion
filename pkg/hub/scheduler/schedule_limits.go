@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package scheduler
 
 import (
 	"errors"
 	"fmt"
 	"net/http"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/schedcron"
 )
 
@@ -29,25 +30,25 @@ import (
 // create, on a cron change, and on enable or resume. Schedules that are
 // already active are not changed when the settings change.
 
-// checkScheduleFrequency refuses (400) a cron expression that can fire more
+// CheckScheduleFrequency refuses (400) a cron expression that can fire more
 // often than the hub's minimum interval. The expression must already have
 // been parsed successfully; a parse failure here is reported the same way.
-func (svc schedulerService) checkScheduleFrequency(w http.ResponseWriter, expr string) bool {
+func (svc Service) CheckScheduleFrequency(w http.ResponseWriter, expr string) bool {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return false
 	}
 	minInterval := svc.d.Config().ScheduleMinInterval
 	if minInterval <= 0 {
 		return true
 	}
-	sched, err := parseScheduleCron(expr)
+	sched, err := schedcron.ParseScheduleCron(expr)
 	if err != nil {
 		writeCronParseError(w, err)
 		return false
 	}
-	if gap := cronMinGap(sched); gap < minInterval {
-		ValidationError(w, fmt.Sprintf("cron expression %q can fire every %s; this hub allows recurring schedules at most every %s (server.hub.schedules.min_interval)",
+	if gap := schedcron.CronMinGap(sched); gap < minInterval {
+		apierr.ValidationError(w, fmt.Sprintf("cron expression %q can fire every %s; this hub allows recurring schedules at most every %s (server.hub.schedules.min_interval)",
 			expr, gap, minInterval), nil)
 		return false
 	}
@@ -56,9 +57,9 @@ func (svc schedulerService) checkScheduleFrequency(w http.ResponseWriter, expr s
 
 // writeScheduleQuotaError writes the 429 for an exec or recurring schedule
 // quota refusal and reports whether err was one.
-func (svc schedulerService) writeScheduleQuotaError(w http.ResponseWriter, err error) bool {
+func (svc Service) writeScheduleQuotaError(w http.ResponseWriter, err error) bool {
 	if (svc.d != nil && svc.d.IsScheduledExecQuotaError(err)) || errors.Is(err, schedcron.ErrScheduleQuota) {
-		writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded, err.Error(), nil)
+		apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeQuotaExceeded, err.Error(), nil)
 		return true
 	}
 	return false
