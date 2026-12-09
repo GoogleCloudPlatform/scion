@@ -165,6 +165,7 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 			Issue:       "ptone/scion#11470",
 			Owner:       "@test",
 			ReviewBy:    "2027-01-01",
+			Stage:       experiments.StageAlpha,
 			Layers:      []experiments.Layer{experiments.LayerServer},
 			Default:     false,
 		},
@@ -178,6 +179,7 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 			Issue:       "ptone/scion#11470",
 			Owner:       "@test",
 			ReviewBy:    "2027-01-01",
+			Stage:       experiments.StageAlpha,
 			Layers:      []experiments.Layer{experiments.LayerServer},
 			Default:     true,
 		},
@@ -550,12 +552,16 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		})
 		t.Run("stream_overflow_"+tc.name, func(t *testing.T) {
+			const (
+				projUUID = "00000000-0000-0000-0000-000000000001"
+				evUUID   = "00000000-0000-0000-0000-000000000002"
+			)
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/trigger-events/ev-1?payload=1", nil).WithContext(devCtx)
-			tc.svc.streamTriggerEventPayload(w, r, "proj-1", &store.TriggerEvent{
-				ID:         "ev-1",
-				ProjectID:  "proj-1",
-				PayloadRef: "trigger-events/proj-1/ev-1.json",
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projUUID+"/trigger-events/"+evUUID+"?payload=1", nil).WithContext(devCtx)
+			tc.svc.streamTriggerEventPayload(w, r, projUUID, &store.TriggerEvent{
+				ID:         evUUID,
+				ProjectID:  projUUID,
+				PayloadRef: trigger.OverflowPayloadObjectPath(projUUID, evUUID),
 			})
 			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		})
