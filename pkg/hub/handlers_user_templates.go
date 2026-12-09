@@ -338,13 +338,11 @@ func (s *Server) updateUserTemplate(w http.ResponseWriter, r *http.Request, id s
 	// BaseTemplate, SourceURL and ProjectID, keeps its stored value
 	// (applyTemplateMetadataUpdate). Ownership was verified above, so the
 	// stored scope, scope ID and owner are the caller's.
-	template := applyTemplateMetadataUpdate(existing, &req, userIdent.ID())
-	if template.Slug != "" {
-		template.Slug = api.Slugify(template.Slug)
+	slug, ok := normalizeUpdatedResourceSlug(w, existing.Slug, req.Slug, req.Name)
+	if !ok {
+		return
 	}
-	if template.Slug == "" {
-		template.Slug = api.Slugify(template.Name)
-	}
+	template := applyTemplateMetadataUpdate(existing, &req, slug, userIdent.ID())
 
 	if err := s.store.UpdateTemplate(ctx, &template); err != nil {
 		writeErrorFromErr(w, err, "")
