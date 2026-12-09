@@ -84,7 +84,9 @@ func TestScheduleRunNow_AuthzAndCrossProjectIsolation(t *testing.T) {
 	}
 	require.NoError(t, f.store.CreateSchedule(ctx, &creatorSched))
 
-	// Creator CAN pause via creatorStop, but CANNOT run now without scheduled_event.update.
+	// Creator CAN pause via creatorStop (with an interactive session
+	// credential), but CANNOT run now without scheduled_event.update.
+	f.deps.sessionCredAllowedFn = func(context.Context) bool { return true }
 	creatorRunRec := f.doSchedule(t, creator, http.MethodPost, creatorSched.ID+"/run", nil)
 	assert.Equal(t, http.StatusForbidden, creatorRunRec.Code, creatorRunRec.Body.String())
 	assert.False(t, runCalled, "denied or cross-project /run must not invoke fire runtime")
