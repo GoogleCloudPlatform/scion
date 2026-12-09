@@ -22,7 +22,7 @@
 // | pkg/hub/handlers_agent_messaging.go:4928 (newDeliveryNotice) | "system" | "" | system | delivery-failed | system |
 // | pkg/hub/artifacts_review.go:305 (messages.NewSystemMessage) | "system" | "" | system | artifact-review | system |
 // | pkg/hub/artifacts_review.go:442 (messages.NewSystemMessage) | "system" | "" | system | artifact-review | system |
-// | pkg/hub/artifacts_transfer.go:342 (messages.NewSystemMessage) | "system" | "" | system | artifact-review | system |
+// | pkg/hub/artifacts_transfer.go (newArtifactTransferNoticeStructuredMessage) | "system" | "system:artifact-notice" | system | artifact-ownership-transferred | system |
 // | pkg/sciontool/autoexpose/reconciler.go:523 -> cmd/sciontool/commands/init.go:5149 -> POST /agents/{id}/message -> hub restamp pkg/hub/handlers_agent_messaging.go:2407-2424 | "agent:<slug>" | "<uuid>" | system | port-forward | agent |
 // | pkg/hub/command_run_exec.go:1041 (command response) | "system:hub" | "system:hub" | command-response | "" | system |
 // | pkg/hub/trigger_dispatch.go:1372-1398 (ApplyDispatchedEventEnvelope) | "trigger" | "TRIGGER" | system | trigger | trigger |
@@ -170,7 +170,7 @@ func TestProducerCensus_OriginMatchesEnvelopeFromStructured(t *testing.T) {
 				msg.RecipientID = "agent-uuid-1"
 				msg.Status = "DELIVERY_UNCONFIRMED"
 				wantOrigin = rulefacts.OriginSystem
-			case messages.SystemCategoryArtifactReview:
+			case messages.SystemCategoryArtifactReview, messages.SystemCategoryArtifactOwnershipTransferred:
 				msg = messages.NewSystemMessage("system", "agent:dev-worker", "System notice: "+catVal, catVal)
 				msg.RecipientID = "agent-uuid-1"
 				wantOrigin = rulefacts.OriginSystem

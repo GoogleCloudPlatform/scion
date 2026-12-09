@@ -2222,6 +2222,7 @@ func TestBuildDispatchedEventBody_EnumMemberVsTriggerFiredFallback(t *testing.T)
 		messaging.EventScheduleFired,
 		messaging.EventPortExposed,
 		messaging.EventArtifactReview,
+		messaging.EventArtifactOwnershipTransferred,
 		messaging.EventWebhookReceived,
 		messaging.EventTriggerFired,
 	}

@@ -222,9 +222,10 @@ func (h *artifactHost) RecordTransfer(ctx context.Context, artifactID, fromOwner
 
 // notifyArtifactTransfer delivers best-effort system notices after a committed
 // ownership transfer: always to the new owner agent, and to the former owner
-// agent when it was live. Uses the review-notice dispatch path
-// (SystemCategoryArtifactReview): auto-wakes only system-suspended agents,
-// never wakes user-suspended agents, and withholds from held agents.
+// agent when it was live. Uses SystemCategoryArtifactOwnershipTransferred
+// (event type artifact.ownership-transferred) with the same delivery policy as
+// review notices: auto-wakes only system-suspended agents, never wakes
+// user-suspended agents, and withholds from held agents.
 func (s *Server) notifyArtifactTransfer(ctx context.Context, n artifacts.TransferNotice) artifacts.TransferNoticeResult {
 	var res artifacts.TransferNoticeResult
 	if s == nil || s.store == nil {
@@ -279,7 +280,7 @@ func (s *Server) deliverTransferNoticeToAgent(ctx context.Context, artifactID, a
 	if err != nil || agent == nil || !agent.DeletedAt.IsZero() || reincarnationInFlight(agent) {
 		return false
 	}
-	if heldNoticeWithheld(ctx, s.store, s.recordLog(), agent, heldNoticeArtifactReview) {
+	if heldNoticeWithheld(ctx, s.store, s.recordLog(), agent, heldNoticeArtifactTransfer) {
 		return false
 	}
 	// System-suspended: auto-wake in the background and deliver once woken.
@@ -350,7 +351,7 @@ func (s *Server) dispatchTransferNotice(ctx context.Context, agent *store.Agent,
 	if agent == nil || !agent.DeletedAt.IsZero() || reincarnationInFlight(agent) {
 		return false, existingMsg, fmt.Errorf("agent unavailable")
 	}
-	if heldNoticeWithheld(ctx, s.store, s.recordLog(), agent, heldNoticeArtifactReview) {
+	if heldNoticeWithheld(ctx, s.store, s.recordLog(), agent, heldNoticeArtifactTransfer) {
 		if existingMsg != nil {
 			fctx, fcancel := finalizationContext(ctx)
 			_ = s.markFailed(fctx, existingMsg.ID, holdFailReasonSenderUnauthorized)
@@ -362,7 +363,7 @@ func (s *Server) dispatchTransferNotice(ctx context.Context, agent *store.Agent,
 	if dispatcher == nil {
 		return false, existingMsg, fmt.Errorf("no dispatcher available")
 	}
-	msg := newArtifactNoticeStructuredMessage(agent, text, existingMsg)
+	msg := newArtifactTransferNoticeStructuredMessage(agent, text, existingMsg)
 	storeMsg := existingMsg
 	if storeMsg == nil {
 		var persistErr error

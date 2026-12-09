@@ -151,6 +151,8 @@ func mapSystemCategory(category string) *EventBody {
 		return &EventBody{Type: EventPortExposed}
 	case messages.SystemCategoryArtifactReview:
 		return &EventBody{Type: EventArtifactReview}
+	case messages.SystemCategoryArtifactOwnershipTransferred:
+		return &EventBody{Type: EventArtifactOwnershipTransferred}
 	case messages.SystemCategoryDeliveryFailed:
 		return &EventBody{Type: EventDeliveryFailed}
 	case messages.SystemCategoryDeliveryDeferred:

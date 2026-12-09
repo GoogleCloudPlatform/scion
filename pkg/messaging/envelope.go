@@ -82,32 +82,34 @@ func ValidateTextIntent(i TextIntent) error {
 type EventType string
 
 const (
-	EventAgentStateChanged EventType = "agent.state-changed"
-	EventAgentInputNeeded  EventType = "agent.input-needed"
-	EventDeliveryFailed    EventType = "delivery.failed"
-	EventScheduleFired     EventType = "schedule.fired"
-	EventPortExposed       EventType = "port.exposed"
-	EventArtifactReview    EventType = "artifact.review"
-	EventWebhookReceived   EventType = "webhook.received"
-	EventTriggerFired      EventType = "trigger.fired"
+	EventAgentStateChanged            EventType = "agent.state-changed"
+	EventAgentInputNeeded             EventType = "agent.input-needed"
+	EventDeliveryFailed               EventType = "delivery.failed"
+	EventScheduleFired                EventType = "schedule.fired"
+	EventPortExposed                  EventType = "port.exposed"
+	EventArtifactReview               EventType = "artifact.review"
+	EventArtifactOwnershipTransferred EventType = "artifact.ownership-transferred"
+	EventWebhookReceived              EventType = "webhook.received"
+	EventTriggerFired                 EventType = "trigger.fired"
 )
 
 // validEventTypes enumerates all accepted EventType values.
 var validEventTypes = map[EventType]bool{
-	EventAgentStateChanged: true,
-	EventAgentInputNeeded:  true,
-	EventDeliveryFailed:    true,
-	EventScheduleFired:     true,
-	EventPortExposed:       true,
-	EventArtifactReview:    true,
-	EventWebhookReceived:   true,
-	EventTriggerFired:      true,
+	EventAgentStateChanged:            true,
+	EventAgentInputNeeded:             true,
+	EventDeliveryFailed:               true,
+	EventScheduleFired:                true,
+	EventPortExposed:                  true,
+	EventArtifactReview:               true,
+	EventArtifactOwnershipTransferred: true,
+	EventWebhookReceived:              true,
+	EventTriggerFired:                 true,
 }
 
 // ValidateEventType returns an error if t is not a recognised event type.
 func ValidateEventType(t EventType) error {
 	if !validEventTypes[t] {
-		return fmt.Errorf("invalid event type %q: must be one of: agent.state-changed, agent.input-needed, delivery.failed, schedule.fired, port.exposed, artifact.review, webhook.received, trigger.fired", t)
+		return fmt.Errorf("invalid event type %q: must be one of: agent.state-changed, agent.input-needed, delivery.failed, schedule.fired, port.exposed, artifact.review, artifact.ownership-transferred, webhook.received, trigger.fired", t)
 	}
 	return nil
 }

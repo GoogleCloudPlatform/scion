@@ -40,6 +40,7 @@ import (
 // Hub notice kinds, for logs only.
 const (
 	heldNoticeArtifactReview      = "artifact_review"
+	heldNoticeArtifactTransfer    = "artifact_ownership_transferred"
 	heldNoticeNotification        = "notification"
 	heldNoticeDeliveryFailed      = "delivery_failed"
 	heldNoticeDeliveryDeferred    = "delivery_deferred"
