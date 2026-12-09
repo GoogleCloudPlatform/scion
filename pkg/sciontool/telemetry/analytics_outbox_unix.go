@@ -28,7 +28,7 @@ import (
 
 // lock takes the outbox's exclusive flock, waiting up to analyticsLockWait.
 func (o *AnalyticsOutbox) lock() (func(), error) {
-	f, _, err := o.openCreateOwned(o.path("lock"), os.O_RDWR)
+	f, _, err := o.openCreateOwned("lock", os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
