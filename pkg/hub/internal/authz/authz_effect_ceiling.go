@@ -634,6 +634,9 @@ func (a *AuthzService) chainEffectCeilingWalkWith(
 	agent *store.Agent,
 	activeProjectEdges func(ctx context.Context, agentID, projectID string) ([]*store.DelegationEdge, error),
 ) (chain ChainCeiling, unrecordedBelow int, err error) {
+	if activeProjectEdges == nil {
+		activeProjectEdges = a.ActiveProjectEdges
+	}
 	if agent == nil {
 		return ChainCeiling{}, 0, fmt.Errorf("%w: no agent", ErrProvenanceChain)
 	}

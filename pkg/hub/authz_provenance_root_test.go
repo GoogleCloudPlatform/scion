@@ -1043,9 +1043,15 @@ func TestScopeFilterSingleSource(t *testing.T) {
 		assert.NotEmpty(t, loaders[fn], "%s must obtain its inputs from loadScopeCeilings", fn)
 	}
 	// ceilingAllowsScope, the per-scope rule, is applied only inside
-	// filterScopes and the role-fit check that selects a child role.
+	// filterScopes, the role-fit check that selects a child role, and the
+	// read-only withheld ceiling-optional scopes observer.
 	for fn := range callsIn(files, "CeilingAllowsScope") {
-		assert.Contains(t, []string{"FilterScopes", "RoleFitsCeiling", "ChildRoleWithinCeiling"}, fn, "unexpected CeilingAllowsScope caller %s", fn)
+		assert.Contains(t, []string{
+			"FilterScopes",
+			"RoleFitsCeiling",
+			"ChildRoleWithinCeiling",
+			"AgentAuthorityResolver.WithheldCeilingOptionalScopes",
+		}, fn, "unexpected CeilingAllowsScope caller %s", fn)
 	}
 }
 
