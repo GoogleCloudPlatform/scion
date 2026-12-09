@@ -8728,15 +8728,17 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 	}
 	strict := mode == profileStrict || mode == profileStrictProvisioned
 	if s.config.ForceRuntime != "" {
+		var forcedFallback runtimeResolution
+		hasForcedFallback := false
 		if s.config.ForceRuntime == defRT.Name() {
-			// A ForceRuntime naming the default runtime returns defMgr
-			// here, bypassing the per-profile resolution below entirely —
-			// a second profile of the same runtime type with its own
-			// runtime config is not reachable under ForceRuntime.
-			return defaultResolution(defMgr, defRT, defRec, resolutionForced), nil
+			forcedFallback = defaultResolution(defMgr, defRT, defRec, resolutionForced)
+			hasForcedFallback = true
+		} else if aux, ok := s.findAuxiliaryRuntimeByType(s.config.ForceRuntime); ok {
+			forcedFallback = runtimeResolution{Manager: aux.Manager, Runtime: aux.Runtime, Record: aux.Record, RuntimeType: aux.Runtime.Name(), How: resolutionForced}
+			hasForcedFallback = true
 		}
-		if aux, ok := s.findAuxiliaryRuntimeByType(s.config.ForceRuntime); ok {
-			return runtimeResolution{Manager: aux.Manager, Runtime: aux.Runtime, Record: aux.Record, RuntimeType: aux.Runtime.Name(), How: resolutionForced}, nil
+		if hasForcedFallback {
+			return s.resolveForcedManagerForOpts(opts, mode, defMgr, defRT, defRec, forcedFallback)
 		}
 		s.agentLifecycleLog.Warn("ForceRuntime does not match default runtime, falling back to settings resolution", "force", s.config.ForceRuntime, "default", defRT.Name())
 	}
@@ -8839,8 +8841,7 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 	// same type (and, for Kubernetes, the same context/namespace) may still
 	// carry its own runtime config — so when the default runtime reports
 	// that capability, this shortcut is skipped unconditionally and the
-	// profile is always fully resolved below (the ForceRuntime branch above
-	// still takes the type-only shortcut). The broker does not keep the
+	// profile is always fully resolved below. The broker does not keep the
 	// default runtime's profile identity, so it cannot tell whether the
 	// requested profile is the one the default runtime was built from; it
 	// relies on the capability instead.
@@ -8919,6 +8920,125 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 	s.auxiliaryRuntimesMu.Unlock()
 
 	return fromProfile(runtimeResolution{Manager: mgr, Runtime: resolved, Record: rec, RuntimeType: resolved.Name(), How: selHow}), nil
+}
+
+// countProfilesForRuntimeType counts how many profiles in vs resolve to a
+// runtime entry whose canonical type matches forceType.
+func countProfilesForRuntimeType(vs *config.VersionedSettings, forceType string) int {
+	if vs == nil {
+		return 0
+	}
+	want := canonicalRuntimeTypeName(forceType)
+	count := 0
+	for name := range vs.Profiles {
+		_, rtType, err := vs.ResolveRuntime(name)
+		if err == nil && canonicalRuntimeTypeName(rtType) == want {
+			count++
+		}
+	}
+	return count
+}
+
+// resolveForcedManagerForOpts handles ForceRuntime when it matches either the
+// broker's default runtime or a registered auxiliary runtime. When no explicit
+// profile is requested, or when the requested profile names a different runtime
+// type, it returns forcedFallback directly. When an explicit profile resolves
+// to the forced runtime type, its own runtime config is honoured (including
+// per-profile instances and distinct Kubernetes clusters/namespaces) rather
+// than short-circuiting to defMgr or an arbitrary auxiliary entry. When
+// multiple profiles share the forced runtime type and the requested profile
+// does not exist, resolution fails closed instead of silently falling back to
+// another profile.
+func (s *Server) resolveForcedManagerForOpts(
+	opts api.StartOptions,
+	mode profileResolution,
+	defMgr agent.Manager,
+	defRT scionrt.Runtime,
+	defRec config.RuntimeBuildRecord,
+	forcedFallback runtimeResolution,
+) (runtimeResolution, error) {
+	if opts.Profile == "" {
+		return forcedFallback, nil
+	}
+
+	projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
+	vs, _, err := s.loadRuntimeSettings(projectDir)
+	if err != nil || vs == nil {
+		return forcedFallback, nil
+	}
+
+	rtConfig, runtimeType, resolveErr := vs.ResolveRuntime(opts.Profile)
+	if resolveErr != nil {
+		if countProfilesForRuntimeType(vs, s.config.ForceRuntime) <= 1 {
+			return forcedFallback, nil
+		}
+		strict := mode == profileStrict || mode == profileStrictProvisioned
+		if strict {
+			return s.savedProfileUnresolved(opts, projectDir, mode, resolveErr,
+				fmt.Errorf("%w: agent %q: %w", errSavedProfileUnresolved, opts.Name, resolveErr))
+		}
+		if perr := s.lenientProfileError(opts, profileCreate, projectDir, vs, resolveErr); perr != nil {
+			return forcedFallback, perr
+		}
+		return forcedFallback, fmt.Errorf("%w: agent %q: %w", errProfileUnresolved, opts.Name, resolveErr)
+	}
+
+	if canonicalRuntimeTypeName(runtimeType) != canonicalRuntimeTypeName(s.config.ForceRuntime) {
+		return forcedFallback, nil
+	}
+
+	if s.config.ForceRuntime == defRT.Name() && runtimeMatchesProfile(defRT, runtimeType, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
+		return forcedFallback, nil
+	}
+
+	selEntry := vs.Profiles[opts.Profile].Runtime
+	resolver := s.resolveAuxiliaryRuntime
+	if resolver == nil {
+		resolver = agent.ResolveRuntimeWithRecord
+	}
+	resolved, rec := resolver(opts.ProjectPath, opts.Name, opts.Profile)
+
+	if s.config.Debug {
+		s.agentLifecycleLog.Debug("Resolved forced runtime for profile",
+			"agent", opts.Name, "profile", opts.Profile,
+			"forceRuntime", s.config.ForceRuntime,
+			"defaultRuntime", defRT.Name(),
+			"resolvedRuntime", resolved.Name(),
+		)
+	}
+
+	if resolved.Name() == "error" {
+		return runtimeResolution{
+			Manager:       agent.NewManager(resolved),
+			Runtime:       resolved,
+			RuntimeType:   resolved.Name(),
+			How:           resolutionErrorRuntime,
+			Profile:       opts.Profile,
+			DispatchEntry: selEntry,
+		}, nil
+	}
+
+	s.setProfileRuntimeUnavailable(auxProfileKey(opts.Profile, runtimeType, rtConfig, projectDir), opts.Profile, false)
+
+	if !scionrt.HasPerProfileInstances(defRT) && auxiliaryRuntimeIdentity(resolved) == auxiliaryRuntimeIdentity(defRT) {
+		return forcedFallback, nil
+	}
+
+	identity := auxiliaryRuntimeIdentity(resolved)
+	mgr := agent.NewManager(resolved)
+	s.auxiliaryRuntimesMu.Lock()
+	s.auxiliaryRuntimes[identity] = auxiliaryRuntime{Runtime: resolved, Manager: mgr, Record: rec}
+	s.auxiliaryRuntimesMu.Unlock()
+
+	return runtimeResolution{
+		Manager:       mgr,
+		Runtime:       resolved,
+		Record:        rec,
+		RuntimeType:   resolved.Name(),
+		How:           resolutionForced,
+		Profile:       opts.Profile,
+		DispatchEntry: selEntry,
+	}, nil
 }
 
 // savedProfileUnresolved handles a strict resolution failure: it logs
