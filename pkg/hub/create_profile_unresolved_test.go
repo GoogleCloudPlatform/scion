@@ -297,6 +297,28 @@ func (g *credRecordingTokenGen) minted() []*store.AgentCredential {
 	return append([]*store.AgentCredential(nil), g.creds...)
 }
 
+// isolateCreateAgentEnv isolates a test from ambient user home and SCION_*
+// environment variables read by config.LoadEffectiveSettings and the
+// Hub -> RuntimeBroker create-agent path, while preserving test-harness
+// control variables (SCION_HUB_TEST_*, SCION_TEST_*).
+func isolateCreateAgentEnv(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, entry := range os.Environ() {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || !strings.HasPrefix(key, "SCION_") {
+			continue
+		}
+		if strings.HasPrefix(key, "SCION_HUB_TEST_") || strings.HasPrefix(key, "SCION_TEST_") {
+			continue
+		}
+		t.Setenv(key, "")
+		_ = os.Unsetenv(key)
+	}
+}
+
 // TestCreateAgent_EndToEndUnknownProfileRefusedAndRolledBack exercises the full
 // Hub -> HTTPAgentDispatcher -> runtimebroker.Server path without a DB
 // settings overlay:
@@ -306,7 +328,7 @@ func (g *credRecordingTokenGen) minted() []*store.AgentCredential {
 //   - valid explicit and default-profile creates succeed;
 //   - flat Runtime Brokers keep returning 422 runtime_profile_unsupported.
 func TestCreateAgent_EndToEndUnknownProfileRefusedAndRolledBack(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateCreateAgentEnv(t)
 	prevOverlay := config.GetGlobalSettingsOverlay()
 	config.SetGlobalSettingsOverlay(nil)
 	t.Cleanup(func() { config.SetGlobalSettingsOverlay(prevOverlay) })
