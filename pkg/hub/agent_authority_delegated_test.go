@@ -95,6 +95,7 @@ func TestAgentAuthority_DelegatedGetOmitsAuthority(t *testing.T) {
 		got := authorityRawObject(t, f.getAgent(t, cred.Token, id))
 		assert.Equal(t, id, got["id"])
 		assert.NotContains(t, got, "authority", "delegated GET of %s", id)
+		assert.NotContains(t, got, "withheldScopes", "delegated GET of %s", id)
 	}
 
 	ctl := authorityRawObject(t, f.getAgent(t, f.session(t, f.alice), f.agentC.ID))

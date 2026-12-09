@@ -1331,6 +1331,11 @@ export interface Agent {
   // when the request carries include=authority. Absent means unknown.
   authority?: AgentAuthority | null;
 
+  // Ceiling-optional role scopes granted by the agent's role that its
+  // delegation chain ceiling currently withholds from minted tokens.
+  // Read-only, present on the single-agent GET only when non-empty.
+  withheldScopes?: string[];
+
   // Computed by the hub: provisioned but never asked to run
   // (ptone/scion#2929). Absent means false.
   provisionedOnly?: boolean;

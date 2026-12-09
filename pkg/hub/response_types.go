@@ -86,6 +86,11 @@ type AgentWithCapabilities struct {
 	// request carries include=authority; never for a request made with an
 	// agent delegated credential.
 	Authority *api.AgentAuthority `json:"authority,omitempty"`
+	// WithheldScopes lists ceiling-optional role scopes that the agent's role
+	// grants but its delegation chain ceiling currently withholds from minted
+	// tokens. Read-only, set on the single-agent GET only (omitted when empty
+	// or for a request made with an agent delegated credential).
+	WithheldScopes []string `json:"withheldScopes,omitempty"`
 	// ActivitySince is when the agent's current activity began while running
 	// (nil when not running or unset). Set on the single-agent GET only.
 	ActivitySince *time.Time `json:"activitySince,omitempty"`
@@ -121,6 +126,7 @@ func (a AgentWithCapabilities) MarshalJSON() ([]byte, error) {
 		ResolvedTimezone    *string                                          `json:"resolvedTimezone,omitempty"`
 		TimezoneSource      *string                                          `json:"timezoneSource,omitempty"`
 		Authority           *api.AgentAuthority                              `json:"authority,omitempty"`
+		WithheldScopes      []string                                         `json:"withheldScopes,omitempty"`
 		ActivitySince       *time.Time                                       `json:"activitySince,omitempty"`
 		IdleSuspendAt       *time.Time                                       `json:"idleSuspendAt,omitempty"`
 		LastReincarnatedAt  *time.Time                                       `json:"lastReincarnatedAt,omitempty"`
@@ -141,6 +147,7 @@ func (a AgentWithCapabilities) MarshalJSON() ([]byte, error) {
 		ResolvedTimezone:    a.ResolvedTimezone,
 		TimezoneSource:      a.TimezoneSource,
 		Authority:           a.Authority,
+		WithheldScopes:      a.WithheldScopes,
 		ActivitySince:       a.ActivitySince,
 		IdleSuspendAt:       a.IdleSuspendAt,
 		LastReincarnatedAt:  a.LastReincarnatedAt,
@@ -168,6 +175,7 @@ func (a *AgentWithCapabilities) UnmarshalJSON(data []byte) error {
 		ResolvedTimezone    *string                                          `json:"resolvedTimezone,omitempty"`
 		TimezoneSource      *string                                          `json:"timezoneSource,omitempty"`
 		Authority           *api.AgentAuthority                              `json:"authority,omitempty"`
+		WithheldScopes      []string                                         `json:"withheldScopes,omitempty"`
 		ActivitySince       *time.Time                                       `json:"activitySince,omitempty"`
 		IdleSuspendAt       *time.Time                                       `json:"idleSuspendAt,omitempty"`
 		LastReincarnatedAt  *time.Time                                       `json:"lastReincarnatedAt,omitempty"`
@@ -191,6 +199,7 @@ func (a *AgentWithCapabilities) UnmarshalJSON(data []byte) error {
 	a.ResolvedTimezone = wrapper.ResolvedTimezone
 	a.TimezoneSource = wrapper.TimezoneSource
 	a.Authority = wrapper.Authority
+	a.WithheldScopes = wrapper.WithheldScopes
 	a.ActivitySince = wrapper.ActivitySince
 	a.IdleSuspendAt = wrapper.IdleSuspendAt
 	a.LastReincarnatedAt = wrapper.LastReincarnatedAt

@@ -665,3 +665,99 @@ func TestAdminOrphanedAgents_FindsOrphansAcrossPages(t *testing.T) {
 	require.Len(t, found, 1)
 	assert.Contains(t, found, revoked.ID)
 }
+
+func TestAgentWithheldScopes_HTTPAndResolver(t *testing.T) {
+	srv, s := testServerNoDevAuth(t)
+	f := newAuthorityHTTPFixture(t, srv, s)
+	ctx := context.Background()
+
+	// 1. Agent with EffectCeilingPrincipal: no withheld scopes; key omitted.
+	parent := f.agent(t, "ws-parent")
+	f.edge(t, store.DelegationPrincipalUser, f.alice.ID, parent.ID)
+	rec := doRequestAsUser(t, srv, f.alice, http.MethodGet, "/api/v1/agents/"+parent.ID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	assert.NotContains(t, raw, "withheldScopes", "principal ceiling withholds no scopes")
+
+	// 2. Child with a bounded ceiling that allows artifact read/write and
+	// system:one:evaluate, but omits debug-only ceiling-optional scopes
+	// (project:artifact:request_review and project:skill:write).
+	allowedPerms := agentScopeCoverage([]AgentTokenScope{
+		ScopeProjectRead,
+		ScopeProjectArtifactRead,
+		ScopeProjectArtifactWrite,
+		ScopeSystemOneEvaluate,
+	})
+	child := f.agent(t, "ws-child")
+	child.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)}
+	require.NoError(t, s.UpdateAgent(ctx, child))
+	require.NoError(t, s.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType: store.DelegationPrincipalAgent, DelegatorID: parent.ID,
+		DelegateType: store.DelegationPrincipalAgent, DelegateID: child.ID,
+		ScopeType: store.RoleScopeProject, ScopeID: f.project.ID, Role: string(AgentRoleFull), Active: true,
+		AuthorityProvenance: recordedProv(store.DelegationPrincipalAgent, parent.ID, store.SourceCredentialAgent),
+		EffectCeiling:       boundedCeiling(allowedPerms...),
+	}))
+
+	wantWithheld := []string{
+		string(ScopeProjectSkillWrite),
+		string(ScopeProjectArtifactRequestReview),
+	}
+
+	// User single-agent GET (global and project routes).
+	for _, path := range []string{
+		"/api/v1/agents/" + child.ID,
+		"/api/v1/projects/" + f.project.ID + "/agents/" + child.ID,
+	} {
+		rec = doRequestAsUser(t, srv, f.alice, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var decoded AgentWithCapabilities
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &decoded))
+		assert.Equal(t, wantWithheld, decoded.WithheldScopes, "GET %s", path)
+	}
+
+	// Self-read by the agent itself (the `scion whoami --full` path).
+	grant, err := srv.AuthorizeAgentToken(ctx, child)
+	require.NoError(t, err)
+	selfToken, err := signAndRecordAgentToken(ctx, srv, s, grant, "run-ws-child")
+	require.NoError(t, err)
+	rec = doRequestWithAgentToken(t, srv, http.MethodGet, "/api/v1/agents/"+child.ID, nil, selfToken)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var selfDecoded AgentWithCapabilities
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &selfDecoded))
+	assert.Equal(t, wantWithheld, selfDecoded.WithheldScopes, "agent self-read must surface withheldScopes")
+
+	// Verify JSON round-trip of AgentWithCapabilities preserves WithheldScopes.
+	roundTripBytes, err := json.Marshal(selfDecoded)
+	require.NoError(t, err)
+	var roundTripped AgentWithCapabilities
+	require.NoError(t, json.Unmarshal(roundTripBytes, &roundTripped))
+	assert.Equal(t, wantWithheld, roundTripped.WithheldScopes)
+
+	// 3. Role=none child under narrow bounded ceiling has no withheld scopes.
+	noneChild := f.agent(t, "ws-none")
+	noneChild.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleNone)}
+	require.NoError(t, s.UpdateAgent(ctx, noneChild))
+	require.NoError(t, s.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType: store.DelegationPrincipalAgent, DelegatorID: parent.ID,
+		DelegateType: store.DelegationPrincipalAgent, DelegateID: noneChild.ID,
+		ScopeType: store.RoleScopeProject, ScopeID: f.project.ID, Role: string(AgentRoleNone), Active: true,
+		AuthorityProvenance: recordedProv(store.DelegationPrincipalAgent, parent.ID, store.SourceCredentialAgent),
+		EffectCeiling:       boundedCeiling("agent.create"),
+	}))
+	rec = doRequestAsUser(t, srv, f.alice, http.MethodGet, "/api/v1/agents/"+noneChild.ID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	raw = map[string]any{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	assert.NotContains(t, raw, "withheldScopes", "role=none has no optional scopes to withhold")
+
+	// 4. Revoked agent omits withheldScopes cleanly without failing the GET.
+	revokeAgentEdges(t, s, child.ID, store.EdgeDeactivationUserDeleteCascade)
+	rec = doRequestAsUser(t, srv, f.alice, http.MethodGet, "/api/v1/agents/"+child.ID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	raw = map[string]any{}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	assert.NotContains(t, raw, "withheldScopes", "revoked agent omits withheldScopes")
+	assert.Equal(t, api.AgentAuthorityRevoked, decodeAgentAuthority(t, rec.Body.Bytes()).State)
+}

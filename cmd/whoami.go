@@ -67,6 +67,11 @@ type WhoamiResult struct {
 	// the artifact scopes were issued (ptone/scion#4569).
 	Scopes []string `json:"scopes,omitempty"`
 
+	// WithheldScopes are ceiling-optional role scopes granted by the agent's
+	// role that its ancestor delegation ceiling currently withholds from
+	// minted tokens (only with --full, read from the Hub).
+	WithheldScopes []string `json:"withheldScopes,omitempty"`
+
 	// Experiments are the hub experiments that are on now, read live from
 	// GET /api/v1/experiments (only with --full; absent when the hub could
 	// not be asked, an empty list when none is on). That endpoint reports
@@ -228,6 +233,7 @@ func enrichFromHub(cmd *cobra.Command, result *WhoamiResult) {
 	result.Ancestry = self.Ancestry
 	result.TaskSummary = self.TaskSummary
 	result.MessageMode = self.MessageMode
+	result.WithheldScopes = self.WithheldScopes
 
 	enabled, err := client.GetExperiments(ctx)
 	if err != nil {
@@ -288,6 +294,9 @@ func printFullPlainText(w io.Writer, r WhoamiResult) error {
 	if len(r.Scopes) > 0 {
 		_, _ = fmt.Fprintf(tw, "Scopes:\t%s\n", strings.Join(r.Scopes, ", "))
 	}
+	if len(r.WithheldScopes) > 0 {
+		_, _ = fmt.Fprintf(tw, "Withheld Scopes:\t%s\n", strings.Join(r.WithheldScopes, ", "))
+	}
 	if r.Experiments != nil {
 		list := strings.Join(*r.Experiments, ", ")
 		if list == "" {
@@ -312,5 +321,5 @@ func runSystemWhoami() error {
 func init() {
 	rootCmd.AddCommand(whoamiCmd)
 	whoamiCmd.Flags().BoolVar(&whoamiFull, "full", false,
-		"Include the token's scopes and enriched fields from the Hub (image, generation, phase, activity, message mode, labels, ancestry, enabled experiments)")
+		"Include the token's scopes and enriched fields from the Hub (image, generation, phase, activity, message mode, labels, ancestry, withheld scopes, enabled experiments)")
 }

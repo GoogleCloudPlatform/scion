@@ -3914,6 +3914,14 @@ export class ScionPageAgentDetail extends LitElement {
                 </div>
               `
             : ''}
+          ${agent.withheldScopes && agent.withheldScopes.length > 0
+            ? html`
+                <div class="info-item" data-testid="withheld-scopes">
+                  <span class="info-label">Scopes Withheld by Ancestor Ceiling</span>
+                  <span class="info-value mono">${agent.withheldScopes.join(', ')}</span>
+                </div>
+              `
+            : ''}
         </div>
       </div>
     `;

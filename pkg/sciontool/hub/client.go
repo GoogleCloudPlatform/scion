@@ -3328,6 +3328,10 @@ type AgentSelf struct {
 	// CreatedBy is the ID of the principal (user or agent) that created
 	// this agent.
 	CreatedBy string `json:"createdBy,omitempty"`
+	// WithheldScopes lists ceiling-optional role scopes that the agent's role
+	// grants but its delegation chain ceiling currently withholds from minted
+	// tokens.
+	WithheldScopes []string `json:"withheldScopes,omitempty"`
 	// AppliedConfig carries the subset of appliedConfig fields used as
 	// fallbacks when top-level fields are absent.
 	AppliedConfig *AgentSelfAppliedConfig `json:"appliedConfig,omitempty"`
