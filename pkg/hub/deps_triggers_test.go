@@ -157,12 +157,14 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.True(t, deps.Storage() == nil, "clearing srv.storage must immediately return untyped nil")
 
 	// Live read-after-set for ExperimentEnabled(): swap experiment registry after construction.
-	regOff := experiments.NewRegistry([]experiments.Experiment{
-		{Name: experiments.Triggers, Layers: experiments.LayerServer, Default: false},
-	})
-	regOn := experiments.NewRegistry([]experiments.Experiment{
-		{Name: experiments.Triggers, Layers: experiments.LayerServer, Default: true},
-	})
+	regOff, err := experiments.NewRegistry([]experiments.Experiment{
+		{Name: experiments.Triggers, Layers: []experiments.Layer{experiments.LayerServer}, Default: false},
+	}, nil)
+	require.NoError(t, err)
+	regOn, err := experiments.NewRegistry([]experiments.Experiment{
+		{Name: experiments.Triggers, Layers: []experiments.Layer{experiments.LayerServer}, Default: true},
+	}, nil)
+	require.NoError(t, err)
 	srv.setExperimentRegistry(regOff)
 	assert.False(t, deps.ExperimentEnabled(experiments.Triggers), "ExperimentEnabled must reflect disabled registry")
 	srv.setExperimentRegistry(regOn)
