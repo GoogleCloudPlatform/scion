@@ -109,6 +109,30 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.workspace_migration experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.workspace_migration and drives POST with project.update authorization",
 		Pin:    "TestProjectWorkspaceMigration_BatchReincarnate",
 	},
+	{OperationID: "agent.mcpauth.create", Method: "POST", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts"}: {
+		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission and bearer/agent refusal",
+		Pin:    "TestMCPAuth_EndToEndAndAuthz",
+	},
+	{OperationID: "agent.mcpauth.read", Method: "GET", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts"}: {
+		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission and owner isolation",
+		Pin:    "TestMCPAuth_ListAttemptsReloadRecoveryAndIsolation",
+	},
+	{OperationID: "agent.mcpauth.read", Method: "GET", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}"}: {
+		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission and bearer/agent refusal",
+		Pin:    "TestMCPAuth_EndToEndAndAuthz",
+	},
+	{OperationID: "agent.mcpauth.authorizationlink", Method: "POST", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}/authorization-link"}: {
+		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission and bearer/agent refusal",
+		Pin:    "TestMCPAuth_EndToEndAndAuthz",
+	},
+	{OperationID: "agent.mcpauth.check", Method: "POST", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}/check"}: {
+		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission and bearer/agent refusal",
+		Pin:    "TestMCPAuth_EndToEndAndAuthz",
+	},
+	{OperationID: "agent.mcpauth.cancel", Method: "POST", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}/cancel"}: {
+		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission and bearer/agent refusal",
+		Pin:    "TestMCPAuth_EndToEndAndAuthz",
+	},
 	{OperationID: "hub.githubapp.update", Method: "DELETE", Pattern: "/api/v1/github-app/repo-routing/{owner}/{repo}"}: {
 		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET, PUT and DELETE with hub- and project-boundary tokens carrying and lacking hub_github_app:read and hub_github_app:update",
 		Pin:    "TestGitHubAppRepoRouting_ScopedTokens",
