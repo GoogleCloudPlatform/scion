@@ -101,6 +101,9 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 		if maxBytes := shipper.SnapshotMaxBytesFromContext(ctx); maxBytes > 0 {
 			args = append(args, "--max-bytes", strconv.FormatInt(maxBytes, 10))
 		}
+		if allowedTables := shipper.SnapshotAllowedTablesFromContext(ctx); len(allowedTables) > 0 {
+			args = append(args, "--allow-tables", strings.Join(allowedTables, ","))
+		}
 		vacCtx, cancel := context.WithTimeout(ctx, vacuumTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(vacCtx, selfExe, args...)
@@ -128,6 +131,9 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 			}
 			if isSIGXFSZ(err) || strings.Contains(stderr.String(), shipper.ErrSnapshotCapExceeded.Error()) {
 				return shipper.ErrSnapshotCapExceeded
+			}
+			if strings.Contains(stderr.String(), shipper.ErrSnapshotNoAllowlistedTables.Error()) {
+				return shipper.ErrSnapshotNoAllowlistedTables
 			}
 			msg := strings.TrimSpace(stderr.String())
 			if msg != "" {

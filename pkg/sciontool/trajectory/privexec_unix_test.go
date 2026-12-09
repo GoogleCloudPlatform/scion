@@ -60,6 +60,7 @@ func TestMain(m *testing.M) {
 		}
 		var src, dst string
 		var maxBytes int64
+		var allowTables []string
 		for i := 3; i < len(os.Args)-1; i++ {
 			switch os.Args[i] {
 			case "--src":
@@ -70,6 +71,11 @@ func TestMain(m *testing.M) {
 				i++
 			case "--max-bytes":
 				maxBytes, _ = strconv.ParseInt(os.Args[i+1], 10, 64)
+				i++
+			case "--allow-tables":
+				if os.Args[i+1] != "" {
+					allowTables = append(allowTables, strings.Split(os.Args[i+1], ",")...)
+				}
 				i++
 			}
 		}
@@ -105,7 +111,11 @@ func TestMain(m *testing.M) {
 			_ = os.WriteFile(dst+".pid", []byte(strconv.Itoa(gc.Process.Pid)), 0o600)
 			os.Exit(0)
 		}
-		if err := shipper.VacuumSQLiteSnapshotInCurrentProcess(context.Background(), src, dst); err != nil {
+		vacCtx := context.Background()
+		if len(allowTables) > 0 {
+			vacCtx = shipper.WithSnapshotAllowedTables(vacCtx, allowTables)
+		}
+		if err := shipper.VacuumSQLiteSnapshotInCurrentProcess(vacCtx, src, dst); err != nil {
 			hitFsize := false
 			if sigCh != nil {
 				select {
@@ -497,6 +507,43 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 	_ = prod(setsidCtx, filepath.Join(home, "conv-setsid-stderr.db"), setsidDst)
 	elapsed := time.Since(start)
 	assert.Less(t, elapsed, 3*time.Second, "vacuum producer must not block past WaitDelay on setsid grandchild holding fd 2 (took %s)", elapsed)
+
+	// 9. Dropped-privilege allowlist-copy: copies only allowlisted tables,
+	//    strips credential rows (0 raw canary bytes), and propagates
+	//    ErrSnapshotNoAllowlistedTables when zero allowlisted tables exist.
+	const privCanary = "CANARY_ROOT_DROP_CRED_998877"
+	ocDBPath := filepath.Join(home, "opencode-drop.db")
+	ocDB, err := sql.Open("sqlite", ocDBPath)
+	require.NoError(t, err)
+	_, err = ocDB.Exec(`
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT);
+		CREATE TABLE credential (provider TEXT PRIMARY KEY, token TEXT);
+		INSERT INTO session_v2 VALUES ('s1', 'dropped-ok');
+		INSERT INTO credential VALUES ('anthropic', '` + privCanary + `');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, ocDB.Close())
+	require.NoError(t, os.Chown(ocDBPath, nobodyUID, nobodyGID))
+
+	allowDst := filepath.Join(shipper.TmpDir(home), "allowlist-out.db")
+	allowCtx := shipper.WithSnapshotAllowedTables(context.Background(), []string{"project", "session_v2", "session_message", "session_part"})
+	require.NoError(t, prod(allowCtx, ocDBPath, allowDst))
+	allowRaw, err := os.ReadFile(allowDst)
+	require.NoError(t, err)
+	assert.False(t, bytes.Contains(allowRaw, []byte(privCanary)), "credential canary leaked in dropped-privilege allowlist_copy")
+	_ = os.Remove(allowDst)
+
+	noMatchDBPath := filepath.Join(home, "opencode-nomatch.db")
+	noMatchDB, err := sql.Open("sqlite", noMatchDBPath)
+	require.NoError(t, err)
+	_, err = noMatchDB.Exec(`CREATE TABLE credential (provider TEXT PRIMARY KEY, token TEXT); INSERT INTO credential VALUES ('anthropic', 'secret');`)
+	require.NoError(t, err)
+	require.NoError(t, noMatchDB.Close())
+	require.NoError(t, os.Chown(noMatchDBPath, nobodyUID, nobodyGID))
+
+	noMatchDst := filepath.Join(shipper.TmpDir(home), "nomatch-out.db")
+	err = prod(allowCtx, noMatchDBPath, noMatchDst)
+	assert.ErrorIs(t, err, shipper.ErrSnapshotNoAllowlistedTables)
 }
 
 // TestRealSciontoolBinary_InternalSubcommands_RootCredentialDrop pins Pass 5 O4:
@@ -613,6 +660,42 @@ func TestRealSciontoolBinary_InternalSubcommands_RootCredentialDrop(t *testing.T
 	out, err = droppedCmd("internal", "exec-export", "--", "./relative-exe").CombinedOutput()
 	require.Error(t, err)
 	assert.Contains(t, string(out), "absolute executable path")
+
+	// 6. Dropped vacuum-sqlite with --allow-tables filters excluded tables,
+	//    enforces RLIMIT_FSIZE, and returns ErrSnapshotNoAllowlistedTables on zero match.
+	const realBinCanary = "CANARY_REAL_BIN_CRED_554433"
+	ocRealDBPath := filepath.Join(workDir, "opencode-real.db")
+	ocRealDB, err := sql.Open("sqlite", ocRealDBPath)
+	require.NoError(t, err)
+	_, err = ocRealDB.Exec(`
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, body TEXT);
+		CREATE TABLE credential (provider TEXT PRIMARY KEY, token TEXT);
+		INSERT INTO credential VALUES ('anthropic', '` + realBinCanary + `');
+	`)
+	require.NoError(t, err)
+	for i := 0; i < 150; i++ {
+		_, err = ocRealDB.Exec(`INSERT INTO session_v2 VALUES (?, ?);`, fmt.Sprintf("s-%d", i), strings.Repeat("allowlist-payload-", 20))
+		require.NoError(t, err)
+	}
+	require.NoError(t, ocRealDB.Close())
+	require.NoError(t, os.Chown(ocRealDBPath, nobodyUID, nobodyGID))
+
+	dstAllow := filepath.Join(workDir, "allow-ok.db")
+	out, err = droppedCmd("internal", "vacuum-sqlite", "--src", ocRealDBPath, "--dst", dstAllow, "--allow-tables", "project,session_v2,session_message,session_part").CombinedOutput()
+	require.NoError(t, err, "vacuum-sqlite --allow-tables failed: %s", string(out))
+	allowBytes, err := os.ReadFile(dstAllow)
+	require.NoError(t, err)
+	assert.False(t, bytes.Contains(allowBytes, []byte(realBinCanary)), "credential canary leaked in real binary --allow-tables output")
+
+	dstAllowCap := filepath.Join(workDir, "allow-cap.db")
+	out, err = droppedCmd("internal", "vacuum-sqlite", "--src", ocRealDBPath, "--dst", dstAllowCap, "--allow-tables", "session_v2", "--max-bytes", "4096").CombinedOutput()
+	require.Error(t, err)
+	assert.True(t, isSIGXFSZ(err) || strings.Contains(string(out), shipper.ErrSnapshotCapExceeded.Error()),
+		"expected SIGXFSZ or ErrSnapshotCapExceeded from vacuum-sqlite --allow-tables --max-bytes, got err=%v out=%s", err, string(out))
+
+	out, err = droppedCmd("internal", "vacuum-sqlite", "--src", ocRealDBPath, "--dst", filepath.Join(workDir, "allow-nomatch.db"), "--allow-tables", "project").CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), shipper.ErrSnapshotNoAllowlistedTables.Error())
 }
 
 func TestCappedBuffer_BoundsMemory(t *testing.T) {
