@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -366,6 +367,9 @@ func (s *Server) execDispatchStart(ctx context.Context, d store.BrokerDispatch) 
 		return "", err
 	}
 	defer s.beginLifecycleOp(agent.ID)()
+	if err := s.refuseDispatchForInadmissibleGCPSA(ctx, agent, "start", d.ID); err != nil {
+		return "", err
+	}
 	if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
 		return "", err
 	}
@@ -569,6 +573,9 @@ func (s *Server) execDispatchRestart(ctx context.Context, d store.BrokerDispatch
 		return "", err
 	}
 	defer s.beginLifecycleOp(agent.ID)()
+	if err := s.refuseDispatchForInadmissibleGCPSA(ctx, agent, "restart", d.ID); err != nil {
+		return "", err
+	}
 	if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
 		return "", err
 	}
@@ -596,6 +603,36 @@ func (s *Server) execDispatchRestart(ctx context.Context, d store.BrokerDispatch
 		return "", fmt.Errorf("dispatch restart: %w", err)
 	}
 	return s.lifecycleDispatchResult(ctx, agent.ID, warns, nil, agent.ContainerStatus), nil
+}
+
+// refuseDispatchForInadmissibleGCPSA applies the GCP service account
+// admissibility rule before a reconciled start or restart is dispatched to a
+// broker (ptone/scion#3177). On refusal it logs the refusal, moves the agent
+// to PhaseError with the actionable reason, and returns the refusal error so
+// the dispatch row fails without starting the agent.
+func (s *Server) refuseDispatchForInadmissibleGCPSA(ctx context.Context, agent *store.Agent, action, dispatchID string) error {
+	err := s.checkAgentGCPIdentityStartAdmissible(ctx, agent, action)
+	if err == nil {
+		return nil
+	}
+	var refusal *gcp.GCPIdentityStartRefusalError
+	if !errors.As(err, &refusal) {
+		s.agentLifecycleLog.Error("reconcile: GCP identity admissibility check failed",
+			"id", dispatchID, "agent_id", agent.ID, "action", action, "error", err)
+		return fmt.Errorf("gcp identity admissibility check: %w", err)
+	}
+	s.agentLifecycleLog.Warn("reconcile: dispatch refused, GCP identity assignment is not admissible; not dispatched",
+		"id", dispatchID, "agent_id", agent.ID, "action", action, "sa_id", refusal.ServiceAccountID, "reason", refusal.Reason)
+	if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:   string(state.PhaseError),
+		Message: refusal.Message,
+	}); uerr != nil {
+		s.agentLifecycleLog.Warn("reconcile: failed to record GCP identity refusal on agent",
+			"id", dispatchID, "agent_id", agent.ID, "error", uerr)
+	} else {
+		s.publishAgentStatusFresh(ctx, agent)
+	}
+	return refusal
 }
 
 func (s *Server) execDispatchDelete(ctx context.Context, d store.BrokerDispatch) (string, error) {

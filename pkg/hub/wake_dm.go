@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -223,6 +224,41 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 				Code:       ErrCodeInternalError,
 				Message:    "Failed to wake agent: " + err.Error(),
 				HTTPStatus: http.StatusInternalServerError,
+			}
+		}
+		// GCP service account admissibility pre-check (ptone/scion#3177):
+		// refuse waking an agent whose assigned service account would be
+		// refused at token mint, log the refusal, and record the error phase
+		// and reason on the agent row so non-interactive callers (auto-wake,
+		// scheduled messages) leave a clear reason.
+		if err := s.checkAgentGCPIdentityStartAdmissible(ctx, agent, "resume"); err != nil {
+			var refusal *gcp.GCPIdentityStartRefusalError
+			if !errors.As(err, &refusal) {
+				s.messageLog.Error("wake: GCP identity admissibility check failed",
+					"agent_id", agent.ID, "error", err)
+				return nil, &AgentDMError{
+					Code:       ErrCodeInternalError,
+					Message:    "Failed to wake agent: " + err.Error(),
+					HTTPStatus: http.StatusInternalServerError,
+				}
+			}
+			s.messageLog.Warn("wake: refused, GCP identity assignment is not admissible",
+				"agent_id", agent.ID, "sa_id", refusal.ServiceAccountID, "reason", refusal.Reason)
+			if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+				Phase:   string(state.PhaseError),
+				Message: refusal.Message,
+			}); uerr != nil {
+				s.messageLog.Warn("wake: failed to record GCP identity refusal on agent",
+					"agent_id", agent.ID, "error", uerr)
+			} else {
+				agent.Phase = string(state.PhaseError)
+				agent.Message = refusal.Message
+				s.publishAgentStatusFresh(ctx, agent)
+			}
+			return nil, &AgentDMError{
+				Code:       refusal.Code,
+				Message:    refusal.Message,
+				HTTPStatus: refusal.HTTPStatus,
 			}
 		}
 

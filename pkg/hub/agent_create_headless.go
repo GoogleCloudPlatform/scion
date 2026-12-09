@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -828,6 +829,17 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	// Raw-token budget & unmeasured-harness admission gate (Tokenomics P3.2 B1)
 	// before committing the agent row or dispatching to the broker.
 	if err := s.checkTokenBudgetAdmission(ctx, agent, project); err != nil {
+		return nil, fmt.Errorf("%s of agent %q: %w", headlessDispatchKindLabel(hc.Authority.Recorded.DefinitionKind), slug, err)
+	}
+	// GCP service account admissibility gate (ptone/scion#3177): confirm any
+	// resolved assign-mode GCP identity passes the token-mint admissibility
+	// rule before committing the agent row or dispatching to the broker.
+	if err := s.checkAgentGCPIdentityStartAdmissible(ctx, agent, "start"); err != nil {
+		var refusal *gcp.GCPIdentityStartRefusalError
+		if errors.As(err, &refusal) {
+			slog.Warn("headless dispatch refused: GCP identity assignment is not admissible",
+				"project_id", project.ID, "agent", slug, "sa_id", refusal.ServiceAccountID, "reason", refusal.Reason)
+		}
 		return nil, fmt.Errorf("%s of agent %q: %w", headlessDispatchKindLabel(hc.Authority.Recorded.DefinitionKind), slug, err)
 	}
 

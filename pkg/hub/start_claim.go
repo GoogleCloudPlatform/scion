@@ -489,6 +489,17 @@ type startedState struct {
 	EndOp func()
 }
 
+func startClaimAction(kind store.StartClaimKind) string {
+	switch kind {
+	case store.StartClaimRestart:
+		return "restart"
+	case store.StartClaimWake:
+		return "resume"
+	default:
+		return "start"
+	}
+}
+
 // startAgentCore dispatches a start of agent under a start claim. It is the
 // single start path for start triggers, in this order: claim (or the
 // caller's existing claim), lease and self-fence; the lifecycle op that
@@ -538,6 +549,16 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			}
 			return err
 		}
+	}
+	// GCP service account admissibility pre-check (ptone/scion#3177): defense
+	// in depth for any start path entering startAgentCore without an earlier
+	// HTTP pre-check (e.g. command-run exec wake, or future bulk/system starts).
+	if err := s.checkAgentGCPIdentityStartAdmissible(ctx, agent, startClaimAction(opts.Kind)); err != nil {
+		opts.Dispatch.rollback(ctx)
+		if opts.Existing != nil {
+			opts.Existing.finish(startReleased)
+		}
+		return err
 	}
 	// Refuse to launch an agent whose create-time HomeFiles (e.g. a trigger's
 	// .scion/trigger-event.json) have not yet been delivered by its create
