@@ -149,6 +149,50 @@ func TestUpdate_FchownErrorFallsBackToUnlockedAndWarns(t *testing.T) {
 	if !strings.Contains(warn.joined(), problemCannotOpen) {
 		t.Fatalf("expected warning containing %q, got %q", problemCannotOpen, warn.joined())
 	}
+	if _, err := os.Lstat(LockPath(info)); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created lock file to be unlinked after fchown error, lstat err = %v", err)
+	}
+}
+
+func TestUpdate_FchownErrorUnlinkDoesNotFollowSwappedSymlink(t *testing.T) {
+	dir := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideTarget := filepath.Join(outsideDir, "keep")
+	if err := os.WriteFile(outsideTarget, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := filepath.Join(dir, "agent-info.json")
+	lockPath := LockPath(info)
+	withLockChownSeams(t,
+		func() int { return 0 },
+		func(fd, uid, gid int) error {
+			// Simulate the workload swapping the lock leaf to a symlink to an
+			// outside file between O_CREAT|O_EXCL and the error-path Unlinkat.
+			if err := os.Remove(lockPath); err != nil {
+				t.Errorf("remove lockPath inside fchown seam: %v", err)
+			}
+			if err := os.Symlink(outsideTarget, lockPath); err != nil {
+				t.Errorf("symlink lockPath inside fchown seam: %v", err)
+			}
+			return unix.EPERM
+		},
+	)
+	var warn logSink
+	if err := Update(info, Options{NoFollowParent: true, OwnerUID: 1000, OwnerGID: 1001, Warnf: warn.logf}, func() error {
+		return nil
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if _, err := os.Lstat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected swapped symlink leaf to be unlinked, lstat err = %v", err)
+	}
+	got, err := os.ReadFile(outsideTarget)
+	if err != nil {
+		t.Fatalf("outside target must not be removed when leaf is swapped to symlink: %v", err)
+	}
+	if string(got) != "keep" {
+		t.Fatalf("outside target content = %q, want %q", got, "keep")
+	}
 }
 
 func TestUpdate_SymlinkAndHardlinkNeverFchowned(t *testing.T) {
@@ -320,6 +364,102 @@ func TestUpdate_RealRootChownsLockFileToTargetOwner(t *testing.T) {
 		st := fi.Sys().(*syscall.Stat_t)
 		if st.Uid != 0 || st.Gid != 0 {
 			t.Fatalf("hardlinked target owner changed to %d:%d, want 0:0", st.Uid, st.Gid)
+		}
+	})
+
+	t.Run("fchown failure on newly created lock file unlinks it", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chown(dir, wantUID, wantGID); err != nil {
+			t.Fatalf("chown temp dir: %v", err)
+		}
+		info := filepath.Join(dir, "agent-info.json")
+		withLockChownSeams(t, nil, func(fd, uid, gid int) error {
+			return unix.EPERM
+		})
+		var warn logSink
+		if err := Update(info, Options{NoFollowParent: true, OwnerUID: wantUID, OwnerGID: wantGID, Warnf: warn.logf}, func() error {
+			return nil
+		}); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if _, err := os.Lstat(LockPath(info)); !os.IsNotExist(err) {
+			t.Fatalf("expected newly created root-owned lock file to be unlinked on fchown error, lstat err = %v", err)
+		}
+	})
+
+	t.Run("fchown failure on pre-existing root-owned lock file does not unlink it", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chown(dir, wantUID, wantGID); err != nil {
+			t.Fatalf("chown temp dir: %v", err)
+		}
+		info := filepath.Join(dir, "agent-info.json")
+		lockPath := LockPath(info)
+		if err := os.WriteFile(lockPath, nil, 0o644); err != nil {
+			t.Fatalf("seed root-owned lock file: %v", err)
+		}
+		origFI, err := os.Lstat(lockPath)
+		if err != nil {
+			t.Fatalf("Lstat seeded lock file: %v", err)
+		}
+		origIno := origFI.Sys().(*syscall.Stat_t).Ino
+		withLockChownSeams(t, nil, func(fd, uid, gid int) error {
+			return unix.EPERM
+		})
+		var warn logSink
+		if err := Update(info, Options{NoFollowParent: true, OwnerUID: wantUID, OwnerGID: wantGID, Warnf: warn.logf}, func() error {
+			return nil
+		}); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		afterFI, err := os.Lstat(lockPath)
+		if err != nil {
+			t.Fatalf("pre-existing lock file must not be unlinked on fchown error: %v", err)
+		}
+		if gotIno := afterFI.Sys().(*syscall.Stat_t).Ino; gotIno != origIno {
+			t.Fatalf("pre-existing lock file inode changed from %d to %d", origIno, gotIno)
+		}
+	})
+
+	t.Run("fchown failure with leaf swapped to symlink does not remove outside target", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chown(dir, wantUID, wantGID); err != nil {
+			t.Fatalf("chown temp dir: %v", err)
+		}
+		outsideTarget := filepath.Join(t.TempDir(), "privileged-target")
+		if err := os.WriteFile(outsideTarget, []byte("secret"), 0o600); err != nil {
+			t.Fatalf("write outside target: %v", err)
+		}
+		info := filepath.Join(dir, "agent-info.json")
+		lockPath := LockPath(info)
+		withLockChownSeams(t, nil, func(fd, uid, gid int) error {
+			if err := os.Remove(lockPath); err != nil {
+				t.Errorf("remove lockPath inside fchown seam: %v", err)
+			}
+			if err := os.Symlink(outsideTarget, lockPath); err != nil {
+				t.Errorf("symlink lockPath inside fchown seam: %v", err)
+			}
+			return unix.EPERM
+		})
+		var warn logSink
+		if err := Update(info, Options{NoFollowParent: true, OwnerUID: wantUID, OwnerGID: wantGID, Warnf: warn.logf}, func() error {
+			return nil
+		}); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if _, err := os.Lstat(lockPath); !os.IsNotExist(err) {
+			t.Fatalf("expected swapped symlink leaf to be unlinked, lstat err = %v", err)
+		}
+		fi, err := os.Lstat(outsideTarget)
+		if err != nil {
+			t.Fatalf("outside target must not be removed: %v", err)
+		}
+		st := fi.Sys().(*syscall.Stat_t)
+		if st.Uid != 0 || st.Gid != 0 || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("outside target metadata changed: owner=%d:%d mode=%04o, want 0:0 0600", st.Uid, st.Gid, fi.Mode().Perm())
+		}
+		got, err := os.ReadFile(outsideTarget)
+		if err != nil || string(got) != "secret" {
+			t.Fatalf("outside target content = %q (err=%v), want %q", got, err, "secret")
 		}
 	})
 }

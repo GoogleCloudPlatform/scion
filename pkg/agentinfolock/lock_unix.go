@@ -166,6 +166,9 @@ func openLockFile(lockPath string, opts Options) (*os.File, error) {
 	if opts.OwnerUID > 0 && lockGeteuid() == 0 && (created || st.Uid == 0) {
 		if cerr := lockFchown(fd, opts.OwnerUID, opts.OwnerGID); cerr != nil {
 			_ = f.Close()
+			if created {
+				_ = unix.Unlinkat(dirFd, leaf, 0)
+			}
 			return nil, cerr
 		}
 	}
