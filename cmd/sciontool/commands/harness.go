@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 )
 
 var (
@@ -317,28 +318,65 @@ func resolveManifestHomePaths(m *containerProvisionManifest, home string) {
 	}
 }
 
-// validateManifestPaths refuses to run if any path in the manifest escapes the
-// allowed roots (the harness bundle dir or the agent home). Path traversal in
-// a manifest could let a malicious harness-config write outside its sandbox.
+// validateManifestPaths verifies that staged manifest paths stay within the
+// allowed roots (the harness bundle dir, the agent home, or configured extra
+// roots), that AgentHome and AgentWorkspace are well-formed absolute paths
+// without ".." components when set, and that provisioner.command[0] has no
+// ".." path component.
 func validateManifestPaths(m *containerProvisionManifest, bundleRoot, home string, extraRoots ...string) error {
 	allowed := append([]string{bundleRoot, home}, extraRoots...)
 	check := func(label, path string) error {
 		if path == "" {
 			return nil
 		}
-		clean := filepath.Clean(path)
+		if err := pathcanon.ValidInputPath(path); err != nil {
+			return fmt.Errorf("%s path %q is invalid: %w", label, path, err)
+		}
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("%s path %q must be absolute (escapes allowed roots %v)", label, path, allowed)
+		}
+		var lastErr error
 		for _, root := range allowed {
-			if root == "" {
+			if root == "" || !filepath.IsAbs(root) {
 				continue
 			}
-			rel, err := filepath.Rel(root, clean)
-			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			ok, err := pathcanon.Within(root, path)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if ok {
 				return nil
 			}
 		}
-		return fmt.Errorf("%s path %q escapes allowed roots %v", label, clean, allowed)
+		if lastErr != nil {
+			return fmt.Errorf("%s path %q escapes allowed roots %v: %w", label, filepath.Clean(path), allowed, lastErr)
+		}
+		return fmt.Errorf("%s path %q escapes allowed roots %v", label, filepath.Clean(path), allowed)
 	}
 
+	checkHygiene := func(label, path string) error {
+		if path == "" {
+			return nil
+		}
+		if err := pathcanon.ValidInputPath(path); err != nil {
+			return fmt.Errorf("%s path %q is invalid: %w", label, path, err)
+		}
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("%s path %q must be absolute", label, path)
+		}
+		if hasDotDotComponent(path) {
+			return fmt.Errorf("%s path %q contains '..' path component", label, path)
+		}
+		return nil
+	}
+
+	if err := checkHygiene("agent_home", m.AgentHome); err != nil {
+		return err
+	}
+	if err := checkHygiene("agent_workspace", m.AgentWorkspace); err != nil {
+		return err
+	}
 	if err := check("harness_bundle_dir", m.HarnessBundleDir); err != nil {
 		return err
 	}
@@ -358,14 +396,27 @@ func validateManifestPaths(m *containerProvisionManifest, bundleRoot, home strin
 	}
 
 	// Provisioner command path must be absolute or resolve via PATH; we leave
-	// PATH lookups to exec.Command. We still reject obvious traversal.
+	// PATH lookups to exec.Command. Reject ".." path components while allowing
+	// ordinary names that contain ".." (such as "foo..bar").
 	prov := m.HarnessConfig.Provisioner
 	if prov != nil && len(prov.Command) > 0 {
-		if strings.Contains(prov.Command[0], "..") {
-			return fmt.Errorf("provisioner.command[0] %q contains traversal", prov.Command[0])
+		if hasDotDotComponent(prov.Command[0]) {
+			return fmt.Errorf("provisioner.command[0] %q contains '..' path component", prov.Command[0])
 		}
 	}
 	return nil
+}
+
+// hasDotDotComponent reports whether p contains a ".." path component.
+func hasDotDotComponent(p string) bool {
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool {
+		return r == '/' || r == filepath.Separator
+	}) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // minimalEnv builds a controlled environment for the script. We keep $HOME,
