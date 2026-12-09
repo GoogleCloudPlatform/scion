@@ -86,6 +86,9 @@ export class ScionJiraSourceCard extends LitElement {
   @property({ type: Array })
   triggers: TriggerDefinition[] = [];
 
+  @property({ type: Boolean })
+  canCreateTrigger = false;
+
   @property({ attribute: false })
   onNavigateToCreate?: (opts: { sourceKind: string; presetId?: string }) => void;
 
@@ -588,21 +591,43 @@ export class ScionJiraSourceCard extends LitElement {
                               >`
                             : nothing}
                         </div>
-                        <sl-button
-                          size="small"
-                          variant="default"
-                          data-action="create-jira-preset"
-                          data-preset-id=${preset.id}
-                          @click=${() => {
-                            this.onNavigateToCreate?.({
-                              sourceKind: JIRA_SOURCE_KIND,
-                              presetId: preset.id,
-                            });
-                          }}
-                        >
-                          <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                          Create trigger
-                        </sl-button>
+                        ${this.canCreateTrigger
+                          ? html`
+                              <sl-button
+                                size="small"
+                                variant="default"
+                                data-action="create-jira-preset"
+                                data-preset-id=${preset.id}
+                                @click=${() => {
+                                  if (!this.canCreateTrigger) return;
+                                  this.onNavigateToCreate?.({
+                                    sourceKind: JIRA_SOURCE_KIND,
+                                    presetId: preset.id,
+                                  });
+                                }}
+                              >
+                                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                                Create trigger
+                              </sl-button>
+                            `
+                          : html`
+                              <sl-tooltip
+                                content="Read-only: you do not have permission to create triggers"
+                              >
+                                <span style="display: inline-flex">
+                                  <sl-button
+                                    size="small"
+                                    variant="default"
+                                    data-action="create-jira-preset"
+                                    data-preset-id=${preset.id}
+                                    disabled
+                                  >
+                                    <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                                    Create trigger
+                                  </sl-button>
+                                </span>
+                              </sl-tooltip>
+                            `}
                       </div>
                     `
                   )}

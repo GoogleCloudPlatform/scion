@@ -182,6 +182,7 @@ describe('ScionJiraSourceCard', () => {
     const onNavigate = vi.fn();
     el = document.createElement('scion-jira-source-card') as ScionJiraSourceCard;
     el.projectId = 'proj-1';
+    el.canCreateTrigger = true;
     el.onNavigateToCreate = onNavigate;
     document.body.appendChild(el);
 
@@ -413,5 +414,136 @@ describe('ScionJiraSourceCard', () => {
     ) as HTMLInputElement;
     expect(toggle2.hasAttribute('disabled')).toBe(false);
     expect(toggle2.hasAttribute('checked')).toBe(false);
+  });
+
+  it('disables preset Create trigger buttons with a read-only tooltip for viewers who cannot create triggers', async () => {
+    enableAllFlags();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+      const p =
+        typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
+      if (p === '/api/v1/projects/proj-1/jira') {
+        return jsonResponse(makeReadyJiraInfo({ can_bind: false, can_assign: false }));
+      }
+      if (p === '/api/v1/projects/proj-1/trigger-sources/jira') {
+        return jsonResponse({ triggers_enabled: true, linked: true, warnings: [] });
+      }
+      if (p === '/api/v1/projects/proj-1/trigger-events?source=jira&limit=1') {
+        return jsonResponse({ events: [], totalCount: 0 });
+      }
+      if (p === '/api/v1/trigger-presets?source=jira') {
+        return jsonResponse([
+          {
+            id: 'jira.asa_mentioned',
+            source: 'jira',
+            version: 1,
+            title: 'ASA Mentioned',
+            description: 'Fire when the service account is mentioned in a comment',
+            fields: [],
+            action_kinds: ['dispatch_agent', 'message'],
+          },
+          {
+            id: 'jira.status_transition',
+            source: 'jira',
+            version: 1,
+            title: 'Status Transition',
+            description: 'Fire when an issue moves to a target status',
+            fields: [],
+            action_kinds: ['dispatch_agent', 'message'],
+          },
+        ]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const onNavigate = vi.fn();
+    el = document.createElement('scion-jira-source-card') as ScionJiraSourceCard;
+    el.projectId = 'proj-1';
+    el.canCreateTrigger = false;
+    el.onNavigateToCreate = onNavigate;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(
+        el!.shadowRoot?.querySelector('[data-testid="jira-source-card-presets"]')
+      ).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const buttons = Array.from(
+      el.shadowRoot?.querySelectorAll('sl-button[data-action="create-jira-preset"]') ?? []
+    ) as HTMLElement[];
+    expect(buttons).toHaveLength(2);
+
+    for (const btn of buttons) {
+      expect(btn.hasAttribute('disabled')).toBe(true);
+      const tooltip = btn.closest('sl-tooltip');
+      expect(tooltip).not.toBeNull();
+      expect(tooltip?.getAttribute('content')).toContain('permission to create triggers');
+      btn.click();
+    }
+
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps preset Create trigger buttons enabled when canCreateTrigger is true even if can_bind is false (project member)', async () => {
+    enableAllFlags();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+      const p =
+        typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
+      if (p === '/api/v1/projects/proj-1/jira') {
+        return jsonResponse(makeReadyJiraInfo({ can_bind: false, can_assign: false }));
+      }
+      if (p === '/api/v1/projects/proj-1/trigger-sources/jira') {
+        return jsonResponse({ triggers_enabled: true, linked: true, warnings: [] });
+      }
+      if (p === '/api/v1/projects/proj-1/trigger-events?source=jira&limit=1') {
+        return jsonResponse({ events: [], totalCount: 0 });
+      }
+      if (p === '/api/v1/trigger-presets?source=jira') {
+        return jsonResponse([
+          {
+            id: 'jira.asa_mentioned',
+            source: 'jira',
+            version: 1,
+            title: 'ASA Mentioned',
+            description: 'Fire when the service account is mentioned in a comment',
+            fields: [],
+            action_kinds: ['dispatch_agent', 'message'],
+          },
+        ]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const onNavigate = vi.fn();
+    el = document.createElement('scion-jira-source-card') as ScionJiraSourceCard;
+    el.projectId = 'proj-1';
+    el.canCreateTrigger = true;
+    el.onNavigateToCreate = onNavigate;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(
+        el!.shadowRoot?.querySelector('[data-testid="jira-source-card-presets"]')
+      ).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    // Toggle stays disabled because can_bind is false (project-member cannot update project Jira settings)
+    const toggle = el.shadowRoot?.querySelector(
+      '[data-testid="jira-triggers-toggle"]'
+    ) as HTMLInputElement;
+    expect(toggle.hasAttribute('disabled')).toBe(true);
+
+    // Preset Create trigger button stays enabled because canCreateTrigger is true
+    const btn = el.shadowRoot?.querySelector(
+      'sl-button[data-action="create-jira-preset"]'
+    ) as HTMLElement;
+    expect(btn.hasAttribute('disabled')).toBe(false);
+    btn.click();
+    expect(onNavigate).toHaveBeenCalledWith({
+      sourceKind: 'jira',
+      presetId: 'jira.asa_mentioned',
+    });
   });
 });

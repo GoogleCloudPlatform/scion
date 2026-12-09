@@ -131,6 +131,7 @@ export interface SourceKindRegistration {
 export interface SourceCardContext {
   projectId: string;
   triggers?: readonly TriggerDefinition[];
+  canCreateTrigger?: boolean;
   onNavigateToCreate?: (opts: { sourceKind: string; presetId?: string }) => void;
 }
 

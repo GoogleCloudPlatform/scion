@@ -93,6 +93,7 @@ export class ScionPageProjectTriggers extends LitElement {
   @state() private agents: ProjectAgentOption[] = [];
   @state() private endpoints: WebhookEndpoint[] = [];
   @state() private triggers: TriggerDefinition[] = [];
+  @state() private canCreateTriggers = false;
 
   private boundOnFeatureFlagsChanged = (): void => {
     const next = triggersEnabled();
@@ -330,6 +331,7 @@ export class ScionPageProjectTriggers extends LitElement {
 
     this.loading = true;
     this.error = null;
+    this.canCreateTriggers = false;
     try {
       const projRes = await apiFetch(`/api/v1/projects/${encodeURIComponent(this.projectId)}`);
       if (!projRes.ok) {
@@ -379,6 +381,7 @@ export class ScionPageProjectTriggers extends LitElement {
   }
 
   private handleNavigateToCreate(opts: { sourceKind: string; presetId?: string }): void {
+    if (!this.canCreateTriggers) return;
     const redirectUrl = getCreateRedirectUrl(opts.sourceKind, this.projectId, opts.presetId);
     if (redirectUrl) {
       replaceUrl(`/projects/${encodeURIComponent(this.projectId)}/triggers?tab=rules`);
@@ -491,6 +494,7 @@ export class ScionPageProjectTriggers extends LitElement {
         content: renderSourceCard(sourceKind, entry, {
           projectId: this.projectId,
           triggers: this.triggers,
+          canCreateTrigger: this.canCreateTriggers,
           onNavigateToCreate: (opts) => this.handleNavigateToCreate(opts),
         }),
       }))
@@ -585,8 +589,13 @@ export class ScionPageProjectTriggers extends LitElement {
               .agents=${this.agents}
               .pendingCreateSource=${this.pendingCreateSource}
               .pendingCreatePreset=${this.pendingCreatePreset}
-              @triggers-loaded=${(e: CustomEvent<{ triggers: TriggerDefinition[] }>) => {
+              @triggers-loaded=${(
+                e: CustomEvent<{ triggers: TriggerDefinition[]; canCreate?: boolean }>
+              ) => {
                 this.triggers = e.detail.triggers;
+                if (typeof e.detail.canCreate === 'boolean') {
+                  this.canCreateTriggers = e.detail.canCreate;
+                }
               }}
             ></scion-trigger-list>
           </div>

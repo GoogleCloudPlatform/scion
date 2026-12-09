@@ -24,6 +24,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { paginateAll } from '../../client/paginate-all.js';
+import { can, type Capabilities } from '../../shared/types.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
@@ -100,6 +101,7 @@ export class ScionTriggerList extends LitElement {
   multiActionEnabled = true;
 
   @state() private triggers: TriggerDefinition[] = [];
+  @state() private canCreateTriggers = false;
   @state() private admittedDialects: readonly TriggerDialectCapability[] =
     FALLBACK_TRIGGER_DIALECTS;
   @state() private loading = true;
@@ -466,11 +468,17 @@ export class ScionTriggerList extends LitElement {
     this.loading = true;
     this.error = null;
     try {
+      let scopeCapabilities: Capabilities | undefined;
+      let capturedCapabilities = false;
       const items = await paginateAll<TriggerDefinition>({
         path: `/api/v1/projects/${encodeURIComponent(this.projectId)}/triggers`,
         pageSize: 100,
         parsePage: (raw) => {
           const data = raw as ListTriggersResponse;
+          if (!capturedCapabilities) {
+            capturedCapabilities = true;
+            scopeCapabilities = data._capabilities;
+          }
           const pageItems = Array.isArray(data.triggers) ? data.triggers : [];
           return data.nextCursor
             ? { items: pageItems, nextCursor: data.nextCursor }
@@ -478,15 +486,25 @@ export class ScionTriggerList extends LitElement {
         },
       });
       this.triggers = items;
+      const canCreate = scopeCapabilities ? can(scopeCapabilities, 'create') : true;
+      this.canCreateTriggers = canCreate;
       this.dispatchEvent(
-        new CustomEvent<{ triggers: TriggerDefinition[] }>('triggers-loaded', {
-          detail: { triggers: items },
+        new CustomEvent<{ triggers: TriggerDefinition[]; canCreate: boolean }>('triggers-loaded', {
+          detail: { triggers: items, canCreate },
           bubbles: true,
           composed: true,
         })
       );
     } catch (err) {
+      this.canCreateTriggers = false;
       this.error = err instanceof Error ? err.message : 'Failed to load triggers';
+      this.dispatchEvent(
+        new CustomEvent<{ triggers: TriggerDefinition[]; canCreate: boolean }>('triggers-loaded', {
+          detail: { triggers: this.triggers, canCreate: false },
+          bubbles: true,
+          composed: true,
+        })
+      );
     } finally {
       this.loading = false;
     }
@@ -1343,15 +1361,28 @@ export class ScionTriggerList extends LitElement {
 
     return html`
       <div class="toolbar">
-        <sl-button
-          variant="primary"
-          size="small"
-          data-create-trigger
-          @click=${() => this.openCreateDialog()}
-        >
-          <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-          Create Rule
-        </sl-button>
+        ${this.canCreateTriggers
+          ? html`
+              <sl-button
+                variant="primary"
+                size="small"
+                data-create-trigger
+                @click=${() => this.openCreateDialog()}
+              >
+                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                Create Rule
+              </sl-button>
+            `
+          : html`
+              <sl-tooltip content="Read-only: you do not have permission to create triggers">
+                <span style="display: inline-flex">
+                  <sl-button variant="primary" size="small" data-create-trigger disabled>
+                    <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                    Create Rule
+                  </sl-button>
+                </span>
+              </sl-tooltip>
+            `}
         <sl-button size="small" variant="default" @click=${() => this.loadTriggers()}>
           <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
           Refresh

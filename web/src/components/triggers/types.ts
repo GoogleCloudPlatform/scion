@@ -19,6 +19,8 @@
  * GAR extension points, and P9 action-array readiness).
  */
 
+import type { Capabilities } from '../../shared/types.js';
+
 export interface WebhookEndpointBoundAgent {
   id: string;
   name?: string;
@@ -228,6 +230,7 @@ export interface ListTriggersResponse {
   nextCursor?: string;
   totalCount: number;
   serverTime?: string;
+  _capabilities?: Capabilities;
 }
 
 export interface TriggerEventSummary {

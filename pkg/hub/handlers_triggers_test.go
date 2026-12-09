@@ -4822,3 +4822,31 @@ func TestTriggersRevision_AC3_ConflictDetailGatingPauseResumeDelete(t *testing.T
 		assert.False(t, hasCur, "lost read access on delete must omit currentRevision: %s", rec.Body.String())
 	})
 }
+
+func TestListTriggers_ScopeCapabilities(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+
+	// Project member holds trigger.list and trigger.create.
+	recMember := f.doTrigger(t, f.memberAuth, "", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, recMember.Code, recMember.Body.String())
+	var memberResp ListTriggersResponse
+	require.NoError(t, json.Unmarshal(recMember.Body.Bytes(), &memberResp))
+	require.NotNil(t, memberResp.Capabilities)
+	assert.Contains(t, memberResp.Capabilities.Actions, "list")
+	assert.Contains(t, memberResp.Capabilities.Actions, "create")
+
+	// Scoped UAT with trigger:list only (no trigger:create) omits "create".
+	projBoundary := TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.projectID}
+	listOnlyUAT := scheduleTestUAT(t, f.ownerAuth, projBoundary, "trigger:list")
+	recListOnly := f.doTrigger(t, listOnlyUAT, "", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, recListOnly.Code, recListOnly.Body.String())
+	var listOnlyResp ListTriggersResponse
+	require.NoError(t, json.Unmarshal(recListOnly.Body.Bytes(), &listOnlyResp))
+	require.NotNil(t, listOnlyResp.Capabilities)
+	assert.Contains(t, listOnlyResp.Capabilities.Actions, "list")
+	assert.NotContains(t, listOnlyResp.Capabilities.Actions, "create")
+
+	// Project viewer lacks trigger.list -> 403.
+	recViewer := f.doTrigger(t, f.viewerAuth, "", http.MethodGet, nil)
+	assert.Equal(t, http.StatusForbidden, recViewer.Code)
+}
