@@ -122,6 +122,33 @@ type scheduleRevision struct {
 	Ceiling     store.EffectCeiling
 }
 
+// doScheduleUserRequest makes a request with the given user identity
+// and calls handleSchedules directly (bypasses router auth middleware).
+func doScheduleUserRequest(t *testing.T, srv *Server, identity Identity, method, projectID, schedulePath string, body interface{}) *httptest.ResponseRecorder {
+	t.Helper()
+	var bodyBytes []byte
+	if body != nil {
+		var err error
+		bodyBytes, err = json.Marshal(body)
+		require.NoError(t, err)
+	}
+	urlPath := "/api/v1/projects/" + projectID + "/schedules"
+	if schedulePath != "" {
+		urlPath += "/" + schedulePath
+	}
+	req := httptest.NewRequest(method, urlPath, bytes.NewReader(bodyBytes))
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if identity != nil {
+		req = req.WithContext(contextWithIdentity(req.Context(), identity))
+	}
+
+	rec := httptest.NewRecorder()
+	srv.handleSchedules(rec, req, projectID, schedulePath)
+	return rec
+}
+
 // scheduleTestUAT returns a token identity of user on boundary whose
 // ceiling carries exactly scopes. A project boundary needs a project ID; a
 // hub boundary carries none.

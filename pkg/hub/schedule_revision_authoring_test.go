@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -33,27 +34,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A session-authored schedule records the principal ceiling together with
-// its attribution, on create and on a one-shot event.
-func TestScheduleAuthoringRecordsSessionCeiling(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("sched-ceiling-owner"))
-
-	id := createOwnerSchedule(t, srv, owner, projectID, "session-ceiling", "dispatch_agent")
-	rev := loadScheduleRevision(t, s, id)
-	assert.Equal(t, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, rev.Ceiling)
-	assert.Equal(t, store.InitiatorCredentialKindSession, rev.Attribution.InitiatorCredentialKind)
-	assert.Equal(t, owner.ID(), rev.Attribution.InitiatorPrincipalID)
-
-	evtReq := CreateScheduledEventRequest{EventType: "dispatch_agent", FireIn: "1h", AgentName: "one-shot"}
-	rec := doAuthoredEventRequest(t, srv, owner, projectID, evtReq)
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	var evt store.ScheduledEvent
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&evt))
-	stored, err := s.GetScheduledEvent(context.Background(), evt.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, stored.AuthorityCeiling)
-}
+// Tests in this file exercise hub-staying layer-C code:
+//   - (*Server).revisionAuthorityCeiling (pkg/hub/scheduled_authority.go)
+//   - (*AuthzService).SourceEffectCeiling for hub agent JWTs (EffectSourceHubAgentJWT)
+//   - (*Server).authorizeScheduledMessageAuthoring (pkg/hub/authorize_scheduled_message.go)
+//   - (*Server).executeSchedule (pkg/hub/server.go)
+// Schedule revision authoring handler tests live in
+// pkg/hub/scheduler/schedule_revision_authoring_test.go.
 
 // An agent-authored schedule records the agent's bounded write ceiling.
 func TestScheduleAuthoringRecordsAgentCeiling(t *testing.T) {
@@ -69,67 +56,6 @@ func TestScheduleAuthoringRecordsAgentCeiling(t *testing.T) {
 	assert.Equal(t, store.InitiatorCredentialKindAgent, rev.Attribution.InitiatorCredentialKind)
 }
 
-// A name-only edit changes neither the attribution, the ceiling nor the
-// revision, even when made by another principal.
-func TestSchedMetadataEditKeepsAuthority(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("sched-meta-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "meta-edit", "dispatch_agent")
-	before := loadScheduleRevision(t, s, id)
-
-	editor := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("sched-meta-editor"))
-	rec := doAuthoredScheduleRequest(t, srv, editor, projectID, id, http.MethodPatch, UpdateScheduleRequest{Name: "meta-edit-renamed"})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-
-	after := loadScheduleRevision(t, s, id)
-	assert.Equal(t, before, after)
-	sc, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "meta-edit-renamed", sc.Name)
-}
-
-// Re-enabling a paused schedule through PATCH re-authorizes the caller and
-// writes attribution, ceiling and revision together; a denied caller leaves
-// all three unchanged.
-func TestPatchEnableReauthorizes(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("sched-enable-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "patch-enable", "dispatch_agent")
-	pauseSchedule(t, srv, owner, projectID, id)
-	before := loadScheduleRevision(t, s, id)
-
-	// A user who may manage schedules but not create agents is denied,
-	// and nothing changes.
-	denied := scheduleOnlyUser(t, s, projectID, tid("sched-enable-denied"))
-	rec := doAuthoredScheduleRequest(t, srv, denied, projectID, id, http.MethodPatch, UpdateScheduleRequest{Status: store.ScheduleStatusActive})
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), agentCreateDenyMessage)
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-	sc, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScheduleStatusPaused, sc.Status)
-
-	// Another user who may create agents re-enables it and becomes the
-	// revision.
-	allowed := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("sched-enable-editor"))
-	rec = doAuthoredScheduleRequest(t, srv, allowed, projectID, id, http.MethodPatch, UpdateScheduleRequest{Status: store.ScheduleStatusActive})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	after := loadScheduleRevision(t, s, id)
-	assert.Equal(t, allowed.ID(), after.Attribution.InitiatorPrincipalID)
-	assert.NotEqual(t, before.Attribution.InitiatorPrincipalID, after.Attribution.InitiatorPrincipalID)
-	assert.Equal(t, before.Attribution.AuthorizationRevision+1, after.Attribution.AuthorizationRevision)
-	assert.Equal(t, store.EffectCeilingPrincipal, after.Ceiling.Kind)
-}
-
-// uatLookupFailingStore fails GetUserAccessToken.
-type uatLookupFailingStore struct {
-	store.Store
-}
-
-func (f *uatLookupFailingStore) GetUserAccessToken(context.Context, string) (*store.UserAccessToken, error) {
-	return nil, errors.New("injected access token lookup fault")
-}
-
 // The revision ceiling is computed before any write: a lookup fault answers
 // 500, and a credential that cannot be recorded answers 403, for every event
 // type.
@@ -140,7 +66,16 @@ func TestSchedCreateCeilingErrorDeniesWrite(t *testing.T) {
 	t.Run("lookup fault", func(t *testing.T) {
 		uat := NewScopedUserIdentityWithCeiling(owner, projectID, []string{"agent:create"}, "uat-lookup-fault",
 			permissions.FrozenPermissionCeiling{Version: permissions.CeilingVersionV1, PermissionIDs: []string{"agent.create"}})
-		srv.setTestAuthzStore(&uatLookupFailingStore{Store: s})
+		fault := &storeFaultSwitch{}
+		fault.Arm()
+		hook := &hubstorefakes.HookStore{
+			Store: s,
+			Fault: fault,
+			OnGetUserAccessToken: func(context.Context, string) (*store.UserAccessToken, error) {
+				return nil, errors.New("injected access token lookup fault")
+			},
+		}
+		srv.setTestAuthzStore(hook)
 		defer func() { srv.setTestAuthzStore(s) }()
 		_, ok, rec := fireRevisionCeiling(srv, uat, projectID)
 		assert.False(t, ok)
@@ -379,396 +314,6 @@ func TestMessageScheduleWriteDeniedWhenCeilingUnrecordable(t *testing.T) {
 			})
 		})
 	}
-}
-
-// --- resume re-authorizes every schedule type ------------------------------
-
-// A scoped UAT resuming a dispatch_agent schedule must also carry
-// agent:create: with scheduled_event:update alone it is refused and the
-// revision stays as it was.
-func TestResumeScopedUATWithoutAgentCreateDenied_DispatchAgent(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("resume-uat-da-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "resume-uat-da", "dispatch_agent")
-	pauseSchedule(t, srv, owner, projectID, id)
-	before := loadScheduleRevision(t, s, id)
-
-	scoped := NewScopedUserIdentity(owner, projectID, []string{"scheduled_event:update"})
-	rec := doAuthoredScheduleRequest(t, srv, scoped, projectID, id+"/resume", http.MethodPost, nil)
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-}
-
-// A scoped UAT resuming a message schedule is re-checked against the stored
-// target: with scheduled_event:update alone it may not message the target
-// and is refused, with the schedule still paused and its revision as it
-// was; with agent:message too it resumes the schedule, and the revision
-// records the token's attribution and bounded ceiling with its boundary.
-func TestResumeScopedUATRecordsTokenCeiling_Message(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("resume-uat-msg-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "resume-uat-msg", "message")
-	pauseSchedule(t, srv, owner, projectID, id)
-	before := loadScheduleRevision(t, s, id)
-
-	// Without agent:read or agent:message, the target is unreadable and masked as 404 (ptone/scion#8588).
-	updateOnly := NewScopedUserIdentity(owner, projectID, []string{"scheduled_event:update"})
-	rec := doAuthoredScheduleRequest(t, srv, updateOnly, projectID, id+"/resume", http.MethodPost, nil)
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-	sc, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScheduleStatusPaused, sc.Status)
-
-	// With agent:read but without agent:message, the target is readable-but-unauthorized -> 403.
-	readOnly := NewScopedUserIdentity(owner, projectID, []string{"scheduled_event:update", "agent:read"})
-	rec = doAuthoredScheduleRequest(t, srv, readOnly, projectID, id+"/resume", http.MethodPost, nil)
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-	sc, err = s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScheduleStatusPaused, sc.Status)
-
-	scoped := NewScopedUserIdentity(owner, projectID, []string{"scheduled_event:update", "agent:message"})
-	rec = doAuthoredScheduleRequest(t, srv, scoped, projectID, id+"/resume", http.MethodPost, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	after := loadScheduleRevision(t, s, id)
-	assert.Equal(t, store.InitiatorCredentialKindUAT, after.Attribution.InitiatorCredentialKind)
-	assert.Equal(t, owner.ID(), after.Attribution.InitiatorPrincipalID)
-	assert.Equal(t, before.Attribution.AuthorizationRevision+1, after.Attribution.AuthorizationRevision)
-	assert.Equal(t, store.EffectCeilingBounded, after.Ceiling.Kind)
-	assert.Equal(t, scoped.Ceiling().PermissionIDs, after.Ceiling.PermissionIDs)
-	assert.Equal(t, string(BoundaryKindProject), after.Ceiling.BoundaryKind)
-	assert.Equal(t, projectID, after.Ceiling.BoundaryProjectID)
-	sc, err = s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScheduleStatusActive, sc.Status)
-}
-
-// nonAdmittedScheduleUser returns a stored, active user with no binding in
-// projectID.
-func nonAdmittedScheduleUser(t *testing.T, s store.Store, id string) UserIdentity {
-	t.Helper()
-	u := NewAuthenticatedUser(id, id+"@test.com", "Outsider", "member", "api")
-	require.NoError(t, s.CreateUser(context.Background(), &store.User{ID: id, Email: u.Email(), DisplayName: u.DisplayName(), Role: "member", Status: "active"}))
-	return u
-}
-
-// scheduleOnlyUser returns a stored, active user whose only binding in
-// projectID is a project role holding the scheduled_event permissions: the
-// route-level schedule check admits it, and nothing else in the project
-// does, so a resume denial comes from the resume re-authorization.
-func scheduleOnlyUser(t *testing.T, s store.Store, projectID, id string) UserIdentity {
-	t.Helper()
-	ctx := context.Background()
-	u := nonAdmittedScheduleUser(t, s, id)
-	rd, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
-		Name:        id + "-schedules",
-		Description: "scheduled events only",
-		ScopeType:   store.RoleScopeProject,
-		Permissions: []string{"scheduled_event.list", "scheduled_event.read", "scheduled_event.update"},
-	})
-	require.NoError(t, err)
-	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
-		RoleDefinitionID: rd.ID,
-		PrincipalType:    store.RoleBindingPrincipalUser,
-		PrincipalID:      id,
-		ScopeType:        store.RoleScopeProject,
-		ScopeID:          projectID,
-		CreatedBy:        "test",
-	})
-	require.NoError(t, err)
-	return u
-}
-
-func TestResumeNonAdmittedDenied_DispatchAgent(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("resume-na-da-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "resume-na-da", "dispatch_agent")
-	pauseSchedule(t, srv, owner, projectID, id)
-	before := loadScheduleRevision(t, s, id)
-
-	outsider := scheduleOnlyUser(t, s, projectID, tid("resume-na-da-outsider"))
-	rec := doAuthoredScheduleRequest(t, srv, outsider, projectID, id+"/resume", http.MethodPost, nil)
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), agentCreateDenyMessage, "the denial is the resume's agent-create re-authorization")
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-}
-
-func TestResumeNonAdmittedDenied_Message(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("resume-na-msg-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "resume-na-msg", "message")
-	pauseSchedule(t, srv, owner, projectID, id)
-	before := loadScheduleRevision(t, s, id)
-
-	outsider := scheduleOnlyUser(t, s, projectID, tid("resume-na-msg-outsider"))
-	rec := doAuthoredScheduleRequest(t, srv, outsider, projectID, id+"/resume", http.MethodPost, nil)
-	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "Agent not found", "unreadable target is masked as 404 (ptone/scion#8588)")
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-}
-
-// A dispatch-changing update of a message schedule re-checks the caller against
-// the existing schedule's target (ptone/scion#8588): a caller who may manage
-// schedules but cannot read or message the target is refused with masked 404
-// and the stored revision is unchanged, while a metadata-only rename stays
-// accepted without bumping the revision.
-func TestUpdateNonAdmittedDenied_Message(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("update-na-msg-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "update-na-msg", "message")
-	before := loadScheduleRevision(t, s, id)
-
-	outsider := scheduleOnlyUser(t, s, projectID, tid("update-na-msg-outsider"))
-	// Name-only PATCH does not bump the revision and stays accepted.
-	rec := doAuthoredScheduleRequest(t, srv, outsider, projectID, id, http.MethodPatch, UpdateScheduleRequest{Name: "update-na-msg-renamed"})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-
-	// A dispatch-changing PATCH (cron change) re-checks the target and refuses
-	// an unreadable target with masked 404.
-	rec = doAuthoredScheduleRequest(t, srv, outsider, projectID, id, http.MethodPatch, UpdateScheduleRequest{CronExpr: "30 * * * *"})
-	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "Agent not found", "unreadable target is masked as 404 (ptone/scion#8588)")
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-}
-
-// An update whose replacement payload keeps the stored target (only the
-// message text changes) is dispatch-changing and re-checked against that
-// target: a caller who cannot read or message it is refused with masked 404
-// and the stored revision is unchanged.
-func TestUpdateNonAdmittedDenied_MessageReplacementKeepsTarget(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("update-keep-msg-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "update-keep-msg", "message")
-	before := loadScheduleRevision(t, s, id)
-
-	stored, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	var payload map[string]interface{}
-	require.NoError(t, json.Unmarshal([]byte(stored.Payload), &payload))
-	payload["message"] = "new text, same target"
-	replacement, err := json.Marshal(payload)
-	require.NoError(t, err)
-
-	outsider := scheduleOnlyUser(t, s, projectID, tid("update-keep-msg-outsider"))
-	rec := doAuthoredScheduleRequest(t, srv, outsider, projectID, id, http.MethodPatch, UpdateScheduleRequest{Payload: string(replacement)})
-	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "Agent not found", "unreadable target is masked as 404 (ptone/scion#8588)")
-	assert.Equal(t, before, loadScheduleRevision(t, s, id))
-}
-
-// Resuming a dispatch_agent schedule requires agent creation in the project:
-// the agent holding the schedule is denied without agent:create; with
-// agent:create it resumes and stays the revision.
-func TestResumeDispatchAgentRequiresAgentCreate(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	holder := authzHelperAgent(projectID, ScopeProjectRead, ScopeAgentCreate)
-	id := createOwnerSchedule(t, srv, holder, projectID, "resume-create", "dispatch_agent")
-	pauseSchedule(t, srv, holder, projectID, id)
-
-	rec := doAuthoredScheduleRequest(t, srv, authzHelperAgent(projectID, ScopeProjectRead), projectID, id+"/resume", http.MethodPost, nil)
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), string(ScopeAgentCreate))
-
-	rec = doAuthoredScheduleRequest(t, srv, authzHelperAgent(projectID, ScopeProjectRead, ScopeAgentCreate), projectID, id+"/resume", http.MethodPost, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	after := loadScheduleRevision(t, s, id)
-	assert.Equal(t, authzHelperAgentID, after.Attribution.InitiatorPrincipalID)
-	assert.Equal(t, store.EffectCeilingBounded, after.Ceiling.Kind)
-}
-
-// A denied resume leaves attribution, ceiling, revision and status
-// unchanged; an allowed one writes all of them together.
-func TestResumeDenyLeavesAttributionCeilingRevision(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("resume-deny-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "resume-deny", "dispatch_agent")
-	pauseSchedule(t, srv, owner, projectID, id)
-	holdScheduleFor(t, s, id, authzHelperAgent(projectID, ScopeProjectRead))
-	beforeRow, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-
-	rec := doAuthoredScheduleRequest(t, srv, authzHelperAgent(projectID, ScopeProjectRead), projectID, id+"/resume", http.MethodPost, nil)
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), string(ScopeAgentCreate), "the denial is the resume's agent-create reauthorization")
-	afterRow, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, beforeRow.InitiatorAttribution, afterRow.InitiatorAttribution)
-	assert.Equal(t, beforeRow.AuthorityCeiling, afterRow.AuthorityCeiling)
-	assert.Equal(t, beforeRow.Status, afterRow.Status)
-	assert.Equal(t, beforeRow.NextRunAt, afterRow.NextRunAt)
-
-	rec = doAuthoredScheduleRequest(t, srv, owner, projectID, id+"/resume", http.MethodPost, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	resumed, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScheduleStatusActive, resumed.Status)
-	assert.Equal(t, beforeRow.AuthorizationRevision+1, resumed.AuthorizationRevision)
-	assert.Equal(t, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, resumed.AuthorityCeiling)
-}
-
-// concurrentReattributeStore lands a competing re-attribution just before
-// the first UpdateSchedule it sees.
-type concurrentReattributeStore struct {
-	store.Store
-	fired bool
-}
-
-func (c *concurrentReattributeStore) UpdateSchedule(ctx context.Context, sc *store.Schedule, fields store.ScheduleFieldMask,
-	prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error {
-	if err := c.competeOnce(ctx, sc, prevRevision, prevRevisionKnown); err != nil {
-		return err
-	}
-	return c.Store.UpdateSchedule(ctx, sc, fields, prevRevision, prevRevisionKnown, attribution)
-}
-
-// UpdateScheduleChecked races the same competing write: resume and enable
-// write through it (the per-project active schedule cap).
-func (c *concurrentReattributeStore) UpdateScheduleChecked(ctx context.Context, sc *store.Schedule, fields store.ScheduleFieldMask,
-	prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution,
-	limit int, check func(store.ScheduledExecQuotaSnapshot) error) error {
-	if err := c.competeOnce(ctx, sc, prevRevision, prevRevisionKnown); err != nil {
-		return err
-	}
-	return c.Store.UpdateScheduleChecked(ctx, sc, fields, prevRevision, prevRevisionKnown, attribution, limit, check)
-}
-
-// competeOnce lands one competing re-attribution of sc before the first
-// write.
-func (c *concurrentReattributeStore) competeOnce(ctx context.Context, sc *store.Schedule, prevRevision int, prevRevisionKnown bool) error {
-	if c.fired {
-		return nil
-	}
-	c.fired = true
-	competing, err := c.GetSchedule(ctx, sc.ID)
-	if err != nil {
-		return err
-	}
-	attr := competing.InitiatorAttribution
-	attr.AuthorizationRevision++
-	competing.AuthorityCeiling = store.EffectCeiling{Kind: store.EffectCeilingPrincipal}
-	return c.Store.UpdateSchedule(ctx, competing, store.ScheduleFieldMask{}, prevRevision, prevRevisionKnown, &attr)
-}
-
-// A resume racing a concurrent re-attribution answers 409 and writes
-// nothing of its own.
-func TestResumeConcurrent409(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("resume-409-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "resume-409", "dispatch_agent")
-	pauseSchedule(t, srv, owner, projectID, id)
-	before := loadScheduleRevision(t, s, id)
-
-	srv.store = &concurrentReattributeStore{Store: s}
-	defer func() { srv.store = s }()
-	rec := doAuthoredScheduleRequest(t, srv, owner, projectID, id+"/resume", http.MethodPost, nil)
-	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-
-	after, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, before.Attribution.AuthorizationRevision+1, after.AuthorizationRevision, "only the competing write landed")
-	assert.Equal(t, before.Attribution.InitiatorPrincipalID, after.InitiatorPrincipalID)
-	assert.Equal(t, store.ScheduleStatusPaused, after.Status)
-}
-
-// Pause and delete write their audit record in the same transaction as the
-// change: an injected audit failure rolls the change back.
-func TestSchedulePauseDeleteAuditInTransaction(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("sched-audit-tx-owner"))
-	id := createOwnerSchedule(t, srv, owner, projectID, "audit-tx", "message")
-
-	srv.store = (&createTxFaultStore{auditErrFor: mutationTypeSchedulePause}).wrap(s)
-	rec := doAuthoredScheduleRequest(t, srv, owner, projectID, id+"/pause", http.MethodPost, nil)
-	assert.NotEqual(t, http.StatusOK, rec.Code)
-	sc, err := s.GetSchedule(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScheduleStatusActive, sc.Status, "a failed pause audit rolls the pause back")
-
-	srv.store = (&createTxFaultStore{auditErrFor: mutationTypeScheduleDelete}).wrap(s)
-	rec = doAuthoredScheduleRequest(t, srv, owner, projectID, id, http.MethodDelete, nil)
-	assert.NotEqual(t, http.StatusNoContent, rec.Code)
-	_, err = s.GetSchedule(context.Background(), id)
-	require.NoError(t, err, "a failed delete audit rolls the delete back")
-	srv.store = s
-
-	rec = doAuthoredScheduleRequest(t, srv, owner, projectID, id+"/pause", http.MethodPost, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	recs, _, err := s.ListMutationAudits(context.Background(), store.MutationAuditFilter{TargetType: "schedule", MutationType: mutationTypeSchedulePause})
-	require.NoError(t, err)
-	require.Len(t, recs, 1)
-	assert.Equal(t, id, recs[0].TargetID)
-	assert.Equal(t, owner.ID(), recs[0].ActorPrincipalID)
-}
-
-// A cancel's audit is written in the cancel's transaction: a failed audit
-// write fails the cancel and leaves the event pending with its timer armed.
-// The record has the same shape as before: mutation type, target and the
-// request's actor and credential, matching a pause audit by the same
-// caller.
-func TestCancelScheduledEventAuditInTransaction(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	ctx := context.Background()
-	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("sched-cancel-tx-owner"))
-
-	rec := doAuthoredEventRequest(t, srv, owner, projectID,
-		CreateScheduledEventRequest{EventType: "message", FireIn: "1h", AgentName: authzHelperAgentSlug, Message: "ping"})
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	var created store.ScheduledEvent
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&created))
-	timerArmed := func() bool {
-		srv.scheduler.mu.Lock()
-		defer srv.scheduler.mu.Unlock()
-		_, ok := srv.scheduler.timers[created.ID]
-		return ok
-	}
-	require.True(t, timerArmed())
-
-	cancel := func() *httptest.ResponseRecorder {
-		req := authoredRequest(t, owner, http.MethodDelete, "/api/v1/projects/"+projectID+"/scheduled-events/"+created.ID, nil)
-		rec := httptest.NewRecorder()
-		srv.handleScheduledEvents(rec, req, projectID, created.ID)
-		return rec
-	}
-
-	srv.store = (&createTxFaultStore{auditErrFor: mutationTypeScheduledEventCancel}).wrap(s)
-	rec = cancel()
-	assert.NotEqual(t, http.StatusNoContent, rec.Code)
-	evt, err := s.GetScheduledEvent(ctx, created.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScheduledEventPending, evt.Status, "a failed cancel audit rolls the cancel back")
-	assert.True(t, timerArmed(), "a failed cancel leaves the timer armed")
-	srv.store = s
-
-	rec = cancel()
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	evt, err = s.GetScheduledEvent(ctx, created.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.ScheduledEventCancelled, evt.Status)
-	assert.False(t, timerArmed(), "a committed cancel stops the timer")
-
-	recs, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeScheduledEventCancel})
-	require.NoError(t, err)
-	require.Len(t, recs, 1)
-	got := recs[0]
-	assert.Equal(t, "scheduled_event_cancel", got.MutationType)
-	assert.Equal(t, "scheduled_event", got.TargetType)
-	assert.Equal(t, created.ID, got.TargetID)
-	assert.Equal(t, owner.ID(), got.ActorPrincipalID)
-
-	// The actor and credential fields match a pause audit by the same caller.
-	id := createOwnerSchedule(t, srv, owner, projectID, "cancel-shape", "message")
-	pauseSchedule(t, srv, owner, projectID, id)
-	pauses, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeSchedulePause, TargetID: id})
-	require.NoError(t, err)
-	require.Len(t, pauses, 1)
-	assert.Equal(t, pauses[0].ActorPrincipalKind, got.ActorPrincipalKind)
-	assert.Equal(t, pauses[0].ActorPrincipalID, got.ActorPrincipalID)
-	assert.Equal(t, pauses[0].ActorCredentialType, got.ActorCredentialType)
-	assert.Equal(t, pauses[0].ActorCredentialID, got.ActorCredentialID)
-	assert.NotEmpty(t, got.ActorCredentialType)
 }
 
 // A recurring fire copies the schedule's ceiling onto the materialized
