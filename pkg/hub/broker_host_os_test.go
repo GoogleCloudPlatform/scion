@@ -107,37 +107,63 @@ func TestBrokerHeartbeat_HostOS(t *testing.T) {
 		Version:       "v1.2.0",
 		LastHeartbeat: time.Now(),
 	})
-	stored := func() string {
+	storedBroker := func() *store.RuntimeBroker {
 		b, err := s.GetRuntimeBroker(ctx, id)
 		require.NoError(t, err)
-		return b.HostOS
+		return b
+	}
+	stored := func() string {
+		return storedBroker().HostOS
 	}
 
 	// HostOS-only self heartbeat normalises and persists.
 	sendAsBroker(t, srv, id, map[string]interface{}{"status": "online", "hostOs": "  Darwin  "})
 	assert.Equal(t, "darwin", stored(), "a self heartbeat persists normalised hostOs")
 
-	// User-initiated heartbeat cannot overwrite an existing hostOs.
+	// User-initiated heartbeat cannot overwrite an existing hostOs, even when
+	// carrying a refreshable field that enters RefreshRuntimeBrokerState.
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+id+"/heartbeat",
-		map[string]interface{}{"status": "online", "hostOs": "linux"})
+		map[string]interface{}{
+			"status":       "online",
+			"hostOs":       "linux",
+			"capabilities": map[string]interface{}{"webPty": true},
+		})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "darwin", stored(), "a user heartbeat must not overwrite hostOs")
+	b := storedBroker()
+	assert.Equal(t, "darwin", b.HostOS, "a user heartbeat must not overwrite hostOs")
+	require.NotNil(t, b.Capabilities)
+	assert.True(t, b.Capabilities.WebPTY, "refreshable capabilities must be applied on user heartbeat")
 
-	// User-initiated heartbeat omitting hostOs cannot clear an existing hostOs.
+	// User-initiated heartbeat omitting hostOs cannot clear an existing hostOs,
+	// even when carrying a refreshable field that enters RefreshRuntimeBrokerState.
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+id+"/heartbeat",
-		map[string]interface{}{"status": "online"})
+		map[string]interface{}{
+			"status":       "online",
+			"capabilities": map[string]interface{}{"webPty": true, "sync": true},
+		})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "darwin", stored(), "a user heartbeat must not clear hostOs")
+	b = storedBroker()
+	assert.Equal(t, "darwin", b.HostOS, "a user heartbeat must not clear hostOs")
+	require.NotNil(t, b.Capabilities)
+	assert.True(t, b.Capabilities.Sync, "refreshable capabilities must be applied on user heartbeat")
 
 	// Omitted hostOs on a self heartbeat (older broker) succeeds and clears stale value.
 	sendAsBroker(t, srv, id, map[string]interface{}{"status": "online"})
 	assert.Equal(t, "", stored(), "an omitted hostOs on self heartbeat clears stale value")
 
-	// User-initiated heartbeat cannot set hostOs when currently empty.
+	// User-initiated heartbeat cannot set hostOs when currently empty, even when
+	// carrying a refreshable field that enters RefreshRuntimeBrokerState.
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+id+"/heartbeat",
-		map[string]interface{}{"status": "online", "hostOs": "linux"})
+		map[string]interface{}{
+			"status":       "online",
+			"hostOs":       "linux",
+			"capabilities": map[string]interface{}{"webPty": true, "sync": true, "attach": true},
+		})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "", stored(), "a user heartbeat must not set hostOs from empty")
+	b = storedBroker()
+	assert.Equal(t, "", b.HostOS, "a user heartbeat must not set hostOs from empty")
+	require.NotNil(t, b.Capabilities)
+	assert.True(t, b.Capabilities.Attach, "refreshable capabilities must be applied on user heartbeat")
 
 	// Malformed / oversized / non-ASCII / unknown values on self heartbeat are blanked.
 	for _, bad := range []string{
