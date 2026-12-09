@@ -452,10 +452,11 @@ func setupSuppressedHookFixture(t *testing.T) (
 	require.NoError(t, processHookData([]byte(`{"hook_event_name":"SessionStart","session_id":"main-sess","source":"startup"}`)))
 	require.NoError(t, processHookData([]byte(`{"hook_event_name":"PostToolUse","session_id":"main-sess","tool_name":"Bash"}`)))
 
-	// Force agent-info.json to explicit phase=running, activity=working so we can
-	// verify suppressed hooks leave both fields untouched.
+	// Force agent-info.json to explicit phase=running, activity=working while
+	// preserving primarySessionId for main-sess so we can verify suppressed
+	// hooks leave it untouched and unsuppressed primary SessionEnd transitions it.
 	statusPath := filepath.Join(home, "agent-info.json")
-	require.NoError(t, os.WriteFile(statusPath, []byte(`{"phase":"running","activity":"working"}`), 0o644))
+	require.NoError(t, os.WriteFile(statusPath, []byte(`{"phase":"running","activity":"working","primarySessionId":"main-sess"}`), 0o644))
 
 	statePath = filepath.Join(home, ".scion", handlers.SessionStateFileName)
 	_, err = os.Stat(statePath)
