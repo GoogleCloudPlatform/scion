@@ -20,6 +20,7 @@ package authztest
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 
@@ -268,8 +269,52 @@ func (noopCallers) Broker(context.Context) principal.BrokerIdentity { return nil
 func (noopCallers) ViewAsMember(context.Context) (string, bool)     { return "", false }
 func (noopCallers) Route(context.Context) string                    { return "" }
 
+// ErrRealDeciderBatchReadUnsupported is returned by RealAuthzService's
+// AuthorizeReadBatch and AuthorizeListReadBatch methods.
+//
+// RealDecider constructs its underlying *authz.AuthzService via
+// authz.NewRealDeciderForTest, which cannot populate the C1-guarded
+// AuthzService.callers seam (enforced by pkg/hub/authz_seams_guard_test.go).
+// Because AuthzService.AuthorizeReadBatch and AuthorizeListReadBatch resolve
+// the caller through a.callers.Identity(ctx), delegating directly would
+// silently deny every row with a nil error. RealAuthzService overrides those
+// methods to fail loudly instead.
+var ErrRealDeciderBatchReadUnsupported = errors.New(
+	"authztest.RealDecider: batch read authorization is unsupported because " +
+		"no caller identity can be threaded through this test decider without " +
+		"the C1 AuthzService.callers seam (use a hub test server or FakeAuthorizer instead)",
+)
+
+// RealAuthzService wraps the *authz.AuthzService constructed by RealDecider.
+// Single-resource methods (CheckAccess, CheckAccessWithEvidence, Decide,
+// SourceEffectCeiling, SeamsConfigured, etc.) delegate to the embedded
+// *authz.AuthzService, while batch-read methods (AuthorizeReadBatch,
+// AuthorizeListReadBatch) fail loudly with ErrRealDeciderBatchReadUnsupported
+// instead of silently denying every row.
+type RealAuthzService struct {
+	*authz.AuthzService
+}
+
+var _ authz.Decider = (*RealAuthzService)(nil)
+
+// AuthorizeReadBatch always returns ErrRealDeciderBatchReadUnsupported rather
+// than silently denying every row with a nil error.
+func (*RealAuthzService) AuthorizeReadBatch(context.Context, principal.Identity, []authzkernel.Resource) ([]bool, error) {
+	return nil, ErrRealDeciderBatchReadUnsupported
+}
+
+// AuthorizeListReadBatch always returns ErrRealDeciderBatchReadUnsupported
+// rather than silently denying every row with a nil error.
+func (*RealAuthzService) AuthorizeListReadBatch(context.Context, principal.Identity, []authzkernel.Resource) ([]bool, error) {
+	return nil, ErrRealDeciderBatchReadUnsupported
+}
+
 // RealDecider constructs a real *authz.AuthzService over st with no fake
-// classifier (native principal-owned and authz-owned classification only).
-func RealDecider(st store.Store, logger *slog.Logger) *authz.AuthzService {
-	return authz.NewRealDeciderForTest(st, logger, noopCallers{})
+// classifier (native principal-owned and authz-owned classification only),
+// wrapped in *RealAuthzService so AuthorizeReadBatch and AuthorizeListReadBatch
+// fail loudly instead of silently denying every row.
+func RealDecider(st store.Store, logger *slog.Logger) *RealAuthzService {
+	return &RealAuthzService{
+		AuthzService: authz.NewRealDeciderForTest(st, logger, noopCallers{}),
+	}
 }
