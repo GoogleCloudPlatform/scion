@@ -300,6 +300,16 @@ func resolveAgentHome(targetUID int, rootless bool) string {
 	return agentHome
 }
 
+// newInitStatusHandler constructs a StatusHandler pointing at agentHome's
+// agent-info.json with target ownership for root-phase writes.
+func newInitStatusHandler(agentHome string, uid, gid int) *handlers.StatusHandler {
+	statusHandler := handlers.NewStatusHandler()
+	statusHandler.StatusPath = filepath.Join(agentHome, "agent-info.json")
+	statusHandler.OwnerUID = uid
+	statusHandler.OwnerGID = gid
+	return statusHandler
+}
+
 // reportInitFailure reports a RunInit failure the same way the git-clone
 // failure path does: local agent-info state to PhaseError with a
 // message, plus a best-effort direct Hub report. For runtimes whose broker
@@ -322,17 +332,17 @@ func resolveAgentHome(targetUID int, rootless bool) string {
 // independent of setupHostUser's real-environment-dependent agentHome
 // resolution.
 func reportInitFailure(agentHome string, cause error) {
-	reportInitFailureWithExitCode(agentHome, cause, nil)
+	reportInitFailureWithExitCodeAndOwner(agentHome, 0, 0, cause, nil)
 }
 
-// reportInitFailureWithExitCode is reportInitFailure that also sends the
-// harness exit code to the Hub when exitCode is non-nil, as the crash
-// report after the wait loop does (finalStatusUpdate). The immediate-exit
-// path uses it, so a harness that dies inside childStartupCheckWindow is
-// reported with its code like one that dies later.
-func reportInitFailureWithExitCode(agentHome string, cause error, exitCode *int) {
-	statusHandler := handlers.NewStatusHandler()
-	statusHandler.StatusPath = filepath.Join(agentHome, "agent-info.json")
+// reportInitFailureWithExitCodeAndOwner is reportInitFailure that also
+// transfers ownership of agent-info.json (and its lock file) to uid:gid when
+// running as root and sends the harness exit code to the Hub when exitCode is
+// non-nil, as the crash report after the wait loop does (finalStatusUpdate).
+// The immediate-exit path uses it, so a harness that dies inside
+// childStartupCheckWindow is reported with its code like one that dies later.
+func reportInitFailureWithExitCodeAndOwner(agentHome string, uid, gid int, cause error, exitCode *int) {
+	statusHandler := newInitStatusHandler(agentHome, uid, gid)
 	errMsg := cause.Error()
 	_ = statusHandler.UpdatePhaseAndMessage(state.PhaseError, "", errMsg)
 	if hubClient := hub.NewClient(); hubClient != nil && hubClient.IsConfigured() {
@@ -511,6 +521,16 @@ func RunInit(args []string, opts InitRunOptions) int {
 	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop)
 	euid, egid := runInitGeteuid(), runInitGetegid()
 	log.Info("setupHostUser result: targetUID=%d, targetGID=%d, rootless=%v (now euid=%d, egid=%d)", targetUID, targetGID, rootless, euid, egid)
+
+	// Bind targetUID/targetGID into RunInit's failure-reporting helpers so every
+	// early-exit status write in RunInit chowns agent-info.json (and its lock
+	// file) to the workload user instead of leaving root-owned files in $HOME.
+	reportInitFailure := func(home string, cause error) {
+		reportInitFailureWithExitCodeAndOwner(home, targetUID, targetGID, cause, nil)
+	}
+	reportInitFailureWithExitCode := func(home string, cause error, exitCode *int) {
+		reportInitFailureWithExitCodeAndOwner(home, targetUID, targetGID, cause, exitCode)
+	}
 
 	// Fail closed rather than start the harness as root (see
 	// InitRunOptions.RequirePrivilegeDrop's doc comment). No secrets in this
@@ -911,8 +931,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 
 	// Register status and logging handlers for lifecycle events
 	// These handlers update agent-info.json and agent.log on container lifecycle events
-	statusHandler := handlers.NewStatusHandler()
-	statusHandler.StatusPath = filepath.Join(agentHome, "agent-info.json")
+	statusHandler := newInitStatusHandler(agentHome, targetUID, targetGID)
 	loggingHandler := handlers.NewLoggingHandler()
 
 	for _, eventName := range []string{hooks.EventPreStart, hooks.EventPostStart, hooks.EventPreStop, hooks.EventSessionEnd} {
@@ -2025,7 +2044,7 @@ waitLoop:
 			break waitLoop
 		case <-durationTimer:
 			limitsExceeded = true
-			handleLimitsExceeded(sup, "duration", fmt.Sprintf("max_duration of %s exceeded", maxDurStr))
+			handleLimitsExceeded(sup, statusHandler, "duration", fmt.Sprintf("max_duration of %s exceeded", maxDurStr))
 			result = <-exitChan
 			break waitLoop
 		case <-usr1Chan:
@@ -2744,9 +2763,11 @@ func classifyExit(supervisedCode int, supervisorErr error, harnessCode *int, lim
 // handleLimitsExceeded is called when a limit is exceeded (duration timer or SIGUSR1).
 // It updates the agent status, logs the event, reports to the Hub, and sends SIGTERM
 // to the child process to initiate graceful shutdown.
-func handleLimitsExceeded(sup *supervisor.Supervisor, limitType, message string) {
+func handleLimitsExceeded(sup *supervisor.Supervisor, statusHandler *handlers.StatusHandler, limitType, message string) {
 	// 1. Update agent-info.json to LIMITS_EXCEEDED (sticky)
-	statusHandler := handlers.NewStatusHandler()
+	if statusHandler == nil {
+		statusHandler = handlers.NewStatusHandler()
+	}
 	if err := statusHandler.UpdateActivity(state.ActivityLimitsExceeded, ""); err != nil {
 		log.Error("Failed to set limits_exceeded status: %v", err)
 	}
