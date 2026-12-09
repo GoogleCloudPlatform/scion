@@ -177,6 +177,25 @@ func (s *Server) uatPermissionGateOff(permID string) bool {
 	return !s.experimentEnabled(exp)
 }
 
+// uatSecretReadGateOffHint is appended to role-ceiling diagnostics when
+// hub.uat_secret_read_selector is disabled and project:secret_read is missing.
+const uatSecretReadGateOffHint = "; " + permissions.UATScopeProjectSecretRead + " is not enabled on this hub (experiment " + experiments.UATSecretReadSelector + ")"
+
+// appendUATSecretReadGateOffHint appends uatSecretReadGateOffHint to msg when
+// hub.uat_secret_read_selector is off and project:secret_read is in missing.
+// Returns msg unchanged otherwise.
+func (s *Server) appendUATSecretReadGateOffHint(msg string, missing []string) string {
+	if msg == "" || !s.uatPermissionGateOff("project.secret_read") {
+		return msg
+	}
+	for _, sel := range missing {
+		if sel == permissions.UATScopeProjectSecretRead {
+			return msg + uatSecretReadGateOffHint
+		}
+	}
+	return msg
+}
+
 // stripGatedUATPermissions removes any permission ID gated by a disabled
 // experiment from ceiling without mutating ceiling.PermissionIDs in place.
 // Returns ceiling unchanged when gateOff is nil or no gated permission is present.

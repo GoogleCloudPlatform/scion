@@ -315,8 +315,12 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 		},
 		// No exceptions: every caller passes uatHopEffectCeiling inline, so
 		// missingRoleSelectors (below) always reads a hop ceiling.
-		"noUsableRoleMessage": {},
-		"NoUsableRoleMessage": {"noUsableRoleMessage": true},
+		"noUsableRoleMessage":      {},
+		"NoUsableRoleMessage":      {"noUsableRoleMessage": true},
+		"roleCeilingDenialMessage": {},
+		"RoleCeilingDenialMessage": {"roleCeilingDenialMessage": true},
+		"roleCapWarning":           {},
+		"RoleCapWarning":           {"roleCapWarning": true},
 	}
 	// Functions whose .Frozen() receiver is a parameter (its callers pass a
 	// hop ceiling or a fold), a fold, or a scheduler or agent-row ceiling.
@@ -326,7 +330,7 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 		"ChildEffectCeiling":      true, // source: AgentRowEffectCeiling passes UatHopEffectCeiling
 		"FoldWithChain":           true, // chain.Ceiling is a fold; the edge is wrapped
 		"intersectEffectCeilings": true, // scheduler revision and agent-row ceilings: not token hops
-		"MissingRoleSelectors":    true, // c: NoUsableRoleMessage passes it through; its callers pass UatHopEffectCeiling inline (checked above)
+		"MissingRoleSelectors":    true, // c: NoUsableRoleMessage, RoleCeilingDenialMessage, and RoleCapWarning pass it through; their callers pass UatHopEffectCeiling inline (checked above)
 	}
 	callName := func(fun ast.Expr) string {
 		switch f := fun.(type) {
@@ -396,6 +400,8 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 	assert.GreaterOrEqual(t, seen["EffectCeilingAllows"], 8, "control: the scan finds the call sites")
 	assert.GreaterOrEqual(t, seen["childRoleWithinCeiling"]+seen["ChildRoleWithinCeiling"], 5, "control: the scan finds the call sites")
 	assert.GreaterOrEqual(t, seen["noUsableRoleMessage"], 1, "control: the scan finds hub noUsableRoleMessage call sites")
+	assert.GreaterOrEqual(t, seen["roleCeilingDenialMessage"], 2, "control: the scan finds hub roleCeilingDenialMessage call sites")
+	assert.GreaterOrEqual(t, seen["roleCapWarning"], 1, "control: the scan finds hub roleCapWarning call sites")
 	assert.GreaterOrEqual(t, seen["Frozen"], 8, "control: the scan finds the .Frozen() folds")
 
 	// Planted self-test: hub alias and authz.* selector calls without UatHopEffectCeiling are caught.
@@ -405,6 +411,14 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 			`func rogueAlias(c store.EffectCeiling) { _ = noUsableRoleMessage(c) }
 `+
 			`func rogueSelMsg(c store.EffectCeiling) { _ = authz.NoUsableRoleMessage(c) }
+`+
+			`func rogueDenialAlias(c store.EffectCeiling) { _, _ = roleCeilingDenialMessage(c, AgentRoleFull, "agent role") }
+`+
+			`func rogueDenialSel(c store.EffectCeiling) { _, _ = authz.RoleCeilingDenialMessage(c, AgentRoleFull, "agent role") }
+`+
+			`func rogueCapAlias(c store.EffectCeiling) { _, _ = roleCapWarning(c, AgentRoleFull, AgentRoleBaseline) }
+`+
+			`func rogueCapSel(c store.EffectCeiling) { _, _ = authz.RoleCapWarning(c, AgentRoleFull, AgentRoleBaseline) }
 `+
 			`func rogueSelAllow(c store.EffectCeiling) { _ = authz.EffectCeilingAllows(c, "agent:read", false) }
 `+
@@ -417,6 +431,10 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"noUsableRoleMessage in rogueAlias",
 		"NoUsableRoleMessage in rogueSelMsg",
+		"roleCeilingDenialMessage in rogueDenialAlias",
+		"RoleCeilingDenialMessage in rogueDenialSel",
+		"roleCapWarning in rogueCapAlias",
+		"RoleCapWarning in rogueCapSel",
 		"EffectCeilingAllows in rogueSelAllow",
 		"ChildRoleWithinCeiling in rogueSelRole",
 	}, plantedBad)
@@ -453,20 +471,31 @@ func identRefsIn(files []*ast.File, name string) map[string]int {
 // TestMissingRoleSelectorsSingleCaller pins the condition behind the
 // frozenAllowed exception for missingRoleSelectors in
 // TestUATIntrinsic_CeilingReadersUseHopCeiling: its ceiling parameter is
-// a hop ceiling only because noUsableRoleMessage, whose calls that test
-// pins to an inline uatHopEffectCeiling, is its one and only reference in
-// the package sources. A planted second caller must be caught.
+// a hop ceiling only because NoUsableRoleMessage, RoleCeilingDenialMessage,
+// and RoleCapWarning — whose callers that test pins to an inline
+// uatHopEffectCeiling — are its only references in the package sources.
+// A planted extra caller must be caught.
 func TestMissingRoleSelectorsSingleCaller(t *testing.T) {
 	_, files := parseHubProduction(t)
-	assert.Equal(t, map[string]int{"NoUsableRoleMessage": 1}, identRefsIn(files, "MissingRoleSelectors"),
-		"MissingRoleSelectors must be referenced only by NoUsableRoleMessage")
+	want := map[string]int{
+		"NoUsableRoleMessage":      1,
+		"RoleCeilingDenialMessage": 1,
+		"RoleCapWarning":           1,
+	}
+	assert.Equal(t, want, identRefsIn(files, "MissingRoleSelectors"),
+		"MissingRoleSelectors must be referenced only by NoUsableRoleMessage, RoleCeilingDenialMessage, and RoleCapWarning")
 
 	// Control: a planted caller and a planted function-value use are found.
 	planted, err := parser.ParseFile(token.NewFileSet(), "zz_planted.go",
 		"package hub\nfunc plantedCaller() { _ = MissingRoleSelectors(store.EffectCeiling{}, AgentRoleReadOnly) }\nvar plantedValue = MissingRoleSelectors\n", 0)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"NoUsableRoleMessage": 1, "plantedCaller": 1, "<package scope>": 1},
-		identRefsIn(append(append([]*ast.File{}, files...), planted), "MissingRoleSelectors"))
+	assert.Equal(t, map[string]int{
+		"NoUsableRoleMessage":      1,
+		"RoleCeilingDenialMessage": 1,
+		"RoleCapWarning":           1,
+		"plantedCaller":            1,
+		"<package scope>":          1,
+	}, identRefsIn(append(append([]*ast.File{}, files...), planted), "MissingRoleSelectors"))
 }
 
 // ---- owner shared secrets (ported from miller79/scion#199) --------------------
@@ -1201,6 +1230,53 @@ func TestUATIntrinsic_NotUnlocked(t *testing.T) {
 		// Verify error helper isn't unused (sentinel check).
 		assert.True(t, errors.Is(scopeErr, ErrUATScopeViolation))
 	})
+}
+
+// TestUATReincarnateDiagnostics_MissingSelectors verifies AC7 for reincarnate:
+// explicit-role 403s name the missing selectors in the message and in
+// details.missingSelectors, include the gate-off hint when
+// hub.uat_secret_read_selector is off, and omit the hint when it is on.
+func TestUATReincarnateDiagnostics_MissingSelectors(t *testing.T) {
+	rSrv, rStore, rProj, rAgent := reincarnateAuthzFixture(t)
+	seedAgentEdge(t, rStore, rAgent.OwnerID, rAgent)
+	rUser := newReincarnateAuthzUser(t, rStore, "ui-reinc-diag-user")
+	grantProjectRole(t, rStore, rUser.ID, rProj.ID, store.ProjectRoleOwner)
+	grantAgentLifecycleAtProject(t, rStore, rUser.ID, rProj.ID)
+	grantAgentDelegationAtProject(t, rStore, rUser.ID, rProj.ID)
+	grantPermissionViaRoleBinding(t, rStore, rUser.ID, "agent.update", store.RoleScopeProject, rProj.ID)
+
+	emptyHop := uatHopEffectCeiling(store.DelegationPrincipalUser, rUser.ID, uiProv(rUser.ID), boundedCeiling())
+	allButSecretRead := []string{"agent:update"}
+	for _, sel := range missingRoleSelectors(emptyHop, AgentRoleFull) {
+		if sel != permissions.UATScopeProjectSecretRead {
+			allButSecretRead = append(allButSecretRead, sel)
+		}
+	}
+	rIdent := scopedIdentityFor(rUser, rProj.ID, allButSecretRead)
+
+	// Flag off: includes missing selector, details.missingSelectors, and gate-off hint.
+	recOff := httptest.NewRecorder()
+	rSrv.handleReincarnateAgent(recOff, reincarnateRequest(t, rAgent.ID, rIdent,
+		ReincarnateAgentRequest{Handoff: "h", Role: string(AgentRoleFull)}), rAgent.ID)
+	msgOff := assertCeilingDenial(t, recOff)
+	assert.Equal(t,
+		`the credential's scopes do not cover the agent's role "full"; it also needs the selectors project:secret_read; add them, request a role the token covers, request role=none explicitly, or create from a session; project:secret_read is not enabled on this hub (experiment hub.uat_secret_read_selector)`,
+		msgOff)
+	errOff := decodeTargetAPIError(t, recOff)
+	assert.Equal(t, []interface{}{permissions.UATScopeProjectSecretRead}, errOff.Details["missingSelectors"])
+
+	// Flag on: includes missing selector and details.missingSelectors, omits gate-off hint.
+	setUATSecretReadExperiment(t, rSrv, true)
+	recOn := httptest.NewRecorder()
+	rSrv.handleReincarnateAgent(recOn, reincarnateRequest(t, rAgent.ID, rIdent,
+		ReincarnateAgentRequest{Handoff: "h", Role: string(AgentRoleFull)}), rAgent.ID)
+	msgOn := assertCeilingDenial(t, recOn)
+	assert.Equal(t,
+		`the credential's scopes do not cover the agent's role "full"; it also needs the selectors project:secret_read; add them, request a role the token covers, request role=none explicitly, or create from a session`,
+		msgOn)
+	assert.NotContains(t, msgOn, "is not enabled on this hub")
+	errOn := decodeTargetAPIError(t, recOn)
+	assert.Equal(t, []interface{}{permissions.UATScopeProjectSecretRead}, errOn.Details["missingSelectors"])
 }
 
 // TestUATIntrinsic_RuntimeReadRefused: with the token the hub actually

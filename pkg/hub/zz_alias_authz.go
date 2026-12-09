@@ -600,6 +600,14 @@ func reissueOverlayFrom(p0 context.Context) *authz.ReissueOverlay {
 	return authz.ReissueOverlayFrom(p0)
 }
 
+func roleCapWarning(p0 store.EffectCeiling, p1 AgentRole, p2 AgentRole) (string, []string) {
+	return authz.RoleCapWarning(p0, p1, p2)
+}
+
+func roleCeilingDenialMessage(p0 store.EffectCeiling, p1 AgentRole, p2 string) (string, []string) {
+	return authz.RoleCeilingDenialMessage(p0, p1, p2)
+}
+
 func saAssignPolicyPreconditions(p0 *store.GCPServiceAccount, p1 string, p2 string) *authz.SaAssignPrecondition {
 	return authz.SaAssignPolicyPreconditions(p0, p1, p2)
 }

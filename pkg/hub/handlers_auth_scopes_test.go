@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -1139,4 +1140,87 @@ func TestAuthScopes_TokenCannotRequestBoundaryEligibility(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestHandleAuthScopes_UATSecretReadSelectorExperimentGate verifies E2 (AC1, AC6):
+// GET /api/v1/auth/scopes omits project:secret_read while hub.uat_secret_read_selector
+// is disabled (the default), includes it with normal eligibility when enabled, and
+// omits it again once disabled.
+func TestHandleAuthScopes_UATSecretReadSelectorExperimentGate(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	projectID := tid("authscopes-secret-read-gate-proj")
+	ownerID := tid("authscopes-secret-read-gate-owner")
+	memberID := tid("authscopes-secret-read-gate-member")
+	createRS1Project(t, s, projectID, ownerID)
+	ensureHubMembership(ctx, s, ownerID)
+
+	member := &store.User{
+		ID:          memberID,
+		Email:       "secret-read-member@example.com",
+		DisplayName: "Secret Read Member",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, member))
+	ensureHubMembership(ctx, s, member.ID)
+	grantRS1Role(t, s, member.ID, projectID, store.ProjectRoleMember)
+
+	owner, err := s.GetUser(ctx, ownerID)
+	require.NoError(t, err)
+
+	findSecretRead := func(t *testing.T, rec *httptest.ResponseRecorder) (AuthScopeEntry, bool) {
+		t.Helper()
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp AuthScopesResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		for _, entry := range resp.Scopes {
+			if entry.ID == permissions.UATScopeProjectSecretRead {
+				return entry, true
+			}
+		}
+		return AuthScopeEntry{}, false
+	}
+
+	projPath := "/api/v1/auth/scopes?boundary=project&projectId=" + projectID
+
+	// AC1: default (flag off) — omitted from catalog and project-boundary responses.
+	_, found := findSecretRead(t, doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/auth/scopes", nil))
+	assert.False(t, found, "project:secret_read must be omitted from catalog when experiment is off")
+	_, found = findSecretRead(t, doRequestAsUser(t, srv, owner, http.MethodGet, projPath, nil))
+	assert.False(t, found, "project:secret_read must be omitted from project-boundary scopes when experiment is off")
+
+	// Flag on: appears in catalog, eligible for project-owner, ineligible for project-member,
+	// and boundary_not_allowed on hub boundary.
+	setExperimentOverrides(t, srv, map[string]bool{experiments.UATSecretReadSelector: true})
+
+	catEntry, found := findSecretRead(t, doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/auth/scopes", nil))
+	require.True(t, found, "project:secret_read must appear in catalog when experiment is on")
+	assert.Equal(t, "project.secret_read", catEntry.PermissionID)
+	assert.Equal(t, []string{"project"}, catEntry.AllowedBoundaries)
+
+	ownerEntry, found := findSecretRead(t, doRequestAsUser(t, srv, owner, http.MethodGet, projPath, nil))
+	require.True(t, found, "project:secret_read must appear for project-owner when experiment is on")
+	require.NotNil(t, ownerEntry.Eligibility)
+	assert.True(t, ownerEntry.Eligibility.Eligible, "project-owner should be eligible for project:secret_read")
+
+	memberEntry, found := findSecretRead(t, doRequestAsUser(t, srv, member, http.MethodGet, projPath, nil))
+	require.True(t, found, "project:secret_read must appear for project-member when experiment is on")
+	require.NotNil(t, memberEntry.Eligibility)
+	assert.False(t, memberEntry.Eligibility.Eligible, "project-member must not be eligible for project:secret_read")
+
+	hubEntry, found := findSecretRead(t, doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/auth/scopes?boundary=hub", nil))
+	require.True(t, found, "project:secret_read must appear on hub boundary query when experiment is on")
+	require.NotNil(t, hubEntry.Eligibility)
+	assert.False(t, hubEntry.Eligibility.Eligible)
+	assert.Equal(t, string(MintDenialBoundaryNotAllowed), hubEntry.Eligibility.Reason)
+
+	// AC6: turning flag back off omits project:secret_read again.
+	setExperimentOverrides(t, srv, map[string]bool{experiments.UATSecretReadSelector: false})
+
+	_, found = findSecretRead(t, doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/auth/scopes", nil))
+	assert.False(t, found, "project:secret_read must be omitted from catalog after flag is turned off")
+	_, found = findSecretRead(t, doRequestAsUser(t, srv, owner, http.MethodGet, projPath, nil))
+	assert.False(t, found, "project:secret_read must be omitted from project-boundary scopes after flag is turned off")
 }

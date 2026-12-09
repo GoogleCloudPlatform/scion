@@ -981,6 +981,30 @@ func WriteForbiddenDenial(w http.ResponseWriter, message string, deniedBy authz.
 	WriteForbiddenDenialCause(w, message, deniedBy, "")
 }
 
+// WriteForbiddenDenialMissingSelectors is WriteForbiddenDenial with an
+// optional list of missing UAT selectors in details.missingSelectors (omitted
+// when empty), keeping details.denied_by unchanged.
+func WriteForbiddenDenialMissingSelectors(w http.ResponseWriter, message string, deniedBy authz.DeniedBy, missingSelectors []string) {
+	var details map[string]interface{}
+	if deniedBy == authz.DeniedByDelegationCeiling {
+		details = map[string]interface{}{"denied_by": string(authz.DeniedByDelegationCeiling)}
+	}
+	if len(missingSelectors) > 0 {
+		if details == nil {
+			details = map[string]interface{}{}
+		}
+		details["missingSelectors"] = missingSelectors
+	}
+	if details == nil {
+		WriteForbidden(w, message)
+		return
+	}
+	if message == "" {
+		message = "Insufficient permissions"
+	}
+	apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, message, details)
+}
+
 // WriteForbiddenDenialCause is WriteForbiddenDenial with the decision's
 // DenyCause; a ceiling_unrecorded cause adds the delegation-provenance
 // adoption details.

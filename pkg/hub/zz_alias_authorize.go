@@ -95,6 +95,7 @@ var (
 	writeAgentTargetDenial                  = authorize.WriteAgentTargetDenial
 	writeForbiddenDenial                    = authorize.WriteForbiddenDenial
 	writeForbiddenDenialCause               = authorize.WriteForbiddenDenialCause
+	writeForbiddenDenialMissingSelectors    = authorize.WriteForbiddenDenialMissingSelectors
 	writeForbiddenStructured                = authorize.WriteForbiddenStructured
 	writeForbiddenStructuredDenial          = authorize.WriteForbiddenStructuredDenial
 	writeForbiddenStructuredDenialCause     = authorize.WriteForbiddenStructuredDenialCause
