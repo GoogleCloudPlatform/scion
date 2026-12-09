@@ -143,6 +143,12 @@ func TestGenerate_SyntheticFixture(t *testing.T) {
 	if got := snap.ModelAliases["gemini-4-neon-medium"]; got != "gemini-4-neon" {
 		t.Errorf("alias gemini-4-neon-medium = %q, want gemini-4-neon", got)
 	}
+	if got := snap.ModelAliases["antigravity-model-1466"]; got != "gemini-4-neon" {
+		t.Errorf("alias antigravity-model-1466 = %q, want gemini-4-neon", got)
+	}
+	if got := snap.ModelAliases["gemini 4 neon (medium)"]; got != "gemini-4-neon" {
+		t.Errorf("alias gemini 4 neon (medium) = %q, want gemini-4-neon", got)
+	}
 
 	// 6. Determinism: regenerating produces byte-for-byte identical JSON.
 	out1, err := MarshalSnapshot(snap)

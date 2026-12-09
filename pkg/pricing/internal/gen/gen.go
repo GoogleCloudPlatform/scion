@@ -144,16 +144,60 @@ var DefaultUnpriceableModels = []string{
 	"sonnet",
 }
 
-// harnessEffortAliases maps Scion harness effort-suffixed model IDs (e.g. from
-// harnesses/antigravity/config.yaml) to their underlying canonical model_key
-// when that model_key is present in the generated snapshot.
-var harnessEffortAliases = map[string]string{
+// harnessModelAliases maps Scion harness effort-suffixed IDs, display-name
+// variants (lowercase trimmed), and known internal Antigravity protobuf model
+// IDs (verified in pkg/trajectory/agydecode/models.go) to their underlying
+// canonical model_key when that model_key is present in the generated snapshot.
+var harnessModelAliases = map[string]string{
+	// Effort-suffixed Gemini model IDs emitted by Antigravity.
+	"gemini-3.7-flash-low":     "gemini-3.7-flash",
+	"gemini-3.7-flash-medium":  "gemini-3.7-flash",
+	"gemini-3.7-flash-high":    "gemini-3.7-flash",
+	"gemini-3.8-flash-low":     "gemini-3.8-flash",
+	"gemini-3.8-flash-medium":  "gemini-3.8-flash",
+	"gemini-3.8-flash-high":    "gemini-3.8-flash",
+	"gemini-4-argon-low":       "gemini-4-argon",
+	"gemini-4-argon-medium":    "gemini-4-argon",
+	"gemini-4-argon-high":      "gemini-4-argon",
+	"gemini-4-carbon-low":      "gemini-4-carbon",
+	"gemini-4-carbon-medium":   "gemini-4-carbon",
+	"gemini-4-carbon-high":     "gemini-4-carbon",
 	"gemini-4-hydrogen-low":    "gemini-4-hydrogen",
 	"gemini-4-hydrogen-medium": "gemini-4-hydrogen",
 	"gemini-4-hydrogen-high":   "gemini-4-hydrogen",
 	"gemini-4-neon-low":        "gemini-4-neon",
 	"gemini-4-neon-medium":     "gemini-4-neon",
 	"gemini-4-neon-high":       "gemini-4-neon",
+
+	// Display-name variants (lowercase trimmed; Resolver and usage_priced
+	// normalize input case and outer whitespace before alias lookup).
+	"gemini 3.7 flash":           "gemini-3.7-flash",
+	"gemini 3.7 flash (low)":     "gemini-3.7-flash",
+	"gemini 3.7 flash (medium)":  "gemini-3.7-flash",
+	"gemini 3.7 flash (high)":    "gemini-3.7-flash",
+	"gemini 3.8 flash":           "gemini-3.8-flash",
+	"gemini 3.8 flash (low)":     "gemini-3.8-flash",
+	"gemini 3.8 flash (medium)":  "gemini-3.8-flash",
+	"gemini 3.8 flash (high)":    "gemini-3.8-flash",
+	"gemini 4 argon":             "gemini-4-argon",
+	"gemini 4 argon (low)":       "gemini-4-argon",
+	"gemini 4 argon (medium)":    "gemini-4-argon",
+	"gemini 4 argon (high)":      "gemini-4-argon",
+	"gemini 4 carbon":            "gemini-4-carbon",
+	"gemini 4 carbon (low)":      "gemini-4-carbon",
+	"gemini 4 carbon (medium)":   "gemini-4-carbon",
+	"gemini 4 carbon (high)":     "gemini-4-carbon",
+	"gemini 4 hydrogen":          "gemini-4-hydrogen",
+	"gemini 4 hydrogen (low)":    "gemini-4-hydrogen",
+	"gemini 4 hydrogen (medium)": "gemini-4-hydrogen",
+	"gemini 4 hydrogen (high)":   "gemini-4-hydrogen",
+	"gemini 4 neon":              "gemini-4-neon",
+	"gemini 4 neon (low)":        "gemini-4-neon",
+	"gemini 4 neon (medium)":     "gemini-4-neon",
+	"gemini 4 neon (high)":       "gemini-4-neon",
+
+	// Antigravity numeric fallback ID (pkg/trajectory/agydecode/models.go: 1466 -> gemini-4-neon).
+	"antigravity-model-1466": "gemini-4-neon",
 }
 
 var (
@@ -341,8 +385,9 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Snapshot, error) {
 		}
 	}
 
-	// Add harness effort-suffixed aliases when target exists and alias does not shadow a real model.
-	for alias, target := range harnessEffortAliases {
+	// Add harness effort-suffixed, display-name, and internal Antigravity ID
+	// aliases when target exists and alias does not shadow a real model.
+	for alias, target := range harnessModelAliases {
 		if _, ok := selected[target]; ok {
 			if _, existsAsModel := selected[alias]; !existsAsModel {
 				aliases[alias] = target

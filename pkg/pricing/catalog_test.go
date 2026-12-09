@@ -119,7 +119,7 @@ func TestDefaultSnapshots_Invariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDefaultResolver: %v", err)
 	}
-	at := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	at := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 
 	wantMatched := []struct {
 		query     string
@@ -138,6 +138,7 @@ func TestDefaultSnapshots_Invariants(t *testing.T) {
 		{"gemini-3.5-flash-lite", "gemini-3.5-flash-lite"},
 		{"google/gemini-3.5-flash", "gemini-3.5-flash"},
 		{"gemini-4-neon-medium", "gemini-4-neon"},
+		{"antigravity-model-1466", "gemini-4-neon"},
 		{"grok-4.6", "grok-4.6"},
 		{"muse-spark-1.2", "muse-spark-1.2"},
 	}
@@ -342,5 +343,111 @@ func TestNewResolver_RejectsUnsortedOrEqualDateSnapshots(t *testing.T) {
 	// Equal-date duplicate slice must be rejected.
 	if _, err := NewResolver([]*Snapshot{snaps[0], snaps[0]}); err == nil || !strings.Contains(err.Error(), "strictly increasing") {
 		t.Fatalf("expected strictly increasing error for equal-date snapshots, got %v", err)
+	}
+}
+
+func TestDefaultSnapshots_LiveModelAliasesAndDisplayVariants(t *testing.T) {
+	res, err := NewDefaultResolver()
+	if err != nil {
+		t.Fatalf("NewDefaultResolver: %v", err)
+	}
+	at := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		query     string
+		canonical string
+	}{
+		// Internal Antigravity numeric fallback ID.
+		{"antigravity-model-1466", "gemini-4-neon"},
+		{"  ANTIGRAVITY-MODEL-1466  ", "gemini-4-neon"},
+		{"google/antigravity-model-1466", "gemini-4-neon"},
+
+		// Effort-suffixed Gemini models.
+		{"gemini-3.7-flash-low", "gemini-3.7-flash"},
+		{"gemini-3.7-flash-medium", "gemini-3.7-flash"},
+		{"gemini-3.7-flash-high", "gemini-3.7-flash"},
+		{"gemini-3.8-flash-low", "gemini-3.8-flash"},
+		{"gemini-3.8-flash-medium", "gemini-3.8-flash"},
+		{"gemini-3.8-flash-high", "gemini-3.8-flash"},
+		{"gemini-4-argon-low", "gemini-4-argon"},
+		{"gemini-4-argon-medium", "gemini-4-argon"},
+		{"gemini-4-argon-high", "gemini-4-argon"},
+		{"gemini-4-carbon-low", "gemini-4-carbon"},
+		{"gemini-4-carbon-medium", "gemini-4-carbon"},
+		{"gemini-4-carbon-high", "gemini-4-carbon"},
+		{"gemini-4-hydrogen-low", "gemini-4-hydrogen"},
+		{"gemini-4-hydrogen-medium", "gemini-4-hydrogen"},
+		{"gemini-4-hydrogen-high", "gemini-4-hydrogen"},
+		{"gemini-4-neon-low", "gemini-4-neon"},
+		{"gemini-4-neon-medium", "gemini-4-neon"},
+		{"gemini-4-neon-high", "gemini-4-neon"},
+
+		// Display-name variants (case, spacing, parenthesized effort).
+		{"Gemini 3.7 Flash", "gemini-3.7-flash"},
+		{"Gemini 3.7 Flash (Low)", "gemini-3.7-flash"},
+		{"Gemini 3.7 Flash (Medium)", "gemini-3.7-flash"},
+		{"Gemini 3.7 Flash (High)", "gemini-3.7-flash"},
+		{"Gemini 3.8 Flash", "gemini-3.8-flash"},
+		{"Gemini 3.8 Flash (Low)", "gemini-3.8-flash"},
+		{"Gemini 3.8 Flash (Medium)", "gemini-3.8-flash"},
+		{"Gemini 3.8 Flash (High)", "gemini-3.8-flash"},
+		{"Gemini 4 Argon", "gemini-4-argon"},
+		{"Gemini 4 Argon (Low)", "gemini-4-argon"},
+		{"Gemini 4 Argon (Medium)", "gemini-4-argon"},
+		{"Gemini 4 Argon (High)", "gemini-4-argon"},
+		{"Gemini 4 Carbon", "gemini-4-carbon"},
+		{"Gemini 4 Carbon (Low)", "gemini-4-carbon"},
+		{"Gemini 4 Carbon (Medium)", "gemini-4-carbon"},
+		{"Gemini 4 Carbon (High)", "gemini-4-carbon"},
+		{"Gemini 4 Hydrogen", "gemini-4-hydrogen"},
+		{"Gemini 4 Hydrogen (Low)", "gemini-4-hydrogen"},
+		{"Gemini 4 Hydrogen (Medium)", "gemini-4-hydrogen"},
+		{"Gemini 4 Hydrogen (High)", "gemini-4-hydrogen"},
+		{"Gemini 4 Neon", "gemini-4-neon"},
+		{"Gemini 4 Neon (Low)", "gemini-4-neon"},
+		{"Gemini 4 Neon (Medium)", "gemini-4-neon"},
+		{"Gemini 4 Neon (High)", "gemini-4-neon"},
+
+		// Case, outer whitespace, and first-party provider prefixes.
+		{"  Gemini 4 Carbon (Medium)  ", "gemini-4-carbon"},
+		{"GEMINI 4 ARGON (MEDIUM)", "gemini-4-argon"},
+		{"google/gemini-3.8-flash-medium", "gemini-3.8-flash"},
+		{"gemini/gemini-4-carbon-high", "gemini-4-carbon"},
+		{"vertex_ai/Gemini 4 Carbon (Medium)", "gemini-4-carbon"},
+		{"google/Gemini 3.8 Flash (Medium)", "gemini-3.8-flash"},
+	}
+
+	for _, tc := range cases {
+		got := res.Lookup(LookupRequest{Model: tc.query, At: at})
+		if got.Status != LookupStatusMatched || got.CanonicalModel != tc.canonical || got.Row == nil {
+			t.Errorf("Lookup(%q) = (%s, %q, row=%v), want (matched, %q, non-nil)",
+				tc.query, got.Status, got.CanonicalModel, got.Row != nil, tc.canonical)
+		}
+	}
+
+	// Verify antigravity-model-1466 prices identically to canonical gemini-4-neon.
+	pAlias := res.Price(UsageInput{
+		Model:   "antigravity-model-1466",
+		EventTS: at,
+		Input:   int64Ptr(1_000_000),
+		Output:  int64Ptr(100_000),
+	})
+	pCanon := res.Price(UsageInput{
+		Model:   "gemini-4-neon",
+		EventTS: at,
+		Input:   int64Ptr(1_000_000),
+		Output:  int64Ptr(100_000),
+	})
+	if pAlias.CostSource != CostSourceCatalog || pAlias.TotalCostUSD == nil || pCanon.TotalCostUSD == nil {
+		t.Fatalf("expected catalog pricing for antigravity-model-1466 and gemini-4-neon: alias=%+v canon=%+v", pAlias, pCanon)
+	}
+	if pAlias.TotalCostUSD.Cmp(pCanon.TotalCostUSD) != 0 {
+		t.Errorf("antigravity-model-1466 cost = %s, want %s (gemini-4-neon)",
+			pAlias.TotalCostUSD.RatString(), pCanon.TotalCostUSD.RatString())
+	}
+
+	// "unknown" remains unpriced.
+	if got := res.Lookup(LookupRequest{Model: "unknown", At: at}); got.Status != LookupStatusNotFound {
+		t.Errorf("Lookup(unknown) = %s, want not_found", got.Status)
 	}
 }
