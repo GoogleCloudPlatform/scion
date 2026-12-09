@@ -127,18 +127,26 @@ func TestCreateAgentProjectSlugNotUsedWhenProjectPathSet(t *testing.T) {
 	// When both ProjectPath and ProjectSlug are set, ProjectPath takes precedence
 	// (the broker has a local provider path for this project).
 	srv, mgr := newTestServerWithProvisionCapture()
+	localProjectDir := filepath.Join(t.TempDir(), "my-local-project")
+	if err := os.MkdirAll(localProjectDir, 0o755); err != nil {
+		t.Fatalf("mkdir local project dir: %v", err)
+	}
+	localProjectPath := filepath.Join(localProjectDir, ".scion")
 
-	body := `{
-		"name": "local-project-agent",
-		"id": "agent-uuid-456",
-		"slug": "local-project-agent",
-		"projectId": "project-def",
-		"projectSlug": "my-hub-project",
-		"projectPath": "/projects/my-local-project/.scion",
-		"provisionOnly": true,
-		"config": {"template": "claude"}
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
+	bodyBytes, err := json.Marshal(CreateAgentRequest{
+		Name:          "local-project-agent",
+		ID:            "agent-uuid-456",
+		Slug:          "local-project-agent",
+		ProjectID:     "project-def",
+		ProjectSlug:   "my-hub-project",
+		ProjectPath:   localProjectPath,
+		ProvisionOnly: true,
+		Config:        &CreateAgentConfig{Template: "claude"},
+	})
+	if err != nil {
+		t.Fatalf("failed to marshal request: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(string(bodyBytes)))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -153,8 +161,8 @@ func TestCreateAgentProjectSlugNotUsedWhenProjectPathSet(t *testing.T) {
 	}
 
 	// ProjectPath should remain as explicitly provided, not overridden by ProjectSlug
-	if mgr.lastOpts.ProjectPath != "/projects/my-local-project/.scion" {
-		t.Errorf("expected ProjectPath %q, got %q", "/projects/my-local-project/.scion", mgr.lastOpts.ProjectPath)
+	if mgr.lastOpts.ProjectPath != localProjectPath {
+		t.Errorf("expected ProjectPath %q, got %q", localProjectPath, mgr.lastOpts.ProjectPath)
 	}
 }
 
