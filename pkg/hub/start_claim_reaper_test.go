@@ -19,9 +19,11 @@ package hub
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -461,4 +463,41 @@ func TestStartClaimReaper_UnconfirmedStopClaimNotReleasedWhileRunning(t *testing
 			assert.Empty(t, getAgent(t, f.s, a.ID).StartClaimID, "unconfirmed stop claim is released once container is gone")
 		})
 	}
+}
+
+func TestStartClaimReaper_DemoteErrorKeepsLiveClaimAndRetriesNextTick(t *testing.T) {
+	f, _, a := newClaimFixture(t)
+	ctx := context.Background()
+
+	var demoteCalls atomic.Int32
+	injectedErr := errors.New("start claim: commit: injected")
+	hook, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: sw,
+			OnDemoteExpiredStartClaim: func(_ context.Context, _, _ string, _ store.StartClaimHolds) (bool, error) {
+				demoteCalls.Add(1)
+				return false, injectedErr
+			},
+		}
+	})
+
+	claim, err := f.s.ClaimAgentStart(ctx, a.ID, "dead-hub", store.StartClaimRecovery, "", time.Millisecond)
+	require.NoError(t, err)
+	time.Sleep(5 * time.Millisecond)
+
+	fault.Arm()
+	f.srv.reapStartClaims(ctx)
+
+	assert.Equal(t, int32(1), demoteCalls.Load(), "reaper must attempt demote once per tick without a retry storm")
+	got := getAgent(t, f.s, a.ID)
+	assert.Equal(t, claim.ID, got.StartClaimID, "claim must not be lost on demote error")
+	assert.Equal(t, store.StartClaimLive, got.StartClaimState, "claim must remain live when demote fails")
+
+	// Clearing the fault lets the next reaper tick demote the claim normally.
+	hook.OnDemoteExpiredStartClaim = nil
+	f.srv.reapStartClaims(ctx)
+	got = getAgent(t, f.s, a.ID)
+	assert.Equal(t, claim.ID, got.StartClaimID)
+	assert.Equal(t, store.StartClaimUnconfirmed, got.StartClaimState, "subsequent tick demotes the claim once commits succeed")
 }

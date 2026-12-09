@@ -1085,3 +1085,73 @@ func TestStartClaim_ConvertUnconfirmedToStopRefusesDeletedOrDeleteHeld(t *testin
 		})
 	}
 }
+
+func TestStartClaim_CommitFailureDoesNotReportSuccess(t *testing.T) {
+	injectedCommitErr := errors.New("injected commit failure")
+
+	t.Run("ReleaseSupersededStart", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := newClaimAgent(t, ctx, s, projectID, "sc-release-commit-fail")
+
+		c, err := s.ClaimAgentStart(ctx, a.ID, "hub-1", store.StartClaimUser, "docker", testClaimTTL)
+		require.NoError(t, err)
+		stopAt, err := s.SetRunIntent(ctx, a.ID, store.RunIntentStopped)
+		require.NoError(t, err)
+
+		s.commitStartClaimTx = func() error { return injectedCommitErr }
+		released, err := s.ReleaseSupersededStart(ctx, a.ID, c.ID, stopAt)
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.False(t, released, "failed commit must not report released=true")
+
+		// Claim must remain intact in the store after rollback.
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, c.ID, after.StartClaimID, "claim must still be held after commit failure")
+		assert.Equal(t, store.StartClaimLive, after.StartClaimState)
+
+		// Subsequent call without commit failure succeeds as before.
+		released, err = s.ReleaseSupersededStart(ctx, a.ID, c.ID, stopAt)
+		require.NoError(t, err)
+		assert.True(t, released)
+		after, err = s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Empty(t, after.StartClaimID)
+	})
+
+	t.Run("DemoteExpiredStartClaim", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := newClaimAgent(t, ctx, s, projectID, "sc-demote-commit-fail")
+
+		c, err := s.ClaimAgentStart(ctx, a.ID, "hub-1", store.StartClaimUser, "docker", testClaimTTL)
+		require.NoError(t, err)
+		setClaimLeaseUntil(t, ctx, s, a.ID, time.Now().Add(-time.Minute))
+
+		s.commitStartClaimTx = func() error { return injectedCommitErr }
+		demoted, err := s.DemoteExpiredStartClaim(ctx, a.ID, c.ID, testHolds)
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.False(t, demoted, "failed commit must not report demoted=true")
+
+		// Claim must remain live (not demoted) in the store after rollback.
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, c.ID, after.StartClaimID)
+		assert.Equal(t, store.StartClaimLive, after.StartClaimState, "claim must remain live after commit failure")
+		assert.Nil(t, after.StartClaimUnconfirmedAt)
+		assert.Nil(t, after.StartClaimHoldUntil)
+
+		// Subsequent call without commit failure succeeds as before.
+		demoted, err = s.DemoteExpiredStartClaim(ctx, a.ID, c.ID, testHolds)
+		require.NoError(t, err)
+		assert.True(t, demoted)
+		after, err = s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.StartClaimUnconfirmed, after.StartClaimState)
+		assert.NotNil(t, after.StartClaimUnconfirmedAt)
+	})
+}

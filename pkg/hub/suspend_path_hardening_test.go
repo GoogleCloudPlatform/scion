@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/stretchr/testify/assert"
@@ -704,6 +705,65 @@ func TestReleaseSupersededClaim_Hardening(t *testing.T) {
 		after := mustGetAgent(t, s, agent.ID)
 		assert.Empty(t, after.StartClaimID, "start claim must be released even when ctx is nil")
 	})
+
+	for _, tc := range []struct {
+		name           string
+		returnReleased bool
+	}{
+		{name: "error_with_false_skips_slot_release_and_does_not_retry", returnReleased: false},
+		{name: "error_with_true_still_skips_slot_release", returnReleased: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var releaseCalls atomic.Int32
+			var getAgentCalls atomic.Int32
+			injectedErr := errors.New("start claim: commit: injected")
+
+			srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: f,
+					OnReleaseSupersededStart: func(_ context.Context, _, _ string, _ time.Time) (bool, error) {
+						releaseCalls.Add(1)
+						return tc.returnReleased, injectedErr
+					},
+					OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+						getAgentCalls.Add(1)
+						return inner.GetAgent(ctx, id)
+					},
+				}
+			})
+			srv.quotaService = &QuotaService{store: s, logger: slog.Default()}
+
+			ctx := context.Background()
+			agent := setupBrokerAgentInPhase(t, s, "claim-err-"+tc.name[:10], state.PhaseRunning)
+			claim, err := s.ClaimAgentStart(ctx, agent.ID, "hub-claim-err", store.StartClaimUser, "", time.Minute)
+			require.NoError(t, err)
+			intentAt, err := srv.recordRunIntent(ctx, agent, store.RunIntentStopped)
+			require.NoError(t, err)
+			projDef := seedActiveQuotaReservation(t, s, store.LimitMaxAgentsPerProject, store.QuotaScopeProject, agent.ProjectID, agent.ProjectID, agent.ID)
+			brokerDef := seedActiveQuotaReservation(t, s, store.LimitMaxAgentsPerBroker, store.QuotaScopeBroker, agent.RuntimeBrokerID, agent.RuntimeBrokerID, agent.ID)
+
+			logs := captureSuspendHardeningLogs(t)
+			fault.Arm()
+
+			srv.releaseSupersededClaim(ctx, agent.ID, claim.ID, intentAt)
+
+			assert.Equal(t, int32(1), releaseCalls.Load(), "must not retry ReleaseSupersededStart in a loop")
+			assert.Equal(t, int32(0), getAgentCalls.Load(), "must not invoke idle slot release after ReleaseSupersededStart error")
+			assertHasWarnLog(t, logs.String(), "Releasing a start claim superseded by a stop failed; the reaper will settle it", agent.ID, "start claim: commit: injected")
+
+			after := mustGetAgent(t, s, agent.ID)
+			assert.Equal(t, claim.ID, after.StartClaimID, "claim must remain held in the store")
+
+			activeProj, err := s.CountActiveReservations(ctx, projDef.ID, agent.ProjectID, store.QuotaScopeProject, agent.ProjectID)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), activeProj, "project quota reservation must remain active")
+
+			activeBroker, err := s.CountActiveReservations(ctx, brokerDef.ID, agent.RuntimeBrokerID, store.QuotaScopeBroker, agent.RuntimeBrokerID)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), activeBroker, "broker quota reservation must remain active")
+		})
+	}
 }
 
 func TestSyncAgentAfterStopRecord_Hardening(t *testing.T) {

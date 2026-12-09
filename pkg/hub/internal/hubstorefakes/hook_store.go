@@ -188,6 +188,7 @@ type HookStore struct {
 	OnMigrate                                          func(ctx context.Context) error
 	OnPing                                             func(ctx context.Context) error
 	OnRefreshRuntimeBrokerState                        func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
+	OnDemoteExpiredStartClaim                          func(ctx context.Context, agentID, claimID string, holds store.StartClaimHolds) (bool, error)
 	OnReleaseSupersededStart                           func(ctx context.Context, agentID, claimID string, stopIntentAt time.Time) (bool, error)
 	OnResolveSkillVersion                              func(ctx context.Context, skillID, constraint string) (*store.SkillVersion, error)
 	OnRevokeAgentCredentialsByAgent                    func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
@@ -1416,6 +1417,13 @@ func (h *HookStore) ListTrajectorySegmentsForManifestRepair(ctx context.Context,
 		return h.OnListTrajectorySegmentsForManifestRepair(ctx, afterID, limit)
 	}
 	return h.Store.ListTrajectorySegmentsForManifestRepair(ctx, afterID, limit)
+}
+
+func (h *HookStore) DemoteExpiredStartClaim(ctx context.Context, agentID, claimID string, holds store.StartClaimHolds) (bool, error) {
+	if h.OnDemoteExpiredStartClaim != nil && h.Fault.Active() {
+		return h.OnDemoteExpiredStartClaim(ctx, agentID, claimID, holds)
+	}
+	return h.Store.DemoteExpiredStartClaim(ctx, agentID, claimID, holds)
 }
 
 func (h *HookStore) ReleaseSupersededStart(ctx context.Context, agentID, claimID string, stopIntentAt time.Time) (bool, error) {

@@ -84,8 +84,14 @@ func (s *AgentStore) withLockedAgent(ctx context.Context, agentID string, fn loc
 	if err != nil || !commit {
 		return err
 	}
-	if err := ltx.tx.Commit(); err != nil {
-		return fmt.Errorf("start claim: commit: %w", err)
+	var commitErr error
+	if s.commitStartClaimTx != nil {
+		commitErr = s.commitStartClaimTx()
+	} else {
+		commitErr = ltx.tx.Commit()
+	}
+	if commitErr != nil {
+		return fmt.Errorf("start claim: commit: %w", commitErr)
 	}
 	committed = true
 	return nil
@@ -365,7 +371,7 @@ func (s *AgentStore) ReleaseAgentStart(ctx context.Context, agentID, claimID, ow
 
 // ReleaseSupersededStart implements store.AgentStore.ReleaseSupersededStart.
 func (s *AgentStore) ReleaseSupersededStart(ctx context.Context, agentID, claimID string, stopIntentAt time.Time) (bool, error) {
-	released := false
+	wantRelease := false
 	err := s.withLockedAgent(ctx, agentID, func(ctx context.Context, c *ent.Client, row *ent.Agent, now time.Time) (bool, error) {
 		if !holdsClaim(row, claimID) || !entAgentToStore(row).RunIntentMatches(store.RunIntentStopped, stopIntentAt) {
 			return false, nil
@@ -378,15 +384,18 @@ func (s *AgentStore) ReleaseSupersededStart(ctx context.Context, agentID, claimI
 		if _, err := clearStartClaim(claimUpdate(c, row)).Save(ctx); err != nil {
 			return false, mapError(err)
 		}
-		released = true
+		wantRelease = true
 		return true, nil
 	})
-	return released, notFoundAsLost(err)
+	if err != nil {
+		return false, notFoundAsLost(err)
+	}
+	return wantRelease, nil
 }
 
 // DemoteExpiredStartClaim implements store.AgentStore.DemoteExpiredStartClaim.
 func (s *AgentStore) DemoteExpiredStartClaim(ctx context.Context, agentID, claimID string, holds store.StartClaimHolds) (bool, error) {
-	demoted := false
+	wantDemote := false
 	err := s.withLockedAgent(ctx, agentID, func(ctx context.Context, c *ent.Client, row *ent.Agent, now time.Time) (bool, error) {
 		if !holdsClaim(row, claimID) || launchActive(row) ||
 			row.StartClaimState != string(store.StartClaimLive) ||
@@ -397,10 +406,13 @@ func (s *AgentStore) DemoteExpiredStartClaim(ctx context.Context, agentID, claim
 		if _, err := demoteStartClaim(claimUpdate(c, row), now, hold).Save(ctx); err != nil {
 			return false, mapError(err)
 		}
-		demoted = true
+		wantDemote = true
 		return true, nil
 	})
-	return demoted, notFoundAsLost(err)
+	if err != nil {
+		return false, notFoundAsLost(err)
+	}
+	return wantDemote, nil
 }
 
 // DemoteOwnerStartClaims implements store.AgentStore.DemoteOwnerStartClaims.

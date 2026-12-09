@@ -1533,11 +1533,11 @@ func (s *Server) releaseSupersededClaim(ctx context.Context, agentID, claimID st
 		"release_superseded_claim", "Recovered panic releasing superseded start claim",
 		[]any{"agent_id", agentID, "claim_id", claimID},
 		func(rctx context.Context) error {
-			var err error
-			released, err = s.store.ReleaseSupersededStart(rctx, agentID, claimID, stopIntentAt)
+			rel, err := s.store.ReleaseSupersededStart(rctx, agentID, claimID, stopIntentAt)
 			if err != nil {
 				slog.Warn("Releasing a start claim superseded by a stop failed; the reaper will settle it", "agent_id", agentID, "error", err)
-			} else if released {
+			} else if rel {
+				released = true
 				slog.Info("Released a start claim superseded by a stop", "agent_id", agentID, "claim_id", claimID)
 			}
 			return nil
