@@ -508,13 +508,18 @@ func (nd *NotificationDispatcher) claimStateChangeNotice(
 }
 
 func isPerPeriodNotificationStatus(status string) bool {
-	return strings.EqualFold(status, string(state.ActivityIdle)) ||
-		strings.EqualFold(status, string(state.ActivityCompleted)) ||
-		strings.EqualFold(status, string(state.ActivityWaitingForInput)) ||
-		strings.EqualFold(status, string(state.ActivityQuotaExhausted)) ||
-		strings.EqualFold(status, string(state.ActivityHarnessError)) ||
-		strings.EqualFold(status, string(state.ActivityStalled)) ||
-		strings.EqualFold(status, string(state.ActivityDegenerateOutput))
+	switch strings.ToLower(status) {
+	case string(state.ActivityIdle),
+		string(state.ActivityCompleted),
+		string(state.ActivityWaitingForInput),
+		string(state.ActivityQuotaExhausted),
+		string(state.ActivityHarnessError),
+		string(state.ActivityStalled),
+		string(state.ActivityDegenerateOutput):
+		return true
+	default:
+		return false
+	}
 }
 
 func (nd *NotificationDispatcher) activityEnteredAfter(
