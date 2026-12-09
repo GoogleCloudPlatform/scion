@@ -52,6 +52,11 @@ var ErrDanglingLink = errors.New("path component is a link whose target does not
 // (ErrDanglingLink), never a not-yet-existing tail. The comparison is per
 // path component: case-insensitive on Windows (ordinal, through the OS
 // uppercase table, the rule NTFS applies to names), exact elsewhere.
+//
+// Resolve lexically cleans paths (filepath.Abs / filepath.Clean) before
+// filepath.EvalSymlinks. Callers must open the canonical path returned by
+// Resolve—or reject ".." components before calling Within—rather than
+// passing the uncleaned input string to OS syscalls (prevents <symlink>/.. escapes).
 func Within(root, p string) (bool, error) {
 	r, err := Resolve(root)
 	if err != nil {
