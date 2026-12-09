@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -529,6 +530,176 @@ func TestSyncArchiveCreateArgs_ExcludesLinkTargets(t *testing.T) {
 			t.Errorf("%s missing after sync: %v", rel, err)
 		}
 	}
+}
+
+func TestSyncArchiveExtract_PreservesDestRootMode(t *testing.T) {
+	requireTools(t, "tar", "sh")
+
+	extractWithUmask := func(t *testing.T, archive []byte, dest string) {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", "umask 0022; "+syncArchiveExtractCommand(dest))
+		cmd.Stdin = bytes.NewReader(archive)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("extract failed: %v (output: %s)", err, out)
+		}
+	}
+
+	const permAndSetgid = os.ModeSetgid | os.ModePerm
+
+	t.Run("nfs_home_2771", func(t *testing.T) {
+		root := t.TempDir()
+		src := filepath.Join(root, "src")
+		dest := filepath.Join(root, "home-leaf")
+
+		for rel, content := range map[string]string{
+			".scion/agent.json": `{"name":"a1"}`,
+			".zshrc":            "export FOO=1\n",
+			"sub/nested.txt":    "nested",
+		} {
+			p := filepath.Join(src, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(".zshrc", filepath.Join(src, "rc-link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Mkdir(dest, 0o771); err != nil {
+			t.Fatal(err)
+		}
+		wantMode := os.ModeSetgid | os.FileMode(0o771)
+		if err := os.Chmod(dest, wantMode); err != nil {
+			t.Fatal(err)
+		}
+		beforeInfo, err := os.Lstat(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := beforeInfo.Mode() & permAndSetgid; got != wantMode {
+			t.Skipf("filesystem did not retain setgid mode %v (got %v)", wantMode, got)
+		}
+
+		archive := buildHomeArchive(t, src)
+		extractWithUmask(t, archive, dest)
+
+		afterInfo, err := os.Lstat(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := afterInfo.Mode() & permAndSetgid; got != wantMode {
+			t.Errorf("dest mode after extract = %#o (%v), want %#o (%v)", got, got, wantMode, wantMode)
+		}
+		if !os.SameFile(beforeInfo, afterInfo) {
+			t.Errorf("dest directory was replaced instead of preserved in place")
+		}
+
+		for rel, want := range map[string]string{
+			".scion/agent.json": `{"name":"a1"}`,
+			".zshrc":            "export FOO=1\n",
+			"sub/nested.txt":    "nested",
+		} {
+			got, err := os.ReadFile(filepath.Join(dest, rel))
+			if err != nil {
+				t.Errorf("read %s: %v", rel, err)
+				continue
+			}
+			if string(got) != want {
+				t.Errorf("%s = %q, want %q", rel, got, want)
+			}
+		}
+		linkTarget, err := os.Readlink(filepath.Join(dest, "rc-link"))
+		if err != nil {
+			t.Fatalf("readlink rc-link: %v", err)
+		}
+		if linkTarget != ".zshrc" {
+			t.Errorf("rc-link target = %q, want %q", linkTarget, ".zshrc")
+		}
+	})
+
+	t.Run("secrets_dir_0700", func(t *testing.T) {
+		root := t.TempDir()
+		src := filepath.Join(root, "src")
+		dest := filepath.Join(root, "harness-secrets")
+
+		if err := os.Mkdir(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "token"), []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dest, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dest, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		archive := buildHomeArchive(t, src)
+		extractWithUmask(t, archive, dest)
+
+		afterInfo, err := os.Lstat(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := afterInfo.Mode() & permAndSetgid; got != 0o700 {
+			t.Errorf("secrets dest mode after extract = %#o, want 0700", got)
+		}
+		got, err := os.ReadFile(filepath.Join(dest, "token"))
+		if err != nil {
+			t.Fatalf("read token: %v", err)
+		}
+		if string(got) != "secret" {
+			t.Errorf("token = %q, want %q", got, "secret")
+		}
+	})
+
+	t.Run("empty_source_preserves_2771", func(t *testing.T) {
+		root := t.TempDir()
+		src := filepath.Join(root, "empty-src")
+		dest := filepath.Join(root, "empty-dest")
+
+		if err := os.Mkdir(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dest, 0o771); err != nil {
+			t.Fatal(err)
+		}
+		wantMode := os.ModeSetgid | os.FileMode(0o771)
+		if err := os.Chmod(dest, wantMode); err != nil {
+			t.Fatal(err)
+		}
+		beforeInfo, err := os.Lstat(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := beforeInfo.Mode() & permAndSetgid; got != wantMode {
+			t.Skipf("filesystem did not retain setgid mode %v (got %v)", wantMode, got)
+		}
+
+		archive := buildHomeArchive(t, src)
+		extractWithUmask(t, archive, dest)
+
+		afterInfo, err := os.Lstat(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := afterInfo.Mode() & permAndSetgid; got != wantMode {
+			t.Errorf("empty dest mode after extract = %#o (%v), want %#o (%v)", got, got, wantMode, wantMode)
+		}
+	})
 }
 
 // startFakeK8sPod runs rt.Run with config, marks the created pod ready and

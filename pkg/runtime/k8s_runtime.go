@@ -4013,9 +4013,12 @@ func tarLiteralPattern(p string) string {
 // pod to extract the archive into destPath. It runs as the pod user (the
 // pod securityContext sets a non-root RunAsUser), so every directory it
 // writes into must be writable by that user. -m avoids utime errors on the
-// mount point.
+// mount point, and --strip-components=1 drops the archive's leading "./"
+// root entry created by syncArchiveCreateArgs so tar does not overwrite
+// destPath's existing mode or setgid bit (such as an NFS home leaf's 2771
+// or an in-memory harness-secrets directory's 0700).
 func syncArchiveExtractCommand(destPath string) string {
-	return fmt.Sprintf("tar -xz -m --no-same-owner --no-same-permissions -C '%s'", destPath)
+	return fmt.Sprintf("tar -xz -m --no-same-owner --no-same-permissions --strip-components=1 -C '%s'", destPath)
 }
 
 func (r *KubernetesRuntime) syncToPod(ctx context.Context, namespace, podName, sourcePath, destPath string, excludes ...string) error {
