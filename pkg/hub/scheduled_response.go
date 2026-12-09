@@ -130,13 +130,13 @@ func scheduleResponses(rev firepayload.Revealer, schedules []store.Schedule) []S
 	}
 	out := make([]ScheduleResponse, 0, len(schedules))
 	for i := range schedules {
-		out = append(out, scheduleResponse(rev, schedules[i]))
+		out = append(out, buildScheduleResponse(rev, schedules[i]))
 	}
 	return out
 }
 
-// scheduleResponse serializes one schedule for the caller of rev.
-func scheduleResponse(rev firepayload.Revealer, sc store.Schedule) ScheduleResponse {
+// buildScheduleResponse serializes one schedule for the caller of rev.
+func buildScheduleResponse(rev firepayload.Revealer, sc store.Schedule) ScheduleResponse {
 	payload := revealPayloadFailClosed(rev, sc.EventType, sc.Payload)
 	sc.Payload = ""
 	var createdByName, createdByType string

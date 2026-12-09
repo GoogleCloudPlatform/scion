@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -35,9 +36,9 @@ import (
 
 // Mutation types of the schedule lifecycle writes that change no authority.
 const (
-	mutationTypeSchedulePause        = "schedule_pause"
-	mutationTypeScheduleDelete       = "schedule_delete"
-	mutationTypeScheduledEventCancel = "scheduled_event_cancel"
+	mutationTypeSchedulePause        = firepayload.MutationTypeSchedulePause
+	mutationTypeScheduleDelete       = firepayload.MutationTypeScheduleDelete
+	mutationTypeScheduledEventCancel = firepayload.MutationTypeScheduledEventCancel
 )
 
 // revisionAuthorityCeiling returns the frozen effect ceiling to record on a

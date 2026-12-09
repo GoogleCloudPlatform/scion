@@ -554,7 +554,7 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 	// Nil firepayload.Revealer in response builders must fail closed (redact exec) without panicking.
 	execRaw := `{"agentId":"agent-1","command":["sh","-c","secret"],"timeoutSeconds":30}`
 	wantRedacted := uninitSrv.noExecRevealer(ctx).PayloadFor(firepayload.ScheduledEventTypeExec, execRaw)
-	scResp := scheduleResponse(nil, store.Schedule{ID: "s1", EventType: firepayload.ScheduledEventTypeExec, Payload: execRaw, CreatedBy: "u1"})
+	scResp := buildScheduleResponse(nil, store.Schedule{ID: "s1", EventType: firepayload.ScheduledEventTypeExec, Payload: execRaw, CreatedBy: "u1"})
 	assert.Equal(t, wantRedacted, scResp.Payload)
 	assert.Empty(t, scResp.CreatedByName)
 	assert.Empty(t, scResp.CreatedByType)

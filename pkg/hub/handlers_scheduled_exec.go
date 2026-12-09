@@ -310,7 +310,7 @@ func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Re
 		out = *created
 	}
 	svc.d.AuditScheduleExecAuthoring(r.Context(), ScheduledExecAuditCreate, out, p)
-	writeJSON(w, http.StatusCreated, scheduleResponse(svc.d.NewExecRevealer(r.Context()), out))
+	writeJSON(w, http.StatusCreated, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), out))
 }
 
 // prepareExecScheduleUpdate validates and authorizes an exec schedule PATCH
