@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -68,14 +69,36 @@ func collectTreeLayout(t *testing.T, root string) []layoutEntry {
 	return entries
 }
 
+// isolateProjectInitEnv points HOME (and USERPROFILE on Windows) at a fresh
+// temp dir and clears ambient SCION_* variables (preserving test-harness
+// controls SCION_HUB_TEST_* and SCION_TEST_*) so config.InitProject and
+// config.LoadVersionedSettings remain hermetic when run inside an agent
+// container or developer shell (ptone/scion#11510).
+func isolateProjectInitEnv(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, kv := range os.Environ() {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(name, "SCION_") &&
+			!strings.HasPrefix(name, "SCION_HUB_TEST_") &&
+			!strings.HasPrefix(name, "SCION_TEST_") {
+			t.Setenv(name, "")
+		}
+	}
+}
+
 // TestInitHubManagedProject_MatchesCLIInitProjectLayout verifies that local
 // hub-native project creation routes through config.InitProject and produces
 // the exact same .scion marker and external project-config layout as CLI
 // InitProject on a non-git directory, while also recording hub connection
 // settings and project identity.
 func TestInitHubManagedProject_MatchesCLIInitProjectLayout(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateProjectInitEnv(t)
 	srv, _ := testServer(t)
 
 	// 1. Create a hub-native project via the API (local workspace backend).
@@ -144,8 +167,7 @@ func TestInitHubManagedProject_MatchesCLIInitProjectLayout(t *testing.T) {
 // initHubManagedProject more than once on the local backend preserves the
 // broker-private workspace record, external config path, custom files, and hub settings.
 func TestInitHubManagedProject_Idempotent(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateProjectInitEnv(t)
 	srv, _ := testServer(t)
 
 	project, workspacePath := createTestHubManagedProject(t, srv, "Idempotent Native")
@@ -190,8 +212,7 @@ func TestInitHubManagedProject_Idempotent(t *testing.T) {
 // layouts matching their repository type (git vs non-git) with matching
 // workspace identity and hub connection settings.
 func TestInitHubManagedProject_ConvergesAllThreePaths(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateProjectInitEnv(t)
 	srv, _ := testServer(t)
 
 	// Create a local source git repository for the shared-workspace clone path
@@ -276,8 +297,7 @@ func TestInitHubManagedProject_ConvergesAllThreePaths(t *testing.T) {
 // broker-private workspace record and project-configs directory, preserving
 // settings.yaml and shared-dir resolution without writing any .scion file.
 func TestInitHubManagedProject_SlugRenameUpdatesRecordAndPreservesSettings(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateProjectInitEnv(t)
 	srv, _ := testServer(t)
 
 	project, oldWorkspace := createTestHubManagedProject(t, srv, "Rename Native")
@@ -333,8 +353,7 @@ func TestInitHubManagedProject_SlugRenameUpdatesRecordAndPreservesSettings(t *te
 // rename never moves a broker-workspaces record whose ProjectID does not match
 // the project being renamed.
 func TestInitHubManagedProject_SlugRenameSkipsForeignRecord(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	isolateProjectInitEnv(t)
 	srv, _ := testServer(t)
 
 	project, oldWorkspace := createTestHubManagedProject(t, srv, "Foreign Marker Source")
