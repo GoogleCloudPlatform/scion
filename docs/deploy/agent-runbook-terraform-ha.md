@@ -277,6 +277,8 @@ binary, which Cloud Run rejects at hub apply. Use:
 ```bash
 docker buildx build --platform linux/amd64 \
   -f scripts/cloudrun/Dockerfile \
+  --build-arg GIT_COMMIT="$(git rev-parse HEAD)" \
+  --build-arg VERSION="$(git describe --tags --exact-match 2>/dev/null || true)" \
   -t <registry>/hub:<immutable-tag> --push .
 ```
 or whatever build tooling the user already has, **as long as it passes

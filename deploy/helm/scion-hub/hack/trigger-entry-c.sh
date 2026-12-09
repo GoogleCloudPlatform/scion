@@ -98,9 +98,10 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART_DIR="$(dirname "$HERE")"
 
-# Target GCP project ID for the predicate probe. Must be set explicitly via
-# ENTRY_C_PROJECT=<gcp-project> so a re-run cannot silently probe the wrong
-# project and report that the grant landed.
+# Target GCP project ID for the predicate probe. Intentionally has no default,
+# so a run cannot probe an implicit target; predicate() prints the probed
+# project so the operator can verify it against the project recorded for
+# VALIDATION.md section 7.2.
 ENTRY_C_PROJECT="${ENTRY_C_PROJECT:-}"
 
 # ------------------------------------------------------------------ predicate
