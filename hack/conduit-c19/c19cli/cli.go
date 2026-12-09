@@ -107,6 +107,7 @@ type cliConfig struct {
 	HubShutdownGrace        time.Duration
 	DrainDeadline           time.Duration
 	DrainDeadlineTolerance  time.Duration
+	DrainPOSTRetryBudget    time.Duration
 	DrainedRelayID          string
 	DrainedUpstream         string
 	BrokerUpstream          string
@@ -231,6 +232,7 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 	fs.DurationVar(&cfg.HubShutdownGrace, "hub-shutdown-grace", c19driver.L6HubShutdownGrace, "Hub graceful shutdown period (frozen L6 default: 15s; --drain-deadline must equal grace - 2s)")
 	fs.DurationVar(&cfg.DrainDeadline, "drain-deadline", c19driver.L6DrainDeadline, "Expected hub drain deadline for 4503 relay_restart closes (frozen L6 default: 13s = 15s grace - 2s)")
 	fs.DurationVar(&cfg.DrainDeadlineTolerance, "drain-deadline-tolerance", 5*time.Second, "Tolerance added to --drain-deadline when evaluating 4503 close timing")
+	fs.DurationVar(&cfg.DrainPOSTRetryBudget, "drain-post-retry-budget", defaultDrainPOSTRetryBudget, "Total time budget for retrying pre-row drain-window HTTP 503 POST /message refusals from the verified drained upstream (default 12s)")
 	fs.StringVar(&cfg.DrainedRelayID, "drained-relay-id", getenv("C19_DRAINED_RELAY_ID"), "Optional relay_instance_id being drained (defaults to --drained-upstream when set; env: C19_DRAINED_RELAY_ID)")
 	fs.StringVar(&cfg.DrainedUpstream, "drained-upstream", getenv("C19_DRAINED_UPSTREAM"), "Optional LB upstream name (matched against X-Cdt-Upstream header) being drained; verified against learned upstream->relay map (env: C19_DRAINED_UPSTREAM)")
 	fs.StringVar(&cfg.BrokerUpstream, "broker-upstream", getenv("C19_BROKER_UPSTREAM"), "Optional LB upstream name (matched against X-Cdt-Upstream) hosting the broker conduit session for broker-RPC relay-hop classification (env: C19_BROKER_UPSTREAM)")
@@ -314,6 +316,9 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (*c
 	}
 	if cfg.ControlProbeRate <= 0 {
 		return nil, errors.New("--control-probe-rate must be positive")
+	}
+	if cfg.DrainPOSTRetryBudget <= 0 {
+		return nil, errors.New("--drain-post-retry-budget must be positive")
 	}
 	if brokerSecretB64 != "" {
 		b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(brokerSecretB64))
@@ -786,6 +791,7 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 		MessageRowsCreated:       msgRowsCreated.Load(),
 		MessagePOSTAttempts:      msgPOSTAttempts.Load(),
 		MessagePOSTDrainRetries:  msgPOSTDrainRetries.Load(),
+		DrainPOSTRetryBudget:     cfg.DrainPOSTRetryBudget,
 		CandidateSHA:             cfg.CandidateSHA,
 		LargeBodyRowsPerDelivery: largeBodyRowsPerDelivery,
 		ExpectedLargeBodyCount:   cfg.LargeBodyCount,
@@ -840,12 +846,21 @@ func run(ctx context.Context, cfg *cliConfig, stdout, stderr io.Writer) (c19driv
 	return report, nil
 }
 
-const defaultMaxDrainPOSTRetries = 3
+const (
+	// defaultDrainPOSTRetryBudget is the default total wall-clock budget for
+	// retrying pre-row drain-window HTTP 503 POST /message refusals from the
+	// verified drained upstream. It is sized (>= 10s) to outlast the frozen
+	// LB's 5s /healthz interval + 2s timeout during the hub's 8s lame-duck
+	// window.
+	defaultDrainPOSTRetryBudget     = 12 * time.Second
+	defaultDrainPOSTRetryMaxBackoff = 1 * time.Second
+)
 
 var defaultDrainPOSTRetryBackoffs = []time.Duration{
 	100 * time.Millisecond,
 	250 * time.Millisecond,
 	500 * time.Millisecond,
+	1 * time.Second,
 }
 
 // postDrainRetryPolicy bounds retries for POST /message calls refused with
@@ -855,8 +870,11 @@ type postDrainRetryPolicy struct {
 	inDrainWindow           func() bool
 	verifiedDrainedUpstream string
 	retryHubURL             string
-	maxRetries              int
+	retryBudget             time.Duration
+	maxBackoff              time.Duration
 	backoffs                []time.Duration
+	now                     func() time.Time
+	sleep                   func(context.Context, time.Duration) error
 	onRetry                 func()
 }
 
@@ -874,6 +892,10 @@ func buildPostRetryPolicy(cfg *cliConfig, upstreamRelayMap map[string]string, dr
 	if cfg.DrainDeadline <= 0 {
 		excusalWindow = 0
 	}
+	retryBudget := cfg.DrainPOSTRetryBudget
+	if retryBudget <= 0 {
+		retryBudget = defaultDrainPOSTRetryBudget
+	}
 	return &postDrainRetryPolicy{
 		inDrainWindow: func() bool {
 			if drainTriggeredNS == nil {
@@ -887,7 +909,8 @@ func buildPostRetryPolicy(cfg *cliConfig, upstreamRelayMap map[string]string, dr
 		},
 		verifiedDrainedUpstream: verifiedDrainedUpstream,
 		retryHubURL:             cfg.HubURL,
-		maxRetries:              defaultMaxDrainPOSTRetries,
+		retryBudget:             retryBudget,
+		maxBackoff:              defaultDrainPOSTRetryMaxBackoff,
 		backoffs:                defaultDrainPOSTRetryBackoffs,
 		onRetry: func() {
 			if retries != nil {
@@ -996,34 +1019,35 @@ func makeLiveDeliverBaselineProbe(hc *http.Client, cfg *cliConfig, flusher *c19B
 }
 
 func createHubMessageRowWithInterrupt(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string, interrupt bool) (string, int, error) {
-	id, st, _, err := createHubMessageRowRaw(ctx, hc, hubURL, userToken, agentID, chunk, interrupt)
+	id, st, _, _, err := createHubMessageRowRaw(ctx, hc, hubURL, userToken, agentID, chunk, interrupt)
 	return id, st, err
 }
 
-func createHubMessageRowRaw(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string, interrupt bool) (string, int, []byte, error) {
+func createHubMessageRowRaw(ctx context.Context, hc *http.Client, hubURL, userToken, agentID, chunk string, interrupt bool) (string, int, []byte, string, error) {
 	bodyMap := map[string]any{"message": chunk}
 	if interrupt {
 		bodyMap["interrupt"] = true
 	}
 	payload, err := json.Marshal(bodyMap)
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hubURL+"/api/v1/agents/"+agentID+"/message", bytes.NewReader(payload))
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+userToken)
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, nil, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", resp.StatusCode, raw, &c19driver.HTTPStatusError{
+		return "", resp.StatusCode, raw, retryAfter, &c19driver.HTTPStatusError{
 			Status:   resp.StatusCode,
 			Upstream: resp.Header.Get("X-Cdt-Upstream"),
 			Err:      fmt.Errorf("POST /api/v1/agents/%s/message: %s", agentID, strings.TrimSpace(string(raw))),
@@ -1033,12 +1057,35 @@ func createHubMessageRowRaw(ctx context.Context, hc *http.Client, hubURL, userTo
 		MessageID string `json:"message_id"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return "", resp.StatusCode, raw, fmt.Errorf("decode message response: %w", err)
+		return "", resp.StatusCode, raw, retryAfter, fmt.Errorf("decode message response: %w", err)
 	}
 	if out.MessageID == "" {
-		return "", resp.StatusCode, raw, errors.New("POST /message response missing message_id")
+		return "", resp.StatusCode, raw, retryAfter, errors.New("POST /message response missing message_id")
 	}
-	return out.MessageID, resp.StatusCode, raw, nil
+	return out.MessageID, resp.StatusCode, raw, retryAfter, nil
+}
+
+// parseRetryAfter parses an HTTP Retry-After header (delta-seconds or
+// HTTP-date) relative to now.
+func parseRetryAfter(val string, now time.Time) (time.Duration, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0, false
+	}
+	if secs, err := strconv.Atoi(val); err == nil {
+		if secs < 0 {
+			return 0, false
+		}
+		return time.Duration(secs) * time.Second, true
+	}
+	if t, err := http.ParseTime(val); err == nil {
+		d := t.Sub(now)
+		if d < 0 {
+			d = 0
+		}
+		return d, true
+	}
+	return 0, false
 }
 
 // responseBodyHasMessageID reports whether a non-2xx Hub error payload
@@ -1074,7 +1121,8 @@ func responseBodyHasMessageID(raw []byte) bool {
 // postHubMessageWithDrainRetry posts one message row and, ONLY when refused
 // with HTTP 503 inside the planned drain window by the verified drained
 // upstream before any message row exists (no message_id in error body),
-// retries with bounded backoff through policy.retryHubURL (--hub-url).
+// retries with capped backoff (honoring Retry-After up to maxBackoff) through
+// policy.retryHubURL (--hub-url) until policy.retryBudget is exhausted.
 // Any refusal outside the drain window, from a non-drained/unverified upstream,
 // with a persisted message_id, or after retry exhaustion is returned with
 // NonExcused=true so it always FAILS deliver_errors and never silently drops.
@@ -1085,20 +1133,42 @@ func postHubMessageWithDrainRetry(
 	interrupt bool,
 	policy *postDrainRetryPolicy,
 ) (string, int, error) {
-	maxRetries := 0
 	retryURL := initialHubURL
+	var retryBudget time.Duration
+	maxBackoff := defaultDrainPOSTRetryMaxBackoff
+	nowFn := time.Now
+	sleepFn := func(ctx context.Context, d time.Duration) error {
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		}
+	}
 	if policy != nil {
-		maxRetries = policy.maxRetries
+		retryBudget = policy.retryBudget
+		if policy.maxBackoff > 0 {
+			maxBackoff = policy.maxBackoff
+		}
 		if policy.retryHubURL != "" {
 			retryURL = policy.retryHubURL
 		}
+		if policy.now != nil {
+			nowFn = policy.now
+		}
+		if policy.sleep != nil {
+			sleepFn = policy.sleep
+		}
 	}
+	startedAt := nowFn()
 	for attempt := 0; ; attempt++ {
 		targetURL := initialHubURL
 		if attempt > 0 {
 			targetURL = retryURL
 		}
-		id, st, raw, err := createHubMessageRowRaw(ctx, hc, targetURL, userToken, agentID, chunk, interrupt)
+		id, st, raw, retryAfterHeader, err := createHubMessageRowRaw(ctx, hc, targetURL, userToken, agentID, chunk, interrupt)
 		if err == nil {
 			return id, st, nil
 		}
@@ -1112,10 +1182,10 @@ func postHubMessageWithDrainRetry(
 			se.Upstream == policy.verifiedDrainedUpstream &&
 			!responseBodyHasMessageID(raw)
 
-		if eligible && attempt < maxRetries {
-			if policy.onRetry != nil {
-				policy.onRetry()
-			}
+		now := nowFn()
+		elapsed := now.Sub(startedAt)
+		remaining := retryBudget - elapsed
+		if eligible && retryBudget > 0 && remaining > 0 {
 			var delay time.Duration
 			if len(policy.backoffs) > 0 {
 				idx := attempt
@@ -1123,18 +1193,28 @@ func postHubMessageWithDrainRetry(
 					idx = len(policy.backoffs) - 1
 				}
 				delay = policy.backoffs[idx]
+			} else {
+				delay = maxBackoff
+			}
+			if ra, ok := parseRetryAfter(retryAfterHeader, now); ok && ra > delay {
+				delay = ra
+			}
+			if delay > maxBackoff {
+				delay = maxBackoff
+			}
+			if delay > remaining {
+				delay = remaining
+			}
+			if policy.onRetry != nil {
+				policy.onRetry()
 			}
 			if delay > 0 {
-				t := time.NewTimer(delay)
-				select {
-				case <-ctx.Done():
-					t.Stop()
+				if sleepErr := sleepFn(ctx, delay); sleepErr != nil {
 					return "", 0, &c19driver.HTTPStatusError{
 						Status:     0,
 						NonExcused: true,
-						Err:        fmt.Errorf("POST /message drain retry canceled after %d retry(s): %w", attempt+1, ctx.Err()),
+						Err:        fmt.Errorf("POST /message drain retry canceled after %d retry(s): %w", attempt+1, sleepErr),
 					}
-				case <-t.C:
 				}
 			}
 			continue
@@ -1145,7 +1225,7 @@ func postHubMessageWithDrainRetry(
 		if hasSE {
 			se.NonExcused = true
 			if eligible && attempt > 0 {
-				se.Err = fmt.Errorf("drain retry budget exhausted after %d retries: %w", attempt, se.Err)
+				se.Err = fmt.Errorf("drain retry budget exhausted after %d retries (%s): %w", attempt, elapsed.Round(time.Millisecond), se.Err)
 			}
 			return "", st, se
 		}

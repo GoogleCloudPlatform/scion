@@ -1426,7 +1426,7 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 			inDrainWindow:           func() bool { return true },
 			verifiedDrainedUpstream: "hub-b",
 			retryHubURL:             srv.URL,
-			maxRetries:              3,
+			retryBudget:             5 * time.Second,
 			backoffs:                []time.Duration{time.Millisecond, time.Millisecond},
 			onRetry:                 func() { retries.Add(1) },
 		}
@@ -1455,7 +1455,7 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 			inDrainWindow:           func() bool { return true },
 			verifiedDrainedUpstream: "hub-b",
 			retryHubURL:             srv.URL,
-			maxRetries:              3,
+			retryBudget:             5 * time.Second,
 			backoffs:                []time.Duration{time.Millisecond},
 			onRetry:                 func() { retries.Add(1) },
 		}
@@ -1484,7 +1484,7 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 			inDrainWindow:           func() bool { return false },
 			verifiedDrainedUpstream: "hub-b",
 			retryHubURL:             srv.URL,
-			maxRetries:              3,
+			retryBudget:             5 * time.Second,
 			backoffs:                []time.Duration{time.Millisecond},
 			onRetry:                 func() { retries.Add(1) },
 		}
@@ -1507,20 +1507,26 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 		defer srv.Close()
 
 		var retries atomic.Int64
+		curTime := time.Unix(1_700_000_000, 0)
 		policy := &postDrainRetryPolicy{
 			inDrainWindow:           func() bool { return true },
 			verifiedDrainedUpstream: "hub-b",
 			retryHubURL:             srv.URL,
-			maxRetries:              3,
-			backoffs:                []time.Duration{time.Millisecond},
-			onRetry:                 func() { retries.Add(1) },
+			retryBudget:             850 * time.Millisecond,
+			backoffs:                []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond},
+			now:                     func() time.Time { return curTime },
+			sleep: func(_ context.Context, d time.Duration) error {
+				curTime = curTime.Add(d)
+				return nil
+			},
+			onRetry: func() { retries.Add(1) },
 		}
 
 		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, policy)
 		require.Error(t, err)
 		assert.Equal(t, http.StatusServiceUnavailable, st)
 		assert.Equal(t, int64(3), retries.Load())
-		assert.Equal(t, int32(4), calls.Load(), "1 initial attempt + 3 retries")
+		assert.Equal(t, int32(4), calls.Load(), "1 initial attempt + 3 retries within 850ms budget")
 		assert.Contains(t, err.Error(), "drain retry budget exhausted")
 		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"),
 			"exhausted drain retries must NEVER be excused")
@@ -1544,7 +1550,7 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 			inDrainWindow:           func() bool { return true },
 			verifiedDrainedUpstream: "hub-b",
 			retryHubURL:             srv.URL,
-			maxRetries:              3,
+			retryBudget:             5 * time.Second,
 			backoffs:                []time.Duration{time.Millisecond},
 			onRetry:                 func() { retries.Add(1) },
 		}
@@ -1555,6 +1561,126 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 		assert.Equal(t, int64(0), retries.Load(), "post-persist 503 with message_id must NEVER retry")
 		assert.Equal(t, int32(1), calls.Load(), "must not issue a second POST that would create a duplicate row")
 		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"))
+	})
+
+	t.Run("lb_stub_draining_for_7s_old_budget_fails_new_budget_succeeds", func(t *testing.T) {
+		const lbDetectDelay = 7 * time.Second
+		t0 := time.Unix(1_700_000_000, 0)
+		var clockMu sync.Mutex
+		curTime := t0
+		nowFn := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return curTime
+		}
+
+		var rowsCreated atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if nowFn().Sub(t0) < lbDetectDelay {
+				w.Header().Set("X-Cdt-Upstream", "hub-b")
+				// Retry-After: 2 tests both honoring Retry-After and capping at 1s.
+				w.Header().Set("Retry-After", "2")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"the server is shutting down; retry shortly"}}`)
+				return
+			}
+			n := rowsCreated.Add(1)
+			w.Header().Set("X-Cdt-Upstream", "hub-a")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"message_id":"msg-after-lb-switch-%d"}`, n)
+		}))
+		defer srv.Close()
+
+		// 1. Old 850ms budget exhausts before the 7s LB /healthz switch and fails.
+		var oldRetries atomic.Int64
+		oldPolicy := &postDrainRetryPolicy{
+			inDrainWindow:           func() bool { return true },
+			verifiedDrainedUpstream: "hub-b",
+			retryHubURL:             srv.URL,
+			retryBudget:             850 * time.Millisecond,
+			maxBackoff:              defaultDrainPOSTRetryMaxBackoff,
+			backoffs:                []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond},
+			now:                     nowFn,
+			sleep: func(_ context.Context, d time.Duration) error {
+				clockMu.Lock()
+				curTime = curTime.Add(d)
+				clockMu.Unlock()
+				return nil
+			},
+			onRetry: func() { oldRetries.Add(1) },
+		}
+		_, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, oldPolicy)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Contains(t, err.Error(), "drain retry budget exhausted")
+		assert.Equal(t, int32(0), rowsCreated.Load(), "no row should be created before LB switches")
+		assert.False(t, c19driver.ShouldExcuseServingNodeError(true, err, "hub-b", "hub-b", "hub-b"))
+
+		// 2. New default budget (12s >= 10s) outlasts the 7s LB switch, honors
+		// Retry-After capped at 1s, and creates exactly one delivered row.
+		clockMu.Lock()
+		curTime = t0
+		clockMu.Unlock()
+		var trigNS, newRetries atomic.Int64
+		trigNS.Store(time.Now().UnixNano())
+		cfg := &cliConfig{
+			HubURL:                 srv.URL,
+			DrainedUpstream:        "hub-b",
+			DrainedRelayID:         "hub-b",
+			DrainDeadline:          13 * time.Second,
+			DrainDeadlineTolerance: 5 * time.Second,
+			DrainPOSTRetryBudget:   defaultDrainPOSTRetryBudget,
+		}
+		newPolicy := buildPostRetryPolicy(cfg, map[string]string{"hub-a": "hub-a", "hub-b": "hub-b"}, &trigNS, &newRetries)
+		var sleeps []time.Duration
+		newPolicy.now = nowFn
+		newPolicy.sleep = func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			clockMu.Lock()
+			curTime = curTime.Add(d)
+			clockMu.Unlock()
+			return nil
+		}
+
+		id, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, newPolicy)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, st)
+		assert.Equal(t, "msg-after-lb-switch-1", id)
+		assert.Equal(t, int32(1), rowsCreated.Load(), "must create exactly one row once LB switches")
+		assert.Equal(t, int64(7), newRetries.Load(), "7s LB switch with Retry-After:2 capped at 1s takes 7 retries")
+		require.Len(t, sleeps, 7)
+		for i, d := range sleeps {
+			assert.Equal(t, time.Second, d, "sleep %d must honor Retry-After capped at 1s", i)
+		}
+	})
+
+	t.Run("flag_and_workload_echo_drain_post_retry_budget", func(t *testing.T) {
+		emptyEnv := func(string) string { return "" }
+		cfgDefault, err := parseFlags([]string{
+			"--mode=phase2", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+		}, emptyEnv, io.Discard)
+		require.NoError(t, err)
+		assert.Equal(t, defaultDrainPOSTRetryBudget, cfgDefault.DrainPOSTRetryBudget)
+		assert.GreaterOrEqual(t, cfgDefault.DrainPOSTRetryBudget, 10*time.Second)
+
+		cfgCustom, err := parseFlags([]string{
+			"--mode=phase2", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+			"--drain-post-retry-budget=15s",
+		}, emptyEnv, io.Discard)
+		require.NoError(t, err)
+		assert.Equal(t, 15*time.Second, cfgCustom.DrainPOSTRetryBudget)
+
+		_, err = parseFlags([]string{
+			"--mode=phase2", "--hub-url=http://h", "--agents-file=a.json", "--user-token=t",
+			"--drain-post-retry-budget=0s",
+		}, emptyEnv, io.Discard)
+		require.ErrorContains(t, err, "--drain-post-retry-budget must be positive")
+
+		rep := c19driver.BuildReport(c19driver.Result{Mode: c19driver.ModeDeliver}, c19driver.EvalOptions{
+			DrainPOSTRetryBudget: cfgCustom.DrainPOSTRetryBudget,
+		})
+		assert.Equal(t, int64(15000), rep.Workload.DrainPOSTRetryBudgetMS)
 	})
 }
 
