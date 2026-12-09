@@ -93,13 +93,15 @@ export const NOTIFICATION_ACKED_EVENT = 'scion:notification-acked';
 
 /**
  * Title for an ARTIFACT_REVIEW_SUBMITTED notification, parsed from the hub's
- * fixed message wording ("Review (v<N>) of your artifact ..." or
- * "... (v<N> of your artifact):"). Shared by the in-tray row and browser popup.
+ * fixed message wording ("Review (v<N>) of your artifact ...",
+ * "Review (v<N>) of an artifact you steward ...",
+ * "... (v<N> of your artifact):", or "... (v<N> of an artifact you steward):").
+ * Shared by the in-tray row and browser popup.
  */
 export function reviewSubmittedTitle(message: string): string {
   const match =
-    /^Review \(v(\d+)\) of your artifact /.exec(message) ??
-    /\(v(\d+) of your artifact\):$/.exec(message);
+    /^Review \(v(\d+)\) of (?:your artifact|an artifact you steward) /.exec(message) ??
+    /\(v(\d+) of (?:your artifact|an artifact you steward)\):$/.exec(message);
   return match ? `Review submitted on v${match[1]}` : 'Review submitted';
 }
 

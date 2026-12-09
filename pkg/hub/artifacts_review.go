@@ -272,6 +272,9 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 		stillInit := wakeRes != nil && wakeRes.StillInitializing
 		held, _, err := s.deliverArtifactReviewNotice(dctx, n, nil, stillInit)
 		if err != nil {
+			if errors.Is(err, errOwnerAgentDeleted) {
+				return nil
+			}
 			slog.WarnContext(ctx, "artifacts: review notice not delivered after wake",
 				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", agent.ID, "error", err)
 			return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "agent was woken, but the review notice could not be delivered")

@@ -317,6 +317,26 @@ describe('notification tray: review summary', () => {
     const fallback = renderRow(summary({ excerpt: undefined, message: 'A review was submitted.' }));
     expect(fallback.querySelector('.notif-title')?.textContent?.trim()).toBe('Review submitted');
 
+    // Steward review submitted with summary note ("... (v4 of an artifact you steward):").
+    const stewardWithNoteNotif = summary({
+      message: 'Review summary from Alice (v4 of an artifact you steward):',
+      excerpt: 'Looks good.',
+    });
+    const stewardWithNote = renderRow(stewardWithNoteNotif);
+    expect(stewardWithNote.querySelector('.notif-title')?.textContent?.trim()).toBe(
+      'Review submitted on v4'
+    );
+
+    // Steward review submitted without note ("Review (v8) of an artifact you steward ...").
+    const stewardWithoutNoteNotif = summary({
+      excerpt: undefined,
+      message: 'Review (v8) of an artifact you steward submitted by Alice.',
+    });
+    const stewardWithoutNote = renderRow(stewardWithoutNoteNotif);
+    expect(stewardWithoutNote.querySelector('.notif-title')?.textContent?.trim()).toBe(
+      'Review submitted on v8'
+    );
+
     // Review requested in-tray title and browser popup title.
     const reqNotif = summary({
       id: 'notif-requested',
@@ -329,9 +349,14 @@ describe('notification tray: review summary', () => {
     expect(reqHost.querySelector('.notif-title')?.textContent?.trim()).toBe('Review requested');
 
     const tray: any = document.createElement('scion-notification-tray');
+    tray.dispatchBrowserNotification(stewardWithNoteNotif);
+    tray.dispatchBrowserNotification(stewardWithoutNoteNotif);
     tray.dispatchBrowserNotification(reqNotif);
-    expect(popups).toHaveLength(1);
-    expect(popups[0].title).toBe('Review requested');
+    expect(popups.map((p) => p.title)).toEqual([
+      'Review submitted on v4',
+      'Review submitted on v8',
+      'Review requested',
+    ]);
   });
 
   it('cannot be spoofed by hostile reviewer labels containing version-like text in either submitted message form', () => {

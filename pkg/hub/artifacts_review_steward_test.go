@@ -34,6 +34,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -340,7 +341,9 @@ func TestArtifactReviewSteward_SecurityGates(t *testing.T) {
 		require.NoError(t, f.st.DeleteAgent(context.Background(), f.agent.ID))
 		n := f.notice("msg scope")
 		n.ScopeKind = artifacts.ScopeKindMessage
-		n.ScopeRef = uuid.NewString()
+		// Use a real existing project ID where the steward is admitted and holds
+		// role-based artifact.read so only ScopeKind != ScopeKindProject rejects it.
+		n.ScopeRef = f.project.ID
 		f.srv.notifyArtifactReview(context.Background(), n)
 		assert.Empty(t, f.notifications(t, f.steward))
 		assert.Empty(t, f.published())
@@ -422,6 +425,81 @@ func TestArtifactReviewSteward_SecurityGates(t *testing.T) {
 			f.srv.notifyArtifactReview(context.Background(), f.notice("no authz"))
 		})
 		assert.Empty(t, f.notifications(t, f.steward))
+		assert.Empty(t, f.published())
+	})
+
+	t.Run("steward holds artifact.read via non-membership system role but fails recordedDelegator", func(t *testing.T) {
+		f := newStewardReviewFixture(t)
+		ctx := context.Background()
+		require.NoError(t, f.st.DeleteAgent(ctx, f.agent.ID))
+
+		// Create a user with a system role granting only artifact.read (not
+		// artifact.manage) and no project membership in f.project.ID: passes
+		// sponsorReadsHomeThroughRole but fails recordedDelegator admission.
+		sysReader := &store.User{
+			ID:          tid("st-sys-art-reader"),
+			Email:       "st-sys-art-reader@test.com",
+			DisplayName: "Sys Reader",
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     time.Now(),
+		}
+		require.NoError(t, f.st.CreateUser(ctx, sysReader))
+		roleDef := &store.RoleDefinition{
+			ID:          tid("role-sys-art-read"),
+			Name:        "custom-sys-artifact-reader",
+			Description: "System-wide artifact reader without project admission",
+			ScopeType:   store.RoleScopeSystem,
+			Permissions: []string{artifacts.PermissionRead},
+		}
+		_, err := f.st.CreateRoleDefinition(ctx, roleDef)
+		require.NoError(t, err)
+		_, err = f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               tid("rb-sys-art-read"),
+			RoleDefinitionID: roleDef.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      sysReader.ID,
+			ScopeType:        store.RoleScopeSystem,
+			ScopeID:          "",
+		})
+		require.NoError(t, err)
+
+		// Confirm guard isolation: sponsorReadsHomeThroughRole passes while recordedDelegator fails.
+		canRead, err := f.srv.sponsorReadsHomeThroughRole(ctx, sysReader.ID, f.project.ID)
+		require.NoError(t, err)
+		require.True(t, canRead, "precondition: sponsorReadsHomeThroughRole must allow system artifact.read role")
+		require.False(t, f.srv.recordedDelegator(ctx, sysReader.ID, sysReader.ID, f.project.ID),
+			"precondition: recordedDelegator must reject non-member lacking artifact.manage admission")
+
+		n := f.notice("isolated recordedDelegator")
+		n.SponsorRef = sysReader.ID
+		f.srv.notifyArtifactReview(ctx, n)
+		assert.Empty(t, f.notifications(t, sysReader))
+		assert.Empty(t, f.published())
+	})
+
+	t.Run("steward passes recordedDelegator via viewer role but fails sponsorReadsHomeThroughRole", func(t *testing.T) {
+		f := newStewardReviewFixture(t)
+		ctx := context.Background()
+		require.NoError(t, f.st.DeleteAgent(ctx, f.agent.ID))
+
+		// ProjectRoleViewer is a project membership role (passes recordedDelegator)
+		// that does not grant artifact.read (fails sponsorReadsHomeThroughRole).
+		createTestUserWithProjectRole(t, f.st, tid("st-viewer"), "st-viewer@test.com", f.project.ID, store.ProjectRoleViewer)
+		viewer, err := f.st.GetUser(ctx, tid("st-viewer"))
+		require.NoError(t, err)
+
+		// Confirm guard isolation: recordedDelegator passes while sponsorReadsHomeThroughRole fails.
+		require.True(t, f.srv.recordedDelegator(ctx, viewer.ID, viewer.ID, f.project.ID),
+			"precondition: recordedDelegator must admit project viewer membership")
+		canRead, err := f.srv.sponsorReadsHomeThroughRole(ctx, viewer.ID, f.project.ID)
+		require.NoError(t, err)
+		require.False(t, canRead, "precondition: project viewer lacks artifact.read")
+
+		n := f.notice("isolated sponsorReadsHomeThroughRole")
+		n.SponsorRef = viewer.ID
+		f.srv.notifyArtifactReview(ctx, n)
+		assert.Empty(t, f.notifications(t, viewer))
 		assert.Empty(t, f.published())
 	})
 }
@@ -605,4 +683,134 @@ func TestArtifactReviewSteward_DeletionRaceBetweenSubmitAndDeliver(t *testing.T)
 			assert.Empty(t, dispatcher.getCalls(), "deleted/unavailable agent must never be dispatched to")
 		})
 	}
+}
+
+type stewardPostWakeDispatcher struct {
+	*recordingDispatcher
+	onStart func(ctx context.Context, agent *store.Agent)
+}
+
+func (d *stewardPostWakeDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, cont bool) error {
+	if d.onStart != nil {
+		d.onStart(ctx, agent)
+	}
+	return d.recordingDispatcher.DispatchAgentStart(ctx, agent, task, cont)
+}
+
+// TestArtifactReviewSteward_PostWakeDeletionRace verifies that when an owning
+// agent is explicitly woken and then deleted in the narrow window between wake
+// completion and synchronous deliverArtifactReviewNotice, the steward receives
+// the fallback notification and notifyArtifactReviewWithDelivery returns nil
+// (no spurious ReviewDeliveryWakeFailed).
+func TestArtifactReviewSteward_PostWakeDeletionRace(t *testing.T) {
+	var woken atomic.Bool
+	var postWakeDeleted atomic.Bool
+	srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+				a, err := inner.GetAgent(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				// Once the explicit wake has transitioned the agent to Running
+				// and released its wake start claim, simulate the agent being
+				// purged right before deliverArtifactReviewNotice runs.
+				if woken.Load() && a.Phase == string(state.PhaseRunning) && a.StartClaimKind == "" {
+					postWakeDeleted.Store(true)
+					return nil, store.ErrNotFound
+				}
+				return a, nil
+			},
+		}
+	})
+
+	ctx := context.Background()
+	p := artifactProject(t, st, "steward-postwake-p")
+	broker := &store.RuntimeBroker{
+		ID:     tid("st-pw-broker"),
+		Name:   "Steward Post-Wake Broker",
+		Slug:   "st-pw-broker",
+		Status: store.BrokerStatusOnline,
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  p.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	createTestUserWithProjectRole(t, st, tid("st-pw-steward"), "st-pw-steward@test.com", p.ID, store.ProjectRoleMember)
+	steward, err := st.GetUser(ctx, tid("st-pw-steward"))
+	require.NoError(t, err)
+	createTestUserWithProjectRole(t, st, tid("st-pw-caller"), "st-pw-caller@test.com", p.ID, store.ProjectRoleOwner)
+	caller, err := st.GetUser(ctx, tid("st-pw-caller"))
+	require.NoError(t, err)
+
+	agent, _ := artifactAgent(t, srv, st, p.ID, "st-pw-agent", AgentRoleBaseline)
+	agent.RuntimeBrokerID = broker.ID
+	require.NoError(t, st.UpdateAgent(ctx, agent))
+	require.NoError(t, st.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:         string(state.PhaseSuspended),
+		SuspendReason: string(state.SuspendReasonUser),
+	}))
+
+	recDisp := &recordingDispatcher{}
+	done := make(chan struct{})
+	var readyWG sync.WaitGroup
+	t.Cleanup(func() { close(done); readyWG.Wait() })
+	srv.SetDispatcher(&stewardPostWakeDispatcher{
+		recordingDispatcher: recDisp,
+		onStart: func(_ context.Context, a *store.Agent) {
+			woken.Store(true)
+			readyWG.Add(1)
+			go func() {
+				defer readyWG.Done()
+				for {
+					select {
+					case <-done:
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+					cur, gerr := st.GetAgent(context.Background(), a.ID)
+					if gerr == nil && cur.Phase == string(state.PhaseStarting) {
+						_ = st.UpdateAgentStatus(context.Background(), a.ID, store.AgentStatusUpdate{
+							Phase:    string(state.PhaseRunning),
+							Activity: "idle",
+						})
+						return
+					}
+				}
+			}()
+		},
+	})
+
+	fault.Arm()
+	callerCtx := contextWithIdentity(ctx, NewAuthenticatedUser(caller.ID, caller.Email, caller.DisplayName, caller.Role, "web"))
+	info := srv.notifyArtifactReviewWithDelivery(callerCtx, nil, artifacts.ReviewNotice{
+		ArtifactID:       stewardReviewArtifactID,
+		Seq:              4,
+		ScopeKind:        artifacts.ScopeKindProject,
+		ScopeRef:         p.ID,
+		OwnerKind:        artifacts.PrincipalKindAgent,
+		OwnerRef:         agent.ID,
+		SponsorRef:       steward.ID,
+		ReviewerKind:     artifacts.PrincipalKindUser,
+		ReviewerRef:      caller.ID,
+		Note:             "post-wake race note",
+		SubmitAuthorized: true,
+		Wake:             true,
+	})
+
+	assert.True(t, postWakeDeleted.Load(), "precondition: post-wake GetAgent fault must have fired")
+	assert.Nil(t, info, "post-wake deletion routed to steward must not return ReviewDeliveryWakeFailed")
+
+	notifs, err := st.GetNotifications(ctx, store.SubscriberTypeUser, steward.ID, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 1, "steward must receive fallback notification on post-wake deletion race")
+	assert.Equal(t, stewardReviewArtifactID, notifs[0].ResourceID)
+	assert.Equal(t, "post-wake race note", notifs[0].Excerpt)
+	assert.Empty(t, recDisp.getCalls(), "deleted agent must not receive a message dispatch")
 }

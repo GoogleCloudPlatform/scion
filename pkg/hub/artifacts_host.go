@@ -263,7 +263,7 @@ func (h *artifactHost) StewardClause(ctx context.Context, ownerAgentID, homeScop
 		return ""
 	}
 	if sponsorRef != "" {
-		if h.recordedDelegator(ctx, userID, sponsorRef, homeScope) {
+		if h.server.recordedDelegator(ctx, userID, sponsorRef, homeScope) {
 			return artifacts.StewardClauseDelegator
 		}
 		return ""
@@ -319,11 +319,11 @@ func (h *artifactHost) liveDelegator(ctx context.Context, userID, ownerAgentID, 
 // chain: the creation-time value stands, through the agent's deletion and
 // purge and through a later re-delegation. Callers add their own
 // conditions (the steward clause's role read in homeScope).
-func (h *artifactHost) recordedDelegator(ctx context.Context, userID, sponsorRef, homeScope string) bool {
-	if userID == "" || sponsorRef == "" || userID != sponsorRef {
+func (s *Server) recordedDelegator(ctx context.Context, userID, sponsorRef, homeScope string) bool {
+	if s == nil || s.authzService == nil || userID == "" || sponsorRef == "" || userID != sponsorRef {
 		return false
 	}
-	authz := h.server.authzService
+	authz := s.authzService
 	if authz.Store() == nil {
 		return false
 	}
@@ -379,7 +379,7 @@ func (h *artifactHost) SponsorReviewGrant(ctx context.Context, scopeRef, sponsor
 	if h.server == nil || !h.server.experimentEnabled(experiments.ArtifactSponsorReviewGrant) {
 		return artifacts.ErrSponsorReviewOff
 	}
-	ok, err := h.sponsorReadsHomeThroughRole(ctx, sponsorUserID, scopeRef)
+	ok, err := h.server.sponsorReadsHomeThroughRole(ctx, sponsorUserID, scopeRef)
 	if err != nil {
 		return err
 	}
@@ -409,11 +409,11 @@ func (h *artifactHost) SponsorReviewGrant(ctx context.Context, scopeRef, sponsor
 // is intended: it is the same home-project read decision as the steward
 // clause's role read and the automatic form's read-time check
 // (grantAllows), and such a user already reads the artifact.
-func (h *artifactHost) sponsorReadsHomeThroughRole(ctx context.Context, userID, homeScope string) (bool, error) {
-	if h.server == nil || h.server.authzService == nil || h.server.authzService.Store() == nil || userID == "" || homeScope == "" {
+func (s *Server) sponsorReadsHomeThroughRole(ctx context.Context, userID, homeScope string) (bool, error) {
+	if s == nil || s.authzService == nil || s.authzService.Store() == nil || userID == "" || homeScope == "" {
 		return false, errors.New("artifacts: automatic review grant: authorization not available")
 	}
-	authz := h.server.authzService
+	authz := s.authzService
 	perm, ok := artifactPermission(artifacts.PermissionRead)
 	if !ok {
 		return false, errors.New("artifacts: automatic review grant: read permission not registered")
@@ -436,7 +436,7 @@ func (h *artifactHost) sponsorReadsHomeThroughRole(ctx context.Context, userID, 
 	if !userAccountActive(user) {
 		return false, nil
 	}
-	if testFixtureRejection(user, h.server.testIdentities.enabled, h.server.testIdentities.clock()) != "" {
+	if testFixtureRejection(user, s.testIdentities.enabled, s.testIdentities.clock()) != "" {
 		return false, nil
 	}
 	if user.ID == DevUserID && !authz.DevLocalAuthorityEnabled() {

@@ -135,11 +135,10 @@ func (s *Server) notifyArtifactReviewSteward(ctx context.Context, n artifacts.Re
 		log.WarnContext(ctx, "artifacts: steward review summary skipped: artifact id is not a canonical UUID")
 		return
 	}
-	host := newArtifactHost(s)
-	if !host.recordedDelegator(ctx, stewardID, stewardID, n.ScopeRef) {
+	if !s.recordedDelegator(ctx, stewardID, stewardID, n.ScopeRef) {
 		return
 	}
-	canRead, err := host.sponsorReadsHomeThroughRole(ctx, stewardID, n.ScopeRef)
+	canRead, err := s.sponsorReadsHomeThroughRole(ctx, stewardID, n.ScopeRef)
 	if err != nil {
 		log.WarnContext(ctx, "artifacts: steward review summary skipped: access check failed", "error", err)
 		return
