@@ -44,9 +44,9 @@ type HarnessNotReadyError struct {
 
 func (e *HarnessNotReadyError) Error() string {
 	if e != nil && e.Diag != nil && e.Diag.Reason != "" {
-		return fmt.Sprintf("harness not ready (%s): %s", e.Diag.Reason, ErrAwaitingSession)
+		return fmt.Sprintf("harness not ready (%s): harness pane did not become ready", e.Diag.Reason)
 	}
-	return fmt.Sprintf("harness not ready (%s): %s", ErrHarnessNotReady, ErrAwaitingSession)
+	return fmt.Sprintf("harness not ready (%s): harness pane did not become ready", ErrHarnessNotReady)
 }
 
 func (e *HarnessNotReadyError) Unwrap() []error {

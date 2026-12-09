@@ -187,6 +187,12 @@ func TestDeliverExec_OutcomeMapping(t *testing.T) {
 		if notReadyErr.Diag == nil || notReadyErr.Diag.Reason != tmuxdeliver.ReadyReasonPaneUnmatched || notReadyErr.Diag.Detail != "top ⏎ ∅" {
 			t.Fatalf("unexpected ReadyDiag: %+v", notReadyErr.Diag)
 		}
+		if !strings.Contains(err.Error(), "harness pane did not become ready") {
+			t.Fatalf("Error() = %q, want pane-readiness description", err.Error())
+		}
+		if strings.Contains(err.Error(), "conduit session not connected") {
+			t.Fatalf("Error() = %q, must not claim conduit session not connected", err.Error())
+		}
 	})
 }
 
@@ -207,6 +213,12 @@ func TestHarnessNotReadyError_UnwrapAndError(t *testing.T) {
 		if !strings.Contains(err.Error(), tmuxdeliver.ReadyReasonSettling) {
 			t.Fatalf("Error() = %q, want reason %q", err.Error(), tmuxdeliver.ReadyReasonSettling)
 		}
+		if !strings.Contains(err.Error(), "harness pane did not become ready") {
+			t.Fatalf("Error() = %q, want pane-readiness description", err.Error())
+		}
+		if strings.Contains(err.Error(), "conduit session not connected") {
+			t.Fatalf("Error() = %q, must not claim conduit session not connected", err.Error())
+		}
 		var got *HarnessNotReadyError
 		if !errors.As(err, &got) || got.Diag == nil || got.Diag.Reason != tmuxdeliver.ReadyReasonSettling {
 			t.Fatalf("errors.As failed: got=%+v", got)
@@ -220,6 +232,12 @@ func TestHarnessNotReadyError_UnwrapAndError(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), ErrHarnessNotReady.Error()) {
 			t.Fatalf("Error() = %q, want fallback containing %q", err.Error(), ErrHarnessNotReady.Error())
+		}
+		if !strings.Contains(err.Error(), "harness pane did not become ready") {
+			t.Fatalf("Error() = %q, want pane-readiness description", err.Error())
+		}
+		if strings.Contains(err.Error(), "conduit session not connected") {
+			t.Fatalf("Error() = %q, must not claim conduit session not connected", err.Error())
 		}
 	})
 }
