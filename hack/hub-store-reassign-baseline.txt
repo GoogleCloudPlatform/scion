@@ -108,7 +108,6 @@ pkg/hub/rs2_r1_fixes_test.go | 6
 pkg/hub/run_id_stop_miss_test.go | 1
 pkg/hub/run_intent_delete_claim_test.go | 5
 pkg/hub/sa_unavailable_message_test.go | 2
-pkg/hub/schedule_cron_test.go | 2
 pkg/hub/scheduled_authority_test.go | 3
 pkg/hub/scheduled_message_authority_test.go | 1
 pkg/hub/start_claim_reaper_test.go | 2

@@ -328,7 +328,7 @@ func (d *fakeDeps) checkAttach(ctx context.Context, identity principal.Identity,
 	return allowed
 }
 
-func (d *fakeDeps) ScheduledEventAccess(ctx context.Context, projectID string, action authzkernel.Action, row firepayload.ScheduledRowView) firepayload.ScheduledAccessView {
+func (d *fakeDeps) scheduledEventAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, hasRow bool, row firepayload.ScheduledRowView) firepayload.ScheduledAccessView {
 	if d == nil {
 		return firepayload.ScheduledAccessView{Reason: "deps unavailable"}
 	}
@@ -338,7 +338,7 @@ func (d *fakeDeps) ScheduledEventAccess(ctx context.Context, projectID string, a
 	}
 	switch identity.Type() {
 	case "agent":
-		if action == authzkernel.ActionCreate || (row.Attribution == store.InitiatorAttribution{} && !row.Edit) {
+		if !hasRow || action == authzkernel.ActionCreate {
 			return firepayload.ScheduledAccessView{Allowed: true}
 		}
 		if row.Edit {
@@ -372,6 +372,10 @@ func (d *fakeDeps) ScheduledEventAccess(ctx context.Context, projectID string, a
 	}
 }
 
+func (d *fakeDeps) ScheduledEventAccess(ctx context.Context, projectID string, action authzkernel.Action, row firepayload.ScheduledRowView) firepayload.ScheduledAccessView {
+	return d.scheduledEventAccessDecision(ctx, projectID, action, true, row)
+}
+
 func (d *fakeDeps) authorizeRowOr(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, hasRow bool, row firepayload.ScheduledRowView, fallback func() bool) bool {
 	if d == nil {
 		apierr.Forbidden(w)
@@ -385,7 +389,7 @@ func (d *fakeDeps) authorizeRowOr(w http.ResponseWriter, r *http.Request, projec
 	if hasRow && identity.Type() != "agent" {
 		return true
 	}
-	res := d.ScheduledEventAccess(r.Context(), projectID, action, row)
+	res := d.scheduledEventAccessDecision(r.Context(), projectID, action, hasRow, row)
 	if res.Allowed {
 		return true
 	}
@@ -919,8 +923,6 @@ func seedSchedulerTestRoles(t testing.TB, st store.Store) {
 		"scheduled_event.list",
 		"scheduled_event.read",
 		"scheduled_event.create",
-		"scheduled_event.update",
-		"scheduled_event.delete",
 	})
 
 	if _, err := st.GetGroupBySlug(ctx, "hub-members"); errors.Is(err, store.ErrNotFound) {
