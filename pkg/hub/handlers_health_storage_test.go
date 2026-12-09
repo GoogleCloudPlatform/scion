@@ -449,11 +449,35 @@ func TestStartupWarn_SharedProjectStorageNotVisible(t *testing.T) {
 		e.addProject(t, "startup-warn-bg")
 		require.NoError(t, os.RemoveAll(e.subRoot))
 
+		promoteDone := make(chan struct{})
+		e.srv.legacyProvisionPromoteFn = func(pctx context.Context) legacyPromotionCounts {
+			defer close(promoteDone)
+			return e.srv.promoteLegacyProvisionMarkers(pctx)
+		}
+
 		h := captureStorageWarns(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(func() {
 			cancel()
-			_ = e.srv.CleanupResources(context.Background())
+			_ = e.srv.Shutdown(context.Background())
+			// Wait for the unjoined shared-storage startup passes to finish
+			// before newStorageCleanupEnv's store Close and t.TempDir cleanup run.
+			select {
+			case <-promoteDone:
+			case <-time.After(10 * time.Second):
+				t.Errorf("timed out waiting for legacy provision promotion to stop")
+			}
+			assert.Eventually(t, func() bool {
+				logs := e.logs.String()
+				return strings.Contains(logs, "project configuration identity: pass finished") ||
+					strings.Contains(logs, "project configuration identity: pass stopped before all projects were reached")
+			}, 10*time.Second, 5*time.Millisecond, "timed out waiting for project configuration identity pass to stop")
+			assert.Eventually(t, func() bool {
+				e.srv.storageMigrationNotice.mu.Lock()
+				defer e.srv.storageMigrationNotice.mu.Unlock()
+				return !e.srv.storageMigrationNotice.running &&
+					(e.srv.storageMigrationNotice.key != "" || !e.srv.storageMigrationNotice.failedAt.IsZero())
+			}, 10*time.Second, 5*time.Millisecond, "timed out waiting for storage migration notice plan to stop")
 		})
 		e.srv.StartBackgroundServices(ctx)
 
