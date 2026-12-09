@@ -1677,7 +1677,7 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 		}, emptyEnv, io.Discard)
 		require.ErrorContains(t, err, "--drain-post-retry-budget must be positive")
 
-		rep := c19driver.BuildReport(c19driver.Result{Mode: c19driver.ModeDeliver}, c19driver.EvalOptions{
+		rep := c19driver.BuildReport(&c19driver.Result{Mode: c19driver.ModeDeliver}, c19driver.EvalOptions{
 			DrainPOSTRetryBudget: cfgCustom.DrainPOSTRetryBudget,
 		})
 		assert.Equal(t, int64(15000), rep.Workload.DrainPOSTRetryBudgetMS)
