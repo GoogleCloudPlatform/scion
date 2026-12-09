@@ -3118,9 +3118,16 @@ func TestHoldA2_Round3_RV3N2_HoldOrDispatchErrorUsesFixedReason(t *testing.T) {
 
 type holdIdleMarkInterceptStore struct {
 	store.Store
+	probe            *admissionHoldProbe
 	markCalls        atomic.Int32
 	forceClaimOnNext atomic.Bool
 	forceMarkErr     atomic.Bool
+}
+
+func (s *holdIdleMarkInterceptStore) HasAgentDeliveryHold(ctx context.Context, agentID string) (bool, error) {
+	hasHold, err := s.Store.HasAgentDeliveryHold(ctx, agentID)
+	s.probe.note(agentID)
+	return hasHold, err
 }
 
 func (s *holdIdleMarkInterceptStore) MarkAgentDelivery(ctx context.Context, agentID string) (*store.Agent, bool, error) {
@@ -3192,15 +3199,19 @@ func TestHold_IdleSuspend_RedriveDefersActiveClaimAndGateErrorWithoutWaking(t *t
 	configureHoldIdleSuspendGate(t, f, true, true)
 
 	intercept, _ := installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *holdIdleMarkInterceptStore {
-		return &holdIdleMarkInterceptStore{Store: inner}
+		return &holdIdleMarkInterceptStore{
+			Store: inner,
+			probe: newAdmissionHoldProbe(f.launched.ID),
+		}
 	})
 
 	// Seed a held message and connect a live Conduit deliver-message session.
 	// Claim idle suspend FIRST so the session-admission callback's automatic
-	// re-drive also sees the active claim and defers!
+	// re-drive also sees the active claim and defers, then wait for that
+	// background re-drive pass to settle before clearing the claim in step 2.
 	claimHoldTargetIdleForTest(t, f.store, f.launched)
 	m1 := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "held-during-idle-claim", time.Now().UTC().Add(10*time.Minute))
-	f.connectDeliverSession(t, f.public.URL, true, nil)
+	f.connectDeliverSessionAndWaitIdle(t, f.public.URL, intercept.probe)
 
 	// 1. Active idle-suspend claim: sweep and direct redrive keep m1 held without waking.
 	f.srv.sweepHeldMessages(ctx)
