@@ -306,32 +306,6 @@ func isolateCreateAgentEnv(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	for _, key := range []string{
-		"SCION_ACTIVE_PROFILE",
-		"SCION_DEFAULT_TEMPLATE",
-		"SCION_SCHEMA_VERSION",
-		"SCION_PROJECT_ID",
-		"SCION_PROJECT_TYPE",
-		"SCION_CLI_MODE",
-		"SCION_AGENT_ID",
-		"SCION_HOST_UID",
-		"SCION_HUB_ENDPOINT",
-		"SCION_HUB_URL",
-		"SCION_HUB_TOKEN",
-		"SCION_HUB_API_KEY",
-		"SCION_HUB_PROJECT_ID",
-		"SCION_HUB_ENABLED",
-		"SCION_HUB_LINKED",
-		"SCION_HUB_LOCAL_ONLY",
-		"SCION_IMAGE_REGISTRY",
-		"SCION_IMAGE_TAG",
-		"SCION_OTEL_INSECURE",
-		"SCION_AUTO_EXPOSE_PORTS",
-		"SCION_METADATA_BIND_ADDRESS",
-	} {
-		t.Setenv(key, "")
-		_ = os.Unsetenv(key)
-	}
 	for _, entry := range os.Environ() {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok || !strings.HasPrefix(key, "SCION_") {
