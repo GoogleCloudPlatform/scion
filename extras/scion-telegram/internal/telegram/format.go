@@ -204,7 +204,7 @@ func FormatStateChangeCard(msg *messages.StructuredMessage, agentSlug string) st
 	// Task summary (the message body).
 	// Truncate plain text BEFORE HTML escaping so truncation cannot split
 	// HTML tags or entities (fixes mid-tag truncation bug).
-	summary := strings.TrimSpace(msg.Msg)
+	summary := strings.TrimSpace(messages.MarkdownToPlain(msg.Msg))
 	if summary != "" {
 		summaryBudget := maxTelegramMessageLength - htmlCardOverhead
 		if summaryBudget > maxTaskSummaryLength {
@@ -262,7 +262,7 @@ func FormatInputNeededCard(msg *messages.StructuredMessage, agentSlug string) st
 
 	// Truncate plain text BEFORE HTML escaping so truncation cannot split
 	// HTML tags or entities (fixes mid-tag truncation bug).
-	prompt := strings.TrimSpace(msg.Msg)
+	prompt := strings.TrimSpace(messages.MarkdownToPlain(msg.Msg))
 	if prompt != "" {
 		promptBudget := maxTelegramMessageLength - htmlCardOverhead
 		if promptBudget > maxTaskSummaryLength {
@@ -304,7 +304,7 @@ func FormatSystemCard(msg *messages.StructuredMessage) string {
 		fmt.Fprintf(&b, "🕐 %s\n", html.EscapeString(ts))
 	}
 
-	body := strings.TrimSpace(msg.Msg)
+	body := strings.TrimSpace(messages.MarkdownToPlain(msg.Msg))
 	if body != "" {
 		summaryBudget := maxTelegramMessageLength - htmlCardOverhead
 		if summaryBudget > maxTaskSummaryLength {
@@ -383,7 +383,7 @@ func truncateHTMLMessage(text string) string {
 var newlineReplacer = strings.NewReplacer(`\n`, "\n", `\t`, "\t")
 
 func unescapeNewlines(s string) string {
-	return newlineReplacer.Replace(s)
+	return messages.MarkdownToPlain(newlineReplacer.Replace(s))
 }
 
 // truncateMessage ensures the text does not exceed Telegram's message limit.

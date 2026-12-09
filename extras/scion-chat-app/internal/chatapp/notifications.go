@@ -159,10 +159,11 @@ func (n *NotificationRelay) renderObservedMessage(msg *messages.StructuredMessag
 		recipientSlug = recipientSlug[idx+1:]
 	}
 
-	body := n.resolveOutboundMentions(msg.Msg)
-	if len(body) > 500 {
-		body = body[:500] + fmt.Sprintf("\n[%d chars truncated]", len(body)-500)
+	rawBody := n.resolveOutboundMentions(msg.Msg)
+	if len(rawBody) > 500 {
+		rawBody = rawBody[:500] + fmt.Sprintf("\n[%d chars truncated]", len(rawBody)-500)
 	}
+	body := messages.MarkdownToGChatHTML(rawBody)
 
 	return Card{
 		Header: CardHeader{
@@ -327,8 +328,10 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 		agentSlug = agentSlug[idx+1:]
 	}
 
-	// Resolve outbound mentions (replace hub emails with @mentions).
-	body := n.resolveOutboundMentions(msg.Msg)
+	// Resolve outbound mentions (replace hub emails with @mentions) and convert
+	// CommonMark to Google Chat textParagraph HTML so markup and backslash escapes
+	// do not render literally inside card widgets.
+	body := messages.MarkdownToGChatHTML(n.resolveOutboundMentions(msg.Msg))
 
 	// Find spaces linked to the project from the message topic
 	links, err := n.store.ListSpaceLinks()
@@ -499,7 +502,7 @@ func (n *NotificationRelay) renderNotificationCard(msg *messages.StructuredMessa
 		Sections: []CardSection{
 			{
 				Widgets: []Widget{
-					{Type: WidgetText, Content: msg.Msg},
+					{Type: WidgetText, Content: messages.MarkdownToGChatHTML(msg.Msg)},
 				},
 			},
 		},

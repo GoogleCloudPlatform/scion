@@ -794,7 +794,7 @@ func TestHandleUserMessage_DecisionPromptDeliveredAsAgentDM(t *testing.T) {
 				Kind:    "direct",
 			},
 			wantThreadID: "",
-			wantContains: []string{"1 decision needed", "**D234.**", "Staging", "Canary"},
+			wantContains: []string{"<b>1 decision needed</b>", "<b>D234.</b>", "Staging", "Canary", "<i>(recommended)</i>"},
 		},
 		{
 			name: "3-decision set in gchat thread",
@@ -806,7 +806,7 @@ func TestHandleUserMessage_DecisionPromptDeliveredAsAgentDM(t *testing.T) {
 				ParentRef:   "spaces/AAQAx",
 			},
 			wantThreadID: "spaces/AAQAx/threads/t-decisions-set",
-			wantContains: []string{"3 decisions needed", "**D1.**", "**D2.**", "**D3.**"},
+			wantContains: []string{"<b>3 decisions needed. Answer all of them together.</b>", "<b>D1.</b>", "<b>D2.</b>", "<b>D3.</b>"},
 		},
 	}
 

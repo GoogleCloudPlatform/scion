@@ -55,7 +55,7 @@ func FormatMessage(msg *messages.StructuredMessage, agentSlug string) string {
 		b.WriteString("*[Broadcast]* ")
 	}
 
-	b.WriteString(msg.Msg)
+	b.WriteString(messages.MarkdownToSlackMrkdwn(msg.Msg))
 
 	if msg.Type == messages.TypeInputNeeded {
 		b.WriteString("\n\nPlease reply to respond.")
@@ -90,7 +90,7 @@ func FormatWebhookMessage(msg *messages.StructuredMessage) string {
 		fmt.Fprintf(&b, "[%s] ", msg.Status)
 	}
 
-	b.WriteString(msg.Msg)
+	b.WriteString(messages.MarkdownToSlackMrkdwn(msg.Msg))
 
 	return truncateMessage(b.String())
 }
@@ -126,7 +126,7 @@ func FormatStateChange(msg *messages.StructuredMessage, agentSlug string) string
 
 	if msg.Msg != "" {
 		b.WriteString("\n")
-		b.WriteString(msg.Msg)
+		b.WriteString(messages.MarkdownToSlackMrkdwn(msg.Msg))
 	}
 
 	return truncateMessage(b.String())
@@ -147,7 +147,7 @@ func RenderInputNeededBlocks(msg *messages.StructuredMessage, agentSlug, request
 	))
 
 	if msg.Msg != "" {
-		body := msg.Msg
+		body := messages.MarkdownToSlackMrkdwn(msg.Msg)
 		if len(body) > 3000 {
 			body = truncateAtRuneBoundary(body, 2990) + truncationSuffix
 		}
@@ -259,7 +259,7 @@ func FormatSystemMessage(msg *messages.StructuredMessage) string {
 
 	if msg.Msg != "" {
 		b.WriteString("\n")
-		b.WriteString(msg.Msg)
+		b.WriteString(messages.MarkdownToSlackMrkdwn(msg.Msg))
 	}
 
 	return truncateMessage(b.String())
