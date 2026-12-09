@@ -185,7 +185,7 @@ describe('scion-chat-thread Reply all', () => {
       makeMsg({ id: 'm-none', msg: 'plain message without mentions' }),
       makeMsg({ id: 'm-self', msg: 'hey @me-user check this' }),
       makeMsg({ id: 'm-sender', msg: 'note to @agent-a only' }),
-      makeMsg({ id: 'm-code', msg: '```ts\n@agent-b\n```\n`@alice-smith`\n> @carol' }),
+      makeMsg({ id: 'm-code', msg: '```ts\n@agent-b\n```\n`status @alice-smith`\n> @carol' }),
       makeMsg({ id: 'm-unknown', msg: '@Override @departed-user nothing here' }),
     ];
     const el = await mountThread({ messages: cases });

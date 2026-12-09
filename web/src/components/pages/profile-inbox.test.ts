@@ -112,6 +112,7 @@ describe('<scion-page-profile-inbox>', () => {
   });
 
   it('renders 404 when web.inbox_dashboard flag is off', async () => {
+    setFeatureFlag(INBOX_DASHBOARD_FLAG, false);
     const page = document.createElement('scion-page-profile-inbox') as ScionPageProfileInbox;
     document.body.appendChild(page);
     await page.updateComplete;
@@ -744,6 +745,7 @@ describe('<scion-page-profile-inbox>', () => {
 
   it('leaves reviews-requested and reviews-drafts unlinked while their browser flags are off (AC-9, AC-13)', async () => {
     setFeatureFlag(INBOX_DASHBOARD_FLAG, true);
+    setFeatureFlag('hub.artifacts_review_drafts', false);
     const summary = makeSummary({
       reviews: makeCat({
         count: 3,

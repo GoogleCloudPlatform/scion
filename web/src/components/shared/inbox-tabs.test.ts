@@ -135,6 +135,7 @@ describe('inbox-tabs registry and visibility (ptone/scion#9291)', () => {
   });
 
   it('omits the tab strip when web.inbox_dashboard is off', () => {
+    setFeatureFlag(INBOX_DASHBOARD_FLAG, false);
     setFeatureFlag(DECISIONS_FLAG, true);
     dispatchProfileDecisionsCountChanged(2);
 
@@ -299,6 +300,7 @@ describe('inbox-tabs registry and visibility (ptone/scion#9291)', () => {
       }
     }
     vi.stubGlobal('EventSource', StubEventSource);
+    setFeatureFlag(INBOX_DASHBOARD_FLAG, false);
     setFeatureFlag(DECISIONS_FLAG, true);
 
     vi.stubGlobal(

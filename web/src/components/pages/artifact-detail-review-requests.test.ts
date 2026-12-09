@@ -754,7 +754,7 @@ describe('artifact-detail: review requests panel, withdraw, carry-forward & subm
     await settle(el);
 
     const saveBtn = [...el.shadowRoot!.querySelectorAll('.edit-footer sl-button')].find((b) =>
-      b.textContent?.includes('Save review')
+      b.textContent?.includes('Submit Review')
     ) as HTMLElement;
     expect(saveBtn).toBeDefined();
     saveBtn.click();

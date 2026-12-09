@@ -126,16 +126,7 @@ describe('sidebar Inbox item', () => {
     localStorage.clear();
   });
 
-  it('is absent and never loads or fetches inbox summary when web.inbox_dashboard is off or unset', async () => {
-    const elDefault = document.createElement('scion-nav') as ScionNav;
-    elDefault.user = { id: 'u-1', email: 'u@example.com', name: 'User', role: 'member' };
-    document.body.appendChild(elDefault);
-    await flush();
-    await elDefault.updateComplete;
-    expect(overviewLinks(elDefault)).toEqual(['/']);
-    expect(ensureInboxSummaryStarted).not.toHaveBeenCalled();
-    elDefault.remove();
-
+  it('is absent and never loads or fetches inbox summary when web.inbox_dashboard is off', async () => {
     setFeatureFlag(INBOX_DASHBOARD_FLAG, false);
     const elOff = document.createElement('scion-nav') as ScionNav;
     elOff.user = { id: 'u-1', email: 'u@example.com', name: 'User', role: 'member' };
@@ -204,6 +195,7 @@ describe('sidebar Inbox item', () => {
 
   it('re-renders when web.inbox_dashboard toggles on at runtime and on summary change events', async () => {
     summaryResponse = makeSummary(3, false);
+    setFeatureFlag(INBOX_DASHBOARD_FLAG, false);
     const el = document.createElement('scion-nav') as ScionNav;
     el.user = { id: 'u-1', email: 'u@example.com', name: 'User', role: 'member' };
     document.body.appendChild(el);

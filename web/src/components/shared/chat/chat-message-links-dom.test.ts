@@ -285,18 +285,26 @@ describe('scion-chat-message email mention resolution (ptone/scion#8133)', () =>
     expect(mailtos.map((a) => a.textContent)).toEqual(['user@example.com', 'alice@example.com']);
   });
 
-  it('leaves email addresses inside inline code spans and fenced code blocks untouched', async () => {
-    const content = await mount(
-      'Use `@alice@example.com` or `@unknown@example.com`:\n\n```\n@alice@example.com\nuser@example.com\n```',
-      roster
-    );
+  it('leaves email addresses inside inline code spans and fenced code blocks untouched when hub.code_span_mentions is off', async () => {
+    window.__SCION_FEATURES__ = { 'hub.code_span_mentions': false };
+    try {
+      const content = await mount(
+        'Use `@alice@example.com` or `@unknown@example.com`:\n\n```\n@alice@example.com\nuser@example.com\n```',
+        roster
+      );
 
-    expect(content.querySelectorAll('.mention')).toHaveLength(0);
-    expect(content.querySelectorAll('a[href^="mailto:"]')).toHaveLength(0);
-    const codes = Array.from(content.querySelectorAll('code')).filter((c) => !c.closest('pre'));
-    expect(codes.map((c) => c.textContent)).toEqual(['@alice@example.com', '@unknown@example.com']);
-    expect(content.querySelector('pre')?.textContent).toContain(
-      '@alice@example.com\nuser@example.com'
-    );
+      expect(content.querySelectorAll('.mention')).toHaveLength(0);
+      expect(content.querySelectorAll('a[href^="mailto:"]')).toHaveLength(0);
+      const codes = Array.from(content.querySelectorAll('code')).filter((c) => !c.closest('pre'));
+      expect(codes.map((c) => c.textContent)).toEqual([
+        '@alice@example.com',
+        '@unknown@example.com',
+      ]);
+      expect(content.querySelector('pre')?.textContent).toContain(
+        '@alice@example.com\nuser@example.com'
+      );
+    } finally {
+      delete window.__SCION_FEATURES__;
+    }
   });
 });

@@ -54,20 +54,19 @@ func TestAttachmentArtifacts_DefaultOnWithObjectStorage(t *testing.T) {
 	name := experiments.AttachmentArtifacts
 	exp, ok := srv.experimentRegistry().Lookup(name)
 	require.True(t, ok)
-	require.False(t, exp.Default, "the compiled default stays off")
+	require.True(t, exp.Default, "the compiled default is on")
 
-	assert.False(t, srv.experimentEnabled(name), "no storage: compiled default")
-	assert.False(t, srv.experimentDefault(exp))
+	assert.True(t, srv.experimentEnabled(name), "no storage: compiled default is on")
+	assert.True(t, srv.experimentDefault(exp))
 
 	local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "hub", LocalPath: t.TempDir()})
 	require.NoError(t, err)
 	srv.SetStorage(local)
-	assert.Equal(t, srv.attachmentArtifactsReady(), srv.experimentEnabled(name),
-		"local resource storage: on exactly when the artifact service is ready")
+	assert.True(t, srv.experimentEnabled(name), "local resource storage: compiled default is on")
 
 	srv.SetStorage(&mockStorage{provider: storage.ProviderGCS})
 	assert.True(t, srv.experimentEnabled(name), "object storage: on by default")
-	assert.True(t, srv.experimentDefault(exp), "the admin view reports the deployment default")
+	assert.True(t, srv.experimentDefault(exp), "the admin view reports the default")
 
 	// A stored override and a malformed document still win.
 	assert.False(t, srv.experimentEnabledIn(ExperimentsSnapshot{Overrides: map[string]bool{name: false}}, name))
@@ -110,8 +109,8 @@ func TestAttachmentArtifacts_DefaultOnWhereverReady(t *testing.T) {
 }
 
 // TestAttachmentArtifacts_DefaultOffWhenSectionDisabled: with the artifacts
-// settings section off the service is not ready, so on local storage the
-// default stays off.
+// settings section off the service is not ready, so uploads do not go to the
+// artifact service even though hub.attachment_artifacts defaults on.
 func TestAttachmentArtifacts_DefaultOffWhenSectionDisabled(t *testing.T) {
 	srv, _ := testServer(t)
 	srv.SetHubID("ready-hub")
@@ -119,8 +118,9 @@ func TestAttachmentArtifacts_DefaultOffWhenSectionDisabled(t *testing.T) {
 	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	require.False(t, srv.attachmentArtifactsReady())
 	exp, _ := srv.experimentRegistry().Lookup(experiments.AttachmentArtifacts)
-	assert.False(t, srv.experimentEnabled(experiments.AttachmentArtifacts))
-	assert.False(t, srv.experimentDefault(exp))
+	assert.True(t, srv.experimentEnabled(experiments.AttachmentArtifacts))
+	assert.True(t, srv.experimentDefault(exp))
+	assert.False(t, srv.attachmentUploadsToArtifacts(context.Background()))
 }
 
 // installLocalArtifactService installs an artifact store and local blob

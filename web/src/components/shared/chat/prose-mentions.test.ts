@@ -344,7 +344,7 @@ describe('extractProseMentionTokens — shared cross-language code-span vectors'
       msg: 'Please check with `@coordinator` and `@jane.doe@example.com`, not `` `@bob` ``.',
     };
 
-    delete window.__SCION_FEATURES__;
+    setFeatureFlag(CODE_SPAN_MENTIONS_FLAG, false);
     expect(resolveReplyAllTargets(msg, roster, 'usr-other')).toEqual([]);
 
     setFeatureFlag(CODE_SPAN_MENTIONS_FLAG, true);

@@ -170,7 +170,7 @@ describe('artifact page: open reviews', () => {
 
   it('sends no heartbeat with the experiment off', async () => {
     const reqs = mockHub(() => new Response(null, { status: 204 }));
-    const el = await mount({});
+    const el = await mount({ [FLAG]: false });
     button(el, '.header-actions sl-button', 'Review')!.click();
     await settle(el);
     expect(sessionReqs(reqs)).toHaveLength(0);

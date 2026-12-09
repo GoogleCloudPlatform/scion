@@ -950,6 +950,7 @@ describe('artifacts list page unified filter box', () => {
     const chips = Array.from(el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.filter-chip'));
     expect(chips.map((c) => c.textContent?.trim())).toEqual([
       'Review on latest',
+      'My drafts',
       'Owned by me',
       'Shared with me',
     ]);
@@ -967,25 +968,25 @@ describe('artifacts list page unified filter box', () => {
     expect(last.get('review_pending')).toBeNull();
 
     // Click "Owned by me" -> adds is:mine alongside is:reviewed.
-    chips[1].click();
+    chips[2].click();
     await settle(el);
     expect(box.value).toBe('is:mine is:reviewed');
     expect(chips[0].getAttribute('aria-pressed')).toBe('true');
-    expect(chips[1].getAttribute('aria-pressed')).toBe('true');
+    expect(chips[2].getAttribute('aria-pressed')).toBe('true');
 
     // Click "Shared with me" -> replaces mutually exclusive is:mine with is:shared, keeping is:reviewed.
-    chips[2].click();
+    chips[3].click();
     await settle(el);
     expect(box.value).toBe('is:shared is:reviewed');
-    expect(chips[1].getAttribute('aria-pressed')).toBe('false');
-    expect(chips[2].getAttribute('aria-pressed')).toBe('true');
+    expect(chips[2].getAttribute('aria-pressed')).toBe('false');
+    expect(chips[3].getAttribute('aria-pressed')).toBe('true');
     last = listUrls(m).at(-1)!;
     expect(last.get('q')).toBe('is:reviewed is:shared');
     expect(last.get('shared')).toBeNull();
     expect(last.get('owner')).toBeNull();
 
     // Clicking "Shared with me" again toggles it off, leaving is:reviewed.
-    chips[2].click();
+    chips[3].click();
     await settle(el);
     expect(box.value).toBe('is:reviewed');
   });

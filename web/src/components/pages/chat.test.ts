@@ -4175,6 +4175,9 @@ describe('conversation header More menu', () => {
   });
 
   it('offers every folded action of an agent DM, and runs the chosen one', () => {
+    (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
+      'web.decisions': false,
+    };
     const page = createPage();
     page.isMobileLayout = true;
     page.projectChimeOn = true;

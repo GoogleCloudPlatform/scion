@@ -223,6 +223,7 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
   });
 
   it('gates Decisions, Triggers, GitHub, Message Policies, and Settings by flags and capabilities', async () => {
+    setFeatureFlag(DECISIONS_FLAG, false);
     seedProjectNavContext(makeProject({ _capabilities: { actions: ['read'] } }));
     const nav = document.createElement('scion-nav') as ScionNav;
     nav.user = TEST_USER;

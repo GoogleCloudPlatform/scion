@@ -287,11 +287,8 @@ const WorkspaceMigration = "hub.workspace_migration"
 // stores each file through the artifact service, which must be installed
 // with its settings section enabled (hub.artifacts need not be on). The hub
 // checks it on every upload. Attachments stored while it was on stay
-// readable after it is turned off. Its compiled default is off, but a hub
-// whose artifact service is ready (local blob storage included) or whose
-// resource storage is an object store resolves it on unless an override is
-// stored (ptone/scion#5827, ptone/scion#5828; pkg/hub
-// deploymentExperimentDefault).
+// readable after it is turned off. Its compiled default is on; uploads
+// still require the artifact service to be ready (attachmentArtifactsReady).
 const AttachmentArtifacts = "hub.attachment_artifacts"
 
 // LargeUploads gates resumable chunked web uploads (ptone/scion#8654) for chat
@@ -394,8 +391,8 @@ const AgentEdit = "web.agent_edit"
 // edit of such an agent, as before, applies no stored pending config and
 // returns none, and clears it at the agent's next start or config edit, so
 // a stale pending value cannot later override a newer one. It has its own
-// default-off switch because the Edit page experiment (AgentEdit) is turned
-// on separately; the web layer only mirrors the hub's check.
+// switch separate from the Edit page experiment (AgentEdit); the web layer
+// only mirrors the hub's check.
 const AgentEditHeld = "hub.agent_edit_held"
 
 // AgentDelegation gates agent delegation (.design/agent-delegation.md §10):
@@ -1033,7 +1030,7 @@ var compiled = []Experiment{
 		Name:        TemplateDriftWarning,
 		Title:       "Template drift warning",
 		Description: "Checks at agent creation whether a same-repo GitHub-sourced template's folder has changed on its source branch since its recorded source commit (cached, 2 s budget, fail-open) and returns an advisory warning without blocking or failing agent creation.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#8495",
@@ -1066,7 +1063,7 @@ var compiled = []Experiment{
 		Name:        AgentMoveBundle,
 		Title:       "Cross-broker move bundle transfer",
 		Description: "Enables portable workspace and $HOME bundle transfer through Hub object storage for `scion reincarnate --broker` when a shared NFS export is not available. While off, cross-broker moves fall back to the existing export or --force recreate behavior.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#8960",
@@ -1088,7 +1085,7 @@ var compiled = []Experiment{
 		Name:        CodeSpanMentions,
 		Title:       "Code-span mentions",
 		Description: "Treats a standalone single-mention inline code span (such as `@coordinator`) on a prose line as a mention for both Hub notification dispatch/routing/translation and Web chat rendering/reply-all. Fenced code blocks, blockquote lines, multi-token inline code, escaped backticks, and slash-containing tokens stay plain code. Web rendering promotes a code-span mention only when it resolves to a known project agent or human member.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#8783",
@@ -1132,7 +1129,7 @@ var compiled = []Experiment{
 		Name:        EffectivePermissions,
 		Title:       "Effective permissions viewer",
 		Description: "Adds an Effective permissions tab to the admin Users Roles dialog backed by GET /api/v1/admin/effective-permissions, showing resolved hub and per-project permissions, all contributing role bindings, and permissions removed by access constraints. Server layer: the endpoint answers 404 while it is off. Web layer: shows the two-tab Roles dialog; while off, the dialog shows roles content without tabs.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerWeb, LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#8439",
@@ -1143,7 +1140,7 @@ var compiled = []Experiment{
 		Name:        ProjectSelfLeave,
 		Title:       "Leave a project",
 		Description: "Lets a user leave a project they were added to directly: POST /api/v1/projects/{id}/leave removes the caller's own direct project roles in one step, and revokes their access tokens limited to that project when they keep no other access. The last usable direct owner and a member only through a group are refused. The user's agents in the project are held by the existing membership check. While off, the route answers 404 and the leave capabilities are not reported.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#7494",
@@ -1209,7 +1206,7 @@ var compiled = []Experiment{
 		Name:        FederationProjectVisitors,
 		Title:       "Project visitors from trusted issuers",
 		Description: "Lets a user of a trusted external issuer who is linked to a local federated account act as that account (a project visitor), and lets this hub's users obtain short-lived user access credentials for the peer hubs in server.oidc.user_token_audiences, and accepts user access credentials from peer hub issuers that have accept_user_tokens. While off, federated user tokens behave exactly as before, no user access credentials are issued, no user access credentials are accepted from peer hubs, and stored accounts are kept. Web layer: shows the project Visitors tab and the visitor access switch on Admin > Federation. Server layer: the project visitor grant and rule routes (404 while off), visitor identities and user access credentials; the hub checks it on every request, whatever the UI shows.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerWeb, LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#4603",
@@ -1220,7 +1217,7 @@ var compiled = []Experiment{
 		Name:        AgentDelegation,
 		Title:       "Agent delegation",
 		Description: "Lets a user issue an agent delegation grant and lets the bound agent exchange it for a short-lived delegated credential. While off, issuance and exchange answer 404 and delegated credentials are refused; stored grants are kept.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#2131",
@@ -1300,7 +1297,7 @@ var compiled = []Experiment{
 		Name:        PortView,
 		Title:       "Port page view",
 		Description: "Opening an agent's exposed port from the hub serves the page through a short-lived page link, so its relative scripts (including modules), styles, images, same-app requests and WebSockets work. Pages opened this way can only use relative URLs: URLs that start with / do not work. Browser storage, cookies and web workers are not available to the page. The link lasts server.hub.port_proxy.view_ttl (default 2h); opening the port from the hub again gives a new one. It works over either port proxy transport; a page's WebSocket works only over Conduit. The page link grants access, so do not share it. Gates the hub's port link redirect and the /api/v1/portview/ route (LayerServer), which answers 404 while it is off. Keep it off on a hub behind an authenticating front proxy (for example IAP) until it has been verified with one (ptone/scion#5989).",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#5569",
@@ -1321,8 +1318,8 @@ var compiled = []Experiment{
 	{
 		Name:        AttachmentArtifacts,
 		Title:       "Attachments as artifacts",
-		Description: "Stores files uploaded in web chat in the artifact service as attachments of the message they are sent in: the stored file is readable exactly by the readers of that message, and is removed when the message is deleted. It is delivered into each recipient agent's inbox (~/.scion/inbox/<message-id>/<name>), with no copy in the project's scratchpad shared directory; sibling agents that may read the message can fetch it with `scion conversation get-message --save-attachments`. Gates the hub's attachment upload path (LayerServer; it also needs the artifact service with its settings section enabled, but not hub.artifacts) and is reserved for the web surfaces that follow (LayerWeb). Attachments stored while it was on stay readable after it is turned off. Defaults on wherever the artifact service is ready, local blob storage included, and on hubs whose resource storage is an object store (GCS).",
-		Default:     false,
+		Description: "Stores files uploaded in web chat in the artifact service as attachments of the message they are sent in: the stored file is readable exactly by the readers of that message, and is removed when the message is deleted. It is delivered into each recipient agent's inbox (~/.scion/inbox/<message-id>/<name>), with no copy in the project's scratchpad shared directory; sibling agents that may read the message can fetch it with `scion conversation get-message --save-attachments`. Gates the hub's attachment upload path (LayerServer; it also needs the artifact service with its settings section enabled, but not hub.artifacts) and is reserved for the web surfaces that follow (LayerWeb). Attachments stored while it was on stay readable after it is turned off.",
+		Default:     true,
 		Layers:      []Layer{LayerWeb, LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#4594",
@@ -1366,7 +1363,7 @@ var compiled = []Experiment{
 		Name:        Decisions,
 		Title:       "Decisions",
 		Description: "Lets an agent ask a user to decide between concrete choices: a prompt carries one or more keyed decisions, which web chat shows as cards with one button per choice; clicking records the answer and sends it back to the agent, and each project and profile gets a Decisions page showing open prompts waiting on the viewer and the append-only log of decisions made, even after chat retention purges the originating messages, plus a coalesced Decisions waiting bell notification. Gates sending decisions (400 experiment_disabled while off), the hub's decision, answer, agent, project and profile decision routes (404 while off), the decision fields of chat history, and the bell notification (LayerServer), and the chat cards, project and profile Decisions pages, header/sidebar badges and Profile Settings card (LayerWeb). Every prompt also carries a markdown copy of its decisions, so other surfaces and clients with it off still show them. Stored decisions and answers are kept while it is off.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerWeb, LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#7514",
@@ -1377,7 +1374,7 @@ var compiled = []Experiment{
 		Name:        InboxDashboard,
 		Title:       "Inbox dashboard",
 		Description: "Aggregates pending attention items across decisions, waiting agents, approvals, artifact reviews, and unread chat into GET /api/v1/users/me/inbox/summary and the Inbox dashboard view. Gates the summary endpoint (404 while off) and user.*.inbox invalidation hints (LayerServer), and the Profile Inbox page, badges, and navigation entries (LayerWeb).",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#8962",
@@ -1420,8 +1417,8 @@ var compiled = []Experiment{
 	{
 		Name:        AgentEditHeld,
 		Title:       "Held edits for running agents",
-		Description: "Lets an agent config edit be saved while the agent is running or starting: the hub keeps it as the agent's pending config and applies it at the next start, restart or resume. System prompt, agent instructions, skills, services and secrets edits are kept pending; when the agent's Runtime Broker re-renders at start (changedFields), all but secrets are applied like other edits. What a start does not bring into effect stays pending until reincarnation applies pending edits: clears and removals only a reincarnation applies, and the whole key of a collection edit that has such a part, including the parts a start could apply. Keep it off until reincarnation applies pending edits. Pending edits can be discarded. While off, a config edit of a running agent is refused as before; stored pending edits are not applied or shown, and are cleared at the agent's next start or config edit.",
-		Default:     false,
+		Description: "Lets an agent config edit be saved while the agent is running or starting: the hub keeps it as the agent's pending config and applies it at the next start, restart or resume. System prompt, agent instructions, skills, services and secrets edits are kept pending; when the agent's Runtime Broker re-renders at start (changedFields), all but secrets are applied like other edits. What a start does not bring into effect stays pending until reincarnation applies pending edits: clears and removals only a reincarnation applies, and the whole key of a collection edit that has such a part, including the parts a start could apply. Pending edits can be discarded. While off, a config edit of a running agent is refused as before; stored pending edits are not applied or shown, and are cleared at the agent's next start or config edit.",
+		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#3952",
@@ -1465,7 +1462,7 @@ var compiled = []Experiment{
 		Name:        TerminalKeyBar,
 		Title:       "Terminal touch key bar",
 		Description: "Shows an on-screen key bar (Esc, Tab, sticky Ctrl/Alt, arrows, Home/End, PgUp/PgDn and common shell characters) below the terminal on touch-primary devices, with a collapse toggle inside the bar. Web only; the hub is unaffected.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#9338",
@@ -1531,7 +1528,7 @@ var compiled = []Experiment{
 		Name:        ArtifactsOpenReviewCheck,
 		Title:       "Warn publishers about open reviews",
 		Description: "Review mode on the artifact page reports that a review is open, and a publish that would overtake an open review of the current version is refused with 409 review_open, naming the reviewers and their last activity, until the publisher publishes anyway (force); sessions of principals who can no longer read the artifact are ignored. Needs hub.artifacts. While off, the review-session routes answer 404, force is ignored and publishing behaves as before.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#6849",
@@ -1542,7 +1539,7 @@ var compiled = []Experiment{
 		Name:        ArtifactsReviewDrafts,
 		Title:       "Durable artifact review drafts",
 		Description: "Saves in-progress artifact reviews as private per-reviewer drafts on the hub so reviewers can resume across browser sessions or devices before submitting; a periodic reaper removes drafts after 30 days, when their author loses review access, or when their author is deleted. Needs hub.artifacts. While off, the review-draft routes answer 404 and reviewing behaves as before.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#7116",
@@ -1553,7 +1550,7 @@ var compiled = []Experiment{
 		Name:        ArtifactsTransfer,
 		Title:       "Artifact ownership transfer",
 		Description: "Lets a steward transfer ownership of an agent-owned artifact to another agent they control in the same project so the new agent can publish versions and receive review notices. Needs hub.artifacts. While off, the transfer routes answer 404 and canTransfer is false.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#9337",
@@ -1632,7 +1629,7 @@ var compiled = []Experiment{
 		Name:        ReincarnateHarnessSwitch,
 		Title:       "Reincarnate harness switch",
 		Description: "Lets scion reincarnate --harness <harness-config> move an agent to another harness config in place, keeping its identity, workspace, branch, conversations and history. The agent's home directory is deleted and rebuilt for the new harness config: the harness session and transcripts, memory edits, tools and caches installed in the home, shell history and dotfile edits are lost, and there is no rollback; the handoff is the only continuity. The dry run and the real request both show this warning. Supported on the runtimes the agent's Runtime Broker advertises for home reset. While it is off, a reincarnate request that names a harness config is refused with 400 experiment_disabled.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#7757",
@@ -1643,7 +1640,7 @@ var compiled = []Experiment{
 		Name:        ImageTagSetting,
 		Title:       "Image tag setting",
 		Description: "Lets the image_tag setting choose the tag of the bundled scion-* agent images whose tag is latest or absent: \"version\" selects the hub binary's release version (vX.Y.Z, vX.Y.Z-preview.N, vX.Y.Z-rc.N or nightly-YYYYMMDD; latest for any non-release build), any other value is a literal tag. Images with another tag, a digest, or a registry host are left alone, except exactly <image_registry>/scion-<name> (latest or untagged), the form the image_registry rewrite produces, which is retagged too. While it is off, image_tag is ignored and image references are unchanged; a hub save that sets image_tag is refused, and a settings-file or environment value is reported at startup. Maintenance builds and the system image build keep latest. Agents need images built for that tag (image-build/README.md, \"Build images for a release\").",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#6625",
@@ -1830,7 +1827,7 @@ var compiled = []Experiment{
 		Name:        TemplateConfigValidation,
 		Title:       "Template agent config validation",
 		Description: "Validates template agent config files (scion-agent.{yaml,yml,json}) against the agent v1 JSON schema on template commits and imports. While off, schema violations are logged as warnings and still accepted; while on, invalid agent configs are refused with HTTP 422 (invalid_agent_config).",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#7579",
@@ -1874,7 +1871,7 @@ var compiled = []Experiment{
 		Name:        ViewAsMember,
 		Title:       "View as member",
 		Description: "Hub admins can switch their browser session to view the hub as a member: hub-level admin grants are dropped for that session (API and UI), project memberships are kept. Exiting is always possible.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#8648",

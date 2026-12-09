@@ -47,15 +47,26 @@ declare global {
  * literals.
  */
 const DEFAULT_ON_FLAGS = new Set([
+  'federation.project_visitors',
+  'hub.agent_edit_held',
   'hub.artifacts',
+  'hub.artifacts_open_review_check',
+  'hub.artifacts_review_drafts',
+  'hub.attachment_artifacts',
+  'hub.code_span_mentions',
+  'hub.effective_permissions',
   'hub.flat_runtime_brokers',
   'hub.user_delete_force_cascade',
+  'hub.view_as_member',
   'web.agent_edit',
   'web.artifact_manage_access',
   'web.artifact_review_editor',
+  'web.decisions',
+  'web.inbox_dashboard',
   'web.native_chat',
   'web.profile_display_name',
   'web.sse_hidden_tab_close',
+  'web.terminal_key_bar',
 ]);
 
 /**
