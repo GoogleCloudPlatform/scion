@@ -642,7 +642,7 @@ Conversations are referenced using one of three forms:
     - `get-message <conversation-ref> <message-id>`: Retrieve a single message by its ID from a conversation. Authorization is participant-based — only participants of the conversation can retrieve its messages. In text output, each artifact-backed attachment the caller may read follows the message as `Attachment: <name> (<size>, <content type>) scion://attachment/<id>`, with a `published as <artifact ref>` line under it for each artifact published from it; legacy (non-artifact) attachments are listed without a `scion://attachment/<id>` ref (`Attachment: <name> (<size>, <content type>)`). In `--json` output, legacy attachments include `source: "legacy"` and omit `sha256` and `ref` (while artifact-backed attachments omit `source` and include `sha256` and `ref`). With `--save-attachments`, it also downloads artifact-backed attachments (see the flags below).
     - `link <conversation-ref> [<message-id>]`: Print the Hub web permalink for a native conversation (`/chat/dm/<encoded-key>` for direct messages, or `/chat/space/<encoded-project-id>/thread/<encoded-key>` for project group threads), or for a specific message in it (`#msg-<encoded-message-id>`). Resolves the conversation through the Hub as the calling principal (enforcing the same access checks as other conversation commands) and rejects non-native conversations or conversations without a web chat route key. When `<message-id>` is provided, verifies via the Hub that the message belongs to the conversation before printing the link (requires a full 36-character message ID; a truncated prefix fails with a hint to run `scion conversation messages <id> --full`). Prints the URL on a single line in plain output, or a JSON object (`url`, `hubPublicUrl`, optional `projectId`, `conversationId`, `conversationKey`, and optional `messageId`) with `--json`. Available in agent mode and on Windows.
     - `messages <conversation-ref>`: View messages in a conversation. The table's `ATT` column counts each message's attachments (blank when it has none).
-    - `create <name>`: Create a new group conversation. The group appears as a thread in the project's web chat space. Names must start with a letter or digit, contain only letters, digits, spaces, `_`, or `-`, and be at most 100 characters (returns `400 Bad Request` otherwise). A name already used in the project returns `409` (name conflict).
+    - `create <name>`: Create a new group conversation. The group appears as a thread in the project's web chat space. Names must start with a letter or digit, contain only letters, digits, spaces, `_`, or `-`, and be at most 100 characters (returns `400 Bad Request` otherwise). A name already used in the project returns `409` (name conflict). Pass `--participant <ref>` (repeatable) to add initial participants at creation time: `agent:<ref>` (or `agent:@<ref>`, `@<agent>` with no second `@`) resolves an agent by ID, slug, or name within the project, and `user:<ref>` (or `user:@<ref>`, `<email>`, `@<email>`) resolves a user by ID, email, or handle (display name, hyphenated display-name slug, or email local part); unknown or inaccessible participants are rejected before the conversation is created.
     - `delete [<conversation-ref>...]`: Soft-delete one or more native direct-message or project group conversations for all participants (human-only; requires `hub.conversation_lifecycle`). Prompts for confirmation on a TTY; pass `--yes` (`-y`) to skip the prompt (required non-interactively) and `--json` for JSON output. For bulk cleanup of inactive conversations, pass `--inactive-days <N>` (`1`–`36500`, mutually exclusive with positional references) along with optional `--kind direct|group|all` (default `direct`), `--peer-kind agent|user|any` (default `agent`), the global `--project <ref>` / `-g <ref>` flag (ignored for `--kind direct`; explicitly required on the command line when `--kind` is `group` or `all` — `scion use` context and the current directory do not satisfy it — and resolved by slug, name, UUID, git URL, or linked path), `--exclude-archived`, `--dry-run`, `--limit <N>` (default `100`, max `500`), `--yes`, and `--json`. Bulk mode always prints the preview table in text output; `--yes` skips only the confirmation prompt.
     - `archive [<conversation-ref>...]`: Archive one or more native direct-message or project group conversations (human-only; requires `hub.conversation_lifecycle`). Explicit references are idempotent and do not prompt. For bulk archiving of inactive conversations, pass `--inactive-days <N>` (`1`–`36500`, mutually exclusive with positional references) along with optional `--kind direct|group|all`, `--peer-kind agent|user|any`, the global `--project <ref>` / `-g <ref>` flag (ignored for `--kind direct`; explicitly required on the command line when `--kind` is `group` or `all` — `scion use` context and the current directory do not satisfy it — and resolved by slug, name, UUID, git URL, or linked path), `--dry-run`, `--limit <N>`, `--yes` (`-y`), and `--json`; bulk archive always prints the preview table with predicted status in text output and prompts for confirmation unless `--yes` is passed.
     - `unarchive <conversation-ref>...`: Unarchive one or more archived native conversations (human-only; requires `hub.conversation_lifecycle`). Idempotent; does not prompt. Pass `--json` for JSON output.
@@ -675,6 +675,7 @@ Conversations are referenced using one of three forms:
 - **Flags (on `create`):**
     - `--project <string>`: Project ID. Defaults to the Hub-linked project, then the local project. If no project resolves, the Hub falls back to the calling agent's project; a user caller with no project gets `400 projectId is required`.
     - `--group <group>`: File the new conversation into a thread group of the same project: a group ID, or a group name resolved within the project as `scion conversation group` resolves it. The group is checked before the conversation is created, so an unknown or ambiguous group creates nothing.
+    - `--participant <ref>`: Add an initial participant when creating the conversation (repeatable). Accepts `agent:<ref>` (or `agent:@<ref>`, `@<agent>`) for an agent ID, slug, or name, and `user:<ref>` (or `user:@<ref>`, `<email>`, `@<email>`) for a user ID, email, or handle (display name, hyphenated display-name slug, or email local part). Invalid syntax fails before calling the Hub, and unknown or inaccessible participants are rejected before the conversation is created.
     - `--json`: Output in JSON format.
 - **Flags (on `catch-up`):**
     - `--since <duration>`: Show messages from this duration ago, e.g. `30m`, `2h` (default `1h`).
@@ -1765,6 +1766,15 @@ scion hub test-identity delete "$FIXTURE_ID" --purge
         - `update <name>`: Rename it (`--name`) or rotate credentials (`--client-id`, `--client-secret-file`, `--mcp-api-key-file`, `--mcp-read-api-key-file`); `--clear-mcp-api-key` and `--clear-mcp-read-api-key` remove a stored key.
         - `verify <name>`: Check the service account against Atlassian Cloud again.
         - `remove <name>`: Remove it from the pool; `--force` removes it even when projects are assigned to it.
+- `scion hub scim`: Configure SCIM 2.0 identity provisioning settings and manage SCIM bearer tokens on the Hub. Requires the `hub.scim_provisioning` [experiment](/scion/reference/experiments/) (`404` while it is off) and super-admin permissions (`hub.scim.read` / `hub.scim.update`); mutations require an interactive super-admin session (`scion hub auth login`; `SCION_HUB_TOKEN` and user access tokens are refused), and updating SCIM configuration requires DB-backed operational settings (`501` in file-backed mode). Not available in agent mode; supported on Windows as a client-only Hub command. All subcommands honor `--json` and `--format json|yaml`. See [SCIM Provisioning](/scion/hosted/single-node/scim/).
+    - `config` (defaults to `show` when run without a subcommand): Inspect or update the Hub's SCIM 2.0 provisioning configuration.
+        - `show`: Display the current configuration (`enabled`, `delete_mode`, `max_tokens`, `token_max_expiry_days`, `rate_limit_per_minute`) and derived SCIM Base URL (`<hub-endpoint>/scim/v2`).
+        - `set`: Partially update SCIM configuration; only flags explicitly passed are sent, and at least one is required: `--enabled=<true|false>`, `--delete-mode <deactivate|safe_delete>`, `--max-tokens <int>`, `--token-max-expiry-days <int>`, `--rate-limit <int>` (requests per minute).
+    - `tokens` (alias `token`): Manage SCIM 2.0 bearer tokens used by identity providers against `/scim/v2`.
+        - `list`: List SCIM bearer tokens. Flags: `--include-revoked`, `--limit <int>` (default `100`, positive integer), `--cursor <string>`.
+        - `create`: Create a new SCIM bearer token and print the raw token value once to stdout (cannot be retrieved later). Flags: `--name <string>` (required), `--expires-in-days <int>` (positive integer) or `--expires-at <RFC3339>` (mutually exclusive).
+        - `revoke <id>`: Revoke a SCIM bearer token immediately (remains visible in listings with `--include-revoked`).
+        - `delete <id>`: Permanently delete a SCIM bearer token. Prompts for confirmation on a TTY unless `--yes` (`-y`) or `--force` is passed (required non-interactively).
 - None of `scion hub settings`, `scion hub project-defaults` or `scion hub experiments` is available in agent mode.
 
 ### `scion service-accounts`
@@ -2133,7 +2143,7 @@ Manages Scion server components (Hub and Broker).
 
 ### `scion admin`
 
-Administrative operations for managing a Scion Hub and emergency recovery. Subcommands either call the running Hub's administrative API with a session-authenticated Hub admin identity (for example `scion admin system-one`) or, for break-glass recovery (`scion admin promote`), connect directly to the database when normal admin access is unavailable. Not available in agent mode.
+Administrative operations for managing a Scion Hub and emergency recovery. Subcommands either call the running Hub's administrative API with a session-authenticated Hub admin identity (for example `scion admin system-one`) or, for break-glass recovery (`scion admin promote`, `scion admin settings reset`), connect directly to the database when normal admin access is unavailable. Not available in agent mode.
 
 ### `scion admin promote`
 
@@ -2164,6 +2174,17 @@ scion admin promote --email user@example.com --config /path/to/server.yaml
 :::caution[Break-glass only]
 This command modifies the database directly. Use it only when normal admin access through the Hub API or Web Dashboard is unavailable. Under normal operation, manage admin roles via the Web Dashboard Users list or the `admin_emails` server setting.
 :::
+
+### `scion admin settings reset`
+
+Deletes a managed section row from the `hub_settings` table by connecting directly to the Hub database (bypassing the running Hub server), so seed values (`SCION_SEED_*` / `settings.yaml`) apply on the next Hub restart. This is a break-glass recovery command for situations where a saved access configuration (for example `authorized_domains` or `user_access_mode`) has locked operators out from signing in. If no stored row exists, it reports that seed values already apply on next boot; if the section is already seeded (`origin: seeded`, `updated_by: seed`), it takes no action. Not available in agent mode; not supported on Windows.
+
+**Usage:** `scion admin settings reset --section <section> [flags]`
+
+- **Flags:**
+    - `--section <string>`: Settings section to reset (required; currently only `access` is supported).
+    - `--db <string>`: Database URL or path (overrides the config-derived connection; accepts Postgres connection strings or SQLite file paths).
+    - `--config <string>`: Path to server configuration file.
 
 ### `scion admin system-one instance`
 
