@@ -2994,9 +2994,10 @@ func (o *AnalyticsOutbox) DrainBatch(ctx context.Context, maxEvents, maxBytes in
 }
 
 // Drain sends ready lines in order from the cursor, committing the cursor
-// after each accepted line and deleting a ready file once fully sent. It
-// stops at the first send error and returns it; the same bytes are sent
-// again next time. Called only from the pipeline's drainer goroutine.
+// under the outbox lock after each accepted line and deleting a ready file
+// once fully sent. It stops at the first send error and returns it; the same
+// bytes are sent again next time. Called only from the pipeline's drainer
+// goroutine.
 func (o *AnalyticsOutbox) Drain(ctx context.Context, send AnalyticsSendFunc) (int, error) {
 	if o == nil {
 		return 0, errNilOutbox
@@ -3060,7 +3061,7 @@ func (o *AnalyticsOutbox) Drain(ctx context.Context, send AnalyticsSendFunc) (in
 					}
 				}
 				offset += int64(len(line))
-				if err := o.writeCursor(n, offset); err != nil {
+				if err := o.advanceCursor(n, offset); err != nil {
 					_ = f.Close()
 					return sent, err
 				}
@@ -3095,12 +3096,12 @@ func (o *AnalyticsOutbox) Drain(ctx context.Context, send AnalyticsSendFunc) (in
 			if err := o.syncDirIn(nil); err != nil {
 				return sent, err
 			}
-			if err := o.writeCursor(n+1, 0); err != nil {
+			if err := o.advanceCursor(n+1, 0); err != nil {
 				return sent, err
 			}
 			continue
 		}
-		if err := o.writeCursor(n+1, 0); err != nil {
+		if err := o.advanceCursor(n+1, 0); err != nil {
 			return sent, err
 		}
 		if err := o.removeFileIn(nil, readyName(n)); err != nil && !errors.Is(err, os.ErrNotExist) {

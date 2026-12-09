@@ -387,3 +387,61 @@ func TestOutboxWriteFileFromCommitRefusesSymlinkTargetAndDir(t *testing.T) {
 		}
 	})
 }
+
+func TestOutboxHardLinkCursorAndOutboxFilesRefused(t *testing.T) {
+	t.Run("hard_linked_cursor_refused_by_drain_and_append", func(t *testing.T) {
+		o, _ := newOutboxFixtureHome(t)
+		if _, err := o.PinHubID("hub"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.AppendUsage(draftUsage(telemetrycontract.SourceIdentityComposite, "cmp1:hl-1", 1)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.finalize(context.Background(), o.PinnedHubID()); err != nil {
+			t.Fatal(err)
+		}
+
+		extCursor := filepath.Join(t.TempDir(), "ext-cursor")
+		if err := os.WriteFile(extCursor, []byte("1 0"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cursorPath := filepath.Join(o.Dir(), "cursor")
+		_ = os.Remove(cursorPath)
+		if err := os.Link(extCursor, cursorPath); err != nil {
+			t.Skipf("hard links unsupported in temp dir: %v", err)
+		}
+
+		if err := o.advanceCursor(1, 10); !errors.Is(err, ErrOutboxHardLinkRefused) {
+			t.Fatalf("advanceCursor err = %v, want ErrOutboxHardLinkRefused", err)
+		}
+		if _, err := o.Drain(context.Background(), func(context.Context, []byte) error { return nil }); !errors.Is(err, ErrOutboxHardLinkRefused) {
+			t.Fatalf("Drain err = %v, want ErrOutboxHardLinkRefused", err)
+		}
+		if _, err := o.AppendUsage(draftUsage(telemetrycontract.SourceIdentityComposite, "cmp1:hl-2", 1)); !errors.Is(err, ErrOutboxHardLinkRefused) {
+			t.Fatalf("AppendUsage err = %v, want ErrOutboxHardLinkRefused", err)
+		}
+		if got, err := os.ReadFile(extCursor); err != nil || string(got) != "1 0" {
+			t.Fatalf("external cursor target modified: %q err=%v", got, err)
+		}
+	})
+
+	t.Run("hard_linked_staging_refused_by_append", func(t *testing.T) {
+		o, _ := newOutboxFixtureHome(t)
+		extStaging := filepath.Join(t.TempDir(), "ext-staging")
+		if err := os.WriteFile(extStaging, []byte("precious\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stagingPath := filepath.Join(o.Dir(), "staging.jsonl")
+		_ = os.Remove(stagingPath)
+		if err := os.Link(extStaging, stagingPath); err != nil {
+			t.Skipf("hard links unsupported in temp dir: %v", err)
+		}
+
+		if _, err := o.AppendUsage(draftUsage(telemetrycontract.SourceIdentityComposite, "cmp1:hl-staging", 1)); !errors.Is(err, ErrOutboxHardLinkRefused) {
+			t.Fatalf("AppendUsage with hard-linked staging err = %v, want ErrOutboxHardLinkRefused", err)
+		}
+		if got, err := os.ReadFile(extStaging); err != nil || string(got) != "precious\n" {
+			t.Fatalf("external staging target modified: %q err=%v", got, err)
+		}
+	})
+}
