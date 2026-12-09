@@ -138,7 +138,7 @@ func TestArtifactHostSponsorReadsHomeChecks(t *testing.T) {
 	// A test identity past its window, holding a member role in home.
 	expired := gateAFixtureUser(t, f.s, "sr-expired", time.Now().Add(-time.Hour))
 	createDCUser(t, f.s, expired.ID, expired.Email, f.home, store.ProjectRoleMember)
-	ok, err := host.sponsorReadsHomeThroughRole(ctx, expired.ID, f.home)
+	ok, err := host.server.sponsorReadsHomeThroughRole(ctx, expired.ID, f.home)
 	require.NoError(t, err)
 	assert.False(t, ok, "a test identity past its window")
 
@@ -147,11 +147,11 @@ func TestArtifactHostSponsorReadsHomeChecks(t *testing.T) {
 	_, err = f.s.GetUser(ctx, DevUserID)
 	require.NoError(t, err, "the test server seeds the dev user")
 	f.srv.setDevLocalAuthorityEnabled(true)
-	ok, err = host.sponsorReadsHomeThroughRole(ctx, DevUserID, f.home)
+	ok, err = host.server.sponsorReadsHomeThroughRole(ctx, DevUserID, f.home)
 	require.NoError(t, err)
 	require.True(t, ok, "control: the dev user with local-development authority on reads home")
 	f.srv.setDevLocalAuthorityEnabled(false)
-	ok, err = host.sponsorReadsHomeThroughRole(ctx, DevUserID, f.home)
+	ok, err = host.server.sponsorReadsHomeThroughRole(ctx, DevUserID, f.home)
 	require.NoError(t, err)
 	assert.False(t, ok, "the dev user with local-development authority off")
 
@@ -160,20 +160,20 @@ func TestArtifactHostSponsorReadsHomeChecks(t *testing.T) {
 		"project lookup": {Store: f.s, failProject: f.home},
 	} {
 		faulty := hostOverStore(fault, false)
-		ok, err := faulty.sponsorReadsHomeThroughRole(ctx, f.delegator, f.home)
+		ok, err := faulty.server.sponsorReadsHomeThroughRole(ctx, f.delegator, f.home)
 		assert.False(t, ok, name)
 		// Fired control: only the injected fault returns errSponsorStoreFault.
 		assert.ErrorIs(t, err, errSponsorStoreFault, name)
 	}
 	// A role-binding fault makes CheckAccess's decision indeterminate: it is
 	// a lookup failure, not "no role".
-	ok, err = hostOverStore(&sponsorFaultStore{Store: f.s, failBindings: true}, false).sponsorReadsHomeThroughRole(ctx, f.delegator, f.home)
+	ok, err = hostOverStore(&sponsorFaultStore{Store: f.s, failBindings: true}, false).server.sponsorReadsHomeThroughRole(ctx, f.delegator, f.home)
 	assert.False(t, ok, "role bindings")
 	// Fired control: with the project and user lookups unfaulted, the helper
 	// returns an error only for an indeterminate CheckAccess decision, which
 	// only the injected binding fault produces here.
 	assert.ErrorContains(t, err, "role lookup failed", "role bindings: reported as a lookup failure")
-	ok, err = hostOverStore(f.s, false).sponsorReadsHomeThroughRole(ctx, f.delegator, f.home)
+	ok, err = hostOverStore(f.s, false).server.sponsorReadsHomeThroughRole(ctx, f.delegator, f.home)
 	require.NoError(t, err)
 	assert.True(t, ok, "control: the same host without faults")
 }
@@ -343,10 +343,10 @@ func TestArtifactHostSponsorHomeMustExist(t *testing.T) {
 		Action(readPerm.Action))
 	require.True(t, decision.Allowed, "precondition: a system role passes CheckAccess for a missing project id")
 
-	ok, err = host.sponsorReadsHomeThroughRole(ctx, DevUserID, f.home)
+	ok, err = host.server.sponsorReadsHomeThroughRole(ctx, DevUserID, f.home)
 	require.NoError(t, err)
 	require.True(t, ok, "control: existing home")
-	ok, err = host.sponsorReadsHomeThroughRole(ctx, DevUserID, missing)
+	ok, err = host.server.sponsorReadsHomeThroughRole(ctx, DevUserID, missing)
 	require.NoError(t, err)
 	assert.False(t, ok, "missing home project")
 
@@ -393,14 +393,14 @@ func TestArtifactHostSponsorInactiveRefusedByHelper(t *testing.T) {
 	counting := &userReadCountStore{Store: f.s, reads: map[string]int{}}
 	host := hostOverStore(counting, false)
 
-	ok, err := host.sponsorReadsHomeThroughRole(ctx, f.delegator, f.home)
+	ok, err := host.server.sponsorReadsHomeThroughRole(ctx, f.delegator, f.home)
 	require.NoError(t, err)
 	require.True(t, ok, "control: active member")
 	// Fired control: the count is on the production path (the helper's read
 	// plus CheckAccess's account-status read).
 	require.Greater(t, counting.count(f.delegator), 1, "control: CheckAccess reads the user too")
 
-	ok, err = host.sponsorReadsHomeThroughRole(ctx, suspended, f.home)
+	ok, err = host.server.sponsorReadsHomeThroughRole(ctx, suspended, f.home)
 	require.NoError(t, err)
 	assert.False(t, ok, "suspended member")
 	assert.Equal(t, 1, counting.count(suspended), "the helper refuses before CheckAccess")
@@ -588,7 +588,7 @@ func TestArtifactHostSponsorHomeDeletedBindingRemains(t *testing.T) {
 	gone := tid("sr-deleted-home")
 	createDCProject(t, f.s, gone, "sr-deleted-home")
 	createDCUser(t, f.s, f.delegator, "rg-delegator@test.com", gone, store.ProjectRoleMember)
-	ok, err := host.sponsorReadsHomeThroughRole(ctx, f.delegator, gone)
+	ok, err := host.server.sponsorReadsHomeThroughRole(ctx, f.delegator, gone)
 	require.NoError(t, err)
 	require.True(t, ok, "control: the member reads the project before it is deleted")
 
@@ -598,7 +598,7 @@ func TestArtifactHostSponsorHomeDeletedBindingRemains(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, bindings, "shape under test: the member binding remains on the deleted project's id")
 
-	ok, err = host.sponsorReadsHomeThroughRole(ctx, f.delegator, gone)
+	ok, err = host.server.sponsorReadsHomeThroughRole(ctx, f.delegator, gone)
 	require.NoError(t, err)
 	assert.False(t, ok, "deleted home project")
 	enableSponsorReviewForTest(t, f.srv)

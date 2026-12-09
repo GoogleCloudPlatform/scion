@@ -254,7 +254,7 @@ func TestArtifactHostRecordedDelegator(t *testing.T) {
 		require.Equal(t, artifacts.StewardClauseDelegator, g.stewardRecorded(h, g.user(g.delegator), g.agent.ID, g.home, g.delegator))
 		require.NoError(t, g.s.DeleteProject(context.Background(), g.home))
 		assert.Equal(t, "", g.stewardRecorded(h, g.user(g.delegator), g.agent.ID, g.home, g.delegator), "steward clause")
-		assert.False(t, h.recordedDelegator(context.Background(), g.delegator, g.delegator, g.home), "recordedDelegator")
+		assert.False(t, g.srv.recordedDelegator(context.Background(), g.delegator, g.delegator, g.home), "recordedDelegator")
 	})
 	// A recorded user with a hub-wide system role: a super-admin holds
 	// artifact.steward everywhere, so only the home-exists check ends its
@@ -282,42 +282,42 @@ func TestArtifactHostRecordedDelegatorChecks(t *testing.T) {
 
 	t.Run("dev user needs dev-local authority", func(t *testing.T) {
 		createDCUser(t, f.s, DevUserID, "dev@test.com", f.home, store.ProjectRoleMember)
-		assert.False(t, hostOverStore(f.s, false).recordedDelegator(ctx, DevUserID, DevUserID, f.home), "dev-local authority off")
-		assert.True(t, hostOverStore(f.s, true).recordedDelegator(ctx, DevUserID, DevUserID, f.home), "dev-local authority on")
+		assert.False(t, hostOverStore(f.s, false).server.recordedDelegator(ctx, DevUserID, DevUserID, f.home), "dev-local authority off")
+		assert.True(t, hostOverStore(f.s, true).server.recordedDelegator(ctx, DevUserID, DevUserID, f.home), "dev-local authority on")
 		// Any other user is unaffected by the setting.
-		assert.True(t, hostOverStore(f.s, false).recordedDelegator(ctx, f.delegator, f.delegator, f.home), "other user, dev-local authority off")
+		assert.True(t, hostOverStore(f.s, false).server.recordedDelegator(ctx, f.delegator, f.delegator, f.home), "other user, dev-local authority off")
 	})
 	t.Run("user lookup fault fails closed", func(t *testing.T) {
-		require.True(t, hostOverStore(f.s, false).recordedDelegator(ctx, f.delegator, f.delegator, f.home), "without the fault")
+		require.True(t, hostOverStore(f.s, false).server.recordedDelegator(ctx, f.delegator, f.delegator, f.home), "without the fault")
 		faulty := hostOverStore(&sponsorFaultStore{Store: f.s, failUser: f.delegator}, false)
-		assert.False(t, faulty.recordedDelegator(ctx, f.delegator, f.delegator, f.home))
+		assert.False(t, faulty.server.recordedDelegator(ctx, f.delegator, f.delegator, f.home))
 	})
 	t.Run("admission lookup fault fails closed", func(t *testing.T) {
 		faulty := hostOverStore(&sponsorFaultStore{Store: f.s, failBindings: true}, false)
-		assert.False(t, faulty.recordedDelegator(ctx, f.delegator, f.delegator, f.home))
+		assert.False(t, faulty.server.recordedDelegator(ctx, f.delegator, f.delegator, f.home))
 	})
 	t.Run("home project lookup fault fails closed", func(t *testing.T) {
 		faulty := hostOverStore(&sponsorFaultStore{Store: f.s, failProject: f.home}, false)
-		assert.False(t, faulty.recordedDelegator(ctx, f.delegator, f.delegator, f.home))
+		assert.False(t, faulty.server.recordedDelegator(ctx, f.delegator, f.delegator, f.home))
 	})
 	t.Run("missing user", func(t *testing.T) {
-		assert.False(t, newArtifactHost(f.srv).recordedDelegator(ctx, tid("sp-nobody"), tid("sp-nobody"), f.home))
+		assert.False(t, f.srv.recordedDelegator(ctx, tid("sp-nobody"), tid("sp-nobody"), f.home))
 	})
 	t.Run("caller is not the recorded user", func(t *testing.T) {
-		assert.False(t, newArtifactHost(f.srv).recordedDelegator(ctx, f.member, f.delegator, f.home))
-		assert.False(t, newArtifactHost(f.srv).recordedDelegator(ctx, "", "", f.home))
+		assert.False(t, f.srv.recordedDelegator(ctx, f.member, f.delegator, f.home))
+		assert.False(t, f.srv.recordedDelegator(ctx, "", "", f.home))
 	})
 	t.Run("inactive user refused before admission", func(t *testing.T) {
 		counting := &sponsorFaultStore{Store: f.s, userReads: map[string]int{}}
 		host := hostOverStore(counting, false)
-		require.True(t, host.recordedDelegator(ctx, f.delegator, f.delegator, f.home), "control: active user")
+		require.True(t, host.server.recordedDelegator(ctx, f.delegator, f.delegator, f.home), "control: active user")
 		require.Greater(t, counting.userReads[f.delegator], 1, "control: admission reads the user too")
 
 		for _, status := range []string{store.UserStatusSuspended, store.UserStatusInvited} {
 			uid := tid("sp-inactive-" + status)
 			createDCUser(t, f.s, uid, "sp-inactive-"+status+"@test.com", f.home, store.ProjectRoleMember)
 			setUserStatus(t, f.s, uid, status)
-			assert.False(t, host.recordedDelegator(ctx, uid, uid, f.home), "status %s", status)
+			assert.False(t, host.server.recordedDelegator(ctx, uid, uid, f.home), "status %s", status)
 			assert.Equal(t, 1, counting.userReads[uid], "recordedDelegator refuses %s before admission", status)
 		}
 	})

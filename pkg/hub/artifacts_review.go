@@ -54,6 +54,24 @@ import (
 // artifactReviewNoticeTimeout bounds the background delivery of one notice.
 const artifactReviewNoticeTimeout = 30 * time.Second
 
+// errOwnerAgentDeleted marks that deliverArtifactReviewNotice found the owning
+// agent deleted (purged or soft-deleted) and routed the notice to the steward.
+var errOwnerAgentDeleted = errors.New("owner agent deleted")
+
+// ownerAgentDeleted reports whether agentID is confirmed deleted (hard-deleted
+// via ErrNotFound or soft-deleted via DeletedAt). Transient store errors return
+// false (fail closed).
+func (s *Server) ownerAgentDeleted(ctx context.Context, agentID string) bool {
+	if s == nil || s.store == nil || agentID == "" {
+		return false
+	}
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if err != nil {
+		return errors.Is(err, store.ErrNotFound)
+	}
+	return agent == nil || !agent.DeletedAt.IsZero()
+}
+
 // offerArtifactReviewWake implements the pre-finalize wake-offer check for
 // reviews of user-suspended agents. It returns nil for non-agent owners,
 // running agents, system-suspended agents (which auto-wake without prompting),
@@ -131,14 +149,20 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 		return nil
 	}
 	agent, err := s.store.GetAgent(ctx, n.OwnerRef)
-	if err != nil || agent == nil {
-		if err != nil {
-			slog.WarnContext(ctx, "artifacts: review notice owner lookup failed",
-				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", n.OwnerRef, "error", err)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.notifyArtifactReviewSteward(ctx, n)
+			return nil
 		}
+		slog.WarnContext(ctx, "artifacts: review notice owner lookup failed",
+			"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", n.OwnerRef, "error", err)
 		return nil
 	}
-	if !agent.DeletedAt.IsZero() || reincarnationInFlight(agent) {
+	if agent == nil || !agent.DeletedAt.IsZero() {
+		s.notifyArtifactReviewSteward(ctx, n)
+		return nil
+	}
+	if reincarnationInFlight(agent) {
 		return nil
 	}
 	// A held owner gets no notice (ptone/scion#7145); the drop is logged
@@ -192,6 +216,11 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 		defer endWakeDelivery()
 		wakeRes, wakeErr := s.wakeAgentForDMAuthorized(wakeCtx, agent, s.explicitWakeAuthorize(wakeCtx, caller))
 		if wakeErr != nil {
+			sctx, cancelSteward := context.WithTimeout(context.WithoutCancel(ctx), artifactReviewNoticeTimeout)
+			defer cancelSteward()
+			if s.ownerAgentDeleted(sctx, n.OwnerRef) {
+				s.notifyArtifactReviewSteward(sctx, n)
+			}
 			status := artifacts.ReviewDeliveryWakeFailed
 			if isWakeRefusal(wakeErr) {
 				status = artifacts.ReviewDeliveryWakeRefused
@@ -220,13 +249,17 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 				defer cancelWait()
 				stillInit, err := s.awaitStartInProgress(waitCtx, &target)
 				if err != nil {
+					if s.ownerAgentDeleted(bgCtx, n.OwnerRef) {
+						s.notifyArtifactReviewSteward(bgCtx, n)
+						return
+					}
 					slog.WarnContext(bgCtx, "artifacts: deferred wake did not become ready for review notice",
 						"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", target.ID, "error", err)
 					return
 				}
 				dctx, cancelDispatch := context.WithTimeout(bgCtx, artifactReviewNoticeTimeout)
 				defer cancelDispatch()
-				if _, _, err := s.deliverArtifactReviewNotice(dctx, n, nil, stillInit); err != nil {
+				if _, _, err := s.deliverArtifactReviewNotice(dctx, n, nil, stillInit); err != nil && !errors.Is(err, errOwnerAgentDeleted) {
 					slog.WarnContext(dctx, "artifacts: failed to deliver review notice after deferred wake",
 						"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", target.ID, "error", err)
 				}
@@ -241,6 +274,9 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 		stillInit := wakeRes != nil && wakeRes.StillInitializing
 		held, _, err := s.deliverArtifactReviewNotice(dctx, n, nil, stillInit)
 		if err != nil {
+			if errors.Is(err, errOwnerAgentDeleted) {
+				return nil
+			}
 			slog.WarnContext(ctx, "artifacts: review notice not delivered after wake",
 				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", agent.ID, "error", err)
 			return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "agent was woken, but the review notice could not be delivered")
@@ -283,7 +319,7 @@ func (s *Server) artifactReviewAutoWakeItemWithMessage(n artifacts.ReviewNotice,
 		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
 			dctx, cancel := context.WithTimeout(ctx, chatWakeDeliveryBudget)
 			defer cancel()
-			if _, _, err := s.deliverArtifactReviewNotice(dctx, n, existingMsg, stillInitializing); err != nil {
+			if _, _, err := s.deliverArtifactReviewNotice(dctx, n, existingMsg, stillInitializing); err != nil && !errors.Is(err, errOwnerAgentDeleted) {
 				slog.WarnContext(dctx, "artifacts: failed to deliver review notice after auto-wake",
 					"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", woken.ID, "error", err)
 			}
@@ -294,6 +330,10 @@ func (s *Server) artifactReviewAutoWakeItemWithMessage(n artifacts.ReviewNotice,
 				_ = s.markFailed(fctx, existingMsg.ID, dmErr.Message)
 				fcancel()
 			}
+			if s.ownerAgentDeleted(ctx, n.OwnerRef) {
+				s.notifyArtifactReviewSteward(ctx, n)
+				return
+			}
 			slog.WarnContext(ctx, "artifacts: auto-wake failed for review notice",
 				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", n.OwnerRef, "code", dmErr.Code, "error", dmErr.Message)
 		},
@@ -303,6 +343,9 @@ func (s *Server) artifactReviewAutoWakeItemWithMessage(n artifacts.ReviewNotice,
 // deliverArtifactReview dispatches the review notice to the owning agent.
 func (s *Server) deliverArtifactReview(ctx context.Context, n artifacts.ReviewNotice) error {
 	_, _, err := s.deliverArtifactReviewNotice(ctx, n, nil, false)
+	if errors.Is(err, errOwnerAgentDeleted) {
+		return nil
+	}
 	return err
 }
 
@@ -317,7 +360,20 @@ func (s *Server) deliverArtifactReviewNotice(ctx context.Context, n artifacts.Re
 			_ = s.markFailed(fctx, existingMsg.ID, err.Error())
 			fcancel()
 		}
+		if errors.Is(err, store.ErrNotFound) {
+			s.notifyArtifactReviewSteward(ctx, n)
+			return false, existingMsg, errOwnerAgentDeleted
+		}
 		return false, existingMsg, fmt.Errorf("owner agent: %w", err)
+	}
+	if agent == nil || !agent.DeletedAt.IsZero() {
+		if existingMsg != nil {
+			fctx, fcancel := finalizationContext(ctx)
+			_ = s.markFailed(fctx, existingMsg.ID, errOwnerAgentDeleted.Error())
+			fcancel()
+		}
+		s.notifyArtifactReviewSteward(ctx, n)
+		return false, existingMsg, errOwnerAgentDeleted
 	}
 	if reincarnationInFlight(agent) {
 		if existingMsg != nil {

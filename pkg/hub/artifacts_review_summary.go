@@ -91,6 +91,71 @@ func (s *Server) notifyArtifactReviewSummary(ctx context.Context, n artifacts.Re
 	}
 }
 
+// notifyArtifactReviewSteward creates a review summary notification for the
+// recorded delegating user (steward) of an agent-owned artifact whose owning
+// agent has been deleted (ptone/scion#7135).
+//
+// Security invariants:
+//   - Only the artifact's recorded delegating user (n.SponsorRef, recorded at
+//     creation per #6028) may be notified; never an arbitrary user or other
+//     project members.
+//   - Requires a project-scoped agent-owned artifact, SubmitAuthorized=true,
+//     canonical UUID ArtifactID and ScopeRef, and Reviewer != steward.
+//   - Fails closed when store or authzService is unavailable or on any lookup
+//     failure.
+//   - Verifies the steward user exists, is active, is admitted to the
+//     artifact's current home project as recorded delegator
+//     (recordedDelegator), and reads artifacts in that project through a role
+//     (sponsorReadsHomeThroughRole).
+//   - Uses the existing NotificationKindArtifactReviewSummary in-app user
+//     notification path (published on the steward's own user subject only,
+//     never broadcast, no new channel) with the same cleaned reviewer label
+//     and excerpt cap as user-owner review summaries (#6853).
+//   - Every failure is logged and skipped: it never changes the finalize
+//     response, so the reviewer cannot learn whether a steward exists.
+func (s *Server) notifyArtifactReviewSteward(ctx context.Context, n artifacts.ReviewNotice) {
+	if s == nil || s.store == nil || s.authzService == nil {
+		return
+	}
+	if n.OwnerKind != artifacts.PrincipalKindAgent || n.OwnerRef == "" || !n.SubmitAuthorized {
+		return
+	}
+	if n.ScopeKind != artifacts.ScopeKindProject || !canonicalUUID(n.ScopeRef) {
+		return
+	}
+	stewardID := n.SponsorRef
+	if stewardID == "" {
+		return
+	}
+	if n.ReviewerKind == artifacts.PrincipalKindUser && n.ReviewerRef == stewardID {
+		return
+	}
+	log := slog.With("artifact_id", n.ArtifactID, "seq", n.Seq)
+	if !canonicalUUID(n.ArtifactID) {
+		log.WarnContext(ctx, "artifacts: steward review summary skipped: artifact id is not a canonical UUID")
+		return
+	}
+	if !s.recordedDelegator(ctx, stewardID, stewardID, n.ScopeRef) {
+		return
+	}
+	canRead, err := s.sponsorReadsHomeThroughRole(ctx, stewardID, n.ScopeRef)
+	if err != nil {
+		log.WarnContext(ctx, "artifacts: steward review summary skipped: access check failed", "error", err)
+		return
+	}
+	if !canRead {
+		return
+	}
+	notif := buildStewardReviewSummaryNotification(n, stewardID, s.reviewerLabel(ctx, n.ReviewerKind, n.ReviewerRef))
+	if err := s.store.CreateNotification(ctx, notif); err != nil {
+		log.ErrorContext(ctx, "artifacts: steward review summary notification not stored", "error", err)
+		return
+	}
+	if s.events != nil {
+		s.events.PublishUserNotification(ctx, notif)
+	}
+}
+
 // buildReviewSummaryNotification is the notification for review notice n,
 // addressed to user ownerID, naming the reviewer as label (already
 // cleaned). The resource fields and the project come from the notice
@@ -101,6 +166,21 @@ func buildReviewSummaryNotification(n artifacts.ReviewNotice, ownerID, label str
 	if excerpt != "" {
 		message = fmt.Sprintf("Review summary from %s (v%d of your artifact):", label, n.Seq)
 	}
+	return buildArtifactReviewSummaryRow(n, ownerID, message, excerpt)
+}
+
+// buildStewardReviewSummaryNotification builds the review summary notification
+// for a steward (recorded delegating user) when the owning agent was deleted.
+func buildStewardReviewSummaryNotification(n artifacts.ReviewNotice, stewardID, label string) *store.Notification {
+	excerpt := cleanNotificationText(n.Note, reviewExcerptMaxRunes)
+	message := fmt.Sprintf("Review (v%d) of an artifact you steward submitted by %s.", n.Seq, label)
+	if excerpt != "" {
+		message = fmt.Sprintf("Review summary from %s (v%d of an artifact you steward):", label, n.Seq)
+	}
+	return buildArtifactReviewSummaryRow(n, stewardID, message, excerpt)
+}
+
+func buildArtifactReviewSummaryRow(n artifacts.ReviewNotice, subscriberID, message, excerpt string) *store.Notification {
 	projectID := uuid.Nil.String()
 	if n.ScopeKind == artifacts.ScopeKindProject {
 		if id, err := uuid.Parse(n.ScopeRef); err == nil && id.String() == n.ScopeRef {
@@ -113,7 +193,7 @@ func buildReviewSummaryNotification(n artifacts.ReviewNotice, ownerID, label str
 		AgentID:        uuid.Nil.String(),
 		ProjectID:      projectID,
 		SubscriberType: store.SubscriberTypeUser,
-		SubscriberID:   ownerID,
+		SubscriberID:   subscriberID,
 		Status:         store.NotificationStatusArtifactReviewSubmitted,
 		Message:        message,
 		CreatedAt:      time.Now(),

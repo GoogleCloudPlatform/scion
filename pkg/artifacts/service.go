@@ -205,12 +205,16 @@ func NewService(host Host) *Service {
 // review's summary note; the host addresses the owner as itself, never as
 // the reviewer.
 type ReviewNotice struct {
-	ArtifactID   string
-	Seq          int
-	ScopeKind    string
-	ScopeRef     string
-	OwnerKind    string
-	OwnerRef     string
+	ArtifactID string
+	Seq        int
+	ScopeKind  string
+	ScopeRef   string
+	OwnerKind  string
+	OwnerRef   string
+	// SponsorRef is the artifact's recorded delegating user (Artifact.SponsorRef,
+	// ptone/scion#6028), passed so the hub can route review notices to the
+	// steward when an owning agent has been deleted (ptone/scion#7135).
+	SponsorRef   string
 	ReviewerKind string
 	ReviewerRef  string
 	// Note is the review version's summary note as the reviewer wrote it
@@ -297,6 +301,7 @@ func (s *Service) notifyReviewWithDelivery(ctx context.Context, w http.ResponseW
 	notice := ReviewNotice{
 		ArtifactID: a.ID, Seq: v.Seq, ScopeKind: a.ScopeKind, ScopeRef: a.ScopeRef,
 		OwnerKind: a.OwnerKind, OwnerRef: a.OwnerRef,
+		SponsorRef:   a.SponsorRef,
 		ReviewerKind: v.CreatedByKind, ReviewerRef: v.CreatedByRef,
 		Note:             v.Note,
 		SubmitAuthorized: access.allowsKind(VersionKindReview) && access != accessOwner,
