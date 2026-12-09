@@ -62,7 +62,7 @@ func formatStructuredMessage(msg *messages.StructuredMessage) (*Activity, error)
 
 	// Plain text fallback: short messages or msg.Plain = true.
 	if isPlainTextMessage(msg) {
-		text := msg.Msg
+		text := messages.MarkdownToPlain(msg.Msg)
 		if agentSlug != "" && text != "" {
 			text = fmt.Sprintf("[%s] %s", agentSlug, text)
 		} else if agentSlug != "" {
@@ -72,8 +72,11 @@ func formatStructuredMessage(msg *messages.StructuredMessage) (*Activity, error)
 		return activity, nil
 	}
 
-	// Truncate long message bodies before card rendering.
-	msg.Msg = truncateText(msg.Msg, maxCardTextLength)
+	// Normalize CommonMark for Teams Adaptive Card TextBlock and truncate long
+	// message bodies before card rendering without mutating the caller's message.
+	msgCopy := *msg
+	msgCopy.Msg = truncateText(messages.MarkdownToTeamsCard(msg.Msg), maxCardTextLength)
+	msg = &msgCopy
 
 	// Build the appropriate Adaptive Card.
 	var card *AdaptiveCard
@@ -335,7 +338,7 @@ func isPlainTextMessage(msg *messages.StructuredMessage) bool {
 	// Short messages without special formatting go as plain text.
 	// Input-needed (needs buttons) and state-change (needs status card)
 	// always use cards regardless of length.
-	if msg.Type == messages.TypeInputNeeded || msg.Type == messages.TypeStateChange {
+	if msg.Type == messages.TypeInputNeeded || msg.Type == messages.TypeStateChange || msg.Type == messages.TypeDecisionPrompt {
 		return false
 	}
 
