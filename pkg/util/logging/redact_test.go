@@ -443,3 +443,222 @@ func TestDeliveryPathRedacted(t *testing.T) {
 		t.Fatalf("the request log records the capability: %s", out)
 	}
 }
+
+func TestRedactURL_SharedRule(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		want      string
+		forbidden []string
+	}{
+		{
+			name: "legitimate_url_preserved",
+			raw:  "https://hub.example.com:8443/api/v1/agents/a1?limit=10#details",
+			want: "https://hub.example.com:8443/api/v1/agents/a1?limit=10#details",
+		},
+		{
+			name:      "userinfo_username_and_password",
+			raw:       "https://alice:FAKE_PASS_99@hub.example.com/page",
+			want:      "https://REDACTED@hub.example.com/page",
+			forbidden: []string{"alice", "FAKE_PASS_99"},
+		},
+		{
+			name:      "userinfo_bare_token",
+			raw:       "https://ghp_FAKE_TOKEN_99@github.com/org/repo",
+			want:      "https://REDACTED@github.com/org/repo",
+			forbidden: []string{"ghp_FAKE_TOKEN_99"},
+		},
+		{
+			name:      "userinfo_empty_password",
+			raw:       "https://alice:@hub.example.com/page",
+			want:      "https://REDACTED@hub.example.com/page",
+			forbidden: []string{"alice"},
+		},
+		{
+			name:      "userinfo_empty_username",
+			raw:       "https://:FAKE_PASS_99@hub.example.com/page",
+			want:      "https://REDACTED@hub.example.com/page",
+			forbidden: []string{"FAKE_PASS_99"},
+		},
+		{
+			name:      "userinfo_with_at_and_slash",
+			raw:       "https://alice:FAKE@ss/PASS_99@hub.example.com/page",
+			want:      "https://REDACTED",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "userinfo_with_query_and_fragment",
+			raw:       "https://alice:FAKE_PASS_99@hub.example.com/page?sig=FAKE_SIG_99&keep=1#next=/api/v1/portview/FAKE_FRAG_99",
+			want:      "https://REDACTED@hub.example.com/page?sig=REDACTED&keep=1#REDACTED",
+			forbidden: []string{"alice", "FAKE_PASS_99", "FAKE_SIG_99", "FAKE_FRAG_99"},
+		},
+		{
+			name:      "ipv6_host_and_port_with_userinfo",
+			raw:       "https://alice:FAKE_PASS_99@[2001:db8::1]:8443/api/v1/agents",
+			want:      "https://REDACTED@[2001:db8::1]:8443/api/v1/agents",
+			forbidden: []string{"alice", "FAKE_PASS_99"},
+		},
+		{
+			name: "ipv6_host_and_port_without_userinfo",
+			raw:  "https://[2001:db8::1]:8443/api/v1/agents?limit=5",
+			want: "https://[2001:db8::1]:8443/api/v1/agents?limit=5",
+		},
+		{
+			name:      "nested_url_userinfo_in_query",
+			raw:       "https://hub.example.com/callback?next=https://alice:FAKE_PASS_99@other.example/x",
+			want:      "https://hub.example.com/callback?next=https://REDACTED@other.example/x",
+			forbidden: []string{"alice", "FAKE_PASS_99"},
+		},
+		{
+			name:      "nested_url_userinfo_in_fragment",
+			raw:       "https://hub.example.com/page#https://alice:FAKE_PASS_99@other.example/x",
+			want:      "https://hub.example.com/page#https://REDACTED@other.example/x",
+			forbidden: []string{"alice", "FAKE_PASS_99"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := url.Parse(tc.raw)
+			if err != nil {
+				t.Fatalf("url.Parse(%q): %v", tc.raw, err)
+			}
+			before := u.String()
+			got := RedactURL(u)
+			if got != tc.want {
+				t.Errorf("RedactURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			for _, f := range tc.forbidden {
+				if strings.Contains(got, f) {
+					t.Errorf("RedactURL(%q) = %q, still contains %q", tc.raw, got, f)
+				}
+			}
+			if u.String() != before {
+				t.Errorf("RedactURL mutated input URL: got %q, want %q", u.String(), before)
+			}
+		})
+	}
+	if got := RedactURL(nil); got != "" {
+		t.Errorf("RedactURL(nil) = %q, want empty", got)
+	}
+}
+
+func TestRedactReferer_SharedRule(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		want      string
+		forbidden []string
+	}{
+		{
+			name: "empty",
+			in:   "",
+			want: "",
+		},
+		{
+			name: "legitimate_url",
+			in:   "https://hub.example.com:8443/api/v1/agents/a1?page=2#top",
+			want: "https://hub.example.com:8443/api/v1/agents/a1?page=2#top",
+		},
+		{
+			name: "ipv6_host_and_port",
+			in:   "https://[2001:db8::1]:8443/api/v1/agents",
+			want: "https://[2001:db8::1]:8443/api/v1/agents",
+		},
+		{
+			name:      "ipv6_host_and_port_with_userinfo",
+			in:        "https://alice:FAKE_PASS_99@[2001:db8::1]:8443/api/v1/agents",
+			want:      "https://REDACTED@[2001:db8::1]:8443/api/v1/agents",
+			forbidden: []string{"alice", "FAKE_PASS_99"},
+		},
+		{
+			name:      "userinfo_username_and_password",
+			in:        "https://alice:FAKE_PASS_99@hub.example.com/page",
+			want:      "https://REDACTED@hub.example.com/page",
+			forbidden: []string{"alice", "FAKE_PASS_99"},
+		},
+		{
+			name:      "userinfo_bare_token",
+			in:        "https://ghp_FAKE_TOKEN_99@github.com/org/repo",
+			want:      "https://REDACTED@github.com/org/repo",
+			forbidden: []string{"ghp_FAKE_TOKEN_99"},
+		},
+		{
+			name:      "userinfo_with_at_and_slash",
+			in:        "https://alice:FAKE@ss/PASS_99@hub.example.com/page",
+			want:      "https://REDACTED",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "userinfo_with_slash_in_password",
+			in:        "https://alice:FAKE/PASS_99@hub.example.com/page",
+			want:      "https://REDACTED",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "userinfo_with_question_in_password",
+			in:        "https://alice:FAKE?PASS_99@hub.example.com/page",
+			want:      "https://REDACTED",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "userinfo_with_hash_in_password",
+			in:        "https://alice:FAKE#PASS_99@hub.example.com/page",
+			want:      "https://REDACTED",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "query_and_fragment_tokens",
+			in:        "https://alice:FAKE_PASS_99@hub.example.com/page?code=FAKE_CODE_99&ok=1#next=/api/v1/artifacts/view/FAKE_ART_99",
+			want:      "https://REDACTED@hub.example.com/page?code=REDACTED&ok=1#REDACTED",
+			forbidden: []string{"alice", "FAKE_PASS_99", "FAKE_CODE_99", "FAKE_ART_99"},
+		},
+		{
+			name:      "malformed_invalid_port",
+			in:        "https://hub.example.com:badport/page?sig=FAKE_SIG_99",
+			want:      "REDACTED",
+			forbidden: []string{"FAKE_SIG_99"},
+		},
+		{
+			name:      "malformed_scheme",
+			in:        "://alice:FAKE_PASS_99@hub.example.com/page",
+			want:      "REDACTED",
+			forbidden: []string{"alice", "FAKE_PASS_99"},
+		},
+		{
+			name:      "malformed_percent_escape_with_userinfo",
+			in:        "https://alice:FAKE_PASS_99@hub.example.com/%zz",
+			want:      "REDACTED",
+			forbidden: []string{"alice", "FAKE_PASS_99"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactReferer(tc.in)
+			if got != tc.want {
+				t.Errorf("RedactReferer(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			for _, f := range tc.forbidden {
+				if strings.Contains(got, f) {
+					t.Errorf("RedactReferer(%q) = %q, still contains %q", tc.in, got, f)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestLogMiddleware_RedactsRefererUserInfo(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	handler := RequestLogMiddleware(logger, "hub", HubPathPatterns(), 0)(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+	req.Header.Set("Referer", "https://alice:FAKE_PASS_99@hub.example.com/page")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	out := buf.String()
+	if strings.Contains(out, "FAKE_PASS_99") || strings.Contains(out, "alice") {
+		t.Fatalf("request log retained referer userinfo: %s", out)
+	}
+	if !strings.Contains(out, `"referer":"https://REDACTED@hub.example.com/page"`) {
+		t.Fatalf("request log missing redacted referer: %s", out)
+	}
+}

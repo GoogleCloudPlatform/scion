@@ -18,6 +18,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 // redactedValue replaces the value of a credential-bearing query parameter.
@@ -221,15 +223,22 @@ func RequestPath(r *http.Request) string {
 	return r.URL.Path
 }
 
-// RedactURL returns u as a string with its query redacted (see
-// RedactQuery) and, for an artifact, port view or attachment delivery
-// request (see RequestPath), the path replaced by its redacted form. u is
-// not modified.
+// RedactURL returns u as a string with its user info masked using the
+// shared urlredact rule, its query redacted (see RedactQuery), any
+// credential-bearing fragment redacted, and, for an artifact, port view or
+// attachment delivery request (see RequestPath), the path replaced by its
+// redacted form. u is not modified.
 func RedactURL(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
+	if raw := u.String(); urlredact.Undelimited(raw) {
+		return urlredact.MaskWhole(raw, redactedValue)
+	}
 	c := *u
+	if c.User != nil {
+		c.User = url.User(redactedValue)
+	}
 	c.RawQuery = RedactQuery(u.RawQuery)
 	if credentialQuery(u.EscapedFragment()) {
 		c.Fragment, c.RawFragment = redactedValue, ""
@@ -237,17 +246,20 @@ func RedactURL(u *url.URL) string {
 	if p := redactedPath(u); p != "" {
 		c.Path, c.RawPath = p, ""
 	}
-	return c.String()
+	return urlredact.RedactUserInfoIn(c.String(), redactedValue)
 }
 
 // RedactReferer returns a request's Referer value for a log line: as sent
-// when it parses as a URL that RequestPath would log as is, with its
-// credential-bearing query values and artifact or port view path
-// redacted (RedactURL) otherwise, and redactedValue when it does not
-// parse.
+// when it parses as a URL without user info that RequestPath would log as
+// is, with its user info masked using the shared urlredact rule and its
+// credential-bearing query values, fragments and artifact or port view path
+// redacted (RedactURL) otherwise, and redactedValue when it does not parse.
 func RedactReferer(referer string) string {
 	if referer == "" {
 		return ""
+	}
+	if urlredact.Undelimited(referer) {
+		return urlredact.MaskWhole(referer, redactedValue)
 	}
 	u, err := url.Parse(referer)
 	if err != nil {
