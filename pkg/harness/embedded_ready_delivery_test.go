@@ -94,7 +94,7 @@ func TestEmbeddedHarnessConfigs_ValuesMatchLegacyTable(t *testing.T) {
 			{
 				Code:    config.AntigravityComposerExtraLinesCode,
 				Pattern: config.AntigravityComposerExtraLinesPattern,
-				Clear:   false,
+				Clear:   true,
 			},
 		},
 	}

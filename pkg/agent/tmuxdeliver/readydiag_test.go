@@ -459,7 +459,7 @@ func TestDeliverVerified_PaneDiagnosticsPrecedence(t *testing.T) {
 			ReadyTimeout:     5 * time.Second,
 			ReadyPanePattern: `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`,
 			ReadyPaneDiagnostics: []PaneDiagnostic{
-				{Code: "first_code", Pattern: `(?m)^─{10,}\r?\n>(?P<clear>[ \t]*(?:\r?\n[ \t]*)+)\r?\n─{10,}`, Clear: true},
+				{Code: "first_code", Pattern: `(?m)^─{10,}\r?\n>(?P<clear>[ \t]*(?:\r?\n[ \t]*)+)\r?\n─{10,}`, Clear: false},
 				{Code: "second_code", Pattern: `shortcuts`},
 			},
 			Verify: state.DeliveryVerifyHook,
@@ -474,9 +474,9 @@ func TestDeliverVerified_PaneDiagnosticsPrecedence(t *testing.T) {
 		if res.ReadyDiag.Detail != wantDetail {
 			t.Fatalf("detail = %q, want %q", res.ReadyDiag.Detail, wantDetail)
 		}
-		// P4 must NOT execute Clear / send-keys.
+		// Clear: false must NOT send keys or set Cleared.
 		if runner.sendKeysCalls != 0 || res.ReadyDiag.Cleared {
-			t.Fatalf("P4 must not send keys or set Cleared: sendKeysCalls=%d cleared=%v", runner.sendKeysCalls, res.ReadyDiag.Cleared)
+			t.Fatalf("Clear=false must not send keys or set Cleared: sendKeysCalls=%d cleared=%v", runner.sendKeysCalls, res.ReadyDiag.Cleared)
 		}
 	})
 
@@ -580,4 +580,417 @@ func TestResolveVerifiedSpec_CopiesPaneDiagnostics(t *testing.T) {
 	if spec.ReadyPaneDiagnostics[1] != (PaneDiagnostic{Code: "other_diag", Pattern: `blocked`, Clear: false}) {
 		t.Fatalf("diag[1] = %+v", spec.ReadyPaneDiagnostics[1])
 	}
+}
+
+type autoClearFakeRunner struct {
+	createdAt       string
+	onCapture       func(call int) (string, error)
+	onSendKeys      func(ctx context.Context, argv []string) error
+	captureCalls    int
+	clearKeyArgvs   [][]string
+	deliveryKeyArgs [][]string
+	pasted          bool
+}
+
+func (f *autoClearFakeRunner) Run(ctx context.Context, argv []string, _ io.Reader) (string, error) {
+	if len(argv) >= 2 && argv[0] == "tmux" {
+		switch argv[1] {
+		case "has-session":
+			return "", nil
+		case "display-message":
+			return f.createdAt, nil
+		case "capture-pane":
+			f.captureCalls++
+			if f.onCapture != nil {
+				return f.onCapture(f.captureCalls)
+			}
+			return "", nil
+		case "paste-buffer":
+			f.pasted = true
+			return "", nil
+		case "send-keys":
+			cp := append([]string(nil), argv...)
+			if IsReadyClearContext(ctx) {
+				f.clearKeyArgvs = append(f.clearKeyArgvs, cp)
+			} else {
+				f.deliveryKeyArgs = append(f.deliveryKeyArgs, cp)
+			}
+			if f.onSendKeys != nil {
+				return "", f.onSendKeys(ctx, cp)
+			}
+			return "", nil
+		}
+	}
+	return "", nil
+}
+
+func TestDeliverVerified_AutoClear(t *testing.T) {
+	const (
+		agyReadyPattern = `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`
+		agyClearCode    = "composer_extra_lines"
+		agyClearPattern = `(?m)^─{10,}\r?\n>(?P<clear>[ \t]*(?:\r?\n[ \t]*)+)\r?\n─{10,}`
+	)
+	rule := strings.Repeat("─", 20)
+	cleanPane := rule + "\n> \n" + rule + "\n? for shortcuts\n"
+	blankLinesPane := func(n int) string {
+		return rule + "\n>" + strings.Repeat("\n", n+1) + rule + "\n? for shortcuts\n"
+	}
+
+	baseTime := time.Unix(1_700_000_000, 0)
+	newOpts := func(t *testing.T, runner Runner, hardStop time.Time) (VerifiedOptions, *time.Time) {
+		t.Helper()
+		dir := t.TempDir()
+		cur := baseTime
+		opts := VerifiedOptions{
+			Runner:            runner,
+			ReadyDeadline:     hardStop,
+			InitRunPath:       filepath.Join(dir, "init-run"),
+			ReadyMarkerPath:   filepath.Join(dir, "ready"),
+			ReadyTimedOutPath: filepath.Join(dir, "ready-timedout"),
+			PromptEventsPath:  filepath.Join(dir, "events"),
+			LockPath:          filepath.Join(dir, "deliver.lock"),
+			ReadyPollInterval: 100 * time.Millisecond,
+			Now:               func() time.Time { return cur },
+			Sleep: func(ctx context.Context, d time.Duration) bool {
+				if ctx.Err() != nil {
+					return false
+				}
+				cur = cur.Add(d)
+				return true
+			},
+		}
+		return opts, &cur
+	}
+
+	baseSpec := func() VerifiedSpec {
+		return VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyDelay,
+			ReadySettle:      time.Second,
+			ReadyTimeout:     5 * time.Second,
+			ReadyPanePattern: agyReadyPattern,
+			ReadyPaneDiagnostics: []PaneDiagnostic{
+				{Code: agyClearCode, Pattern: agyClearPattern, Clear: true},
+			},
+			Verify: state.DeliveryVerifyHook,
+		}
+	}
+
+	t.Run("clear_under_lock_and_proceeds_to_delivery", func(t *testing.T) {
+		var opts VerifiedOptions
+		clearedPane := false
+		lockHeldDuringClear := false
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(_ int) (string, error) {
+				if clearedPane {
+					return cleanPane, nil
+				}
+				return blankLinesPane(2), nil
+			},
+			onSendKeys: func(ctx context.Context, _ []string) error {
+				if IsReadyClearContext(ctx) {
+					// Non-blocking lock probe with expired deadline must fail, proving
+					// the cross-process delivery lock is held during auto-clear.
+					_, err := acquireDeliverLock(context.Background(), opts.LockPath, 0, 0, baseTime.Add(-time.Second), func() time.Time { return baseTime }, sleepCtx)
+					lockHeldDuringClear = errors.Is(err, context.DeadlineExceeded)
+					clearedPane = true
+				}
+				return nil
+			},
+		}
+		opts, _ = newOpts(t, runner, baseTime.Add(500*time.Millisecond))
+		spec := baseSpec()
+		spec.Verify = state.DeliveryVerifyNone
+
+		res := DeliverVerified(context.Background(), spec, "hello", opts)
+		if res.Outcome != OutcomeDelivered {
+			t.Fatalf("outcome = %q, want %s (diag=%+v)", res.Outcome, OutcomeDelivered, res.ReadyDiag)
+		}
+		if res.ReadyDiag != nil {
+			t.Fatalf("expected nil ReadyDiag on delivered, got %+v", res.ReadyDiag)
+		}
+		if !lockHeldDuringClear {
+			t.Fatalf("expected delivery lock to be held during auto-clear send-keys")
+		}
+		if len(runner.clearKeyArgvs) != 1 {
+			t.Fatalf("clear send-keys calls = %d, want 1", len(runner.clearKeyArgvs))
+		}
+		wantArgv := []string{"tmux", "send-keys", "-t", Target, "BSpace", "BSpace"}
+		if strings.Join(runner.clearKeyArgvs[0], " ") != strings.Join(wantArgv, " ") {
+			t.Fatalf("clear argv = %v, want %v", runner.clearKeyArgvs[0], wantArgv)
+		}
+		if !runner.pasted {
+			t.Fatalf("expected delivery paste after successful clear")
+		}
+		// Lock must be released after DeliverVerified returns.
+		unlock, err := acquireDeliverLock(context.Background(), opts.LockPath, 0, 0, baseTime.Add(-time.Second), func() time.Time { return baseTime }, sleepCtx)
+		if err != nil {
+			t.Fatalf("delivery lock still held after DeliverVerified: %v", err)
+		}
+		unlock()
+	})
+
+	t.Run("lock_contended_past_deadline_aborts_clear", func(t *testing.T) {
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(_ int) (string, error) {
+				return blankLinesPane(2), nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(200*time.Millisecond))
+		// Hold the delivery lock across the entire readiness deadline.
+		unlock, err := acquireDeliverLock(context.Background(), opts.LockPath, 0, 0, time.Time{}, opts.Now, opts.Sleep)
+		if err != nil {
+			t.Fatalf("acquireDeliverLock: %v", err)
+		}
+		defer unlock()
+
+		res := DeliverVerified(context.Background(), baseSpec(), "hello", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if len(runner.clearKeyArgvs) != 0 {
+			t.Fatalf("expected 0 clear send-keys when lock contended, got %d", len(runner.clearKeyArgvs))
+		}
+		if res.ReadyDiag.Cleared {
+			t.Fatalf("expected Cleared=false when lock acquisition aborted clear, got %+v", res.ReadyDiag)
+		}
+	})
+
+	t.Run("bspace_capped_at_8_in_single_invocation", func(t *testing.T) {
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(_ int) (string, error) {
+				return blankLinesPane(12), nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(400*time.Millisecond))
+
+		res := DeliverVerified(context.Background(), baseSpec(), "hello", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if len(runner.clearKeyArgvs) != 1 {
+			t.Fatalf("clear send-keys calls = %d, want 1", len(runner.clearKeyArgvs))
+		}
+		wantArgv := []string{"tmux", "send-keys", "-t", Target, "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace"}
+		if strings.Join(runner.clearKeyArgvs[0], " ") != strings.Join(wantArgv, " ") {
+			t.Fatalf("clear argv = %v, want %v", runner.clearKeyArgvs[0], wantArgv)
+		}
+		if res.ReadyDiag.Reason != agyClearCode || !res.ReadyDiag.Cleared {
+			t.Fatalf("diag = %+v, want reason=%s cleared=true", res.ReadyDiag, agyClearCode)
+		}
+	})
+
+	t.Run("failed_clear_never_sends_second_clear_in_same_attempt", func(t *testing.T) {
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(_ int) (string, error) {
+				// Pane stays stuck with 3 blank lines across all polls.
+				return blankLinesPane(3), nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(500*time.Millisecond))
+
+		res := DeliverVerified(context.Background(), baseSpec(), "hello", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if runner.captureCalls < 4 {
+			t.Fatalf("expected multiple polls, got captureCalls=%d", runner.captureCalls)
+		}
+		if len(runner.clearKeyArgvs) != 1 {
+			t.Fatalf("clear send-keys calls = %d, want exactly 1 (never retry clear in same attempt)", len(runner.clearKeyArgvs))
+		}
+		if res.ReadyDiag.Reason != agyClearCode || !res.ReadyDiag.Cleared || res.ReadyDiag.Detail == "" {
+			t.Fatalf("diag = %+v, want reason=%s cleared=true non-empty detail", res.ReadyDiag, agyClearCode)
+		}
+	})
+
+	t.Run("composer_with_non_whitespace_text_never_gets_keys", func(t *testing.T) {
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(_ int) (string, error) {
+				return rule + "\n> draft message\n\n" + rule + "\n? for shortcuts\n", nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(300*time.Millisecond))
+
+		res := DeliverVerified(context.Background(), baseSpec(), "hello", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if len(runner.clearKeyArgvs) != 0 || len(runner.deliveryKeyArgs) != 0 {
+			t.Fatalf("expected 0 send-keys on non-whitespace composer, got clear=%d delivery=%d", len(runner.clearKeyArgvs), len(runner.deliveryKeyArgs))
+		}
+		if res.ReadyDiag.Reason != ReadyReasonPaneUnmatched || res.ReadyDiag.Cleared {
+			t.Fatalf("diag = %+v, want reason=%s cleared=false", res.ReadyDiag, ReadyReasonPaneUnmatched)
+		}
+	})
+
+	t.Run("human_input_between_first_capture_and_recapture_aborts_clear", func(t *testing.T) {
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(call int) (string, error) {
+				if call == 1 {
+					return blankLinesPane(2), nil
+				}
+				// Human typed into the composer before under-lock re-capture.
+				return rule + "\n> human typing\n\n" + rule + "\n? for shortcuts\n", nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(300*time.Millisecond))
+
+		res := DeliverVerified(context.Background(), baseSpec(), "hello", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if len(runner.clearKeyArgvs) != 0 {
+			t.Fatalf("expected 0 clear send-keys when human typed before recapture, got %d", len(runner.clearKeyArgvs))
+		}
+		if res.ReadyDiag.Reason != ReadyReasonPaneUnmatched || res.ReadyDiag.Cleared {
+			t.Fatalf("diag = %+v, want reason=%s cleared=false", res.ReadyDiag, ReadyReasonPaneUnmatched)
+		}
+	})
+
+	t.Run("pane_ready_on_recapture_skips_clear_and_delivers", func(t *testing.T) {
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(call int) (string, error) {
+				if call == 1 {
+					return blankLinesPane(2), nil
+				}
+				return cleanPane, nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(300*time.Millisecond))
+		spec := baseSpec()
+		spec.Verify = state.DeliveryVerifyNone
+
+		res := DeliverVerified(context.Background(), spec, "hello", opts)
+		if res.Outcome != OutcomeDelivered {
+			t.Fatalf("outcome = %q, want %s", res.Outcome, OutcomeDelivered)
+		}
+		if len(runner.clearKeyArgvs) != 0 {
+			t.Fatalf("expected 0 clear send-keys when pane became ready before recapture, got %d", len(runner.clearKeyArgvs))
+		}
+	})
+
+	t.Run("scrollback_empty_box_above_active_text_composer_never_clears", func(t *testing.T) {
+		paneWithScrollbackQuote := strings.Join([]string{
+			"Earlier transcript quoting an empty composer:",
+			rule,
+			">",
+			"",
+			"",
+			rule,
+			"Agent reply line",
+			rule,
+			"> real user draft",
+			"",
+			rule,
+			"? for shortcuts",
+			"",
+		}, "\n")
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(_ int) (string, error) {
+				return paneWithScrollbackQuote, nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(300*time.Millisecond))
+
+		res := DeliverVerified(context.Background(), baseSpec(), "hello", opts)
+		if res.Outcome != OutcomeNotReadyTimeout || res.ReadyDiag == nil {
+			t.Fatalf("got outcome=%q diag=%+v", res.Outcome, res.ReadyDiag)
+		}
+		if len(runner.clearKeyArgvs) != 0 {
+			t.Fatalf("scrollback quote above real-text composer must NEVER send keys, got %v", runner.clearKeyArgvs)
+		}
+		if res.ReadyDiag.Reason != ReadyReasonPaneUnmatched || res.ReadyDiag.Cleared {
+			t.Fatalf("diag = %+v, want reason=%s cleared=false", res.ReadyDiag, ReadyReasonPaneUnmatched)
+		}
+	})
+
+	t.Run("scrollback_empty_box_above_active_empty_composer_clears_last_box", func(t *testing.T) {
+		// Earlier scrollback quote has 5 blank lines; active composer at the bottom has 2 blank lines.
+		paneWithTwoEmptyBoxes := "Quoted earlier:\n" + blankLinesPane(5) + "Later output\n" + blankLinesPane(2)
+		clearedPane := false
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(_ int) (string, error) {
+				if clearedPane {
+					return cleanPane, nil
+				}
+				return paneWithTwoEmptyBoxes, nil
+			},
+			onSendKeys: func(ctx context.Context, _ []string) error {
+				if IsReadyClearContext(ctx) {
+					clearedPane = true
+				}
+				return nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(400*time.Millisecond))
+		spec := baseSpec()
+		spec.Verify = state.DeliveryVerifyNone
+
+		res := DeliverVerified(context.Background(), spec, "hello", opts)
+		if res.Outcome != OutcomeDelivered {
+			t.Fatalf("outcome = %q, want %s", res.Outcome, OutcomeDelivered)
+		}
+		if len(runner.clearKeyArgvs) != 1 {
+			t.Fatalf("clear send-keys calls = %d, want 1", len(runner.clearKeyArgvs))
+		}
+		wantArgv := []string{"tmux", "send-keys", "-t", Target, "BSpace", "BSpace"}
+		if strings.Join(runner.clearKeyArgvs[0], " ") != strings.Join(wantArgv, " ") {
+			t.Fatalf("clear argv = %v, want %v (must use last box's 2 newlines, not earlier 5)", runner.clearKeyArgvs[0], wantArgv)
+		}
+	})
+
+	t.Run("hook_strategy_auto_clear_succeeds", func(t *testing.T) {
+		clearedPane := false
+		runner := &autoClearFakeRunner{
+			createdAt: fmt.Sprintf("%d\n", baseTime.Unix()-100),
+			onCapture: func(_ int) (string, error) {
+				if clearedPane {
+					return cleanPane, nil
+				}
+				return blankLinesPane(1), nil
+			},
+			onSendKeys: func(ctx context.Context, _ []string) error {
+				if IsReadyClearContext(ctx) {
+					clearedPane = true
+				}
+				return nil
+			},
+		}
+		opts, _ := newOpts(t, runner, baseTime.Add(500*time.Millisecond))
+		const nonce = "0123456789abcdef0123456789abcdef"
+		if err := os.WriteFile(opts.InitRunPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   time.Second,
+			Timeout:  30 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(opts.ReadyMarkerPath, []byte(state.FormatReadyMarkerAt(nonce, baseTime.Add(-10*time.Second))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		spec := baseSpec()
+		spec.ReadyStrategy = state.ReadyStrategyHook
+		spec.Verify = state.DeliveryVerifyNone
+
+		res := DeliverVerified(context.Background(), spec, "hello", opts)
+		if res.Outcome != OutcomeDelivered {
+			t.Fatalf("outcome = %q, want %s", res.Outcome, OutcomeDelivered)
+		}
+		if len(runner.clearKeyArgvs) != 1 {
+			t.Fatalf("clear send-keys calls = %d, want 1", len(runner.clearKeyArgvs))
+		}
+		wantArgv := []string{"tmux", "send-keys", "-t", Target, "BSpace"}
+		if strings.Join(runner.clearKeyArgvs[0], " ") != strings.Join(wantArgv, " ") {
+			t.Fatalf("clear argv = %v, want %v", runner.clearKeyArgvs[0], wantArgv)
+		}
+	})
 }

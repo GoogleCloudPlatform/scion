@@ -148,7 +148,7 @@ func TestResolve_BuiltInNameWithoutDirKeepsBundleReady(t *testing.T) {
 				{
 					Code:    config.AntigravityComposerExtraLinesCode,
 					Pattern: config.AntigravityComposerExtraLinesPattern,
-					Clear:   false,
+					Clear:   true,
 				},
 			}
 		}
@@ -182,7 +182,7 @@ func TestEffectiveConfig_ReadyFromBundleMatchesLegacyTable(t *testing.T) {
 				{
 					Code:    config.AntigravityComposerExtraLinesCode,
 					Pattern: config.AntigravityComposerExtraLinesPattern,
-					Clear:   false,
+					Clear:   true,
 				},
 			}
 		}

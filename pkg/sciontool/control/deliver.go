@@ -494,9 +494,11 @@ func (t *trackingRunner) Run(ctx context.Context, argv []string, stdin io.Reader
 	if len(argv) > 1 && argv[0] == "tmux" {
 		verb = argv[1]
 	}
-	// Readiness probes (has-session, display-message, capture-pane) are
-	// non-visible and do not count toward paste/submit execution tracking.
-	if verb == "has-session" || verb == "display-message" || verb == "capture-pane" {
+	// Readiness probes (has-session, display-message, capture-pane) and
+	// readiness auto-clear (whitespace-only BSpace under the delivery lock)
+	// are non-visible and do not count toward paste/submit execution tracking
+	// (design §4.5.2).
+	if verb == "has-session" || verb == "display-message" || verb == "capture-pane" || tmuxdeliver.IsReadyClearContext(ctx) {
 		return t.inner.Run(ctx, argv, stdin)
 	}
 	shows := verb == "send-keys" || verb == "paste-buffer"
