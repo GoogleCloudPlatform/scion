@@ -501,3 +501,77 @@ func TestStartClaimReaper_DemoteErrorKeepsLiveClaimAndRetriesNextTick(t *testing
 	assert.Equal(t, claim.ID, got.StartClaimID)
 	assert.Equal(t, store.StartClaimUnconfirmed, got.StartClaimState, "subsequent tick demotes the claim once commits succeed")
 }
+
+func TestStartClaimReaper_SettleAndReleaseErrorsKeepClaimAndRetryNextTick(t *testing.T) {
+	injectedErr := errors.New("start claim: commit: injected")
+
+	t.Run("SettleEndedLaunchClaim", func(t *testing.T) {
+		f, _, a := newClaimFixture(t)
+		ctx := context.Background()
+
+		var settleCalls atomic.Int32
+		hook, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: sw,
+				OnSettleEndedLaunchClaim: func(_ context.Context, _, _ string) (bool, error) {
+					settleCalls.Add(1)
+					return false, injectedErr
+				},
+			}
+		})
+
+		claim, err := f.s.ClaimAgentStart(ctx, a.ID, "hub-1", store.StartClaimCreate, "", time.Minute)
+		require.NoError(t, err)
+		_, err = f.s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, time.Hour)
+		require.NoError(t, err)
+		require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running"}))
+
+		fault.Arm()
+		f.srv.reapStartClaims(ctx)
+
+		assert.Equal(t, int32(1), settleCalls.Load(), "reaper must attempt settle once per tick without a retry storm")
+		got := getAgent(t, f.s, a.ID)
+		assert.Equal(t, claim.ID, got.StartClaimID, "claim must remain held when settle fails")
+		assert.Equal(t, store.StartClaimLive, got.StartClaimState)
+
+		// Clearing the fault lets the next reaper tick settle and release the claim.
+		hook.OnSettleEndedLaunchClaim = nil
+		f.srv.reapStartClaims(ctx)
+		assert.Empty(t, getAgent(t, f.s, a.ID).StartClaimID, "subsequent tick settles the claim once commits succeed")
+	})
+
+	t.Run("ReleaseUnconfirmedStart", func(t *testing.T) {
+		f, _, a := newClaimFixture(t)
+		noObservationLag(t)
+		ctx := context.Background()
+
+		var releaseCalls atomic.Int32
+		hook, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: sw,
+				OnReleaseUnconfirmedStart: func(_ context.Context, _, _ string) (bool, error) {
+					releaseCalls.Add(1)
+					return false, injectedErr
+				},
+			}
+		})
+
+		claim := unconfirmedClaim(t, f, a, store.StartClaimUser, time.Hour)
+		f.heartbeat(completeInventory())
+
+		fault.Arm()
+		f.srv.reapStartClaims(ctx)
+
+		assert.Equal(t, int32(1), releaseCalls.Load(), "reaper must attempt release once per tick without a retry storm")
+		got := getAgent(t, f.s, a.ID)
+		assert.Equal(t, claim.ID, got.StartClaimID, "claim must remain held when release fails")
+		assert.Equal(t, store.StartClaimUnconfirmed, got.StartClaimState)
+
+		// Clearing the fault lets the next reaper tick release the claim.
+		hook.OnReleaseUnconfirmedStart = nil
+		f.srv.reapStartClaims(ctx)
+		assert.Empty(t, getAgent(t, f.s, a.ID).StartClaimID, "subsequent tick releases the claim once commits succeed")
+	})
+}

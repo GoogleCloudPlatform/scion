@@ -334,6 +334,7 @@ func (r *startClaimRun) finish(outcome startOutcome) bool {
 	}
 	if err != nil {
 		slog.Warn("Start claim: settling the claim failed; the reaper will settle it", "agent_id", r.agent, "claim_id", r.claim.ID, "error", err)
+		return false
 	}
 	return held
 }

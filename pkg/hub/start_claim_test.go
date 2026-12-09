@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -325,4 +326,56 @@ func TestStartClaim_RenewalStopsAtStartDeadline(t *testing.T) {
 	require.NotNil(t, got.StartClaimLeaseUntil)
 	assert.True(t, got.StartClaimLeaseUntil.Before(time.Now()), "the lease was not renewed past the deadline")
 	assert.Equal(t, store.StartClaimLive, got.StartClaimState, "left for the reaper to demote")
+}
+
+func TestStartClaim_FinishErrorReturnsFalseAndKeepsClaim(t *testing.T) {
+	injectedErr := errors.New("start claim: commit: injected")
+
+	for _, tc := range []struct {
+		name       string
+		outcome    startOutcome
+		returnHeld bool
+	}{
+		{name: "ReleaseAgentStart_error_with_false", outcome: startReleased, returnHeld: false},
+		{name: "ReleaseAgentStart_error_with_true", outcome: startReleased, returnHeld: true},
+		{name: "MarkStartUnconfirmed_error_with_false", outcome: startUnconfirmed, returnHeld: false},
+		{name: "MarkStartUnconfirmed_error_with_true", outcome: startUnconfirmed, returnHeld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, a := newClaimFixture(t)
+			ctx := context.Background()
+
+			var calls atomic.Int32
+			_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				h := &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: sw,
+				}
+				if tc.outcome == startUnconfirmed {
+					h.OnMarkStartUnconfirmed = func(_ context.Context, _, _, _ string, _ time.Duration) (bool, error) {
+						calls.Add(1)
+						return tc.returnHeld, injectedErr
+					}
+				} else {
+					h.OnReleaseAgentStart = func(_ context.Context, _, _, _ string) (bool, error) {
+						calls.Add(1)
+						return tc.returnHeld, injectedErr
+					}
+				}
+				return h
+			})
+
+			run, err := f.srv.acquireStartClaim(ctx, a, store.StartClaimUser)
+			require.NoError(t, err)
+
+			fault.Arm()
+			held := run.finish(tc.outcome)
+
+			assert.False(t, held, "finish must return false when settling the claim fails")
+			assert.Equal(t, int32(1), calls.Load(), "finish must attempt settlement once without a retry storm")
+			got := getAgent(t, f.s, a.ID)
+			assert.Equal(t, run.claim.ID, got.StartClaimID, "claim must remain intact for the reaper after settlement error")
+			assert.Equal(t, store.StartClaimLive, got.StartClaimState)
+		})
+	}
 }

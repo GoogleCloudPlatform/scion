@@ -189,7 +189,11 @@ type HookStore struct {
 	OnPing                                             func(ctx context.Context) error
 	OnRefreshRuntimeBrokerState                        func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
 	OnDemoteExpiredStartClaim                          func(ctx context.Context, agentID, claimID string, holds store.StartClaimHolds) (bool, error)
+	OnMarkStartUnconfirmed                             func(ctx context.Context, agentID, claimID, owner string, hold time.Duration) (bool, error)
+	OnReleaseAgentStart                                func(ctx context.Context, agentID, claimID, owner string) (bool, error)
 	OnReleaseSupersededStart                           func(ctx context.Context, agentID, claimID string, stopIntentAt time.Time) (bool, error)
+	OnReleaseUnconfirmedStart                          func(ctx context.Context, agentID, claimID string) (bool, error)
+	OnSettleEndedLaunchClaim                           func(ctx context.Context, agentID, claimID string) (bool, error)
 	OnResolveSkillVersion                              func(ctx context.Context, skillID, constraint string) (*store.SkillVersion, error)
 	OnRevokeAgentCredentialsByAgent                    func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
 	OnRevokeAgentDelegationGrant                       func(ctx context.Context, id, revokedBy, reason, auditID string, at time.Time) (bool, error)
@@ -1426,11 +1430,39 @@ func (h *HookStore) DemoteExpiredStartClaim(ctx context.Context, agentID, claimI
 	return h.Store.DemoteExpiredStartClaim(ctx, agentID, claimID, holds)
 }
 
+func (h *HookStore) MarkStartUnconfirmed(ctx context.Context, agentID, claimID, owner string, hold time.Duration) (bool, error) {
+	if h.OnMarkStartUnconfirmed != nil && h.Fault.Active() {
+		return h.OnMarkStartUnconfirmed(ctx, agentID, claimID, owner, hold)
+	}
+	return h.Store.MarkStartUnconfirmed(ctx, agentID, claimID, owner, hold)
+}
+
+func (h *HookStore) ReleaseAgentStart(ctx context.Context, agentID, claimID, owner string) (bool, error) {
+	if h.OnReleaseAgentStart != nil && h.Fault.Active() {
+		return h.OnReleaseAgentStart(ctx, agentID, claimID, owner)
+	}
+	return h.Store.ReleaseAgentStart(ctx, agentID, claimID, owner)
+}
+
 func (h *HookStore) ReleaseSupersededStart(ctx context.Context, agentID, claimID string, stopIntentAt time.Time) (bool, error) {
 	if h.OnReleaseSupersededStart != nil && h.Fault.Active() {
 		return h.OnReleaseSupersededStart(ctx, agentID, claimID, stopIntentAt)
 	}
 	return h.Store.ReleaseSupersededStart(ctx, agentID, claimID, stopIntentAt)
+}
+
+func (h *HookStore) ReleaseUnconfirmedStart(ctx context.Context, agentID, claimID string) (bool, error) {
+	if h.OnReleaseUnconfirmedStart != nil && h.Fault.Active() {
+		return h.OnReleaseUnconfirmedStart(ctx, agentID, claimID)
+	}
+	return h.Store.ReleaseUnconfirmedStart(ctx, agentID, claimID)
+}
+
+func (h *HookStore) SettleEndedLaunchClaim(ctx context.Context, agentID, claimID string) (bool, error) {
+	if h.OnSettleEndedLaunchClaim != nil && h.Fault.Active() {
+		return h.OnSettleEndedLaunchClaim(ctx, agentID, claimID)
+	}
+	return h.Store.SettleEndedLaunchClaim(ctx, agentID, claimID)
 }
 
 func (h *HookStore) ClaimAgentStop(ctx context.Context, agentID, owner string, intentAt time.Time, ttl time.Duration) (store.StartClaim, error) {
