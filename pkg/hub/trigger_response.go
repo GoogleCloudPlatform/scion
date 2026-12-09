@@ -235,11 +235,12 @@ type TriggerResponse struct {
 
 // ListTriggersResponse is the paginated response of GET /triggers.
 type ListTriggersResponse struct {
-	Scope      string            `json:"scope,omitempty"`
-	Triggers   []TriggerResponse `json:"triggers"`
-	NextCursor string            `json:"nextCursor,omitempty"`
-	TotalCount int               `json:"totalCount"`
-	ServerTime time.Time         `json:"serverTime"`
+	Scope        string            `json:"scope,omitempty"`
+	Triggers     []TriggerResponse `json:"triggers"`
+	NextCursor   string            `json:"nextCursor,omitempty"`
+	TotalCount   int               `json:"totalCount"`
+	ServerTime   time.Time         `json:"serverTime"`
+	Capabilities *Capabilities     `json:"_capabilities,omitempty"`
 }
 
 // TriggerRuleTraceElement is one executed element in a trigger fire's

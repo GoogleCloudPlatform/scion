@@ -1295,12 +1295,18 @@ func (s *Server) listTriggers(w http.ResponseWriter, r *http.Request, projectID 
 		return
 	}
 
+	var scopeCap *Capabilities
+	if identity := GetIdentityFromContext(ctx); identity != nil && s.authzService != nil {
+		scopeCap = s.authzService.ComputeScopeCapabilities(ctx, identity, "project", projectID, "trigger")
+	}
+
 	writeJSON(w, http.StatusOK, ListTriggersResponse{
-		Scope:      scope,
-		Triggers:   buildTriggerResponses(s.newExecRevealer(ctx), result.Items),
-		NextCursor: result.NextCursor,
-		TotalCount: result.TotalCount,
-		ServerTime: time.Now().UTC(),
+		Scope:        scope,
+		Triggers:     buildTriggerResponses(s.newExecRevealer(ctx), result.Items),
+		NextCursor:   result.NextCursor,
+		TotalCount:   result.TotalCount,
+		ServerTime:   time.Now().UTC(),
+		Capabilities: scopeCap,
 	})
 }
 

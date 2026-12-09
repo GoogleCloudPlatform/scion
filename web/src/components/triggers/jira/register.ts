@@ -91,6 +91,7 @@ export function registerJiraExtensions(): void {
       <scion-jira-source-card
         .projectId=${ctx.projectId}
         .triggers=${ctx.triggers ?? []}
+        .canCreateTrigger=${Boolean(ctx.canCreateTrigger)}
         .onNavigateToCreate=${ctx.onNavigateToCreate}
       ></scion-jira-source-card>
     `,

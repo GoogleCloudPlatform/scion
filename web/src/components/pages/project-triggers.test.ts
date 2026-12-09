@@ -1061,4 +1061,202 @@ describe('scion-page-project-triggers', () => {
       eventUrls.every((u) => new URL(u, 'http://localhost').searchParams.get('source') === null)
     ).toBe(true);
   });
+
+  it('gates Jira preset Create trigger buttons and Create Rule on project trigger-create capability (viewer vs member)', async () => {
+    setServerFlags({
+      'hub.triggers': true,
+      'hub.jira_integration': true,
+      'hub.jira_triggers': true,
+    });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers');
+
+    const { registerJiraExtensions } = await import('../triggers/jira/register.js');
+    registerJiraExtensions();
+
+    const makeMockFetch = (
+      triggersHandler: () => Response
+    ): ((url: string | URL | Request) => Promise<Response>) => {
+      return (url) => {
+        const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (u.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (u.includes('/trigger-sources/jira')) {
+          return Promise.resolve(
+            jsonResponse({ triggers_enabled: true, linked: true, warnings: [] })
+          );
+        }
+        if (u.includes('/trigger-presets?source=jira')) {
+          return Promise.resolve(
+            jsonResponse([
+              {
+                id: 'jira.asa_mentioned',
+                source: 'jira',
+                version: 1,
+                title: 'ASA Mentioned',
+                description: 'Fire when ASA is mentioned',
+                fields: [],
+                action_kinds: ['message'],
+              },
+            ])
+          );
+        }
+        if (u.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (u.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (u.includes('/triggers')) {
+          return Promise.resolve(triggersHandler());
+        }
+        if (u.includes('/jira')) {
+          return Promise.resolve(
+            jsonResponse({
+              site_configured: true,
+              cloud_id_resolved: true,
+              site_url: 'https://acme.atlassian.net',
+              linked: true,
+              effective_ready: true,
+              triggers_enabled: true,
+              bindings: [],
+              shared_with: [],
+              shared_with_hidden_count: 0,
+              can_bind: false,
+              can_assign: false,
+            })
+          );
+        }
+        if (u.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      };
+    };
+
+    // Case 1: Read-only viewer (_capabilities lacks 'create').
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(
+        makeMockFetch(() =>
+          jsonResponse({
+            triggers: [],
+            totalCount: 0,
+            _capabilities: { actions: ['list'] },
+          })
+        )
+      )
+    );
+
+    const viewerEl = document.createElement(
+      'scion-page-project-triggers'
+    ) as ScionPageProjectTriggers;
+    document.body.appendChild(viewerEl);
+
+    await vi.waitFor(() => {
+      const card = viewerEl.shadowRoot?.querySelector('scion-jira-source-card') as
+        | (HTMLElement & { shadowRoot: ShadowRoot | null })
+        | null;
+      expect(
+        card?.shadowRoot?.querySelector('sl-button[data-action="create-jira-preset"]')
+      ).toBeTruthy();
+    });
+    await viewerEl.updateComplete;
+
+    const viewerCard = viewerEl.shadowRoot?.querySelector(
+      'scion-jira-source-card'
+    ) as HTMLElement & {
+      shadowRoot: ShadowRoot | null;
+      updateComplete: Promise<boolean>;
+    };
+    await viewerCard.updateComplete;
+    const viewerPresetBtn = viewerCard.shadowRoot?.querySelector(
+      'sl-button[data-action="create-jira-preset"]'
+    ) as HTMLElement;
+    expect(viewerPresetBtn.hasAttribute('disabled')).toBe(true);
+    expect(viewerPresetBtn.closest('sl-tooltip')?.getAttribute('content')).toContain(
+      'permission to create triggers'
+    );
+
+    const viewerRuleList = viewerEl.shadowRoot?.querySelector(
+      'scion-trigger-list'
+    ) as HTMLElement & {
+      shadowRoot: ShadowRoot | null;
+      updateComplete: Promise<boolean>;
+    };
+    await viewerRuleList.updateComplete;
+    const viewerCreateRuleBtn = viewerRuleList.shadowRoot?.querySelector(
+      'sl-button[data-create-trigger]'
+    ) as HTMLElement;
+    expect(viewerCreateRuleBtn.hasAttribute('disabled')).toBe(true);
+    viewerEl.remove();
+
+    // Case 2: Built-in project-viewer (GET /triggers returns 403).
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementation(
+          makeMockFetch(() => jsonResponse({ error: { message: 'forbidden' } }, 403))
+        )
+    );
+
+    const forbiddenEl = document.createElement(
+      'scion-page-project-triggers'
+    ) as ScionPageProjectTriggers;
+    document.body.appendChild(forbiddenEl);
+
+    await vi.waitFor(() => {
+      const card = forbiddenEl.shadowRoot?.querySelector('scion-jira-source-card') as
+        | (HTMLElement & { shadowRoot: ShadowRoot | null })
+        | null;
+      expect(
+        card?.shadowRoot?.querySelector('sl-button[data-action="create-jira-preset"]')
+      ).toBeTruthy();
+    });
+    await forbiddenEl.updateComplete;
+
+    const forbiddenCard = forbiddenEl.shadowRoot?.querySelector(
+      'scion-jira-source-card'
+    ) as HTMLElement & {
+      shadowRoot: ShadowRoot | null;
+      updateComplete: Promise<boolean>;
+    };
+    await forbiddenCard.updateComplete;
+    const forbiddenPresetBtn = forbiddenCard.shadowRoot?.querySelector(
+      'sl-button[data-action="create-jira-preset"]'
+    ) as HTMLElement;
+    expect(forbiddenPresetBtn.hasAttribute('disabled')).toBe(true);
+    forbiddenEl.remove();
+
+    // Case 3: Project member (_capabilities includes 'create', even with can_bind: false).
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(
+        makeMockFetch(() =>
+          jsonResponse({
+            triggers: [],
+            totalCount: 0,
+            _capabilities: { actions: ['list', 'create'] },
+          })
+        )
+      )
+    );
+
+    const memberEl = document.createElement(
+      'scion-page-project-triggers'
+    ) as ScionPageProjectTriggers;
+    document.body.appendChild(memberEl);
+
+    await vi.waitFor(() => {
+      const card = memberEl.shadowRoot?.querySelector('scion-jira-source-card') as
+        | (HTMLElement & { shadowRoot: ShadowRoot | null })
+        | null;
+      const btn = card?.shadowRoot?.querySelector('sl-button[data-action="create-jira-preset"]');
+      expect(btn).toBeTruthy();
+      expect(btn?.hasAttribute('disabled')).toBe(false);
+    });
+    await memberEl.updateComplete;
+    memberEl.remove();
+  });
 });
