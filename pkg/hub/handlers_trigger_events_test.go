@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,38 +31,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func (f *triggersTestFixture) doTriggerEvents(t *testing.T, identity Identity, subPath, method string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	routeSubPath, query, hasQuery := strings.Cut(subPath, "?")
-	path := "/api/v1/projects/" + f.projectID + "/trigger-events"
-	if routeSubPath != "" {
-		path += "/" + routeSubPath
-	}
-	if hasQuery {
-		path += "?" + query
-	}
-	req := authoredRequest(t, identity, method, path, body)
-	rec := httptest.NewRecorder()
-	f.srv.handleTriggerEvents(rec, req, f.projectID, routeSubPath)
-	return rec
-}
-
-func (f *triggersTestFixture) doTriggerFires(t *testing.T, identity Identity, subPath, method string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	routeSubPath, query, hasQuery := strings.Cut(subPath, "?")
-	path := "/api/v1/projects/" + f.projectID + "/trigger-fires"
-	if routeSubPath != "" {
-		path += "/" + routeSubPath
-	}
-	if hasQuery {
-		path += "?" + query
-	}
-	req := authoredRequest(t, identity, method, path, body)
-	rec := httptest.NewRecorder()
-	f.srv.handleTriggerFires(rec, req, f.projectID, routeSubPath)
-	return rec
-}
 
 func TestTriggerEventsExperimentOff_Returns404(t *testing.T) {
 	f := setupTriggersTestFixture(t)
