@@ -5494,13 +5494,18 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 		}
 	}
 
-	// The authority state is included on the single-agent GET, for the
-	// agent itself too (agent_authority_handlers.go). A request made with
-	// an agent delegated credential gets none, as on the delegated agent
-	// list: its principal visibility would be decided through the
-	// delegated procedure, so the state is left out rather than redacted.
+	// The authority state and any withheld ceiling-optional scopes are
+	// included on the single-agent GET, for the agent itself too
+	// (agent_authority_handlers.go). A request made with an agent delegated
+	// credential gets neither, as on the delegated agent list: its principal
+	// visibility would be decided through the delegated procedure, so the
+	// state is left out rather than redacted.
 	if identity := GetIdentityFromContext(ctx); !isDelegatedAgentIdentity(identity) {
-		resp.Authority = s.newAgentAuthorityReader(identity).authority(ctx, agent)
+		authReader := s.newAgentAuthorityReader(identity)
+		resp.Authority = authReader.authority(ctx, agent)
+		if resp.Authority != nil && resp.Authority.State == api.AgentAuthorityLive {
+			resp.WithheldScopes = authReader.withheldScopes(ctx, agent)
+		}
 	}
 
 	if s.experimentEnabled(experiments.TokenomicsTrajectoryCapture) && agent.ProjectID != "" {

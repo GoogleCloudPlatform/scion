@@ -756,3 +756,101 @@ func TestWhoamiProvenance(t *testing.T) {
 		assert.Equal(t, float64(4), raw["generation"])
 	})
 }
+
+func TestWhoamiFull_WithheldScopes(t *testing.T) {
+	t.Run("surfaces withheldScopes in plain text and JSON when present", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/v1/experiments" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"experiments": map[string]bool{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             "agent-ws-1",
+				"phase":          "running",
+				"withheldScopes": []string{"project:artifact:request_review", "project:skill:write"},
+			})
+		}))
+		defer srv.Close()
+
+		t.Setenv("SCION_AGENT_SLUG", "ws-agent")
+		t.Setenv("SCION_AGENT_NAME", "WS Agent")
+		t.Setenv("SCION_AGENT_ID", "agent-ws-1")
+		t.Setenv("SCION_HUB_ENDPOINT", srv.URL)
+		withWhoamiToken(t, fakeAgentJWT(t, map[string]any{"scopes": []string{"project:read", "project:artifact:read"}}))
+
+		cleanup := sciontoolhub.SetHubTestSandboxed()
+		defer cleanup()
+		origFactory := newHubClient
+		newHubClient = func() *sciontoolhub.Client {
+			return sciontoolhub.NewClientWithConfig(srv.URL, "test-token", "agent-ws-1")
+		}
+		defer func() { newHubClient = origFactory }()
+
+		oldFull := whoamiFull
+		whoamiFull = true
+		defer func() { whoamiFull = oldFull }()
+
+		withRootOptions(t, whoamiCmd, cliutil.RootOptions{})
+		textOut := captureStdout(t, func() {
+			require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil))
+		})
+		assert.Regexp(t, `Scopes:\s+project:read, project:artifact:read\n`, textOut)
+		assert.Regexp(t, `Withheld Scopes:\s+project:artifact:request_review, project:skill:write\n`, textOut)
+
+		withRootOptions(t, whoamiCmd, cliutil.RootOptions{OutputFormat: "json"})
+		jsonOut := captureStdout(t, func() {
+			require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil))
+		})
+		var result WhoamiResult
+		require.NoError(t, json.Unmarshal([]byte(jsonOut), &result))
+		assert.Equal(t, []string{"project:artifact:request_review", "project:skill:write"}, result.WithheldScopes)
+	})
+
+	t.Run("omits withheldScopes in plain text and JSON when empty", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/v1/experiments" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"experiments": map[string]bool{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":    "agent-ws-2",
+				"phase": "running",
+			})
+		}))
+		defer srv.Close()
+
+		t.Setenv("SCION_AGENT_SLUG", "ws-agent-clean")
+		t.Setenv("SCION_AGENT_NAME", "WS Agent Clean")
+		t.Setenv("SCION_AGENT_ID", "agent-ws-2")
+		t.Setenv("SCION_HUB_ENDPOINT", srv.URL)
+		withWhoamiToken(t, fakeAgentJWT(t, map[string]any{"scopes": []string{"project:read"}}))
+
+		cleanup := sciontoolhub.SetHubTestSandboxed()
+		defer cleanup()
+		origFactory := newHubClient
+		newHubClient = func() *sciontoolhub.Client {
+			return sciontoolhub.NewClientWithConfig(srv.URL, "test-token", "agent-ws-2")
+		}
+		defer func() { newHubClient = origFactory }()
+
+		oldFull := whoamiFull
+		whoamiFull = true
+		defer func() { whoamiFull = oldFull }()
+
+		withRootOptions(t, whoamiCmd, cliutil.RootOptions{})
+		textOut := captureStdout(t, func() {
+			require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil))
+		})
+		assert.NotContains(t, textOut, "Withheld Scopes:")
+
+		withRootOptions(t, whoamiCmd, cliutil.RootOptions{OutputFormat: "json"})
+		jsonOut := captureStdout(t, func() {
+			require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil))
+		})
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal([]byte(jsonOut), &raw))
+		assert.NotContains(t, raw, "withheldScopes")
+	})
+}

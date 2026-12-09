@@ -89,6 +89,19 @@ func (r *agentAuthorityReader) authority(ctx context.Context, agent *store.Agent
 	return &out
 }
 
+// withheldScopes returns the ceiling-optional role scopes that agent's
+// delegation chain ceiling currently withholds from minted tokens, or nil when
+// none are withheld or the check fails (logged; the response omits it).
+func (r *agentAuthorityReader) withheldScopes(ctx context.Context, agent *store.Agent) []string {
+	scopes, err := r.res.WithheldCeilingOptionalScopes(ctx, agent)
+	if err != nil {
+		logAuthzCheckFault(ctx, nil, "agent_withheld_scopes",
+			"agent withheld scopes could not be computed", err, "agent_id", agent.ID)
+		return nil
+	}
+	return scopes
+}
+
 // principalVisible reports whether the reader may see principal p's ID.
 // agent is the agent whose state names p; an agent principal is in the
 // same project, because every hop of a chain is scoped to that project.

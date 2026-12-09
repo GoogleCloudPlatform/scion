@@ -108,6 +108,11 @@ type Agent struct {
 	// it.
 	Authority *api.AgentAuthority `json:"authority,omitempty"`
 
+	// WithheldScopes lists ceiling-optional role scopes that the agent's role
+	// grants but its delegation chain ceiling currently withholds from minted
+	// tokens. Read-only, set on a single-agent Get only when non-empty.
+	WithheldScopes []string `json:"withheldScopes,omitempty"`
+
 	// ResolvedHarness is the underlying harness type the Hub resolved for
 	// this agent (stamped harness first, then harness-config resolution):
 	// always on a single-agent Get, and on listed agents when

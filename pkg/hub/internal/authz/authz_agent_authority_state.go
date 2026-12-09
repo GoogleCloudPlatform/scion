@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -334,4 +335,43 @@ func (r *AgentAuthorityResolver) delegatorWithoutActiveEdge(ctx context.Context,
 		out.Since = &at
 	}
 	return out, nil
+}
+
+// WithheldCeilingOptionalScopes returns, in candidate order, the
+// CeilingOptionalRoleScopes that agent's role grants but its delegation chain
+// effect ceiling currently withholds from minted tokens. It reuses the
+// resolver's memoized active-edge cache. Structural chain errors (missing,
+// revoked, or invalid chains, which Resolve already reports in AgentAuthority)
+// return nil, nil; store/lookup faults return an error.
+func (r *AgentAuthorityResolver) WithheldCeilingOptionalScopes(ctx context.Context, agent *store.Agent) ([]string, error) {
+	if agent == nil || agent.ID == "" || !agent.DeletedAt.IsZero() {
+		return nil, nil
+	}
+	candidates := r.a.MintCandidateScopes(agent)
+	hasOptional := false
+	for _, scope := range candidates {
+		if CeilingOptionalRoleScopes[scope] {
+			hasOptional = true
+			break
+		}
+	}
+	if !hasOptional {
+		return nil, nil
+	}
+	chain, _, err := r.a.chainEffectCeilingWalkWith(ctx, agent, r.activeProjectEdges)
+	if err != nil {
+		if IsStructuralProvenanceError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var withheld []string
+	seen := make(map[principal.AgentTokenScope]bool)
+	for _, scope := range candidates {
+		if CeilingOptionalRoleScopes[scope] && !seen[scope] && !CeilingAllowsScope(chain.Ceiling, scope) {
+			seen[scope] = true
+			withheld = append(withheld, string(scope))
+		}
+	}
+	return withheld, nil
 }

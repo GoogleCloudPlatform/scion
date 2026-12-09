@@ -626,6 +626,14 @@ func (a *AuthzService) ChainEffectCeiling(ctx context.Context, agent *store.Agen
 // reincarnateChainUnrecorded reads unrecordedBelow; every other caller goes
 // through ChainEffectCeiling.
 func (a *AuthzService) ChainEffectCeilingWalk(ctx context.Context, agent *store.Agent) (chain ChainCeiling, unrecordedBelow int, err error) {
+	return a.chainEffectCeilingWalkWith(ctx, agent, a.ActiveProjectEdges)
+}
+
+func (a *AuthzService) chainEffectCeilingWalkWith(
+	ctx context.Context,
+	agent *store.Agent,
+	activeProjectEdges func(ctx context.Context, agentID, projectID string) ([]*store.DelegationEdge, error),
+) (chain ChainCeiling, unrecordedBelow int, err error) {
 	if agent == nil {
 		return ChainCeiling{}, 0, fmt.Errorf("%w: no agent", ErrProvenanceChain)
 	}
@@ -646,7 +654,7 @@ walk:
 		}
 		visited[delegateID] = true
 
-		active, err := a.ActiveProjectEdges(ctx, delegateID, agent.ProjectID)
+		active, err := activeProjectEdges(ctx, delegateID, agent.ProjectID)
 		if err != nil {
 			return ChainCeiling{}, unrecorded, err
 		}
