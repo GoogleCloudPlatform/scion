@@ -105,6 +105,23 @@ func (r *testConduitRelay) session(agentID string) conduit.LocalSession {
 	return r.sessions[agentID]
 }
 
+// waitSession waits for the relay HTTP handler to record the accepted session
+// for agentID. conduit.Accept sends Welcome to the client before returning, so
+// client-side WaitAdmitted can unblock slightly before the server handler
+// stores the session in r.sessions.
+func (r *testConduitRelay) waitSession(t *testing.T, agentID string, timeout time.Duration) conduit.LocalSession {
+	t.Helper()
+	if ls := r.session(agentID); ls != nil {
+		return ls
+	}
+	require.Eventually(t, func() bool {
+		return r.session(agentID) != nil
+	}, timeout, 5*time.Millisecond, "timed out waiting for relay to record session for %s", agentID)
+	ls := r.session(agentID)
+	require.NotNil(t, ls, "relay missing session for %s", agentID)
+	return ls
+}
+
 // TestAgent_ConcurrentDeliver_NoSharedLockContention verifies that multiple
 // conduittest fake agents in the same OS process do not serialize on a shared
 // delivery lock file: all concurrent deliver-message RPCs overlap inside
@@ -168,12 +185,16 @@ func TestAgent_ConcurrentDeliver_NoSharedLockContention(t *testing.T) {
 		resp    agentcontrol.DeliverResponse
 		err     error
 	}
+	sessions := make([]conduit.LocalSession, numAgents)
+	for i, a := range agents {
+		sessions[i] = relay.waitSession(t, a.AgentID, 5*time.Second)
+	}
+
 	results := make([]callResult, numAgents)
 	var wg sync.WaitGroup
 	now := time.Now()
 	for i, a := range agents {
-		ls := relay.session(a.AgentID)
-		require.NotNil(t, ls, "relay missing session for %s", a.AgentID)
+		ls := sessions[i]
 		text := fmt.Sprintf("hello %s", a.AgentID)
 		body, err := json.Marshal(agentcontrol.DeliverRequest{
 			V:              1,
