@@ -197,6 +197,17 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 	if statusEvt.Phase == string(state.PhaseHalted) {
 		return
 	}
+	// Skip status events published for an agent that is being deleted (e.g.,
+	// the delete-claim status publish that transitions phase to "stopping"
+	// while retaining an activity such as "completed"). DELETED notices are
+	// resolved and delivered separately by the delete engine
+	// (ResolveDeletedNotifications; ptone/scion#11505).
+	if statusEvt.Deletion != nil &&
+		(statusEvt.Deletion.State == store.DeletionStateDeleting ||
+			statusEvt.Deletion.State == store.DeletionStateFinalizing ||
+			statusEvt.Deletion.State == store.DeletionStateHeld) {
+		return
+	}
 
 	nd.trackAgentTransition(statusEvt)
 
@@ -650,8 +661,21 @@ func (nd *NotificationDispatcher) storeAndDispatch(ctx context.Context, sub *sto
 
 	agent, err := nd.store.GetAgent(ctx, evt.AgentID)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			nd.log.Debug("Skipping notification for deleted agent",
+				"subscriptionID", sub.ID, "agent_id", evt.AgentID,
+				"status", strings.ToUpper(notificationEventStatus(evt)))
+			return
+		}
 		nd.log.Error("Failed to get agent for notification",
 			"agent_id", evt.AgentID, "error", err)
+		return
+	}
+	if deletedOrDeleteHeld(agent) {
+		nd.log.Debug("Skipping notification for deleted or deleting agent",
+			"subscriptionID", sub.ID, "agent_id", evt.AgentID,
+			"deletion_state", agent.DeletionState, "deleted_at", agent.DeletedAt,
+			"status", strings.ToUpper(notificationEventStatus(evt)))
 		return
 	}
 
@@ -820,6 +844,21 @@ func (nd *NotificationDispatcher) dispatchStoredNotification(ctx context.Context
 	}
 }
 
+// watchedAgentDeletedOrDeleting reports whether a watched agent has been
+// deleted (hard-deleted or soft-deleted) or has an active, finalizing, or
+// capture-held delete in progress. Transient store read errors return false so
+// temporary DB hiccups do not silently drop notices (ptone/scion#11505).
+func (nd *NotificationDispatcher) watchedAgentDeletedOrDeleting(ctx context.Context, agentID string) bool {
+	if agentID == "" {
+		return false
+	}
+	a, err := nd.store.GetAgent(ctx, agentID)
+	if err != nil {
+		return errors.Is(err, store.ErrNotFound)
+	}
+	return deletedOrDeleteHeld(a)
+}
+
 // dispatchToAgent sends a notification message to a subscriber agent as a
 // structured message. The sender is the watched agent (agent:<slug>), and
 // the type is state-change or input-needed based on the notification status.
@@ -841,6 +880,17 @@ func (nd *NotificationDispatcher) dispatchToAgent(ctx context.Context, sub *stor
 		nd.dropHeldNotification(ctx, notif.ID)
 		return
 	case noticeHoldUnknown:
+		return
+	}
+
+	// Drop non-DELETED notices if the watched agent was deleted or claimed for
+	// deletion before delivery (ptone/scion#11505). Doing this before the
+	// suspended check avoids waking a suspended subscriber for a gone agent.
+	if !strings.EqualFold(notif.Status, "DELETED") && nd.watchedAgentDeletedOrDeleting(ctx, watchedAgentID) {
+		nd.log.Info("Watched agent deleted or being deleted before delivery; dropping notification",
+			"agent_id", watchedAgentID, "subscriberID", sub.SubscriberID,
+			"notificationID", notif.ID, "status", notif.Status)
+		nd.setOutcome(ctx, notif.ID, store.NotificationOutcomeFailed, store.NotificationReasonWatchedAgentGone)
 		return
 	}
 
@@ -1328,6 +1378,9 @@ func (s *Server) onAgentResumedForMessage(ctx context.Context, agent *store.Agen
 // agent may be suspended and resumed multiple times across its lifetime.
 func (nd *NotificationDispatcher) dispatchResumed(ctx context.Context, agent *store.Agent, cause WakeResumeCause) {
 	if nd == nil || agent == nil || agent.ID == "" {
+		return
+	}
+	if nd.watchedAgentDeletedOrDeleting(ctx, agent.ID) {
 		return
 	}
 	agentSubs, err := nd.store.GetNotificationSubscriptions(ctx, agent.ID)

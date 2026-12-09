@@ -131,6 +131,9 @@ func (nd *NotificationDispatcher) dispatchHalted(ctx context.Context, agent *sto
 	if nd == nil || agent == nil || agent.ID == "" {
 		return
 	}
+	if nd.watchedAgentDeletedOrDeleting(ctx, agent.ID) {
+		return
+	}
 	agentSubs, err := nd.store.GetNotificationSubscriptions(ctx, agent.ID)
 	if err != nil {
 		nd.log.Error("Failed to get agent notification subscriptions for halted agent",
