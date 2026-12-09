@@ -96,6 +96,80 @@ func TestProjectScopedHubAndBrokerCommandsStillRequireProject(t *testing.T) {
 	err = rootCmd.PersistentPreRunE(otherTokenCreate, []string{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not in a scion project")
+
+	// Sibling commands under "scion hub projects" and "scion hub experiments"
+	// stay gated (only create and enable|disable are exempted for ptone/scion#11518).
+	for _, c := range []*cobra.Command{
+		hubProjectsCmd, hubProjectsInfoCmd, hubProjectsDeleteCmd,
+		hubExperimentsListCmd, hubExperimentsResetCmd,
+	} {
+		t.Run(c.CommandPath(), func(t *testing.T) {
+			setupNoProjectPreRun(t)
+			restoreSilenceUsage(t, c)
+			err := rootCmd.PersistentPreRunE(c, []string{})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "not in a scion project")
+		})
+	}
+
+	// Synthetic commands with matching parent/child names outside "scion hub"
+	// are not exempted either.
+	for _, tc := range []struct {
+		parent string
+		child  string
+	}{
+		{"projects", "create"},
+		{"experiments", "enable"},
+		{"experiments", "disable"},
+	} {
+		t.Run("non-hub "+tc.parent+" "+tc.child, func(t *testing.T) {
+			setupNoProjectPreRun(t)
+			parent := &cobra.Command{Use: tc.parent}
+			child := &cobra.Command{Use: tc.child}
+			parent.AddCommand(child)
+			err := rootCmd.PersistentPreRunE(child, []string{})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "not in a scion project")
+		})
+	}
+}
+
+// TestHubProjectsCreateAndExperimentsOverrideRunOutsideProject covers
+// ptone/scion#11518: 'scion hub projects create' and 'scion hub experiments
+// enable|disable' act hub-wide and must pass root's project gate outside a
+// project without --global.
+func TestHubProjectsCreateAndExperimentsOverrideRunOutsideProject(t *testing.T) {
+	cmds := []*cobra.Command{
+		hubProjectCreateCmd,
+		hubExperimentsEnableCmd,
+		hubExperimentsDisableCmd,
+	}
+	for _, c := range cmds {
+		t.Run(c.CommandPath(), func(t *testing.T) {
+			setupNoProjectPreRun(t)
+			restoreSilenceUsage(t, c)
+			assert.False(t, commandRequiresProject(c))
+			assert.NoError(t, rootCmd.PersistentPreRunE(c, []string{}))
+		})
+	}
+}
+
+// TestHubProjectsCreateAndExperimentsOverrideInsideProject verifies that
+// behaviour inside a local project stays unchanged for the exempted commands:
+// PersistentPreRunE succeeds and preserves project-directory hub resolution.
+func TestHubProjectsCreateAndExperimentsOverrideInsideProject(t *testing.T) {
+	cmds := []*cobra.Command{
+		hubProjectCreateCmd,
+		hubExperimentsEnableCmd,
+		hubExperimentsDisableCmd,
+	}
+	for _, c := range cmds {
+		t.Run(c.CommandPath(), func(t *testing.T) {
+			setupProjectWithoutRegistry(t)
+			restoreSilenceUsage(t, c)
+			assert.NoError(t, rootCmd.PersistentPreRunE(c, []string{}))
+		})
+	}
 }
 
 // resetConfigSetFlags restores config set's --global flag after a real
