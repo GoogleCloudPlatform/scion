@@ -322,11 +322,18 @@ func TestRunHubLink_SyncsProjectIDFileAndSettings(t *testing.T) {
 		assert.Equal(t, wantID, merged.GetHubProjectID(), "merged settings.GetHubProjectID must agree")
 	}
 
-	t.Run("links to existing hub project with different ID", func(t *testing.T) {
+	t.Run("links to existing hub project with different ID and migrates external config dir", func(t *testing.T) {
 		const localID = "11111111-1111-4111-8111-111111111111"
 		const hubID = "22222222-2222-4222-8222-222222222222"
 		_, _, scionDir := setupRepo(t, "matchrepo")
 		require.NoError(t, os.WriteFile(filepath.Join(scionDir, "project-id"), []byte(localID+"\n"), 0o644))
+		// Seed existing custom settings and an agent home in the old external config dir.
+		oldExtDir := config.GetProjectConfigDir(scionDir)
+		require.NotEqual(t, scionDir, oldExtDir)
+		require.NoError(t, config.UpdateSetting(scionDir, "default_template", "custom-tpl", false))
+		agentStateFile := filepath.Join(oldExtDir, "agents", "agent-a", "home", "state.txt")
+		require.NoError(t, os.MkdirAll(filepath.Dir(agentStateFile), 0o755))
+		require.NoError(t, os.WriteFile(agentStateFile, []byte("keep-me\n"), 0o644))
 
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -355,6 +362,70 @@ func TestRunHubLink_SyncsProjectIDFileAndSettings(t *testing.T) {
 
 		runHubLinkQuiet(t)
 		assertSynced(t, scionDir, hubID)
+
+		newExtDir := config.GetProjectConfigDir(scionDir)
+		require.NotEqual(t, oldExtDir, newExtDir)
+		_, oldStatErr := os.Stat(filepath.Dir(oldExtDir))
+		assert.True(t, os.IsNotExist(oldStatErr), "old external project directory should be migrated away")
+
+		ext, err := config.LoadSingleFileVersioned(newExtDir)
+		require.NoError(t, err)
+		assert.Equal(t, "custom-tpl", ext.DefaultTemplate, "existing custom settings must be preserved across migration")
+
+		migratedState, err := os.ReadFile(filepath.Join(newExtDir, "agents", "agent-a", "home", "state.txt"))
+		require.NoError(t, err, "existing agent home must be preserved across migration")
+		assert.Equal(t, "keep-me\n", string(migratedState))
+	})
+
+	t.Run("does not clobber existing target external config dir when project ID changes", func(t *testing.T) {
+		const localID = "12121212-1212-4121-8121-121212121212"
+		const hubID = "23232323-2323-4232-8232-232323232323"
+		_, _, scionDir := setupRepo(t, "targetexistsrepo")
+
+		// Seed the target external config dir first.
+		require.NoError(t, os.WriteFile(filepath.Join(scionDir, "project-id"), []byte(hubID+"\n"), 0o644))
+		targetExtDir := config.GetProjectConfigDir(scionDir)
+		require.NoError(t, config.UpdateSetting(scionDir, "default_template", "target-tpl", false))
+
+		// Switch .scion/project-id to localID and seed the old external config dir.
+		require.NoError(t, os.WriteFile(filepath.Join(scionDir, "project-id"), []byte(localID+"\n"), 0o644))
+		oldExtDir := config.GetProjectConfigDir(scionDir)
+		require.NoError(t, config.UpdateSetting(scionDir, "default_template", "old-tpl", false))
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/healthz":
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok"})
+			case r.URL.Path == "/api/v1/projects" && r.Method == http.MethodGet:
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"projects": []map[string]interface{}{
+						{"id": hubID, "name": "targetexistsrepo", "slug": "targetexistsrepo"},
+					},
+				})
+			case r.URL.Path == "/api/v1/projects/register" && r.Method == http.MethodPost:
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"project": map[string]interface{}{"id": hubID, "name": "targetexistsrepo", "slug": "targetexistsrepo"},
+					"created": false,
+				})
+			case r.URL.Path == "/api/v1/projects/"+hubID && r.Method == http.MethodGet:
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"id": hubID, "name": "targetexistsrepo", "slug": "targetexistsrepo"})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+		useHubForTest(t, server.URL)
+
+		runHubLinkQuiet(t)
+		assertSynced(t, scionDir, hubID)
+
+		// Existing target settings must be preserved, and old directory left untouched.
+		ext, err := config.LoadSingleFileVersioned(targetExtDir)
+		require.NoError(t, err)
+		assert.Equal(t, "target-tpl", ext.DefaultTemplate)
+		_, oldStatErr := os.Stat(oldExtDir)
+		assert.NoError(t, oldStatErr, "old external config dir must remain untouched when target already exists")
 	})
 
 	t.Run("hub register returns different ID", func(t *testing.T) {

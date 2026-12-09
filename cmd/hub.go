@@ -2821,12 +2821,23 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 	// Keep .scion/project-id and settings hub.project_id in sync so commands
 	// reading either location never disagree. Sync .scion/project-id before
 	// updating settings so GetProjectConfigDir resolves to the matching
-	// external config directory.
+	// external config directory, migrating any existing external project
+	// directory when the project ID changes so custom settings and agent homes
+	// are not orphaned.
+	var oldExtConfigDir string
+	if projectUsesProjectIDFile(resolvedPath, isGlobal) {
+		if extDir, err := config.GetGitProjectExternalConfigDir(resolvedPath); err == nil {
+			oldExtConfigDir = extDir
+		}
+	}
 	if err := syncProjectIDFile(resolvedPath, isGlobal, effectiveHubProjectID); err != nil {
 		return err
 	}
 	if projectUsesProjectIDFile(resolvedPath, isGlobal) {
 		projectID = effectiveHubProjectID
+		if newExtConfigDir, err := config.GetGitProjectExternalConfigDir(resolvedPath); err == nil {
+			migrateExternalProjectDir(oldExtConfigDir, newExtConfigDir)
+		}
 	}
 
 	// Always record the hub project ID in this project's own settings, even
@@ -2910,6 +2921,43 @@ func syncProjectIDFile(resolvedPath string, isGlobal bool, projectID string) err
 		return fmt.Errorf("failed to write project-id: %w", err)
 	}
 	return nil
+}
+
+// migrateExternalProjectDir renames an external project directory under
+// ~/.scion/project-configs/<slug>__<short-uuid> when a project's ID changes
+// during hub link/re-link, preserving existing settings, templates, and agent
+// homes. It is a no-op unless both paths are distinct external project config
+// directories directly under ~/.scion/project-configs/, the old directory is
+// a real directory, and the new path does not yet exist.
+func migrateExternalProjectDir(oldExtConfigDir, newExtConfigDir string) {
+	if oldExtConfigDir == "" || newExtConfigDir == "" || oldExtConfigDir == newExtConfigDir {
+		return
+	}
+	globalDir, err := config.GetGlobalDir()
+	if err != nil || globalDir == "" {
+		return
+	}
+	configsDir := filepath.Clean(filepath.Join(globalDir, config.ProjectConfigsDir))
+	oldProjectDir := filepath.Clean(filepath.Dir(oldExtConfigDir))
+	newProjectDir := filepath.Clean(filepath.Dir(newExtConfigDir))
+	if oldProjectDir == newProjectDir {
+		return
+	}
+	if filepath.Dir(oldProjectDir) != configsDir || filepath.Dir(newProjectDir) != configsDir {
+		return
+	}
+	oldInfo, err := os.Lstat(oldProjectDir)
+	if err != nil || !oldInfo.IsDir() {
+		return
+	}
+	if _, err := os.Lstat(newProjectDir); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err := os.Rename(oldProjectDir, newProjectDir); err != nil {
+		util.Debugf("Failed to migrate external project directory from %s to %s: %v", oldProjectDir, newProjectDir, err)
+		return
+	}
+	util.Debugf("Migrated external project directory from %s to %s", oldProjectDir, newProjectDir)
 }
 
 // templateSyncHubContext builds the hub context that template sync uses
