@@ -336,6 +336,57 @@ check_locate_fast_fail whitespace_arg "-locate needs at least one" -locate "   "
 check_locate_fast_fail mixed_leading_empty "empty test name argument" -locate "" "$other_test"
 check_locate_fast_fail mixed_trailing_empty "empty test name argument" -locate "$other_test" ""
 
+# 19. shard.sh postgres with an explicit shard K fails non-zero before compiling
+# when no named test or only some named tests are in shard K, naming the shard(s)
+# that hold them; "all" and "--filter-shard" remain supported.
+rc=0
+run_shard "$tmp/out19a" "$tmp/err19a" postgres 1 "" "$other_test" || rc=$?
+[ "$rc" -ne 0 ] || fail "postgres wrong shard: expected non-zero exit, got 0"
+assert_contains "postgres wrong shard" "$tmp/err19a" "not in pkg/hub shard 1 (tags: default)"
+assert_contains "postgres wrong shard" "$tmp/err19a" "shard(s): $other_shard"
+assert_contains "postgres wrong shard" "$tmp/err19a" "$other_test (shard $other_shard)"
+assert_not_contains "postgres wrong shard no compile" "$tmp/out19a" "== compile pkg/hub"
+
+rc=0
+run_shard "$tmp/out19b" "$tmp/err19b" postgres 1 "" TestCommonHelper "$other_test" || rc=$?
+[ "$rc" -ne 0 ] || fail "postgres mixed shards: expected non-zero exit, got 0"
+assert_contains "postgres mixed shards" "$tmp/err19b" "not in pkg/hub shard 1 (tags: default)"
+assert_contains "postgres mixed shards" "$tmp/err19b" "shard(s): $other_shard"
+assert_contains "postgres mixed shards" "$tmp/err19b" "$other_test (shard $other_shard)"
+assert_not_contains "postgres mixed shards excludes in-shard test" "$tmp/err19b" "TestCommonHelper (shard 1)"
+assert_not_contains "postgres mixed shards no compile" "$tmp/out19b" "== compile pkg/hub"
+
+rc=0
+run_shard "$tmp/out19c" "$tmp/err19c" postgres all "" TestCommonHelper "$other_test" || rc=$?
+[ "$rc" -eq 0 ] || fail "postgres all multi-shard: expected exit 0, got $rc (stderr: $(cat "$tmp/err19c"))"
+assert_contains "postgres all shard 1" "$tmp/out19c" "--- PASS: TestCommonHelper"
+assert_contains "postgres all other shard" "$tmp/out19c" "--- PASS: $other_test"
+
+rc=0
+run_shard "$tmp/out19d" "$tmp/err19d" postgres 1 --filter-shard "" "$other_test" || rc=$?
+[ "$rc" -eq 0 ] || fail "postgres --filter-shard empty: expected exit 0, got $rc (stderr: $(cat "$tmp/err19d"))"
+assert_contains "postgres --filter-shard empty" "$tmp/out19d" "no listed test is in pkg/hub shard 1"
+assert_not_contains "postgres --filter-shard empty no compile" "$tmp/out19d" "== compile pkg/hub"
+
+rc=0
+run_shard "$tmp/out19e" "$tmp/err19e" postgres 1 --filter-shard "" TestCommonHelper "$other_test" || rc=$?
+[ "$rc" -eq 0 ] || fail "postgres --filter-shard mixed: expected exit 0, got $rc (stderr: $(cat "$tmp/err19e"))"
+assert_contains "postgres --filter-shard mixed runs in-shard" "$tmp/out19e" "--- PASS: TestCommonHelper"
+assert_not_contains "postgres --filter-shard mixed skips out-of-shard" "$tmp/out19e" "--- PASS: $other_test"
+
+rc=0
+run_shard "$tmp/out19f" "$tmp/err19f" postgres all --filter-shard "" TestCommonHelper "$other_test" || rc=$?
+[ "$rc" -eq 0 ] || fail "postgres all --filter-shard: expected exit 0, got $rc (stderr: $(cat "$tmp/err19f"))"
+assert_contains "postgres all --filter-shard shard 1" "$tmp/out19f" "--- PASS: TestCommonHelper"
+assert_contains "postgres all --filter-shard other shard" "$tmp/out19f" "--- PASS: $other_test"
+
+# Makefile shard-slicing Postgres targets pass --filter-shard so CI shards
+# holding none or a subset of the repo-wide list keep working.
+SCION_TEST_POSTGRES_URL=x SCION_TEST_POSTGRES_DSN=x make -n -C "$root" test-hub-postgres-default SHARD=1 >"$tmp/make19a" 2>&1
+assert_contains "make test-hub-postgres-default --filter-shard" "$tmp/make19a" "shard.sh postgres 1 --filter-shard \"\""
+SCION_TEST_POSTGRES_URL=x SCION_TEST_POSTGRES_DSN=x make -n -C "$root" test-hub-postgres-integration SHARD=1 >"$tmp/make19b" 2>&1
+assert_contains "make test-hub-postgres-integration --filter-shard" "$tmp/make19b" "shard.sh postgres 1 --filter-shard integration"
+
 if [ "$fails" -ne 0 ]; then
 	echo "hubshard shard -run selftest: $fails failure(s)" >&2
 	exit 1

@@ -53,7 +53,7 @@
 #       go vet shard K with -tags no_sqlite and with -tags 'integration
 #       tzcontract': together, the shards' vets cover every file the
 #       module-wide vets (make lint, make vet-integration) cover.
-#   shard.sh postgres K|all TAGS TEST...
+#   shard.sh postgres K|all [--filter-shard] TAGS TEST...
 #       Run the named tests (the shard binary with -test.v and -test.run)
 #       in the shard that holds each (in every shard holding one for
 #       "all"), with build tags TAGS ("" for default/SQLite tags, or for
@@ -63,6 +63,10 @@
 #       still require SCION_TEST_POSTGRES_DSN or SCION_TEST_POSTGRES_URL
 #       (and skip/fail without them). Run labels report the actual tags
 #       and whether a Postgres env var is set.
+#       With an explicit shard K (not "all"), fails before compiling if
+#       any named test is not in shard K, naming the shard(s) that hold
+#       it. Pass --filter-shard to run only the listed tests that fall in
+#       shard K (exiting 0 if none do, used by Makefile shard targets).
 #       Fails if a name is in no test file, if any selected test skips,
 #       or if a named test prints no PASS line.
 #
@@ -351,6 +355,25 @@ vet)
 	;;
 
 postgres)
+	filter_shard=
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--filter-shard)
+			filter_shard=1
+			shift
+			;;
+		--)
+			shift
+			break
+			;;
+		-*)
+			die "unknown flag: $1"
+			;;
+		*)
+			break
+			;;
+		esac
+	done
 	[ $# -ge 2 ] || usage
 	tags=$1
 	shift
@@ -372,6 +395,16 @@ postgres)
 	fi
 	# Fails (set -e) if a name is in no test file compiled with $tags.
 	hubshard -tags "$tags" -locate "$@" >"$tmp/located"
+	if [ "$shard" != all ] && [ -z "$filter_shard" ]; then
+		other_located=$(awk -v k="$shard" '$2 != k' "$tmp/located")
+		if [ -n "$other_located" ]; then
+			tag_label=${tags:-default}
+			other_shards=$(printf '%s\n' "$other_located" | awk '{print $2}' | sort -nu | paste -sd ',' -)
+			echo "ERROR: named test(s) not in pkg/hub shard $shard (tags: $tag_label); located in shard(s): $other_shards" >&2
+			printf '%s\n' "$other_located" | awk '{printf "  %s (shard %s)\n", $1, $2}' >&2
+			exit 1
+		fi
+	fi
 	if [ "$shard" = all ]; then
 		shards=$(awk '{print $2}' "$tmp/located" | sort -nu)
 	else
@@ -406,7 +439,11 @@ postgres)
 		done
 	done
 	if [ "$ran" = 0 ]; then
-		echo "no listed test is in pkg/hub shard $shard"
+		if [ -n "$filter_shard" ]; then
+			echo "no listed test is in pkg/hub shard $shard"
+		else
+			die "no listed test is in pkg/hub shard $shard"
+		fi
 	fi
 	;;
 

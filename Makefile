@@ -843,11 +843,11 @@ test-hub-postgres-env-check:
 
 ## test-hub-postgres-default: The default-tag half of test-hub-postgres (HUB_WEBCHAT_POSTGRES_TESTS, CONDUIT_AUTHZ_POSTGRES_TESTS) for SHARD=K
 test-hub-postgres-default: test-hub-postgres-env-check
-	@./hack/hubshard/shard.sh postgres $(SHARD) "" $(HUB_WEBCHAT_POSTGRES_TESTS) $(CONDUIT_AUTHZ_POSTGRES_TESTS)
+	@./hack/hubshard/shard.sh postgres $(SHARD) --filter-shard "" $(HUB_WEBCHAT_POSTGRES_TESTS) $(CONDUIT_AUTHZ_POSTGRES_TESTS)
 
 ## test-hub-postgres-integration: The -tags integration half of test-hub-postgres (HUB_INTEGRATION_POSTGRES_TESTS) for SHARD=K
 test-hub-postgres-integration: test-hub-postgres-env-check
-	@./hack/hubshard/shard.sh postgres $(SHARD) integration $(HUB_INTEGRATION_POSTGRES_TESTS)
+	@./hack/hubshard/shard.sh postgres $(SHARD) --filter-shard integration $(HUB_INTEGRATION_POSTGRES_TESTS)
 
 ## hub-postgres-integration-shards: Print the pkg/hub shards that hold a HUB_INTEGRATION_POSTGRES_TESTS test, one per line (CI's shard plan)
 # Fails if a listed test is in no test file (hubshard -locate).
