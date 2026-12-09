@@ -338,6 +338,150 @@ func TestResolveMessageBody_EmptyFile(t *testing.T) {
 	assert.Equal(t, "", got, "empty file returns empty string; validation happens in RunE")
 }
 
+func TestResolveMessageBody_Table(t *testing.T) {
+	tmpDir := t.TempDir()
+	bodyFile := filepath.Join(tmpDir, "body.txt")
+	require.NoError(t, os.WriteFile(bodyFile, []byte("from file\n"), 0644))
+
+	cases := []struct {
+		name           string
+		bodyFile       string
+		positionalBody string
+		stdin          string
+		want           string
+		wantErrSubstr  string
+	}{
+		{
+			name:           "plain positional body",
+			positionalBody: "hello world",
+			stdin:          "ignored stdin\n",
+			want:           "hello world",
+		},
+		{
+			name:           "stdin-only dash",
+			positionalBody: "-",
+			stdin:          "body from stdin\n",
+			want:           "body from stdin",
+		},
+		{
+			name:           "stdin-only dash with empty stdin",
+			positionalBody: "-",
+			stdin:          "",
+			want:           "",
+		},
+		{
+			name:     "body-file path",
+			bodyFile: bodyFile,
+			stdin:    "ignored stdin\n",
+			want:     "from file",
+		},
+		{
+			name:     "body-file dash",
+			bodyFile: "-",
+			stdin:    "via body-file dash\n",
+			want:     "via body-file dash",
+		},
+		{
+			name:           "single mention followed by dash reads stdin",
+			positionalBody: "@agent-a -",
+			stdin:          "Gate approved.\n",
+			want:           "@agent-a\nGate approved.",
+		},
+		{
+			name:           "multiple mentions followed by dash reads stdin",
+			positionalBody: "@agent-a @agent-b -",
+			stdin:          "Gate approved.\nProceed to merge.\n",
+			want:           "@agent-a @agent-b\nGate approved.\nProceed to merge.",
+		},
+		{
+			name:           "email and agent-prefixed mentions followed by dash read stdin",
+			positionalBody: "@alice@example.com @agent:worker -",
+			stdin:          "Please review.\n",
+			want:           "@alice@example.com @agent:worker\nPlease review.",
+		},
+		{
+			name:           "mentions with trailing comma followed by dash read stdin",
+			positionalBody: "@agent-a, @agent-b -",
+			stdin:          "Ready.\n",
+			want:           "@agent-a, @agent-b\nReady.",
+		},
+		{
+			name:           "mentions followed by dash with empty stdin returns empty",
+			positionalBody: "@agent-a -",
+			stdin:          "",
+			want:           "",
+		},
+		{
+			name:           "mentions followed by dash with newline-only stdin returns empty",
+			positionalBody: "@agent-a @agent-b -",
+			stdin:          "\r\n\n",
+			want:           "",
+		},
+		{
+			name:           "literal dash inside longer body does not trigger stdin",
+			positionalBody: "@agent-a - check the diff",
+			stdin:          "should not be read\n",
+			want:           "@agent-a - check the diff",
+		},
+		{
+			name:           "non-mention prose ending in dash does not trigger stdin",
+			positionalBody: "hello @agent-a -",
+			stdin:          "should not be read\n",
+			want:           "hello @agent-a -",
+		},
+		{
+			name:           "plain word ending in dash does not trigger stdin",
+			positionalBody: "status -",
+			stdin:          "should not be read\n",
+			want:           "status -",
+		},
+		{
+			name:           "mentions followed by double dash does not trigger stdin",
+			positionalBody: "@agent-a --",
+			stdin:          "should not be read\n",
+			want:           "@agent-a --",
+		},
+		{
+			name:           "bare at-sign followed by dash does not trigger stdin",
+			positionalBody: "@ -",
+			stdin:          "should not be read\n",
+			want:           "@ -",
+		},
+		{
+			name:           "ignored path or numeric mention prefix followed by dash does not trigger stdin",
+			positionalBody: "@./file @123 -",
+			stdin:          "should not be read\n",
+			want:           "@./file @123 -",
+		},
+		{
+			name:           "multiline positional ending in dash does not trigger stdin",
+			positionalBody: "@agent-a\n-",
+			stdin:          "should not be read\n",
+			want:           "@agent-a\n-",
+		},
+		{
+			name:           "mentions plus stdin exceeding MaxMsgSize rejected",
+			positionalBody: "@agent-a -",
+			stdin:          strings.Repeat("a", messages.MaxMsgSize),
+			wantErrSubstr:  "exceeds maximum size",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withStdin(t, tc.stdin)
+			got, err := resolveMessageBody(tc.bodyFile, tc.positionalBody)
+			if tc.wantErrSubstr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErrSubstr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestSendMessageViaHub_SingleAgent(t *testing.T) {
 	orig := saveMessageTestState()
 	defer orig.restore()
