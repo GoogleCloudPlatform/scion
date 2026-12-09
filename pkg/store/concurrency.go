@@ -37,7 +37,9 @@ import (
 // stable across releases and unique per logical job, because they are passed to
 // pg_try_advisory_lock as the lock identifier. The chosen values are arbitrary
 // but fixed; the 0x5C10 ("SCIO") prefix namespaces them away from any advisory
-// keys a future feature might pick.
+// keys a future feature might pick. Pick a non-contiguous or domain-hashed
+// value in an unused gap rather than the next sequential hex key so parallel
+// PRs do not collide on rebase.
 type AdvisoryLockKey int64
 
 const (

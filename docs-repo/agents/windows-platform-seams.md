@@ -37,7 +37,7 @@ Fix the code first. If a line is genuinely not about protection, mark it `//wins
 
 ## Windows tests
 
-The `windows-latest` job runs only `.github/windows-test-packages.txt`: one package per line, no `./...`, optionally an anchored `-run=^(TestA|TestB)$` whose tests must all run and pass. A skipped test fails the job; link tests use `internal/testutil/wintest`. Windows-only tests go in `*_windows_test.go` as `TestWindows*`. Never list `./pkg/hub`, `./pkg/hub/...`, or any package whose test binary links pkg/hub (about 12 GiB to compile); `./pkg/hub/<sub>` packages that don't link it are fine.
+The `windows-latest` job runs only `.github/windows-test-packages.txt`: one package per line, no `./...`, optionally an anchored `-run=^(TestA|TestB)$` whose tests must all run and pass (when adding a new `TestWindows*` test in an anchored package, add it to that `-run=^(...)$` list or Windows CI will not run it). A skipped test fails the job; link tests use `internal/testutil/wintest`. Windows-only tests go in `*_windows_test.go` as `TestWindows*`. Never list `./pkg/hub`, `./pkg/hub/...`, or any package whose test binary links pkg/hub (about 12 GiB to compile); `./pkg/hub/<sub>` packages that don't link it are fine.
 
 ## Local check
 
@@ -49,6 +49,7 @@ Only `./cmd/scion` and packages in its `GOOS=windows` import graph (`GOOS=window
 
 ```bash
 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/scion
+GOOS=darwin GOARCH=arm64 go build -buildvcs=false -o /dev/null ./cmd/scion   # required when editing *_unix.go syscall code
 GOOS=windows GOARCH=amd64 go vet -buildvcs=false ./pkg/util/privatefs/... ./pkg/util/pathcanon/... ./pkg/util/filelock/... ./pkg/tunnelclient/... ./pkg/hub/maintenance/... ./pkg/runtimebroker/... ./pkg/<yours>/...   # for cmd/, pass ./cmd ./cmd/scion (not ./cmd/...; ./cmd/sciontool is unix-only)
 bash hack/winsec-guard.sh
 GOOS=windows go test -buildvcs=false -c -o /dev/null ./pkg/<yours>   # required for any test edit in .github/windows-test-packages.txt or *_windows_test.go

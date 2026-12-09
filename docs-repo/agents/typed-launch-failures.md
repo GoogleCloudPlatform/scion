@@ -1,6 +1,6 @@
 # Typed runtime launch failures
 
-The Runtime Broker intentionally masks plain `Manager.Start` errors as `api.LaunchCodeRuntimeError` (`runtime_error`) with generic fixed text (`runtimeOpError`), so broker filesystem paths, container IDs, image references, pod names, and namespaces never leak to clients. Any launch failure that users need to see and act on must therefore be wired end-to-end as a typed failure code with fixed text and matching CLI and web labels.
+The Runtime Broker intentionally masks plain `Manager.Start` errors as `api.LaunchCodeRuntimeError` (`runtime_error`) with generic fixed text (`runtimeOpError`), so broker filesystem paths, container IDs, image references, pod names, and namespaces never leak to clients. Any launch failure that users need to see and act on must therefore be wired end-to-end as a typed failure code with fixed text and matching CLI and web labels. Hub HTTP or DM refusal messages (`writeError` in `pkg/hub`) are outside this label-parity rule.
 
 ## Required changes
 
