@@ -1019,6 +1019,9 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	if req.HarnessConfigs != nil {
 		saveWarnings = append(saveWarnings, harnessArgsIgnoredSaveWarnings(req.HarnessConfigs)...)
 	}
+	if req.HarnessConfigs != nil || req.Profiles != nil {
+		saveWarnings = append(saveWarnings, shellHarnessIgnoredSaveWarnings(req.HarnessConfigs, req.Profiles)...)
+	}
 	saveWarnings = append(saveWarnings, resourceQuantityWarnings(qWarnings)...)
 	saveWarnings = append(saveWarnings, runtimeMergeWarnings...)
 
@@ -1095,6 +1098,19 @@ func safeToEvictSaveWarnings(runtimes map[string]config.V1RuntimeConfig, profile
 // by both the file-mode and DB-mode PUT handlers.
 func harnessArgsIgnoredSaveWarnings(harnessConfigs map[string]config.HarnessConfigEntry) []string {
 	warnings := config.HarnessArgsIgnoredWarnings(harnessConfigs)
+	for _, msg := range warnings {
+		slog.Warn("Server config saved with an ignored setting", "warning", msg)
+	}
+	return warnings
+}
+
+// shellHarnessIgnoredSaveWarnings returns, and logs, a warning for any
+// harness_configs.shell or profiles.<name>.harness_overrides.shell entry. The
+// entry is saved and ignored at agent start; this is the same rule as config
+// validate and settings load. Used by both the file-mode and DB-mode PUT
+// handlers.
+func shellHarnessIgnoredSaveWarnings(harnessConfigs map[string]config.HarnessConfigEntry, profiles map[string]config.V1ProfileConfig) []string {
+	warnings := config.ShellHarnessIgnoredWarnings(harnessConfigs, profiles)
 	for _, msg := range warnings {
 		slog.Warn("Server config saved with an ignored setting", "warning", msg)
 	}

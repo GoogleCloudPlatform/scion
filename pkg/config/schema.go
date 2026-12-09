@@ -243,6 +243,7 @@ func SettingsWarnings(data []byte, schemaVersion string) []string {
 	warnings = append(warnings, PlacementIgnoredWarnings(vs.Runtimes, vs.Profiles)...)
 	warnings = append(warnings, PlacementSettingsWarnings(vs.Runtimes, vs.Profiles)...)
 	warnings = append(warnings, HarnessArgsIgnoredWarnings(vs.HarnessConfigs)...)
+	warnings = append(warnings, ShellHarnessIgnoredWarnings(vs.HarnessConfigs, vs.Profiles)...)
 	hs := vs.Server.HomeStorage
 	if vs.Server.ProjectStorage != nil {
 		hs = vs.Server.ProjectStorage.HomeStorage()
