@@ -97,11 +97,10 @@ func TestProjectScopedHubAndBrokerCommandsStillRequireProject(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not in a scion project")
 
-	// Sibling commands under "scion hub projects" and "scion hub experiments"
-	// stay gated (only create and enable|disable are exempted for ptone/scion#11518).
+	// Sibling commands under "scion hub projects" stay gated (only create is
+	// exempted for ptone/scion#11518).
 	for _, c := range []*cobra.Command{
 		hubProjectsCmd, hubProjectsInfoCmd, hubProjectsDeleteCmd,
-		hubExperimentsListCmd, hubExperimentsResetCmd,
 	} {
 		t.Run(c.CommandPath(), func(t *testing.T) {
 			setupNoProjectPreRun(t)
@@ -119,8 +118,10 @@ func TestProjectScopedHubAndBrokerCommandsStillRequireProject(t *testing.T) {
 		child  string
 	}{
 		{"projects", "create"},
+		{"experiments", "list"},
 		{"experiments", "enable"},
 		{"experiments", "disable"},
+		{"experiments", "reset"},
 	} {
 		t.Run("non-hub "+tc.parent+" "+tc.child, func(t *testing.T) {
 			setupNoProjectPreRun(t)
@@ -134,15 +135,17 @@ func TestProjectScopedHubAndBrokerCommandsStillRequireProject(t *testing.T) {
 	}
 }
 
-// TestHubProjectsCreateAndExperimentsOverrideRunOutsideProject covers
-// ptone/scion#11518: 'scion hub projects create' and 'scion hub experiments
-// enable|disable' act hub-wide and must pass root's project gate outside a
-// project without --global.
-func TestHubProjectsCreateAndExperimentsOverrideRunOutsideProject(t *testing.T) {
+// TestHubProjectsCreateAndExperimentsRunOutsideProject covers ptone/scion#11518
+// and ptone/scion#11532: 'scion hub projects create' and 'scion hub experiments
+// list|enable|disable|reset' act hub-wide and must pass root's project gate
+// outside a project without --global.
+func TestHubProjectsCreateAndExperimentsRunOutsideProject(t *testing.T) {
 	cmds := []*cobra.Command{
 		hubProjectCreateCmd,
+		hubExperimentsListCmd,
 		hubExperimentsEnableCmd,
 		hubExperimentsDisableCmd,
+		hubExperimentsResetCmd,
 	}
 	for _, c := range cmds {
 		t.Run(c.CommandPath(), func(t *testing.T) {
@@ -154,14 +157,16 @@ func TestHubProjectsCreateAndExperimentsOverrideRunOutsideProject(t *testing.T) 
 	}
 }
 
-// TestHubProjectsCreateAndExperimentsOverrideInsideProject verifies that
-// behaviour inside a local project stays unchanged for the exempted commands:
+// TestHubProjectsCreateAndExperimentsInsideProject verifies that behaviour
+// inside a local project stays unchanged for the exempted commands:
 // PersistentPreRunE succeeds and preserves project-directory hub resolution.
-func TestHubProjectsCreateAndExperimentsOverrideInsideProject(t *testing.T) {
+func TestHubProjectsCreateAndExperimentsInsideProject(t *testing.T) {
 	cmds := []*cobra.Command{
 		hubProjectCreateCmd,
+		hubExperimentsListCmd,
 		hubExperimentsEnableCmd,
 		hubExperimentsDisableCmd,
+		hubExperimentsResetCmd,
 	}
 	for _, c := range cmds {
 		t.Run(c.CommandPath(), func(t *testing.T) {
