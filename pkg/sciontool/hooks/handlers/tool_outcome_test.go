@@ -61,6 +61,23 @@ func toolOutcomeCopilot(t *testing.T, resultType string) *hooks.Event {
 	return event
 }
 
+// toolOutcomeCopilotFailure parses a synthetic copilot postToolUseFailure.
+func toolOutcomeCopilotFailure(t *testing.T, errMsg string) *hooks.Event {
+	t.Helper()
+	md, err := dialects.LoadMappingDialect(testutil.HarnessDialectPath(t, "copilot"))
+	require.NoError(t, err)
+	event, err := md.Parse(map[string]interface{}{
+		"hook_event_name": "postToolUseFailure",
+		"sessionId":       "copilot-synthetic-session",
+		"toolName":        "Bash",
+		"toolArgs":        map[string]interface{}{"command": "false"},
+		"error":           errMsg,
+	})
+	require.NoError(t, err)
+	require.Equal(t, hooks.EventToolEnd, event.Name)
+	return event
+}
+
 type toolOutcomeCase struct {
 	name     string
 	event    func(t *testing.T) *hooks.Event
@@ -93,6 +110,12 @@ func toolOutcomeCases() []toolOutcomeCase {
 		}, telemetry.ToolSucceeded, "success", "Tool Bash completed", codes.Ok, ""},
 		{"copilot failure with no error", func(t *testing.T) *hooks.Event {
 			return toolOutcomeCopilot(t, "failure")
+		}, telemetry.ToolFailed, "error", "Tool Bash failed", codes.Error, "failed"},
+		{"copilot postToolUseFailure with error", func(t *testing.T) *hooks.Event {
+			return toolOutcomeCopilotFailure(t, "Command exited with code 1")
+		}, telemetry.ToolFailed, "error", "Tool Bash failed", codes.Error, "Command exited with code 1"},
+		{"copilot postToolUseFailure with empty error", func(t *testing.T) *hooks.Event {
+			return toolOutcomeCopilotFailure(t, "")
 		}, telemetry.ToolFailed, "error", "Tool Bash failed", codes.Error, "failed"},
 		{"copilot success", func(t *testing.T) *hooks.Event {
 			return toolOutcomeCopilot(t, "success")

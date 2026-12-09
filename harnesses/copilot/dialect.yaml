@@ -44,6 +44,14 @@ mappings:
       tool_output: toolResult.textResultForLlm
       # resultType is a string; only "success" counts as a successful tool.
       success: toolResult.resultType
+  postToolUseFailure:
+    event: tool-end
+    failed: true
+    fields:
+      session_id: sessionId
+      tool_name: toolName
+      tool_input: toolArgs
+      error: error
 
   # Error events. Copilot 1.0.112 sends errorOccurred (errorContext
   # "model_call", recoverable true) both for a model call it retries to
