@@ -77,6 +77,9 @@ func TestValidateEventType(t *testing.T) {
 		{EventScheduleFired, false},
 		{EventPortExposed, false},
 		{EventArtifactReview, false},
+		{EventArtifactOwnershipTransferred, false},
+		{EventWebhookReceived, false},
+		{EventTriggerFired, false},
 		{"unknown.event", true},
 		{"", true},
 	}
@@ -514,6 +517,8 @@ func TestEventBodyValidate(t *testing.T) {
 		{"valid delivery.failed", EventBody{Type: EventDeliveryFailed, Reason: "timeout"}, false},
 		{"valid schedule.fired", EventBody{Type: EventScheduleFired}, false},
 		{"valid port.exposed", EventBody{Type: EventPortExposed, URL: "http://localhost:8080"}, false},
+		{"valid artifact.review", EventBody{Type: EventArtifactReview}, false},
+		{"valid artifact.ownership-transferred", EventBody{Type: EventArtifactOwnershipTransferred}, false},
 		{"valid webhook.received", EventBody{Type: EventWebhookReceived, EventID: "evt-1"}, false},
 		{"valid trigger.fired", EventBody{Type: EventTriggerFired, EventType: "webhook.deploy.finished"}, false},
 		{"invalid type", EventBody{Type: "unknown"}, true},

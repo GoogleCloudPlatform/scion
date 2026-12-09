@@ -569,6 +569,7 @@ func TestNewSystemMessage_Categories(t *testing.T) {
 		{SystemCategoryDeliveryDeferred, "delivery-deferred"},
 		{SystemCategoryDeliveryUnconfirmed, "delivery-unconfirmed"},
 		{SystemCategoryArtifactReview, "artifact-review"},
+		{SystemCategoryArtifactOwnershipTransferred, "artifact-ownership-transferred"},
 		{SystemCategoryTrigger, "trigger"},
 	}
 	for _, tt := range tests {

@@ -357,7 +357,8 @@ message type and body; see [Receiving](#receiving) for mentions and co-recipient
 
 Common events include `agent.state-changed`, `agent.input-needed`, `delivery.failed`,
 `schedule.fired` (with `event.schedule` identifiers `{id, name, event_id, fire_at}`),
-`port.exposed`, `webhook.received` and `trigger.fired` (with `event.event_type` set to
+`port.exposed`, `artifact.review`, `artifact.ownership-transferred`,
+`webhook.received` and `trigger.fired` (with `event.event_type` set to
 the source event type when it is not one of the built-in event types). For GitHub
 trigger sources (`event.source.kind: "github"`, with `event.event_type` such as
 `github.issue_comment.created`), `trigger.fired` carries GitHub event attributes in

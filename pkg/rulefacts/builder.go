@@ -313,13 +313,14 @@ var (
 	}
 
 	validSystemCategories = map[string]bool{
-		"scheduler":            true,
-		"port-forward":         true,
-		"delivery-failed":      true,
-		"delivery-deferred":    true,
-		"delivery-unconfirmed": true,
-		"artifact-review":      true,
-		"trigger":              true,
+		"scheduler":                      true,
+		"port-forward":                   true,
+		"delivery-failed":                true,
+		"delivery-deferred":              true,
+		"delivery-unconfirmed":           true,
+		"artifact-review":                true,
+		"artifact-ownership-transferred": true,
+		"trigger":                        true,
 	}
 
 	validEndKinds = map[EndKind]bool{
@@ -696,6 +697,8 @@ func mapSystemCategory(category string) *EventFacts {
 		return &EventFacts{Type: "port.exposed"}
 	case "artifact-review":
 		return &EventFacts{Type: "artifact.review"}
+	case "artifact-ownership-transferred":
+		return &EventFacts{Type: "artifact.ownership-transferred"}
 	case "delivery-failed":
 		return &EventFacts{Type: "delivery.failed"}
 	case "delivery-deferred":
@@ -727,14 +730,15 @@ func mapInteractionKind(msgType string) (InteractionKind, bool) {
 }
 
 var validEventTypes = map[string]bool{
-	"agent.state-changed": true,
-	"agent.input-needed":  true,
-	"delivery.failed":     true,
-	"schedule.fired":      true,
-	"port.exposed":        true,
-	"artifact.review":     true,
-	"webhook.received":    true,
-	"trigger.fired":       true,
+	"agent.state-changed":            true,
+	"agent.input-needed":             true,
+	"delivery.failed":                true,
+	"schedule.fired":                 true,
+	"port.exposed":                   true,
+	"artifact.review":                true,
+	"artifact.ownership-transferred": true,
+	"webhook.received":               true,
+	"trigger.fired":                  true,
 }
 
 // wireEventBody mirrors pkg/messaging.EventBody JSON tags for deserialization

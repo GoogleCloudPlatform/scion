@@ -155,7 +155,7 @@ func TestRulefactsOriginParityWithEnvelopeFromStructured(t *testing.T) {
 				msg = messages.NewSystemMessage("system", "agent:dev", "delivery unconfirmed", catVal)
 				msg.Status = "DELIVERY_UNCONFIRMED"
 				wantOrigin = rulefacts.OriginSystem
-			case messages.SystemCategoryArtifactReview:
+			case messages.SystemCategoryArtifactReview, messages.SystemCategoryArtifactOwnershipTransferred:
 				msg = messages.NewSystemMessage("system", "agent:dev", "notice", catVal)
 				wantOrigin = rulefacts.OriginSystem
 			case messages.SystemCategoryPortForward:

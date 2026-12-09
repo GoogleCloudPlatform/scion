@@ -1140,7 +1140,7 @@ func (s *Server) processClaimedHeldRow(
 		if sm.Metadata == nil {
 			sm.Metadata = make(map[string]string, 1)
 		}
-		sm.Metadata["system_category"] = messages.SystemCategoryArtifactReview
+		sm.Metadata["system_category"] = artifactNoticeSystemCategory(row.Channel)
 	} else if row.TriggerFireID != "" {
 		trigFailReason, trigTransientErr := s.enrichHeldTriggerMessage(ctx, row, sm)
 		if trigTransientErr != nil || ctx.Err() != nil {

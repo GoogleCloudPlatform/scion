@@ -40,15 +40,17 @@ const (
 	reservedTriggerChannel   = "trigger"
 )
 
-// reservedArtifactReviewChannel, artifactNoticeSender, and artifactNoticeSenderID
-// are the immutable hub-only provenance tuple stamped exclusively by
-// persistArtifactNoticeMessage for artifact review, review-request dismiss, and
-// ownership transfer notices (ptone/scion#10417). External/client/agent/broker
-// callers are never allowed to set reservedArtifactReviewChannel.
+// reservedArtifactReviewChannel, reservedArtifactTransferChannel,
+// artifactNoticeSender, and artifactNoticeSenderID are the immutable hub-only
+// provenance tuple stamped exclusively by persistArtifactNoticeMessage for
+// artifact review, review-request dismiss, and ownership transfer notices
+// (ptone/scion#10417). External/client/agent/broker callers are never allowed
+// to set reservedArtifactReviewChannel or reservedArtifactTransferChannel.
 const (
-	reservedArtifactReviewChannel = "artifact-review"
-	artifactNoticeSender          = "system"
-	artifactNoticeSenderID        = "system:artifact-notice"
+	reservedArtifactReviewChannel   = "artifact-review"
+	reservedArtifactTransferChannel = "artifact-ownership-transferred"
+	artifactNoticeSender            = "system"
+	artifactNoticeSenderID          = "system:artifact-notice"
 )
 
 // holdFailReasonPrepareFailed is the fixed failure reason recorded when
@@ -66,7 +68,8 @@ func isReservedSystemChannel(ch string) bool {
 	trimmed := strings.TrimSpace(ch)
 	return strings.EqualFold(trimmed, reservedSchedulerChannel) ||
 		strings.EqualFold(trimmed, reservedTriggerChannel) ||
-		strings.EqualFold(trimmed, reservedArtifactReviewChannel)
+		strings.EqualFold(trimmed, reservedArtifactReviewChannel) ||
+		strings.EqualFold(trimmed, reservedArtifactTransferChannel)
 }
 
 func isArtifactNoticeMessageRow(row *store.Message) bool {
@@ -74,7 +77,14 @@ func isArtifactNoticeMessageRow(row *store.Message) bool {
 		row.Sender == artifactNoticeSender &&
 		row.SenderID == artifactNoticeSenderID &&
 		row.Type == messages.TypeSystem &&
-		row.Channel == reservedArtifactReviewChannel
+		(row.Channel == reservedArtifactReviewChannel || row.Channel == reservedArtifactTransferChannel)
+}
+
+func artifactNoticeSystemCategory(channel string) string {
+	if channel == reservedArtifactTransferChannel {
+		return messages.SystemCategoryArtifactOwnershipTransferred
+	}
+	return messages.SystemCategoryArtifactReview
 }
 
 // holdOrDispatch enforces the per-agent awaiting_session hold gate before a
@@ -512,7 +522,7 @@ func (s *Server) persistTriggerMessageEvent(
 // transfer notice so it participates in Phase 2A's durable hold_kind=ready hold
 // and redrive without appearing in human conversation timelines (ptone/scion#10417,
 // visibility option A: ConversationID is intentionally empty and Channel is the
-// reserved hub-only reservedArtifactReviewChannel).
+// reserved hub-only reservedArtifactReviewChannel or reservedArtifactTransferChannel).
 func (s *Server) persistArtifactNoticeMessage(
 	ctx context.Context,
 	agent *store.Agent,
@@ -521,6 +531,10 @@ func (s *Server) persistArtifactNoticeMessage(
 ) (*store.Message, error) {
 	createdAt := time.Now().UTC()
 	recipProjID := agent.ProjectID
+	channel := structuredMsg.Channel
+	if channel != reservedArtifactTransferChannel {
+		channel = reservedArtifactReviewChannel
+	}
 	storeMsg := &store.Message{
 		ID:                 api.NewUUID(),
 		ProjectID:          agent.ProjectID,
@@ -532,7 +546,7 @@ func (s *Server) persistArtifactNoticeMessage(
 		Msg:                text,
 		Type:               messages.TypeSystem,
 		AgentID:            agent.ID,
-		Channel:            reservedArtifactReviewChannel,
+		Channel:            channel,
 		DispatchState:      store.MessageDispatchDispatched,
 		CreatedAt:          createdAt,
 	}
@@ -544,10 +558,18 @@ func (s *Server) persistArtifactNoticeMessage(
 }
 
 func newArtifactNoticeStructuredMessage(agent *store.Agent, text string, storeMsg *store.Message) *messages.StructuredMessage {
-	msg := messages.NewSystemMessage(artifactNoticeSender, "agent:"+agent.Slug, text, messages.SystemCategoryArtifactReview)
+	return newArtifactNoticeStructuredMessageWithChannel(agent, text, reservedArtifactReviewChannel, storeMsg)
+}
+
+func newArtifactTransferNoticeStructuredMessage(agent *store.Agent, text string, storeMsg *store.Message) *messages.StructuredMessage {
+	return newArtifactNoticeStructuredMessageWithChannel(agent, text, reservedArtifactTransferChannel, storeMsg)
+}
+
+func newArtifactNoticeStructuredMessageWithChannel(agent *store.Agent, text, channel string, storeMsg *store.Message) *messages.StructuredMessage {
+	msg := messages.NewSystemMessage(artifactNoticeSender, "agent:"+agent.Slug, text, artifactNoticeSystemCategory(channel))
 	msg.SenderID = artifactNoticeSenderID
 	msg.RecipientID = agent.ID
-	msg.Channel = reservedArtifactReviewChannel
+	msg.Channel = channel
 	if storeMsg != nil {
 		msg.StoredMessageID = storeMsg.ID
 	}

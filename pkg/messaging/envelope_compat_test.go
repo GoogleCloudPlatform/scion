@@ -97,6 +97,13 @@ func TestMapLegacyType_AllOldTypes(t *testing.T) {
 			wantEventType:  ptrEventType(EventArtifactReview),
 		},
 		{
+			name:           "system (artifact-ownership-transferred) → event/artifact.ownership-transferred",
+			oldType:        messages.TypeSystem,
+			systemCategory: messages.SystemCategoryArtifactOwnershipTransferred,
+			wantKind:       KindEvent,
+			wantEventType:  ptrEventType(EventArtifactOwnershipTransferred),
+		},
+		{
 			name:           "system (delivery-failed) → event/delivery.failed",
 			oldType:        messages.TypeSystem,
 			systemCategory: messages.SystemCategoryDeliveryFailed,

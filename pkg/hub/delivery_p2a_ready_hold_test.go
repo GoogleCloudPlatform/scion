@@ -886,13 +886,13 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		}()
 	}
 
-	findHeldArtifactNotice := func(t *testing.T, s store.Store, agentID string) store.Message {
+	findHeldArtifactNotice := func(t *testing.T, s store.Store, agentID, wantChannel string) store.Message {
 		t.Helper()
 		var found store.Message
 		require.Eventually(t, func() bool {
 			res, err := s.ListMessages(context.Background(), store.MessageFilter{
 				RecipientID: agentID,
-				Channel:     reservedArtifactReviewChannel,
+				Channel:     wantChannel,
 			}, store.ListOptions{Limit: 10})
 			if err != nil || len(res.Items) != 1 {
 				return false
@@ -907,12 +907,12 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		assert.Equal(t, artifactNoticeSender, found.Sender)
 		assert.Equal(t, artifactNoticeSenderID, found.SenderID)
 		assert.Equal(t, messages.TypeSystem, found.Type)
-		assert.Equal(t, reservedArtifactReviewChannel, found.Channel)
+		assert.Equal(t, wantChannel, found.Channel)
 		assert.Empty(t, found.ConversationID, "Option A: internal artifact notice must not attach to a human conversation")
 		return found
 	}
 
-	triggerReadyAndAssertRedrivenOnce := func(t *testing.T, srv *Server, s store.Store, disp *wakeRecordingDispatcher, agentID, msgID string) {
+	triggerReadyAndAssertRedrivenOnce := func(t *testing.T, srv *Server, s store.Store, disp *wakeRecordingDispatcher, agentID, msgID, wantChannel, wantCategory string) {
 		t.Helper()
 		assert.Empty(t, disp.getCalls(), "must not dispatch into broker memory while initializing")
 
@@ -931,8 +931,8 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		assert.Equal(t, msgID, calls[0].StructuredMessage.StoredMessageID)
 		assert.Equal(t, artifactNoticeSender, calls[0].StructuredMessage.Sender)
 		assert.Equal(t, artifactNoticeSenderID, calls[0].StructuredMessage.SenderID)
-		assert.Equal(t, reservedArtifactReviewChannel, calls[0].StructuredMessage.Channel)
-		assert.Equal(t, messages.SystemCategoryArtifactReview, calls[0].StructuredMessage.Metadata["system_category"])
+		assert.Equal(t, wantChannel, calls[0].StructuredMessage.Channel)
+		assert.Equal(t, wantCategory, calls[0].StructuredMessage.Metadata["system_category"])
 
 		after, err := s.GetMessage(context.Background(), msgID)
 		require.NoError(t, err)
@@ -959,8 +959,8 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		})
 		require.NotNil(t, info)
 		assert.Equal(t, artifacts.ReviewDeliveryWaking, info.Status, "held explicit-wake review must report Waking")
-		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
-		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID, reservedArtifactReviewChannel)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID, reservedArtifactReviewChannel, messages.SystemCategoryArtifactReview)
 	})
 
 	t.Run("deferred_wake_review_notice_goroutine", func(t *testing.T) {
@@ -999,8 +999,8 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		require.NotNil(t, info)
 		assert.Equal(t, artifacts.ReviewDeliveryWaking, info.Status)
 
-		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
-		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID, reservedArtifactReviewChannel)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID, reservedArtifactReviewChannel, messages.SystemCategoryArtifactReview)
 	})
 
 	t.Run("auto_wake_review_notice", func(t *testing.T) {
@@ -1023,8 +1023,8 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		}))
 		require.True(t, ok)
 
-		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
-		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID, reservedArtifactReviewChannel)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID, reservedArtifactReviewChannel, messages.SystemCategoryArtifactReview)
 	})
 
 	t.Run("auto_wake_dismiss_notice", func(t *testing.T) {
@@ -1041,8 +1041,8 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		ok := srv.queueAutoWake(agent, srv.artifactReviewDismissAutoWakeItem("art-4", agent.ID, "review dismissed"))
 		require.True(t, ok)
 
-		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
-		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID, reservedArtifactReviewChannel)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID, reservedArtifactReviewChannel, messages.SystemCategoryArtifactReview)
 	})
 
 	t.Run("auto_wake_transfer_notice", func(t *testing.T) {
@@ -1059,8 +1059,8 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		ok := srv.queueAutoWake(agent, srv.artifactTransferAutoWakeItem("art-5", agent.ID, "ownership transferred"))
 		require.True(t, ok)
 
-		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
-		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID, reservedArtifactTransferChannel)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID, reservedArtifactTransferChannel, messages.SystemCategoryArtifactOwnershipTransferred)
 	})
 
 	t.Run("redrive_withholds_when_agent_held_while_awaiting_ready", func(t *testing.T) {
@@ -1078,7 +1078,7 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 		ok := srv.queueAutoWake(agent, srv.artifactTransferAutoWakeItem("art-6", agent.ID, "ownership transferred"))
 		require.True(t, ok)
 
-		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID, reservedArtifactTransferChannel)
 		assert.Empty(t, disp.getCalls())
 
 		// Place the agent on hold while the notice is awaiting readiness.
@@ -1100,6 +1100,8 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 	t.Run("reserved_artifact_review_channel_rejected_on_ingress", func(t *testing.T) {
 		assert.True(t, isReservedSystemChannel(reservedArtifactReviewChannel))
 		assert.True(t, isReservedSystemChannel("ARTIFACT-REVIEW"))
+		assert.True(t, isReservedSystemChannel(reservedArtifactTransferChannel))
+		assert.True(t, isReservedSystemChannel("ARTIFACT-OWNERSHIP-TRANSFERRED"))
 	})
 }
 

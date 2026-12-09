@@ -158,6 +158,9 @@ const (
 	// SystemCategoryArtifactReview marks the notice sent to an artifact's
 	// owner when a review version of the artifact was published.
 	SystemCategoryArtifactReview = "artifact-review"
+	// SystemCategoryArtifactOwnershipTransferred marks the notice sent to an
+	// artifact's new and former owner agents when its ownership is transferred.
+	SystemCategoryArtifactOwnershipTransferred = "artifact-ownership-transferred"
 	// SystemCategoryTrigger marks a system event delivered by an event trigger.
 	SystemCategoryTrigger = "trigger"
 )
