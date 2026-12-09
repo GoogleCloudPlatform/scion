@@ -63,7 +63,7 @@ import {
   type McpAuthReturnContext,
   type McpAuthUnsupportedReason,
 } from '../../client/mcp-auth.js';
-import { navigateTo, stripBasePath } from '../../client/navigation.js';
+import { navigateTo, openInNewTab, stripBasePath } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { stateManager } from '../../client/state.js';
 import type { Agent, AgentMCPServerConfig } from '../../shared/types.js';
@@ -759,7 +759,7 @@ export class ScionPageAgentMcpAuth extends LitElement {
       }
       // Per the HTML spec, `window.open(..., 'noopener,noreferrer')` always returns
       // `null` even when the tab opens, so do not infer popup blocking from its return value.
-      window.open(link.url, '_blank', 'noopener,noreferrer');
+      openInNewTab(link.url, 'noopener,noreferrer');
       this.authorizationOpened = true;
       // Continue polling so completion of native login transitions to `authorized`.
       if (this.attempt && isActivePollingState(this.attempt.state)) {
