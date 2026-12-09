@@ -1311,7 +1311,7 @@ typing any value into it saves that value.
 ### Image tag (experimental)
 
 A set `image_tag` is behind the `hub.image_tag_setting` [experiment](/scion/reference/experiments/)
-(off by default). The bundled agent images are tagged `latest`. When `image_tag` is unset, a
+(on by default). The bundled agent images are tagged `latest`. When `image_tag` is unset, a
 release build of the Hub (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N` or `nightly-YYYYMMDD`) uses its own version as
 the tag instead (the `hub.image_tag_version_default` experiment, on by default), so a Homebrew or
 release install runs the images published for its release. `image_tag` selects another tag (see

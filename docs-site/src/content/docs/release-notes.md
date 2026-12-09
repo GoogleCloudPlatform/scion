@@ -17,6 +17,14 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Experiments promoted to default-ON (batch 1/5)
+
+Twenty low-risk experiments are now enabled by default. Administrators can still turn any of them off in **Admin → Experiments** (or via `PUT /api/v1/admin/experiments`). No database schema migration or `DowngradeFloor` bump is required.
+
+- **Permission-surface change — `federation.project_visitors`:** Federated project visitor access is now enabled by default on hubs with federation configured; operators who want to keep visitor access disabled should explicitly turn `federation.project_visitors` off in **Admin → Experiments**.
+- **Web & collaboration:** structured decisions (`web.decisions`), inbox dashboard (`web.inbox_dashboard`), terminal key bar (`web.terminal_key_bar`), artifact review drafts (`hub.artifacts_review_drafts`), open-review merge check (`hub.artifacts_open_review_check`), attachment artifacts (`hub.attachment_artifacts`; no behaviour change where the artifact service isn't ready), code-span `@mentions` (`hub.code_span_mentions`), effective permissions viewer (`hub.effective_permissions`), view-as-member preview (`hub.view_as_member`), and held-agent config editing (`hub.agent_edit_held`).
+- **Hub & agent operations:** agent delegation (`hub.agent_delegation`), move bundles (`hub.agent_move_bundle`), artifact transfer (`hub.artifacts_transfer`), image tag settings (`hub.image_tag_setting`), port view (`hub.port_view`), project self-leave (`hub.project_self_leave`), reincarnate harness switching (`hub.reincarnate_harness_switch`), template config validation (`hub.template_config_validation`), and template drift warnings (`hub.template_drift_warning`).
+
 ## Opt-in `project:secret_read` UAT selector for creating and reincarnating `full` agents
 
 Supersedes the earlier note stating that no user access token grants `project:secret:read` for runtime secret reads or the `full` agent role:

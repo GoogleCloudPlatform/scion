@@ -154,7 +154,7 @@ scion artifact publish plan.md --review scion://artifact/<id> --note "Two questi
 
 ### Review drafts (web UI, experimental)
 
-When the `hub.artifacts_review_drafts` experiment is on (alpha, off by default;
+When the `hub.artifacts_review_drafts` experiment is on (alpha, on by default;
 requires `hub.artifacts`), human reviewers in the web UI can save in-progress
 reviews as private Hub drafts (**Save Draft** / **Submit Review**, ~30-second
 autosave, private `Draft` badge and **Resume draft**, and a move-to-current

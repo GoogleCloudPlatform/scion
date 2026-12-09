@@ -230,7 +230,7 @@ In a hosted setup with several Runtime Brokers, `scion reincarnate <agent> --bro
 
 ##### Switching harness-config
 
-With the **server-layer, alpha, default-off** [`hub.reincarnate_harness_switch`
+With the **server-layer, alpha, default-on** [`hub.reincarnate_harness_switch`
 experiment](/scion/reference/experiments/) enabled, use `--harness <harness-config>`
 to select a named harness-config from the Hub's catalog: on a hosted Hub the global
 catalog first, then the project's; on a workstation Hub the project's first, then the
