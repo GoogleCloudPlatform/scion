@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""OpenCode container-side provisioner.
+"""OpenCode 2.x container-side provisioner.
 
 Runs inside the agent container during the pre-start lifecycle hook, invoked
 by `sciontool harness provision --manifest ...`. The host-side
@@ -24,24 +24,23 @@ ContainerScriptHarness has already:
     etc. — but `sciontool harness provision` strips them from THIS script's env
     for containment, so we read the *names* of available creds from
     inputs/auth-candidates.json instead of os.environ).
-  * Mounted any auth file (e.g. ~/.local/share/opencode/auth.json) at the
-    declared container_path.
+  * Staged any OPENCODE_AUTH file secret (reported in inputs/auth-candidates.json).
 
-This script's job is therefore minimal:
+This script's job is therefore:
 
   1. Determine which auth method OpenCode will use, honoring an explicit
-     selection if present and otherwise applying the same precedence as the
-     compiled OpenCode harness:
+     selection if present and otherwise applying the precedence:
          AnthropicAPIKey > OpenAIAPIKey > OpenCodeAuthFile > VertexAI.
   2. Fail (exit 1) with an actionable message if no method is available.
-  3. Write outputs/resolved-auth.json describing the choice (for diagnostics
-     and resume-time consistency).
-  4. Write outputs/env.json — always carries SCION_USAGE_SOURCE=hooks (the
-     D10 opt-in for hook-sourced usage; see dialect.yaml); for vertex-ai it
-     additionally carries resolved Vertex AI project/location values (omitting
-     any key with no resolved value). For api-key/auth-file, that usage-source
-     entry is the only one (the harness child otherwise inherits the projected
-     env as-is).
+  3. For auth-file, import OPENCODE_AUTH into OpenCode 2.x's SQLite credential
+     store via `opencode auth import --standalone` and securely remove the
+     temporary staged file.
+  4. Write outputs/resolved-auth.json and outputs/env.json (carrying
+     SCION_USAGE_SOURCE=hooks, resolved Vertex AI project/location env vars
+     when using vertex-ai, and OPENCODE_MODELS_PATH when the models catalog
+     prefetch succeeds).
+  5. Write OpenCode 2.x native config in ~/.config/opencode/opencode.json and
+     seed ~/.config/opencode/cli.json if absent.
 
 The script is intentionally stdlib-only so it works on any container image
 that ships python3 (declared in config.yaml's required_image_tools).
@@ -51,7 +50,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import tempfile
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -62,21 +63,22 @@ assert sh.INTERFACE_VERSION >= 2, (
     f"got {sh.INTERFACE_VERSION}. Update the staged scion_harness.py."
 )
 
+OPENCODE_DATA_DIR = "~/.local/share/opencode"
 OPENCODE_AUTH_FILE = "~/.local/share/opencode/auth.json"
-# opencode 1.x loads config.json, opencode.json and opencode.jsonc from
-# ~/.config/opencode (sst/opencode packages/opencode/src/config/config.ts).
-# The legacy Go-opencode ".opencode.json" is not read (ptone/scion#2679).
 OPENCODE_CONFIG_FILE = "~/.config/opencode/opencode.json"
 OPENCODE_CONFIG_SCHEMA = "https://opencode.ai/config.json"
-OPENCODE_TUI_CONFIG_FILE = "~/.config/opencode/tui.json"
-OPENCODE_TUI_CONFIG_JSONC_FILE = "~/.config/opencode/tui.jsonc"
-OPENCODE_TUI_SCHEMA = "https://opencode.ai/tui.json"
-DEFAULT_THEME = "matrix"
-LEGACY_CONFIG_FILE = "~/.config/opencode/.opencode.json"
+OPENCODE_CLI_CONFIG_FILE = "~/.config/opencode/cli.json"
+OPENCODE_CLI_SCHEMA = "https://opencode.ai/v2/cli.json"
+DEFAULT_THEME = {"name": "matrix", "mode": "system"}
 
 # Model IDs use opencode's provider/model form (models.dev catalog).
 VERTEX_DEFAULT_MODEL = "google-vertex/gemini-2.5-pro"
 VERTEX_DEFAULT_SMALL_MODEL = "google-vertex/gemini-2.5-flash"
+
+# Providers retired in OpenCode 2.0 and consolidated into replacements.
+_RETIRED_PROVIDER_MAP = {
+    "google-vertex-anthropic": "google-vertex",
+}
 
 VALID_AUTH_TYPES = ("api-key", "auth-file", "vertex-ai")
 
@@ -97,9 +99,13 @@ AUTH = sh.AuthSpec(
 # Vertex AI helpers (native — multi-group env check doesn't fit AuthSpec)
 # ---------------------------------------------------------------------------
 
-_VERTEX_PROJECT_VARS = ("GOOGLE_CLOUD_PROJECT", "VERTEXAI_PROJECT")
-# Shared precedence LOCATION > REGION (ptone/scion#4719), then VERTEX_LOCATION.
-_VERTEX_LOCATION_VARS = sh.vertex_location_keys(include_ml_region=False, fallback=("VERTEX_LOCATION",))
+_VERTEX_PROJECT_VARS = ("GOOGLE_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT")
+# Precedence: GOOGLE_VERTEX_LOCATION > GOOGLE_CLOUD_LOCATION > GOOGLE_CLOUD_REGION > VERTEX_LOCATION.
+_VERTEX_LOCATION_VARS = sh.vertex_location_keys(
+    preferred=("GOOGLE_VERTEX_LOCATION",),
+    include_ml_region=False,
+    fallback=("VERTEX_LOCATION",),
+)
 # Vertex AI discovery names: project and location, never credentials.
 _VERTEX_DISCOVERY_KEYS = frozenset((*_VERTEX_PROJECT_VARS, *_VERTEX_LOCATION_VARS))
 
@@ -135,8 +141,8 @@ def _select_vertex_explicit(ctx: sh.ProvisionContext) -> sh.ResolvedAuth:
     if not has_project or not has_location:
         raise sh.ProvisionError(
             "opencode: auth type 'vertex-ai' selected but missing "
-            "GOOGLE_CLOUD_PROJECT/VERTEXAI_PROJECT and/or "
-            "GOOGLE_CLOUD_REGION/GOOGLE_CLOUD_LOCATION/VERTEX_LOCATION"
+            "GOOGLE_VERTEX_PROJECT/GOOGLE_CLOUD_PROJECT and/or "
+            "GOOGLE_VERTEX_LOCATION/GOOGLE_CLOUD_LOCATION/GOOGLE_CLOUD_REGION/VERTEX_LOCATION"
         )
     if gcp_meta_mode == "block":
         raise sh.ProvisionError(
@@ -148,6 +154,10 @@ def _select_vertex_explicit(ctx: sh.ProvisionContext) -> sh.ResolvedAuth:
 
 def _vertex_env_overlay(ctx: sh.ProvisionContext) -> dict[str, str]:
     """Build vertex env.json with resolved Vertex AI discovery values.
+
+    OpenCode 2.x's google-vertex provider reads GOOGLE_VERTEX_PROJECT /
+    GOOGLE_CLOUD_PROJECT and GOOGLE_VERTEX_LOCATION / GOOGLE_CLOUD_LOCATION /
+    VERTEX_LOCATION (it does not read VERTEXAI_* or GOOGLE_CLOUD_REGION).
 
     The overlay is applied literally by sciontool, so a key with no value from
     either a staged secret or the process environment is left out instead of
@@ -166,14 +176,14 @@ def _vertex_env_overlay(ctx: sh.ProvisionContext) -> dict[str, str]:
     if project_key:
         project = _read_vertex(ctx, project_key)
         if project:
-            env["VERTEXAI_PROJECT"] = project
+            env["GOOGLE_VERTEX_PROJECT"] = project
             env["GOOGLE_CLOUD_PROJECT"] = project
     if location_key:
         location = _read_vertex(ctx, location_key)
         if location:
+            env["GOOGLE_VERTEX_LOCATION"] = location
+            env["GOOGLE_CLOUD_LOCATION"] = location
             env["VERTEX_LOCATION"] = location
-            env["GOOGLE_CLOUD_REGION"] = location
-            env["VERTEXAI_LOCATION"] = location
     return env
 
 
@@ -183,10 +193,10 @@ def _vertex_env_overlay(ctx: sh.ProvisionContext) -> dict[str, str]:
 
 
 def _translate_mcp_server(name: str, spec: dict[str, Any]) -> dict[str, Any] | None:
-    """Translate a universal MCPServerConfig into OpenCode's native shape.
+    """Translate a universal MCPServerConfig into OpenCode 2.x's native shape.
 
     OpenCode uses a different schema from Claude/Gemini:
-      - parent key is "mcp" (opencode.json)
+      - parent key is "mcp.servers" (opencode.json)
       - "type": "local" | "remote" instead of stdio/sse/streamable-http
       - local entries take a single "command" array (no separate args)
       - local env var key is "environment" (not "env")
@@ -228,21 +238,95 @@ def _translate_mcp_server(name: str, spec: dict[str, Any]) -> dict[str, Any] | N
     return None
 
 
-def _write_opencode_auth_file(ctx: sh.ProvisionContext) -> None:
-    """Write ~/.local/share/opencode/auth.json from a staged OPENCODE_AUTH file secret."""
-    if "OPENCODE_AUTH" not in ctx.file_secret_files:
-        return
-    content = ctx.read_file_secret("OPENCODE_AUTH")
+def _import_opencode_auth(ctx: sh.ProvisionContext) -> bool:
+    """Import OPENCODE_AUTH into OpenCode 2.x's credential store via CLI.
+
+    OpenCode 2.x stores credentials in SQLite (~/.local/share/opencode/opencode.db)
+    rather than reading auth.json on every startup. This writes the validated
+    JSON export array to a private 0600 temporary file, invokes
+    `opencode auth import --standalone <file>`, and unlinks the temporary file
+    in a finally block (along with any lingering auth.json after a successful
+    import). Returns True if credentials were imported.
+    """
+    auth_file = sh.expand_path(OPENCODE_AUTH_FILE)
+    if "OPENCODE_AUTH" in ctx.file_secret_files:
+        content = ctx.read_file_secret("OPENCODE_AUTH")
+    elif os.path.isfile(auth_file):
+        try:
+            with open(auth_file, "r", encoding="utf-8") as f:
+                content = f.read()
+        except OSError as exc:
+            raise sh.ProvisionError(f"failed to read {auth_file}: {exc}") from exc
+    else:
+        return False
+
     if not content.strip():
         raise sh.ProvisionError("OPENCODE_AUTH secret is empty")
     try:
-        json.loads(content)
+        parsed = json.loads(content)
     except json.JSONDecodeError as exc:
         raise sh.ProvisionError(
-            f"OPENCODE_AUTH secret is not valid JSON: {exc}"
-        ) from exc
-    target = sh.expand_path(OPENCODE_AUTH_FILE)
-    sh.atomic_write_text(target, content, mode=0o600)
+            f"OPENCODE_AUTH secret is not valid JSON (line {exc.lineno}, col {exc.colno})"
+        ) from None
+
+    if not isinstance(parsed, list):
+        raise sh.ProvisionError(
+            "OPENCODE_AUTH secret must be a JSON array exported by OpenCode 2.x "
+            "('opencode auth export --standalone'); re-capture credentials with OpenCode 2.x"
+        )
+
+    data_dir = sh.expand_path(OPENCODE_DATA_DIR)
+    os.makedirs(data_dir, mode=0o700, exist_ok=True)
+
+    fd, tmp_path = tempfile.mkstemp(prefix="opencode-auth-", suffix=".json", dir=data_dir)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+
+        env = os.environ.copy()
+        env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
+        try:
+            result = subprocess.run(
+                ["opencode", "auth", "import", "--standalone", tmp_path],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=env,
+            )
+        except FileNotFoundError:
+            raise sh.ProvisionError("opencode binary not found in PATH for auth import") from None
+        except subprocess.TimeoutExpired:
+            raise sh.ProvisionError("opencode auth import timed out after 30s") from None
+
+        if result.returncode != 0:
+            err_line = (result.stderr or "").strip().splitlines()
+            detail = f": {err_line[-1]}" if err_line else ""
+            raise sh.ProvisionError(
+                f"opencode auth import failed (exit {result.returncode}){detail}"
+            )
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+
+    # Remove any lingering plaintext auth.json after successful import into SQLite
+    # (ignore EROFS/EBUSY if it is a read-only bind mount).
+    if os.path.isfile(auth_file) and not os.path.islink(auth_file):
+        try:
+            os.unlink(auth_file)
+        except OSError:
+            pass
+
+    return True
 
 
 def _load_config() -> dict[str, Any] | None:
@@ -263,19 +347,24 @@ def _load_config() -> dict[str, Any] | None:
 
 def _save_config(config_data: dict[str, Any]) -> None:
     config_data.setdefault("$schema", OPENCODE_CONFIG_SCHEMA)
+    config_data.setdefault("update", "disable")
     sh.atomic_write_json(sh.expand_path(OPENCODE_CONFIG_FILE), config_data)
 
 
 def _write_mcp_config(servers: dict[str, Any]) -> None:
-    """Merge translated MCP servers into the config's top-level "mcp" map."""
+    """Merge translated MCP servers into the config's "mcp.servers" map."""
     config_data = _load_config()
     if config_data is None:
         raise OSError(f"{sh.expand_path(OPENCODE_CONFIG_FILE)} is left unchanged")
     mcp_block = config_data.get("mcp")
     if not isinstance(mcp_block, dict):
         mcp_block = {}
+    servers_block = mcp_block.get("servers")
+    if not isinstance(servers_block, dict):
+        servers_block = {}
     for name, native in servers.items():
-        mcp_block[name] = native
+        servers_block[name] = native
+    mcp_block["servers"] = servers_block
     config_data["mcp"] = mcp_block
     _save_config(config_data)
 
@@ -283,81 +372,102 @@ def _write_mcp_config(servers: dict[str, Any]) -> None:
 def _write_vertex_provider_config() -> None:
     """Point opencode at Gemini on Vertex AI.
 
-    opencode's google-vertex provider autoloads from GOOGLE_CLOUD_PROJECT /
-    VERTEX_LOCATION (set by _vertex_env_overlay), so only default models are
-    needed here. Neither default replaces a model already in the file; an
-    explicit SCION_MODEL still wins (_write_model_config). github-copilot is
-    disabled so a stray GITHUB_TOKEN cannot make opencode pick Copilot over
-    Vertex, in case the launch wrapper does not strip it.
+    OpenCode 2.x's google-vertex provider autoloads from
+    GOOGLE_VERTEX_PROJECT / GOOGLE_CLOUD_PROJECT and
+    GOOGLE_VERTEX_LOCATION / GOOGLE_CLOUD_LOCATION / VERTEX_LOCATION
+    (set by _vertex_env_overlay), so only default models are needed here.
+    Neither default replaces a model already in the file; an explicit
+    SCION_MODEL still wins (_write_model_config).
     """
     config_data = _load_config()
     if config_data is None:
         return
     config_data.setdefault("model", VERTEX_DEFAULT_MODEL)
-    config_data.setdefault("small_model", VERTEX_DEFAULT_SMALL_MODEL)
-    disabled = config_data.get("disabled_providers")
-    if not isinstance(disabled, list):
-        disabled = []
-    if "github-copilot" not in disabled:
-        disabled.append("github-copilot")
-    config_data["disabled_providers"] = disabled
+    agents = config_data.get("agents")
+    if not isinstance(agents, dict):
+        agents = {}
+    title_agent = agents.get("title")
+    if not isinstance(title_agent, dict):
+        title_agent = {}
+    title_agent.setdefault("model", VERTEX_DEFAULT_SMALL_MODEL)
+    agents["title"] = title_agent
+    config_data["agents"] = agents
     _save_config(config_data)
 
 
-def _write_model_config(ctx: sh.ProvisionContext, model: str, method: str) -> bool:
-    """Write the resolved model into the config; return True if written.
+def _normalize_retired_provider(ctx: sh.ProvisionContext, model: str) -> str:
+    """Rewrite retired 1.x provider IDs (e.g. google-vertex-anthropic) to 2.x equivalents."""
+    provider, sep, model_id = model.partition("/")
+    if sep and provider in _RETIRED_PROVIDER_MAP and model_id:
+        replacement = _RETIRED_PROVIDER_MAP[provider]
+        rewritten = f"{replacement}/{model_id}"
+        ctx.warn(
+            f"provider {provider!r} was retired in opencode 2.0; "
+            f"rewriting model {model!r} to {rewritten!r}"
+        )
+        return rewritten
+    return model
 
-    A "model" already in the file is kept. Without vertex-ai, values equal
-    to the Vertex defaults (an earlier provision's) are removed.
+
+def _write_model_config(ctx: sh.ProvisionContext, model: str, method: str) -> str:
+    """Write the resolved model into the config; return the written model or "".
+
+    A "model" already in the file is kept (with retired 1.x provider prefixes
+    rewritten to their 2.x replacements). Without vertex-ai, values equal to
+    the Vertex defaults (an earlier provision's) are removed.
     """
     config_data = _load_config()
     if config_data is None:
-        return False
-    provider, _, model_id = model.partition("/")
-    written = bool(provider and model_id)
-    if written:
-        config_data["model"] = model
-    elif model:
-        ctx.warn(f"model {model!r} is not in provider/model form; model not changed")
+        return ""
+    written_model = ""
+    if model:
+        model = _normalize_retired_provider(ctx, model)
+        provider, _, model_id = model.partition("/")
+        if provider and model_id:
+            config_data["model"] = model
+            written_model = model
+        else:
+            ctx.warn(f"model {model!r} is not in provider/model form; model not changed")
+
+    if not written_model and isinstance(config_data.get("model"), str):
+        config_data["model"] = _normalize_retired_provider(ctx, config_data["model"])
+
+    agents = config_data.get("agents")
+    if isinstance(agents, dict):
+        title_agent = agents.get("title")
+        if isinstance(title_agent, dict) and isinstance(title_agent.get("model"), str):
+            title_agent["model"] = _normalize_retired_provider(ctx, title_agent["model"])
+
     if method != "vertex-ai":
-        if not written and config_data.get("model") == VERTEX_DEFAULT_MODEL:
+        if not written_model and config_data.get("model") == VERTEX_DEFAULT_MODEL:
             del config_data["model"]
-        if config_data.get("small_model") == VERTEX_DEFAULT_SMALL_MODEL:
-            del config_data["small_model"]
-        if config_data.get("disabled_providers") == ["github-copilot"]:
-            del config_data["disabled_providers"]
+        agents = config_data.get("agents")
+        if isinstance(agents, dict):
+            title_agent = agents.get("title")
+            if isinstance(title_agent, dict) and title_agent.get("model") == VERTEX_DEFAULT_SMALL_MODEL:
+                del title_agent["model"]
+                if not title_agent:
+                    del agents["title"]
+                if not agents:
+                    del config_data["agents"]
     _save_config(config_data)
-    return written
+    return written_model
 
 
-def _write_tui_config() -> None:
-    """Seed ~/.config/opencode/tui.json with the default theme if absent.
+def _write_cli_config() -> None:
+    """Seed ~/.config/opencode/cli.json with the default theme if absent.
 
-    opencode 1.x reads TUI settings such as "theme" from tui.json / tui.jsonc
-    rather than opencode.json (ptone/scion#2706). Existing user files (including
-    JSONC, symlinks, or custom settings) are left untouched.
+    OpenCode 2.x reads terminal client settings such as "theme" from a single
+    global ~/.config/opencode/cli.json (replacing 1.x tui.json / tui.jsonc).
+    Existing user files (including symlinks or custom settings) are left
+    untouched.
     """
-    tui_path = sh.expand_path(OPENCODE_TUI_CONFIG_FILE)
-    tui_jsonc_path = sh.expand_path(OPENCODE_TUI_CONFIG_JSONC_FILE)
-    if os.path.lexists(tui_path) or os.path.lexists(tui_jsonc_path):
+    cli_path = sh.expand_path(OPENCODE_CLI_CONFIG_FILE)
+    if os.path.lexists(cli_path):
         return
-    sh.atomic_write_json(tui_path, {"$schema": OPENCODE_TUI_SCHEMA, "theme": DEFAULT_THEME})
-
-
-def _remove_legacy_seed(ctx: sh.ProvisionContext) -> None:
-    """Remove the unread legacy .opencode.json if it holds only the old seed."""
-    path = sh.expand_path(LEGACY_CONFIG_FILE)
-    if not os.path.isfile(path):
-        return
-    try:
-        if sh.load_json(path) == {"$schema": OPENCODE_CONFIG_SCHEMA, "theme": "matrix"}:
-            os.remove(path)
-            return
-    except (OSError, ValueError):
-        pass
-    ctx.info(
-        f"{path} is not read by opencode 1.x; "
-        "move any settings you added to opencode.json"
+    sh.atomic_write_json(
+        cli_path,
+        {"$schema": OPENCODE_CLI_SCHEMA, "theme": dict(DEFAULT_THEME)},
     )
 
 
@@ -386,20 +496,12 @@ def provision(ctx: sh.ProvisionContext) -> None:
                 raise
 
     extra: dict[str, Any] = {}
-    # OpenCode has no native OTel usage signal (config.yaml's
-    # capabilities.telemetry.native_emitter is "no"), so its model calls and
-    # tokens are published from hooks instead, via scion-bridge.js's
-    # step-finish-derived model-end events. Per design D10 (the vetting
-    # gate), a harness publishes hook-sourced usage only once its mapping is
-    # captured and tested against a real CLI version -- see dialect.yaml and
-    # the fixtures under pkg/sciontool/hooks/dialects/testdata/opencode/.
-    # This is narrow to usage only (D4): tool, session and turn hook
-    # telemetry are unaffected by this variable either way.
+    # Usage telemetry comes from hooks (see dialect.yaml and usage.yaml).
     env: dict[str, str] = {"SCION_USAGE_SOURCE": "hooks"}
 
     if resolved.method == "auth-file":
-        _write_opencode_auth_file(ctx)
-        extra["auth_file_written"] = True
+        if _import_opencode_auth(ctx):
+            extra["auth_imported"] = True
 
     if _load_config() is None:
         ctx.warn(
@@ -408,23 +510,24 @@ def provision(ctx: sh.ProvisionContext) -> None:
         )
 
     if resolved.method == "vertex-ai":
-        extra["vertex_project_env"] = "VERTEXAI_PROJECT"
-        extra["vertex_location_env"] = "VERTEXAI_LOCATION"
+        extra["vertex_project_env"] = "GOOGLE_VERTEX_PROJECT"
+        extra["vertex_location_env"] = "GOOGLE_VERTEX_LOCATION"
         env.update(_vertex_env_overlay(ctx))
         _write_vertex_provider_config()
+
+    models_path = _prefetch_models_catalog(ctx)
+    if isinstance(models_path, str) and models_path:
+        env["OPENCODE_MODELS_PATH"] = models_path
 
     ctx.write_outputs(resolved, env=env, extra=extra)
 
     sh.apply_mcp_translated(ctx, _translate_mcp_server, _write_mcp_config)
 
     resolved_model = sh.resolve_model(ctx)
-    model_written = _write_model_config(ctx, resolved_model, resolved.method)
-    _write_tui_config()
-    _remove_legacy_seed(ctx)
+    written_model = _write_model_config(ctx, resolved_model, resolved.method)
+    _write_cli_config()
 
-    _prefetch_models_catalog(ctx)
-
-    ctx.info(f"method={resolved.method}" + (f" model={resolved_model}" if model_written else ""))
+    ctx.info(f"method={resolved.method}" + (f" model={written_model}" if written_model else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -432,12 +535,13 @@ def provision(ctx: sh.ProvisionContext) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _prefetch_models_catalog(ctx: sh.ProvisionContext) -> None:
+def _prefetch_models_catalog(ctx: sh.ProvisionContext) -> str | None:
     """Pre-fetch latest models.dev catalog so opencode has fresh model data.
 
-    opencode bakes a models.dev snapshot at build time; when new models are
-    released after the image is built, its validation rejects them.  Writing a
-    fresh catalog to the cache location before opencode starts avoids this.
+    OpenCode 2.x caches its models catalog in SQLite and ignores
+    ~/.cache/opencode/models.json unless OPENCODE_MODELS_PATH points to it.
+    Returns the written cache path on success so provision() can export
+    OPENCODE_MODELS_PATH, or None if skipped/failed.
 
     This is best-effort — a fetch failure is logged but never fails provision.
     """
@@ -450,7 +554,7 @@ def _prefetch_models_catalog(ctx: sh.ProvisionContext) -> None:
     try:
         req = urllib.request.Request(
             "https://models.opencode.ai/api.json",
-            headers={"User-Agent": "scion-opencode-provision/1.0"},
+            headers={"User-Agent": "scion-opencode-provision/2.0"},
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = resp.read(10 * 1024 * 1024)  # 10MB cap
@@ -460,16 +564,19 @@ def _prefetch_models_catalog(ctx: sh.ProvisionContext) -> None:
                 json.loads(data)
             except ValueError:
                 ctx.info("models catalog response is not valid JSON, skipping")
-                return
+                return None
             tmp_path = cache_path + ".tmp"
             with open(tmp_path, "wb") as f:
                 f.write(data)
             os.replace(tmp_path, cache_path)
             ctx.info(f"pre-fetched models catalog ({len(data)} bytes)")
+            return cache_path
         else:
             ctx.info("models catalog response too small, skipping")
+            return None
     except Exception as e:
         ctx.info(f"models catalog pre-fetch failed (non-fatal): {e}")
+        return None
 
 
 if __name__ == "__main__":

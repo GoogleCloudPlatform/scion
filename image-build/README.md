@@ -653,7 +653,7 @@ optional; omitting it preserves the existing unpinned default behavior.
 | `core-base` | `GOLANGCI_LINT_VERSION`, `GOLANGCI_LINT_SHA256_AMD64`, `GOLANGCI_LINT_SHA256_ARM64` | unset (upstream `install.sh` latest) | Same fail-closed pin contract as `kubectl`: requires concrete `X.Y.Z` and target-arch 64-hex SHA-256 of the release tarball, verified before extraction and installation. |
 | `core-base` | `GO_MIN_VERSION`, `GO_VERSION`, `GH_VERSION`, `HELM_VERSION`, `HELM_SHA256_AMD64`, `HELM_SHA256_ARM64` | pinned in Dockerfile | Existing toolchain version/checksum ARGs. |
 | `scion-claude` | `CLAUDE_CLI_VERSION` | `latest` | `@anthropic-ai/claude-code` npm version passed to `npm install -g`. |
-| `scion-opencode` | `OPENCODE_VERSION` | `latest` | `opencode-ai` npm version passed to `npm install -g`. |
+| `scion-opencode` | `OPENCODE_VERSION` | `2.5.0` | `@opencode/cli` npm version passed to `npm install -g`. |
 
 Other harness Dockerfiles that install via npm or versioned installers already
 expose version ARGs (`CODEX_CLI_VERSION`, `COPILOT_CLI_VERSION`,

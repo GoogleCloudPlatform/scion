@@ -19,13 +19,12 @@ FROM ${BASE_IMAGE}
 RUN mkdir -p /home/scion/.local/share/opencode && \
   chown -R scion:scion /home/scion/.local
 
-# Install OpenCode
-# RUN curl -fsSL https://opencode.ai/install | bash
-ARG OPENCODE_VERSION=1.18.34
+# Install OpenCode 2.x
+ARG OPENCODE_VERSION=2.5.0
 RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
-    npm install -g "opencode-ai@${OPENCODE_VERSION}" \
+    npm install -g "@opencode/cli@${OPENCODE_VERSION}" \
   && npm cache clean --force
-# Ensure opencode is in PATH
-# ENV PATH="/home/scion/.opencode/bin:${PATH}"
 
-CMD ["opencode"]
+ENV OPENCODE_DISABLE_AUTOUPDATE=1
+
+CMD ["opencode", "--standalone"]

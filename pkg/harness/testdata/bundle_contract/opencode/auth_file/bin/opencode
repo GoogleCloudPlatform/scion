@@ -1,0 +1,9 @@
+#!/bin/sh
+# Fixture stub: stands in for the real `opencode` 2.x CLI so provision.py's
+# `opencode auth import --standalone <file>` path can succeed without the
+# actual binary installed. See pkg/harness/bundle_contract_test.go's bin/ staging.
+if [ "$1" = "auth" ] && [ "$2" = "import" ] && [ "$3" = "--standalone" ] && [ -f "$4" ]; then
+    exit 0
+fi
+echo "unexpected args: $*" >&2
+exit 1
