@@ -300,6 +300,16 @@ func resolveAgentHome(targetUID int, rootless bool) string {
 	return agentHome
 }
 
+// newInitStatusHandler constructs a StatusHandler pointing at agentHome's
+// agent-info.json with target ownership for root-phase writes.
+func newInitStatusHandler(agentHome string, uid, gid int) *handlers.StatusHandler {
+	statusHandler := handlers.NewStatusHandler()
+	statusHandler.StatusPath = filepath.Join(agentHome, "agent-info.json")
+	statusHandler.OwnerUID = uid
+	statusHandler.OwnerGID = gid
+	return statusHandler
+}
+
 // reportInitFailure reports a RunInit failure the same way the git-clone
 // failure path does: local agent-info state to PhaseError with a
 // message, plus a best-effort direct Hub report. For runtimes whose broker
@@ -321,14 +331,6 @@ func resolveAgentHome(targetUID int, rootless bool) string {
 // agentHome directly, so it's testable with a plain temp directory,
 // independent of setupHostUser's real-environment-dependent agentHome
 // resolution.
-func newInitStatusHandler(agentHome string, uid, gid int) *handlers.StatusHandler {
-	statusHandler := handlers.NewStatusHandler()
-	statusHandler.StatusPath = filepath.Join(agentHome, "agent-info.json")
-	statusHandler.OwnerUID = uid
-	statusHandler.OwnerGID = gid
-	return statusHandler
-}
-
 func reportInitFailure(agentHome string, cause error) {
 	reportInitFailureWithExitCodeAndOwner(agentHome, 0, 0, cause, nil)
 }

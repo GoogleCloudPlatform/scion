@@ -195,6 +195,11 @@ func TestStatusHandler_SymlinkInParentRefusedBeforeChown(t *testing.T) {
 	err := h.UpdatePhase(state.PhaseRunning, state.ActivityIdle, "")
 	require.Error(t, err)
 	require.False(t, called, "fchown must not be called when parent path contains a symlink")
+
+	_, statErr := os.Lstat(filepath.Join(realDir, "agent-info.json"))
+	require.True(t, os.IsNotExist(statErr), "agent-info.json must not be created through a symlinked parent")
+	_, lockStatErr := os.Lstat(filepath.Join(realDir, "agent-info.json.lock"))
+	require.True(t, os.IsNotExist(lockStatErr), "agent-info.json.lock must not be created through a symlinked parent")
 }
 
 // TestStatusHandler_RealRootOwnershipAndSymlinkSafety exercises real kernel

@@ -202,6 +202,9 @@ func TestUpdate_SymlinkAndHardlinkNeverFchowned(t *testing.T) {
 		if called {
 			t.Fatalf("fchown must never be called on a hardlinked lock leaf")
 		}
+		if !strings.Contains(warn.joined(), problemNotRegular) {
+			t.Fatalf("expected warning containing %q for hardlinked lock leaf, got %q", problemNotRegular, warn.joined())
+		}
 	})
 
 	t.Run("symlink in parent dir", func(t *testing.T) {
