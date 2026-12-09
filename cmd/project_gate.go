@@ -115,6 +115,16 @@ func commandRequiresProject(cmd *cobra.Command) bool {
 	if parentName == "token" && commandInSubtree(cmd, "hub") {
 		return false
 	}
+	// 'hub projects create' creates a project on the Hub and needs no local
+	// project (ptone/scion#11518).
+	if cmdName == "create" && parentName == "projects" && commandInSubtree(cmd, "hub") {
+		return false
+	}
+	// 'hub experiments enable|disable' toggle hub-wide experiment overrides
+	// and need no local project (ptone/scion#11518).
+	if (cmdName == "enable" || cmdName == "disable") && parentName == "experiments" && commandInSubtree(cmd, "hub") {
+		return false
+	}
 	if parentName == "hub" && isTopLevel(cmd.Parent()) && hubUserLevelCommands[cmdName] {
 		return false
 	}
