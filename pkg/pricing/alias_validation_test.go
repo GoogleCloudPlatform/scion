@@ -247,7 +247,11 @@ func TestValidateConfigAndSnapshotDates(t *testing.T) {
 	if len(dates) == 0 {
 		t.Fatal("SnapshotDates() returned empty slice")
 	}
-	active := r.ActiveSnapshotDate(time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC))
+	latestDate, err := time.Parse("2006-01-02", dates[len(dates)-1])
+	if err != nil {
+		t.Fatalf("parse latest snapshot date %q: %v", dates[len(dates)-1], err)
+	}
+	active := r.ActiveSnapshotDate(latestDate.AddDate(0, 0, 1))
 	if active != dates[len(dates)-1] {
 		t.Fatalf("ActiveSnapshotDate = %q, want %q", active, dates[len(dates)-1])
 	}
