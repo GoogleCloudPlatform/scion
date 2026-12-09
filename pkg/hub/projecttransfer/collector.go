@@ -27,7 +27,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	mmsemver "github.com/Masterminds/semver/v3"
 	"golang.org/x/mod/semver"
 )
@@ -1481,25 +1483,65 @@ func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewr
 	}
 }
 
-// stripSkillURIUserinfo removes userinfo (user:pass@) from the authority
-// segment of a skill:// URI so credentials are never exported into a bundle.
+// stripSkillURIUserinfo removes authority userinfo, query, and fragment from a
+// skill:// or other URI using the shared urlredact.HostAndPath rule, while
+// preserving a trailing @<version> suffix on the final path segment of a
+// skill:// URI. Unparseable or ambiguous inputs fail closed to "".
 func stripSkillURIUserinfo(raw string) string {
-	const scheme = "skill://"
-	if !strings.HasPrefix(raw, scheme) {
-		return raw
+	if raw == "" {
+		return ""
 	}
-	rest := raw[len(scheme):]
-	slashIdx := strings.IndexByte(rest, '/')
-	authority := rest
-	suffix := ""
-	if slashIdx >= 0 {
-		authority = rest[:slashIdx]
-		suffix = rest[slashIdx:]
+	const skillScheme = "skill://"
+	if len(raw) >= len(skillScheme) && strings.EqualFold(raw[:len(skillScheme)], skillScheme) {
+		base := raw
+		verSuffix := ""
+		rest := raw[len(skillScheme):]
+		if lastSlash := strings.LastIndexByte(rest, '/'); lastSlash >= 0 {
+			lastSeg := rest[lastSlash+1:]
+			if !strings.ContainsAny(lastSeg, "?#") {
+				if atIdx := strings.IndexByte(lastSeg, '@'); atIdx > 0 && strings.LastIndexByte(lastSeg, '@') == atIdx {
+					name := lastSeg[:atIdx]
+					ver := lastSeg[atIdx+1:]
+					if api.ValidateSkillName(name) == nil && isSkillVersionSuffix(ver) {
+						cut := len(skillScheme) + lastSlash + 1 + atIdx
+						base = raw[:cut]
+						verSuffix = raw[cut:]
+					}
+				}
+			}
+		}
+		u, ok := urlredact.HostAndPath(base)
+		if !ok || (u.Host == "" && u.Path == "") {
+			return ""
+		}
+		return u.String() + verSuffix
 	}
-	if atIdx := strings.LastIndexByte(authority, '@'); atIdx >= 0 {
-		return scheme + authority[atIdx+1:] + suffix
+	if strings.Contains(raw, "://") {
+		u, ok := urlredact.HostAndPath(raw)
+		if !ok || u.Host == "" {
+			return ""
+		}
+		return u.String()
 	}
-	return raw
+	u, ok := urlredact.HostAndPath(raw)
+	if !ok {
+		return ""
+	}
+	return u.String()
+}
+
+// isSkillVersionSuffix reports whether v is "latest", a canonical content hash
+// ("sha256:<64-hex>"), or a valid semver version/constraint suffix (e.g.
+// "1.0.0", "^1.0", "~1.2", "v1.0.0").
+func isSkillVersionSuffix(v string) bool {
+	if v == "latest" || transfer.IsContentHash(v) {
+		return true
+	}
+	if v == "" || strings.ContainsAny(v, "@:/?# \t\r\n") {
+		return false
+	}
+	_, err := mmsemver.NewConstraint(v)
+	return err == nil
 }
 
 func parsePortableSettingAnnotation(sp SettingPortability, raw string) (any, bool) {

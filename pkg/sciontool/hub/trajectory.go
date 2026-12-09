@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 const (
@@ -252,20 +253,15 @@ func (c *Client) isHubProxiedUploadURL(rawURL string) bool {
 		strings.HasPrefix(targetU.Path, "/api/v1/agents/")
 }
 
-// redactTrajectoryUploadURL strips query parameters, fragments, and userinfo
-// from a signed upload URL so credentials such as X-Goog-Signature or HMAC sig
-// parameters are never persisted into state.json LastError or logs.
+// redactTrajectoryUploadURL formats an upload URL by its scheme, host, port
+// and path using the shared urlredact.HostAndPath rule, returning
+// "<invalid-url>" when the URL cannot be parsed or its userinfo cannot be
+// delimited.
 func redactTrajectoryUploadURL(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		if idx := strings.IndexAny(rawURL, "?#"); idx >= 0 {
-			return rawURL[:idx]
-		}
+	u, ok := urlredact.HostAndPath(rawURL)
+	if !ok {
 		return "<invalid-url>"
 	}
-	u.RawQuery = ""
-	u.Fragment = ""
-	u.User = nil
 	return u.String()
 }
 

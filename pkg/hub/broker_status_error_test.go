@@ -28,6 +28,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -794,4 +795,83 @@ func TestRelayableStreamCloseReason_TokenWithDetail(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestContainsURLWithUserinfo(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{
+			name: "empty",
+			in:   "",
+			want: false,
+		},
+		{
+			name: "legitimate_https_url",
+			in:   "origin https://git.example.com/org/repo",
+			want: false,
+		},
+		{
+			name: "ipv6_host_and_port_without_userinfo",
+			in:   "origin https://[::1]:8443/org/repo",
+			want: false,
+		},
+		{
+			name: "ipv6_host_and_port_with_userinfo",
+			in:   "origin https://alice:FAKE_PASS@[::1]:8443/org/repo",
+			want: true,
+		},
+		{
+			name: "user_and_password",
+			in:   "origin https://alice:FAKE_PASS@git.example.com/org/repo",
+			want: true,
+		},
+		{
+			name: "bare_token",
+			in:   "origin https://FAKE_TOKEN_99@git.example.com/org/repo",
+			want: true,
+		},
+		{
+			name: "slash_in_password",
+			in:   "origin https://alice:FAKE/PASS@git.example.com/org/repo",
+			want: true,
+		},
+		{
+			name: "at_and_slash_in_password",
+			in:   "origin https://alice:FAKE@ss/PASS@git.example.com/org/repo",
+			want: true,
+		},
+		{
+			name: "question_mark_in_password",
+			in:   "origin https://alice:FAKE?PASS@git.example.com/org/repo",
+			want: true,
+		},
+		{
+			name: "literal_mask_in_userinfo",
+			in:   "origin https://xxxxx@git.example.com/org/repo",
+			want: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, containsURLWithUserinfo(tc.in))
+		})
+	}
+}
+
+func TestBrokerFailureDetails_LocalWorktreeRefused_SlashInPasswordDropped(t *testing.T) {
+	raw, err := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"code": api.BrokerErrCodeLocalWorktreeRefused,
+			"details": map[string]any{
+				api.BrokerErrDetailReason: "origin https://alice:FAKE/PASS@git.example.com/org/repo does not match",
+			},
+		},
+	})
+	require.NoError(t, err)
+	got := brokerFailureDetails(&brokerStatusError{StatusCode: http.StatusConflict, Body: string(raw)})
+	assert.Nil(t, got)
 }
