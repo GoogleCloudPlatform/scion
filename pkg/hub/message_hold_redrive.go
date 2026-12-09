@@ -748,6 +748,13 @@ func (s *Server) notifyExpiredHeldMessages(ctx context.Context, expired []store.
 		if msg.DispatchFailureReason != nil && *msg.DispatchFailureReason != "" {
 			rowReason = *msg.DispatchFailureReason
 		}
+		if msg.HoldKind == store.MessageHoldKindReady || (msg.DeliveryOutcome != nil && msg.DeliveryOutcome.Outcome == agentcontrol.OutcomeNotReady) {
+			recipientSlug := strings.TrimPrefix(msg.Recipient, "agent:")
+			if recipientSlug == "" && agent != nil {
+				recipientSlug = agent.Slug
+			}
+			rowReason = formatNotReadyReason(rowReason, msg.DeliveryOutcome, recipientSlug)
+		}
 		s.notifyStoredMessageSenderFailed(ctx, agent, msg, rowReason)
 	}
 }

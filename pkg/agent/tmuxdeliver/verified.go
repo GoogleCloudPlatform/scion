@@ -49,14 +49,15 @@ const (
 // Result is the structured outcome of DeliverVerified and the single JSON line
 // written to stdout by `sciontool deliver`.
 type Result struct {
-	V         int    `json:"v"`
-	Outcome   string `json:"outcome"`
-	Stage     string `json:"stage"`
-	Verified  bool   `json:"verified"`
-	Verify    string `json:"verify,omitempty"`
-	Attempts  int    `json:"attempts"`
-	ReadyMS   int64  `json:"ready_ms"`
-	ConfirmMS int64  `json:"confirm_ms"`
+	V         int        `json:"v"`
+	Outcome   string     `json:"outcome"`
+	Stage     string     `json:"stage"`
+	Verified  bool       `json:"verified"`
+	Verify    string     `json:"verify,omitempty"`
+	Attempts  int        `json:"attempts"`
+	ReadyMS   int64      `json:"ready_ms"`
+	ConfirmMS int64      `json:"confirm_ms"`
+	ReadyDiag *ReadyDiag `json:"ready_diag,omitempty"`
 	// Err carries the underlying error for in-process callers (such as the
 	// Conduit deliver-message route); it is never serialized on the wire.
 	Err error `json:"-"`
@@ -264,7 +265,8 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		} else {
 			readyStart := now()
 			var readyOK bool
-			readyOK, nonce = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
+			var diag ReadyDiag
+			readyOK, nonce, diag = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
 			totalReady += now().Sub(readyStart)
 			res.ReadyMS = totalReady.Milliseconds()
 			if !readyOK {
@@ -288,6 +290,10 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 					// Never paste blind when verification is enabled (design §3.3).
 					res.Outcome = OutcomeNotReadyTimeout
 					res.Stage = StageReady
+					if diag.Reason != "" {
+						d := diag
+						res.ReadyDiag = &d
+					}
 					return res
 				}
 				// verify == "none": preserve legacy blind-paste-on-timeout behavior.
@@ -473,7 +479,8 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 }
 
 // waitReadyInContainer waits for the harness readiness rule in-container with
-// millisecond precision. Returns (ready, nonce).
+// millisecond precision. Returns (ready, nonce, diag), where diag records the
+// reason readiness was not met on the final poll before the deadline.
 func waitReadyInContainer(
 	ctx context.Context,
 	runner Runner,
@@ -485,7 +492,7 @@ func waitReadyInContainer(
 	pollInterval time.Duration,
 	now func() time.Time,
 	sleep func(context.Context, time.Duration) bool,
-) (bool, string) {
+) (bool, string, ReadyDiag) {
 	strategy := spec.ReadyStrategy
 	settle := spec.ReadySettle
 	timeout := spec.ReadyTimeout
@@ -494,7 +501,7 @@ func waitReadyInContainer(
 	if spec.ReadyPanePattern != "" {
 		re, err := regexp.Compile(spec.ReadyPanePattern)
 		if err != nil {
-			return false, ""
+			return false, "", ReadyDiag{Reason: ReadyReasonPanePatternInvalid}
 		}
 		paneRE = re
 	}
@@ -541,7 +548,7 @@ func waitReadyInContainer(
 		if _, readyNow := readReadyMarkerTime(readyMarkerPath, nonce); !readyNow {
 			if rawTO, ok := ReadRegularFileBounded(readyTimedOutPath, maxReadFileBytes); ok {
 				if toNonce, parsed := state.ParseReadyMarker(rawTO); parsed && toNonce == nonce {
-					return false, nonce
+					return false, nonce, ReadyDiag{Reason: ReadyReasonMarkerMissing}
 				}
 			}
 		}
@@ -554,6 +561,7 @@ func waitReadyInContainer(
 		deadline = hardStop
 	}
 
+	var lastDiag ReadyDiag
 	for {
 		// Re-read init-run file if we didn't have a nonce yet.
 		if nonce == "" {
@@ -565,49 +573,79 @@ func waitReadyInContainer(
 		}
 
 		sessionCreated, hasSess := probeSessionCreated(ctx, runner)
-		if hasSess {
-			if strategy == state.ReadyStrategyHook {
-				if markerAt, ok := readReadyMarkerTime(readyMarkerPath, nonce); ok {
-					elapsed := now().Sub(markerAt)
-					if elapsed < settle {
-						remSettle := settle - elapsed
-						remDeadline := deadline.Sub(now())
-						if remDeadline <= 0 {
-							return false, nonce
-						}
-						if !sleep(ctx, min(remSettle, remDeadline)) {
-							return false, nonce
-						}
-						continue
-					}
-					if paneRE == nil || probePaneMatches(ctx, runner, paneRE) {
-						return true, nonce
-					}
-				}
-			} else if sessionCreated > 0 {
-				// Delay / idle strategy: wait until session_created + settle.
-				elapsed := now().Sub(time.Unix(sessionCreated, 0))
-				if elapsed >= settle {
-					if paneRE == nil || probePaneMatches(ctx, runner, paneRE) {
-						return true, nonce
-					}
-				} else {
+		if !hasSess {
+			lastDiag = ReadyDiag{Reason: ReadyReasonNoSession}
+		} else if strategy == state.ReadyStrategyHook {
+			if markerAt, ok := readReadyMarkerTime(readyMarkerPath, nonce); ok {
+				elapsed := now().Sub(markerAt)
+				if elapsed < settle {
+					lastDiag = ReadyDiag{Reason: ReadyReasonSettling}
 					remSettle := settle - elapsed
 					remDeadline := deadline.Sub(now())
 					if remDeadline <= 0 {
-						return false, nonce
+						return false, nonce, lastDiag
 					}
 					if !sleep(ctx, min(remSettle, remDeadline)) {
-						return false, nonce
+						return false, nonce, lastDiag
 					}
-					// Re-check on next iteration.
 					continue
 				}
+				if paneRE == nil {
+					return true, nonce, ReadyDiag{}
+				}
+				matched, captured, err := probePane(ctx, runner, paneRE)
+				if matched {
+					return true, nonce, ReadyDiag{}
+				}
+				if err != nil {
+					lastDiag = ReadyDiag{Reason: ReadyReasonPaneCaptureFailed}
+				} else {
+					lastDiag = ReadyDiag{
+						Reason: ReadyReasonPaneUnmatched,
+						Detail: FormatReadyDetail(captured),
+					}
+				}
+			} else {
+				lastDiag = ReadyDiag{Reason: ReadyReasonMarkerMissing}
 			}
+		} else if sessionCreated > 0 {
+			// Delay / idle strategy: wait until session_created + settle.
+			elapsed := now().Sub(time.Unix(sessionCreated, 0))
+			if elapsed >= settle {
+				if paneRE == nil {
+					return true, nonce, ReadyDiag{}
+				}
+				matched, captured, err := probePane(ctx, runner, paneRE)
+				if matched {
+					return true, nonce, ReadyDiag{}
+				}
+				if err != nil {
+					lastDiag = ReadyDiag{Reason: ReadyReasonPaneCaptureFailed}
+				} else {
+					lastDiag = ReadyDiag{
+						Reason: ReadyReasonPaneUnmatched,
+						Detail: FormatReadyDetail(captured),
+					}
+				}
+			} else {
+				lastDiag = ReadyDiag{Reason: ReadyReasonSettling}
+				remSettle := settle - elapsed
+				remDeadline := deadline.Sub(now())
+				if remDeadline <= 0 {
+					return false, nonce, lastDiag
+				}
+				if !sleep(ctx, min(remSettle, remDeadline)) {
+					return false, nonce, lastDiag
+				}
+				// Re-check on next iteration.
+				continue
+			}
+		} else {
+			lastDiag = ReadyDiag{Reason: ReadyReasonSessionUnknownStart}
 		}
 
 		if ctx.Err() != nil {
-			return false, nonce
+			return false, nonce, ReadyDiag{}
 		}
 		rem := deadline.Sub(now())
 		if rem <= 0 {
@@ -616,25 +654,25 @@ func waitReadyInContainer(
 			if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" && readyTimedOutPath != "" && !now().Before(specDeadline) {
 				_ = writeFileNoFollow(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644, fileOwnerUID, fileOwnerGID)
 			}
-			return false, nonce
+			return false, nonce, lastDiag
 		}
 		if !sleep(ctx, min(pollInterval, rem)) {
-			return false, nonce
+			return false, nonce, lastDiag
 		}
 	}
 }
 
-func probePaneMatches(ctx context.Context, runner Runner, re *regexp.Regexp) bool {
+func probePane(ctx context.Context, runner Runner, re *regexp.Regexp) (bool, string, error) {
 	if runner == nil || re == nil {
-		return false
+		return false, "", nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, ReadyProbeTimeout)
 	defer cancel()
 	out, err := runner.Run(pctx, capturePaneArgv, nil)
 	if err != nil {
-		return false
+		return false, "", err
 	}
-	return re.MatchString(out)
+	return re.MatchString(out), out, nil
 }
 
 func probeSessionCreated(ctx context.Context, runner Runner) (int64, bool) {
