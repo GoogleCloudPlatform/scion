@@ -34,6 +34,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -176,9 +177,15 @@ func retryFinalization(ctx context.Context, fn func(finCtx context.Context) erro
 // across up to finalizationMaxAttempts attempts so request cancellation or a
 // transient store stall does not discard the known outcome (ptone/scion#7405).
 //
+// If all synchronous attempts fail with a retryable store error (for example a
+// long database hold that outlasts the synchronous finalization budget), the
+// message ID is queued for deferred background reconciliation so the row flips
+// to dispatched once the store recovers without ever redelivering to the broker
+// (ptone/scion#7495).
+//
 // Returns (dispatched=true) on successful CAS, (dispatched=false) if the
 // row was already transitioned (duplicate protection), or an error on
-// store failure after exhausting retries.
+// store failure after exhausting synchronous retries.
 func (s *Server) markDispatched(ctx context.Context, msgID string) (bool, error) {
 	var dispatched bool
 	err := retryFinalization(ctx, func(finCtx context.Context) error {
@@ -186,7 +193,256 @@ func (s *Server) markDispatched(ctx context.Context, msgID string) (bool, error)
 		dispatched, casErr = s.store.MarkMessageDispatched(finCtx, msgID)
 		return casErr
 	})
+	if err != nil && !isNonRetryableFinalizationError(err) {
+		s.enqueueDispatchedMarkRetry(msgID)
+	}
 	return dispatched, err
+}
+
+// Deferred MarkMessageDispatched reconciliation bounds (ptone/scion#7495).
+// Vars so tests can shorten delays without waiting real seconds.
+var (
+	pendingDispatchedMarkCap          = 1024
+	pendingDispatchedMarkInitialDelay = 2 * time.Second
+	pendingDispatchedMarkMaxDelay     = 30 * time.Second
+	pendingDispatchedMarkTTL          = stuckMessageExpireTTL
+)
+
+// dispatchedMarkReconciler holds message IDs whose broker dispatch already
+// succeeded but whose synchronous MarkMessageDispatched retries exhausted
+// during a store stall. A single coalesced background goroutine (and a
+// pre-sweep flush in brokerMessageSweepHandler) retries only the idempotent
+// DB CAS — never broker delivery — until the row transitions or the TTL
+// expires. Zero value is ready to use.
+type dispatchedMarkReconciler struct {
+	mu      sync.Mutex
+	flushMu sync.Mutex
+	pending map[string]time.Time // msgID -> retry deadline
+	stopCh  chan struct{}
+	cancel  context.CancelFunc
+	stopped bool
+	running bool
+	wg      sync.WaitGroup
+}
+
+func (s *Server) enqueueDispatchedMarkRetry(msgID string) {
+	if s == nil || msgID == "" || s.store == nil || s.ShuttingDown() {
+		return
+	}
+	r := &s.dispatchedMarks
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return
+	}
+	if r.pending == nil {
+		r.pending = make(map[string]time.Time)
+	}
+	if _, exists := r.pending[msgID]; !exists && len(r.pending) >= pendingDispatchedMarkCap {
+		// Evict the entry with the earliest deadline to keep memory bounded.
+		var oldestID string
+		var oldestDL time.Time
+		for id, dl := range r.pending {
+			if oldestID == "" || dl.Before(oldestDL) {
+				oldestID = id
+				oldestDL = dl
+			}
+		}
+		if oldestID != "" {
+			delete(r.pending, oldestID)
+		}
+	}
+	r.pending[msgID] = time.Now().Add(pendingDispatchedMarkTTL)
+
+	if !r.running {
+		r.running = true
+		if r.stopCh == nil {
+			r.stopCh = make(chan struct{})
+		}
+		parentCtx := s.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		workerCtx, cancel := context.WithCancel(parentCtx)
+		r.cancel = cancel
+		stopCh := r.stopCh
+		r.wg.Add(1)
+		go func() {
+			defer r.wg.Done()
+			defer cancel()
+			s.runDispatchedMarkReconciler(workerCtx, stopCh)
+		}()
+	}
+	r.mu.Unlock()
+}
+
+func (s *Server) runDispatchedMarkReconciler(ctx context.Context, stopCh <-chan struct{}) {
+	delay := pendingDispatchedMarkInitialDelay
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-stopCh:
+			s.markDispatchedReconcilerStopped()
+			return
+		case <-ctx.Done():
+			s.markDispatchedReconcilerStopped()
+			return
+		case <-timer.C:
+		}
+
+		progressed := s.flushPendingDispatchedMarks(ctx)
+
+		r := &s.dispatchedMarks
+		r.mu.Lock()
+		if r.stopped || len(r.pending) == 0 || ctx.Err() != nil {
+			r.running = false
+			r.mu.Unlock()
+			return
+		}
+		r.mu.Unlock()
+
+		if progressed {
+			delay = pendingDispatchedMarkInitialDelay
+		} else {
+			delay *= 2
+			if maxDelay := pendingDispatchedMarkMaxDelay; maxDelay > 0 && delay > maxDelay {
+				delay = maxDelay
+			}
+		}
+		if delay <= 0 {
+			delay = time.Millisecond
+		}
+		timer.Reset(delay)
+	}
+}
+
+func (s *Server) markDispatchedReconcilerStopped() {
+	r := &s.dispatchedMarks
+	r.mu.Lock()
+	r.running = false
+	r.mu.Unlock()
+}
+
+// flushPendingDispatchedMarks attempts MarkMessageDispatched once for each
+// queued message ID on a bounded context derived from ctx. It is safe to call
+// concurrently from the background worker and from brokerMessageSweepHandler.
+// If a retryable store error occurs, it stops the current pass immediately so
+// a still-stalled database is not hammered sequentially.
+func (s *Server) flushPendingDispatchedMarks(ctx context.Context) bool {
+	if s == nil || s.store == nil || s.ShuttingDown() || ctx.Err() != nil {
+		return false
+	}
+	type pendingEntry struct {
+		id       string
+		deadline time.Time
+	}
+	type removeEntry struct {
+		id       string
+		deadline time.Time
+		expired  bool
+	}
+	r := &s.dispatchedMarks
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
+
+	if s.ShuttingDown() || ctx.Err() != nil {
+		return false
+	}
+
+	r.mu.Lock()
+	if len(r.pending) == 0 {
+		r.mu.Unlock()
+		return false
+	}
+	entries := make([]pendingEntry, 0, len(r.pending))
+	for id, dl := range r.pending {
+		entries = append(entries, pendingEntry{id: id, deadline: dl})
+	}
+	r.mu.Unlock()
+
+	now := time.Now()
+	var remove []removeEntry
+	progressed := false
+
+	for _, entry := range entries {
+		if s.ShuttingDown() || ctx.Err() != nil {
+			break
+		}
+		if now.After(entry.deadline) {
+			remove = append(remove, removeEntry{id: entry.id, deadline: entry.deadline, expired: true})
+			if s.messageLog != nil {
+				s.messageLog.Warn("agent DM: deferred MarkMessageDispatched retry TTL expired",
+					"message_id", entry.id)
+			}
+			continue
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, finalizationTimeout)
+		dispatched, err := s.store.MarkMessageDispatched(attemptCtx, entry.id)
+		cancel()
+		if err == nil {
+			remove = append(remove, removeEntry{id: entry.id, deadline: entry.deadline, expired: false})
+			progressed = true
+			if s.messageLog != nil {
+				if dispatched {
+					s.messageLog.Info("agent DM: MarkMessageDispatched succeeded on deferred retry",
+						"message_id", entry.id)
+				} else {
+					s.messageLog.Debug("agent DM: deferred MarkMessageDispatched CAS miss (already transitioned)",
+						"message_id", entry.id)
+				}
+			}
+			continue
+		}
+		if isNonRetryableFinalizationError(err) {
+			remove = append(remove, removeEntry{id: entry.id, deadline: entry.deadline, expired: false})
+			progressed = true
+			continue
+		}
+		// Still hitting a transient store error: stop this pass so we don't
+		// hammer a stalled DB or starve the sweep handler's context budget.
+		break
+	}
+
+	if len(remove) > 0 {
+		r.mu.Lock()
+		for _, entry := range remove {
+			if currentDL, exists := r.pending[entry.id]; exists {
+				if entry.expired && currentDL.After(entry.deadline) {
+					continue
+				}
+				delete(r.pending, entry.id)
+			}
+		}
+		r.mu.Unlock()
+	}
+	return progressed
+}
+
+// stopDispatchedMarkReconciler cancels and joins the deferred
+// MarkMessageDispatched reconciler goroutine during server teardown so no
+// background store write races store close.
+func (s *Server) stopDispatchedMarkReconciler() {
+	if s == nil {
+		return
+	}
+	r := &s.dispatchedMarks
+	r.mu.Lock()
+	if !r.stopped {
+		r.stopped = true
+		if r.stopCh != nil {
+			close(r.stopCh)
+		}
+		if r.cancel != nil {
+			r.cancel()
+		}
+	}
+	r.mu.Unlock()
+	r.wg.Wait()
 }
 
 // markFailed records a definite dispatch failure on the message row.

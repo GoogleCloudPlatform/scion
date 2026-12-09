@@ -2803,6 +2803,11 @@ type Server struct {
 	// runningDetachedFires are the recurring detached fires in flight, so
 	// shutdown can record the outcome of one it gave up waiting for.
 	runningDetachedFires detachedFireRuns
+
+	// dispatchedMarks reconciles message rows whose broker dispatch succeeded
+	// but whose synchronous MarkMessageDispatched retries exhausted during a
+	// store stall (ptone/scion#7495).
+	dispatchedMarks dispatchedMarkReconciler
 	// manualScheduleRuns tracks schedule IDs with an in-flight manual "Run now"
 	// request on this replica to prevent concurrent double-fires.
 	manualScheduleRunsMu sync.Mutex
@@ -9104,6 +9109,10 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		// Background auto-wakes (auto_wake.go) resume agents and deliver
 		// through the broker connections and the store: stop them first.
 		s.stopAutoWakes(ctx)
+
+		// Stop the deferred MarkMessageDispatched reconciler while the store is
+		// still open so no background CAS races store close (ptone/scion#7495).
+		s.stopDispatchedMarkReconciler()
 
 		// Stop broker connection work (connect, disconnect, reconcile and
 		// notification drains) before the control channel closes: new

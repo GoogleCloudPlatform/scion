@@ -1183,8 +1183,12 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		dispatched, casErr := s.markDispatched(ctx, msgID)
 		if casErr != nil {
 			// Store failure after broker acceptance: the message IS dispatched
-			// but our state tracking is uncertain (AC-3). Return ambiguous
-			// with the stable message ID so the caller can correlate.
+			// but our state tracking is uncertain (AC-3). For retryable store
+			// errors, markDispatched has queued the message ID for deferred
+			// background reconciliation (ptone/scion#7495) so the row flips to
+			// dispatched once the store recovers without redelivering to the
+			// broker. Return ambiguous with the stable message ID so the caller
+			// can correlate.
 			s.messageLog.Error("agent DM: MarkMessageDispatched store error (message dispatched)",
 				"message_id", msgID, "error", casErr)
 			// Audit: dispatch outcome (#1690) — dispatch succeeded but state tracking failed.
