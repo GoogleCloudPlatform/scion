@@ -304,9 +304,15 @@ comment="Hold the announcement until the canary has run for an hour."
   (`answer=Staging (choice staging, confirmed)`) plus the trailing
   `comment="..."` line and `decision_comment` metadata. Confirming without a
   comment still delivers nothing.
-- **Act on the comment as part of the answer.** Do not ask for secrets in
-  comments: they are stored permanently in the decision log, visible to
-  everyone who can read the conversation, and searchable.
+- **Act on the comment as part of the answer.** When `decision_comment`
+  qualifies or contradicts the clicked choice ID, do not execute the bare choice
+  ID mechanically: if the comment contradicts the clicked choice or leaves any
+  ambiguity, re-ask using `--update` with clarified choices so a clear,
+  unambiguous decision is captured in the decision log (when a comment adds an
+  unambiguous, non-contradictory qualification, apply it as part of the answer).
+  Do not ask for secrets in comments: they are stored permanently in the
+  decision log, visible to everyone who can read the conversation, and
+  searchable.
 
 A user may also **dismiss** one or more open decisions instead of answering
 (once the version is at least 5 minutes old). You receive one
@@ -326,7 +332,8 @@ with `decision_key_exists`).
 ## Withdraw an obsolete decision
 
 When a pending decision stops mattering (you found the answer yourself, the
-plan changed, or the user answered in prose without matching a choice), retire
+plan changed, the item was deprioritized, or the user answered in prose without
+matching a choice), retire
 it so it leaves **Waiting on you**, stops counting towards your pending cap,
 and refuses late answers:
 

@@ -70,8 +70,11 @@ keeping its identity and its workspace (uncommitted work included). Check first 
 
 ## Default: delete when done
 
-`scion delete <name> --non-interactive` frees system resources.  **Delete is the
-default disposition for a completed agent.** Add `--preserve-branch` to keep the branch
+`scion delete <name> --non-interactive` frees system resources. **Delete is the
+default disposition for a completed agent.** Omit `--force`/`-f` on routine teardown:
+when trajectory capture custody hold is active, `--force` fails with
+`403 capture_force_delete_forbidden`, whereas plain `scion delete <name>` flushes
+capture and succeeds cleanly. Add `--preserve-branch` to keep the branch
 for later review — but the flag does not push; confirm the branch is on the remote first.
 
 When an agent must remain available for follow-up — such as an unanswered human question,

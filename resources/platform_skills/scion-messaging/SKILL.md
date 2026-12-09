@@ -166,6 +166,10 @@ user-facing format. Agent-only messages do not require it.
     `--share-output`. In a group conversation or thread, pass
     `--approver <email-or-user-id>` naming one human participant by email or user ID
     (display names are not accepted; only that approver can approve or dismiss).
+    Before sending a replacement command request in a different conversation (where
+    `--update` cannot move the original card), withdraw the pending request first
+    with `scion command request withdraw` so the user does not approve an obsolete
+    duplicate.
   - **Markdown fenced shell blocks (`bash`, `sh`, `shell`, or `console` at line start):**
     in a DM, or in a group conversation addressed to a single human via `@`-mention,
     the web chat shows **Copy** and **Execute** on top-level shell blocks for 24 h
