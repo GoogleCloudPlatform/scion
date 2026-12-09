@@ -278,17 +278,17 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 		// Deduplicate repeated notifications per (subscription, agent) so one
 		// agent's notification on a project-scoped subscription never suppresses
 		// another agent's:
-		//   - For IDLE, COMPLETED, and WAITING_FOR_INPUT, the stored agent row
-		//     is authoritative: a new period notifies only when the current row
-		//     is running, its activity matches matchStatus, and its
+		//   - For IDLE, COMPLETED, WAITING_FOR_INPUT, QUOTA_EXHAUSTED,
+		//     HARNESS_ERROR, STALLED, and DEGENERATE_OUTPUT, the stored agent
+		//     row is authoritative: a new period notifies only when the current
+		//     row is running, its activity matches matchStatus, and its
 		//     activity_since is strictly after the agent's last notification on
 		//     this subscription. Heartbeats and stale same-period re-reports
 		//     (even if delivered after an intermediate working event or a Hub
 		//     restart) remain deduplicated.
-		//   - Every other trigger (STALLED, HARNESS_ERROR, QUOTA_EXHAUSTED,
-		//     DEGENERATE_OUTPUT, LIMITS_EXCEEDED, ERROR, SUSPENDED, STOPPED, ...)
-		//     keeps status-based deduplication against the agent's previous
-		//     notification on this subscription.
+		//   - Every other trigger (LIMITS_EXCEEDED, BLOCKED, OFFLINE, ERROR,
+		//     SUSPENDED, STOPPED, ...) keeps status-based deduplication against
+		//     the agent's previous notification on this subscription.
 		lastNotif, err := nd.store.GetLastNotification(ctx, sub.ID, statusEvt.AgentID)
 		if err != nil {
 			nd.log.Error("Failed to get last notification",
@@ -508,9 +508,18 @@ func (nd *NotificationDispatcher) claimStateChangeNotice(
 }
 
 func isPerPeriodNotificationStatus(status string) bool {
-	return strings.EqualFold(status, string(state.ActivityIdle)) ||
-		strings.EqualFold(status, string(state.ActivityCompleted)) ||
-		strings.EqualFold(status, string(state.ActivityWaitingForInput))
+	switch strings.ToLower(status) {
+	case string(state.ActivityIdle),
+		string(state.ActivityCompleted),
+		string(state.ActivityWaitingForInput),
+		string(state.ActivityQuotaExhausted),
+		string(state.ActivityHarnessError),
+		string(state.ActivityStalled),
+		string(state.ActivityDegenerateOutput):
+		return true
+	default:
+		return false
+	}
 }
 
 func (nd *NotificationDispatcher) activityEnteredAfter(
