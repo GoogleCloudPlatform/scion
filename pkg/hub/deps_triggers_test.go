@@ -271,8 +271,7 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Nil(t, deps.RuleEngine())
 	assert.Nil(t, deps.TriggerRules())
 	liveRuleEng := ruleengine.NewEngine()
-	liveTrRules, err := triggerrule.New(liveRuleEng)
-	require.NoError(t, err)
+	liveTrRules := &triggerrule.Rules{}
 	srv.rules = liveRuleEng
 	srv.triggerRules = liveTrRules
 	assert.Same(t, liveRuleEng, deps.RuleEngine(), "live srv.rules set after construction must be observed by RuleEngine()")
