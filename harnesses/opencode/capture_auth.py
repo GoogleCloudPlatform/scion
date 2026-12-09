@@ -86,7 +86,7 @@ def _export_opencode_auth() -> str | None:
 
 def _capture_exported_auth(
     quiet: bool = False,
-    scope: str = "project",
+    scope: str = "user",
     force: bool = False,
 ) -> int:
     """Export OpenCode 2.x credentials and store as the OPENCODE_AUTH file secret."""
@@ -120,6 +120,8 @@ def _capture_exported_auth(
             "--target", _OPENCODE_AUTH_TARGET,
             "--scope", scope,
         ]
+        if scope == "user":
+            cmd.append("--allow-progeny")
         if force:
             cmd.append("--force")
 
@@ -159,7 +161,7 @@ def _capture_exported_auth(
 def main(argv: list[str] | None = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--scope", choices=["project", "user"], default="project")
+    parser.add_argument("--scope", choices=["project", "user"], default="user")
     parser.add_argument("--force", action="store_true")
     known, _ = parser.parse_known_args(argv)
 

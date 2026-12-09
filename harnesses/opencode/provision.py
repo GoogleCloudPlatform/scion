@@ -238,15 +238,26 @@ def _translate_mcp_server(name: str, spec: dict[str, Any]) -> dict[str, Any] | N
     return None
 
 
+def _unlink_auth_json(auth_file: str) -> None:
+    """Remove a regular plaintext auth.json file if present (ignore EROFS/EBUSY)."""
+    if os.path.isfile(auth_file) and not os.path.islink(auth_file):
+        try:
+            os.unlink(auth_file)
+        except OSError:
+            pass
+
+
 def _import_opencode_auth(ctx: sh.ProvisionContext) -> bool:
     """Import OPENCODE_AUTH into OpenCode 2.x's credential store via CLI.
 
     OpenCode 2.x stores credentials in SQLite (~/.local/share/opencode/opencode.db)
-    rather than reading auth.json on every startup. This writes the validated
-    JSON export array to a private 0600 temporary file, invokes
-    `opencode auth import --standalone <file>`, and unlinks the temporary file
-    in a finally block (along with any lingering auth.json after a successful
-    import). Returns True if credentials were imported.
+    rather than reading auth.json on every startup. This validates the JSON
+    export array, writes it to a private 0600 temporary file, removes any
+    broker-staged ~/.local/share/opencode/auth.json before invoking
+    `opencode auth import --standalone <file>` (so OpenCode's one-shot V1
+    legacy migration never sees a V2 JSON array at auth.json), and cleans up
+    both the temporary file and auth.json in a finally block on success or
+    failure. Returns True if credentials were imported.
     """
     auth_file = sh.expand_path(OPENCODE_AUTH_FILE)
     if "OPENCODE_AUTH" in ctx.file_secret_files:
@@ -260,26 +271,27 @@ def _import_opencode_auth(ctx: sh.ProvisionContext) -> bool:
     else:
         return False
 
-    if not content.strip():
-        raise sh.ProvisionError("OPENCODE_AUTH secret is empty")
+    tmp_path: str | None = None
     try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise sh.ProvisionError(
-            f"OPENCODE_AUTH secret is not valid JSON (line {exc.lineno}, col {exc.colno})"
-        ) from None
+        if not content.strip():
+            raise sh.ProvisionError("OPENCODE_AUTH secret is empty")
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise sh.ProvisionError(
+                f"OPENCODE_AUTH secret is not valid JSON (line {exc.lineno}, col {exc.colno})"
+            ) from None
 
-    if not isinstance(parsed, list):
-        raise sh.ProvisionError(
-            "OPENCODE_AUTH secret must be a JSON array exported by OpenCode 2.x "
-            "('opencode auth export --standalone'); re-capture credentials with OpenCode 2.x"
-        )
+        if not isinstance(parsed, list):
+            raise sh.ProvisionError(
+                "OPENCODE_AUTH secret must be a JSON array exported by OpenCode 2.x "
+                "('opencode auth export --standalone'); re-capture credentials with OpenCode 2.x"
+            )
 
-    data_dir = sh.expand_path(OPENCODE_DATA_DIR)
-    os.makedirs(data_dir, mode=0o700, exist_ok=True)
+        data_dir = sh.expand_path(OPENCODE_DATA_DIR)
+        os.makedirs(data_dir, mode=0o700, exist_ok=True)
 
-    fd, tmp_path = tempfile.mkstemp(prefix="opencode-auth-", suffix=".json", dir=data_dir)
-    try:
+        fd, tmp_path = tempfile.mkstemp(prefix="opencode-auth-", suffix=".json", dir=data_dir)
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -290,6 +302,10 @@ def _import_opencode_auth(ctx: sh.ProvisionContext) -> bool:
             except OSError:
                 pass
             raise
+
+        # Unlink any staged auth.json before invoking opencode so OpenCode 2.x's
+        # first-run V1 legacy credential migration does not see a V2 JSON array.
+        _unlink_auth_json(auth_file)
 
         env = os.environ.copy()
         env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
@@ -313,18 +329,12 @@ def _import_opencode_auth(ctx: sh.ProvisionContext) -> bool:
                 f"opencode auth import failed (exit {result.returncode}){detail}"
             )
     finally:
-        try:
-            os.unlink(tmp_path)
-        except FileNotFoundError:
-            pass
-
-    # Remove any lingering plaintext auth.json after successful import into SQLite
-    # (ignore EROFS/EBUSY if it is a read-only bind mount).
-    if os.path.isfile(auth_file) and not os.path.islink(auth_file):
-        try:
-            os.unlink(auth_file)
-        except OSError:
-            pass
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except FileNotFoundError:
+                pass
+        _unlink_auth_json(auth_file)
 
     return True
 

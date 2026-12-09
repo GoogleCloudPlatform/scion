@@ -642,19 +642,79 @@ class AuthFileImportTest(unittest.TestCase):
             self.assertEqual(len(staged_paths), 1)
             self.assertFalse(os.path.exists(staged_paths[0]))
 
-    def test_removes_lingering_auth_json_after_successful_import(self) -> None:
+    def test_unlinks_broker_staged_auth_json_before_import(self) -> None:
+        # Both when auth.json is referenced directly via file_secret_files and
+        # when it is discovered on disk, auth.json must be removed *before*
+        # `opencode auth import --standalone` runs so OpenCode 2.x's first-run
+        # V1 legacy migration never sees a V2 JSON array at auth.json.
+        for label, use_file_secret_map in (("file_secret_map", True), ("disk_only", False)):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                auth_file = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
+                os.makedirs(os.path.dirname(auth_file), exist_ok=True)
+                with open(auth_file, "w", encoding="utf-8") as f:
+                    f.write(self.SAMPLE_EXPORT)
+
+                auth_json_existed_during_import: list[bool] = []
+
+                def fake_run(cmd, **kwargs):
+                    auth_json_existed_during_import.append(os.path.exists(auth_file))
+                    self.assertTrue(os.path.isfile(cmd[-1]))
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+                file_secrets = {"OPENCODE_AUTH": auth_file} if use_file_secret_map else None
+                with unittest.mock.patch.object(provision.subprocess, "run", side_effect=fake_run):
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="auth-file",
+                        file_secret_files=file_secrets,
+                    )
+                self.assertEqual(auth_json_existed_during_import, [False])
+                self.assertFalse(os.path.exists(auth_file))
+
+    def test_unlinks_broker_staged_auth_json_on_validation_and_import_failure(self) -> None:
+        for label, payload in (
+            ("empty", "   "),
+            ("invalid_json", "{not-json"),
+            ("v1_object", json.dumps({"anthropic": {"type": "api", "key": "sk-v1"}})),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                auth_file = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
+                os.makedirs(os.path.dirname(auth_file), exist_ok=True)
+                with open(auth_file, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                with self.assertRaises(scion_harness.ProvisionError):
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="auth-file",
+                        file_secret_files={"OPENCODE_AUTH": auth_file},
+                    )
+                self.assertFalse(os.path.exists(auth_file))
+
         with tempfile.TemporaryDirectory() as tmp:
             auth_file = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
             os.makedirs(os.path.dirname(auth_file), exist_ok=True)
             with open(auth_file, "w", encoding="utf-8") as f:
                 f.write(self.SAMPLE_EXPORT)
-            with unittest.mock.patch.object(
-                provision.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
-            ):
-                _invoke(tmp, env_vars=[], explicit_type="auth-file")
+            staged_paths: list[str] = []
+
+            def fake_run(cmd, **kwargs):
+                staged_paths.append(cmd[-1])
+                self.assertFalse(os.path.exists(auth_file))
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="import error")
+
+            with unittest.mock.patch.object(provision.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(scion_harness.ProvisionError):
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="auth-file",
+                        file_secret_files={"OPENCODE_AUTH": auth_file},
+                    )
             self.assertFalse(os.path.exists(auth_file))
+            self.assertEqual(len(staged_paths), 1)
+            self.assertFalse(os.path.exists(staged_paths[0]))
 
     def test_rejects_v1_object_payload_without_leaking_secret(self) -> None:
         v1_payload = json.dumps({"anthropic": {"type": "api", "key": "sk-v1-secret-value"}})
