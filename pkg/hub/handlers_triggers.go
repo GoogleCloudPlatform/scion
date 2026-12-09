@@ -743,8 +743,10 @@ func setTriggerETag(w http.ResponseWriter, rev int64) {
 
 // writeTriggerRevisionConflict writes a 409 revision_conflict response with
 // currentRevision populated from a fresh post-rollback read of the trigger row
-// (R-6). If the row was deleted concurrently, it responds 404 Not Found.
-func (s *Server) writeTriggerRevisionConflict(w http.ResponseWriter, ctx context.Context, triggerID, message string) {
+// (R-6). If the row was deleted concurrently or does not belong to projectID,
+// it responds 404 Not Found. If the caller no longer has read access to the
+// re-read row, it responds 409 without currentRevision.
+func (s *Server) writeTriggerRevisionConflict(w http.ResponseWriter, ctx context.Context, projectID, triggerID, message string) {
 	cur, err := s.store.GetTrigger(ctx, triggerID)
 	if errors.Is(err, store.ErrNotFound) {
 		NotFound(w, "Trigger")
@@ -752,7 +754,13 @@ func (s *Server) writeTriggerRevisionConflict(w http.ResponseWriter, ctx context
 	}
 	var details map[string]interface{}
 	if err == nil && cur != nil {
-		details = map[string]interface{}{"currentRevision": cur.Revision}
+		if cur.ProjectID != projectID {
+			NotFound(w, "Trigger")
+			return
+		}
+		if s.triggerAccessDecision(ctx, projectID, ActionRead, triggerRowOf(cur)).allowed {
+			details = map[string]interface{}{"currentRevision": cur.Revision}
+		}
 	}
 	writeError(w, http.StatusConflict, ErrCodeRevisionConflict, message, details)
 }
@@ -1998,7 +2006,7 @@ func (s *Server) updateTriggerCore(
 			writeError(w, http.StatusBadRequest, "source_not_replay_protected",
 				"dispatch_agent triggers require a replay-protected source", nil)
 		case errors.Is(err, store.ErrRevisionConflict):
-			s.writeTriggerRevisionConflict(w, ctx, triggerID,
+			s.writeTriggerRevisionConflict(w, ctx, projectID, triggerID,
 				"trigger was concurrently modified; refresh and retry")
 		case errors.Is(err, errTriggerSourceLimitExceeded):
 			writeError(w, http.StatusConflict, ErrCodeLimitExceeded,
@@ -2142,7 +2150,7 @@ func (s *Server) pauseTriggerCore(
 			return nil, false
 		}
 		if errors.Is(err, store.ErrRevisionConflict) {
-			s.writeTriggerRevisionConflict(w, ctx, triggerID,
+			s.writeTriggerRevisionConflict(w, ctx, projectID, triggerID,
 				"trigger was concurrently modified; refresh and retry")
 			return nil, false
 		}
@@ -2362,7 +2370,7 @@ func (s *Server) resumeTriggerCore(
 			writeError(w, http.StatusBadRequest, "source_not_replay_protected",
 				"dispatch_agent triggers require a replay-protected source", nil)
 		case errors.Is(err, store.ErrRevisionConflict):
-			s.writeTriggerRevisionConflict(w, ctx, triggerID,
+			s.writeTriggerRevisionConflict(w, ctx, projectID, triggerID,
 				"trigger was concurrently modified; refresh and retry")
 		case errors.Is(err, errTriggerSourceLimitExceeded):
 			writeError(w, http.StatusConflict, ErrCodeLimitExceeded,
@@ -2484,7 +2492,7 @@ func (s *Server) deleteTriggerCore(
 			return false
 		}
 		if errors.Is(err, store.ErrRevisionConflict) {
-			s.writeTriggerRevisionConflict(w, ctx, triggerID,
+			s.writeTriggerRevisionConflict(w, ctx, projectID, triggerID,
 				"trigger was concurrently modified; refresh and retry")
 			return false
 		}

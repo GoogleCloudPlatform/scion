@@ -18,12 +18,16 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -346,4 +350,297 @@ func TestTriggerAutoPause_CreatorPauseIndependentOfScheduleBudget(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, store.TriggerStatusPaused, afterTriggerPass.Status)
 	assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, afterTriggerPass.StatusReason)
+}
+
+type triggerPauseLogRecord struct {
+	Level   slog.Level
+	Message string
+	Attrs   map[string]any
+}
+
+type triggerPauseLogHandler struct {
+	mu      sync.Mutex
+	records []triggerPauseLogRecord
+}
+
+func (h *triggerPauseLogHandler) Enabled(_ context.Context, _ slog.Level) bool { return true }
+
+func (h *triggerPauseLogHandler) Handle(_ context.Context, r slog.Record) error {
+	attrs := make(map[string]any)
+	r.Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value.Any()
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, triggerPauseLogRecord{
+		Level:   r.Level,
+		Message: r.Message,
+		Attrs:   attrs,
+	})
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *triggerPauseLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler { return h }
+func (h *triggerPauseLogHandler) WithGroup(_ string) slog.Handler          { return h }
+
+func (h *triggerPauseLogHandler) warnsWithTriggerID(triggerID string) []triggerPauseLogRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []triggerPauseLogRecord
+	for _, r := range h.records {
+		if r.Level == slog.LevelWarn && r.Attrs["trigger_id"] == triggerID {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestTriggerAutoPause_ConflictRetryOracles verifies LOW-1 (§11.3) for both
+// pauseTriggersWithAuthority and pauseTriggersTargetingAgent:
+//   - concurrent metadata-only edit -> CAS retry lands the pause (kills mutant "no retry on conflict");
+//   - concurrent re-attribution to a live principal (WithAuthority) or retargeting away
+//     from the deleted agent (TargetingAgent) -> skipped silently;
+//   - concurrent delete (ErrNotFound on update or on re-read) -> skipped silently;
+//   - retry bound exhausted (3 consecutive ErrRevisionConflict) -> Warn log with trigger_id.
+func TestTriggerAutoPause_ConflictRetryOracles(t *testing.T) {
+	srv, rawStore, hook, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{Store: inner, Fault: f}
+	})
+	f := setupTriggersTestFixtureOnServer(t, srv, rawStore)
+	ctx := context.Background()
+
+	ep := &store.WebhookEndpoint{
+		ID:                  api.NewUUID(),
+		ProjectID:           f.projectID,
+		Name:                "ep-conflict-retry",
+		OwnerPrincipalKind:  store.DelegationPrincipalUser,
+		OwnerPrincipalID:    f.owner.ID,
+		OwnerCredentialKind: store.InitiatorCredentialKindSession,
+		SecretVersion:       1,
+		SignatureMode:       store.WebhookSignatureModeScionV1,
+		Status:              store.WebhookEndpointStatusActive,
+		CreatedBy:           f.owner.ID,
+	}
+	require.NoError(t, rawStore.CreateWebhookEndpoint(ctx, ep))
+
+	mkTrigger := func(name, authorKind, authorID, targetID, targetSlug string) *store.Trigger {
+		t.Helper()
+		credKind := store.InitiatorCredentialKindSession
+		if authorKind == store.DelegationPrincipalAgent {
+			credKind = store.InitiatorCredentialKindAgent
+		}
+		tr := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      f.projectID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       ep.ID,
+			MatchTypes:     []string{"webhook.received"},
+			MatchDialect:   store.TriggerDialectCEL,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + targetID + `","agentName":"` + targetSlug + `","message":"hi"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         store.TriggerStatusActive,
+			CreatedBy:      authorID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  authorKind,
+				InitiatorPrincipalID:    authorID,
+				InitiatorCredentialKind: credKind,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{
+				Version: 1,
+				Kind:    store.EffectCeilingPrincipal,
+			},
+		}
+		require.NoError(t, rawStore.CreateTrigger(ctx, tr))
+		return tr
+	}
+
+	t.Run("pauseTriggersWithAuthority", func(t *testing.T) {
+		trMeta := mkTrigger("auth-meta-edit", store.DelegationPrincipalUser, f.member.ID, f.targetAgent.ID, f.targetAgent.Slug)
+		trReattr := mkTrigger("auth-reattr", store.DelegationPrincipalUser, f.member.ID, f.targetAgent.ID, f.targetAgent.Slug)
+		trDelUpdate := mkTrigger("auth-del-update", store.DelegationPrincipalUser, f.member.ID, f.targetAgent.ID, f.targetAgent.Slug)
+		trDelReread := mkTrigger("auth-del-reread", store.DelegationPrincipalUser, f.member.ID, f.targetAgent.ID, f.targetAgent.Slug)
+		trExhaust := mkTrigger("auth-exhaust", store.DelegationPrincipalUser, f.member.ID, f.targetAgent.ID, f.targetAgent.Slug)
+
+		attempts := map[string]int{}
+		hook.OnUpdateTrigger = func(callCtx context.Context, tr *store.Trigger, fields store.TriggerFieldMask, expectedRev int64, attr *store.InitiatorAttribution) error {
+			attempts[tr.ID]++
+			n := attempts[tr.ID]
+			switch tr.ID {
+			case trMeta.ID:
+				if n == 1 {
+					// Simulate concurrent metadata-only edit before CAS lands.
+					cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+					require.NoError(t, gErr)
+					cur.Description = "concurrent-meta-edit"
+					require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+				}
+			case trReattr.ID:
+				if n == 1 {
+					// Simulate concurrent re-attribution to live principal (f.owner).
+					cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+					require.NoError(t, gErr)
+					liveAttr := store.InitiatorAttribution{
+						AttributionVersion:      1,
+						InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+						InitiatorPrincipalID:    f.owner.ID,
+						InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+						AuthorizationRevision:   cur.InitiatorAttribution.AuthorizationRevision + 1,
+					}
+					require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{}, cur.Revision, &liveAttr))
+				}
+			case trDelUpdate.ID:
+				if n == 1 {
+					require.NoError(t, rawStore.DeleteTrigger(callCtx, tr.ID, 0))
+				}
+			case trDelReread.ID:
+				if n == 1 {
+					// Return ErrRevisionConflict and delete row so re-read sees ErrNotFound.
+					require.NoError(t, rawStore.DeleteTrigger(callCtx, tr.ID, 0))
+					return store.ErrRevisionConflict
+				}
+			case trExhaust.ID:
+				// Every attempt hits a concurrent metadata edit -> exhausts bound of 3.
+				cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+				require.NoError(t, gErr)
+				cur.Description = "concurrent-edit-" + string(rune('0'+n))
+				require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+			}
+			return rawStore.UpdateTrigger(callCtx, tr, fields, expectedRev, attr)
+		}
+		fault.Arm()
+		defer func() { hook.OnUpdateTrigger = nil }()
+
+		logHandler := &triggerPauseLogHandler{}
+		log := slog.New(logHandler)
+		f.srv.pauseTriggersWithAuthority(ctx, f.projectID,
+			store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalUser, ID: f.member.ID}, log)
+
+		// 1. Metadata-only edit: pause landed on retry (attempt 2), preserving edit.
+		assert.Equal(t, 2, attempts[trMeta.ID], "metadata-only conflict must retry and succeed on attempt 2")
+		gotMeta, err := rawStore.GetTrigger(ctx, trMeta.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, gotMeta.Status)
+		assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, gotMeta.StatusReason)
+		assert.Equal(t, "concurrent-meta-edit", gotMeta.Description)
+		assert.Equal(t, int64(3), gotMeta.Revision)
+		assert.Empty(t, logHandler.warnsWithTriggerID(trMeta.ID))
+
+		// 2. Re-attributed to live principal: skipped after re-read (1 attempt), stays active, no Warn.
+		assert.Equal(t, 1, attempts[trReattr.ID])
+		gotReattr, err := rawStore.GetTrigger(ctx, trReattr.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusActive, gotReattr.Status)
+		assert.Equal(t, f.owner.ID, gotReattr.InitiatorAttribution.InitiatorPrincipalID)
+		assert.Empty(t, logHandler.warnsWithTriggerID(trReattr.ID))
+
+		// 3. Deleted concurrently (ErrNotFound on update or on re-read): skipped silently, no Warn.
+		assert.Equal(t, 1, attempts[trDelUpdate.ID])
+		assert.Equal(t, 1, attempts[trDelReread.ID])
+		assert.Empty(t, logHandler.warnsWithTriggerID(trDelUpdate.ID))
+		assert.Empty(t, logHandler.warnsWithTriggerID(trDelReread.ID))
+
+		// 4. Exhausted retry bound (3 attempts): Warn logged with trigger_id, stays active.
+		assert.Equal(t, triggerAutoPauseMaxAttempts, attempts[trExhaust.ID])
+		gotExhaust, err := rawStore.GetTrigger(ctx, trExhaust.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusActive, gotExhaust.Status)
+		require.NotEmpty(t, logHandler.warnsWithTriggerID(trExhaust.ID),
+			"exhausting retry bound must log a Warn with trigger_id")
+	})
+
+	t.Run("pauseTriggersTargetingAgent", func(t *testing.T) {
+		trMeta := mkTrigger("tgt-meta-edit", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug)
+		trRetarget := mkTrigger("tgt-retarget", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug)
+		trDeleted := mkTrigger("tgt-deleted", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug)
+		trExhaust := mkTrigger("tgt-exhaust", store.DelegationPrincipalUser, f.owner.ID, f.agentA.ID, f.agentA.Slug)
+
+		attempts := map[string]int{}
+		hook.OnUpdateTrigger = func(callCtx context.Context, tr *store.Trigger, fields store.TriggerFieldMask, expectedRev int64, attr *store.InitiatorAttribution) error {
+			attempts[tr.ID]++
+			n := attempts[tr.ID]
+			switch tr.ID {
+			case trMeta.ID:
+				if n == 1 {
+					cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+					require.NoError(t, gErr)
+					cur.Description = "concurrent-target-meta"
+					require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+				}
+			case trRetarget.ID:
+				if n == 1 {
+					// Simulate concurrent retargeting to f.agentB.
+					cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+					require.NoError(t, gErr)
+					payload, mErr := json.Marshal(MessageEventPayload{
+						AgentID:   f.agentB.ID,
+						AgentName: f.agentB.Slug,
+						Message:   "retargeted",
+					})
+					require.NoError(t, mErr)
+					cur.Actions = []store.TriggerAction{{
+						Type:    store.TriggerActionMessage,
+						Payload: string(payload),
+					}}
+					cur.ActionType = ""
+					cur.ActionPayload = ""
+					require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Actions: true}, cur.Revision, nil))
+				}
+			case trDeleted.ID:
+				if n == 1 {
+					require.NoError(t, rawStore.DeleteTrigger(callCtx, tr.ID, 0))
+					return store.ErrRevisionConflict
+				}
+			case trExhaust.ID:
+				cur, gErr := rawStore.GetTrigger(callCtx, tr.ID)
+				require.NoError(t, gErr)
+				cur.Description = "concurrent-tgt-edit-" + string(rune('0'+n))
+				require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+			}
+			return rawStore.UpdateTrigger(callCtx, tr, fields, expectedRev, attr)
+		}
+		fault.Arm()
+		defer func() { hook.OnUpdateTrigger = nil }()
+
+		logHandler := &triggerPauseLogHandler{}
+		prevLog := f.srv.agentLifecycleLog
+		f.srv.agentLifecycleLog = slog.New(logHandler)
+		defer func() { f.srv.agentLifecycleLog = prevLog }()
+
+		f.srv.pauseTriggersTargetingAgent(ctx, f.agentA)
+
+		// 1. Metadata-only edit: pause landed on retry (attempt 2).
+		assert.Equal(t, 2, attempts[trMeta.ID], "metadata-only conflict must retry and succeed on attempt 2")
+		gotMeta, err := rawStore.GetTrigger(ctx, trMeta.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, gotMeta.Status)
+		assert.Equal(t, store.TriggerStatusReasonTargetDeleted, gotMeta.StatusReason)
+		assert.Equal(t, "concurrent-target-meta", gotMeta.Description)
+		assert.Equal(t, int64(3), gotMeta.Revision)
+		assert.Empty(t, logHandler.warnsWithTriggerID(trMeta.ID))
+
+		// 2. Retargeted away from deleted agent: skipped after re-read, stays active, no Warn.
+		assert.Equal(t, 1, attempts[trRetarget.ID])
+		gotRetarget, err := rawStore.GetTrigger(ctx, trRetarget.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusActive, gotRetarget.Status)
+		assert.Empty(t, logHandler.warnsWithTriggerID(trRetarget.ID))
+
+		// 3. Deleted concurrently: skipped silently, no Warn.
+		assert.Equal(t, 1, attempts[trDeleted.ID])
+		assert.Empty(t, logHandler.warnsWithTriggerID(trDeleted.ID))
+
+		// 4. Exhausted retry bound (3 attempts): Warn logged with trigger_id, stays active.
+		assert.Equal(t, triggerAutoPauseMaxAttempts, attempts[trExhaust.ID])
+		gotExhaust, err := rawStore.GetTrigger(ctx, trExhaust.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusActive, gotExhaust.Status)
+		require.NotEmpty(t, logHandler.warnsWithTriggerID(trExhaust.ID),
+			"exhausting retry bound must log a Warn with trigger_id")
+	})
 }

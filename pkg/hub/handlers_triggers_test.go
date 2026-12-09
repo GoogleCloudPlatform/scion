@@ -4664,3 +4664,107 @@ func TestTriggersRevision_AC10_CLIEditThenWebEditAndFormDetach(t *testing.T) {
 	assert.Equal(t, int64(4), afterDetach.Revision)
 	assert.Empty(t, afterDetach.Match.Form)
 }
+
+// TestTriggersRevision_WriteConflict_ProjectScopeAndReadAccess verifies LOW-2
+// (§11.3): writeTriggerRevisionConflict enforces project scope on the re-read
+// (mismatch -> 404 without leaking currentRevision) and re-applies the read
+// access decision (denied -> 409 revision_conflict WITHOUT currentRevision;
+// allowed -> 409 revision_conflict WITH currentRevision).
+func TestTriggersRevision_WriteConflict_ProjectScopeAndReadAccess(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "low2-ep")
+
+	// Create an agent-held trigger in f.projectID.
+	tr := &store.Trigger{
+		ID:             api.NewUUID(),
+		ProjectID:      f.projectID,
+		Name:           "low2-agent-tr",
+		SourceKind:     store.TriggerSourceKindWebhook,
+		SourceID:       ep.ID,
+		MatchTypes:     []string{"webhook.received"},
+		MatchDialect:   store.TriggerDialectCEL,
+		ActionType:     store.TriggerActionMessage,
+		ActionPayload:  `{"agentId":"` + f.targetAgent.ID + `","agentName":"` + f.targetAgent.Slug + `","message":"hi"}`,
+		SubjectDialect: store.TriggerDialectCEL,
+		SubjectMode:    store.TriggerSubjectModeNew,
+		Status:         store.TriggerStatusActive,
+		CreatedBy:      f.agentA.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AttributionVersion:      1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    f.agentA.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+			AuthorizationRevision:   1,
+		},
+		AuthorityCeiling: store.EffectCeiling{
+			Version: 1,
+			Kind:    store.EffectCeilingPrincipal,
+		},
+	}
+	require.NoError(t, f.store.CreateTrigger(ctx, tr))
+
+	// 1. Project-scope mismatch on re-read -> 404 Not Found (never 409 / no currentRevision).
+	ownerCtx := contextWithIdentity(ctx, f.ownerAuth)
+	recMismatch := httptest.NewRecorder()
+	f.srv.writeTriggerRevisionConflict(recMismatch, ownerCtx, f.otherProjID, tr.ID, "conflict")
+	require.Equal(t, http.StatusNotFound, recMismatch.Code, recMismatch.Body.String())
+	assert.NotContains(t, recMismatch.Body.String(), "currentRevision")
+
+	// 2. Control: agent still holds the trigger after a concurrent metadata-only edit ->
+	//    pauseTriggerCore returns 409 revision_conflict WITH currentRevision=2.
+	trRev1, err := f.store.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	reqControl := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/pause", nil)
+	reqControl = reqControl.WithContext(contextWithIdentity(reqControl.Context(), f.agentAAuth))
+	recControl := httptest.NewRecorder()
+	_, ok := f.srv.pauseTriggerCore(recControl, reqControl, f.projectID, trRev1, trRev1.Revision, &triggerTxHooks{
+		beforeTx: func(hookCtx context.Context) {
+			cur, gErr := f.store.GetTrigger(hookCtx, tr.ID)
+			require.NoError(t, gErr)
+			cur.Description = "meta-edit-same-holder"
+			require.NoError(t, f.store.UpdateTrigger(hookCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+		},
+	})
+	require.False(t, ok)
+	require.Equal(t, http.StatusConflict, recControl.Code, recControl.Body.String())
+	code, curRev, hasCur := decodeRevisionConflictDetails(t, recControl.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur, "allowed reader must receive currentRevision: %s", recControl.Body.String())
+	assert.Equal(t, int64(2), curRev)
+
+	// 3. Read access lost concurrently: trigger is re-attributed to f.owner while
+	//    agentA's pauseTriggerCore is in flight -> 409 revision_conflict WITHOUT currentRevision.
+	trRev2, err := f.store.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	reqLost := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/pause", nil)
+	reqLost = reqLost.WithContext(contextWithIdentity(reqLost.Context(), f.agentAAuth))
+	recLost := httptest.NewRecorder()
+	_, ok = f.srv.pauseTriggerCore(recLost, reqLost, f.projectID, trRev2, trRev2.Revision, &triggerTxHooks{
+		beforeTx: func(hookCtx context.Context) {
+			cur, gErr := f.store.GetTrigger(hookCtx, tr.ID)
+			require.NoError(t, gErr)
+			ownerAttr := store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+				InitiatorPrincipalID:    f.owner.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+				AuthorizationRevision:   cur.InitiatorAttribution.AuthorizationRevision + 1,
+			}
+			require.NoError(t, f.store.UpdateTrigger(hookCtx, cur, store.TriggerFieldMask{}, cur.Revision, &ownerAttr))
+		},
+	})
+	require.False(t, ok)
+	require.Equal(t, http.StatusConflict, recLost.Code, recLost.Body.String())
+	code, _, hasCur = decodeRevisionConflictDetails(t, recLost.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	assert.False(t, hasCur, "caller that lost read access must NOT receive currentRevision: %s", recLost.Body.String())
+
+	// 4. Caller with no identity / no read permission -> 409 revision_conflict WITHOUT currentRevision.
+	recNoAuth := httptest.NewRecorder()
+	f.srv.writeTriggerRevisionConflict(recNoAuth, ctx, f.projectID, tr.ID, "conflict")
+	require.Equal(t, http.StatusConflict, recNoAuth.Code, recNoAuth.Body.String())
+	code, _, hasCur = decodeRevisionConflictDetails(t, recNoAuth.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	assert.False(t, hasCur, "unauthenticated context must NOT receive currentRevision: %s", recNoAuth.Body.String())
+}
