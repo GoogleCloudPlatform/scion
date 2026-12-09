@@ -47,9 +47,13 @@ type compileTriggerPresetRequest struct {
 // any authenticated user or agent identity may call them. When compile receives
 // an optional project_id, it authorizes ActionRead on that project before any
 // provider hook or project lookup.
-func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request) {
+func (svc triggerService) handleListTriggerPresets(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 
@@ -62,18 +66,18 @@ func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	presets := make([]source.Preset, 0)
 	if sourceKind != "" {
-		if policy, hasPolicy := trigger.LookupSourceKind(sourceKind); hasPolicy && s.sourceKindPolicyEnabled(ctx, policy) {
-			if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
-				presets = append(presets, reg.Presets.Catalog.List()...)
+		if policy, hasPolicy := trigger.LookupSourceKind(sourceKind); hasPolicy && svc.d.SourceKindPolicyEnabled(ctx, policy) {
+			if catalog := svc.d.LookupTriggerPresetCatalog(sourceKind); catalog != nil {
+				presets = append(presets, catalog.List()...)
 			}
 		}
 	} else {
-		for _, kind := range registeredTriggerSourcePresetKinds() {
-			if policy, hasPolicy := trigger.LookupSourceKind(kind); !hasPolicy || !s.sourceKindPolicyEnabled(ctx, policy) {
+		for _, kind := range svc.d.RegisteredTriggerSourcePresetKinds() {
+			if policy, hasPolicy := trigger.LookupSourceKind(kind); !hasPolicy || !svc.d.SourceKindPolicyEnabled(ctx, policy) {
 				continue
 			}
-			if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
-				presets = append(presets, reg.Presets.Catalog.List()...)
+			if catalog := svc.d.LookupTriggerPresetCatalog(kind); catalog != nil {
+				presets = append(presets, catalog.List()...)
 			}
 		}
 	}
@@ -81,9 +85,13 @@ func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request
 }
 
 // handleCompileTriggerPreset handles POST /api/v1/trigger-presets/compile (§9.2).
-func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Request) {
+func (svc triggerService) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		MethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 
@@ -119,7 +127,7 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 	presetID := strings.TrimSpace(req.Preset)
 	if presetID == "" {
 		ValidationError(w, "preset validation failed", map[string]any{
-			"fields": []TriggerPresetFieldError{{
+			"fields": []TriggerPresetFieldErrorView{{
 				Field:   "preset",
 				Code:    "required",
 				Message: "preset identifier is required",
@@ -134,23 +142,23 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 		// Authorize project read BEFORE any provider call or store lookup.
 		// Cross-project agent identities are refused before GetProject so they
 		// cannot probe project existence across projects.
-		if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil && agentIdent.ProjectID() != projectID {
+		if agentIdent := svc.agentIdentityFromContext(ctx); agentIdent != nil && agentIdent.ProjectID() != projectID {
 			Forbidden(w)
 			return
 		}
-		if isVisitorIdentity(GetIdentityFromContext(ctx)) {
-			writeVisitorRefusal(w)
+		if svc.d.RefuseVisitor(w, svc.identityFromContext(ctx)) {
 			return
 		}
 		// An agent token without project:read is refused before any lookup.
-		if !checkAgentReadScope(w, r) {
+		if !svc.checkAgentReadScope(w, r) {
 			return
 		}
-		if s.store == nil {
+		st := svc.d.Store()
+		if st == nil {
 			InternalError(w)
 			return
 		}
-		project, err := s.store.GetProject(ctx, projectID)
+		project, err := st.GetProject(ctx, projectID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 				NotFound(w, "Project")
@@ -161,13 +169,18 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 		}
 		// An unreadable project answers exactly like a nonexistent one (404,
 		// same body) so project existence cannot be probed.
-		identity := GetIdentityFromContext(ctx)
+		identity := svc.identityFromContext(ctx)
 		if identity == nil {
 			NotFound(w, "Project")
 			return
 		}
+		authzSvc := svc.d.Authz()
+		if authzSvc == nil {
+			NotFound(w, "Project")
+			return
+		}
 		// SECURITY-GATE: CheckAccess — verify read access to the project
-		if decision := s.authzService.CheckAccess(ctx, identity, projectResource(project), ActionRead); !decision.Allowed {
+		if decision := authzSvc.CheckAccess(ctx, identity, projectResource(project), ActionRead); !decision.Allowed {
 			NotFound(w, "Project")
 			return
 		}
@@ -175,11 +188,11 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 
 	kind, _, hasDot := strings.Cut(presetID, ".")
 	var compiled any
-	var cErr *TriggerPresetCompileError
-	unknownPresetErr := func() *TriggerPresetCompileError {
-		return &TriggerPresetCompileError{
+	var cErr *TriggerPresetCompileErrorView
+	unknownPresetErr := func() *TriggerPresetCompileErrorView {
+		return &TriggerPresetCompileErrorView{
 			Message: "preset validation failed",
-			Fields: []TriggerPresetFieldError{{
+			Fields: []TriggerPresetFieldErrorView{{
 				Field:   "preset",
 				Code:    "unknown_preset",
 				Message: "unknown trigger preset",
@@ -188,26 +201,22 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 	}
 	if hasDot {
 		policy, hasPolicy := trigger.LookupSourceKind(kind)
-		if !hasPolicy || !s.sourceKindPolicyEnabled(ctx, policy) {
+		if !hasPolicy || !svc.d.SourceKindPolicyEnabled(ctx, policy) {
 			cErr = unknownPresetErr()
-		} else if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Compile != nil {
-			fields := req.Fields
-			if projectID != "" && reg.Presets.ResolveFields != nil {
-				var resolveErr error
-				fields, cErr, resolveErr = reg.Presets.ResolveFields(ctx, s, projectID, presetID, req.Fields)
-				if resolveErr != nil {
-					// Never log field values.
-					slog.WarnContext(ctx, "trigger preset field resolution failed",
-						"source_kind", kind, "preset", presetID, "project_id", projectID, "error", resolveErr)
-					writeErrorFromErr(w, resolveErr, "")
-					return
-				}
-			}
-			if cErr == nil {
-				compiled, cErr = reg.Presets.Compile(presetID, fields)
-			}
 		} else {
-			cErr = unknownPresetErr()
+			var found bool
+			var resolveErr error
+			compiled, cErr, found, resolveErr = svc.d.CompileTriggerPreset(ctx, kind, projectID, presetID, req.Fields)
+			if resolveErr != nil {
+				// Never log field values.
+				slog.WarnContext(ctx, "trigger preset field resolution failed",
+					"source_kind", kind, "preset", presetID, "project_id", projectID, "error", resolveErr)
+				writeErrorFromErr(w, resolveErr, "")
+				return
+			}
+			if !found {
+				cErr = unknownPresetErr()
+			}
 		}
 	} else {
 		cErr = unknownPresetErr()
