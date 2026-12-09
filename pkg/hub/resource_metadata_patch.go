@@ -83,8 +83,9 @@ func normalizeUpdatedResourceSlug(w http.ResponseWriter, existingSlug, reqSlug, 
 // body to fields. A new name that is not one path component is refused
 // (refuseNonComponentResourceName) and nothing is applied. A provided slug
 // that differs from the stored slug is normalized with api.Slugify; echoing
-// the stored slug keeps it as-is so a legacy non-canonical row is not
-// silently renamed.
+// the stored slug (or echoing the stored name without a slug) keeps the
+// stored slug as-is so a legacy non-canonical or custom slug is not silently
+// renamed.
 func applyResourceMetadataPatch(w http.ResponseWriter, r *http.Request, fields resourceMetadataFields) bool {
 	var updates resourceMetadataPatch
 	if err := readJSON(r, &updates); err != nil {
@@ -107,12 +108,14 @@ func applyResourceMetadataPatch(w http.ResponseWriter, r *http.Request, fields r
 			nextSlug = slug
 		}
 	case updates.Name != "":
-		slug := api.Slugify(updates.Name)
-		if slug == "" {
-			ValidationError(w, "slug is empty after normalization", nil)
-			return false
+		if updates.Name != *fields.Name {
+			slug := api.Slugify(updates.Name)
+			if slug == "" {
+				ValidationError(w, "slug is empty after normalization", nil)
+				return false
+			}
+			nextSlug = slug
 		}
-		nextSlug = slug
 	}
 
 	if updates.Name != "" {

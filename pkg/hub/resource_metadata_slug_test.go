@@ -141,6 +141,20 @@ func TestTemplateUpdateAndPatch_NormalizesSlug(t *testing.T) {
 		assert.Equal(t, "patched desc", stored.Description)
 	})
 
+	t.Run("PATCH preserves non-canonical stored slug when name is unchanged and slug omitted", func(t *testing.T) {
+		tmpl := seedTemplate("tmpl-patch-same-name", "Patch Legacy Same", "Legacy_Same_Name_Slug")
+		rec := doRequest(t, srv, http.MethodPatch, "/api/v1/templates/"+tmpl.ID, map[string]string{
+			"name":        "Patch Legacy Same",
+			"description": "same name desc",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		stored, err := s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Legacy_Same_Name_Slug", stored.Slug)
+		assert.Equal(t, "same name desc", stored.Description)
+	})
+
 	t.Run("PATCH rejects slug normalizing to empty", func(t *testing.T) {
 		tmpl := seedTemplate("tmpl-patch-invalid", "Patch Valid", "patch-valid")
 		rec := doRequest(t, srv, http.MethodPatch, "/api/v1/templates/"+tmpl.ID, map[string]string{
@@ -315,6 +329,20 @@ func TestHarnessConfigUpdateAndPatch_NormalizesSlug(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "Legacy_HC_Patch_Slug", stored.Slug)
 		assert.Equal(t, "patched desc", stored.Description)
+	})
+
+	t.Run("PATCH preserves non-canonical stored slug when name is unchanged and slug omitted", func(t *testing.T) {
+		hc := seedHC("hc-patch-same-name", "Patch Legacy HC Same", "Legacy_HC_Same_Name_Slug")
+		rec := doRequest(t, srv, http.MethodPatch, "/api/v1/harness-configs/"+hc.ID, map[string]string{
+			"name":        "Patch Legacy HC Same",
+			"description": "same name desc",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		stored, err := s.GetHarnessConfig(ctx, hc.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Legacy_HC_Same_Name_Slug", stored.Slug)
+		assert.Equal(t, "same name desc", stored.Description)
 	})
 
 	t.Run("PATCH rejects slug normalizing to empty", func(t *testing.T) {

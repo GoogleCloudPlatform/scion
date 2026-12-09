@@ -82,6 +82,16 @@ func TestApplyResourceMetadataPatch(t *testing.T) {
 			wantDesc:    "Updated desc",
 		},
 		{
+			name:        "echoing unchanged name without slug preserves existing slug",
+			initialSlug: "Legacy_Slug",
+			body:        `{"name":"Old Name","description":"Updated desc"}`,
+			wantOK:      true,
+			wantName:    "Old Name",
+			wantSlug:    "Legacy_Slug",
+			wantDisplay: "Old Display",
+			wantDesc:    "Updated desc",
+		},
+		{
 			name:        "slug normalizing to empty fails before applying",
 			body:        `{"name":"New Name","slug":"!!!","description":"Should not apply"}`,
 			wantOK:      false,
