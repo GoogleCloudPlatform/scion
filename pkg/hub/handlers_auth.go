@@ -1797,7 +1797,7 @@ func (s *Server) provisionUser(ctx context.Context, info *ExternalUserInfo) (*st
 			ID:          generateID(),
 			Email:       info.Email,
 			DisplayName: info.DisplayName,
-			AvatarURL:   info.AvatarURL,
+			AvatarURL:   sanitizeAvatarURL(info.AvatarURL),
 			Role:        s.getUserRole(ctx, info.Email, "", ""),
 			Status:      "active",
 			Created:     time.Now(),

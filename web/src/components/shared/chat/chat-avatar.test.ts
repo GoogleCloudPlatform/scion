@@ -24,8 +24,8 @@
  * 24-entry palette these tests pin down.
  */
 
-import { describe, it, expect } from 'vitest';
-import { AVATAR_PALETTE, hashColor, getInitials } from './chat-avatar.js';
+import { describe, it, expect, afterEach } from 'vitest';
+import { AVATAR_PALETTE, hashColor, getInitials, type ScionChatAvatar } from './chat-avatar.js';
 
 /** Deterministic stand-in for the UUIDs the server assigns to members. */
 function uuid(n: number): string {
@@ -85,5 +85,51 @@ describe('getInitials', () => {
 
   it('returns a placeholder for an empty name', () => {
     expect(getInitials('')).toBe('?');
+  });
+});
+
+describe('ScionChatAvatar image error fallback', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('falls back to initials and hash background when the avatar image fails to load', async () => {
+    const el = document.createElement('scion-chat-avatar') as ScionChatAvatar;
+    el.name = 'Ada Lovelace';
+    el.colorSeed = 'user-1';
+    el.avatarUrl = 'https://graph.microsoft.com/v1.0/me/photo/$value';
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const img = el.shadowRoot?.querySelector('img');
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('src')).toBe('https://graph.microsoft.com/v1.0/me/photo/$value');
+
+    img?.dispatchEvent(new Event('error'));
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('img')).toBeNull();
+    const avatar = el.shadowRoot?.querySelector<HTMLElement>('.avatar');
+    expect(avatar?.textContent?.trim()).toBe('AL');
+    expect(avatar?.style.background).not.toBe('transparent');
+  });
+
+  it('resets error state when avatarUrl changes to a new URL', async () => {
+    const el = document.createElement('scion-chat-avatar') as ScionChatAvatar;
+    el.name = 'Ada Lovelace';
+    el.avatarUrl = 'https://graph.microsoft.com/v1.0/me/photo/$value';
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    el.shadowRoot?.querySelector('img')?.dispatchEvent(new Event('error'));
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('img')).toBeNull();
+
+    el.avatarUrl = 'https://cdn.example.com/ada.png';
+    await el.updateComplete;
+
+    const img = el.shadowRoot?.querySelector('img');
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('src')).toBe('https://cdn.example.com/ada.png');
   });
 });

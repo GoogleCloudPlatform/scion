@@ -1129,3 +1129,81 @@ func TestValidateOIDCLoginConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeAvatarURL(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "entra graph photo url",
+			in:   "https://graph.microsoft.com/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "uppercase host with port",
+			in:   "HTTPS://GRAPH.MICROSOFT.COM:443/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft subdomain",
+			in:   "https://beta.graph.microsoft.com/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "normal public avatar url",
+			in:   "https://lh3.googleusercontent.com/a/example",
+			want: "https://lh3.googleusercontent.com/a/example",
+		},
+		{
+			name: "lookalike domain not blocked",
+			in:   "https://evil-graph.microsoft.com/photo.png",
+			want: "https://evil-graph.microsoft.com/photo.png",
+		},
+		{
+			name: "graph host in query param not blocked",
+			in:   "https://cdn.example.com/avatar?ref=graph.microsoft.com",
+			want: "https://cdn.example.com/avatar?ref=graph.microsoft.com",
+		},
+		{
+			name: "empty url",
+			in:   "",
+			want: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeAvatarURL(tc.in); got != tc.want {
+				t.Errorf("sanitizeAvatarURL(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOAuthService_GetOIDCUserInfo_FiltersGraphMicrosoftAvatar(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"sub":            "entra-user-1",
+			"email":          "entra@example.com",
+			"email_verified": true,
+			"name":           "Entra User",
+			"picture":        "https://graph.microsoft.com/v1.0/me/photo/$value",
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	service := NewOAuthService(OAuthConfig{}, &config.OIDCLoginConfig{Enabled: true})
+	userInfo, err := service.getOIDCUserInfo(context.Background(), "test-token", srv.URL)
+	if err != nil {
+		t.Fatalf("getOIDCUserInfo() failed: %v", err)
+	}
+	if userInfo.AvatarURL != "" {
+		t.Errorf("expected empty AvatarURL for graph.microsoft.com picture claim, got %q", userInfo.AvatarURL)
+	}
+	if userInfo.DisplayName != "Entra User" {
+		t.Errorf("expected DisplayName %q, got %q", "Entra User", userInfo.DisplayName)
+	}
+}

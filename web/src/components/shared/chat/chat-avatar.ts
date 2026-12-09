@@ -36,8 +36,8 @@
  *   </scion-chat-avatar>
  */
 
-import { LitElement, html, css, nothing } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
 
 /**
  * Fixed palette of 24 avatar colours, all legible under white text on a
@@ -133,6 +133,15 @@ export class ScionChatAvatar extends LitElement {
   @property({ attribute: 'presence-state' })
   presenceState: 'active' | 'idle' | '' = '';
 
+  @state()
+  private imageFailed = false;
+
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('avatarUrl')) {
+      this.imageFailed = false;
+    }
+  }
+
   static override styles = css`
     :host {
       display: inline-block;
@@ -182,7 +191,7 @@ export class ScionChatAvatar extends LitElement {
     const fontSize = Math.max(10, Math.round(s * 0.4));
     const dotSize = Math.max(8, Math.round(s * 0.3));
 
-    const hasImage = this.avatarUrl && this.avatarUrl.length > 0;
+    const hasImage = Boolean(this.avatarUrl && this.avatarUrl.length > 0 && !this.imageFailed);
     const bg = hasImage ? 'transparent' : hashColor(this.colorSeed || this.name);
     const initials = getInitials(this.name);
 
@@ -191,7 +200,15 @@ export class ScionChatAvatar extends LitElement {
         class="avatar"
         style="width:${s}px;height:${s}px;font-size:${fontSize}px;background:${bg}"
       >
-        ${hasImage ? html`<img src="${this.avatarUrl}" alt="${this.name}" />` : initials}
+        ${hasImage
+          ? html`<img
+              src="${this.avatarUrl}"
+              alt="${this.name}"
+              @error=${(): void => {
+                this.imageFailed = true;
+              }}
+            />`
+          : initials}
       </div>
       ${this.presenceState
         ? html`<span
