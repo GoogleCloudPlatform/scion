@@ -1815,6 +1815,34 @@ func TestClassifyConduitAnswer_UnconfirmedAndNotReady(t *testing.T) {
 		if notReadyErr.Diag == nil || notReadyErr.Diag.Reason != diag.Reason || notReadyErr.Diag.Detail != diag.Detail {
 			t.Fatalf("ReadyDiag = %+v, want %+v", notReadyErr.Diag, diag)
 		}
+		if !strings.Contains(err.Error(), "harness pane did not become ready") {
+			t.Fatalf("err = %q, want pane-readiness description", err.Error())
+		}
+		if strings.Contains(err.Error(), "conduit session not connected") {
+			t.Fatalf("err = %q, must not claim conduit session not connected", err.Error())
+		}
+	})
+
+	t.Run("503 no_session reports conduit session not connected", func(t *testing.T) {
+		outcome, err := classifyConduitAnswer(http.StatusServiceUnavailable, agentcontrol.DeliverResponse{
+			Outcome: "not_reached",
+			Reason:  agentcontrol.ReasonNoSession,
+		}, nil)
+		if outcome != conduitNotReached || err == nil {
+			t.Fatalf("got (%v, %v), want (conduitNotReached, error)", outcome, err)
+		}
+		if !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("err = %v, want wrapping ErrAwaitingSession", err)
+		}
+		if errors.Is(err, ErrHarnessNotReady) {
+			t.Fatalf("err = %v, must not wrap ErrHarnessNotReady", err)
+		}
+		if !strings.Contains(err.Error(), "conduit session not connected") {
+			t.Fatalf("err = %q, want conduit session not connected", err.Error())
+		}
+		if strings.Contains(err.Error(), "harness pane did not become ready") {
+			t.Fatalf("err = %q, must not mention pane readiness", err.Error())
+		}
 	})
 
 	t.Run("422 not_ready with held=true suppresses duplicate failure report", func(t *testing.T) {
