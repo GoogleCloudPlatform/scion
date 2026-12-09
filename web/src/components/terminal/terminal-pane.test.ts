@@ -1959,6 +1959,50 @@ describe('compact pane header (ptone/scion#4324)', () => {
     expect(bar.querySelector('.pane-action-btn')).not.toBeNull();
   });
 
+  it('applies compact class and tightened spacing rules to the toolbar in compact mode (ptone/scion#4430)', async () => {
+    await withProject(false);
+    expect(toolbar().classList.contains('compact')).toBe(false);
+
+    page.compactHeader = true;
+    await page.updateComplete;
+    expect(toolbar().classList.contains('compact')).toBe(true);
+    expect(toolbar().classList.contains('phone')).toBe(false);
+
+    // Loading state also preserves the compact class on .toolbar.
+    (page as unknown as { loading: boolean }).loading = true;
+    await page.updateComplete;
+    expect(toolbar().classList.contains('compact')).toBe(true);
+    (page as unknown as { loading: boolean }).loading = false;
+    await page.updateComplete;
+
+    // Phone chrome keeps its own class alongside compact, and compact CSS is
+    // scoped to :not(.phone) so phone touch targets stay unchanged.
+    page.phoneChrome = true;
+    await page.updateComplete;
+    expect(toolbar().classList.contains('phone')).toBe(true);
+    expect(toolbar().classList.contains('compact')).toBe(true);
+    page.phoneChrome = false;
+    await page.updateComplete;
+
+    const styles = (
+      customElements.get('scion-terminal-pane') as unknown as {
+        styles: { cssText: string };
+      }
+    ).styles.cssText.replace(/\s+/g, ' ');
+    expect(styles).toMatch(
+      /\.toolbar\.compact:not\(\.phone\) \{[^}]*gap: 0\.375rem;[^}]*padding-inline: 0\.5rem;/
+    );
+    expect(styles).toMatch(
+      /\.toolbar\.compact:not\(\.phone\) \.toolbar-tail \{[^}]*gap: 0\.375rem;/
+    );
+    expect(styles).toMatch(
+      /\.toolbar\.compact:not\(\.phone\) \.back-link\.compact, \.toolbar\.compact:not\(\.phone\) \.pane-action-btn \{[^}]*width: 28px;[^}]*height: 28px;/
+    );
+    expect(styles).toMatch(
+      /\.toolbar\.compact:not\(\.phone\) \.toggle-group button \{[^}]*width: 32px;[^}]*height: 28px;/
+    );
+  });
+
   it('defines narrow-container toolbar rules and renders overflow menu items (ptone/scion#9406)', async () => {
     await withProject(true);
     const styles = (
