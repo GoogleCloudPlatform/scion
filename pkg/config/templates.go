@@ -381,16 +381,59 @@ func templateNameFromDir(dir string) string {
 // local to display-name derivation so an unprefixed or uppercase digest (a
 // legacy or externally produced hash) is never shown as a template name
 // either (ptone/scion#3113).
-var templateHashPattern = regexp.MustCompile(`(?i)^(sha256:)?[0-9a-f]{64}$`)
+var templateHashPattern = regexp.MustCompile(`^(?:[sS][hH][aA]256:)?[0-9a-fA-F]{64}$`)
 
 // isTemplateHashName reports whether s is a content hash rather than a
 // template name: the prefixed form cache directories use today, or any
 // other letter case or the bare 64-hex digest (templateHashPattern).
-// transfer.IsContentHash is a strict subset of templateHashPattern; it is
-// kept on purpose, only to tie this check to the cache's canonical hash
-// form, so a change to that form is reflected here too.
+// transfer.IsContentHash is a strict subset of templateHashPattern. Checking
+// the length, ASCII prefix, and hex bytes directly avoids running the regex
+// for ordinary names and for valid hashes.
 func isTemplateHashName(s string) bool {
-	return transfer.IsContentHash(s) || templateHashPattern.MatchString(s)
+	const digestLength = 64
+	prefixLength := len(transfer.HashPrefix)
+	if len(s) != digestLength && len(s) != prefixLength+digestLength {
+		return false
+	}
+	if len(s) == digestLength {
+		return isASCIIHex64(s)
+	}
+	if !asciiEqualFold(s[:prefixLength], transfer.HashPrefix) {
+		return false
+	}
+	return isASCIIHex64(s[prefixLength:])
+}
+
+func isASCIIHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if x >= 'A' && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if y >= 'A' && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 // FriendlyTemplateName converts a raw template reference (cache path, URI, or
