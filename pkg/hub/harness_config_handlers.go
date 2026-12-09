@@ -833,15 +833,16 @@ func (s *Server) updateHarnessConfig(w http.ResponseWriter, r *http.Request, exi
 	// state and provenance. The store's metadata update writes none of the
 	// content columns either, so a PUT from a stale read cannot revert a
 	// commit (ptone/scion#4219).
+	slug, ok := normalizeUpdatedResourceSlug(w, existing.Slug, req.Slug, req.Name)
+	if !ok {
+		return
+	}
 	hc := *existing
 	hc.Name = req.Name
-	hc.Slug = req.Slug
+	hc.Slug = slug
 	hc.DisplayName = req.DisplayName
 	hc.Description = req.Description
 	hc.UpdatedBy = identity.ID()
-	if hc.Slug == "" {
-		hc.Slug = api.Slugify(hc.Name)
-	}
 	if refuseReservedHarnessConfigSlug(w, hc.Slug) {
 		return
 	}

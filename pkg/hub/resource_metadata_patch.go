@@ -52,9 +52,40 @@ func refuseNonComponentResourceName(w http.ResponseWriter, name string) bool {
 	return true
 }
 
+// normalizeUpdatedResourceSlug resolves the slug for a template or
+// harness-config PUT. An explicit slug that matches existingSlug is kept
+// as-is so a client echoing a GET back does not silently rename a legacy row
+// whose stored slug is not canonical. Any other non-empty slug is normalized
+// with api.Slugify, matching create; an empty slug is derived from reqName.
+// Returns false after writing a 400 validation error if normalization produces
+// an empty slug.
+func normalizeUpdatedResourceSlug(w http.ResponseWriter, existingSlug, reqSlug, reqName string) (string, bool) {
+	if reqSlug != "" {
+		if reqSlug == existingSlug {
+			return existingSlug, true
+		}
+		slug := api.Slugify(reqSlug)
+		if slug == "" {
+			ValidationError(w, "slug is empty after normalization", nil)
+			return "", false
+		}
+		return slug, true
+	}
+	slug := api.Slugify(reqName)
+	if slug == "" {
+		ValidationError(w, "slug is empty after normalization", nil)
+		return "", false
+	}
+	return slug, true
+}
+
 // applyResourceMetadataPatch applies a template or harness-config PATCH
 // body to fields. A new name that is not one path component is refused
-// (refuseNonComponentResourceName) and nothing is applied.
+// (refuseNonComponentResourceName) and nothing is applied. A provided slug
+// that differs from the stored slug is normalized with api.Slugify; echoing
+// the stored slug (or echoing the stored name without a slug) keeps the
+// stored slug as-is so a legacy non-canonical or custom slug is not silently
+// renamed.
 func applyResourceMetadataPatch(w http.ResponseWriter, r *http.Request, fields resourceMetadataFields) bool {
 	var updates resourceMetadataPatch
 	if err := readJSON(r, &updates); err != nil {
@@ -65,15 +96,32 @@ func applyResourceMetadataPatch(w http.ResponseWriter, r *http.Request, fields r
 		return false
 	}
 
-	if updates.Name != "" {
-		*fields.Name = updates.Name
-		if updates.Slug == "" {
-			*fields.Slug = api.Slugify(updates.Name)
+	nextSlug := *fields.Slug
+	switch {
+	case updates.Slug != "":
+		if updates.Slug != *fields.Slug {
+			slug := api.Slugify(updates.Slug)
+			if slug == "" {
+				ValidationError(w, "slug is empty after normalization", nil)
+				return false
+			}
+			nextSlug = slug
+		}
+	case updates.Name != "":
+		if updates.Name != *fields.Name {
+			slug := api.Slugify(updates.Name)
+			if slug == "" {
+				ValidationError(w, "slug is empty after normalization", nil)
+				return false
+			}
+			nextSlug = slug
 		}
 	}
-	if updates.Slug != "" {
-		*fields.Slug = updates.Slug
+
+	if updates.Name != "" {
+		*fields.Name = updates.Name
 	}
+	*fields.Slug = nextSlug
 	if updates.DisplayName != "" {
 		*fields.DisplayName = updates.DisplayName
 	}

@@ -118,13 +118,13 @@ func refuseTemplateConfigFields(w http.ResponseWriter, config, image json.RawMes
 }
 
 // applyTemplateMetadataUpdate returns a copy of existing with req's metadata
-// (name, slug, display name, description) applied and UpdatedBy set. Every
-// other field, including the derived, content, storage, scope, ownership,
-// inheritance and provenance fields, keeps its stored value.
-func applyTemplateMetadataUpdate(existing *store.Template, req *UpdateTemplateRequest, updatedBy string) store.Template {
+// (name, normalized slug, display name, description) applied and UpdatedBy
+// set. Every other field, including the derived, content, storage, scope,
+// ownership, inheritance and provenance fields, keeps its stored value.
+func applyTemplateMetadataUpdate(existing *store.Template, req *UpdateTemplateRequest, slug, updatedBy string) store.Template {
 	updated := *existing
 	updated.Name = req.Name
-	updated.Slug = req.Slug
+	updated.Slug = slug
 	updated.DisplayName = req.DisplayName
 	updated.Description = req.Description
 	updated.UpdatedBy = updatedBy
@@ -769,10 +769,11 @@ func (s *Server) updateTemplateV2(w http.ResponseWriter, r *http.Request, id str
 	// the creation audit fields. UpdatedBy comes from the authenticated
 	// caller; the deref is safe because authorize above returns false on a
 	// nil identity.
-	template := applyTemplateMetadataUpdate(existing, &req, GetIdentityFromContext(ctx).ID())
-	if template.Slug == "" {
-		template.Slug = api.Slugify(template.Name)
+	slug, ok := normalizeUpdatedResourceSlug(w, existing.Slug, req.Slug, req.Name)
+	if !ok {
+		return
 	}
+	template := applyTemplateMetadataUpdate(existing, &req, slug, GetIdentityFromContext(ctx).ID())
 	if (template.Slug != existing.Slug || template.Name != existing.Name) &&
 		s.refuseGlobalTemplateName(ctx, w, template.Scope, template.Name, template.Slug) {
 		return
