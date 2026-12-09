@@ -63,6 +63,11 @@ type ruleProposalTestFixture struct {
 func setupRuleProposalTestFixture(t *testing.T) *ruleProposalTestFixture {
 	t.Helper()
 	srv, s := testServer(t)
+	return setupRuleProposalTestFixtureOnServer(t, srv, s)
+}
+
+func setupRuleProposalTestFixtureOnServer(t *testing.T, srv *Server, s store.Store) *ruleProposalTestFixture {
+	t.Helper()
 	srv.SetHubID("test-hub-rp")
 	srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher))
 	srv.config.HubEndpoint = "https://hub-public.example.com"

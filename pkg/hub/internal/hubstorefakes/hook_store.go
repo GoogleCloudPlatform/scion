@@ -214,6 +214,8 @@ type HookStore struct {
 	OnUpdateRuntimeBroker                              func(ctx context.Context, broker *store.RuntimeBroker) error
 	OnUpdateSkill                                      func(ctx context.Context, skill *store.Skill) error
 	OnUpdateTrigger                                    func(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, expectedRevision int64, attribution *store.InitiatorAttribution) error
+	OnUpdateTriggerStatus                              func(ctx context.Context, id, status, reason string, expectedRevision int64) (int64, error)
+	OnDeleteTrigger                                    func(ctx context.Context, id string, expectedRevision int64) error
 	OnUpdateUser                                       func(ctx context.Context, user *store.User) error
 	OnUpdateUserLastLogin                              func(ctx context.Context, id string, t time.Time) error
 	OnUpsertConversationByExternalRef                  func(ctx context.Context, conv *store.Conversation) (*store.Conversation, error)
@@ -1221,6 +1223,20 @@ func (h *HookStore) UpdateTrigger(ctx context.Context, trigger *store.Trigger, f
 		return h.OnUpdateTrigger(ctx, trigger, fields, expectedRevision, attribution)
 	}
 	return h.Store.UpdateTrigger(ctx, trigger, fields, expectedRevision, attribution)
+}
+
+func (h *HookStore) UpdateTriggerStatus(ctx context.Context, id, status, reason string, expectedRevision int64) (int64, error) {
+	if h.OnUpdateTriggerStatus != nil && h.Fault.Active() {
+		return h.OnUpdateTriggerStatus(ctx, id, status, reason, expectedRevision)
+	}
+	return h.Store.UpdateTriggerStatus(ctx, id, status, reason, expectedRevision)
+}
+
+func (h *HookStore) DeleteTrigger(ctx context.Context, id string, expectedRevision int64) error {
+	if h.OnDeleteTrigger != nil && h.Fault.Active() {
+		return h.OnDeleteTrigger(ctx, id, expectedRevision)
+	}
+	return h.Store.DeleteTrigger(ctx, id, expectedRevision)
 }
 
 func (h *HookStore) UpdateUser(ctx context.Context, user *store.User) error {
