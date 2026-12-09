@@ -3491,3 +3491,110 @@ func TestTriggerEventCLI_OverflowPayloadStreamAndOutFile(t *testing.T) {
 	_, statErr := os.Stat(partialFile)
 	assert.True(t, os.IsNotExist(statErr), "partial file must not exist after mid-stream error")
 }
+
+func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
+	const trID = "dddddddd-1111-2222-3333-444444444444"
+
+	origFormat := outputFormat
+	origPauseRev := triggerPauseRevision
+	origResumeRev := triggerResumeRevision
+	origDeleteRev := triggerDeleteRevision
+	t.Cleanup(func() {
+		outputFormat = origFormat
+		triggerPauseRevision = origPauseRev
+		triggerResumeRevision = origResumeRev
+		triggerDeleteRevision = origDeleteRev
+	})
+	outputFormat = ""
+
+	// Verify --revision flag is registered on all three commands.
+	for _, cmd := range []*cobra.Command{triggerPauseCmd, triggerResumeCmd, triggerDeleteCmd} {
+		f := cmd.Flags().Lookup("revision")
+		require.NotNil(t, f, "%s must define --revision flag", cmd.Name())
+		assert.Equal(t, "0", f.DefValue)
+	}
+
+	var (
+		gotHasHdr  bool
+		gotIfMatch string
+		gotMethod  string
+		gotPath    string
+	)
+	withMockTriggerHub(t, func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		vals, ok := r.Header["If-Match"]
+		gotHasHdr = ok
+		if ok && len(vals) > 0 {
+			gotIfMatch = vals[0]
+		} else {
+			gotIfMatch = ""
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(hubclient.Trigger{ID: trID, Name: "rev-test", Revision: 6, Status: "paused"})
+	}, hubsync.CredentialKindOAuth)
+
+	// Pause: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	triggerPauseRevision = 5
+	_ = captureStdout(t, func() {
+		require.NoError(t, runTriggerPause(triggerPauseCmd, []string{trID}))
+	})
+	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/triggers/"+trID+"/pause", gotPath)
+	assert.True(t, gotHasHdr)
+	assert.Equal(t, `"5"`, gotIfMatch)
+
+	triggerPauseRevision = 0
+	_ = captureStdout(t, func() {
+		require.NoError(t, runTriggerPause(triggerPauseCmd, []string{trID}))
+	})
+	assert.False(t, gotHasHdr)
+
+	triggerPauseRevision = -1
+	require.Error(t, runTriggerPause(triggerPauseCmd, []string{trID}))
+	triggerPauseRevision = 0
+
+	// Resume: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	triggerResumeRevision = 5
+	_ = captureStdout(t, func() {
+		require.NoError(t, runTriggerResume(triggerResumeCmd, []string{trID}))
+	})
+	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/triggers/"+trID+"/resume", gotPath)
+	assert.True(t, gotHasHdr)
+	assert.Equal(t, `"5"`, gotIfMatch)
+
+	triggerResumeRevision = 0
+	_ = captureStdout(t, func() {
+		require.NoError(t, runTriggerResume(triggerResumeCmd, []string{trID}))
+	})
+	assert.False(t, gotHasHdr)
+
+	triggerResumeRevision = -1
+	require.Error(t, runTriggerResume(triggerResumeCmd, []string{trID}))
+	triggerResumeRevision = 0
+
+	// Delete: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	triggerDeleteRevision = 5
+	_ = captureStdout(t, func() {
+		require.NoError(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
+	})
+	assert.Equal(t, http.MethodDelete, gotMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/triggers/"+trID, gotPath)
+	assert.True(t, gotHasHdr)
+	assert.Equal(t, `"5"`, gotIfMatch)
+
+	triggerDeleteRevision = 0
+	_ = captureStdout(t, func() {
+		require.NoError(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
+	})
+	assert.False(t, gotHasHdr)
+
+	triggerDeleteRevision = -1
+	require.Error(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
+	triggerDeleteRevision = 0
+}

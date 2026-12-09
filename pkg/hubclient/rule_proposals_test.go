@@ -239,19 +239,19 @@ func TestTriggerService_RuleProposal202Accepted(t *testing.T) {
 	})
 
 	t.Run("Pause 202", func(t *testing.T) {
-		tr, err := svc.Pause(ctx, "trg-1")
+		tr, err := svc.Pause(ctx, "trg-1", nil)
 		assert.Nil(t, tr)
 		assertProposalErr(t, err, "prop-enable")
 	})
 
 	t.Run("Resume 202", func(t *testing.T) {
-		tr, err := svc.Resume(ctx, "trg-1")
+		tr, err := svc.Resume(ctx, "trg-1", nil)
 		assert.Nil(t, tr)
 		assertProposalErr(t, err, "prop-enable")
 	})
 
 	t.Run("Delete 202", func(t *testing.T) {
-		err := svc.Delete(ctx, "trg-1")
+		err := svc.Delete(ctx, "trg-1", nil)
 		assertProposalErr(t, err, "prop-delete")
 	})
 }

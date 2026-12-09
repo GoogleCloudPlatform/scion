@@ -4488,3 +4488,337 @@ func TestTriggersRevision_WriteConflict_ProjectScopeAndReadAccess(t *testing.T) 
 	assert.Equal(t, ErrCodeRevisionConflict, code)
 	assert.False(t, hasCur, "unauthenticated context must NOT receive currentRevision: %s", recNoAuth.Body.String())
 }
+
+// TestTriggersRevision_AC3_PauseResumeDeleteIfMatch verifies AC 3 and AC 4 on
+// pause, resume, and delete: stale If-Match returns 409 revision_conflict with
+// currentRevision and leaves the row unchanged; malformed If-Match returns 400;
+// matching If-Match succeeds with ETag equal to the new revision; absent
+// If-Match succeeds against the current row.
+func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "ac3-ep")
+
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "ac3-tr",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	require.Equal(t, int64(1), created.Revision)
+
+	// Advance to revision 2 via a name-only PATCH so rev 1 is stale.
+	renamed := "ac3-tr-v2"
+	patchRec := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodPatch,
+		UpdateTriggerRequest{Name: &renamed}, map[string]string{"If-Match": `"1"`})
+	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
+	require.Equal(t, `"2"`, patchRec.Header().Get("ETag"))
+
+	// --- Pause ---
+	for _, bad := range []string{`"not-a-rev"`, `"0"`, `"-1"`, `"*"`} {
+		rec := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
+			map[string]string{"If-Match": bad})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "bad If-Match=%s body=%s", bad, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), created.ID)
+		assert.NotContains(t, rec.Body.String(), renamed)
+		assert.NotContains(t, rec.Body.String(), "currentRevision")
+		assert.NotContains(t, rec.Body.String(), "not-a-rev")
+	}
+	row, err := f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(2), row.Revision)
+
+	// Stale If-Match on pause -> 409 revision_conflict with currentRevision=2; row unchanged.
+	stalePause := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
+		map[string]string{"If-Match": `"1"`})
+	require.Equal(t, http.StatusConflict, stalePause.Code, stalePause.Body.String())
+	code, curRev, hasCur := decodeRevisionConflictDetails(t, stalePause.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur, "409 body must include details.currentRevision: %s", stalePause.Body.String())
+	assert.Equal(t, int64(2), curRev)
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(2), row.Revision)
+
+	// Matching If-Match on pause -> 200 OK, ETag "3", revision 3, status paused.
+	okPause := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
+		map[string]string{"If-Match": `"2"`})
+	require.Equal(t, http.StatusOK, okPause.Code, okPause.Body.String())
+	assert.Equal(t, `"3"`, okPause.Header().Get("ETag"))
+	var pausedResp TriggerResponse
+	require.NoError(t, json.Unmarshal(okPause.Body.Bytes(), &pausedResp))
+	assert.Equal(t, store.TriggerStatusPaused, pausedResp.Status)
+	assert.Equal(t, int64(3), pausedResp.Revision)
+
+	// Stale If-Match on already-paused trigger -> 409 revision_conflict (not 400); row unchanged.
+	stalePauseAfter := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
+		map[string]string{"If-Match": `"2"`})
+	require.Equal(t, http.StatusConflict, stalePauseAfter.Code, stalePauseAfter.Body.String())
+	code, curRev, hasCur = decodeRevisionConflictDetails(t, stalePauseAfter.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur)
+	assert.Equal(t, int64(3), curRev)
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, row.Status)
+	assert.Equal(t, int64(3), row.Revision)
+
+	// Matching and absent If-Match on already-paused trigger -> 400 validation error; row unchanged.
+	alreadyPaused := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil,
+		map[string]string{"If-Match": `"3"`})
+	require.Equal(t, http.StatusBadRequest, alreadyPaused.Code, alreadyPaused.Body.String())
+	alreadyPausedNoHdr := f.doTrigger(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil)
+	require.Equal(t, http.StatusBadRequest, alreadyPausedNoHdr.Code, alreadyPausedNoHdr.Body.String())
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, row.Status)
+	assert.Equal(t, int64(3), row.Revision)
+
+	// --- Resume ---
+	for _, bad := range []string{`"bogus"`, `"0"`, `"-2"`, `"*"`} {
+		rec := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
+			map[string]string{"If-Match": bad})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "bad If-Match=%s body=%s", bad, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), created.ID)
+		assert.NotContains(t, rec.Body.String(), renamed)
+		assert.NotContains(t, rec.Body.String(), "currentRevision")
+		assert.NotContains(t, rec.Body.String(), "bogus")
+	}
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, row.Status)
+	assert.Equal(t, int64(3), row.Revision)
+
+	// Stale If-Match on resume -> 409 revision_conflict with currentRevision=3; row unchanged.
+	staleResume := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
+		map[string]string{"If-Match": `"2"`})
+	require.Equal(t, http.StatusConflict, staleResume.Code, staleResume.Body.String())
+	code, curRev, hasCur = decodeRevisionConflictDetails(t, staleResume.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur, "409 body must include details.currentRevision: %s", staleResume.Body.String())
+	assert.Equal(t, int64(3), curRev)
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, row.Status)
+	assert.Equal(t, int64(3), row.Revision)
+
+	// Matching If-Match on resume -> 200 OK, ETag "4" (new revision, never pre-write "3"), status active.
+	okResume := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
+		map[string]string{"If-Match": `"3"`})
+	require.Equal(t, http.StatusOK, okResume.Code, okResume.Body.String())
+	assert.Equal(t, `"4"`, okResume.Header().Get("ETag"))
+	var resumedResp TriggerResponse
+	require.NoError(t, json.Unmarshal(okResume.Body.Bytes(), &resumedResp))
+	assert.Equal(t, store.TriggerStatusActive, resumedResp.Status)
+	assert.Equal(t, int64(4), resumedResp.Revision)
+
+	// Stale If-Match on already-active trigger -> 409 revision_conflict (not 400); row unchanged.
+	staleResumeAfter := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
+		map[string]string{"If-Match": `"3"`})
+	require.Equal(t, http.StatusConflict, staleResumeAfter.Code, staleResumeAfter.Body.String())
+	code, curRev, hasCur = decodeRevisionConflictDetails(t, staleResumeAfter.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur)
+	assert.Equal(t, int64(4), curRev)
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(4), row.Revision)
+
+	// Matching and absent If-Match on already-active trigger -> 400 validation error; row unchanged.
+	alreadyActive := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil,
+		map[string]string{"If-Match": `"4"`})
+	require.Equal(t, http.StatusBadRequest, alreadyActive.Code, alreadyActive.Body.String())
+	alreadyActiveNoHdr := f.doTrigger(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil)
+	require.Equal(t, http.StatusBadRequest, alreadyActiveNoHdr.Code, alreadyActiveNoHdr.Body.String())
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(4), row.Revision)
+
+	// Absent If-Match on pause and resume -> succeed against current row with updated ETags.
+	noHdrPause := f.doTrigger(t, f.ownerAuth, created.ID+"/pause", http.MethodPost, nil)
+	require.Equal(t, http.StatusOK, noHdrPause.Code, noHdrPause.Body.String())
+	assert.Equal(t, `"5"`, noHdrPause.Header().Get("ETag"))
+
+	noHdrResume := f.doTrigger(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil)
+	require.Equal(t, http.StatusOK, noHdrResume.Code, noHdrResume.Body.String())
+	assert.Equal(t, `"6"`, noHdrResume.Header().Get("ETag"))
+
+	// --- Delete ---
+	for _, bad := range []string{`"nope"`, `"0"`, `"-1"`, `"*"`} {
+		rec := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodDelete, nil,
+			map[string]string{"If-Match": bad})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "bad If-Match=%s body=%s", bad, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), created.ID)
+		assert.NotContains(t, rec.Body.String(), renamed)
+		assert.NotContains(t, rec.Body.String(), "currentRevision")
+		assert.NotContains(t, rec.Body.String(), "nope")
+	}
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, row.Status)
+	assert.Equal(t, int64(6), row.Revision)
+
+	// Stale If-Match on delete -> 409 revision_conflict with currentRevision=6; row still exists.
+	staleDelete := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodDelete, nil,
+		map[string]string{"If-Match": `"5"`})
+	require.Equal(t, http.StatusConflict, staleDelete.Code, staleDelete.Body.String())
+	code, curRev, hasCur = decodeRevisionConflictDetails(t, staleDelete.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur, "409 body must include details.currentRevision: %s", staleDelete.Body.String())
+	assert.Equal(t, int64(6), curRev)
+	row, err = f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(6), row.Revision)
+
+	// Matching If-Match on delete -> 204 No Content; row deleted.
+	okDelete := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodDelete, nil,
+		map[string]string{"If-Match": `"6"`})
+	require.Equal(t, http.StatusNoContent, okDelete.Code, okDelete.Body.String())
+	_, err = f.store.GetTrigger(ctx, created.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Absent If-Match on delete -> 204 No Content against current row.
+	createRec2 := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "ac3-tr-uncond-del",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec2.Code, createRec2.Body.String())
+	var created2 TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec2.Body.Bytes(), &created2))
+
+	noHdrDelete := f.doTrigger(t, f.ownerAuth, created2.ID, http.MethodDelete, nil)
+	require.Equal(t, http.StatusNoContent, noHdrDelete.Code, noHdrDelete.Body.String())
+	_, err = f.store.GetTrigger(ctx, created2.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+// TestTriggersRevision_AC3_ConflictDetailGatingPauseResumeDelete verifies
+// conflict detail gating across pause, resume, and delete: cross-project
+// requests with stale If-Match return 404 without leaking currentRevision, and
+// callers that lose read access concurrently receive 409 revision_conflict
+// without currentRevision.
+func TestTriggersRevision_AC3_ConflictDetailGatingPauseResumeDelete(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+	ep := f.mustCreateEndpoint(t, f.agentAAuth, "ac3-gate-ep")
+
+	makeAgentTrigger := func(name, status string) *store.Trigger {
+		tr := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      f.projectID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       ep.ID,
+			MatchTypes:     []string{"webhook.received"},
+			MatchDialect:   store.TriggerDialectCEL,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + f.targetAgent.ID + `","agentName":"` + f.targetAgent.Slug + `","message":"hi"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         status,
+			CreatedBy:      f.agentA.ID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+				InitiatorPrincipalID:    f.agentA.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{
+				Version: 1,
+				Kind:    store.EffectCeilingPrincipal,
+			},
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, tr))
+		got, err := f.store.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		return got
+	}
+
+	// 1. Cross-project HTTP requests with stale If-Match -> 404 without currentRevision.
+	crossTr := makeAgentTrigger("ac3-cross-tr", store.TriggerStatusActive)
+	for _, tc := range []struct {
+		name   string
+		method string
+		suffix string
+	}{
+		{"pause", http.MethodPost, crossTr.ID + "/pause"},
+		{"resume", http.MethodPost, crossTr.ID + "/resume"},
+		{"delete", http.MethodDelete, crossTr.ID},
+	} {
+		t.Run("cross-project/"+tc.name, func(t *testing.T) {
+			req := authoredRequest(t, f.ownerAuth, tc.method, "/api/v1/projects/"+f.otherProjID+"/triggers/"+tc.suffix, nil)
+			req.Header.Set("If-Match", `"99"`)
+			rec := httptest.NewRecorder()
+			f.srv.handleTriggers(rec, req, f.otherProjID, tc.suffix)
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "currentRevision")
+		})
+	}
+
+	reattributeToOwner := func(hookCtx context.Context, triggerID string) {
+		cur, gErr := f.store.GetTrigger(hookCtx, triggerID)
+		require.NoError(t, gErr)
+		ownerAttr := store.InitiatorAttribution{
+			AttributionVersion:      1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+			InitiatorPrincipalID:    f.owner.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+			AuthorizationRevision:   cur.InitiatorAttribution.AuthorizationRevision + 1,
+		}
+		require.NoError(t, f.store.UpdateTrigger(hookCtx, cur, store.TriggerFieldMask{}, cur.Revision, &ownerAttr))
+	}
+
+	// 2. Concurrent read-access loss on pause, resume, delete -> 409 WITHOUT currentRevision.
+	t.Run("no-read-access/pause", func(t *testing.T) {
+		tr := makeAgentTrigger("ac3-noread-pause", store.TriggerStatusActive)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/pause", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), f.agentAAuth))
+		rec := httptest.NewRecorder()
+		_, ok := f.srv.pauseTriggerCore(rec, req, f.projectID, tr, tr.Revision, &TriggerTxHooks{
+			BeforeTx: func(hookCtx context.Context) { reattributeToOwner(hookCtx, tr.ID) },
+		})
+		require.False(t, ok)
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		code, _, hasCur := decodeRevisionConflictDetails(t, rec.Body.Bytes())
+		assert.Equal(t, ErrCodeRevisionConflict, code)
+		assert.False(t, hasCur, "lost read access on pause must omit currentRevision: %s", rec.Body.String())
+	})
+
+	t.Run("no-read-access/resume", func(t *testing.T) {
+		tr := makeAgentTrigger("ac3-noread-resume", store.TriggerStatusPaused)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID+"/resume", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), f.agentAAuth))
+		rec := httptest.NewRecorder()
+		_, ok := f.srv.resumeTriggerCore(rec, req, f.projectID, tr, tr.Revision, &TriggerTxHooks{
+			BeforeTx: func(hookCtx context.Context) { reattributeToOwner(hookCtx, tr.ID) },
+		})
+		require.False(t, ok)
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		code, _, hasCur := decodeRevisionConflictDetails(t, rec.Body.Bytes())
+		assert.Equal(t, ErrCodeRevisionConflict, code)
+		assert.False(t, hasCur, "lost read access on resume must omit currentRevision: %s", rec.Body.String())
+	})
+
+	t.Run("no-read-access/delete", func(t *testing.T) {
+		tr := makeAgentTrigger("ac3-noread-delete", store.TriggerStatusActive)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/"+f.projectID+"/triggers/"+tr.ID, nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), f.agentAAuth))
+		rec := httptest.NewRecorder()
+		ok := f.srv.deleteTriggerCore(rec, req, f.projectID, tr, tr.Revision, &TriggerTxHooks{
+			BeforeTx: func(hookCtx context.Context) { reattributeToOwner(hookCtx, tr.ID) },
+		})
+		require.False(t, ok)
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		code, _, hasCur := decodeRevisionConflictDetails(t, rec.Body.Bytes())
+		assert.Equal(t, ErrCodeRevisionConflict, code)
+		assert.False(t, hasCur, "lost read access on delete must omit currentRevision: %s", rec.Body.String())
+	})
+}

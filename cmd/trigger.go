@@ -80,6 +80,10 @@ var (
 	triggerHistoryLimit   int
 	triggerHistoryCursor  string
 	triggerHistoryVerbose bool
+
+	triggerDeleteRevision int64
+	triggerPauseRevision  int64
+	triggerResumeRevision int64
 )
 
 func isTriggerJSONOutput() bool {
@@ -980,7 +984,22 @@ func runTriggerList(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+func triggerMutationOpts(rev int64) (*hubclient.TriggerMutationOptions, error) {
+	if rev < 0 {
+		return nil, newUsageError("--revision must be non-negative")
+	}
+	if rev == 0 {
+		return nil, nil
+	}
+	return &hubclient.TriggerMutationOptions{ExpectedRevision: rev}, nil
+}
+
 func runTriggerDelete(cmd *cobra.Command, args []string) error {
+	opts, err := triggerMutationOpts(triggerDeleteRevision)
+	if err != nil {
+		return err
+	}
+
 	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
 	if err != nil {
 		return err
@@ -992,7 +1011,7 @@ func runTriggerDelete(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if err := hubCtx.Client.Triggers(projectID).Delete(ctx, fullID); err != nil {
+	if err := hubCtx.Client.Triggers(projectID).Delete(ctx, fullID, opts); err != nil {
 		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
 			return hErr
 		}
@@ -1007,6 +1026,11 @@ func runTriggerDelete(cmd *cobra.Command, args []string) error {
 }
 
 func runTriggerPause(cmd *cobra.Command, args []string) error {
+	opts, err := triggerMutationOpts(triggerPauseRevision)
+	if err != nil {
+		return err
+	}
+
 	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
 	if err != nil {
 		return err
@@ -1018,7 +1042,7 @@ func runTriggerPause(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if _, err := hubCtx.Client.Triggers(projectID).Pause(ctx, fullID); err != nil {
+	if _, err := hubCtx.Client.Triggers(projectID).Pause(ctx, fullID, opts); err != nil {
 		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
 			return hErr
 		}
@@ -1033,6 +1057,11 @@ func runTriggerPause(cmd *cobra.Command, args []string) error {
 }
 
 func runTriggerResume(cmd *cobra.Command, args []string) error {
+	opts, err := triggerMutationOpts(triggerResumeRevision)
+	if err != nil {
+		return err
+	}
+
 	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
 	if err != nil {
 		return err
@@ -1044,7 +1073,7 @@ func runTriggerResume(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if _, err := hubCtx.Client.Triggers(projectID).Resume(ctx, fullID); err != nil {
+	if _, err := hubCtx.Client.Triggers(projectID).Resume(ctx, fullID, opts); err != nil {
 		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
 			return hErr
 		}
@@ -1362,6 +1391,10 @@ func init() {
 	triggerListCmd.Flags().StringVar(&triggerListSource, "source", "", "Filter by source kind (webhook, github, or chat)")
 	triggerListCmd.Flags().StringVar(&triggerListWebhook, "webhook", "", "Filter by webhook endpoint ID or name")
 	triggerListCmd.Flags().StringVar(&triggerListStatus, "status", "", "Filter by status (active or paused)")
+
+	triggerDeleteCmd.Flags().Int64Var(&triggerDeleteRevision, "revision", 0, "Expected trigger revision for optimistic concurrency (0 omits If-Match)")
+	triggerPauseCmd.Flags().Int64Var(&triggerPauseRevision, "revision", 0, "Expected trigger revision for optimistic concurrency (0 omits If-Match)")
+	triggerResumeCmd.Flags().Int64Var(&triggerResumeRevision, "revision", 0, "Expected trigger revision for optimistic concurrency (0 omits If-Match)")
 
 	triggerHistoryCmd.Flags().IntVar(&triggerHistoryLimit, "limit", 0, "Maximum number of fire records to return")
 	triggerHistoryCmd.Flags().StringVar(&triggerHistoryCursor, "cursor", "", "Pagination cursor from a previous history response")

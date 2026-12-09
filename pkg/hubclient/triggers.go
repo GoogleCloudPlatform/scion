@@ -66,13 +66,13 @@ type TriggerService interface {
 	Update(ctx context.Context, id string, req *UpdateTriggerRequest) (*Trigger, error)
 
 	// Delete deletes a trigger definition.
-	Delete(ctx context.Context, id string) error
+	Delete(ctx context.Context, id string, opts *TriggerMutationOptions) error
 
 	// Pause pauses an active trigger definition.
-	Pause(ctx context.Context, id string) (*Trigger, error)
+	Pause(ctx context.Context, id string, opts *TriggerMutationOptions) (*Trigger, error)
 
 	// Resume resumes a paused trigger definition.
-	Resume(ctx context.Context, id string) (*Trigger, error)
+	Resume(ctx context.Context, id string, opts *TriggerMutationOptions) (*Trigger, error)
 
 	// History lists fire history records for a trigger definition.
 	History(ctx context.Context, id string, opts *ListTriggerFiresOptions) (*ListTriggerFiresResponse, error)
@@ -499,6 +499,17 @@ type UpdateTriggerRequest struct {
 	IfMatch                 string                   `json:"-"`
 }
 
+// TriggerMutationOptions carries optional concurrency controls for trigger
+// state-change and deletion requests (Pause, Resume, Delete).
+type TriggerMutationOptions struct {
+	// ExpectedRevision sets the HTTP If-Match header to `"<ExpectedRevision>"`
+	// when > 0 and IfMatch is empty. Zero or unset sends no If-Match header.
+	ExpectedRevision int64
+	// IfMatch sets the HTTP If-Match header verbatim (e.g. `"3"`). Takes
+	// precedence over ExpectedRevision when non-empty.
+	IfMatch string
+}
+
 // ListTriggersOptions configures trigger listing.
 type ListTriggersOptions struct {
 	Name     string
@@ -746,8 +757,25 @@ func (s *triggerService) Update(ctx context.Context, id string, req *UpdateTrigg
 	return apiclient.DecodeRequired[Trigger](resp)
 }
 
-func (s *triggerService) Delete(ctx context.Context, id string) error {
-	resp, err := s.c.delete(ctx, s.basePath()+"/"+url.PathEscape(id), nil)
+func triggerIfMatchHeaders(opts *TriggerMutationOptions) http.Header {
+	if opts == nil {
+		return nil
+	}
+	if opts.IfMatch != "" {
+		headers := http.Header{}
+		headers.Set("If-Match", opts.IfMatch)
+		return headers
+	}
+	if opts.ExpectedRevision > 0 {
+		headers := http.Header{}
+		headers.Set("If-Match", fmt.Sprintf(`"%d"`, opts.ExpectedRevision))
+		return headers
+	}
+	return nil
+}
+
+func (s *triggerService) Delete(ctx context.Context, id string, opts *TriggerMutationOptions) error {
+	resp, err := s.c.delete(ctx, s.basePath()+"/"+url.PathEscape(id), triggerIfMatchHeaders(opts))
 	if err != nil {
 		return err
 	}
@@ -757,8 +785,8 @@ func (s *triggerService) Delete(ctx context.Context, id string) error {
 	return apiclient.CheckResponse(resp)
 }
 
-func (s *triggerService) Pause(ctx context.Context, id string) (*Trigger, error) {
-	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/pause", nil, nil)
+func (s *triggerService) Pause(ctx context.Context, id string, opts *TriggerMutationOptions) (*Trigger, error) {
+	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/pause", nil, triggerIfMatchHeaders(opts))
 	if err != nil {
 		return nil, err
 	}
@@ -768,8 +796,8 @@ func (s *triggerService) Pause(ctx context.Context, id string) (*Trigger, error)
 	return apiclient.DecodeRequired[Trigger](resp)
 }
 
-func (s *triggerService) Resume(ctx context.Context, id string) (*Trigger, error) {
-	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/resume", nil, nil)
+func (s *triggerService) Resume(ctx context.Context, id string, opts *TriggerMutationOptions) (*Trigger, error) {
+	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/resume", nil, triggerIfMatchHeaders(opts))
 	if err != nil {
 		return nil, err
 	}
@@ -850,7 +878,7 @@ type SimulateEventSummary struct {
 type CandidateTriggerRef struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
-	Revision int    `json:"revision"`
+	Revision int64  `json:"revision"`
 	Status   string `json:"status"`
 }
 
