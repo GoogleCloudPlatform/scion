@@ -137,6 +137,7 @@ type WorkloadParams struct {
 	DrainCmd                   string            `json:"drain_cmd,omitempty"`
 	DrainDeadlineMS            int64             `json:"drain_deadline_ms,omitempty"`
 	DrainDeadlineToleranceMS   int64             `json:"drain_deadline_tolerance_ms,omitempty"`
+	DrainPOSTRetryBudgetMS     int64             `json:"drain_post_retry_budget_ms,omitempty"`
 	DrainedUpstream            string            `json:"drained_upstream,omitempty"`
 	DrainedRelayID             string            `json:"drained_relay_id,omitempty"`
 	BrokerUpstream             string            `json:"broker_upstream,omitempty"`

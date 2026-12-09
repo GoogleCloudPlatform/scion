@@ -22,6 +22,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -150,8 +152,9 @@ type Agent struct {
 	Runner    *RecordingTmuxRunner
 	PTYs      *FakePTYSpawner
 
-	ws       *FaultWSDialer
-	admitted chan *conduitv1.Welcome
+	ws              *FaultWSDialer
+	admitted        chan *conduitv1.Welcome
+	deliverLockPath string
 
 	mu        sync.Mutex
 	lastWel   *conduitv1.Welcome
@@ -166,17 +169,24 @@ type Agent struct {
 // StartAgent starts a fake agent dialing opts.HubURL. Call WaitAdmitted to
 // wait for its first session admission, and Close to stop it cleanly.
 func StartAgent(opts AgentOptions) (*Agent, error) {
+	stateDir, err := os.MkdirTemp("", "scion-conduittest-agent-*")
+	if err != nil {
+		return nil, fmt.Errorf("conduittest: create state dir (%s): %w", opts.AgentID, err)
+	}
+	deliverLockPath := filepath.Join(stateDir, "deliver.lock")
+
 	runner := &RecordingTmuxRunner{}
 	wsDialer := NewFaultWSDialer()
 	if opts.TLSClientConfig != nil {
 		wsDialer.Dialer().TLSClientConfig = opts.TLSClientConfig
 	}
 	fa := &Agent{
-		AgentID:   opts.AgentID,
-		ProjectID: opts.ProjectID,
-		Runner:    runner,
-		ws:        wsDialer,
-		admitted:  make(chan *conduitv1.Welcome, 8),
+		AgentID:         opts.AgentID,
+		ProjectID:       opts.ProjectID,
+		Runner:          runner,
+		ws:              wsDialer,
+		admitted:        make(chan *conduitv1.Welcome, 8),
+		deliverLockPath: deliverLockPath,
 	}
 
 	ctl := control.New(control.Options{
@@ -184,6 +194,7 @@ func StartAgent(opts AgentOptions) (*Agent, error) {
 		Deliver: &control.DeliverOptions{
 			Runner:            runner,
 			ReadyPollInterval: 10 * time.Millisecond,
+			LockPath:          deliverLockPath,
 		},
 	})
 	baseRPC := control.RPCHandler(ctl)
@@ -275,6 +286,7 @@ func StartAgent(opts AgentOptions) (*Agent, error) {
 		Features:  ctl.Features(),
 	})
 	if err != nil {
+		_ = os.RemoveAll(stateDir)
 		return nil, fmt.Errorf("conduittest: sconduit.New(%s): %w", opts.AgentID, err)
 	}
 
@@ -296,6 +308,7 @@ func StartAgent(opts AgentOptions) (*Agent, error) {
 			case <-time.After(10 * time.Second):
 				stopErr = fmt.Errorf("conduittest: fake agent %s did not stop within 10s", opts.AgentID)
 			}
+			_ = os.RemoveAll(stateDir)
 		})
 		return stopErr
 	}
@@ -375,8 +388,12 @@ func (a *Agent) RPCPaths() []string {
 	return append([]string(nil), a.rpcPaths...)
 }
 
-// Close stops the fake agent cleanly.
+// Close stops the fake agent cleanly and removes its per-agent state directory.
 func (a *Agent) Close() error { return a.stopFn() }
+
+// DeliverLockPath returns the per-agent delivery lock file path used by this
+// fake agent's deliver-message control handler.
+func (a *Agent) DeliverLockPath() string { return a.deliverLockPath }
 
 // CloseSession abruptly closes the agent's current WebSocket TCP connection.
 func (a *Agent) CloseSession() { a.ws.CloseCurrent() }

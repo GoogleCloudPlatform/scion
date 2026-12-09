@@ -166,6 +166,9 @@ type EvalOptions struct {
 	// MessagePOSTDrainRetries is the count of bounded drain-window retries
 	// issued for pre-row HTTP 503 refusals from the verified drained upstream.
 	MessagePOSTDrainRetries int64
+	// DrainPOSTRetryBudget records the configured time budget for drain-window
+	// pre-row HTTP 503 POST /message retries (echoed in workload params).
+	DrainPOSTRetryBudget time.Duration
 	// CandidateSHA is the CLI-supplied candidate Git commit SHA (--candidate-sha).
 	CandidateSHA string
 	// BuildProvenance optionally overrides ReadBinaryProvenance() for deterministic tests.
@@ -511,6 +514,7 @@ func BuildReport(res *Result, opts EvalOptions) Report {
 		DrainCmd:                   opts.DrainCmd,
 		DrainDeadlineMS:            opts.DrainDeadline.Milliseconds(),
 		DrainDeadlineToleranceMS:   drainTol.Milliseconds(),
+		DrainPOSTRetryBudgetMS:     opts.DrainPOSTRetryBudget.Milliseconds(),
 		DrainedUpstream:            opts.DrainedUpstream,
 		DrainedRelayID:             opts.DrainedRelayInstanceID,
 		BrokerUpstream:             opts.BrokerUpstream,
