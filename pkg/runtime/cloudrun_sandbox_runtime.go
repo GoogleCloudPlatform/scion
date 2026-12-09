@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -36,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/fsutil"
 )
 
@@ -1163,12 +1165,23 @@ func prepareScionLayout(ctx context.Context, rootDir, slug string, cfg RunConfig
 		workspace: filepath.Join(rootDir, "agents", slug, "workspace"),
 	}
 
-	// Create agent home and workspace directories.
-	for _, d := range []string{p.agentHome, p.workspace} {
-		if err := os.MkdirAll(d, 0755); err != nil {
-			return p, fmt.Errorf("mkdir %s: %w", d, err)
-		}
+	// Create agent home and workspace directories through pinned no-follow
+	// handles rooted at rootDir so pre-existing symlinks under rootDir are
+	// never followed.
+	if err := os.MkdirAll(rootDir, 0755); err != nil {
+		return p, fmt.Errorf("mkdir %s: %w", rootDir, err)
 	}
+	homeDirHandle, err := scionfs.OpenCreate(rootDir, path.Join("agents", slug, "home"), 0755, scionfs.Options{})
+	if err != nil {
+		return p, fmt.Errorf("mkdir %s: %w", p.agentHome, err)
+	}
+	_ = homeDirHandle.Close()
+
+	wsDirHandle, err := scionfs.OpenCreate(rootDir, path.Join("agents", slug, "workspace"), 0755, scionfs.Options{})
+	if err != nil {
+		return p, fmt.Errorf("mkdir %s: %w", p.workspace, err)
+	}
+	defer func() { _ = wsDirHandle.Close() }()
 
 	// Relocate agent home to /scion and symlink back for broker readback.
 	// The broker provisions agent-info.json etc. at config.HomeDir. The
@@ -1224,30 +1237,37 @@ func prepareScionLayout(ctx context.Context, rootDir, slug string, cfg RunConfig
 		if err != nil {
 			return p, err
 		}
-		if copyErr := copyDirContents(resolvedWorkspace, p.workspace); copyErr != nil {
-			// Non-fatal: agent can still read via rootfs; writes go to /scion.
-			runtimeLog().Debug("workspace content not copied to /scion",
-				"workspace", resolvedWorkspace, "scionWorkspace", p.workspace, "error", copyErr)
+		if resolvedWorkspace != p.workspace && resolvedWorkspace != rootDir && !strings.HasPrefix(resolvedWorkspace, rootDir+string(filepath.Separator)) {
+			if copyErr := copyDirContents(resolvedWorkspace, p.workspace); copyErr != nil {
+				if errors.Is(copyErr, fs.ErrNotExist) {
+					// Non-fatal when the source workspace directory does not exist yet.
+					runtimeLog().Debug("workspace content not copied to /scion",
+						"workspace", resolvedWorkspace, "scionWorkspace", p.workspace, "error", copyErr)
+				} else {
+					return p, fmt.Errorf("copy workspace contents to %s: %w", p.workspace, copyErr)
+				}
+			}
 		}
 	}
 
 	// Create shared dirs under /scion/shared/<name>.
 	for _, sd := range cfg.SharedDirs {
-		sdPath := filepath.Join(rootDir, "shared", sd.Name)
-		if err := os.MkdirAll(sdPath, 0755); err != nil {
+		sdHandle, sdErr := scionfs.OpenCreate(rootDir, path.Join("shared", sd.Name), 0755, scionfs.Options{})
+		if sdErr != nil {
 			runtimeLog().Warn("failed to create shared dir in /scion layout",
-				"name", sd.Name, "error", err)
+				"name", sd.Name, "error", sdErr)
+		} else {
+			_ = sdHandle.Close()
 		}
 		// When InWorkspace is true, the mount destination is
 		// <workspace>/.scion-volumes/<name> inside the sandbox. The
 		// workspace bind mount maps p.workspace → /workspace, so create
-		// the .scion-volumes/<name> subdirectory on the host side to
-		// ensure the bind mount destination exists.
+		// the .scion-volumes/<name> subdirectory through the pinned
+		// workspace handle without following symlinks.
 		if sd.InWorkspace {
-			iwPath := filepath.Join(p.workspace, ".scion-volumes", sd.Name)
-			if err := os.MkdirAll(iwPath, 0755); err != nil {
+			if err := wsDirHandle.MkdirAll(path.Join(".scion-volumes", sd.Name), 0755); err != nil {
 				runtimeLog().Warn("failed to create in-workspace shared dir",
-					"name", sd.Name, "path", iwPath, "error", err)
+					"name", sd.Name, "path", filepath.Join(p.workspace, ".scion-volumes", sd.Name), "error", err)
 			}
 		}
 	}
@@ -1372,31 +1392,116 @@ func copySandboxAuthFiles(agentHome string, files []api.FileMapping) {
 	}
 }
 
-// copyDirContents copies files from src to dst (non-recursive, best-effort).
+const (
+	// sandboxWorkspaceCopyMaxFileBytes caps the size of any single regular file
+	// copied into the sandbox workspace layout (4 MiB, matching
+	// scionfs.DefaultMaxReadBytes).
+	sandboxWorkspaceCopyMaxFileBytes int64 = scionfs.DefaultMaxReadBytes
+
+	// sandboxWorkspaceCopyMaxTotalBytes caps the cumulative bytes copied across
+	// all files in a single sandbox workspace copy pass (64 MiB, matching
+	// cloudRunHomeMaxBytes).
+	sandboxWorkspaceCopyMaxTotalBytes int64 = 64 << 20
+)
+
+// copyDirContents copies top-level regular files from src to dst through
+// pinned no-follow directory handles, refusing symbolic links, special files,
+// and hard links on both sides and enforcing per-file and total byte limits.
 func copyDirContents(src, dst string) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
+	return copyDirContentsWithLimits(src, dst, sandboxWorkspaceCopyMaxFileBytes, sandboxWorkspaceCopyMaxTotalBytes)
+}
+
+func copyDirContentsWithLimits(src, dst string, maxFileBytes, maxTotalBytes int64) error {
+	if maxFileBytes <= 0 {
+		maxFileBytes = sandboxWorkspaceCopyMaxFileBytes
 	}
+	if maxTotalBytes <= 0 {
+		maxTotalBytes = sandboxWorkspaceCopyMaxTotalBytes
+	}
+
+	srcDir, err := scionfs.Open(src, scionfs.Options{
+		Policy:       scionfs.PolicyProjectReadOnly,
+		MaxReadBytes: maxFileBytes,
+	})
+	if err != nil {
+		return fmt.Errorf("open source workspace %s: %w", src, err)
+	}
+	defer func() { _ = srcDir.Close() }()
+
+	dstDir, err := scionfs.Open(dst, scionfs.Options{
+		Policy:       scionfs.PolicyProjectReadOnly,
+		ExplicitMode: true,
+	})
+	if err != nil {
+		return fmt.Errorf("open destination workspace %s: %w", dst, err)
+	}
+	defer func() { _ = dstDir.Close() }()
+
+	entries, err := srcDir.ReadDir(".")
+	if err != nil {
+		return fmt.Errorf("read source workspace %s: %w", src, err)
+	}
+
+	var totalBytes int64
 	for _, entry := range entries {
-		srcPath := filepath.Join(src, entry.Name())
-		dstPath := filepath.Join(dst, entry.Name())
+		name := entry.Name()
 		if entry.IsDir() {
-			// Shallow: skip subdirectories for now.
+			// Shallow copy: skip subdirectories.
 			continue
 		}
-		data, err := os.ReadFile(srcPath)
+		if scionfs.IsSymlinkOrReparse(entry.Type()) {
+			return fmt.Errorf("workspace entry %q: %w", name, scionfs.ErrSymlink)
+		}
+
+		data, perm, err := readWorkspaceCopyFile(srcDir, name, maxFileBytes, maxTotalBytes, totalBytes)
 		if err != nil {
-			continue
+			return fmt.Errorf("read workspace entry %q: %w", name, err)
 		}
-		info, _ := entry.Info()
-		perm := fs.FileMode(0644)
-		if info != nil {
-			perm = info.Mode().Perm()
+		totalBytes += int64(len(data))
+
+		if err := dstDir.WriteFileAtomic(name, data, perm); err != nil {
+			return fmt.Errorf("write workspace entry %q: %w", name, err)
 		}
-		_ = os.WriteFile(dstPath, data, perm)
 	}
 	return nil
+}
+
+func readWorkspaceCopyFile(srcDir *scionfs.Dir, name string, maxFileBytes, maxTotalBytes, totalSoFar int64) ([]byte, fs.FileMode, error) {
+	f, info, err := srcDir.OpenRead(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = f.Close() }()
+
+	remaining := maxTotalBytes - totalSoFar
+	if remaining < 0 {
+		remaining = 0
+	}
+	if info.Size() > remaining {
+		return nil, 0, fmt.Errorf("%w: total workspace copy exceeds %d bytes", scionfs.ErrTooLarge, maxTotalBytes)
+	}
+
+	readLimit := maxFileBytes
+	if remaining < readLimit {
+		readLimit = remaining
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, readLimit+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	if int64(len(data)) > maxFileBytes {
+		return nil, 0, fmt.Errorf("%w: %s exceeds per-file limit of %d bytes", scionfs.ErrTooLarge, name, maxFileBytes)
+	}
+	if int64(len(data)) > remaining {
+		return nil, 0, fmt.Errorf("%w: total workspace copy exceeds %d bytes", scionfs.ErrTooLarge, maxTotalBytes)
+	}
+
+	perm := info.Mode().Perm()
+	if perm == 0 {
+		perm = 0644
+	}
+	return data, perm, nil
 }
 
 // -----------------------------------------------------------------------
