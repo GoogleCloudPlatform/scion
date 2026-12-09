@@ -67,13 +67,13 @@ var dispatchClassGuardAllowed = map[seamCallerSite]string{
 	{file: "pkg/hub/firecore_action.go", fn: "fireAuthorityRefusalText"}:             "formats scheduled-event refusal text for dispatch_agent schedules",
 
 	// Scheduled events & schedules (separate feature's eventType values, not trigger actions).
-	{file: "pkg/hub/raw_tombstone.go", fn: "(*Server).validateScheduledEventPayloadJSON"}:                        "validates scheduled-event payload JSON by eventType",
-	{file: "pkg/hub/scheduler/handlers_scheduled_events.go", fn: "(schedulerService).createScheduledEvent"}:      "scheduled-event create handler (eventType, not trigger action)",
-	{file: "pkg/hub/scheduler/handlers_scheduled_exec.go", fn: "(schedulerService).scheduledEventTypeSupported"}: "scheduled-event type allowlist",
-	{file: "pkg/hub/scheduler/handlers_schedules.go", fn: "(schedulerService).createSchedule"}:                   "schedule create handler (eventType, not trigger action)",
-	{file: "pkg/hub/scheduler/handlers_schedules.go", fn: "(schedulerService).updateSchedule"}:                   "schedule update handler (eventType, not trigger action)",
-	{file: "pkg/hub/scheduler/handlers_schedules.go", fn: "(schedulerService).resumeSchedule"}:                   "schedule resume handler (eventType, not trigger action)",
-	{file: "pkg/hub/scheduler/handlers_schedules.go", fn: "(schedulerService).runScheduleNow"}:                   "schedule run-now handler (eventType, not trigger action)",
+	{file: "pkg/hub/raw_tombstone.go", fn: "(*Server).validateScheduledEventPayloadJSON"}:               "validates scheduled-event payload JSON by eventType",
+	{file: "pkg/hub/scheduler/handlers_scheduled_events.go", fn: "(Service).CreateScheduledEvent"}:      "scheduled-event create handler (eventType, not trigger action)",
+	{file: "pkg/hub/scheduler/handlers_scheduled_exec.go", fn: "(Service).ScheduledEventTypeSupported"}: "scheduled-event type allowlist",
+	{file: "pkg/hub/scheduler/handlers_schedules.go", fn: "(Service).CreateSchedule"}:                   "schedule create handler (eventType, not trigger action)",
+	{file: "pkg/hub/scheduler/handlers_schedules.go", fn: "(Service).UpdateSchedule"}:                   "schedule update handler (eventType, not trigger action)",
+	{file: "pkg/hub/scheduler/handlers_schedules.go", fn: "(Service).ResumeSchedule"}:                   "schedule resume handler (eventType, not trigger action)",
+	{file: "pkg/hub/scheduler/handlers_schedules.go", fn: "(Service).RunScheduleNow"}:                   "schedule run-now handler (eventType, not trigger action)",
 }
 
 // TestDispatchClassGuard_NoRawDispatchAgentChecks scans non-test Go files under
