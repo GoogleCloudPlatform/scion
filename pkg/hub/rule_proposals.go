@@ -83,12 +83,11 @@ func ruleProposalDecisionKey(proposalID string) string {
 }
 
 // ruleProposalBaseBinding binds an existing-target proposal to the exact
-// target trigger state at submission time (authorization_revision for the
-// apply-time CAS plus a canonical SHA-256 projection digest that also detects
-// non-revision-bumping edits such as name, description, and pause/resume).
+// target trigger state at submission time (revision for the apply-time CAS
+// plus a canonical SHA-256 projection digest as defense-in-depth).
 type ruleProposalBaseBinding struct {
-	AuthorizationRevision int64  `json:"authorization_revision"`
-	TargetDigest          string `json:"target_digest"`
+	Revision     int64  `json:"revision"`
+	TargetDigest string `json:"target_digest"`
 }
 
 // ruleProposalContentEnvelope wraps existing-target proposal payloads
@@ -1097,6 +1096,8 @@ type RuleProposalSubmitResponse struct {
 	DecisionRef string           `json:"decisionRef,omitempty"`
 }
 
+var errProposalPredatesRevisionBinding = errors.New("proposal predates revision binding; re-submit")
+
 func extractProposalEnvelope(proposal *store.RuleProposal) (base *ruleProposalBaseBinding, rawPayload []byte, err error) {
 	if proposal.Verb == store.RuleProposalVerbCreate {
 		return nil, []byte(proposal.Content), nil
@@ -1105,8 +1106,11 @@ func extractProposalEnvelope(proposal *store.RuleProposal) (base *ruleProposalBa
 	if err := json.Unmarshal([]byte(proposal.Content), &env); err != nil {
 		return nil, nil, fmt.Errorf("invalid stored proposal envelope: %w", err)
 	}
-	if env.Base == nil || env.Base.TargetDigest == "" || env.Base.AuthorizationRevision < 1 {
+	if env.Base == nil || env.Base.TargetDigest == "" {
 		return nil, nil, errors.New("stored proposal envelope missing base projection binding")
+	}
+	if env.Base.Revision < 1 {
+		return nil, nil, errProposalPredatesRevisionBinding
 	}
 	return env.Base, env.Payload, nil
 }
@@ -1596,7 +1600,7 @@ func (s *Server) submitTriggerRuleProposal(
 			NotFound(w, "Trigger")
 			return false
 		}
-		if targetTr.AuthorizationRevision < 1 {
+		if targetTr.Revision < 1 {
 			ValidationError(w, "target trigger has an unknown or uninitialized revision and cannot be proposed against", map[string]any{
 				"field": "base_revision",
 			})
@@ -1608,13 +1612,13 @@ func (s *Server) submitTriggerRuleProposal(
 			return false
 		}
 		tidStr := targetTr.ID
-		rev := int64(targetTr.AuthorizationRevision)
+		rev := targetTr.Revision
 		targetID = &tidStr
 		baseRev = &rev
 		env := ruleProposalContentEnvelope{
 			Base: &ruleProposalBaseBinding{
-				AuthorizationRevision: rev,
-				TargetDigest:          targetDigest,
+				Revision:     rev,
+				TargetDigest: targetDigest,
 			},
 			Payload: json.RawMessage(rawPayload),
 		}

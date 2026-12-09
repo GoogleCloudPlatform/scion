@@ -815,7 +815,8 @@ HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock
 	TestConduitHA_MessageForward_ConcurrencyAndBrokerIsolation \
 	TestSyncHubRoleGrants_ExistingMemberInTxDeletesViewerBinding \
 	TestCreateRoleBindingTxCallers_DuplicateInTxDoesNotPoisonTransaction \
-	TestUTCTimestampAutoRun_JSONAndRetiredCard
+	TestUTCTimestampAutoRun_JSONAndRetiredCard \
+	TestRuleProposals_L3BeforeWriteRace_Postgres
 
 ## test-hub-postgres: Run the pkg/hub Postgres tests of shard SHARD=K (SHARD=all: every shard holding one)
 # Requires SCION_TEST_POSTGRES_URL (integration tests) and

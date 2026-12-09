@@ -3857,6 +3857,11 @@ type Server struct {
 	// to test approver permission revocation between pre-check and commit.
 	ruleProposalApproveBeforeTxHook func(ctx context.Context)
 
+	// Test hook invoked inside approveRuleProposalCore's BeforeWrite hook
+	// after the in-tx re-read and immediately before the CAS write (used on
+	// Postgres to exercise out-of-band concurrent edits/deletes).
+	ruleProposalApproveBeforeWriteHook func(ctx context.Context)
+
 	// updateCatalog is the hub's release catalog and updateDater the
 	// remembered running-release lookup, each built once on first use
 	// (updateReleaseCatalog, runningReleaseDater).
