@@ -327,11 +327,11 @@ func TestTriggerService(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, updated.AuthorizationRevision)
 
-	paused, err := svc.Pause(ctx, "tr-456")
+	paused, err := svc.Pause(ctx, "tr-456", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "paused", paused.Status)
 
-	resumed, err := svc.Resume(ctx, "tr-456")
+	resumed, err := svc.Resume(ctx, "tr-456", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "active", resumed.Status)
 	assert.Equal(t, 3, resumed.AuthorizationRevision)
@@ -363,7 +363,78 @@ func TestTriggerService(t *testing.T) {
 		{Dialect: "system_one", Admitted: false, Reason: "not_granted"},
 	}, dialects)
 
-	require.NoError(t, svc.Delete(ctx, "tr-456"))
+	require.NoError(t, svc.Delete(ctx, "tr-456", nil))
+}
+
+func TestTriggerService_PauseResumeDeleteIfMatch(t *testing.T) {
+	var (
+		gotMethod  string
+		gotPath    string
+		gotHasHdr  bool
+		gotIfMatch string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		vals, ok := r.Header["If-Match"]
+		gotHasHdr = ok
+		if ok && len(vals) > 0 {
+			gotIfMatch = vals[0]
+		} else {
+			gotIfMatch = ""
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(Trigger{ID: "tr-9", Revision: 8, Status: "paused"})
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+	svc := c.Triggers("proj-1")
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		opts    *TriggerMutationOptions
+		wantHdr bool
+		wantVal string
+	}{
+		{name: "nil opts", opts: nil, wantHdr: false},
+		{name: "zero revision", opts: &TriggerMutationOptions{ExpectedRevision: 0}, wantHdr: false},
+		{name: "expected revision", opts: &TriggerMutationOptions{ExpectedRevision: 7}, wantHdr: true, wantVal: `"7"`},
+		{name: "explicit IfMatch", opts: &TriggerMutationOptions{IfMatch: `"11"`}, wantHdr: true, wantVal: `"11"`},
+	}
+
+	for _, tc := range cases {
+		t.Run("pause/"+tc.name, func(t *testing.T) {
+			_, err := svc.Pause(ctx, "tr-9", tc.opts)
+			require.NoError(t, err)
+			assert.Equal(t, http.MethodPost, gotMethod)
+			assert.Equal(t, "/api/v1/projects/proj-1/triggers/tr-9/pause", gotPath)
+			assert.Equal(t, tc.wantHdr, gotHasHdr)
+			assert.Equal(t, tc.wantVal, gotIfMatch)
+		})
+		t.Run("resume/"+tc.name, func(t *testing.T) {
+			_, err := svc.Resume(ctx, "tr-9", tc.opts)
+			require.NoError(t, err)
+			assert.Equal(t, http.MethodPost, gotMethod)
+			assert.Equal(t, "/api/v1/projects/proj-1/triggers/tr-9/resume", gotPath)
+			assert.Equal(t, tc.wantHdr, gotHasHdr)
+			assert.Equal(t, tc.wantVal, gotIfMatch)
+		})
+		t.Run("delete/"+tc.name, func(t *testing.T) {
+			err := svc.Delete(ctx, "tr-9", tc.opts)
+			require.NoError(t, err)
+			assert.Equal(t, http.MethodDelete, gotMethod)
+			assert.Equal(t, "/api/v1/projects/proj-1/triggers/tr-9", gotPath)
+			assert.Equal(t, tc.wantHdr, gotHasHdr)
+			assert.Equal(t, tc.wantVal, gotIfMatch)
+		})
+	}
 }
 
 func TestTriggerEventService(t *testing.T) {
