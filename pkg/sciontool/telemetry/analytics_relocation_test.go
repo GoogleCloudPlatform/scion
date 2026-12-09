@@ -816,8 +816,9 @@ func TestRelocationParkedCountReadErrorSkipsCleanup(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(readyPath, 0o600) })
 
-		po := newOutboxHandle(parkDir2, o2.owner)
-		if err := o2.cleanupParkedUnit(po, parkDir2, parkDir2); err == nil {
+		unitParts := []string{relocatedDirName, "hub-A"}
+		po := o2.newChildOutboxHandle(unitParts...)
+		if err := o2.cleanupParkedUnit(po, unitParts, unitParts); err == nil {
 			t.Fatal("cleanupParkedUnit with unreadable ready-1.jsonl = nil, want countErr")
 		}
 		if _, err := os.Stat(filepath.Join(parkDir2, "hub_id")); err != nil {
