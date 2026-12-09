@@ -1147,6 +1147,83 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		}
 	})
 
+	t.Run("auto-clear timeout stays 422 not_ready with cleared=true and never flips to partial", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sessionStart := time.Unix(1_700_000_000, 0)
+		clk := &fakeClock{t: sessionStart}
+		clearReadySpec := readySpec
+		clearReadySpec.PaneDiagnostics = []api.PaneDiagnostic{
+			{
+				Code:    "composer_extra_lines",
+				Pattern: `(?m)^─{10,}\r?\n>(?P<clear>[ \t]*(?:\r?\n[ \t]*)+)\r?\n─{10,}`,
+				Clear:   true,
+			},
+		}
+		clearGetenv := func(k string) string {
+			switch k {
+			case state.HarnessReadyEnv:
+				return state.FormatReadySpecEnv(clearReadySpec)
+			case state.HarnessDeliveryEnv:
+				return state.FormatDeliverySpecEnv(api.DeliverySpec{
+					SubmitKeys:       []string{"Enter"},
+					ExtraSubmits:     2,
+					ExtraSubmitDelay: 300 * time.Millisecond,
+					Verify:           state.DeliveryVerifyHook,
+					VerifyEvents:     []string{state.DeliveryVerifyEventModelStart},
+					VerifyTimeout:    2 * time.Second,
+					Retries:          1,
+				})
+			}
+			return ""
+		}
+		// Pane stays stuck with 2 blank lines even after BSpace is sent.
+		blankLinesPane := "────────────────────\n>\n\n\n────────────────────\n? for shortcuts\n"
+		f := &fakeTmux{
+			sessionCreated: fmt.Sprintf("%d", sessionStart.Unix()),
+			paneOut:        blankLinesPane,
+		}
+		h := New(Options{KickTokenRefresh: func() {}, Deliver: &DeliverOptions{
+			Runner:            f,
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+			Getenv:            clearGetenv,
+			InitRunPath:       initPath,
+			PromptEventsPath:  filepath.Join(dir, "prompt-events"),
+			LockPath:          filepath.Join(dir, "deliver.lock"),
+			IsBusy:            func() bool { return false },
+			ReadyPollInterval: 500 * time.Millisecond,
+		}})
+		r := baseReq(clk.Now())
+		r.Ready = &agentcontrol.ReadySpec{Strategy: "delay", SettleMS: 8000}
+		code, resp := post(t, h, r)
+		if code != http.StatusUnprocessableEntity || resp.Outcome != agentcontrol.OutcomeNotReady || resp.Stage != agentcontrol.StageReady {
+			t.Fatalf("= %d %+v, want 422 not_ready stage=ready (auto-clear must never flip visible/pasted to 200 partial)", code, resp)
+		}
+		if resp.ReadyDiag == nil || resp.ReadyDiag.Reason != "composer_extra_lines" || !resp.ReadyDiag.Cleared || resp.ReadyDiag.Detail == "" {
+			t.Fatalf("ready_diag = %+v, want reason=composer_extra_lines cleared=true non-empty detail", resp.ReadyDiag)
+		}
+		sendKeysCount := 0
+		for _, v := range f.verbs() {
+			if v == "load-buffer" || v == "paste-buffer" {
+				t.Fatalf("ran %s on not_ready_timeout after failed auto-clear", v)
+			}
+			if v == "send-keys" {
+				sendKeysCount++
+			}
+		}
+		if sendKeysCount != 1 {
+			t.Fatalf("send-keys count = %d, want 1 (single auto-clear BSpace attempt)", sendKeysCount)
+		}
+		// not_ready is not stored in the replay cache.
+		if code, resp := post(t, h, r); code != http.StatusUnprocessableEntity || resp.Replayed {
+			t.Fatalf("second call = %d %+v, want non-replayed 422", code, resp)
+		}
+	})
+
 	// After attempt 1 pastes, a retry readiness failure (pane stops matching
 	// due to multiline residue, ctx cancel, or hard stop passing) must NEVER
 	// answer 422 not_ready, 408 expired_before_paste, or not_delivered; it must

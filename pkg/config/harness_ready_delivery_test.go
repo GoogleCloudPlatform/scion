@@ -258,7 +258,7 @@ func TestResolvedDelivery_InvalidFieldFallsBack(t *testing.T) {
 			{
 				Code:    AntigravityComposerExtraLinesCode,
 				Pattern: AntigravityComposerExtraLinesPattern,
-				Clear:   false,
+				Clear:   true,
 			},
 		}
 		if !reflect.DeepEqual(agyReady.PaneDiagnostics, wantAgyDiags) {
@@ -463,7 +463,7 @@ func TestAntigravityComposerExtraLinesDiagnostic(t *testing.T) {
 		t.Fatalf("expected 1 antigravity diagnostic, got %d: %+v", len(spec.PaneDiagnostics), spec.PaneDiagnostics)
 	}
 	diag := spec.PaneDiagnostics[0]
-	if diag.Code != AntigravityComposerExtraLinesCode || diag.Clear {
+	if diag.Code != AntigravityComposerExtraLinesCode || !diag.Clear {
 		t.Fatalf("unexpected antigravity diagnostic: %+v", diag)
 	}
 

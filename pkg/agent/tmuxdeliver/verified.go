@@ -142,12 +142,31 @@ const (
 	defaultVerifiedReadyPoll   = 100 * time.Millisecond
 	defaultVerifiedConfirmPoll = 50 * time.Millisecond
 	maxReadFileBytes           = 4096
+	maxClearBSpace             = 8
+	maxClearTailNonBlankLines  = 4
 )
+
+type readyClearCtxKey struct{}
+
+func withReadyClearContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readyClearCtxKey{}, true)
+}
+
+// IsReadyClearContext reports whether ctx originates from an in-container
+// readiness auto-clear send-keys call (whitespace-only BSpace under the
+// delivery lock). Callers wrapping Runner (such as the Conduit route's
+// trackingRunner) must not count auto-clear keys as visible message delivery.
+func IsReadyClearContext(ctx context.Context) bool {
+	v, _ := ctx.Value(readyClearCtxKey{}).(bool)
+	return v
+}
 
 var (
 	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", Session + ":", "#{session_created}"}
 	hasSessionArgv     = []string{"tmux", "has-session", "-t", Session}
 	capturePaneArgv    = []string{"tmux", "capture-pane", "-p", "-t", Target}
+	trailingRuleRE     = regexp.MustCompile(`(?m)^─{10,}`)
+	trailingPromptRE   = regexp.MustCompile(`(?m)^>`)
 )
 
 // DeliverVerified runs the full in-container verified delivery sequence
@@ -275,7 +294,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			readyStart := now()
 			var readyOK bool
 			var diag ReadyDiag
-			readyOK, nonce, diag = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
+			readyOK, nonce, diag = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, lockPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
 			totalReady += now().Sub(readyStart)
 			res.ReadyMS = totalReady.Milliseconds()
 			if !readyOK {
@@ -496,7 +515,7 @@ func waitReadyInContainer(
 	spec VerifiedSpec,
 	verifyMode string,
 	hardStop time.Time,
-	initRunPath, readyMarkerPath, readyTimedOutPath string,
+	initRunPath, readyMarkerPath, readyTimedOutPath, lockPath string,
 	fileOwnerUID, fileOwnerGID int,
 	pollInterval time.Duration,
 	now func() time.Time,
@@ -523,9 +542,10 @@ func waitReadyInContainer(
 				continue
 			}
 			paneDiags = append(paneDiags, compiledPaneDiag{
-				code:  d.Code,
-				re:    dre,
-				clear: d.Clear,
+				code:       d.Code,
+				re:         dre,
+				clear:      d.Clear,
+				clearGroup: dre.SubexpIndex("clear"),
 			})
 		}
 	}
@@ -586,6 +606,36 @@ func waitReadyInContainer(
 	}
 
 	var lastDiag ReadyDiag
+	cleared := false
+	checkPane := func() (bool, ReadyDiag) {
+		matched, captured, err := probePane(ctx, runner, paneRE)
+		if matched {
+			return true, ReadyDiag{}
+		}
+		if err != nil {
+			return false, ReadyDiag{Reason: ReadyReasonPaneCaptureFailed, Cleared: cleared}
+		}
+		diag, clearDiag := classifyUnmatchedPane(captured, paneDiags)
+		diag.Cleared = cleared
+		if clearDiag != nil && !cleared {
+			didClear, reDiag, readyAfterRecapture := tryAutoClearPane(
+				ctx, runner, paneRE, paneDiags, *clearDiag,
+				lockPath, fileOwnerUID, fileOwnerGID,
+				deadline, now, sleep,
+			)
+			if readyAfterRecapture {
+				return true, ReadyDiag{}
+			}
+			if didClear {
+				cleared = true
+				diag.Cleared = true
+			} else if reDiag != nil {
+				reDiag.Cleared = cleared
+				diag = *reDiag
+			}
+		}
+		return false, diag
+	}
 	for {
 		// Re-read init-run file if we didn't have a nonce yet.
 		if nonce == "" {
@@ -598,12 +648,12 @@ func waitReadyInContainer(
 
 		sessionCreated, hasSess := probeSessionCreated(ctx, runner)
 		if !hasSess {
-			lastDiag = ReadyDiag{Reason: ReadyReasonNoSession}
+			lastDiag = ReadyDiag{Reason: ReadyReasonNoSession, Cleared: cleared}
 		} else if strategy == state.ReadyStrategyHook {
 			if markerAt, ok := readReadyMarkerTime(readyMarkerPath, nonce); ok {
 				elapsed := now().Sub(markerAt)
 				if elapsed < settle {
-					lastDiag = ReadyDiag{Reason: ReadyReasonSettling}
+					lastDiag = ReadyDiag{Reason: ReadyReasonSettling, Cleared: cleared}
 					remSettle := settle - elapsed
 					remDeadline := deadline.Sub(now())
 					if remDeadline <= 0 {
@@ -617,17 +667,13 @@ func waitReadyInContainer(
 				if paneRE == nil {
 					return true, nonce, ReadyDiag{}
 				}
-				matched, captured, err := probePane(ctx, runner, paneRE)
-				if matched {
+				ready, diag := checkPane()
+				if ready {
 					return true, nonce, ReadyDiag{}
 				}
-				if err != nil {
-					lastDiag = ReadyDiag{Reason: ReadyReasonPaneCaptureFailed}
-				} else {
-					lastDiag = classifyUnmatchedPane(captured, paneDiags)
-				}
+				lastDiag = diag
 			} else {
-				lastDiag = ReadyDiag{Reason: ReadyReasonMarkerMissing}
+				lastDiag = ReadyDiag{Reason: ReadyReasonMarkerMissing, Cleared: cleared}
 			}
 		} else if sessionCreated > 0 {
 			// Delay / idle strategy: wait until session_created + settle.
@@ -636,17 +682,13 @@ func waitReadyInContainer(
 				if paneRE == nil {
 					return true, nonce, ReadyDiag{}
 				}
-				matched, captured, err := probePane(ctx, runner, paneRE)
-				if matched {
+				ready, diag := checkPane()
+				if ready {
 					return true, nonce, ReadyDiag{}
 				}
-				if err != nil {
-					lastDiag = ReadyDiag{Reason: ReadyReasonPaneCaptureFailed}
-				} else {
-					lastDiag = classifyUnmatchedPane(captured, paneDiags)
-				}
+				lastDiag = diag
 			} else {
-				lastDiag = ReadyDiag{Reason: ReadyReasonSettling}
+				lastDiag = ReadyDiag{Reason: ReadyReasonSettling, Cleared: cleared}
 				remSettle := settle - elapsed
 				remDeadline := deadline.Sub(now())
 				if remDeadline <= 0 {
@@ -659,7 +701,7 @@ func waitReadyInContainer(
 				continue
 			}
 		} else {
-			lastDiag = ReadyDiag{Reason: ReadyReasonSessionUnknownStart}
+			lastDiag = ReadyDiag{Reason: ReadyReasonSessionUnknownStart, Cleared: cleared}
 		}
 
 		if ctx.Err() != nil {
@@ -672,37 +714,156 @@ func waitReadyInContainer(
 			if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" && readyTimedOutPath != "" && !now().Before(specDeadline) {
 				_ = writeFileNoFollow(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644, fileOwnerUID, fileOwnerGID)
 			}
+			lastDiag.Cleared = cleared
 			return false, nonce, lastDiag
 		}
 		if !sleep(ctx, min(pollInterval, rem)) {
+			lastDiag.Cleared = cleared
 			return false, nonce, lastDiag
 		}
 	}
 }
 
 type compiledPaneDiag struct {
-	code  string
-	re    *regexp.Regexp
-	clear bool
+	code       string
+	re         *regexp.Regexp
+	clear      bool
+	clearGroup int
+}
+
+// matchClearCandidate checks whether captured ends with a clearable match for d
+// and returns the newline count in the named "clear" capture group. It inspects
+// the LAST match in captured and rejects it if another horizontal rule, prompt
+// line, or more than maxClearTailNonBlankLines non-blank lines follow it, so an
+// earlier scrollback quote of an empty composer cannot trigger a clear when the
+// active composer at the bottom of the pane contains real text.
+func matchClearCandidate(captured string, d compiledPaneDiag) (int, bool) {
+	if !d.clear || d.clearGroup < 0 {
+		return 0, false
+	}
+	matches := d.re.FindAllStringSubmatchIndex(captured, -1)
+	if len(matches) == 0 {
+		return 0, false
+	}
+	last := matches[len(matches)-1]
+	gStart, gEnd := last[2*d.clearGroup], last[2*d.clearGroup+1]
+	if gStart < 0 || gEnd <= gStart {
+		return 0, false
+	}
+	clearText := captured[gStart:gEnd]
+	if strings.TrimSpace(clearText) != "" {
+		return 0, false
+	}
+	newlines := strings.Count(clearText, "\n")
+	if newlines < 1 {
+		return 0, false
+	}
+	after := captured[last[1]:]
+	if trailingRuleRE.MatchString(after) || trailingPromptRE.MatchString(after) {
+		return 0, false
+	}
+	if countNonBlankLines(after) > maxClearTailNonBlankLines {
+		return 0, false
+	}
+	return newlines, true
+}
+
+func countNonBlankLines(s string) int {
+	n := 0
+	for _, line := range strings.Split(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // classifyUnmatchedPane evaluates harness-declared pane diagnostics in declared
 // order after pane_pattern fails to match. The first matching diagnostic wins;
 // otherwise it falls back to ReadyReasonPaneUnmatched. Both carry Detail.
-func classifyUnmatchedPane(captured string, diags []compiledPaneDiag) ReadyDiag {
+// When the winning diagnostic has Clear enabled and passes matchClearCandidate,
+// it is also returned as the second value.
+func classifyUnmatchedPane(captured string, diags []compiledPaneDiag) (ReadyDiag, *compiledPaneDiag) {
 	detail := FormatReadyDetail(captured)
-	for _, d := range diags {
+	for i := range diags {
+		d := &diags[i]
+		if d.clear {
+			if _, ok := matchClearCandidate(captured, *d); ok {
+				return ReadyDiag{
+					Reason: d.code,
+					Detail: detail,
+				}, d
+			}
+			continue
+		}
 		if d.re.MatchString(captured) {
 			return ReadyDiag{
 				Reason: d.code,
 				Detail: detail,
-			}
+			}, nil
 		}
 	}
 	return ReadyDiag{
 		Reason: ReadyReasonPaneUnmatched,
 		Detail: detail,
+	}, nil
+}
+
+// tryAutoClearPane acquires the cross-process delivery lock, re-captures and
+// re-verifies the pane under the lock, and sends min(newlines, maxClearBSpace)
+// BSpace keys in a single tmux send-keys invocation (design §4.5.2).
+// Any change between captures, lock error, or deadline expiry aborts cleanly
+// without sending keys.
+func tryAutoClearPane(
+	ctx context.Context,
+	runner Runner,
+	paneRE *regexp.Regexp,
+	paneDiags []compiledPaneDiag,
+	clearDiag compiledPaneDiag,
+	lockPath string,
+	fileOwnerUID, fileOwnerGID int,
+	deadline time.Time,
+	now func() time.Time,
+	sleep func(context.Context, time.Duration) bool,
+) (didClear bool, reDiag *ReadyDiag, ready bool) {
+	if runner == nil || ctx.Err() != nil {
+		return false, nil, false
 	}
+	if !deadline.IsZero() && !now().Before(deadline) {
+		return false, nil, false
+	}
+	unlock, err := acquireDeliverLock(ctx, lockPath, fileOwnerUID, fileOwnerGID, deadline, now, sleep)
+	if err != nil {
+		return false, nil, false
+	}
+	defer unlock()
+
+	matched, recaptured, err := probePane(ctx, runner, paneRE)
+	if matched {
+		return false, nil, true
+	}
+	if err != nil {
+		return false, &ReadyDiag{Reason: ReadyReasonPaneCaptureFailed}, false
+	}
+	newlines, ok := matchClearCandidate(recaptured, clearDiag)
+	if !ok {
+		d, _ := classifyUnmatchedPane(recaptured, paneDiags)
+		return false, &d, false
+	}
+	if ctx.Err() != nil || (!deadline.IsZero() && !now().Before(deadline)) {
+		return false, nil, false
+	}
+
+	count := min(newlines, maxClearBSpace)
+	argv := make([]string, 0, 4+count)
+	argv = append(argv, "tmux", "send-keys", "-t", Target)
+	for range count {
+		argv = append(argv, "BSpace")
+	}
+	pctx, cancel := context.WithTimeout(withReadyClearContext(ctx), ReadyProbeTimeout)
+	defer cancel()
+	_, _ = runner.Run(pctx, argv, nil)
+	return true, nil, false
 }
 
 func probePane(ctx context.Context, runner Runner, re *regexp.Regexp) (bool, string, error) {

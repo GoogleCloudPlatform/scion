@@ -400,7 +400,7 @@ func TestReadySpecFromEmbeddedConfig(t *testing.T) {
 				{
 					Code:    config.AntigravityComposerExtraLinesCode,
 					Pattern: config.AntigravityComposerExtraLinesPattern,
-					Clear:   false,
+					Clear:   true,
 				},
 			}
 		}

@@ -4226,7 +4226,7 @@ var builtinHarnessDeliveryDefaults = map[string]harnessDeliveryDefaults{
 			{
 				Code:    AntigravityComposerExtraLinesCode,
 				Pattern: AntigravityComposerExtraLinesPattern,
-				Clear:   false,
+				Clear:   true,
 			},
 		},
 	},
