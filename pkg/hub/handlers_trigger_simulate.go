@@ -197,12 +197,12 @@ func (svc triggerService) simulateTriggers(w http.ResponseWriter, r *http.Reques
 		Store:                    st,
 		SubjectClaims:            trigger.NewSubjectClaims(st, st, nil),
 		Experiment:               svc.d.ExperimentEnabled,
-		SourceAuthorizer:         dryRunSourceAuthorizer{d: svc.d},
-		SourceEnricher:           dryRunSourceEnricher{d: svc.d},
-		RecordedAuthorityChecker: dryRunRecordedAuthorityChecker{d: svc.d},
+		SourceAuthorizer:         dryRunSourceAuthorizer(svc),
+		SourceEnricher:           dryRunSourceEnricher(svc),
+		RecordedAuthorityChecker: dryRunRecordedAuthorityChecker(svc),
 		PreFireRefuser:           svc.d.TriggerPreFireRefuser(),
-		ActionPreviewer:          dryRunActionPreviewer{d: svc.d},
-		LimitsPreviewer:          dryRunLimitsPreviewer{d: svc.d},
+		ActionPreviewer:          dryRunActionPreviewer(svc),
+		LimitsPreviewer:          dryRunLimitsPreviewer(svc),
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "trigger simulate: evaluation failed",

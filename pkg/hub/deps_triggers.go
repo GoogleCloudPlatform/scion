@@ -484,12 +484,7 @@ func (d triggerDeps) PreviewFireAction(ctx context.Context, req hubfire.FireRequ
 			Note:     "server not configured",
 		}
 	}
-	res := d.s.previewFireAction(ctx, req)
-	return FireActionPreview{
-		Validate:  res.Validate,
-		Authority: res.Authority,
-		Note:      res.Note,
-	}
+	return FireActionPreview(d.s.previewFireAction(ctx, req))
 }
 
 func (d triggerDeps) CountLiveAgentsMatching(ctx context.Context, filter store.AgentFilter) (int, error) {
