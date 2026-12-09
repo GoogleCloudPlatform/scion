@@ -866,3 +866,261 @@ func TestOutboxDrainTruncatedReadyIsQuarantined(t *testing.T) {
 		t.Errorf("stats = %+v", st)
 	}
 }
+
+type closeHookReadyFile struct {
+	readyFile
+	onClose func()
+}
+
+func (f *closeHookReadyFile) Close() error {
+	err := f.readyFile.Close()
+	if f.onClose != nil {
+		fn := f.onClose
+		f.onClose = nil
+		fn()
+	}
+	return err
+}
+
+// Drain must acquire the outbox lock before updating the cursor file on every
+// cursor-write path (per-line, EOF, and truncated-file quarantine), so
+// concurrent AppendUsage readers holding the lock cannot observe an unlinked
+// cursor inode (nlink=0).
+func TestOutboxDrainSerializesCursorWriteUnderLock(t *testing.T) {
+	t.Run("per_line", func(t *testing.T) {
+		o, _ := preparedReady(t, 2)
+		o.lockWait = contentionLockWait
+		if err := o.writeCursor(1, 0); err != nil {
+			t.Fatalf("seed cursor: %v", err)
+		}
+		peer, err := OpenAnalyticsOutbox(o.Dir())
+		if err != nil {
+			t.Fatalf("open peer: %v", err)
+		}
+		peer.lockWait = contentionLockWait
+
+		lockHeld := make(chan func(), 1)
+		var firstLine atomic.Bool
+		drainDone := make(chan error, 1)
+		go func() {
+			_, derr := o.Drain(context.Background(), func(context.Context, []byte) error {
+				if firstLine.CompareAndSwap(false, true) {
+					unlock, lerr := peer.lock()
+					if lerr != nil {
+						return lerr
+					}
+					lockHeld <- unlock
+				}
+				return nil
+			})
+			drainDone <- derr
+		}()
+
+		unlock := <-lockHeld
+		// Give Drain an opportunity to race ahead if it does not take o.lock().
+		select {
+		case derr := <-drainDone:
+			unlock()
+			t.Fatalf("Drain finished (err=%v) while peer held outbox lock", derr)
+		case <-time.After(50 * time.Millisecond):
+		}
+		curFile, curOff, rerr := peer.readCursor()
+		if rerr != nil {
+			unlock()
+			t.Fatalf("readCursor under held lock: %v", rerr)
+		}
+		if curFile != 1 || curOff != 0 {
+			unlock()
+			t.Fatalf("cursor changed to (%d, %d) while peer held outbox lock; want (1, 0)", curFile, curOff)
+		}
+		unlock()
+
+		if derr := <-drainDone; derr != nil {
+			t.Fatalf("Drain: %v", derr)
+		}
+		if curFile, curOff, rerr := peer.readCursor(); rerr != nil || curFile != 2 || curOff != 0 {
+			t.Fatalf("final cursor = (%d, %d, %v), want (2, 0, nil)", curFile, curOff, rerr)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		truncate bool
+	}{
+		{name: "eof", truncate: false},
+		{name: "quarantine", truncate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, _ := preparedReady(t, 1)
+			o.lockWait = contentionLockWait
+			if tc.truncate {
+				path := filepath.Join(o.Dir(), readyName(1))
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("read ready-1: %v", err)
+				}
+				// Remove trailing newline so the single line is treated as a truncated tail.
+				if err := os.WriteFile(path, bytes.TrimSuffix(data, []byte("\n")), 0o600); err != nil {
+					t.Fatalf("write truncated ready-1: %v", err)
+				}
+			}
+			if err := o.writeCursor(1, 0); err != nil {
+				t.Fatalf("seed cursor: %v", err)
+			}
+			peer, err := OpenAnalyticsOutbox(o.Dir())
+			if err != nil {
+				t.Fatalf("open peer: %v", err)
+			}
+			peer.lockWait = contentionLockWait
+
+			lockHeld := make(chan func(), 1)
+			var lockErr error
+			origOpen := o.openFile
+			o.openFile = func(name string) (readyFile, error) {
+				f, oerr := origOpen(name)
+				if oerr != nil {
+					return nil, oerr
+				}
+				return &closeHookReadyFile{
+					readyFile: f,
+					onClose: func() {
+						unlock, lerr := peer.lock()
+						if lerr != nil {
+							lockErr = lerr
+							close(lockHeld)
+							return
+						}
+						lockHeld <- unlock
+					},
+				}, nil
+			}
+
+			drainDone := make(chan error, 1)
+			go func() {
+				_, derr := o.Drain(context.Background(), func(context.Context, []byte) error { return nil })
+				drainDone <- derr
+			}()
+
+			unlock, ok := <-lockHeld
+			if !ok {
+				t.Fatalf("peer.lock failed in close hook: %v", lockErr)
+			}
+			select {
+			case derr := <-drainDone:
+				unlock()
+				t.Fatalf("Drain finished (err=%v) while peer held outbox lock before %s cursor update", derr, tc.name)
+			case <-time.After(50 * time.Millisecond):
+			}
+			curFile, _, rerr := peer.readCursor()
+			if rerr != nil {
+				unlock()
+				t.Fatalf("readCursor under held lock: %v", rerr)
+			}
+			if curFile != 1 {
+				unlock()
+				t.Fatalf("cursor file changed to %d while peer held outbox lock before %s cursor update; want 1", curFile, tc.name)
+			}
+			unlock()
+
+			if derr := <-drainDone; derr != nil {
+				t.Fatalf("Drain: %v", derr)
+			}
+			if curFile, curOff, rerr := peer.readCursor(); rerr != nil || curFile != 2 || curOff != 0 {
+				t.Fatalf("final cursor = (%d, %d, %v), want (2, 0, nil)", curFile, curOff, rerr)
+			}
+		})
+	}
+}
+
+// Concurrent AppendUsage writers and a rapid Drain loop must lose no records
+// and report zero append failures.
+func TestOutboxConcurrentAppendAndDrainNoRecordLoss(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "outbox")
+	drainer, err := OpenAnalyticsOutbox(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drainer.lockWait = contentionLockWait
+	if _, err := drainer.PinHubID("hub"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-populate a ready file with many lines so Drain performs rapid
+	// back-to-back cursor updates concurrently with AppendUsage.
+	const seedEvents = 80
+	for i := 0; i < seedEvents; i++ {
+		mustAppend(t, drainer, draftUsage(telemetrycontract.SourceIdentityComposite, fmt.Sprintf("cmp1:seed-%d", i), 1), AppendWritten)
+	}
+	if _, err := drainer.finalize(context.Background(), drainer.PinnedHubID()); err != nil {
+		t.Fatal(err)
+	}
+
+	const writers, perWriter = 4, 25
+	c := &capture{}
+	ctx, cancel := context.WithCancel(context.Background())
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		for ctx.Err() == nil {
+			_, _ = drainer.finalize(context.Background(), drainer.PinnedHubID())
+			_, _ = drainer.Drain(context.Background(), c.send)
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			o, oerr := OpenAnalyticsOutbox(dir)
+			if oerr != nil {
+				t.Error(oerr)
+				return
+			}
+			o.lockWait = contentionLockWait
+			for i := 0; i < perWriter; i++ {
+				if _, aerr := o.AppendUsage(draftUsage(telemetrycontract.SourceIdentityComposite, fmt.Sprintf("cmp1:w%d-%d", w, i), 1)); aerr != nil {
+					t.Error(aerr)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	cancel()
+	<-drained
+
+	if _, err := drainer.finalize(context.Background(), drainer.PinnedHubID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := drainer.Drain(context.Background(), c.send); err != nil {
+		t.Fatal(err)
+	}
+
+	if l, err := drainer.LedgerSnapshot(); err != nil || l.AppendFailedTotal != 0 {
+		t.Fatalf("append_failed = %d (%v), want 0", l.AppendFailedTotal, err)
+	}
+
+	wantTotal := seedEvents + writers*perWriter
+	byID := make(map[string]string, wantTotal)
+	seqs := make([]int, 0, wantTotal)
+	for _, line := range c.lines {
+		ev := decodeUsage(t, line)
+		if prev, ok := byID[ev.EventID]; ok {
+			if prev != line {
+				t.Fatalf("same event_id with different bytes: %s / %s", prev, line)
+			}
+			continue
+		}
+		byID[ev.EventID] = line
+		seqs = append(seqs, int(ev.ProducerSeq))
+	}
+	if len(byID) != wantTotal {
+		t.Fatalf("delivered %d distinct events, want %d", len(byID), wantTotal)
+	}
+	sort.Ints(seqs)
+	for i, s := range seqs {
+		if s != i+1 {
+			t.Fatalf("seq %d at position %d: seqs must be 1..%d without gaps or reuse", s, i, len(seqs))
+		}
+	}
+}
