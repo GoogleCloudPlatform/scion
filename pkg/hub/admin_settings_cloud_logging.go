@@ -19,8 +19,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 // telemetryCloudLoggingKey is the settings key of the hub's direct Cloud
@@ -126,4 +131,81 @@ func writeCloudLoggingDBWriteRefused(w http.ResponseWriter) {
 		"telemetry.cloud.cloud_logging is read at startup from SCION_CLOUD_LOGGING or settings.yaml; "+
 			"a database-backed hub does not use a saved value. Set it in settings.yaml or the environment and restart.",
 		[]string{telemetryCloudLoggingKey})
+}
+
+// effectiveCloudLoggingValue returns the effective telemetry.cloud.cloud_logging
+// value for a database-backed hub, matching startup (cmd/server_foreground.go):
+// SCION_CLOUD_LOGGING when set (non-empty), else settings.yaml's
+// telemetry.cloud.cloud_logging, else nil (unset, default false).
+func effectiveCloudLoggingValue(fileSettings *config.VersionedSettings) *bool {
+	if os.Getenv(logging.EnvCloudLogging) != "" {
+		v := logging.IsCloudLoggingEnabled()
+		return &v
+	}
+	if fileSettings != nil && fileSettings.Telemetry != nil &&
+		fileSettings.Telemetry.Cloud != nil && fileSettings.Telemetry.Cloud.CloudLogging != nil {
+		v := *fileSettings.Telemetry.Cloud.CloudLogging
+		return &v
+	}
+	return nil
+}
+
+// applyEffectiveCloudLogging replaces telemetry.cloud.cloud_logging in a
+// database-backed server-config GET response with the effective startup value
+// rather than any stale database value (ptone/scion#5890). It copies
+// resp.Telemetry.Cloud before mutating so the operational-settings snapshot is
+// never modified.
+func applyEffectiveCloudLogging(resp *ServerConfigResponse, fileSettings *config.VersionedSettings) {
+	effective := effectiveCloudLoggingValue(fileSettings)
+	if effective == nil {
+		if resp.Telemetry == nil || resp.Telemetry.Cloud == nil || resp.Telemetry.Cloud.CloudLogging == nil {
+			return
+		}
+		cloudCopy := *resp.Telemetry.Cloud
+		cloudCopy.CloudLogging = nil
+		if isEmptyTelemetryCloudConfig(&cloudCopy) {
+			resp.Telemetry.Cloud = nil
+			if isEmptyTelemetrySettings(resp.Telemetry) {
+				resp.Telemetry = nil
+			}
+			return
+		}
+		resp.Telemetry.Cloud = &cloudCopy
+		return
+	}
+	if resp.Telemetry == nil {
+		resp.Telemetry = &opsettings.TelemetrySettings{}
+	}
+	if resp.Telemetry.Cloud == nil {
+		resp.Telemetry.Cloud = &config.V1TelemetryCloudConfig{CloudLogging: effective}
+		return
+	}
+	cloudCopy := *resp.Telemetry.Cloud
+	cloudCopy.CloudLogging = effective
+	resp.Telemetry.Cloud = &cloudCopy
+}
+
+func isEmptyTelemetryCloudConfig(c *config.V1TelemetryCloudConfig) bool {
+	return c == nil || (c.Enabled == nil &&
+		c.Endpoint == "" &&
+		c.Protocol == "" &&
+		len(c.Headers) == 0 &&
+		c.TLS == nil &&
+		c.Batch == nil &&
+		c.Provider == "" &&
+		c.GCPProjectID == nil &&
+		c.CloudLogging == nil)
+}
+
+func isEmptyTelemetrySettings(t *opsettings.TelemetrySettings) bool {
+	return t == nil || (!t.Enforced &&
+		t.Enabled == nil &&
+		t.Cloud == nil &&
+		t.Hub == nil &&
+		t.Local == nil &&
+		t.Filter == nil &&
+		t.Retention == nil &&
+		len(t.Resource) == 0 &&
+		t.Trajectory == nil &&
+		t.AnalyticsExport == nil)
 }

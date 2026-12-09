@@ -257,6 +257,10 @@ func (s *Server) buildServerConfigDBResponse(ctx context.Context, ops *Operation
 	// Keys that return to the startup value when unset: the value this hub
 	// runs with, so GET and the running hub agree (ptone/scion#3904).
 	s.applyRunningValuesForUnsetKeys(&resp.ServerConfigResponse, snap)
+	// telemetry.cloud.cloud_logging: the effective startup value
+	// (SCION_CLOUD_LOGGING, else settings.yaml), never a stale DB value
+	// (ptone/scion#5890).
+	applyEffectiveCloudLogging(&resp.ServerConfigResponse, &vs)
 	// GCP permission-check settings: the values this hub applies, which
 	// differ from the stored or file value when that value cannot be used.
 	iam := s.currentGCPIAMSettings()
