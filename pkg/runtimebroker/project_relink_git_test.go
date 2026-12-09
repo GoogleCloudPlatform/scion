@@ -252,10 +252,37 @@ func TestRelinkGit_ListedButOtherwiseRefused(t *testing.T) {
 		if err := os.Symlink(target, idPath); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := config.ReadWorkspaceIdentity(f.root); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("ReadWorkspaceIdentity(symlinked project-id) err = %v; want scionfs.ErrSymlink", err)
+		}
 		if err := f.relinkWith("", list); err != nil {
 			t.Fatal(err)
 		}
 		if link, err := os.Readlink(idPath); err != nil || link != target {
+			t.Fatalf("project-id symlink changed: %q, %v", link, err)
+		}
+		assertState(t, f.oldRoot)
+		assertAbsent(t, f.newRoot)
+	})
+	t.Run("intra-dir symlinked project-id", func(t *testing.T) {
+		f := newRelinkFixture(t)
+		f.toGitProject(t, f.root)
+		idPath := filepath.Join(f.dotScion, projectkeys.ProjectIDFile)
+		target := filepath.Join(f.dotScion, "real-project-id")
+		writeRelinkFile(t, target, relinkOldID+"\n")
+		if err := os.Remove(idPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real-project-id", idPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.ReadWorkspaceIdentity(f.root); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("ReadWorkspaceIdentity(intra-dir symlinked project-id) err = %v; want scionfs.ErrSymlink", err)
+		}
+		if err := f.relinkWith("", list); err != nil {
+			t.Fatal(err)
+		}
+		if link, err := os.Readlink(idPath); err != nil || link != "real-project-id" {
 			t.Fatalf("project-id symlink changed: %q, %v", link, err)
 		}
 		assertState(t, f.oldRoot)
