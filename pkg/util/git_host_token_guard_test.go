@@ -204,6 +204,8 @@ var partialCredentialExemptions = map[string]map[string]string{
 	"pkg/config/dsn_redact.go": {findingURLUserPassword: "redaction rewrites the URL with a fixed mask, not a credential"},
 	// url.User here carries no credential: only the existing username.
 	"pkg/hub/project_clone.go": {findingURLUser: "url.User carries only the existing username, no credential"},
+	// Redaction rewrites the URL with a fixed mask, never a real credential.
+	"pkg/util/logging/redact.go": {findingURLUser: "url.User sets the redaction mask, not a credential"},
 	// urlredact is the URL-redaction package; its non-test source carries
 	// token-bearing URLs as redaction inputs and expected outputs, not live
 	// credentials.
