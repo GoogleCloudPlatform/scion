@@ -439,6 +439,14 @@ test.describe('Dismiss decisions on real hub (ptone/scion#8216, ptone/scion#8217
     const ctx2 = await openUserContext(browser, hub, userA);
     const ctxProfile = await openUserContext(browser, hub, userA);
     try {
+      // Pin web.inbox_dashboard off so <scion-profile-nav> renders the standalone Decisions badge.
+      await ctxProfile.addInitScript(() => {
+        const w = window as unknown as { __SCION_FEATURES__?: Record<string, boolean> };
+        w.__SCION_FEATURES__ = {
+          ...w.__SCION_FEATURES__,
+          'web.inbox_dashboard': false,
+        };
+      });
       const tab1 = await ctx1.newPage();
       const tab2 = await ctx2.newPage();
       const profileTab = await ctxProfile.newPage();
