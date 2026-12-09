@@ -143,17 +143,96 @@ func checkCloudRunDockerfileContract(t *testing.T, root, cloudRun string) []stri
 
 const cloudRunDeployScript = "scripts/cloudrun/deploy.sh"
 
+// stripShellComment removes an unquoted `# ...` comment from a shell line.
+// In POSIX shell, `#` starts a comment only at the start of a word (index 0 or
+// preceded by whitespace) outside single and double quotes.
+func stripShellComment(line string) string {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if c == '#' && !inSingle && !inDouble && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// shellLogicalCommands splits a shell script into whitespace-normalized logical
+// commands with comments stripped and backslash line continuations joined.
+func shellLogicalCommands(content string) []string {
+	var cmds []string
+	var cur strings.Builder
+	for _, raw := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(stripShellComment(raw))
+		if trimmed == "" {
+			if cur.Len() > 0 {
+				cmds = append(cmds, strings.Join(strings.Fields(cur.String()), " "))
+				cur.Reset()
+			}
+			continue
+		}
+		if strings.HasSuffix(trimmed, "\\") {
+			cur.WriteString(strings.TrimSuffix(trimmed, "\\"))
+			cur.WriteString(" ")
+			continue
+		}
+		cur.WriteString(trimmed)
+		cmds = append(cmds, strings.Join(strings.Fields(cur.String()), " "))
+		cur.Reset()
+	}
+	if cur.Len() > 0 {
+		cmds = append(cmds, strings.Join(strings.Fields(cur.String()), " "))
+	}
+	return cmds
+}
+
 // checkCloudRunDeployScriptContract verifies that scripts/cloudrun/deploy.sh
-// passes GIT_COMMIT, VERSION, and BUILD_TIME build args to docker build so
-// binaries built by the Cloud Run deploy script carry version info.
+// passes GIT_COMMIT, VERSION, and BUILD_TIME build args on the
+// `docker build ... -f "${SCRIPT_DIR}/Dockerfile"` invocation so binaries built
+// by the Cloud Run deploy script carry version info.
 func checkCloudRunDeployScriptContract(content string) []string {
+	var buildCmd string
+	for _, cmd := range shellLogicalCommands(content) {
+		isDockerBuild := strings.HasPrefix(cmd, "docker build ") || strings.HasPrefix(cmd, "docker buildx build ")
+		if !isDockerBuild {
+			continue
+		}
+		if strings.Contains(cmd, `-f "${SCRIPT_DIR}/Dockerfile"`) ||
+			strings.Contains(cmd, `-f="${SCRIPT_DIR}/Dockerfile"`) ||
+			strings.Contains(cmd, `--file "${SCRIPT_DIR}/Dockerfile"`) ||
+			strings.Contains(cmd, `--file="${SCRIPT_DIR}/Dockerfile"`) {
+			buildCmd = cmd
+			break
+		}
+	}
+	if buildCmd == "" {
+		return []string{cloudRunDeployScript + `: no docker build -f "${SCRIPT_DIR}/Dockerfile" invocation found`}
+	}
 	var errs []string
 	for _, want := range []string{
 		`--build-arg "GIT_COMMIT=${GIT_COMMIT}"`,
 		`--build-arg "VERSION=${VERSION}"`,
 		`--build-arg "BUILD_TIME=${BUILD_TIME}"`,
 	} {
-		if !strings.Contains(content, want) {
+		if !strings.Contains(buildCmd, want) {
 			errs = append(errs, cloudRunDeployScript+": docker build must pass "+want)
 		}
 	}
@@ -212,18 +291,32 @@ func TestCloudRunDockerfileContractDetectsViolations(t *testing.T) {
 		{"missing ARG BUILD_TIME", mustReplace(t, cr, "ARG BUILD_TIME=\"\"\n", ""), "must declare ARG BUILD_TIME"},
 		{"missing Commit ldflag", mustReplace(t, cr, "pkg/version.Commit=${GIT_COMMIT}", "pkg/version.GitCommit=${GIT_COMMIT}"), "pkg/version.Commit=${GIT_COMMIT}"},
 		{"missing Version ldflag", mustReplace(t, cr, "pkg/version.Version=${VERSION}", "pkg/version.Ver=${VERSION}"), "pkg/version.Version=${VERSION}"},
+		{"missing BuildTime ldflag", mustReplace(t, cr, "pkg/version.BuildTime=${BUILD_TIME}", "pkg/version.Time=${BUILD_TIME}"), "pkg/version.BuildTime=${BUILD_TIME}"},
 	}
 	for _, m := range mutations {
 		expectViolation(t, m.name, checkCloudRunDockerfileContract(t, root, m.src), m.want)
 	}
 
 	deploy := readRepoFile(t, cloudRunDeployScript)
+	deployWithoutCommit := mustReplace(t, deploy, "    --build-arg \"GIT_COMMIT=${GIT_COMMIT}\" \\\n", "")
 	expectViolation(t, "deploy missing GIT_COMMIT build-arg",
-		checkCloudRunDeployScriptContract(mustReplace(t, deploy, `--build-arg "GIT_COMMIT=${GIT_COMMIT}"`, "")),
+		checkCloudRunDeployScriptContract(deployWithoutCommit),
 		"GIT_COMMIT")
 	expectViolation(t, "deploy missing VERSION build-arg",
-		checkCloudRunDeployScriptContract(mustReplace(t, deploy, `--build-arg "VERSION=${VERSION}"`, "")),
+		checkCloudRunDeployScriptContract(mustReplace(t, deploy, "    --build-arg \"VERSION=${VERSION}\" \\\n", "")),
 		"VERSION")
+	expectViolation(t, "deploy missing BUILD_TIME build-arg",
+		checkCloudRunDeployScriptContract(mustReplace(t, deploy, "    --build-arg \"BUILD_TIME=${BUILD_TIME}\" \\\n", "")),
+		"BUILD_TIME")
+	expectViolation(t, "deploy GIT_COMMIT build-arg only in comment",
+		checkCloudRunDeployScriptContract("# --build-arg \"GIT_COMMIT=${GIT_COMMIT}\"\n"+deployWithoutCommit),
+		"GIT_COMMIT")
+	expectViolation(t, "deploy GIT_COMMIT build-arg on different command",
+		checkCloudRunDeployScriptContract(deployWithoutCommit+"\necho --build-arg \"GIT_COMMIT=${GIT_COMMIT}\"\n"),
+		"GIT_COMMIT")
+	expectViolation(t, "deploy missing docker build invocation",
+		checkCloudRunDeployScriptContract(mustReplace(t, deploy, `-f "${SCRIPT_DIR}/Dockerfile"`, `-f "${SCRIPT_DIR}/Other"`)),
+		`no docker build -f "${SCRIPT_DIR}/Dockerfile" invocation found`)
 
 	valid := map[string]string{
 		"trailing FROM of a named stage": cr + "\nFROM runtime\n",
