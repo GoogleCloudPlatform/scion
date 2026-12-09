@@ -21,6 +21,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -237,10 +238,20 @@ func (b *ManifestBuilder) shouldExclude(relPath string, isDir bool) bool {
 			if strings.HasPrefix(relPath, prefix+"/") || relPath == prefix {
 				return true
 			}
-			// Check if pattern matches directory contents
+			// Match the suffix glob at each path-component boundary, including
+			// the root. Paths are slash-normalized, so use path.Match on every OS.
 			suffix := strings.TrimPrefix(pattern, "**/")
-			if suffix != pattern && strings.HasSuffix(relPath, suffix) {
-				return true
+			if suffix != pattern {
+				for candidate := relPath; candidate != ""; {
+					matched, err := path.Match(suffix, candidate)
+					if err != nil {
+						break
+					}
+					if matched {
+						return true
+					}
+					_, candidate, _ = strings.Cut(candidate, "/")
+				}
 			}
 			continue
 		}
