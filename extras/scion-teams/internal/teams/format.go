@@ -73,8 +73,10 @@ func formatStructuredMessage(msg *messages.StructuredMessage) (*Activity, error)
 	}
 
 	// Normalize CommonMark for Teams Adaptive Card TextBlock and truncate long
-	// message bodies before card rendering.
-	msg.Msg = truncateText(messages.MarkdownToTeamsCard(msg.Msg), maxCardTextLength)
+	// message bodies before card rendering without mutating the caller's message.
+	msgCopy := *msg
+	msgCopy.Msg = truncateText(messages.MarkdownToTeamsCard(msg.Msg), maxCardTextLength)
+	msg = &msgCopy
 
 	// Build the appropriate Adaptive Card.
 	var card *AdaptiveCard

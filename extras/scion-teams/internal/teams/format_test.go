@@ -520,3 +520,39 @@ func TestBuildAskUserCard_MultipleChoices(t *testing.T) {
 	assert.Equal(t, "Maybe", maybeAction.Title)
 	assert.Equal(t, "", maybeAction.Style) // No special style.
 }
+
+func TestFormatStructuredMessage_DoesNotMutateInput(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  *messages.StructuredMessage
+	}{
+		{
+			name: "markdown conversion",
+			msg: &messages.StructuredMessage{
+				Version: messages.Version,
+				Sender:  "agent:deploy-bot",
+				Msg:     "Use `scion status` and ~~old~~ syntax: " + strings.Repeat("details here. ", 10),
+				Type:    messages.TypeInstruction,
+			},
+		},
+		{
+			name: "truncation over maxCardTextLength",
+			msg: &messages.StructuredMessage{
+				Version: messages.Version,
+				Sender:  "agent:verbose-bot",
+				Msg:     strings.Repeat("A", maxCardTextLength+500),
+				Type:    messages.TypeInstruction,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := tt.msg.Msg
+			activity, err := formatStructuredMessage(tt.msg)
+			require.NoError(t, err)
+			require.Len(t, activity.Attachments, 1)
+			assert.Equal(t, orig, tt.msg.Msg, "formatStructuredMessage must not mutate caller's msg.Msg")
+		})
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/extras/scion-chat-app/internal/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -1257,4 +1258,50 @@ func TestHandleBrokerMessage_NilUserMessage(t *testing.T) {
 	if len(fm.messages) != 0 {
 		t.Fatalf("expected 0 messages for nil message, got %d", len(fm.messages))
 	}
+}
+
+func TestRenderObservedMessage_UTF8Truncation(t *testing.T) {
+	relay := NewNotificationRelay(newTestStore(t), &fakeMessenger{}, slog.New(slog.DiscardHandler))
+
+	t.Run("multi-byte character straddling byte 500", func(t *testing.T) {
+		body := strings.Repeat("a", 499) + "🚀" + strings.Repeat("b", 10) // 510 runes, 513 bytes
+		card := relay.renderObservedMessage(&messages.StructuredMessage{
+			Sender:    "agent:sender",
+			Recipient: "agent:receiver",
+			Msg:       body,
+		})
+		if len(card.Sections) != 1 || len(card.Sections[0].Widgets) != 1 {
+			t.Fatalf("unexpected card structure: %+v", card)
+		}
+		got := card.Sections[0].Widgets[0].Content
+		if !utf8.ValidString(got) {
+			t.Fatalf("rendered body contains invalid UTF-8: %q", got)
+		}
+		wantPrefix := strings.Repeat("a", 499) + "🚀"
+		if !strings.HasPrefix(got, wantPrefix) {
+			t.Errorf("expected prefix ending with intact emoji, got tail %q", got[len(got)-40:])
+		}
+		if !strings.Contains(got, "[10 chars truncated]") {
+			t.Errorf("expected rune truncation count [10 chars truncated], got %q", got[len(got)-40:])
+		}
+	})
+
+	t.Run("under 500 runes over 500 bytes is not truncated", func(t *testing.T) {
+		body := strings.Repeat("日", 250) // 250 runes, 750 bytes
+		card := relay.renderObservedMessage(&messages.StructuredMessage{
+			Sender:    "agent:sender",
+			Recipient: "agent:receiver",
+			Msg:       body,
+		})
+		got := card.Sections[0].Widgets[0].Content
+		if !utf8.ValidString(got) {
+			t.Fatalf("rendered body contains invalid UTF-8")
+		}
+		if strings.Contains(got, "chars truncated") {
+			t.Errorf("expected no truncation for 250-rune string, got %q", got)
+		}
+		if got != body {
+			t.Errorf("expected exact body preserved, got len %d vs want %d", len(got), len(body))
+		}
+	})
 }

@@ -160,8 +160,8 @@ func (n *NotificationRelay) renderObservedMessage(msg *messages.StructuredMessag
 	}
 
 	rawBody := n.resolveOutboundMentions(msg.Msg)
-	if len(rawBody) > 500 {
-		rawBody = rawBody[:500] + fmt.Sprintf("\n[%d chars truncated]", len(rawBody)-500)
+	if runes := []rune(rawBody); len(runes) > 500 {
+		rawBody = string(runes[:500]) + fmt.Sprintf("\n[%d chars truncated]", len(runes)-500)
 	}
 	body := messages.MarkdownToGChatHTML(rawBody)
 
