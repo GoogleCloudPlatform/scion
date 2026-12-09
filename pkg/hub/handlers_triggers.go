@@ -741,6 +741,23 @@ func setTriggerETag(w http.ResponseWriter, rev int64) {
 	w.Header().Set("ETag", fmt.Sprintf("%q", fmt.Sprintf("%d", rev)))
 }
 
+// resolveTriggerExpectedRevision parses an optional If-Match header as a
+// positive integer revision. When absent, it returns ownReadRevision so the
+// handler keeps own-read CAS. When malformed, it writes 400 Bad Request and
+// returns ok=false.
+func resolveTriggerExpectedRevision(w http.ResponseWriter, r *http.Request, ownReadRevision int64) (int64, bool) {
+	rawIfMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	if rawIfMatch == "" {
+		return ownReadRevision, true
+	}
+	expected, err := parseIfMatchRevision(rawIfMatch)
+	if err != nil {
+		BadRequest(w, "invalid If-Match header; expected integer revision")
+		return 0, false
+	}
+	return expected, true
+}
+
 // writeTriggerRevisionConflict writes a 409 revision_conflict response with
 // currentRevision populated from a fresh post-rollback read of the trigger row
 // (R-6). If the row was deleted concurrently or does not belong to projectID,
@@ -2060,12 +2077,21 @@ func (s *Server) pauseTrigger(w http.ResponseWriter, r *http.Request, projectID,
 	if !s.authorizeTriggerRow(w, r, projectID, ActionUpdate, triggerRowOf(tr)) {
 		return
 	}
+	expectedRevision, ok := resolveTriggerExpectedRevision(w, r, tr.Revision)
+	if !ok {
+		return
+	}
 	if tr.Status != store.TriggerStatusActive {
+		if expectedRevision != tr.Revision {
+			s.writeTriggerRevisionConflict(w, ctx, projectID, triggerID,
+				"trigger revision mismatch; refresh and retry")
+			return
+		}
 		ValidationError(w, "only active triggers can be paused", nil)
 		return
 	}
 
-	paused, ok := s.pauseTriggerCore(w, r, projectID, tr, tr.Revision, nil)
+	paused, ok := s.pauseTriggerCore(w, r, projectID, tr, expectedRevision, nil)
 	if !ok {
 		return
 	}
@@ -2189,12 +2215,21 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !s.authorizeTriggerRow(w, r, projectID, ActionUpdate, triggerRowOf(tr)) {
 		return
 	}
+	expectedRevision, ok := resolveTriggerExpectedRevision(w, r, tr.Revision)
+	if !ok {
+		return
+	}
 	if tr.Status != store.TriggerStatusPaused {
+		if expectedRevision != tr.Revision {
+			s.writeTriggerRevisionConflict(w, ctx, projectID, triggerID,
+				"trigger revision mismatch; refresh and retry")
+			return
+		}
 		ValidationError(w, "only paused triggers can be resumed", nil)
 		return
 	}
 
-	resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, tr.Revision, nil)
+	resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, expectedRevision, nil)
 	if !ok {
 		return
 	}
@@ -2413,8 +2448,12 @@ func (s *Server) deleteTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !s.authorizeTriggerRow(w, r, projectID, ActionDelete, triggerRowOf(tr)) {
 		return
 	}
+	expectedRevision, ok := resolveTriggerExpectedRevision(w, r, tr.Revision)
+	if !ok {
+		return
+	}
 
-	if !s.deleteTriggerCore(w, r, projectID, tr, tr.Revision, nil) {
+	if !s.deleteTriggerCore(w, r, projectID, tr, expectedRevision, nil) {
 		return
 	}
 
