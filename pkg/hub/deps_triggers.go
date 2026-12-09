@@ -132,11 +132,7 @@ func triggerPresetCompileErrorView(cErr *TriggerPresetCompileError) *TriggerPres
 	if cErr.Fields != nil {
 		fields = make([]TriggerPresetFieldErrorView, len(cErr.Fields))
 		for i, f := range cErr.Fields {
-			fields[i] = TriggerPresetFieldErrorView{
-				Field:   f.Field,
-				Code:    f.Code,
-				Message: f.Message,
-			}
+			fields[i] = TriggerPresetFieldErrorView(f)
 		}
 	}
 	return &TriggerPresetCompileErrorView{
