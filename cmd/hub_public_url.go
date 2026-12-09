@@ -16,7 +16,9 @@ package cmd
 
 import (
 	"context"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -35,22 +37,59 @@ func resolveHubPublicURL(ctx context.Context, client hubclient.Client, fallbackE
 	if err != nil || me == nil {
 		return fallback
 	}
-	pub := strings.TrimRight(strings.TrimSpace(me.HubPublicURL), "/")
+	pub := strings.TrimSpace(me.HubPublicURL)
 	if !isHTTPOrigin(pub) {
 		return fallback
 	}
-	return pub
+	return strings.TrimSuffix(pub, "/")
 }
 
-// isHTTPOrigin reports whether raw is a non-empty http:// or https:// URL
-// with a host.
+// isHTTPOrigin reports whether raw is a bare ASCII http:// or https:// origin
+// (scheme://host[:port] with an optional single trailing slash and no
+// userinfo, path, query, fragment, or control/non-ASCII characters).
 func isHTTPOrigin(raw string) bool {
-	if raw == "" {
+	if raw == "" || strings.Contains(raw, "#") {
 		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x21 || raw[i] > 0x7e {
+			return false
+		}
 	}
 	u, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return false
 	}
-	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	if u.Path != "" && u.Path != "/" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	host := u.Hostname()
+	if host == "" || strings.Contains(host, "%") {
+		return false
+	}
+	if net.ParseIP(host) == nil {
+		for i := 0; i < len(host); i++ {
+			if !isOriginHostnameByte(host[i]) {
+				return false
+			}
+		}
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return false
+		}
+	}
+	return true
+}
+
+func isOriginHostnameByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
 }

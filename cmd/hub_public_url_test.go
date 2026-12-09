@@ -87,6 +87,74 @@ func TestResolveHubPublicURL(t *testing.T) {
 	t.Run("nil_client_returns_trimmed_fallback", func(t *testing.T) {
 		assert.Equal(t, "http://host.docker.internal:8080", resolveHubPublicURL(context.Background(), nil, fallback))
 	})
+
+	t.Run("falls_back_on_non_origin_url", func(t *testing.T) {
+		cases := []struct {
+			name string
+			url  string
+		}{
+			{name: "userinfo", url: "https://user:pass@public.scion.example.com"},
+			{name: "path", url: "https://public.scion.example.com/sub"},
+			{name: "query", url: "https://public.scion.example.com?next=1"},
+			{name: "fragment", url: "https://public.scion.example.com/#frag"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": "u1", "hubPublicUrl": tc.url})
+				}))
+				defer srv.Close()
+
+				c, err := hubclient.New(srv.URL)
+				require.NoError(t, err)
+				assert.Equal(t, "http://host.docker.internal:8080", resolveHubPublicURL(context.Background(), c, fallback))
+			})
+		}
+	})
+}
+
+func TestIsHTTPOrigin(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "https_origin", raw: "https://public.scion.example.com", want: true},
+		{name: "https_origin_trailing_slash", raw: "https://public.scion.example.com/", want: true},
+		{name: "https_origin_with_port", raw: "https://public.scion.example.com:8443", want: true},
+		{name: "https_origin_with_port_and_trailing_slash", raw: "https://public.scion.example.com:8443/", want: true},
+		{name: "http_localhost_with_port", raw: "http://localhost:8080", want: true},
+		{name: "http_ipv4_with_port", raw: "http://127.0.0.1:8080/", want: true},
+		{name: "http_ipv6_with_port", raw: "http://[::1]:8080", want: true},
+		{name: "empty", raw: "", want: false},
+		{name: "javascript_scheme", raw: "javascript:alert(1)", want: false},
+		{name: "file_scheme", raw: "file:///etc/hosts", want: false},
+		{name: "ftp_scheme", raw: "ftp://public.scion.example.com", want: false},
+		{name: "userinfo_with_password", raw: "https://user:pass@public.scion.example.com", want: false},
+		{name: "userinfo_only", raw: "https://user@public.scion.example.com", want: false},
+		{name: "non_root_path", raw: "https://public.scion.example.com/sub", want: false},
+		{name: "double_trailing_slash", raw: "https://public.scion.example.com//", want: false},
+		{name: "query_param", raw: "https://public.scion.example.com?next=1", want: false},
+		{name: "empty_query", raw: "https://public.scion.example.com?", want: false},
+		{name: "fragment", raw: "https://public.scion.example.com#frag", want: false},
+		{name: "empty_fragment", raw: "https://public.scion.example.com/#", want: false},
+		{name: "c1_csi_control", raw: "https://public.scion.example.com/\u009b31m", want: false},
+		{name: "c1_osc_control", raw: "https://public.scion.example.com/\u009d8;;https://other.example.com\u009c", want: false},
+		{name: "bidi_override_in_path", raw: "https://public.scion.example.com/\u202eexample", want: false},
+		{name: "bidi_override_in_host", raw: "https://\u202epublic.scion.example.com", want: false},
+		{name: "non_ascii_host", raw: "https://b\u00fccher.example.com", want: false},
+		{name: "c0_escape", raw: "https://public.scion.example.com/\x1b[31m", want: false},
+		{name: "port_zero", raw: "https://public.scion.example.com:0", want: false},
+		{name: "port_out_of_range", raw: "https://public.scion.example.com:70000", want: false},
+		{name: "empty_port", raw: "https://public.scion.example.com:", want: false},
+		{name: "ipv6_zone", raw: "http://[fe80::1%25eth0]:8080", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isHTTPOrigin(tc.raw))
+		})
+	}
 }
 
 func TestConversationLink_UsesHubPublicURLAndFallback(t *testing.T) {

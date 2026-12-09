@@ -390,6 +390,54 @@ func TestAuthMe_HubPublicURL(t *testing.T) {
 		_, hasField := raw["hubPublicUrl"]
 		assert.False(t, hasField, "hubPublicUrl should be omitted when unset")
 	})
+
+	t.Run("normalizes_configured_url_to_bare_origin", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.config.HubEndpoints = &HubEndpoints{
+			Public: "https://user:pass@Public.Scion.Example.Com:8443/some/path?token=fake#frag",
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp UserResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "https://public.scion.example.com:8443", resp.HubPublicURL)
+		assert.NotContains(t, rec.Body.String(), "user:pass")
+		assert.NotContains(t, rec.Body.String(), "token=fake")
+	})
+
+	t.Run("omits_unnormalizable_public_url", func(t *testing.T) {
+		cases := []struct {
+			name string
+			url  string
+		}{
+			{name: "ambiguous_at_sign", url: "https://u:1234/x@public.scion.example.com"},
+			{name: "non_http_scheme", url: "ftp://public.scion.example.com"},
+			{name: "non_ascii_host", url: "https://\u009bpublic.scion.example.com"},
+			{name: "invalid_port", url: "https://public.scion.example.com:70000"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv, _ := testServer(t)
+				srv.config.HubEndpoints = &HubEndpoints{Public: tc.url}
+
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+				req.Header.Set("Authorization", "Bearer "+testDevToken)
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				var raw map[string]any
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+				_, hasField := raw["hubPublicUrl"]
+				assert.False(t, hasField, "hubPublicUrl should be omitted for %q", tc.url)
+			})
+		}
+	})
 }
 
 func TestAuthMe_CredentialKindAndScope_PersonalAccessTokens(t *testing.T) {
