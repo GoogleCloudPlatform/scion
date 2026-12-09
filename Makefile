@@ -797,6 +797,7 @@ HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock
 	TestWebhookIngress_ConcurrentPendingCap_Postgres \
 	TestNeverSuspend_QuotaConcurrencyAndIsolation_Postgres \
 	TestUpdateProject_ConcurrentLabelPatches_Postgres \
+	TestWelcome_StaleClaimTakeover_ConcurrentRace_Postgres \
 	TestConduitHA_DeliverCrossNode \
 	TestConduitHA_FaultHooks \
 	TestConduitHA_2801_C2_BrokerPathCrossNode \
