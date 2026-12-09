@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -121,27 +120,6 @@ func decodeEventResponse(t *testing.T, rec *httptest.ResponseRecorder) map[strin
 	var out map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out), rec.Body.String())
 	return out
-}
-
-func TestScheduledExecAuthoring_OwnerAllowedAndResolved(t *testing.T) {
-	f := execAuthoringFixture(t)
-	sentinel := "EXECARGV-" + uuid.NewString()
-	rec := requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodPost, execEventsPath(f),
-		map[string]any{"eventType": "exec", "agentName": f.sibling.Slug, "command": []string{"sh", "-c", sentinel}, "timeoutSeconds": 30, "fireIn": "1h"})
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	resp := decodeEventResponse(t, rec)
-	assert.Contains(t, resp["payload"], sentinel, "the owner holds attach: argv revealed")
-
-	evts := storedExecEvents(t, f)
-	require.Len(t, evts, 1)
-	p, err := decodeScheduledExecPayload(evts[0].Payload)
-	require.NoError(t, err)
-	assert.Equal(t, f.sibling.ID, p.AgentID, "agentId resolved at authoring")
-	assert.Equal(t, f.sibling.Slug, p.AgentName)
-	assert.Equal(t, 30, p.TimeoutSeconds)
-	assert.Equal(t, store.ScheduledEventPending, evts[0].Status)
-	assert.Equal(t, store.DelegationPrincipalUser, evts[0].InitiatorPrincipalKind)
-	assert.Equal(t, f.owner.ID, evts[0].InitiatorPrincipalID)
 }
 
 // TestScheduledExecAuthoring_UserMatrix: stock project-admin and hub-admin
@@ -267,80 +245,6 @@ func TestScheduledExecAuthoring_FlagOff(t *testing.T) {
 		assert.NotContains(t, rec.Body.String(), "supported: message, dispatch_agent, exec")
 		assert.Empty(t, storedExecEvents(t, f))
 	}
-}
-
-// TestScheduledExecAuthoring_PayloadBounds (AC13): every bound is enforced
-// at authoring and nothing is stored.
-func TestScheduledExecAuthoring_PayloadBounds(t *testing.T) {
-	f := execAuthoringFixture(t)
-	many := make([]string, 65)
-	for i := range many {
-		many[i] = "a"
-	}
-	big := strings.Repeat("x", 4097)
-	total := make([]string, 5)
-	for i := range total {
-		total[i] = strings.Repeat("y", 4000)
-	}
-	body := func(mut func(m map[string]any)) map[string]any {
-		m := execCreateBody(f.sibling.ID, "true")
-		mut(m)
-		return m
-	}
-	cases := map[string]map[string]any{
-		"65 args":            body(func(m map[string]any) { m["command"] = many }),
-		"NUL":                body(func(m map[string]any) { m["command"] = []string{"a\x00b"} }),
-		"element over 4096":  body(func(m map[string]any) { m["command"] = []string{big} }),
-		"total over 16384":   body(func(m map[string]any) { m["command"] = total }),
-		"timeout 3601":       body(func(m map[string]any) { m["timeoutSeconds"] = 3601 }),
-		"timeout -1":         body(func(m map[string]any) { m["timeoutSeconds"] = -1 }),
-		"empty command":      body(func(m map[string]any) { m["command"] = []string{} }),
-		"empty argv0":        body(func(m map[string]any) { m["command"] = []string{""} }),
-		"wake in payload":    {"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"wake":true}`},
-		"unknown field":      {"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"cwd":"/"}`},
-		"trailing data":      {"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"]} {}`},
-		"payload and fields": {"eventType": "exec", "fireIn": "1h", "agentId": f.sibling.ID, "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"]}`},
-		"message field":      body(func(m map[string]any) { m["message"] = "hi" }),
-		"wake field":         body(func(m map[string]any) { m["wake"] = true }),
-		"template field":     body(func(m map[string]any) { m["template"] = "x" }),
-		"no target":          {"eventType": "exec", "fireIn": "1h", "command": []string{"true"}},
-	}
-	for name, b := range cases {
-		t.Run(name, func(t *testing.T) {
-			rec := requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodPost, execEventsPath(f), b)
-			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			assert.Empty(t, storedExecEvents(t, f))
-		})
-	}
-
-	t.Run("raw payload accepted", func(t *testing.T) {
-		rec := requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodPost, execEventsPath(f),
-			map[string]any{"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"timeoutSeconds":3600}`})
-		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	})
-
-	t.Run("exec fields on a message event", func(t *testing.T) {
-		rec := requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodPost, execEventsPath(f),
-			map[string]any{"eventType": "message", "agentId": f.sibling.ID, "message": "hi", "command": []string{"true"}, "fireIn": "1h"})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	})
-}
-
-// TestScheduledExecAuthoring_BodyLimit: create bodies over 64 KiB are
-// refused for every event type.
-func TestScheduledExecAuthoring_BodyLimit(t *testing.T) {
-	f := execAuthoringFixture(t)
-	b := execCreateBody(f.sibling.ID, "true")
-	b["padding"] = strings.Repeat("p", scheduleRequestBodyLimit+1)
-	rec := requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodPost, execEventsPath(f), b)
-	assert.GreaterOrEqual(t, rec.Code, 400, rec.Body.String())
-	assert.Less(t, rec.Code, 500, rec.Body.String())
-	assert.Empty(t, storedExecEvents(t, f))
-
-	m := map[string]any{"eventType": "message", "agentId": f.sibling.ID, "message": strings.Repeat("m", scheduleRequestBodyLimit+1), "fireIn": "1h"}
-	rec = requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodPost, execEventsPath(f), m)
-	assert.GreaterOrEqual(t, rec.Code, 400, rec.Body.String())
-	assert.Less(t, rec.Code, 500, rec.Body.String())
 }
 
 // TestScheduledExecAuthoring_Quota: 20 active exec events per target, 200

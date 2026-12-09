@@ -19,7 +19,6 @@ package hub
 import (
 	"context"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -362,114 +361,6 @@ func TestScheduledExecRecurringAuthoring_FlagOffAndFlagFlip(t *testing.T) {
 		rec = requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodDelete, execRecurringSchedulesPath(f)+"/"+active.ID, nil)
 		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	}
-}
-
-// TestScheduledExecRecurringAuthoring_PayloadBoundsAndBodyLimit (AC13):
-// enforces payload bounds, raw tombstone, field exclusivity, partial PATCH
-// convenience merges, and the 64 KiB body limit on /schedules.
-func TestScheduledExecRecurringAuthoring_PayloadBoundsAndBodyLimit(t *testing.T) {
-	f := execAuthoringFixture(t)
-	many := make([]string, 65)
-	for i := range many {
-		many[i] = "a"
-	}
-	big := strings.Repeat("x", 4097)
-	total := make([]string, 5)
-	for i := range total {
-		total[i] = strings.Repeat("y", 4000)
-	}
-	mk := func(mut func(m map[string]any)) map[string]any {
-		m := execRecurringCreateBody("bound-"+uuid.NewString()[:8], f.sibling.ID, "true")
-		mut(m)
-		return m
-	}
-
-	badCreate := map[string]map[string]any{
-		"65 args":            mk(func(m map[string]any) { m["command"] = many }),
-		"NUL":                mk(func(m map[string]any) { m["command"] = []string{"a\x00b"} }),
-		"element over 4096":  mk(func(m map[string]any) { m["command"] = []string{big} }),
-		"total over 16384":   mk(func(m map[string]any) { m["command"] = total }),
-		"timeout 3601":       mk(func(m map[string]any) { m["timeoutSeconds"] = 3601 }),
-		"timeout -1":         mk(func(m map[string]any) { m["timeoutSeconds"] = -1 }),
-		"empty command":      mk(func(m map[string]any) { m["command"] = []string{} }),
-		"empty argv0":        mk(func(m map[string]any) { m["command"] = []string{""} }),
-		"wake in payload":    {"name": "w1", "cronExpr": "0 * * * *", "eventType": "exec", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"wake":true}`},
-		"unknown field":      {"name": "u1", "cronExpr": "0 * * * *", "eventType": "exec", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"cwd":"/"}`},
-		"payload and fields": {"name": "pf", "cronExpr": "0 * * * *", "eventType": "exec", "agentId": f.sibling.ID, "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"]}`},
-		"message field":      mk(func(m map[string]any) { m["message"] = "hi" }),
-		"wake field":         mk(func(m map[string]any) { m["wake"] = true }),
-		"template field":     mk(func(m map[string]any) { m["template"] = "x" }),
-		"no target":          {"name": "nt", "cronExpr": "0 * * * *", "eventType": "exec", "command": []string{"true"}},
-		"exec on message":    {"name": "em", "cronExpr": "0 * * * *", "eventType": "message", "agentName": f.sibling.Slug, "message": "hi", "command": []string{"true"}},
-		"agentId on message": {"name": "am", "cronExpr": "0 * * * *", "eventType": "message", "agentId": f.sibling.ID, "agentName": f.sibling.Slug, "message": "hi"},
-	}
-	for name, b := range badCreate {
-		t.Run("create/"+name, func(t *testing.T) {
-			rec := requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodPost, execRecurringSchedulesPath(f), b)
-			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			assert.Empty(t, execRecurringStoredSchedules(t, f))
-		})
-	}
-
-	// Raw tombstone -> 422 raw_input_removed on POST /schedules.
-	rec := requestAsIdentity(t, f.srv, authUser(f.owner), http.MethodPost, execRecurringSchedulesPath(f), map[string]any{
-		"name": "raw-tomb", "cronExpr": "0 * * * *", "eventType": "exec",
-		"payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"raw":true}`,
-	})
-	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-
-	// Raw payload create + partial convenience PATCH merges + PATCH bounds + 64 KiB body limit.
-	fClean := execAuthoringFixture(t)
-	rec = requestAsIdentity(t, fClean.srv, authUser(fClean.owner), http.MethodPost, execRecurringSchedulesPath(fClean), map[string]any{
-		"name":      "raw-ok",
-		"cronExpr":  "0 * * * *",
-		"eventType": "exec",
-		"payload":   `{"agentId":"` + fClean.sibling.ID + `","command":["echo","v1"],"timeoutSeconds":300}`,
-	})
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	scID, _ := decodeEventResponse(t, rec)["id"].(string)
-
-	// Partial PATCH: command only -> preserves timeoutSeconds=300 and agentId.
-	rec = requestAsIdentity(t, fClean.srv, authUser(fClean.owner), http.MethodPatch, execRecurringSchedulesPath(fClean)+"/"+scID,
-		map[string]any{"command": []string{"echo", "v2"}})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	sc, err := fClean.store.GetSchedule(context.Background(), scID)
-	require.NoError(t, err)
-	p, err := decodeScheduledExecPayload(sc.Payload)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"echo", "v2"}, p.Command)
-	assert.Equal(t, 300, p.TimeoutSeconds)
-
-	// Partial PATCH: timeoutSeconds=0 resets timeout while preserving command.
-	rec = requestAsIdentity(t, fClean.srv, authUser(fClean.owner), http.MethodPatch, execRecurringSchedulesPath(fClean)+"/"+scID,
-		map[string]any{"timeoutSeconds": 0})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	sc, err = fClean.store.GetSchedule(context.Background(), scID)
-	require.NoError(t, err)
-	p, err = decodeScheduledExecPayload(sc.Payload)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"echo", "v2"}, p.Command)
-	assert.Equal(t, 0, p.TimeoutSeconds)
-
-	// Invalid PATCH bounds -> 400 and stored row unchanged.
-	rec = requestAsIdentity(t, fClean.srv, authUser(fClean.owner), http.MethodPatch, execRecurringSchedulesPath(fClean)+"/"+scID,
-		map[string]any{"timeoutSeconds": 3601})
-	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	rec = requestAsIdentity(t, fClean.srv, authUser(fClean.owner), http.MethodPatch, execRecurringSchedulesPath(fClean)+"/"+scID,
-		map[string]any{"payload": `{"agentId":"` + fClean.sibling.ID + `","command":["true"]}`, "command": []string{"true"}})
-	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-
-	// Over 64 KiB body rejected on POST /schedules and PATCH /schedules/{id}.
-	hugeCreate := execRecurringCreateBody("huge", fClean.sibling.ID, "true")
-	hugeCreate["name"] = strings.Repeat("n", scheduleRequestBodyLimit+1)
-	rec = requestAsIdentity(t, fClean.srv, authUser(fClean.owner), http.MethodPost, execRecurringSchedulesPath(fClean), hugeCreate)
-	assert.GreaterOrEqual(t, rec.Code, 400)
-	assert.Less(t, rec.Code, 500)
-
-	rec = requestAsIdentity(t, fClean.srv, authUser(fClean.owner), http.MethodPatch, execRecurringSchedulesPath(fClean)+"/"+scID,
-		map[string]any{"name": strings.Repeat("n", scheduleRequestBodyLimit+1)})
-	assert.GreaterOrEqual(t, rec.Code, 400)
-	assert.Less(t, rec.Code, 500)
 }
 
 // TestScheduledExecRecurringAuthoring_CrossQuotaAndConcurrentLastSlot (AC8, D5):

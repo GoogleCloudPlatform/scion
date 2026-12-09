@@ -217,7 +217,6 @@ pkg/hub/handlers_project_provider_localpath_test.go | 1
 pkg/hub/handlers_project_providers_capacity_test.go | 3
 pkg/hub/handlers_quota_usage_capacity_test.go | 1
 pkg/hub/handlers_runtime_brokers_capacity_test.go | 1
-pkg/hub/handlers_schedules_test.go | 1
 pkg/hub/handlers_system_one_instances_test.go | 2
 pkg/hub/handlers_test_admin_web_sessions_test.go | 1
 pkg/hub/handlers_test_identities_clamp_test.go | 1
@@ -349,7 +348,6 @@ pkg/hub/schedule_agent_scope_test.go | 2
 pkg/hub/schedule_creator_pause_test.go | 2
 pkg/hub/schedule_creator_stop_test.go | 1
 pkg/hub/schedule_cron_test.go | 2
-pkg/hub/schedule_revision_authoring_test.go | 2
 pkg/hub/schedule_user_authority_pause_test.go | 1
 pkg/hub/scheduled_authority_test.go | 2
 pkg/hub/scheduled_exec_recurring_fire_test.go | 2

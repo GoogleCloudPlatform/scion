@@ -48,6 +48,9 @@ const (
 	testDeniedByDelegationCeiling  = "delegation_ceiling"
 	testTemplateRefRefusal         = "template references are not allowed"
 	errTestExecQuotaSentinelString = "scheduled exec quota exceeded"
+	testAgentCreateDenyMessage     = "You don't have permission to create agents in this project"
+	testAgentScopeForbiddenBody    = `{"error":{"code":"forbidden","message":"Insufficient permissions"}}`
+	testScheduleAuthorAgentSlug    = "schedule-author-agent"
 )
 
 var errTestExecQuota = errors.New(errTestExecQuotaSentinelString)
@@ -96,6 +99,26 @@ func (e *fakeSchedulerEngine) StopEventTimer(id string) {
 	e.mu.Lock()
 	e.stoppedTimers = append(e.stoppedTimers, id)
 	e.mu.Unlock()
+}
+
+func (e *fakeSchedulerEngine) isTimerArmed(id string) bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	armed := false
+	for _, s := range e.scheduledIDs {
+		if s == id {
+			armed = true
+		}
+	}
+	for _, s := range e.stoppedTimers {
+		if s == id {
+			armed = false
+		}
+	}
+	return armed
 }
 
 // fakeExecRevealer implements firepayload.Revealer backed by real store + real
@@ -180,6 +203,7 @@ type fakeDeps struct {
 	// without importing pkg/hub/internal/authz directly (preserves edge-free DAG).
 	checkAccessFn         func(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action) (allowed bool, reason string)
 	sourceEffectCeilingFn func(ctx context.Context, identity principal.Identity) (store.EffectCeiling, error)
+	decideFn              func(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action, permission string) (allowed bool, reason string)
 
 	// Optional per-test overrides.
 	authorizeAuthoringCredFn func(w http.ResponseWriter, r *http.Request) bool
@@ -211,6 +235,10 @@ func newTestDeps(t testing.TB, opts ...hubtest.Option) *fakeDeps {
 		d.sourceEffectCeilingFn = func(ctx context.Context, identity principal.Identity) (store.EffectCeiling, error) {
 			c, _, err := decider.SourceEffectCeiling(ctx, identity)
 			return c, err
+		}
+		d.decideFn = func(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action, _ string) (bool, string) {
+			dec := decider.CheckAccess(ctx, identity, resource, action)
+			return dec.Allowed, dec.Reason
 		}
 		d.engine = &fakeSchedulerEngine{st: env.Store}
 	}
@@ -426,7 +454,7 @@ func (d *fakeDeps) AuthorizeAgentCreate(w http.ResponseWriter, r *http.Request, 
 	}
 	allowed, _ := d.checkAccessFn(r.Context(), identity, res, authzkernel.ActionCreate)
 	if !allowed {
-		apierr.Forbidden(w)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, testAgentCreateDenyMessage, nil)
 		return false
 	}
 	return true
@@ -449,6 +477,9 @@ func (d *fakeDeps) AuthorizeScheduledMessageAuthoring(w http.ResponseWriter, r *
 			agentName = p.AgentName
 		}
 	}
+	if agentID == "" && agentName == "all" {
+		return true
+	}
 	var target *store.Agent
 	var err error
 	if agentID != "" {
@@ -467,13 +498,13 @@ func (d *fakeDeps) AuthorizeScheduledMessageAuthoring(w http.ResponseWriter, r *
 		apierr.Forbidden(w)
 		return false
 	}
-	canRead, _ := d.checkAccessFn(r.Context(), identity, agentResource(target), authzkernel.ActionRead)
-	if !canRead {
-		apierr.NotFound(w, "Agent")
-		return false
-	}
 	canMsg, _ := d.checkAccessFn(r.Context(), identity, agentResource(target), authzkernel.ActionMessage)
 	if !canMsg {
+		canRead, _ := d.checkAccessFn(r.Context(), identity, agentResource(target), authzkernel.ActionRead)
+		if !canRead {
+			apierr.NotFound(w, "Agent")
+			return false
+		}
 		apierr.Forbidden(w)
 		return false
 	}
@@ -492,6 +523,10 @@ func (d *fakeDeps) AuthorizeScheduledExecAuthoringOpts(w http.ResponseWriter, r 
 	identity := d.Callers().Identity(r.Context())
 	if principal.IsNilIdentity(identity) {
 		apierr.Unauthorized(w)
+		return nil, false
+	}
+	if p.AgentID == "" && p.AgentName == "" {
+		apierr.BadRequest(w, "agentId or agentName is required for exec schedules")
 		return nil, false
 	}
 	var target *store.Agent
@@ -544,7 +579,10 @@ func (d *fakeDeps) RevisionAuthorityCeiling(w http.ResponseWriter, r *http.Reque
 	}
 	identity := d.Callers().Identity(r.Context())
 	if ag, ok := identity.(*fakeAgentIdentity); ok && ag != nil && ag.ID() != "" {
-		return store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, true
+		return store.EffectCeiling{
+			Kind:    store.EffectCeilingBounded,
+			Version: permissions.CeilingVersionV1,
+		}, true
 	}
 	ceiling, err := d.sourceEffectCeilingFn(r.Context(), identity)
 	if err != nil {
@@ -637,26 +675,34 @@ func (d *fakeDeps) ScheduledInitiator(attr store.InitiatorAttribution) firepaylo
 func (d *fakeDeps) NewSchedulingAudit(ctx context.Context, mutationType, targetType, targetID string) *store.MutationAuditRecord {
 	actorKind := store.DelegationPrincipalUser
 	actorID := "hub"
+	credType := "session"
 	if d != nil {
 		if id := d.Callers().Identity(ctx); !principal.IsNilIdentity(id) {
 			actorID = id.ID()
 			switch id.(type) {
 			case principal.AgentIdentity:
 				actorKind = store.DelegationPrincipalAgent
+				credType = "agent_token"
+			case *principal.ScopedUserIdentity:
+				actorKind = store.DelegationPrincipalUser
+				credType = "uat"
 			case principal.UserIdentity:
 				actorKind = store.DelegationPrincipalUser
+				credType = "session"
 			default:
 				actorKind = id.Type()
+				credType = id.Type()
 			}
 		}
 	}
 	return &store.MutationAuditRecord{
-		MutationType:       mutationType,
-		TargetType:         targetType,
-		TargetID:           targetID,
-		ActorPrincipalKind: actorKind,
-		ActorPrincipalID:   actorID,
-		Timestamp:          time.Now().UTC(),
+		MutationType:        mutationType,
+		TargetType:          targetType,
+		TargetID:            targetID,
+		ActorPrincipalKind:  actorKind,
+		ActorPrincipalID:    actorID,
+		ActorCredentialType: credType,
+		Timestamp:           time.Now().UTC(),
 	}
 }
 
@@ -1099,4 +1145,193 @@ func setupExecAuthoringFixture(t *testing.T) *execAuthoringTestFixture {
 		owner:   owner,
 		sibling: sibling,
 	}
+}
+
+type scheduleTestFixture struct {
+	deps        *fakeDeps
+	svc         Service
+	store       store.Store
+	engine      *fakeSchedulerEngine
+	admin       *principal.AuthenticatedUser
+	projectID   string
+	authorAgent *store.Agent
+	workerAgent *store.Agent
+}
+
+func setupScheduleTest(t *testing.T, opts ...hubtest.Option) *scheduleTestFixture {
+	t.Helper()
+	ctx := context.Background()
+	deps := newTestDeps(t, opts...)
+	svc := New(deps)
+	st := deps.Store()
+	adminUser, adminIdent := seedSchedulerAdminUser(t, st)
+	projectID := hubtestutil.TID("project-sched-" + t.Name())
+	seedSchedulerProject(t, st, projectID, "Schedule Test Project", "sched-proj-"+hubtestutil.TIDSlugSafe(t.Name()), adminUser.ID)
+
+	authorAgent := &store.Agent{
+		ID:          hubtestutil.TID("sched-author-agent-" + t.Name()),
+		Slug:        testScheduleAuthorAgentSlug,
+		Name:        "Schedule Author Agent",
+		ProjectID:   projectID,
+		Phase:       "running",
+		OwnerID:     adminUser.ID,
+		CreatedBy:   adminUser.ID,
+		Ancestry:    []string{adminUser.ID},
+		Runtime:     "docker",
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, st.CreateAgent(ctx, authorAgent))
+
+	workerAgent := &store.Agent{
+		ID:          hubtestutil.TID("sched-worker-agent-" + t.Name()),
+		Slug:        "worker",
+		Name:        "Worker Agent",
+		ProjectID:   projectID,
+		Phase:       "running",
+		OwnerID:     adminUser.ID,
+		CreatedBy:   adminUser.ID,
+		Ancestry:    []string{adminUser.ID},
+		Runtime:     "docker",
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, st.CreateAgent(ctx, workerAgent))
+
+	eng, _ := deps.engine.(*fakeSchedulerEngine)
+	return &scheduleTestFixture{
+		deps:        deps,
+		svc:         svc,
+		store:       st,
+		engine:      eng,
+		admin:       adminIdent,
+		projectID:   projectID,
+		authorAgent: authorAgent,
+		workerAgent: workerAgent,
+	}
+}
+
+func (f *scheduleTestFixture) authorAgentIdentity(scopes ...principal.AgentTokenScope) *fakeAgentIdentity {
+	return &fakeAgentIdentity{
+		id:           f.authorAgent.ID,
+		projectID:    f.projectID,
+		scopes:       scopes,
+		ancestry:     f.authorAgent.Ancestry,
+		originUserID: f.authorAgent.OwnerID,
+	}
+}
+
+func (f *scheduleTestFixture) doSchedule(t testing.TB, as principal.Identity, method, schedulePath string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	target := "/api/v1/projects/" + f.projectID + "/schedules"
+	if schedulePath != "" {
+		target += "/" + schedulePath
+	}
+	return doSchedulerRequest(t, f.deps, f.svc, as, method, target, body)
+}
+
+func (f *scheduleTestFixture) doEvent(t testing.TB, as principal.Identity, method, eventPath string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	target := "/api/v1/projects/" + f.projectID + "/scheduled-events"
+	if eventPath != "" {
+		target += "/" + eventPath
+	}
+	return doSchedulerRequest(t, f.deps, f.svc, as, method, target, body)
+}
+
+func setupScopedDispatchAgentOwner(t testing.TB, st store.Store, projectID, id string) *principal.AuthenticatedUser {
+	t.Helper()
+	ctx := context.Background()
+	u := &store.User{
+		ID:          id,
+		Email:       id + "@test.com",
+		DisplayName: "Scoped Owner",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     time.Now().UTC(),
+	}
+	require.NoError(t, st.CreateUser(ctx, u))
+	ensureSchedulerHubMember(t, st, id)
+	bindProjectOwnerRole(t, st, projectID, id)
+	return userIdentityFor(u)
+}
+
+func scheduleOnlyUser(t testing.TB, st store.Store, projectID, id string) *principal.AuthenticatedUser {
+	t.Helper()
+	ctx := context.Background()
+	u := &store.User{
+		ID:          id,
+		Email:       id + "@test.com",
+		DisplayName: "Outsider",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     time.Now().UTC(),
+	}
+	require.NoError(t, st.CreateUser(ctx, u))
+	rd, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:          api.NewUUID(),
+		Name:        id + "-schedules",
+		Description: "scheduled events only",
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"scheduled_event.list", "scheduled_event.read", "scheduled_event.update"},
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: rd.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      id,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+	return userIdentityFor(u)
+}
+
+type scheduleRevision struct {
+	Attribution store.InitiatorAttribution
+	Ceiling     store.EffectCeiling
+}
+
+func loadScheduleRevision(t testing.TB, st store.Store, id string) scheduleRevision {
+	t.Helper()
+	sc, err := st.GetSchedule(context.Background(), id)
+	require.NoError(t, err)
+	return scheduleRevision{Attribution: sc.InitiatorAttribution, Ceiling: sc.AuthorityCeiling}
+}
+
+func createOwnerSchedule(t testing.TB, f *scheduleTestFixture, owner principal.Identity, name, eventType string) string {
+	t.Helper()
+	req := CreateScheduleRequest{Name: name, CronExpr: "0 * * * *", EventType: eventType, AgentName: "worker"}
+	if eventType == "message" {
+		req.AgentName = testScheduleAuthorAgentSlug
+		req.Message = "ping"
+	}
+	rec := f.doSchedule(t, owner, http.MethodPost, "", req)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created store.Schedule
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&created))
+	return created.ID
+}
+
+func pauseSchedule(t testing.TB, f *scheduleTestFixture, owner principal.Identity, id string) {
+	t.Helper()
+	rec := f.doSchedule(t, owner, http.MethodPost, id+"/pause", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+func holdScheduleFor(t testing.TB, st store.Store, id string, identity principal.Identity) {
+	t.Helper()
+	if identity.Type() != "agent" {
+		return
+	}
+	ctx := context.Background()
+	sc, err := st.GetSchedule(ctx, id)
+	require.NoError(t, err)
+	attr := sc.InitiatorAttribution
+	attr.InitiatorPrincipalKind = store.DelegationPrincipalAgent
+	attr.InitiatorPrincipalID = identity.ID()
+	attr.InitiatorCredentialKind = store.InitiatorCredentialKindAgent
+	attr.InitiatorCredentialID = ""
+	attr.InitiatorCredentialSnapshot = ""
+	attr.AttributionVersion = 1
+	require.NoError(t, st.UpdateSchedule(ctx, sc, store.ScheduleFieldMask{}, sc.AuthorizationRevision, sc.AuthorizationRevision != 0, &attr))
 }
