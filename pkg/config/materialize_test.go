@@ -41,8 +41,10 @@ func TestMaterializeBundledResources_SeedsAllResources(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(templateDir, "agents.md")); err != nil {
 		t.Errorf("expected agents.md in default template: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(templateDir, "system-prompt.md")); !os.IsNotExist(err) {
-		t.Errorf("expected system-prompt.md not to be seeded in default template, stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(templateDir, "system-prompt.md")); err == nil {
+		t.Error("expected system-prompt.md not to be seeded in default template, but it exists")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("unexpected error checking system-prompt.md: %v", err)
 	}
 
 	// Verify all bundled harness-configs were seeded.

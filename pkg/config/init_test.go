@@ -263,8 +263,10 @@ func TestSeedAgnosticTemplate(t *testing.T) {
 			t.Errorf("expected file %s to exist", f)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(targetDir, "system-prompt.md")); !os.IsNotExist(err) {
-		t.Errorf("expected system-prompt.md not to be seeded in default template, stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(targetDir, "system-prompt.md")); err == nil {
+		t.Error("expected system-prompt.md not to be seeded in default template, but it exists")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("unexpected error checking system-prompt.md: %v", err)
 	}
 
 	// Verify scion-agent.yaml has no harness field, no default_harness_config,
@@ -445,8 +447,10 @@ func TestInitMachine_SeedsAll(t *testing.T) {
 			t.Errorf("expected default template file %s to exist at %s", f, path)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(defaultTplDir, "system-prompt.md")); !os.IsNotExist(err) {
-		t.Errorf("expected default template not to seed system-prompt.md, stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(defaultTplDir, "system-prompt.md")); err == nil {
+		t.Error("expected default template not to seed system-prompt.md, but it exists")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("unexpected error checking system-prompt.md: %v", err)
 	}
 
 	// Verify per-harness template directories were NOT created
