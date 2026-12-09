@@ -178,6 +178,25 @@ func (s *sharding) shardTests(k int, tags []string) ([]string, error) {
 	return sortedKeys(m), nil
 }
 
+// listAllTests prints "<test>\t<K>" (sorted by test name) for every test
+// compiled under tags, where K is the shard that runs it (1 for a common
+// file's tests, else the file's assigned shard).
+func (s *sharding) listAllTests(w io.Writer, tags []string) error {
+	// Without the hubshard tag, every (!hubshard || hubshard_K) clause
+	// evaluates to true, so testsIn(s.genFiles, tags) matches the exact
+	// overlay file (including split common files) that holds each test.
+	m, err := testsIn(s.genFiles, tags)
+	if err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	for _, t := range sortedKeys(m) {
+		fmt.Fprintf(&b, "%s\t%d\n", t, s.runShard(m[t][0]))
+	}
+	_, err = w.Write(b.Bytes())
+	return err
+}
+
 // commonTests returns the sorted tests of the common files under tags.
 // Every shard compiles them; shard.sh runs them only in shard 1 (the other
 // shards pass skipPattern to go test -skip), so each runs once.

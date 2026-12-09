@@ -105,8 +105,10 @@ ok  	pkg/hub shard 2 (tags: hubshard,hubshard_2)	412s
 
 Tool flags: `-n N` (shard count, default 10), `-shards` (print 1..N; the
 CI matrix and `make test-hub-shards` loop over it),
-`-overlay DIR`, `-parity`, `-list K` (the tests shard K's binary compiles,
-under `-tags`), `-skip K` (the `go test -skip` pattern for shard K, see
+`-overlay DIR`, `-parity`, `-list K|all` (the tests shard K's binary compiles
+under `-tags`, or with `all`, every test and its running shard as
+`<test>\t<K>` sorted by test name), `-skip K` (the `go test -skip` pattern
+for shard K, see
 below), `-locate NAME...` (the shard that runs each named test),
 `-match PATTERN` (every test matching a `go test -run` regex and its shard),
 `-untag` (strip clauses an older generator committed), `-v`, `-dumpgraph FILE`.

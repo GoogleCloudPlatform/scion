@@ -143,7 +143,7 @@ func run(args []string, stdout io.Writer) error {
 	tagList := flags.String("tags", "", "comma-separated build tags for -list, -skip and -locate, besides hubshard,hubshard_K (for example no_sqlite or integration)")
 	overlay := flags.String("overlay", "", "write the tagged test files, the generated imports files and overlay.json (for go build -overlay) to this directory; the tree is not modified")
 	parity := flags.Bool("parity", false, "check that every test runs in exactly one shard and that every shard build compiles (see parity.go); writes nothing")
-	list := flags.Int("list", 0, "print the tests (one per line, sorted) that shard K's test binary compiles under -tags")
+	list := flags.String("list", "", "print the tests (one per line, sorted) that shard K's test binary compiles under -tags, or with \"all\" print \"<test>\\t<K>\" (sorted by test name) for every test and the shard that runs it under -tags")
 	skip := flags.Int("skip", 0, "print the go test -skip pattern for shard K under -tags: the anchored names of the common files' tests, which every shard compiles and only shard 1 runs (empty for shard 1)")
 	locate := flags.Bool("locate", false, "for each test name argument print \"<name> <K>\": the shard that runs it under -tags (a common file's tests run in shard 1); prints known names before failing if any name is in no shard")
 	match := flags.String("match", "", "for each test matching the go test -run regex under -tags, print \"<name> <K>\": the shard that runs it (sorted by name; empty output if none match)")
@@ -156,7 +156,7 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	modes := 0
-	for _, on := range []bool{*overlay != "", *parity, *list != 0, *skip != 0, *locate, *match != "", *shards, *untag, *dump != ""} {
+	for _, on := range []bool{*overlay != "", *parity, *list != "", *skip != 0, *locate, *match != "", *shards, *untag, *dump != ""} {
 		if on {
 			modes++
 		}
@@ -184,10 +184,19 @@ func run(args []string, stdout io.Writer) error {
 	if *n < 1 {
 		return fmt.Errorf("-n must be at least 1")
 	}
-	for name, k := range map[string]int{"-list": *list, "-skip": *skip} {
-		if k < 0 || k > *n {
-			return fmt.Errorf("%s %d: want 1 <= K <= %d", name, k, *n)
+	listAll := false
+	listShard := 0
+	if *list == "all" {
+		listAll = true
+	} else if *list != "" {
+		k, err := strconv.Atoi(*list)
+		if err != nil || k < 1 || k > *n {
+			return fmt.Errorf("-list %q: want 1 <= K <= %d or \"all\"", *list, *n)
 		}
+		listShard = k
+	}
+	if *skip < 0 || *skip > *n {
+		return fmt.Errorf("-skip %d: want 1 <= K <= %d", *skip, *n)
 	}
 	tags := splitTags(*tagList)
 	for _, t := range tags {
@@ -247,8 +256,10 @@ func run(args []string, stdout io.Writer) error {
 	}
 
 	switch {
-	case *list != 0:
-		names, err := sh.shardTests(*list, tags)
+	case listAll:
+		return sh.listAllTests(stdout, tags)
+	case listShard != 0:
+		names, err := sh.shardTests(listShard, tags)
 		if err != nil {
 			return err
 		}

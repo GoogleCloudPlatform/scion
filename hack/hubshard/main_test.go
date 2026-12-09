@@ -545,6 +545,154 @@ func TestListSkipLocate(t *testing.T) {
 	}
 }
 
+func TestListAll(t *testing.T) {
+	root, dir := writeFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "common_helpers_test.go"), []byte(header+"import \"testing\"\n\nfunc TestCommon(t *testing.T) {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bench_test.go"), []byte(header+"import \"testing\"\n\nfunc BenchmarkCommon(b *testing.B) {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	args := baseArgs(root, dir, "-n", "2")
+	files, _ := overlayFiles(t, args)
+	as := shardOfOverlay(t, files)
+	runOut := func(extra ...string) (string, error) {
+		var b bytes.Buffer
+		err := run(append(append([]string(nil), args...), extra...), &b)
+		return b.String(), err
+	}
+
+	for _, tc := range []struct {
+		name     string
+		tagArgs  []string
+		wantHave []string
+		wantOmit []string
+	}{
+		{
+			name:     "default",
+			wantHave: []string{"BenchmarkCommon", "TestA", "TestB", "TestC", "TestCommon", "TestE", "TestF", "TestM"},
+		},
+		{
+			name:     "no_sqlite",
+			tagArgs:  []string{"-tags", "no_sqlite"},
+			wantHave: []string{"BenchmarkCommon", "TestA", "TestC", "TestCommon", "TestE", "TestF", "TestM"},
+			wantOmit: []string{"TestB"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotAll, err := runOut(append(append([]string(nil), tc.tagArgs...), "-list", "all")...)
+			if err != nil {
+				t.Fatalf("-list all: %v", err)
+			}
+
+			// Collect union of -list K across all shards (verifies -list K is unchanged
+			// and matches the exact test set printed by -list all).
+			union := map[string]bool{}
+			for k := 1; k <= 2; k++ {
+				gotK, err := runOut(append(append([]string(nil), tc.tagArgs...), "-list", fmt.Sprint(k))...)
+				if err != nil {
+					t.Fatalf("-list %d: %v", k, err)
+				}
+				for _, line := range strings.Split(strings.TrimSuffix(gotK, "\n"), "\n") {
+					if line != "" {
+						union[line] = true
+					}
+				}
+			}
+
+			lines := strings.Split(strings.TrimSuffix(gotAll, "\n"), "\n")
+			if len(lines) != len(union) {
+				t.Fatalf("-list all printed %d lines, union of -list K has %d:\n%s", len(lines), len(union), gotAll)
+			}
+
+			gotNames := make([]string, 0, len(lines))
+			gotShards := map[string]string{}
+			for _, line := range lines {
+				name, shard, ok := strings.Cut(line, "\t")
+				if !ok || name == "" || shard == "" {
+					t.Fatalf("-list all line %q: want <test>\\t<K>", line)
+				}
+				if !union[name] {
+					t.Errorf("-list all included %q not in union of -list K", name)
+				}
+				gotNames = append(gotNames, name)
+				gotShards[name] = shard
+			}
+			if !sort.StringsAreSorted(gotNames) {
+				t.Errorf("-list all output is not sorted by test name: %v", gotNames)
+			}
+
+			for _, name := range tc.wantHave {
+				if _, ok := gotShards[name]; !ok {
+					t.Errorf("-list all missing %q", name)
+				}
+			}
+			for _, name := range tc.wantOmit {
+				if _, ok := gotShards[name]; ok {
+					t.Errorf("-list all unexpectedly included %q", name)
+				}
+			}
+
+			// Verify shard numbers match -locate and expected assignments.
+			if gotShards["TestCommon"] != "1" {
+				t.Errorf("TestCommon shard = %q, want 1", gotShards["TestCommon"])
+			}
+			if want := fmt.Sprint(as["a_test.go"]); gotShards["TestA"] != want {
+				t.Errorf("TestA shard = %q, want %q", gotShards["TestA"], want)
+			}
+			if want := fmt.Sprint(as["bench_test.go"]); gotShards["BenchmarkCommon"] != want {
+				t.Errorf("BenchmarkCommon shard = %q, want %q", gotShards["BenchmarkCommon"], want)
+			}
+			locOut, err := runOut(append(append(append([]string(nil), tc.tagArgs...), "-locate"), gotNames...)...)
+			if err != nil {
+				t.Fatalf("-locate: %v", err)
+			}
+			for _, line := range strings.Split(strings.TrimSuffix(locOut, "\n"), "\n") {
+				name, shard, ok := strings.Cut(line, " ")
+				if !ok {
+					t.Fatalf("unexpected -locate line %q", line)
+				}
+				if gotShards[name] != shard {
+					t.Errorf("shard mismatch for %s: -list all gave %q, -locate gave %q", name, gotShards[name], shard)
+				}
+			}
+		})
+	}
+}
+
+func TestListArgValidation(t *testing.T) {
+	base := []string{"-root", "/nonexistent", "-dir", "/nonexistent", "-n", "2"}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"zero", []string{"-list", "0"}, `want 1 <= K <= 2 or "all"`},
+		{"negative", []string{"-list", "-1"}, `want 1 <= K <= 2 or "all"`},
+		{"above n", []string{"-list", "3"}, `want 1 <= K <= 2 or "all"`},
+		{"non-numeric", []string{"-list", "foo"}, `want 1 <= K <= 2 or "all"`},
+		{"uppercase ALL", []string{"-list", "ALL"}, `want 1 <= K <= 2 or "all"`},
+		{"exclusive with shards", []string{"-list", "all", "-shards"}, "are exclusive"},
+		{"exclusive with locate", []string{"-list", "all", "-locate", "TestA"}, "are exclusive"},
+		{"positional arg", []string{"-list", "all", "TestA"}, "test name arguments go with -locate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := run(append(append([]string(nil), base...), tc.args...), &out)
+			if err == nil {
+				t.Fatalf("run(%v) succeeded, want error containing %q", tc.args, tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("run(%v) err = %q, want substring %q", tc.args, err.Error(), tc.want)
+			}
+			if out.Len() != 0 {
+				t.Errorf("run(%v) stdout = %q, want empty", tc.args, out.String())
+			}
+		})
+	}
+}
+
 func TestLocateArgValidation(t *testing.T) {
 	// Point -dir and -root at nonexistent paths to prove validation fails
 	// fast before walking the repository or parsing any test files.
