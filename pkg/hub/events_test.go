@@ -540,6 +540,62 @@ func TestChannelEventPublisher_PublishUserMessage_UserToAgent(t *testing.T) {
 	}
 }
 
+func TestChannelEventPublisher_PublishUserMessage_AgentDM_FansOutToRecipientAndSender(t *testing.T) {
+	// On agent-to-agent DMs, ExecuteAgentDM sets AgentID to the sender while
+	// RecipientID holds the recipient. PublishUserMessage must fan out to both
+	// agent.<sender>.message and agent.<recipient>.message without firing user
+	// or project user-message subjects.
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+
+	senderCh, unsubSender := pub.Subscribe("agent.a-sender.message")
+	defer unsubSender()
+	recipientCh, unsubRecipient := pub.Subscribe("agent.a-recipient.message")
+	defer unsubRecipient()
+	projectCh, unsubProject := pub.Subscribe("project.g1.user.message")
+	defer unsubProject()
+
+	msg := &store.Message{
+		ID:          "m-dm",
+		ProjectID:   "g1",
+		Sender:      "agent:coord",
+		SenderID:    "a-sender",
+		Recipient:   "agent:worker",
+		RecipientID: "a-recipient",
+		Msg:         "please check status",
+		Type:        "instruction",
+		AgentID:     "a-sender",
+		CreatedAt:   time.Now().UTC(),
+	}
+
+	pub.PublishUserMessage(context.Background(), msg, nil, nil)
+
+	for name, ch := range map[string]<-chan Event{
+		"sender":    senderCh,
+		"recipient": recipientCh,
+	} {
+		select {
+		case evt := <-ch:
+			var payload UserMessageEvent
+			if err := json.Unmarshal(evt.Data, &payload); err != nil {
+				t.Fatalf("%s: unmarshal: %v", name, err)
+			}
+			if payload.ID != "m-dm" || payload.SenderID != "a-sender" || payload.RecipientID != "a-recipient" {
+				t.Errorf("%s: unexpected payload: %+v", name, payload)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s: timeout waiting for DM event", name)
+		}
+	}
+
+	select {
+	case evt := <-projectCh:
+		t.Errorf("project user channel should not receive agent→agent DMs, got: %s", evt.Data)
+	case <-time.After(100 * time.Millisecond):
+		// expected
+	}
+}
+
 func TestChannelEventPublisher_PublishUserMessage_Broadcasted(t *testing.T) {
 	// Verify the Broadcasted field is carried through to the event payload.
 	pub := NewChannelEventPublisher()
@@ -965,7 +1021,7 @@ func TestChannelEventPublisher_PayloadsCarryProjectIDNotGroveID(t *testing.T) {
 		"project.p1.deleted",
 		"project.p1.broker.status", "project.p1.broker.status",
 		"user.u1.notification",
-		"user.u1.message", "project.p1.user.message",
+		"agent.a1.message", "user.u1.message", "project.p1.user.message",
 	}
 
 	events := drain()

@@ -868,7 +868,7 @@ func (s *BrokerDispatchStore) ListPendingMessages(ctx context.Context, brokerID 
 		agentIDs = append(agentIDs, a.ID.String())
 	}
 	rows, err := s.client.Message.Query().
-		Where(message.AgentIDIn(agentIDs...), message.DispatchStateEQ(store.MessageDispatchPending)).
+		Where(message.RecipientIDIn(agentIDs...), message.DispatchStateEQ(store.MessageDispatchPending)).
 		Order(ent.Asc(message.FieldCreated)).
 		All(ctx)
 	if err != nil {
