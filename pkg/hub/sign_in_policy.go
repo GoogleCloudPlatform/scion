@@ -150,14 +150,17 @@ type signInUserPatch struct {
 // display_name and avatar are backfilled only if still empty on the fresh row,
 // so a concurrent user rename is never overwritten.
 func applySignInUserPatch(fresh *store.User, p signInUserPatch) {
+	avatarURL := sanitizeAvatarURL(p.idpAvatarURL)
 	if p.activating {
 		fresh.Status = p.status
 		fresh.Role = p.role
 		if p.idpDisplayName != "" {
 			fresh.DisplayName = p.idpDisplayName
 		}
-		if p.idpAvatarURL != "" {
-			fresh.AvatarURL = p.idpAvatarURL
+		if avatarURL != "" {
+			fresh.AvatarURL = avatarURL
+		} else if isUnauthenticatedAvatarURL(fresh.AvatarURL) {
+			fresh.AvatarURL = ""
 		}
 	} else {
 		if p.roleChanged {
@@ -166,8 +169,10 @@ func applySignInUserPatch(fresh *store.User, p signInUserPatch) {
 		if p.idpDisplayName != "" && fresh.DisplayName == "" {
 			fresh.DisplayName = p.idpDisplayName
 		}
-		if p.idpAvatarURL != "" && fresh.AvatarURL == "" {
-			fresh.AvatarURL = p.idpAvatarURL
+		if isUnauthenticatedAvatarURL(fresh.AvatarURL) {
+			fresh.AvatarURL = avatarURL
+		} else if avatarURL != "" && fresh.AvatarURL == "" {
+			fresh.AvatarURL = avatarURL
 		}
 	}
 	if p.emailChanged {
@@ -243,6 +248,8 @@ func applyLiveSignInPolicy(
 	// not.
 	var activated, roleChanged, demotedFromAdmin, profileChanged bool
 
+	avatarURL = sanitizeAvatarURL(avatarURL)
+
 	if user.Status == store.UserStatusInvited {
 		activated = true
 		slog.Info("user activated from invited state", "email", user.Email, "user_id", user.ID)
@@ -252,6 +259,8 @@ func applyLiveSignInPolicy(
 		}
 		if avatarURL != "" {
 			user.AvatarURL = avatarURL
+		} else if isUnauthenticatedAvatarURL(user.AvatarURL) {
+			user.AvatarURL = ""
 		}
 
 		oldRole := user.Role
@@ -269,7 +278,10 @@ func applyLiveSignInPolicy(
 			deps.auditActivated(ctx, user.Email, user.ID)
 		}
 	} else {
-		if avatarURL != "" && user.AvatarURL == "" {
+		if isUnauthenticatedAvatarURL(user.AvatarURL) {
+			user.AvatarURL = avatarURL
+			profileChanged = true
+		} else if avatarURL != "" && user.AvatarURL == "" {
 			user.AvatarURL = avatarURL
 			profileChanged = true
 		}

@@ -439,6 +439,10 @@ export class ScionPageAdminUsers extends LitElement {
   /** The next reload of an open deletion panel in state stopping. */
   private deletionPollTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** Avatar URLs that failed to load, so we fall back to initials. */
+  @state()
+  private failedAvatarUrls: ReadonlySet<string> = new Set();
+
   /** Counts deletion panel sessions: each open, close and page removal starts a new one. */
   private deletionPanelSession = 0;
 
@@ -2287,6 +2291,36 @@ export class ScionPageAdminUsers extends LitElement {
     `;
   }
 
+  private handleAvatarError(avatarUrl: string): void {
+    if (this.failedAvatarUrls.has(avatarUrl)) return;
+    const next = new Set(this.failedAvatarUrls);
+    next.add(avatarUrl);
+    this.failedAvatarUrls = next;
+  }
+
+  private renderUserAvatar(user: AdminUser) {
+    if (user.status === 'invited') {
+      return html`
+        <div class="user-avatar invited">
+          <sl-icon name="envelope"></sl-icon>
+        </div>
+      `;
+    }
+    const avatarUrl = user.avatarUrl;
+    const showImage = Boolean(avatarUrl && !this.failedAvatarUrls.has(avatarUrl));
+    return html`
+      <div class="user-avatar">
+        ${showImage && avatarUrl
+          ? html`<img
+              src="${avatarUrl}"
+              alt="${user.displayName}"
+              @error=${(): void => this.handleAvatarError(avatarUrl)}
+            />`
+          : this.getInitials(user.displayName || user.email)}
+      </div>
+    `;
+  }
+
   private renderUserRow(user: AdminUser) {
     const self = this.isSelf(user);
     const isInvited = user.status === 'invited';
@@ -2294,19 +2328,7 @@ export class ScionPageAdminUsers extends LitElement {
       <tr>
         <td>
           <div class="user-identity">
-            ${isInvited
-              ? html`
-                  <div class="user-avatar invited">
-                    <sl-icon name="envelope"></sl-icon>
-                  </div>
-                `
-              : html`
-                  <div class="user-avatar">
-                    ${user.avatarUrl
-                      ? html`<img src="${user.avatarUrl}" alt="${user.displayName}" />`
-                      : this.getInitials(user.displayName || user.email)}
-                  </div>
-                `}
+            ${this.renderUserAvatar(user)}
             <div class="user-info">
               <div class="user-name-row">
                 <span class="user-name"
@@ -2528,18 +2550,7 @@ export class ScionPageAdminUsers extends LitElement {
       >
         <div class="confirm-body">
           <div class="confirm-user">
-            ${action.user.status === 'invited'
-              ? html`<div class="user-avatar invited"><sl-icon name="envelope"></sl-icon></div>`
-              : html`
-                  <div class="user-avatar">
-                    ${action.user.avatarUrl
-                      ? html`<img
-                          src="${action.user.avatarUrl}"
-                          alt="${action.user.displayName}"
-                        />`
-                      : this.getInitials(action.user.displayName || action.user.email)}
-                  </div>
-                `}
+            ${this.renderUserAvatar(action.user)}
             <div class="user-info">
               <span class="user-name">${action.user.displayName || action.user.email}</span>
               <span class="user-email">${action.user.email}</span>

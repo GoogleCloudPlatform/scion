@@ -1184,9 +1184,35 @@ func (s *OAuthService) getOIDCUserInfoChecked(ctx context.Context, accessToken, 
 		ID:          userInfo.Sub,
 		Email:       email,
 		DisplayName: displayName,
-		AvatarURL:   userInfo.Picture,
+		AvatarURL:   sanitizeAvatarURL(userInfo.Picture),
 		Provider:    hubclient.OAuthProviderOIDC,
 	}, nil
+}
+
+// isUnauthenticatedAvatarURL reports whether rawURL points to an avatar
+// endpoint that requires bearer authentication and therefore cannot be loaded
+// directly by a browser <img> element (for example, Microsoft Entra ID's OIDC
+// picture claim https://graph.microsoft.com/v1.0/me/photo/$value).
+func isUnauthenticatedAvatarURL(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "graph.microsoft.com" || strings.HasSuffix(host, ".graph.microsoft.com")
+}
+
+// sanitizeAvatarURL returns rawURL unchanged unless it points to a known
+// authentication-gated avatar endpoint, in which case it returns "".
+func sanitizeAvatarURL(rawURL string) string {
+	if isUnauthenticatedAvatarURL(rawURL) {
+		return ""
+	}
+	return rawURL
 }
 
 // validateOIDCLoginConfig validates the OIDC login configuration at startup.

@@ -4701,7 +4701,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			ID:          generateID(),
 			Email:       userInfo.Email,
 			DisplayName: userInfo.DisplayName,
-			AvatarURL:   userInfo.AvatarURL,
+			AvatarURL:   sanitizeAvatarURL(userInfo.AvatarURL),
 			Role:        role,
 			Status:      "active",
 			Created:     time.Now(),
@@ -4743,8 +4743,10 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			if userInfo.DisplayName != "" {
 				user.DisplayName = userInfo.DisplayName
 			}
-			if userInfo.AvatarURL != "" {
-				user.AvatarURL = userInfo.AvatarURL
+			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); avatarURL != "" {
+				user.AvatarURL = avatarURL
+			} else if isUnauthenticatedAvatarURL(user.AvatarURL) {
+				user.AvatarURL = ""
 			}
 			user.LastLogin = time.Now()
 			oldRole := user.Role
@@ -4765,8 +4767,10 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 		} else {
 			// Update last login
 			user.LastLogin = time.Now()
-			if userInfo.AvatarURL != "" && user.AvatarURL == "" {
-				user.AvatarURL = userInfo.AvatarURL
+			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isUnauthenticatedAvatarURL(user.AvatarURL) {
+				user.AvatarURL = avatarURL
+			} else if avatarURL != "" && user.AvatarURL == "" {
+				user.AvatarURL = avatarURL
 			}
 			if userInfo.DisplayName != "" && user.DisplayName == "" {
 				user.DisplayName = userInfo.DisplayName
