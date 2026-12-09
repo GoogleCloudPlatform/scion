@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -387,7 +386,7 @@ func (s *Server) handleWelcomePreview(w http.ResponseWriter, r *http.Request) {
 			State:       welcomeStateClaimed,
 			OwnerUserID: user.ID(),
 			ProjectID:   projectID,
-			Takeovers: append(slices.Clone(l.doc.Takeovers), welcomeTakeover{
+			Takeovers: appendWelcomeTakeover(l.doc.Takeovers, welcomeTakeover{
 				FromUserID: prevOwner,
 				ToUserID:   user.ID(),
 				At:         now,
@@ -530,7 +529,7 @@ func (s *Server) handleWelcomeSkip(w http.ResponseWriter, r *http.Request) {
 		}
 		takingOver = true
 		prevOwner = l.doc.OwnerUserID
-		takeovers = append(slices.Clone(l.doc.Takeovers), welcomeTakeover{
+		takeovers = appendWelcomeTakeover(l.doc.Takeovers, welcomeTakeover{
 			FromUserID: prevOwner,
 			ToUserID:   user.ID(),
 			At:         now,

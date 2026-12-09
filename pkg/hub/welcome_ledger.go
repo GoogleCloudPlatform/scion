@@ -37,6 +37,15 @@ const welcomeLedgerSchemaVersion = 1
 // welcomeLedgerUpdatedBy is the updated_by value the welcome flow writes.
 const welcomeLedgerUpdatedBy = "welcome"
 
+// welcomeMaxTakeovers bounds welcomeLedgerDoc.Takeovers so the persisted
+// welcome_project hub_settings JSON document cannot grow without limit. At
+// welcomeClaimIdleExpiry (30m), 32 entries cover at least 16 hours of
+// continuous back-to-back stale takeovers while keeping the JSON array under
+// ~4 KiB. When more than welcomeMaxTakeovers takeovers occur, the oldest
+// entries are dropped so the most recent entries (including the latest
+// takeover) and the current claim holder (OwnerUserID) are always preserved.
+const welcomeMaxTakeovers = 32
+
 // Welcome project states.
 const (
 	welcomeStateClaimed            = "claimed"
@@ -117,6 +126,22 @@ func welcomeStateFinal(state string) bool {
 	return false
 }
 
+// boundWelcomeTakeovers retains at most the most recent welcomeMaxTakeovers
+// entries in chronological order so the persisted ledger document stays
+// bounded while always preserving the latest takeover.
+func boundWelcomeTakeovers(takeovers []welcomeTakeover) []welcomeTakeover {
+	if len(takeovers) <= welcomeMaxTakeovers {
+		return takeovers
+	}
+	return slices.Clone(takeovers[len(takeovers)-welcomeMaxTakeovers:])
+}
+
+// appendWelcomeTakeover returns a copy of existing with entry appended,
+// bounded to the most recent welcomeMaxTakeovers entries.
+func appendWelcomeTakeover(existing []welcomeTakeover, entry welcomeTakeover) []welcomeTakeover {
+	return boundWelcomeTakeovers(append(slices.Clone(existing), entry))
+}
+
 // welcomeClaimStale reports whether doc holds a non-final welcome claim that
 // has been idle for at least welcomeClaimIdleExpiry as of now. A zero now or
 // zero UpdatedAt fails closed (returns false).
@@ -175,6 +200,7 @@ func (s *Server) saveWelcomeLedgerAt(ctx context.Context, l *welcomeLedger, doc 
 	if len(doc.Takeovers) == 0 && len(l.doc.Takeovers) > 0 {
 		doc.Takeovers = slices.Clone(l.doc.Takeovers)
 	}
+	doc.Takeovers = boundWelcomeTakeovers(doc.Takeovers)
 	value, err := json.Marshal(doc)
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", welcomeLedgerSection, err)

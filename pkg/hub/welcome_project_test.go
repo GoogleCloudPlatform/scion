@@ -2252,6 +2252,36 @@ func TestWelcome_StaleClaimTakeover_CancelledClaimedState(t *testing.T) {
 	assert.Equal(t, origProjectID, led.ProjectID)
 	require.Len(t, led.Takeovers, 1)
 	assert.Equal(t, welcomeTakeover{FromUserID: DevUserID, ToUserID: adminBID, At: takeoverAt}, led.Takeovers[0])
+
+	// Taking over a stale previewed claim drops the prior owner's preview and
+	// staging directory immediately on takeover commit, even if the taking-over
+	// admin's own fetch is cancelled mid-flight.
+	require.Len(t, f.srv.welcome.previews, 1)
+	var oldPreviewDir string
+	for _, p := range f.srv.welcome.previews {
+		oldPreviewDir = p.staged.dir
+	}
+	require.NotEmpty(t, oldPreviewDir)
+
+	f.now = f.now.Add(welcomeClaimIdleExpiry + time.Second)
+	cancelCtx, cancelTakeover := context.WithCancel(context.Background())
+	f.srv.welcome.resolveRef = func(rctx context.Context, owner, repo, ref string) (string, error) {
+		cancelTakeover()
+		return "", rctx.Err()
+	}
+	rec = wpServeWithContext(f, cancelCtx, welcomePreviewPath, nil)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	f.srv.welcome.resolveRef = baseResolve
+
+	assert.Empty(t, f.srv.welcome.previews, "takeover must drop prior previews before staging")
+	_, statErr := os.Stat(oldPreviewDir)
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "prior preview staging dir must be removed on takeover")
+	led = f.ledger()
+	assert.Equal(t, welcomeStateClaimed, led.State)
+	assert.Equal(t, DevUserID, led.OwnerUserID)
+	require.Len(t, led.Takeovers, 2)
+	assert.Equal(t, adminBID, led.Takeovers[1].FromUserID)
+	assert.Equal(t, DevUserID, led.Takeovers[1].ToUserID)
 }
 
 func TestWelcome_StaleClaimTakeover_SkipBoundaryAndAudit(t *testing.T) {
@@ -2357,10 +2387,21 @@ func TestWelcome_StaleClaimTakeover_AuthorizationMatrix(t *testing.T) {
 	assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
 	assert.Empty(t, f.ledger().Takeovers)
 
-	// 4. Authorized hub-admin (holds hub.config.update) -> 200 takeover succeeds.
+	// 4. Hosted mode (non-workstation): RouteWorkstation returns 404 even for
+	// an authorized hub-admin on both /preview and /skip, leaving the ledger untouched.
 	hubAdminID := hubConfigTokenUser(t, f.store, "welcome-auth-hub-admin", store.SystemRoleHubAdmin)
 	hubAdmin, err := f.store.GetUser(ctx, hubAdminID)
 	require.NoError(t, err)
+	f.srv.workstation = false
+	for _, path := range []string{welcomePreviewPath, welcomeSkipPath} {
+		rec := doRequestAsUserLoopback(t, f.srv, hubAdmin, http.MethodPost, path, nil)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "hosted mode on %s: %s", path, rec.Body.String())
+	}
+	f.srv.workstation = true
+	assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+	assert.Empty(t, f.ledger().Takeovers)
+
+	// 5. Authorized hub-admin (holds hub.config.update) in workstation mode -> 200 takeover succeeds.
 	rec := doRequestAsUserLoopback(t, f.srv, hubAdmin, http.MethodPost, welcomePreviewPath, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, hubAdminID, f.ledger().OwnerUserID)
@@ -2411,9 +2452,37 @@ func TestWelcome_StaleClaimTakeover_ClockAndFailClosed(t *testing.T) {
 		adminBID := hubConfigTokenUser(t, f.store, "welcome-zero-ts", store.SystemRoleSuperAdmin)
 		adminB, err := f.store.GetUser(ctx, adminBID)
 		require.NoError(t, err)
-		rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
-		assert.Equal(t, http.StatusConflict, rec.Code, "zero UpdatedAt must fail closed: %s", rec.Body.String())
-		assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+		for _, path := range []string{welcomePreviewPath, welcomeSkipPath} {
+			rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, path, nil)
+			assert.Equal(t, http.StatusConflict, rec.Code, "zero UpdatedAt on %s must fail closed: %s", path, rec.Body.String())
+			assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+			assert.Equal(t, welcomeStateClaimed, f.ledger().State)
+			assert.Empty(t, f.ledger().Takeovers)
+		}
+	})
+
+	t.Run("only claimed and previewed states can be stale", func(t *testing.T) {
+		updatedAt := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+		staleNow := updatedAt.Add(welcomeClaimIdleExpiry + time.Minute)
+		for _, tc := range []struct {
+			state string
+			want  bool
+		}{
+			{"", false},
+			{welcomeStateClaimed, true},
+			{welcomeStatePreviewed, true},
+			{welcomeStateCreated, false},
+			{welcomeStatePendingCredentials, false},
+			{welcomeStatePendingBroker, false},
+			{welcomeStateStarted, false},
+			{welcomeStateSkipped, false},
+			{welcomeStateFailed, false},
+			{"unknown", false},
+		} {
+			doc := welcomeLedgerDoc{State: tc.state, UpdatedAt: updatedAt}
+			assert.Equal(t, tc.want, welcomeClaimStale(doc, staleNow), "state=%q", tc.state)
+		}
+		assert.False(t, welcomeClaimStale(welcomeLedgerDoc{State: welcomeStateClaimed, UpdatedAt: updatedAt}, time.Time{}))
 	})
 
 	t.Run("StoreClock error fails closed and skewed StoreClock governs expiry", func(t *testing.T) {
@@ -2446,14 +2515,17 @@ func TestWelcome_StaleClaimTakeover_ClockAndFailClosed(t *testing.T) {
 		adminB, err := f.store.GetUser(context.Background(), adminBID)
 		require.NoError(t, err)
 
-		// StoreClock error -> 500 fail closed, no takeover.
+		// StoreClock error -> 500 fail closed on both /preview and /skip, no takeover.
 		clockMu.Lock()
 		clockErr = errors.New("db clock unavailable")
 		clockMu.Unlock()
-		rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
-		assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
-		assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
-		assert.Empty(t, f.ledger().Takeovers)
+		for _, path := range []string{welcomePreviewPath, welcomeSkipPath} {
+			rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, path, nil)
+			assert.Equal(t, http.StatusInternalServerError, rec.Code, "StoreClock error on %s: %s", path, rec.Body.String())
+			assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+			assert.Equal(t, welcomeStatePreviewed, f.ledger().State)
+			assert.Empty(t, f.ledger().Takeovers)
+		}
 
 		// Advance skewed StoreClock past expiry -> takeover succeeds and records StoreClock time.
 		clockMu.Lock()
@@ -2462,7 +2534,7 @@ func TestWelcome_StaleClaimTakeover_ClockAndFailClosed(t *testing.T) {
 		expectedAt := clockNow
 		clockMu.Unlock()
 
-		rec = doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+		rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		led := f.ledger()
 		assert.Equal(t, adminBID, led.OwnerUserID)
@@ -2625,4 +2697,151 @@ func TestWelcome_StaleClaimTakeover_ConcurrentRace_Postgres(t *testing.T) {
 		assert.Equal(t, "admin-b", final.doc.OwnerUserID)
 		require.Len(t, final.doc.Takeovers, 1)
 	})
+
+	t.Run("truncation at cap under concurrent takeover race preserves CAS and newest entry", func(t *testing.T) {
+		resetLedger(t)
+		t0 := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+		t1 := t0.Add(welcomeClaimIdleExpiry + time.Second)
+
+		seeded := make([]welcomeTakeover, welcomeMaxTakeovers)
+		for i := range seeded {
+			seeded[i] = welcomeTakeover{
+				FromUserID: fmt.Sprintf("prev-%d", i),
+				ToUserID:   fmt.Sprintf("prev-%d", i+1),
+				At:         t0.Add(-time.Duration(welcomeMaxTakeovers-i) * (welcomeClaimIdleExpiry + time.Minute)),
+			}
+		}
+
+		seedSrv := &Server{store: cs}
+		seedSrv.welcome.now = func() time.Time { return t0 }
+		l0, err := seedSrv.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		require.NoError(t, seedSrv.saveWelcomeLedgerAt(ctx, l0, welcomeLedgerDoc{
+			State:       welcomeStateClaimed,
+			OwnerUserID: "admin-a",
+			ProjectID:   "proj-4",
+			Takeovers:   seeded,
+		}, t0))
+
+		lB, err := seedSrv.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		lC, err := seedSrv.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+
+		var wins, conflicts atomic.Int32
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		race := func(uid string, l *welcomeLedger) {
+			defer wg.Done()
+			srv := &Server{store: cs}
+			srv.welcome.now = func() time.Time { return t1 }
+			<-start
+			err := srv.saveWelcomeLedgerAt(ctx, l, welcomeLedgerDoc{
+				State:       welcomeStateClaimed,
+				OwnerUserID: uid,
+				ProjectID:   "proj-4",
+				Takeovers: appendWelcomeTakeover(l.doc.Takeovers, welcomeTakeover{
+					FromUserID: "admin-a",
+					ToUserID:   uid,
+					At:         t1,
+				}),
+			}, t1)
+			switch {
+			case err == nil:
+				wins.Add(1)
+			case errors.Is(err, errWelcomeLedgerConflict):
+				conflicts.Add(1)
+			default:
+				t.Errorf("unexpected error for %s: %v", uid, err)
+			}
+		}
+		wg.Add(2)
+		go race("admin-b", lB)
+		go race("admin-c", lC)
+		close(start)
+		wg.Wait()
+
+		assert.Equal(t, int32(1), wins.Load(), "exactly one racing admin must win")
+		assert.Equal(t, int32(1), conflicts.Load(), "the losing admin must get conflict")
+
+		final, err := seedSrv.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		assert.Contains(t, []string{"admin-b", "admin-c"}, final.doc.OwnerUserID)
+		require.Len(t, final.doc.Takeovers, welcomeMaxTakeovers, "takeover history must stay bounded at welcomeMaxTakeovers")
+		assert.Equal(t, seeded[1], final.doc.Takeovers[0], "oldest entry must be dropped, keeping the second-oldest first")
+		assert.Equal(t, welcomeTakeover{
+			FromUserID: "admin-a",
+			ToUserID:   final.doc.OwnerUserID,
+			At:         t1,
+		}, final.doc.Takeovers[welcomeMaxTakeovers-1], "latest takeover must be retained at the tail")
+		for i := 1; i < len(final.doc.Takeovers); i++ {
+			assert.True(t, final.doc.Takeovers[i-1].At.Before(final.doc.Takeovers[i].At),
+				"takeover timestamps must remain strictly ordered at index %d", i)
+		}
+	})
+}
+
+func TestWelcome_StaleClaimTakeover_TakeoversBounded(t *testing.T) {
+	f := newWelcomeFixture(t)
+	ctx := context.Background()
+	f.preview()
+	origProjectID := f.ledger().ProjectID
+	require.NotEmpty(t, origProjectID)
+
+	adminA, err := f.store.GetUser(ctx, DevUserID)
+	require.NoError(t, err)
+	adminBID := hubConfigTokenUser(t, f.store, "welcome-bound-b", store.SystemRoleSuperAdmin)
+	adminB, err := f.store.GetUser(ctx, adminBID)
+	require.NoError(t, err)
+
+	// Perform welcomeMaxTakeovers+1 stale preview takeovers alternating between
+	// adminB and adminA so the cap is exceeded by 1.
+	expected := make([]welcomeTakeover, 0, welcomeMaxTakeovers+2)
+	prevID := DevUserID
+	for i := 0; i < welcomeMaxTakeovers+1; i++ {
+		f.now = f.now.Add(welcomeClaimIdleExpiry + time.Second)
+		nextUser := adminB
+		if prevID == adminBID {
+			nextUser = adminA
+		}
+		rec := doRequestAsUserLoopback(t, f.srv, nextUser, http.MethodPost, welcomePreviewPath, nil)
+		require.Equal(t, http.StatusOK, rec.Code, "takeover %d: %s", i+1, rec.Body.String())
+		expected = append(expected, welcomeTakeover{
+			FromUserID: prevID,
+			ToUserID:   nextUser.ID,
+			At:         f.now,
+		})
+		prevID = nextUser.ID
+	}
+
+	led := f.ledger()
+	assert.Equal(t, prevID, led.OwnerUserID, "current holder must be preserved")
+	assert.Equal(t, origProjectID, led.ProjectID, "project ID must be preserved")
+	require.Len(t, led.Takeovers, welcomeMaxTakeovers, "takeovers must be capped at welcomeMaxTakeovers")
+	assert.Equal(t, expected[1:], led.Takeovers, "oldest takeover must be dropped while keeping the most recent N in order")
+	for i := 1; i < len(led.Takeovers); i++ {
+		assert.True(t, led.Takeovers[i-1].At.Before(led.Takeovers[i].At),
+			"takeover timestamps must stay strictly ordered at index %d", i)
+	}
+
+	// One more stale takeover via /skip at the cap also retains the most recent N
+	// including the final skip takeover.
+	f.now = f.now.Add(welcomeClaimIdleExpiry + time.Second)
+	skipUser := adminB
+	if prevID == adminBID {
+		skipUser = adminA
+	}
+	rec := doRequestAsUserLoopback(t, f.srv, skipUser, http.MethodPost, welcomeSkipPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	expected = append(expected, welcomeTakeover{
+		FromUserID: prevID,
+		ToUserID:   skipUser.ID,
+		At:         f.now,
+	})
+
+	finalLed := f.ledger()
+	assert.Equal(t, welcomeStateSkipped, finalLed.State)
+	assert.Equal(t, skipUser.ID, finalLed.OwnerUserID)
+	require.Len(t, finalLed.Takeovers, welcomeMaxTakeovers)
+	assert.Equal(t, expected[2:], finalLed.Takeovers, "skip takeover at cap must drop the next oldest and keep newest")
 }
