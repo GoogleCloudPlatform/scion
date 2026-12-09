@@ -54,24 +54,20 @@ func GlobalCatalogScopeKind(resourceType string) string {
 // stop-all target and hub-scoped secrets. ResolveTargetScope classifies it
 // as the hub scope through its explicit system parent.
 //
-// The authorization kernel treats a system parent the same as no parent
-// (ProjectIDForResource and ResourceProjectScope return no project for
-// either), and IsHubScopedResource accepts both shapes, so session
-// decisions do not depend on which shape a caller builds.
+// The authorization kernel treats a system parent as having no project parent
+// (ProjectIDForResource and ResourceProjectScope return no project), while
+// IsHubScopedResource requires the explicit system parent shape with an empty
+// ParentID so parentless or malformed resources fail closed.
 func HubScopedResource(resourceType, id string) authzkernel.Resource {
 	return authzkernel.Resource{Type: resourceType, ID: id, ParentType: "system"}
 }
 
-// IsHubScopedResource reports whether a resource is hub-scoped by its own
-// record: it has no project parent, either because it carries no parent or
-// because it carries an explicit system parent with no parent ID. It is the
-// one predicate for this shape; relationship rules that apply only to
-// hub-scoped records use it so both shapes give the same decision.
+// IsHubScopedResource reports whether a resource carries the canonical
+// hub-scoped parent shape: ParentType == "system" with an empty ParentID.
+// Parentless, project-scoped, user-scoped, and malformed resources return
+// false so callers fail closed.
 func IsHubScopedResource(r authzkernel.Resource) bool {
-	if r.ParentID != "" {
-		return false
-	}
-	return r.ParentType == "" || r.ParentType == "system"
+	return r.ParentType == "system" && r.ParentID == ""
 }
 
 // HubCollectionEvidence declares a collection-level request at the hub

@@ -412,7 +412,7 @@ func TestAuthz_IsIndeterminate_HubMemberLookupError(t *testing.T) {
 		ID: nonMemberID, Email: "hm-nonmember@test.com", DisplayName: "NonMember", Role: "member", Status: store.UserStatusActive,
 	}))
 
-	saRes := Resource{Type: "gcp_service_account", ID: tid("hm-sa")}
+	saRes := hubScopedResource("gcp_service_account", tid("hm-sa"))
 	memberIdent := NewAuthenticatedUser(memberID, "hm-member@test.com", "Member", "member", "api")
 	nonMemberIdent := NewAuthenticatedUser(nonMemberID, "hm-nonmember@test.com", "NonMember", "member", "api")
 
@@ -564,7 +564,7 @@ func TestAuthz_IsIndeterminate_CeilingUserHopRelationshipLookupFault(t *testing.
 	nonMemberAgentID := tid("cuh-nonmember-agent")
 	seedExecutionAgent(t, f.store, nonMemberAgentID, f.projectAlpha.ID, []string{nonMemberID}, []string{nonMemberID})
 
-	saRes := Resource{Type: "gcp_service_account", ID: tid("cuh-hub-sa")}
+	saRes := hubScopedResource("gcp_service_account", tid("cuh-hub-sa"))
 
 	// Control 1: healthy store allows hub member's relationship authority.
 	ok, _, err := f.authz.UserRelationshipAuthority(ctx, memberUser, saRes, ActionAssign, "gcp_service_account.assign")

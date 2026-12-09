@@ -947,11 +947,11 @@ func TestResourceBuilders(t *testing.T) {
 		assert.Equal(t, tid("p1"), r.ParentID)
 	})
 
-	t.Run("gcpServiceAccountResource hub-scoped has no parent", func(t *testing.T) {
+	t.Run("gcpServiceAccountResource hub-scoped has system parent", func(t *testing.T) {
 		sa := &store.GCPServiceAccount{ID: "sa2", CreatedBy: "u1", Scope: store.ScopeHub, ScopeID: "hub-instance-1"}
 		r := gcpServiceAccountResource(sa)
 		assert.Equal(t, "gcp_service_account", r.Type)
-		assert.Empty(t, r.ParentType, "hub-scoped SA must not claim a project parent")
+		assert.Equal(t, "system", r.ParentType, "hub-scoped SA must carry the canonical system parent")
 		assert.Empty(t, r.ParentID)
 	})
 

@@ -202,9 +202,8 @@ type relationshipProjectAccess struct {
 	requestCtx context.Context
 }
 
-// IsHubScopedServiceAccount reports whether the resource is a hub-scoped
-// GCP service account: no project parent, either with no parent or with an
-// explicit system parent (IsHubScopedResource).
+// IsHubScopedServiceAccount reports whether the resource is a well-formed
+// hub-scoped GCP service account (explicit system parent with empty ParentID).
 func IsHubScopedServiceAccount(resource authzkernel.Resource) bool {
 	return resource.Type == "gcp_service_account" && IsHubScopedResource(resource)
 }

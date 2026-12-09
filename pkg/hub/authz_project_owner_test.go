@@ -594,7 +594,8 @@ func TestAuthz_GCPServiceAccount_HubScoped_NoProjectOwnerBypass(t *testing.T) {
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, sa))
 
 	resource := gcpServiceAccountResource(sa)
-	require.Empty(t, resource.ParentType, "hub-scoped SA must not carry a project parent")
+	require.Equal(t, "system", resource.ParentType, "hub-scoped SA must carry a system parent, not a project parent")
+	require.Empty(t, resource.ParentID)
 
 	user := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, "member", "api")
 	decision := srv.authzService.CheckAccess(ctx, user, resource, ActionDelete)

@@ -174,6 +174,10 @@ func (a *AuthzService) EvaluateBearerGate(ctx context.Context, principal authzke
 		}
 		return &Decision{Allowed: false, Reason: BearerReasonOutsideProject}
 	}
+	if scope.Kind == TargetScopeHub && IsHubScopedServiceAccount(target) {
+		trace.Stage = bearerStageOutsideBoundary
+		return &Decision{Allowed: false, Reason: BearerReasonHubLevelResource}
+	}
 
 	// Stage 3: the ceiling must allow the exact permission Decide resolved
 	// for this request. This is the same frozen ceiling the kernel
