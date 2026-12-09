@@ -177,6 +177,15 @@ func (s *Shipper) shipHarvestSnapshotLocked(
 	if !tracked || entry == nil || entry.NeedsBaseline || entry.SnapshotGap != "" || entry.SnapshotInProgress != nil {
 		return false, nil
 	}
+	// Defense in depth: table-filtered SQLite snapshot rules must never be
+	// raw-copied by the host broker (even if a caller constructed a
+	// DiscoveredArtifact directly without discoverTrackedForHarvestLocked).
+	if len(art.AllowedTables) > 0 {
+		return false, nil
+	}
+	if rule, err := matchArtifactRule(art.NativeRelativePath, s.spec); err != nil || len(rule.AllowedTables) > 0 {
+		return false, nil
+	}
 	// Defense in depth: pre-baseline snapshots normally arrive with
 	// SnapshotGap or NeedsBaseline set; keep this guard so a baseline entry
 	// can never slip through if BackfillExisting is false.

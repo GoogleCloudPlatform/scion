@@ -84,9 +84,10 @@ const (
 	TrajectoryArtifactKindSnapshot    = "snapshot"
 	TrajectoryArtifactKindExport      = "export"
 
-	TrajectorySnapshotMethodVacuumInto = "vacuum_into"
-	TrajectorySnapshotMethodRawCopy    = "raw_copy"
-	TrajectorySnapshotMethodRawCopyTar = "raw_copy_tar"
+	TrajectorySnapshotMethodVacuumInto    = "vacuum_into"
+	TrajectorySnapshotMethodAllowlistCopy = "allowlist_copy"
+	TrajectorySnapshotMethodRawCopy       = "raw_copy"
+	TrajectorySnapshotMethodRawCopyTar    = "raw_copy_tar"
 
 	TrajectoryContentEncodingGzip = "gzip"
 )

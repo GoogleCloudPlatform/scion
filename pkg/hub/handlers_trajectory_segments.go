@@ -844,8 +844,14 @@ func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPr
 			return fmt.Errorf("incomplete_tail must be false for artifact_kind %q", req.ArtifactKind)
 		}
 		if req.ArtifactKind == telemetrycontract.TrajectoryArtifactKindSnapshot {
-			if req.SnapshotMethod != "" &&
+			if len(rule.AllowedTables) > 0 {
+				if req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodAllowlistCopy {
+					return fmt.Errorf("snapshot_method %q is not allowed for table-filtered artifact rule (require %q)",
+						req.SnapshotMethod, telemetrycontract.TrajectorySnapshotMethodAllowlistCopy)
+				}
+			} else if req.SnapshotMethod != "" &&
 				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodVacuumInto &&
+				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodAllowlistCopy &&
 				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodRawCopy &&
 				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodRawCopyTar {
 				return fmt.Errorf("unsupported snapshot_method %q", req.SnapshotMethod)

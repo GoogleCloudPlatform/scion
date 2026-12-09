@@ -256,8 +256,8 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 		OwnerID:         hub.DevUserID,
 		CreatedBy:       hub.DevUserID,
 		AppliedConfig: &store.AgentAppliedConfig{
-			Harness:       "opencode",
-			HarnessConfig: "opencode-default",
+			Harness:       "antigravity",
+			HarnessConfig: "antigravity-default",
 		},
 		Template: "developer",
 	}
@@ -270,8 +270,8 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 		ProjectID:     proj.ID,
 		AgentID:       ag.ID,
 		AgentSlug:     ag.Slug,
-		Harness:       "opencode",
-		HarnessConfig: "opencode-default",
+		Harness:       "antigravity",
+		HarnessConfig: "antigravity-default",
 		Template:      "developer",
 	})
 	require.NoError(t, err)
@@ -284,10 +284,10 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.CreateAgentCredential(ctx, cred))
 
-	// 2. In-container shipper baselines empty home, then opencode creates its
-	//    SQLite DB in WAL mode and ships gen 0 via vacuum_into.
+	// 2. In-container shipper baselines empty home, then antigravity creates its
+	//    unfiltered SQLite DB in WAL mode and ships gen 0 via vacuum_into.
 	homeDir := t.TempDir()
-	rel := ".local/share/opencode/opencode.db"
+	rel := ".gemini/antigravity-cli/conversations/conv-s4.db"
 	dbPath := filepath.Join(homeDir, filepath.FromSlash(rel))
 	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
 
@@ -295,7 +295,7 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 	inContainerShipper, err := shipper.New(shipper.Config{
 		HomeDir:     homeDir,
 		RunID:       runID,
-		Harness:     "opencode",
+		Harness:     "antigravity",
 		OriginHubID: hubID,
 		Uploader:    scionhub.NewTrajectoryUploader(agentClient),
 	})
@@ -319,7 +319,7 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 	require.Greater(t, r0.SegmentsShipped, 0)
 
 	// 3. Post-snapshot writes into WAL without checkpointing (simulating a
-	//    container crash leaving uncheckpointed frames in opencode.db-wal).
+	//    container crash leaving uncheckpointed frames in conv-s4.db-wal).
 	//    Hold a quiescent read transaction on a second handle so SQLite does
 	//    not auto-checkpoint and remove -wal when the writer closes.
 	pinDB, err := sql.Open("sqlite", dbPath)
@@ -359,7 +359,7 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 		Slug:         ag.Slug,
 		ProjectID:    proj.ID,
 		RunID:        runID,
-		Harness:      "opencode",
+		Harness:      "antigravity",
 		HomeDir:      homeDir,
 		RuntimeName:  "docker",
 		HomeReadable: true,
@@ -455,6 +455,229 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 	require.NoError(t, qRows.Close())
 	require.NoError(t, qRows.Err())
 	assert.Equal(t, []string{"pre-crash-row", "post-crash-wal-row"}, bodies)
+}
+
+// TestBrokerHarvest_FilteredSnapshotSkipped_EndToEnd verifies that table-filtered
+// SQLite snapshot rules (opencode) ship in-container via allowlist_copy with zero
+// credential leakage and are skipped fail-closed by host broker HarvestMode so
+// raw_copy_tar can never exfiltrate uncheckpointed credential WAL frames.
+func TestBrokerHarvest_FilteredSnapshotSkipped_EndToEnd(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Real Hub with trajectory capture enabled + local storage.
+	entClient := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(entClient)
+
+	cur := experiments.Default()
+	var active []experiments.Experiment
+	for _, e := range cur.All() {
+		if e.Name == experiments.TokenomicsTrajectoryCapture {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, cur.Retired())
+	require.NoError(t, err)
+
+	srv, err := hub.New(hub.ServerConfig{
+		HubID:               "hub-e2e-snap-filtered",
+		DevAuthToken:        "e2e-dev-token",
+		SharedSigningSecret: "test-e2e-snap-flt-secret-32byte!",
+		BrokerAuthConfig:    hub.DefaultBrokerAuthConfig(),
+		Experiments:         reg,
+	}, st)
+	require.NoError(t, err)
+
+	loc, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "local",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	srv.SetStorage(loc)
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	brokerID := api.NewUUID()
+	brokerKey := []byte("test-broker-snap-flt-hmac-key-0123")
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:   brokerID,
+		Name: "e2e-snap-filtered-broker",
+		Slug: "e2e-snap-filtered-broker",
+	}))
+	require.NoError(t, st.CreateBrokerSecret(ctx, &store.BrokerSecret{
+		BrokerID:  brokerID,
+		SecretKey: brokerKey,
+		Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+		CreatedAt: time.Now().UTC(),
+		Status:    store.BrokerSecretStatusActive,
+	}))
+
+	proj := &store.Project{
+		ID:   api.NewUUID(),
+		Slug: "e2e-snap-filtered-proj",
+		Name: "E2E Snap Filtered Project",
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	runID := "run-" + api.NewUUID()
+	ag := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "e2e-snap-filtered-agent",
+		Name:            "e2e-snap-filtered-agent",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		RunID:           runID,
+		OwnerID:         hub.DevUserID,
+		CreatedBy:       hub.DevUserID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Harness:       "opencode",
+			HarnessConfig: "opencode-default",
+		},
+		Template: "developer",
+	}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+
+	hubID := srv.HubID()
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		HubID:         hubID,
+		ProjectID:     proj.ID,
+		AgentID:       ag.ID,
+		AgentSlug:     ag.Slug,
+		Harness:       "opencode",
+		HarnessConfig: "opencode-default",
+		Template:      "developer",
+	})
+	require.NoError(t, err)
+
+	agentTok, cred, err := srv.GetAgentTokenService().SignAgentToken(hub.AgentTokenGrant{
+		AgentID:   ag.ID,
+		ProjectID: proj.ID,
+		Scopes:    []hub.AgentTokenScope{hub.ScopeAgentStatusUpdate},
+	}, runID)
+	require.NoError(t, err)
+	require.NoError(t, st.CreateAgentCredential(ctx, cred))
+
+	// 2. In-container shipper baselines empty home, then opencode creates
+	//    opencode.db in WAL mode with allowlisted tables + credential table
+	//    and ships gen 0 via allowlist_copy.
+	const (
+		credCanaryGen0 = "CANARY_E2E_OC2_CRED_GEN0_aaa111"
+		credCanaryWAL  = "CANARY_E2E_OC2_CRED_WAL_bbb222"
+	)
+	homeDir := t.TempDir()
+	rel := ".local/share/opencode/opencode.db"
+	dbPath := filepath.Join(homeDir, filepath.FromSlash(rel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+
+	agentClient := scionhub.NewClientWithConfig(httpSrv.URL, agentTok, ag.ID)
+	inContainerShipper, err := shipper.New(shipper.Config{
+		HomeDir:     homeDir,
+		RunID:       runID,
+		Harness:     "opencode",
+		OriginHubID: hubID,
+		Uploader:    scionhub.NewTrajectoryUploader(agentClient),
+	})
+	require.NoError(t, err)
+	_, err = inContainerShipper.Baseline(ctx)
+	require.NoError(t, err)
+
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		PRAGMA journal_mode = WAL;
+		CREATE TABLE project (id TEXT PRIMARY KEY, name TEXT);
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, title TEXT);
+		CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, data TEXT);
+		CREATE TABLE session_part (message_id TEXT, ordinal INTEGER, session_id TEXT, type TEXT, data TEXT, PRIMARY KEY (message_id, ordinal));
+		CREATE TABLE credential (provider TEXT PRIMARY KEY, token TEXT);
+		INSERT INTO project VALUES ('p1', 'scion');
+		INSERT INTO session_v2 VALUES ('s1', 'p1', 'pre-stop-session');
+		INSERT INTO session_message VALUES ('m1', 's1', 1, '{"tokens":42}');
+		INSERT INTO session_part VALUES ('m1', 0, 's1', 'text', '{"text":"ok"}');
+		INSERT INTO credential VALUES ('anthropic', '` + credCanaryGen0 + `');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	r0, err := inContainerShipper.RunRound(ctx, shipper.RoundOptions{Reason: shipper.ReasonPeriodic})
+	require.NoError(t, err)
+	require.Empty(t, r0.ArtifactErrors)
+	require.Greater(t, r0.SegmentsShipped, 0)
+
+	// Verify gen 0 in Hub storage uses allowlist_copy and contains zero credential canary bytes.
+	rowsBefore, err := envQueryTrajectorySegments(ctx, entClient, ag.ID, runID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rowsBefore)
+	for _, r := range rowsBefore {
+		require.Equal(t, 0, r.Generation)
+		require.NotNil(t, r.SnapshotMethod)
+		assert.Equal(t, telemetrycontract.TrajectorySnapshotMethodAllowlistCopy, *r.SnapshotMethod)
+	}
+	gen0Bytes := reassembleGeneration(t, ctx, loc, rowsBefore, 0)
+	assert.False(t, bytes.Contains(gen0Bytes, []byte(credCanaryGen0)), "gen 0 allowlist_copy must not contain credential canary")
+
+	// 3. Post-snapshot writes (including new credential row) left uncheckpointed in opencode.db-wal.
+	pinDB, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pinDB.Close() })
+	pinTx, err := pinDB.Begin()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pinTx.Rollback() })
+	var pinCnt int
+	require.NoError(t, pinTx.QueryRow(`SELECT COUNT(*) FROM session_v2`).Scan(&pinCnt))
+	require.Equal(t, 1, pinCnt)
+
+	writerDB, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = writerDB.Exec(`PRAGMA wal_autocheckpoint = 0;`)
+	require.NoError(t, err)
+	_, err = writerDB.Exec(`INSERT INTO session_v2 VALUES ('s2', 'p1', 'post-crash-wal');`)
+	require.NoError(t, err)
+	_, err = writerDB.Exec(`INSERT INTO credential VALUES ('openai', '` + credCanaryWAL + `');`)
+	require.NoError(t, err)
+	require.NoError(t, writerDB.Close())
+
+	walStat, err := os.Stat(dbPath + "-wal")
+	require.NoError(t, err, "expected uncheckpointed -wal file on disk")
+	require.Greater(t, walStat.Size(), int64(0))
+
+	// 4. Container stops; host broker runs pre_delete harvest.
+	hc, err := hubclient.New(httpSrv.URL, hubclient.WithHMACAuth(brokerID, brokerKey))
+	require.NoError(t, err)
+	bhc, ok := hc.(hubclient.BrokerHarvestClient)
+	require.True(t, ok)
+
+	eng := harvest.New(harvest.Config{
+		Hub:   harvest.NewHubClientAdapter(bhc, brokerID),
+		HubID: hubID,
+	})
+	rep := eng.Harvest(ctx, harvest.Target{
+		AgentID:      ag.ID,
+		Slug:         ag.Slug,
+		ProjectID:    proj.ID,
+		RunID:        runID,
+		Harness:      "opencode",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, harvest.TriggerPreDelete)
+
+	require.Equal(t, harvest.OutcomeNothingPending, rep.Outcome, "report=%+v", rep)
+	assert.Equal(t, harvest.TrajectoryNothingPending, rep.Trajectory)
+	assert.Equal(t, 0, rep.SegmentsCommitted, "broker harvest must ship 0 segments for table-filtered opencode.db")
+
+	// 5. Confirm no new segments and zero raw_copy_tar segments exist in Hub storage.
+	rowsAfter, err := envQueryTrajectorySegments(ctx, entClient, ag.ID, runID)
+	require.NoError(t, err)
+	assert.Len(t, rowsAfter, len(rowsBefore), "broker harvest must not create any new segments for opencode.db")
+	for _, r := range rowsAfter {
+		require.NotNil(t, r.SnapshotMethod)
+		assert.NotEqual(t, telemetrycontract.TrajectorySnapshotMethodRawCopyTar, *r.SnapshotMethod)
+		assert.Equal(t, telemetrycontract.TrajectorySnapshotMethodAllowlistCopy, *r.SnapshotMethod)
+	}
 }
 
 func envQueryTrajectorySegments(ctx context.Context, client *ent.Client, agentID, runID string) ([]*ent.TrajectorySegment, error) {

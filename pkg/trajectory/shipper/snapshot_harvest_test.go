@@ -738,3 +738,88 @@ func TestShipper_HarvestMode_SkipHarvestSnapshots_ShipsJSONLOnly(t *testing.T) {
 		t.Fatalf("unexpected shipped segment: path=%q kind=%q", up.shipped[0].NativeRelativePath, up.shipped[0].ArtifactKind)
 	}
 }
+
+func TestShipper_HarvestMode_SkipsTableFilteredSnapshotsFailClosed(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+
+	dbRel := ".local/share/opencode/opencode.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(dbRel))
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("CANARY_RAW_HARVEST_MUST_NOT_SHIP"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Track opencode.db in state.json as a non-gapped, non-in-progress snapshot.
+	base, err := New(Config{HomeDir: home, RunID: "run-oc-harvest", Harness: "opencode", Uploader: &rawCopyFakeUploader{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.Baseline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st, ok, err := LoadState(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadState: ok=%v err=%v", ok, err)
+	}
+	st.Artifacts[dbRel] = &ArtifactState{
+		NativeRelativePath: dbRel,
+		ArtifactKind:       ArtifactKindSnapshot,
+	}
+	if err := SaveState(home, st); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. RunRound in HarvestMode (even with SkipHarvestSnapshots=false) must skip
+	//    opencode.db because its rule has AllowedTables.
+	up := &rawCopyFakeUploader{}
+	harvester, err := New(Config{
+		HomeDir:              home,
+		RunID:                "run-oc-harvest",
+		Harness:              "opencode",
+		HarvestMode:          true,
+		SkipHarvestSnapshots: false,
+		NoCreateStateDir:     true,
+		Uploader:             up,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := harvester.RunRound(ctx, RoundOptions{Final: true, Reason: "broker_harvest_pre_delete"})
+	if err != nil {
+		t.Fatalf("RunRound: %v", err)
+	}
+	if len(res.ArtifactErrors) != 0 {
+		t.Fatalf("unexpected artifact errors: %v", res.ArtifactErrors)
+	}
+	if len(up.shipped) != 0 {
+		t.Fatalf("expected 0 shipped segments for table-filtered opencode.db in HarvestMode, got %d", len(up.shipped))
+	}
+
+	// 2. Defense in depth: calling shipHarvestSnapshotLocked directly with a
+	//    manually constructed DiscoveredArtifact (even with AllowedTables omitted)
+	//    must still refuse to ship by re-checking matchArtifactRule.
+	budget := int64(1 << 20)
+	directRes := &RoundResult{ArtifactErrors: make(map[string]error)}
+	stop, fatalErr := harvester.shipHarvestSnapshotLocked(
+		ctx,
+		home,
+		st,
+		DiscoveredArtifact{
+			NativeRelativePath: dbRel,
+			Kind:               ArtifactKindSnapshot,
+		},
+		telemetrycontract.BrokerProxiedUploadMaxRawBytes,
+		1<<20,
+		&budget,
+		directRes,
+	)
+	if stop || fatalErr != nil {
+		t.Fatalf("shipHarvestSnapshotLocked direct: stop=%v err=%v", stop, fatalErr)
+	}
+	if len(up.shipped) != 0 {
+		t.Fatalf("direct shipHarvestSnapshotLocked must fail closed for table-filtered rule, got %d segments", len(up.shipped))
+	}
+}

@@ -27,9 +27,10 @@ import (
 
 func newInternalVacuumSQLiteCmd() *cobra.Command {
 	var (
-		srcPath  string
-		dstPath  string
-		maxBytes int64
+		srcPath     string
+		dstPath     string
+		maxBytes    int64
+		allowTables []string
 	)
 
 	cmd := &cobra.Command{
@@ -51,7 +52,11 @@ func newInternalVacuumSQLiteCmd() *cobra.Command {
 				return fmt.Errorf("set RLIMIT_FSIZE=%d: %w", maxBytes, err)
 			}
 			defer stopFsize()
-			err = shipper.VacuumSQLiteSnapshotInCurrentProcess(cmd.Context(), srcPath, dstPath)
+			ctx := cmd.Context()
+			if len(allowTables) > 0 {
+				ctx = shipper.WithSnapshotAllowedTables(ctx, allowTables)
+			}
+			err = shipper.VacuumSQLiteSnapshotInCurrentProcess(ctx, srcPath, dstPath)
 			if err != nil && maxBytes > 0 && (hitFsize() || isFsizeExceededErr(err)) {
 				return fmt.Errorf("%w: %v", shipper.ErrSnapshotCapExceeded, err)
 			}
@@ -62,6 +67,7 @@ func newInternalVacuumSQLiteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&srcPath, "src", "", "Source SQLite database path (required)")
 	cmd.Flags().StringVar(&dstPath, "dst", "", "Destination snapshot path (required)")
 	cmd.Flags().Int64Var(&maxBytes, "max-bytes", 0, "Optional RLIMIT_FSIZE byte ceiling for the produced snapshot")
+	cmd.Flags().StringSliceVar(&allowTables, "allow-tables", nil, "Optional comma-separated allowlist of SQLite tables to copy")
 	_ = cmd.MarkFlagRequired("src")
 	_ = cmd.MarkFlagRequired("dst")
 

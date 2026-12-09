@@ -37,6 +37,14 @@ const MinSnapshotProductionDeadline = 2 * time.Second
 
 type snapshotMaxBytesCtxKey struct{}
 
+type snapshotAllowedTablesCtxKey struct{}
+
+// ErrSnapshotNoAllowlistedTables is returned by an allowlist-copy SQLite
+// snapshot producer when the source database contains none of the allowlisted
+// tables. The shipper treats this as a clean no-op (no empty snapshot shipped,
+// no ArtifactErrors recorded) and updates the source stat fingerprint.
+var ErrSnapshotNoAllowlistedTables = errors.New("shipper: sqlite database contains none of the allowlisted tables")
+
 // WithSnapshotMaxBytes attaches the remaining temp/run byte cap to ctx so
 // privilege-dropped SnapshotProducer implementations can enforce a hard OS
 // RLIMIT_FSIZE ceiling in the child process.
@@ -52,6 +60,33 @@ func SnapshotMaxBytesFromContext(ctx context.Context) int64 {
 	}
 	v, _ := ctx.Value(snapshotMaxBytesCtxKey{}).(int64)
 	return v
+}
+
+// WithSnapshotAllowedTables attaches a defensive copy of the allowlisted SQLite
+// table names to ctx so SnapshotProducer implementations (both in-process and
+// privilege-dropped) copy ONLY those tables into a fresh destination database.
+func WithSnapshotAllowedTables(ctx context.Context, tables []string) context.Context {
+	if len(tables) == 0 {
+		return context.WithValue(ctx, snapshotAllowedTablesCtxKey{}, []string(nil))
+	}
+	cp := make([]string, len(tables))
+	copy(cp, tables)
+	return context.WithValue(ctx, snapshotAllowedTablesCtxKey{}, cp)
+}
+
+// SnapshotAllowedTablesFromContext returns a defensive copy of the allowlisted
+// SQLite table names attached by WithSnapshotAllowedTables, or nil if unset.
+func SnapshotAllowedTablesFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(snapshotAllowedTablesCtxKey{}).([]string)
+	if len(v) == 0 {
+		return nil
+	}
+	cp := make([]string, len(v))
+	copy(cp, v)
+	return cp
 }
 
 // SnapshotProducer produces a consistent point-in-time SQLite snapshot of
@@ -506,7 +541,8 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 	// SnapshotMinInterval, then produce a new snapshot/export temp file.
 	if entry.SnapshotInProgress == nil {
 		hasBaselineOrCommit := entry.SnapshotSHA256 != "" ||
-			(entry.Baseline && !st.BackfillExisting && !s.cfg.BackfillExisting)
+			(entry.Baseline && !st.BackfillExisting && !s.cfg.BackfillExisting) ||
+			entry.SnapshotSourceSize > 0
 		if hasBaselineOrCommit && fp.matchesEntry(entry) {
 			return false, nil
 		}
@@ -584,7 +620,9 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 
 		prefix, ext := "snap", ".db"
 		snapshotMethod := SnapshotMethodVacuumInto
-		if art.Kind == ArtifactKindExport {
+		if art.Kind == ArtifactKindSnapshot && len(art.AllowedTables) > 0 {
+			snapshotMethod = SnapshotMethodAllowlistCopy
+		} else if art.Kind == ArtifactKindExport {
 			prefix, ext = "export", ".out"
 			snapshotMethod = ""
 		}
@@ -603,12 +641,26 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			prodErr = s.runExport(ctx, resolvedHome, art.ExportCommand, dstPath, remTempCap)
 		} else {
 			srcAbs := filepath.Join(resolvedHome, filepath.FromSlash(art.NativeRelativePath))
-			prodErr = s.produceSnapshot(WithSnapshotMaxBytes(ctx, remTempCap), srcAbs, dstPath)
+			prodCtx := WithSnapshotMaxBytes(ctx, remTempCap)
+			if len(art.AllowedTables) > 0 {
+				prodCtx = WithSnapshotAllowedTables(prodCtx, art.AllowedTables)
+			}
+			prodErr = s.produceSnapshot(prodCtx, srcAbs, dstPath)
 		}
 		if prodErr != nil {
 			_ = removeTmpFileNoFollow(resolvedHome, tmpName)
 			if errors.Is(prodErr, context.Canceled) || (errors.Is(prodErr, context.DeadlineExceeded) && ctx.Err() != nil) {
 				return true, prodErr
+			}
+			if errors.Is(prodErr, ErrSnapshotNoAllowlistedTables) {
+				fp.applyToEntry(entry)
+				entry.ConsecutiveFailures = 0
+				entry.LastError = ""
+				entry.UpdatedAt = &now
+				if err := SaveState(s.cfg.HomeDir, st); err != nil {
+					return true, err
+				}
+				return false, nil
 			}
 			if errors.Is(prodErr, ErrSnapshotCapExceeded) {
 				fp.applyTooLargeToEntry(entry, remTempCap, s.cfg.RunID)
