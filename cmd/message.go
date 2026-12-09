@@ -2186,7 +2186,11 @@ func sendMentionMessages(hubCtx *HubContext, sender, primaryRecipient, messageTe
 
 // resolveMessageBody determines the message body from flags or positional args.
 // Priority: --body-file > positional args. A positional body of exactly "-",
-// or --body-file -, reads the body from stdin.
+// a single-line positional body of one or more @mentions followed by a lone "-",
+// or --body-file -, reads the body from stdin. When mentions precede "-", the
+// mentions are prepended to the stdin body on a leading line; if stdin is empty
+// after trimming trailing CR/LF characters, "" is returned (matching stdin-only
+// "-") so RunE rejects an empty body rather than sending bare mentions.
 //
 // Newline rule (the same for every non-positional source): trailing CR/LF
 // characters are trimmed, so the newline that echo, a heredoc, or an editor
@@ -2211,7 +2215,41 @@ func resolveMessageBody(bodyFile string, positionalBody string) (string, error) 
 	if positionalBody == "-" {
 		return readMessageBody(os.Stdin, "stdin")
 	}
+	if prefix, ok := splitMentionsStdinPrefix(positionalBody); ok {
+		body, err := readMessageBody(os.Stdin, "stdin")
+		if err != nil {
+			return "", err
+		}
+		if body == "" {
+			return "", nil
+		}
+		combined := prefix + "\n" + body
+		if len(combined) > messages.MaxMsgSize {
+			return "", fmt.Errorf("message body from stdin exceeds maximum size of %d bytes", messages.MaxMsgSize)
+		}
+		return combined, nil
+	}
 	return positionalBody, nil
+}
+
+// splitMentionsStdinPrefix reports whether positionalBody is a single-line
+// sequence of one or more @mention tokens followed by a standalone "-" token.
+// When true, it returns the space-joined mention tokens without the trailing "-".
+func splitMentionsStdinPrefix(positionalBody string) (string, bool) {
+	if strings.ContainsAny(positionalBody, "\r\n") {
+		return "", false
+	}
+	fields := strings.Fields(positionalBody)
+	if len(fields) < 2 || fields[len(fields)-1] != "-" {
+		return "", false
+	}
+	mentions := fields[:len(fields)-1]
+	for _, tok := range mentions {
+		if len(messages.ExtractMentions(tok)) != 1 {
+			return "", false
+		}
+	}
+	return strings.Join(mentions, " "), true
 }
 
 // readMessageBody reads up to messages.MaxMsgSize+1 bytes from r and rejects
