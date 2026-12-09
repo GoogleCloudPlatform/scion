@@ -135,19 +135,26 @@ var TestAdminPermissionPolicy = map[string]TestAdminPolicy{
 	"project.manage_visitors": TestAdminPolicyDeny,
 	// project.secret_read is the project secret read gate of the agent
 	// material path (material_runtime.go), held inside the built-in
-	// project-owner and project-admin roles. Allow, on two grounds: (1) no
-	// user route exercises it: its only enforcement sites are in the agent
-	// fetch and resolution path, gated by the agent JWT scope
-	// ScopeProjectSecretRead; (2) hub-class containment: the test admin
-	// tier runs only on test-class hubs, so the blast radius is that test
-	// hub's project secrets. Accepted path: a test admin grants (or holds)
-	// project owner/admin, and an agent rooted in that project reads the
-	// project's secret values (normal owner semantics). Allow also keeps
-	// project roles grantable (CanDelegate refuses a role holding any deny
-	// permission). The hub env surface stays deny (hub.env_vars.read, the
-	// hub-scope env/secret role gate; TestTestAdminPolicy_SecretValueReadsDenied).
-	// Re-review if project.secret_read gains a user route, or if the
-	// test-class hub containment is relaxed.
+	// project-owner and project-admin roles, and is also exercised by two
+	// System One user routes when resolving project-scoped named secret refs
+	// (POST /api/v1/admin/system-one/instances/{id}/probe?project= and
+	// POST /api/v1/projects/{id}/message-policies[/{policyId}]/test) and
+	// exposed via the opt-in project-bounded UAT selector project:secret_read
+	// (gated by hub.uat_secret_read_selector). Neither route returns raw
+	// secret values. Allow, on three grounds: (1) hub-class containment: the
+	// test admin tier runs only on test-class hubs, so the blast radius is
+	// that test hub's project secrets; (2) test identities cannot mint UATs
+	// (ErrUATTestIdentityDenied); (3) both System One routes already require
+	// an active project-owner/project-admin or hub-admin/system-one-execute
+	// role. Accepted path: a test admin grants (or holds) project owner/admin,
+	// and an agent rooted in that project reads the project's secret values
+	// (normal owner semantics). Allow also keeps project roles grantable
+	// (CanDelegate refuses a role holding any deny permission). The hub env
+	// surface stays deny (hub.env_vars.read, the hub-scope env/secret role
+	// gate; TestTestAdminPolicy_SecretValueReadsDenied).
+	// Re-review if test-class hub containment is relaxed, if test identities
+	// gain UAT minting, or if a user route returning raw project secret values
+	// is added.
 	"project.secret_read": TestAdminPolicyAllow,
 
 	// Artifacts, skills, templates, harness configs.
