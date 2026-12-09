@@ -185,9 +185,11 @@ module "hub_cloudrun" {
   # values to both, rather than letting hub-cloudrun default them
   # independently, is what stops the NFS tree being chowned one way while
   # the hub is told another.
-  nfs_uid          = var.nfs_uid
-  nfs_gid          = var.nfs_gid
-  nfs_subpath_root = var.nfs_subpath_root
+  nfs_uid           = var.nfs_uid
+  nfs_gid           = var.nfs_gid
+  nfs_subpath_root  = var.nfs_subpath_root
+  nfs_homes         = var.nfs_homes
+  nfs_homes_options = var.nfs_homes_options
 
   # Deliberately no module-level depends_on here: it used to cover the same
   # boot-ordering requirement (nfs-init Job, database/user, hub-identity's IAM

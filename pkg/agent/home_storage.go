@@ -220,7 +220,7 @@ func resolveHomeStorage(in homeStorageInput) (*homeStoragePlan, error) {
 	if errors.Is(err, errHomeStorageNotConfigured) {
 		// The settings cannot be read but do not mention home storage: the
 		// agent gets, and records, a local home, so the choice is made once.
-		slog.Warn("Start: global settings could not be loaded; server.home_storage is not mentioned in them, so the agent gets a local home",
+		slog.Warn("Start: global settings could not be loaded; home storage is not mentioned in them, so the agent gets a local home",
 			"agent", in.AgentName)
 		if err := writeHomeStorageRecord(in.AgentDir, homeStorageRecord{Backend: config.HomeStorageBackendLocal}); err != nil {
 			return nil, fmt.Errorf("recording the agent's home storage: %w", err)
@@ -263,17 +263,14 @@ func resolveHomeStorage(in homeStorageInput) (*homeStoragePlan, error) {
 }
 
 // checkNFSHomeStart returns an error unless this start may use an NFS home:
-// the build supports it, the experiment is on, the development gate is set
-// and the hub agent and project IDs are valid.
-func checkNFSHomeStart(in homeStorageInput, hs *config.V1HomeStorageConfig) error {
+// the build supports it, the experiment is on, and the hub agent and project
+// IDs are valid.
+func checkNFSHomeStart(in homeStorageInput) error {
 	if !in.ExperimentOn {
 		return homeStorageUnavailable("agent %q has an NFS home but the %s experiment is off", in.AgentName, experiments.K8sNFSHome)
 	}
 	if !homeStorageNFSAvailable {
 		return homeStorageUnavailable("home storage nfs is not available in this version of the broker")
-	}
-	if hs == nil || !hs.AllowIncompletePhases {
-		return homeStorageUnavailable("home storage nfs is incomplete in this version and needs server.home_storage.allow_incomplete_phases")
 	}
 	if !validHomeAgentID(in.AgentID, in.Slug) {
 		return homeStorageUnavailable("no agent ID")
@@ -358,10 +355,10 @@ func homeShareLayout(gs *config.VersionedSettings, profile string) (projectfs.La
 // claim the agent's shared dirs use.
 func newNFSHomeStoragePlan(in homeStorageInput, gs *config.VersionedSettings, leaf string) (*homeStoragePlan, error) {
 	hs := homeStorageGlobal(gs)
-	if err := hs.Validate(); err != nil {
+	if err := gs.Server.ValidateEffectiveHomeStorage(); err != nil {
 		return nil, err
 	}
-	if err := checkNFSHomeStart(in, hs); err != nil {
+	if err := checkNFSHomeStart(in); err != nil {
 		return nil, err
 	}
 	hl, err := homeShareLayout(gs, in.Profile)
@@ -393,10 +390,10 @@ func recordedNFSHomeStorage(in homeStorageInput, rec *homeStorageRecord) (*homeS
 		return nil, fmt.Errorf("loading global settings for home storage: %w", err)
 	}
 	hs := homeStorageGlobal(gs)
-	if err := hs.Validate(); err != nil {
+	if err := gs.Server.ValidateEffectiveHomeStorage(); err != nil {
 		return nil, err
 	}
-	if err := checkNFSHomeStart(in, hs); err != nil {
+	if err := checkNFSHomeStart(in); err != nil {
 		return nil, err
 	}
 	hl, err := homeShareLayout(gs, in.Profile)

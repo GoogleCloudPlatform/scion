@@ -575,6 +575,34 @@ func (s *V1ServerConfig) EffectiveHomeStorage() *V1HomeStorageConfig {
 	return s.HomeStorage
 }
 
+// ValidateEffectiveHomeStorage validates the active home storage settings,
+// reporting errors under server.project_storage.homes /
+// server.project_storage.homes_options when server.project_storage is set,
+// or under legacy server.home_storage otherwise.
+func (s *V1ServerConfig) ValidateEffectiveHomeStorage() error {
+	if s == nil {
+		return nil
+	}
+	if s.ProjectStorage != nil {
+		if err := checkHomeStorageBackend(s.ProjectStorage.Homes); err != nil {
+			return fmt.Errorf("%s %w", projectStorageHomesKey, err)
+		}
+		if o := s.ProjectStorage.HomesOptions; o != nil {
+			opts := &V1HomeStorageConfig{
+				Leaf:                   o.Leaf,
+				StopGraceSeconds:       o.StopGraceSeconds,
+				TerminationWaitSeconds: o.TerminationWaitSeconds,
+				SkeletonMaxBytes:       o.SkeletonMaxBytes,
+			}
+			if err := opts.validate(projectStorageOptsKey, "backend"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return s.HomeStorage.Validate()
+}
+
 // storageSettingKeys are the settings keys of the storage blocks, as they
 // appear in a settings file.
 var storageSettingKeys = []string{"project_storage", "workspace_storage", "shared_dir_storage", "home_storage"}

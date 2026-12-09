@@ -128,6 +128,59 @@ variable "nfs_subpath_root" {
   default     = "projects"
 }
 
+variable "nfs_homes" {
+  description = "Agent home storage backend in settings.yaml server.project_storage.homes: \"local\" (default, ephemeral in the pod) or \"nfs\" (per-agent directory on the NFS share; requires pv_name)."
+  type        = string
+  default     = "local"
+  nullable    = false
+
+  validation {
+    condition     = contains(["local", "nfs"], var.nfs_homes)
+    error_message = "nfs_homes must be \"local\" or \"nfs\"."
+  }
+
+  validation {
+    condition     = var.nfs_homes != "nfs" || trimspace(var.pv_name) != ""
+    error_message = "nfs_homes = \"nfs\" requires a non-empty pv_name."
+  }
+}
+
+variable "nfs_homes_options" {
+  description = "Operational knobs for NFS agent homes (settings.yaml server.project_storage.homes_options). Used only when nfs_homes is \"nfs\"."
+  type = object({
+    leaf                     = optional(string, "")
+    stop_grace_seconds       = optional(number, 0)
+    termination_wait_seconds = optional(number, 0)
+    skeleton_max_bytes       = optional(number, 0)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = contains(["", "pod", "broker"], var.nfs_homes_options.leaf)
+    error_message = "nfs_homes_options.leaf must be \"\", \"pod\", or \"broker\"."
+  }
+
+  validation {
+    condition = (
+      var.nfs_homes_options.stop_grace_seconds >= 0 &&
+      var.nfs_homes_options.termination_wait_seconds >= 0 &&
+      var.nfs_homes_options.skeleton_max_bytes >= 0
+    )
+    error_message = "nfs_homes_options numeric fields must be non-negative."
+  }
+
+  validation {
+    condition = var.nfs_homes == "nfs" || (
+      var.nfs_homes_options.leaf == "" &&
+      var.nfs_homes_options.stop_grace_seconds == 0 &&
+      var.nfs_homes_options.termination_wait_seconds == 0 &&
+      var.nfs_homes_options.skeleton_max_bytes == 0
+    )
+    error_message = "nfs_homes_options may be set only when nfs_homes is \"nfs\"."
+  }
+}
+
 variable "namespace" {
   description = "GKE namespace for this hub's agents (agent-runtime-k8s output namespace, equals hub_name)."
   type        = string

@@ -280,7 +280,9 @@ module "hub_gke" {
     export  = module.agent_runtime_k8s.nfs_export
     pv_name = module.agent_runtime_k8s.pv_name
   }
-  nfs_subpath_root = var.nfs_subpath_root
+  nfs_subpath_root  = var.nfs_subpath_root
+  nfs_homes         = var.nfs_homes
+  nfs_homes_options = var.nfs_homes_options
 
   # The hub runs as the uid/gid agent_runtime_k8s chowns the export to, from
   # the same two variables, because the hub writes workspaces agents read.

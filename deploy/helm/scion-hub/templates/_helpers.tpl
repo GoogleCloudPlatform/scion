@@ -2614,7 +2614,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2764,6 +2764,12 @@ subpathRoot; change both together.
 {{- if trim (toString (index $nfsInline $f | default "")) }}{{- $inline = append $inline (printf "workspaceStorage.nfs.%s" $f) }}{{- end }}
 {{- end }}
 {{- if ne (trim (toString ($nfsInline.subpathRoot | default "projects"))) "projects" }}{{- $inline = append $inline "workspaceStorage.nfs.subpathRoot" }}{{- end }}
+{{- if ne (trim (toString ($nfsInline.homes | default "local"))) "local" }}{{- $inline = append $inline "workspaceStorage.nfs.homes" }}{{- end }}
+{{- $nfsHomesOptsInline := $nfsInline.homesOptions | default (dict) }}
+{{- if trim (toString ($nfsHomesOptsInline.leaf | default "")) }}{{- $inline = append $inline "workspaceStorage.nfs.homesOptions.leaf" }}{{- end }}
+{{- if ne (int ($nfsHomesOptsInline.stopGraceSeconds | default 0)) 0 }}{{- $inline = append $inline "workspaceStorage.nfs.homesOptions.stopGraceSeconds" }}{{- end }}
+{{- if ne (int ($nfsHomesOptsInline.terminationWaitSeconds | default 0)) 0 }}{{- $inline = append $inline "workspaceStorage.nfs.homesOptions.terminationWaitSeconds" }}{{- end }}
+{{- if ne (int ($nfsHomesOptsInline.skeletonMaxBytes | default 0)) 0 }}{{- $inline = append $inline "workspaceStorage.nfs.homesOptions.skeletonMaxBytes" }}{{- end }}
 {{- $conduitInline := .Values.conduit | default (dict) }}
 {{- if ne (trim (toString ($conduitInline.relayMode | default "in_process"))) "in_process" }}{{- $inline = append $inline "conduit.relayMode" }}{{- end }}
 {{- if ne (trim (toString ($conduitInline.peerAuth | default "auto"))) "auto" }}{{- $inline = append $inline "conduit.peerAuth" }}{{- end }}
@@ -3734,14 +3740,24 @@ module's settings template writes them.
 */}}
 {{- $nfsWs := include "scion-hub.nfsWorkspace" . | fromYaml }}
 {{- if $nfsWs }}
-{{- $server = set $server "project_storage" (dict
+{{- $ps := dict
     "backend" "nfs"
     "nfs" (dict
       "mount_root" $nfsWs.mountRoot
       "uid" (int $nfsWs.uid)
       "gid" (int $nfsWs.gid)
       "subpath_root" $nfsWs.subpathRoot
-      "shares" (list (ternary (dict "id" $nfsWs.shareId "server" $nfsWs.server "export" $nfsWs.export "pv_name" $nfsWs.pvName) (dict "id" $nfsWs.shareId "server" $nfsWs.server "export" $nfsWs.export) (ne (toString $nfsWs.pvName) ""))))) }}
+      "shares" (list (ternary (dict "id" $nfsWs.shareId "server" $nfsWs.server "export" $nfsWs.export "pv_name" $nfsWs.pvName) (dict "id" $nfsWs.shareId "server" $nfsWs.server "export" $nfsWs.export) (ne (toString $nfsWs.pvName) "")))) }}
+{{- if eq (toString ($nfsWs.homes | default "local")) "nfs" }}
+{{- $ps = set $ps "homes" "nfs" }}
+{{- $ho := dict }}
+{{- if $nfsWs.homesLeaf }}{{- $ho = set $ho "leaf" $nfsWs.homesLeaf }}{{- end }}
+{{- if gt (int ($nfsWs.homesStopGraceSeconds | default 0)) 0 }}{{- $ho = set $ho "stop_grace_seconds" (int $nfsWs.homesStopGraceSeconds) }}{{- end }}
+{{- if gt (int ($nfsWs.homesTerminationWaitSeconds | default 0)) 0 }}{{- $ho = set $ho "termination_wait_seconds" (int $nfsWs.homesTerminationWaitSeconds) }}{{- end }}
+{{- if gt (int ($nfsWs.homesSkeletonMaxBytes | default 0)) 0 }}{{- $ho = set $ho "skeleton_max_bytes" (int $nfsWs.homesSkeletonMaxBytes) }}{{- end }}
+{{- if $ho }}{{- $ps = set $ps "homes_options" $ho }}{{- end }}
+{{- end }}
+{{- $server = set $server "project_storage" $ps }}
 {{- end }}
 {{- $doc := dict "schema_version" "1" "active_profile" "default" "server" $server }}
 {{- if .Values.agents.imageRegistry }}
@@ -4598,12 +4614,23 @@ it, so the guards run even when the settings Secret is not rendered.
 {{- $export := trim (toString ($nfs.export | default "")) }}
 {{- $shareId := trim (toString ($nfs.shareId | default "")) }}
 {{- $pvName := trim (toString ($nfs.pvName | default "")) }}
+{{- $homes := trim (toString ($nfs.homes | default "local")) }}
+{{- $homesOpts := $nfs.homesOptions | default (dict) }}
+{{- $homesLeaf := trim (toString ($homesOpts.leaf | default "")) }}
+{{- $homesStopGrace := int ($homesOpts.stopGraceSeconds | default 0) }}
+{{- $homesTermWait := int ($homesOpts.terminationWaitSeconds | default 0) }}
+{{- $homesSkelMax := int ($homesOpts.skeletonMaxBytes | default 0) }}
 {{- if not $nfs.enabled }}
 {{- $inert := list }}
 {{- if $server }}{{- $inert = append $inert "workspaceStorage.nfs.server" }}{{- end }}
 {{- if $export }}{{- $inert = append $inert "workspaceStorage.nfs.export" }}{{- end }}
 {{- if $shareId }}{{- $inert = append $inert "workspaceStorage.nfs.shareId" }}{{- end }}
 {{- if $pvName }}{{- $inert = append $inert "workspaceStorage.nfs.pvName" }}{{- end }}
+{{- if and $homes (ne $homes "local") }}{{- $inert = append $inert "workspaceStorage.nfs.homes" }}{{- end }}
+{{- if $homesLeaf }}{{- $inert = append $inert "workspaceStorage.nfs.homesOptions.leaf" }}{{- end }}
+{{- if ne $homesStopGrace 0 }}{{- $inert = append $inert "workspaceStorage.nfs.homesOptions.stopGraceSeconds" }}{{- end }}
+{{- if ne $homesTermWait 0 }}{{- $inert = append $inert "workspaceStorage.nfs.homesOptions.terminationWaitSeconds" }}{{- end }}
+{{- if ne $homesSkelMax 0 }}{{- $inert = append $inert "workspaceStorage.nfs.homesOptions.skeletonMaxBytes" }}{{- end }}
 {{- if $inert }}
 {{- fail (printf "%s set while workspaceStorage.nfs.enabled is false. The chart renders neither server.project_storage nor the hub's NFS mount in that case, so the value would reach nothing. Set workspaceStorage.nfs.enabled: true, or remove it." (join " and " $inert)) }}
 {{- end }}
@@ -4635,6 +4662,36 @@ it, so the guards run even when the settings Secret is not rendered.
 {{- if and $pvName (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $pvName)) }}
 {{- fail (printf "workspaceStorage.nfs.pvName is %s; it must be a Kubernetes object name (lower-case letters, digits, '-' and '.'). It names the PersistentVolumeClaim agent pods mount." (include "scion-hub.diagValue" $nfs.pvName)) }}
 {{- end }}
+{{- if eq $homes "" }}{{- $homes = "local" }}{{- end }}
+{{- if not (has $homes (list "local" "nfs")) }}
+{{- fail (printf "workspaceStorage.nfs.homes is %s; it must be \"local\" or \"nfs\"." (include "scion-hub.diagValue" $nfs.homes)) }}
+{{- end }}
+{{- if ne $homes "nfs" }}
+{{- $inertOpts := list }}
+{{- if $homesLeaf }}{{- $inertOpts = append $inertOpts "workspaceStorage.nfs.homesOptions.leaf" }}{{- end }}
+{{- if ne $homesStopGrace 0 }}{{- $inertOpts = append $inertOpts "workspaceStorage.nfs.homesOptions.stopGraceSeconds" }}{{- end }}
+{{- if ne $homesTermWait 0 }}{{- $inertOpts = append $inertOpts "workspaceStorage.nfs.homesOptions.terminationWaitSeconds" }}{{- end }}
+{{- if ne $homesSkelMax 0 }}{{- $inertOpts = append $inertOpts "workspaceStorage.nfs.homesOptions.skeletonMaxBytes" }}{{- end }}
+{{- if $inertOpts }}
+{{- fail (printf "%s set while workspaceStorage.nfs.homes is local. These knobs apply only to NFS agent homes, so they would reach nothing. Set workspaceStorage.nfs.homes: nfs, or remove them." (join " and " $inertOpts)) }}
+{{- end }}
+{{- else }}
+{{- if not $pvName }}
+{{- fail "workspaceStorage.nfs.homes is \"nfs\", which requires workspaceStorage.nfs.pvName. Agent pods must mount the NFS share through a PersistentVolumeClaim for NFS homes (inline NFS pod volumes are refused)." }}
+{{- end }}
+{{- if and $homesLeaf (not (has $homesLeaf (list "pod" "broker"))) }}
+{{- fail (printf "workspaceStorage.nfs.homesOptions.leaf is %s; it must be \"pod\" or \"broker\"." (include "scion-hub.diagValue" $homesOpts.leaf)) }}
+{{- end }}
+{{- if lt $homesStopGrace 0 }}
+{{- fail (printf "workspaceStorage.nfs.homesOptions.stopGraceSeconds is %s; it must not be negative." (include "scion-hub.diagValue" $homesOpts.stopGraceSeconds)) }}
+{{- end }}
+{{- if lt $homesTermWait 0 }}
+{{- fail (printf "workspaceStorage.nfs.homesOptions.terminationWaitSeconds is %s; it must not be negative." (include "scion-hub.diagValue" $homesOpts.terminationWaitSeconds)) }}
+{{- end }}
+{{- if lt $homesSkelMax 0 }}
+{{- fail (printf "workspaceStorage.nfs.homesOptions.skeletonMaxBytes is %s; it must not be negative." (include "scion-hub.diagValue" $homesOpts.skeletonMaxBytes)) }}
+{{- end }}
+{{- end }}
 {{- $extra := .Values.config.extra | default (dict) }}
 {{- $extraServer := $extra.server }}
 {{- if kindIs "map" $extraServer }}
@@ -4653,7 +4710,12 @@ it, so the guards run even when the settings Secret is not rendered.
     "uid" (int .Values.hub.securityContext.runAsUser)
     "gid" (int .Values.hub.securityContext.runAsGroup)
     "subpathRoot" $subpathRoot
-    "mountPath" (printf "%s/%s" $mountRoot $shareId) }}
+    "mountPath" (printf "%s/%s" $mountRoot $shareId)
+    "homes" $homes
+    "homesLeaf" $homesLeaf
+    "homesStopGraceSeconds" $homesStopGrace
+    "homesTerminationWaitSeconds" $homesTermWait
+    "homesSkeletonMaxBytes" $homesSkelMax }}
 {{- toYaml $out }}
 {{- end }}
 {{- end }}

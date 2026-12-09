@@ -39,10 +39,12 @@ const (
 )
 
 // Source keys ResolveHomeStorage returns for a value set in
-// server.home_storage.
+// server.project_storage (canonical) or legacy server.home_storage.
 const (
-	HomeStorageBackendGlobalSource = "server.home_storage.backend"
-	HomeStorageLeafGlobalSource    = "server.home_storage.leaf"
+	HomeStorageBackendGlobalSource = "server.project_storage.homes"
+	HomeStorageLeafGlobalSource    = "server.project_storage.homes_options.leaf"
+	HomeStorageBackendLegacySource = "server.home_storage.backend"
+	HomeStorageLeafLegacySource    = "server.home_storage.leaf"
 )
 
 // V1HomeStorageConfig is server.home_storage. It selects where the home of
@@ -67,8 +69,8 @@ type V1HomeStorageConfig struct {
 	// SkeletonMaxBytes caps the image home skeleton copied into a new
 	// home. 0 means DefaultHomeStorageSkeletonMaxBytes.
 	SkeletonMaxBytes int64 `json:"skeleton_max_bytes,omitempty" yaml:"skeleton_max_bytes,omitempty" koanf:"skeleton_max_bytes"`
-	// AllowIncompletePhases must be true for the nfs backend to be used
-	// while the feature is still incomplete. For development only.
+	// AllowIncompletePhases is a deprecated no-op kept so existing configs
+	// that set it continue to parse without error.
 	AllowIncompletePhases bool `json:"allow_incomplete_phases,omitempty" yaml:"allow_incomplete_phases,omitempty" koanf:"allow_incomplete_phases"`
 }
 
@@ -162,18 +164,22 @@ type ResolvedHomeStorage struct {
 // record) is decided by the caller. Call it only on global settings.
 func (vs *VersionedSettings) ResolveHomeStorage() ResolvedHomeStorage {
 	out := ResolvedHomeStorage{Backend: HomeStorageBackendLocal, Leaf: HomeStorageLeafPod}
-	var global *V1HomeStorageConfig
-	if vs != nil && vs.Server != nil {
-		global = vs.Server.EffectiveHomeStorage()
+	if vs == nil || vs.Server == nil {
+		return out
 	}
+	global := vs.Server.EffectiveHomeStorage()
 	if global == nil {
 		return out
 	}
+	backendSrc, leafSrc := HomeStorageBackendGlobalSource, HomeStorageLeafGlobalSource
+	if vs.Server.ProjectStorage == nil && vs.Server.HomeStorage != nil {
+		backendSrc, leafSrc = HomeStorageBackendLegacySource, HomeStorageLeafLegacySource
+	}
 	if global.Backend != "" {
-		out.Backend, out.BackendSource = global.Backend, HomeStorageBackendGlobalSource
+		out.Backend, out.BackendSource = global.Backend, backendSrc
 	}
 	if global.Leaf != "" {
-		out.Leaf, out.LeafSource = global.Leaf, HomeStorageLeafGlobalSource
+		out.Leaf, out.LeafSource = global.Leaf, leafSrc
 	}
 	return out
 }
@@ -203,5 +209,5 @@ func HomeStorageWindowWarnings(h *V1HomeStorageConfig) []string {
 	if bound < HubStartRollingWindowSeconds {
 		return nil
 	}
-	return []string{fmt.Sprintf("server.home_storage: stop_grace_seconds + termination_wait_seconds is %ds, which does not fit the hub's %ds start window (and %ds broker request timeout); starts that wait for a previous pod may time out", bound, HubStartRollingWindowSeconds, HubBrokerRequestSeconds)}
+	return []string{fmt.Sprintf("server.project_storage.homes_options: stop_grace_seconds + termination_wait_seconds is %ds, which does not fit the hub's %ds start window (and %ds broker request timeout); starts that wait for a previous pod may time out", bound, HubStartRollingWindowSeconds, HubBrokerRequestSeconds)}
 }

@@ -105,6 +105,24 @@ func TestLogHomeStorageStartup(t *testing.T) {
 		Profiles: map[string]config.V1ProfileConfig{"gke": {Runtime: "k8s", HomeStorageBackend: "local"}},
 	})
 	assert.Equal(t, []string{"home_storage: backend=nfs (from server.home_storage.backend), leaf=broker (Kubernetes agents only)"}, nfsHome)
+	psInvalid := logLines(&config.VersionedSettings{
+		Server: &config.V1ServerConfig{ProjectStorage: &config.V1ProjectStorageConfig{
+			Backend:      "nfs",
+			Homes:        "nfs",
+			HomesOptions: &config.V1HomesOptionsConfig{Leaf: "node"},
+		}},
+	})
+	if assert.Len(t, psInvalid, 1, "%v", psInvalid) {
+		assert.Contains(t, psInvalid[0], "server.project_storage.homes_options.leaf")
+	}
+	psNFSHome := logLines(&config.VersionedSettings{
+		Server: &config.V1ServerConfig{ProjectStorage: &config.V1ProjectStorageConfig{
+			Backend:      "nfs",
+			Homes:        "nfs",
+			HomesOptions: &config.V1HomesOptionsConfig{Leaf: "pod"},
+		}},
+	})
+	assert.Equal(t, []string{"home_storage: backend=nfs (from server.project_storage.homes), leaf=pod (Kubernetes agents only)"}, psNFSHome)
 	assert.Empty(t, logLines(&config.VersionedSettings{
 		Server:   &config.V1ServerConfig{},
 		Profiles: map[string]config.V1ProfileConfig{"gke": {Runtime: "k8s", HomeStorageBackend: "nfs"}},

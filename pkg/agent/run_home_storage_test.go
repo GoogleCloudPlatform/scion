@@ -135,10 +135,9 @@ func TestStartHomeStorage_NFSHome(t *testing.T) {
 
 // A settings file without schema_version that sets server.home_storage is
 // converted at its own layer, which keeps its server block (ptone/scion#3919),
-// so the operator's home storage settings apply: here the NFS home is
-// incomplete without allow_incomplete_phases, and a start with shared dirs
-// (which takes the shared-dir settings snapshot) fails instead of recording
-// a local home.
+// so the operator's home storage settings apply: here NFS homes lack an NFS
+// share, and a start with shared dirs (which takes the shared-dir settings
+// snapshot) fails instead of recording a local home.
 func TestStartHomeStorage_LegacySettingsWithSharedDirsEnforced(t *testing.T) {
 	f := newSharedDirStorageRunFixture(t)
 	f.writeRawGlobalSettings(t, `active_profile: local

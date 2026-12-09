@@ -101,10 +101,17 @@ func fixtureVars() map[string]any {
 		"nfs_uid":              1000,
 		"nfs_gid":              1000,
 		"nfs_subpath_root":     "projects",
-		"nfs_server":           "10.0.0.2",
-		"nfs_export":           "/scion/tfha-h1",
-		"pv_name":              "tfha-h1-nfs",
-		"namespace":            "tfha-h1",
+		"nfs_homes":            "local",
+		"nfs_homes_options": map[string]any{
+			"leaf":                     "",
+			"stop_grace_seconds":       0,
+			"termination_wait_seconds": 0,
+			"skeleton_max_bytes":       0,
+		},
+		"nfs_server": "10.0.0.2",
+		"nfs_export": "/scion/tfha-h1",
+		"pv_name":    "tfha-h1-nfs",
+		"namespace":  "tfha-h1",
 	}
 }
 
@@ -272,5 +279,52 @@ func TestSettingsTemplateRejectsUnknownKey(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), bogusKey) && !strings.Contains(err.Error(), "not found") {
 		t.Errorf("decode failed as expected, but the error doesn't look like an unknown-field error (got: %v) -- confirm this is still the KnownFields path and not some other decode failure", err)
+	}
+}
+
+func TestSettingsTemplateNFSHomes(t *testing.T) {
+	vars := fixtureVars()
+	vars["nfs_homes"] = "nfs"
+	vars["nfs_homes_options"] = map[string]any{
+		"leaf":                     "broker",
+		"stop_grace_seconds":       40,
+		"termination_wait_seconds": 20,
+		"skeleton_max_bytes":       134217728,
+	}
+
+	rendered := renderTemplate(t, vars)
+	vs, err := decodeStrict(rendered)
+	if err != nil {
+		t.Fatalf("settings.yaml.tftpl with nfs_homes=nfs failed strict decode: %v\n--- rendered ---\n%s", err, rendered)
+	}
+	if vs.Server == nil || vs.Server.ProjectStorage == nil {
+		t.Fatal("server.project_storage is nil after decode")
+	}
+	if got, want := vs.Server.ProjectStorage.Homes, "nfs"; got != want {
+		t.Errorf("server.project_storage.homes = %q, want %q", got, want)
+	}
+	if vs.Server.ProjectStorage.HomesOptions == nil {
+		t.Fatal("server.project_storage.homes_options is nil after decode")
+	}
+	if got, want := vs.Server.ProjectStorage.HomesOptions.Leaf, "broker"; got != want {
+		t.Errorf("homes_options.leaf = %q, want %q", got, want)
+	}
+	if got, want := vs.Server.ProjectStorage.HomesOptions.StopGraceSeconds, 40; got != want {
+		t.Errorf("homes_options.stop_grace_seconds = %d, want %d", got, want)
+	}
+	if got, want := vs.Server.ProjectStorage.HomesOptions.TerminationWaitSeconds, 20; got != want {
+		t.Errorf("homes_options.termination_wait_seconds = %d, want %d", got, want)
+	}
+	if got, want := vs.Server.ProjectStorage.HomesOptions.SkeletonMaxBytes, int64(134217728); got != want {
+		t.Errorf("homes_options.skeleton_max_bytes = %d, want %d", got, want)
+	}
+	if _, warnings, err := config.ResolveProjectStorage(vs.Server); err != nil || len(warnings) != 0 {
+		t.Errorf("server.project_storage does not resolve cleanly: err=%v warnings=%q", err, warnings)
+	}
+	resolved := vs.ResolveHomeStorage()
+	if resolved.Backend != "nfs" || resolved.BackendSource != config.HomeStorageBackendGlobalSource ||
+		resolved.Leaf != "broker" || resolved.LeafSource != config.HomeStorageLeafGlobalSource {
+		t.Errorf("ResolveHomeStorage() = %+v, want backend=nfs (%s) leaf=broker (%s)",
+			resolved, config.HomeStorageBackendGlobalSource, config.HomeStorageLeafGlobalSource)
 	}
 }

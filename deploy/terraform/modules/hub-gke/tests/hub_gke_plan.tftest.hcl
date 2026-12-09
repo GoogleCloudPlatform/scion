@@ -694,3 +694,56 @@ run "public_ingress_url_with_path_rejected" {
 
   expect_failures = [var.public_ingress_url]
 }
+
+run "nfs_homes_reaches_the_chart" {
+  command = plan
+
+  variables {
+    nfs_homes = "nfs"
+    nfs_homes_options = {
+      leaf                     = "broker"
+      stop_grace_seconds       = 40
+      termination_wait_seconds = 20
+      skeleton_max_bytes       = 134217728
+    }
+  }
+
+  assert {
+    condition = (
+      output.chart_values.workspaceStorage.nfs.homes == "nfs" &&
+      output.chart_values.workspaceStorage.nfs.homesOptions.leaf == "broker" &&
+      output.chart_values.workspaceStorage.nfs.homesOptions.stopGraceSeconds == 40 &&
+      output.chart_values.workspaceStorage.nfs.homesOptions.terminationWaitSeconds == 20 &&
+      output.chart_values.workspaceStorage.nfs.homesOptions.skeletonMaxBytes == 134217728
+    )
+    error_message = "nfs_homes and nfs_homes_options must reach chart_values.workspaceStorage.nfs when nfs_homes is nfs."
+  }
+}
+
+run "nfs_homes_without_pv_name_rejected" {
+  command = plan
+
+  variables {
+    nfs = {
+      server  = "192.0.2.10"
+      export  = "/scion/tfha-gke-h3"
+      pv_name = ""
+    }
+    nfs_homes = "nfs"
+  }
+
+  expect_failures = [var.nfs_homes]
+}
+
+run "nfs_homes_options_while_local_rejected" {
+  command = plan
+
+  variables {
+    nfs_homes = "local"
+    nfs_homes_options = {
+      leaf = "broker"
+    }
+  }
+
+  expect_failures = [var.nfs_homes_options]
+}

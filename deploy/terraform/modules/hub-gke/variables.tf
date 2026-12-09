@@ -219,6 +219,59 @@ variable "nfs_mount_root" {
   }
 }
 
+variable "nfs_homes" {
+  description = "Agent home storage backend (the chart's workspaceStorage.nfs.homes): \"local\" (default, ephemeral in the pod) or \"nfs\" (per-agent directory on the NFS share; requires nfs.pv_name)."
+  type        = string
+  default     = "local"
+  nullable    = false
+
+  validation {
+    condition     = contains(["local", "nfs"], var.nfs_homes)
+    error_message = "nfs_homes must be \"local\" or \"nfs\" (the chart's workspaceStorage.nfs.homes guard)."
+  }
+
+  validation {
+    condition     = var.nfs_homes != "nfs" || try(trimspace(var.nfs.pv_name), "") != ""
+    error_message = "nfs_homes = \"nfs\" requires a non-empty nfs.pv_name (the chart's workspaceStorage.nfs.homes guard)."
+  }
+}
+
+variable "nfs_homes_options" {
+  description = "Operational knobs for NFS agent homes (the chart's workspaceStorage.nfs.homesOptions). Used only when nfs_homes is \"nfs\"."
+  type = object({
+    leaf                     = optional(string, "")
+    stop_grace_seconds       = optional(number, 0)
+    termination_wait_seconds = optional(number, 0)
+    skeleton_max_bytes       = optional(number, 0)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = contains(["", "pod", "broker"], var.nfs_homes_options.leaf)
+    error_message = "nfs_homes_options.leaf must be \"\", \"pod\", or \"broker\" (the chart's workspaceStorage.nfs.homesOptions.leaf guard)."
+  }
+
+  validation {
+    condition = (
+      var.nfs_homes_options.stop_grace_seconds >= 0 &&
+      var.nfs_homes_options.termination_wait_seconds >= 0 &&
+      var.nfs_homes_options.skeleton_max_bytes >= 0
+    )
+    error_message = "nfs_homes_options numeric fields must be non-negative (the chart's workspaceStorage.nfs.homesOptions guards)."
+  }
+
+  validation {
+    condition = var.nfs_homes == "nfs" || (
+      var.nfs_homes_options.leaf == "" &&
+      var.nfs_homes_options.stop_grace_seconds == 0 &&
+      var.nfs_homes_options.termination_wait_seconds == 0 &&
+      var.nfs_homes_options.skeleton_max_bytes == 0
+    )
+    error_message = "nfs_homes_options may be set only when nfs_homes is \"nfs\" (the chart's workspaceStorage.nfs.homesOptions guard)."
+  }
+}
+
 variable "agent_runtime_gke_mode" {
   description = "The chart's runtime.gke, rendered as runtimes.kubernetes.gke in the hub's settings.yaml: true turns on the Kubernetes runtime's GKE-specific features for agent pods (SecretProviderClass, GCS FUSE); false writes resolved secrets into namespaced Kubernetes Secrets instead, matching hub-identity (which grants <hub>-agent no Secret Manager roles) and the chart's RBAC (which omits secretproviderclasses). GKE Autopilot scheduling tolerances stay active via auto-detection."
   type        = bool

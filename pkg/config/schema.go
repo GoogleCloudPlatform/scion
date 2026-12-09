@@ -225,7 +225,8 @@ func SettingsWarnings(data []byte, schemaVersion string) []string {
 		HarnessConfigs   map[string]HarnessConfigEntry `yaml:"harness_configs"`
 		DefaultResources *api.ResourceSpec             `yaml:"default_resources"`
 		Server           struct {
-			HomeStorage *V1HomeStorageConfig `yaml:"home_storage"`
+			ProjectStorage *V1ProjectStorageConfig `yaml:"project_storage"`
+			HomeStorage    *V1HomeStorageConfig    `yaml:"home_storage"`
 		} `yaml:"server"`
 	}
 	if unmarshalSettingsYAML(data, &vs) != nil {
@@ -242,7 +243,11 @@ func SettingsWarnings(data []byte, schemaVersion string) []string {
 	warnings = append(warnings, PlacementIgnoredWarnings(vs.Runtimes, vs.Profiles)...)
 	warnings = append(warnings, PlacementSettingsWarnings(vs.Runtimes, vs.Profiles)...)
 	warnings = append(warnings, HarnessArgsIgnoredWarnings(vs.HarnessConfigs)...)
-	return append(warnings, HomeStorageWindowWarnings(vs.Server.HomeStorage)...)
+	hs := vs.Server.HomeStorage
+	if vs.Server.ProjectStorage != nil {
+		hs = vs.Server.ProjectStorage.HomeStorage()
+	}
+	return append(warnings, HomeStorageWindowWarnings(hs)...)
 }
 
 // ValidateAgentConfig validates raw agent config data (YAML or JSON) against

@@ -39,10 +39,21 @@ func TestResolveHomeStorage_GlobalOnly(t *testing.T) {
 
 	vs.Server.HomeStorage = &V1HomeStorageConfig{Backend: "nfs", Leaf: "broker"}
 	assert.Equal(t, ResolvedHomeStorage{
+		Backend: "nfs", BackendSource: HomeStorageBackendLegacySource,
+		Leaf: "broker", LeafSource: HomeStorageLeafLegacySource,
+	}, vs.ResolveHomeStorage())
+
+	vs.Server.ProjectStorage = &V1ProjectStorageConfig{
+		Backend:      "nfs",
+		Homes:        "nfs",
+		HomesOptions: &V1HomesOptionsConfig{Leaf: "broker"},
+	}
+	assert.Equal(t, ResolvedHomeStorage{
 		Backend: "nfs", BackendSource: HomeStorageBackendGlobalSource,
 		Leaf: "broker", LeafSource: HomeStorageLeafGlobalSource,
 	}, vs.ResolveHomeStorage())
 
+	vs.Server.ProjectStorage = nil
 	vs.Server.HomeStorage = &V1HomeStorageConfig{Leaf: "broker"}
 	got := vs.ResolveHomeStorage()
 	assert.Equal(t, "local", got.Backend)
@@ -130,5 +141,8 @@ func TestHomeStorageWindowWarnings(t *testing.T) {
 	assert.Contains(t, w[0], "90s")
 	warnings := SettingsWarnings([]byte("schema_version: \"1\"\nserver:\n  home_storage:\n    stop_grace_seconds: 100\n"), "1")
 	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "server.home_storage")
+	assert.Contains(t, warnings[0], "server.project_storage.homes_options")
+	psWarnings := SettingsWarnings([]byte("schema_version: \"1\"\nserver:\n  project_storage:\n    backend: nfs\n    homes: nfs\n    homes_options:\n      stop_grace_seconds: 100\n"), "1")
+	require.Len(t, psWarnings, 1)
+	assert.Contains(t, psWarnings[0], "server.project_storage.homes_options")
 }

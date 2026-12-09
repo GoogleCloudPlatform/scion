@@ -1221,7 +1221,7 @@ var compiled = []Experiment{
 	{
 		Name:        K8sNFSHome,
 		Title:       "Persistent agent home on Kubernetes",
-		Description: "Lets Kubernetes agents keep their home directory on the NFS export of their profile's shared-dir storage, across stops and restarts. Takes effect only where server.home_storage, or a profile or runtime home_storage_backend, selects nfs. Agents keep the home storage they were created with.",
+		Description: "Lets Kubernetes agents keep their home directory on the NFS export of their project storage, across stops and restarts. Takes effect only where server.project_storage.homes selects nfs. Agents keep the home storage they were created with.",
 		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
