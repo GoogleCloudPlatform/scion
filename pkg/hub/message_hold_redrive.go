@@ -732,9 +732,9 @@ func (s *Server) notifyExpiredHeldMessages(ctx context.Context, expired []store.
 	agentCache := make(map[string]*store.Agent)
 	for i := range expired {
 		msg := &expired[i]
-		targetID := msg.AgentID
+		targetID := msg.RecipientID
 		if targetID == "" {
-			targetID = msg.RecipientID
+			targetID = msg.AgentID
 		}
 		agent, seen := agentCache[targetID]
 		if !seen && targetID != "" {
@@ -1591,9 +1591,16 @@ func (s *Server) failClaimedHeldMessage(ctx context.Context, target *store.Agent
 		if target != nil && target.ProjectID != "" {
 			projectID = target.ProjectID
 		}
+		recipientID := row.RecipientID
+		if recipientID == "" && target != nil {
+			recipientID = target.ID
+		}
+		if recipientID == "" {
+			recipientID = row.AgentID
+		}
 		s.messageLog.Warn("held message failed before conduit delivery",
 			"message_id", row.ID,
-			"agent_id", row.AgentID,
+			"recipient_id", recipientID,
 			"project_id", projectID,
 			"reason", reason,
 		)
