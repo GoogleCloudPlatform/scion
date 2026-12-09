@@ -193,6 +193,9 @@ func renderDoctorHealthSummary(summary *hubclient.HealthSummary, verbose bool) [
 	info("agents", healthSummaryAgentsLine(s, verbose))
 	info("dispatch", healthSummaryDispatchLine(s))
 	info("integrations", healthSummaryIntegrationsLine(s, verbose))
+	if rs := s.ReadinessStreaks; rs != nil && (rs.Total > 0 || rs.ScanLimited) {
+		info("readiness-streaks", healthSummaryReadinessStreaksLine(rs, verbose))
+	}
 	if sa := s.ServiceAccountCheck; sa != nil {
 		msg := "The service account assignment check cannot run"
 		if sa.Cause != "" {
@@ -462,6 +465,48 @@ func healthSummaryDispatchLine(s *hubclient.HealthSummary) string {
 	}
 	return fmt.Sprintf("%d stuck message(s), %d stuck broker dispatch(es), %d failed broker dispatch(es) in the last hour",
 		d.StuckMessages, d.StuckBrokerDispatch, d.FailedBrokerDispatch1h)
+}
+
+func healthSummaryReadinessStreaksLine(rs *hubclient.HealthSummaryReadinessStreaks, verbose bool) string {
+	var line string
+	if rs.ScanLimited && rs.Total == 0 {
+		line = "0 visible agent(s) with repeated not_ready delivery failures"
+	} else {
+		line = fmt.Sprintf("%d agent(s) with repeated not_ready delivery failures", rs.Total)
+	}
+	if rs.Threshold > 0 {
+		line += fmt.Sprintf(" (>=%d consecutive)", rs.Threshold)
+	}
+	if rs.Truncated {
+		line += " (list truncated)"
+	}
+	if !verbose {
+		return line
+	}
+	for _, it := range rs.Items {
+		label := it.AgentName
+		if label == "" {
+			label = it.AgentID
+		}
+		if it.ProjectSlug != "" {
+			label = it.ProjectSlug + " / " + label
+		}
+		parts := []string{fmt.Sprintf("%s: %d consecutive not_ready", label, it.Consecutive)}
+		switch {
+		case it.LastReason != "" && it.LastReasonHint != "":
+			parts = append(parts, fmt.Sprintf("last reason %s [%s]", it.LastReasonHint, it.LastReason))
+		case it.LastReason != "":
+			parts = append(parts, fmt.Sprintf("last reason [%s]", it.LastReason))
+		}
+		if it.LastFailureAt != nil {
+			parts = append(parts, "last failure "+clitime.Format(*it.LastFailureAt, clitime.Full))
+		}
+		if it.Remedy != "" {
+			parts = append(parts, it.Remedy)
+		}
+		line += "\n    " + strings.Join(parts, "; ")
+	}
+	return line
 }
 
 func healthSummaryIntegrationsLine(s *hubclient.HealthSummary, verbose bool) string {

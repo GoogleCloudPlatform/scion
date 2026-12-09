@@ -88,6 +88,11 @@ const HealthAttentionBrokerVersionUnknown = "broker_version_unknown"
 // (ptone/scion#9453). Mirrored as hubclient.HealthAttentionIntegrationVersionIncompatible.
 const HealthAttentionIntegrationVersionIncompatible = "integration_version_incompatible"
 
+// HealthAttentionAgentReadiness is the attention item kind for an active
+// running agent with repeated consecutive not_ready delivery failures
+// (ptone/scion#11451). Mirrored as hubclient.HealthAttentionAgentReadiness.
+const HealthAttentionAgentReadiness = "agent_readiness"
+
 // Attention subject types.
 const (
 	HealthSubjectHub         = "hub"
@@ -339,6 +344,7 @@ func deriveHealthSummaryStatus(resp *HealthSummaryResponse) (string, []HealthAtt
 		}
 	}
 
+	items = append(items, readinessStreakAttention(resp.ReadinessStreaks)...)
 	items = append(items, scheduleAttention(resp.Schedules)...)
 	items = append(items, triggerAttention(resp.Triggers)...)
 

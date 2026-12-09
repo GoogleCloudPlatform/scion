@@ -2774,6 +2774,11 @@ type MessageHoldStore interface {
 	// (nil, nil) when no row exists.
 	GetReadinessStreak(ctx context.Context, agentID string) (*ReadinessStreak, error)
 
+	// ListReadinessStreaks returns up to limit readiness streak rows with
+	// consecutive >= minConsecutive, ordered by last_failure_at DESC, agent_id ASC.
+	// Returns an empty slice when limit <= 0.
+	ListReadinessStreaks(ctx context.Context, minConsecutive, limit int) ([]ReadinessStreak, error)
+
 	// ExpireHeldMessagesForAgent atomically fails awaiting_session rows
 	// for agentID with reason, syncs or removes the agent's hold marker in
 	// the same transaction, and returns the rows that transitioned so callers

@@ -175,3 +175,37 @@ func (s *BrokerDispatchStore) GetReadinessStreak(ctx context.Context, agentID st
 		LastFailureAt:  row.LastFailureAt.UTC(),
 	}, nil
 }
+
+// ListReadinessStreaks implements store.MessageHoldStore.
+func (s *BrokerDispatchStore) ListReadinessStreaks(ctx context.Context, minConsecutive, limit int) ([]store.ReadinessStreak, error) {
+	if limit <= 0 {
+		return []store.ReadinessStreak{}, nil
+	}
+	if minConsecutive < 1 {
+		minConsecutive = 1
+	}
+	rows, err := s.client.AgentReadinessStreak.Query().
+		Where(agentreadinessstreak.ConsecutiveGTE(minConsecutive)).
+		Order(
+			ent.Desc(agentreadinessstreak.FieldLastFailureAt),
+			ent.Asc(agentreadinessstreak.FieldID),
+		).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]store.ReadinessStreak, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, store.ReadinessStreak{
+			AgentID:        row.ID,
+			RunID:          row.RunID,
+			LastReason:     row.LastReason,
+			LastDetail:     row.LastDetail,
+			Consecutive:    row.Consecutive,
+			FirstFailureAt: row.FirstFailureAt.UTC(),
+			LastFailureAt:  row.LastFailureAt.UTC(),
+		})
+	}
+	return out, nil
+}
