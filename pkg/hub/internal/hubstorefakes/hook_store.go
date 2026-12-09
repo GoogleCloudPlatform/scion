@@ -240,6 +240,7 @@ type HookStore struct {
 	OnListGCPServiceAccounts                           func(ctx context.Context, filter store.GCPServiceAccountFilter) ([]store.GCPServiceAccount, error)
 	OnListPendingScheduledEvents                       func(ctx context.Context) ([]store.ScheduledEvent, error)
 	OnListScheduledEvents                              func(ctx context.Context, filter store.ScheduledEventFilter, opts store.ListOptions) (*store.ListResult[store.ScheduledEvent], error)
+	OnListSchedules                                    func(ctx context.Context, filter store.ScheduleFilter, opts store.ListOptions) (*store.ListResult[store.Schedule], error)
 	OnListSkillInjections                              func(ctx context.Context, scope, scopeID string) ([]store.SkillInjection, error)
 	OnMarkAgentDelivery                                func(ctx context.Context, agentID string) (*store.Agent, bool, error)
 	OnMarkMessageFailed                                func(ctx context.Context, id string, reason string) error
@@ -249,6 +250,7 @@ type HookStore struct {
 	OnReplaceAgentIdentityKeys                         func(ctx context.Context, agentID, projectID string, keys []string) error
 	OnReplaceAgentServiceAccountAssignment             func(ctx context.Context, a *store.AgentServiceAccountAssignment) error
 	OnUpdateScheduleAfterRun                           func(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error
+	OnUpdateScheduleStatus                             func(ctx context.Context, id string, status string, reason string) error
 	OnUpdateScheduledEventStatus                       func(ctx context.Context, id string, status string, firedAt *time.Time, errMsg string) error
 }
 
@@ -1665,6 +1667,13 @@ func (h *HookStore) ListScheduledEvents(ctx context.Context, filter store.Schedu
 	return h.Store.ListScheduledEvents(ctx, filter, opts)
 }
 
+func (h *HookStore) ListSchedules(ctx context.Context, filter store.ScheduleFilter, opts store.ListOptions) (*store.ListResult[store.Schedule], error) {
+	if h.OnListSchedules != nil && h.Fault.Active() {
+		return h.OnListSchedules(ctx, filter, opts)
+	}
+	return h.Store.ListSchedules(ctx, filter, opts)
+}
+
 func (h *HookStore) ListSkillInjections(ctx context.Context, scope, scopeID string) ([]store.SkillInjection, error) {
 	if h.OnListSkillInjections != nil && h.Fault.Active() {
 		return h.OnListSkillInjections(ctx, scope, scopeID)
@@ -1726,6 +1735,13 @@ func (h *HookStore) UpdateScheduleAfterRun(ctx context.Context, id string, ranAt
 		return h.OnUpdateScheduleAfterRun(ctx, id, ranAt, nextRunAt, status, errMsg)
 	}
 	return h.Store.UpdateScheduleAfterRun(ctx, id, ranAt, nextRunAt, status, errMsg)
+}
+
+func (h *HookStore) UpdateScheduleStatus(ctx context.Context, id string, status string, reason string) error {
+	if h.OnUpdateScheduleStatus != nil && h.Fault.Active() {
+		return h.OnUpdateScheduleStatus(ctx, id, status, reason)
+	}
+	return h.Store.UpdateScheduleStatus(ctx, id, status, reason)
 }
 
 func (h *HookStore) UpdateScheduledEventStatus(ctx context.Context, id string, status string, firedAt *time.Time, errMsg string) error {

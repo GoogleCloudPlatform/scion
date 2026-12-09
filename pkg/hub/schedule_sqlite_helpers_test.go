@@ -158,3 +158,18 @@ func scheduleTestUAT(t *testing.T, user UserIdentity, boundary TokenBoundary, sc
 	require.True(t, ok, "selectors must resolve: %v", scopes)
 	return NewScopedUserIdentityWithBoundaryAndDecoration(user, boundary, scopes, "", ceiling, nil)
 }
+
+// setupScheduleTestWithStore is setupScheduleTest with wrap installed on
+// srv.store (installStoreFault) before any setup, so a test arms the
+// wrapper with the returned switch instead of reassigning srv.store.
+func setupScheduleTestWithStore[W any](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*Server, store.Store, string, W, *storeFaultSwitch) {
+	t.Helper()
+	srv, s := testServer(t)
+	wrapped, fault := installStoreFault(t, srv, wrap)
+	srv, s, projectID := initScheduleTest(t, srv, s)
+	return srv, s, projectID, wrapped, fault
+}
+
+// agentScopeForbiddenBody is the body of a generic row-level denial (such as
+// agent PATCH of a schedule definition, which is refused regardless of holder).
+const agentScopeForbiddenBody = `{"error":{"code":"forbidden","message":"Insufficient permissions"}}`
