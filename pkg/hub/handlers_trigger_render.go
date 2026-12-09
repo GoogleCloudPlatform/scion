@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -213,27 +214,27 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 		if p.NoAuth {
 			resp.EffectiveAgentRole = string(AgentRoleNone)
 			resp.StoredAgentRole = string(AgentRoleNone)
-			resp.AgentRoleSource = AgentRoleSourceExplicit
+			resp.AgentRoleSource = firepayload.AgentRoleSourceExplicit
 		} else if p.AgentRole != "" {
 			resp.StoredAgentRole = p.AgentRole
 			src := p.AgentRoleSource
 			if src == "" {
-				src = AgentRoleSourceExplicit
+				src = firepayload.AgentRoleSourceExplicit
 			}
 			resp.AgentRoleSource = src
-			if src == AgentRoleSourceInstallationDefault || src == AgentRoleSourceLadder {
+			if src == firepayload.AgentRoleSourceInstallationDefault || src == firepayload.AgentRoleSourceLadder {
 				resp.EffectiveAgentRole = string(minRole(AgentRole(p.AgentRole), s.effectiveMaxAgentRole(project)))
 			} else {
 				resp.EffectiveAgentRole = p.AgentRole
 			}
-		} else if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
+		} else if effectiveGitHubToken == firepayload.DispatchAgentGitHubTokenInstallation {
 			resp.EffectiveAgentRole = string(minRole(s.projectDefaultInstallationAgentRole(project), s.effectiveMaxAgentRole(project)))
-			resp.AgentRoleSource = AgentRoleSourceInstallationDefault
+			resp.AgentRoleSource = firepayload.AgentRoleSourceInstallationDefault
 		} else {
 			resp.EffectiveAgentRole = string(minRole(s.projectDefaultAgentRole(project), s.effectiveMaxAgentRole(project)))
-			resp.AgentRoleSource = AgentRoleSourceLadder
+			resp.AgentRoleSource = firepayload.AgentRoleSourceLadder
 		}
-		githubAccessUnavailable := effectiveGitHubToken == DispatchAgentGitHubTokenInstallation &&
+		githubAccessUnavailable := effectiveGitHubToken == firepayload.DispatchAgentGitHubTokenInstallation &&
 			!s.hasProjectGitHubMintInstallation(project)
 		frameOpt := triggertemplate.WithFrame(buildDispatchFrameContext(
 			ev.SourceKind,
@@ -303,9 +304,9 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 				resp.Slots.Labels = renderedLabels
 			}
 			if allLabelsOK {
-				merged[triggerLabelKeyTrigger] = tr.ID
-				merged[triggerLabelKeyTriggerEvent] = ev.ID
-				merged[triggerLabelKeyTriggerSource] = ev.SourceKind
+				merged[firepayload.TriggerLabelKeyTrigger] = tr.ID
+				merged[firepayload.TriggerLabelKeyTriggerEvent] = ev.ID
+				merged[firepayload.TriggerLabelKeyTriggerSource] = ev.SourceKind
 				if err := labels.Validate(merged); err != nil {
 					resp.Errors = append(resp.Errors, TriggerRenderError{
 						Slot:    triggertemplate.SlotLabel,

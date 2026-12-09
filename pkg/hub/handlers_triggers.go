@@ -933,17 +933,17 @@ type triggerAuditCause struct {
 	DecisionRef string
 }
 
-// triggerTxHooks lets rule-proposal approval reuse the exact trigger authoring
+// TriggerTxHooks lets rule-proposal approval reuse the exact trigger authoring
 // cores (create/update/pause/resume/delete) while wrapping proposal-specific
 // in-tx checks (approver permission re-check, pending/expiry/digest, base
 // revision + target projection digest), atomic single-use CAS transition, and
 // proposal audit inside the same database transaction.
-type triggerTxHooks struct {
-	beforeTx    func(ctx context.Context)
-	beforeWrite func(tx store.Store) error
-	afterWrite  func(tx store.Store, triggerID string) error
-	handleTxErr func(w http.ResponseWriter, err error) bool
-	auditCause  *triggerAuditCause
+type TriggerTxHooks struct {
+	BeforeTx    func(ctx context.Context)
+	BeforeWrite func(tx store.Store) error
+	AfterWrite  func(tx store.Store, triggerID string) error
+	HandleTxErr func(w http.ResponseWriter, err error) bool
+	AuditCause  *triggerAuditCause
 }
 
 func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID string) {
@@ -987,7 +987,7 @@ func (s *Server) createTriggerCore(
 	projectID string,
 	req *CreateTriggerRequest,
 	rawBody []byte,
-	hooks *triggerTxHooks,
+	hooks *TriggerTxHooks,
 ) (*store.Trigger, bool) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
@@ -1047,9 +1047,9 @@ func (s *Server) createTriggerCore(
 
 	defaultTypes := sourceKind == store.TriggerSourceKindWebhook
 	explicitMatchDialect := req.Match != nil && req.Match.Rules == nil && strings.TrimSpace(req.Match.Dialect) != ""
-	matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, req.Match, triggerMatchValidationOpts{
-		defaultTypes:          defaultTypes,
-		explicitScalarDialect: explicitMatchDialect,
+	matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, req.Match, TriggerMatchValidationOpts{
+		DefaultTypes:          defaultTypes,
+		ExplicitScalarDialect: explicitMatchDialect,
 	})
 	if !ok {
 		return nil, false
@@ -1145,14 +1145,14 @@ func (s *Server) createTriggerCore(
 		AuthorityCeiling:        ceiling,
 	}
 
-	if hooks != nil && hooks.beforeTx != nil {
-		hooks.beforeTx(ctx)
+	if hooks != nil && hooks.BeforeTx != nil {
+		hooks.BeforeTx(ctx)
 	}
 
 	fp := fixturePrincipalFromContext(ctx)
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
-		if hooks != nil && hooks.beforeWrite != nil {
-			if bErr := hooks.beforeWrite(tx); bErr != nil {
+		if hooks != nil && hooks.BeforeWrite != nil {
+			if bErr := hooks.BeforeWrite(tx); bErr != nil {
 				return bErr
 			}
 		}
@@ -1194,15 +1194,15 @@ func (s *Server) createTriggerCore(
 		if cErr := tx.CreateTrigger(ctx, &tr); cErr != nil {
 			return cErr
 		}
-		if hooks != nil && hooks.afterWrite != nil {
-			if aErr := hooks.afterWrite(tx, tr.ID); aErr != nil {
+		if hooks != nil && hooks.AfterWrite != nil {
+			if aErr := hooks.AfterWrite(tx, tr.ID); aErr != nil {
 				return aErr
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+		if hooks != nil && hooks.HandleTxErr != nil && hooks.HandleTxErr(w, err) {
 			return nil, false
 		}
 		if writeFixtureRootError(w, err) {
@@ -1463,7 +1463,7 @@ func (s *Server) updateTriggerCore(
 	tr *store.Trigger,
 	req *UpdateTriggerRequest,
 	expectedRevision int64,
-	hooks *triggerTxHooks,
+	hooks *TriggerTxHooks,
 ) (*store.Trigger, bool) {
 	ctx := r.Context()
 	// Defense-in-depth structural gate: every UpdateTrigger sink passes through
@@ -1606,10 +1606,10 @@ func (s *Server) updateTriggerCore(
 			}
 			merged.Rules = triggerRulesToSpecs(existingRules)
 		}
-		matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &merged, triggerMatchValidationOpts{
-			explicitScalarDialect:    explicitMatchDialect,
-			allowStoredAdmissionSkip: true,
-			storedRules:              existingRules,
+		matchTypes, matchRules, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &merged, TriggerMatchValidationOpts{
+			ExplicitScalarDialect:    explicitMatchDialect,
+			AllowStoredAdmissionSkip: true,
+			StoredRules:              existingRules,
 		})
 		if !ok {
 			return nil, false
@@ -1800,9 +1800,9 @@ func (s *Server) updateTriggerCore(
 			if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 				Types: tr.MatchTypes,
 				Rules: triggerRulesToSpecs(existingRules),
-			}, triggerMatchValidationOpts{
-				allowStoredAdmissionSkip: true,
-				storedRules:              existingRules,
+			}, TriggerMatchValidationOpts{
+				AllowStoredAdmissionSkip: true,
+				StoredRules:              existingRules,
 			}); !ok {
 				return nil, false
 			}
@@ -1943,8 +1943,8 @@ func (s *Server) updateTriggerCore(
 		newAttr = &attr
 	}
 
-	if hooks != nil && hooks.beforeTx != nil {
-		hooks.beforeTx(ctx)
+	if hooks != nil && hooks.BeforeTx != nil {
+		hooks.BeforeTx(ctx)
 	}
 
 	err := s.store.WithTx(ctx, func(tx store.Store) error {
@@ -1953,8 +1953,8 @@ func (s *Server) updateTriggerCore(
 				return lErr
 			}
 		}
-		if hooks != nil && hooks.beforeWrite != nil {
-			if bErr := hooks.beforeWrite(tx); bErr != nil {
+		if hooks != nil && hooks.BeforeWrite != nil {
+			if bErr := hooks.BeforeWrite(tx); bErr != nil {
 				return bErr
 			}
 		}
@@ -1988,15 +1988,15 @@ func (s *Server) updateTriggerCore(
 		if uErr := tx.UpdateTrigger(ctx, tr, fields, expectedRevision, newAttr); uErr != nil {
 			return uErr
 		}
-		if hooks != nil && hooks.afterWrite != nil {
-			if aErr := hooks.afterWrite(tx, tr.ID); aErr != nil {
+		if hooks != nil && hooks.AfterWrite != nil {
+			if aErr := hooks.AfterWrite(tx, tr.ID); aErr != nil {
 				return aErr
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+		if hooks != nil && hooks.HandleTxErr != nil && hooks.HandleTxErr(w, err) {
 			return nil, false
 		}
 		switch {
@@ -2080,7 +2080,7 @@ func (s *Server) pauseTriggerCore(
 	projectID string,
 	tr *store.Trigger,
 	expectedRevision int64,
-	hooks *triggerTxHooks,
+	hooks *TriggerTxHooks,
 ) (*store.Trigger, bool) {
 	ctx := r.Context()
 	// Defense-in-depth structural gate: every UpdateTriggerStatus sink passes
@@ -2104,19 +2104,19 @@ func (s *Server) pauseTriggerCore(
 		"trigger_id": triggerID,
 		"name":       tr.Name,
 	}
-	if hooks != nil && hooks.auditCause != nil {
-		if hooks.auditCause.ProposalID != "" {
-			afterSummary["proposal_id"] = hooks.auditCause.ProposalID
+	if hooks != nil && hooks.AuditCause != nil {
+		if hooks.AuditCause.ProposalID != "" {
+			afterSummary["proposal_id"] = hooks.AuditCause.ProposalID
 		}
-		if hooks.auditCause.DecisionRef != "" {
-			afterSummary["decision_ref"] = hooks.auditCause.DecisionRef
+		if hooks.AuditCause.DecisionRef != "" {
+			afterSummary["decision_ref"] = hooks.AuditCause.DecisionRef
 		}
 	}
 	afterBytes, _ := json.Marshal(afterSummary)
 	audit.AfterSummary = string(afterBytes)
 
-	if hooks != nil && hooks.beforeTx != nil {
-		hooks.beforeTx(ctx)
+	if hooks != nil && hooks.BeforeTx != nil {
+		hooks.BeforeTx(ctx)
 	}
 
 	var newRevision int64
@@ -2125,8 +2125,8 @@ func (s *Server) pauseTriggerCore(
 			if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
 				return lErr
 			}
-			if hooks.beforeWrite != nil {
-				if bErr := hooks.beforeWrite(tx); bErr != nil {
+			if hooks.BeforeWrite != nil {
+				if bErr := hooks.BeforeWrite(tx); bErr != nil {
 					return bErr
 				}
 			}
@@ -2139,14 +2139,14 @@ func (s *Server) pauseTriggerCore(
 		if aErr := tx.CreateMutationAudit(ctx, audit); aErr != nil {
 			return aErr
 		}
-		if hooks != nil && hooks.afterWrite != nil {
-			if aErr := hooks.afterWrite(tx, triggerID); aErr != nil {
+		if hooks != nil && hooks.AfterWrite != nil {
+			if aErr := hooks.AfterWrite(tx, triggerID); aErr != nil {
 				return aErr
 			}
 		}
 		return nil
 	}); err != nil {
-		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+		if hooks != nil && hooks.HandleTxErr != nil && hooks.HandleTxErr(w, err) {
 			return nil, false
 		}
 		if errors.Is(err, store.ErrRevisionConflict) {
@@ -2209,7 +2209,7 @@ func (s *Server) resumeTriggerCore(
 	projectID string,
 	tr *store.Trigger,
 	expectedRevision int64,
-	hooks *triggerTxHooks,
+	hooks *TriggerTxHooks,
 ) (*store.Trigger, bool) {
 	ctx := r.Context()
 	// Defense-in-depth structural gate: every resume UpdateTrigger sink passes
@@ -2259,7 +2259,7 @@ func (s *Server) resumeTriggerCore(
 	if _, _, ok := s.writeAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 		Types: tr.MatchTypes,
 		Rules: triggerRulesToSpecs(existingRules),
-	}, triggerMatchValidationOpts{}); !ok {
+	}, TriggerMatchValidationOpts{}); !ok {
 		return nil, false
 	}
 	if _, _, _, _, ok := s.writeAndValidateTriggerSubject(w, ctx, &TriggerSubjectSpec{
@@ -2313,8 +2313,8 @@ func (s *Server) resumeTriggerCore(
 		return nil, false
 	}
 
-	if hooks != nil && hooks.beforeTx != nil {
-		hooks.beforeTx(ctx)
+	if hooks != nil && hooks.BeforeTx != nil {
+		hooks.BeforeTx(ctx)
 	}
 
 	fields := resumeFields
@@ -2322,8 +2322,8 @@ func (s *Server) resumeTriggerCore(
 		if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
 			return lErr
 		}
-		if hooks != nil && hooks.beforeWrite != nil {
-			if bErr := hooks.beforeWrite(tx); bErr != nil {
+		if hooks != nil && hooks.BeforeWrite != nil {
+			if bErr := hooks.BeforeWrite(tx); bErr != nil {
 				return bErr
 			}
 		}
@@ -2352,15 +2352,15 @@ func (s *Server) resumeTriggerCore(
 		if uErr := tx.UpdateTrigger(ctx, tr, fields, expectedRevision, &newAttr); uErr != nil {
 			return uErr
 		}
-		if hooks != nil && hooks.afterWrite != nil {
-			if aErr := hooks.afterWrite(tx, tr.ID); aErr != nil {
+		if hooks != nil && hooks.AfterWrite != nil {
+			if aErr := hooks.AfterWrite(tx, tr.ID); aErr != nil {
 				return aErr
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+		if hooks != nil && hooks.HandleTxErr != nil && hooks.HandleTxErr(w, err) {
 			return nil, false
 		}
 		switch {
@@ -2427,7 +2427,7 @@ func (s *Server) deleteTriggerCore(
 	projectID string,
 	tr *store.Trigger,
 	expectedRevision int64,
-	hooks *triggerTxHooks,
+	hooks *TriggerTxHooks,
 ) bool {
 	ctx := r.Context()
 	// Defense-in-depth structural gate: every DeleteTrigger sink passes through
@@ -2449,19 +2449,19 @@ func (s *Server) deleteTriggerCore(
 		"project_id": projectID,
 		"name":       tr.Name,
 	}
-	if hooks != nil && hooks.auditCause != nil {
-		if hooks.auditCause.ProposalID != "" {
-			beforeSummary["proposal_id"] = hooks.auditCause.ProposalID
+	if hooks != nil && hooks.AuditCause != nil {
+		if hooks.AuditCause.ProposalID != "" {
+			beforeSummary["proposal_id"] = hooks.AuditCause.ProposalID
 		}
-		if hooks.auditCause.DecisionRef != "" {
-			beforeSummary["decision_ref"] = hooks.auditCause.DecisionRef
+		if hooks.AuditCause.DecisionRef != "" {
+			beforeSummary["decision_ref"] = hooks.AuditCause.DecisionRef
 		}
 	}
 	beforeBytes, _ := json.Marshal(beforeSummary)
 	audit.BeforeSummary = string(beforeBytes)
 
-	if hooks != nil && hooks.beforeTx != nil {
-		hooks.beforeTx(ctx)
+	if hooks != nil && hooks.BeforeTx != nil {
+		hooks.BeforeTx(ctx)
 	}
 
 	if err := s.store.WithTx(ctx, func(tx store.Store) error {
@@ -2469,8 +2469,8 @@ func (s *Server) deleteTriggerCore(
 			if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
 				return lErr
 			}
-			if hooks.beforeWrite != nil {
-				if bErr := hooks.beforeWrite(tx); bErr != nil {
+			if hooks.BeforeWrite != nil {
+				if bErr := hooks.BeforeWrite(tx); bErr != nil {
 					return bErr
 				}
 			}
@@ -2481,14 +2481,14 @@ func (s *Server) deleteTriggerCore(
 		if aErr := tx.CreateMutationAudit(ctx, audit); aErr != nil {
 			return aErr
 		}
-		if hooks != nil && hooks.afterWrite != nil {
-			if aErr := hooks.afterWrite(tx, triggerID); aErr != nil {
+		if hooks != nil && hooks.AfterWrite != nil {
+			if aErr := hooks.AfterWrite(tx, triggerID); aErr != nil {
 				return aErr
 			}
 		}
 		return nil
 	}); err != nil {
-		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+		if hooks != nil && hooks.HandleTxErr != nil && hooks.HandleTxErr(w, err) {
 			return false
 		}
 		if errors.Is(err, store.ErrRevisionConflict) {

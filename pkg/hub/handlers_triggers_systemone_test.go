@@ -669,7 +669,7 @@ func TestTriggerAuthoring_9916AndT2D1D2Composition(t *testing.T) {
 			{Dialect: "system_one", Expr: soExpr1},
 			{Dialect: "cel", Expr: celB},
 		},
-	}, triggerMatchValidationOpts{allowStoredAdmissionSkip: true, storedRules: stored})
+	}, TriggerMatchValidationOpts{AllowStoredAdmissionSkip: true, StoredRules: stored})
 	assert.False(t, okPrefix)
 	require.Equal(t, http.StatusBadRequest, recPrefix.Code)
 	ebPrefix := decodeTriggerRuleError(t, recPrefix)
@@ -686,7 +686,7 @@ func TestTriggerAuthoring_9916AndT2D1D2Composition(t *testing.T) {
 			{Dialect: "system_one", Expr: soExpr2},
 			{Dialect: "cel", Expr: celB},
 		},
-	}, triggerMatchValidationOpts{allowStoredAdmissionSkip: true, storedRules: stored})
+	}, TriggerMatchValidationOpts{AllowStoredAdmissionSkip: true, StoredRules: stored})
 	assert.False(t, okEditS1)
 	require.Equal(t, http.StatusBadRequest, recEditS1.Code)
 	ebEditS1 := decodeTriggerRuleError(t, recEditS1)

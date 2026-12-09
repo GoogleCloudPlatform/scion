@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -49,19 +50,19 @@ const (
 	DispatchAgentNameConflictSkip = "skip"
 
 	// DispatchAgentGitHubTokenUserPreferred keeps today's user-preferred token precedence.
-	DispatchAgentGitHubTokenUserPreferred = "user_preferred"
+	DispatchAgentGitHubTokenUserPreferred = firepayload.DispatchAgentGitHubTokenUserPreferred
 	// DispatchAgentGitHubTokenInstallation drops user PATs in favor of the GitHub App installation token (P1c-3).
-	DispatchAgentGitHubTokenInstallation = "installation"
+	DispatchAgentGitHubTokenInstallation = firepayload.DispatchAgentGitHubTokenInstallation
 
 	// AgentRoleSource values recorded on dispatch_agent trigger payloads (ptone/scion#9837).
-	AgentRoleSourceExplicit            = "explicit"
-	AgentRoleSourceInstallationDefault = "installation_default"
-	AgentRoleSourceLadder              = "ladder"
+	AgentRoleSourceExplicit            = firepayload.AgentRoleSourceExplicit
+	AgentRoleSourceInstallationDefault = firepayload.AgentRoleSourceInstallationDefault
+	AgentRoleSourceLadder              = firepayload.AgentRoleSourceLadder
 
 	// Hub-applied trigger provenance labels (§5.4). Reserved at authoring; hub wins at fire.
-	triggerLabelKeyTrigger       = "trigger"
-	triggerLabelKeyTriggerEvent  = "trigger_event"
-	triggerLabelKeyTriggerSource = "trigger_source"
+	triggerLabelKeyTrigger       = firepayload.TriggerLabelKeyTrigger
+	triggerLabelKeyTriggerEvent  = firepayload.TriggerLabelKeyTriggerEvent
+	triggerLabelKeyTriggerSource = firepayload.TriggerLabelKeyTriggerSource
 
 	hubAppliedTriggerLabelCount = 3
 	maxNameCollisionRetries     = 3
