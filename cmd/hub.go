@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,6 +42,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/spf13/cobra"
@@ -2635,10 +2637,23 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("hub at %s is not responding: %w", config.RedactURL(endpoint), err)
 	}
 
-	// Ensure project_id exists
+	// Ensure project_id exists and, for project .scion directories, validate
+	// any existing .scion/project-id strictly before proceeding.
 	projectID := settings.ProjectID
+	if projectUsesProjectIDFile(resolvedPath, isGlobal) {
+		markerID, err := config.ReadProjectIDStrict(resolvedPath)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("failed to read project-id: %w", err)
+		}
+		if markerID != "" {
+			projectID = markerID
+		}
+	}
 	if projectID == "" {
 		projectID = config.GenerateProjectID()
+		if err := syncProjectIDFile(resolvedPath, isGlobal, projectID); err != nil {
+			return err
+		}
 		if err := config.UpdateSetting(resolvedPath, projectkeys.ConfigProjectIDKey, projectID, isGlobal); err != nil {
 			return fmt.Errorf("failed to save project_id: %w", err)
 		}
@@ -2649,13 +2664,21 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 	// determine whether hub.projectId was explicitly set for THIS project, rather
 	// than inherited from global settings via the koanf merge chain.
 	loadOwn := config.LoadProjectSettingsFromDir
+	ownSettingsDir := resolvedPath
 	if isGlobal {
 		loadOwn = config.LoadSettingsFromDir
+	} else {
+		ownSettingsDir = config.GetProjectConfigDir(resolvedPath)
 	}
-	localSettings, _ := loadOwn(resolvedPath)
+	localSettings, _ := loadOwn(ownSettingsDir)
 	localHubProjectID := ""
 	if localSettings != nil {
 		localHubProjectID = localSettings.GetHubProjectID()
+	}
+	if localHubProjectID == "" && ownSettingsDir != resolvedPath {
+		if inRepoSettings, _ := loadOwn(resolvedPath); inRepoSettings != nil {
+			localHubProjectID = inRepoSettings.GetHubProjectID()
+		}
 	}
 	hubLookupID := localHubProjectID
 	if hubLookupID == "" {
@@ -2697,10 +2720,15 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 			}
 
 			// Regenerate the local project ID from the marker file or directory
-			if markerID, err := config.ReadProjectID(resolvedPath); err == nil && markerID != "" {
+			if markerID, err := config.ReadProjectIDStrict(resolvedPath); err == nil && markerID != "" {
 				projectID = markerID
+			} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("failed to read project-id: %w", err)
 			} else {
 				projectID = config.GenerateProjectID()
+				if err := syncProjectIDFile(resolvedPath, isGlobal, projectID); err != nil {
+					return err
+				}
 			}
 			if err := config.UpdateSetting(resolvedPath, projectkeys.ConfigProjectIDKey, projectID, isGlobal); err != nil {
 				return fmt.Errorf("failed to save project_id: %w", err)
@@ -2750,11 +2778,6 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 				if _, err := registerProjectOnHub(ctx, client, endpoint, selectedID, projectName, resolvedPath, isGlobal); err != nil {
 					util.Debugf("Failed to register during link (non-fatal): %v", err)
 				}
-				// Store the hub project ID separately — don't overwrite the
-				// local project_id (which drives config-dir paths).
-				if err := config.UpdateSetting(resolvedPath, projectkeys.ConfigHubProjectIDKey, selectedID, isGlobal); err != nil {
-					return fmt.Errorf("failed to save hub project ID: %w", err)
-				}
 				hubLookupID = selectedID
 				fmt.Fprintf(os.Stderr, "Linked to existing project (ID: %s)\n", selectedID)
 			case hubsync.ProjectChoiceRegisterNew:
@@ -2763,12 +2786,6 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 				if err != nil {
 					return err
 				}
-				// Store the hub project ID if it differs from the local one
-				if hubProjectID != "" && hubProjectID != projectID {
-					if err := config.UpdateSetting(resolvedPath, projectkeys.ConfigHubProjectIDKey, hubProjectID, isGlobal); err != nil {
-						return fmt.Errorf("failed to save hub project ID: %w", err)
-					}
-				}
 				hubLookupID = hubProjectID
 			}
 		} else {
@@ -2776,12 +2793,6 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 			hubProjectID, err := registerProjectOnHub(ctx, client, endpoint, projectID, projectName, resolvedPath, isGlobal)
 			if err != nil {
 				return err
-			}
-			// Store the hub project ID if it differs from the local one
-			if hubProjectID != "" && hubProjectID != projectID {
-				if err := config.UpdateSetting(resolvedPath, projectkeys.ConfigHubProjectIDKey, hubProjectID, isGlobal); err != nil {
-					return fmt.Errorf("failed to save hub project ID: %w", err)
-				}
 			}
 			hubLookupID = hubProjectID
 		}
@@ -2804,6 +2815,28 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 			util.Debugf("Failed to add broker as provider during link: %v", err)
 		} else {
 			util.Debugf("Registered local broker %s as provider for project %s", localBrokerName, effectiveHubProjectID)
+		}
+	}
+
+	// Keep .scion/project-id and settings hub.project_id in sync so commands
+	// reading either location never disagree. Sync .scion/project-id before
+	// updating settings so GetProjectConfigDir resolves to the matching
+	// external config directory, migrating any existing external project
+	// directory when the project ID changes so custom settings and agent homes
+	// are not orphaned.
+	var oldExtConfigDir string
+	if projectUsesProjectIDFile(resolvedPath, isGlobal) {
+		if extDir, err := config.GetGitProjectExternalConfigDir(resolvedPath); err == nil {
+			oldExtConfigDir = extDir
+		}
+	}
+	if err := syncProjectIDFile(resolvedPath, isGlobal, effectiveHubProjectID); err != nil {
+		return err
+	}
+	if projectUsesProjectIDFile(resolvedPath, isGlobal) {
+		projectID = effectiveHubProjectID
+		if newExtConfigDir, err := config.GetGitProjectExternalConfigDir(resolvedPath); err == nil {
+			migrateExternalProjectDir(oldExtConfigDir, newExtConfigDir)
 		}
 	}
 
@@ -2847,6 +2880,84 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 	listBrokersForProject(ctx, client, endpoint, effectiveHubProjectID)
 
 	return nil
+}
+
+// projectUsesProjectIDFile reports whether resolvedPath is a local project
+// .scion directory that stores its identity in <resolvedPath>/project-id.
+// Global (~/.scion), non-.scion workspace roots (broker-workspace records),
+// and external config directories under ~/.scion/project-configs/ do not.
+func projectUsesProjectIDFile(resolvedPath string, isGlobal bool) bool {
+	if isGlobal || resolvedPath == "" {
+		return false
+	}
+	clean := filepath.Clean(resolvedPath)
+	if filepath.Base(clean) != config.DotScion {
+		return false
+	}
+	if globalDir, err := config.GetGlobalDir(); err == nil && globalDir != "" {
+		configsDir := filepath.Join(globalDir, config.ProjectConfigsDir)
+		if within, err := pathcanon.Within(configsDir, clean); err == nil && within {
+			return false
+		}
+	}
+	return true
+}
+
+// syncProjectIDFile ensures <resolvedPath>/project-id is a regular file
+// containing projectID when resolvedPath uses a project-id file. Existing
+// symlinked, non-regular, or unreadable markers fail closed.
+func syncProjectIDFile(resolvedPath string, isGlobal bool, projectID string) error {
+	if !projectUsesProjectIDFile(resolvedPath, isGlobal) {
+		return nil
+	}
+	existing, err := config.ReadProjectIDStrict(resolvedPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to read project-id: %w", err)
+	}
+	if existing == projectID {
+		return nil
+	}
+	if err := config.WriteProjectIDStrict(resolvedPath, projectID); err != nil {
+		return fmt.Errorf("failed to write project-id: %w", err)
+	}
+	return nil
+}
+
+// migrateExternalProjectDir renames an external project directory under
+// ~/.scion/project-configs/<slug>__<short-uuid> when a project's ID changes
+// during hub link/re-link, preserving existing settings, templates, and agent
+// homes. It is a no-op unless both paths are distinct external project config
+// directories directly under ~/.scion/project-configs/, the old directory is
+// a real directory, and the new path does not yet exist.
+func migrateExternalProjectDir(oldExtConfigDir, newExtConfigDir string) {
+	if oldExtConfigDir == "" || newExtConfigDir == "" || oldExtConfigDir == newExtConfigDir {
+		return
+	}
+	globalDir, err := config.GetGlobalDir()
+	if err != nil || globalDir == "" {
+		return
+	}
+	configsDir := filepath.Clean(filepath.Join(globalDir, config.ProjectConfigsDir))
+	oldProjectDir := filepath.Clean(filepath.Dir(oldExtConfigDir))
+	newProjectDir := filepath.Clean(filepath.Dir(newExtConfigDir))
+	if oldProjectDir == newProjectDir {
+		return
+	}
+	if filepath.Dir(oldProjectDir) != configsDir || filepath.Dir(newProjectDir) != configsDir {
+		return
+	}
+	oldInfo, err := os.Lstat(oldProjectDir)
+	if err != nil || !oldInfo.IsDir() {
+		return
+	}
+	if _, err := os.Lstat(newProjectDir); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err := os.Rename(oldProjectDir, newProjectDir); err != nil {
+		util.Debugf("Failed to migrate external project directory from %s to %s: %v", oldProjectDir, newProjectDir, err)
+		return
+	}
+	util.Debugf("Migrated external project directory from %s to %s", oldProjectDir, newProjectDir)
 }
 
 // templateSyncHubContext builds the hub context that template sync uses
