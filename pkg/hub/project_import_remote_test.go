@@ -706,20 +706,150 @@ func TestProjectBundle_RemoteImportSecurity_DisallowedHostsAndValidation(t *test
 }
 
 func TestSanitizeBundleSourceProvenance(t *testing.T) {
-	assert.Equal(t, "upload", sanitizeBundleSourceProvenance("", ""))
-	assert.Equal(t,
-		"https://github.com/acme/bundles/tree/main/web-team@1111111111111111111111111111111111111111",
-		sanitizeBundleSourceProvenance(
-			"https://user:secret@github.com/acme/bundles/tree/main/web-team?token=abc#frag",
-			"1111111111111111111111111111111111111111",
-		),
-	)
-	assert.Equal(t,
-		"https://github.com/acme/bundles/archive/v1.0.tar.gz",
-		sanitizeBundleSourceProvenance("https://github.com/acme/bundles/archive/v1.0.tar.gz?sig=xyz", ""),
-	)
-	assert.NotContains(t,
-		sanitizeBundleSourceProvenance("https://github.com/acme/bundles\x1b[31m", "abc\x1bdef"),
-		"\x1b",
-	)
+	const sha = "1111111111111111111111111111111111111111"
+	cases := []struct {
+		name      string
+		rawURL    string
+		commit    string
+		want      string
+		forbidden []string
+	}{
+		{
+			name:   "empty_input",
+			rawURL: "",
+			want:   "upload",
+		},
+		{
+			name:   "whitespace_only_input",
+			rawURL: "   \t\n ",
+			want:   "upload",
+		},
+		{
+			name:   "legitimate_url_with_commit",
+			rawURL: "https://github.com/acme/bundles/tree/main/web-team",
+			commit: sha,
+			want:   "https://github.com/acme/bundles/tree/main/web-team@" + sha,
+		},
+		{
+			name:      "userinfo_query_and_fragment_stripped",
+			rawURL:    "https://user:FAKE_PASS_99@github.com/acme/bundles/tree/main/web-team?token=FAKE_TOK_99#frag_tok",
+			commit:    sha,
+			want:      "https://github.com/acme/bundles/tree/main/web-team@" + sha,
+			forbidden: []string{"user", "FAKE_PASS_99", "FAKE_TOK_99", "frag_tok"},
+		},
+		{
+			name:      "bare_token_userinfo_stripped",
+			rawURL:    "https://ghp_FAKE_TOKEN_99@github.com/acme/bundles/archive/v1.0.tar.gz?sig=FAKE_SIG_99",
+			want:      "https://github.com/acme/bundles/archive/v1.0.tar.gz",
+			forbidden: []string{"ghp_FAKE_TOKEN_99", "FAKE_SIG_99"},
+		},
+		{
+			name:   "bare_trailing_question_stripped",
+			rawURL: "https://github.com/acme/bundles/archive/v1.0.tar.gz?",
+			want:   "https://github.com/acme/bundles/archive/v1.0.tar.gz",
+		},
+		{
+			name:      "ipv6_host_and_port_with_userinfo_and_query",
+			rawURL:    "https://alice:FAKE_PASS_99@[2001:db8::1]:8443/acme/bundles?token=FAKE_TOK_99#frag",
+			commit:    sha,
+			want:      "https://[2001:db8::1]:8443/acme/bundles@" + sha,
+			forbidden: []string{"alice", "FAKE_PASS_99", "FAKE_TOK_99", "frag"},
+		},
+		{
+			name:   "ipv6_host_and_port_legitimate",
+			rawURL: "https://[2001:db8::1]:8443/acme/bundles",
+			want:   "https://[2001:db8::1]:8443/acme/bundles",
+		},
+		{
+			name:      "userinfo_with_question_delimiter",
+			rawURL:    "https://alice:FAKE?PASS_99@github.com/org/repo",
+			want:      "<redacted>",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "userinfo_with_hash_delimiter",
+			rawURL:    "https://alice:FAKE#PASS_99@github.com/org/repo",
+			want:      "<redacted>",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "userinfo_with_slash_delimiter",
+			rawURL:    "https://alice:FAKE/PASS_99@github.com/org/repo",
+			want:      "<redacted>",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "userinfo_with_at_and_slash_delimiter",
+			rawURL:    "https://alice:FAKE@ss/PASS_99@github.com/org/repo",
+			want:      "<redacted>",
+			forbidden: []string{"alice", "FAKE", "PASS_99"},
+		},
+		{
+			name:      "path_segment_before_at",
+			rawURL:    "https://user:8443/FAKE_SECRET_99@github.com/org/repo",
+			want:      "<redacted>",
+			forbidden: []string{"FAKE_SECRET_99"},
+		},
+		{
+			name:      "malformed_port_with_query_token",
+			rawURL:    "https://github.com:badport/org/repo?access_token=FAKE_TOKEN_99",
+			want:      "<redacted>",
+			forbidden: []string{"FAKE_TOKEN_99"},
+		},
+		{
+			name:      "leading_colon_input",
+			rawURL:    ":https://alice:FAKE_PASS_99@github.com/org/repo?token=FAKE_TOK",
+			want:      "<redacted>",
+			forbidden: []string{"alice", "FAKE_PASS_99", "FAKE_TOK"},
+		},
+		{
+			name:      "leading_colon_rclone_input",
+			rawURL:    ":s3,secret_access_key=FAKE_KEY_99:bucket/path",
+			commit:    sha,
+			want:      "<redacted>@" + sha,
+			forbidden: []string{"FAKE_KEY_99"},
+		},
+		{
+			name:      "schemeless_input",
+			rawURL:    "github.com/org/repo?token=FAKE_TOK_99",
+			want:      "<redacted>",
+			forbidden: []string{"FAKE_TOK_99"},
+		},
+		{
+			name:      "unparseable_input",
+			rawURL:    "://invalid url?token=FAKE_TOK_99",
+			want:      "<redacted>",
+			forbidden: []string{"FAKE_TOK_99"},
+		},
+		{
+			name:      "control_chars_in_url_and_commit",
+			rawURL:    "https://github.com/acme/bundles\x1b[31m",
+			commit:    "abc\x1bdef",
+			want:      `<redacted>@abc\x1bdef`,
+			forbidden: []string{"\x1b"},
+		},
+		{
+			name:      "control_chars_in_commit_with_valid_url",
+			rawURL:    "https://github.com/acme/bundles",
+			commit:    "abc\x1bdef",
+			want:      `https://github.com/acme/bundles@abc\x1bdef`,
+			forbidden: []string{"\x1b"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sanitizeBundleSourceProvenance(tc.rawURL, tc.commit)
+			assert.Equal(t, tc.want, got)
+			for _, f := range tc.forbidden {
+				assert.NotContains(t, got, f)
+			}
+		})
+	}
+
+	t.Run("truncates_long_url_to_512_bytes_before_commit", func(t *testing.T) {
+		longURL := "https://github.com/acme/" + strings.Repeat("a", 600)
+		got := sanitizeBundleSourceProvenance(longURL, "deadbeef")
+		assert.Equal(t, longURL[:512]+"@deadbeef", got)
+	})
 }

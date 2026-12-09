@@ -24,7 +24,6 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 
@@ -36,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 const (
@@ -618,24 +618,22 @@ func escapeBundleControlChars(s string) string {
 	return b.String()
 }
 
+const redactedBundleSource = "<redacted>"
+
 // sanitizeBundleSourceProvenance returns a credential-free, query-free,
 // control-character-free provenance string for AnnotationBundleSource and
 // audit logs (e.g. "https://github.com/owner/repo/tree/main/bundle@<sha>").
+// Inputs that cannot be parsed cleanly through urlredact.HostAndPath fail
+// closed to redactedBundleSource.
 func sanitizeBundleSourceProvenance(rawURL, sourceCommit string) string {
 	clean := strings.TrimSpace(rawURL)
 	if clean == "" {
 		return "upload"
 	}
-	if !strings.HasPrefix(clean, ":") {
-		stripped := util.StripGitURLCredentials(clean)
-		if u, err := url.Parse(stripped); err == nil && u.Scheme != "" {
-			u.User = nil
-			u.RawQuery = ""
-			u.Fragment = ""
-			clean = u.String()
-		} else {
-			clean = stripped
-		}
+	if u, ok := urlredact.HostAndPath(clean); ok && u.Scheme != "" && u.Host != "" {
+		clean = u.String()
+	} else {
+		clean = redactedBundleSource
 	}
 	clean = escapeBundleControlChars(clean)
 	const maxURLLen = 512
