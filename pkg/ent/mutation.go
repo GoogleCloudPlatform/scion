@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentidentitykey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecyclecursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecycleoutbox"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreadinessstreak"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentrecovery"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreincarnation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentserviceaccountassignment"
@@ -182,6 +183,7 @@ const (
 	TypeAgentIdentityKey              = "AgentIdentityKey"
 	TypeAgentLifecycleCursor          = "AgentLifecycleCursor"
 	TypeAgentLifecycleOutbox          = "AgentLifecycleOutbox"
+	TypeAgentReadinessStreak          = "AgentReadinessStreak"
 	TypeAgentRecovery                 = "AgentRecovery"
 	TypeAgentReincarnation            = "AgentReincarnation"
 	TypeAgentServiceAccountAssignment = "AgentServiceAccountAssignment"
@@ -22398,6 +22400,704 @@ func (m *AgentLifecycleOutboxMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *AgentLifecycleOutboxMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown AgentLifecycleOutbox edge %s", name)
+}
+
+// AgentReadinessStreakMutation represents an operation that mutates the AgentReadinessStreak nodes in the graph.
+type AgentReadinessStreakMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *string
+	run_id           *string
+	consecutive      *int
+	addconsecutive   *int
+	first_failure_at *time.Time
+	last_failure_at  *time.Time
+	last_reason      *string
+	last_detail      *string
+	clearedFields    map[string]struct{}
+	done             bool
+	oldValue         func(context.Context) (*AgentReadinessStreak, error)
+	predicates       []predicate.AgentReadinessStreak
+}
+
+var _ ent.Mutation = (*AgentReadinessStreakMutation)(nil)
+
+// agentreadinessstreakOption allows management of the mutation configuration using functional options.
+type agentreadinessstreakOption func(*AgentReadinessStreakMutation)
+
+// newAgentReadinessStreakMutation creates new mutation for the AgentReadinessStreak entity.
+func newAgentReadinessStreakMutation(c config, op Op, opts ...agentreadinessstreakOption) *AgentReadinessStreakMutation {
+	m := &AgentReadinessStreakMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeAgentReadinessStreak,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withAgentReadinessStreakID sets the ID field of the mutation.
+func withAgentReadinessStreakID(id string) agentreadinessstreakOption {
+	return func(m *AgentReadinessStreakMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *AgentReadinessStreak
+		)
+		m.oldValue = func(ctx context.Context) (*AgentReadinessStreak, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().AgentReadinessStreak.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withAgentReadinessStreak sets the old AgentReadinessStreak of the mutation.
+func withAgentReadinessStreak(node *AgentReadinessStreak) agentreadinessstreakOption {
+	return func(m *AgentReadinessStreakMutation) {
+		m.oldValue = func(context.Context) (*AgentReadinessStreak, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m AgentReadinessStreakMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m AgentReadinessStreakMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of AgentReadinessStreak entities.
+func (m *AgentReadinessStreakMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *AgentReadinessStreakMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *AgentReadinessStreakMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().AgentReadinessStreak.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetRunID sets the "run_id" field.
+func (m *AgentReadinessStreakMutation) SetRunID(s string) {
+	m.run_id = &s
+}
+
+// RunID returns the value of the "run_id" field in the mutation.
+func (m *AgentReadinessStreakMutation) RunID() (r string, exists bool) {
+	v := m.run_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRunID returns the old "run_id" field's value of the AgentReadinessStreak entity.
+// If the AgentReadinessStreak object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentReadinessStreakMutation) OldRunID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRunID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRunID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRunID: %w", err)
+	}
+	return oldValue.RunID, nil
+}
+
+// ClearRunID clears the value of the "run_id" field.
+func (m *AgentReadinessStreakMutation) ClearRunID() {
+	m.run_id = nil
+	m.clearedFields[agentreadinessstreak.FieldRunID] = struct{}{}
+}
+
+// RunIDCleared returns if the "run_id" field was cleared in this mutation.
+func (m *AgentReadinessStreakMutation) RunIDCleared() bool {
+	_, ok := m.clearedFields[agentreadinessstreak.FieldRunID]
+	return ok
+}
+
+// ResetRunID resets all changes to the "run_id" field.
+func (m *AgentReadinessStreakMutation) ResetRunID() {
+	m.run_id = nil
+	delete(m.clearedFields, agentreadinessstreak.FieldRunID)
+}
+
+// SetConsecutive sets the "consecutive" field.
+func (m *AgentReadinessStreakMutation) SetConsecutive(i int) {
+	m.consecutive = &i
+	m.addconsecutive = nil
+}
+
+// Consecutive returns the value of the "consecutive" field in the mutation.
+func (m *AgentReadinessStreakMutation) Consecutive() (r int, exists bool) {
+	v := m.consecutive
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsecutive returns the old "consecutive" field's value of the AgentReadinessStreak entity.
+// If the AgentReadinessStreak object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentReadinessStreakMutation) OldConsecutive(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsecutive is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsecutive requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsecutive: %w", err)
+	}
+	return oldValue.Consecutive, nil
+}
+
+// AddConsecutive adds i to the "consecutive" field.
+func (m *AgentReadinessStreakMutation) AddConsecutive(i int) {
+	if m.addconsecutive != nil {
+		*m.addconsecutive += i
+	} else {
+		m.addconsecutive = &i
+	}
+}
+
+// AddedConsecutive returns the value that was added to the "consecutive" field in this mutation.
+func (m *AgentReadinessStreakMutation) AddedConsecutive() (r int, exists bool) {
+	v := m.addconsecutive
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetConsecutive resets all changes to the "consecutive" field.
+func (m *AgentReadinessStreakMutation) ResetConsecutive() {
+	m.consecutive = nil
+	m.addconsecutive = nil
+}
+
+// SetFirstFailureAt sets the "first_failure_at" field.
+func (m *AgentReadinessStreakMutation) SetFirstFailureAt(t time.Time) {
+	m.first_failure_at = &t
+}
+
+// FirstFailureAt returns the value of the "first_failure_at" field in the mutation.
+func (m *AgentReadinessStreakMutation) FirstFailureAt() (r time.Time, exists bool) {
+	v := m.first_failure_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFirstFailureAt returns the old "first_failure_at" field's value of the AgentReadinessStreak entity.
+// If the AgentReadinessStreak object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentReadinessStreakMutation) OldFirstFailureAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFirstFailureAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFirstFailureAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFirstFailureAt: %w", err)
+	}
+	return oldValue.FirstFailureAt, nil
+}
+
+// ResetFirstFailureAt resets all changes to the "first_failure_at" field.
+func (m *AgentReadinessStreakMutation) ResetFirstFailureAt() {
+	m.first_failure_at = nil
+}
+
+// SetLastFailureAt sets the "last_failure_at" field.
+func (m *AgentReadinessStreakMutation) SetLastFailureAt(t time.Time) {
+	m.last_failure_at = &t
+}
+
+// LastFailureAt returns the value of the "last_failure_at" field in the mutation.
+func (m *AgentReadinessStreakMutation) LastFailureAt() (r time.Time, exists bool) {
+	v := m.last_failure_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastFailureAt returns the old "last_failure_at" field's value of the AgentReadinessStreak entity.
+// If the AgentReadinessStreak object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentReadinessStreakMutation) OldLastFailureAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastFailureAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastFailureAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastFailureAt: %w", err)
+	}
+	return oldValue.LastFailureAt, nil
+}
+
+// ResetLastFailureAt resets all changes to the "last_failure_at" field.
+func (m *AgentReadinessStreakMutation) ResetLastFailureAt() {
+	m.last_failure_at = nil
+}
+
+// SetLastReason sets the "last_reason" field.
+func (m *AgentReadinessStreakMutation) SetLastReason(s string) {
+	m.last_reason = &s
+}
+
+// LastReason returns the value of the "last_reason" field in the mutation.
+func (m *AgentReadinessStreakMutation) LastReason() (r string, exists bool) {
+	v := m.last_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastReason returns the old "last_reason" field's value of the AgentReadinessStreak entity.
+// If the AgentReadinessStreak object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentReadinessStreakMutation) OldLastReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastReason: %w", err)
+	}
+	return oldValue.LastReason, nil
+}
+
+// ClearLastReason clears the value of the "last_reason" field.
+func (m *AgentReadinessStreakMutation) ClearLastReason() {
+	m.last_reason = nil
+	m.clearedFields[agentreadinessstreak.FieldLastReason] = struct{}{}
+}
+
+// LastReasonCleared returns if the "last_reason" field was cleared in this mutation.
+func (m *AgentReadinessStreakMutation) LastReasonCleared() bool {
+	_, ok := m.clearedFields[agentreadinessstreak.FieldLastReason]
+	return ok
+}
+
+// ResetLastReason resets all changes to the "last_reason" field.
+func (m *AgentReadinessStreakMutation) ResetLastReason() {
+	m.last_reason = nil
+	delete(m.clearedFields, agentreadinessstreak.FieldLastReason)
+}
+
+// SetLastDetail sets the "last_detail" field.
+func (m *AgentReadinessStreakMutation) SetLastDetail(s string) {
+	m.last_detail = &s
+}
+
+// LastDetail returns the value of the "last_detail" field in the mutation.
+func (m *AgentReadinessStreakMutation) LastDetail() (r string, exists bool) {
+	v := m.last_detail
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastDetail returns the old "last_detail" field's value of the AgentReadinessStreak entity.
+// If the AgentReadinessStreak object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentReadinessStreakMutation) OldLastDetail(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastDetail is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastDetail requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastDetail: %w", err)
+	}
+	return oldValue.LastDetail, nil
+}
+
+// ClearLastDetail clears the value of the "last_detail" field.
+func (m *AgentReadinessStreakMutation) ClearLastDetail() {
+	m.last_detail = nil
+	m.clearedFields[agentreadinessstreak.FieldLastDetail] = struct{}{}
+}
+
+// LastDetailCleared returns if the "last_detail" field was cleared in this mutation.
+func (m *AgentReadinessStreakMutation) LastDetailCleared() bool {
+	_, ok := m.clearedFields[agentreadinessstreak.FieldLastDetail]
+	return ok
+}
+
+// ResetLastDetail resets all changes to the "last_detail" field.
+func (m *AgentReadinessStreakMutation) ResetLastDetail() {
+	m.last_detail = nil
+	delete(m.clearedFields, agentreadinessstreak.FieldLastDetail)
+}
+
+// Where appends a list predicates to the AgentReadinessStreakMutation builder.
+func (m *AgentReadinessStreakMutation) Where(ps ...predicate.AgentReadinessStreak) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the AgentReadinessStreakMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *AgentReadinessStreakMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.AgentReadinessStreak, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *AgentReadinessStreakMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *AgentReadinessStreakMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (AgentReadinessStreak).
+func (m *AgentReadinessStreakMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *AgentReadinessStreakMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.run_id != nil {
+		fields = append(fields, agentreadinessstreak.FieldRunID)
+	}
+	if m.consecutive != nil {
+		fields = append(fields, agentreadinessstreak.FieldConsecutive)
+	}
+	if m.first_failure_at != nil {
+		fields = append(fields, agentreadinessstreak.FieldFirstFailureAt)
+	}
+	if m.last_failure_at != nil {
+		fields = append(fields, agentreadinessstreak.FieldLastFailureAt)
+	}
+	if m.last_reason != nil {
+		fields = append(fields, agentreadinessstreak.FieldLastReason)
+	}
+	if m.last_detail != nil {
+		fields = append(fields, agentreadinessstreak.FieldLastDetail)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *AgentReadinessStreakMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case agentreadinessstreak.FieldRunID:
+		return m.RunID()
+	case agentreadinessstreak.FieldConsecutive:
+		return m.Consecutive()
+	case agentreadinessstreak.FieldFirstFailureAt:
+		return m.FirstFailureAt()
+	case agentreadinessstreak.FieldLastFailureAt:
+		return m.LastFailureAt()
+	case agentreadinessstreak.FieldLastReason:
+		return m.LastReason()
+	case agentreadinessstreak.FieldLastDetail:
+		return m.LastDetail()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *AgentReadinessStreakMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case agentreadinessstreak.FieldRunID:
+		return m.OldRunID(ctx)
+	case agentreadinessstreak.FieldConsecutive:
+		return m.OldConsecutive(ctx)
+	case agentreadinessstreak.FieldFirstFailureAt:
+		return m.OldFirstFailureAt(ctx)
+	case agentreadinessstreak.FieldLastFailureAt:
+		return m.OldLastFailureAt(ctx)
+	case agentreadinessstreak.FieldLastReason:
+		return m.OldLastReason(ctx)
+	case agentreadinessstreak.FieldLastDetail:
+		return m.OldLastDetail(ctx)
+	}
+	return nil, fmt.Errorf("unknown AgentReadinessStreak field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AgentReadinessStreakMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case agentreadinessstreak.FieldRunID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRunID(v)
+		return nil
+	case agentreadinessstreak.FieldConsecutive:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsecutive(v)
+		return nil
+	case agentreadinessstreak.FieldFirstFailureAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFirstFailureAt(v)
+		return nil
+	case agentreadinessstreak.FieldLastFailureAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastFailureAt(v)
+		return nil
+	case agentreadinessstreak.FieldLastReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastReason(v)
+		return nil
+	case agentreadinessstreak.FieldLastDetail:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastDetail(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AgentReadinessStreak field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *AgentReadinessStreakMutation) AddedFields() []string {
+	var fields []string
+	if m.addconsecutive != nil {
+		fields = append(fields, agentreadinessstreak.FieldConsecutive)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *AgentReadinessStreakMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case agentreadinessstreak.FieldConsecutive:
+		return m.AddedConsecutive()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AgentReadinessStreakMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case agentreadinessstreak.FieldConsecutive:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddConsecutive(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AgentReadinessStreak numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *AgentReadinessStreakMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(agentreadinessstreak.FieldRunID) {
+		fields = append(fields, agentreadinessstreak.FieldRunID)
+	}
+	if m.FieldCleared(agentreadinessstreak.FieldLastReason) {
+		fields = append(fields, agentreadinessstreak.FieldLastReason)
+	}
+	if m.FieldCleared(agentreadinessstreak.FieldLastDetail) {
+		fields = append(fields, agentreadinessstreak.FieldLastDetail)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *AgentReadinessStreakMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *AgentReadinessStreakMutation) ClearField(name string) error {
+	switch name {
+	case agentreadinessstreak.FieldRunID:
+		m.ClearRunID()
+		return nil
+	case agentreadinessstreak.FieldLastReason:
+		m.ClearLastReason()
+		return nil
+	case agentreadinessstreak.FieldLastDetail:
+		m.ClearLastDetail()
+		return nil
+	}
+	return fmt.Errorf("unknown AgentReadinessStreak nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *AgentReadinessStreakMutation) ResetField(name string) error {
+	switch name {
+	case agentreadinessstreak.FieldRunID:
+		m.ResetRunID()
+		return nil
+	case agentreadinessstreak.FieldConsecutive:
+		m.ResetConsecutive()
+		return nil
+	case agentreadinessstreak.FieldFirstFailureAt:
+		m.ResetFirstFailureAt()
+		return nil
+	case agentreadinessstreak.FieldLastFailureAt:
+		m.ResetLastFailureAt()
+		return nil
+	case agentreadinessstreak.FieldLastReason:
+		m.ResetLastReason()
+		return nil
+	case agentreadinessstreak.FieldLastDetail:
+		m.ResetLastDetail()
+		return nil
+	}
+	return fmt.Errorf("unknown AgentReadinessStreak field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *AgentReadinessStreakMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *AgentReadinessStreakMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *AgentReadinessStreakMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *AgentReadinessStreakMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *AgentReadinessStreakMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *AgentReadinessStreakMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *AgentReadinessStreakMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown AgentReadinessStreak unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *AgentReadinessStreakMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown AgentReadinessStreak edge %s", name)
 }
 
 // AgentRecoveryMutation represents an operation that mutates the AgentRecovery nodes in the graph.

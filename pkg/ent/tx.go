@@ -36,6 +36,8 @@ type Tx struct {
 	AgentLifecycleCursor *AgentLifecycleCursorClient
 	// AgentLifecycleOutbox is the client for interacting with the AgentLifecycleOutbox builders.
 	AgentLifecycleOutbox *AgentLifecycleOutboxClient
+	// AgentReadinessStreak is the client for interacting with the AgentReadinessStreak builders.
+	AgentReadinessStreak *AgentReadinessStreakClient
 	// AgentRecovery is the client for interacting with the AgentRecovery builders.
 	AgentRecovery *AgentRecoveryClient
 	// AgentReincarnation is the client for interacting with the AgentReincarnation builders.
@@ -439,6 +441,7 @@ func (tx *Tx) init() {
 	tx.AgentIdentityKey = NewAgentIdentityKeyClient(tx.config)
 	tx.AgentLifecycleCursor = NewAgentLifecycleCursorClient(tx.config)
 	tx.AgentLifecycleOutbox = NewAgentLifecycleOutboxClient(tx.config)
+	tx.AgentReadinessStreak = NewAgentReadinessStreakClient(tx.config)
 	tx.AgentRecovery = NewAgentRecoveryClient(tx.config)
 	tx.AgentReincarnation = NewAgentReincarnationClient(tx.config)
 	tx.AgentServiceAccountAssignment = NewAgentServiceAccountAssignmentClient(tx.config)

@@ -17,6 +17,7 @@ package hub
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
@@ -84,6 +85,7 @@ func TestFormatNotReadyReason(t *testing.T) {
 		got := formatNotReadyReason(
 			store.MessageHoldFailReasonReadyTimeout,
 			&store.DeliveryOutcome{Outcome: "not_ready", Stage: "ready", ReadyReason: tmuxdeliver.ReadyReasonPaneUnmatched},
+			nil,
 			"repo-maintenance",
 		)
 		assert.Equal(t,
@@ -96,6 +98,7 @@ func TestFormatNotReadyReason(t *testing.T) {
 		gotComposer := formatNotReadyReason(
 			store.MessageHoldFailReasonReadyTimeout,
 			&store.DeliveryOutcome{Outcome: "not_ready", Stage: "ready", ReadyReason: "composer_extra_lines"},
+			nil,
 			"repo-maintenance",
 		)
 		assert.Equal(t,
@@ -106,6 +109,7 @@ func TestFormatNotReadyReason(t *testing.T) {
 		gotSurvey := formatNotReadyReason(
 			store.MessageHoldFailReasonReadyTimeout,
 			&store.DeliveryOutcome{Outcome: "not_ready", Stage: "ready", ReadyReason: "feedback_survey_prompt"},
+			nil,
 			"pkg-refactor-lead",
 		)
 		assert.Equal(t,
@@ -118,6 +122,7 @@ func TestFormatNotReadyReason(t *testing.T) {
 		got := formatNotReadyReason(
 			store.MessageHoldFailReasonReadyTimeout,
 			&store.DeliveryOutcome{Outcome: "not_ready", Stage: "ready", ReadyReason: "custom_harness_state"},
+			nil,
 			"worker-1",
 		)
 		assert.Equal(t,
@@ -127,10 +132,10 @@ func TestFormatNotReadyReason(t *testing.T) {
 	})
 
 	t.Run("nil_or_empty_ready_reason_preserves_base_and_adds_inspect", func(t *testing.T) {
-		got := formatNotReadyReason(store.MessageHoldFailReasonReadyTimeout, nil, "worker-1")
+		got := formatNotReadyReason(store.MessageHoldFailReasonReadyTimeout, nil, nil, "worker-1")
 		assert.Equal(t, "agent did not become ready. Inspect with `scion look worker-1`.", got)
 
-		gotNoSlug := formatNotReadyReason(store.MessageHoldFailReasonReadyTimeout, &store.DeliveryOutcome{Outcome: "not_ready"}, "")
+		gotNoSlug := formatNotReadyReason(store.MessageHoldFailReasonReadyTimeout, &store.DeliveryOutcome{Outcome: "not_ready"}, nil, "")
 		assert.Equal(t, "agent did not become ready", gotNoSlug)
 	})
 
@@ -138,9 +143,50 @@ func TestFormatNotReadyReason(t *testing.T) {
 		got := formatNotReadyReason(
 			store.MessageHoldFailReasonReadyTimeout,
 			&store.DeliveryOutcome{Outcome: "not_ready", ReadyReason: "BAD\x1bCODE"},
+			nil,
 			"worker-1",
 		)
 		assert.Equal(t, "agent did not become ready. Inspect with `scion look worker-1`.", got)
+	})
+
+	t.Run("streak_omitted_when_consecutive_below_2", func(t *testing.T) {
+		first := time.Date(2026, 12, 8, 22, 3, 11, 999999000, time.UTC)
+		for _, n := range []int{0, 1} {
+			got := formatNotReadyReason(
+				store.MessageHoldFailReasonReadyTimeout,
+				&store.DeliveryOutcome{Outcome: "not_ready", ReadyReason: tmuxdeliver.ReadyReasonPaneUnmatched},
+				&store.ReadinessStreak{Consecutive: n, FirstFailureAt: first},
+				"worker-1",
+			)
+			assert.NotContains(t, got, "consecutive not_ready failures", "consecutive=%d", n)
+		}
+	})
+
+	t.Run("streak_rendered_when_consecutive_at_least_2_in_RFC3339_UTC_seconds", func(t *testing.T) {
+		loc := time.FixedZone("UTC-5", -5*3600)
+		first := time.Date(2026, 12, 8, 17, 3, 11, 987654321, loc) // == 2026-12-08T22:03:11.987654321Z
+		got := formatNotReadyReason(
+			store.MessageHoldFailReasonReadyTimeout,
+			&store.DeliveryOutcome{Outcome: "not_ready", ReadyReason: tmuxdeliver.ReadyReasonPaneUnmatched},
+			&store.ReadinessStreak{Consecutive: 9, FirstFailureAt: first},
+			"repo-maintenance",
+		)
+		assert.Equal(t,
+			"agent did not become ready — harness pane did not match ready prompt [pane_unmatched]; 9 consecutive not_ready failures since 2026-12-08T22:03:11Z. Inspect with `scion look repo-maintenance`.",
+			got,
+		)
+
+		// Also works with nil outcome (older image paired with newer hub).
+		gotNoOutcome := formatNotReadyReason(
+			store.MessageHoldFailReasonReadyTimeout,
+			nil,
+			&store.ReadinessStreak{Consecutive: 2, FirstFailureAt: first},
+			"repo-maintenance",
+		)
+		assert.Equal(t,
+			"agent did not become ready; 2 consecutive not_ready failures since 2026-12-08T22:03:11Z. Inspect with `scion look repo-maintenance`.",
+			gotNoOutcome,
+		)
 	})
 
 	t.Run("detail_included_only_for_pane_unmatched_when_enabled", func(t *testing.T) {
@@ -148,6 +194,7 @@ func TestFormatNotReadyReason(t *testing.T) {
 		got := formatNotReadyReasonParts(
 			store.MessageHoldFailReasonReadyTimeout,
 			&store.DeliveryOutcome{Outcome: "not_ready", ReadyReason: tmuxdeliver.ReadyReasonPaneUnmatched},
+			nil,
 			"worker-1",
 			"line1 ⏎ ∅",
 			true,
@@ -159,6 +206,7 @@ func TestFormatNotReadyReason(t *testing.T) {
 		gotOther := formatNotReadyReasonParts(
 			store.MessageHoldFailReasonReadyTimeout,
 			&store.DeliveryOutcome{Outcome: "not_ready", ReadyReason: tmuxdeliver.ReadyReasonSettling},
+			nil,
 			"worker-1",
 			"should not appear",
 			true,
@@ -171,28 +219,34 @@ func TestFormatNotReadyReason(t *testing.T) {
 		// Build a long base so core + inspect + detail > 512,
 		// while core + detail <= 512.
 		// detailPart for 180 'x's is ~227 bytes ("Last pane lines (untrusted, from recipient): \"...\"").
-		// core is base + " — harness pane did not match ready prompt [pane_unmatched]" (+60 bytes).
+		// core is base + " — harness pane did not match ready prompt [pane_unmatched]" (+60 bytes)
+		// + "; 5 consecutive not_ready failures since 2026-12-08T22:03:11Z" (+61 bytes).
 		// inspectPart is "Inspect with `scion look worker-1`." (35 bytes).
-		// With base len 200: core ~ 260, detail ~ 227 -> core + detail ~ 489 <= 512,
-		// core + inspect + detail ~ 525 > 512 -> drops inspect, keeps detail.
-		base200 := strings.Repeat("b", 200)
+		streak := &store.ReadinessStreak{
+			Consecutive:    5,
+			FirstFailureAt: time.Date(2026, 12, 8, 22, 3, 11, 0, time.UTC),
+		}
+		base140 := strings.Repeat("b", 140)
 		detail180 := strings.Repeat("x", 180)
 		gotDropInspect := formatNotReadyReasonParts(
-			base200,
+			base140,
 			&store.DeliveryOutcome{Outcome: "not_ready", ReadyReason: tmuxdeliver.ReadyReasonPaneUnmatched},
+			streak,
 			"worker-1",
 			detail180,
 			true,
 		)
 		assert.LessOrEqual(t, len(gotDropInspect), maxFailureReasonBytes)
 		assert.NotContains(t, gotDropInspect, "Inspect with")
+		assert.Contains(t, gotDropInspect, "5 consecutive not_ready failures since 2026-12-08T22:03:11Z")
 		assert.Contains(t, gotDropInspect, "Last pane lines (untrusted, from recipient):")
 
-		// With base len 260: core ~ 320, detail ~ 227 -> core + detail ~ 549 > 512 -> drops both inspect and detail.
-		base260 := strings.Repeat("b", 260)
+		// With base len 200: core ~ 321, detail ~ 227 -> core + detail ~ 550 > 512 -> drops both inspect and detail, keeps streak.
+		base200 := strings.Repeat("b", 200)
 		gotDropBoth := formatNotReadyReasonParts(
-			base260,
+			base200,
 			&store.DeliveryOutcome{Outcome: "not_ready", ReadyReason: tmuxdeliver.ReadyReasonPaneUnmatched},
+			streak,
 			"worker-1",
 			detail180,
 			true,
@@ -201,5 +255,6 @@ func TestFormatNotReadyReason(t *testing.T) {
 		assert.NotContains(t, gotDropBoth, "Inspect with")
 		assert.NotContains(t, gotDropBoth, "Last pane lines")
 		assert.Contains(t, gotDropBoth, "[pane_unmatched]")
+		assert.Contains(t, gotDropBoth, "5 consecutive not_ready failures since 2026-12-08T22:03:11Z")
 	})
 }

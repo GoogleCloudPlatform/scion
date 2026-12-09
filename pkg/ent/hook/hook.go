@@ -153,6 +153,18 @@ func (f AgentLifecycleOutboxFunc) Mutate(ctx context.Context, m ent.Mutation) (e
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AgentLifecycleOutboxMutation", m)
 }
 
+// The AgentReadinessStreakFunc type is an adapter to allow the use of ordinary
+// function as AgentReadinessStreak mutator.
+type AgentReadinessStreakFunc func(context.Context, *ent.AgentReadinessStreakMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AgentReadinessStreakFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.AgentReadinessStreakMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AgentReadinessStreakMutation", m)
+}
+
 // The AgentRecoveryFunc type is an adapter to allow the use of ordinary
 // function as AgentRecovery mutator.
 type AgentRecoveryFunc func(context.Context, *ent.AgentRecoveryMutation) (ent.Value, error)

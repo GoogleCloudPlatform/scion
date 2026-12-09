@@ -18,6 +18,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentidentitykey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecyclecursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecycleoutbox"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreadinessstreak"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentrecovery"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreincarnation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentserviceaccountassignment"
@@ -747,6 +748,34 @@ func init() {
 	agentlifecycleoutbox.DefaultLastError = agentlifecycleoutboxDescLastError.Default.(string)
 	// agentlifecycleoutbox.LastErrorValidator is a validator for the "last_error" field. It is called by the builders before save.
 	agentlifecycleoutbox.LastErrorValidator = agentlifecycleoutboxDescLastError.Validators[0].(func(string) error)
+	agentreadinessstreakFields := schema.AgentReadinessStreak{}.Fields()
+	_ = agentreadinessstreakFields
+	// agentreadinessstreakDescRunID is the schema descriptor for run_id field.
+	agentreadinessstreakDescRunID := agentreadinessstreakFields[1].Descriptor()
+	// agentreadinessstreak.DefaultRunID holds the default value on creation for the run_id field.
+	agentreadinessstreak.DefaultRunID = agentreadinessstreakDescRunID.Default.(string)
+	// agentreadinessstreak.RunIDValidator is a validator for the "run_id" field. It is called by the builders before save.
+	agentreadinessstreak.RunIDValidator = agentreadinessstreakDescRunID.Validators[0].(func(string) error)
+	// agentreadinessstreakDescConsecutive is the schema descriptor for consecutive field.
+	agentreadinessstreakDescConsecutive := agentreadinessstreakFields[2].Descriptor()
+	// agentreadinessstreak.DefaultConsecutive holds the default value on creation for the consecutive field.
+	agentreadinessstreak.DefaultConsecutive = agentreadinessstreakDescConsecutive.Default.(int)
+	// agentreadinessstreakDescLastReason is the schema descriptor for last_reason field.
+	agentreadinessstreakDescLastReason := agentreadinessstreakFields[5].Descriptor()
+	// agentreadinessstreak.DefaultLastReason holds the default value on creation for the last_reason field.
+	agentreadinessstreak.DefaultLastReason = agentreadinessstreakDescLastReason.Default.(string)
+	// agentreadinessstreak.LastReasonValidator is a validator for the "last_reason" field. It is called by the builders before save.
+	agentreadinessstreak.LastReasonValidator = agentreadinessstreakDescLastReason.Validators[0].(func(string) error)
+	// agentreadinessstreakDescLastDetail is the schema descriptor for last_detail field.
+	agentreadinessstreakDescLastDetail := agentreadinessstreakFields[6].Descriptor()
+	// agentreadinessstreak.DefaultLastDetail holds the default value on creation for the last_detail field.
+	agentreadinessstreak.DefaultLastDetail = agentreadinessstreakDescLastDetail.Default.(string)
+	// agentreadinessstreak.LastDetailValidator is a validator for the "last_detail" field. It is called by the builders before save.
+	agentreadinessstreak.LastDetailValidator = agentreadinessstreakDescLastDetail.Validators[0].(func(string) error)
+	// agentreadinessstreakDescID is the schema descriptor for id field.
+	agentreadinessstreakDescID := agentreadinessstreakFields[0].Descriptor()
+	// agentreadinessstreak.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	agentreadinessstreak.IDValidator = agentreadinessstreakDescID.Validators[0].(func(string) error)
 	agentrecoveryFields := schema.AgentRecovery{}.Fields()
 	_ = agentrecoveryFields
 	// agentrecoveryDescBrokerID is the schema descriptor for broker_id field.

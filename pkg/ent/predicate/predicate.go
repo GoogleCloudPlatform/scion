@@ -42,6 +42,9 @@ type AgentLifecycleCursor func(*sql.Selector)
 // AgentLifecycleOutbox is the predicate function for agentlifecycleoutbox builders.
 type AgentLifecycleOutbox func(*sql.Selector)
 
+// AgentReadinessStreak is the predicate function for agentreadinessstreak builders.
+type AgentReadinessStreak func(*sql.Selector)
+
 // AgentRecovery is the predicate function for agentrecovery builders.
 type AgentRecovery func(*sql.Selector)
 

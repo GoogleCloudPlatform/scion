@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentidentitykey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecyclecursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecycleoutbox"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreadinessstreak"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentrecovery"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreincarnation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentserviceaccountassignment"
@@ -189,6 +190,8 @@ type Client struct {
 	AgentLifecycleCursor *AgentLifecycleCursorClient
 	// AgentLifecycleOutbox is the client for interacting with the AgentLifecycleOutbox builders.
 	AgentLifecycleOutbox *AgentLifecycleOutboxClient
+	// AgentReadinessStreak is the client for interacting with the AgentReadinessStreak builders.
+	AgentReadinessStreak *AgentReadinessStreakClient
 	// AgentRecovery is the client for interacting with the AgentRecovery builders.
 	AgentRecovery *AgentRecoveryClient
 	// AgentReincarnation is the client for interacting with the AgentReincarnation builders.
@@ -472,6 +475,7 @@ func (c *Client) init() {
 	c.AgentIdentityKey = NewAgentIdentityKeyClient(c.config)
 	c.AgentLifecycleCursor = NewAgentLifecycleCursorClient(c.config)
 	c.AgentLifecycleOutbox = NewAgentLifecycleOutboxClient(c.config)
+	c.AgentReadinessStreak = NewAgentReadinessStreakClient(c.config)
 	c.AgentRecovery = NewAgentRecoveryClient(c.config)
 	c.AgentReincarnation = NewAgentReincarnationClient(c.config)
 	c.AgentServiceAccountAssignment = NewAgentServiceAccountAssignmentClient(c.config)
@@ -706,6 +710,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		AgentIdentityKey:              NewAgentIdentityKeyClient(cfg),
 		AgentLifecycleCursor:          NewAgentLifecycleCursorClient(cfg),
 		AgentLifecycleOutbox:          NewAgentLifecycleOutboxClient(cfg),
+		AgentReadinessStreak:          NewAgentReadinessStreakClient(cfg),
 		AgentRecovery:                 NewAgentRecoveryClient(cfg),
 		AgentReincarnation:            NewAgentReincarnationClient(cfg),
 		AgentServiceAccountAssignment: NewAgentServiceAccountAssignmentClient(cfg),
@@ -867,6 +872,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		AgentIdentityKey:              NewAgentIdentityKeyClient(cfg),
 		AgentLifecycleCursor:          NewAgentLifecycleCursorClient(cfg),
 		AgentLifecycleOutbox:          NewAgentLifecycleOutboxClient(cfg),
+		AgentReadinessStreak:          NewAgentReadinessStreakClient(cfg),
 		AgentRecovery:                 NewAgentRecoveryClient(cfg),
 		AgentReincarnation:            NewAgentReincarnationClient(cfg),
 		AgentServiceAccountAssignment: NewAgentServiceAccountAssignmentClient(cfg),
@@ -1029,21 +1035,22 @@ func (c *Client) Use(hooks ...Hook) {
 		c.AccessConstraint, c.AccessConstraintHistory, c.AccessPolicy, c.Agent,
 		c.AgentCredential, c.AgentDelegatedCredential, c.AgentDelegationGrant,
 		c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey, c.AgentLifecycleCursor,
-		c.AgentLifecycleOutbox, c.AgentRecovery, c.AgentReincarnation,
-		c.AgentServiceAccountAssignment, c.AgentSessionMetrics, c.AgentSuspendScreen,
-		c.AllowListEntry, c.ApiKey, c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken,
-		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
-		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
-		c.ChatTriggerBinding, c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch,
-		c.ConduitSession, c.Conversation, c.ConversationParticipant, c.Decision,
-		c.DecisionAnswer, c.DecisionFacetEntry, c.DecisionKeyCounter,
-		c.DecisionRetentionRun, c.DelegationAdoption, c.DelegationEdge,
-		c.DurableQueueItem, c.EntitlementBinding, c.EnvVar, c.ExecRunOutput,
-		c.ExternalIdentity, c.GCPServiceAccount, c.GitHubResolutionCache,
-		c.GithubInstallation, c.Group, c.GroupMembership, c.HarnessConfig,
-		c.HubEncryptionMigration, c.HubEncryptionPolicy, c.HubInstance, c.HubSetting,
-		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
-		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.AgentLifecycleOutbox, c.AgentReadinessStreak, c.AgentRecovery,
+		c.AgentReincarnation, c.AgentServiceAccountAssignment, c.AgentSessionMetrics,
+		c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey, c.AppSnapshot,
+		c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun, c.BrokerSecret,
+		c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
+		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerBinding,
+		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
+		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
+		c.DecisionFacetEntry, c.DecisionKeyCounter, c.DecisionRetentionRun,
+		c.DelegationAdoption, c.DelegationEdge, c.DurableQueueItem,
+		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
+		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
+		c.GroupMembership, c.HarnessConfig, c.HubEncryptionMigration,
+		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IntegrationConfig,
+		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
+		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
 		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
 		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
 		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
@@ -1077,21 +1084,22 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.AccessConstraint, c.AccessConstraintHistory, c.AccessPolicy, c.Agent,
 		c.AgentCredential, c.AgentDelegatedCredential, c.AgentDelegationGrant,
 		c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey, c.AgentLifecycleCursor,
-		c.AgentLifecycleOutbox, c.AgentRecovery, c.AgentReincarnation,
-		c.AgentServiceAccountAssignment, c.AgentSessionMetrics, c.AgentSuspendScreen,
-		c.AllowListEntry, c.ApiKey, c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken,
-		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
-		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
-		c.ChatTriggerBinding, c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch,
-		c.ConduitSession, c.Conversation, c.ConversationParticipant, c.Decision,
-		c.DecisionAnswer, c.DecisionFacetEntry, c.DecisionKeyCounter,
-		c.DecisionRetentionRun, c.DelegationAdoption, c.DelegationEdge,
-		c.DurableQueueItem, c.EntitlementBinding, c.EnvVar, c.ExecRunOutput,
-		c.ExternalIdentity, c.GCPServiceAccount, c.GitHubResolutionCache,
-		c.GithubInstallation, c.Group, c.GroupMembership, c.HarnessConfig,
-		c.HubEncryptionMigration, c.HubEncryptionPolicy, c.HubInstance, c.HubSetting,
-		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
-		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.AgentLifecycleOutbox, c.AgentReadinessStreak, c.AgentRecovery,
+		c.AgentReincarnation, c.AgentServiceAccountAssignment, c.AgentSessionMetrics,
+		c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey, c.AppSnapshot,
+		c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun, c.BrokerSecret,
+		c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
+		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerBinding,
+		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
+		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
+		c.DecisionFacetEntry, c.DecisionKeyCounter, c.DecisionRetentionRun,
+		c.DelegationAdoption, c.DelegationEdge, c.DurableQueueItem,
+		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
+		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
+		c.GroupMembership, c.HarnessConfig, c.HubEncryptionMigration,
+		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IntegrationConfig,
+		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
+		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
 		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
 		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
 		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
@@ -1145,6 +1153,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.AgentLifecycleCursor.mutate(ctx, m)
 	case *AgentLifecycleOutboxMutation:
 		return c.AgentLifecycleOutbox.mutate(ctx, m)
+	case *AgentReadinessStreakMutation:
+		return c.AgentReadinessStreak.mutate(ctx, m)
 	case *AgentRecoveryMutation:
 		return c.AgentRecovery.mutate(ctx, m)
 	case *AgentReincarnationMutation:
@@ -3163,6 +3173,139 @@ func (c *AgentLifecycleOutboxClient) mutate(ctx context.Context, m *AgentLifecyc
 		return (&AgentLifecycleOutboxDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown AgentLifecycleOutbox mutation op: %q", m.Op())
+	}
+}
+
+// AgentReadinessStreakClient is a client for the AgentReadinessStreak schema.
+type AgentReadinessStreakClient struct {
+	config
+}
+
+// NewAgentReadinessStreakClient returns a client for the AgentReadinessStreak from the given config.
+func NewAgentReadinessStreakClient(c config) *AgentReadinessStreakClient {
+	return &AgentReadinessStreakClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `agentreadinessstreak.Hooks(f(g(h())))`.
+func (c *AgentReadinessStreakClient) Use(hooks ...Hook) {
+	c.hooks.AgentReadinessStreak = append(c.hooks.AgentReadinessStreak, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `agentreadinessstreak.Intercept(f(g(h())))`.
+func (c *AgentReadinessStreakClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AgentReadinessStreak = append(c.inters.AgentReadinessStreak, interceptors...)
+}
+
+// Create returns a builder for creating a AgentReadinessStreak entity.
+func (c *AgentReadinessStreakClient) Create() *AgentReadinessStreakCreate {
+	mutation := newAgentReadinessStreakMutation(c.config, OpCreate)
+	return &AgentReadinessStreakCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AgentReadinessStreak entities.
+func (c *AgentReadinessStreakClient) CreateBulk(builders ...*AgentReadinessStreakCreate) *AgentReadinessStreakCreateBulk {
+	return &AgentReadinessStreakCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AgentReadinessStreakClient) MapCreateBulk(slice any, setFunc func(*AgentReadinessStreakCreate, int)) *AgentReadinessStreakCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AgentReadinessStreakCreateBulk{err: fmt.Errorf("calling to AgentReadinessStreakClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AgentReadinessStreakCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AgentReadinessStreakCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AgentReadinessStreak.
+func (c *AgentReadinessStreakClient) Update() *AgentReadinessStreakUpdate {
+	mutation := newAgentReadinessStreakMutation(c.config, OpUpdate)
+	return &AgentReadinessStreakUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AgentReadinessStreakClient) UpdateOne(_m *AgentReadinessStreak) *AgentReadinessStreakUpdateOne {
+	mutation := newAgentReadinessStreakMutation(c.config, OpUpdateOne, withAgentReadinessStreak(_m))
+	return &AgentReadinessStreakUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AgentReadinessStreakClient) UpdateOneID(id string) *AgentReadinessStreakUpdateOne {
+	mutation := newAgentReadinessStreakMutation(c.config, OpUpdateOne, withAgentReadinessStreakID(id))
+	return &AgentReadinessStreakUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AgentReadinessStreak.
+func (c *AgentReadinessStreakClient) Delete() *AgentReadinessStreakDelete {
+	mutation := newAgentReadinessStreakMutation(c.config, OpDelete)
+	return &AgentReadinessStreakDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AgentReadinessStreakClient) DeleteOne(_m *AgentReadinessStreak) *AgentReadinessStreakDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AgentReadinessStreakClient) DeleteOneID(id string) *AgentReadinessStreakDeleteOne {
+	builder := c.Delete().Where(agentreadinessstreak.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AgentReadinessStreakDeleteOne{builder}
+}
+
+// Query returns a query builder for AgentReadinessStreak.
+func (c *AgentReadinessStreakClient) Query() *AgentReadinessStreakQuery {
+	return &AgentReadinessStreakQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAgentReadinessStreak},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AgentReadinessStreak entity by its id.
+func (c *AgentReadinessStreakClient) Get(ctx context.Context, id string) (*AgentReadinessStreak, error) {
+	return c.Query().Where(agentreadinessstreak.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AgentReadinessStreakClient) GetX(ctx context.Context, id string) *AgentReadinessStreak {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *AgentReadinessStreakClient) Hooks() []Hook {
+	return c.hooks.AgentReadinessStreak
+}
+
+// Interceptors returns the client interceptors.
+func (c *AgentReadinessStreakClient) Interceptors() []Interceptor {
+	return c.inters.AgentReadinessStreak
+}
+
+func (c *AgentReadinessStreakClient) mutate(ctx context.Context, m *AgentReadinessStreakMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AgentReadinessStreakCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AgentReadinessStreakUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AgentReadinessStreakUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AgentReadinessStreakDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AgentReadinessStreak mutation op: %q", m.Op())
 	}
 }
 
@@ -21293,14 +21436,15 @@ type (
 	hooks struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
 		AgentDelegatedCredential, AgentDelegationGrant, AgentDeliveryHold, AgentHold,
-		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox, AgentRecovery,
-		AgentReincarnation, AgentServiceAccountAssignment, AgentSessionMetrics,
-		AgentSuspendScreen, AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch,
-		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
-		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
-		ChatTriggerBinding, CommandRequest, CommandRun, ConduitPrincipalEpoch,
-		ConduitSession, Conversation, ConversationParticipant, Decision,
-		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox,
+		AgentReadinessStreak, AgentRecovery, AgentReincarnation,
+		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
+		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
+		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
+		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
+		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
+		Conversation, ConversationParticipant, Decision, DecisionAnswer,
+		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
 		DelegationAdoption, DelegationEdge, DurableQueueItem, EntitlementBinding,
 		EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
@@ -21330,14 +21474,15 @@ type (
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
 		AgentDelegatedCredential, AgentDelegationGrant, AgentDeliveryHold, AgentHold,
-		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox, AgentRecovery,
-		AgentReincarnation, AgentServiceAccountAssignment, AgentSessionMetrics,
-		AgentSuspendScreen, AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch,
-		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
-		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
-		ChatTriggerBinding, CommandRequest, CommandRun, ConduitPrincipalEpoch,
-		ConduitSession, Conversation, ConversationParticipant, Decision,
-		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox,
+		AgentReadinessStreak, AgentRecovery, AgentReincarnation,
+		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
+		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
+		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
+		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
+		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
+		Conversation, ConversationParticipant, Decision, DecisionAnswer,
+		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
 		DelegationAdoption, DelegationEdge, DurableQueueItem, EntitlementBinding,
 		EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,

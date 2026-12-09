@@ -251,18 +251,23 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 	switch {
 	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeDelivered:
 		s.finishDelivery(r, req, store.MessageDispatchDelivered, storedOutcome(resp))
+		s.resetReadinessStreak(r.Context(), agent.ID)
 	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeUnconfirmed:
 		s.finishDelivery(r, req, store.MessageDispatchPartial, storedOutcome(resp))
+		s.resetReadinessStreak(r.Context(), agent.ID)
 	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomePartial,
 		status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeInProgress:
 		s.finishDelivery(r, req, store.MessageDispatchPartial, storedOutcome(agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomePartial, Stage: resp.Stage}))
+		if status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomePartial {
+			s.resetReadinessStreak(r.Context(), agent.ID)
+		}
 	case status == http.StatusUnprocessableEntity && derr == nil && resp.Outcome == agentcontrol.OutcomeNotReady:
 		// Harness did not become ready within the readiness window; nothing
 		// was pasted. Unbind and place the rows in the P2A ready hold so they
 		// redrive once readiness/activity changes or after backoff (design
 		// §3.2, §3.3, ptone/scion#11062).
 		s.unbindDelivery(r, req)
-		if s.holdDeliveryAwaitingReady(r, agent.ID, agent.ProjectID, brokerID, req.MessageIDs, resp.ReadyDiag) {
+		if s.holdDeliveryAwaitingReady(r, agent.ID, agent.RunID, agent.ProjectID, brokerID, req.MessageIDs, resp.ReadyDiag) {
 			resp.Held = true
 		}
 	case status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeBusy,
@@ -315,10 +320,11 @@ func storedOutcome(resp agentcontrol.DeliverResponse) string {
 // re-driving (ptone/scion#11062) so a HARNESS_ERROR or interactive-prompt agent
 // waits for a readiness/activity change or backoff before retrying. Returns
 // true when every row in messageIDs was placed in hold.
-func (s *Server) holdDeliveryAwaitingReady(r *http.Request, agentID, projectID, brokerID string, messageIDs []string, diag *tmuxdeliver.ReadyDiag) bool {
+func (s *Server) holdDeliveryAwaitingReady(r *http.Request, agentID, runID, projectID, brokerID string, messageIDs []string, diag *tmuxdeliver.ReadyDiag) bool {
 	ctx, cancel := finalizationContext(r.Context())
 	defer cancel()
 	readyReason, readyDetail := sanitizeReadyDiag(diag)
+	s.recordReadinessStreakNotReady(ctx, agentID, runID, readyReason, readyDetail)
 	outcomeBytes, _ := json.Marshal(store.DeliveryOutcome{
 		Outcome:     agentcontrol.OutcomeNotReady,
 		Stage:       agentcontrol.StageReady,

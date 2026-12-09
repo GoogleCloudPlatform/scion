@@ -2758,6 +2758,22 @@ type MessageHoldStore interface {
 	// an agent_delivery_holds marker row, ordered by marker creation time.
 	ListAgentDeliveryHoldAgentIDs(ctx context.Context) ([]string, error)
 
+	// RecordNotReady upserts agentID's readiness streak in one transaction
+	// (design §4.4, ptone/scion#11422):
+	//  - no row, or row.RunID != runID → consecutive=1, first=now, last=now
+	//  - now.Sub(row.LastFailureAt) < 10s → update reason/detail only, no increment
+	//  - otherwise → consecutive++, last=now, update reason/detail
+	// Returns the post-write row.
+	RecordNotReady(ctx context.Context, agentID, runID, reason, detail string, now time.Time) (ReadinessStreak, error)
+
+	// ResetReadinessStreak removes agentID's readiness streak row (DELETE WHERE
+	// agent_id). Succeeds with nil error when no row exists.
+	ResetReadinessStreak(ctx context.Context, agentID string) error
+
+	// GetReadinessStreak returns agentID's current readiness streak, or
+	// (nil, nil) when no row exists.
+	GetReadinessStreak(ctx context.Context, agentID string) (*ReadinessStreak, error)
+
 	// ExpireHeldMessagesForAgent atomically fails awaiting_session rows
 	// for agentID with reason, syncs or removes the agent's hold marker in
 	// the same transaction, and returns the rows that transitioned so callers

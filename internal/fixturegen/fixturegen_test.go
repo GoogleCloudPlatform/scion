@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 143
+const expectedTableCount = 144
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -246,6 +246,12 @@ func TestFixtureLoadable(t *testing.T) {
 	hasDeliveryHold, err := composite.HasAgentDeliveryHold(ctx, agentID)
 	require.NoError(t, err, "agent_delivery_holds fixture row must be readable via MessageHoldStore")
 	assert.True(t, hasDeliveryHold)
+
+	readinessStreak, err := composite.GetReadinessStreak(ctx, agentID)
+	require.NoError(t, err, "agent_readiness_streaks fixture row must be readable via MessageHoldStore")
+	require.NotNil(t, readinessStreak)
+	assert.Equal(t, 3, readinessStreak.Consecutive)
+	assert.Equal(t, "pane_unmatched", readinessStreak.LastReason)
 
 	savedScreen, err := composite.GetAgentSuspendScreen(ctx, agentID)
 	require.NoError(t, err, "agent_suspend_screens fixture row must be readable via AgentSuspendScreenStore")

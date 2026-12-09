@@ -140,6 +140,9 @@ type HookStore struct {
 	OnGetUsersByIDs                                    func(ctx context.Context, ids []string) (map[string]*store.User, error)
 	OnHasActiveAgentHold                               func(ctx context.Context, agentID string) (bool, error)
 	OnHasAgentDeliveryHold                             func(ctx context.Context, agentID string) (bool, error)
+	OnRecordNotReady                                   func(ctx context.Context, agentID, runID, reason, detail string, now time.Time) (store.ReadinessStreak, error)
+	OnResetReadinessStreak                             func(ctx context.Context, agentID string) error
+	OnGetReadinessStreak                               func(ctx context.Context, agentID string) (*store.ReadinessStreak, error)
 	OnHasOutstandingBrokerDispatch                     func(ctx context.Context, agentID, op string) (bool, error)
 	OnIncrementSkillVersionDownloadCount               func(ctx context.Context, versionID string) error
 	OnIsEmailAllowListed                               func(ctx context.Context, email string) (bool, error)
@@ -807,6 +810,27 @@ func (h *HookStore) HasAgentDeliveryHold(ctx context.Context, agentID string) (b
 		return h.OnHasAgentDeliveryHold(ctx, agentID)
 	}
 	return h.Store.HasAgentDeliveryHold(ctx, agentID)
+}
+
+func (h *HookStore) RecordNotReady(ctx context.Context, agentID, runID, reason, detail string, now time.Time) (store.ReadinessStreak, error) {
+	if h.OnRecordNotReady != nil && h.Fault.Active() {
+		return h.OnRecordNotReady(ctx, agentID, runID, reason, detail, now)
+	}
+	return h.Store.RecordNotReady(ctx, agentID, runID, reason, detail, now)
+}
+
+func (h *HookStore) ResetReadinessStreak(ctx context.Context, agentID string) error {
+	if h.OnResetReadinessStreak != nil && h.Fault.Active() {
+		return h.OnResetReadinessStreak(ctx, agentID)
+	}
+	return h.Store.ResetReadinessStreak(ctx, agentID)
+}
+
+func (h *HookStore) GetReadinessStreak(ctx context.Context, agentID string) (*store.ReadinessStreak, error) {
+	if h.OnGetReadinessStreak != nil && h.Fault.Active() {
+		return h.OnGetReadinessStreak(ctx, agentID)
+	}
+	return h.Store.GetReadinessStreak(ctx, agentID)
 }
 
 func (h *HookStore) HasOutstandingBrokerDispatch(ctx context.Context, agentID, op string) (bool, error) {

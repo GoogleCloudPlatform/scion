@@ -730,6 +730,7 @@ func (s *Server) expirePastDeadlineHeldMessagesForAgent(ctx context.Context, age
 
 func (s *Server) notifyExpiredHeldMessages(ctx context.Context, expired []store.Message, reason string) {
 	agentCache := make(map[string]*store.Agent)
+	streakCache := make(map[string]*store.ReadinessStreak)
 	for i := range expired {
 		msg := &expired[i]
 		targetID := msg.RecipientID
@@ -749,11 +750,28 @@ func (s *Server) notifyExpiredHeldMessages(ctx context.Context, expired []store.
 			rowReason = *msg.DispatchFailureReason
 		}
 		if msg.HoldKind == store.MessageHoldKindReady || (msg.DeliveryOutcome != nil && msg.DeliveryOutcome.Outcome == agentcontrol.OutcomeNotReady) {
+			var streak *store.ReadinessStreak
+			if targetID != "" {
+				var streakSeen bool
+				streak, streakSeen = streakCache[targetID]
+				if !streakSeen {
+					st, err := s.store.GetReadinessStreak(ctx, targetID)
+					if err != nil {
+						if s.messageLog != nil {
+							s.messageLog.Warn("failed to load readiness streak for expiry notice",
+								"agent_id", targetID, "error", err)
+						}
+					} else {
+						streak = st
+					}
+					streakCache[targetID] = streak
+				}
+			}
 			recipientSlug := strings.TrimPrefix(msg.Recipient, "agent:")
 			if recipientSlug == "" && agent != nil {
 				recipientSlug = agent.Slug
 			}
-			rowReason = formatNotReadyReason(rowReason, msg.DeliveryOutcome, recipientSlug)
+			rowReason = formatNotReadyReason(rowReason, msg.DeliveryOutcome, streak, recipientSlug)
 		}
 		s.notifyStoredMessageSenderFailed(ctx, agent, msg, rowReason)
 	}

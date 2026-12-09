@@ -2982,6 +2982,18 @@ type DeliveryOutcome struct {
 	ReadyReason string `json:"ready_reason,omitempty"`
 }
 
+// ReadinessStreak tracks per-recipient consecutive not_ready delivery attempts
+// across hub replicas and restarts (design §4.4, ptone/scion#11422).
+type ReadinessStreak struct {
+	AgentID        string    `json:"agentId"`
+	RunID          string    `json:"runId,omitempty"`
+	LastReason     string    `json:"lastReason,omitempty"`
+	LastDetail     string    `json:"lastDetail,omitempty"`
+	Consecutive    int       `json:"consecutive"`
+	FirstFailureAt time.Time `json:"firstFailureAt"`
+	LastFailureAt  time.Time `json:"lastFailureAt"`
+}
+
 // Derived coarse delivery status values (design §3.7, ptone/scion#10525).
 const (
 	DeliveryStatusAccepted      = "accepted"

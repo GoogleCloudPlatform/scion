@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdeliveryhold"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentidentitykey"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreadinessstreak"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentrecovery"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
@@ -528,6 +529,10 @@ func (c *CompositeStore) deleteAgentDependents(ctx context.Context, id string) e
 		Where(agentdeliveryhold.IDEQ(uid.String())).Exec(ctx); err != nil {
 		return err
 	}
+	if _, err := c.client.AgentReadinessStreak.Delete().
+		Where(agentreadinessstreak.IDEQ(uid.String())).Exec(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -635,6 +640,10 @@ func (c *CompositeStore) DeleteProject(ctx context.Context, id string) error {
 		}
 		if _, err := c.client.AgentDeliveryHold.Delete().
 			Where(agentdeliveryhold.IDIn(ids...)).Exec(ctx); err != nil {
+			return err
+		}
+		if _, err := c.client.AgentReadinessStreak.Delete().
+			Where(agentreadinessstreak.IDIn(ids...)).Exec(ctx); err != nil {
 			return err
 		}
 		// Before the agent rows go (agent_id is ON DELETE SET NULL; see
@@ -950,6 +959,10 @@ func (c *CompositeStore) purgeDeletedAgents(ctx context.Context, cutoff time.Tim
 			}
 			if _, err := tx.AgentDeliveryHold.Delete().
 				Where(agentdeliveryhold.IDIn(removed...)).Exec(ctx); err != nil {
+				return 0, err
+			}
+			if _, err := tx.AgentReadinessStreak.Delete().
+				Where(agentreadinessstreak.IDIn(removed...)).Exec(ctx); err != nil {
 				return 0, err
 			}
 			if err := deactivatePurgedAgentAuthority(ctx, txStore, removed, deactivation); err != nil {
