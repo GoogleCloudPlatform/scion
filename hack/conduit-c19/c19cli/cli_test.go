@@ -1682,6 +1682,59 @@ func TestPostHubMessageWithDrainRetry(t *testing.T) {
 		})
 		assert.Equal(t, int64(15000), rep.Workload.DrainPOSTRetryBudgetMS)
 	})
+
+	t.Run("huge_retry_after_clamped_without_overflow", func(t *testing.T) {
+		now := time.Unix(1_700_000_000, 0)
+		for _, huge := range []string{"99999999999999", "99999999999999999999999999"} {
+			d, ok := parseRetryAfter(huge, now)
+			require.True(t, ok, "huge Retry-After %q must parse", huge)
+			assert.Greater(t, d, time.Duration(0), "huge Retry-After %q must not overflow negative", huge)
+		}
+		for _, neg := range []string{"-1", "-99999999999999999999999999"} {
+			_, ok := parseRetryAfter(neg, now)
+			assert.False(t, ok, "negative Retry-After %q must be rejected", neg)
+		}
+
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.Header().Set("X-Cdt-Upstream", "hub-b")
+				w.Header().Set("Retry-After", "99999999999999")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":{"code":"unavailable","message":"shutting down"}}`)
+				return
+			}
+			w.Header().Set("X-Cdt-Upstream", "hub-a")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"message_id":"msg-huge-ra-1"}`)
+		}))
+		defer srv.Close()
+
+		var sleeps []time.Duration
+		curTime := now
+		policy := &postDrainRetryPolicy{
+			inDrainWindow:           func() bool { return true },
+			verifiedDrainedUpstream: "hub-b",
+			retryHubURL:             srv.URL,
+			retryBudget:             defaultDrainPOSTRetryBudget,
+			maxBackoff:              defaultDrainPOSTRetryMaxBackoff,
+			backoffs:                defaultDrainPOSTRetryBackoffs,
+			now:                     func() time.Time { return curTime },
+			sleep: func(_ context.Context, d time.Duration) error {
+				sleeps = append(sleeps, d)
+				curTime = curTime.Add(d)
+				return nil
+			},
+		}
+
+		id, st, err := postHubMessageWithDrainRetry(ctx, srv.Client(), srv.URL, "tok", "agent-1", "hello", false, policy)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, st)
+		assert.Equal(t, "msg-huge-ra-1", id)
+		require.Len(t, sleeps, 1)
+		assert.Greater(t, sleeps[0], time.Duration(0))
+		assert.LessOrEqual(t, sleeps[0], defaultDrainPOSTRetryMaxBackoff)
+	})
 }
 
 // TestBuildPostRetryPolicy_WindowAndVerifiedUpstream pins the production

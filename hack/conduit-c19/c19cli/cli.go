@@ -28,6 +28,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -1072,11 +1073,17 @@ func parseRetryAfter(val string, now time.Time) (time.Duration, bool) {
 	if val == "" {
 		return 0, false
 	}
-	if secs, err := strconv.Atoi(val); err == nil {
+	if secs, err := strconv.ParseInt(val, 10, 64); err == nil {
 		if secs < 0 {
 			return 0, false
 		}
+		const maxSecs = math.MaxInt64 / int64(time.Second)
+		if secs >= maxSecs {
+			return time.Duration(math.MaxInt64), true
+		}
 		return time.Duration(secs) * time.Second, true
+	} else if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(val, "-") {
+		return time.Duration(math.MaxInt64), true
 	}
 	if t, err := http.ParseTime(val); err == nil {
 		d := t.Sub(now)
@@ -1139,9 +1146,9 @@ func postHubMessageWithDrainRetry(
 	nowFn := time.Now
 	sleepFn := func(ctx context.Context, d time.Duration) error {
 		t := time.NewTimer(d)
+		defer t.Stop()
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return ctx.Err()
 		case <-t.C:
 			return nil
