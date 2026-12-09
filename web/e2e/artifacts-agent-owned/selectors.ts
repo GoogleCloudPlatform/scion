@@ -85,9 +85,11 @@ export function rowOwnerDeletedBadge(row: Locator): Locator {
   return row.locator('sl-badge.owner-deleted');
 }
 
-/** Save review in the review footer. */
+/** Save review / Submit Review in the review footer. */
 export function saveReviewButton(page: Page): Locator {
-  return page.locator(AO_SELECTORS.reviewFooterButton).filter({ hasText: exact('Save review') });
+  return page
+    .locator(AO_SELECTORS.reviewFooterButton)
+    .filter({ hasText: /^\s*(Save review|Submit Review)\s*$/ });
 }
 
 /** The delete dialog's confirming button (Delete). */

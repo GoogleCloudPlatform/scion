@@ -102,6 +102,7 @@ async function setupProfileDecisionsMocks(
       ...window.__SCION_FEATURES__,
       'web.native_chat': true,
       'web.decisions': true,
+      'web.inbox_dashboard': false,
     };
   }, theme);
 

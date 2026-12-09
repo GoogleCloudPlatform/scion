@@ -364,6 +364,15 @@ test.describe('Profile Decisions roll-up across projects on real hub (ptone/scio
     // 4. Open User A in Chromium on /profile/env -> verify Profile > Decisions nav entry + badge == 3.
     const ctxA = await openUserContext(browser, hub, userA);
     try {
+      // This test asserts the standalone Profile > Decisions nav link, which is
+      // superseded by Inbox when web.inbox_dashboard (now default-ON) is enabled.
+      await ctxA.addInitScript(() => {
+        const w = window as unknown as { __SCION_FEATURES__?: Record<string, boolean> };
+        w.__SCION_FEATURES__ = {
+          ...w.__SCION_FEATURES__,
+          'web.inbox_dashboard': false,
+        };
+      });
       const pageA = await ctxA.newPage();
       let limitZeroProbeRequests = 0;
       pageA.on('request', (req) => {

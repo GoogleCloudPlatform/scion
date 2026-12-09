@@ -360,9 +360,11 @@ test('edits become suggestions, comments work by button and shortcut, and the re
   await expect(editor(page)).toBeVisible();
   const final = await editorText(page);
 
-  // Save review publishes the text as a review version.
+  // Submit Review / Save review publishes the text as a review version.
   await page
-    .locator('scion-page-artifact-detail .edit-footer sl-button', { hasText: 'Save review' })
+    .locator('scion-page-artifact-detail .edit-footer sl-button', {
+      hasText: /Save review|Submit Review/,
+    })
     .click();
   await expect(
     page.locator('scion-page-artifact-detail sl-badge', { hasText: 'Review on latest' })
@@ -407,7 +409,9 @@ test('a stale review reloads the current version and keeps the discarded text', 
     files: { 'index.md': Buffer.from(DOC + '\nNew.\n') },
   });
   await page
-    .locator('scion-page-artifact-detail .edit-footer sl-button', { hasText: 'Save review' })
+    .locator('scion-page-artifact-detail .edit-footer sl-button', {
+      hasText: /Save review|Submit Review/,
+    })
     .click();
   await expect(page.locator('scion-page-artifact-detail sl-alert[variant="danger"]')).toContainText(
     'Your review was not saved'
