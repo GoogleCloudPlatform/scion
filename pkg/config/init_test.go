@@ -256,16 +256,21 @@ func TestSeedAgnosticTemplate(t *testing.T) {
 	}
 
 	// Verify all expected files exist (including home/ directory files)
-	expectedFiles := []string{"scion-agent.yaml", "agents.md", "system-prompt.md", "home/.tmux.conf", "home/.zshrc"}
+	expectedFiles := []string{"scion-agent.yaml", "agents.md", "home/.tmux.conf", "home/.zshrc"}
 	for _, f := range expectedFiles {
 		path := filepath.Join(targetDir, f)
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			t.Errorf("expected file %s to exist", f)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(targetDir, "system-prompt.md")); err == nil {
+		t.Error("expected system-prompt.md not to be seeded in default template, but it exists")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("unexpected error checking system-prompt.md: %v", err)
+	}
 
-	// Verify scion-agent.yaml has no harness field and no default_harness_config
-	// (default_harness_config should be set at the settings level, not in the template)
+	// Verify scion-agent.yaml has no harness field, no default_harness_config,
+	// and no system_prompt reference.
 	data, err := os.ReadFile(filepath.Join(targetDir, "scion-agent.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -276,6 +281,9 @@ func TestSeedAgnosticTemplate(t *testing.T) {
 	}
 	if strings.Contains(content, "default_harness_config:") {
 		t.Error("agnostic template should not contain default_harness_config (set in settings instead)")
+	}
+	if strings.Contains(content, "system_prompt:") {
+		t.Error("agnostic template should not set system_prompt")
 	}
 }
 
@@ -432,12 +440,17 @@ func TestInitMachine_SeedsAll(t *testing.T) {
 
 	// Verify default agnostic template was created (including home/ files)
 	defaultTplDir := filepath.Join(globalDir, "templates", "default")
-	expectedFiles := []string{"scion-agent.yaml", "agents.md", "system-prompt.md", "home/.tmux.conf", "home/.zshrc"}
+	expectedFiles := []string{"scion-agent.yaml", "agents.md", "home/.tmux.conf", "home/.zshrc"}
 	for _, f := range expectedFiles {
 		path := filepath.Join(defaultTplDir, f)
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			t.Errorf("expected default template file %s to exist at %s", f, path)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(defaultTplDir, "system-prompt.md")); err == nil {
+		t.Error("expected default template not to seed system-prompt.md, but it exists")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("unexpected error checking system-prompt.md: %v", err)
 	}
 
 	// Verify per-harness template directories were NOT created

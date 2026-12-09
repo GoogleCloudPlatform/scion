@@ -17,6 +17,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/resources"
@@ -29,13 +30,21 @@ func TestMaterializeBundledResources_SeedsAllResources(t *testing.T) {
 		t.Fatalf("MaterializeBundledResources failed: %v", err)
 	}
 
-	// Verify the default template was seeded.
+	// Verify the default template was seeded without a placeholder system prompt.
 	templateDir := filepath.Join(globalDir, "templates", "default")
-	if _, err := os.Stat(filepath.Join(templateDir, "scion-agent.yaml")); err != nil {
+	configBytes, err := os.ReadFile(filepath.Join(templateDir, "scion-agent.yaml"))
+	if err != nil {
 		t.Errorf("expected scion-agent.yaml in default template: %v", err)
+	} else if strings.Contains(string(configBytes), "system_prompt:") {
+		t.Errorf("expected default scion-agent.yaml not to set system_prompt, got:\n%s", string(configBytes))
 	}
-	if _, err := os.Stat(filepath.Join(templateDir, "system-prompt.md")); err != nil {
-		t.Errorf("expected system-prompt.md in default template: %v", err)
+	if _, err := os.Stat(filepath.Join(templateDir, "agents.md")); err != nil {
+		t.Errorf("expected agents.md in default template: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(templateDir, "system-prompt.md")); err == nil {
+		t.Error("expected system-prompt.md not to be seeded in default template, but it exists")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("unexpected error checking system-prompt.md: %v", err)
 	}
 
 	// Verify all bundled harness-configs were seeded.
@@ -56,9 +65,15 @@ func TestMaterializeBundledResources_PreservesExistingWithoutForce(t *testing.T)
 
 	// Modify a template file.
 	customContent := []byte("# custom user content")
-	customFile := filepath.Join(globalDir, "templates", "default", "system-prompt.md")
+	customFile := filepath.Join(globalDir, "templates", "default", "agents.md")
 	if err := os.WriteFile(customFile, customContent, 0644); err != nil {
 		t.Fatalf("failed to write custom file: %v", err)
+	}
+	// Existing system-prompt.md on disk (e.g. from an older install or user edit)
+	// must also be left untouched.
+	existingPrompt := filepath.Join(globalDir, "templates", "default", "system-prompt.md")
+	if err := os.WriteFile(existingPrompt, []byte("# Placeholder\n"), 0644); err != nil {
+		t.Fatalf("failed to write existing system-prompt.md: %v", err)
 	}
 
 	// Re-materialize without force.
@@ -74,6 +89,13 @@ func TestMaterializeBundledResources_PreservesExistingWithoutForce(t *testing.T)
 	if string(data) != string(customContent) {
 		t.Errorf("expected custom content to be preserved, got %q", string(data))
 	}
+	promptData, err := os.ReadFile(existingPrompt)
+	if err != nil {
+		t.Fatalf("expected existing system-prompt.md to remain untouched: %v", err)
+	}
+	if string(promptData) != "# Placeholder\n" {
+		t.Errorf("expected existing system-prompt.md content preserved, got %q", string(promptData))
+	}
 }
 
 func TestMaterializeBundledResources_ForceOverwrites(t *testing.T) {
@@ -85,7 +107,7 @@ func TestMaterializeBundledResources_ForceOverwrites(t *testing.T) {
 
 	// Modify a template file.
 	customContent := []byte("# custom user content")
-	customFile := filepath.Join(globalDir, "templates", "default", "system-prompt.md")
+	customFile := filepath.Join(globalDir, "templates", "default", "agents.md")
 	if err := os.WriteFile(customFile, customContent, 0644); err != nil {
 		t.Fatalf("failed to write custom file: %v", err)
 	}
@@ -113,7 +135,7 @@ func TestMaterializeBundledResources_RestoresDeletedFiles(t *testing.T) {
 	}
 
 	// Delete a built-in file.
-	targetFile := filepath.Join(globalDir, "templates", "default", "system-prompt.md")
+	targetFile := filepath.Join(globalDir, "templates", "default", "agents.md")
 	if err := os.Remove(targetFile); err != nil {
 		t.Fatalf("failed to remove file: %v", err)
 	}
