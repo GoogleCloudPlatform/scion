@@ -3538,7 +3538,15 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(hubclient.Trigger{ID: trID, Name: "rev-test", Revision: 6, Status: "paused"})
 	}, hubsync.CredentialKindOAuth)
 
-	// Pause: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	assertNegativeRevisionUsageErr := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		var ue *usageError
+		require.ErrorAs(t, err, &ue, "expected usageError, got %T: %v", err, err)
+		assert.Equal(t, "--revision must be non-negative", err.Error())
+	}
+
+	// Pause: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> usage error.
 	triggerPauseRevision = 5
 	_ = captureStdout(t, func() {
 		require.NoError(t, runTriggerPause(triggerPauseCmd, []string{trID}))
@@ -3555,10 +3563,10 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	assert.False(t, gotHasHdr)
 
 	triggerPauseRevision = -1
-	require.Error(t, runTriggerPause(triggerPauseCmd, []string{trID}))
+	assertNegativeRevisionUsageErr(t, runTriggerPause(triggerPauseCmd, []string{trID}))
 	triggerPauseRevision = 0
 
-	// Resume: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	// Resume: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> usage error.
 	triggerResumeRevision = 5
 	_ = captureStdout(t, func() {
 		require.NoError(t, runTriggerResume(triggerResumeCmd, []string{trID}))
@@ -3575,10 +3583,10 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	assert.False(t, gotHasHdr)
 
 	triggerResumeRevision = -1
-	require.Error(t, runTriggerResume(triggerResumeCmd, []string{trID}))
+	assertNegativeRevisionUsageErr(t, runTriggerResume(triggerResumeCmd, []string{trID}))
 	triggerResumeRevision = 0
 
-	// Delete: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	// Delete: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> usage error.
 	triggerDeleteRevision = 5
 	_ = captureStdout(t, func() {
 		require.NoError(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
@@ -3595,6 +3603,6 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	assert.False(t, gotHasHdr)
 
 	triggerDeleteRevision = -1
-	require.Error(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
+	assertNegativeRevisionUsageErr(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
 	triggerDeleteRevision = 0
 }
