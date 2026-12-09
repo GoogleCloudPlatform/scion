@@ -79,10 +79,25 @@ func awSuspendFor(t *testing.T, s store.Store, agent *store.Agent, reason state.
 // status would, each time a wake has written starting, until the test ends.
 func awReadyOnStart(t *testing.T, s store.Store, agentID string) {
 	t.Helper()
+	awReadyOnStartUntil(t, s, agentID)
+}
+
+// awReadyOnStartUntil is like awReadyOnStart, returning a stop function that
+// cancels the background goroutine and waits for it to exit. Calling stop more
+// than once is safe, and t.Cleanup also calls stop.
+func awReadyOnStartUntil(t *testing.T, s store.Store, agentID string) (stop func()) {
+	t.Helper()
 	done := make(chan struct{})
 	var wg sync.WaitGroup
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			close(done)
+			wg.Wait()
+		})
+	}
 	wg.Add(1)
-	t.Cleanup(func() { close(done); wg.Wait() })
+	t.Cleanup(stop)
 	go func() {
 		defer wg.Done()
 		for {
@@ -99,6 +114,7 @@ func awReadyOnStart(t *testing.T, s store.Store, agentID string) {
 			}
 		}
 	}()
+	return stop
 }
 
 // autoWakeFixture is createWakeDMFixtures with the experiment on, the
@@ -1165,7 +1181,7 @@ func TestAutoWake_NotificationSweepBackoffAndSurfacing(t *testing.T) {
 		disp.startReturnErr = errStartBrokerNotConnected
 		disp.mu2.Unlock()
 
-		startTime := time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
+		startTime := time.Now().UTC().Truncate(time.Second)
 		now := startTime
 		var clockMu sync.Mutex
 		srv.autoWakes.now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return now }
@@ -1211,7 +1227,7 @@ func TestAutoWake_NotificationSweepBackoffAndSurfacing(t *testing.T) {
 		assert.Equal(t, store.CreatorFallbackSubscriptionID, notifs[0].SubscriptionID)
 		assert.Equal(t, ownedTarget.ID, notifs[0].AgentID)
 		assert.Contains(t, notifs[0].Message, ownedTarget.Slug)
-		assert.Contains(t, notifs[0].Message, "3 consecutive auto-wake failures since 2026-12-09T05:00:00Z")
+		assert.Contains(t, notifs[0].Message, "3 consecutive auto-wake failures since "+startTime.Format(time.RFC3339))
 
 		// Failures #4 (after 20m) and #5 (after 40m): must NOT re-log WARN or re-notify creator.
 		advance(20 * time.Minute)
@@ -1249,7 +1265,8 @@ func TestAutoWake_NotificationSweepBackoffAndSurfacing(t *testing.T) {
 		disp.startReturnErr = errStartBrokerNotConnected
 		disp.mu2.Unlock()
 
-		now := time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)
+		startTime := time.Now().UTC().Truncate(time.Second)
+		now := startTime
 		var clockMu sync.Mutex
 		srv.autoWakes.now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return now }
 		advance := func(d time.Duration) { clockMu.Lock(); now = now.Add(d); clockMu.Unlock() }
@@ -1271,7 +1288,7 @@ func TestAutoWake_NotificationSweepBackoffAndSurfacing(t *testing.T) {
 		require.Len(t, notifs, 1, "live agent creator must receive one DELIVERY_FAILED notice")
 		assert.Equal(t, "DELIVERY_FAILED", notifs[0].Status)
 		assert.Contains(t, notifs[0].Message, childTarget.Slug)
-		assert.Contains(t, notifs[0].Message, "3 consecutive auto-wake failures since 2026-12-09T06:00:00Z")
+		assert.Contains(t, notifs[0].Message, "3 consecutive auto-wake failures since "+startTime.Format(time.RFC3339))
 	})
 
 	t.Run("mixed success after failures resets backoff and surfacing", func(t *testing.T) {
@@ -1308,10 +1325,11 @@ func TestAutoWake_NotificationSweepBackoffAndSurfacing(t *testing.T) {
 		disp.mu2.Lock()
 		disp.startReturnErr = nil
 		disp.mu2.Unlock()
-		awReadyOnStart(t, s, target.ID)
+		stopReady := awReadyOnStartUntil(t, s, target.ID)
 
 		advance(20 * time.Minute)
 		sweep()
+		stopReady()
 		require.Len(t, disp.getStartCalls(), 4)
 		assert.True(t, awNotification(t, s, id1).Dispatched)
 
