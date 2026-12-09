@@ -663,7 +663,7 @@ func (s *Server) reissueUATIdentity(ctx context.Context, edge *store.DelegationE
 	boundary := TokenBoundary{Kind: BoundaryKind(tok.BoundaryKind), ProjectID: tok.ProjectID}
 	return NewScopedUserIdentityWithBoundary(
 		NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, string(ClientTypeAPI)),
-		boundary, tok.Scopes, tok.ID, tok.NormalizedCeiling(),
+		boundary, tok.Scopes, tok.ID, s.effectiveUATCeiling(tok),
 	), nil
 }
 

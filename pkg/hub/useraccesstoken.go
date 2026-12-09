@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -154,15 +155,65 @@ func (e *UATRejection) Unwrap() error { return e.err }
 //   - Stable typed denial codes
 // ---------------------------------------------------------------------------
 
+// experimentGatedUATPermissions maps a permission ID that a UAT may hold only
+// while the named server experiment is enabled (ptone/scion#11442). Keyed by
+// permission ID rather than selector string so use-time ceiling stripping (E3)
+// works on normalized ceilings and is alias-proof.
+var experimentGatedUATPermissions = map[string]string{
+	"project.secret_read": experiments.UATSecretReadSelector,
+}
+
+// uatPermissionGateOff reports whether permID is gated by an experiment that
+// is currently disabled on s. Returns false for ungated permissions; fails
+// closed (returns true) for a gated permission if s is nil.
+func (s *Server) uatPermissionGateOff(permID string) bool {
+	exp, gated := experimentGatedUATPermissions[permID]
+	if !gated {
+		return false
+	}
+	if s == nil {
+		return true
+	}
+	return !s.experimentEnabled(exp)
+}
+
+// stripGatedUATPermissions removes any permission ID gated by a disabled
+// experiment from ceiling without mutating ceiling.PermissionIDs in place.
+// Returns ceiling unchanged when gateOff is nil or no gated permission is present.
+func stripGatedUATPermissions(ceiling permissions.FrozenPermissionCeiling, gateOff func(permID string) bool) permissions.FrozenPermissionCeiling {
+	if gateOff == nil || len(ceiling.PermissionIDs) == 0 {
+		return ceiling
+	}
+	filtered := make([]string, 0, len(ceiling.PermissionIDs))
+	for _, permID := range ceiling.PermissionIDs {
+		if gateOff(permID) {
+			continue
+		}
+		filtered = append(filtered, permID)
+	}
+	ceiling.PermissionIDs = filtered
+	return ceiling
+}
+
+// effectiveUATCeiling returns tok's NormalizedCeiling with E3 experiment-gated
+// permission stripping applied. Every hub path that builds a ScopedUserIdentity
+// from a stored UserAccessToken row must use this (or ValidateToken) so turning
+// off a gated selector takes effect uniformly across HTTP, scheduler/trigger
+// fires, Conduit relay sessions, and scope-reissue checks.
+func (s *Server) effectiveUATCeiling(tok *store.UserAccessToken) permissions.FrozenPermissionCeiling {
+	return stripGatedUATPermissions(tok.NormalizedCeiling(), s.uatPermissionGateOff)
+}
+
 // UserAccessTokenService handles UAT generation, validation, and management.
 type UserAccessTokenService struct {
-	store    store.Store
-	tokens   store.UserAccessTokenStore
-	users    store.UserStore
-	projects store.ProjectStore
-	authz    *AuthzService
-	logger   *slog.Logger
-	nowFunc  func() time.Time
+	store             store.Store
+	tokens            store.UserAccessTokenStore
+	users             store.UserStore
+	projects          store.ProjectStore
+	authz             *AuthzService
+	logger            *slog.Logger
+	nowFunc           func() time.Time
+	permissionGateOff func(permID string) bool
 }
 
 // NewUserAccessTokenService creates a new UAT service.
@@ -349,6 +400,18 @@ func (s *UserAccessTokenService) CreateTokenWithParams(ctx context.Context, para
 	for _, scope := range expanded {
 		if !store.UATValidScopes[scope] {
 			return "", nil, fmt.Errorf("%w: %s", ErrInvalidUATScope, scope)
+		}
+		// E1: Refuse any selector whose permission is gated by a disabled
+		// experiment before CanMintSelector runs, returning ErrInvalidUATScope
+		// (same 400 as an unknown selector) so there is no eligibility oracle.
+		if s.permissionGateOff != nil {
+			if m, ok := permissions.ResolveSelector(scope); ok {
+				for _, permID := range m.PermissionIDs {
+					if s.permissionGateOff(permID) {
+						return "", nil, fmt.Errorf("%w: %s", ErrInvalidUATScope, scope)
+					}
+				}
+			}
 		}
 	}
 	if len(expanded) == 0 {
@@ -621,12 +684,17 @@ func (s *UserAccessTokenService) ValidateToken(ctx context.Context, key string) 
 		decoration.Labels = labels
 	}
 
+	// E3: Use-time kill switch. Strip permission IDs gated by disabled
+	// experiments from the normalized ceiling before building the identity.
+	// token.Scopes (descriptive) is left untouched.
+	ceiling := stripGatedUATPermissions(token.NormalizedCeiling(), s.permissionGateOff)
+
 	return NewScopedUserIdentityWithBoundaryAndDecoration(
 		NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, string(ClientTypeAPI)),
 		boundary,
 		token.Scopes,
 		token.ID,
-		token.NormalizedCeiling(),
+		ceiling,
 		decoration,
 	), nil
 }

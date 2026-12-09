@@ -238,7 +238,7 @@ func (s *Server) relayUserIdentity(ctx context.Context, c conduitAdmissionClaims
 		return nil, conduitAuthzDenied, "access token owner does not match"
 	}
 	boundary := TokenBoundary{Kind: BoundaryKind(tok.BoundaryKind), ProjectID: tok.ProjectID}
-	return NewScopedUserIdentityWithBoundary(base, boundary, tok.Scopes, tok.ID, tok.NormalizedCeiling()), conduitAuthzAllowed, ""
+	return NewScopedUserIdentityWithBoundary(base, boundary, tok.Scopes, tok.ID, s.effectiveUATCeiling(tok)), conduitAuthzAllowed, ""
 }
 
 // writeRelayDenied answers an operation whose re-check denied the session:

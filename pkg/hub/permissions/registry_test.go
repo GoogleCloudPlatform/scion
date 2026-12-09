@@ -112,6 +112,7 @@ var expectedSelectorRegistry = map[string][]string{
 	"project:import":                  {"project.import"},
 	"project:manage":                  {"project.manage"},
 	"project:read":                    {"project.read"},
+	"project:secret_read":             {"project.secret_read"},
 	"project:update":                  {"project.update"},
 	"project:list":                    {"project.list"},
 	"project:create":                  {"project.create"},
@@ -642,5 +643,39 @@ func TestReservedIDs_MatchesReservedRows(t *testing.T) {
 		if !slices.Contains(got, id) {
 			t.Errorf("ReservedIDs() lacks %s", id)
 		}
+	}
+}
+
+// TestProjectSecretRead_NotInManageAliases pins the invariant that no manage
+// alias expands to project:secret_read / project.secret_read, so a future
+// alias cannot silently include it (ptone/scion#11442).
+func TestProjectSecretRead_NotInManageAliases(t *testing.T) {
+	t.Parallel()
+
+	for alias, resource := range UATManageAliases {
+		for _, scope := range UATManageScopesFor(resource) {
+			if scope == UATScopeProjectSecretRead {
+				t.Errorf("manage alias %q (resource %q) expands to %q; project:secret_read must stay opt-in", alias, resource, UATScopeProjectSecretRead)
+			}
+			if m, ok := ResolveSelector(scope); ok && slices.Contains(m.PermissionIDs, "project.secret_read") {
+				t.Errorf("manage alias %q (resource %q) expands to scope %q covering project.secret_read", alias, resource, scope)
+			}
+		}
+		if m, ok := ResolveSelector(alias); ok && slices.Contains(m.PermissionIDs, "project.secret_read") {
+			t.Errorf("manage alias %q resolves to project.secret_read", alias)
+		}
+	}
+}
+
+// TestProjectSecretRead_NoMintEligibilityRegistryEntry pins the invariant that
+// MintEligibilityRegistry has no entry for project.secret_read: absence means
+// MintEligibilityFlatRole, so mint eligibility is strictly flat-role
+// possession of project.secret_read and never a relationship descriptor
+// (ptone/scion#11442).
+func TestProjectSecretRead_NoMintEligibilityRegistryEntry(t *testing.T) {
+	t.Parallel()
+
+	if desc, exists := MintEligibilityRegistry["project.secret_read"]; exists {
+		t.Fatalf("MintEligibilityRegistry must have no entry for project.secret_read (got %+v); flat-role mint eligibility is required", desc)
 	}
 }

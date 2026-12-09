@@ -277,6 +277,14 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	// project.create provisions a project at the hub; a project boundary
 	// never covers a project that does not exist yet.
 	"project.create": {BoundaryKindHub},
+	// project.secret_read is deliberately project-only (departing from the
+	// usual {Project, Hub}): hub-boundary mint eligibility passes on
+	// HasAnyProjectBinding, so a hub token carrying project:secret_read would
+	// delegate secret-read authority into every project where the issuer is
+	// owner/admin. Keeping it project-only limits the blast radius to one
+	// project per token; widening to {Project, Hub} later is additive,
+	// whereas narrowing later would strand existing hub tokens.
+	"project.secret_read": {BoundaryKindProject},
 
 	"skill.create": {BoundaryKindProject, BoundaryKindHub}, "skill.read": {BoundaryKindProject, BoundaryKindHub},
 	"skill.update": {BoundaryKindProject, BoundaryKindHub}, "skill.delete": {BoundaryKindProject, BoundaryKindHub},
@@ -480,6 +488,8 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	// project.create is a hub-level collection action: no project exists
 	// yet, so hub-boundary mint needs a system grant.
 	"project.create": {TargetClassKindHubResource},
+	// project.secret_read targets an existing project's secrets.
+	"project.secret_read": {TargetClassKindProjectScoped},
 
 	// artifact.* — project-homed, no scope-kind split and no global catalog.
 	"artifact.read": {TargetClassKindProjectScoped}, "artifact.create": {TargetClassKindProjectScoped},

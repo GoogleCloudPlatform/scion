@@ -244,7 +244,7 @@ func (s *Server) resolveFireUser(ctx context.Context, auth *FireAuthority, proje
 		return nil, fmt.Errorf("%w: access token owner does not match the principal", errScheduledAuthorityDenied)
 	}
 	boundary := TokenBoundary{Kind: BoundaryKind(tok.BoundaryKind), ProjectID: tok.ProjectID}
-	return NewScopedUserIdentityWithBoundary(userIdentity, boundary, tok.Scopes, tok.ID, tok.NormalizedCeiling()), nil
+	return NewScopedUserIdentityWithBoundary(userIdentity, boundary, tok.Scopes, tok.ID, s.effectiveUATCeiling(tok)), nil
 }
 
 // resolveFireAgent applies rule 4 of resolveRecordedAuthority.
