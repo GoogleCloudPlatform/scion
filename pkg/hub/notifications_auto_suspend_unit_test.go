@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,13 +45,17 @@ func TestFormatNotificationThreshold(t *testing.T) {
 }
 
 func TestFormatSuspendedNotificationMessage(t *testing.T) {
-	agent := &store.Agent{Slug: "bot"}
+	longMsg := strings.Repeat("a", maxAutoSuspendMessageRunes+25)
+	wantTruncated := strings.Repeat("a", maxAutoSuspendMessageRunes-3) + "..."
+
 	tests := []struct {
-		name      string
-		reason    state.SuspendReason
-		threshold time.Duration
-		autoWakes bool
-		want      string
+		name        string
+		agent       *store.Agent
+		reason      state.SuspendReason
+		threshold   time.Duration
+		autoWakes   bool
+		preActivity string
+		want        string
 	}{
 		{
 			name:      "idle auto-suspend with threshold and auto-wake on",
@@ -95,6 +100,86 @@ func TestFormatSuspendedNotificationMessage(t *testing.T) {
 			want:      "bot was automatically SUSPENDED (stalled; resume with 'scion resume bot')",
 		},
 		{
+			name:        "idle auto-suspend after quota_exhausted with message",
+			agent:       &store.Agent{Slug: "bot", Activity: string(state.ActivityQuotaExhausted), Message: "429 RESOURCE_EXHAUSTED: model quota exceeded"},
+			reason:      state.SuspendReasonIdle,
+			threshold:   15 * time.Minute,
+			autoWakes:   true,
+			preActivity: string(state.ActivityQuotaExhausted),
+			want:        "bot was automatically SUSPENDED (idle for 15m after quota_exhausted; any message wakes it): 429 RESOURCE_EXHAUSTED: model quota exceeded",
+		},
+		{
+			name:        "idle auto-suspend after quota_exhausted without threshold or message",
+			agent:       &store.Agent{Slug: "bot", Activity: string(state.ActivityQuotaExhausted)},
+			reason:      state.SuspendReasonIdle,
+			threshold:   0,
+			autoWakes:   true,
+			preActivity: string(state.ActivityQuotaExhausted),
+			want:        "bot was automatically SUSPENDED (idle after quota_exhausted; any message wakes it)",
+		},
+		{
+			name:        "idle auto-suspend after harness_error with multiline message collapsed",
+			agent:       &store.Agent{Slug: "bot", Activity: string(state.ActivityHarnessError), Message: "provider error\n\tconnection reset by peer"},
+			reason:      state.SuspendReasonIdle,
+			threshold:   15 * time.Minute,
+			autoWakes:   false,
+			preActivity: string(state.ActivityHarnessError),
+			want:        "bot was automatically SUSPENDED (idle for 15m after harness_error; resume with 'scion resume bot'): provider error connection reset by peer",
+		},
+		{
+			name:        "idle auto-suspend after harness_error truncates long message",
+			agent:       &store.Agent{Slug: "bot", Activity: string(state.ActivityHarnessError), Message: longMsg},
+			reason:      state.SuspendReasonIdle,
+			threshold:   15 * time.Minute,
+			autoWakes:   true,
+			preActivity: string(state.ActivityHarnessError),
+			want:        "bot was automatically SUSPENDED (idle for 15m after harness_error; any message wakes it): " + wantTruncated,
+		},
+		{
+			name:        "stalled auto-suspend after blocked includes message",
+			agent:       &store.Agent{Slug: "bot", Activity: string(state.ActivityBlocked), Message: "Waiting for CI shard 3"},
+			reason:      state.SuspendReasonStalled,
+			threshold:   5 * time.Minute,
+			autoWakes:   true,
+			preActivity: string(state.ActivityBlocked),
+			want:        "bot was automatically SUSPENDED (stalled for 5m after blocked; any message wakes it): Waiting for CI shard 3",
+		},
+		{
+			name:        "stalled auto-suspend unwraps StalledFromActivity blocked",
+			agent:       &store.Agent{Slug: "bot", Activity: string(state.ActivityStalled), StalledFromActivity: string(state.ActivityBlocked), Message: "Waiting on subagent"},
+			reason:      state.SuspendReasonStalled,
+			threshold:   5 * time.Minute,
+			autoWakes:   true,
+			preActivity: string(state.ActivityStalled),
+			want:        "bot was automatically SUSPENDED (stalled for 5m after blocked; any message wakes it): Waiting on subagent",
+		},
+		{
+			name:        "plain idle omits redundant activity and stale message",
+			agent:       &store.Agent{Slug: "bot", Activity: string(state.ActivityIdle), Message: "Harness started"},
+			reason:      state.SuspendReasonIdle,
+			threshold:   15 * time.Minute,
+			autoWakes:   true,
+			preActivity: string(state.ActivityIdle),
+			want:        "bot was automatically SUSPENDED (idle for 15m; any message wakes it)",
+		},
+		{
+			name:        "idle after completed names completed without stale message",
+			agent:       &store.Agent{Slug: "bot", Activity: string(state.ActivityCompleted), Message: "Harness started"},
+			reason:      state.SuspendReasonIdle,
+			threshold:   15 * time.Minute,
+			autoWakes:   true,
+			preActivity: string(state.ActivityCompleted),
+			want:        "bot was automatically SUSPENDED (idle for 15m after completed; any message wakes it)",
+		},
+		{
+			name:      "empty activity omits stale message",
+			agent:     &store.Agent{Slug: "bot", Message: "Harness started"},
+			reason:    state.SuspendReasonIdle,
+			threshold: 15 * time.Minute,
+			autoWakes: true,
+			want:      "bot was automatically SUSPENDED (idle for 15m; any message wakes it)",
+		},
+		{
 			name:      "manual suspend keeps existing notice",
 			reason:    state.SuspendReasonUser,
 			threshold: 15 * time.Minute,
@@ -111,7 +196,11 @@ func TestFormatSuspendedNotificationMessage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, formatSuspendedNotificationMessage(agent, tt.reason, tt.threshold, tt.autoWakes))
+			agent := tt.agent
+			if agent == nil {
+				agent = &store.Agent{Slug: "bot"}
+			}
+			assert.Equal(t, tt.want, formatSuspendedNotificationMessage(agent, tt.reason, tt.threshold, tt.autoWakes, tt.preActivity))
 		})
 	}
 }
@@ -180,6 +269,40 @@ func TestNotificationDispatcher_FormatEventMessage_AutoSuspend(t *testing.T) {
 		}
 		agent := &store.Agent{Slug: "worker", SuspendReason: string(state.SuspendReasonIdle)}
 		assert.Equal(t, "worker was automatically SUSPENDED (idle; resume with 'scion resume worker')", plain.formatEventMessage(evt, agent))
+	})
+
+	t.Run("event pre-suspend activity and agent message included for quota_exhausted", func(t *testing.T) {
+		evt := AgentStatusEvent{
+			Phase:         string(state.PhaseSuspended),
+			Activity:      string(state.ActivityQuotaExhausted),
+			SuspendReason: string(state.SuspendReasonIdle),
+		}
+		agent := &store.Agent{
+			Slug:          "worker",
+			SuspendReason: string(state.SuspendReasonIdle),
+			Message:       "429 RESOURCE_EXHAUSTED",
+		}
+		assert.Equal(t,
+			"worker was automatically SUSPENDED (idle for 20m after quota_exhausted; any message wakes it): 429 RESOURCE_EXHAUSTED",
+			ndAutoWakeOn.formatEventMessage(evt, agent),
+		)
+	})
+
+	t.Run("falls back to agent activity when event activity is empty", func(t *testing.T) {
+		evt := AgentStatusEvent{
+			Phase:         string(state.PhaseSuspended),
+			SuspendReason: string(state.SuspendReasonIdle),
+		}
+		agent := &store.Agent{
+			Slug:          "worker",
+			Activity:      string(state.ActivityHarnessError),
+			SuspendReason: string(state.SuspendReasonIdle),
+			Message:       "upstream 502",
+		}
+		assert.Equal(t,
+			"worker was automatically SUSPENDED (idle for 20m after harness_error; any message wakes it): upstream 502",
+			ndAutoWakeOn.formatEventMessage(evt, agent),
+		)
 	})
 }
 

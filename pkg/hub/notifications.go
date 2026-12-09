@@ -727,12 +727,16 @@ func (nd *NotificationDispatcher) formatEventMessage(evt AgentStatusEvent, agent
 		if reason == "" {
 			reason = state.SuspendReason(agent.SuspendReason)
 		}
+		preActivity := evt.Activity
+		if preActivity == "" {
+			preActivity = agent.Activity
+		}
 		var threshold time.Duration
 		if reason.AutoWakes() && nd.autoSuspendThresholdFn != nil {
 			threshold = nd.autoSuspendThresholdFn(reason)
 		}
 		autoWakes := nd.idleSuspendGateFn != nil && nd.idleSuspendGateFn()
-		return formatSuspendedNotificationMessage(agent, reason, threshold, autoWakes)
+		return formatSuspendedNotificationMessage(agent, reason, threshold, autoWakes, preActivity)
 	}
 	return formatNotificationMessage(agent, status)
 }
@@ -1563,23 +1567,91 @@ func formatResumedNotificationMessage(agent *store.Agent, cause WakeResumeCause)
 	}
 }
 
+// maxAutoSuspendMessageRunes caps the status message appended to an
+// auto-suspend notification so long harness or API errors stay concise.
+const maxAutoSuspendMessageRunes = 200
+
+// autoSuspendActivityUsesMessage reports whether agent.Message describes the
+// pre-suspend activity rather than stale startup or pre-idle text.
+func autoSuspendActivityUsesMessage(activity string) bool {
+	switch state.Activity(activity) {
+	case state.ActivityQuotaExhausted,
+		state.ActivityHarnessError,
+		state.ActivityDegenerateOutput,
+		state.ActivityBlocked,
+		state.ActivityWaitingForInput,
+		state.ActivityLimitsExceeded,
+		state.ActivityCrashed:
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeAutoSuspendActivity returns the lowercase pre-suspend activity to
+// name in an auto-suspend notice, or "" when absent or redundant with reason.
+func normalizeAutoSuspendActivity(agent *store.Agent, reason state.SuspendReason, preActivity string) string {
+	act := strings.ToLower(strings.TrimSpace(preActivity))
+	if act == "" && agent != nil {
+		act = strings.ToLower(strings.TrimSpace(agent.Activity))
+	}
+	if act == string(state.ActivityStalled) && agent != nil {
+		if from := strings.ToLower(strings.TrimSpace(agent.StalledFromActivity)); from != "" {
+			act = from
+		}
+	}
+	if act == "" || act == string(reason) {
+		return ""
+	}
+	return act
+}
+
+// truncateNotificationDetail collapses whitespace and bounds msg to maxRunes.
+func truncateNotificationDetail(msg string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(msg), " ")
+	if collapsed == "" || maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(collapsed)
+	if len(runes) <= maxRunes {
+		return collapsed
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
 // formatSuspendedNotificationMessage formats a SUSPENDED notification.
 // Automatic suspensions (idle or stalled) get a dedicated notice naming the
-// reason, the threshold that triggered it (when known), and how to resume the
-// agent ("any message wakes it" when lifecycle.idle_suspend auto-wake is
-// active, otherwise explicit `scion resume <slug>`). Manual and other
-// suspensions keep the existing generic notice.
-func formatSuspendedNotificationMessage(agent *store.Agent, reason state.SuspendReason, threshold time.Duration, autoWakes bool) string {
+// reason, the threshold that triggered it (when known), the pre-suspend
+// activity when distinct from the suspend reason (e.g. quota_exhausted,
+// harness_error, blocked), how to resume the agent ("any message wakes it"
+// when lifecycle.idle_suspend auto-wake is active, otherwise explicit
+// `scion resume <slug>`), and a bounded status message when relevant. Manual
+// and other suspensions keep the existing generic notice.
+func formatSuspendedNotificationMessage(agent *store.Agent, reason state.SuspendReason, threshold time.Duration, autoWakes bool, preActivity string) string {
 	switch reason {
 	case state.SuspendReasonIdle, state.SuspendReasonStalled:
 		wakeHint := fmt.Sprintf("resume with 'scion resume %s'", agent.Slug)
 		if autoWakes {
 			wakeHint = "any message wakes it"
 		}
+		clause := string(reason)
 		if dur := formatNotificationThreshold(threshold); dur != "" {
-			return fmt.Sprintf("%s was automatically SUSPENDED (%s for %s; %s)", agent.Slug, reason, dur, wakeHint)
+			clause += " for " + dur
 		}
-		return fmt.Sprintf("%s was automatically SUSPENDED (%s; %s)", agent.Slug, reason, wakeHint)
+		act := normalizeAutoSuspendActivity(agent, reason, preActivity)
+		if act != "" {
+			clause += " after " + act
+		}
+		msg := fmt.Sprintf("%s was automatically SUSPENDED (%s; %s)", agent.Slug, clause, wakeHint)
+		if autoSuspendActivityUsesMessage(act) && agent != nil {
+			if detail := truncateNotificationDetail(agent.Message, maxAutoSuspendMessageRunes); detail != "" {
+				msg += ": " + detail
+			}
+		}
+		return msg
 	case state.SuspendReasonBudgetExhausted:
 		return fmt.Sprintf("%s was SUSPENDED (token budget exhausted; resume with 'scion resume %s' after override, cap raise, or window reset)", agent.Slug, agent.Slug)
 	default:
