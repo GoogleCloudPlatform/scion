@@ -547,7 +547,7 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 
 	// P2e forwarder F4 check: (*Server).pauseTriggerWithReason adds 0 allocs over triggerService.pauseTriggerWithReason.
 	noopTriggerStore := &hubstorefakes.HookStore{
-		OnUpdateTrigger: func(context.Context, *store.Trigger, store.TriggerFieldMask, int64, *store.MutationAuditRecord) error {
+		OnUpdateTrigger: func(context.Context, *store.Trigger, store.TriggerFieldMask, int64, *store.InitiatorAttribution) error {
 			return nil
 		},
 	}
