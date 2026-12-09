@@ -979,6 +979,42 @@ func TestNotificationDispatcher_AutoSuspendVsManualSuspendNotice(t *testing.T) {
 		assert.Equal(t, wantMsg, notifs[0].Message)
 	})
 
+	t.Run("idle auto-suspend after quota_exhausted names pre-suspend activity and message", func(t *testing.T) {
+		srv, s, _, _ := engineTestServer(t)
+		disp := &recordingDispatcher{}
+		srv.SetDispatcher(disp)
+		enableIdleSweepForTest(t, srv, 20*time.Minute)
+		srv.StartNotificationDispatcher()
+		defer srv.notificationDispatcher.Stop()
+
+		now := time.Now().UTC()
+		pastGrace := now.Add(-25 * time.Minute)
+		freshSeen := now.Add(-20 * time.Second)
+		agent := newIdleCandidateBrokerAgent(t, s, "quota-notice-agent", string(state.ActivityQuotaExhausted), &pastGrace, freshSeen)
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+			Message: "429 RESOURCE_EXHAUSTED: model quota exceeded",
+		}))
+		subscriber := setupSub(t, s, agent, "quota")
+
+		srv.agentIdleSuspendHandler()(ctx)
+		srv.waitAutoSuspendIdle()
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) >= 1
+		}, 2*time.Second, 20*time.Millisecond)
+
+		wantMsg := agent.Slug + " was automatically SUSPENDED (idle for 20m after quota_exhausted; any message wakes it): 429 RESOURCE_EXHAUSTED: model quota exceeded"
+		calls := disp.getCalls()
+		require.Len(t, calls, 1)
+		assert.Equal(t, wantMsg, calls[0].Message)
+
+		notifs, err := s.GetNotifications(ctx, store.SubscriberTypeAgent, subscriber.Slug, false)
+		require.NoError(t, err)
+		require.Len(t, notifs, 1)
+		assert.Equal(t, "SUSPENDED", notifs[0].Status)
+		assert.Equal(t, wantMsg, notifs[0].Message)
+	})
+
 	t.Run("stalled auto-suspend with idle_suspend experiment on names auto-wake", func(t *testing.T) {
 		srv, s, _, _ := engineTestServer(t)
 		disp := &recordingDispatcher{}
