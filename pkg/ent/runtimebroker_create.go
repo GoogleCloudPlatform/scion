@@ -64,6 +64,20 @@ func (_c *RuntimeBrokerCreate) SetNillableVersion(v *string) *RuntimeBrokerCreat
 	return _c
 }
 
+// SetHostOs sets the "host_os" field.
+func (_c *RuntimeBrokerCreate) SetHostOs(v string) *RuntimeBrokerCreate {
+	_c.mutation.SetHostOs(v)
+	return _c
+}
+
+// SetNillableHostOs sets the "host_os" field if the given value is not nil.
+func (_c *RuntimeBrokerCreate) SetNillableHostOs(v *string) *RuntimeBrokerCreate {
+	if v != nil {
+		_c.SetHostOs(*v)
+	}
+	return _c
+}
+
 // SetLockVersion sets the "lock_version" field.
 func (_c *RuntimeBrokerCreate) SetLockVersion(v int64) *RuntimeBrokerCreate {
 	_c.mutation.SetLockVersion(v)
@@ -815,6 +829,10 @@ func (_c *RuntimeBrokerCreate) createSpec() (*RuntimeBroker, *sqlgraph.CreateSpe
 		_spec.SetField(runtimebroker.FieldVersion, field.TypeString, value)
 		_node.Version = value
 	}
+	if value, ok := _c.mutation.HostOs(); ok {
+		_spec.SetField(runtimebroker.FieldHostOs, field.TypeString, value)
+		_node.HostOs = value
+	}
 	if value, ok := _c.mutation.LockVersion(); ok {
 		_spec.SetField(runtimebroker.FieldLockVersion, field.TypeInt64, value)
 		_node.LockVersion = value
@@ -1082,6 +1100,24 @@ func (u *RuntimeBrokerUpsert) UpdateVersion() *RuntimeBrokerUpsert {
 // ClearVersion clears the value of the "version" field.
 func (u *RuntimeBrokerUpsert) ClearVersion() *RuntimeBrokerUpsert {
 	u.SetNull(runtimebroker.FieldVersion)
+	return u
+}
+
+// SetHostOs sets the "host_os" field.
+func (u *RuntimeBrokerUpsert) SetHostOs(v string) *RuntimeBrokerUpsert {
+	u.Set(runtimebroker.FieldHostOs, v)
+	return u
+}
+
+// UpdateHostOs sets the "host_os" field to the value that was provided on create.
+func (u *RuntimeBrokerUpsert) UpdateHostOs() *RuntimeBrokerUpsert {
+	u.SetExcluded(runtimebroker.FieldHostOs)
+	return u
+}
+
+// ClearHostOs clears the value of the "host_os" field.
+func (u *RuntimeBrokerUpsert) ClearHostOs() *RuntimeBrokerUpsert {
+	u.SetNull(runtimebroker.FieldHostOs)
 	return u
 }
 
@@ -1898,6 +1934,27 @@ func (u *RuntimeBrokerUpsertOne) UpdateVersion() *RuntimeBrokerUpsertOne {
 func (u *RuntimeBrokerUpsertOne) ClearVersion() *RuntimeBrokerUpsertOne {
 	return u.Update(func(s *RuntimeBrokerUpsert) {
 		s.ClearVersion()
+	})
+}
+
+// SetHostOs sets the "host_os" field.
+func (u *RuntimeBrokerUpsertOne) SetHostOs(v string) *RuntimeBrokerUpsertOne {
+	return u.Update(func(s *RuntimeBrokerUpsert) {
+		s.SetHostOs(v)
+	})
+}
+
+// UpdateHostOs sets the "host_os" field to the value that was provided on create.
+func (u *RuntimeBrokerUpsertOne) UpdateHostOs() *RuntimeBrokerUpsertOne {
+	return u.Update(func(s *RuntimeBrokerUpsert) {
+		s.UpdateHostOs()
+	})
+}
+
+// ClearHostOs clears the value of the "host_os" field.
+func (u *RuntimeBrokerUpsertOne) ClearHostOs() *RuntimeBrokerUpsertOne {
+	return u.Update(func(s *RuntimeBrokerUpsert) {
+		s.ClearHostOs()
 	})
 }
 
@@ -2998,6 +3055,27 @@ func (u *RuntimeBrokerUpsertBulk) UpdateVersion() *RuntimeBrokerUpsertBulk {
 func (u *RuntimeBrokerUpsertBulk) ClearVersion() *RuntimeBrokerUpsertBulk {
 	return u.Update(func(s *RuntimeBrokerUpsert) {
 		s.ClearVersion()
+	})
+}
+
+// SetHostOs sets the "host_os" field.
+func (u *RuntimeBrokerUpsertBulk) SetHostOs(v string) *RuntimeBrokerUpsertBulk {
+	return u.Update(func(s *RuntimeBrokerUpsert) {
+		s.SetHostOs(v)
+	})
+}
+
+// UpdateHostOs sets the "host_os" field to the value that was provided on create.
+func (u *RuntimeBrokerUpsertBulk) UpdateHostOs() *RuntimeBrokerUpsertBulk {
+	return u.Update(func(s *RuntimeBrokerUpsert) {
+		s.UpdateHostOs()
+	})
+}
+
+// ClearHostOs clears the value of the "host_os" field.
+func (u *RuntimeBrokerUpsertBulk) ClearHostOs() *RuntimeBrokerUpsertBulk {
+	return u.Update(func(s *RuntimeBrokerUpsert) {
+		s.ClearHostOs()
 	})
 }
 

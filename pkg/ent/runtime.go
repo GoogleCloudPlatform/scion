@@ -3913,43 +3913,43 @@ func init() {
 	// runtimebroker.DefaultMode holds the default value on creation for the mode field.
 	runtimebroker.DefaultMode = runtimebrokerDescMode.Default.(string)
 	// runtimebrokerDescLockVersion is the schema descriptor for lock_version field.
-	runtimebrokerDescLockVersion := runtimebrokerFields[5].Descriptor()
+	runtimebrokerDescLockVersion := runtimebrokerFields[6].Descriptor()
 	// runtimebroker.DefaultLockVersion holds the default value on creation for the lock_version field.
 	runtimebroker.DefaultLockVersion = runtimebrokerDescLockVersion.Default.(int64)
 	// runtimebrokerDescStatus is the schema descriptor for status field.
-	runtimebrokerDescStatus := runtimebrokerFields[6].Descriptor()
+	runtimebrokerDescStatus := runtimebrokerFields[7].Descriptor()
 	// runtimebroker.DefaultStatus holds the default value on creation for the status field.
 	runtimebroker.DefaultStatus = runtimebrokerDescStatus.Default.(string)
 	// runtimebrokerDescConnectionState is the schema descriptor for connection_state field.
-	runtimebrokerDescConnectionState := runtimebrokerFields[7].Descriptor()
+	runtimebrokerDescConnectionState := runtimebrokerFields[8].Descriptor()
 	// runtimebroker.DefaultConnectionState holds the default value on creation for the connection_state field.
 	runtimebroker.DefaultConnectionState = runtimebrokerDescConnectionState.Default.(string)
 	// runtimebrokerDescAutoProvide is the schema descriptor for auto_provide field.
-	runtimebrokerDescAutoProvide := runtimebrokerFields[21].Descriptor()
+	runtimebrokerDescAutoProvide := runtimebrokerFields[22].Descriptor()
 	// runtimebroker.DefaultAutoProvide holds the default value on creation for the auto_provide field.
 	runtimebroker.DefaultAutoProvide = runtimebrokerDescAutoProvide.Default.(bool)
 	// runtimebrokerDescAdminManaged is the schema descriptor for admin_managed field.
-	runtimebrokerDescAdminManaged := runtimebrokerFields[22].Descriptor()
+	runtimebrokerDescAdminManaged := runtimebrokerFields[23].Descriptor()
 	// runtimebroker.DefaultAdminManaged holds the default value on creation for the admin_managed field.
 	runtimebroker.DefaultAdminManaged = runtimebrokerDescAdminManaged.Default.(bool)
 	// runtimebrokerDescGcpHostSource is the schema descriptor for gcp_host_source field.
-	runtimebrokerDescGcpHostSource := runtimebrokerFields[25].Descriptor()
+	runtimebrokerDescGcpHostSource := runtimebrokerFields[26].Descriptor()
 	// runtimebroker.DefaultGcpHostSource holds the default value on creation for the gcp_host_source field.
 	runtimebroker.DefaultGcpHostSource = runtimebrokerDescGcpHostSource.Default.(string)
 	// runtimebrokerDescRuntimeTargetType is the schema descriptor for runtime_target_type field.
-	runtimebrokerDescRuntimeTargetType := runtimebrokerFields[33].Descriptor()
+	runtimebrokerDescRuntimeTargetType := runtimebrokerFields[34].Descriptor()
 	// runtimebroker.DefaultRuntimeTargetType holds the default value on creation for the runtime_target_type field.
 	runtimebroker.DefaultRuntimeTargetType = runtimebrokerDescRuntimeTargetType.Default.(string)
 	// runtimebrokerDescRuntimeTargetDisplayName is the schema descriptor for runtime_target_display_name field.
-	runtimebrokerDescRuntimeTargetDisplayName := runtimebrokerFields[34].Descriptor()
+	runtimebrokerDescRuntimeTargetDisplayName := runtimebrokerFields[35].Descriptor()
 	// runtimebroker.DefaultRuntimeTargetDisplayName holds the default value on creation for the runtime_target_display_name field.
 	runtimebroker.DefaultRuntimeTargetDisplayName = runtimebrokerDescRuntimeTargetDisplayName.Default.(string)
 	// runtimebrokerDescCreated is the schema descriptor for created field.
-	runtimebrokerDescCreated := runtimebrokerFields[44].Descriptor()
+	runtimebrokerDescCreated := runtimebrokerFields[45].Descriptor()
 	// runtimebroker.DefaultCreated holds the default value on creation for the created field.
 	runtimebroker.DefaultCreated = runtimebrokerDescCreated.Default.(func() time.Time)
 	// runtimebrokerDescUpdated is the schema descriptor for updated field.
-	runtimebrokerDescUpdated := runtimebrokerFields[45].Descriptor()
+	runtimebrokerDescUpdated := runtimebrokerFields[46].Descriptor()
 	// runtimebroker.DefaultUpdated holds the default value on creation for the updated field.
 	runtimebroker.DefaultUpdated = runtimebrokerDescUpdated.Default.(func() time.Time)
 	// runtimebroker.UpdateDefaultUpdated holds the default value on update for the updated field.

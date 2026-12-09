@@ -255,6 +255,37 @@ func TestRuntimeBrokers_ListAndGetVersionStatus(t *testing.T) {
 	}
 }
 
+func TestRuntimeBrokers_ListAndGetHostOS(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if r.URL.Path == "/api/v1/runtime-brokers" {
+			_, _ = w.Write([]byte(`{"brokers":[{"id":"b1","version":"v1.2.0","hostOs":"linux"},{"id":"b2","version":"v1.1.0"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"b1","version":"v1.2.0","hostOs":"darwin"}`))
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	list, err := client.RuntimeBrokers().List(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	if len(list.Brokers) != 2 || list.Brokers[0].HostOS != "linux" || list.Brokers[1].HostOS != "" {
+		t.Errorf("List brokers = %+v; want b1=linux, b2=''", list.Brokers)
+	}
+	got, err := client.RuntimeBrokers().Get(context.Background(), "b1")
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if got.HostOS != "darwin" {
+		t.Errorf("Get HostOS = %q, want darwin", got.HostOS)
+	}
+}
+
 func TestMessageFailure_ReadyDiagJSON(t *testing.T) {
 	t.Run("round_trip_with_ready_diag", func(t *testing.T) {
 		orig := MessageFailure{

@@ -75,6 +75,11 @@ func Version(v string) predicate.RuntimeBroker {
 	return predicate.RuntimeBroker(sql.FieldEQ(FieldVersion, v))
 }
 
+// HostOs applies equality check predicate on the "host_os" field. It's identical to HostOsEQ.
+func HostOs(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldEQ(FieldHostOs, v))
+}
+
 // LockVersion applies equality check predicate on the "lock_version" field. It's identical to LockVersionEQ.
 func LockVersion(v int64) predicate.RuntimeBroker {
 	return predicate.RuntimeBroker(sql.FieldEQ(FieldLockVersion, v))
@@ -538,6 +543,81 @@ func VersionEqualFold(v string) predicate.RuntimeBroker {
 // VersionContainsFold applies the ContainsFold predicate on the "version" field.
 func VersionContainsFold(v string) predicate.RuntimeBroker {
 	return predicate.RuntimeBroker(sql.FieldContainsFold(FieldVersion, v))
+}
+
+// HostOsEQ applies the EQ predicate on the "host_os" field.
+func HostOsEQ(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldEQ(FieldHostOs, v))
+}
+
+// HostOsNEQ applies the NEQ predicate on the "host_os" field.
+func HostOsNEQ(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldNEQ(FieldHostOs, v))
+}
+
+// HostOsIn applies the In predicate on the "host_os" field.
+func HostOsIn(vs ...string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldIn(FieldHostOs, vs...))
+}
+
+// HostOsNotIn applies the NotIn predicate on the "host_os" field.
+func HostOsNotIn(vs ...string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldNotIn(FieldHostOs, vs...))
+}
+
+// HostOsGT applies the GT predicate on the "host_os" field.
+func HostOsGT(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldGT(FieldHostOs, v))
+}
+
+// HostOsGTE applies the GTE predicate on the "host_os" field.
+func HostOsGTE(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldGTE(FieldHostOs, v))
+}
+
+// HostOsLT applies the LT predicate on the "host_os" field.
+func HostOsLT(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldLT(FieldHostOs, v))
+}
+
+// HostOsLTE applies the LTE predicate on the "host_os" field.
+func HostOsLTE(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldLTE(FieldHostOs, v))
+}
+
+// HostOsContains applies the Contains predicate on the "host_os" field.
+func HostOsContains(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldContains(FieldHostOs, v))
+}
+
+// HostOsHasPrefix applies the HasPrefix predicate on the "host_os" field.
+func HostOsHasPrefix(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldHasPrefix(FieldHostOs, v))
+}
+
+// HostOsHasSuffix applies the HasSuffix predicate on the "host_os" field.
+func HostOsHasSuffix(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldHasSuffix(FieldHostOs, v))
+}
+
+// HostOsIsNil applies the IsNil predicate on the "host_os" field.
+func HostOsIsNil() predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldIsNull(FieldHostOs))
+}
+
+// HostOsNotNil applies the NotNil predicate on the "host_os" field.
+func HostOsNotNil() predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldNotNull(FieldHostOs))
+}
+
+// HostOsEqualFold applies the EqualFold predicate on the "host_os" field.
+func HostOsEqualFold(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldEqualFold(FieldHostOs, v))
+}
+
+// HostOsContainsFold applies the ContainsFold predicate on the "host_os" field.
+func HostOsContainsFold(v string) predicate.RuntimeBroker {
+	return predicate.RuntimeBroker(sql.FieldContainsFold(FieldHostOs, v))
 }
 
 // LockVersionEQ applies the EQ predicate on the "lock_version" field.

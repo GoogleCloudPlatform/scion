@@ -27,6 +27,8 @@ type RuntimeBroker struct {
 	Mode string `json:"mode,omitempty"`
 	// Version holds the value of the "version" field.
 	Version string `json:"version,omitempty"`
+	// HostOs holds the value of the "host_os" field.
+	HostOs string `json:"host_os,omitempty"`
 	// LockVersion holds the value of the "lock_version" field.
 	LockVersion int64 `json:"lock_version,omitempty"`
 	// Status holds the value of the "status" field.
@@ -123,7 +125,7 @@ func (*RuntimeBroker) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case runtimebroker.FieldLockVersion, runtimebroker.FieldPresentationEpoch, runtimebroker.FieldPresentationSeq:
 			values[i] = new(sql.NullInt64)
-		case runtimebroker.FieldName, runtimebroker.FieldSlug, runtimebroker.FieldMode, runtimebroker.FieldVersion, runtimebroker.FieldStatus, runtimebroker.FieldConnectionState, runtimebroker.FieldCapabilities, runtimebroker.FieldSupportedHarnesses, runtimebroker.FieldResources, runtimebroker.FieldRuntimes, runtimebroker.FieldDefaultProfile, runtimebroker.FieldWorkspaceStorage, runtimebroker.FieldHealth, runtimebroker.FieldWorkloadIdentityTargets, runtimebroker.FieldEndpoint, runtimebroker.FieldCreatedBy, runtimebroker.FieldGcpHostServiceAccountEmail, runtimebroker.FieldGcpHostProjectID, runtimebroker.FieldGcpHostSource, runtimebroker.FieldHostIdentityObservedEmail, runtimebroker.FieldHostIdentityObservation, runtimebroker.FieldConnectedHubID, runtimebroker.FieldConnectedSessionID, runtimebroker.FieldRuntimeTargetID, runtimebroker.FieldRuntimeTargetType, runtimebroker.FieldRuntimeTargetDisplayName, runtimebroker.FieldRuntimeTargetPresentation, runtimebroker.FieldRuntimeTargetPresentationHash, runtimebroker.FieldConversionPlanPresentation, runtimebroker.FieldConversionPlanPresentationHash:
+		case runtimebroker.FieldName, runtimebroker.FieldSlug, runtimebroker.FieldMode, runtimebroker.FieldVersion, runtimebroker.FieldHostOs, runtimebroker.FieldStatus, runtimebroker.FieldConnectionState, runtimebroker.FieldCapabilities, runtimebroker.FieldSupportedHarnesses, runtimebroker.FieldResources, runtimebroker.FieldRuntimes, runtimebroker.FieldDefaultProfile, runtimebroker.FieldWorkspaceStorage, runtimebroker.FieldHealth, runtimebroker.FieldWorkloadIdentityTargets, runtimebroker.FieldEndpoint, runtimebroker.FieldCreatedBy, runtimebroker.FieldGcpHostServiceAccountEmail, runtimebroker.FieldGcpHostProjectID, runtimebroker.FieldGcpHostSource, runtimebroker.FieldHostIdentityObservedEmail, runtimebroker.FieldHostIdentityObservation, runtimebroker.FieldConnectedHubID, runtimebroker.FieldConnectedSessionID, runtimebroker.FieldRuntimeTargetID, runtimebroker.FieldRuntimeTargetType, runtimebroker.FieldRuntimeTargetDisplayName, runtimebroker.FieldRuntimeTargetPresentation, runtimebroker.FieldRuntimeTargetPresentationHash, runtimebroker.FieldConversionPlanPresentation, runtimebroker.FieldConversionPlanPresentationHash:
 			values[i] = new(sql.NullString)
 		case runtimebroker.FieldLastHeartbeat, runtimebroker.FieldHostIdentityObservedAt, runtimebroker.FieldConnectedAt, runtimebroker.FieldPresentationFencedAt, runtimebroker.FieldPresentationObservedAt, runtimebroker.FieldConversionPlanObservedAt, runtimebroker.FieldCreated, runtimebroker.FieldUpdated:
 			values[i] = new(sql.NullTime)
@@ -173,6 +175,12 @@ func (_m *RuntimeBroker) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field version", values[i])
 			} else if value.Valid {
 				_m.Version = value.String
+			}
+		case runtimebroker.FieldHostOs:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field host_os", values[i])
+			} else if value.Valid {
+				_m.HostOs = value.String
 			}
 		case runtimebroker.FieldLockVersion:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -486,6 +494,9 @@ func (_m *RuntimeBroker) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("version=")
 	builder.WriteString(_m.Version)
+	builder.WriteString(", ")
+	builder.WriteString("host_os=")
+	builder.WriteString(_m.HostOs)
 	builder.WriteString(", ")
 	builder.WriteString("lock_version=")
 	builder.WriteString(fmt.Sprintf("%v", _m.LockVersion))

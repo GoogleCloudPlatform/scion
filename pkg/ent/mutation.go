@@ -116155,6 +116155,7 @@ type RuntimeBrokerMutation struct {
 	slug                              *string
 	mode                              *string
 	version                           *string
+	host_os                           *string
 	lock_version                      *int64
 	addlock_version                   *int64
 	status                            *string
@@ -116464,6 +116465,55 @@ func (m *RuntimeBrokerMutation) VersionCleared() bool {
 func (m *RuntimeBrokerMutation) ResetVersion() {
 	m.version = nil
 	delete(m.clearedFields, runtimebroker.FieldVersion)
+}
+
+// SetHostOs sets the "host_os" field.
+func (m *RuntimeBrokerMutation) SetHostOs(s string) {
+	m.host_os = &s
+}
+
+// HostOs returns the value of the "host_os" field in the mutation.
+func (m *RuntimeBrokerMutation) HostOs() (r string, exists bool) {
+	v := m.host_os
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHostOs returns the old "host_os" field's value of the RuntimeBroker entity.
+// If the RuntimeBroker object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuntimeBrokerMutation) OldHostOs(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHostOs is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHostOs requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHostOs: %w", err)
+	}
+	return oldValue.HostOs, nil
+}
+
+// ClearHostOs clears the value of the "host_os" field.
+func (m *RuntimeBrokerMutation) ClearHostOs() {
+	m.host_os = nil
+	m.clearedFields[runtimebroker.FieldHostOs] = struct{}{}
+}
+
+// HostOsCleared returns if the "host_os" field was cleared in this mutation.
+func (m *RuntimeBrokerMutation) HostOsCleared() bool {
+	_, ok := m.clearedFields[runtimebroker.FieldHostOs]
+	return ok
+}
+
+// ResetHostOs resets all changes to the "host_os" field.
+func (m *RuntimeBrokerMutation) ResetHostOs() {
+	m.host_os = nil
+	delete(m.clearedFields, runtimebroker.FieldHostOs)
 }
 
 // SetLockVersion sets the "lock_version" field.
@@ -118480,7 +118530,7 @@ func (m *RuntimeBrokerMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RuntimeBrokerMutation) Fields() []string {
-	fields := make([]string, 0, 45)
+	fields := make([]string, 0, 46)
 	if m.name != nil {
 		fields = append(fields, runtimebroker.FieldName)
 	}
@@ -118492,6 +118542,9 @@ func (m *RuntimeBrokerMutation) Fields() []string {
 	}
 	if m.version != nil {
 		fields = append(fields, runtimebroker.FieldVersion)
+	}
+	if m.host_os != nil {
+		fields = append(fields, runtimebroker.FieldHostOs)
 	}
 	if m.lock_version != nil {
 		fields = append(fields, runtimebroker.FieldLockVersion)
@@ -118632,6 +118685,8 @@ func (m *RuntimeBrokerMutation) Field(name string) (ent.Value, bool) {
 		return m.Mode()
 	case runtimebroker.FieldVersion:
 		return m.Version()
+	case runtimebroker.FieldHostOs:
+		return m.HostOs()
 	case runtimebroker.FieldLockVersion:
 		return m.LockVersion()
 	case runtimebroker.FieldStatus:
@@ -118731,6 +118786,8 @@ func (m *RuntimeBrokerMutation) OldField(ctx context.Context, name string) (ent.
 		return m.OldMode(ctx)
 	case runtimebroker.FieldVersion:
 		return m.OldVersion(ctx)
+	case runtimebroker.FieldHostOs:
+		return m.OldHostOs(ctx)
 	case runtimebroker.FieldLockVersion:
 		return m.OldLockVersion(ctx)
 	case runtimebroker.FieldStatus:
@@ -118849,6 +118906,13 @@ func (m *RuntimeBrokerMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetVersion(v)
+		return nil
+	case runtimebroker.FieldHostOs:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHostOs(v)
 		return nil
 	case runtimebroker.FieldLockVersion:
 		v, ok := value.(int64)
@@ -119209,6 +119273,9 @@ func (m *RuntimeBrokerMutation) ClearedFields() []string {
 	if m.FieldCleared(runtimebroker.FieldVersion) {
 		fields = append(fields, runtimebroker.FieldVersion)
 	}
+	if m.FieldCleared(runtimebroker.FieldHostOs) {
+		fields = append(fields, runtimebroker.FieldHostOs)
+	}
 	if m.FieldCleared(runtimebroker.FieldLastHeartbeat) {
 		fields = append(fields, runtimebroker.FieldLastHeartbeat)
 	}
@@ -119327,6 +119394,9 @@ func (m *RuntimeBrokerMutation) ClearField(name string) error {
 	switch name {
 	case runtimebroker.FieldVersion:
 		m.ClearVersion()
+		return nil
+	case runtimebroker.FieldHostOs:
+		m.ClearHostOs()
 		return nil
 	case runtimebroker.FieldLastHeartbeat:
 		m.ClearLastHeartbeat()
@@ -119449,6 +119519,9 @@ func (m *RuntimeBrokerMutation) ResetField(name string) error {
 		return nil
 	case runtimebroker.FieldVersion:
 		m.ResetVersion()
+		return nil
+	case runtimebroker.FieldHostOs:
+		m.ResetHostOs()
 		return nil
 	case runtimebroker.FieldLockVersion:
 		m.ResetLockVersion()

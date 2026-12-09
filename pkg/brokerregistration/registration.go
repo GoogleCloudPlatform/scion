@@ -31,6 +31,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -54,9 +55,11 @@ func InstanceCredentialsDir(globalDir, key string) string {
 // Options are optional registration inputs. The zero value registers with no
 // capabilities, labels or workspace storage descriptor.
 type Options struct {
-	// Hostname and Version are sent on the join.
+	// Hostname, Version, and HostOS are sent on the join. When HostOS is
+	// empty, runtime.GOOS is sent.
 	Hostname string
 	Version  string
+	HostOS   string
 	// Capabilities are the instance's static capabilities, sent on the
 	// registration and on the join so the Hub knows them before the first
 	// heartbeat.
@@ -193,11 +196,16 @@ func RegisterInstance(ctx context.Context, client hubclient.Client, inst config.
 	}
 
 	// Step 4: join, then its acknowledgement.
+	hostOS := o.HostOS
+	if hostOS == "" {
+		hostOS = runtime.GOOS
+	}
 	joinResp, err := client.RuntimeBrokers().Join(ctx, &hubclient.JoinBrokerRequest{
 		BrokerID:         id.RuntimeBrokerID,
 		JoinToken:        createResp.JoinToken,
 		Hostname:         o.Hostname,
 		Version:          o.Version,
+		HostOS:           hostOS,
 		Capabilities:     o.Capabilities,
 		WorkspaceStorage: o.WorkspaceStorage,
 		RuntimeTarget:    descriptor,

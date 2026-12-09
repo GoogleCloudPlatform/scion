@@ -446,6 +446,7 @@ type RuntimeBroker struct {
 	Name            string              `json:"name"`
 	Slug            string              `json:"slug"`
 	Version         string              `json:"version"`
+	HostOS          string              `json:"hostOs,omitempty"`
 	Status          string              `json:"status"`
 	ConnectionState string              `json:"connectionState"`
 	LastHeartbeat   time.Time           `json:"lastHeartbeat,omitempty"`

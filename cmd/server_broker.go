@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"time"
@@ -257,6 +258,7 @@ func registerGlobalProjectAndBrokerPresence(ctx context.Context, s store.Store, 
 			Name:                       brokerName,
 			Slug:                       api.Slugify(brokerName),
 			Version:                    hub.HubBuildToken(),
+			HostOS:                     api.NormalizeBrokerHostOS(goruntime.GOOS),
 			Status:                     store.BrokerStatusOnline,
 			ConnectionState:            "connected",
 			Endpoint:                   endpoint,
@@ -284,6 +286,7 @@ func registerGlobalProjectAndBrokerPresence(ctx context.Context, s store.Store, 
 		// The embedded broker runs in this hub binary, so its version is
 		// the hub's build token, refreshed on every start (ptone/scion#5972).
 		broker.Version = hub.HubBuildToken()
+		broker.HostOS = api.NormalizeBrokerHostOS(goruntime.GOOS)
 		// Update profiles from settings (may have changed)
 		broker.Profiles = profiles
 		broker.DefaultProfile = defaultProfile

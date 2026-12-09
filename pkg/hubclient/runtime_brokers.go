@@ -324,6 +324,10 @@ type BrokerHeartbeat struct {
 	// sends itself (ptone/scion#5972). Omitted when empty; an older Hub
 	// ignores it.
 	Version string `json:"version,omitempty"`
+	// HostOS is the broker's host operating system (runtime.GOOS). The Hub
+	// normalises and refreshes the stored host OS from it on a heartbeat the
+	// broker sends itself. Compatibility metadata only; omitted when empty.
+	HostOS string `json:"hostOs,omitempty"`
 	// Capabilities refreshes the broker's reported capabilities on every
 	// heartbeat (design §3.4 Amendment A2.2(b)). Chosen over a hub->broker live /info query:
 	// no such query path exists today, and adding one would mean a new
@@ -600,6 +604,7 @@ type JoinBrokerRequest struct {
 	JoinToken    string          `json:"joinToken"`
 	Hostname     string          `json:"hostname"`
 	Version      string          `json:"version"`
+	HostOS       string          `json:"hostOs,omitempty"`
 	Capabilities []string        `json:"capabilities,omitempty"`
 	Profiles     []BrokerProfile `json:"profiles,omitempty"`
 	// WorkspaceStorage is the broker's workspace storage descriptor at

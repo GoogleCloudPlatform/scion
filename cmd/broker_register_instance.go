@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -207,6 +208,7 @@ func flatInstanceRegistrationOptions(
 	return brokerregistration.Options{
 		Hostname:                   hostname,
 		Version:                    version.Short(),
+		HostOS:                     runtime.GOOS,
 		Capabilities:               capabilities,
 		AutoProvide:                autoProvide,
 		Labels:                     map[string]string{brokerownership.LabelBrokerRole: "remote"},

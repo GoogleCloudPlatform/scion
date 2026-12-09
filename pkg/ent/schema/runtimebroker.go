@@ -50,6 +50,13 @@ func (RuntimeBroker) Fields() []ent.Field {
 			Default("connected"),
 		field.String("version").
 			Optional(),
+		// host_os is the broker's self-reported host operating system
+		// (runtime.GOOS), normalised to a bounded lowercase ASCII token
+		// (api.NormalizeBrokerHostOS). Compatibility metadata only; never a
+		// security or authorization boundary. Empty means unreported or
+		// unknown (including older brokers).
+		field.String("host_os").
+			Optional(),
 		// lock_version is an internal optimistic-concurrency token (not surfaced
 		// on store.RuntimeBroker, which already uses "version" for the broker
 		// software version). The heartbeat and full-update paths compare-and-set
