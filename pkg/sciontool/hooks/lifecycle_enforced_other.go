@@ -21,3 +21,9 @@ func (m *LifecycleManager) buildEnforcedCmd(scriptFile *os.File, path, eventName
 func (m *LifecycleManager) buildDroppedProvisionCmd(cmd *exec.Cmd, path string) (*exec.Cmd, error) {
 	return nil, errors.ErrUnsupported
 }
+
+// cmdRunsAsRoot conservatively returns true on non-Unix platforms where
+// SysProcAttr.Credential is unavailable.
+func cmdRunsAsRoot(*exec.Cmd) bool {
+	return true
+}

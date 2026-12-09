@@ -154,3 +154,14 @@ func (m *LifecycleManager) buildDroppedProvisionCmd(cmd *exec.Cmd, path string) 
 	cmd.Env = setEnvVar(cmd.Env, "SCION_HOOK_PATH", path)
 	return cmd, nil
 }
+
+// cmdRunsAsRoot reports whether cmd executes without dropping privileges to a
+// non-root UID (no Credential configured, or Credential.Uid == 0). It is
+// intentionally conservative: a nil cmd or missing Credential returns true so
+// callers default to walking when privilege state cannot be proven non-root.
+func cmdRunsAsRoot(cmd *exec.Cmd) bool {
+	if cmd == nil || cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential == nil {
+		return true
+	}
+	return cmd.SysProcAttr.Credential.Uid == 0
+}

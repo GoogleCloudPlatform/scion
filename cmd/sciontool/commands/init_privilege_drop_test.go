@@ -1237,7 +1237,9 @@ func withRunGitCloneWorkspace(t *testing.T, f func(uid, gid int, agentHome strin
 func withRunPostPreStartOwnershipFixup(t *testing.T, f func(uid, gid int, agentHome string, requirePrivilegeDrop bool)) {
 	t.Helper()
 	orig := runPostPreStartOwnershipFixup
-	runPostPreStartOwnershipFixup = f
+	runPostPreStartOwnershipFixup = func(uid, gid int, agentHome string, requirePrivilegeDrop, _ bool) {
+		f(uid, gid, agentHome, requirePrivilegeDrop)
+	}
 	t.Cleanup(func() { runPostPreStartOwnershipFixup = orig })
 }
 

@@ -94,6 +94,11 @@ type LifecycleManager struct {
 	// lifecycle hooks (static denylist plus any per-start names reported by
 	// the broker). Its zero value enforces the static denylist.
 	Withheld envpolicy.Set
+
+	// preStartRanAsRoot records whether the most recent RunPreStart call
+	// launched at least one script hook without dropping privileges to a
+	// non-root UID. Reset at the start of every RunPreStart call.
+	preStartRanAsRoot bool
 }
 
 // NewLifecycleManager creates a new lifecycle manager.
@@ -148,10 +153,21 @@ func (m *LifecycleManager) RegisterHandler(eventName string, handler Handler) {
 // RunPreStart executes pre-start lifecycle hooks.
 // Called after container setup but before the child process starts.
 func (m *LifecycleManager) RunPreStart() error {
+	m.preStartRanAsRoot = false
 	event := &Event{
 		Name: EventPreStart,
 	}
 	return m.runHooks(event)
+}
+
+// PreStartRanAsRoot reports whether the most recent RunPreStart call launched
+// at least one script hook without dropping privileges to a non-root UID.
+// Returns true conservatively for a nil receiver.
+func (m *LifecycleManager) PreStartRanAsRoot() bool {
+	if m == nil {
+		return true
+	}
+	return m.preStartRanAsRoot
 }
 
 // RunPostStart executes post-start lifecycle hooks.
@@ -367,6 +383,10 @@ func (m *LifecycleManager) executeScript(path, eventName string) error {
 	cmd.Stderr = os.Stderr
 	cmd.Env = m.hookEnv()
 
+	if eventName == EventPreStart && cmdRunsAsRoot(cmd) {
+		m.preStartRanAsRoot = true
+	}
+
 	// Hook scripts run inside sciontool init's PID-1 process while its
 	// zombie reaper is active; RunManaged registers this child's PID so the
 	// reaper leaves it for this Wait call to reap instead of racing it.
@@ -446,6 +466,9 @@ func (m *LifecycleManager) executeScriptEnforced(path, eventName string) error {
 	cmd, err := m.buildEnforcedCmd(prep.file, path, eventName, prep.asRoot)
 	if err != nil {
 		return err
+	}
+	if eventName == EventPreStart && cmdRunsAsRoot(cmd) {
+		m.preStartRanAsRoot = true
 	}
 	return runEnforcedCmd(cmd)
 }
