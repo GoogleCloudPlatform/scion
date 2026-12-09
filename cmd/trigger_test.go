@@ -3515,12 +3515,14 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	}
 
 	var (
+		reqCount   int
 		gotHasHdr  bool
 		gotIfMatch string
 		gotMethod  string
 		gotPath    string
 	)
 	withMockTriggerHub(t, func(w http.ResponseWriter, r *http.Request) {
+		reqCount++
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		vals, ok := r.Header["If-Match"]
@@ -3562,8 +3564,10 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	})
 	assert.False(t, gotHasHdr)
 
+	reqCount = 0
 	triggerPauseRevision = -1
 	assertNegativeRevisionUsageErr(t, runTriggerPause(triggerPauseCmd, []string{trID}))
+	assert.Equal(t, 0, reqCount, "pause --revision -1 must not send an HTTP request")
 	triggerPauseRevision = 0
 
 	// Resume: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> usage error.
@@ -3582,8 +3586,10 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	})
 	assert.False(t, gotHasHdr)
 
+	reqCount = 0
 	triggerResumeRevision = -1
 	assertNegativeRevisionUsageErr(t, runTriggerResume(triggerResumeCmd, []string{trID}))
+	assert.Equal(t, 0, reqCount, "resume --revision -1 must not send an HTTP request")
 	triggerResumeRevision = 0
 
 	// Delete: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> usage error.
@@ -3602,7 +3608,9 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	})
 	assert.False(t, gotHasHdr)
 
+	reqCount = 0
 	triggerDeleteRevision = -1
 	assertNegativeRevisionUsageErr(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
+	assert.Equal(t, 0, reqCount, "delete --revision -1 must not send an HTTP request")
 	triggerDeleteRevision = 0
 }

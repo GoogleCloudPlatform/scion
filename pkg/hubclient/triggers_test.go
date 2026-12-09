@@ -373,11 +373,15 @@ func TestTriggerService_ExpectedRevisionAndIfMatch(t *testing.T) {
 		gotPath    string
 		gotHasHdr  bool
 		gotIfMatch string
+		gotBody    []byte
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqCount++
 		gotMethod = r.Method
 		gotPath = r.URL.Path
+		var rErr error
+		gotBody, rErr = io.ReadAll(r.Body)
+		require.NoError(t, rErr)
 		vals, ok := r.Header["If-Match"]
 		gotHasHdr = ok
 		if ok && len(vals) > 0 {
@@ -403,12 +407,13 @@ func TestTriggerService_ExpectedRevisionAndIfMatch(t *testing.T) {
 	desc := "updated"
 
 	type revCase struct {
-		name       string
-		updateReq  *UpdateTriggerRequest
-		mutOpts    *TriggerMutationOptions
-		wantErr    bool
-		wantHdr    bool
-		wantHdrVal string
+		name              string
+		updateReq         *UpdateTriggerRequest
+		mutOpts           *TriggerMutationOptions
+		wantErr           bool
+		wantHdr           bool
+		wantHdrVal        string
+		wantUpdateBodyRev *int64
 	}
 
 	cases := []revCase{
@@ -419,17 +424,19 @@ func TestTriggerService_ExpectedRevisionAndIfMatch(t *testing.T) {
 			wantHdr:   false,
 		},
 		{
-			name:      "zero",
-			updateReq: &UpdateTriggerRequest{Description: &desc, ExpectedRevision: int64Ptr(0)},
-			mutOpts:   &TriggerMutationOptions{ExpectedRevision: 0},
-			wantHdr:   false,
+			name:              "zero",
+			updateReq:         &UpdateTriggerRequest{Description: &desc, ExpectedRevision: int64Ptr(0)},
+			mutOpts:           &TriggerMutationOptions{ExpectedRevision: 0},
+			wantHdr:           false,
+			wantUpdateBodyRev: int64Ptr(0),
 		},
 		{
-			name:       "positive",
-			updateReq:  &UpdateTriggerRequest{Description: &desc, ExpectedRevision: int64Ptr(7)},
-			mutOpts:    &TriggerMutationOptions{ExpectedRevision: 7},
-			wantHdr:    true,
-			wantHdrVal: `"7"`,
+			name:              "positive",
+			updateReq:         &UpdateTriggerRequest{Description: &desc, ExpectedRevision: int64Ptr(7)},
+			mutOpts:           &TriggerMutationOptions{ExpectedRevision: 7},
+			wantHdr:           true,
+			wantHdrVal:        `"7"`,
+			wantUpdateBodyRev: int64Ptr(7),
 		},
 		{
 			name:       "explicit IfMatch",
@@ -503,6 +510,7 @@ func TestTriggerService_ExpectedRevisionAndIfMatch(t *testing.T) {
 				gotPath = ""
 				gotHasHdr = false
 				gotIfMatch = ""
+				gotBody = nil
 
 				err := verb.call(tc)
 				if tc.wantErr {
@@ -517,6 +525,17 @@ func TestTriggerService_ExpectedRevisionAndIfMatch(t *testing.T) {
 				assert.Equal(t, verb.wantPath, gotPath)
 				assert.Equal(t, tc.wantHdr, gotHasHdr)
 				assert.Equal(t, tc.wantHdrVal, gotIfMatch)
+				if verb.name == "update" {
+					var bodyMap map[string]any
+					require.NoError(t, json.Unmarshal(gotBody, &bodyMap))
+					rawRev, hasRev := bodyMap["expectedRevision"]
+					if tc.wantUpdateBodyRev == nil {
+						assert.False(t, hasRev, "expectedRevision should be omitted from PATCH body: %s", string(gotBody))
+					} else {
+						require.True(t, hasRev, "expectedRevision should be present in PATCH body: %s", string(gotBody))
+						assert.Equal(t, float64(*tc.wantUpdateBodyRev), rawRev)
+					}
+				}
 			})
 		}
 	}
