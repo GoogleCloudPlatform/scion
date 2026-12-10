@@ -147,7 +147,7 @@ func warnUnhostedFlatIdentities(globalDir string) {
 	}
 	if len(unhosted) > 0 {
 		slog.Warn("Flat Runtime Broker identities exist but server.broker.instances is not configured; they are NOT hosted by this process and their agents cannot start until the instance is configured again",
-			"instances", strings.Join(unhosted, ", "))
+			"instances", unhosted)
 	}
 }
 

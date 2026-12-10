@@ -192,7 +192,7 @@ wait:
 
 	if len(recs) > 0 {
 		s.agentLifecycleLog.Info("Async launch drain finished",
-			"launches", len(recs), "finished", finished)
+			"launches", len(recs), "finished_count", finished)
 	}
 }
 

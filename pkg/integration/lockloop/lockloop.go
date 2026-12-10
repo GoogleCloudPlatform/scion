@@ -168,7 +168,7 @@ func (g *LockLoop) tryAcquire(ctx context.Context) {
 	if g.consecutiveAcquirable < g.TakeoverTicks {
 		_ = handle.Release()
 		g.log.Info("Lock acquirable, waiting for takeover delay",
-			"ticks", g.consecutiveAcquirable, "required", g.TakeoverTicks)
+			"ticks", g.consecutiveAcquirable, "required_ticks", g.TakeoverTicks)
 		return
 	}
 

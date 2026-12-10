@@ -350,7 +350,7 @@ func (c *IAPExecConnector) runSSH(ctx context.Context, project, location, instan
 	authDetector := &authFailureDetector{}
 	sshCmd.Stderr = io.MultiWriter(stderr, authDetector)
 
-	slog.Debug("running SSH command", "user", sshUser, "host", sshHost, "port", localPort, "command_args", len(cmdArgs))
+	slog.Debug("running SSH command", "user", sshUser, "host", sshHost, "local_port", localPort, "command_args", len(cmdArgs))
 	err = sshCmd.Run()
 	slog.Debug("SSH command finished", "error", err)
 	if err != nil {
@@ -800,7 +800,7 @@ func (c *IapConn) Read(b []byte) (int, error) {
 
 		tag := binary.BigEndian.Uint16(msg[0:2])
 		payload := msg[2:]
-		slog.Debug("received IAP tunnel frame", "tag", tag, "payload_length", len(payload))
+		slog.Debug("received IAP tunnel frame", "frame_tag", tag, "payload_length", len(payload))
 
 		switch tag {
 		case 0x0001:

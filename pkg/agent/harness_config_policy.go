@@ -1083,8 +1083,8 @@ func restoreSecretsRecordExcluding(agentDir, agentHome, agentID string, current 
 	}
 	if crossRevision {
 		slog.Info("restoring recorded secrets across a harness-config revision change",
-			"agent_id", agentID, "from_revision", recorded.Revision, "to_revision", current.Revision,
-			"restored", names, "dropped", dropped)
+			"agent_id", agentID, "recorded_revision", recorded.Revision, "current_revision", current.Revision,
+			"restored", names, "dropped_names", dropped)
 	}
 	return names, nil
 }
@@ -1184,7 +1184,7 @@ func recordSecrets(agentDir, agentHome, agentID string, u recordUpdate) (bool, e
 		if len(lost) > 0 {
 			slog.Warn("kept the existing harness secrets record: this start staged fewer credentials than recorded for the same harness-config",
 				"agent_id", agentID,
-				"missing", lost,
+				"missing_names", lost,
 			)
 			return false, nil
 		}

@@ -908,10 +908,10 @@ func TestOwnerMaterialChain_WithheldObservable(t *testing.T) {
 	// The launch selection lists every owner row: sdPrivateKey and
 	// omcPrivateAsNeededKey are the two secrets not shared; the launch env
 	// pass skips as-needed rows, leaving two env vars.
-	assert.EqualValues(t, 2, bySite[ownerMaterialSiteLaunchSecrets]["secrets"])
-	assert.EqualValues(t, 0, bySite[ownerMaterialSiteLaunchSecrets]["env_vars"])
-	assert.EqualValues(t, 0, bySite[ownerMaterialSiteLaunchEnv]["secrets"])
-	assert.EqualValues(t, 2, bySite[ownerMaterialSiteLaunchEnv]["env_vars"])
+	assert.EqualValues(t, 2, bySite[ownerMaterialSiteLaunchSecrets]["secret_count"])
+	assert.EqualValues(t, 0, bySite[ownerMaterialSiteLaunchSecrets]["env_var_count"])
+	assert.EqualValues(t, 0, bySite[ownerMaterialSiteLaunchEnv]["secret_count"])
+	assert.EqualValues(t, 2, bySite[ownerMaterialSiteLaunchEnv]["env_var_count"])
 	for _, s := range []string{sdPrivateKey, omcPrivateAsNeededKey, omcPrivateEnvKey, omcPrivateSecretEnvKey,
 		sdPrivateValue, omcPrivateAsNeededValue, omcPrivateEnvValue, omcPrivateSecretEnvValue} {
 		assert.NotContains(t, buf.String(), s, "a withheld row's key or value was logged")

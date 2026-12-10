@@ -1326,7 +1326,7 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 
 	svc.logger.Info("project member roles set via service",
 		"project_id", req.ProjectID, "principal", req.PrincipalType+":"+req.PrincipalID,
-		"actor_id", req.Actor.ID(), "created", result.Created)
+		"actor_id", req.Actor.ID(), "membership_created", result.Created)
 
 	return &result, nil
 }

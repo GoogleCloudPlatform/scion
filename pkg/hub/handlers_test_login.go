@@ -232,7 +232,7 @@ func (ws *WebServer) handleTestLogin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, ErrCodeConflict, "user already exists", nil)
 			return
 		}
-		slog.Error("test-login: failed to save user", "created", created, "error", err)
+		slog.Error("test-login: failed to save user", "user_created", created, "error", err)
 		msg := "failed to update user"
 		if created {
 			msg = "failed to create user"

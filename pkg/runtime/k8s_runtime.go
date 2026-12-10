@@ -1916,7 +1916,7 @@ func (r *KubernetesRuntime) cleanupAgentResourcesSelected(ctx context.Context, a
 			case staleOther:
 				runtimeLog().Info("Removing a stale per-run object of another run",
 					"kind", kind, "name", objectName, "namespace", ns, "object_run_id", objRun, "run_id", runID,
-					"created", obj.GetCreationTimestamp().UTC().Format(time.RFC3339),
+					"created_at", obj.GetCreationTimestamp().UTC().Format(time.RFC3339),
 					"deadline_offset", obj.GetAnnotations()[annotationStartDeadlineOffset])
 				return true, nil
 			}

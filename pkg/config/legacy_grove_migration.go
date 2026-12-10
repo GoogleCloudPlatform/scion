@@ -181,7 +181,7 @@ func (r slogReporter) Conflict(old, new, detail string) {
 }
 
 func (r slogReporter) Skipped(old, reason, manual string) {
-	r.log().Warn("legacy layout migration skipped", "old", old, "reason", reason, "manual", manual)
+	r.log().Warn("legacy layout migration skipped", "old", old, "reason", reason, "manual_steps", manual)
 }
 
 func (r slogReporter) EnvIgnored(name, replacement string) {

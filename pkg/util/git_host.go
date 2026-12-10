@@ -450,7 +450,7 @@ func (c *HostGitCmd) after(runErr error) error {
 	}
 	if err := c.verify(); err != nil {
 		slog.Error("host-side git: repository config changed while the command ran",
-			"dir", c.Dir, "args", c.Args, "error", err)
+			"dir", c.Dir, "git_args", c.Args, "error", err)
 		if runErr != nil {
 			return fmt.Errorf("%w (command error: %v)", err, runErr)
 		}

@@ -1153,7 +1153,7 @@ func (s *OAuthService) getOIDCUserInfoChecked(ctx context.Context, accessToken, 
 		claim, vouchErr = vouch(userInfo.Sub, userInfo.Email)
 		if vouchErr == nil {
 			verified = true
-			slog.Info("OIDC sign-in: email verified by the ID token", "claim", claim)
+			slog.Info("OIDC sign-in: email verified by the ID token", "claim_name", claim)
 		}
 	}
 

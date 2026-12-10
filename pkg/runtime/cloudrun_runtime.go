@@ -1137,7 +1137,7 @@ func (r *CloudRunRuntime) buildCloudRunInstance(cfg RunConfig, uid, gid int, nfs
 	}
 	if len(deniedHarnessEnv) > 0 {
 		runtimeLog().Warn("Cloud Run start: harness env names not applied; the runtime owns them",
-			"agent_id", cfg.Labels["agent_id"], "names", strings.Join(deniedHarnessEnv, ","))
+			"agent_id", cfg.Labels["agent_id"], "names", deniedHarnessEnv)
 	}
 
 	emitted := make(map[string]bool, len(envVars))
@@ -1680,7 +1680,7 @@ func (p *cloudRunNFSProvisionPaths) rollbackCreated(reason error) {
 		removed = append(removed, d)
 	}
 	runtimeLog().Info("cloudrun: removed the agent directories provisioned for a start whose instance was not created",
-		"removed", removed, "kept", kept, "reason", reason)
+		"removed_dirs", removed, "kept_dirs", kept, "reason", reason)
 }
 
 // cloudRunRequireNFSFilesystem is requireNFSFilesystem, replaceable in

@@ -406,7 +406,7 @@ func (s *SlogAuditSink) RecordSimulate(ctx context.Context, rec SimulateAuditRec
 		slog.String("event_id", rec.EventID),
 		slog.Bool("synthetic", rec.Synthetic),
 		slog.Int("candidates", rec.CandidateCount),
-		slog.Int("matched", rec.MatchedCount),
+		slog.Int("matched_count", rec.MatchedCount),
 	}
 	if reqID := logging.RequestIDFromContext(ctx); reqID != "" {
 		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))

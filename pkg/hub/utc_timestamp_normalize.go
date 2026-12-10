@@ -420,7 +420,7 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 				age = timestampNow().Sub(t).Round(time.Second).String()
 			}
 			slog.Info("timestamp normalize: reusing the database snapshot from an earlier run; no new snapshot written",
-				"path", snap.Path, "age", age)
+				"path", snap.Path, "snapshot_age", age)
 		default:
 			slog.Info("timestamp normalize: database snapshot written; it is a full copy of the database, "+
 				"store it like the database. Start-up removes it automatically no earlier than 7 days after its last use", "path", snap.Path)

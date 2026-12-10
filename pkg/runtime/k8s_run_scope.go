@@ -245,7 +245,7 @@ func (r *KubernetesRuntime) staleOtherRunFilter(currentRun string) perRunFilter 
 		runtimeLog().Info("Removing a stale per-run object of another run",
 			"kind", kind, "name", obj.GetName(), "namespace", obj.GetNamespace(),
 			"object_run_id", objRun, "run_id", currentRun,
-			"created", obj.GetCreationTimestamp().UTC().Format(time.RFC3339),
+			"created_at", obj.GetCreationTimestamp().UTC().Format(time.RFC3339),
 			"deadline_offset", obj.GetAnnotations()[annotationStartDeadlineOffset])
 		return true
 	}

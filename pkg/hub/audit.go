@@ -856,7 +856,7 @@ func (l *LogAuditLogger) LogAgentSecretWriteEvent(ctx context.Context, event *Ag
 		attrs = append(attrs, slog.Int("version", event.Version))
 	}
 	if event.Operation == "set" {
-		attrs = append(attrs, slog.Bool("created", event.Created))
+		attrs = append(attrs, slog.Bool("secret_created", event.Created))
 	}
 	if event.FailReason != "" {
 		attrs = append(attrs, slog.String("fail_reason", event.FailReason))

@@ -290,6 +290,6 @@ func profileRuntimeCheckName(profileName string) string {
 // pass stopped waiting for: the unreachable-runtime case #7010 is about.
 func logAuxProfileCheckTimedOut(profileName string, timeout time.Duration) {
 	slog.Warn("Runtime of a profile is not available on this broker: its runtime check did not finish in time; agents that use it are not found until it resolves",
-		"profile", profileName, "timeout", timeout.String(),
+		"profile", profileName, "check_timeout", timeout.String(),
 		"hint", "fix the profile's runtime configuration if agents use it")
 }

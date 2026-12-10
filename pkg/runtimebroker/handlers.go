@@ -8304,7 +8304,7 @@ func (s *Server) resolveRuntimePreflightForOpts(opts api.StartOptions) (string, 
 		if aux, ok := s.findAuxiliaryRuntimeByType(s.config.ForceRuntime); ok {
 			return aux.Runtime.Name(), scionrt.RuntimeEgressPlaceholderEnv(aux.Runtime), nil
 		}
-		s.agentLifecycleLog.Warn("ForceRuntime does not match default runtime, falling back to settings resolution", "force", s.config.ForceRuntime, "default", defRT.Name())
+		s.agentLifecycleLog.Warn("ForceRuntime does not match default runtime, falling back to settings resolution", "force_runtime", s.config.ForceRuntime, "default_runtime", defRT.Name())
 	}
 
 	projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
@@ -8834,7 +8834,7 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 		if hasForcedFallback {
 			return s.resolveForcedManagerForOpts(opts, mode, defMgr, defRT, defRec, forcedFallback)
 		}
-		s.agentLifecycleLog.Warn("ForceRuntime does not match default runtime, falling back to settings resolution", "force", s.config.ForceRuntime, "default", defRT.Name())
+		s.agentLifecycleLog.Warn("ForceRuntime does not match default runtime, falling back to settings resolution", "force_runtime", s.config.ForceRuntime, "default_runtime", defRT.Name())
 	}
 
 	// Load settings to check if the profile/active-profile specifies a

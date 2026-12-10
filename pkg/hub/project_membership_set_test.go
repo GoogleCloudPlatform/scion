@@ -117,6 +117,36 @@ func TestSetMemberRoles_PutAddsBuiltInAndCustomAtomically(t *testing.T) {
 // r1): a project_member_remove row for a custom binding must carry
 // roleKind:"custom" and the authority (Via) under which the actor removed
 // it, not just the bare role name.
+// TestSetMemberRoles_LogFieldTypes pins the service log line's field names
+// and JSON types. The Cloud Logging sink exports it to BigQuery, which
+// rejects an entry whose field reuses a name with another type: "created"
+// is a count elsewhere, so the bool is "membership_created".
+func TestSetMemberRoles_LogFieldTypes(t *testing.T) {
+	f := setupMMRFixture(t)
+	var buf bytes.Buffer
+	f.srv.membershipService.logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	target := tid(t.Name() + "-target")
+	require.NoError(t, f.store.CreateUser(context.Background(), &store.User{
+		ID: target, Email: target + "@test.com", DisplayName: "Target", Role: "member", Status: "active",
+	}))
+
+	rec := putMemberRoles(t, f.srv, f.owner, f.projectID, "user", target, []string{f.adminRD.ID}, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	var entry map[string]any
+	dec := json.NewDecoder(&buf)
+	for dec.More() {
+		var m map[string]any
+		require.NoError(t, dec.Decode(&m))
+		if m["msg"] == "project member roles set via service" {
+			entry = m
+		}
+	}
+	require.NotNil(t, entry, "no service log entry in %s", buf.String())
+	assert.Equal(t, true, entry["membership_created"], "membership_created must be a JSON bool")
+	assert.NotContains(t, entry, "created", "\"created\" is a count elsewhere")
+}
+
 func TestSetMemberRoles_Audit_RemoveRecordsRoleKindAndAuthority(t *testing.T) {
 	f := setupMMRFixture(t)
 	mmrEnableRequestLogging(t, f.srv)

@@ -1460,9 +1460,9 @@ func (s *Server) buildAuthMiddleware() {
 			!s.config.BrokerAuthStrictMode,
 		)
 		if s.config.BrokerAuthStrictMode {
-			slog.Info("Broker auth middleware enabled (strict mode)", "keys", len(keys))
+			slog.Info("Broker auth middleware enabled (strict mode)", "key_count", len(keys))
 		} else {
-			slog.Info("Broker auth middleware enabled (permissive mode)", "keys", len(keys))
+			slog.Info("Broker auth middleware enabled (permissive mode)", "key_count", len(keys))
 		}
 	}
 
@@ -3315,7 +3315,7 @@ func (s *Server) startCredentialWatcher(ctx context.Context) {
 
 	s.credWatcherStop = make(chan struct{})
 	go s.credentialWatchLoop(ctx)
-	slog.Info("Credential watcher started", "interval", credentialWatchInterval.String())
+	slog.Info("Credential watcher started", "check_interval", credentialWatchInterval.String())
 }
 
 const (

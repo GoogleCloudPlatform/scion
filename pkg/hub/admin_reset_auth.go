@@ -141,7 +141,7 @@ func (s *Server) handleAdminResetAuthAll(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	slog.Info("Bulk reset-auth completed", "succeeded", len(succeeded), "failed", len(failed),
+	slog.Info("Bulk reset-auth completed", "succeeded_count", len(succeeded), "failed", len(failed),
 		"failed_by_code", failedByCode, "user", user.Email())
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

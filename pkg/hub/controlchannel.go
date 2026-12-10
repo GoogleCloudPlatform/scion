@@ -525,7 +525,7 @@ func (m *ControlChannelManager) handleMessage(hc *BrokerConnection, data []byte)
 		if m.config.Debug {
 			m.log.Debug("Received connect message from broker (already connected)",
 				"brokerID", hc.brokerID,
-				"projects", msg.Projects,
+				"project_ids", msg.Projects,
 				"version", msg.Version)
 		}
 		return nil

@@ -134,7 +134,7 @@ func (c *LogClient) GetLogs(ctx context.Context, instanceName string, opts LogOp
 					// The tail is cut short by time, not by Lines; the
 					// response cannot say so, the log does.
 					slog.Warn("Cloud Run log read stopped at its deadline; returning the newest entries read",
-						"instance", instanceName, "entries", len(entries), "deadline", logQueryTimeout.String())
+						"instance", instanceName, "entry_count", len(entries), "deadline", logQueryTimeout.String())
 					break
 				}
 				return nil, fmt.Errorf("listing log entries: the read for instance %s returned no entries before its %s deadline (searching the last %s)",
