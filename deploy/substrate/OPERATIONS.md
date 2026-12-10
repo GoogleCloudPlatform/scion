@@ -136,11 +136,10 @@ kubectl -n "${BROKER_NAMESPACE}" logs --prefix --tail=-1 -l app=scion-substrate-
 #    -- act ONLY on that one name, and only if it appears in POD's WARN line
 #    and passes both checks below. The WARN line lists every record-less
 #    actor in the atespace, which routinely includes OTHER pre-restart
-#    agents in the same project that are still running (and, per the
-#    atespace-prefix note below, possibly another project's actors sharing
-#    the prefix). Those other names are NOT part of this procedure and must
-#    not be deleted here: each is cleaned up through its own agent's
-#    delete/stop, when that request hits this same 409.
+#    agents in the same project that are still running. Those other names are
+#    NOT part of this procedure and must not be deleted here: each is cleaned
+#    up through its own agent's delete/stop, when that request hits this same
+#    409.
 #
 #    For the one name that matches <project-slug>--<agent-slug>:
 #      (i)  confirm its .metadata.createTime predates the broker CONTAINER's
@@ -158,13 +157,11 @@ kubectl -n "${BROKER_NAMESPACE}" get pod "$POD" \
 #           actor, whatever this 409 says -- do not act on it.
 #      (ii) cross-check it against the hub's own agent list for this
 #           project (its phase/name should match what you expect).
-#    If more than one project could plausibly share this atespace (see the
-#    atespace-prefix note below), confirm ownership with that project's
-#    owner first. Only the one name verified this way -- read from POD's own
-#    WARN log line, confirmed pre-restart against POD's own container start,
-#    and matched against the hub's agent list -- may be acted on below;
-#    never guess from the requested slug alone, and never act on the other
-#    names the same WARN line lists.
+#    Only the one name verified this way -- read from POD's own WARN log line,
+#    confirmed pre-restart against POD's own container start, and matched
+#    against the hub's agent list -- may be acted on below; never guess from
+#    the requested slug alone, and never act on the other names the same WARN
+#    line lists.
 
 # 1. Only once the actor is confirmed: delete its egress policy FIRST. This
 #    order is mandatory, not a suggestion — deleting the actor before its
@@ -293,16 +290,14 @@ left behind.
 
 ### Fail-closed consequences worth knowing about, not fixed here
 
-- **(a)** The atespace name derived from a project ID truncates that ID to
-  its first 12 (sanitized) characters. This collision is not just
-  theoretical: project IDs are client-supplied at project creation, so
-  anyone able to create a project who knows another project's ID prefix can
-  deliberately create one that maps to the same atespace. What that allows
-  is a count disclosure (how many record-less actors project X's atespace
-  holds) and the ability to force 409s on project X's genuinely-absent-slug
-  deletes/stops — never a wrong-project action: the probe only ever turns a
-  would-be success into an error, it never selects a delete target across
-  atespace boundaries.
+- **(a) *(Resolved — kept to preserve `(b)`–`(d)` numbering)*** Atespace names
+  are derived as `"scion-" + first 32 lowercase hex characters of sha256(projectID)`
+  (`substrateAtespaceName` in `pkg/runtime/substrate_runtime.go`, 128-bit
+  digest, 38 chars total), replacing the earlier 12-character prefix
+  truncation. Distinct project IDs — including IDs that share a prefix or
+  differ only in case/punctuation — map to distinct atespaces, so one project
+  cannot trigger cross-project 409s or actor-count disclosure against another
+  project's atespace.
 - **(b)** Once at least one record-less actor exists in a project's
   atespace, *every* delete or stop of an absent slug in that project returns
   409 instead of the usual idempotent 404/202, until every record-less actor
@@ -317,8 +312,8 @@ left behind.
 - **(d)** See "A pre-restart actor stuck in `DELETING`" below — this is the
   other of the invariant's two stated exceptions.
 
-All are accepted trade-offs of failing closed rather than risking a false
-success.
+Items (b)–(d) are accepted trade-offs of failing closed rather than risking a
+false success.
 
 ### Record-less-actor probe scope
 
@@ -446,10 +441,13 @@ this broker are:
   `cluster/README.md`, "gVisor node pool".
 - NetworkPolicy enforcement requiring an enforcing CNI with no built-in
   check — see `cluster/README.md`, "Enabling NetworkPolicy enforcement", and
-  `README.md`, "Known limitations". (Router ingress and API ingress now both
-  enforce identity authentication in Substrate v1.0.0 via
-  `ATE_INGRESS_ALLOWED_SPIFFE_IDS` and OpenFGA `AccessPolicy`, layered with
-  NetworkPolicy.)
+  `README.md`, "Known limitations". (Router ingress and API ingress both
+  enforce identity authentication in Substrate v1.0.0 via `atenet-router`'s
+  `--ingress-allowed-spiffe-ids` CLI flag — configured at install time via
+  `ate-setup`'s `ATE_INGRESS_ALLOWED_SPIFFE_IDS` — and OpenFGA `AccessPolicy`;
+  on standard `ate-setup` clusters, `NetworkPolicy/atenet-router` allows ports
+  `8443`/`8444` from all namespaces, so SPIFFE mTLS is the primary router
+  access boundary unless that built-in policy is removed.)
 - `worker_selector` matching the wrong label silently reporting "no free
   workers" instead of a selector-mismatch error — see `cluster/README.md`,
   "`worker_selector`".
@@ -485,19 +483,31 @@ this broker are:
   `egress_allow`. Any other Google API an agent might have reached under
   the old wildcard — GCS, Compute, BigQuery, and so on — needs the same
   explicit `egress_allow` entry now.
-- **`stop` is the same as `delete` for a substrate actor.** Nothing in this
-  runtime suspends to a durable snapshot yet, so a stop destroys the actor
-  and its working directory exactly like a delete would — there is no
-  "stopped but resumable" state to come back to. See
-  `pkg/runtime/substrate_runtime.go`'s `Stop` doc comment.
-- **The broker container runs as root.** The default target of the repo-root
-  `Dockerfile` has no `USER` directive, so `broker.yaml`'s pod spec
-  deliberately does not set `runAsNonRoot`/`runAsUser` (setting them against a root-only image would
-  just `CrashLoopBackOff` the container). It does set
-  `allowPrivilegeEscalation: false`, drops all Linux capabilities, and sets
-  `seccompProfile: RuntimeDefault` — the hardening that doesn't depend on
-  the image's own uid. Move to a non-root image and set `runAsNonRoot`/
-  `runAsUser` together in one change, not separately.
+- **Explicit `stop` deletes the actor; native checkpoint suspend requires
+  `hub.native_suspend`.** `SubstrateRuntime.Stop` calls `Delete` and destroys
+  the actor and its working directory. Native memory-checkpoint suspend and
+  in-place resume (`runtime.Suspender`, `pkg/runtime/substrate_suspend.go`,
+  added in `#5887`) are available behind the server-only `hub.native_suspend`
+  Hub experiment (off by default): when enabled, suspend and idle/stalled
+  auto-suspend checkpoint RAM (`SNAPSHOT_FIDELITY_MEMORY`) plus durable
+  `/workspace` and free the worker slot, and resume reconciles `EgressPolicy`
+  and refreshes hub tokens in place. Boot-time `PATCH` edits (`image`,
+  `resources`, `env`, `secrets`, `limits`) made while suspended still require
+  a full `stop` and `start` to take effect (see
+  `.design/kubernetes/substrate-runtime.md` §4 and §10).
+- **The broker container runs non-root (`UID/GID 1000`, `--target hub-gke`).**
+  `broker.yaml` sets `runAsNonRoot: true`, `runAsUser: 1000`, `runAsGroup: 1000`,
+  `allowPrivilegeEscalation: false`, drops all Linux capabilities, sets
+  `seccompProfile: RuntimeDefault`, mounts `hub-credentials` and `settings`
+  with `defaultMode: 0444`, and omits pod-level `fsGroup` (aligning with
+  `deploy/helm/scion-hub/templates/deployment.yaml`); it also deliberately omits
+  an `emptyDir` over `/home/scion/.scion` so the `hub-gke` image's pre-created
+  `1000:1000` (`0755`) directory satisfies `scionfs.PolicyPrivateState`
+  ownership/permission checks.
+  `BROKER_IMAGE` must therefore be built from the repo-root `Dockerfile`'s
+  `--target hub-gke` stage (or a published `scion-hub-gke` image); a root-only
+  image (such as the default `Dockerfile` target or `scion-hub-dev`) fails pod
+  admission.
 - **The broker image is not required to be digest-pinned** the way agent
   images are (see `README.md`, "Pin the agent image by digest"); only the
   agent image is enforced. Recommend pinning `BROKER_IMAGE` by digest
@@ -505,8 +515,11 @@ this broker are:
   supply-chain reasons.
 - **Bootstrap uses a single-use, first-caller-wins guard rather than an
   identity-derived nonce.** The broker→router hop is encrypted and
-  authenticated via TLS 1.3 mTLS (`ATE_INGRESS_ALLOWED_SPIFFE_IDS`) layered
-  with `cluster/networkpolicy.yaml`, and both server CAs (`ca_file`,
+  authenticated via TLS 1.3 mTLS (`--ingress-allowed-spiffe-ids` on
+  `atenet-router`, populated at install time via `ate-setup`'s
+  `ATE_INGRESS_ALLOWED_SPIFFE_IDS`, plus optional L3/L4 narrowing when
+  `ate-setup`'s built-in `NetworkPolicy/atenet-router` is removed in favor of
+  `cluster/networkpolicy.yaml`), and both server CAs (`ca_file`,
   `router_ca_file`, `ClusterTrustBundle`) and projected `PodCertificate`
   client bundles reload dynamically without restarting the broker. Inside
   the actor, however, `sciontool substrate-serve` does not verify the
