@@ -40,30 +40,29 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
-// opencodeStepFinishPayload returns the first step-finish record of the
-// real OpenCode bridge capture (hook-payloads-1.18.33.jsonl): the one
-// model-end a text-only OpenCode turn emits.
-func opencodeStepFinishPayload(t *testing.T) map[string]interface{} {
+// opencodeStepEndedPayload returns the first session.step.ended record of the
+// real OpenCode 2.0 bridge capture (hook-payloads-2.5.0.jsonl).
+func opencodeStepEndedPayload(t *testing.T) map[string]interface{} {
 	t.Helper()
-	f, err := os.Open(filepath.Join("..", "sciontool", "hooks", "dialects", "testdata", "opencode", "hook-payloads-1.18.33.jsonl"))
+	f, err := os.Open(filepath.Join("..", "sciontool", "hooks", "dialects", "testdata", "opencode", "hook-payloads-2.5.0.jsonl"))
 	require.NoError(t, err)
 	defer func() { _ = f.Close() }()
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		var rec map[string]interface{}
 		require.NoError(t, json.Unmarshal(scanner.Bytes(), &rec))
-		if rec["hook_event_name"] == "message.part.updated.step-finish" {
+		if rec["hook_event_name"] == "session.step.ended" {
 			return rec
 		}
 	}
 	require.NoError(t, scanner.Err())
-	t.Fatal("no step-finish record in the OpenCode fixture")
+	t.Fatal("no session.step.ended record in the OpenCode fixture")
 	return nil
 }
 
 // TestHarnessError_OpencodeEndToEnd is the in-process end-to-end check for
-// ptone/scion#7936. An OpenCode turn that a model API rejected with 400 ends
-// with the bridge's gated session.idle carrying "APIError (status 400)"
+// ptone/scion#7936. An OpenCode 2.0 turn that a model API rejected with 400
+// ends with session.execution.failed carrying "provider.invalid-request (status 400)"
 // (scion-bridge.js sessionErrorText). That payload goes through the real
 // opencode dialect.yaml, the sciontool StatusHandler and HubHandler, the
 // Hub's status endpoint and store. Then:
@@ -73,7 +72,7 @@ func opencodeStepFinishPayload(t *testing.T) map[string]interface{} {
 //     the reason;
 //   - the stall sweep, run as if well past the stall threshold, stalls an
 //     idle control agent but not the harness_error agent;
-//   - a follow-up text-only turn (its step-finish, the real fixture record)
+//   - a follow-up step (session.step.ended, the real fixture record)
 //     clears harness_error on the Hub.
 //
 // Not exercised here: a real opencode process and scion-bridge.js (the
@@ -159,11 +158,11 @@ func TestHarnessError_OpencodeEndToEnd(t *testing.T) {
 
 	// 1. The 400 turn ends.
 	hook(map[string]interface{}{
-		"hook_event_name": "session.idle",
+		"hook_event_name": "session.execution.failed",
 		"session_id":      "ses_mock400",
-		"error":           "APIError (status 400)",
+		"error":           "provider.invalid-request (status 400)",
 	})
-	const reason = "model API: APIError (status 400)"
+	const reason = "model API: provider.invalid-request (status 400)"
 	got := getWatched()
 	assert.Equal(t, string(state.PhaseRunning), got.Phase)
 	assert.Equal(t, string(state.ActivityHarnessError), got.Activity)
@@ -192,7 +191,7 @@ func TestHarnessError_OpencodeEndToEnd(t *testing.T) {
 	assert.Empty(t, got.StalledFromActivity)
 
 	// 4. A follow-up text-only turn clears it.
-	hook(opencodeStepFinishPayload(t))
+	hook(opencodeStepEndedPayload(t))
 	got = getWatched()
 	assert.Equal(t, string(state.ActivityWorking), got.Activity)
 	assert.NotEqual(t, reason, got.Message)

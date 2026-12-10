@@ -371,7 +371,7 @@ func firstJSONLLine(t *testing.T, path string) []byte {
 // shape; grok-build is the exact synthetic payload its provision.py wires
 // ({"hookEventName": "SessionStart", "source": "new"}); copilot is the
 // documented sessionStart input delivered through the positional event path;
-// opencode is the first record of the real 1.18.33 capture
+// opencode is the first record of the real 2.5.0 capture
 // (session.created); muse-code has no capture, so it is a minimal payload
 // with the event name only; pi is the first record of the bridge-generated
 // fixture (harnesses/pi/scion-bridge.test.mjs pins it to the bridge's real
@@ -405,7 +405,7 @@ func TestProcessHookData_DialectSessionStartReadiness(t *testing.T) {
 			return positionalEventData("sessionStart", []byte(`{"sessionId":"s1","source":"startup"}`))
 		}, true},
 		{"opencode session.created capture", "opencode", "harnesses/opencode/dialect.yaml", func(t *testing.T) []byte {
-			return firstJSONLLine(t, repoPath(t, "pkg/sciontool/hooks/dialects/testdata/opencode/hook-payloads-1.18.33.jsonl"))
+			return firstJSONLLine(t, repoPath(t, "pkg/sciontool/hooks/dialects/testdata/opencode/hook-payloads-2.5.0.jsonl"))
 		}, true},
 		{"muse-code SessionStart", "muse-code", "harnesses/muse-code/dialect.yaml", raw(`{"hook_event_name":"SessionStart"}`), true},
 		{"pi session_start bridge payload", "pi", "harnesses/pi/dialect.yaml", func(t *testing.T) []byte {

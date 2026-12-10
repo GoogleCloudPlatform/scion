@@ -1,5 +1,5 @@
 # Live Track 1 usage metering capability for opencode.
-# Hook plugin (scion-bridge.js step-finish); failed/retried calls without step-finish are not counted.
+# Hook plugin (scion-bridge.js session.step.ended / session.step.failed); non-aborted failed steps are counted.
 schema_version: 1
 usage:
   live:
@@ -11,4 +11,4 @@ usage:
       - cache_write
       - reasoning
     not_applicable_token_types: []
-    counts_failed_calls: false
+    counts_failed_calls: true

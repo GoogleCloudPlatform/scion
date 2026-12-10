@@ -1,0 +1,2016 @@
+[
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb96633001SJwfcSCxICihIx",
+      "created": 1796851983923,
+      "type": "session.created",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 0,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "projectID": "<project-id>",
+        "location": {
+          "directory": "/workspace/project"
+        },
+        "subpath": "",
+        "slug": "stellar-pixel",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mockprov"
+        },
+        "version": "2.5.0"
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb966a5001mfXZWSwYER203Y",
+      "created": 1796851984037,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 2,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY"
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9671e0014LfWwjZQE7YURg",
+      "created": 1796851984158,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 7,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "assistantMessageID": "msg_25cb966c90014niU57hvCrSluT",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851984120
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "tool.execute.before",
+    "payload": {
+      "tool": "shell",
+      "info": {
+        "name": "shell",
+        "options": {
+          "codemode": false
+        },
+        "description": "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands still running after their timeout move to the background. Background commands return immediately, and you will be notified when they complete. The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+        "id": "shell"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+      "agent": "build",
+      "messageID": "msg_25cb966c90014niU57hvCrSluT",
+      "id": "call_shell_1",
+      "input": {
+        "command": "ls -la"
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "tool.execute.after",
+    "payload": {
+      "tool": "shell",
+      "info": {
+        "name": "shell",
+        "options": {
+          "codemode": false
+        },
+        "description": "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands still running after their timeout move to the background. Background commands return immediately, and you will be notified when they complete. The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+        "id": "shell"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+      "agent": "build",
+      "messageID": "msg_25cb966c90014niU57hvCrSluT",
+      "id": "call_shell_1",
+      "input": {
+        "command": "ls -la"
+      },
+      "status": "completed",
+      "result": {
+        "output": {
+          "exitCode": 0,
+          "wallTimeSeconds": 0.002,
+          "output": "total 16\ndrwxr-xr-x 3 scion scion 4096 Dec  9 21:33 .\ndrwxr-xr-x 6 scion scion 4096 Dec  9 21:33 ..\ndrwxr-xr-x 7 scion scion 4096 Dec  9 21:33 .git\n-rw-r--r-- 1 scion scion   52 Dec  9 21:33 README.md\n"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "total 16\ndrwxr-xr-x 3 scion scion 4096 Dec  9 21:33 .\ndrwxr-xr-x 6 scion scion 4096 Dec  9 21:33 ..\ndrwxr-xr-x 7 scion scion 4096 Dec  9 21:33 .git\n-rw-r--r-- 1 scion scion   52 Dec  9 21:33 README.md\n"
+          }
+        ],
+        "metadata": {
+          "status": "completed",
+          "truncated": false,
+          "exit": 0
+        }
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb967b7001TcXiO8WIN332TP",
+      "created": 1796851984311,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 14,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "assistantMessageID": "msg_25cb966c90014niU57hvCrSluT",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0,
+        "tokens": {
+          "input": 400,
+          "output": 25,
+          "reasoning": 5,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb967d1001UlOL8AACU83dlg",
+      "created": 1796851984337,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 15,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "assistantMessageID": "msg_25cb967c3001he206ZhMz37nYo",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851984328
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "tool.execute.before",
+    "payload": {
+      "tool": "read",
+      "info": {
+        "name": "read",
+        "options": {
+          "codemode": false
+        },
+        "description": "Read the contents of a file or directory. Supports text files, images, and PDFs. Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line. Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
+        "id": "read"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+      "agent": "build",
+      "messageID": "msg_25cb967c3001he206ZhMz37nYo",
+      "id": "call_read_2",
+      "input": {
+        "path": "/workspace/project/README.md"
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "tool.execute.after",
+    "payload": {
+      "tool": "read",
+      "info": {
+        "name": "read",
+        "options": {
+          "codemode": false
+        },
+        "description": "Read the contents of a file or directory. Supports text files, images, and PDFs. Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line. Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
+        "id": "read"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+      "agent": "build",
+      "messageID": "msg_25cb967c3001he206ZhMz37nYo",
+      "id": "call_read_2",
+      "input": {
+        "path": "/workspace/project/README.md"
+      },
+      "status": "completed",
+      "result": {
+        "output": {
+          "type": "text",
+          "offset": 1,
+          "content": "# Sample Project\nHello from OpenCode 2.5.0 capture.\n"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Read file /workspace/project/README.md, lines 1-2\n1: # Sample Project\n2: Hello from OpenCode 2.5.0 capture."
+          }
+        ],
+        "metadata": {
+          "truncated": false
+        }
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb967e400121NAAMBymIEkZS",
+      "created": 1796851984356,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 22,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "assistantMessageID": "msg_25cb967c3001he206ZhMz37nYo",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0,
+        "tokens": {
+          "input": 516,
+          "output": 25,
+          "reasoning": 0,
+          "cache": {
+            "read": 384,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb967fa001BnB5nw60JpSTjQ",
+      "created": 1796851984378,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 23,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "assistantMessageID": "msg_25cb967ee001qeSmxuHctcvEjh",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851984370
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb967ff001oOX1fQ2DzpkAZA",
+      "created": 1796851984383,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "assistantMessageID": "msg_25cb967ee001qeSmxuHctcvEjh",
+        "ordinal": 0,
+        "delta": "All done here."
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb968070011MhTLqp3uWkLrF",
+      "created": 1796851984391,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 28,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "assistantMessageID": "msg_25cb967ee001qeSmxuHctcvEjh",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 148,
+          "output": 18,
+          "reasoning": 0,
+          "cache": {
+            "read": 1152,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "multistep",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9680c001dDWm44SqTyHt1D",
+      "created": 1796851984397,
+      "type": "session.execution.succeeded",
+      "durable": {
+        "aggregateID": "ses_da3469a2dffeERHhhYI1t0VnJY",
+        "seq": 29,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3469a2dffeERHhhYI1t0VnJY"
+      }
+    }
+  },
+  {
+    "run": "fork",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb96ee1001EBNmuzAYdavHzc",
+      "created": 1796851986145,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da3469383ffejhFXpGMvVd28nS",
+        "seq": 32,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3469383ffejhFXpGMvVd28nS"
+      }
+    }
+  },
+  {
+    "run": "fork",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb96f2a001Nb10yETTeEOwlH",
+      "created": 1796851986218,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3469383ffejhFXpGMvVd28nS",
+        "seq": 35,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469383ffejhFXpGMvVd28nS",
+        "assistantMessageID": "msg_25cb96f00001HMVxV3zeNw4nyC",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851986184
+      }
+    }
+  },
+  {
+    "run": "fork",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb96f33001bGBZZeQFBfgveR",
+      "created": 1796851986227,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469383ffejhFXpGMvVd28nS",
+        "assistantMessageID": "msg_25cb96f00001HMVxV3zeNw4nyC",
+        "ordinal": 0,
+        "delta": "All done here."
+      }
+    }
+  },
+  {
+    "run": "fork",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb96f40001vckZZLcJ220D34",
+      "created": 1796851986240,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3469383ffejhFXpGMvVd28nS",
+        "seq": 40,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3469383ffejhFXpGMvVd28nS",
+        "assistantMessageID": "msg_25cb96f00001HMVxV3zeNw4nyC",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 148,
+          "output": 18,
+          "reasoning": 0,
+          "cache": {
+            "read": 1152,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "fork",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb96f46001NJpyo7w3rKslSX",
+      "created": 1796851986246,
+      "type": "session.execution.succeeded",
+      "durable": {
+        "aggregateID": "ses_da3469383ffejhFXpGMvVd28nS",
+        "seq": 41,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3469383ffejhFXpGMvVd28nS"
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb98149001YOYwZElvGJGfvv",
+      "created": 1796851990857,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "seq": 2,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB"
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9820c001KPZXXRb43VbLoy",
+      "created": 1796851991052,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "seq": 7,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "assistantMessageID": "msg_25cb98167001o2l7hnpiqtQYkb",
+        "agent": "build",
+        "model": {
+          "id": "tool_error",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851990891
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "tool.execute.before",
+    "payload": {
+      "tool": "read",
+      "info": {
+        "name": "read",
+        "options": {
+          "codemode": false
+        },
+        "description": "Read the contents of a file or directory. Supports text files, images, and PDFs. Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line. Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
+        "id": "read"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+      "agent": "build",
+      "messageID": "msg_25cb98167001o2l7hnpiqtQYkb",
+      "id": "call_read_enoent",
+      "input": {
+        "path": "/workspace/project/does-not-exist.txt"
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "tool.execute.after",
+    "payload": {
+      "tool": "read",
+      "info": {
+        "name": "read",
+        "options": {
+          "codemode": false
+        },
+        "description": "Read the contents of a file or directory. Supports text files, images, and PDFs. Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line. Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
+        "id": "read"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+      "agent": "build",
+      "messageID": "msg_25cb98167001o2l7hnpiqtQYkb",
+      "id": "call_read_enoent",
+      "input": {
+        "path": "/workspace/project/does-not-exist.txt"
+      },
+      "status": "error",
+      "error": {
+        "_tag": "Tool.Error",
+        "message": "File not found: /workspace/project/does-not-exist.txt"
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb98227001D16b0wqvuywMy0",
+      "created": 1796851991079,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "seq": 14,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "assistantMessageID": "msg_25cb98167001o2l7hnpiqtQYkb",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0,
+        "tokens": {
+          "input": 200,
+          "output": 20,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb98252001SoeKQxpkA5czvN",
+      "created": 1796851991123,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "seq": 15,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "assistantMessageID": "msg_25cb98234001KSRStuPufxFGcI",
+        "agent": "build",
+        "model": {
+          "id": "tool_error",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851991099
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "tool.execute.before",
+    "payload": {
+      "tool": "shell",
+      "info": {
+        "name": "shell",
+        "options": {
+          "codemode": false
+        },
+        "description": "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands still running after their timeout move to the background. Background commands return immediately, and you will be notified when they complete. The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+        "id": "shell"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+      "agent": "build",
+      "messageID": "msg_25cb98234001KSRStuPufxFGcI",
+      "id": "call_shell_42",
+      "input": {
+        "command": "exit 42"
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "tool.execute.after",
+    "payload": {
+      "tool": "shell",
+      "info": {
+        "name": "shell",
+        "options": {
+          "codemode": false
+        },
+        "description": "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands still running after their timeout move to the background. Background commands return immediately, and you will be notified when they complete. The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+        "id": "shell"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+      "agent": "build",
+      "messageID": "msg_25cb98234001KSRStuPufxFGcI",
+      "id": "call_shell_42",
+      "input": {
+        "command": "exit 42"
+      },
+      "status": "completed",
+      "result": {
+        "output": {
+          "exitCode": 42,
+          "wallTimeSeconds": 0.001,
+          "output": ""
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "(no output)"
+          },
+          {
+            "type": "text",
+            "text": "Exit code: 42"
+          }
+        ],
+        "metadata": {
+          "status": "completed",
+          "truncated": false,
+          "exit": 42
+        }
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb982c80012d5UOdc0vP93zH",
+      "created": 1796851991240,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "seq": 22,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "assistantMessageID": "msg_25cb98234001KSRStuPufxFGcI",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0,
+        "tokens": {
+          "input": 250,
+          "output": 15,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb982e6001dLjk8O6BO1SSkv",
+      "created": 1796851991270,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "seq": 23,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "assistantMessageID": "msg_25cb982d6001N3N7a3gQigymSg",
+        "agent": "build",
+        "model": {
+          "id": "tool_error",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851991259
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb982ec001mjROca47K5JiOK",
+      "created": 1796851991276,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "assistantMessageID": "msg_25cb982d6001N3N7a3gQigymSg",
+        "ordinal": 0,
+        "delta": "Handled tool errors."
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb982f4001OzHUkdI2JDjW0D",
+      "created": 1796851991284,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "seq": 28,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "assistantMessageID": "msg_25cb982d6001N3N7a3gQigymSg",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 300,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "tool_error",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb982fd001rLwp7n0k8TDmKb",
+      "created": 1796851991293,
+      "type": "session.execution.succeeded",
+      "durable": {
+        "aggregateID": "ses_da3468242ffeYlcpKH3gRrX3YB",
+        "seq": 29,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3468242ffeYlcpKH3gRrX3YB"
+      }
+    }
+  },
+  {
+    "run": "llm_error_400",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb989a0001SJGhTV27LvnIfb",
+      "created": 1796851992992,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da3467aaaffenERKHjD1L10E5X",
+        "seq": 2,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3467aaaffenERKHjD1L10E5X"
+      }
+    }
+  },
+  {
+    "run": "llm_error_400",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb989ec0012c2T8P7DVxB20V",
+      "created": 1796851993068,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3467aaaffenERKHjD1L10E5X",
+        "seq": 7,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3467aaaffenERKHjD1L10E5X",
+        "assistantMessageID": "msg_25cb989c3001aF2HzHrUwtgEa0",
+        "agent": "build",
+        "model": {
+          "id": "llm_error_400",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851993032
+      }
+    }
+  },
+  {
+    "run": "llm_error_400",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb989f4001Or8vZZTmPqt7fd",
+      "created": 1796851993076,
+      "type": "session.step.failed",
+      "durable": {
+        "aggregateID": "ses_da3467aaaffenERKHjD1L10E5X",
+        "seq": 8,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3467aaaffenERKHjD1L10E5X",
+        "assistantMessageID": "msg_25cb989c3001aF2HzHrUwtgEa0",
+        "error": {
+          "type": "provider.invalid-request",
+          "message": "mock upstream 400 bad request; secret=sk-not-real",
+          "status": 400,
+          "response": {
+            "body": "{\"error\":{\"message\":\"mock upstream 400 bad request; secret=sk-not-real\",\"type\":\"invalid_request_error\"}}"
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "llm_error_400",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb989f8001kUiM2p4wAt54g1",
+      "created": 1796851993080,
+      "type": "session.execution.failed",
+      "durable": {
+        "aggregateID": "ses_da3467aaaffenERKHjD1L10E5X",
+        "seq": 9,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3467aaaffenERKHjD1L10E5X",
+        "error": {
+          "type": "provider.invalid-request",
+          "message": "mock upstream 400 bad request; secret=sk-not-real",
+          "status": 400,
+          "response": {
+            "body": "{\"error\":{\"message\":\"mock upstream 400 bad request; secret=sk-not-real\",\"type\":\"invalid_request_error\"}}"
+          }
+        }
+      }
+    }
+  },
+  {
+    "run": "llm_retry_recover",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb990c3001oxRFwUkS9idjlU",
+      "created": 1796851994819,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "seq": 2,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da34673cfffe6rhfBcARCVZx3H"
+      }
+    }
+  },
+  {
+    "run": "llm_retry_recover",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb99107001hyPt7pT1LSq1Qo",
+      "created": 1796851994887,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "seq": 7,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "assistantMessageID": "msg_25cb990e2001U6znyn48WvwT07",
+        "agent": "build",
+        "model": {
+          "id": "llm_retry_recover",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851994854
+      }
+    }
+  },
+  {
+    "run": "llm_retry_recover",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb99109001x1HvMMKtjcfXSc",
+      "created": 1796851994889,
+      "type": "session.retry.scheduled",
+      "durable": {
+        "aggregateID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "seq": 8,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "assistantMessageID": "msg_25cb990e2001U6znyn48WvwT07",
+        "attempt": 2,
+        "at": 1796851996591,
+        "error": {
+          "type": "provider.internal",
+          "message": "mock transient 500 error",
+          "status": 500,
+          "response": {
+            "body": "{\"error\":{\"message\":\"mock transient 500 error\",\"type\":\"server_error\"}}"
+          }
+        }
+      }
+    }
+  },
+  {
+    "run": "llm_retry_recover",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb997c70015L6cIRbYyFWhWG",
+      "created": 1796851996616,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "seq": 9,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "assistantMessageID": "msg_25cb990e2001U6znyn48WvwT07",
+        "agent": "build",
+        "model": {
+          "id": "llm_retry_recover",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851996606
+      }
+    }
+  },
+  {
+    "run": "llm_retry_recover",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb997ce001Fo3YW7lg26U2r2",
+      "created": 1796851996622,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "assistantMessageID": "msg_25cb990e2001U6znyn48WvwT07",
+        "ordinal": 0,
+        "delta": "Recovered after retry."
+      }
+    }
+  },
+  {
+    "run": "llm_retry_recover",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb997d7001eEZ3gZRN9VmW4C",
+      "created": 1796851996631,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "seq": 14,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "assistantMessageID": "msg_25cb990e2001U6znyn48WvwT07",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 150,
+          "output": 12,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "llm_retry_recover",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb997dd001U7hssgGq0emIAe",
+      "created": 1796851996637,
+      "type": "session.execution.succeeded",
+      "durable": {
+        "aggregateID": "ses_da34673cfffe6rhfBcARCVZx3H",
+        "seq": 15,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da34673cfffe6rhfBcARCVZx3H"
+      }
+    }
+  },
+  {
+    "run": "abort_sigint",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb99f3500121lPu4b5B4X0KW",
+      "created": 1796851998517,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da3466512ffeU3hutRqVYTBpaF",
+        "seq": 2,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3466512ffeU3hutRqVYTBpaF"
+      }
+    }
+  },
+  {
+    "run": "abort_sigint",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb99fa1001iZkeINlqig4A32",
+      "created": 1796851998625,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3466512ffeU3hutRqVYTBpaF",
+        "seq": 7,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3466512ffeU3hutRqVYTBpaF",
+        "assistantMessageID": "msg_25cb99f5d001T4WACEQJ6jiGDk",
+        "agent": "build",
+        "model": {
+          "id": "abort_sigint",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796851998563
+      }
+    }
+  },
+  {
+    "run": "abort_sigint",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a00e001YpP5Zna0siuS1J",
+      "created": 1796851998734,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3466512ffeU3hutRqVYTBpaF",
+        "assistantMessageID": "msg_25cb99f5d001T4WACEQJ6jiGDk",
+        "ordinal": 0,
+        "delta": "Streaming slowly "
+      }
+    }
+  },
+  {
+    "run": "abort_sigint",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a0b9001FY9MHaoaiJHynv",
+      "created": 1796851998905,
+      "type": "session.step.failed",
+      "durable": {
+        "aggregateID": "ses_da3466512ffeU3hutRqVYTBpaF",
+        "seq": 12,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3466512ffeU3hutRqVYTBpaF",
+        "assistantMessageID": "msg_25cb99f5d001T4WACEQJ6jiGDk",
+        "error": {
+          "type": "aborted",
+          "message": "Step interrupted"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "abort_sigint",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a0bc0016YqEGsb3ecaGOS",
+      "created": 1796851998908,
+      "type": "session.execution.interrupted",
+      "durable": {
+        "aggregateID": "ses_da3466512ffeU3hutRqVYTBpaF",
+        "seq": 13,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3466512ffeU3hutRqVYTBpaF",
+        "reason": "user"
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a6eb001k000ojQnY6meKs",
+      "created": 1796852000491,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "seq": 2,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc"
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a7b9001pjFEKfCeIBXORD",
+      "created": 1796852000697,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "seq": 7,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "assistantMessageID": "msg_25cb9a723001ALpysMCOs4T5jN",
+        "agent": "build",
+        "model": {
+          "id": "permission",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796852000551
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "tool.execute.before",
+    "payload": {
+      "tool": "shell",
+      "info": {
+        "name": "shell",
+        "options": {
+          "codemode": false
+        },
+        "description": "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands still running after their timeout move to the background. Background commands return immediately, and you will be notified when they complete. The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+        "id": "shell"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+      "agent": "build",
+      "messageID": "msg_25cb9a723001ALpysMCOs4T5jN",
+      "id": "call_perm_1",
+      "input": {
+        "command": "echo hello_perm"
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a7cb002dQzQx7OvHlKLyd",
+      "created": 1796852000715,
+      "type": "permission.asked",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "id": "per_25cb9a7cb0014ucVXQOrDEjTWV",
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "action": "shell",
+        "resources": [
+          "echo hello_perm"
+        ],
+        "save": [
+          "echo *"
+        ],
+        "source": {
+          "type": "tool",
+          "messageID": "msg_25cb9a723001ALpysMCOs4T5jN",
+          "id": "call_perm_1"
+        }
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "tool.execute.after",
+    "payload": {
+      "tool": "shell",
+      "info": {
+        "name": "shell",
+        "options": {
+          "codemode": false
+        },
+        "description": "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands still running after their timeout move to the background. Background commands return immediately, and you will be notified when they complete. The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+        "id": "shell"
+      },
+      "codemode": false,
+      "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+      "agent": "build",
+      "messageID": "msg_25cb9a723001ALpysMCOs4T5jN",
+      "id": "call_perm_1",
+      "input": {
+        "command": "echo hello_perm"
+      },
+      "status": "error",
+      "error": {
+        "_tag": "Tool.Error",
+        "message": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.",
+        "error": {
+          "_tag": "Permission.CorrectedError",
+          "feedback": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
+        }
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a7d2001kWISLM1R30zfi0",
+      "created": 1796852000722,
+      "type": "permission.replied",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "requestID": "per_25cb9a7cb0014ucVXQOrDEjTWV",
+        "reply": "reject"
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a7da001NIilFk3KPDW7Ra",
+      "created": 1796852000730,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "seq": 14,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "assistantMessageID": "msg_25cb9a723001ALpysMCOs4T5jN",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0,
+        "tokens": {
+          "input": 180,
+          "output": 14,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a7f30017oHDw85TEj2ba7",
+      "created": 1796852000755,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "seq": 15,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "assistantMessageID": "msg_25cb9a7e5001ok10l5Y0cud7b5",
+        "agent": "build",
+        "model": {
+          "id": "permission",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796852000746
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a7f8001sJieyrcrLN7sm6",
+      "created": 1796852000760,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "assistantMessageID": "msg_25cb9a7e5001ok10l5Y0cud7b5",
+        "ordinal": 0,
+        "delta": "Permission was rejected."
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a7ff001TAoMqZqCAIeTJx",
+      "created": 1796852000767,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "seq": 20,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "assistantMessageID": "msg_25cb9a7e5001ok10l5Y0cud7b5",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 210,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "permission",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9a803001Ms7YAmqQje8DXb",
+      "created": 1796852000771,
+      "type": "session.execution.succeeded",
+      "durable": {
+        "aggregateID": "ses_da3465caeffeF9TmC6UGlq03cc",
+        "seq": 21,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3465caeffeF9TmC6UGlq03cc"
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9af03001Il83H4QocwBZJ3",
+      "created": 1796852002563,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "seq": 2,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1"
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9af66001UZE28B4z8nzfZw",
+      "created": 1796852002662,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "seq": 7,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "assistantMessageID": "msg_25cb9af22001bY8wAWdHq4OG3w",
+        "agent": "build",
+        "model": {
+          "id": "subagent",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796852002600
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "tool.execute.before",
+    "payload": {
+      "tool": "subagent",
+      "info": {
+        "name": "subagent",
+        "options": {
+          "codemode": false
+        },
+        "description": "Spawns an agent in a child session to work on the specified task.\nSubagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind=\"subagent\">` message each time the child goes idle, including after later work.\nKeep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.\nNew child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.\nPass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
+        "id": "subagent"
+      },
+      "codemode": false,
+      "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+      "agent": "build",
+      "messageID": "msg_25cb9af22001bY8wAWdHq4OG3w",
+      "id": "call_sub_1",
+      "input": {
+        "agent": "general",
+        "description": "Run child task",
+        "prompt": "CHILD_TASK_MARKER: say done"
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "tool.execute.after",
+    "payload": {
+      "tool": "subagent",
+      "info": {
+        "name": "subagent",
+        "options": {
+          "codemode": false
+        },
+        "description": "Spawns an agent in a child session to work on the specified task.\nSubagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind=\"subagent\">` message each time the child goes idle, including after later work.\nKeep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.\nNew child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.\nPass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
+        "id": "subagent"
+      },
+      "codemode": false,
+      "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+      "agent": "build",
+      "messageID": "msg_25cb9af22001bY8wAWdHq4OG3w",
+      "id": "call_sub_1",
+      "input": {
+        "agent": "general",
+        "description": "Run child task",
+        "prompt": "CHILD_TASK_MARKER: say done"
+      },
+      "status": "completed",
+      "result": {
+        "output": {
+          "sessionID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+          "status": "running",
+          "output": "The subagent is working in the background (sessionID: ses_da3465086ffebz2nYUj8qTp7Sd). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "The subagent is working in the background (sessionID: ses_da3465086ffebz2nYUj8qTp7Sd). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+          }
+        ],
+        "metadata": {
+          "sessionID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+          "status": "running"
+        }
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9af7c001QZNFHgUy81ZHyg",
+      "created": 1796852002684,
+      "type": "session.created",
+      "durable": {
+        "aggregateID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "seq": 0,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "projectID": "<project-id>",
+        "location": {
+          "directory": "/workspace/project"
+        },
+        "subpath": "",
+        "parentID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "slug": "cosmic-rocket",
+        "title": "Run child task",
+        "agent": "general",
+        "model": {
+          "id": "subagent",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "version": "2.5.0"
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9af86001RztvwL77yys47a",
+      "created": 1796852002694,
+      "type": "session.execution.started",
+      "durable": {
+        "aggregateID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "seq": 2,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3465086ffebz2nYUj8qTp7Sd"
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9af9e001mu1BiP1K9Rvf8t",
+      "created": 1796852002718,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "seq": 14,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "assistantMessageID": "msg_25cb9af22001bY8wAWdHq4OG3w",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0,
+        "tokens": {
+          "input": 300,
+          "output": 25,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9afc1001rw9H0Y70USFESG",
+      "created": 1796852002753,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "seq": 5,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "assistantMessageID": "msg_25cb9af92001MJJhbqBkL427ZW",
+        "agent": "general",
+        "model": {
+          "id": "subagent",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796852002710
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9afc60014h8EBkWYaiDoIB",
+      "created": 1796852002758,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "assistantMessageID": "msg_25cb9af92001MJJhbqBkL427ZW",
+        "ordinal": 0,
+        "delta": "Child task complete."
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9afd0001rhXvvY9TpwH0QY",
+      "created": 1796852002768,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "seq": 10,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "assistantMessageID": "msg_25cb9af92001MJJhbqBkL427ZW",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 90,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9afd6001V5KvMvEHVNv4mO",
+      "created": 1796852002774,
+      "type": "session.execution.succeeded",
+      "durable": {
+        "aggregateID": "ses_da3465086ffebz2nYUj8qTp7Sd",
+        "seq": 11,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da3465086ffebz2nYUj8qTp7Sd"
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9afdc0011crq03JHNFG0fX",
+      "created": 1796852002780,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "seq": 16,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "assistantMessageID": "msg_25cb9afa9001P8C5qunWNvO9Of",
+        "agent": "build",
+        "model": {
+          "id": "subagent",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796852002734
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9afe2001zWwkdp02AApkVR",
+      "created": 1796852002786,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "assistantMessageID": "msg_25cb9afa9001P8C5qunWNvO9Of",
+        "ordinal": 0,
+        "delta": "Parent finished with subagent result."
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9afe9001BsY5byMz8b0bw2",
+      "created": 1796852002793,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "seq": 21,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "assistantMessageID": "msg_25cb9afa9001P8C5qunWNvO9Of",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 350,
+          "output": 15,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9b0030018Z8qg6SCRJKcEO",
+      "created": 1796852002819,
+      "type": "session.step.started",
+      "durable": {
+        "aggregateID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "seq": 23,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "assistantMessageID": "msg_25cb9aff7001TBj2xifyUE5bl4",
+        "agent": "build",
+        "model": {
+          "id": "subagent",
+          "providerID": "mockprov",
+          "variant": "default"
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "started": 1796852002811
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9b00f001u76awe5vdaTpm8",
+      "created": 1796852002831,
+      "type": "session.step.ended",
+      "durable": {
+        "aggregateID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "seq": 28,
+        "version": 1
+      },
+      "location": {
+        "directory": "/workspace/project"
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "assistantMessageID": "msg_25cb9aff7001TBj2xifyUE5bl4",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 350,
+          "output": 15,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "snapshot": "<git-snapshot-hash>",
+        "files": []
+      }
+    }
+  },
+  {
+    "run": "subagent",
+    "kind": "event",
+    "payload": {
+      "id": "evt_25cb9b014001nqwU4CQksumzVL",
+      "created": 1796852002836,
+      "type": "session.execution.succeeded",
+      "durable": {
+        "aggregateID": "ses_da346554bffeGgiv7Njsx6rCS1",
+        "seq": 29,
+        "version": 1
+      },
+      "data": {
+        "sessionID": "ses_da346554bffeGgiv7Njsx6rCS1"
+      }
+    }
+  }
+]

@@ -12,26 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Scion hook bridge plugin for OpenCode.
+// Scion hook bridge plugin for OpenCode 2.0 (@opencode/cli >= 2.5.0).
 //
-// Session lifecycle, model usage and permission events are OpenCode *bus*
-// events, not plugin hook keys: they only reach a plugin through the single
-// generic `event` hook (`Hooks.event`, `{event: {id, type, properties}}`),
-// never through a same-named keyed hook. Subscribing to keyed hooks named
-// "session.created", "message.updated", etc. (as an earlier version of this
-// file did) never fires. `tool.execute.before` and `tool.execute.after` are
-// the only real keyed hooks this bridge uses.
+// OpenCode 2.0's plugin runtime (`PluginModule.loadServer`) validates the
+// default export structurally against `{ id, setup }` (with zero external
+// runtime imports required, so `node --test scion-bridge.test.mjs` can import
+// the pure routing helpers directly without installing `@opencode/plugin`).
 //
-// Usage (model-end) is derived from `message.part.updated` events carrying a
-// `step-finish` part, one per completed LLM step, instead of debouncing
-// `message.updated` (which fires for every streaming delta and does not
-// correspond 1:1 with model calls). See routeMessagePartUpdated below and
-// `.design/hosted/usage-telemetry.md` §3.7 for the mapping this implements.
+// Bus events arrive on `ctx.event.subscribe({ signal })` as
+// `{ id, created, type, data, ... }`. Tool execution hooks register via
+// `ctx.tool.hook("execute.before" | "execute.after", handler)` with a single
+// mutable `event` object (`event.input` holds args; `event.status` is
+// `"completed"` or `"error"` on `execute.after`).
 //
-// `message.part.delta` fires once per streamed token; every check in this
-// file that could match it is a cheap, synchronous JS comparison performed
-// *before* any `execSync` call, so a busy stream never spawns a process per
-// chunk.
+// Per-step model usage is derived from `session.step.started` (model-start,
+// carrying `data.model`), `session.step.ended` (model-end, carrying `tokens`
+// and `cost`, joined to `model` by `assistantMessageID`), and non-aborted
+// `session.step.failed` (failed model-end). Note that OpenCode 2.0 emits
+// `session.step.ended` after tool execution completes on tool-calling steps.
+//
+// Streaming events (`session.text.delta`, `session.usage.updated`, etc.) hit
+// the default `switch` branch and return `[]` synchronously before any
+// `execSync` call, so a busy stream never spawns a process per chunk.
 
 import { execSync } from 'node:child_process';
 
@@ -60,21 +62,21 @@ function nonNegativeFinite(v) {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : undefined;
 }
 
+function firstNonEmptyString(...values) {
+  for (const v of values) {
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return undefined;
+}
+
 // MAX_CACHE_ENTRIES bounds every per-session/per-message cache below. A
-// long-lived `opencode serve` process never gets a natural point to forget
-// old sessions or messages, so without a cap these grow for the life of the
-// process (roughly 150-250 bytes per step; unbounded, though harmless for a
-// normal-length session). Eviction is FIFO by insertion order (Map/Set
-// preserve it, and re-adding an existing key does not move it), not by
-// completion time: the capture shows a step-finish part can arrive some
-// time after its message's first `message.updated`, and a PATCH re-emit of
-// an already-handled part must still be deduped, so nothing here is safe to
-// evict "as soon as done". One accepted consequence: if a task-tool child
-// session is evicted from childSessionIds before that same child later goes
-// idle or errors, its event is treated as top-level (a spurious
-// session-start/agent-end pair). That needs more than MAX_CACHE_ENTRIES
-// other child sessions created in between -- for example a task resumed by
-// `task_id` much later in a very long-lived `opencode serve` process.
+// long-lived process never gets a natural point to forget old sessions or
+// messages, so without a cap these grow for the life of the process. Eviction
+// is FIFO by insertion order (Map/Set preserve it, and re-adding an existing
+// key does not move it).
 const MAX_CACHE_ENTRIES = 4096;
 
 // evictOldest trims a Map or Set (both expose .size, .keys(), .delete()) down
@@ -96,354 +98,324 @@ function evictOldest(collection, maxEntries) {
 // ---------------------------------------------------------------------------
 
 // createBridgeState returns the mutable, per-plugin-instance state route()
-// needs across calls: which assistant messages have been observed live (as
-// opposed to replayed by a fork), which model-end parts have already been
-// emitted, the provider/model pair for each assistant message, which
-// session IDs are task-tool subagent children (see routeSessionCreated), and
-// which sessions have been busy (or retrying) since their last emitted
-// agent-end (see routeSessionIdle), and the pending error name/status for
-// an armed session whose turn failed (see routeSessionError).
+// needs across calls:
+//   - modelByMessage: assistantMessageID -> { providerID, modelID } for
+//     joining `model` onto `session.step.ended` / `session.step.failed`;
+//   - startedStepIds: assistantMessageID set for deduplicating retry
+//     `session.step.started` events so each logical step emits one
+//     model-start -> model-end pair;
+//   - seenModelEnds: `${sessionID}:${assistantMessageID}` set for
+//     duplicate-delivery protection on model-end;
+//   - childSessionIds: sessionID set for background subagent child sessions
+//     (populated from `session.created` with truthy `data.parentID`).
 export function createBridgeState() {
   return {
-    liveMessageIds: new Set(),
-    seenModelEnds: new Set(),
     modelByMessage: new Map(),
+    startedStepIds: new Set(),
+    seenModelEnds: new Set(),
     childSessionIds: new Set(),
-    busySessionIds: new Set(),
-    pendingErrors: new Map(),
   };
 }
 
-// route computes the hook emissions for one raw opencode bus event
-// ({id, type, properties}). It never throws and returns [] for anything not
-// relevant to Scion telemetry.
-export function route(state, event) {
-  if (!event || typeof event.type !== 'string') return [];
+// ERROR_NAME_RE accepts V2 structured error types (e.g.
+// "provider.invalid-request", "provider.rate-limit", "provider.internal",
+// "aborted"): identifier with dots/underscores/hyphens, bounded to 64 chars.
+const ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
-  switch (event.type) {
-    case 'message.updated':
-      return routeMessageUpdated(state, event);
-    case 'message.part.updated':
-      return routeMessagePartUpdated(state, event);
-    case 'session.created':
-      return routeSessionCreated(state, event);
-    case 'session.idle':
-      return routeSessionIdle(state, event);
-    case 'session.status':
-      return routeSessionStatus(state, event);
-    // session.error never emits by itself: see routeSessionIdle's doc
-    // comment for why a session's turn must end exactly once, on
-    // session.idle, and never a second time here. Its error name/status is
-    // only remembered, and carried on that turn's single agent-end.
-    case 'session.error':
-      return routeSessionError(state, event);
-    // Real runtime event names, confirmed against a live capture (npm
-    // opencode-ai 1.18.33): "permission.asked" / "permission.replied", each
-    // shaped as {properties: {id, sessionID, permission, patterns, ...}} /
-    // {properties: {sessionID, requestID, reply}}. The published
-    // @opencode-ai/sdk 1.18.33 type declarations instead describe
-    // "permission.updated" with a differently-shaped payload
-    // ({permissionID, response}); that schema was never observed on the
-    // wire and is not handled here.
-    case 'permission.asked':
-      return [{
-        name: 'permission.asked',
-        data: {
-          message: event.properties?.metadata?.command || event.properties?.permission || 'Permission requested',
-        },
-      }];
-    case 'permission.replied':
-      return [{ name: 'permission.replied', data: {} }];
-    default:
-      return [];
-  }
-}
-
-// routeSessionCreated excludes task-tool subagent child sessions from
-// session-start: OpenCode's `task` tool spawns a full child session with
-// `info.parentID` set to the invoking session, confirmed against a real
-// capture of a task-tool call (see the fixture's provenance). Counting a
-// child session as its own agent-level session would inflate session counts
-// relative to what the user sees; a fork has no `parentID` at all (it is a
-// sibling copy of history, not a child), so this filter never touches
-// fork-derived sessions.
-function routeSessionCreated(state, event) {
-  const info = event.properties?.info;
-  if (!info || !info.id) return [];
-  if (info.parentID) {
-    state.childSessionIds.add(info.id);
-    evictOldest(state.childSessionIds, MAX_CACHE_ENTRIES);
-    return [];
-  }
-  return [{ name: 'session.created', data: { session_id: info.id } }];
-}
-
-// routeSessionIdle maps a session's session.idle to one agent-end, gated two
-// ways:
-//
-// 1. Child-session exclusion: `session.idle` carries only `{sessionID}`, no
-//    `parentID`, so the child-ness has to be remembered from that session's
-//    own `session.created` event. A child session going idle only means
-//    that subagent's turn ended, not the parent agent's turn -- signalling
-//    agent-end for it would be wrong while the parent may still be working
-//    (confirmed in the capture: the child's session.idle fires before the
-//    parent's).
-//
-// 2. Busy gating: OpenCode's own session.idle is not 1:1 with a real turn.
-//    Traced through OpenCode v1.18.33's SessionProcessor (process/halt/
-//    cleanup); confirmed against the captures for an errored turn, and
-//    against OpenCode's source for an aborted turn (the bridge's own
-//    abort tests are labelled synthetic): either publishes session.idle
-//    once right after the error or abort (from `halt`), then runs
-//    `cleanup`, which rewrites every in-flight text/reasoning/tool part
-//    via message.part.updated, then publishes session.idle a
-//    second time once the runner actually finishes. Arming on message or
-//    part activity would not work here: cleanup's own part updates would
-//    re-arm the gate, so a mid-response abort or error would still produce
-//    two agent-ends. Arming on session.status{type:"busy"|"retry"} instead
-//    avoids this: OpenCode publishes busy from the run loop and processor
-//    on each step or attempt of an active run (including each retry
-//    attempt), but never from halt, cleanup, SessionSummary, or an
-//    idle-only cancel. Every agent-end increments a turn counter
-//    (hooks/handlers/limits.go's max_turns, the hub turn count, and the
-//    aggregator's RecordTurn), so counting a turn more than once per real
-//    prompt cycle can trip max_turns on a single error or user abort.
-//    session.idle only produces agent-end, and clears the busy flag, the
-//    first time it fires after a busy/retry was seen; a second idle with
-//    nothing new in between (OpenCode's own duplicate idle, or the idle
-//    that always follows a session.error) is silently dropped.
-//
-// A pending error recorded by routeSessionError is attached to that one
-// gated emission as `error`, then cleared, so a failed turn's agent-end
-// carries its error status while still counting the turn exactly once.
-function routeSessionIdle(state, event) {
-  const sessionID = event.properties?.sessionID;
-  if (!sessionID) return [];
-  if (state.childSessionIds.has(sessionID)) return [];
-  if (!state.busySessionIds.has(sessionID)) return [];
-  state.busySessionIds.delete(sessionID);
-  const data = { session_id: sessionID };
-  const error = state.pendingErrors.get(sessionID);
-  if (error) data.error = error;
-  state.pendingErrors.delete(sessionID);
-  return [{ name: 'session.idle', data }];
-}
-
-// routeSessionError never emits a hook event by itself (routing it to any
-// lifecycle event would count a failed turn twice; see routeSessionIdle).
-// It records a bounded error string for the session, which the next gated
-// session.idle attaches to its agent-end and clears. Recorded only when:
-//
-// - the session is a top-level session (a child's idle is never emitted,
-//   so its error would never be consumed);
-// - the session is armed (busy/retry seen since its last agent-end): an
-//   error outside an active turn belongs to no turn, and keeping it would
-//   mislabel the next, unrelated one;
-// - the error is not a user abort (MessageAbortedError): an abort is the
-//   user ending the turn, not the turn failing.
-//
-// routeSessionStatus clears a pending error when the session goes busy or
-// retries again afterwards: the run continued past the error (OpenCode's
-// context-overflow auto-compaction path publishes session.error with no
-// idle and keeps running), so the turn did not end on it.
-function routeSessionError(state, event) {
-  const sessionID = event.properties?.sessionID;
-  if (!sessionID) return [];
-  if (state.childSessionIds.has(sessionID)) return [];
-  if (!state.busySessionIds.has(sessionID)) return [];
-  const err = event.properties?.error;
-  if (err?.name === 'MessageAbortedError') return [];
-  state.pendingErrors.set(sessionID, sessionErrorText(err));
-  evictOldest(state.pendingErrors, MAX_CACHE_ENTRIES);
-  return [];
-}
-
-// ERROR_NAME_RE accepts an error class name (e.g. "APIError",
-// "ProviderAuthError"): an identifier, bounded in length. Anything else in
-// the `name` field is not carried.
-const ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
-
-// sessionErrorText renders an OpenCode session.error `error` object
-// ({name, data: {message, statusCode, ...}}) for turn-end telemetry (span
-// status and log). It carries only structured fields: the error class name
-// and, when present, the numeric HTTP status -- e.g. "APIError (status
-// 429)" or "ProviderAuthError". Free-text fields (data.message, response
-// body, headers, URL) are never carried: provider messages can echo
-// credentials or account details, and no pattern list can reliably scrub
-// them. The full error remains in opencode's own log. The result is bounded
-// by construction (a 64-character name plus a 3-digit status).
+// sessionErrorText renders an OpenCode 2.0 structured error object
+// ({ type, status, message, response, ... }) for telemetry. It carries only
+// structured fields: `type` and, when present, numeric HTTP `status` — e.g.
+// "provider.rate-limit (status 429)" or "provider.invalid-request (status 400)".
+// Free-text fields (message, response.body, headers, URLs) are never read or
+// emitted so credentials or account details cannot leak into telemetry.
 export function sessionErrorText(err) {
-  const rawName = typeof err?.name === 'string' ? err.name.trim() : '';
-  const name = ERROR_NAME_RE.test(rawName) ? rawName : 'session error';
-  const status = Number(err?.data?.statusCode);
+  const rawType = typeof err?.type === 'string' ? err.type.trim() : '';
+  const name = ERROR_NAME_RE.test(rawType) ? rawType : 'session error';
+  const status = Number(err?.status);
   if (Number.isInteger(status) && status >= 100 && status <= 599) {
     return `${name} (status ${status})`;
   }
   return name;
 }
 
-// routeSessionStatus never emits a hook event by itself. It only remembers
-// that a session has been busy (or is retrying, which OpenCode treats the
-// same way as busy for the duration of that attempt) since its last
-// emitted agent-end -- see routeSessionIdle for how that gate is consumed.
-// A child session's own busy signal is skipped: the child's session.idle is
-// already unconditionally filtered in routeSessionIdle, so arming for it
-// would never be consulted, just wasted cache space.
-function routeSessionStatus(state, event) {
-  const sessionID = event.properties?.sessionID;
-  const statusType = event.properties?.status?.type;
-  if (!sessionID || (statusType !== 'busy' && statusType !== 'retry')) return [];
-  if (state.childSessionIds.has(sessionID)) return [];
-  state.busySessionIds.add(sessionID);
-  evictOldest(state.busySessionIds, MAX_CACHE_ENTRIES);
-  // The run kept going after a recorded error, so the turn did not end on
-  // it (see routeSessionError).
-  state.pendingErrors.delete(sessionID);
-  return [];
+// extractStepTokens converts OpenCode 2.0 `session.step.ended` /
+// `session.step.failed` token fields to Scion's canonical hook payload keys.
+//
+// OpenCode 2.5.0 omits `tokens.total` and reports `tokens.output` exclusive of
+// `tokens.reasoning`. Canonical Scion `output_tokens` includes reasoning
+// (design §3.2), so the sum happens here once.
+//
+// When `tokens` is absent/non-object, no valid non-negative token fields are
+// present, or every defined token field is 0 alongside an absent/zero `cost`,
+// usage is treated as unknown (design §3.7) and no token fields are emitted so
+// analytics records TokenStatus="not_reported". Otherwise every defined
+// non-negative field is emitted, including measured 0s.
+function extractStepTokens(tokens, cost) {
+  if (!tokens || typeof tokens !== 'object') return {};
+  const input = nonNegativeFinite(tokens.input);
+  const rawOutput = nonNegativeFinite(tokens.output);
+  const reasoning = nonNegativeFinite(tokens.reasoning);
+  const output = rawOutput !== undefined ? rawOutput + (reasoning ?? 0) : undefined;
+  const cacheRead = nonNegativeFinite(tokens.cache?.read);
+  const cacheWrite = nonNegativeFinite(tokens.cache?.write);
+
+  const defined = [input, output, cacheRead, cacheWrite, reasoning].filter((v) => v !== undefined);
+  const finiteCost = typeof cost === 'number' && Number.isFinite(cost) ? cost : undefined;
+  const unknownUsage =
+    defined.length === 0 ||
+    (defined.every((v) => v === 0) && (finiteCost === undefined || finiteCost === 0));
+  if (unknownUsage) return {};
+
+  const out = {};
+  if (input !== undefined) out.input_tokens = input;
+  if (output !== undefined) out.output_tokens = output;
+  if (cacheRead !== undefined) out.cached_tokens = cacheRead;
+  if (cacheWrite !== undefined) out.cache_write_tokens = cacheWrite;
+  if (reasoning !== undefined) out.reasoning_tokens = reasoning;
+  return out;
 }
 
-// routeMessageUpdated never emits a hook event by itself. It only updates
-// bridge state: which provider/model an assistant message belongs to (for
-// the model-end join in routeMessagePartUpdated), and whether the message
-// was seen "live" — i.e. observed by this process while still in progress.
-//
-// Liveness is the fork-replay discriminator (design §3.7, "fork replays are
-// excluded by counting only parts whose message was seen live"), confirmed
-// against a real capture of `Session.fork`: a live assistant message always
-// gets at least one `message.updated` with `time.completed` still unset
-// before the one that completes it, because streaming starts before the
-// response finishes. A forked session republishes every historical message
-// under new IDs, but — since nothing is actually streaming — each forked
-// message gets exactly one `message.updated`, and it already carries
-// `time.completed`. So "was any update for this message ever incomplete"
-// reliably separates the two cases; a replayed `step-start` part looks
-// byte-for-byte identical to a live one and cannot be used for this (both
-// carry the same fields), so this bridge does not treat step-start as a
-// liveness signal.
-function routeMessageUpdated(state, event) {
-  const info = event.properties?.info;
-  if (!info || info.role !== 'assistant' || !info.id) return [];
+// route computes the hook emissions for one raw OpenCode 2.0 bus event
+// ({ id, created, type, data, ... }). It never throws and returns [] for
+// anything not relevant to Scion telemetry.
+export function route(state, event) {
+  if (!event || typeof event.type !== 'string') return [];
 
-  if (info.providerID && info.modelID) {
-    state.modelByMessage.set(info.id, { providerID: info.providerID, modelID: info.modelID });
+  switch (event.type) {
+    case 'session.created':
+      return routeSessionCreated(state, event);
+    case 'session.execution.started':
+      return routeSessionExecutionStarted(state, event);
+    case 'session.execution.succeeded':
+      return routeSessionExecutionSucceeded(state, event);
+    case 'session.execution.failed':
+      return routeSessionExecutionFailed(state, event);
+    case 'session.execution.interrupted':
+      return routeSessionExecutionInterrupted(state, event);
+    case 'session.step.started':
+      return routeSessionStepStarted(state, event);
+    case 'session.step.ended':
+      return routeSessionStepEnded(state, event);
+    case 'session.step.failed':
+      return routeSessionStepFailed(state, event);
+    case 'permission.asked':
+      return routePermissionAsked(event);
+    case 'permission.replied':
+      return routePermissionReplied(event);
+    default:
+      return [];
+  }
+}
+
+// routeSessionCreated tracks background subagent child sessions (those with a
+// truthy `data.parentID`) in `childSessionIds` and excludes them from
+// `session-start`. Top-level and forked sessions (no `parentID`) emit
+// `session.created`.
+function routeSessionCreated(state, event) {
+  const data = event.data;
+  const sessionID = firstNonEmptyString(data?.sessionID);
+  if (!sessionID) return [];
+  if (data.parentID) {
+    state.childSessionIds.add(sessionID);
+    evictOldest(state.childSessionIds, MAX_CACHE_ENTRIES);
+    return [];
+  }
+  return [{ name: 'session.created', data: { session_id: sessionID } }];
+}
+
+function routeSessionExecutionStarted(state, event) {
+  const sessionID = firstNonEmptyString(event.data?.sessionID);
+  if (!sessionID || state.childSessionIds.has(sessionID)) return [];
+  return [{ name: 'session.execution.started', data: { session_id: sessionID } }];
+}
+
+function routeSessionExecutionSucceeded(state, event) {
+  const sessionID = firstNonEmptyString(event.data?.sessionID);
+  if (!sessionID || state.childSessionIds.has(sessionID)) return [];
+  return [{ name: 'session.execution.succeeded', data: { session_id: sessionID } }];
+}
+
+function routeSessionExecutionFailed(state, event) {
+  const sessionID = firstNonEmptyString(event.data?.sessionID);
+  if (!sessionID || state.childSessionIds.has(sessionID)) return [];
+  return [{
+    name: 'session.execution.failed',
+    data: {
+      session_id: sessionID,
+      error: sessionErrorText(event.data?.error),
+    },
+  }];
+}
+
+function routeSessionExecutionInterrupted(state, event) {
+  const sessionID = firstNonEmptyString(event.data?.sessionID);
+  if (!sessionID || state.childSessionIds.has(sessionID)) return [];
+  const data = { session_id: sessionID };
+  const reason = firstNonEmptyString(event.data?.reason);
+  if (reason) data.reason = reason;
+  return [{ name: 'session.execution.interrupted', data }];
+}
+
+// routeSessionStepStarted emits one model-start per logical LLM step
+// (identified by `assistantMessageID`), deduplicating provider retry attempts
+// (`session.retry.scheduled` followed by another `session.step.started` with
+// the same `assistantMessageID`). Child-session steps are intentionally kept so
+// background subagent LLM calls and tokens are counted.
+function routeSessionStepStarted(state, event) {
+  const d = event.data;
+  const sessionID = firstNonEmptyString(d?.sessionID);
+  const assistantMessageID = firstNonEmptyString(d?.assistantMessageID);
+  if (!sessionID || !assistantMessageID) return [];
+
+  const providerID = firstNonEmptyString(d?.model?.providerID);
+  const modelID = firstNonEmptyString(d?.model?.id);
+  if (providerID && modelID) {
+    state.modelByMessage.set(assistantMessageID, { providerID, modelID });
     evictOldest(state.modelByMessage, MAX_CACHE_ENTRIES);
   }
 
-  if (!info.time || !info.time.completed) {
-    state.liveMessageIds.add(info.id);
-    evictOldest(state.liveMessageIds, MAX_CACHE_ENTRIES);
+  if (state.startedStepIds.has(assistantMessageID)) {
+    return [];
   }
+  state.startedStepIds.add(assistantMessageID);
+  evictOldest(state.startedStepIds, MAX_CACHE_ENTRIES);
 
-  return [];
+  const out = { session_id: sessionID };
+  if (providerID && modelID) {
+    out.model = `${providerID}/${modelID}`;
+  }
+  return [{ name: 'session.step.started', data: out }];
 }
 
-// routeMessagePartUpdated emits one model-end per completed LLM step, from a
-// `step-finish` part. Every other part type (text, tool, step-start,
-// snapshot, ...) and every `message.part.delta` streaming chunk is ignored
-// here as a plain object-shape check, with no process spawned.
-function routeMessagePartUpdated(state, event) {
-  const part = event.properties?.part;
-  if (!part || part.type !== 'step-finish') return [];
+function routeSessionStepEnded(state, event) {
+  const d = event.data;
+  const sessionID = firstNonEmptyString(d?.sessionID);
+  const assistantMessageID = firstNonEmptyString(d?.assistantMessageID);
+  if (!sessionID || !assistantMessageID) return [];
 
-  const sessionID = part.sessionID;
-  const messageID = part.messageID;
-  const partID = part.id;
-  if (!sessionID || !messageID || !partID) return [];
+  const model = state.modelByMessage.get(assistantMessageID);
+  state.startedStepIds.delete(assistantMessageID);
+  state.modelByMessage.delete(assistantMessageID);
 
-  // Fork-replay exclusion (see routeMessageUpdated's doc comment).
-  if (!state.liveMessageIds.has(messageID)) return [];
-
-  // Dedupe on (sessionID, messageID, part.id): a PATCH re-emit of the same
-  // part, or any other repeat delivery, is ignored after the first.
-  const dedupeKey = `${sessionID}:${messageID}:${partID}`;
+  const dedupeKey = `${sessionID}:${assistantMessageID}`;
   if (state.seenModelEnds.has(dedupeKey)) return [];
   state.seenModelEnds.add(dedupeKey);
   evictOldest(state.seenModelEnds, MAX_CACHE_ENTRIES);
 
-  const tokens = part.tokens && typeof part.tokens === 'object' ? part.tokens : undefined;
-  const data = { session_id: sessionID };
-
-  const model = state.modelByMessage.get(messageID);
+  const out = { session_id: sessionID };
   if (model) {
-    // dialect.yaml maps this onto the event's model, which hook-sourced
-    // usage (pkg/sciontool/hooks/handlers/telemetry.go) prefers over
-    // SCION_MODEL for the model label (design §3.2).
-    data.model = `${model.providerID}/${model.modelID}`;
+    out.model = `${model.providerID}/${model.modelID}`;
   }
+  Object.assign(out, extractStepTokens(d?.tokens, d?.cost));
+  return [{ name: 'session.step.ended', data: out }];
+}
 
-  if (tokens) {
-    const input = nonNegativeFinite(tokens.input);
-    const rawOutput = nonNegativeFinite(tokens.output);
-    const reasoning = nonNegativeFinite(tokens.reasoning);
-    // Canonical output includes reasoning (design §3.2); OpenCode's own
-    // `output` field is exclusive of it, so the sum happens here, once, and
-    // nowhere else in this file or in dialect.yaml.
-    const output = rawOutput !== undefined ? rawOutput + (reasoning ?? 0) : undefined;
-    const cacheRead = nonNegativeFinite(tokens.cache && tokens.cache.read);
-    const cacheWrite = nonNegativeFinite(tokens.cache && tokens.cache.write);
+// routeSessionStepFailed emits a failed model-end for non-aborted provider
+// failures while always cleaning up per-step state. User aborts
+// (`error.type === "aborted"`) are excluded so SIGINT interrupts do not record
+// provider errors or pending harness errors.
+function routeSessionStepFailed(state, event) {
+  const d = event.data;
+  const sessionID = firstNonEmptyString(d?.sessionID);
+  const assistantMessageID = firstNonEmptyString(d?.assistantMessageID);
+  if (!sessionID || !assistantMessageID) return [];
 
-    // design §3.7: all-zero tokens with `total` undefined mean unknown usage —
-    // count the call (the model-end event itself does that), but emit no
-    // token fields at all, rather than a misleading all-zero response.
-    // Otherwise emit every defined non-negative field including measured 0s.
-    const defined = [input, output, cacheRead, cacheWrite, reasoning].filter((v) => v !== undefined);
-    const unknownUsage = tokens.total === undefined && defined.every((v) => v === 0);
-    if (!unknownUsage) {
-      if (input !== undefined) data.input_tokens = input;
-      if (output !== undefined) data.output_tokens = output;
-      if (cacheRead !== undefined) data.cached_tokens = cacheRead;
-      if (cacheWrite !== undefined) data.cache_write_tokens = cacheWrite;
-      if (reasoning !== undefined) data.reasoning_tokens = reasoning;
-    }
+  const model = state.modelByMessage.get(assistantMessageID);
+  state.startedStepIds.delete(assistantMessageID);
+  state.modelByMessage.delete(assistantMessageID);
+
+  if (d?.error?.type === 'aborted') return [];
+
+  const dedupeKey = `${sessionID}:${assistantMessageID}`;
+  if (state.seenModelEnds.has(dedupeKey)) return [];
+  state.seenModelEnds.add(dedupeKey);
+  evictOldest(state.seenModelEnds, MAX_CACHE_ENTRIES);
+
+  const out = {
+    session_id: sessionID,
+    error: sessionErrorText(d?.error),
+  };
+  if (model) {
+    out.model = `${model.providerID}/${model.modelID}`;
   }
+  Object.assign(out, extractStepTokens(d?.tokens, d?.cost));
+  return [{ name: 'session.step.failed', data: out }];
+}
 
-  // "message.part.updated.step-finish" is a bridge-internal name, not an
-  // OpenCode wire event: message.part.updated covers every part type, and
-  // dialect.yaml needs a distinct mapping key for the step-finish case.
-  return [{ name: 'message.part.updated.step-finish', data }];
+function routePermissionAsked(event) {
+  const d = event.data;
+  const sessionID = firstNonEmptyString(d?.sessionID);
+  const message =
+    firstNonEmptyString(d?.resources?.[0], d?.action, d?.message) || 'Permission requested';
+  const out = { message };
+  if (sessionID) out.session_id = sessionID;
+  return [{ name: 'permission.asked', data: out }];
+}
+
+function routePermissionReplied(event) {
+  const sessionID = firstNonEmptyString(event.data?.sessionID);
+  const out = {};
+  if (sessionID) out.session_id = sessionID;
+  return [{ name: 'permission.replied', data: out }];
 }
 
 // toolExecuteBeforeData and toolExecuteAfterData are pure (no execSync), so
-// the JS unit test can check the field-extraction fix directly.
-
-// The tool name is `input.tool` (there is no `input.name`), and the
-// arguments are on the *second* parameter, `output.args` — not
-// `input.args`, which is always undefined.
-export function toolExecuteBeforeData(input, output) {
-  return {
-    tool_name: input?.tool || "unknown",
-    tool_input: typeof output?.args === 'string' ? output.args : JSON.stringify(output?.args || {}),
+// the JS unit test can verify V2 tool hook field extraction directly.
+export function toolExecuteBeforeData(event) {
+  const out = {
+    tool_name: event?.tool || 'unknown',
+    tool_input: typeof event?.input === 'string' ? event.input : JSON.stringify(event?.input || {}),
   };
+  const sessionID = firstNonEmptyString(event?.sessionID);
+  if (sessionID) out.session_id = sessionID;
+  return out;
 }
 
-// This hook fires only when the tool call succeeded (OpenCode never invokes
-// it on failure), and its output carries no error field. So success is
-// unconditionally true here; a failed tool call is visible only as the
-// *absence* of this event. The previous bridge computed
-// `success: !output?.error`, which was always true because this hook's
-// output never has `error`.
-export function toolExecuteAfterData(input) {
-  return {
-    tool_name: input?.tool || "unknown",
-    success: true,
+// On OpenCode 2.0, `execute.after` fires for both completed and failed tool
+// executions, with `event.status === "completed"` or `"error"`. Free-text
+// `event.error.message` is deliberately omitted for secret safety.
+export function toolExecuteAfterData(event) {
+  const out = {
+    tool_name: event?.tool || 'unknown',
+    success: event?.status === 'completed',
   };
+  const sessionID = firstNonEmptyString(event?.sessionID);
+  if (sessionID) out.session_id = sessionID;
+  return out;
 }
 
-export const ScionBridge = async (ctx) => {
-  const state = createBridgeState();
+export default {
+  id: 'scion.bridge',
+  async setup(ctx) {
+    const state = createBridgeState();
+    const ac = new AbortController();
 
-  return {
-    event: async (input) => {
-      for (const { name, data } of route(state, input?.event)) {
-        emitHookEvent(name, data);
+    ctx.tool.hook('execute.before', (event) => {
+      emitHookEvent('tool.execute.before', toolExecuteBeforeData(event));
+    });
+    ctx.tool.hook('execute.after', (event) => {
+      emitHookEvent('tool.execute.after', toolExecuteAfterData(event));
+    });
+
+    // Run subscription in the background; do NOT await it in setup(), or
+    // OpenCode's plugin loader would block indefinitely.
+    const subscription = (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ signal: ac.signal })) {
+          for (const { name, data } of route(state, event)) {
+            emitHookEvent(name, data);
+          }
+        }
+      } catch (err) {
+        if (!ac.signal.aborted && process.env.SCION_HOOK_DEBUG) {
+          console.error(`[scion-bridge] event loop: ${err?.message || err}`);
+        }
       }
-    },
+    })();
+    void subscription;
 
-    "tool.execute.before": async (input, output) => {
-      emitHookEvent("tool.execute.before", toolExecuteBeforeData(input, output));
-    },
-    "tool.execute.after": async (input) => {
-      emitHookEvent("tool.execute.after", toolExecuteAfterData(input));
-    },
-  };
+    return () => {
+      ac.abort();
+    };
+  },
 };

@@ -29,6 +29,7 @@ func TestClassifyHarnessError(t *testing.T) {
 		{"claude rate_limit category", 0, "rate_limit: API Error: 429 Too Many Requests", state.ActivityQuotaExhausted},
 		{"grok 429", 0, "API error (status 429 Too Many Requests): rate_limit_exceeded", state.ActivityQuotaExhausted},
 		{"opencode 429", 0, "APIError (status 429)", state.ActivityQuotaExhausted},
+		{"opencode v2 429", 0, "provider.rate-limit (status 429)", state.ActivityQuotaExhausted},
 		{"pi 429", 0, "429 rate limited: retry later", state.ActivityQuotaExhausted},
 		{"openai quota message", 0, "You exceeded your current quota, please check your plan", state.ActivityQuotaExhausted},
 		{"vertex gemini 429", 0, "Error 429, Message: Quota exceeded for quota metric, Status: RESOURCE_EXHAUSTED", state.ActivityQuotaExhausted},

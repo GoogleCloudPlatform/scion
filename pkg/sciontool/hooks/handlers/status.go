@@ -500,8 +500,8 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 	// harness reached the model, so a harness_error is cleared (see
 	// clearHarnessError). Parent model-start also clears a turn-ended
 	// ask-user wait (e.g. Antigravity PreInvocation on turn 2); model-end
-	// is intentionally excluded because its ordering against session.idle
-	// in OpenCode is not pinned down.
+	// is intentionally excluded because minimal-hook harnesses such as pi
+	// do not pin its ordering against agent-end.
 	if isHarnessProgressEvent(event) {
 		clearRule := clearHarnessError
 		if event.Name == hooks.EventModelStart {
@@ -517,9 +517,10 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 
 // isHarnessProgressEvent reports whether event is the parent's model-start,
 // or its model-end with no error that is not uncounted
-// (isProgressModelEnd). OpenCode emits no prompt-submit,
-// agent-start or model-start on a later turn, so its model-end (one per
-// completed model step) is what shows a follow-up turn reached the model.
+// (isProgressModelEnd). Minimal-hook harnesses such as pi emit no
+// prompt-submit, agent-start or model-start on a later turn, so their
+// model-end (one per completed model step) is what shows a follow-up turn
+// reached the model.
 func isHarnessProgressEvent(event *hooks.Event) bool {
 	if isSubagentEvent(event) {
 		return false
@@ -1211,11 +1212,12 @@ const (
 	// (the parent's model-start, e.g. Antigravity PreInvocation on turn 2).
 	// A same-turn ask-user wait and all other sticky activities are kept.
 	clearModelStart
-	// clearAgentEnd handles the parent's EventAgentEnd (Stop / session.idle):
-	// it clears a notification-set wait as clearNotificationWaiting does,
-	// arms askUserTurnEnded on a same-turn ask-user wait, and clears a
-	// turn-ended ask-user wait (backstop for harnesses like OpenCode that
-	// emit no new-work or model-start event on a text-only follow-up turn).
+	// clearAgentEnd handles the parent's EventAgentEnd (Stop / agent_end /
+	// session.execution.*): it clears a notification-set wait as
+	// clearNotificationWaiting does, arms askUserTurnEnded on a same-turn
+	// ask-user wait, and clears a turn-ended ask-user wait (backstop for
+	// harnesses like pi that emit no new-work or model-start event on a
+	// text-only follow-up turn).
 	clearAgentEnd
 )
 
