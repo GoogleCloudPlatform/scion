@@ -1754,6 +1754,9 @@ func (s *Server) submitTriggerRuleProposal(
 // closeRuleProposalDecisionCard best-effort withdraws the linked Decision row
 // so expired, stale, withdrawn, rejected, or directly-approved proposals close
 // their decision card and cannot be answered through the decisions surface.
+// When the row transitions to withdrawn, it publishes chat.decision.updated so
+// open web views close the card live. Callers must invoke this only after the
+// proposal state write has committed.
 func (s *Server) closeRuleProposalDecisionCard(ctx context.Context, proposal *store.RuleProposal, reason string) {
 	if s == nil || s.store == nil || proposal == nil || proposal.DecisionRef == nil || *proposal.DecisionRef == "" {
 		return
@@ -1762,7 +1765,7 @@ func (s *Server) closeRuleProposalDecisionCard(ctx context.Context, proposal *st
 		return
 	}
 	decKey := ruleProposalDecisionKey(proposal.ID)
-	_, err := s.store.WithdrawDecisions(ctx, &store.WithdrawDecisionsInput{
+	res, err := s.store.WithdrawDecisions(ctx, &store.WithdrawDecisionsInput{
 		AskerAgentID: proposal.ProposerPrincipalID,
 		Keys:         []string{decKey},
 		Reason:       reason,
@@ -1770,6 +1773,24 @@ func (s *Server) closeRuleProposalDecisionCard(ctx context.Context, proposal *st
 	if err != nil {
 		// Ignore already-terminal or not-found errors.
 		slog.DebugContext(ctx, "rule_proposals: close decision card skipped", "proposal_id", proposal.ID, "error", err)
+		return
+	}
+	if res == nil {
+		return
+	}
+	for _, d := range res.Withdrawn {
+		if d == nil {
+			continue
+		}
+		chatKey := d.ChatKey
+		if chatKey == "" {
+			chatKey = ruleProposalChatKey(proposal.ProjectID)
+		}
+		projectID := d.ProjectID
+		if projectID == "" {
+			projectID = proposal.ProjectID
+		}
+		s.publishDecisionUpdatedEventAt(projectID, d.MessageID, chatKey, s.decisionViewFor(ctx, d))
 	}
 }
 

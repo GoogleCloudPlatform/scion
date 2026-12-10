@@ -35,6 +35,9 @@ import (
 func setupRuleProposalAnswerContractFixture(t *testing.T) (*ruleProposalTestFixture, string) {
 	t.Helper()
 	f := setupRuleProposalTestFixture(t)
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	f.srv.SetEventPublisher(pub)
 	enableExperimentForRuleProposalTest(t, f.srv, experiments.RuleProposals, true)
 	enableExperimentForRuleProposalTest(t, f.srv, experiments.Decisions, true)
 	epID := oracleCreateWebhookEndpoint(t, f, f.ownerAuth, "rp-contract-ep")
@@ -403,6 +406,7 @@ func TestRuleProposalProjectDecisionsView_IntroVisibilityAndD2MessageMode(t *tes
 	require.NotNil(t, found, "authorized reader must see rule-proposal prompt in project decisions")
 	assert.False(t, found.ConversationAvailable, "rule-proposals synthetic channel must have conversationAvailable=false")
 	assert.NotEmpty(t, foundIntro, "authorized reader must receive stored card intro text")
+	assert.Equal(t, foundIntro, found.Intro, "typed ProjectDecisionPromptView.Intro must match wire intro")
 	assert.Contains(t, foundIntro, sub.Proposal.ContentDigest, "intro must contain proposal content digest")
 	assert.Contains(t, foundIntro, "d2-and-intro-trigger", "intro must contain stored proposal payload")
 	assert.True(t, found.CanAnswer, "D2: MessageMode=none on proposer must not disable approval card")

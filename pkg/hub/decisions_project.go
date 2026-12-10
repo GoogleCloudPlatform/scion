@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -111,6 +112,7 @@ type ProjectDecisionPromptView struct {
 	WaitingReasons        map[string]string         `json:"waitingReasons,omitempty"`
 	Artifacts             []chatArtifactRef         `json:"artifacts,omitempty"`
 	ArtifactsUnavailable  bool                      `json:"artifactsUnavailable,omitempty"`
+	Intro                 string                    `json:"intro,omitempty"`
 	Decisions             []DecisionView            `json:"decisions"`
 }
 
@@ -648,6 +650,8 @@ func (s *Server) buildProjectReadableScope(
 
 	// 4. Include synthetic project rule-proposals channel for users holding
 	// trigger.create when hub.rule_proposals is enabled (ptone/scion#10465).
+	// The synthetic channel has no chat thread, so conversationAvailable is
+	// false to avoid rendering a dead "Open in chat" link.
 	if s.ruleProposalsEnabled() && s.triggerAccessDecision(ctx, project.ID, ActionCreate, nil).allowed {
 		rpKey := ruleProposalChatKey(project.ID)
 		if !seenKeys[rpKey] {
@@ -655,7 +659,7 @@ func (s *Server) buildProjectReadableScope(
 			scope.chatKeys = append(scope.chatKeys, rpKey)
 		}
 		scope.conversationLabel[rpKey] = "Rule proposals"
-		scope.conversationAvailable[rpKey] = true
+		scope.conversationAvailable[rpKey] = false
 		scope.userCanPost[rpKey] = true
 	}
 
@@ -1362,7 +1366,15 @@ func (s *Server) classifyProjectOpenPrompts(
 
 	for _, p := range openPrompts {
 		canPostConv := scope.userCanPost[p.ChatKey]
-		ac := checkAsker(p.AskerAgentID)
+		_, isRuleProposal := isRuleProposalChatKey(p.ChatKey)
+		var ac askerCheck
+		if isRuleProposal {
+			// Approving or rejecting a rule proposal does not message the
+			// proposing agent, so agent message-mode gating does not apply.
+			ac = askerCheck{gone: true, allowed: true}
+		} else {
+			ac = checkAsker(p.AskerAgentID)
+		}
 
 		promptWaitingOnYou := false
 		onYou, onOthers := 0, 0
@@ -1514,10 +1526,17 @@ func (s *Server) buildProjectDecisionPromptViews(
 	}
 	var replacedByIDs []string
 	var promptMsgIDs []string
+	var rpPromptMsgIDs []string
 	var allDecisions []*store.Decision
 	for _, item := range page {
 		if item.promptAvail && item.raw.MessageID != "" {
 			promptMsgIDs = append(promptMsgIDs, item.raw.MessageID)
+			if rpProjectID, isRP := isRuleProposalChatKey(item.raw.ChatKey); isRP &&
+				scope.readable[item.raw.ChatKey] &&
+				s.ruleProposalsEnabled() &&
+				s.triggerAccessDecision(ctx, rpProjectID, ActionCreate, nil).allowed {
+				rpPromptMsgIDs = append(rpPromptMsgIDs, item.raw.MessageID)
+			}
 		}
 		for _, d := range item.raw.Decisions {
 			allDecisions = append(allDecisions, d)
@@ -1529,12 +1548,26 @@ func (s *Server) buildProjectDecisionPromptViews(
 	replacedBy := s.decisionRows(ctx, replacedByIDs)
 	liveNames := s.liveUserDisplayNames(ctx, collectDecisionUserIDs(allDecisions...))
 	artifactViews, artifactsUnavailable := s.messageArtifactViews(ctx, promptMsgIDs)
+	var rpPromptMsgs map[string]*store.Message
+	if len(rpPromptMsgIDs) > 0 {
+		if msgs, err := s.store.GetMessagesByIDs(ctx, rpPromptMsgIDs); err == nil {
+			rpPromptMsgs = msgs
+		} else {
+			slog.WarnContext(ctx, "decisions: rule-proposal prompt messages unreadable for intro", "error", err)
+		}
+	}
 
 	out := make([]ProjectDecisionPromptView, 0, len(page))
 	for _, item := range page {
 		p := item.raw
 		decViews := make([]DecisionView, 0, len(p.Decisions))
+		var intro string
 		for _, d := range p.Decisions {
+			if d.Position == 0 {
+				if m := rpPromptMsgs[p.MessageID]; m != nil {
+					intro = messages.DecisionIntro(m.Msg, d.IntroLength)
+				}
+			}
 			decViews = append(decViews, decisionViewWithLive(d, replacedBy[d.ReplacedByID], s.decisionDismissMinAge(), liveNames))
 		}
 		askerName := p.AskerAgentName
@@ -1558,6 +1591,7 @@ func (s *Server) buildProjectDecisionPromptViews(
 			WaitingReasons:        item.waitingReasons,
 			Artifacts:             artifactViews[p.MessageID],
 			ArtifactsUnavailable:  artifactsUnavailable && item.promptAvail,
+			Intro:                 intro,
 			Decisions:             decViews,
 		})
 	}
