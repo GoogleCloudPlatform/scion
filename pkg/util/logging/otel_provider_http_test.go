@@ -229,6 +229,39 @@ func TestNewLoggerProvider_HTTPExport(t *testing.T) {
 	}
 }
 
+// TestNewLoggerProvider_ShutdownAfterCancel checks that the cleanup still
+// exports the records buffered at shutdown when the context the provider was
+// built with is already cancelled.
+func TestNewLoggerProvider_ShutdownAfterCancel(t *testing.T) {
+	clearSDKOTLPEnv(t)
+	srv, rec := startHTTPCollector(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	lp, cleanup, err := NewLoggerProvider(ctx, OTelConfig{
+		Endpoint: srv.URL + "/otlp",
+		Protocol: "http",
+	})
+	if err != nil {
+		cancel()
+		t.Fatalf("NewLoggerProvider: %v", err)
+	}
+	slog.New(NewOTelHandler("scion-hub", lp)).Info("buffered at shutdown")
+	cancel()
+	cleanup()
+
+	records := 0
+	for _, e := range rec.snapshot() {
+		for _, rl := range e.req.GetResourceLogs() {
+			for _, sl := range rl.GetScopeLogs() {
+				records += len(sl.GetLogRecords())
+			}
+		}
+	}
+	if records != 1 {
+		t.Errorf("collector received %d records, want the 1 buffered at shutdown", records)
+	}
+}
+
 // TestNewLoggerProvider_HTTPConflicts checks that plaintext and TLS options
 // are refused together on the HTTP path too.
 func TestNewLoggerProvider_HTTPConflicts(t *testing.T) {
