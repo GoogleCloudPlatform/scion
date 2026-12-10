@@ -4704,7 +4704,7 @@
 
 ### Tests
 
-- `pkg/hub:TestTriggerRender`
+- `pkg/hub/triggerhandlers:TestTriggerRender`
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
 
 ---

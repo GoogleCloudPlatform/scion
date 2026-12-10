@@ -142,6 +142,15 @@ func registerTriggerTestSourceKinds(t testing.TB) {
 		RequiresAssociationAuth: true,
 		AuthoringSupported:      true,
 	})
+	if err := triggertemplate.Register(triggertemplate.Slot{
+		Name:     firepayload.TriggerTemplateSlotGitHubCommentBody,
+		Phase:    triggertemplate.PhasePre,
+		MaxBytes: triggithub.MaxCommentBodyBytes,
+		Accept:   triggithub.ValidateCommentBodyUTF8NoNUL,
+		Frame:    false,
+	}); err != nil && !errors.Is(err, triggertemplate.ErrSlotExists) {
+		require.NoError(t, err)
+	}
 }
 
 func newTestTriggerRuleEngine(t testing.TB) (*ruleengine.Engine, *triggerrule.Rules) {
@@ -724,16 +733,127 @@ func (d *fakeDeps) AgentAuthoringFlip(http.ResponseWriter, *http.Request, AgentA
 
 // --- P2b methods ---
 
-func (d *fakeDeps) BuildDispatchTemplateVars(hubfire.FireRequest, string, string, string) triggertemplate.Vars {
-	return nil
+type testPayloadErrorVars struct {
+	err error
 }
 
-func (d *fakeDeps) BuildDispatchFrameContext(string, string, string, string, bool) triggertemplate.FrameContext {
-	return triggertemplate.FrameContext{}
+func (p testPayloadErrorVars) Lookup(path string) (string, bool, error) {
+	if strings.HasPrefix(path, "event.payload.") || strings.HasPrefix(path, "event.payload[") {
+		return "", false, p.err
+	}
+	return "", false, nil
 }
 
-func (d *fakeDeps) BuildGitHubCommentTemplateVars(*hubfire.FireEvent, *store.Project) triggertemplate.Vars {
-	return nil
+func (d *fakeDeps) BuildDispatchTemplateVars(req hubfire.FireRequest, projectName, sourceName, _ string) triggertemplate.Vars {
+	ev := req.Event
+	if ev == nil {
+		return nil
+	}
+	triggerID := req.Authority.DefinitionID
+	triggerName := ""
+	if ev.Trigger != nil {
+		if ev.Trigger.ID != "" {
+			triggerID = ev.Trigger.ID
+		}
+		triggerName = ev.Trigger.Name
+	}
+
+	trusted := triggertemplate.MapVars{
+		"event.id":          ev.ID,
+		"event.source.kind": ev.SourceKind,
+		"event.source.id":   ev.SourceID,
+		"event.received_at": ev.ReceivedAt.UTC().Format(time.RFC3339),
+		"trigger.id":        triggerID,
+		"trigger.name":      triggerName,
+		"project.id":        req.ProjectID,
+		"project.name":      projectName,
+	}
+	if sourceName != "" {
+		trusted["event.source.name"] = sourceName
+	}
+
+	untrusted := triggertemplate.MapVars{
+		"event.type":    ev.Type,
+		"event.subject": ev.Subject,
+	}
+	if !ev.OccurredAt.IsZero() {
+		untrusted["event.occurred_at"] = ev.OccurredAt.UTC().Format(time.RFC3339)
+	}
+	for k, v := range ev.Attributes {
+		untrusted["event.attributes."+k] = v
+	}
+
+	var payloadVars triggertemplate.Vars
+	if ev.PayloadRef != "" {
+		payloadVars = testPayloadErrorVars{err: triggertemplate.ErrPayloadOutOfLine}
+	} else if len(ev.Payload) > 0 && len(ev.Payload) <= trigger.MaxPayloadBytes {
+		pv, err := triggertemplate.NewPayloadVars(ev.Payload)
+		if err != nil {
+			payloadVars = testPayloadErrorVars{err: err}
+		} else {
+			payloadVars = pv
+		}
+	}
+
+	return triggertemplate.ChainVars(trusted, untrusted, payloadVars)
+}
+
+func (d *fakeDeps) BuildDispatchFrameContext(sourceKind, sourceName, signatureMode, eventID string, githubAccessUnavailable bool) triggertemplate.FrameContext {
+	fc := triggertemplate.FrameContext{
+		EndpointName:  sourceName,
+		SignatureMode: signatureMode,
+		EventID:       eventID,
+	}
+	if policy, ok := trigger.LookupSourceKind(sourceKind); ok && policy.FrameSourceLabel != "" {
+		fc.Source = policy.FrameSourceLabel
+	}
+	if githubAccessUnavailable {
+		fc.Notes = append(fc.Notes, "GitHub access is not available for this run.")
+	}
+	return fc
+}
+
+func (d *fakeDeps) BuildGitHubCommentTemplateVars(ev *hubfire.FireEvent, project *store.Project) triggertemplate.Vars {
+	if ev == nil {
+		return nil
+	}
+	fixed := make(triggertemplate.MapVars, 16+len(ev.Attributes))
+	fixed["event.id"] = ev.ID
+	fixed["event.source.kind"] = ev.SourceKind
+	fixed["event.source.id"] = ev.SourceID
+	if name := ev.Attributes["endpoint_name"]; name != "" {
+		fixed["event.source.name"] = name
+	} else {
+		fixed["event.source.name"] = ev.SourceKind
+	}
+	if !ev.ReceivedAt.IsZero() {
+		fixed["event.received_at"] = ev.ReceivedAt.UTC().Format(time.RFC3339)
+	}
+	fixed["event.type"] = ev.Type
+	fixed["event.subject"] = ev.Subject
+	if !ev.OccurredAt.IsZero() {
+		fixed["event.occurred_at"] = ev.OccurredAt.UTC().Format(time.RFC3339)
+	}
+	if ev.Trigger != nil {
+		fixed["trigger.id"] = ev.Trigger.ID
+		fixed["trigger.name"] = ev.Trigger.Name
+	}
+	if project != nil {
+		fixed["project.id"] = project.ID
+		fixed["project.name"] = project.Name
+	}
+	for k, v := range ev.Attributes {
+		fixed["event.attributes."+k] = v
+	}
+	if ev.PayloadRef != "" {
+		return triggertemplate.ChainVars(fixed, testPayloadErrorVars{err: triggertemplate.ErrPayloadOutOfLine})
+	}
+	if len(ev.Payload) > 0 {
+		if pv, err := triggertemplate.NewPayloadVars(ev.Payload); err == nil {
+			return triggertemplate.ChainVars(fixed, pv)
+		}
+	}
+	return fixed
 }
 
 func (d *fakeDeps) ResolveEffectiveDispatchGitHubToken(stored, sourceKind string) string {
@@ -1384,9 +1504,9 @@ type triggersTestFixture struct {
 	agentNoneJWT *fakeAgentIdentity
 }
 
-func setupTriggersTestFixture(t *testing.T) *triggersTestFixture {
+func setupTriggersTestFixture(t *testing.T, opts ...hubtest.Option) *triggersTestFixture {
 	t.Helper()
-	deps := newTestDeps(t)
+	deps := newTestDeps(t, opts...)
 	deps.experiments[experiments.Triggers] = true
 	svc := New(deps)
 	st := deps.Store()
