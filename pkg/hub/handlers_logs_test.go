@@ -169,8 +169,8 @@ func TestHandleAgentMessageLogs_NotConfigured(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if resp.Error.Message != errMsgNoMessageLogBackend {
-		t.Errorf("message = %q, want %q", resp.Error.Message, errMsgNoMessageLogBackend)
+	if resp.Error.Message != errMsgNoLogBackend {
+		t.Errorf("message = %q, want %q", resp.Error.Message, errMsgNoLogBackend)
 	}
 }
 

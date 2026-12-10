@@ -51,12 +51,12 @@ func lokiTestErrorMessage(t *testing.T, w *httptest.ResponseRecorder) string {
 }
 
 // TestLokiLogBackend_GatedByExperiment checks that a Loki log backend serves
-// the agent cloud logs and diagnostics endpoints only while
-// hub.loki_log_backend is on, that the capability flags follow, and that
-// message logs stay unavailable on Loki.
+// the agent cloud logs, diagnostics and message log endpoints only while
+// hub.loki_log_backend is on, and that the capability flags follow.
 func TestLokiLogBackend_GatedByExperiment(t *testing.T) {
 	srv, s := testServer(t)
-	q, err := newLokiLogQuerier(lokilog.Config{URL: startLokiStub(t, lokiStreamsBody)})
+	url, _ := startLokiStub(t, lokiStreamsBody)
+	q, err := newLokiLogQuerier(lokilog.Config{URL: url})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +94,16 @@ func TestLokiLogBackend_GatedByExperiment(t *testing.T) {
 	if cloudLoggingFlag("/api/v1/agents/" + agent.ID) {
 		t.Error("agent cloudLogging is true with the experiment off")
 	}
+	for _, path := range []string{agentMessages, projectMessages} {
+		if w := lokiTestGet(t, srv, path); w.Code != http.StatusNotImplemented || lokiTestErrorMessage(t, w) != errMsgNoLogBackend {
+			t.Errorf("GET %s with experiment off = %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	if cloudLoggingFlag("/api/v1/projects/" + agent.ProjectID) {
+		t.Error("project cloudLogging is true with the experiment off")
+	}
 
-	// Experiment on: Loki serves the server log.
+	// Experiment on: Loki serves every log.
 	setExperimentOverrides(t, srv, map[string]bool{experiments.LokiLogBackend: true})
 	w := lokiTestGet(t, srv, diagLogs)
 	if w.Code != http.StatusOK {
@@ -108,8 +116,14 @@ func TestLokiLogBackend_GatedByExperiment(t *testing.T) {
 	if diag.LogBackend != LogBackendLoki || diag.GCPProjectID != "" {
 		t.Errorf("diagnostics backend = %q, project = %q, want loki and none", diag.LogBackend, diag.GCPProjectID)
 	}
-	if len(diag.Entries) != 2 || diag.Entries[0].Source != "hub" || diag.Entries[1].Source != "broker" {
-		t.Errorf("diagnostics entries = %+v", diag.Entries)
+	wantSources := []string{"hub", "broker", "messages", "artifacts", "agent"}
+	if len(diag.Entries) != len(wantSources) {
+		t.Fatalf("diagnostics entries = %+v, want sources %v", diag.Entries, wantSources)
+	}
+	for i, want := range wantSources {
+		if diag.Entries[i].Source != want {
+			t.Errorf("diagnostics entry %d source = %q, want %q", i, diag.Entries[i].Source, want)
+		}
 	}
 
 	w = lokiTestGet(t, srv, agentLogs)
@@ -120,21 +134,21 @@ func TestLokiLogBackend_GatedByExperiment(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &logs); err != nil {
 		t.Fatal(err)
 	}
-	if len(logs.Entries) != 2 || logs.Entries[0].InsertID == "" {
+	if len(logs.Entries) != len(wantSources) || logs.Entries[0].InsertID == "" {
 		t.Errorf("agent cloud log entries = %+v", logs.Entries)
 	}
 	if !cloudLoggingFlag("/api/v1/agents/" + agent.ID) {
 		t.Error("agent cloudLogging is false with the Loki backend on")
 	}
 
-	// Message logs are not in Loki: 501, and the project hides them.
+	// Message logs come from Loki too, and the project shows them.
 	for _, path := range []string{agentMessages, projectMessages} {
-		if w := lokiTestGet(t, srv, path); w.Code != http.StatusNotImplemented || lokiTestErrorMessage(t, w) != errMsgNoMessageLogBackend {
-			t.Errorf("GET %s = %d %s, want 501 message logs unavailable", path, w.Code, w.Body.String())
+		if w := lokiTestGet(t, srv, path); w.Code != http.StatusOK {
+			t.Errorf("GET %s = %d %s, want 200", path, w.Code, w.Body.String())
 		}
 	}
-	if cloudLoggingFlag("/api/v1/projects/" + agent.ProjectID) {
-		t.Error("project cloudLogging is true on a Loki backend, which has no message logs")
+	if !cloudLoggingFlag("/api/v1/projects/" + agent.ProjectID) {
+		t.Error("project cloudLogging is false with the Loki backend on")
 	}
 }
 

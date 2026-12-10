@@ -20,26 +20,56 @@ import (
 	"testing"
 )
 
-const selector = `{service_name=~"scion-server|scion-hub|scion-broker"}`
+// The stream selectors: every Scion log, and the server's own logs.
+const (
+	selector       = `{service_namespace="scion"}`
+	serverSelector = `{service_namespace="scion", service_name=~"scion-server|scion-hub|scion-broker"}`
+)
 
 func TestBuildQuery(t *testing.T) {
+	const (
+		agentAll   = `(log_name="scion-agents" and scion_agent_id="a") or (log_name!="scion-agents" and agent_id="a")`
+		projectAll = `(log_name="scion-agents" and scion_project_id="p") or (log_name!="scion-agents" and project_id="p")`
+		brokerAll  = `(log_name="scion-agents" and scion_broker_id="b") or (log_name!="scion-agents" and broker_id="b")`
+	)
 	for _, tc := range []struct {
 		name   string
 		opts   Options
 		want   string
 		wantOK bool
 	}{
-		{name: "server log", opts: Options{}, want: selector, wantOK: true},
+		{name: "all logs", opts: Options{}, want: selector, wantOK: true},
+		{name: "server log", opts: Options{LogID: ServerLogName}, want: serverSelector + ` | log_name="scion-server"`, wantOK: true},
+		{name: "unknown log", opts: Options{LogID: "scion-other"}, wantOK: false},
 		{
-			name:   "agent and hub",
-			opts:   Options{AgentID: "a-1", HubName: "hub-a"},
-			want:   selector + ` | agent_id="a-1" | hub="hub-a"`,
+			name:   "identity across all logs, in Cloud Logging order",
+			opts:   Options{AgentID: "a", ParticipantID: "u", ProjectID: "p", BrokerID: "b", HubName: "h"},
+			want:   selector + ` | ` + agentAll + ` | recipient_id="u" or sender_id="u" | ` + projectAll + ` | ` + brokerAll + ` | hub="h"`,
 			wantOK: true,
 		},
 		{
-			name:   "all identity filters in Cloud Logging order",
-			opts:   Options{AgentID: "a", ParticipantID: "u", ProjectID: "p", BrokerID: "b", HubName: "h"},
-			want:   selector + ` | agent_id="a" | recipient_id="u" or sender_id="u" | project_id="p" | broker_id="b" | hub="h"`,
+			name:   "identity on the server log",
+			opts:   Options{LogID: ServerLogName, AgentID: "a", ProjectID: "p", HubName: "h"},
+			want:   serverSelector + ` | log_name="scion-server" | agent_id="a" | project_id="p" | hub="h"`,
+			wantOK: true,
+		},
+		{
+			name:   "identity on the agent log reads the stamped attributes",
+			opts:   Options{LogID: AgentLogName, AgentID: "a", ProjectID: "p", BrokerID: "b"},
+			want:   selector + ` | log_name="scion-agents" | scion_agent_id="a" | scion_project_id="p" | scion_broker_id="b"`,
+			wantOK: true,
+		},
+		{
+			name: "message log for an agent, scoped to a participant",
+			opts: Options{LogID: MessageLogName, AgentID: "a", ParticipantID: "u", ProjectID: "p", HubName: "h"},
+			want: serverSelector + ` | log_name="scion-messages" | log_kind!="event" | sender!="" or recipient!=""` +
+				` | recipient_id="a" or sender_id="a" | recipient_id="u" or sender_id="u" | project_id="p" | hub="h"`,
+			wantOK: true,
+		},
+		{
+			name:   "artifact log",
+			opts:   Options{LogID: ArtifactLogName, ProjectID: "p"},
+			want:   serverSelector + ` | log_name="scion-artifacts" | project_id="p"`,
 			wantOK: true,
 		},
 		{
@@ -52,16 +82,17 @@ func TestBuildQuery(t *testing.T) {
 		{
 			name:   "hub source",
 			opts:   Options{Sources: []string{"hub"}},
-			want:   selector + ` | subsystem=~"(hub)\\..*"`,
+			want:   selector + ` | (log_name="scion-server" and subsystem=~"hub\\..*")`,
 			wantOK: true,
 		},
 		{
-			name:   "hub and broker sources, others dropped",
-			opts:   Options{Sources: []string{"agent", "hub", "messages", "broker"}},
-			want:   selector + ` | subsystem=~"(hub|broker)\\..*"`,
+			name: "every source",
+			opts: Options{Sources: []string{"agent", "hub", "messages", "broker", "artifacts"}},
+			want: selector + ` | log_name="scion-agents" or (log_name="scion-server" and subsystem=~"hub\\..*") or log_name="scion-messages"` +
+				` or (log_name="scion-server" and subsystem=~"broker\\..*") or log_name="scion-artifacts"`,
 			wantOK: true,
 		},
-		{name: "only sources Loki lacks", opts: Options{Sources: []string{"agent", "messages", "artifacts"}}, wantOK: false},
+		{name: "unknown sources are ignored", opts: Options{Sources: []string{"other"}}, want: selector, wantOK: true},
 		{
 			name:   "search is a case-insensitive literal",
 			opts:   Options{Search: "a.b*(c)"},
@@ -91,24 +122,31 @@ func TestBuildQuery_InputStaysInsideLiterals(t *testing.T) {
 		"line\nbreak\x00nul",
 		`back\slash\"`,
 		"`backtick`",
-		"ünïcødé  ",
+		"ünïcødé  ",
 	} {
-		got, ok := BuildQuery(Options{AgentID: v, HubName: "h"})
-		if !ok {
-			t.Fatalf("BuildQuery(%q) selected nothing", v)
-		}
-		prefix := selector + ` | agent_id=`
-		suffix := ` | hub="h"`
-		if !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, suffix) {
-			t.Fatalf("BuildQuery(%q) = %q: structure changed", v, got)
-		}
-		literal := strings.TrimSuffix(strings.TrimPrefix(got, prefix), suffix)
-		decoded, err := strconv.Unquote(literal)
-		if err != nil || decoded != v {
-			t.Fatalf("literal %s decodes to %q (err %v), want %q", literal, decoded, err, v)
-		}
-		if strings.ContainsAny(literal[1:len(literal)-1], "\n\x00") {
-			t.Fatalf("literal %q carries a raw control character", literal)
+		for _, tc := range []struct {
+			opts   Options
+			prefix string
+		}{
+			{Options{LogID: ServerLogName, AgentID: v, HubName: "h"}, serverSelector + ` | log_name="scion-server" | agent_id=`},
+			{Options{LogID: AgentLogName, AgentID: v, HubName: "h"}, selector + ` | log_name="scion-agents" | scion_agent_id=`},
+		} {
+			got, ok := BuildQuery(tc.opts)
+			if !ok {
+				t.Fatalf("BuildQuery(%q) selected nothing", v)
+			}
+			suffix := ` | hub="h"`
+			if !strings.HasPrefix(got, tc.prefix) || !strings.HasSuffix(got, suffix) {
+				t.Fatalf("BuildQuery(%q) = %q: structure changed", v, got)
+			}
+			literal := strings.TrimSuffix(strings.TrimPrefix(got, tc.prefix), suffix)
+			decoded, err := strconv.Unquote(literal)
+			if err != nil || decoded != v {
+				t.Fatalf("literal %s decodes to %q (err %v), want %q", literal, decoded, err, v)
+			}
+			if strings.ContainsAny(literal[1:len(literal)-1], "\n\x00") {
+				t.Fatalf("literal %q carries a raw control character", literal)
+			}
 		}
 	}
 }

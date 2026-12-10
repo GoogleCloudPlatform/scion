@@ -20,15 +20,19 @@ import (
 	"strings"
 )
 
-// Label and structured-metadata names, as Loki stores the attributes the
-// hub and broker OTel log bridge exports (pkg/util/logging): the resource's
-// service.name becomes the index label service_name, and record attributes
-// keep their names as structured metadata.
+// Label and structured-metadata names, as Loki stores the attributes Scion
+// exports to its native OTLP endpoint: the resource's service.name and
+// service.namespace become the index labels service_name and
+// service_namespace, and other resource and record attributes become
+// structured metadata, with dots replaced by underscores (the agents'
+// scion.agent.id is scion_agent_id).
 const (
-	labelServiceName    = "service_name"
-	labelSeverityNumber = "severity_number"
-	labelSeverityText   = "severity_text"
-	labelDetectedLevel  = "detected_level"
+	labelServiceName      = "service_name"
+	labelServiceNamespace = "service_namespace"
+	labelSeverityNumber   = "severity_number"
+	labelSeverityText     = "severity_text"
+	labelDetectedLevel    = "detected_level"
+	labelLogName          = "log_name"
 
 	labelAgentID     = "agent_id"
 	labelProjectID   = "project_id"
@@ -37,21 +41,46 @@ const (
 	labelSubsystem   = "subsystem"
 	labelRecipientID = "recipient_id"
 	labelSenderID    = "sender_id"
+	labelSender      = "sender"
+	labelRecipient   = "recipient"
+	labelLogKind     = "log_kind"
+
+	// The identity the agents' telemetry pipeline stamps on every resource
+	// it forwards (pkg/sciontool/telemetry), which a producer cannot set.
+	labelScionAgentID   = "scion_agent_id"
+	labelScionProjectID = "scion_project_id"
+	labelScionBrokerID  = "scion_broker_id"
 )
 
-// serverServices are the service.name values of the Scion server log: the
+// serviceNamespace is the service.namespace of every resource Scion exports
+// logs under (logging.OTelServiceNamespace).
+const serviceNamespace = "scion"
+
+// serverServices are the service.name values of the Scion server: the
 // combined server, a hub-only server and a broker-only server
-// (cmd/server_foreground.go). They are the Loki counterpart of the Cloud
-// Logging log scion-server.
+// (cmd/server_foreground.go). The server log, the message log and the
+// artifact log are exported under them.
 var serverServices = []string{"scion-server", "scion-hub", "scion-broker"}
 
-// ServerLogName is the Cloud Logging log ID of the server log, which every
-// entry this package returns is reported under.
-const ServerLogName = "scion-server"
+// Log names: the Cloud Logging log IDs, which the exporters write to the
+// log_name attribute of every record (logging.AttrLogName).
+const (
+	ServerLogName   = "scion-server"
+	MessageLogName  = "scion-messages"
+	ArtifactLogName = "scion-artifacts"
+	AgentLogName    = "scion-agents"
+)
 
-// Options selects log entries. It mirrors the hub's LogQueryOptions for the
-// server log.
+// logKindEvent marks a message log entry that is not a message record
+// (logging.LogKindEvent).
+const logKindEvent = "event"
+
+// Options selects log entries. It mirrors the hub's LogQueryOptions.
 type Options struct {
+	// LogID restricts the entries to one log: ServerLogName, MessageLogName,
+	// ArtifactLogName or AgentLogName. Empty means all of them, as Cloud
+	// Logging reads all four Scion logs; another name selects nothing.
+	LogID         string
 	AgentID       string
 	ProjectID     string
 	BrokerID      string
@@ -62,10 +91,10 @@ type Options struct {
 	// entries at that severity or above match. Empty means no filter. An
 	// unknown name is refused by Query and Tail.
 	Severity string
-	// Sources restricts the entries to subsystems: "hub" and "broker" are
-	// served from the server log. Other sources ("agent", "messages",
-	// "artifacts") are not in Loki, so a list naming only those selects
-	// nothing.
+	// Sources restricts the entries to their origin: "hub" and "broker"
+	// select the server log by subsystem, "agent", "messages" and
+	// "artifacts" select the agent, message and artifact logs. Unknown
+	// names are ignored, as by the Cloud Logging filter.
 	Sources []string
 	// Search is a case-insensitive substring of the log line (the message).
 	Search string
@@ -182,68 +211,92 @@ func SeverityName(labels map[string]string) string {
 }
 
 // BuildQuery returns the LogQL query for opts, and false when opts selects
-// no stream Loki holds (only sources that are not in Loki). Every value is
-// written as a quoted LogQL string literal, so request input cannot change
-// the query's structure.
+// no log Loki holds (an unknown LogID). Every value is written as a quoted
+// LogQL string literal, so request input cannot change the query's
+// structure.
 //
 // The clauses follow the Cloud Logging filter (BuildLogFilter in pkg/hub)
-// in order: agent, participant, project, broker, severity, hub, sources,
-// search.
+// in order: log, agent, participant, project, broker, severity, hub,
+// sources, search. An identity filter (agent, project, broker) reads the
+// server's attribute on the server, message and artifact logs and the
+// identity the agents' pipeline stamps on the agent log.
 func BuildQuery(opts Options) (string, bool) {
+	switch opts.LogID {
+	case "", ServerLogName, MessageLogName, ArtifactLogName, AgentLogName:
+	default:
+		return "", false
+	}
+
 	var b strings.Builder
 	b.WriteString("{")
-	b.WriteString(labelServiceName)
-	b.WriteString("=~")
-	b.WriteString(strconv.Quote(strings.Join(serverServices, "|")))
+	b.WriteString(labelServiceNamespace + "=" + strconv.Quote(serviceNamespace))
+	if opts.LogID != "" && opts.LogID != AgentLogName {
+		// The server's own logs: an agent cannot export under these
+		// service names through its pipeline, which stamps the agent log.
+		b.WriteString(", " + labelServiceName + "=~" + strconv.Quote(strings.Join(serverServices, "|")))
+	}
 	b.WriteString("}")
 
-	equal := func(label, value string) {
+	stage := func(expr string) {
 		b.WriteString(" | ")
-		b.WriteString(label)
-		b.WriteString("=")
-		b.WriteString(strconv.Quote(value))
+		b.WriteString(expr)
+	}
+
+	if opts.LogID != "" {
+		stage(eq(labelLogName, opts.LogID))
+	}
+	if opts.LogID == MessageLogName {
+		// Message records only, as the Cloud Logging message filter.
+		stage(labelLogKind + "!=" + strconv.Quote(logKindEvent))
+		stage(labelSender + `!="" or ` + labelRecipient + `!=""`)
 	}
 
 	if opts.AgentID != "" {
-		equal(labelAgentID, opts.AgentID)
+		if opts.LogID == MessageLogName {
+			// The agent is the sender or the recipient, by unique ID.
+			stage(eitherOf(labelRecipientID, labelSenderID, opts.AgentID))
+		} else {
+			stage(identityClause(opts.LogID, labelAgentID, labelScionAgentID, opts.AgentID))
+		}
 	}
 	// Access-control constraint: applies whenever it is set, as in the
 	// Cloud Logging filter.
 	if opts.ParticipantID != "" {
-		q := strconv.Quote(opts.ParticipantID)
-		b.WriteString(" | " + labelRecipientID + "=" + q + " or " + labelSenderID + "=" + q)
+		stage(eitherOf(labelRecipientID, labelSenderID, opts.ParticipantID))
 	}
 	if opts.ProjectID != "" {
-		equal(labelProjectID, opts.ProjectID)
+		stage(identityClause(opts.LogID, labelProjectID, labelScionProjectID, opts.ProjectID))
 	}
 	if opts.BrokerID != "" {
-		equal(labelBrokerID, opts.BrokerID)
+		stage(identityClause(opts.LogID, labelBrokerID, labelScionBrokerID, opts.BrokerID))
 	}
 	if clause := severityClause(opts.Severity); clause != "" {
-		b.WriteString(" | ")
-		b.WriteString(clause)
+		stage(clause)
 	}
 	if opts.HubName != "" {
-		equal(labelHub, opts.HubName)
+		stage(eq(labelHub, opts.HubName))
 	}
 
 	if len(opts.Sources) > 0 {
-		var prefixes []string
+		var parts []string
 		for _, src := range opts.Sources {
 			switch src {
 			case "hub", "broker":
-				prefixes = append(prefixes, src)
+				// Label regexes are fully anchored: "hub\..*" matches a
+				// subsystem that starts with "hub.".
+				parts = append(parts, "("+eq(labelLogName, ServerLogName)+" and "+
+					labelSubsystem+"=~"+strconv.Quote(src+`\..*`)+")")
+			case "agent":
+				parts = append(parts, eq(labelLogName, AgentLogName))
+			case "messages":
+				parts = append(parts, eq(labelLogName, MessageLogName))
+			case "artifacts":
+				parts = append(parts, eq(labelLogName, ArtifactLogName))
 			}
 		}
-		if len(prefixes) == 0 {
-			return "", false
+		if len(parts) > 0 {
+			stage(strings.Join(parts, " or "))
 		}
-		// Label regexes are fully anchored: "(hub|broker)\..*" matches a
-		// subsystem that starts with "hub." or "broker.".
-		b.WriteString(" | ")
-		b.WriteString(labelSubsystem)
-		b.WriteString("=~")
-		b.WriteString(strconv.Quote("(" + strings.Join(prefixes, "|") + `)\..*`))
 	}
 
 	if opts.Search != "" {
@@ -251,4 +304,30 @@ func BuildQuery(opts Options) (string, bool) {
 		b.WriteString(strconv.Quote("(?i)" + regexp.QuoteMeta(opts.Search)))
 	}
 	return b.String(), true
+}
+
+// eq returns the label filter label="value".
+func eq(label, value string) string {
+	return label + "=" + strconv.Quote(value)
+}
+
+// eitherOf returns the label filter "a or b equals value".
+func eitherOf(a, b, value string) string {
+	return eq(a, value) + " or " + eq(b, value)
+}
+
+// identityClause returns the filter for an identity value on logID: the
+// server's attribute on the server, message and artifact logs, the stamped
+// scion attribute on the agent log, and, across all logs, each on its own
+// log.
+func identityClause(logID, serverLabel, agentLabel, value string) string {
+	switch logID {
+	case AgentLogName:
+		return eq(agentLabel, value)
+	case "":
+		return "(" + eq(labelLogName, AgentLogName) + " and " + eq(agentLabel, value) + ") or (" +
+			labelLogName + "!=" + strconv.Quote(AgentLogName) + " and " + eq(serverLabel, value) + ")"
+	default:
+		return eq(serverLabel, value)
+	}
 }

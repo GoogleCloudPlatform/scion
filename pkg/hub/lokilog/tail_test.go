@@ -169,7 +169,7 @@ func TestTail_RecoversFromFailedPolls(t *testing.T) {
 
 func TestTail_NoStream(t *testing.T) {
 	fake, c := startFakeLoki(t, Config{TailInterval: 10 * time.Millisecond})
-	ch, cancel, err := c.Tail(context.Background(), Options{Sources: []string{"agent"}})
+	ch, cancel, err := c.Tail(context.Background(), Options{LogID: "scion-other"})
 	if err != nil {
 		t.Fatalf("Tail: %v", err)
 	}
