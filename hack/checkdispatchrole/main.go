@@ -52,6 +52,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/importer"
@@ -62,11 +63,49 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"golang.org/x/tools/go/packages"
 )
 
-const hubPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+const (
+	hubPkgPath         = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+	firepayloadPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+
+	// hubStoreFakesPkgPath is excluded from the dispatch-role scan by exact
+	// import path only: it is a testsupport-only store wrapper package declared
+	// `testsupport internal/hubstorefakes` in hack/areadag/dag.txt, so
+	// production imports are forbidden by check-areadag.
+	// verifyExcludedTestSupportInAreaDAG checks hack/areadag/dag.txt at runtime
+	// so promoting the package out of testsupport immediately fails the guard.
+	hubStoreFakesPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	hubStoreFakesDAGRel  = "internal/hubstorefakes"
+)
+
+func isExcludedTestSupportPkg(pkgPath string) bool {
+	return pkgPath == hubStoreFakesPkgPath
+}
+
+// verifyExcludedTestSupportInAreaDAG confirms that hack/areadag/dag.txt still
+// declares internal/hubstorefakes as testsupport. If the package is ever
+// promoted to a production area/leaf or removed from testsupport, the guard
+// fails closed rather than silently skipping a production package.
+func verifyExcludedTestSupportInAreaDAG(dagPath string) error {
+	raw, err := os.ReadFile(dagPath)
+	if err != nil {
+		return fmt.Errorf("read %s to verify %s testsupport declaration: %w", dagPath, hubStoreFakesDAGRel, err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "testsupport" && fields[1] == hubStoreFakesDAGRel {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is not declared as 'testsupport %s' in %s; remove the hubstorefakes exclusion or restore its testsupport declaration", hubStoreFakesPkgPath, hubStoreFakesDAGRel, dagPath)
+}
 
 type dispatchRoleAllowLists struct {
 	// writeAllowed lists (relFile -> declKey) permitted to assign or take the
@@ -111,6 +150,10 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runInDir(".", args, stdout, stderr)
+}
+
+func runInDir(dir string, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && args[0] == "--self-test" {
 		if err := runSelfTest(); err != nil {
 			_, _ = fmt.Fprintf(stderr, "check-dispatch-role --self-test FAILED: %v\n", err)
@@ -121,13 +164,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	patterns := args
-	checkStale := false
-	if len(patterns) == 0 {
+	defaultScan := len(patterns) == 0
+	checkStale := defaultScan
+	if defaultScan {
+		dagPath := filepath.Join(dir, "hack", "areadag", "dag.txt")
+		if err := verifyExcludedTestSupportInAreaDAG(dagPath); err != nil {
+			_, _ = fmt.Fprintf(stderr, "check-dispatch-role: %v\n", err)
+			return 2
+		}
 		patterns = []string{"./pkg/hub/..."}
-		checkStale = true
+	}
+
+	relBase := filepath.Join(dir, "pkg", "hub")
+	if info, err := os.Stat(relBase); err != nil || !info.IsDir() {
+		relBase = dir
+	}
+	absBase, err := filepath.Abs(relBase)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "check-dispatch-role: resolve base dir: %v\n", err)
+		return 2
 	}
 
 	cfg := &packages.Config{
+		Dir: dir,
 		Mode: packages.NeedName |
 			packages.NeedFiles |
 			packages.NeedCompiledGoFiles |
@@ -148,6 +207,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	var firepayloadPkg *types.Package
 	var hubPkg *types.Package
 	var targets []checkedPackage
 	for _, p := range pkgs {
@@ -157,16 +217,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			return 2
 		}
-		if p.PkgPath == hubPkgPath {
-			hubPkg = p.Types
-		} else if imp, ok := p.Imports[hubPkgPath]; ok && hubPkg == nil {
-			hubPkg = imp.Types
+		if firepayloadPkg == nil {
+			firepayloadPkg = findPackageTransitively(p, firepayloadPkgPath, map[string]bool{})
 		}
-		if p.PkgPath == hubPkgPath || importsHub(p) {
+		if hubPkg == nil {
+			hubPkg = findPackageTransitively(p, hubPkgPath, map[string]bool{})
+		}
+		if shouldScanPackage(p) {
 			files := make(map[string]*ast.File, len(p.Syntax))
 			for i, f := range p.Syntax {
-				name := filepath.Base(p.CompiledGoFiles[i])
-				files[name] = f
+				filePath := ""
+				if p.Fset != nil {
+					if tf := p.Fset.File(f.Pos()); tf != nil {
+						filePath = tf.Name()
+					}
+				}
+				if filePath == "" && i < len(p.CompiledGoFiles) {
+					filePath = p.CompiledGoFiles[i]
+				}
+				rel, relErr := filepath.Rel(absBase, filePath)
+				if relErr != nil {
+					_, _ = fmt.Fprintf(stderr, "check-dispatch-role: rel path for %s: %v\n", filePath, relErr)
+					return 2
+				}
+				files[filepath.ToSlash(rel)] = f
 			}
 			targets = append(targets, checkedPackage{
 				fset:  p.Fset,
@@ -176,11 +250,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			})
 		}
 	}
-	if hubPkg == nil {
-		_, _ = fmt.Fprintln(stderr, "check-dispatch-role: github.com/GoogleCloudPlatform/scion/pkg/hub not found in loaded packages")
+	if len(targets) == 0 {
+		_, _ = fmt.Fprintln(stderr, "check-dispatch-role: no target package matching pkg/hub or importing pkg/hub or pkg/hub/internal/firepayload; nothing was analysed")
 		return 2
 	}
-	payloadType, err := resolveDispatchPayloadType(hubPkg)
+	payloadType, err := resolveDispatchPayloadTypeFromPackages(firepayloadPkg, hubPkg)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "check-dispatch-role: %v\n", err)
 		return 2
@@ -201,18 +275,61 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func importsHub(p *packages.Package) bool {
-	if p == nil {
+func importsPackageTransitively(p *packages.Package, wantPkgPath string, seen map[string]bool) bool {
+	if p == nil || seen[p.PkgPath] {
 		return false
 	}
-	_, ok := p.Imports[hubPkgPath]
-	return ok
+	seen[p.PkgPath] = true
+	if p.PkgPath == wantPkgPath {
+		return true
+	}
+	for _, imp := range p.Imports {
+		if importsPackageTransitively(imp, wantPkgPath, seen) {
+			return true
+		}
+	}
+	return false
 }
 
-func resolveDispatchPayloadType(hubPkg *types.Package) (types.Type, error) {
-	obj := hubPkg.Scope().Lookup("DispatchAgentEventPayload")
+func findPackageTransitively(p *packages.Package, wantPkgPath string, seen map[string]bool) *types.Package {
+	if p == nil || seen[p.PkgPath] {
+		return nil
+	}
+	seen[p.PkgPath] = true
+	if p.PkgPath == wantPkgPath && p.Types != nil {
+		return p.Types
+	}
+	for _, imp := range p.Imports {
+		if found := findPackageTransitively(imp, wantPkgPath, seen); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func shouldScanPackage(p *packages.Package) bool {
+	if p == nil || isExcludedTestSupportPkg(p.PkgPath) {
+		return false
+	}
+	return p.PkgPath == hubPkgPath ||
+		importsPackageTransitively(p, hubPkgPath, map[string]bool{}) ||
+		importsPackageTransitively(p, firepayloadPkgPath, map[string]bool{})
+}
+
+func resolveDispatchPayloadTypeFromPackages(firepayloadPkg, hubPkg *types.Package) (types.Type, error) {
+	if firepayloadPkg != nil {
+		return resolveDispatchPayloadType(firepayloadPkg)
+	}
+	if hubPkg != nil {
+		return resolveDispatchPayloadType(hubPkg)
+	}
+	return nil, fmt.Errorf("neither %s nor %s found in loaded packages", firepayloadPkgPath, hubPkgPath)
+}
+
+func resolveDispatchPayloadType(pkg *types.Package) (types.Type, error) {
+	obj := pkg.Scope().Lookup("DispatchAgentEventPayload")
 	if obj == nil {
-		return nil, fmt.Errorf("DispatchAgentEventPayload not found in %s", hubPkg.Path())
+		return nil, fmt.Errorf("DispatchAgentEventPayload not found in %s", pkg.Path())
 	}
 	return obj.Type(), nil
 }
@@ -463,10 +580,126 @@ func inspectDecl(
 	})
 }
 
-// runSelfTest type-checks a synthetic in-memory package with planted violations
-// and confirms the checker catches every guarded shape while ignoring unrelated
-// structs.
+type mapImporter struct {
+	pkgs     map[string]*types.Package
+	fallback types.Importer
+}
+
+func (m mapImporter) Import(path string) (*types.Package, error) {
+	if pkg, ok := m.pkgs[path]; ok {
+		return pkg, nil
+	}
+	return m.fallback.Import(path)
+}
+
+func writeTempModuleFile(root, relPath, content string) error {
+	full := filepath.Join(root, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(full, []byte(content), 0o600)
+}
+
+func setupTempFirepayloadModule() (string, error) {
+	tmpDir, err := os.MkdirTemp("", "checkdispatchrole-selftest-*")
+	if err != nil {
+		return "", err
+	}
+	files := map[string]string{
+		"go.mod": "module github.com/GoogleCloudPlatform/scion\n\ngo 1.24.0\n",
+		"pkg/hub/internal/firepayload/fire_payloads.go": `package firepayload
+
+type DispatchAgentEventPayload struct {
+	AgentRole       string
+	AgentRoleSource string
+	Task            string
+}
+`,
+		"pkg/hub/triggerhandlers/action_dispatch_agent.go": `package triggerhandlers
+
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+
+type Server struct{}
+
+func (s *Server) nextDispatchRole(p *firepayload.DispatchAgentEventPayload) {
+	p.AgentRole = "full"
+}
+
+func plantedDirectWrite(p *firepayload.DispatchAgentEventPayload) {
+	p.AgentRole = "full"
+}
+`,
+		"pkg/hub/cleansibling/clean.go": `package cleansibling
+
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+
+func readOnlyAndTaskWrite(p *firepayload.DispatchAgentEventPayload) string {
+	p.Task = "ok"
+	return p.AgentRole + ":" + p.AgentRoleSource
+}
+`,
+		"pkg/hub/unrelated/unrelated.go": `package unrelated
+
+func noop() {}
+`,
+	}
+	for rel, content := range files {
+		if err := writeTempModuleFile(tmpDir, rel, content); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return "", err
+		}
+	}
+	return tmpDir, nil
+}
+
+// runSelfTest verifies:
+//  1. A synthetic in-memory package with 12 planted violations across all
+//     guarded shapes (and unrelated structs ignored).
+//  2. A multi-package in-memory check where a sibling package imports only
+//     pkg/hub/internal/firepayload (not pkg/hub), including a basename-colliding
+//     file named action_dispatch_agent.go that must NOT match pkg/hub's
+//     allow-list entry.
+//  3. End-to-end packages.Load execution via runInDir in a temporary scion
+//     module confirming sibling firepayload importers (without pkg/hub) are
+//     scanned, basename collisions are flagged (exit 1), clean siblings pass
+//     (exit 0), and unrelated packages fail closed with empty selection (exit 2).
 func runSelfTest() error {
+	if err := runSyntheticSinglePkgSelfTest(); err != nil {
+		return err
+	}
+	if err := runSyntheticSiblingFirepayloadSelfTest(); err != nil {
+		return err
+	}
+	tmpDir, err := setupTempFirepayloadModule()
+	if err != nil {
+		return fmt.Errorf("setup temp module for end-to-end self-test: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	var outBuf, errBuf bytes.Buffer
+	if got := runInDir(tmpDir, []string{"./pkg/hub/triggerhandlers"}, &outBuf, &errBuf); got != 1 {
+		return fmt.Errorf("sibling firepayload fixture gave exit %d, want 1 (stdout=%q stderr=%q)", got, outBuf.String(), errBuf.String())
+	}
+	out := outBuf.String()
+	if !strings.Contains(out, "[plantedDirectWrite]") || !strings.Contains(out, "[(*Server).nextDispatchRole]") {
+		return fmt.Errorf("sibling firepayload fixture missing expected findings (direct write + basename collision); got:\n%s", out)
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	if got := runInDir(tmpDir, []string{"./pkg/hub/cleansibling"}, &outBuf, &errBuf); got != 0 {
+		return fmt.Errorf("clean sibling fixture gave exit %d, want 0 (stdout=%q stderr=%q)", got, outBuf.String(), errBuf.String())
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	if got := runInDir(tmpDir, []string{"./pkg/hub/unrelated"}, &outBuf, &errBuf); got != 2 {
+		return fmt.Errorf("empty selection gave exit %d, want 2 (stdout=%q stderr=%q)", got, outBuf.String(), errBuf.String())
+	}
+	return nil
+}
+
+func runSyntheticSinglePkgSelfTest() error {
 	const src = `package synthetic
 
 type DispatchAgentEventPayload struct {
@@ -537,7 +770,7 @@ func (s *Server) unrelatedWriter(u *UnrelatedConfig) {
 	if err != nil {
 		return fmt.Errorf("typecheck synthetic: %w", err)
 	}
-	payloadType, err := resolveDispatchPayloadType(pkg)
+	payloadType, err := resolveDispatchPayloadTypeFromPackages(nil, pkg)
 	if err != nil {
 		return err
 	}
@@ -567,6 +800,93 @@ func (s *Server) unrelatedWriter(u *UnrelatedConfig) {
 		if f.declKey == "(*Server).unrelatedWriter" || f.declKey == "(*Server).nextDispatchRole" {
 			return fmt.Errorf("false positive in %s: %s", f.declKey, f.detail)
 		}
+	}
+	return nil
+}
+
+func runSyntheticSiblingFirepayloadSelfTest() error {
+	const firepayloadSrc = `package firepayload
+
+type DispatchAgentEventPayload struct {
+	AgentRole       string
+	AgentRoleSource string
+	Task            string
+}
+`
+	const siblingHandlersSrc = `package triggerhandlers
+
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+
+type Service struct{}
+
+func (s *Service) rogueWrite(p *firepayload.DispatchAgentEventPayload) {
+	p.AgentRole = "full"
+}
+`
+	const siblingCollisionSrc = `package triggerhandlers
+
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+
+type Server struct{}
+
+func (s *Server) nextDispatchRole(p *firepayload.DispatchAgentEventPayload) {
+	p.AgentRole = "full"
+}
+`
+	fset := token.NewFileSet()
+	fpFile, err := parser.ParseFile(fset, "internal/firepayload/fire_payloads.go", firepayloadSrc, 0)
+	if err != nil {
+		return fmt.Errorf("parse synthetic firepayload: %w", err)
+	}
+	fpConf := types.Config{Importer: importer.Default()}
+	fpPkg, err := fpConf.Check(firepayloadPkgPath, fset, []*ast.File{fpFile}, nil)
+	if err != nil {
+		return fmt.Errorf("typecheck synthetic firepayload: %w", err)
+	}
+
+	hFile, err := parser.ParseFile(fset, "triggerhandlers/handlers.go", siblingHandlersSrc, 0)
+	if err != nil {
+		return fmt.Errorf("parse synthetic sibling handlers: %w", err)
+	}
+	cFile, err := parser.ParseFile(fset, "triggerhandlers/action_dispatch_agent.go", siblingCollisionSrc, 0)
+	if err != nil {
+		return fmt.Errorf("parse synthetic sibling collision: %w", err)
+	}
+	sibInfo := &types.Info{
+		Types:      map[ast.Expr]types.TypeAndValue{},
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	sibConf := types.Config{
+		Importer: mapImporter{
+			pkgs:     map[string]*types.Package{firepayloadPkgPath: fpPkg},
+			fallback: importer.Default(),
+		},
+	}
+	sibPkg, err := sibConf.Check("github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers", fset, []*ast.File{hFile, cFile}, sibInfo)
+	if err != nil {
+		return fmt.Errorf("typecheck synthetic sibling: %w", err)
+	}
+
+	payloadType, err := resolveDispatchPayloadTypeFromPackages(fpPkg, nil)
+	if err != nil {
+		return err
+	}
+	findings, stale := analyzePackages([]checkedPackage{{
+		fset: fset,
+		pkg:  sibPkg,
+		info: sibInfo,
+		files: map[string]*ast.File{
+			"triggerhandlers/handlers.go":              hFile,
+			"triggerhandlers/action_dispatch_agent.go": cFile,
+		},
+	}}, payloadType, defaultDispatchRoleAllowLists(), false)
+	if len(stale) != 0 {
+		return fmt.Errorf("unexpected stale entries in sibling self-test: %v", stale)
+	}
+	if len(findings) != 2 {
+		return fmt.Errorf("expected 2 findings in sibling firepayload self-test (rogueWrite + basename-colliding nextDispatchRole), got %d: %v", len(findings), findings)
 	}
 	return nil
 }
