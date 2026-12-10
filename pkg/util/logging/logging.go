@@ -34,6 +34,8 @@ const (
 	AttrUserID    = "user_id"
 	AttrAuthType  = "auth_type"
 	AttrClient    = "client"
+	// AttrHub is the hub name label (Cloud Logging) and attribute (OTel).
+	AttrHub = "hub"
 )
 
 // Setup initializes the global logger.
