@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"context"
@@ -29,36 +29,36 @@ import (
 // during creator/target deletion cascades (matches scheduleCreatorPausePageSize).
 const triggerCreatorPausePageSize = 200
 
-// pauseTriggersAuthoredByAgent pauses, with status reason creator_deleted,
+// PauseTriggersAuthoredByAgent pauses, with status reason creator_deleted,
 // every active trigger in the agent's project whose recorded authority is the
 // agent (§5.6). Runs in its own step/budget separate from schedule pausing;
 // the fire-time standing check remains the backstop.
-func (svc triggerService) pauseTriggersAuthoredByAgent(ctx context.Context, agent *store.Agent) {
+func (svc Service) PauseTriggersAuthoredByAgent(ctx context.Context, agent *store.Agent) {
 	if agent == nil || agent.ID == "" || agent.ProjectID == "" || svc.d == nil {
 		return
 	}
-	svc.pauseTriggersWithAuthority(ctx, agent.ProjectID,
+	svc.PauseTriggersWithAuthority(ctx, agent.ProjectID,
 		store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: agent.ID},
-		svc.logger().With("agent_id", agent.ID, "project_id", agent.ProjectID))
+		svc.Logger().With("agent_id", agent.ID, "project_id", agent.ProjectID))
 }
 
-// pauseTriggersAuthoredByUser pauses, with status reason creator_deleted,
+// PauseTriggersAuthoredByUser pauses, with status reason creator_deleted,
 // every active trigger in any project whose recorded authority is the user
 // (§5.6). Runs separately from schedule pausing; the fire-time standing check
 // remains the backstop.
-func (svc triggerService) pauseTriggersAuthoredByUser(ctx context.Context, userID string) {
+func (svc Service) PauseTriggersAuthoredByUser(ctx context.Context, userID string) {
 	if userID == "" || svc.d == nil {
 		return
 	}
-	svc.pauseTriggersWithAuthority(ctx, "",
+	svc.PauseTriggersWithAuthority(ctx, "",
 		store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalUser, ID: userID},
 		slog.Default().With("subsystem", "triggers", "user_id", userID))
 }
 
-// triggerAuthorityPrincipal returns the principal the trigger's recorded
+// TriggerAuthorityPrincipal returns the principal the trigger's recorded
 // authority resolves to, or the zero value for legacy attribution with no
 // recorded principal.
-func (svc triggerService) triggerAuthorityPrincipal(tr store.Trigger) store.ScheduleAuthorityPrincipal {
+func (svc Service) TriggerAuthorityPrincipal(tr store.Trigger) store.ScheduleAuthorityPrincipal {
 	if svc.d == nil {
 		return store.ScheduleAuthorityPrincipal{}
 	}
@@ -69,11 +69,11 @@ func (svc triggerService) triggerAuthorityPrincipal(tr store.Trigger) store.Sche
 	return store.ScheduleAuthorityPrincipal{Kind: initiator.PrincipalKind, ID: initiator.PrincipalID}
 }
 
-const triggerAutoPauseMaxAttempts = 3
+const TriggerAutoPauseMaxAttempts = 3
 
-// pauseTriggerWithReason pauses tr with a system status reason, conditioned on
+// PauseTriggerWithReason pauses tr with a system status reason, conditioned on
 // the revision tr was read with so a concurrent resume or edit is never clobbered.
-func (svc triggerService) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
+func (svc Service) PauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
 	tr.Status = store.TriggerStatusPaused
 	tr.StatusReason = reason
 	fields := store.TriggerFieldMask{Status: true}
@@ -81,12 +81,12 @@ func (svc triggerService) pauseTriggerWithReason(ctx context.Context, ts store.T
 }
 
 // pauseTriggerWithRetry attempts to pause tr with reason using revision CAS,
-// retrying up to triggerAutoPauseMaxAttempts times on ErrRevisionConflict.
+// retrying up to TriggerAutoPauseMaxAttempts times on ErrRevisionConflict.
 // On conflict it re-reads the row and re-checks stillMatches: it skips silently
 // only when the row was deleted or the predicate no longer holds (e.g. already
 // paused, re-attributed to a live principal, or retargeted). Exhausting the
 // retry bound logs a Warn with trigger_id.
-func (svc triggerService) pauseTriggerWithRetry(
+func (svc Service) pauseTriggerWithRetry(
 	ctx context.Context,
 	ts store.TriggerStore,
 	tr store.Trigger,
@@ -95,12 +95,12 @@ func (svc triggerService) pauseTriggerWithRetry(
 	log *slog.Logger,
 	failMsg string,
 ) bool {
-	for attempt := 1; attempt <= triggerAutoPauseMaxAttempts; attempt++ {
+	for attempt := 1; attempt <= TriggerAutoPauseMaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			log.Warn(failMsg, "trigger_id", tr.ID, "error", err)
 			return false
 		}
-		err := svc.pauseTriggerWithReason(ctx, ts, tr, reason)
+		err := svc.PauseTriggerWithReason(ctx, ts, tr, reason)
 		switch {
 		case err == nil:
 			return true
@@ -108,7 +108,7 @@ func (svc triggerService) pauseTriggerWithRetry(
 			// Deleted since it was listed or re-read.
 			return false
 		case errors.Is(err, store.ErrRevisionConflict):
-			if attempt == triggerAutoPauseMaxAttempts {
+			if attempt == TriggerAutoPauseMaxAttempts {
 				log.Warn(failMsg+": revision conflict retry limit exhausted",
 					"trigger_id", tr.ID, "attempts", attempt, "error", err)
 				return false
@@ -135,11 +135,11 @@ func (svc triggerService) pauseTriggerWithRetry(
 	return false
 }
 
-// pauseTriggersWithAuthority pauses, with status reason creator_deleted, every
+// PauseTriggersWithAuthority pauses, with status reason creator_deleted, every
 // active trigger whose recorded authority is principal, in projectID or, when
 // projectID is empty, in every project (§5.6). Uses the same page size and
 // revision-CAS pattern as pauseSchedulesWithAuthority.
-func (svc triggerService) pauseTriggersWithAuthority(ctx context.Context, projectID string, principal store.ScheduleAuthorityPrincipal, log *slog.Logger) {
+func (svc Service) PauseTriggersWithAuthority(ctx context.Context, projectID string, principal store.ScheduleAuthorityPrincipal, log *slog.Logger) {
 	if svc.d == nil {
 		return
 	}
@@ -148,7 +148,7 @@ func (svc triggerService) pauseTriggersWithAuthority(ctx context.Context, projec
 		return
 	}
 	if log == nil {
-		log = svc.logger()
+		log = svc.Logger()
 	}
 
 	var matches []store.Trigger
@@ -164,7 +164,7 @@ func (svc triggerService) pauseTriggersWithAuthority(ctx context.Context, projec
 			break
 		}
 		for _, tr := range page.Items {
-			if svc.triggerAuthorityPrincipal(tr) == principal {
+			if svc.TriggerAuthorityPrincipal(tr) == principal {
 				matches = append(matches, tr)
 			}
 		}
@@ -175,7 +175,7 @@ func (svc triggerService) pauseTriggersWithAuthority(ctx context.Context, projec
 	}
 
 	stillMatches := func(cur store.Trigger) bool {
-		return cur.Status == store.TriggerStatusActive && svc.triggerAuthorityPrincipal(cur) == principal
+		return cur.Status == store.TriggerStatusActive && svc.TriggerAuthorityPrincipal(cur) == principal
 	}
 
 	paused := 0
@@ -229,15 +229,15 @@ func triggerTargetsAgent(tr store.Trigger, agentID string) bool {
 	return false
 }
 
-// pauseTriggersTargetingAgent pauses, with status reason target_deleted, every
+// PauseTriggersTargetingAgent pauses, with status reason target_deleted, every
 // active trigger (in any project, covering cross-project message triggers)
 // whose action payload targets agent.ID (§5.6). It runs before
-// pauseTriggersAuthoredByAgent so self-targeted triggers record target_deleted.
+// PauseTriggersAuthoredByAgent so self-targeted triggers record target_deleted.
 //
 // Queries are filtered in SQL by active status, target-bearing action types,
 // and target agent ID with SkipTotalCount, and matching rows are paused page by
 // page so keyset pagination stays stable and progress is never lost on timeout.
-func (svc triggerService) pauseTriggersTargetingAgent(ctx context.Context, agent *store.Agent) {
+func (svc Service) PauseTriggersTargetingAgent(ctx context.Context, agent *store.Agent) {
 	if agent == nil || agent.ID == "" || svc.d == nil {
 		return
 	}
@@ -245,7 +245,7 @@ func (svc triggerService) pauseTriggersTargetingAgent(ctx context.Context, agent
 	if !ok || ts == nil {
 		return
 	}
-	log := svc.logger().With("agent_id", agent.ID, "project_id", agent.ProjectID)
+	log := svc.Logger().With("agent_id", agent.ID, "project_id", agent.ProjectID)
 	stillMatches := func(cur store.Trigger) bool {
 		return cur.Status == store.TriggerStatusActive && triggerTargetsAgent(cur, agent.ID)
 	}

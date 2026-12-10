@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"cmp"
@@ -26,7 +26,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -65,27 +68,27 @@ type SimulateTriggersResponse struct {
 // SetTriggerSimulateAuditSink overrides the audit sink used for
 // trigger.simulate records (primarily for tests). Passing nil restores the
 // default SlogAuditSink.
-func (svc triggerService) SetTriggerSimulateAuditSink(sink trigger.SimulateAuditSink) {
+func (svc Service) SetTriggerSimulateAuditSink(sink trigger.SimulateAuditSink) {
 	if svc.d == nil {
 		return
 	}
 	svc.d.SetTriggerSimulateAuditSink(sink)
 }
 
-func (svc triggerService) triggerSimulateAudit() trigger.SimulateAuditSink {
+func (svc Service) triggerSimulateAudit() trigger.SimulateAuditSink {
 	if svc.d == nil {
 		return trigger.NewSlogAuditSink(trigger.SlogAuditConfig{})
 	}
 	return svc.d.TriggerSimulateAudit()
 }
 
-const defaultTriggerSimulateRateWindow = 250 * time.Millisecond
+const DefaultTriggerSimulateRateWindow = 250 * time.Millisecond
 
 // SetTriggerSimulateRateWindow overrides the per-project replica rate window
 // for POST /triggers/simulate (test helper). Zero uses the 250ms default; a
 // negative duration disables the cap for tests that issue rapid sequential
 // simulate calls against the same project.
-func (svc triggerService) SetTriggerSimulateRateWindow(d time.Duration) {
+func (svc Service) SetTriggerSimulateRateWindow(d time.Duration) {
 	if svc.d == nil {
 		return
 	}
@@ -94,14 +97,14 @@ func (svc triggerService) SetTriggerSimulateRateWindow(d time.Duration) {
 
 // allowTriggerSimulate enforces the design §3.3 hard cap of one simulate
 // request per 250 ms per project per replica.
-func (svc triggerService) allowTriggerSimulate(projectID string) bool {
+func (svc Service) allowTriggerSimulate(projectID string) bool {
 	if svc.d == nil {
 		return false
 	}
 	return svc.d.AllowTriggerSimulate(projectID)
 }
 
-// simulateTriggers handles POST /api/v1/projects/{projectId}/triggers/simulate.
+// SimulateTriggers handles POST /api/v1/projects/{projectId}/triggers/simulate.
 //
 // Security invariant (dry-run side-effect-free):
 //   - Requires trigger.read on the project and read visibility on the event.
@@ -111,46 +114,46 @@ func (svc triggerService) allowTriggerSimulate(projectID string) bool {
 //     / IO dialects.
 //   - Emits one content-free trigger.simulate audit record (IDs and counts only).
 //   - includeValues defaults to true for users and false for agents.
-func (svc triggerService) simulateTriggers(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	ctx := r.Context()
 
 	if !svc.allowTriggerSimulate(projectID) {
 		w.Header().Set("Retry-After", "1")
-		writeError(w, http.StatusTooManyRequests, ErrCodeRateLimited,
+		apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited,
 			"trigger simulate rate limit exceeded (max 1 request per 250ms per project)", nil)
 		return
 	}
 
 	var req SimulateTriggersRequest
-	r.Body = http.MaxBytesReader(w, r.Body, maxTriggerRequestBodyBytes)
-	if err := readJSON(r, &req); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxTriggerRequestBodyBytes)
+	if err := apierr.ReadJSON(r, &req); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, ErrCodeInvalidRequest, "request body exceeds maximum size", nil)
+			apierr.WriteError(w, http.StatusRequestEntityTooLarge, apierr.ErrCodeInvalidRequest, "request body exceeds maximum size", nil)
 			return
 		}
-		ValidationError(w, "invalid JSON request body", nil)
+		apierr.ValidationError(w, "invalid JSON request body", nil)
 		return
 	}
 
 	eventID := strings.TrimSpace(req.EventID)
 	if eventID == "" {
-		ValidationError(w, "eventId is required", map[string]any{"field": "eventId"})
+		apierr.ValidationError(w, "eventId is required", map[string]any{"field": "eventId"})
 		return
 	}
 
 	if len(req.TriggerIDs) > store.MaxTriggersPerProject {
-		ValidationError(w, fmt.Sprintf("triggerIds exceeds maximum of %d", store.MaxTriggersPerProject), map[string]any{"field": "triggerIds"})
+		apierr.ValidationError(w, fmt.Sprintf("triggerIds exceeds maximum of %d", store.MaxTriggersPerProject), map[string]any{"field": "triggerIds"})
 		return
 	}
 
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 
@@ -163,23 +166,23 @@ func (svc triggerService) simulateTriggers(w http.ResponseWriter, r *http.Reques
 	ev, err := st.GetTriggerEvent(ctx, eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			NotFound(w, "Trigger event")
+			apierr.NotFound(w, "Trigger event")
 			return
 		}
 		slog.ErrorContext(ctx, "trigger simulate: failed to load trigger event",
 			"project_id", projectID, "event_id", eventID, "error", err)
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if ev == nil || ev.ProjectID != projectID {
-		NotFound(w, "Trigger event")
+		apierr.NotFound(w, "Trigger event")
 		return
 	}
-	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
+	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, authzkernel.ActionRead, ev) {
 		return
 	}
 
-	candidates, ok := svc.loadSimulateCandidates(w, r, projectID, ev, req.TriggerIDs)
+	candidates, ok := svc.LoadSimulateCandidates(w, r, projectID, ev, req.TriggerIDs)
 	if !ok {
 		return
 	}
@@ -197,17 +200,17 @@ func (svc triggerService) simulateTriggers(w http.ResponseWriter, r *http.Reques
 		Store:                    st,
 		SubjectClaims:            trigger.NewSubjectClaims(st, st, nil),
 		Experiment:               svc.d.ExperimentEnabled,
-		SourceAuthorizer:         dryRunSourceAuthorizer(svc),
-		SourceEnricher:           dryRunSourceEnricher(svc),
-		RecordedAuthorityChecker: dryRunRecordedAuthorityChecker(svc),
+		SourceAuthorizer:         DryRunSourceAuthorizer(svc),
+		SourceEnricher:           DryRunSourceEnricher(svc),
+		RecordedAuthorityChecker: DryRunRecordedAuthorityChecker(svc),
 		PreFireRefuser:           svc.d.TriggerPreFireRefuser(),
-		ActionPreviewer:          dryRunActionPreviewer(svc),
-		LimitsPreviewer:          dryRunLimitsPreviewer(svc),
+		ActionPreviewer:          DryRunActionPreviewer(svc),
+		LimitsPreviewer:          DryRunLimitsPreviewer(svc),
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "trigger simulate: evaluation failed",
 			"project_id", projectID, "event_id", eventID, "error", err)
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
@@ -304,10 +307,10 @@ func (svc triggerService) simulateTriggers(w http.ResponseWriter, r *http.Reques
 	if resp.Candidates == nil {
 		resp.Candidates = []trigger.CandidateTrace{}
 	}
-	writeJSON(w, http.StatusOK, resp)
+	apierr.WriteJSON(w, http.StatusOK, resp)
 }
 
-func (svc triggerService) loadSimulateCandidates(
+func (svc Service) LoadSimulateCandidates(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
@@ -315,12 +318,12 @@ func (svc triggerService) loadSimulateCandidates(
 	triggerIDs []string,
 ) ([]*store.Trigger, bool) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return nil, false
 	}
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return nil, false
 	}
 	ctx := r.Context()
@@ -338,7 +341,7 @@ func (svc triggerService) loadSimulateCandidates(
 			if !ok {
 				return nil, false
 			}
-			if !svc.d.AuthorizeTriggerRow(w, r, projectID, ActionRead, tr) {
+			if !svc.d.AuthorizeTriggerRow(w, r, projectID, authzkernel.ActionRead, tr) {
 				return nil, false
 			}
 			out = append(out, tr)
@@ -373,7 +376,7 @@ func (svc triggerService) loadSimulateCandidates(
 		if err != nil {
 			slog.ErrorContext(ctx, "trigger simulate: failed to list candidate triggers",
 				"project_id", projectID, "event_id", ev.ID, "error", err)
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return nil, false
 		}
 		all = append(all, res.Items...)
@@ -394,7 +397,7 @@ func (svc triggerService) loadSimulateCandidates(
 	out := make([]*store.Trigger, 0, len(all))
 	for i := range all {
 		tr := &all[i]
-		if isAgent && !svc.d.TriggerAccessDecision(ctx, projectID, ActionRead, tr) {
+		if isAgent && !svc.d.TriggerAccessDecision(ctx, projectID, authzkernel.ActionRead, tr) {
 			continue
 		}
 		out = append(out, tr)
@@ -402,62 +405,62 @@ func (svc triggerService) loadSimulateCandidates(
 	return out, true
 }
 
-// dryRunSourceAuthorizer runs the registered per-kind SourceAuthorizer under
+// DryRunSourceAuthorizer runs the registered per-kind SourceAuthorizer under
 // withDryRunPreview(ctx) so dry-run simulate stays strictly read-only without
 // updating provider status in the store.
-type dryRunSourceAuthorizer struct {
-	d triggerServiceDeps
+type DryRunSourceAuthorizer struct {
+	d Deps
 }
 
-func (a dryRunSourceAuthorizer) AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error) {
+func (a DryRunSourceAuthorizer) AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error) {
 	if a.d == nil {
 		return false, errors.New("trigger source authorizer unavailable")
 	}
-	return a.d.AuthorizeEventSource(withDryRunPreview(ctx), ev)
+	return a.d.AuthorizeEventSource(authz.WithDryRunPreview(ctx), ev)
 }
 
-// dryRunSourceEnricher wraps triggerServiceDeps's enrichment seam with
+// DryRunSourceEnricher wraps Deps's enrichment seam with
 // withDryRunPreview(ctx) so GitHub installation token minting never writes
 // project.GitHubAppStatus or publishes project-updated events (R2, design rev 1.1 §9).
-type dryRunSourceEnricher struct {
-	d triggerServiceDeps
+type DryRunSourceEnricher struct {
+	d Deps
 }
 
-func (e dryRunSourceEnricher) NeedsEnrichment(ev *hubfire.FireEvent) bool {
+func (e DryRunSourceEnricher) NeedsEnrichment(ev *hubfire.FireEvent) bool {
 	if e.d == nil {
 		return false
 	}
 	return e.d.NeedsTriggerEventEnrichment(ev)
 }
 
-func (e dryRunSourceEnricher) Enrich(ctx context.Context, ev *hubfire.FireEvent) (map[string]string, map[string][]string, error) {
+func (e DryRunSourceEnricher) Enrich(ctx context.Context, ev *hubfire.FireEvent) (map[string]string, map[string][]string, error) {
 	if e.d == nil {
 		return nil, nil, errors.New("github enrichment: hub unavailable")
 	}
-	return e.d.EnrichTriggerEvent(withDryRunPreview(ctx), ev)
+	return e.d.EnrichTriggerEvent(authz.WithDryRunPreview(ctx), ev)
 }
 
-// dryRunRecordedAuthorityChecker runs M1 recorded-authority verification for
+// DryRunRecordedAuthorityChecker runs M1 recorded-authority verification for
 // System One-bearing triggers under withDryRunPreview(ctx) so dry-run simulate
 // matches live refusals while suppressing decision-audit emissions.
-type dryRunRecordedAuthorityChecker struct {
-	d triggerServiceDeps
+type DryRunRecordedAuthorityChecker struct {
+	d Deps
 }
 
-func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority(ctx context.Context, tr *store.Trigger) (string, error) {
+func (c DryRunRecordedAuthorityChecker) CheckRecordedAuthority(ctx context.Context, tr *store.Trigger) (string, error) {
 	if c.d == nil {
 		return "", errors.New("trigger recorded authority checker unavailable")
 	}
-	return c.d.CheckTriggerRecordedAuthority(withDryRunPreview(ctx), tr)
+	return c.d.CheckTriggerRecordedAuthority(authz.WithDryRunPreview(ctx), tr)
 }
 
-// dryRunActionPreviewer validates each action and checks the trigger's recorded
+// DryRunActionPreviewer validates each action and checks the trigger's recorded
 // authority without firing, mutating state, or emitting fire audit records.
-type dryRunActionPreviewer struct {
-	d triggerServiceDeps
+type DryRunActionPreviewer struct {
+	d Deps
 }
 
-func (p dryRunActionPreviewer) PreviewAction(
+func (p DryRunActionPreviewer) PreviewAction(
 	ctx context.Context,
 	tr *store.Trigger,
 	actionIdx int,
@@ -544,13 +547,13 @@ func summarizeActionPreviewNote(act store.TriggerAction) string {
 	}
 }
 
-// dryRunLimitsPreviewer checks rate and concurrency caps read-only without
+// DryRunLimitsPreviewer checks rate and concurrency caps read-only without
 // locking, recording rate decisions, or emitting notifications.
-type dryRunLimitsPreviewer struct {
-	d triggerServiceDeps
+type DryRunLimitsPreviewer struct {
+	d Deps
 }
 
-func (l dryRunLimitsPreviewer) PreviewLimits(
+func (l DryRunLimitsPreviewer) PreviewLimits(
 	ctx context.Context,
 	tr *store.Trigger,
 	actions []store.TriggerAction,

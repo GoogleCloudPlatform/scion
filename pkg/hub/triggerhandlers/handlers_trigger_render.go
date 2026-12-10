@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"encoding/json"
@@ -24,9 +24,12 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
@@ -76,18 +79,18 @@ type TriggerRenderResponse struct {
 	AgentRoleSource    string               `json:"agentRoleSource,omitempty"`
 }
 
-// renderTrigger handles POST /api/v1/projects/{projectId}/triggers/{id}/render?eventId=<id>.
+// RenderTrigger handles POST /api/v1/projects/{projectId}/triggers/{id}/render?eventId=<id>.
 // It requires trigger.read on the trigger and read access on the event under the
 // caller's own identity, exercises no recorded authority, creates nothing, and
 // never logs event or rendered values (Stage 2 §5.8, §9.2).
-func (svc triggerService) renderTrigger(w http.ResponseWriter, r *http.Request, projectID, triggerID string) {
+func (svc Service) RenderTrigger(w http.ResponseWriter, r *http.Request, projectID, triggerID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 	ctx := r.Context()
@@ -96,48 +99,48 @@ func (svc triggerService) renderTrigger(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	if !svc.d.AuthorizeTriggerRow(w, r, projectID, ActionRead, tr) {
+	if !svc.d.AuthorizeTriggerRow(w, r, projectID, authzkernel.ActionRead, tr) {
 		return
 	}
 
 	eventID := strings.TrimSpace(r.URL.Query().Get("eventId"))
 	if eventID == "" {
-		ValidationError(w, "eventId query parameter is required", nil)
+		apierr.ValidationError(w, "eventId query parameter is required", nil)
 		return
 	}
 
 	ev, err := st.GetTriggerEvent(ctx, eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			NotFound(w, "Trigger event")
+			apierr.NotFound(w, "Trigger event")
 			return
 		}
 		slog.ErrorContext(ctx, "trigger render: failed to load trigger event",
 			"project_id", projectID, "trigger_id", triggerID, "event_id", eventID, "error", err)
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if ev == nil || ev.ProjectID != projectID {
-		NotFound(w, "Trigger event")
+		apierr.NotFound(w, "Trigger event")
 		return
 	}
-	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
+	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, authzkernel.ActionRead, ev) {
 		return
 	}
 
 	project, pErr := st.GetProject(ctx, projectID)
 	if pErr != nil {
 		if errors.Is(pErr, store.ErrNotFound) || errors.Is(pErr, store.ErrInvalidInput) {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return
 		}
 		slog.ErrorContext(ctx, "trigger render: failed to load project",
 			"project_id", projectID, "trigger_id", triggerID, "event_id", eventID, "error", pErr)
-		writeErrorFromErr(w, pErr, "")
+		apierr.WriteErrorFromErr(w, pErr, "")
 		return
 	}
 	if project == nil {
-		NotFound(w, "Project")
+		apierr.NotFound(w, "Project")
 		return
 	}
 	projectName := project.Name
@@ -178,21 +181,21 @@ func (svc triggerService) renderTrigger(w http.ResponseWriter, r *http.Request, 
 		Errors: []TriggerRenderError{},
 	}
 
-	actions, actErr := triggerActions(*tr)
+	actions, actErr := TriggerActions(*tr)
 	if actErr != nil || len(actions) == 0 {
 		resp.Errors = append(resp.Errors, TriggerRenderError{
 			Slot:    "action",
 			Kind:    "invalid_payload",
 			Message: "stored trigger actions could not be decoded",
 		})
-		writeJSON(w, http.StatusOK, resp)
+		apierr.WriteJSON(w, http.StatusOK, resp)
 		return
 	}
 	actionIdx := 0
 	if rawIdx := strings.TrimSpace(r.URL.Query().Get("actionIndex")); rawIdx != "" {
 		parsedIdx, pErr := strconv.Atoi(rawIdx)
 		if pErr != nil || parsedIdx < 0 || parsedIdx >= len(actions) {
-			ValidationError(w, "actionIndex out of range", map[string]any{"field": "actionIndex"})
+			apierr.ValidationError(w, "actionIndex out of range", map[string]any{"field": "actionIndex"})
 			return
 		}
 		actionIdx = parsedIdx
@@ -201,14 +204,14 @@ func (svc triggerService) renderTrigger(w http.ResponseWriter, r *http.Request, 
 
 	switch selectedAction.Type {
 	case store.TriggerActionDispatchAgent:
-		var p DispatchAgentEventPayload
+		var p firepayload.DispatchAgentEventPayload
 		if err := json.Unmarshal([]byte(selectedAction.Payload), &p); err != nil {
 			resp.Errors = append(resp.Errors, TriggerRenderError{
 				Slot:    "action",
 				Kind:    "invalid_payload",
 				Message: "stored dispatch_agent action payload could not be decoded",
 			})
-			writeJSON(w, http.StatusOK, resp)
+			apierr.WriteJSON(w, http.StatusOK, resp)
 			return
 		}
 
@@ -309,14 +312,14 @@ func (svc triggerService) renderTrigger(w http.ResponseWriter, r *http.Request, 
 		}
 
 	case store.TriggerActionMessage:
-		var p MessageEventPayload
+		var p firepayload.MessageEventPayload
 		if err := json.Unmarshal([]byte(selectedAction.Payload), &p); err != nil {
 			resp.Errors = append(resp.Errors, TriggerRenderError{
 				Slot:    "action",
 				Kind:    "invalid_payload",
 				Message: "stored message action payload could not be decoded",
 			})
-			writeJSON(w, http.StatusOK, resp)
+			apierr.WriteJSON(w, http.StatusOK, resp)
 			return
 		}
 		if res, rErr := renderSlotPreview(p.Message, triggertemplate.SlotMessage, vars, p.UntrustedVars); rErr != nil {
@@ -343,14 +346,14 @@ func (svc triggerService) renderTrigger(w http.ResponseWriter, r *http.Request, 
 		}
 
 	case store.TriggerActionGitHubComment:
-		var p GitHubCommentActionPayload
+		var p github.CommentActionPayload
 		if err := json.Unmarshal([]byte(selectedAction.Payload), &p); err != nil {
 			resp.Errors = append(resp.Errors, TriggerRenderError{
 				Slot:    "action",
 				Kind:    "invalid_payload",
 				Message: "stored github.comment action payload could not be decoded",
 			})
-			writeJSON(w, http.StatusOK, resp)
+			apierr.WriteJSON(w, http.StatusOK, resp)
 			return
 		}
 		commentVars := svc.d.BuildGitHubCommentTemplateVars(fireReq.Event, project)
@@ -368,7 +371,7 @@ func (svc triggerService) renderTrigger(w http.ResponseWriter, r *http.Request, 
 		})
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	apierr.WriteJSON(w, http.StatusOK, resp)
 }
 
 func renderSlotPreview(raw, slot string, vars triggertemplate.Vars, allowed []string, opts ...triggertemplate.RenderOption) (TriggerRenderSlotResult, error) {

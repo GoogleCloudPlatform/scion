@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"context"
@@ -25,6 +25,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -58,7 +61,7 @@ const (
 	// no active primary project is configured (§8.4).
 	WarningGitHubTriggersMultiProjectRepo = "multi_project_repo"
 
-	githubTriggerSettingsAuditMutation = "project.github_trigger_settings.update"
+	GithubTriggerSettingsAuditMutation = "project.github_trigger_settings.update"
 	githubTriggerSettingsAuditTarget   = "project"
 )
 
@@ -86,7 +89,7 @@ type ProjectGitHubTriggerSettingsResponse struct {
 	Readiness             firepayload.GitHubTriggersProjectReadiness `json:"readiness"`
 	Routing               ProjectGitHubTriggerRoutingView            `json:"routing"`
 	Warnings              []string                                   `json:"warnings,omitempty"`
-	Cap                   *Capabilities                              `json:"_capabilities,omitempty"`
+	Cap                   *authz.Capabilities                        `json:"_capabilities,omitempty"`
 }
 
 // ProjectGitHubTriggerSettingsUpdateRequest is the request body for
@@ -96,8 +99,8 @@ type ProjectGitHubTriggerSettingsUpdateRequest struct {
 	UnmatchedCommandText  string `json:"unmatched_command_text"`
 }
 
-func githubTriggerResource(project *store.Project) Resource {
-	return Resource{
+func GithubTriggerResource(project *store.Project) authzkernel.Resource {
+	return authzkernel.Resource{
 		Type:       permissions.ResourceGitHubTrigger,
 		ID:         project.ID,
 		ParentType: permissions.ResourceProject,
@@ -105,10 +108,10 @@ func githubTriggerResource(project *store.Project) Resource {
 	}
 }
 
-// changesGitHubTriggerAnnotations reports whether replacing stored annotations
+// ChangesGitHubTriggerAnnotations reports whether replacing stored annotations
 // with patched adds, removes, or changes any key under
 // AnnotationGitHubTriggersPrefix (§8.3).
-func changesGitHubTriggerAnnotations(stored, patched map[string]string) bool {
+func ChangesGitHubTriggerAnnotations(stored, patched map[string]string) bool {
 	for k, sv := range stored {
 		if !strings.HasPrefix(k, AnnotationGitHubTriggersPrefix) {
 			continue
@@ -128,7 +131,7 @@ func changesGitHubTriggerAnnotations(stored, patched map[string]string) bool {
 	return false
 }
 
-func readProjectGitHubTriggerSettings(annotations map[string]string) (reply bool, text string) {
+func ReadProjectGitHubTriggerSettings(annotations map[string]string) (reply bool, text string) {
 	if annotations == nil {
 		return false, ""
 	}
@@ -136,7 +139,7 @@ func readProjectGitHubTriggerSettings(annotations map[string]string) (reply bool
 		annotations[AnnotationGitHubTriggersUnmatchedText]
 }
 
-func validateUnmatchedCommandText(text string) error {
+func ValidateUnmatchedCommandText(text string) error {
 	if !utf8.ValidString(text) {
 		return fmt.Errorf("unmatched_command_text must be valid UTF-8")
 	}
@@ -153,7 +156,7 @@ func formatGitHubTriggerSettingsAuditSummary(reply bool, textBytes int) string {
 	return fmt.Sprintf("unmatched_command_reply=%t,unmatched_command_text_bytes=%d", reply, textBytes)
 }
 
-func (svc triggerService) newGitHubTriggerSettingsAuditRecord(
+func (svc Service) newGitHubTriggerSettingsAuditRecord(
 	ctx context.Context,
 	projectID string,
 	beforeReply bool,
@@ -163,7 +166,7 @@ func (svc triggerService) newGitHubTriggerSettingsAuditRecord(
 ) *store.MutationAuditRecord {
 	rec := &store.MutationAuditRecord{
 		Timestamp:     svc.d.Now().UTC(),
-		MutationType:  githubTriggerSettingsAuditMutation,
+		MutationType:  GithubTriggerSettingsAuditMutation,
 		TargetType:    githubTriggerSettingsAuditTarget,
 		TargetID:      projectID,
 		BeforeSummary: formatGitHubTriggerSettingsAuditSummary(beforeReply, beforeTextBytes),
@@ -173,23 +176,23 @@ func (svc triggerService) newGitHubTriggerSettingsAuditRecord(
 	return rec
 }
 
-// handleProjectGitHubTriggerSettings handles GET and PUT
+// HandleProjectGitHubTriggerSettings handles GET and PUT
 // /api/v1/projects/{id}/trigger-sources/github.
-func (svc triggerService) handleProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc Service) HandleProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	switch r.Method {
 	case http.MethodGet, http.MethodPut:
 	default:
-		MethodNotAllowed(w, http.MethodGet, http.MethodPut)
+		apierr.MethodNotAllowed(w, http.MethodGet, http.MethodPut)
 		return
 	}
 
 	ctx := r.Context()
 	if svc.agentIdentityFromContext(ctx) != nil {
-		Forbidden(w)
+		apierr.Forbidden(w)
 		return
 	}
 	if svc.d.RefuseVisitor(w, svc.identityFromContext(ctx)) {
@@ -198,86 +201,86 @@ func (svc triggerService) handleProjectGitHubTriggerSettings(w http.ResponseWrit
 
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 
 	project, err := st.GetProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	switch r.Method {
 	case http.MethodGet:
-		svc.handleGetProjectGitHubTriggerSettings(w, r, project)
+		svc.HandleGetProjectGitHubTriggerSettings(w, r, project)
 	case http.MethodPut:
-		svc.handlePutProjectGitHubTriggerSettings(w, r, project)
+		svc.HandlePutProjectGitHubTriggerSettings(w, r, project)
 	}
 }
 
-func (svc triggerService) handleGetProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, project *store.Project) {
+func (svc Service) HandleGetProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, project *store.Project) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
-	if !svc.d.Authorize(w, r, projectResource(project), ActionRead) {
+	if !svc.d.Authorize(w, r, authz.ProjectResource(project), authzkernel.ActionRead) {
 		return
 	}
-	resp, err := svc.buildProjectGitHubTriggerSettingsResponse(r.Context(), project)
+	resp, err := svc.BuildProjectGitHubTriggerSettingsResponse(r.Context(), project)
 	if err != nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	apierr.WriteJSON(w, http.StatusOK, resp)
 }
 
-func (svc triggerService) handlePutProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, project *store.Project) {
+func (svc Service) HandlePutProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, project *store.Project) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
-	if !svc.d.Authorize(w, r, githubTriggerResource(project), Action(permissions.ActionConfigure)) {
+	if !svc.d.Authorize(w, r, GithubTriggerResource(project), authzkernel.Action(permissions.ActionConfigure)) {
 		return
 	}
 
 	var req ProjectGitHubTriggerSettingsUpdateRequest
-	if err := readJSON(r, &req); err != nil {
-		ValidationError(w, "invalid request body: "+err.Error(), nil)
+	if err := apierr.ReadJSON(r, &req); err != nil {
+		apierr.ValidationError(w, "invalid request body: "+err.Error(), nil)
 		return
 	}
-	if err := validateUnmatchedCommandText(req.UnmatchedCommandText); err != nil {
-		ValidationError(w, err.Error(), map[string]interface{}{"field": "unmatched_command_text"})
+	if err := ValidateUnmatchedCommandText(req.UnmatchedCommandText); err != nil {
+		apierr.ValidationError(w, err.Error(), map[string]interface{}{"field": "unmatched_command_text"})
 		return
 	}
 
-	svc.persistProjectGitHubTriggerSettings(w, r, project, req)
+	svc.PersistProjectGitHubTriggerSettings(w, r, project, req)
 }
 
-func (svc triggerService) persistProjectGitHubTriggerSettings(
+func (svc Service) PersistProjectGitHubTriggerSettings(
 	w http.ResponseWriter,
 	r *http.Request,
 	project *store.Project,
 	req ProjectGitHubTriggerSettingsUpdateRequest,
 ) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 	ctx := r.Context()
 	actorKind, actorID := svc.d.AuditActorPrincipal(ctx)
 	actorID = strings.TrimSpace(actorID)
 	if strings.TrimSpace(actorKind) == "" || actorID == "" {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 
@@ -287,7 +290,7 @@ func (svc triggerService) persistProjectGitHubTriggerSettings(
 		if txErr != nil {
 			return txErr
 		}
-		beforeReply, beforeText := readProjectGitHubTriggerSettings(cur.Annotations)
+		beforeReply, beforeText := ReadProjectGitHubTriggerSettings(cur.Annotations)
 
 		nextAnnotations := maps.Clone(cur.Annotations)
 		if nextAnnotations == nil {
@@ -321,10 +324,10 @@ func (svc triggerService) persistProjectGitHubTriggerSettings(
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return
 		}
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 
@@ -332,31 +335,31 @@ func (svc triggerService) persistProjectGitHubTriggerSettings(
 		events.PublishProjectUpdated(ctx, updated)
 	}
 
-	resp, err := svc.buildProjectGitHubTriggerSettingsResponse(ctx, updated)
+	resp, err := svc.BuildProjectGitHubTriggerSettingsResponse(ctx, updated)
 	if err != nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	apierr.WriteJSON(w, http.StatusOK, resp)
 }
 
-func (svc triggerService) buildProjectGitHubTriggerSettingsResponse(
+func (svc Service) BuildProjectGitHubTriggerSettingsResponse(
 	ctx context.Context,
 	project *store.Project,
 ) (ProjectGitHubTriggerSettingsResponse, error) {
 	if svc.d == nil {
 		return ProjectGitHubTriggerSettingsResponse{}, errors.New("trigger service unavailable")
 	}
-	reply, text := readProjectGitHubTriggerSettings(project.Annotations)
+	reply, text := ReadProjectGitHubTriggerSettings(project.Annotations)
 	readiness := svc.d.GitHubTriggersProjectReadiness(ctx)
-	routing, warnings, err := svc.projectGitHubTriggerRoutingView(ctx, project)
+	routing, warnings, err := svc.ProjectGitHubTriggerRoutingView(ctx, project)
 	if err != nil {
 		return ProjectGitHubTriggerSettingsResponse{}, err
 	}
-	var caps *Capabilities
+	var caps *authz.Capabilities
 	if identity := svc.identityFromContext(ctx); identity != nil {
 		if authz := svc.d.Authz(); authz != nil {
-			caps = authz.ComputeCapabilities(ctx, identity, githubTriggerResource(project))
+			caps = authz.ComputeCapabilities(ctx, identity, GithubTriggerResource(project))
 		}
 	}
 	return ProjectGitHubTriggerSettingsResponse{
@@ -371,10 +374,10 @@ func (svc triggerService) buildProjectGitHubTriggerSettingsResponse(
 
 const githubTriggerRoutingCandidatePageSize = 500
 
-// projectGitHubTriggerRoutingView derives the project-scoped routing card view
+// ProjectGitHubTriggerRoutingView derives the project-scoped routing card view
 // directly for this project's installation and repository (§4.2, §8.4) without
 // triggering a hub-wide GitHub association report build.
-func (svc triggerService) projectGitHubTriggerRoutingView(
+func (svc Service) ProjectGitHubTriggerRoutingView(
 	ctx context.Context,
 	project *store.Project,
 ) (ProjectGitHubTriggerRoutingView, []string, error) {

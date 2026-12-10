@@ -85,15 +85,15 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 		declFile: "pkg/hub/internal/authz/authz_decision_audit.go",
 		allowed: []authzSetterCaller{
 			{file: "pkg/hub/zz_alias_authz.go", fn: "withDryRunPreview"},
+			{file: "pkg/hub/triggerhandlers/handlers_trigger_simulate.go", fn: "(DryRunSourceAuthorizer).AuthorizeEventSource"},
+			{file: "pkg/hub/triggerhandlers/handlers_trigger_simulate.go", fn: "(DryRunSourceEnricher).Enrich"},
+			{file: "pkg/hub/triggerhandlers/handlers_trigger_simulate.go", fn: "(DryRunRecordedAuthorityChecker).CheckRecordedAuthority"},
 		},
 	},
 	"withDryRunPreview": {
 		declFile: "pkg/hub/zz_alias_authz.go",
 		allowed: []authzSetterCaller{
 			{file: "pkg/hub/firecore_action.go", fn: "(*Server).previewFireAction"},
-			{file: "pkg/hub/handlers_trigger_simulate.go", fn: "(dryRunSourceAuthorizer).AuthorizeEventSource"},
-			{file: "pkg/hub/handlers_trigger_simulate.go", fn: "(dryRunSourceEnricher).Enrich"},
-			{file: "pkg/hub/handlers_trigger_simulate.go", fn: "(dryRunRecordedAuthorityChecker).CheckRecordedAuthority"},
 		},
 	},
 	"dryRunPreviewContextKey": {
@@ -378,10 +378,10 @@ func run() { _, _ = hub.NewAuthzService(nil, nil).LaunchDeliveryCensus(nil, true
 					"pkg/hub/firecore_action.go": `package hub
 func (s *Server) previewFireAction() { _ = withDryRunPreview(nil) }
 `,
-					"pkg/hub/handlers_trigger_simulate.go": `package hub
-func (a dryRunSourceAuthorizer) AuthorizeEventSource() { _ = withDryRunPreview(nil) }
-func (e dryRunSourceEnricher) Enrich() { _ = withDryRunPreview(nil) }
-func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority() { _ = withDryRunPreview(nil) }
+					"pkg/hub/triggerhandlers/handlers_trigger_simulate.go": `package triggerhandlers
+func (a DryRunSourceAuthorizer) AuthorizeEventSource() { _ = authz.WithDryRunPreview(nil) }
+func (e DryRunSourceEnricher) Enrich() { _ = authz.WithDryRunPreview(nil) }
+func (c DryRunRecordedAuthorityChecker) CheckRecordedAuthority() { _ = authz.WithDryRunPreview(nil) }
 `,
 					"pkg/hub/internal/authz/authz_delegated_identity.go": `package authz
 type delegatedRequestStateKey struct{}

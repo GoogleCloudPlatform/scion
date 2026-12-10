@@ -331,9 +331,9 @@ func loadHubAndTriggerPackages(t *testing.T, repoRoot string, overlay map[string
 				Dir:   repoRoot,
 				Tests: false,
 			}
-			cachedHubTriggerPkgs, cachedHubTriggerPkgsErr = packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger")
+			cachedHubTriggerPkgs, cachedHubTriggerPkgsErr = packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger", "./pkg/hub/triggerhandlers")
 		})
-		require.NoError(t, cachedHubTriggerPkgsErr, "packages.Load ./pkg/hub ./pkg/hub/trigger")
+		require.NoError(t, cachedHubTriggerPkgsErr, "packages.Load ./pkg/hub ./pkg/hub/trigger ./pkg/hub/triggerhandlers")
 		require.Equal(t, 0, packages.PrintErrors(cachedHubTriggerPkgs), "package load errors")
 		return cachedHubTriggerPkgs
 	}
@@ -343,7 +343,7 @@ func loadHubAndTriggerPackages(t *testing.T, repoRoot string, overlay map[string
 		Tests:   false,
 		Overlay: overlay,
 	}
-	pkgs, err := packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger")
+	pkgs, err := packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger", "./pkg/hub/triggerhandlers")
 	require.NoError(t, err, "packages.Load with overlay")
 	require.Equal(t, 0, packages.PrintErrors(pkgs), "package load errors with overlay")
 	return pkgs
@@ -372,7 +372,7 @@ func loadCombinedNegativeControlPackages(t *testing.T, repoRoot string) []*packa
 		}
 		mutants := []mutant{
 			{
-				rel: []string{"pkg", "hub", "handlers_triggers.go"},
+				rel: []string{"pkg", "hub", "triggerhandlers", "handlers_triggers.go"},
 				appendix: "\nfunc zzGHLiteralCheck(k string) bool { return k == \"github\" }\n" +
 					"func zzJiraLiteralCheck(k string) bool { return k == \"jira\" }\n",
 			},
@@ -489,7 +489,7 @@ func (d *HTTPAgentDispatcher) rogueO2DirectJiraInjectorType(ctx context.Context,
 			Tests:   false,
 			Overlay: overlay,
 		}
-		cachedNegControlPkgs, cachedNegControlPkgsErr = packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger")
+		cachedNegControlPkgs, cachedNegControlPkgsErr = packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger", "./pkg/hub/triggerhandlers")
 	})
 	require.NoError(t, cachedNegControlPkgsErr, "packages.Load with combined negative-control overlay")
 	require.Equal(t, 0, packages.PrintErrors(cachedNegControlPkgs), "package load errors with combined negative-control overlay")
@@ -687,11 +687,11 @@ func TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl(t *testing.T) {
 		root := findModuleRoot(t)
 		pkgs := loadCombinedNegativeControlPackages(t, root)
 		ghViolations, _ := scanSourceKindConstOrLiteralRefsInPackages(t, root, pkgs, "github", allowedGitHubLiteralOrConstFiles)
-		assert.Contains(t, ghViolations, "pkg/hub/handlers_triggers.go", "literal \"github\" in neutral file must be caught")
+		assert.Contains(t, ghViolations, "pkg/hub/triggerhandlers/handlers_triggers.go", "literal \"github\" in neutral file must be caught")
 		assert.Contains(t, ghViolations, "pkg/hub/trigger_metrics.go", "GitHub alias const from allowlisted file must be caught")
 
 		jiraViolations, _ := scanSourceKindConstOrLiteralRefsInPackages(t, root, pkgs, "jira", allowedJiraLiteralOrConstFiles)
-		assert.Contains(t, jiraViolations, "pkg/hub/handlers_triggers.go", "literal \"jira\" in neutral file must be caught")
+		assert.Contains(t, jiraViolations, "pkg/hub/triggerhandlers/handlers_triggers.go", "literal \"jira\" in neutral file must be caught")
 		assert.Contains(t, jiraViolations, "pkg/hub/trigger_metrics.go", "Jira alias const from allowlisted file must be caught")
 	})
 
@@ -704,7 +704,7 @@ func TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl(t *testing.T) {
 	t.Run("allows files under pkg/hub/trigger/github/", func(t *testing.T) {
 		assert.True(t, isAllowedTriggerSourceKindGitHubPath("pkg/hub/trigger/github/example.go"))
 		assert.False(t, isAllowedTriggerSourceKindGitHubPath("pkg/hub/trigger/signature.go"))
-		assert.False(t, isAllowedTriggerSourceKindGitHubPath("pkg/hub/handlers_triggers.go"))
+		assert.False(t, isAllowedTriggerSourceKindGitHubPath("pkg/hub/triggerhandlers/handlers_triggers.go"))
 	})
 }
 
@@ -1015,13 +1015,15 @@ func TestAckCommentAfterRecordHookCallSiteGuard_NegativeControls(t *testing.T) {
 // allowedTriggerGitHubImportFiles lists every non-test Go file under pkg/hub
 // (outside pkg/hub/trigger/github/) permitted to import pkg/hub/trigger/github.
 var allowedTriggerGitHubImportFiles = map[string]string{
-	"pkg/hub/action_github_comment.go":           "GitHub-only comment action and post-fire hooks",
-	"pkg/hub/github_source_registration.go":      "GitHub source-kind and preset catalog registration",
-	"pkg/hub/github_source_seams.go":             "GitHub implementations of pkg/hub/trigger/source seams",
-	"pkg/hub/github_trigger_enrichment.go":       "GitHub PR-comment trigger enricher",
-	"pkg/hub/githubapp/comments.go":              "GitHub App comment body length limit constant",
-	"pkg/hub/githubapp/githubapp.go":             "GitHub App webhook signature verification helper",
-	"pkg/hub/handlers_project_github_options.go": "GitHub-only project preset options endpoint",
+	"pkg/hub/action_github_comment.go":                   "GitHub-only comment action and post-fire hooks",
+	"pkg/hub/github_source_registration.go":              "GitHub source-kind and preset catalog registration",
+	"pkg/hub/github_source_seams.go":                     "GitHub implementations of pkg/hub/trigger/source seams",
+	"pkg/hub/github_trigger_enrichment.go":               "GitHub PR-comment trigger enricher",
+	"pkg/hub/githubapp/comments.go":                      "GitHub App comment body length limit constant",
+	"pkg/hub/githubapp/githubapp.go":                     "GitHub App webhook signature verification helper",
+	"pkg/hub/handlers_project_github_options.go":         "GitHub-only project preset options endpoint",
+	"pkg/hub/triggerhandlers/handlers_trigger_render.go": "Decodes github.CommentActionPayload for dry-run template render",
+	"pkg/hub/triggerhandlers/trigger_response.go":        "Decodes github.CommentActionPayload into API TriggerActionSpec",
 }
 
 // allowedTriggerJiraImportFiles lists every non-test Go file under pkg/hub

@@ -45,26 +45,26 @@ import (
 // adding a type-keyed check (ptone/scion#10795, 994-rescope §6.13).
 var dispatchClassGuardAllowed = map[seamCallerSite]string{
 	// Predicate definitions themselves.
-	{file: "pkg/hub/trigger/source_policy.go", fn: "ActionIsDispatchClass"}: "canonical dispatch-class predicate definition",
-	{file: "pkg/hub/handlers_triggers.go", fn: "actionSpecIsDispatchClass"}: "authoring TriggerActionSpec twin of ActionIsDispatchClass",
+	{file: "pkg/hub/trigger/source_policy.go", fn: "ActionIsDispatchClass"}:                 "canonical dispatch-class predicate definition",
+	{file: "pkg/hub/triggerhandlers/handlers_triggers.go", fn: "ActionSpecIsDispatchClass"}: "authoring TriggerActionSpec twin of ActionIsDispatchClass",
 
 	// SQL prefilter complement-set sites (must filter out dispatch-class message actions in Go).
-	{file: "pkg/hub/trigger_creator_pause.go", fn: "(triggerService).pauseTriggersTargetingAgent"}: "SQL prefilter lists message triggers; triggerTargetsAgent skips dispatch-class message actions via trigger.ActionIsDispatchClass",
+	{file: "pkg/hub/triggerhandlers/trigger_creator_pause.go", fn: "(Service).PauseTriggersTargetingAgent"}: "SQL prefilter lists message triggers; triggerTargetsAgent skips dispatch-class message actions via trigger.ActionIsDispatchClass",
 
 	// Trigger authoring dispatch switches (payload decoding & per-type validation).
-	{file: "pkg/hub/handlers_triggers.go", fn: "(triggerService).authorizeTriggerActionSpecs"}:  "routes dispatch_agent specs to dispatch_agent authoring validator; message case handles offline=start separately",
-	{file: "pkg/hub/handlers_triggers.go", fn: "validateTriggerActionCrossFields"}:              "per-action-type cross-field schema validation switch",
-	{file: "pkg/hub/handlers_triggers.go", fn: "(triggerService).authorizeStoredTriggerAction"}: "routes stored dispatch_agent actions on resume; message case handles offline=start separately",
-	{file: "pkg/hub/handlers_triggers.go", fn: "(triggerService).updateTriggerCore"}:            "validates action.type enum membership on trigger PATCH",
-	{file: "pkg/hub/rule_proposals.go", fn: "validateTriggerActionSpecsSubmissionOnly"}:         "validates action.type enum membership on rule proposal submission",
+	{file: "pkg/hub/triggerhandlers/handlers_triggers.go", fn: "(Service).AuthorizeTriggerActionSpecs"}:  "routes dispatch_agent specs to dispatch_agent authoring validator; message case handles offline=start separately",
+	{file: "pkg/hub/triggerhandlers/handlers_triggers.go", fn: "ValidateTriggerActionCrossFields"}:       "per-action-type cross-field schema validation switch",
+	{file: "pkg/hub/triggerhandlers/handlers_triggers.go", fn: "(Service).AuthorizeStoredTriggerAction"}: "routes stored dispatch_agent actions on resume; message case handles offline=start separately",
+	{file: "pkg/hub/triggerhandlers/handlers_triggers.go", fn: "(Service).UpdateTriggerCore"}:            "validates action.type enum membership on trigger PATCH",
+	{file: "pkg/hub/rule_proposals.go", fn: "validateTriggerActionSpecsSubmissionOnly"}:                  "validates action.type enum membership on rule proposal submission",
 
 	// Presentation, simulation, render, metrics, and error sanitization.
-	{file: "pkg/hub/handlers_trigger_simulate.go", fn: "summarizeActionPreviewNote"}:   "presentation-only action preview summary switch",
-	{file: "pkg/hub/handlers_trigger_render.go", fn: "(triggerService).renderTrigger"}: "decodes DispatchAgentEventPayload for dry-run template render",
-	{file: "pkg/hub/trigger_response.go", fn: "buildTriggerActionSpec"}:                "decodes DispatchAgentEventPayload into API TriggerActionSpec",
-	{file: "pkg/hub/trigger_metrics.go", fn: "normalizeTriggerActionLabel"}:            "normalizes Prometheus action_type metric label cardinality",
-	{file: "pkg/hub/trigger_dispatch.go", fn: "sanitizeTriggerFireError"}:              "presentation/error-text: fallback generic error text switch per action type (HeadlessMissingEnvError/scheduleBlockedAgentError passthrough uses trigger.ActionIsDispatchClass)",
-	{file: "pkg/hub/firecore_action.go", fn: "fireAuthorityRefusalText"}:               "formats scheduled-event refusal text for dispatch_agent schedules",
+	{file: "pkg/hub/triggerhandlers/handlers_trigger_simulate.go", fn: "summarizeActionPreviewNote"}: "presentation-only action preview summary switch",
+	{file: "pkg/hub/triggerhandlers/handlers_trigger_render.go", fn: "(Service).RenderTrigger"}:      "decodes DispatchAgentEventPayload for dry-run template render",
+	{file: "pkg/hub/triggerhandlers/trigger_response.go", fn: "buildTriggerActionSpec"}:              "decodes DispatchAgentEventPayload into API TriggerActionSpec",
+	{file: "pkg/hub/trigger_metrics.go", fn: "normalizeTriggerActionLabel"}:                          "normalizes Prometheus action_type metric label cardinality",
+	{file: "pkg/hub/trigger_dispatch.go", fn: "sanitizeTriggerFireError"}:                            "presentation/error-text: fallback generic error text switch per action type (HeadlessMissingEnvError/scheduleBlockedAgentError passthrough uses trigger.ActionIsDispatchClass)",
+	{file: "pkg/hub/firecore_action.go", fn: "fireAuthorityRefusalText"}:                             "formats scheduled-event refusal text for dispatch_agent schedules",
 
 	// Scheduled events & schedules (separate feature's eventType values, not trigger actions).
 	{file: "pkg/hub/raw_tombstone.go", fn: "(*Server).validateScheduledEventPayloadJSON"}:               "validates scheduled-event payload JSON by eventType",

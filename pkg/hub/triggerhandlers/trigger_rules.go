@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"bytes"
@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
@@ -64,18 +65,18 @@ type TriggerDialectCapability struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// triggerDialectCapabilities computes the admitted-dialect capability list for
+// TriggerDialectCapabilities computes the admitted-dialect capability list for
 // consumer "trigger" in projectID over publishedTriggerDialects by reusing
 // ruleengine's DialectFor admission decision, the hub's experiment state, and
 // (for system_one) the project's allowlisted enabled instances without external
 // network I/O.
-func (svc triggerService) triggerDialectCapabilities(ctx context.Context, projectID string) ([]TriggerDialectCapability, error) {
+func (svc Service) TriggerDialectCapabilities(ctx context.Context, projectID string) ([]TriggerDialectCapability, error) {
 	if svc.d == nil {
-		return nil, errTriggerRuleEngineNotInitialized
+		return nil, ErrTriggerRuleEngineNotInitialized
 	}
 	rules := svc.d.RuleEngine()
 	if rules == nil {
-		return nil, errTriggerRuleEngineNotInitialized
+		return nil, ErrTriggerRuleEngineNotInitialized
 	}
 	caps := make([]TriggerDialectCapability, 0, len(publishedTriggerDialects))
 	for _, name := range publishedTriggerDialects {
@@ -96,7 +97,7 @@ func (svc triggerService) triggerDialectCapabilities(ctx context.Context, projec
 				})
 				continue
 			}
-			usable, err := svc.hasUsableProjectSystemOneInstance(ctx, projectID)
+			usable, err := svc.HasUsableProjectSystemOneInstance(ctx, projectID)
 			if err != nil {
 				return nil, err
 			}
@@ -117,10 +118,10 @@ func (svc triggerService) triggerDialectCapabilities(ctx context.Context, projec
 	return caps, nil
 }
 
-// hasUsableProjectSystemOneInstance reports whether projectID has at least one
+// HasUsableProjectSystemOneInstance reports whether projectID has at least one
 // allowlisted System One provider instance that currently exists and is enabled.
 // It uses local store lookups only (no outbound provider I/O or secret reads).
-func (svc triggerService) hasUsableProjectSystemOneInstance(ctx context.Context, projectID string) (bool, error) {
+func (svc Service) HasUsableProjectSystemOneInstance(ctx context.Context, projectID string) (bool, error) {
 	if svc.d == nil {
 		return false, nil
 	}
@@ -151,17 +152,17 @@ func (svc triggerService) hasUsableProjectSystemOneInstance(ctx context.Context,
 }
 
 var (
-	errTriggerRuleEngineNotInitialized = errors.New("trigger rule engine is not initialized")
+	ErrTriggerRuleEngineNotInitialized = errors.New("trigger rule engine is not initialized")
 	ruleDialectNameRE                  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
 
 const (
-	maxTriggerMatchFormBytes                   = 16 * 1024
-	triggerDialectSystemOne                    = "system_one"
-	triggerReasonAgentNotAllowed               = "agent_not_allowed"
-	triggerCategoryAgentSystemOnePrefixChanged = "agent_system_one_prefix_changed"
-	triggerCategorySystemOneAuthority          = "system_one_authority"
-	triggerMsgSystemOneReattributionRequires   = "re-attributing this trigger requires trigger.create (System One elements present)"
+	MaxTriggerMatchFormBytes                   = 16 * 1024
+	TriggerDialectSystemOne                    = "system_one"
+	TriggerReasonAgentNotAllowed               = "agent_not_allowed"
+	TriggerCategoryAgentSystemOnePrefixChanged = "agent_system_one_prefix_changed"
+	TriggerCategorySystemOneAuthority          = "system_one_authority"
+	TriggerMsgSystemOneReattributionRequires   = "re-attributing this trigger requires trigger.create (System One elements present)"
 )
 
 type triggerMatchRuleKey struct {
@@ -181,15 +182,15 @@ type TriggerMatchValidationOpts struct {
 	StoredRules              []triggerrule.Rule
 }
 
-// validateTriggerMatchForm validates and compacts an opaque Match.Form JSON
+// ValidateTriggerMatchForm validates and compacts an opaque Match.Form JSON
 // object (Stage 3 §9.2). Empty or JSON null clears the form and returns ("", nil).
-func validateTriggerMatchForm(raw json.RawMessage) (string, error) {
+func ValidateTriggerMatchForm(raw json.RawMessage) (string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return "", nil
 	}
-	if len(trimmed) > maxTriggerMatchFormBytes {
-		return "", fmt.Errorf("match.form exceeds maximum of %d bytes", maxTriggerMatchFormBytes)
+	if len(trimmed) > MaxTriggerMatchFormBytes {
+		return "", fmt.Errorf("match.form exceeds maximum of %d bytes", MaxTriggerMatchFormBytes)
 	}
 	if !utf8.Valid(trimmed) {
 		return "", errors.New("match.form must be valid UTF-8 JSON")
@@ -201,8 +202,8 @@ func validateTriggerMatchForm(raw json.RawMessage) (string, error) {
 	if err := json.Compact(&compact, trimmed); err != nil {
 		return "", fmt.Errorf("invalid match.form JSON: %v", err)
 	}
-	if compact.Len() > maxTriggerMatchFormBytes {
-		return "", fmt.Errorf("match.form exceeds maximum of %d bytes", maxTriggerMatchFormBytes)
+	if compact.Len() > MaxTriggerMatchFormBytes {
+		return "", fmt.Errorf("match.form exceeds maximum of %d bytes", MaxTriggerMatchFormBytes)
 	}
 	return compact.String(), nil
 }
@@ -220,9 +221,9 @@ func validateTriggerMatchForm(raw json.RawMessage) (string, error) {
 // dialect to "trigger" requires either a dialect-level post-return deadline
 // backstop or an engine-level post-return check in ruleengine.Evaluate.
 
-func (svc triggerService) compileTriggerMatchRule(ctx context.Context, dialect, expr string) error {
+func (svc Service) CompileTriggerMatchRule(ctx context.Context, dialect, expr string) error {
 	if svc.d == nil {
-		return errTriggerRuleEngineNotInitialized
+		return ErrTriggerRuleEngineNotInitialized
 	}
 	if trRules := svc.d.TriggerRules(); trRules != nil {
 		return trRules.CompileMatch(ctx, triggerrule.Rule{
@@ -239,12 +240,12 @@ func (svc triggerService) compileTriggerMatchRule(ctx context.Context, dialect, 
 			return err
 		}
 	}
-	return errTriggerRuleEngineNotInitialized
+	return ErrTriggerRuleEngineNotInitialized
 }
 
-func (svc triggerService) compileTriggerSubjectRule(ctx context.Context, dialect, expr string) error {
+func (svc Service) CompileTriggerSubjectRule(ctx context.Context, dialect, expr string) error {
 	if svc.d == nil {
-		return errTriggerRuleEngineNotInitialized
+		return ErrTriggerRuleEngineNotInitialized
 	}
 	if trRules := svc.d.TriggerRules(); trRules != nil {
 		return trRules.CompileSubject(ctx, triggerrule.Rule{
@@ -261,13 +262,13 @@ func (svc triggerService) compileTriggerSubjectRule(ctx context.Context, dialect
 			return err
 		}
 	}
-	return errTriggerRuleEngineNotInitialized
+	return ErrTriggerRuleEngineNotInitialized
 }
 
-// lintStoredTriggerRules runs non-blocking advisory lint checks (such as dyn()
+// LintStoredTriggerRules runs non-blocking advisory lint checks (such as dyn()
 // on declared object types, ptone/scion#10022) across a trigger's match rules
 // and subject expression. It never fails authoring or returns an error.
-func (svc triggerService) lintStoredTriggerRules(ctx context.Context, tr store.Trigger) []TriggerLintWarning {
+func (svc Service) LintStoredTriggerRules(ctx context.Context, tr store.Trigger) []TriggerLintWarning {
 	if svc.d == nil {
 		return nil
 	}
@@ -276,7 +277,7 @@ func (svc triggerService) lintStoredTriggerRules(ctx context.Context, tr store.T
 		return nil
 	}
 	var out []TriggerLintWarning
-	rules, err := triggerMatchRules(tr)
+	rules, err := TriggerMatchRules(tr)
 	if err == nil {
 		for i, elem := range rules {
 			warns, lErr := trRules.LintMatch(ctx, elem)
@@ -322,37 +323,37 @@ func isDisallowedTriggerRuleExprRune(r rune) bool {
 	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
 }
 
-func validateTriggerRuleExpr(field, expr string) error {
+func ValidateTriggerRuleExpr(field, expr string) error {
 	if !utf8.ValidString(expr) || strings.ContainsFunc(expr, isDisallowedTriggerRuleExprRune) {
 		return fmt.Errorf("%s must not contain control or format characters", field)
 	}
 	return nil
 }
 
-func validateTriggerDialectName(dialect string) error {
+func ValidateTriggerDialectName(dialect string) error {
 	if len(dialect) > triggerrule.MaxRuleDialectBytes || !ruleDialectNameRE.MatchString(dialect) {
 		return fmt.Errorf("invalid dialect name (must match ^[a-z][a-z0-9_]*$ and be at most %d bytes)", triggerrule.MaxRuleDialectBytes)
 	}
 	return nil
 }
 
-// triggerMatchRules normalizes a stored Trigger's match rules on read
+// TriggerMatchRules normalizes a stored Trigger's match rules on read
 // (mixed-rule-arrays §2.1). Normalization fails closed: if MatchRulesCorrupt is
 // set, it returns errCorruptTriggerMatchRules so a corrupt column never
 // degrades to a Types-only ("no rule") match. Otherwise non-empty MatchRules
 // wins; else a defensive non-empty scalar MatchRule normalizes to a one-element
 // slice with MatchDialect (defaulting to "cel"); else (nil, nil).
-func triggerMatchRules(tr store.Trigger) ([]triggerrule.Rule, error) {
+func TriggerMatchRules(tr store.Trigger) ([]triggerrule.Rule, error) {
 	return trigger.MatchRules(tr)
 }
 
-func hasAmbiguousScalarWithRules(dialect, expr string) bool {
+func HasAmbiguousScalarWithRules(dialect, expr string) bool {
 	return strings.TrimSpace(dialect) != "" || strings.TrimSpace(expr) != ""
 }
 
-func writeCorruptTriggerMatchRulesError(w http.ResponseWriter) {
+func WriteCorruptTriggerMatchRulesError(w http.ResponseWriter) {
 	const msg = "stored match_rules data is corrupt; replace match.rules before updating dispatch fields"
-	writeTriggerMatchElementErrors(w, []TriggerElementFailure{{
+	WriteTriggerMatchElementErrors(w, []TriggerElementFailure{{
 		Entry: map[string]any{
 			"element":  1,
 			"category": "corrupt_storage",
@@ -374,11 +375,11 @@ func triggerRulesToSpecs(rules []triggerrule.Rule) []TriggerMatchRuleSpec {
 	return out
 }
 
-func writeAmbiguousTriggerMatchError(w http.ResponseWriter) {
-	writeError(
+func WriteAmbiguousTriggerMatchError(w http.ResponseWriter) {
+	apierr.WriteError(
 		w,
 		http.StatusBadRequest,
-		ErrCodeInvalidRule,
+		apierr.ErrCodeInvalidRule,
 		"match cannot specify both rules and scalar dialect/expr",
 		map[string]any{
 			"field":    "match",
@@ -395,7 +396,7 @@ type TriggerElementFailure struct {
 	Consumer string
 }
 
-func writeTriggerMatchElementErrors(w http.ResponseWriter, failures []TriggerElementFailure) {
+func WriteTriggerMatchElementErrors(w http.ResponseWriter, failures []TriggerElementFailure) {
 	elements := make([]map[string]any, len(failures))
 	summaries := make([]string, len(failures))
 	for i, f := range failures {
@@ -434,7 +435,7 @@ func writeTriggerMatchElementErrors(w http.ResponseWriter, failures []TriggerEle
 			details["reason"] = reason
 		}
 	}
-	writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, strings.Join(summaries, "; "), details)
+	apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule, strings.Join(summaries, "; "), details)
 }
 
 func makeUnsupportedDialectFailure(elemNum int, unsup *ruleengine.UnsupportedDialectError) TriggerElementFailure {
@@ -461,11 +462,11 @@ func makeAgentSystemOneNotAllowedFailure(elemNum int) TriggerElementFailure {
 	return TriggerElementFailure{
 		Entry: map[string]any{
 			"element":  elemNum,
-			"dialect":  triggerDialectSystemOne,
-			"reason":   triggerReasonAgentNotAllowed,
-			"category": triggerReasonAgentNotAllowed,
+			"dialect":  TriggerDialectSystemOne,
+			"reason":   TriggerReasonAgentNotAllowed,
+			"category": TriggerReasonAgentNotAllowed,
 		},
-		Summary:  fmt.Sprintf("unsupported match dialect %q [element %d]: %s", triggerDialectSystemOne, elemNum, triggerReasonAgentNotAllowed),
+		Summary:  fmt.Sprintf("unsupported match dialect %q [element %d]: %s", TriggerDialectSystemOne, elemNum, TriggerReasonAgentNotAllowed),
 		Consumer: triggerrule.ConsumerName,
 	}
 }
@@ -475,17 +476,17 @@ func makeAgentSystemOnePrefixChangedFailure(elemNum int, dialect string) Trigger
 		Entry: map[string]any{
 			"element":  elemNum,
 			"dialect":  dialect,
-			"reason":   triggerReasonAgentNotAllowed,
-			"category": triggerCategoryAgentSystemOnePrefixChanged,
+			"reason":   TriggerReasonAgentNotAllowed,
+			"category": TriggerCategoryAgentSystemOnePrefixChanged,
 		},
 		Summary:  fmt.Sprintf("invalid match rule [element %d]: agents cannot modify rules in the prefix through the last system_one element", elemNum),
 		Consumer: triggerrule.ConsumerName,
 	}
 }
 
-// normalizedTriggerRuleDialect canonicalizes a rule dialect name for authoring
+// NormalizedTriggerRuleDialect canonicalizes a rule dialect name for authoring
 // and comparison: trim whitespace, defaulting empty to "cel".
-func normalizedTriggerRuleDialect(dialect string) string {
+func NormalizedTriggerRuleDialect(dialect string) string {
 	d := strings.TrimSpace(dialect)
 	if d == "" {
 		return ruleengine.DialectCEL
@@ -498,7 +499,7 @@ func normalizedTriggerRuleDialect(dialect string) string {
 func lastStoredSystemOneIndex(stored []triggerrule.Rule) int {
 	last := -1
 	for i, s := range stored {
-		if normalizedTriggerRuleDialect(s.Dialect) == triggerDialectSystemOne {
+		if NormalizedTriggerRuleDialect(s.Dialect) == TriggerDialectSystemOne {
 			last = i
 		}
 	}
@@ -533,7 +534,7 @@ func unchangedMatchElements(normalized []store.TriggerMatchRule, stored []trigge
 			return unchanged
 		}
 		for i := 0; i <= lastS1 && i < len(normalized); i++ {
-			if normalized[i].Dialect == normalizedTriggerRuleDialect(stored[i].Dialect) && normalized[i].Expr == stored[i].Expr {
+			if normalized[i].Dialect == NormalizedTriggerRuleDialect(stored[i].Dialect) && normalized[i].Expr == stored[i].Expr {
 				unchanged[i] = true
 			}
 		}
@@ -542,7 +543,7 @@ func unchangedMatchElements(normalized []store.TriggerMatchRule, stored []trigge
 	remaining := make(map[triggerMatchRuleKey]int, len(stored))
 	for _, s := range stored {
 		remaining[triggerMatchRuleKey{
-			dialect: normalizedTriggerRuleDialect(s.Dialect),
+			dialect: NormalizedTriggerRuleDialect(s.Dialect),
 			expr:    s.Expr,
 		}]++
 	}
@@ -570,11 +571,11 @@ func validateAgentSystemOnePrefix(normalized []store.TriggerMatchRule, stored []
 		if alreadyFailed[elemNum] {
 			continue
 		}
-		sd := normalizedTriggerRuleDialect(stored[i].Dialect)
+		sd := NormalizedTriggerRuleDialect(stored[i].Dialect)
 		if i < len(normalized) && normalized[i].Dialect == sd && normalized[i].Expr == stored[i].Expr {
 			continue
 		}
-		if sd == triggerDialectSystemOne {
+		if sd == TriggerDialectSystemOne {
 			failures = append(failures, makeAgentSystemOneNotAllowedFailure(elemNum))
 			continue
 		}
@@ -587,9 +588,9 @@ func validateAgentSystemOnePrefix(normalized []store.TriggerMatchRule, stored []
 	return failures
 }
 
-// authorizeTriggerSystemOneReattribution enforces mixed-rule-arrays-design.md
-// §11.6 on any trigger revision re-attribution (updateTrigger PATCH and
-// resumeTrigger POST /resume) when the resulting match rules contain any
+// AuthorizeTriggerSystemOneReattribution enforces mixed-rule-arrays-design.md
+// §11.6 on any trigger revision re-attribution (UpdateTrigger PATCH and
+// ResumeTrigger POST /resume) when the resulting match rules contain any
 // system_one element:
 //   - Agent callers are refused with 400 invalid_rule (agent_not_allowed, D2).
 //   - Non-agent callers whose effective ceiling lacks trigger.create in
@@ -597,20 +598,20 @@ func validateAgentSystemOnePrefix(normalized []store.TriggerMatchRule, stored []
 //     invalid_rule {category: "system_one_authority"}.
 //   - CEL-only / Types-only triggers (no system_one elements) are unaffected.
 //
-// Called via reattributeTriggerRevision before WithTx (no I/O inside tx).
-func (svc triggerService) authorizeTriggerSystemOneReattribution(
+// Called via ReattributeTriggerRevision before WithTx (no I/O inside tx).
+func (svc Service) AuthorizeTriggerSystemOneReattribution(
 	w http.ResponseWriter,
 	ctx context.Context,
 	projectID string,
 	resultingRules []triggerrule.Rule,
 ) bool {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return false
 	}
 	firstS1Elem := 0
 	for i, r := range resultingRules {
-		if normalizedTriggerRuleDialect(r.Dialect) == triggerDialectSystemOne {
+		if NormalizedTriggerRuleDialect(r.Dialect) == TriggerDialectSystemOne {
 			firstS1Elem = i + 1
 			break
 		}
@@ -620,45 +621,45 @@ func (svc triggerService) authorizeTriggerSystemOneReattribution(
 	}
 	if svc.isAgentCaller(ctx) {
 		if !svc.d.RuleProposalsEnabled() {
-			writeTriggerMatchElementErrors(w, []TriggerElementFailure{makeAgentSystemOneNotAllowedFailure(firstS1Elem)})
+			WriteTriggerMatchElementErrors(w, []TriggerElementFailure{makeAgentSystemOneNotAllowedFailure(firstS1Elem)})
 			return false
 		}
 		if svc.d.AgentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
 			return true
 		}
 		if svc.d.AgentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, triggerMsgSystemOneReattributionRequires, map[string]any{
+			apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule, TriggerMsgSystemOneReattributionRequires, map[string]any{
 				"field":    "match",
-				"category": triggerCategorySystemOneAuthority,
-				"message":  triggerMsgSystemOneReattributionRequires,
+				"category": TriggerCategorySystemOneAuthority,
+				"message":  TriggerMsgSystemOneReattributionRequires,
 				"element":  firstS1Elem,
-				"dialect":  triggerDialectSystemOne,
+				"dialect":  TriggerDialectSystemOne,
 			})
 			return false
 		}
-		writeTriggerMatchElementErrors(w, []TriggerElementFailure{makeAgentSystemOneNotAllowedFailure(firstS1Elem)})
+		WriteTriggerMatchElementErrors(w, []TriggerElementFailure{makeAgentSystemOneNotAllowedFailure(firstS1Elem)})
 		return false
 	}
 	// Live Decide over the same principal/credential source as the frozen ceiling.
 	if !svc.d.TriggerAccessDecision(ctx, projectID, authzkernel.ActionCreate, nil) {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, triggerMsgSystemOneReattributionRequires, map[string]any{
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule, TriggerMsgSystemOneReattributionRequires, map[string]any{
 			"field":    "match",
-			"category": triggerCategorySystemOneAuthority,
-			"message":  triggerMsgSystemOneReattributionRequires,
+			"category": TriggerCategorySystemOneAuthority,
+			"message":  TriggerMsgSystemOneReattributionRequires,
 			"element":  firstS1Elem,
-			"dialect":  triggerDialectSystemOne,
+			"dialect":  TriggerDialectSystemOne,
 		})
 		return false
 	}
 	return true
 }
 
-// reattributeTriggerRevision performs trigger revision re-attribution together
+// ReattributeTriggerRevision performs trigger revision re-attribution together
 // with the §11.6 System One authority check (mixed-rule-arrays-design.md §11.6,
-// ptone/scion#9916). Every trigger re-attribution site (updateTrigger and
-// resumeTrigger) MUST go through this helper before WithTx (no I/O inside tx);
+// ptone/scion#9916). Every trigger re-attribution site (UpdateTrigger and
+// ResumeTrigger) MUST go through this helper before WithTx (no I/O inside tx);
 // enforced structurally by hack/check-trigger-reattribution.sh (hack/checktriggerreattribution).
-func (svc triggerService) reattributeTriggerRevision(
+func (svc Service) ReattributeTriggerRevision(
 	w http.ResponseWriter,
 	ctx context.Context,
 	projectID string,
@@ -667,10 +668,10 @@ func (svc triggerService) reattributeTriggerRevision(
 	ceiling store.EffectCeiling,
 ) (store.InitiatorAttribution, bool) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return store.InitiatorAttribution{}, false
 	}
-	if !svc.authorizeTriggerSystemOneReattribution(w, ctx, projectID, resultingRules) {
+	if !svc.AuthorizeTriggerSystemOneReattribution(w, ctx, projectID, resultingRules) {
 		return store.InitiatorAttribution{}, false
 	}
 	attr := svc.d.ReattributeInitiator(ctx, tr.InitiatorAttribution)
@@ -685,18 +686,18 @@ func makeSystemOneAuthorityFailure(elemNum int) TriggerElementFailure {
 	return TriggerElementFailure{
 		Entry: map[string]any{
 			"element":  elemNum,
-			"dialect":  triggerDialectSystemOne,
-			"category": triggerCategorySystemOneAuthority,
-			"message":  triggerMsgSystemOneReattributionRequires,
+			"dialect":  TriggerDialectSystemOne,
+			"category": TriggerCategorySystemOneAuthority,
+			"message":  TriggerMsgSystemOneReattributionRequires,
 			"line":     1,
 			"column":   1,
 		},
-		Summary: fmt.Sprintf("invalid match rule [element %d] (%s): %s", elemNum, triggerCategorySystemOneAuthority, triggerMsgSystemOneReattributionRequires),
+		Summary: fmt.Sprintf("invalid match rule [element %d] (%s): %s", elemNum, TriggerCategorySystemOneAuthority, TriggerMsgSystemOneReattributionRequires),
 		Kind:    ruleengine.KindFilter,
 	}
 }
 
-// authorizeNewOrChangedTriggerMatchElement is the authoring authorization hook
+// AuthorizeNewOrChangedTriggerMatchElement is the authoring authorization hook
 // for NEW or CHANGED match elements only (never called for unchanged stored
 // elements carried through a PATCH). Runs on create, PATCH (new/changed), and
 // resume (full re-admission).
@@ -705,8 +706,8 @@ func makeSystemOneAuthorityFailure(elemNum int) TriggerElementFailure {
 // T2's D1 per-project instance allowlist check and D2 user-only authoring check
 // plug in here so they automatically apply only to new or changed elements and
 // never re-check unchanged byte-identical elements on PATCH.
-func (svc triggerService) authorizeNewOrChangedTriggerMatchElement(ctx context.Context, projectID string, elemNum int, elem store.TriggerMatchRule, isAgent bool) *TriggerElementFailure {
-	if isAgent && elem.Dialect == triggerDialectSystemOne && (svc.d == nil || !svc.d.AgentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create")) {
+func (svc Service) AuthorizeNewOrChangedTriggerMatchElement(ctx context.Context, projectID string, elemNum int, elem store.TriggerMatchRule, isAgent bool) *TriggerElementFailure {
+	if isAgent && elem.Dialect == TriggerDialectSystemOne && (svc.d == nil || !svc.d.AgentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create")) {
 		if svc.d != nil && svc.d.AgentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") {
 			f := makeSystemOneAuthorityFailure(elemNum)
 			return &f
@@ -717,7 +718,7 @@ func (svc triggerService) authorizeNewOrChangedTriggerMatchElement(ctx context.C
 	return nil
 }
 
-// writeAndValidateTriggerMatch normalizes and compiles a trigger's match block
+// WriteAndValidateTriggerMatch normalizes and compiles a trigger's match block
 // at authoring time (create, PATCH, or resume; mixed-rule-arrays §2, §4, §11.3).
 // Scalar dialect/expr is accepted as sugar for a one-element list; mixing both
 // rules and scalar dialect/expr returns 400 invalid_rule (ambiguous_match).
@@ -725,9 +726,9 @@ func (svc triggerService) authorizeNewOrChangedTriggerMatchElement(ctx context.C
 // reported together in details.elements[].
 //
 // Authoring-admission invariant inventory (ptone/scion#9916):
-//   - POST /triggers (createTrigger) & default webhook trigger creation:
+//   - POST /triggers (CreateTrigger) & default webhook trigger creation:
 //     allowStoredAdmissionSkip=false -> full admission on every element.
-//   - PATCH /triggers/{id} (updateTrigger, with or without req.Match):
+//   - PATCH /triggers/{id} (UpdateTrigger, with or without req.Match):
 //     allowStoredAdmissionSkip=true -> unchanged elements matched against
 //     storedRules skip dialect admission and T2's D1/D2 hook while still running
 //     shape, size, control-character, and CEL compile checks. Users match by
@@ -735,14 +736,14 @@ func (svc triggerService) authorizeNewOrChangedTriggerMatchElement(ctx context.C
 //     once); agents must keep the ordered rule prefix from index 0 through the
 //     last stored system_one element byte-identical (D2 carve-out; CEL rows
 //     strictly after the last system_one remain agent-editable).
-//   - POST /triggers/{id}/resume (resumeTrigger):
+//   - POST /triggers/{id}/resume (ResumeTrigger):
 //     allowStoredAdmissionSkip=false -> full re-admission on all stored elements,
 //     returning 400 invalid_rule {element, category: dialect_not_allowed, ...}.
-//     Both updateTrigger (on changesFutureDispatch) and resumeTrigger also
-//     enforce §11.6 re-attribution authority via reattributeTriggerRevision.
+//     Both UpdateTrigger (on changesFutureDispatch) and ResumeTrigger also
+//     enforce §11.6 re-attribution authority via ReattributeTriggerRevision.
 //   - Fire-time evaluation (triggerrule.MatchAllWithTrace): unchanged; engine
 //     deny-by-default refuses any non-granted dialect with 0 provider calls.
-func (svc triggerService) writeAndValidateTriggerMatch(
+func (svc Service) WriteAndValidateTriggerMatch(
 	w http.ResponseWriter,
 	ctx context.Context,
 	projectID string,
@@ -750,7 +751,7 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 	opts TriggerMatchValidationOpts,
 ) ([]string, []store.TriggerMatchRule, bool) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return nil, nil, false
 	}
 	defaultTypes := opts.DefaultTypes
@@ -766,18 +767,18 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 	}
 	if len(types) == 0 {
 		if !defaultTypes {
-			ValidationError(w, "match.types must contain at least 1 entry", nil)
+			apierr.ValidationError(w, "match.types must contain at least 1 entry", nil)
 			return nil, nil, false
 		}
-		types = []string{defaultWebhookMatchType}
+		types = []string{DefaultWebhookMatchType}
 	}
 	if err := triggerrule.ValidateMatchTypes(types); err != nil {
-		ValidationError(w, err.Error(), nil)
+		apierr.ValidationError(w, err.Error(), nil)
 		return nil, nil, false
 	}
 
-	if spec != nil && spec.Rules != nil && hasAmbiguousScalarWithRules(spec.Dialect, spec.Expr) {
-		writeAmbiguousTriggerMatchError(w)
+	if spec != nil && spec.Rules != nil && HasAmbiguousScalarWithRules(spec.Dialect, spec.Expr) {
+		WriteAmbiguousTriggerMatchError(w)
 		return nil, nil, false
 	}
 
@@ -791,8 +792,8 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 		scalarDialect := strings.TrimSpace(spec.Dialect)
 		if spec.Expr == "" {
 			if explicitScalarDialect {
-				if err := validateTriggerDialectName(scalarDialect); err != nil {
-					writeTriggerMatchElementErrors(w, []TriggerElementFailure{{
+				if err := ValidateTriggerDialectName(scalarDialect); err != nil {
+					WriteTriggerMatchElementErrors(w, []TriggerElementFailure{{
 						Entry: map[string]any{
 							"element":  1,
 							"category": "dialect",
@@ -805,20 +806,20 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 					}})
 					return nil, nil, false
 				}
-				if authzFailure := svc.authorizeNewOrChangedTriggerMatchElement(ctx, projectID, 1, store.TriggerMatchRule{Dialect: scalarDialect}, isAgent); authzFailure != nil {
-					writeTriggerMatchElementErrors(w, []TriggerElementFailure{*authzFailure})
+				if authzFailure := svc.AuthorizeNewOrChangedTriggerMatchElement(ctx, projectID, 1, store.TriggerMatchRule{Dialect: scalarDialect}, isAgent); authzFailure != nil {
+					WriteTriggerMatchElementErrors(w, []TriggerElementFailure{*authzFailure})
 					return nil, nil, false
 				}
-				if err := svc.compileTriggerMatchRule(compileCtx, scalarDialect, ""); err != nil {
+				if err := svc.CompileTriggerMatchRule(compileCtx, scalarDialect, ""); err != nil {
 					var unsup *ruleengine.UnsupportedDialectError
 					if errors.As(err, &unsup) {
-						writeTriggerMatchElementErrors(w, []TriggerElementFailure{makeUnsupportedDialectFailure(1, unsup)})
+						WriteTriggerMatchElementErrors(w, []TriggerElementFailure{makeUnsupportedDialectFailure(1, unsup)})
 						return nil, nil, false
 					}
-					writeTriggerRuleError(w, "match", err)
+					WriteTriggerRuleError(w, "match", err)
 					return nil, nil, false
 				}
-				ValidationError(w, "match.dialect requires a non-empty match.expr", nil)
+				apierr.ValidationError(w, "match.dialect requires a non-empty match.expr", nil)
 				return nil, nil, false
 			}
 			rawRules = nil
@@ -849,23 +850,23 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 	if len(rawRules) == 0 {
 		if enforceAgentPrefix && opts.AllowStoredAdmissionSkip {
 			if removedFailures := validateAgentSystemOnePrefix(nil, opts.StoredRules, nil); len(removedFailures) > 0 {
-				writeTriggerMatchElementErrors(w, removedFailures)
+				WriteTriggerMatchElementErrors(w, removedFailures)
 				return nil, nil, false
 			}
 		}
 		// Verify the trigger rule engine is initialized and consumer "trigger" is admitted.
-		if err := svc.compileTriggerMatchRule(compileCtx, ruleengine.DialectCEL, ""); err != nil {
-			writeTriggerRuleError(w, "match", err)
+		if err := svc.CompileTriggerMatchRule(compileCtx, ruleengine.DialectCEL, ""); err != nil {
+			WriteTriggerRuleError(w, "match", err)
 			return nil, nil, false
 		}
 		return copiedTypes, nil, true
 	}
 
 	if len(rawRules) > triggerrule.MaxMatchRules {
-		writeError(
+		apierr.WriteError(
 			w,
 			http.StatusBadRequest,
-			ErrCodeInvalidRule,
+			apierr.ErrCodeInvalidRule,
 			fmt.Sprintf("match.rules exceeds maximum of %d elements (got %d)", triggerrule.MaxMatchRules, len(rawRules)),
 			map[string]any{
 				"field":        "match",
@@ -890,14 +891,14 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 	}
 	encoded, err := json.Marshal(normalized)
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return nil, nil, false
 	}
 	if len(encoded) > triggerrule.MaxMatchRulesJSONBytes {
-		writeError(
+		apierr.WriteError(
 			w,
 			http.StatusBadRequest,
-			ErrCodeInvalidRule,
+			apierr.ErrCodeInvalidRule,
 			fmt.Sprintf("encoded match.rules length %d exceeds maximum of %d bytes", len(encoded), triggerrule.MaxMatchRulesJSONBytes),
 			map[string]any{
 				"field":     "match",
@@ -921,7 +922,7 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 		elemNum := i + 1
 		d := elem.Dialect
 		isUnchanged := len(unchanged) > i && unchanged[i]
-		if err := validateTriggerDialectName(d); err != nil {
+		if err := ValidateTriggerDialectName(d); err != nil {
 			failures = append(failures, TriggerElementFailure{
 				Entry: map[string]any{
 					"element":  elemNum,
@@ -933,7 +934,7 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 			})
 			continue
 		}
-		if err := validateTriggerRuleExpr("match.expr", elem.Expr); err != nil {
+		if err := ValidateTriggerRuleExpr("match.expr", elem.Expr); err != nil {
 			failures = append(failures, TriggerElementFailure{
 				Entry: map[string]any{
 					"element":  elemNum,
@@ -952,7 +953,7 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 		// resume, where unchanged is nil), enforce T2 authoring hooks (D2 agent
 		// carve-out on system_one, and D1 allowlist via compileCtx below).
 		if !isUnchanged {
-			if authzFailure := svc.authorizeNewOrChangedTriggerMatchElement(ctx, projectID, elemNum, elem, isAgent); authzFailure != nil {
+			if authzFailure := svc.AuthorizeNewOrChangedTriggerMatchElement(ctx, projectID, elemNum, elem, isAgent); authzFailure != nil {
 				failures = append(failures, *authzFailure)
 				agentFailedElems[elemNum] = true
 				continue
@@ -965,9 +966,9 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 		// Unchanged stored elements on PATCH skip UnsupportedDialectError admission
 		// failures while still running empty/size checks below.
 		admissionSkipped := false
-		if err := svc.compileTriggerMatchRule(compileCtx, d, ""); err != nil {
+		if err := svc.CompileTriggerMatchRule(compileCtx, d, ""); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				writeErrorFromErr(w, err, "")
+				apierr.WriteErrorFromErr(w, err, "")
 				return nil, nil, false
 			}
 			var unsup *ruleengine.UnsupportedDialectError
@@ -979,7 +980,7 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 					continue
 				}
 			} else {
-				writeErrorFromErr(w, err, "")
+				apierr.WriteErrorFromErr(w, err, "")
 				return nil, nil, false
 			}
 		}
@@ -1022,9 +1023,9 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 			continue
 		}
 
-		if err := svc.compileTriggerMatchRule(compileCtx, d, elem.Expr); err != nil {
+		if err := svc.CompileTriggerMatchRule(compileCtx, d, elem.Expr); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				writeErrorFromErr(w, err, "")
+				apierr.WriteErrorFromErr(w, err, "")
 				return nil, nil, false
 			}
 			var ce *celengine.CompileError
@@ -1072,7 +1073,7 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 				failures = append(failures, makeUnsupportedDialectFailure(elemNum, unsup))
 				continue
 			}
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return nil, nil, false
 		}
 	}
@@ -1082,14 +1083,14 @@ func (svc triggerService) writeAndValidateTriggerMatch(
 	}
 
 	if len(failures) > 0 {
-		writeTriggerMatchElementErrors(w, failures)
+		WriteTriggerMatchElementErrors(w, failures)
 		return nil, nil, false
 	}
 
 	return copiedTypes, normalized, true
 }
 
-func formatTriggerCoalesceWindow(seconds int) string {
+func FormatTriggerCoalesceWindow(seconds int) string {
 	if seconds <= 0 {
 		return ""
 	}
@@ -1109,12 +1110,12 @@ func parseTriggerCoalesceWindow(raw string) (int, error) {
 	return int(d / time.Second), nil
 }
 
-// writeAndValidateTriggerSubject normalizes and compiles a trigger's subject
+// WriteAndValidateTriggerSubject normalizes and compiles a trigger's subject
 // block at authoring time (create, PATCH, or resume). When explicitDialect is
 // true, an empty expr is refused as a malformed request.
-func (svc triggerService) writeAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
+func (svc Service) WriteAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return "", "", "", 0, false
 	}
 	dialect := ruleengine.DialectCEL
@@ -1134,46 +1135,46 @@ func (svc triggerService) writeAndValidateTriggerSubject(w http.ResponseWriter, 
 	switch mode {
 	case store.TriggerSubjectModeNew, store.TriggerSubjectModeSkip, store.TriggerSubjectModeReuse:
 	default:
-		ValidationError(w, fmt.Sprintf("unsupported subject mode %q (supported: %s, %s, %s)",
+		apierr.ValidationError(w, fmt.Sprintf("unsupported subject mode %q (supported: %s, %s, %s)",
 			mode, store.TriggerSubjectModeNew, store.TriggerSubjectModeSkip, store.TriggerSubjectModeReuse), nil)
 		return "", "", "", 0, false
 	}
 	coalesceSeconds, err := parseTriggerCoalesceWindow(rawCoalesce)
 	if err != nil {
-		ValidationError(w, err.Error(), nil)
+		apierr.ValidationError(w, err.Error(), nil)
 		return "", "", "", 0, false
 	}
-	if err := validateTriggerDialectName(dialect); err != nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, "invalid subject dialect: "+err.Error(), map[string]any{
+	if err := ValidateTriggerDialectName(dialect); err != nil {
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule, "invalid subject dialect: "+err.Error(), map[string]any{
 			"field":    "subject",
 			"category": "dialect",
 			"message":  err.Error(),
 		})
 		return "", "", "", 0, false
 	}
-	if err := validateTriggerRuleExpr("subject.expr", expr); err != nil {
-		ValidationError(w, err.Error(), nil)
+	if err := ValidateTriggerRuleExpr("subject.expr", expr); err != nil {
+		apierr.ValidationError(w, err.Error(), nil)
 		return "", "", "", 0, false
 	}
-	if err := svc.compileTriggerSubjectRule(ctx, dialect, expr); err != nil {
-		writeTriggerRuleError(w, "subject", err)
+	if err := svc.CompileTriggerSubjectRule(ctx, dialect, expr); err != nil {
+		WriteTriggerRuleError(w, "subject", err)
 		return "", "", "", 0, false
 	}
 	if explicitDialect && expr == "" {
-		ValidationError(w, "subject.dialect requires a non-empty subject.expr", nil)
+		apierr.ValidationError(w, "subject.dialect requires a non-empty subject.expr", nil)
 		return "", "", "", 0, false
 	}
 	return dialect, expr, mode, coalesceSeconds, true
 }
 
-// writeTriggerRuleError maps authoring-time rule compilation and dialect-admission
+// WriteTriggerRuleError maps authoring-time rule compilation and dialect-admission
 // errors to HTTP 400 ErrCodeInvalidRule responses carrying structured CompileError
 // or UnsupportedDialectError details. Unexpected internal errors (such as an
 // uninitialized rule engine) fall through to writeErrorFromErr, which logs the
 // cause and returns a generic HTTP 500 without echoing internal error text.
-func writeTriggerRuleError(w http.ResponseWriter, slot string, err error) {
+func WriteTriggerRuleError(w http.ResponseWriter, slot string, err error) {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
@@ -1191,7 +1192,7 @@ func writeTriggerRuleError(w http.ResponseWriter, slot string, err error) {
 		if ce.Path != "" {
 			details["path"] = ce.Path
 		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, msg, details)
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule, msg, details)
 		return
 	}
 
@@ -1206,7 +1207,7 @@ func writeTriggerRuleError(w http.ResponseWriter, slot string, err error) {
 		if soCE.Path != "" {
 			details["path"] = soCE.Path
 		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, msg, details)
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule, msg, details)
 		return
 	}
 
@@ -1226,9 +1227,9 @@ func writeTriggerRuleError(w http.ResponseWriter, slot string, err error) {
 		if unsup.Reason != "" {
 			msg += ": " + unsup.Reason
 		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, msg, details)
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule, msg, details)
 		return
 	}
 
-	writeErrorFromErr(w, err, "")
+	apierr.WriteErrorFromErr(w, err, "")
 }

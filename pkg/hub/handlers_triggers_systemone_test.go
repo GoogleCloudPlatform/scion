@@ -696,7 +696,7 @@ func TestTriggerAuthoring_9916AndT2D1D2Composition(t *testing.T) {
 
 	// 1c. Agent re-attribution of a System One trigger is refused at authoring (agent_not_allowed).
 	recReattrAgent := httptest.NewRecorder()
-	assert.False(t, f.srv.triggerSvc().authorizeTriggerSystemOneReattribution(recReattrAgent, agentCtx, f.projectID, stored))
+	assert.False(t, f.srv.triggerSvc().AuthorizeTriggerSystemOneReattribution(recReattrAgent, agentCtx, f.projectID, stored))
 	require.Equal(t, http.StatusBadRequest, recReattrAgent.Code)
 	ebReattrAgent := decodeTriggerRuleError(t, recReattrAgent)
 	assert.Equal(t, triggerReasonAgentNotAllowed, ebReattrAgent.Details["reason"])

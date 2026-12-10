@@ -63,6 +63,7 @@ area        projecttransfer
 area        scheduler
 area        scimserver
 area        trigger                 # imports apierr, hubfire, trigger/source
+area        triggerhandlers internal/authz trigger
 area        webchat
 area        workspacemigrate
 

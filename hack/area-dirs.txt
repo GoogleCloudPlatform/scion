@@ -31,6 +31,8 @@ area        oidckeys
 area        scheduler
 # SCIM 2.0 provisioning server endpoints (Discovery, Users, Groups).
 area        scimserver
+# Trigger authoring, read, render, simulate, presets, GitHub settings, rules, responses, and pause cascades, moved out of package hub.
+area        triggerhandlers
 # Web chat store and channel bus, moved out of package hub.
 area        webchat
 # Test doubles and helpers for authz.Decider consumers; not importable by

@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -56,6 +57,12 @@ var (
 	_ TriggerEventPublisher = (*ChannelEventPublisher)(nil)
 	_ TriggerEventPublisher = (*PostgresEventPublisher)(nil)
 	_ TriggerEventPublisher = noopEventPublisher{}
+
+	// Re-export sentinel errors from pkg/hub/triggerhandlers so staying hub
+	// callers (e.g. handlers_webhook_endpoints.go) do not import
+	// pkg/hub/triggerhandlers directly.
+	errTriggerProjectLimitExceeded = triggerhandlers.ErrTriggerProjectLimitExceeded
+	errTriggerSourceLimitExceeded  = triggerhandlers.ErrTriggerSourceLimitExceeded
 )
 
 func (d triggerDeps) Store() store.Store {
@@ -872,10 +879,10 @@ func (d triggerDeps) CheckTriggerExecCapsInTx(ctx context.Context, tx store.Stor
 	}
 	err := checkTriggerExecCapsInTx(ctx, tx, projectID, newActions, excludeTriggerID)
 	if errors.Is(err, errTriggerExecProjectCapExceeded) {
-		return errTriggerExecProjectCap
+		return triggerhandlers.ErrTriggerExecProjectCap
 	}
 	if errors.Is(err, errTriggerExecTargetCapExceeded) {
-		return errTriggerExecTargetCap
+		return triggerhandlers.ErrTriggerExecTargetCap
 	}
 	return err
 }
@@ -904,39 +911,39 @@ func (s *Server) triggerSvc() triggerService {
 // --- Thin *Server forwarders to triggerService ---
 
 func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request) {
-	s.triggerSvc().handleListTriggerPresets(w, r)
+	s.triggerSvc().HandleListTriggerPresets(w, r)
 }
 
 func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Request) {
-	s.triggerSvc().handleCompileTriggerPreset(w, r)
+	s.triggerSvc().HandleCompileTriggerPreset(w, r)
 }
 
 func (s *Server) handleTriggerEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
-	s.triggerSvc().handleTriggerEvents(w, r, projectID, eventPath)
+	s.triggerSvc().HandleTriggerEvents(w, r, projectID, eventPath)
 }
 
 func (s *Server) handleTriggerFires(w http.ResponseWriter, r *http.Request, projectID, firePath string) {
-	s.triggerSvc().handleTriggerFires(w, r, projectID, firePath)
+	s.triggerSvc().HandleTriggerFires(w, r, projectID, firePath)
 }
 
 func (s *Server) pauseTriggersAuthoredByAgent(ctx context.Context, agent *store.Agent) {
-	s.triggerSvc().pauseTriggersAuthoredByAgent(ctx, agent)
+	s.triggerSvc().PauseTriggersAuthoredByAgent(ctx, agent)
 }
 
 func (s *Server) pauseTriggersAuthoredByUser(ctx context.Context, userID string) {
-	s.triggerSvc().pauseTriggersAuthoredByUser(ctx, userID)
+	s.triggerSvc().PauseTriggersAuthoredByUser(ctx, userID)
 }
 
 func (s *Server) pauseTriggersTargetingAgent(ctx context.Context, agent *store.Agent) {
-	s.triggerSvc().pauseTriggersTargetingAgent(ctx, agent)
+	s.triggerSvc().PauseTriggersTargetingAgent(ctx, agent)
 }
 
 func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
-	return s.triggerSvc().pauseTriggerWithReason(ctx, ts, tr, reason)
+	return s.triggerSvc().PauseTriggerWithReason(ctx, ts, tr, reason)
 }
 
 func (s *Server) compileTriggerMatchRule(ctx context.Context, dialect, expr string) error {
-	return s.triggerSvc().compileTriggerMatchRule(ctx, dialect, expr)
+	return s.triggerSvc().CompileTriggerMatchRule(ctx, dialect, expr)
 }
 
 func (s *Server) writeAndValidateTriggerMatch(
@@ -946,11 +953,11 @@ func (s *Server) writeAndValidateTriggerMatch(
 	spec *TriggerMatchSpec,
 	opts TriggerMatchValidationOpts,
 ) ([]string, []store.TriggerMatchRule, bool) {
-	return s.triggerSvc().writeAndValidateTriggerMatch(w, ctx, projectID, spec, opts)
+	return s.triggerSvc().WriteAndValidateTriggerMatch(w, ctx, projectID, spec, opts)
 }
 
 func (s *Server) writeAndValidateTriggerSubject(w http.ResponseWriter, ctx context.Context, spec *TriggerSubjectSpec, explicitDialect bool) (string, string, string, int, bool) {
-	return s.triggerSvc().writeAndValidateTriggerSubject(w, ctx, spec, explicitDialect)
+	return s.triggerSvc().WriteAndValidateTriggerSubject(w, ctx, spec, explicitDialect)
 }
 
 // --- P2b forwarders ---
@@ -971,13 +978,13 @@ func (s *Server) SetTriggerSimulateRateWindow(d time.Duration) {
 }
 
 func (s *Server) handleProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, projectID string) {
-	s.triggerSvc().handleProjectGitHubTriggerSettings(w, r, projectID)
+	s.triggerSvc().HandleProjectGitHubTriggerSettings(w, r, projectID)
 }
 
 // --- P2d forwarders ---
 
 func (s *Server) handleTriggers(w http.ResponseWriter, r *http.Request, projectID, triggerPath string) {
-	s.triggerSvc().handleTriggers(w, r, projectID, triggerPath)
+	s.triggerSvc().HandleTriggers(w, r, projectID, triggerPath)
 }
 
 func (s *Server) createTriggerCore(
@@ -988,7 +995,7 @@ func (s *Server) createTriggerCore(
 	rawBody []byte,
 	hooks *TriggerTxHooks,
 ) (*store.Trigger, bool) {
-	return s.triggerSvc().createTriggerCore(w, r, projectID, req, rawBody, hooks)
+	return s.triggerSvc().CreateTriggerCore(w, r, projectID, req, rawBody, hooks)
 }
 
 func (s *Server) updateTriggerCore(
@@ -1000,7 +1007,7 @@ func (s *Server) updateTriggerCore(
 	expectedRevision int64,
 	hooks *TriggerTxHooks,
 ) (*store.Trigger, bool) {
-	return s.triggerSvc().updateTriggerCore(w, r, projectID, tr, req, expectedRevision, hooks)
+	return s.triggerSvc().UpdateTriggerCore(w, r, projectID, tr, req, expectedRevision, hooks)
 }
 
 func (s *Server) pauseTriggerCore(
@@ -1011,7 +1018,7 @@ func (s *Server) pauseTriggerCore(
 	expectedRevision int64,
 	hooks *TriggerTxHooks,
 ) (*store.Trigger, bool) {
-	return s.triggerSvc().pauseTriggerCore(w, r, projectID, tr, expectedRevision, hooks)
+	return s.triggerSvc().PauseTriggerCore(w, r, projectID, tr, expectedRevision, hooks)
 }
 
 func (s *Server) resumeTriggerCore(
@@ -1022,7 +1029,7 @@ func (s *Server) resumeTriggerCore(
 	expectedRevision int64,
 	hooks *TriggerTxHooks,
 ) (*store.Trigger, bool) {
-	return s.triggerSvc().resumeTriggerCore(w, r, projectID, tr, expectedRevision, hooks)
+	return s.triggerSvc().ResumeTriggerCore(w, r, projectID, tr, expectedRevision, hooks)
 }
 
 func (s *Server) deleteTriggerCore(
@@ -1033,5 +1040,5 @@ func (s *Server) deleteTriggerCore(
 	expectedRevision int64,
 	hooks *TriggerTxHooks,
 ) bool {
-	return s.triggerSvc().deleteTriggerCore(w, r, projectID, tr, expectedRevision, hooks)
+	return s.triggerSvc().DeleteTriggerCore(w, r, projectID, tr, expectedRevision, hooks)
 }

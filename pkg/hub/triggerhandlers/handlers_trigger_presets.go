@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"encoding/json"
@@ -22,6 +22,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -38,7 +41,7 @@ type compileTriggerPresetRequest struct {
 	ProjectID string         `json:"project_id,omitempty"`
 }
 
-// handleListTriggerPresets handles GET /api/v1/trigger-presets?source=<kind> (§9.2).
+// HandleListTriggerPresets handles GET /api/v1/trigger-presets?source=<kind> (§9.2).
 //
 // Both trigger-presets routes are classified RouteAuthenticated behind
 // requireAnyTriggerPresets (404 while no registered preset provider's
@@ -47,19 +50,19 @@ type compileTriggerPresetRequest struct {
 // any authenticated user or agent identity may call them. When compile receives
 // an optional project_id, it authorizes ActionRead on that project before any
 // provider hook or project lookup.
-func (svc triggerService) handleListTriggerPresets(w http.ResponseWriter, r *http.Request) {
+func (svc Service) HandleListTriggerPresets(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		MethodNotAllowed(w, http.MethodGet)
+		apierr.MethodNotAllowed(w, http.MethodGet)
 		return
 	}
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 
 	sourceKind := strings.TrimSpace(r.URL.Query().Get("source"))
 	if sourceKind != "" && !isValidTriggerPresetSourceIdent(sourceKind) {
-		ValidationError(w, "invalid source query parameter", nil)
+		apierr.ValidationError(w, "invalid source query parameter", nil)
 		return
 	}
 
@@ -81,22 +84,22 @@ func (svc triggerService) handleListTriggerPresets(w http.ResponseWriter, r *htt
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, presets)
+	apierr.WriteJSON(w, http.StatusOK, presets)
 }
 
-// handleCompileTriggerPreset handles POST /api/v1/trigger-presets/compile (§9.2).
-func (svc triggerService) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Request) {
+// HandleCompileTriggerPreset handles POST /api/v1/trigger-presets/compile (§9.2).
+func (svc Service) HandleCompileTriggerPreset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		MethodNotAllowed(w, http.MethodPost)
+		apierr.MethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 
 	if r.Body == nil {
-		ValidationError(w, "request body is required", nil)
+		apierr.ValidationError(w, "request body is required", nil)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTriggerPresetCompileBodyBytes)
@@ -107,26 +110,26 @@ func (svc triggerService) handleCompileTriggerPreset(w http.ResponseWriter, r *h
 	if err := dec.Decode(&req); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, ErrCodeInvalidRequest, "request body exceeds 64 KiB limit", nil)
+			apierr.WriteError(w, http.StatusRequestEntityTooLarge, apierr.ErrCodeInvalidRequest, "request body exceeds 64 KiB limit", nil)
 			return
 		}
-		ValidationError(w, "invalid JSON request body", nil)
+		apierr.ValidationError(w, "invalid JSON request body", nil)
 		return
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, ErrCodeInvalidRequest, "request body exceeds 64 KiB limit", nil)
+			apierr.WriteError(w, http.StatusRequestEntityTooLarge, apierr.ErrCodeInvalidRequest, "request body exceeds 64 KiB limit", nil)
 			return
 		}
-		ValidationError(w, "invalid JSON request body", nil)
+		apierr.ValidationError(w, "invalid JSON request body", nil)
 		return
 	}
 
 	presetID := strings.TrimSpace(req.Preset)
 	if presetID == "" {
-		ValidationError(w, "preset validation failed", map[string]any{
+		apierr.ValidationError(w, "preset validation failed", map[string]any{
 			"fields": []TriggerPresetFieldErrorView{{
 				Field:   "preset",
 				Code:    "required",
@@ -143,7 +146,7 @@ func (svc triggerService) handleCompileTriggerPreset(w http.ResponseWriter, r *h
 		// Cross-project agent identities are refused before GetProject so they
 		// cannot probe project existence across projects.
 		if agentIdent := svc.agentIdentityFromContext(ctx); agentIdent != nil && agentIdent.ProjectID() != projectID {
-			Forbidden(w)
+			apierr.Forbidden(w)
 			return
 		}
 		if svc.d.RefuseVisitor(w, svc.identityFromContext(ctx)) {
@@ -155,33 +158,33 @@ func (svc triggerService) handleCompileTriggerPreset(w http.ResponseWriter, r *h
 		}
 		st := svc.d.Store()
 		if st == nil {
-			InternalError(w)
+			apierr.InternalError(w)
 			return
 		}
 		project, err := st.GetProject(ctx, projectID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-				NotFound(w, "Project")
+				apierr.NotFound(w, "Project")
 				return
 			}
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return
 		}
 		// An unreadable project answers exactly like a nonexistent one (404,
 		// same body) so project existence cannot be probed.
 		identity := svc.identityFromContext(ctx)
 		if identity == nil {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return
 		}
 		authzSvc := svc.d.Authz()
 		if authzSvc == nil {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return
 		}
 		// SECURITY-GATE: CheckAccess — verify read access to the project
-		if decision := authzSvc.CheckAccess(ctx, identity, projectResource(project), ActionRead); !decision.Allowed {
-			NotFound(w, "Project")
+		if decision := authzSvc.CheckAccess(ctx, identity, authz.ProjectResource(project), authzkernel.ActionRead); !decision.Allowed {
+			apierr.NotFound(w, "Project")
 			return
 		}
 	}
@@ -211,7 +214,7 @@ func (svc triggerService) handleCompileTriggerPreset(w http.ResponseWriter, r *h
 				// Never log field values.
 				slog.WarnContext(ctx, "trigger preset field resolution failed",
 					"source_kind", kind, "preset", presetID, "project_id", projectID, "error", resolveErr)
-				writeErrorFromErr(w, resolveErr, "")
+				apierr.WriteErrorFromErr(w, resolveErr, "")
 				return
 			}
 			if !found {
@@ -222,13 +225,13 @@ func (svc triggerService) handleCompileTriggerPreset(w http.ResponseWriter, r *h
 		cErr = unknownPresetErr()
 	}
 	if cErr != nil {
-		ValidationError(w, cErr.Message, map[string]any{
+		apierr.ValidationError(w, cErr.Message, map[string]any{
 			"fields": cErr.Fields,
 		})
 		return
 	}
 
-	writeJSON(w, http.StatusOK, compiled)
+	apierr.WriteJSON(w, http.StatusOK, compiled)
 }
 
 func isValidTriggerPresetSourceIdent(s string) bool {
