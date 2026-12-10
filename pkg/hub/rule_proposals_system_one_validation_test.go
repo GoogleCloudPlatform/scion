@@ -316,16 +316,17 @@ func TestRuleProposals_SystemOneSubmissionValidation(t *testing.T) {
 	t.Run("update_proposal_enforces_declared_field_and_friendly_prose_error", func(t *testing.T) {
 		f := setupRuleProposalTestFixture(t)
 		enableRuleProposalsExperimentByName(t, f.srv, true)
-		epID := oracleCreateWebhookEndpoint(t, f, f.ownerAuth, "s1-patch-ep")
+		epID := oracleCreateWebhookEndpoint(t, f, f.agentAAuth, "s1-patch-ep")
 
-		// Create an existing trigger as owner so agentA's PATCH goes through the update-proposal path.
-		createRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+		// Create an existing self-targeted trigger held by agentA (direct 201)
+		// so agentA's PATCH adding a system_one rule goes through the update-proposal path.
+		createRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
 			"/api/v1/projects/"+f.projectID+"/triggers",
 			CreateTriggerRequest{
 				Name:   "patch-target-trigger",
 				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: epID},
 				Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
-				Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentB.ID, Message: "hi"},
+				Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentA.ID, Message: "hi self"},
 			})
 		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
 		var created struct {
@@ -363,7 +364,13 @@ func TestRuleProposals_SystemOneSubmissionValidation(t *testing.T) {
 			})
 		require.Equal(t, http.StatusBadRequest, proseRec.Code, proseRec.Body.String())
 		assert.NotContains(t, proseRec.Body.String(), "patch-prose-sentinel")
-		assert.Contains(t, proseRec.Body.String(), `system_one rule must be a JSON envelope: {"inputs":[...],"spec":{...}}`)
+		assert.NotContains(t, proseRec.Body.String(), "invalid character")
+		var proseEnv invalidRuleErrorEnvelope
+		require.NoError(t, json.Unmarshal(proseRec.Body.Bytes(), &proseEnv))
+		assert.Equal(t, ErrCodeInvalidRule, proseEnv.Error.Code)
+		require.Len(t, proseEnv.Error.Details.Elements, 1)
+		assert.Equal(t, "syntax", proseEnv.Error.Details.Elements[0].Category)
+		assert.Equal(t, `system_one rule must be a JSON envelope: {"inputs":[...],"spec":{...}}`, proseEnv.Error.Details.Elements[0].Message)
 		assertNoProposalOrDecisionCard(t, f, f.agentA.ID)
 	})
 

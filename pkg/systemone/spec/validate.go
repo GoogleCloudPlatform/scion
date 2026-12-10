@@ -992,14 +992,21 @@ func decodeStrict(raw []byte, dst any) error {
 	return nil
 }
 
+const nonJSONEnvelopeMessage = `system_one rule must be a JSON envelope: {"inputs":[...],"spec":{...}}`
+
 func wrapJSONError(err error, defaultPath string) error {
 	if ce, ok := AsCompileError(err); ok {
 		return ce
 	}
+	msg := err.Error()
+	var synErr *json.SyntaxError
+	if errors.As(err, &synErr) {
+		msg = nonJSONEnvelopeMessage
+	}
 	return &CompileError{
 		Path:     defaultPath,
 		Category: CategorySyntax,
-		Message:  err.Error(),
+		Message:  msg,
 	}
 }
 
@@ -1066,14 +1073,13 @@ func checkNoDuplicateJSONKeys(raw []byte) error {
 		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		msg := "unexpected trailing JSON content"
 		if err != nil {
-			msg = err.Error()
+			return wrapJSONError(err, "")
 		}
 		return &CompileError{
 			Path:     "",
 			Category: CategorySyntax,
-			Message:  msg,
+			Message:  "unexpected trailing JSON content",
 		}
 	}
 	return nil
@@ -1082,11 +1088,7 @@ func checkNoDuplicateJSONKeys(raw []byte) error {
 func walkTokensNoDup(dec *json.Decoder, depth int, steps []jsonPathStep) error {
 	tok, err := dec.Token()
 	if err != nil {
-		return &CompileError{
-			Path:     formatJSONPath(steps),
-			Category: CategorySyntax,
-			Message:  err.Error(),
-		}
+		return wrapJSONError(err, formatJSONPath(steps))
 	}
 	delim, ok := tok.(json.Delim)
 	if !ok {
@@ -1106,11 +1108,7 @@ func walkTokensNoDup(dec *json.Decoder, depth int, steps []jsonPathStep) error {
 		for dec.More() {
 			kTok, err := dec.Token()
 			if err != nil {
-				return &CompileError{
-					Path:     formatJSONPath(steps),
-					Category: CategorySyntax,
-					Message:  err.Error(),
-				}
+				return wrapJSONError(err, formatJSONPath(steps))
 			}
 			key, ok := kTok.(string)
 			if !ok {
@@ -1134,11 +1132,7 @@ func walkTokensNoDup(dec *json.Decoder, depth int, steps []jsonPathStep) error {
 			}
 		}
 		if _, err := dec.Token(); err != nil { // closing '}'
-			return &CompileError{
-				Path:     formatJSONPath(steps),
-				Category: CategorySyntax,
-				Message:  err.Error(),
-			}
+			return wrapJSONError(err, formatJSONPath(steps))
 		}
 	case '[':
 		idx := 0
@@ -1150,11 +1144,7 @@ func walkTokensNoDup(dec *json.Decoder, depth int, steps []jsonPathStep) error {
 			idx++
 		}
 		if _, err := dec.Token(); err != nil { // closing ']'
-			return &CompileError{
-				Path:     formatJSONPath(steps),
-				Category: CategorySyntax,
-				Message:  err.Error(),
-			}
+			return wrapJSONError(err, formatJSONPath(steps))
 		}
 	}
 	return nil

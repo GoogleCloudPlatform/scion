@@ -729,8 +729,13 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 				return false
 			}
 		case systemone.DialectName:
-			// Syntax/spec-shape validation only: no D1 allowlist, no D2 check, no provider I/O.
-			if _, err := systemonespec.ParseEnvelope([]byte(elem.Expr)); err != nil {
+			// Syntax, spec-shape, and static declared-field validation only:
+			// no DialectFor/instance lookup, no authority, no D1 allowlist, no D2 check, no provider I/O.
+			env, err := systemonespec.ParseEnvelope([]byte(elem.Expr))
+			if err == nil {
+				err = systemonespec.ValidateInputs(env.Inputs, trigger.SystemOneContentEnv())
+			}
+			if err != nil {
 				var soCE *systemonespec.CompileError
 				if errors.As(err, &soCE) {
 					entry := map[string]any{
