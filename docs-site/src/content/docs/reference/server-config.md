@@ -892,7 +892,7 @@ server:
 | `nfs.*` | object | | The NFS block, with the same fields and defaults as [`server.workspace_storage.nfs`](#workspace-storage-serverworkspace_storage): `mount_root`, `mount_options`, `auto_mount`, `uid`, `gid`, `storage_class`, `subpath_root` and `shares` (`id`, `server`, `export`, `pv_name`). Used when `backend` is `"nfs"`. |
 | `cloudrun_volume.*` | object | | `volume_name` and `subpath_root`, as in [`server.workspace_storage.cloudrun_volume`](#workspace-storage-serverworkspace_storage). Used when `backend` is `"cloudrun-volume"`. |
 | `gke_shared_volume.*` | object | | `volume_name`, `pv_claim_name` and `subpath_root`, as in [`server.workspace_storage.gke_shared_volume`](#workspace-storage-serverworkspace_storage). Used when `backend` is `"gke-shared-volume"`. |
-| `homes_options.*` | object | | The operational knobs of agent homes, with the meaning and defaults they had under `server.home_storage`: `leaf` (`pod`), `stop_grace_seconds` (`30`), `termination_wait_seconds` (`15`), `skeleton_max_bytes` (`268435456`) and `allow_incomplete_phases` (`false`). See [Agent home storage](#agent-home-storage-serverhome_storage). |
+| `homes_options.*` | object | | The operational knobs of agent homes, with the meaning and defaults they had under `server.home_storage`: `leaf` (`pod`), `stop_grace_seconds` (`30`), `termination_wait_seconds` (`15`), and `skeleton_max_bytes` (`268435456`). See [Agent home storage](#agent-home-storage-serverhome_storage). |
 
 The operational content of the deprecated sections still applies to the same fields under `server.project_storage`: [startup validation](#startup-validation) of the backend blocks, [subpath_root](#subpath_root), [NFS mounts on the Runtime Broker](#nfs-mounts-on-the-runtime-broker), [NFS workspaces on Kubernetes](#nfs-workspaces-on-kubernetes), [cleanup on project delete](#cleanup-on-project-delete), the [503 safety gate](#ephemeral-storage--503-safety-gate), [agent groups on NFS shared directories](#agent-groups-on-nfs-shared-directories) and the `cloudrun` runtime's need for the `nfs` backend. For deployment patterns covering canonical-writer NFS exports (`all_squash` + setgid), per-host service UID/GID alignment, scoped git trust, and the `.scion-export-owner` health check, see [Shared Project Storage](/scion/hosted/ha/shared-project-storage/).
 
@@ -1226,7 +1226,7 @@ server:
 
 Selects where the home directory of Kubernetes agents lives. With the default `local` value the home is inside the pod and is filled from the broker's copy at every start. With `nfs`, each agent's home is a directory on the NFS share of `server.project_storage` (which must have `backend: nfs`), kept across stops, restarts and pod replacements.
 
-The `nfs` value is in development. It takes effect only when the hub's `hub.k8s_nfs_home` [experiment](/scion/reference/experiments/) is on and `allow_incomplete_phases` is set. The export's group must be the pod group (gid 1000). See [Persistent Agent Home](/scion/hosted/ha/kubernetes/#persistent-agent-home-nfs) for how the home is created and used.
+The `nfs` value takes effect when the hub's `hub.k8s_nfs_home` [experiment](/scion/reference/experiments/) is on (on by default). The export's group must be the pod group (gid 1000). See [Persistent Agent Home](/scion/hosted/ha/kubernetes/#persistent-agent-home-nfs) for how the home is created and used.
 
 | `server.project_storage` field | Former `server.home_storage` field | Type | Default | Description |
 |-------|------|------|---------|-------------|
@@ -1235,7 +1235,7 @@ The `nfs` value is in development. It takes effect only when the hub's `hub.k8s_
 | `homes_options.stop_grace_seconds` | `stop_grace_seconds` | int | `30` | Termination grace period of pods with an NFS home. |
 | `homes_options.termination_wait_seconds` | `termination_wait_seconds` | int | `15` | How long a start waits, beyond the grace period, for the agent's previous pod to stop. Keep `stop_grace_seconds` plus this below 90 (the hub's start window; the broker request timeout is 180); the server warns at startup and `scion config validate` warns when it is not. |
 | `homes_options.skeleton_max_bytes` | `skeleton_max_bytes` | int | `268435456` | Largest image home skeleton copied into a new home. |
-| `homes_options.allow_incomplete_phases` | `allow_incomplete_phases` | bool | `false` | Development only. Allows `nfs` homes while the feature is incomplete. |
+| `homes_options.allow_incomplete_phases` | `allow_incomplete_phases` | bool | `false` | Deprecated no-op retained so existing settings files continue to parse without error. |
 
 ```yaml
 server:
@@ -1251,7 +1251,6 @@ server:
           pv_name: scion-projects-pvc
     homes_options:
       leaf: pod
-      allow_incomplete_phases: true
 ```
 
 - **One choice for the deployment**: homes are placed by `server.project_storage.homes` alone. The former per-runtime, per-profile and per-instance `home_storage_backend` and `home_storage_leaf` keys are [removed](#removed-storage-overrides).

@@ -27,7 +27,9 @@ non-interactive authentication. Every token has a **boundary** and a list of **s
 
 A token never grants more than your account holds: each request is checked against your
 current access (see [Live access and reduced permissions](#live-access-and-reduced-permissions)).
-You can create and manage both kinds in the web UI and with the CLI.
+User access tokens are valid only for active human user accounts, matching web session validation
+(non-human accounts are rejected with `401`). You can create and manage both kinds in the web UI
+and with the CLI.
 
 **Note on legacy keys:** the legacy `sk_live_*` API keys have been completely removed. All users
 must migrate to `scion_pat_*` tokens.
@@ -300,6 +302,9 @@ the token or create a new one:
   request that needs it is refused.
 - **Account suspended**: every request is refused with `403` (`user_suspended`). When the account
   is reactivated, the token works again within the same limits.
+- **Non-human account**: user access tokens are valid only for human user accounts, matching web
+  session validation. Tokens belonging to non-human accounts (such as test identities or federated
+  accounts) are refused with `401`.
 - **Token revoked or expired**: every request is refused with `401`.
 
 The same rules apply to project tokens: a project token works only while you can access its
