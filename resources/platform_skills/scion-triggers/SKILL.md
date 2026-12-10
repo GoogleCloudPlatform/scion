@@ -205,6 +205,14 @@ Check status: scion rule proposals show <id>
 <!-- /rule-proposals -->
 <!-- scion:end-experiment -->
 
+<!-- scion:experiment hub.triggers_target_agent_read -->
+<!-- target-agent-read -->
+## Reading triggers that message you
+
+When `hub.triggers_target_agent_read` is enabled, after a human approves a rule proposal (or creates a trigger in your project whose `message` action targets you by agent ID), you can inspect it read-only with `scion trigger get <id>` and `scion trigger history <id>`. You still cannot edit, pause, resume, or delete it, and `scion trigger list` still shows only triggers you hold.
+<!-- /target-agent-read -->
+<!-- scion:end-experiment -->
+
 <!-- scion:experiment hub.system_one -->
 <!-- system-one-match-rules -->
 ## System One match rules (`system_one:`)

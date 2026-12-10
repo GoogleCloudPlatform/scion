@@ -74,16 +74,17 @@ func TestDispatchExperimentNames_CoverPlatformSkillGates(t *testing.T) {
 		}
 	}
 	for id, owner := range map[string]string{
-		experiments.Decisions:       "the scion-messaging Choices content",
-		experiments.Artifacts:       "the scion-artifacts skill",
-		experiments.MessagePolicies: "the scion-messaging message policy guidance",
-		experiments.AgentSecrets:    "the scion-messaging and scion-cli-operations agent secrets guidance",
-		experiments.Triggers:        "the scion-triggers skill",
-		experiments.GitHubTriggers:  "the scion-triggers GitHub App triggers section",
-		experiments.JiraIntegration: "the jira platform skill",
-		experiments.RuleProposals:   "the scion-triggers Rule proposals section",
-		experiments.SystemOne:       "the scion-triggers System One match rules section",
-		experiments.ChatTriggers:    "the scion-triggers Chat triggers section",
+		experiments.Decisions:               "the scion-messaging Choices content",
+		experiments.Artifacts:               "the scion-artifacts skill",
+		experiments.MessagePolicies:         "the scion-messaging message policy guidance",
+		experiments.AgentSecrets:            "the scion-messaging and scion-cli-operations agent secrets guidance",
+		experiments.Triggers:                "the scion-triggers skill",
+		experiments.GitHubTriggers:          "the scion-triggers GitHub App triggers section",
+		experiments.JiraIntegration:         "the jira platform skill",
+		experiments.RuleProposals:           "the scion-triggers Rule proposals section",
+		experiments.SystemOne:               "the scion-triggers System One match rules section",
+		experiments.ChatTriggers:            "the scion-triggers Chat triggers section",
+		experiments.TriggersTargetAgentRead: "the scion-triggers Reading triggers that message you section",
 	} {
 		if _, ok := refs[id]; !ok {
 			t.Errorf("no platform skill gates on %s; %s is expected to", id, owner)
@@ -108,6 +109,7 @@ func TestSkillGateExperiments_Dispatched(t *testing.T) {
 		experiments.RuleProposals,
 		experiments.SystemOne,
 		experiments.ChatTriggers,
+		experiments.TriggersTargetAgentRead,
 	} {
 		exp, ok := experiments.Default().Lookup(id)
 		if !ok {
