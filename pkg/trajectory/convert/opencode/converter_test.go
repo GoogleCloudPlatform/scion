@@ -19,6 +19,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -866,6 +867,162 @@ func TestSnapshotMethodValidationAndVersionGating(t *testing.T) {
 	}
 }
 
+func TestForkPrunedOriginMultiHop(t *testing.T) {
+	t.Run("exact_id_notice_preferred", func(t *testing.T) {
+		// Multi-hop fork (A -> B -> C) where B (ses_fork1) was pruned:
+		// ses_fork2 contains copied assistant turns at seq=2 and seq=5,
+		// ses_fork1's copied fork notice at seq=3, ses_fork2's own fork notice
+		// at seq=6 (exact ID msg_fork_notice_ses_fork2), and a new turn at seq=7.
+		dbBytes := createFixtureDB(t, func(tb testing.TB, db *sql.DB) {
+			mustExec(tb, db, `INSERT INTO session_v2 VALUES (
+				'ses_fork2','proj_1',NULL,'ses_fork1','{"type":"through","messageID":"msg_fork1_new_5"}','f2','/workspace','Fork 2','2.5.0',
+				0.003,340,85,0,25,10,'build','{"id":"claude-sonnet-4-6","providerID":"anthropic"}',
+				1796864060000,1796864080000,'succeeded'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_fork2_copy_2','ses_fork2','assistant',2,1796864002000,1796864003000,
+				'{"time":{"created":1796864002000,"completed":1796864003000},"model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"finish":"stop","cost":0.001,"tokens":{"input":100,"output":30,"reasoning":0,"cache":{"read":10,"write":5}}}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_fork2_copy_3','ses_fork2','synthetic',3,1796864030100,1796864030100,
+				'{"time":{"created":1796864030100},"text":"<fork-notice>Forked from ses_origin</fork-notice>","description":"Fork notice"}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_fork2_copy_5','ses_fork2','assistant',5,1796864032000,1796864033000,
+				'{"time":{"created":1796864032000,"completed":1796864033000},"model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"finish":"stop","cost":0.0012,"tokens":{"input":150,"output":30,"reasoning":0,"cache":{"read":10,"write":5}}}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_fork_notice_ses_fork2','ses_fork2','synthetic',6,1796864060100,1796864060100,
+				'{"time":{"created":1796864060100},"text":"<fork-notice>Forked from ses_fork1</fork-notice>","description":"Fork notice"}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_fork2_new_7','ses_fork2','assistant',7,1796864062000,1796864063000,
+				'{"time":{"created":1796864062000,"completed":1796864063000},"model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"finish":"stop","cost":0.0008,"tokens":{"input":90,"output":25,"reasoning":0,"cache":{"read":5,"write":0}}}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_part VALUES (
+				'msg_fork2_new_7','ses_fork2',0,'text',NULL,1796864062500,1796864063000,
+				'{"type":"text","text":"Post-fork multi-hop reply."}'
+			)`)
+		})
+
+		out := runConvert(t, opencode.New(), convert.Input{
+			HarnessVersion: "2.5.0",
+			WorkDir:        t.TempDir(),
+			Files: []convert.File{{
+				NativeRelativePath: ".local/share/opencode/opencode.db",
+				Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+				SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodAllowlistCopy,
+				Size:               int64(len(dbBytes)),
+				Reader:             bytes.NewReader(dbBytes),
+			}},
+		})
+
+		if len(out.usages) != 1 || out.usages[0].Input == nil || *out.usages[0].Input != 90 {
+			t.Fatalf("got usages=%+v, want exactly 1 post-fork usage (input=90)", out.usages)
+		}
+		if len(out.metas) != 1 || out.metas[0].Stats["copied_fork_usage_skipped"] != 2 {
+			t.Fatalf("copied_fork_usage_skipped = %v, want 2", out.metas[0].Stats["copied_fork_usage_skipped"])
+		}
+		if len(out.steps) != 5 {
+			t.Fatalf("got %d steps, want 5", len(out.steps))
+		}
+		// Steps 1..4 (seq 2, 3, 5, 6) are copied/fork-notice with IsCopiedContext=true and Metrics=nil.
+		for i := 0; i < 4; i++ {
+			st := out.steps[i].Step
+			if st.IsCopiedContext == nil || !*st.IsCopiedContext {
+				t.Fatalf("step %d expected IsCopiedContext=true, got %+v", i+1, st)
+			}
+			if st.Metrics != nil {
+				t.Fatalf("step %d expected Metrics=nil on copied context, got %+v", i+1, st.Metrics)
+			}
+		}
+		// Step 5 (seq 7) is post-fork with IsCopiedContext=nil and Metrics populated.
+		last := out.steps[4].Step
+		if last.IsCopiedContext != nil || last.Metrics == nil {
+			t.Fatalf("post-fork step expected IsCopiedContext=nil and non-nil Metrics, got %+v", last)
+		}
+	})
+
+	t.Run("description_only_notices_take_max_seq", func(t *testing.T) {
+		dbBytes := createFixtureDB(t, func(tb testing.TB, db *sql.DB) {
+			mustExec(tb, db, `INSERT INTO session_v2 VALUES (
+				'ses_fork2_desc','proj_1',NULL,'ses_pruned_parent','{"type":"through","messageID":"msg_gone"}','f2d','/workspace','Fork 2 Desc','2.5.0',
+				0.003,340,85,0,25,10,'build','{"id":"claude-sonnet-4-6","providerID":"anthropic"}',
+				1796864060000,1796864080000,'succeeded'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_d_copy_2','ses_fork2_desc','assistant',2,1796864002000,1796864003000,
+				'{"time":{"created":1796864002000,"completed":1796864003000},"model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"finish":"stop","cost":0.001,"tokens":{"input":100,"output":30,"reasoning":0,"cache":{"read":10,"write":5}}}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_d_notice_anc','ses_fork2_desc','synthetic',3,1796864030100,1796864030100,
+				'{"time":{"created":1796864030100},"text":"Ancestor fork","description":"Fork notice"}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_d_copy_5','ses_fork2_desc','assistant',5,1796864032000,1796864033000,
+				'{"time":{"created":1796864032000,"completed":1796864033000},"model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"finish":"stop","cost":0.0012,"tokens":{"input":150,"output":30,"reasoning":0,"cache":{"read":10,"write":5}}}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_d_notice_cur','ses_fork2_desc','synthetic',6,1796864060100,1796864060100,
+				'{"time":{"created":1796864060100},"text":"Current fork","description":"Fork notice"}'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_d_new_7','ses_fork2_desc','assistant',7,1796864062000,1796864063000,
+				'{"time":{"created":1796864062000,"completed":1796864063000},"model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"finish":"stop","cost":0.0008,"tokens":{"input":90,"output":25,"reasoning":0,"cache":{"read":5,"write":0}}}'
+			)`)
+		})
+
+		out := runConvert(t, opencode.New(), convert.Input{
+			HarnessVersion: "2.5.0",
+			WorkDir:        t.TempDir(),
+			Files: []convert.File{{
+				NativeRelativePath: ".local/share/opencode/opencode.db",
+				Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+				SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodAllowlistCopy,
+				Size:               int64(len(dbBytes)),
+				Reader:             bytes.NewReader(dbBytes),
+			}},
+		})
+
+		if len(out.usages) != 1 || out.usages[0].Input == nil || *out.usages[0].Input != 90 {
+			t.Fatalf("got usages=%+v, want exactly 1 post-fork usage (input=90)", out.usages)
+		}
+		if len(out.metas) != 1 || out.metas[0].Stats["copied_fork_usage_skipped"] != 2 {
+			t.Fatalf("copied_fork_usage_skipped = %v, want 2", out.metas[0].Stats["copied_fork_usage_skipped"])
+		}
+	})
+
+	t.Run("min_int64_notice_no_underflow", func(t *testing.T) {
+		dbBytes := createFixtureDB(t, func(tb testing.TB, db *sql.DB) {
+			mustExec(tb, db, `INSERT INTO session_v2 VALUES (
+				'ses_minseq','proj_1',NULL,'ses_gone','{"type":"through","messageID":"msg_gone"}','ms','/workspace','MinSeq','2.5.0',
+				0.001,50,10,0,0,0,'build','{"id":"claude-sonnet-4-6","providerID":"anthropic"}',
+				1796864100000,1796864110000,'succeeded'
+			)`)
+			mustExec(tb, db, `INSERT INTO session_message VALUES ('msg_fork_notice_ses_minseq','ses_minseq','synthetic',?,1796864100100,1796864100100,'{"time":{"created":1796864100100},"text":"Forked","description":"Fork notice"}')`, math.MinInt64)
+			mustExec(tb, db, `INSERT INTO session_message VALUES (
+				'msg_minseq_post','ses_minseq','assistant',1,1796864102000,1796864103000,
+				'{"time":{"created":1796864102000,"completed":1796864103000},"model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"finish":"stop","cost":0.001,"tokens":{"input":50,"output":10,"reasoning":0,"cache":{"read":0,"write":0}}}'
+			)`)
+		})
+
+		out := runConvert(t, opencode.New(), convert.Input{
+			HarnessVersion: "2.5.0",
+			WorkDir:        t.TempDir(),
+			Files: []convert.File{{
+				NativeRelativePath: ".local/share/opencode/opencode.db",
+				Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+				SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodAllowlistCopy,
+				Size:               int64(len(dbBytes)),
+				Reader:             bytes.NewReader(dbBytes),
+			}},
+		})
+		if len(out.usages) != 1 {
+			t.Fatalf("min_int64 fork notice must not underflow and suppress post-fork usage; got %d usages", len(out.usages))
+		}
+	})
+}
+
 func TestEdgeCases(t *testing.T) {
 	dbBytes := createFixtureDB(t, func(tb testing.TB, db *sql.DB) {
 		// Empty session (no messages) must still emit session_meta.
@@ -873,7 +1030,7 @@ func TestEdgeCases(t *testing.T) {
 			'ses_empty','proj_1',NULL,NULL,NULL,'empty','/workspace','Empty','2.5.0',
 			0,0,0,0,0,0,'build','',1796866000000,1796866000000,'succeeded'
 		)`)
-		// Session with model fallback, cost=0 omission, incomplete streaming row, unknown msg type.
+		// Session with model fallback, cost=0 omission, huge cost overflow, missing timestamp, incomplete streaming row, unknown msg type.
 		mustExec(tb, db, `INSERT INTO session_v2 VALUES (
 			'ses_edge','proj_1',NULL,NULL,NULL,'edge','/workspace','Edge','2.5.0',
 			0,10,5,0,0,0,'build','{"id":"claude-sonnet-4-6","providerID":"anthropic"}',
@@ -893,6 +1050,16 @@ func TestEdgeCases(t *testing.T) {
 		mustExec(tb, db, `INSERT INTO session_message VALUES (
 			'msg_edge_3','ses_edge','future_type',3,1796866005000,1796866005000,'{}'
 		)`)
+		// Overflowing float64 cost (1e308) -> cost fields omitted across all architectures.
+		mustExec(tb, db, `INSERT INTO session_message VALUES (
+			'msg_edge_4','ses_edge','assistant',4,1796866006000,1796866007000,
+			'{"time":{"created":1796866006000,"completed":1796866007000},"finish":"stop","cost":1e308,"tokens":{"input":12,"output":6}}'
+		)`)
+		// Missing/zero timestamp -> usage_record skipped with parse_error, ATIF step omits metrics.extra.scion.dedupe_key.
+		mustExec(tb, db, `INSERT INTO session_message VALUES (
+			'msg_edge_5','ses_edge','assistant',5,0,0,
+			'{"finish":"stop","tokens":{"input":15,"output":7}}'
+		)`)
 	})
 
 	out := runConvert(t, opencode.New(), convert.Input{
@@ -909,8 +1076,8 @@ func TestEdgeCases(t *testing.T) {
 	if len(out.metas) != 2 {
 		t.Fatalf("got %d session_metas, want 2 (empty + edge)", len(out.metas))
 	}
-	if len(out.usages) != 1 {
-		t.Fatalf("got %d usages, want 1", len(out.usages))
+	if len(out.usages) != 2 {
+		t.Fatalf("got %d usages, want 2 (msg_edge_1 + msg_edge_4)", len(out.usages))
 	}
 	u := out.usages[0]
 	if u.Model != "anthropic/claude-sonnet-4-6" || u.ModelSource != telemetrycontract.ModelSourceConfigured {
@@ -922,8 +1089,25 @@ func TestEdgeCases(t *testing.T) {
 	if u.ReportedCostMicros != nil || u.ReportedCostCurrency != "" || u.ReportedCostSource != "" {
 		t.Fatalf("cost=0 must omit all cost fields, got %+v", u)
 	}
+	uOverflow := out.usages[1]
+	if uOverflow.ReportedCostMicros != nil || uOverflow.ReportedCostCurrency != "" || uOverflow.ReportedCostSource != "" {
+		t.Fatalf("overflowing cost 1e308 must omit all cost fields, got %+v", uOverflow)
+	}
 	if out.metas[1].Stats["unknown_message_types"] != 1 {
 		t.Fatalf("unknown_message_types = %v, want 1", out.metas[1].Stats["unknown_message_types"])
+	}
+	if out.metas[1].Stats["parse_error"] == nil {
+		t.Fatalf("expected parse_error for missing timestamp on msg_edge_5, got stats=%+v", out.metas[1].Stats)
+	}
+	// Last step (msg_edge_5) must omit dedupe_key in metrics.extra.scion since usage_record was skipped.
+	lastStep := out.steps[len(out.steps)-1].Step
+	if lastStep.Metrics == nil {
+		t.Fatalf("expected non-nil Metrics on msg_edge_5 step")
+	}
+	if scionExtra, ok := lastStep.Metrics.Extra["scion"].(map[string]any); ok {
+		if _, hasDK := scionExtra["dedupe_key"]; hasDK {
+			t.Fatalf("msg_edge_5 step must not carry dedupe_key when usage_record was skipped: %+v", scionExtra)
+		}
 	}
 }
 

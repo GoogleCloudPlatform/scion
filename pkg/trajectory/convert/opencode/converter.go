@@ -195,7 +195,8 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 				continue
 			}
 
-			decodeErr := decodeSnapshotDB(ctx, db, grp.relPath, in.HarnessVersion, em, &pendingErrors, &firstDBVersion)
+			var emittedAny bool
+			decodeErr := decodeSnapshotDB(ctx, db, grp.relPath, in.HarnessVersion, em, &pendingErrors, &firstDBVersion, &emittedAny)
 			dbPath := mat.DBPath
 			_ = db.Close()
 			mat.Close()
@@ -208,9 +209,14 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 				if isFatalEmitError(decodeErr, &fatalEmit) {
 					return fatalEmit.err
 				}
-				// Schema-drift or SQL read failure on this generation: record
-				// sanitized parse error and fall back to next older generation.
+				// Record sanitized parse error. Only fall back to an older
+				// generation if this generation has not already emitted records
+				// (avoiding duplicate ATIF steps from a partial stream).
 				pendingErrors = append(pendingErrors, fmt.Sprintf("gen %d: %s", f.Generation, sanitizeSnapshotError(decodeErr.Error(), dbPath, in.WorkDir, stableName)))
+				if emittedAny {
+					decoded = true
+					break
+				}
 				continue
 			}
 

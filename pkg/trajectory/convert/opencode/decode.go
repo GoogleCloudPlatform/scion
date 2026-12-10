@@ -110,6 +110,7 @@ func decodeSnapshotDB(
 	em *kit.Emitter,
 	pendingErrors *[]string,
 	firstDBVersion *string,
+	emittedAny *bool,
 ) error {
 	// Pass 1: Read session_v2 metadata. Do NOT call em.Sessions().Ensure here
 	// so SessionTracker Ensure order matches Pass 2 first-emission order.
@@ -203,6 +204,7 @@ func decodeSnapshotDB(
 			curSessModel,
 			curForceUnverif,
 			isCopied,
+			emittedAny,
 		)
 		curMsg = nil
 		return err
@@ -340,8 +342,10 @@ func resolveForkBoundaries(
 	}
 
 	originSeq := make(map[originKey]int64)
-	forkNoticeSeq := make(map[string]int64)
-	hasForkNotice := make(map[string]bool)
+	exactForkNoticeSeq := make(map[string]int64)
+	hasExactForkNotice := make(map[string]bool)
+	descForkNoticeSeq := make(map[string]int64)
+	hasDescForkNotice := make(map[string]bool)
 
 	rows, qerr := db.QueryContext(ctx, `SELECT session_id, id, type, seq, data FROM session_message`)
 	if qerr != nil {
@@ -367,21 +371,21 @@ func resolveForkBoundaries(
 		}
 
 		if forkSet[sid] {
-			isNotice := mid == "msg_fork_notice_"+sid
-			if !isNotice && strings.TrimSpace(anyToString(rawType)) == "synthetic" {
+			if mid == "msg_fork_notice_"+sid {
+				if !hasExactForkNotice[sid] || seq > exactForkNoticeSeq[sid] {
+					exactForkNoticeSeq[sid] = seq
+					hasExactForkNotice[sid] = true
+				}
+			} else if strings.TrimSpace(anyToString(rawType)) == "synthetic" {
 				var synth struct {
 					Description kit.FlexString `json:"description"`
 				}
-				if kit.DecodeJSONObjectIfObject([]byte(anyToString(rawData)), &synth) {
-					if strings.EqualFold(strings.TrimSpace(string(synth.Description)), "Fork notice") {
-						isNotice = true
+				if kit.DecodeJSONObjectIfObject([]byte(anyToString(rawData)), &synth) &&
+					strings.EqualFold(strings.TrimSpace(string(synth.Description)), "Fork notice") {
+					if !hasDescForkNotice[sid] || seq > descForkNoticeSeq[sid] {
+						descForkNoticeSeq[sid] = seq
+						hasDescForkNotice[sid] = true
 					}
-				}
-			}
-			if isNotice {
-				if !hasForkNotice[sid] || seq < forkNoticeSeq[sid] {
-					forkNoticeSeq[sid] = seq
-					hasForkNotice[sid] = true
 				}
 			}
 		}
@@ -398,9 +402,22 @@ func resolveForkBoundaries(
 				continue
 			}
 		}
-		if hasForkNotice[fs.id] {
-			copiedMaxSeq[fs.id] = forkNoticeSeq[fs.id] - 1
-			hasBoundary[fs.id] = true
+		var (
+			noticeSeq int64
+			hasNotice bool
+		)
+		if hasExactForkNotice[fs.id] {
+			noticeSeq = exactForkNoticeSeq[fs.id]
+			hasNotice = true
+		} else if hasDescForkNotice[fs.id] {
+			noticeSeq = descForkNoticeSeq[fs.id]
+			hasNotice = true
+		}
+		if hasNotice {
+			if noticeSeq > math.MinInt64 {
+				copiedMaxSeq[fs.id] = noticeSeq - 1
+				hasBoundary[fs.id] = true
+			}
 			continue
 		}
 		unresolved[fs.id] = true
@@ -500,6 +517,7 @@ func emitMessage(
 	sessDefaultModel string,
 	forceUnverified bool,
 	isCopied bool,
+	emittedAny *bool,
 ) error {
 	switch msg.msgType {
 	case "idle":
@@ -519,6 +537,9 @@ func emitMessage(
 		if isCopied {
 			t := true
 			step.IsCopiedContext = &t
+		}
+		if emittedAny != nil {
+			*emittedAny = true
 		}
 		if err := em.EmitStep(sess.SessionID, &step); err != nil {
 			return &fatalEmitError{err: err}
@@ -562,13 +583,16 @@ func emitMessage(
 				step.Extra = extra
 			}
 		}
+		if emittedAny != nil {
+			*emittedAny = true
+		}
 		if err := em.EmitStep(sess.SessionID, &step); err != nil {
 			return &fatalEmitError{err: err}
 		}
 		return nil
 
 	case "assistant":
-		return emitAssistantMessage(em, sess, msg, sessDefaultModel, forceUnverified, isCopied)
+		return emitAssistantMessage(em, sess, msg, sessDefaultModel, forceUnverified, isCopied, emittedAny)
 
 	default:
 		sess.AddStat("unknown_message_types", 1)
@@ -583,6 +607,7 @@ func emitAssistantMessage(
 	sessDefaultModel string,
 	forceUnverified bool,
 	isCopied bool,
+	emittedAny *bool,
 ) error {
 	var d assistantMsgJSON
 	_ = kit.DecodeJSONObjectIfObject([]byte(msg.data), &d)
@@ -847,6 +872,17 @@ func emitAssistantMessage(
 		}
 	}
 
+	// Resolve usage event timestamp up front so ATIF step metrics only attach
+	// dedupe_key when a matching usage_record will actually be emitted.
+	var eventTS string
+	if emitUsage {
+		eventTS = firstValidEpochMillis(d.Time.Completed.Val, d.Time.Created.Val, &msg.timeCreated)
+		if eventTS == "" {
+			sess.RecordParseError(fmt.Sprintf("assistant message %s missing valid timestamp; usage_record skipped", kit.CapIdentifier(msg.msgID, 64)))
+			emitUsage = false
+		}
+	}
+
 	// Populate ATIF Step.Metrics ONLY when !isCopied and tokens/cost are present (§3.1, §4.4 B).
 	if !isCopied && (!unknownUsage || hasPositiveCost) {
 		m := &atifv18.Metrics{
@@ -884,18 +920,15 @@ func emitAssistantMessage(
 		step.Metrics = m
 	}
 
+	if emittedAny != nil {
+		*emittedAny = true
+	}
 	if err := em.EmitStep(sess.SessionID, &step); err != nil {
 		return &fatalEmitError{err: err}
 	}
 
 	// 6. Emit usage_record (§3.7, §4.4 A).
 	if !emitUsage {
-		return nil
-	}
-
-	eventTS := firstValidEpochMillis(d.Time.Completed.Val, d.Time.Created.Val, &msg.timeCreated)
-	if eventTS == "" {
-		sess.RecordParseError(fmt.Sprintf("assistant message %s missing valid timestamp; usage_record skipped", kit.CapIdentifier(msg.msgID, 64)))
 		return nil
 	}
 
@@ -938,10 +971,11 @@ func applyHarnessCostUSD(rec *telemetrycontract.UsageRecordInput, costUSD *float
 	if rec == nil || costUSD == nil || math.IsNaN(*costUSD) || math.IsInf(*costUSD, 0) || *costUSD <= 0 {
 		return
 	}
-	micros := int64(math.Round(*costUSD * 1e6))
-	if micros <= 0 {
+	scaled := math.Round(*costUSD * 1e6)
+	if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled <= 0 || scaled >= float64(math.MaxInt64) {
 		return
 	}
+	micros := int64(scaled)
 	rec.ReportedCostMicros = &micros
 	rec.ReportedCostCurrency = "USD"
 	rec.ReportedCostSource = "harness"
