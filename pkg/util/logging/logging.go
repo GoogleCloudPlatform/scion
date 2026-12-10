@@ -36,7 +36,18 @@ const (
 	AttrClient    = "client"
 	// AttrHub is the hub name label (Cloud Logging) and attribute (OTel).
 	AttrHub = "hub"
+	// AttrLogName names, on every record the OTel log bridge exports, the
+	// Cloud Logging log the record belongs to (ServerLogID, MessageLogID,
+	// ArtifactLogID; AgentLogID for agent logs), so a backend that keeps all
+	// of them in one stream, such as Grafana Loki, can tell them apart.
+	AttrLogName = "log_name"
 )
+
+// OTelServiceNamespace is the service.namespace of every resource Scion
+// exports logs under: the server's log bridge and the agents' log
+// destination. Grafana Loki indexes it as the service_namespace label, which
+// the hub's Loki queries select on.
+const OTelServiceNamespace = "scion"
 
 // Setup initializes the global logger.
 // component is the name of the service (e.g., "hub", "runtimebroker").

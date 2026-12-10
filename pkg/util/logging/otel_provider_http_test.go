@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -165,7 +166,7 @@ func TestHTTPLogEndpointURL(t *testing.T) {
 		{name: "no host", endpoint: "http:///otlp", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, plaintext, err := httpLogEndpointURL(tc.endpoint, tc.insecure)
+			got, plaintext, err := OTLPHTTPLogsURL(tc.endpoint, tc.insecure)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -220,12 +221,113 @@ func TestNewLoggerProvider_HTTPExport(t *testing.T) {
 	if v := resourceAttr(got.req, "service.name"); v != "scion-hub" {
 		t.Errorf("resource service.name = %q, want scion-hub", v)
 	}
+	if v := resourceAttr(got.req, "service.namespace"); v != OTelServiceNamespace {
+		t.Errorf("resource service.namespace = %q, want %q", v, OTelServiceNamespace)
+	}
 	if v := resourceAttr(got.req, "service.version"); v == "" {
 		t.Error("resource service.version is empty")
 	}
 	attrs := firstRecordAttrs(got.req)
 	if attrs[AttrHub] != "hub-startup" || attrs[AttrAgentID] != "agent-1" || attrs[AttrSubsystem] != "hub.agents" {
 		t.Errorf("record attributes = %v, want hub=hub-startup agent_id=agent-1 subsystem=hub.agents", attrs)
+	}
+}
+
+// exportedRecords returns the attributes of every record the collector
+// received, in order, with the record body under "body".
+func exportedRecords(rec *httpCollector) []map[string]string {
+	var out []map[string]string
+	for _, e := range rec.snapshot() {
+		for _, rl := range e.req.GetResourceLogs() {
+			for _, sl := range rl.GetScopeLogs() {
+				for _, lr := range sl.GetLogRecords() {
+					attrs := map[string]string{"body": lr.GetBody().GetStringValue()}
+					for _, kv := range lr.GetAttributes() {
+						attrs[kv.GetKey()] = kv.GetValue().GetStringValue()
+					}
+					out = append(out, attrs)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// TestDedicatedLoggers_OTelBridge checks that the message and artifact
+// loggers also export through the OTel bridge when given a provider: each
+// record marked with its log name and the hub, and records below the
+// logger's level left out.
+func TestDedicatedLoggers_OTelBridge(t *testing.T) {
+	clearSDKOTLPEnv(t)
+	SetHubName("")
+	t.Cleanup(func() { SetHubName("") })
+	tests := []struct {
+		name    string
+		logName string
+		newLog  func(lp log.LoggerProvider) (*slog.Logger, func(), error)
+	}{
+		{"messages", MessageLogID, func(lp log.LoggerProvider) (*slog.Logger, func(), error) {
+			return NewMessageLogger(MessageLoggerConfig{Component: "scion-hub", HubName: "hub-a", Level: slog.LevelInfo, OTelProvider: lp})
+		}},
+		{"artifacts", ArtifactLogID, func(lp log.LoggerProvider) (*slog.Logger, func(), error) {
+			return NewArtifactLogger(ArtifactLoggerConfig{Component: "scion-hub", HubName: "hub-a", Level: slog.LevelInfo, OTelProvider: lp})
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, rec := startHTTPCollector(t)
+			lp, cleanup, err := NewLoggerProvider(context.Background(), OTelConfig{
+				Endpoint:    srv.URL + "/otlp",
+				Protocol:    "http",
+				ServiceName: "scion-hub",
+			})
+			if err != nil {
+				t.Fatalf("NewLoggerProvider: %v", err)
+			}
+			defer cleanup()
+			logger, logCleanup, err := tt.newLog(lp)
+			if err != nil {
+				t.Fatalf("new logger: %v", err)
+			}
+			if logCleanup != nil {
+				defer logCleanup()
+			}
+			logger.Debug("below the floor")
+			logger.Info("kept", AttrSender, "agent:a", AttrRecipientID, "user-1")
+			flushProvider(t, lp)
+
+			got := exportedRecords(rec)
+			if len(got) != 1 {
+				t.Fatalf("exported %d records (%v), want only the info record", len(got), got)
+			}
+			r := got[0]
+			if r["body"] != "kept" || r[AttrLogName] != tt.logName || r[AttrHub] != "hub-a" ||
+				r[AttrSender] != "agent:a" || r[AttrRecipientID] != "user-1" {
+				t.Errorf("record = %v, want body kept, %s=%s, hub=hub-a and the sender attributes", r, AttrLogName, tt.logName)
+			}
+		})
+	}
+}
+
+// TestNewLogBridgeHandler checks the server log's bridge handler: records
+// carry the server log name, and a nil provider yields no handler.
+func TestNewLogBridgeHandler(t *testing.T) {
+	clearSDKOTLPEnv(t)
+	SetHubName("")
+	if h := newLogBridgeHandler("scion-hub", ServerLogID, "", nil, nil); h != nil {
+		t.Fatalf("handler for a nil provider = %T, want nil", h)
+	}
+	srv, rec := startHTTPCollector(t)
+	lp, cleanup, err := NewLoggerProvider(context.Background(), OTelConfig{Endpoint: srv.URL, Protocol: "http"})
+	if err != nil {
+		t.Fatalf("NewLoggerProvider: %v", err)
+	}
+	defer cleanup()
+	slog.New(newLogBridgeHandler("scion-hub", ServerLogID, "", lp, nil)).WithGroup("g").Info("server line", "k", "v")
+	flushProvider(t, lp)
+	got := exportedRecords(rec)
+	if len(got) != 1 || got[0][AttrLogName] != ServerLogID {
+		t.Errorf("records = %v, want one with %s=%s at the top level", got, AttrLogName, ServerLogID)
 	}
 }
 
