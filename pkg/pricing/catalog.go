@@ -83,6 +83,7 @@ func DefaultNormalizationRules() NormalizationRules {
 		StripProviderPrefixes: []string{
 			"anthropic/",
 			"gemini/",
+			"google-vertex/",
 			"google/",
 			"meta/",
 			"openai/",
@@ -90,6 +91,7 @@ func DefaultNormalizationRules() NormalizationRules {
 			"xai/",
 		},
 		StripSuffixes: []string{
+			"@default",
 			"[1m]",
 		},
 		ServiceTierSynonyms: map[string]string{

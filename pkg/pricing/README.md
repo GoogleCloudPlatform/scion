@@ -16,8 +16,8 @@ Top-level fields:
 - `effective_date`: `YYYY-MM-DD` UTC date; MUST equal the filename `<YYYY-MM-DD>.json`.
 - `source`: provenance object (`name`, `repository`, `file`, `commit_sha`, `retrieved_at`, `license`, `attribution`).
 - `normalization`: data-driven normalization rules consumed directly by the Go `Resolver` and required to be applied identically by the downstream BigQuery `usage_priced` SQL view:
-  - `strip_provider_prefixes`: first-party provider prefixes stripped during fallback resolution (`anthropic/`, `gemini/`, `google/`, `meta/`, `openai/`, `vertex_ai/`, `xai/`). Reseller prefixes (`bedrock/`, `azure/`, etc.) are never listed here.
-  - `strip_suffixes`: model suffixes stripped during fallback resolution (`[1m]`).
+  - `strip_provider_prefixes`: first-party provider prefixes stripped during fallback resolution (`anthropic/`, `gemini/`, `google-vertex/`, `google/`, `meta/`, `openai/`, `vertex_ai/`, `xai/`). Reseller prefixes (`bedrock/`, `azure/`, etc.) are never listed here.
+  - `strip_suffixes`: model suffixes stripped during fallback resolution (`@default`, `[1m]`).
   - `service_tier_synonyms`: raw `service_tier` values mapped to canonical tiers (`"" -> "default"`, `"standard" -> "default"`).
 - `prices`: sorted array of `PriceRow` objects:
   - `model_key`: canonical lowercase model identifier (e.g. `claude-sonnet-4-6`, `gpt-5.4`, `gemini-2.5-pro`).
@@ -72,7 +72,7 @@ Rather than ingesting all 7,000+ entries in LiteLLM, the generator applies an ex
    - Non-interactive/specialized suffixes (`_batches`, `_decisions`, `_ultrafast`, `_balanced`) are explicitly dropped.
 6. **Suffixes & aliases:**
    - Any LiteLLM key carrying a `[1m]` suffix is stripped to its canonical `model_key` and recorded in `model_aliases`; runtime `[1m]` suffix stripping is driven by `normalization.strip_suffixes`.
-   - Dot-versioned Claude aliases (`claude-haiku-4.5 -> claude-haiku-4-5`, 1–2 digit minor versions only, used by Copilot CLI) and Antigravity effort-suffixed aliases (`gemini-4-neon-medium -> gemini-4-neon`) are emitted only when the target `model_key` exists and the alias does not collide with a real `model_key` in the snapshot.
+   - Dot-versioned Claude aliases (`claude-haiku-4.5 -> claude-haiku-4-5`, 1–2 digit minor versions only, used by Copilot CLI), Vertex AI `@YYYYMMDD` aliases for dated Claude models (`claude-haiku-4-5@20251001 -> claude-haiku-4-5-20251001`, used by OpenCode 2.x), and Antigravity effort-suffixed aliases (`gemini-4-neon-medium -> gemini-4-neon`) are emitted only when the target `model_key` exists and the alias does not collide with a real `model_key` in the snapshot.
 
 ## Cost Precedence, Lookup Semantics & Group Honesty
 

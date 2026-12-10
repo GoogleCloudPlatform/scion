@@ -451,3 +451,124 @@ func TestDefaultSnapshots_LiveModelAliasesAndDisplayVariants(t *testing.T) {
 		t.Errorf("Lookup(unknown) = %s, want not_found", got.Status)
 	}
 }
+
+func TestDefaultSnapshots_OpenCodeGoogleVertexModels(t *testing.T) {
+	res, err := NewDefaultResolver()
+	if err != nil {
+		t.Fatalf("NewDefaultResolver: %v", err)
+	}
+	at := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+
+	examples := []struct {
+		query     string
+		canonical string
+	}{
+		{"google-vertex/claude-sonnet-4-6@default", "claude-sonnet-4-6"},
+		{"google-vertex/claude-haiku-4-5@20251001", "claude-haiku-4-5-20251001"},
+	}
+
+	tracks := []struct {
+		name              string
+		serviceTier       string
+		contextInputTotal *int64
+	}{
+		// Track 1 (OTel usage events): service_tier and context_input_total absent.
+		{name: "track1", serviceTier: "", contextInputTotal: nil},
+		// Track 2 (transcript usage records): explicit service_tier and per-call context total.
+		{name: "track2", serviceTier: ServiceTierDefault, contextInputTotal: int64Ptr(15_000)},
+		{name: "track2_standard_synonym", serviceTier: "standard", contextInputTotal: int64Ptr(15_000)},
+	}
+
+	for _, ex := range examples {
+		for _, tr := range tracks {
+			t.Run(tr.name+"/"+ex.query, func(t *testing.T) {
+				got := res.Lookup(LookupRequest{
+					Model:             ex.query,
+					ServiceTier:       tr.serviceTier,
+					ContextInputTotal: tr.contextInputTotal,
+					At:                at,
+				})
+				if got.Status != LookupStatusMatched || got.CanonicalModel != ex.canonical || got.Row == nil {
+					t.Fatalf("Lookup(%q, %s) = (%s, %q, row=%v), want (matched, %q, non-nil)",
+						ex.query, tr.name, got.Status, got.CanonicalModel, got.Row != nil, ex.canonical)
+				}
+
+				pQuery := res.Price(UsageInput{
+					Model:             ex.query,
+					ServiceTier:       tr.serviceTier,
+					ContextInputTotal: tr.contextInputTotal,
+					EventTS:           at,
+					Calls:             1,
+					Input:             int64Ptr(10_000),
+					Output:            int64Ptr(2_000),
+					CacheRead:         int64Ptr(5_000),
+				})
+				pCanon := res.Price(UsageInput{
+					Model:             ex.canonical,
+					ServiceTier:       tr.serviceTier,
+					ContextInputTotal: tr.contextInputTotal,
+					EventTS:           at,
+					Calls:             1,
+					Input:             int64Ptr(10_000),
+					Output:            int64Ptr(2_000),
+					CacheRead:         int64Ptr(5_000),
+				})
+				if pQuery.CostSource != CostSourceCatalog || pQuery.TotalCostUSD == nil || pCanon.TotalCostUSD == nil {
+					t.Fatalf("Price(%q, %s) = %+v, canon = %+v; want catalog pricing", ex.query, tr.name, pQuery, pCanon)
+				}
+				if pQuery.TotalCostUSD.Cmp(pCanon.TotalCostUSD) != 0 {
+					t.Errorf("Price(%q, %s) = %s, want %s (%s)",
+						ex.query, tr.name, pQuery.TotalCostUSD.RatString(), pCanon.TotalCostUSD.RatString(), ex.canonical)
+				}
+			})
+		}
+	}
+
+	// Additional Vertex prefix, @default suffix, and dated Claude @YYYYMMDD variants.
+	extraMatched := []struct {
+		query     string
+		canonical string
+	}{
+		{"claude-sonnet-4-6@default", "claude-sonnet-4-6"},
+		{"vertex_ai/claude-sonnet-4-6@default", "claude-sonnet-4-6"},
+		{"google-vertex/claude-sonnet-4.6@default", "claude-sonnet-4-6"},
+		{"google-vertex/claude-haiku-4-5@20251001[1m]", "claude-haiku-4-5-20251001"},
+		{"google-vertex/claude-opus-4-5@20251101", "claude-opus-4-5-20251101"},
+		{"google-vertex/claude-opus-4-6@20260205", "claude-opus-4-6-20260205"},
+		{"google-vertex/claude-opus-4-7@20260416", "claude-opus-4-7-20260416"},
+		{"google-vertex/claude-sonnet-4-5@20250929", "claude-sonnet-4-5-20250929"},
+		{"google-vertex/gemini-2.5-pro", "gemini-2.5-pro"},
+	}
+	for _, tc := range extraMatched {
+		got := res.Lookup(LookupRequest{Model: tc.query, At: at})
+		if got.Status != LookupStatusMatched || got.CanonicalModel != tc.canonical || got.Row == nil {
+			t.Errorf("Lookup(%q) = (%s, %q, row=%v), want (matched, %q, non-nil)",
+				tc.query, got.Status, got.CanonicalModel, got.Row != nil, tc.canonical)
+		}
+	}
+
+	// Ambiguity and safety guards: unknown @-suffixes, unknown dated versions,
+	// reseller prefixes, and empty stripped names must NOT match.
+	wantNotFound := []string{
+		"google-vertex/claude-haiku-4-5@20990101",
+		"google-vertex/claude-sonnet-4-6@beta",
+		"bedrock/claude-sonnet-4-6@default",
+		"bedrock/claude-haiku-4-5@20251001",
+		"google-vertex/@default",
+		"@default",
+	}
+	for _, m := range wantNotFound {
+		got := res.Lookup(LookupRequest{Model: m, At: at})
+		if got.Status != LookupStatusNotFound {
+			t.Errorf("Lookup(%q) = (%s, %q), want not_found", m, got.Status, got.CanonicalModel)
+		}
+	}
+
+	// Unpriceable bare family names remain unpriceable under google-vertex/ and @default.
+	for _, m := range []string{"google-vertex/opus", "google-vertex/opus@default"} {
+		got := res.Lookup(LookupRequest{Model: m, At: at})
+		if got.Status != LookupStatusUnpriceable {
+			t.Errorf("Lookup(%q) = (%s, %q), want unpriceable", m, got.Status, got.CanonicalModel)
+		}
+	}
+}
