@@ -359,8 +359,16 @@ func TestServer_Shutdown_StartupGoroutines_EdgeCases_NoDeadlock(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for legacy provision promotion to finish")
 		}
-		// Give the tiny no-op startup passes a moment to complete before Shutdown.
-		time.Sleep(20 * time.Millisecond)
+		finished := make(chan struct{})
+		go func() {
+			srv.startupStorageWork.wg.Wait()
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for startup passes to finish")
+		}
 
 		for i := 1; i <= 2; i++ {
 			done := make(chan error, 1)
