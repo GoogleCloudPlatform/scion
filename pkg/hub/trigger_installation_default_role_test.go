@@ -3812,7 +3812,7 @@ func TestInstallationAgentDefaultRole_PairDispatchActionsNegativeControl(t *test
 		return nil
 	}
 
-	authFn := findFunc(t, filepath.Join("triggerhandlers", "handlers_triggers.go"), "AuthorizeTriggerActionSpecs")
+	authFn := findFunc(t, "triggerhandlers/handlers_triggers.go", "AuthorizeTriggerActionSpecs")
 	authCalledPair := false
 	ast.Inspect(authFn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
