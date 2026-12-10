@@ -207,7 +207,7 @@ func TestTriggerTargetRead_CrossProjectIdentical404(t *testing.T) {
 	assert.Equal(t, missingHist.Body.String(), crossHist.Body.String())
 
 	// Even if addressed directly under otherProjID at the handler seam,
-	// agentIsMessageTarget checks same-project FIRST and refuses.
+	// HandleTriggers enforces same-project scope on agent identities and refuses with 403.
 	req := authoredRequest(t, f.agentAAuth, http.MethodGet, "/api/v1/projects/"+f.otherProjID+"/triggers/"+otherTr.ID, nil)
 	rec := httptest.NewRecorder()
 	f.srv.handleTriggers(rec, req, f.otherProjID, otherTr.ID)
@@ -468,4 +468,111 @@ func TestTriggerTargetRead_SystemOneAuthoringExclusionUntouched(t *testing.T) {
 	errBody := decodeTriggerRuleError(t, rec)
 	assert.Equal(t, "invalid_rule", errBody.Code)
 	assert.Equal(t, "agent_not_allowed", errBody.Details["reason"])
+}
+
+func TestTriggerTargetRead_TOCTOUActionEditedAway(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	setExperimentDefaultForTest(t, f.srv, experiments.TriggersTargetAgentRead, true)
+
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "toctou-ep")
+	tr := createApproverHeldMessageTrigger(t, f, ep.ID, "toctou-tr", f.agentA.ID)
+	seedTriggerFireForTargetReadTest(t, f, tr.ID, tid("ev-toctou"), f.agentA.ID)
+
+	// Capture standard denial shapes for a same-project non-target agent.
+	baselineGet := f.doTrigger(t, f.agentBAuth, tr.ID, http.MethodGet, nil)
+	baselineHist := f.doTrigger(t, f.agentBAuth, tr.ID+"/history", http.MethodGet, nil)
+	require.Equal(t, http.StatusForbidden, baselineGet.Code, baselineGet.Body.String())
+	require.Equal(t, http.StatusForbidden, baselineHist.Code, baselineHist.Body.String())
+
+	// Agent A (current message target) GET and HISTORY => 200.
+	getA := f.doTrigger(t, f.agentAAuth, tr.ID, http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, getA.Code, getA.Body.String())
+	histA := f.doTrigger(t, f.agentAAuth, tr.ID+"/history", http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, histA.Code, histA.Body.String())
+
+	// Holder PATCHes the trigger to retarget the message action to agent B.
+	patchRec := f.doTrigger(t, f.ownerAuth, tr.ID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+		Action: &triggerhandlers.TriggerActionSpec{
+			Type:    store.TriggerActionMessage,
+			AgentID: f.agentB.ID,
+			Message: "retargeted",
+		},
+	})
+	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
+
+	// Former target A must immediately receive the standard denial on GET and HISTORY.
+	getAAfter := f.doTrigger(t, f.agentAAuth, tr.ID, http.MethodGet, nil)
+	assert.Equal(t, baselineGet.Code, getAAfter.Code)
+	assert.Equal(t, baselineGet.Body.String(), getAAfter.Body.String())
+
+	histAAfter := f.doTrigger(t, f.agentAAuth, tr.ID+"/history", http.MethodGet, nil)
+	assert.Equal(t, baselineHist.Code, histAAfter.Code)
+	assert.Equal(t, baselineHist.Body.String(), histAAfter.Body.String())
+
+	// New target B is now admitted for GET and HISTORY.
+	getBAfter := f.doTrigger(t, f.agentBAuth, tr.ID, http.MethodGet, nil)
+	assert.Equal(t, http.StatusOK, getBAfter.Code, getBAfter.Body.String())
+	histBAfter := f.doTrigger(t, f.agentBAuth, tr.ID+"/history", http.MethodGet, nil)
+	assert.Equal(t, http.StatusOK, histBAfter.Code, histBAfter.Body.String())
+}
+
+func TestTriggerTargetRead_MultiActionExecArgvRedacted(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	setExperimentDefaultForTest(t, f.srv, experiments.TriggersTargetAgentRead, true)
+	setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, true)
+
+	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{
+		Name:          "target-read-multi-exec-ep",
+		SignatureMode: store.WebhookSignatureModeScionV1,
+	})
+	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
+	var ep triggerhandlers.WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+
+	execCmd := []string{"sh", "-c", "echo secret-argv-token"}
+	actions := []triggerhandlers.TriggerActionSpec{
+		{
+			Type:    store.TriggerActionMessage,
+			AgentID: f.agentA.ID,
+			Message: "deploy fired",
+		},
+		{
+			Type:    store.TriggerActionExec,
+			AgentID: f.agentB.ID,
+			Command: execCmd,
+		},
+	}
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, triggerhandlers.CreateTriggerRequest{
+		Name: "approver-held-msg-and-exec",
+		Source: triggerhandlers.TriggerSourceSpec{
+			Kind: store.TriggerSourceKindWebhook,
+			ID:   ep.ID,
+		},
+		Match: &triggerhandlers.TriggerMatchSpec{
+			Types: []string{"deploy.started"},
+		},
+		Actions: &actions,
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created triggerhandlers.TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	require.Len(t, created.Actions, 2)
+
+	// Agent A (message target) GET => 200, with the exec action's argv redacted.
+	getA := f.doTrigger(t, f.agentAAuth, created.ID, http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, getA.Code, getA.Body.String())
+	assert.NotContains(t, getA.Body.String(), "secret-argv-token")
+
+	var got triggerhandlers.TriggerResponse
+	require.NoError(t, json.Unmarshal(getA.Body.Bytes(), &got))
+	require.Len(t, got.Actions, 2)
+	assert.Equal(t, store.TriggerActionMessage, got.Actions[0].Type)
+	assert.Equal(t, f.agentA.ID, got.Actions[0].AgentID)
+
+	assert.Equal(t, store.TriggerActionExec, got.Actions[1].Type)
+	assert.Equal(t, f.agentB.ID, got.Actions[1].AgentID)
+	assert.True(t, got.Actions[1].CommandRedacted)
+	assert.Empty(t, got.Actions[1].Command)
+	assert.Equal(t, len(execCmd), got.Actions[1].Argc)
+	assert.NotEmpty(t, got.Actions[1].CommandSHA256)
 }
