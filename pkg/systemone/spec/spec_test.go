@@ -682,3 +682,78 @@ func TestCompile_RejectsDeepNestingWithBoundedMemory(t *testing.T) {
 	assert.Less(t, elapsed, 200*time.Millisecond, "deep nesting rejection should be sub-millisecond, took %v", elapsed)
 	assert.Less(t, totalAllocDelta, uint64(1<<20), "deep nesting rejection allocated %d bytes (expected < 1 MiB)", totalAllocDelta)
 }
+
+func TestNonJSONSyntaxErrorMessage(t *testing.T) {
+	const wantMsg = `system_one rule must be a JSON envelope: {"inputs":[...],"spec":{...}}`
+	sentinel := "secret-prose-input-never-echo"
+	prose := []byte("Is this message asking a trivia question? " + sentinel)
+
+	for _, entry := range []struct {
+		name string
+		call func([]byte) error
+	}{
+		{
+			name: "ParseEnvelope",
+			call: func(b []byte) error {
+				_, err := spec.ParseEnvelope(b)
+				return err
+			},
+		},
+		{
+			name: "ParseSpec",
+			call: func(b []byte) error {
+				_, err := spec.ParseSpec(b)
+				return err
+			},
+		},
+		{
+			name: "Compile",
+			call: func(b []byte) error {
+				_, err := spec.Compile(b, spec.CompileOptions{Kind: spec.KindFilter})
+				return err
+			},
+		},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			err := entry.call(prose)
+			require.Error(t, err)
+			ce, ok := spec.AsCompileError(err)
+			require.True(t, ok, "expected *CompileError, got %T: %v", err, err)
+			assert.Equal(t, spec.CategorySyntax, ce.Category)
+			assert.Equal(t, "", ce.Path)
+			assert.Equal(t, wantMsg, ce.Message)
+			assert.NotContains(t, err.Error(), sentinel)
+			assert.NotContains(t, err.Error(), "invalid character")
+		})
+	}
+
+	// Structured JSON errors (UnmarshalTypeError, duplicate key, unknown field) stay untouched.
+	t.Run("type_error_untouched", func(t *testing.T) {
+		_, err := spec.ParseEnvelope([]byte(`{"inputs":123}`))
+		require.Error(t, err)
+		ce, ok := spec.AsCompileError(err)
+		require.True(t, ok)
+		assert.Equal(t, spec.CategorySyntax, ce.Category)
+		assert.Contains(t, ce.Message, "cannot unmarshal number")
+		assert.NotEqual(t, wantMsg, ce.Message)
+	})
+
+	t.Run("duplicate_key_untouched", func(t *testing.T) {
+		_, err := spec.ParseEnvelope([]byte(`{"inputs":["a"],"inputs":["b"]}`))
+		require.Error(t, err)
+		ce, ok := spec.AsCompileError(err)
+		require.True(t, ok)
+		assert.Equal(t, spec.CategorySyntax, ce.Category)
+		assert.Equal(t, "inputs", ce.Path)
+		assert.Contains(t, ce.Message, "duplicate JSON object key")
+	})
+
+	t.Run("unknown_field_untouched", func(t *testing.T) {
+		_, err := spec.ParseEnvelope([]byte(`{"inputs":["a"],"bogus":true}`))
+		require.Error(t, err)
+		ce, ok := spec.AsCompileError(err)
+		require.True(t, ok)
+		assert.Equal(t, spec.CategorySyntax, ce.Category)
+		assert.Contains(t, ce.Message, "unknown field")
+	})
+}
