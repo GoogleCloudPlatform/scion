@@ -257,6 +257,7 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 				},
 			},
 		},
+		ConverterParserVersion: "opencode-1",
 	},
 	"muse-code": {
 		Harness: "muse-code",

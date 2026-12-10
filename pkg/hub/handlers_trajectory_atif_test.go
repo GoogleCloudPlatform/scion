@@ -435,7 +435,7 @@ func TestTrajectoryATIF_ReleaseSelectionStatusesAndPagination(t *testing.T) {
 
 	// 4. No-converter run (raw exists, harness has no registered converter).
 	runNoConv := "run-noconv"
-	f.commitRawSegment(t, runNoConv, "opencode", ".local/share/opencode/opencode.db", 0, 100, now.Add(1*time.Minute))
+	f.commitRawSegment(t, runNoConv, "copilot", ".copilot/session.jsonl", 0, 100, now.Add(1*time.Minute))
 
 	// Verify runs list statuses & pagination.
 	runsRec := f.doGet(t, telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID)+"?limit=2", tok)
@@ -787,7 +787,7 @@ func TestTrajectoryATIF_RunsListLimitClampAndParallelOrdering(t *testing.T) {
 			f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/a.jsonl", 0, 10, now)
 			wantStatus[runID] = telemetrycontract.TrajectoryConversionStatusPending
 		case 3:
-			f.commitRawSegment(t, runID, "opencode", ".local/share/opencode/opencode.db", 0, 10, now)
+			f.commitRawSegment(t, runID, "copilot", ".copilot/session.jsonl", 0, 10, now)
 			wantStatus[runID] = telemetrycontract.TrajectoryConversionStatusNoConverter
 		}
 	}
