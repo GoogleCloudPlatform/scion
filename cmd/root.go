@@ -306,6 +306,8 @@ func Execute() {
 		rootCmd.InitDefaultHelpCmd()
 	}
 	applyModeRestrictions(rootCmd, mode)
+	rootCmd.InitDefaultCompletionCmd()
+	rejectUnknownSubcommandsInTree(rootCmd)
 	applyPlatformRestrictions(rootCmd, runtime.GOOS)
 	// Shell completion of a command the Windows gate refused: no
 	// completion function of the command runs (cmd/platform_gate.go).

@@ -93,7 +93,8 @@ func TestGroupUnknownSubcommand_TriggerOracle(t *testing.T) {
 		assert.NotEqual(t, 0, res.code, "stdout=%q", res.stdout)
 		assert.Contains(t, res.stderr, `unknown command "chatt" for "scion trigger"`)
 		assert.Contains(t, res.stderr, "Did you mean this?")
-		assert.Contains(t, res.stderr, "\tchat\n")
+		assert.Contains(t, res.stderr, "  chat\n")
+		assert.NotContains(t, res.stderr, "\ufffd")
 	})
 }
 
@@ -148,6 +149,68 @@ func TestGroupUnknownSubcommand_Regressions(t *testing.T) {
 		resLeaf := runSSHCLI(t, dir, home, nil, "project", "bundle", "validate", filepath.Join(dir, "does-not-exist.tar.gz"))
 		assert.NotEqual(t, 0, resLeaf.code)
 		assert.NotContains(t, resLeaf.stderr, "unknown command")
+	})
+}
+
+// TestGroupUnknownSubcommand_HiddenAndWindowsGate verifies that:
+//   - hidden groups still reject unknown subcommands without revealing hidden
+//     subcommand names in suggestions;
+//   - Windows-gated groups keep their Windows refusal when
+//     applyPlatformRestrictions runs after the generic group guard.
+func TestGroupUnknownSubcommand_HiddenAndWindowsGate(t *testing.T) {
+	t.Run("hidden group rejects unknown without leaking hidden children", func(t *testing.T) {
+		root := &cobra.Command{Use: "scion", SilenceErrors: true, SilenceUsage: true}
+		hiddenGroup := &cobra.Command{Use: "secret-group", Hidden: true}
+		hiddenGroup.AddCommand(
+			&cobra.Command{Use: "visible-leaf", Run: func(*cobra.Command, []string) {}},
+			&cobra.Command{Use: "hidden-leaf", Hidden: true, Run: func(*cobra.Command, []string) {}},
+		)
+		root.AddCommand(hiddenGroup)
+
+		rejectUnknownSubcommandsInTree(root)
+
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+
+		// Typo close to hidden-leaf must NOT suggest hidden-leaf.
+		root.SetArgs([]string{"secret-group", "hidden-lea"})
+		err := root.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `unknown command "hidden-lea" for "scion secret-group"`)
+		assert.NotContains(t, err.Error(), "hidden-leaf", "must not reveal hidden subcommand name")
+
+		// Typo close to visible-leaf DOES suggest visible-leaf.
+		root.SetArgs([]string{"secret-group", "visible-lea"})
+		err = root.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `unknown command "visible-lea" for "scion secret-group"`)
+		assert.Contains(t, err.Error(), "Did you mean this?")
+		assert.Contains(t, err.Error(), "  visible-leaf\n")
+	})
+
+	t.Run("windows-gated groups keep their gating", func(t *testing.T) {
+		root := cloneCommandForModeExec(rootCmd)
+		root.SilenceErrors = true
+		root.SilenceUsage = true
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+
+		rejectUnknownSubcommandsInTree(root)
+		applyPlatformRestrictions(root, "windows")
+
+		// Gated group: still refused with errUnsupportedOnWindows, not unknown command.
+		root.SetArgs([]string{"server", "bogus-subcmd"})
+		err := root.Execute()
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, errUnsupportedOnWindows), "got %v", err)
+
+		// Allowed group on Windows: still rejects unknown subcommand.
+		root.SetArgs([]string{"trigger", "bogus-subcmd"})
+		err = root.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `unknown command "bogus-subcmd" for "scion trigger"`)
 	})
 }
 
