@@ -27,10 +27,11 @@ import (
 
 func newInternalVacuumSQLiteCmd() *cobra.Command {
 	var (
-		srcPath     string
-		dstPath     string
-		maxBytes    int64
-		allowTables []string
+		srcPath       string
+		dstPath       string
+		maxBytes      int64
+		allowTables   []string
+		schemaProfile string
 	)
 
 	cmd := &cobra.Command{
@@ -56,6 +57,9 @@ func newInternalVacuumSQLiteCmd() *cobra.Command {
 			if len(allowTables) > 0 {
 				ctx = shipper.WithSnapshotAllowedTables(ctx, allowTables)
 			}
+			if strings.TrimSpace(schemaProfile) != "" {
+				ctx = shipper.WithSnapshotSchemaProfile(ctx, schemaProfile)
+			}
 			err = shipper.VacuumSQLiteSnapshotInCurrentProcess(ctx, srcPath, dstPath)
 			if err != nil && maxBytes > 0 && (hitFsize() || isFsizeExceededErr(err)) {
 				return fmt.Errorf("%w: %v", shipper.ErrSnapshotCapExceeded, err)
@@ -68,6 +72,7 @@ func newInternalVacuumSQLiteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dstPath, "dst", "", "Destination snapshot path (required)")
 	cmd.Flags().Int64Var(&maxBytes, "max-bytes", 0, "Optional RLIMIT_FSIZE byte ceiling for the produced snapshot")
 	cmd.Flags().StringSliceVar(&allowTables, "allow-tables", nil, "Optional comma-separated allowlist of SQLite tables to copy")
+	cmd.Flags().StringVar(&schemaProfile, "schema-profile", "", "Optional expected SQLite schema profile to validate before snapshotting")
 	_ = cmd.MarkFlagRequired("src")
 	_ = cmd.MarkFlagRequired("dst")
 

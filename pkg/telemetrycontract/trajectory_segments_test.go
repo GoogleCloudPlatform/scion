@@ -107,6 +107,7 @@ func TestValidateTrajectoryRelativePath(t *testing.T) {
 		{"pi", ".pi/agent/other/session.jsonl", "", true},
 		{"pi", ".pi/agent/sessions/../auth.jsonl", "", true},
 		{"antigravity", ".gemini/antigravity-cli/conversations/conv-1.db", TrajectoryArtifactKindSnapshot, false},
+		{"antigravity", ".gemini/antigravity-cli/conversations/sub/conv-1.db", "", true},
 		{"antigravity", ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl", TrajectoryArtifactKindJSONLAppend, false},
 		{"antigravity", ".gemini/antigravity-cli/brain/conv-1/other.jsonl", "", true},
 		{"antigravity", ".gemini/antigravity-cli/brain/a/b/.system_generated/logs/transcript_full.jsonl", "", true},

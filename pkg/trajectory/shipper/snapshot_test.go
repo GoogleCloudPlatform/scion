@@ -26,6 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,16 +113,45 @@ func testSnapshotProducer() SnapshotProducer {
 	return nil
 }
 
+func genericSnapshotSpec() *HarnessSpec {
+	return &HarnessSpec{
+		Name: "antigravity",
+		Rules: []ArtifactRule{
+			{
+				Root:                ".gemini/antigravity-cli/conversations",
+				Suffix:              ".db",
+				PathPattern:         "*.db",
+				Kind:                ArtifactKindSnapshot,
+				SnapshotMinInterval: DefaultSnapshotMinInterval,
+			},
+		},
+	}
+}
+
 func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
 	home := t.TempDir()
 
-	// Antigravity files: matching .db, matching brain transcript_full.jsonl,
-	// and non-matching files that must be ignored.
-	agyDB := filepath.Join(home, ".gemini/antigravity-cli/conversations/sess-1.db")
+	// Antigravity files: matching top-level canonical lowercase UUID .db,
+	// matching brain transcript_full.jsonl, and non-matching files (non-UUID
+	// top-level DBs, uppercase UUID, nested subdirectory .db, standalone WAL/SHM
+	// sidecars) that must be ignored.
+	const validUUID = "8b810649-6799-4a39-80eb-136c0a95b575"
+	agyDB := filepath.Join(home, ".gemini/antigravity-cli/conversations/"+validUUID+".db")
+	agyDBWAL := filepath.Join(home, ".gemini/antigravity-cli/conversations/"+validUUID+".db-wal")
+	agyDBSHM := filepath.Join(home, ".gemini/antigravity-cli/conversations/"+validUUID+".db-shm")
+	agyDBNonUUID1 := filepath.Join(home, ".gemini/antigravity-cli/conversations/auth.db")
+	agyDBNonUUID2 := filepath.Join(home, ".gemini/antigravity-cli/conversations/tokens.db")
+	agyDBNonUUID3 := filepath.Join(home, ".gemini/antigravity-cli/conversations/sess-1.db")
+	agyDBUpperUUID := filepath.Join(home, ".gemini/antigravity-cli/conversations/8B810649-6799-4A39-80EB-136C0A95B575.db")
+	agyDBNestedSkip := filepath.Join(home, ".gemini/antigravity-cli/conversations/sub/"+validUUID+".db")
 	agyBrainOK := filepath.Join(home, ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl")
 	agyBrainSkip := filepath.Join(home, ".gemini/antigravity-cli/brain/conv-1/other.jsonl")
 	agyBrainDeepSkip := filepath.Join(home, ".gemini/antigravity-cli/brain/a/b/.system_generated/logs/transcript_full.jsonl")
-	for _, p := range []string{agyDB, agyBrainOK, agyBrainSkip, agyBrainDeepSkip} {
+	for _, p := range []string{
+		agyDB, agyDBWAL, agyDBSHM,
+		agyDBNonUUID1, agyDBNonUUID2, agyDBNonUUID3, agyDBUpperUUID, agyDBNestedSkip,
+		agyBrainOK, agyBrainSkip, agyBrainDeepSkip,
+	} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 		require.NoError(t, os.WriteFile(p, []byte("x\n"), 0o600))
 	}
@@ -132,8 +163,9 @@ func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
 	require.Len(t, res.Artifacts, 2)
 	assert.Equal(t, ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl", res.Artifacts[0].NativeRelativePath)
 	assert.Equal(t, ArtifactKindJSONLAppend, res.Artifacts[0].Kind)
-	assert.Equal(t, ".gemini/antigravity-cli/conversations/sess-1.db", res.Artifacts[1].NativeRelativePath)
+	assert.Equal(t, ".gemini/antigravity-cli/conversations/"+validUUID+".db", res.Artifacts[1].NativeRelativePath)
 	assert.Equal(t, ArtifactKindSnapshot, res.Artifacts[1].Kind)
+	assert.Equal(t, SchemaProfileAntigravity, res.Artifacts[1].SchemaProfile)
 
 	// OpenCode files: only opencode.db matches; opencode-dev.db, opencode-next.db,
 	// auth.json, other.db, and sub/opencode.db do not.
@@ -155,7 +187,7 @@ func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
 	require.Len(t, ocRes.Artifacts, 1)
 	assert.Equal(t, ".local/share/opencode/opencode.db", ocRes.Artifacts[0].NativeRelativePath)
 	assert.Equal(t, ArtifactKindSnapshot, ocRes.Artifacts[0].Kind)
-	assert.Equal(t, []string{"project", "session_v2", "session_message", "session_part"}, ocRes.Artifacts[0].AllowedTables)
+	assert.Equal(t, []string{"session_v2", "session_message", "session_part"}, ocRes.Artifacts[0].AllowedTables)
 }
 
 func TestSnapshotRoundTrip_ReassemblesByteIdenticallyAndOpens(t *testing.T) {
@@ -168,7 +200,7 @@ func TestSnapshotRoundTrip_ReassemblesByteIdenticallyAndOpens(t *testing.T) {
 	s, err := New(Config{
 		HomeDir:          home,
 		RunID:            "run-snap-1",
-		Harness:          "antigravity",
+		Spec:             genericSnapshotSpec(),
 		MaxSegmentBytes:  4096, // force multiple segments
 		MaxRoundBytes:    1 << 20,
 		Uploader:         up,
@@ -244,7 +276,7 @@ func TestSnapshotDedupeAndIntervalRules(t *testing.T) {
 	s, err := New(Config{
 		HomeDir:  home,
 		RunID:    "run-snap-2",
-		Harness:  "antigravity",
+		Spec:     genericSnapshotSpec(),
 		Uploader: up,
 		SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
 			vacuumCalls.Add(1)
@@ -346,7 +378,7 @@ func TestSnapshotCrashMidGenerationResumeAndAbandon(t *testing.T) {
 	s, err := New(Config{
 		HomeDir:         home,
 		RunID:           "run-resume",
-		Harness:         "antigravity",
+		Spec:            genericSnapshotSpec(),
 		MaxSegmentBytes: 4096,
 		MaxRoundBytes:   1 << 20,
 		Uploader:        up,
@@ -550,7 +582,7 @@ func TestSnapshotTempDiskCap_AggregateAcrossMultipleDBs(t *testing.T) {
 	s, err := New(Config{
 		HomeDir:          home,
 		RunID:            "run-temp-cap",
-		Harness:          "antigravity",
+		Spec:             genericSnapshotSpec(),
 		BackfillExisting: true,
 		MaxRunBytes:      runCap,
 		Uploader:         up,
@@ -649,7 +681,7 @@ func TestSnapshotDeadlineCancellation_NotCountedAsArtifactFailure(t *testing.T) 
 	s, err := New(Config{
 		HomeDir:          home,
 		RunID:            "run-deadline",
-		Harness:          "antigravity",
+		Spec:             genericSnapshotSpec(),
 		BackfillExisting: true,
 		Uploader:         newRecordingUploader(nil),
 		SnapshotProducer: func(pctx context.Context, _, _ string) error {
@@ -690,7 +722,7 @@ func TestSnapshotOversizedSource_PreCheckTooLargeNoVacuumAndNoRetry(t *testing.T
 	s, err := New(Config{
 		HomeDir:          home,
 		RunID:            "run-too-large",
-		Harness:          "antigravity",
+		Spec:             genericSnapshotSpec(),
 		BackfillExisting: true,
 		MaxRunBytes:      20_000,
 		Uploader:         newRecordingUploader(nil),
@@ -749,7 +781,7 @@ func TestSnapshotTooLarge_PreservesCommittedFingerprintAndShipsWhenCapOpens(t *t
 		sA, err := New(Config{
 			HomeDir:          home,
 			RunID:            "run-A",
-			Harness:          "antigravity",
+			Spec:             genericSnapshotSpec(),
 			BackfillExisting: true,
 			MaxRunBytes:      40_000,
 			Uploader:         up,
@@ -787,7 +819,7 @@ func TestSnapshotTooLarge_PreservesCommittedFingerprintAndShipsWhenCapOpens(t *t
 		sB, err := New(Config{
 			HomeDir:          home,
 			RunID:            "run-B",
-			Harness:          "antigravity",
+			Spec:             genericSnapshotSpec(),
 			BackfillExisting: true,
 			MaxRunBytes:      1 << 30,
 			Uploader:         up,
@@ -820,7 +852,7 @@ func TestSnapshotTooLarge_PreservesCommittedFingerprintAndShipsWhenCapOpens(t *t
 		sSmall, err := New(Config{
 			HomeDir:          home,
 			RunID:            "run-C",
-			Harness:          "antigravity",
+			Spec:             genericSnapshotSpec(),
 			BackfillExisting: true,
 			MaxRunBytes:      40_000,
 			Uploader:         up,
@@ -847,7 +879,7 @@ func TestSnapshotTooLarge_PreservesCommittedFingerprintAndShipsWhenCapOpens(t *t
 		sAmple, err := New(Config{
 			HomeDir:          home,
 			RunID:            "run-C",
-			Harness:          "antigravity",
+			Spec:             genericSnapshotSpec(),
 			BackfillExisting: true,
 			MaxRunBytes:      1 << 30,
 			Uploader:         up,
@@ -971,7 +1003,7 @@ func TestSnapshotS3a_PreBaselineGapNeverShipsAndPostBaselineShips(t *testing.T) 
 		s, err := New(Config{
 			HomeDir:          home,
 			RunID:            "run-s3a-agy",
-			Harness:          "antigravity",
+			Spec:             genericSnapshotSpec(),
 			BackfillExisting: false,
 			Uploader:         up,
 			SnapshotProducer: testSnapshotProducer(),
@@ -1142,7 +1174,7 @@ func TestSnapshotResume_AbandonsCompromisedTmpFile(t *testing.T) {
 			s, err := New(Config{
 				HomeDir:          home,
 				RunID:            "run-resume-guard",
-				Harness:          "antigravity",
+				Spec:             genericSnapshotSpec(),
 				BackfillExisting: true,
 				Uploader:         up,
 				SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
@@ -1274,7 +1306,7 @@ func TestSnapshotS3a_RebaselineAndUpgradedEntryBackfillsGap(t *testing.T) {
 		s, err := New(Config{
 			HomeDir:          home,
 			RunID:            "run-o1-rebaseline",
-			Harness:          "antigravity",
+			Spec:             genericSnapshotSpec(),
 			BackfillExisting: false,
 			Uploader:         up,
 			SnapshotProducer: testSnapshotProducer(),
@@ -1326,7 +1358,7 @@ func TestSnapshotS3a_RebaselineAndUpgradedEntryBackfillsGap(t *testing.T) {
 		s, err := New(Config{
 			HomeDir:          home,
 			RunID:            "run-o1-upgrade",
-			Harness:          "antigravity",
+			Spec:             genericSnapshotSpec(),
 			BackfillExisting: false,
 			Uploader:         up,
 			SnapshotProducer: testSnapshotProducer(),
@@ -1365,7 +1397,7 @@ func TestSnapshotSourceDeletedMidGeneration_ReleasesTmpAndInProgressState(t *tes
 	s, err := New(Config{
 		HomeDir:          home,
 		RunID:            "run-o2-del",
-		Harness:          "antigravity",
+		Spec:             genericSnapshotSpec(),
 		BackfillExisting: true,
 		MaxSegmentBytes:  4096,
 		MaxRoundBytes:    4096, // commit chunk 0, leaving SnapshotInProgress != nil
@@ -1421,7 +1453,7 @@ func TestSnapshotGap_ReleasesInProgressTempFile(t *testing.T) {
 	s, err := New(Config{
 		HomeDir:          home,
 		RunID:            "run-o1-gap-inprog",
-		Harness:          "antigravity",
+		Spec:             genericSnapshotSpec(),
 		BackfillExisting: true,
 		MaxSegmentBytes:  4096,
 		MaxRoundBytes:    4096, // commit chunk 0, leaving SnapshotInProgress != nil
@@ -1454,7 +1486,7 @@ func TestSnapshotGap_ReleasesInProgressTempFile(t *testing.T) {
 	sNoBackfill, err := New(Config{
 		HomeDir:          home,
 		RunID:            "run-o1-gap-inprog",
-		Harness:          "antigravity",
+		Spec:             genericSnapshotSpec(),
 		BackfillExisting: false,
 		Uploader:         up,
 		SnapshotProducer: testSnapshotProducer(),
@@ -1499,7 +1531,7 @@ func TestSnapshotResume_HashCacheHitMissAndEviction(t *testing.T) {
 	cfg := Config{
 		HomeDir:          home,
 		RunID:            "run-hash-cache",
-		Harness:          "antigravity",
+		Spec:             genericSnapshotSpec(),
 		BackfillExisting: true,
 		MaxSegmentBytes:  4096,
 		MaxRoundBytes:    4096, // 1 chunk per round so multiple resume rounds occur
@@ -1736,4 +1768,724 @@ func assertSQLiteContainsSession(t *testing.T, dbBytes []byte, wantID, wantTitle
 	var title string
 	require.NoError(t, db.QueryRow(`SELECT title FROM session_v2 WHERE id = ?`, wantID).Scan(&title))
 	assert.Equal(t, wantTitle, title)
+}
+
+func TestOpencodeSnapshot_AllowlistExcludesExtraFileAndExtraTables(t *testing.T) {
+	home := t.TempDir()
+	opencodeDir := filepath.Join(home, ".local/share/opencode")
+	require.NoError(t, os.MkdirAll(opencodeDir, 0o755))
+
+	up := newRecordingUploader(nil)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-oc-allowlist",
+		Harness:          "opencode",
+		MaxSegmentBytes:  64 * 1024,
+		MaxRoundBytes:    1 << 20,
+		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
+		Now:              func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	_, err = s.Baseline(context.Background())
+	require.NoError(t, err)
+
+	// Create the allowlisted opencode.db with the 3 converter-read tables plus
+	// two non-allowlisted tables (project and an unexpected extra table).
+	const (
+		projectSentinel = "SENTINEL_UNLISTED_PROJECT_ROW_11547"
+		extraSentinel   = "SENTINEL_UNLISTED_EXTRA_TABLE_ROW_11547"
+	)
+	mainDB := filepath.Join(opencodeDir, "opencode.db")
+	db, err := sql.Open("sqlite", mainDB)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		CREATE TABLE project (id TEXT PRIMARY KEY, name TEXT);
+		CREATE TABLE extra_unlisted (id TEXT PRIMARY KEY, payload TEXT);
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, title TEXT);
+		CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, data TEXT);
+		CREATE TABLE session_part (message_id TEXT, ordinal INTEGER, session_id TEXT, type TEXT, data TEXT, PRIMARY KEY (message_id, ordinal));
+		INSERT INTO project VALUES ('p1', '` + projectSentinel + `');
+		INSERT INTO extra_unlisted VALUES ('e1', '` + extraSentinel + `');
+		INSERT INTO session_v2 VALUES ('s1', 'p1', 'allowlisted-session');
+		INSERT INTO session_message VALUES ('m1', 's1', 1, '{"tokens":42}');
+		INSERT INTO session_part VALUES ('m1', 0, 's1', 'text', '{"text":"kept"}');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	// Also create a non-allowlisted sibling DB matching the old opencode*.db glob.
+	extraDB := filepath.Join(opencodeDir, "opencode-extra.db")
+	edb, err := sql.Open("sqlite", extraDB)
+	require.NoError(t, err)
+	_, err = edb.Exec(`
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT);
+		INSERT INTO session_v2 VALUES ('s-extra', 'must-not-ship');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, edb.Close())
+
+	res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Empty(t, res.ArtifactErrors)
+	require.GreaterOrEqual(t, res.SegmentsShipped, 1)
+
+	for _, seg := range up.segments {
+		assert.Equal(t, ".local/share/opencode/opencode.db", seg.NativeRelativePath,
+			"non-allowlisted DB file must not be shipped")
+		assert.Equal(t, SnapshotMethodAllowlistCopy, seg.SnapshotMethod)
+	}
+
+	snapBytes := reassembleSnapshotGen(t, up.segments, 0)
+	assert.False(t, bytes.Contains(snapBytes, []byte(projectSentinel)), "project table data must not be shipped")
+	assert.False(t, bytes.Contains(snapBytes, []byte(extraSentinel)), "extra_unlisted table data must not be shipped")
+
+	snapPath := filepath.Join(t.TempDir(), "shipped.db")
+	require.NoError(t, os.WriteFile(snapPath, snapBytes, 0o600))
+	outDB, err := sql.Open("sqlite", snapPath)
+	require.NoError(t, err)
+	defer func() { _ = outDB.Close() }()
+
+	rows, err := outDB.Query(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC`)
+	require.NoError(t, err)
+	var gotTables []string
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		gotTables = append(gotTables, name)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	assert.Equal(t, []string{"session_message", "session_part", "session_v2"}, gotTables)
+
+	var partData string
+	require.NoError(t, outDB.QueryRow(`SELECT data FROM session_part WHERE message_id = 'm1'`).Scan(&partData))
+	assert.Equal(t, `{"text":"kept"}`, partData)
+}
+
+func createPinnedAntigravityTestDB(t *testing.T, dbPath string, walMode bool) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	if walMode {
+		_, err = db.Exec(`PRAGMA journal_mode=WAL;`)
+		require.NoError(t, err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE battle_mode_infos (idx INTEGER PRIMARY KEY, data BLOB);
+		CREATE TABLE executor_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+		CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+		CREATE TABLE steps (
+			idx INTEGER PRIMARY KEY,
+			step_type INTEGER NOT NULL DEFAULT 0,
+			status INTEGER NOT NULL DEFAULT 0,
+			has_subtrajectory NUMERIC NOT NULL DEFAULT false,
+			metadata BLOB,
+			error_details BLOB,
+			permissions BLOB,
+			task_details BLOB,
+			render_info BLOB,
+			step_payload BLOB,
+			step_format INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE trajectory_meta (
+			trajectory_id TEXT PRIMARY KEY,
+			cascade_id TEXT,
+			trajectory_type INTEGER,
+			source INTEGER
+		);
+		CREATE TABLE trajectory_metadata_blob (
+			id TEXT PRIMARY KEY DEFAULT "main",
+			data BLOB
+		);
+		INSERT INTO trajectory_meta(trajectory_id, cascade_id, trajectory_type, source) VALUES ('traj-1', 'casc-1', 1, 1);
+		INSERT INTO steps(idx, step_type, status, has_subtrajectory, metadata, step_format) VALUES (0, 15, 1, 0, X'0102', 1);
+	`)
+	require.NoError(t, err)
+}
+
+func captureSlogOutput(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	origSlog := slog.Default()
+	origLogWriter := log.Default().Writer()
+	origLogFlags := log.Default().Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(origSlog)
+		log.Default().SetOutput(origLogWriter)
+		log.Default().SetFlags(origLogFlags)
+	})
+	return &buf
+}
+
+func TestAntigravityFilenameAllowlist(t *testing.T) {
+	spec, ok := HarnessSpecFor("antigravity")
+	require.True(t, ok)
+
+	valid := []string{
+		".gemini/antigravity-cli/conversations/8b810649-6799-4a39-80eb-136c0a95b575.db",
+		".gemini/antigravity-cli/conversations/c7056d3a-2c69-451f-8fb8-3403aeccac62.db",
+		".gemini/antigravity-cli/conversations/00000000-0000-0000-0000-000000000000.db",
+	}
+	for _, rel := range valid {
+		kind, err := ValidateNativeRelativePath(rel, spec)
+		require.NoError(t, err, "expected valid path %s", rel)
+		assert.Equal(t, ArtifactKindSnapshot, kind)
+	}
+
+	invalid := []string{
+		".gemini/antigravity-cli/conversations/auth.db",
+		".gemini/antigravity-cli/conversations/tokens.db",
+		".gemini/antigravity-cli/conversations/state.db",
+		".gemini/antigravity-cli/conversations/cache.db",
+		".gemini/antigravity-cli/conversations/conv-1.db",
+		".gemini/antigravity-cli/conversations/8B810649-6799-4A39-80EB-136C0A95B575.db",
+		".gemini/antigravity-cli/conversations/sub/8b810649-6799-4a39-80eb-136c0a95b575.db",
+		".gemini/antigravity-cli/conversations/8b810649-6799-4a39-80eb-136c0a95b575.db-wal",
+		".gemini/antigravity-cli/conversations/8b810649-6799-4a39-80eb-136c0a95b575.db-shm",
+		".gemini/antigravity-cli/conversations/8b810649-6799-4a39-80eb-136c0a95b575-extra.db",
+	}
+	for _, rel := range invalid {
+		_, err := ValidateNativeRelativePath(rel, spec)
+		assert.Error(t, err, "expected path %s to be rejected", rel)
+	}
+}
+
+func TestAntigravitySnapshot_RuntimeSchemaCheck(t *testing.T) {
+	const (
+		validUUID   = "8b810649-6799-4a39-80eb-136c0a95b575"
+		siblingUUID = "c7056d3a-2c69-451f-8fb8-3403aeccac62"
+	)
+
+	t.Run("matching_schema_with_wal_snapshotted", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		home := t.TempDir()
+		rel := ".gemini/antigravity-cli/conversations/" + validUUID + ".db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+		up := newRecordingUploader(nil)
+		now := time.Date(2026, 12, 10, 19, 0, 0, 0, time.UTC)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-ok",
+			Harness:          "antigravity",
+			MaxSegmentBytes:  64 * 1024,
+			MaxRoundBytes:    1 << 20,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		createPinnedAntigravityTestDB(t, dbPath, true)
+		// Also create an unexpected top-level DB that must not be picked up.
+		createTestSQLiteDB(t, filepath.Join(home, ".gemini/antigravity-cli/conversations/auth.db"), []string{"skip-me"}, false)
+
+		res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		assert.Equal(t, 0, res.SchemaMismatchSkipped)
+		assert.Equal(t, int64(0), s.SchemaMismatchSkipped())
+		require.GreaterOrEqual(t, res.SegmentsShipped, 1)
+		assert.NotContains(t, logBuf.String(), "schema mismatch")
+
+		for _, seg := range up.segments {
+			assert.Equal(t, rel, seg.NativeRelativePath)
+			assert.Equal(t, SnapshotMethodVacuumInto, seg.SnapshotMethod)
+		}
+
+		raw := decompressSegments(t, up.segments, 0)
+		reassembled := filepath.Join(t.TempDir(), "reassembled.db")
+		require.NoError(t, os.WriteFile(reassembled, raw, 0o600))
+		require.NoError(t, ValidateSQLiteSchema(context.Background(), reassembled, PinnedAntigravitySQLiteSchema()))
+		outDB, err := sql.Open("sqlite", reassembled)
+		require.NoError(t, err)
+		defer func() { _ = outDB.Close() }()
+		var tid string
+		require.NoError(t, outDB.QueryRow(`SELECT trajectory_id FROM trajectory_meta`).Scan(&tid))
+		assert.Equal(t, "traj-1", tid)
+	})
+
+	t.Run("extra_table_refused_with_warn_and_counter", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		home := t.TempDir()
+		badRel := ".gemini/antigravity-cli/conversations/" + validUUID + ".db"
+		goodRel := ".gemini/antigravity-cli/conversations/" + siblingUUID + ".db"
+		badPath := filepath.Join(home, filepath.FromSlash(badRel))
+		goodPath := filepath.Join(home, filepath.FromSlash(goodRel))
+
+		up := newRecordingUploader(nil)
+		now := time.Date(2026, 12, 10, 19, 0, 0, 0, time.UTC)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-extra-table",
+			Harness:          "antigravity",
+			MaxSegmentBytes:  64 * 1024,
+			MaxRoundBytes:    1 << 20,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		createPinnedAntigravityTestDB(t, badPath, false)
+		db, err := sql.Open("sqlite", badPath)
+		require.NoError(t, err)
+		_, err = db.Exec(`CREATE TABLE unexpected_extra (id INTEGER PRIMARY KEY, val TEXT);`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		createPinnedAntigravityTestDB(t, goodPath, false)
+
+		res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		assert.Equal(t, 1, res.SchemaMismatchSkipped)
+		assert.Equal(t, int64(1), s.SchemaMismatchSkipped())
+		assert.Contains(t, logBuf.String(), "level=WARN")
+		assert.Contains(t, logBuf.String(), "schema mismatch")
+		assert.Contains(t, logBuf.String(), "unexpected_extra")
+
+		// Sibling valid DB must still be snapshotted; bad DB must not be shipped.
+		require.GreaterOrEqual(t, res.SegmentsShipped, 1)
+		for _, seg := range up.segments {
+			assert.Equal(t, goodRel, seg.NativeRelativePath, "mismatched DB must not be shipped")
+		}
+
+		// Parked as Rejected so broker harvest mode also skips it.
+		st, exists, err := LoadState(home)
+		require.NoError(t, err)
+		require.True(t, exists)
+		require.NotNil(t, st.Artifacts[badRel])
+		assert.True(t, st.Artifacts[badRel].Rejected)
+	})
+
+	t.Run("missing_table_refused_with_warn_and_counter", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		home := t.TempDir()
+		rel := ".gemini/antigravity-cli/conversations/" + validUUID + ".db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-missing-table",
+			Harness:          "antigravity",
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		createPinnedAntigravityTestDB(t, dbPath, false)
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		_, err = db.Exec(`DROP TABLE executor_metadata;`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		assert.Equal(t, 0, res.SegmentsShipped)
+		assert.Empty(t, up.segments)
+		assert.Equal(t, 1, res.SchemaMismatchSkipped)
+		assert.Equal(t, int64(1), s.SchemaMismatchSkipped())
+		assert.Contains(t, logBuf.String(), "level=WARN")
+		assert.Contains(t, logBuf.String(), "executor_metadata")
+	})
+
+	t.Run("extra_column_refused_with_warn_and_counter", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		home := t.TempDir()
+		rel := ".gemini/antigravity-cli/conversations/" + validUUID + ".db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-extra-col",
+			Harness:          "antigravity",
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		createPinnedAntigravityTestDB(t, dbPath, false)
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		_, err = db.Exec(`ALTER TABLE steps ADD COLUMN extra_unpinned_col TEXT;`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		assert.Equal(t, 0, res.SegmentsShipped)
+		assert.Empty(t, up.segments)
+		assert.Equal(t, 1, res.SchemaMismatchSkipped)
+		assert.Equal(t, int64(1), s.SchemaMismatchSkipped())
+		assert.Contains(t, logBuf.String(), "level=WARN")
+		assert.Contains(t, logBuf.String(), "extra_unpinned_col")
+	})
+
+	t.Run("missing_column_refused_with_warn_and_counter", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		home := t.TempDir()
+		rel := ".gemini/antigravity-cli/conversations/" + validUUID + ".db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-missing-col",
+			Harness:          "antigravity",
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		createPinnedAntigravityTestDB(t, dbPath, false)
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		_, err = db.Exec(`ALTER TABLE steps DROP COLUMN render_info;`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		assert.Equal(t, 0, res.SegmentsShipped)
+		assert.Empty(t, up.segments)
+		assert.Equal(t, 1, res.SchemaMismatchSkipped)
+		assert.Equal(t, int64(1), s.SchemaMismatchSkipped())
+		assert.Contains(t, logBuf.String(), "level=WARN")
+		assert.Contains(t, logBuf.String(), "render_info")
+	})
+
+	t.Run("unexpected_view_refused_with_warn_and_counter", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		home := t.TempDir()
+		rel := ".gemini/antigravity-cli/conversations/" + validUUID + ".db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-extra-view",
+			Harness:          "antigravity",
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		createPinnedAntigravityTestDB(t, dbPath, false)
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		_, err = db.Exec(`CREATE VIEW extra_unpinned_view AS SELECT idx FROM steps;`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		assert.Equal(t, 0, res.SegmentsShipped)
+		assert.Empty(t, up.segments)
+		assert.Equal(t, 1, res.SchemaMismatchSkipped)
+		assert.Equal(t, int64(1), s.SchemaMismatchSkipped())
+		assert.Contains(t, logBuf.String(), "level=WARN")
+		assert.Contains(t, logBuf.String(), "extra_unpinned_view")
+	})
+
+	t.Run("unexpected_trigger_refused_with_warn_and_counter", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		home := t.TempDir()
+		rel := ".gemini/antigravity-cli/conversations/" + validUUID + ".db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-extra-trigger",
+			Harness:          "antigravity",
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(context.Background())
+		require.NoError(t, err)
+
+		createPinnedAntigravityTestDB(t, dbPath, false)
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		_, err = db.Exec(`CREATE TRIGGER extra_unpinned_trigger AFTER INSERT ON steps BEGIN SELECT 1; END;`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		assert.Equal(t, 0, res.SegmentsShipped)
+		assert.Empty(t, up.segments)
+		assert.Equal(t, 1, res.SchemaMismatchSkipped)
+		assert.Equal(t, int64(1), s.SchemaMismatchSkipped())
+		assert.Contains(t, logBuf.String(), "level=WARN")
+		assert.Contains(t, logBuf.String(), "extra_unpinned_trigger")
+	})
+}
+
+func TestAntigravitySnapshot_PostVacuumTOCTOUCheck(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "8b810649-6799-4a39-80eb-136c0a95b575.db")
+	dstPath := filepath.Join(dir, "snapshot.db")
+
+	createPinnedAntigravityTestDB(t, srcPath, false)
+
+	origHook := afterPreValidateSchemaHook
+	t.Cleanup(func() { afterPreValidateSchemaHook = origHook })
+	hookCalled := false
+	afterPreValidateSchemaHook = func(_ context.Context, path string) error {
+		hookCalled = true
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		_, err = db.Exec(`CREATE TABLE toctou_injected (id INTEGER PRIMARY KEY, val TEXT);`)
+		return err
+	}
+
+	err := VacuumSQLiteSnapshotInCurrentProcess(
+		WithSnapshotSchemaProfile(ctx, SchemaProfileAntigravity),
+		srcPath,
+		dstPath,
+	)
+	require.True(t, hookCalled, "expected afterPreValidateSchemaHook to run")
+	require.ErrorIs(t, err, ErrSnapshotSchemaMismatch)
+	assert.Contains(t, err.Error(), "toctou_injected")
+
+	_, statErr := os.Stat(dstPath)
+	assert.True(t, os.IsNotExist(statErr), "expected mismatched snapshot dstPath to be removed, got stat err=%v", statErr)
+}
+
+func TestAntigravitySnapshot_ResumePathRefusesDriftedCopy(t *testing.T) {
+	logBuf := captureSlogOutput(t)
+	ctx := context.Background()
+	home := t.TempDir()
+	rel := ".gemini/antigravity-cli/conversations/8b810649-6799-4a39-80eb-136c0a95b575.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+	up := newRecordingUploader(nil)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-agy-resume-drift",
+		Harness:          "antigravity",
+		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
+	})
+	require.NoError(t, err)
+	_, err = s.Baseline(ctx)
+	require.NoError(t, err)
+
+	// Live DB matches the pinned schema, so only the resumed in-progress temp
+	// copy is drifted (simulating a pre-existing SnapshotInProgress temp file
+	// resumed/retried via Step A -> Step C).
+	createPinnedAntigravityTestDB(t, dbPath, false)
+
+	resolvedHome, err := filepath.EvalSymlinks(home)
+	require.NoError(t, err)
+	tmpDir, err := ensureTmpDir(resolvedHome)
+	require.NoError(t, err)
+	const tmpName = "snap-resumed-drifted.db"
+	tmpPath := filepath.Join(tmpDir, tmpName)
+	createPinnedAntigravityTestDB(t, tmpPath, false)
+	driftedDB, err := sql.Open("sqlite", tmpPath)
+	require.NoError(t, err)
+	_, err = driftedDB.Exec(`CREATE TABLE resumed_drifted_table (id INTEGER PRIMARY KEY);`)
+	require.NoError(t, err)
+	require.NoError(t, driftedDB.Close())
+
+	f, err := os.Open(tmpPath)
+	require.NoError(t, err)
+	tmpSHA, tmpSize, err := hashFileSHA256Fn(f)
+	require.NoError(t, f.Close())
+	require.NoError(t, err)
+
+	st, ok, err := LoadState(home)
+	require.NoError(t, err)
+	require.True(t, ok)
+	st.Artifacts[rel] = &ArtifactState{
+		NativeRelativePath: rel,
+		ArtifactKind:       ArtifactKindSnapshot,
+		SnapshotInProgress: &InProgressSnapshot{
+			TempName:       tmpName,
+			ArtifactSize:   tmpSize,
+			ArtifactSHA256: tmpSHA,
+			SnapshotMethod: SnapshotMethodVacuumInto,
+		},
+	}
+	require.NoError(t, SaveState(home, st))
+
+	res, err := s.RunRound(ctx, RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Empty(t, res.ArtifactErrors)
+	assert.Equal(t, 0, res.SegmentsShipped)
+	assert.Empty(t, up.segments)
+	assert.Equal(t, 1, res.SchemaMismatchSkipped)
+	assert.Equal(t, int64(1), s.SchemaMismatchSkipped())
+	assert.Contains(t, logBuf.String(), "level=WARN")
+	assert.Contains(t, logBuf.String(), "resumed_drifted_table")
+
+	_, statErr := os.Stat(tmpPath)
+	assert.True(t, os.IsNotExist(statErr), "expected drifted resumed temp file to be removed")
+
+	stAfter, ok, err := LoadState(home)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, stAfter.Artifacts[rel])
+	assert.Nil(t, stAfter.Artifacts[rel].SnapshotInProgress)
+	assert.True(t, stAfter.Artifacts[rel].Rejected)
+}
+
+func TestShipper_LimitReachedMergePreservesSchemaProfileAndAllowedTables(t *testing.T) {
+	t.Run("antigravity_schema_profile_preserved", func(t *testing.T) {
+		ctx := context.Background()
+		home := t.TempDir()
+		convDir := filepath.Join(home, ".gemini/antigravity-cli/conversations")
+		require.NoError(t, os.MkdirAll(convDir, 0o755))
+
+		// Create filler files sorting before zzz... so maxDiscoverEntries=2
+		// triggers LimitReached before walking the tracked UUID DB.
+		for _, name := range []string{"000-filler-a.txt", "000-filler-b.txt", "000-filler-c.txt"} {
+			require.NoError(t, os.WriteFile(filepath.Join(convDir, name), []byte("x"), 0o600))
+		}
+		rel := ".gemini/antigravity-cli/conversations/ffffffff-ffff-ffff-ffff-ffffffffffff.db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+		createPinnedAntigravityTestDB(t, dbPath, false)
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		_, err = db.Exec(`CREATE TABLE merged_unexpected (id INTEGER PRIMARY KEY);`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-limit-agy",
+			Harness:          "antigravity",
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(ctx)
+		require.NoError(t, err)
+
+		// Pre-track the artifact in state.json (not baseline-gapped) so the
+		// LimitReached merge path supplies it to RunRound.
+		st, ok, err := LoadState(home)
+		require.NoError(t, err)
+		require.True(t, ok)
+		st.Artifacts[rel] = &ArtifactState{
+			NativeRelativePath: rel,
+			ArtifactKind:       ArtifactKindSnapshot,
+		}
+		require.NoError(t, SaveState(home, st))
+
+		origMax := maxDiscoverEntries
+		t.Cleanup(func() { maxDiscoverEntries = origMax })
+		maxDiscoverEntries = 2
+
+		res, err := s.RunRound(ctx, RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		assert.Equal(t, 0, res.SegmentsShipped)
+		assert.Empty(t, up.segments)
+		assert.Equal(t, 1, res.SchemaMismatchSkipped)
+		assert.Equal(t, int64(1), s.SchemaMismatchSkipped())
+	})
+
+	t.Run("opencode_allowed_tables_preserved", func(t *testing.T) {
+		ctx := context.Background()
+		home := t.TempDir()
+		ocDir := filepath.Join(home, ".local/share/opencode")
+		require.NoError(t, os.MkdirAll(ocDir, 0o755))
+
+		for _, name := range []string{"000-filler-a.txt", "000-filler-b.txt", "000-filler-c.txt"} {
+			require.NoError(t, os.WriteFile(filepath.Join(ocDir, name), []byte("x"), 0o600))
+		}
+		rel := ".local/share/opencode/opencode.db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		_, err = db.Exec(`
+			CREATE TABLE session_v2 (id TEXT PRIMARY KEY, body TEXT);
+			INSERT INTO session_v2 VALUES ('s1', 'ok');
+			CREATE TABLE excluded_extra (id TEXT PRIMARY KEY, secret TEXT);
+			INSERT INTO excluded_extra VALUES ('x1', 'must-not-copy');
+		`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		up := newRecordingUploader(nil)
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-limit-oc",
+			Harness:          "opencode",
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+		})
+		require.NoError(t, err)
+		_, err = s.Baseline(ctx)
+		require.NoError(t, err)
+
+		st, ok, err := LoadState(home)
+		require.NoError(t, err)
+		require.True(t, ok)
+		st.Artifacts[rel] = &ArtifactState{
+			NativeRelativePath: rel,
+			ArtifactKind:       ArtifactKindSnapshot,
+		}
+		require.NoError(t, SaveState(home, st))
+
+		origMax := maxDiscoverEntries
+		t.Cleanup(func() { maxDiscoverEntries = origMax })
+		maxDiscoverEntries = 2
+
+		res, err := s.RunRound(ctx, RoundOptions{Reason: ReasonPeriodic})
+		require.NoError(t, err)
+		assert.Empty(t, res.ArtifactErrors)
+		require.GreaterOrEqual(t, res.SegmentsShipped, 1)
+		for _, seg := range up.segments {
+			assert.Equal(t, SnapshotMethodAllowlistCopy, seg.SnapshotMethod)
+		}
+
+		raw := decompressSegments(t, up.segments, 0)
+		outPath := filepath.Join(t.TempDir(), "out.db")
+		require.NoError(t, os.WriteFile(outPath, raw, 0o600))
+		outDB, err := sql.Open("sqlite", sqliteReadOnlyDSN(outPath))
+		require.NoError(t, err)
+		defer func() { _ = outDB.Close() }()
+		var cnt int
+		require.NoError(t, outDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session_v2'`).Scan(&cnt))
+		assert.Equal(t, 1, cnt)
+		require.NoError(t, outDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='excluded_extra'`).Scan(&cnt))
+		assert.Equal(t, 0, cnt)
+	})
 }

@@ -17,8 +17,8 @@
 //
 // Native source:
 //   - Credential-safe allowlist_copy SQLite snapshots of
-//     .local/share/opencode/opencode.db containing the 4 allowlisted tables
-//     (project, session_v2, session_message, session_part).
+//     .local/share/opencode/opencode.db containing the 3 allowlisted tables
+//     (session_v2, session_message, session_part).
 //
 // Isolation invariant (AC8): this package lives under pkg/trajectory/convert/
 // and must never be imported by pkg/hub or pkg/runtimebroker.

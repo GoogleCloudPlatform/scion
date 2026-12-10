@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"time"
 )
@@ -183,8 +184,13 @@ func (s *Shipper) shipHarvestSnapshotLocked(
 	if len(art.AllowedTables) > 0 {
 		return false, nil
 	}
-	if rule, err := matchArtifactRule(art.NativeRelativePath, s.spec); err != nil || len(rule.AllowedTables) > 0 {
+	rule, err := matchArtifactRule(art.NativeRelativePath, s.spec)
+	if err != nil || len(rule.AllowedTables) > 0 {
 		return false, nil
+	}
+	schemaProfile := rule.SchemaProfile
+	if schemaProfile == "" {
+		schemaProfile = art.SchemaProfile
 	}
 	// Defense in depth: pre-baseline snapshots normally arrive with
 	// SnapshotGap or NeedsBaseline set; keep this guard so a baseline entry
@@ -200,16 +206,23 @@ func (s *Shipper) shipHarvestSnapshotLocked(
 	}
 
 	now := s.now().UTC()
+	clearedRejection := false
 	if entry.Rejected {
 		if s.cfg.RunID == "" || entry.RejectedRunID == "" || entry.RejectedRunID == s.cfg.RunID {
 			return false, nil
 		}
-		entry.Rejected = false
-		entry.RejectedReason = ""
-		entry.RejectedRunID = ""
-		entry.UpdatedAt = &now
-		if err := s.saveState(st); err != nil {
-			return true, err
+		if schemaProfile == "" {
+			entry.Rejected = false
+			entry.RejectedReason = ""
+			entry.RejectedRunID = ""
+			entry.UpdatedAt = &now
+			if err := s.saveState(st); err != nil {
+				return true, err
+			}
+		} else {
+			// For schema-profiled snapshots, keep entry.Rejected persisted on
+			// disk until the raw copy passes schema validation.
+			clearedRejection = true
 		}
 	}
 
@@ -322,6 +335,46 @@ func (s *Shipper) shipHarvestSnapshotLocked(
 		_ = tarFile.Close()
 		_ = os.Remove(tarPath)
 	}()
+
+	if schemaProfile != "" {
+		if verr := validateSnapshotCopyBeforeShip(ctx, tarFile, tarSize, SnapshotMethodRawCopyTar, schemaProfile); verr != nil {
+			if errors.Is(verr, context.Canceled) || (errors.Is(verr, context.DeadlineExceeded) && ctx.Err() != nil) {
+				return true, verr
+			}
+			if errors.Is(verr, ErrSnapshotSchemaMismatch) {
+				res.SchemaMismatchSkipped++
+				s.schemaMismatchSkipped.Add(1)
+				slog.Warn("trajectory shipper: skipping sqlite snapshot due to schema mismatch",
+					"artifact", art.NativeRelativePath,
+					"harness", s.spec.Name,
+					"reason", verr.Error(),
+				)
+				fp.applyToEntry(entry)
+				entry.Rejected = true
+				entry.RejectedReason = verr.Error()
+				entry.RejectedRunID = s.cfg.RunID
+				entry.ConsecutiveFailures = 0
+				entry.LastError = verr.Error()
+				entry.UpdatedAt = &now
+				if err := s.saveState(st); err != nil {
+					return true, err
+				}
+				return false, nil
+			}
+			res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("validate raw-copy snapshot schema: %w", verr)
+			return false, nil
+		}
+	}
+
+	if clearedRejection {
+		entry.Rejected = false
+		entry.RejectedReason = ""
+		entry.RejectedRunID = ""
+		entry.UpdatedAt = &now
+		if err := s.saveState(st); err != nil {
+			return true, err
+		}
+	}
 
 	// Hash dedupe: if the tar is byte-identical to the last committed snapshot,
 	// update the fingerprint without allocating a new generation.

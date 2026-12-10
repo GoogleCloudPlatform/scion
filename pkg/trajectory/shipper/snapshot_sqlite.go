@@ -31,6 +31,11 @@ const sqliteSnapshotBusyTimeoutMS = 5000
 
 var allowedSQLiteTableNamePattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
+// afterPreValidateSchemaHook is an optional test-only hook invoked between
+// pre-VACUUM schema validation and VACUUM INTO so unit tests can deterministically
+// simulate concurrent DDL changes during that window.
+var afterPreValidateSchemaHook func(ctx context.Context, srcPath string) error
+
 // VacuumSQLiteSnapshot opens srcPath read-only with modernc.org/sqlite
 // (mode=ro, busy_timeout) and produces a consistent, standalone point-in-time
 // SQLite database file at dstPath.
@@ -80,8 +85,34 @@ func vacuumSQLiteSnapshotUnchecked(ctx context.Context, srcPath, dstPath string)
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 
+	var expected map[string][]string
+	if schemaProfile := SnapshotSchemaProfileFromContext(ctx); schemaProfile != "" {
+		var ok bool
+		expected, ok = ExpectedSQLiteSchemaForProfile(schemaProfile)
+		if !ok {
+			return fmt.Errorf("%w: unknown schema profile %q", ErrSnapshotSchemaMismatch, schemaProfile)
+		}
+		if _, err := db.ExecContext(ctx, "PRAGMA trusted_schema = OFF"); err != nil {
+			return fmt.Errorf("sqlite PRAGMA trusted_schema = OFF: %w", err)
+		}
+		if err := validateSQLiteSchemaDB(ctx, db, expected); err != nil {
+			return err
+		}
+		if afterPreValidateSchemaHook != nil {
+			if err := afterPreValidateSchemaHook(ctx, srcPath); err != nil {
+				return err
+			}
+		}
+	}
+
 	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", dstPath); err != nil {
 		return fmt.Errorf("sqlite VACUUM INTO: %w", err)
+	}
+	if expected != nil {
+		if err := ValidateSQLiteSchema(ctx, dstPath, expected); err != nil {
+			removeSQLiteFileAndSidecars(dstPath)
+			return err
+		}
 	}
 	return nil
 }

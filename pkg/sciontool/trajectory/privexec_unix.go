@@ -104,6 +104,9 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 		if allowedTables := shipper.SnapshotAllowedTablesFromContext(ctx); len(allowedTables) > 0 {
 			args = append(args, "--allow-tables", strings.Join(allowedTables, ","))
 		}
+		if schemaProfile := shipper.SnapshotSchemaProfileFromContext(ctx); schemaProfile != "" {
+			args = append(args, "--schema-profile", schemaProfile)
+		}
 		vacCtx, cancel := context.WithTimeout(ctx, vacuumTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(vacCtx, selfExe, args...)
@@ -134,6 +137,10 @@ func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.Snapsho
 			}
 			if strings.Contains(stderr.String(), shipper.ErrSnapshotNoAllowlistedTables.Error()) {
 				return shipper.ErrSnapshotNoAllowlistedTables
+			}
+			if strings.Contains(stderr.String(), shipper.ErrSnapshotSchemaMismatch.Error()) {
+				msg := strings.TrimSpace(stderr.String())
+				return fmt.Errorf("%w: %s", shipper.ErrSnapshotSchemaMismatch, msg)
 			}
 			msg := strings.TrimSpace(stderr.String())
 			if msg != "" {
