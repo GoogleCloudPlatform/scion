@@ -81,7 +81,7 @@ func TestBundleInstall_OpenCode(t *testing.T) {
 	// match the implicit mapEmbedFileToHomePath placement.
 	wantHomeFiles := []string{
 		"home/.config/opencode/opencode.json",
-		"home/.config/opencode/tui.json",
+		"home/.config/opencode/cli.json",
 	}
 	for _, rel := range wantHomeFiles {
 		full := filepath.Join(installDir, filepath.FromSlash(rel))

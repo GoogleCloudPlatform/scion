@@ -13,23 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Rename GITHUB_TOKEN so opencode's Copilot auto-detection does not trigger.
-# OpenCode's LoadGitHubToken() checks $GITHUB_TOKEN (priority #1) before
-# VertexAI (#10) and Anthropic API (#2). When scion's git PAT is present,
-# opencode always tries the Copilot endpoint and fails with an auth error.
-#
-# Git operations still work because the credential helper is reconfigured
-# to read the renamed variable.
-if [ -n "$GITHUB_TOKEN" ]; then
-    export SCION_GIT_TOKEN="$GITHUB_TOKEN"
-    unset GITHUB_TOKEN
-    # Only reconfigure the credential helper for simple PAT-based auth.
-    # When GitHub App is enabled, sciontool credential-helper handles
-    # token refresh and must not be overwritten.
-    if [ "$SCION_GITHUB_APP_ENABLED" != "true" ]; then
-        # shellcheck disable=SC2016  # expanded at helper invocation, not config write
-        git config --global credential.helper \
-            '!f() { echo "password=${SCION_GIT_TOKEN}"; echo "username=oauth2"; }; f'
-    fi
-fi
-exec opencode "$@"
+# Launch OpenCode 2.x in standalone mode so every container run has an
+# isolated server that inherits container environment variables rather than
+# attaching to a shared background daemon. Disable the built-in self-updater
+# so container runs stay on the pinned image version.
+export OPENCODE_DISABLE_AUTOUPDATE=1
+exec opencode --standalone "$@"

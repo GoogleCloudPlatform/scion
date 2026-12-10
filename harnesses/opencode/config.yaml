@@ -52,10 +52,9 @@ command:
   # task_position is before_base_args because the compiled OpenCode harness
   # emits `opencode --prompt <task> <base_args...>` — flipping this to
   # after_base_args breaks parity for any caller that passes harness args.
-  # opencode-launch.sh renames GITHUB_TOKEN to SCION_GIT_TOKEN and
-  # reconfigures the git credential helper before exec-ing opencode.
-  # This prevents opencode from auto-detecting scion's git PAT as a
-  # GitHub Copilot credential while preserving git clone/push/pull.
+  # opencode-launch.sh sets OPENCODE_DISABLE_AUTOUPDATE=1 and execs
+  # `opencode --standalone "$@"` so every container run has an isolated server
+  # that inherits container environment variables.
   base: ["sh", "/home/scion/.local/bin/opencode-launch.sh"]
   resume_flag: "--continue"
   task_flag: "--prompt"
@@ -84,10 +83,10 @@ capabilities:
   resume: { support: "yes" }
 no_auth:
   behavior: drop-to-shell
-  command: opencode auth login
+  command: opencode auth login --standalone
   message: |
     This agent started without credentials.
-    Run: opencode auth login
+    Run: opencode auth login --standalone
     Complete the interactive login flow.
     Then run: python3 /home/scion/.scion/harness/capture_auth.py
 auth:
@@ -104,16 +103,17 @@ auth:
           field: OpenCodeAuthFile
     vertex-ai:
       required_env:
-        - any_of: ["GOOGLE_CLOUD_PROJECT", "VERTEXAI_PROJECT"]
-        - any_of: ["GOOGLE_CLOUD_REGION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"]
+        - any_of: ["GOOGLE_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT"]
+        - any_of: ["GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION", "VERTEX_LOCATION"]
   autodetect:
     env:
       ANTHROPIC_API_KEY: api-key
       OPENAI_API_KEY: api-key
+      GOOGLE_VERTEX_PROJECT: vertex-ai
       GOOGLE_CLOUD_PROJECT: vertex-ai
-      VERTEXAI_PROJECT: vertex-ai
-      GOOGLE_CLOUD_REGION: vertex-ai
+      GOOGLE_VERTEX_LOCATION: vertex-ai
       GOOGLE_CLOUD_LOCATION: vertex-ai
+      GOOGLE_CLOUD_REGION: vertex-ai
       VERTEX_LOCATION: vertex-ai
     files:
       OPENCODE_AUTH: auth-file

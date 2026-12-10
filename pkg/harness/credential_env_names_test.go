@@ -108,7 +108,7 @@ var (
 // non-secret list names a project, region or location and none names a
 // credential.
 func TestNonSecretAuthEnvNames_OnlyProjectAndRegion(t *testing.T) {
-	require.Len(t, nonSecretAuthEnvNames, 8)
+	require.Len(t, nonSecretAuthEnvNames, 10)
 	for _, name := range nonSecretAuthEnvNames {
 		assert.Regexp(t, nonSecretNamePattern, name, "%s must name a project, region or location", name)
 		for _, word := range secretNameWords {

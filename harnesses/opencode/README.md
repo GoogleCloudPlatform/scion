@@ -22,13 +22,13 @@ scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnes
 | Mode | Env / File | Notes |
 |------|-----------|-------|
 | `api-key` (default) | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | Anthropic key takes precedence |
-| `auth-file` | `~/.local/share/opencode/auth.json` | OpenCode native auth file |
-| `vertex-ai` | `GOOGLE_CLOUD_PROJECT`/`VERTEXAI_PROJECT` + location | Defaults to `google-vertex/gemini-2.5-pro` when no model is set |
+| `auth-file` | `OPENCODE_AUTH` file secret | Imported via `opencode auth import --standalone` (captured with `opencode auth export --standalone`) |
+| `vertex-ai` | `GOOGLE_VERTEX_PROJECT`/`GOOGLE_CLOUD_PROJECT` + location | Defaults to `google-vertex/gemini-2.5-pro` when no model is set |
 
 ## Model Aliases
 
 The bundled `model_aliases` in `config.yaml` map `small`, `medium`, `large`, and
-`extra-large` to static `anthropic/` `provider/model` IDs (opencode 1.x requires
+`extra-large` to static `anthropic/` `provider/model` IDs (opencode 2.x requires
 `provider/model` form). Because Scion resolves size aliases on the host from the
 flat `model_aliases` table before the container starts, users authenticating with
 `vertex-ai`, `OPENAI_API_KEY`, or a non-Anthropic `auth-file` should override
@@ -44,8 +44,8 @@ opencode/
   Dockerfile         # Image build (FROM scion-base)
   cloudbuild.yaml    # Cloud Build configuration
   home/
-    .config/opencode/opencode.json   # OpenCode client settings
-    .config/opencode/tui.json        # OpenCode TUI settings (theme)
+    .config/opencode/opencode.json   # OpenCode server settings
+    .config/opencode/cli.json        # OpenCode CLI/TUI settings (theme)
 ```
 
 ## Telemetry

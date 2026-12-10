@@ -35,7 +35,7 @@ Downstream builders can pin base images, core tools, and harness CLIs via `--bui
 
 - **`core-base` base images:** `NODE_IMAGE` (default `node:24-trixie-slim`), `BUN_IMAGE` (default `oven/bun:latest`), and `GIT_IMAGE` (default `chainguard/git:latest`).
 - **`core-base` optional tool pins:** `KUBECTL_VERSION` + `KUBECTL_SHA256_AMD64` / `KUBECTL_SHA256_ARM64`, and `GOLANGCI_LINT_VERSION` + `GOLANGCI_LINT_SHA256_AMD64` / `GOLANGCI_LINT_SHA256_ARM64`. Setting any variable in a group enables fail-closed pin mode: both a concrete `X.Y.Z` version and the 64-hex SHA-256 for the target architecture are required and verified before installation.
-- **Harness CLI versions:** `CLAUDE_CLI_VERSION` (`harnesses/claude/Dockerfile`, default `latest`) and `OPENCODE_VERSION` (`harnesses/opencode/Dockerfile`, default `latest`), alongside existing harness ARGs (`CODEX_CLI_VERSION`, `COPILOT_CLI_VERSION`, `GEMINI_CLI_VERSION`, `GROK_VERSION`, `HERMES_VERSION`, `PI_VERSION`).
+- **Harness CLI versions:** `CLAUDE_CLI_VERSION` (`harnesses/claude/Dockerfile`, default `latest`) and `OPENCODE_VERSION` (`harnesses/opencode/Dockerfile`, default `2.5.0`), alongside existing harness ARGs (`CODEX_CLI_VERSION`, `COPILOT_CLI_VERSION`, `GEMINI_CLI_VERSION`, `GROK_VERSION`, `HERMES_VERSION`, `PI_VERSION`).
 
 ### Non-Root Requirement
 

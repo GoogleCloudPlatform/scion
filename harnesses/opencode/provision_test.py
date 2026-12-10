@@ -20,6 +20,8 @@ import importlib.util
 import io
 import json
 import os
+import stat
+import subprocess
 import tempfile
 import unittest
 import unittest.mock
@@ -49,8 +51,7 @@ def temporary_home(path: str):
 
 
 CONFIG_REL = os.path.join(".config", "opencode", "opencode.json")
-TUI_CONFIG_REL = os.path.join(".config", "opencode", "tui.json")
-TUI_CONFIG_JSONC_REL = os.path.join(".config", "opencode", "tui.jsonc")
+CLI_CONFIG_REL = os.path.join(".config", "opencode", "cli.json")
 
 
 def _seed_config(home: str, content: str, rel: str = CONFIG_REL) -> str:
@@ -66,8 +67,8 @@ def _read_config(home: str) -> dict:
         return json.load(f)
 
 
-def _read_tui_config(home: str) -> dict:
-    with open(os.path.join(home, TUI_CONFIG_REL), "r", encoding="utf-8") as f:
+def _read_cli_config(home: str) -> dict:
+    with open(os.path.join(home, CLI_CONFIG_REL), "r", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -100,15 +101,19 @@ def _invoke(
     explicit_type: str = "",
     harness_config: dict | None = None,
     mcp_servers: dict | None = None,
+    file_secret_files: dict[str, str] | None = None,
+    prefetch_return: str | None = None,
 ) -> dict:
     bundle = os.path.join(home, ".scion", "harness")
     os.makedirs(os.path.join(bundle, "inputs"), exist_ok=True)
     if mcp_servers is not None:
         with open(os.path.join(bundle, "inputs", "mcp-servers.json"), "w", encoding="utf-8") as f:
             json.dump({"mcp_servers": mcp_servers}, f)
-    candidates = {"env_vars": env_vars}
+    candidates: dict[str, object] = {"env_vars": env_vars}
     if explicit_type:
         candidates["explicit_type"] = explicit_type
+    if file_secret_files:
+        candidates["file_secret_files"] = file_secret_files
     with open(os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8") as f:
         json.dump(candidates, f)
 
@@ -119,7 +124,9 @@ def _invoke(
         "agent_workspace": os.path.join(home, "workspace"),
     }
     # Stub the models.dev prefetch so the tests make no network calls.
-    with temporary_home(home), unittest.mock.patch.object(provision, "_prefetch_models_catalog"):
+    with temporary_home(home), unittest.mock.patch.object(
+        provision, "_prefetch_models_catalog", return_value=prefetch_return
+    ):
         ctx = scion_harness.ProvisionContext("opencode", manifest)
         provision.provision(ctx)
         env_path = os.path.join(bundle, "outputs", "env.json")
@@ -129,41 +136,49 @@ def _invoke(
 
 class OpencodeProvisionTest(unittest.TestCase):
     def test_api_key_auth_declares_hooks_usage_source(self) -> None:
-        # OpenCode has no native OTel usage signal (config.yaml's
-        # capabilities.telemetry.native_emitter is "no"), so usage comes from
-        # hooks (design D9/D10, ptone/scion#2053 phase 3b). This is the D10
-        # opt-in: the fixture-backed mapping in dialect.yaml is what makes
-        # publishing hook usage for this harness allowed at all.
         with tempfile.TemporaryDirectory() as tmp:
             env = _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
         self.assertEqual(env["SCION_USAGE_SOURCE"], "hooks")
+        self.assertNotIn("OPENCODE_MODELS_PATH", env)
+
+    def test_prefetch_models_catalog_exports_opencode_models_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = os.path.join(tmp, ".cache", "opencode", "models.json")
+            env = _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"], prefetch_return=cache_path)
+        self.assertEqual(env["OPENCODE_MODELS_PATH"], cache_path)
+        self.assertEqual(env["SCION_USAGE_SOURCE"], "hooks")
 
     def test_vertex_ai_auth_also_declares_hooks_usage_source(self) -> None:
-        # _vertex_env_overlay used to *replace* the env dict outright, which
-        # would have silently dropped SCION_USAGE_SOURCE for every vertex-ai
-        # agent. Pin that the vertex path merges instead.
         with tempfile.TemporaryDirectory() as tmp:
             with temporary_home(tmp), unittest.mock.patch.dict(
                 os.environ,
                 {"GOOGLE_CLOUD_PROJECT": "proj-1", "GOOGLE_CLOUD_REGION": "us-central1"},
             ):
-                env = _invoke(tmp, env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"], explicit_type="vertex-ai")
+                env = _invoke(
+                    tmp,
+                    env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"],
+                    explicit_type="vertex-ai",
+                )
         self.assertEqual(env["SCION_USAGE_SOURCE"], "hooks")
-        self.assertEqual(env["VERTEXAI_PROJECT"], "proj-1")
+        self.assertEqual(env["GOOGLE_VERTEX_PROJECT"], "proj-1")
         self.assertEqual(env["GOOGLE_CLOUD_PROJECT"], "proj-1")
+        self.assertEqual(env["GOOGLE_VERTEX_LOCATION"], "us-central1")
+        self.assertEqual(env["GOOGLE_CLOUD_LOCATION"], "us-central1")
         self.assertEqual(env["VERTEX_LOCATION"], "us-central1")
-        self.assertEqual(env["GOOGLE_CLOUD_REGION"], "us-central1")
-        self.assertEqual(env["VERTEXAI_LOCATION"], "us-central1")
+        for legacy_key in ("VERTEXAI_PROJECT", "VERTEXAI_LOCATION", "GOOGLE_CLOUD_REGION"):
+            self.assertNotIn(legacy_key, env)
+
+    def test_launch_script_uses_standalone_and_disables_autoupdate(self) -> None:
+        launch_path = os.path.join(os.path.dirname(__file__), "home", ".local", "bin", "opencode-launch.sh")
+        with open(launch_path, "r", encoding="utf-8") as f:
+            script = f.read()
+        self.assertIn("OPENCODE_DISABLE_AUTOUPDATE=1", script)
+        self.assertIn('exec opencode --standalone "$@"', script)
+        self.assertNotIn("SCION_GIT_TOKEN", script)
+        self.assertNotIn("credential.helper", script)
 
 
 class ModelResolutionTest(unittest.TestCase):
-    """provision() used to read the dead ctx.model_resolution manifest field
-    (the Go side never populates it — see G3 in the generalization audit)
-    before falling through to the raw SCION_MODEL env var, with no
-    model_aliases mapping at all. It now calls the shared
-    scion_harness.resolve_model(ctx) helper.
-    """
-
     def _resolved_model(
         self, tmp: str, *, scion_model: str | None, harness_config: dict | None = None
     ) -> str | None:
@@ -185,26 +200,12 @@ class ModelResolutionTest(unittest.TestCase):
             self.assertEqual(model, "anthropic/claude-sonnet-4-5")
 
     def test_case_sensitive_concrete_model_id_is_preserved(self) -> None:
-        """R1 of the round-1 review: a concrete model ID's case must survive
-        resolve_model unchanged. SCION_MODEL can arrive un-normalized from an
-        explicit source Go never touches (a template/hub `env:` block, or
-        `--env SCION_MODEL=...`) — Go's run.go::reResolveModelAlias only
-        rewrites tier names, not concrete ones. OpenAI fine-tuned model IDs
-        carry a mixed-case suffix and OpenCode authenticates with
-        OPENAI_API_KEY, so this is a real path, not a hypothetical.
-        """
         with tempfile.TemporaryDirectory() as tmp:
             case_sensitive_id = "openai/ft:gpt-4o-mini-2024-07-18:my-org::AbC12xYz"
             model = self._resolved_model(tmp, scion_model=case_sensitive_id)
             self.assertEqual(model, case_sensitive_id)
 
     def test_size_alias_now_resolves_through_model_aliases(self) -> None:
-        """Behavior difference from before G3: a bare size alias used to be
-        written into the config verbatim (e.g. "medium") because the
-        dead ctx.model_resolution read always fell through to the raw
-        SCION_MODEL value with no alias lookup. resolve_model now maps it
-        through this harness's own config.yaml model_aliases.
-        """
         with tempfile.TemporaryDirectory() as tmp:
             model = self._resolved_model(
                 tmp,
@@ -223,8 +224,6 @@ class ModelResolutionTest(unittest.TestCase):
             self.assertEqual(model, "anthropic/claude-sonnet-4-5")
 
     def test_shipped_model_aliases_use_provider_model_form_and_provision(self) -> None:
-        # ptone/scion#2706: shipped config.yaml model_aliases must be in
-        # provider/model form so opencode 1.x accepts resolved size tiers.
         aliases = _load_shipped_model_aliases()
         for tier in ("small", "medium", "large", "extra-large"):
             self.assertIn(tier, aliases)
@@ -243,14 +242,41 @@ class ModelResolutionTest(unittest.TestCase):
                 self.assertEqual(got, aliases[tier])
                 self.assertNotIn("not in provider/model form", stderr.getvalue())
 
+    def test_retired_google_vertex_anthropic_model_is_rewritten(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                model = self._resolved_model(
+                    tmp,
+                    scion_model="google-vertex-anthropic/claude-sonnet-4-5@20250929",
+                )
+        self.assertEqual(model, "google-vertex/claude-sonnet-4-5@20250929")
+        self.assertIn("google-vertex-anthropic", stderr.getvalue())
+        self.assertIn("google-vertex/claude-sonnet-4-5@20250929", stderr.getvalue())
+
+    def test_existing_config_retired_provider_models_are_rewritten(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SCION_MODEL", None)
+            _seed_config(
+                tmp,
+                json.dumps({
+                    "model": "google-vertex-anthropic/claude-sonnet-4-5",
+                    "agents": {"title": {"model": "google-vertex-anthropic/claude-haiku-4-5"}},
+                }),
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
+            config = _read_config(tmp)
+        self.assertEqual(config["model"], "google-vertex/claude-sonnet-4-5")
+        self.assertEqual(config["agents"]["title"]["model"], "google-vertex/claude-haiku-4-5")
+        self.assertEqual(stderr.getvalue().count("retired in opencode 2.0"), 2)
+
 
 class ConfigSchemaTest(unittest.TestCase):
-    """ptone/scion#2679: opencode 1.x (sst/opencode) loads only
-    config.json, opencode.json and opencode.jsonc from ~/.config/opencode
-    (packages/opencode/src/config/config.ts in v1.18.34). The provisioner
-    used to write ~/.config/opencode/.opencode.json with the legacy
-    Go-opencode keys (mcpServers, providers, agents), which the installed
-    CLI never reads.
+    """OpenCode 2.x native config schema:
+    - opencode.json: mcp.servers, agents.title.model, update: "disable"
+    - cli.json: $schema https://opencode.ai/v2/cli.json, theme: {name, mode}
     """
 
     VERTEX_ENV = {"GOOGLE_CLOUD_PROJECT": "proj-1", "GOOGLE_CLOUD_REGION": "us-central1"}
@@ -263,19 +289,17 @@ class ConfigSchemaTest(unittest.TestCase):
                 os.environ["SCION_MODEL"] = scion_model
             _invoke(tmp, env_vars=list(self.VERTEX_ENV), explicit_type="vertex-ai")
 
-    def test_legacy_dotfile_is_not_written(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
-            os.environ, {"SCION_MODEL": "anthropic/claude-sonnet-4-5"}
-        ):
-            _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
-            self.assertTrue(os.path.isfile(os.path.join(tmp, CONFIG_REL)))
-            self.assertFalse(os.path.exists(os.path.join(tmp, ".config", "opencode", ".opencode.json")))
-
-    def test_mcp_servers_merge_under_mcp_key(self) -> None:
+    def test_mcp_servers_merge_under_mcp_servers_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.dirname(os.path.join(tmp, CONFIG_REL)))
             with open(os.path.join(tmp, CONFIG_REL), "w", encoding="utf-8") as f:
-                json.dump({"$schema": "https://opencode.ai/config.json", "mcp": {"keep": {"enabled": False}}}, f)
+                json.dump(
+                    {
+                        "$schema": "https://opencode.ai/config.json",
+                        "mcp": {"servers": {"keep": {"disabled": True}}},
+                    },
+                    f,
+                )
             _invoke(
                 tmp,
                 env_vars=["ANTHROPIC_API_KEY"],
@@ -287,24 +311,27 @@ class ConfigSchemaTest(unittest.TestCase):
             config = _read_config(tmp)
         self.assertNotIn("mcpServers", config)
         self.assertEqual(config["$schema"], "https://opencode.ai/config.json")
+        self.assertEqual(config["update"], "disable")
         self.assertEqual(
             config["mcp"],
             {
-                "keep": {"enabled": False},
-                "local-tool": {"type": "local", "command": ["npx", "tool"], "environment": {"A": "1"}},
-                "remote-tool": {"type": "remote", "url": "https://example.com/mcp"},
+                "servers": {
+                    "keep": {"disabled": True},
+                    "local-tool": {"type": "local", "command": ["npx", "tool"], "environment": {"A": "1"}},
+                    "remote-tool": {"type": "remote", "url": "https://example.com/mcp"},
+                }
             },
         )
 
-    def test_vertex_writes_current_provider_schema(self) -> None:
+    def test_vertex_writes_v2_provider_schema(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self._invoke_vertex(tmp)
             config = _read_config(tmp)
         self.assertEqual(config["$schema"], "https://opencode.ai/config.json")
+        self.assertEqual(config["update"], "disable")
         self.assertEqual(config["model"], "google-vertex/gemini-2.5-pro")
-        self.assertEqual(config["small_model"], "google-vertex/gemini-2.5-flash")
-        self.assertIn("github-copilot", config["disabled_providers"])
-        for legacy in ("providers", "agents", "mcpServers"):
+        self.assertEqual(config["agents"], {"title": {"model": "google-vertex/gemini-2.5-flash"}})
+        for legacy in ("small_model", "disabled_providers", "providers", "mcpServers"):
             self.assertNotIn(legacy, config)
 
     def test_vertex_explicit_model_wins(self) -> None:
@@ -313,20 +340,17 @@ class ConfigSchemaTest(unittest.TestCase):
             config = _read_config(tmp)
         self.assertEqual(config["model"], "google-vertex/gemini-2.5-flash-lite")
 
-    def test_user_model_kept_when_no_model_resolves(self) -> None:
-        # R1: with no SCION_MODEL, a model already in opencode.json stays.
+    def test_user_model_and_update_setting_kept(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(os.environ, {}):
             os.environ.pop("SCION_MODEL", None)
-            _seed_config(tmp, json.dumps({"model": "openai/gpt-5", "theme": "x"}))
+            _seed_config(tmp, json.dumps({"model": "openai/gpt-5", "update": "notify"}))
             _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
             config = _read_config(tmp)
         self.assertEqual(config["model"], "openai/gpt-5")
-        self.assertEqual(config["theme"], "x")
+        self.assertEqual(config["update"], "notify")
 
     def test_unparsable_config_is_left_untouched(self) -> None:
-        # R2: opencode reads this file as JSONC, so a file json.load
-        # rejects must not be replaced.
-        content = '{\n  // keep\n  "theme": "x",\n  "mcp": {"keep": {"enabled": false}},\n}\n'
+        content = '{\n  // keep\n  "update": "disable",\n  "mcp": {"servers": {"keep": {"disabled": true}}},\n}\n'
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
             os.environ, {"SCION_MODEL": "anthropic/claude-sonnet-4-5"}
         ):
@@ -344,7 +368,6 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertIn("not a plain JSON object and is left unchanged", stderr.getvalue())
 
     def test_non_object_json_config_is_left_untouched(self) -> None:
-        # RV3-N2: valid JSON that is not an object is left as it is.
         content = "[1]"
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
             os.environ, {"SCION_MODEL": "anthropic/claude-sonnet-4-5"}
@@ -358,8 +381,6 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertIn("not a plain JSON object and is left unchanged", stderr.getvalue())
 
     def test_config_path_that_is_a_directory_is_left_untouched(self) -> None:
-        # F1: a config path that is not a regular file is unusable; it is
-        # left in place with a warning instead of failing provision.
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
             os.environ, {"SCION_MODEL": "anthropic/claude-sonnet-4-5"}
         ):
@@ -377,19 +398,21 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertIn("is left unchanged", stderr.getvalue())
         self.assertNotIn("model=", stderr.getvalue())
 
-    def test_vertex_default_keeps_user_model(self) -> None:
-        # R3: the Vertex default must not overwrite a model the user set.
+    def test_vertex_default_keeps_user_model_and_title_model(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            _seed_config(tmp, json.dumps({"model": "google-vertex/gemini-2.5-flash", "small_model": "google-vertex/x"}))
+            _seed_config(
+                tmp,
+                json.dumps({
+                    "model": "google-vertex/gemini-2.5-flash",
+                    "agents": {"title": {"model": "google-vertex/x"}},
+                }),
+            )
             self._invoke_vertex(tmp)
             config = _read_config(tmp)
         self.assertEqual(config["model"], "google-vertex/gemini-2.5-flash")
-        # O1: a user small_model is kept too.
-        self.assertEqual(config["small_model"], "google-vertex/x")
+        self.assertEqual(config["agents"]["title"]["model"], "google-vertex/x")
 
     def test_model_without_provider_is_not_written(self) -> None:
-        # R4: bare model names such as "claude-sonnet" cannot be parsed by
-        # opencode as provider/model and must not overwrite an existing model.
         with tempfile.TemporaryDirectory() as tmp:
             _seed_config(tmp, json.dumps({"model": "openai/gpt-5"}))
             with unittest.mock.patch.dict(os.environ, {"SCION_MODEL": "claude-sonnet"}):
@@ -400,20 +423,15 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertEqual(_read_config(tmp)["model"], "google-vertex/gemini-2.5-pro")
 
     def test_vertex_defaults_removed_after_switch_to_api_key(self) -> None:
-        # O2: Vertex defaults written by an earlier provision are removed
-        # when the agent now uses another auth method.
         with tempfile.TemporaryDirectory() as tmp:
             self._invoke_vertex(tmp, scion_model="google-vertex/gemini-2.5-flash-lite")
             with unittest.mock.patch.dict(os.environ, {"SCION_MODEL": "anthropic/claude-sonnet-4-5"}):
                 _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
             config = _read_config(tmp)
         self.assertEqual(config["model"], "anthropic/claude-sonnet-4-5")
-        self.assertNotIn("small_model", config)
-        self.assertNotIn("disabled_providers", config)
+        self.assertNotIn("agents", config)
 
     def test_vertex_default_model_removed_after_switch_without_model(self) -> None:
-        # RV2-R1: with no SCION_MODEL after a switch away from vertex-ai,
-        # the Vertex default model is removed (opencode cannot load it).
         with tempfile.TemporaryDirectory() as tmp:
             self._invoke_vertex(tmp)
             with unittest.mock.patch.dict(os.environ, {}):
@@ -421,77 +439,27 @@ class ConfigSchemaTest(unittest.TestCase):
                 _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
             config = _read_config(tmp)
         self.assertNotIn("model", config)
-        self.assertNotIn("small_model", config)
+        self.assertNotIn("agents", config)
 
     def test_explicit_vertex_model_kept_after_switch_to_api_key(self) -> None:
-        # RV3-N1: an explicit SCION_MODEL equal to the Vertex default is
-        # still written on a non-vertex auth method.
         with tempfile.TemporaryDirectory() as tmp:
             self._invoke_vertex(tmp)
             with unittest.mock.patch.dict(os.environ, {"SCION_MODEL": "google-vertex/gemini-2.5-pro"}):
                 _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
             config = _read_config(tmp)
         self.assertEqual(config["model"], "google-vertex/gemini-2.5-pro")
-        with tempfile.TemporaryDirectory() as tmp:
-            with unittest.mock.patch.dict(os.environ, {"SCION_MODEL": "google-vertex/gemini-2.5-pro"}):
-                _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
-            config = _read_config(tmp)
-        self.assertEqual(config["model"], "google-vertex/gemini-2.5-pro")
 
-    def test_user_values_kept_after_switch_to_api_key(self) -> None:
-        # O2: values that differ from the Vertex defaults are user values.
+    def test_user_agents_title_model_kept_after_switch_to_api_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _seed_config(
                 tmp,
-                json.dumps({"small_model": "anthropic/claude-haiku-4-5", "disabled_providers": ["github-copilot", "x"]}),
+                json.dumps({"agents": {"title": {"model": "anthropic/claude-haiku-4-5"}}}),
             )
             _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
             config = _read_config(tmp)
-        self.assertEqual(config["small_model"], "anthropic/claude-haiku-4-5")
-        self.assertEqual(config["disabled_providers"], ["github-copilot", "x"])
-
-    def test_legacy_seed_dotfile_is_removed(self) -> None:
-        # O3: the old seed content is removed; anything else is kept.
-        legacy_rel = os.path.join(".config", "opencode", ".opencode.json")
-        seed = '{\n  "$schema": "https://opencode.ai/config.json",\n  "theme": "matrix"\n}'
-        with tempfile.TemporaryDirectory() as tmp:
-            path = _seed_config(tmp, seed, legacy_rel)
-            _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
-            self.assertFalse(os.path.exists(path))
-        with tempfile.TemporaryDirectory() as tmp:
-            path = _seed_config(tmp, json.dumps({"theme": "matrix", "mcpServers": {}}), legacy_rel)
-            _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
-            self.assertTrue(os.path.exists(path))
-
-    def test_legacy_user_dotfile_kept_with_notice(self) -> None:
-        # RV2-O1: a kept legacy file gets one notice; the seed gets none.
-        legacy_rel = os.path.join(".config", "opencode", ".opencode.json")
-        with tempfile.TemporaryDirectory() as tmp:
-            _seed_config(tmp, json.dumps({"theme": "x"}), legacy_rel)
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
-        self.assertEqual(stderr.getvalue().count("not read by opencode 1.x"), 1)
-        self.assertIn("move any settings you added to opencode.json", stderr.getvalue())
-        # RV3-N2: an unparsable (JSONC) legacy file is kept with the notice.
-        jsonc = '{\n  // keep\n  "theme": "x",\n}\n'
-        with tempfile.TemporaryDirectory() as tmp:
-            path = _seed_config(tmp, jsonc, legacy_rel)
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
-            with open(path, "r", encoding="utf-8") as f:
-                self.assertEqual(f.read(), jsonc)
-        self.assertEqual(stderr.getvalue().count("not read by opencode 1.x"), 1)
-        with tempfile.TemporaryDirectory() as tmp:
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
-        self.assertNotIn("not read by opencode", stderr.getvalue())
+        self.assertEqual(config["agents"]["title"]["model"], "anthropic/claude-haiku-4-5")
 
     def test_unparsable_config_logs_no_success(self) -> None:
-        # RV2-N2: no "applied N mcp server(s)" and no "model=" when the
-        # file is left unchanged.
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
             os.environ, {"SCION_MODEL": "anthropic/claude-sonnet-4-5"}
         ):
@@ -519,7 +487,6 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertIn("method=api-key model=anthropic/claude-sonnet-4-5", stderr.getvalue())
 
     def test_bare_model_warning_text(self) -> None:
-        # RV2-N3: the warning does not claim a configured model exists.
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
             os.environ, {"SCION_MODEL": "claude-sonnet"}
         ):
@@ -530,43 +497,24 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertIn("is not in provider/model form; model not changed", stderr.getvalue())
         self.assertNotIn("model=", stderr.getvalue())
 
-    def test_vertex_appends_to_user_disabled_providers(self) -> None:
-        # RV2-N4 (Mh): a user list is extended, not replaced.
-        with tempfile.TemporaryDirectory() as tmp:
-            _seed_config(tmp, json.dumps({"disabled_providers": ["x"]}))
-            self._invoke_vertex(tmp)
-            config = _read_config(tmp)
-        self.assertEqual(config["disabled_providers"], ["x", "github-copilot"])
-
     def test_scion_mcp_server_replaces_same_name_user_entry(self) -> None:
-        # RV2-N4 (Mc): a scion server wins over a user entry of that name.
         with tempfile.TemporaryDirectory() as tmp:
-            _seed_config(tmp, json.dumps({"mcp": {"tool": {"type": "local", "command": ["old"]}}}))
+            _seed_config(
+                tmp,
+                json.dumps({"mcp": {"servers": {"tool": {"type": "local", "command": ["old"]}}}}),
+            )
             _invoke(
                 tmp,
                 env_vars=["ANTHROPIC_API_KEY"],
                 mcp_servers={"tool": {"transport": "sse", "url": "https://example.com/mcp"}},
             )
             config = _read_config(tmp)
-        self.assertEqual(config["mcp"], {"tool": {"type": "remote", "url": "https://example.com/mcp"}})
-
-    def test_vertex_defaults_removed_after_switch_to_auth_file(self) -> None:
-        # RV2-N4 (Mg): the O2 cleanup also runs for auth-file.
-        with tempfile.TemporaryDirectory() as tmp:
-            self._invoke_vertex(tmp)
-            auth = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
-            os.makedirs(os.path.dirname(auth))
-            with open(auth, "w", encoding="utf-8") as f:
-                f.write("{}")
-            with unittest.mock.patch.dict(os.environ, {}):
-                os.environ.pop("SCION_MODEL", None)
-                _invoke(tmp, env_vars=[], explicit_type="auth-file")
-            config = _read_config(tmp)
-        for key in ("model", "small_model", "disabled_providers"):
-            self.assertNotIn(key, config)
+        self.assertEqual(
+            config["mcp"],
+            {"servers": {"tool": {"type": "remote", "url": "https://example.com/mcp"}}},
+        )
 
     def test_model_with_empty_model_part_is_not_written(self) -> None:
-        # RV2-N4 (Md): "anthropic/" has no model part.
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
             os.environ, {"SCION_MODEL": "anthropic/"}
         ):
@@ -574,7 +522,6 @@ class ConfigSchemaTest(unittest.TestCase):
             self.assertNotIn("model", _read_config(tmp))
 
     def test_non_utf8_config_is_left_untouched(self) -> None:
-        # RV2-N4 (Mi): a file that is not UTF-8 is not replaced.
         content = b'{"theme": "\xff"}'
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
             os.environ, {"SCION_MODEL": "anthropic/claude-sonnet-4-5"}
@@ -587,44 +534,271 @@ class ConfigSchemaTest(unittest.TestCase):
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), content)
 
-    def test_seeded_home_config_uses_loaded_filename(self) -> None:
+    def test_seeded_home_config_uses_v2_cli_json(self) -> None:
         home_dir = os.path.join(os.path.dirname(__file__), "home", ".config", "opencode")
         opencode_path = os.path.join(home_dir, "opencode.json")
-        tui_path = os.path.join(home_dir, "tui.json")
+        cli_path = os.path.join(home_dir, "cli.json")
         self.assertTrue(os.path.isfile(opencode_path))
+        self.assertFalse(os.path.exists(os.path.join(home_dir, "tui.json")))
         self.assertFalse(os.path.exists(os.path.join(home_dir, ".opencode.json")))
-        self.assertTrue(os.path.isfile(tui_path))
+        self.assertTrue(os.path.isfile(cli_path))
         with open(opencode_path, "r", encoding="utf-8") as f:
             opencode_cfg = json.load(f)
+        self.assertEqual(opencode_cfg.get("update"), "disable")
         self.assertNotIn("theme", opencode_cfg)
-        with open(tui_path, "r", encoding="utf-8") as f:
-            tui_cfg = json.load(f)
-        self.assertEqual(tui_cfg, {"$schema": "https://opencode.ai/tui.json", "theme": "matrix"})
+        with open(cli_path, "r", encoding="utf-8") as f:
+            cli_cfg = json.load(f)
+        self.assertEqual(
+            cli_cfg,
+            {"$schema": "https://opencode.ai/v2/cli.json", "theme": {"name": "matrix", "mode": "system"}},
+        )
 
-    def test_provision_seeds_theme_in_tui_json_not_opencode_json(self) -> None:
+    def test_provision_seeds_theme_in_cli_json_not_opencode_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
             config = _read_config(tmp)
-            tui = _read_tui_config(tmp)
+            cli = _read_cli_config(tmp)
         self.assertNotIn("theme", config)
-        self.assertEqual(tui, {"$schema": "https://opencode.ai/tui.json", "theme": "matrix"})
+        self.assertEqual(
+            cli,
+            {"$schema": "https://opencode.ai/v2/cli.json", "theme": {"name": "matrix", "mode": "system"}},
+        )
 
-    def test_provision_does_not_clobber_existing_tui_json(self) -> None:
-        # Regular JSON file (even without theme or with custom theme), JSONC,
-        # and tui.jsonc must all be left untouched.
-        for label, rel, content in (
-            ("custom_theme", TUI_CONFIG_REL, json.dumps({"theme": "tokyonight", "diff_style": "stacked"})),
-            ("no_theme", TUI_CONFIG_REL, "{}"),
-            ("jsonc", TUI_CONFIG_REL, '{\n  // user comment\n  "theme": "system",\n}\n'),
-            ("tui_jsonc", TUI_CONFIG_JSONC_REL, '{\n  // user tui.jsonc\n  "theme": "opencode",\n}\n'),
+    def test_provision_does_not_clobber_existing_cli_json(self) -> None:
+        for label, content in (
+            ("custom_theme", json.dumps({"theme": {"name": "tokyonight", "mode": "dark"}})),
+            ("empty_object", "{}"),
+            ("jsonc", '{\n  // user comment\n  "theme": {"name": "opencode", "mode": "system"},\n}\n'),
         ):
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
-                path = _seed_config(tmp, content, rel)
+                path = _seed_config(tmp, content, CLI_CONFIG_REL)
                 _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
                 with open(path, "r", encoding="utf-8") as f:
                     self.assertEqual(f.read(), content)
-                if rel == TUI_CONFIG_JSONC_REL:
-                    self.assertFalse(os.path.exists(os.path.join(tmp, TUI_CONFIG_REL)))
+
+
+class AuthFileImportTest(unittest.TestCase):
+    """OpenCode 2.x auth-file provisioning imports OPENCODE_AUTH via
+    `opencode auth import --standalone <staged-file>` and cleans up the
+    temporary file securely.
+    """
+
+    SAMPLE_EXPORT = json.dumps([
+        {"id": "cred_1", "integrationID": "anthropic", "value": {"type": "key", "key": "sk-secret-test"}}
+    ])
+
+    def test_imports_staged_secret_with_0600_temp_file_and_cleans_up(self) -> None:
+        seen: dict[str, object] = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            seen["env"] = kwargs.get("env", {})
+            staged_path = cmd[-1]
+            seen["path"] = staged_path
+            seen["mode"] = stat.S_IMODE(os.stat(staged_path).st_mode)
+            with open(staged_path, "r", encoding="utf-8") as f:
+                seen["content"] = f.read()
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_file = os.path.join(tmp, "staged-secret")
+            with open(secret_file, "w", encoding="utf-8") as f:
+                f.write(self.SAMPLE_EXPORT)
+            with unittest.mock.patch.object(provision.subprocess, "run", side_effect=fake_run):
+                _invoke(
+                    tmp,
+                    env_vars=[],
+                    explicit_type="auth-file",
+                    file_secret_files={"OPENCODE_AUTH": secret_file},
+                )
+            self.assertEqual(seen["cmd"][:4], ["opencode", "auth", "import", "--standalone"])
+            self.assertEqual(seen["mode"], 0o600)
+            self.assertEqual(seen["content"], self.SAMPLE_EXPORT)
+            self.assertEqual(seen["env"]["OPENCODE_DISABLE_AUTOUPDATE"], "1")
+            # Temp staged file must be removed after import.
+            self.assertFalse(os.path.exists(str(seen["path"])))
+
+    def test_cleans_up_temp_file_on_import_failure(self) -> None:
+        staged_paths: list[str] = []
+
+        def fake_run(cmd, **kwargs):
+            staged_paths.append(cmd[-1])
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="invalid credential payload")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_file = os.path.join(tmp, "staged-secret")
+            with open(secret_file, "w", encoding="utf-8") as f:
+                f.write(self.SAMPLE_EXPORT)
+            with unittest.mock.patch.object(provision.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(scion_harness.ProvisionError) as cm:
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="auth-file",
+                        file_secret_files={"OPENCODE_AUTH": secret_file},
+                    )
+            self.assertIn("opencode auth import failed (exit 1)", str(cm.exception))
+            self.assertNotIn("sk-secret-test", str(cm.exception))
+            self.assertEqual(len(staged_paths), 1)
+            self.assertFalse(os.path.exists(staged_paths[0]))
+
+    def test_unlinks_broker_staged_auth_json_before_import(self) -> None:
+        # Both when auth.json is referenced directly via file_secret_files and
+        # when it is discovered on disk, auth.json must be removed *before*
+        # `opencode auth import --standalone` runs so OpenCode 2.x's first-run
+        # V1 legacy migration never sees a V2 JSON array at auth.json.
+        for label, use_file_secret_map in (("file_secret_map", True), ("disk_only", False)):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                auth_file = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
+                os.makedirs(os.path.dirname(auth_file), exist_ok=True)
+                with open(auth_file, "w", encoding="utf-8") as f:
+                    f.write(self.SAMPLE_EXPORT)
+
+                auth_json_existed_during_import: list[bool] = []
+
+                def fake_run(cmd, **kwargs):
+                    auth_json_existed_during_import.append(os.path.exists(auth_file))
+                    self.assertTrue(os.path.isfile(cmd[-1]))
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+                file_secrets = {"OPENCODE_AUTH": auth_file} if use_file_secret_map else None
+                with unittest.mock.patch.object(provision.subprocess, "run", side_effect=fake_run):
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="auth-file",
+                        file_secret_files=file_secrets,
+                    )
+                self.assertEqual(auth_json_existed_during_import, [False])
+                self.assertFalse(os.path.exists(auth_file))
+
+    def test_unlinks_symlinked_auth_json_before_import_without_removing_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_file = os.path.join(tmp, "mounted-secret.json")
+            with open(target_file, "w", encoding="utf-8") as f:
+                f.write(self.SAMPLE_EXPORT)
+            auth_file = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
+            os.makedirs(os.path.dirname(auth_file), exist_ok=True)
+            os.symlink(target_file, auth_file)
+
+            symlink_existed_during_import: list[bool] = []
+
+            def fake_run(cmd, **kwargs):
+                symlink_existed_during_import.append(os.path.lexists(auth_file))
+                self.assertTrue(os.path.isfile(cmd[-1]))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with unittest.mock.patch.object(provision.subprocess, "run", side_effect=fake_run):
+                _invoke(
+                    tmp,
+                    env_vars=[],
+                    explicit_type="auth-file",
+                    file_secret_files={"OPENCODE_AUTH": auth_file},
+                )
+            self.assertEqual(symlink_existed_during_import, [False])
+            self.assertFalse(os.path.lexists(auth_file))
+            # Unlinking the symlink must leave its target intact.
+            self.assertTrue(os.path.isfile(target_file))
+
+    def test_unlinks_broker_staged_auth_json_on_validation_and_import_failure(self) -> None:
+        for label, payload in (
+            ("empty", "   "),
+            ("invalid_json", "{not-json"),
+            ("v1_object", json.dumps({"anthropic": {"type": "api", "key": "sk-v1"}})),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                auth_file = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
+                os.makedirs(os.path.dirname(auth_file), exist_ok=True)
+                with open(auth_file, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                with self.assertRaises(scion_harness.ProvisionError):
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="auth-file",
+                        file_secret_files={"OPENCODE_AUTH": auth_file},
+                    )
+                self.assertFalse(os.path.exists(auth_file))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_file = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
+            os.makedirs(os.path.dirname(auth_file), exist_ok=True)
+            with open(auth_file, "w", encoding="utf-8") as f:
+                f.write(self.SAMPLE_EXPORT)
+            staged_paths: list[str] = []
+
+            def fake_run(cmd, **kwargs):
+                staged_paths.append(cmd[-1])
+                self.assertFalse(os.path.exists(auth_file))
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="import error")
+
+            with unittest.mock.patch.object(provision.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(scion_harness.ProvisionError):
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="auth-file",
+                        file_secret_files={"OPENCODE_AUTH": auth_file},
+                    )
+            self.assertFalse(os.path.exists(auth_file))
+            self.assertEqual(len(staged_paths), 1)
+            self.assertFalse(os.path.exists(staged_paths[0]))
+
+    def test_rejects_v1_object_payload_without_leaking_secret(self) -> None:
+        v1_payload = json.dumps({"anthropic": {"type": "api", "key": "sk-v1-secret-value"}})
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_file = os.path.join(tmp, "staged-secret")
+            with open(secret_file, "w", encoding="utf-8") as f:
+                f.write(v1_payload)
+            with self.assertRaises(scion_harness.ProvisionError) as cm:
+                _invoke(
+                    tmp,
+                    env_vars=[],
+                    explicit_type="auth-file",
+                    file_secret_files={"OPENCODE_AUTH": secret_file},
+                )
+        self.assertIn("JSON array exported by OpenCode 2.x", str(cm.exception))
+        self.assertNotIn("sk-v1-secret-value", str(cm.exception))
+
+    def test_rejects_empty_or_invalid_json_secret(self) -> None:
+        for label, payload in (("empty", "   "), ("invalid_json", "{not-json sk-secret")):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                secret_file = os.path.join(tmp, "staged-secret")
+                with open(secret_file, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                with self.assertRaises(scion_harness.ProvisionError) as cm:
+                    _invoke(
+                        tmp,
+                        env_vars=[],
+                        explicit_type="auth-file",
+                        file_secret_files={"OPENCODE_AUTH": secret_file},
+                    )
+                self.assertNotIn("sk-secret", str(cm.exception))
+
+    def test_vertex_defaults_removed_after_switch_to_auth_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vertex_env = {"GOOGLE_CLOUD_PROJECT": "proj-1", "GOOGLE_CLOUD_LOCATION": "us-central1"}
+            with temporary_home(tmp), unittest.mock.patch.dict(os.environ, vertex_env):
+                os.environ.pop("SCION_MODEL", None)
+                _invoke(tmp, env_vars=list(vertex_env), explicit_type="vertex-ai")
+            secret_file = os.path.join(tmp, "staged-secret")
+            with open(secret_file, "w", encoding="utf-8") as f:
+                f.write(self.SAMPLE_EXPORT)
+            with unittest.mock.patch.dict(os.environ, {}, clear=False), unittest.mock.patch.object(
+                provision.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+            ):
+                os.environ.pop("SCION_MODEL", None)
+                _invoke(
+                    tmp,
+                    env_vars=[],
+                    explicit_type="auth-file",
+                    file_secret_files={"OPENCODE_AUTH": secret_file},
+                )
+            config = _read_config(tmp)
+        self.assertNotIn("model", config)
+        self.assertNotIn("agents", config)
 
 
 def _write_secrets(home: str, values: dict[str, str]) -> dict[str, str]:
@@ -640,14 +814,17 @@ def _write_secrets(home: str, values: dict[str, str]) -> dict[str, str]:
 
 
 class VertexLocationPrecedenceTest(unittest.TestCase):
-    """GOOGLE_CLOUD_LOCATION wins over GOOGLE_CLOUD_REGION (ptone/scion#4719)
-    and Vertex overlay drops unset values instead of writing ${VAR} placeholders
-    (ptone/scion#7315).
+    """GOOGLE_VERTEX_LOCATION > GOOGLE_CLOUD_LOCATION > GOOGLE_CLOUD_REGION > VERTEX_LOCATION,
+    and Vertex overlay emits OpenCode 2.x env vars (GOOGLE_VERTEX_PROJECT,
+    GOOGLE_CLOUD_PROJECT, GOOGLE_VERTEX_LOCATION, GOOGLE_CLOUD_LOCATION,
+    VERTEX_LOCATION) while dropping unset values without ${VAR} placeholders.
     """
 
     _ALL_VERTEX_ENV = (
+        "GOOGLE_VERTEX_PROJECT",
         "GOOGLE_CLOUD_PROJECT",
         "VERTEXAI_PROJECT",
+        "GOOGLE_VERTEX_LOCATION",
         "GOOGLE_CLOUD_LOCATION",
         "GOOGLE_CLOUD_REGION",
         "CLOUD_ML_REGION",
@@ -680,25 +857,44 @@ class VertexLocationPrecedenceTest(unittest.TestCase):
                 ctx.warn = warnings.append
                 return provision._vertex_env_overlay(ctx), warnings
 
+    def test_google_vertex_vars_win_over_google_cloud_vars(self) -> None:
+        overlay, warnings = self._overlay({
+            "GOOGLE_VERTEX_PROJECT": "proj-vertex",
+            "GOOGLE_CLOUD_PROJECT": "proj-cloud",
+            "GOOGLE_VERTEX_LOCATION": "global",
+            "GOOGLE_CLOUD_LOCATION": "us-central1",
+        })
+        self.assertEqual(overlay, {
+            "GOOGLE_VERTEX_PROJECT": "proj-vertex",
+            "GOOGLE_CLOUD_PROJECT": "proj-vertex",
+            "GOOGLE_VERTEX_LOCATION": "global",
+            "GOOGLE_CLOUD_LOCATION": "global",
+            "VERTEX_LOCATION": "global",
+        })
+        self.assertEqual(warnings, [])
+
     def test_location_wins_over_region_with_warning(self) -> None:
         overlay, warnings = self._overlay({
             "GOOGLE_CLOUD_PROJECT": "proj-1",
             "GOOGLE_CLOUD_REGION": "us-central1",
             "GOOGLE_CLOUD_LOCATION": "europe-west4",
         })
-        self.assertEqual(overlay["VERTEXAI_PROJECT"], "proj-1")
-        self.assertEqual(overlay["GOOGLE_CLOUD_PROJECT"], "proj-1")
-        self.assertEqual(overlay["VERTEX_LOCATION"], "europe-west4")
-        self.assertEqual(overlay["GOOGLE_CLOUD_REGION"], "europe-west4")
-        self.assertEqual(overlay["VERTEXAI_LOCATION"], "europe-west4")
+        self.assertEqual(overlay, {
+            "GOOGLE_VERTEX_PROJECT": "proj-1",
+            "GOOGLE_CLOUD_PROJECT": "proj-1",
+            "GOOGLE_VERTEX_LOCATION": "europe-west4",
+            "GOOGLE_CLOUD_LOCATION": "europe-west4",
+            "VERTEX_LOCATION": "europe-west4",
+        })
         self.assertEqual(len(warnings), 1)
         self.assertIn("GOOGLE_CLOUD_REGION", warnings[0])
 
     def test_region_alone(self) -> None:
         overlay, warnings = self._overlay({"GOOGLE_CLOUD_PROJECT": "proj-1", "GOOGLE_CLOUD_REGION": "us-central1"})
+        self.assertEqual(overlay["GOOGLE_VERTEX_LOCATION"], "us-central1")
+        self.assertEqual(overlay["GOOGLE_CLOUD_LOCATION"], "us-central1")
         self.assertEqual(overlay["VERTEX_LOCATION"], "us-central1")
-        self.assertEqual(overlay["GOOGLE_CLOUD_REGION"], "us-central1")
-        self.assertEqual(overlay["VERTEXAI_LOCATION"], "us-central1")
+        self.assertNotIn("GOOGLE_CLOUD_REGION", overlay)
         self.assertEqual(warnings, [])
 
     def test_location_beats_vertex_location(self) -> None:
@@ -707,23 +903,22 @@ class VertexLocationPrecedenceTest(unittest.TestCase):
             "VERTEX_LOCATION": "asia-east1",
             "GOOGLE_CLOUD_LOCATION": "europe-west4",
         })
+        self.assertEqual(overlay["GOOGLE_VERTEX_LOCATION"], "europe-west4")
+        self.assertEqual(overlay["GOOGLE_CLOUD_LOCATION"], "europe-west4")
         self.assertEqual(overlay["VERTEX_LOCATION"], "europe-west4")
         self.assertEqual(warnings, [])
 
     def test_cloud_ml_region_not_read(self) -> None:
-        # opencode does not read CLOUD_ML_REGION; VERTEX_LOCATION is chosen.
         overlay, warnings = self._overlay({
             "GOOGLE_CLOUD_PROJECT": "proj-1",
             "CLOUD_ML_REGION": "europe-west4",
             "VERTEX_LOCATION": "asia-east1",
         })
+        self.assertEqual(overlay["GOOGLE_VERTEX_LOCATION"], "asia-east1")
         self.assertEqual(overlay["VERTEX_LOCATION"], "asia-east1")
         self.assertEqual(warnings, [])
 
     def test_unset_candidates_are_omitted_without_placeholders(self) -> None:
-        # Candidates with neither a staged secret nor a process-env value are
-        # left out of the overlay rather than written as literal ${KEY}
-        # placeholders (ptone/scion#7315).
         overlay, warnings = self._overlay(
             {},
             env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION", "GOOGLE_CLOUD_LOCATION"],
@@ -749,11 +944,11 @@ class VertexLocationPrecedenceTest(unittest.TestCase):
             secrets={"GOOGLE_CLOUD_PROJECT": "proj-staged", "GOOGLE_CLOUD_LOCATION": "loc-staged"},
         )
         self.assertEqual(overlay, {
-            "VERTEXAI_PROJECT": "proj-staged",
+            "GOOGLE_VERTEX_PROJECT": "proj-staged",
             "GOOGLE_CLOUD_PROJECT": "proj-staged",
+            "GOOGLE_VERTEX_LOCATION": "loc-staged",
+            "GOOGLE_CLOUD_LOCATION": "loc-staged",
             "VERTEX_LOCATION": "loc-staged",
-            "GOOGLE_CLOUD_REGION": "loc-staged",
-            "VERTEXAI_LOCATION": "loc-staged",
         })
         self.assertEqual(warnings, [])
 
@@ -767,48 +962,46 @@ class VertexLocationPrecedenceTest(unittest.TestCase):
                 "GOOGLE_CLOUD_LOCATION": "europe-west4",
             },
         )
+        self.assertEqual(overlay["GOOGLE_VERTEX_LOCATION"], "europe-west4")
+        self.assertEqual(overlay["GOOGLE_CLOUD_LOCATION"], "europe-west4")
         self.assertEqual(overlay["VERTEX_LOCATION"], "europe-west4")
-        self.assertEqual(overlay["GOOGLE_CLOUD_REGION"], "europe-west4")
-        self.assertEqual(overlay["VERTEXAI_LOCATION"], "europe-west4")
         self.assertEqual(len(warnings), 1)
         self.assertIn("GOOGLE_CLOUD_REGION", warnings[0])
 
-    def test_vertexai_project_without_location_value_omits_location_keys(self) -> None:
+    def test_google_vertex_project_without_location_value_omits_location_keys(self) -> None:
         overlay, warnings = self._overlay(
-            {"VERTEXAI_PROJECT": "proj-vertexai"},
-            env_vars=["VERTEXAI_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+            {"GOOGLE_VERTEX_PROJECT": "proj-vertex"},
+            env_vars=["GOOGLE_VERTEX_PROJECT", "GOOGLE_CLOUD_LOCATION"],
         )
         self.assertEqual(overlay, {
-            "VERTEXAI_PROJECT": "proj-vertexai",
-            "GOOGLE_CLOUD_PROJECT": "proj-vertexai",
+            "GOOGLE_VERTEX_PROJECT": "proj-vertex",
+            "GOOGLE_CLOUD_PROJECT": "proj-vertex",
         })
         self.assertEqual(warnings, [])
 
     def test_read_vertex_rejects_credential_names(self) -> None:
-        # The process-env fallback is limited to opencode's Vertex discovery names.
         with tempfile.TemporaryDirectory() as tmp:
             bundle = os.path.join(tmp, ".scion", "harness")
             os.makedirs(os.path.join(bundle, "inputs"))
             with open(os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8") as f:
-                json.dump({"env_vars": ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUD_ML_REGION"]}, f)
+                json.dump({"env_vars": ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUD_ML_REGION", "VERTEXAI_PROJECT"]}, f)
             ctx = scion_harness.ProvisionContext("opencode", {"harness_bundle_dir": bundle})
-            for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUD_ML_REGION"):
+            for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUD_ML_REGION", "VERTEXAI_PROJECT"):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     provision._read_vertex(ctx, name)
 
     def test_secret_file_only_location_not_compared(self) -> None:
-        # opencode resolves the location only from candidate env_vars. A
-        # LOCATION staged only as a secret file is not used, so it must not
-        # produce a "using GOOGLE_CLOUD_LOCATION" warning (ptone/scion#4719).
         overlay, warnings = self._overlay(
-            {"GOOGLE_CLOUD_REGION": "us-central1"},
+            {"GOOGLE_CLOUD_PROJECT": "proj-1", "GOOGLE_CLOUD_REGION": "us-central1"},
             env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"],
             secrets={"GOOGLE_CLOUD_LOCATION": "europe-west4"},
         )
         self.assertEqual(overlay, {
+            "GOOGLE_VERTEX_PROJECT": "proj-1",
+            "GOOGLE_CLOUD_PROJECT": "proj-1",
+            "GOOGLE_VERTEX_LOCATION": "us-central1",
+            "GOOGLE_CLOUD_LOCATION": "us-central1",
             "VERTEX_LOCATION": "us-central1",
-            "GOOGLE_CLOUD_REGION": "us-central1",
-            "VERTEXAI_LOCATION": "us-central1",
         })
         self.assertEqual(warnings, [])
 
