@@ -339,12 +339,14 @@ release-candidate, or nightly tag is pushed. It:
    snapshot failed, then force-updates the matching `stable`, `preview`, or `nightly` channel
    branch. See [Immutable releases](#immutable-releases).
 9. After publishing, updates the corresponding channel in `LATEST.json` on `main`.
-10. After publishing, for preview tags only, calls
+10. After publishing, for stable, release-candidate, and preview tags (skipping nightly), calls
     [`publish-homebrew.yml`](../.github/workflows/publish-homebrew.yml) (see
-    [Homebrew publishing](#homebrew-publishing)).
+    [Homebrew publishing](#homebrew-publishing)), with `publish_formula` enabled only for preview
+    tags.
 
-Release-candidate tags route to the preview branch and preview manifest entry. They are not
-published to Homebrew.
+Release-candidate tags route to the preview branch and preview manifest entry. Stable,
+release-candidate, and preview tags all publish container images to `ghcr.io/homebrew-scion`; only
+preview tags update the `homebrew-scion` tap formula.
 
 ### Immutable releases
 
@@ -556,24 +558,45 @@ secret the workflow fails in its first step.
 
 ### Homebrew publishing
 
-The `homebrew-scion` tap (`brew install homebrew-scion/scion/scion`) follows the preview channel.
-After `build-release.yml` publishes a `vX.Y.Z-preview.N` release, its `publish-homebrew` job calls
-[`publish-homebrew.yml`](../.github/workflows/publish-homebrew.yml), which:
+The `homebrew-scion` tap formula (`brew install homebrew-scion/scion/scion`) follows the preview
+channel only, while `ghcr.io/homebrew-scion` publishes release-tagged container images for
+**stable** (`vX.Y.Z`), **release-candidate** (`vX.Y.Z-rc.N`), and **preview** (`vX.Y.Z-preview.N`)
+releases (never `nightly-*`). After `build-release.yml` publishes any of those releases, its
+`publish-homebrew` job calls
+[`publish-homebrew.yml`](../.github/workflows/publish-homebrew.yml) (with `publish_formula: true`
+for preview tags and `false` for stable and rc tags), which:
 
-1. Checks that the tag is a preview tag and that the `HOMEBREW_SCION_TOKEN` secret is set. Without
-   the secret the job fails with an error and skips both steps below. The release itself is
-   already published, so only the `Publish to Homebrew` job is red; see "Rerunning a failed
-   publish" below.
+1. Checks that the tag matches `vX.Y.Z`, `vX.Y.Z-rc.N`, or `vX.Y.Z-preview.N` (no leading zeros)
+   and that the `HOMEBREW_SCION_TOKEN` secret is set. Without the secret the job fails with an
+   error and skips both steps below. The release itself is already published, so only the
+   `Publish to Homebrew` job is red; see "Rerunning a failed publish" below.
 2. Checks out the release tag. The "Verify checkout is the release tag" step fails the job unless
    `git describe --tags --exact-match` prints exactly the tag and the tree's `hack/version.sh`
-   stamps exactly that tag, so the images never carry binaries that report `dev`. The job then
-   runs `image-build/scripts/build-images.sh --registry
-   ghcr.io/homebrew-scion --target all --tag <tag> --platform all --push`. One job builds the whole
-   image chain for amd64 and arm64 (arm64 under QEMU), without a build cache. **Expect it to take
-   about 1.5 to 3 hours**; the job times out after 6 hours.
-3. When the images were pushed, regenerates `Formula/scion.rb` with
+   stamps exactly that tag, so built images never carry binaries that report `dev`. It then logs in
+   to `ghcr.io` and publishes every image in `resolve_targets all` to `ghcr.io/homebrew-scion`:
+   - **Preview tags (`vX.Y.Z-preview.N`):** runs `image-build/scripts/build-images.sh --registry
+     ghcr.io/homebrew-scion --target all --tag <tag> --platform all --push`. One job builds the
+     whole image chain for amd64 and arm64 (arm64 under QEMU), without a build cache. **Expect it
+     to take about 1.5 to 3 hours**; the job times out after 6 hours.
+   - **Stable (`vX.Y.Z`) and release-candidate (`vX.Y.Z-rc.N`) tags:** runs
+     [`retag-homebrew-images.sh`](../scripts/release/retag-homebrew-images.sh) to find existing
+     `vX.Y.Z-rc.N` or `vX.Y.Z-preview.N` tags pointing to the exact same commit (preferring the
+     matching `vX.Y.Z` base, highest semver, and `rc` over `preview`), verifies every catalog image
+     (`resolve_targets all`) exists on `ghcr.io/homebrew-scion` at that source tag, and retags each
+     verified manifest digest to `:<tag>` (and creates `:<short-sha>` if missing) via
+     `docker buildx imagetools create`. Retagging skips disk cleanup and QEMU and finishes in under
+     a minute. If no same-commit preview/rc tag exists, or any catalog image is missing at the
+     source tag, the workflow logs a notice and falls back automatically to the full multi-arch
+     `build-images.sh` build above.
+   - **Anonymous pull verification (both paths):** after retagging or building, verifies that every
+     catalog image in `resolve_targets all` responds HTTP 200 to an anonymous GHCR manifest request
+     at `:<tag>`.
+3. For **preview tags only** (`is_preview == 'true'` and `publish_formula` is true), after the
+   images job succeeds (or is skipped), regenerates `Formula/scion.rb` with
    [`update-homebrew-formula.sh`](../scripts/release/update-homebrew-formula.sh) and commits it to
-   `homebrew-scion/homebrew-scion`. If the image build fails, the formula is not updated.
+   `homebrew-scion/homebrew-scion`. If the image build fails, the formula is not updated. Even a
+   manual `workflow_dispatch` on a stable or rc tag with default `publish_formula: true` skips the
+   formula job so the tap stays preview-only.
 
 The formula installs the upstream release tarballs (`scion-{darwin,linux}-{amd64,arm64}.tar.gz`)
 with the sha256 values from the release's `SHA256SUMS`; nothing is rebuilt. It installs only
@@ -581,18 +604,26 @@ with the sha256 values from the release's `SHA256SUMS`; nothing is rebuilt. It i
 the onboarding wizard on first start.
 
 Images are tagged only with the release tag, for example
-`ghcr.io/homebrew-scion/scion-claude:v0.3.0-preview.5`, plus the immutable `:<short-sha>` tag that
-`build-images.sh` always adds. Preview publishing never moves `:latest` and adds no `:preview` tag.
+`ghcr.io/homebrew-scion/scion-claude:v0.4.0` or
+`ghcr.io/homebrew-scion/scion-claude:v0.4.0-preview.6`, plus the immutable `:<short-sha>` tag that
+`build-images.sh` always adds (and `retag-homebrew-images.sh` ensures is present). Publishing to
+`ghcr.io/homebrew-scion` never moves `:latest` and adds no `:preview` or `:stable` channel tags.
 A release build of Scion (`vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N` or `nightly-YYYYMMDD`) pulls
 the images tagged with its own version when `image_tag` is unset (the `hub.image_tag_version_default`
-experiment, on by default), so a Homebrew install pulls exactly the images this job pushes. Development
-builds, and an `image_tag` of `latest`, keep `:latest`, which in `ghcr.io/homebrew-scion`
-is an old v0.2 image (harnesses added since have no `:latest` there at all). The version comes
-from the build's version stamp only: a build of a tagged commit with local changes counts as that
-release. The formula caveats name the release-tagged images.
+experiment, on by default), so Homebrew and release-tarball installs pull the matching images this
+job publishes. Development builds, and an `image_tag` of `latest`, keep `:latest`, which in
+`ghcr.io/homebrew-scion` is an old v0.2 image (harnesses added since have no `:latest` there at
+all). The version comes from the build's version stamp only: a build of a tagged commit with local
+changes counts as that release. The formula caveats name the release-tagged images.
 Operators who move to a release build while their custom `image_registry` holds only `:latest`
 images must opt out (`image_tag: latest`, or disable `hub.image_tag_version_default`) or push
 images tagged with the release version.
+
+**Version stamp caveat on retagged stable/rc images.** When a stable or rc tag retags the verified
+manifest digests of a same-commit preview/rc build, the binaries embedded inside those container
+images (such as `sciontool`) keep the source preview/rc tag's version stamp on that identical git
+commit (for example, `v0.4.0-preview.6`). If the run instead falls back to a full rebuild, the
+rebuilt container binaries are stamped with the stable or rc tag itself.
 
 **The secret.** `HOMEBREW_SCION_TOKEN` is used for both the tap commit and the ghcr push. Store it
 as a secret of a GitHub environment named `homebrew` in `GoogleCloudPlatform/scion`, not as a
@@ -600,10 +631,16 @@ repository secret; the three jobs of `publish-homebrew.yml` run in that environm
 admin creates the environment once (Settings > Environments) and configures it so that a run from
 an edited branch cannot read the secret:
 
-- **Deployment branches and tags:** selected only, with the branch `main` (manual reruns) and
-  the tag pattern `v*-preview.*` (tag-push builds, including weekly previews).
-- **Tags:** limit who can create `v*` tags with a tag ruleset, because a pushed preview tag can
-  reach the environment.
+- **Deployment branches and tags:** selected only, with the branch `main` (manual reruns and
+  backfills) and the tag pattern `v*.*.*` (tag-push builds for stable, rc, and preview tags,
+  including weekly previews). GitHub Environment rules use `fnmatch` glob syntax (not regular
+  expressions); `v*.*.*` matches `vX.Y.Z`, `vX.Y.Z-rc.N`, and `vX.Y.Z-preview.N` while excluding
+  `nightly-*`, and `publish-homebrew.yml`'s `gate` job enforces the strict release-tag regex. (If
+  upgrading an existing environment that only allowed `v*-preview.*`, a repository admin must
+  update or add tag rules, for example replacing `v*-preview.*` with `v*.*.*`, before stable or rc
+  tag pushes can read `HOMEBREW_SCION_TOKEN`.)
+- **Tags:** limit who can create `v*` tags with a tag ruleset, because any matching pushed release
+  tag can reach the environment.
 - **Order:** add these rules before adding the secret. A run that references an environment that
   does not exist yet creates it without any rules.
 - **Environment secret only:** jobs in an environment also see repository secrets, so a
@@ -613,11 +650,12 @@ an edited branch cannot read the secret:
   passes that secret, at every level of nesting. `build-release.yml` calls `publish-homebrew.yml`,
   passing `HOMEBREW_SCION_TOKEN` by name (declared under `on.workflow_call.secrets`; the
   environment's value takes precedence; `publish-homebrew.yml` marks it required). Weekly previews
-  start `build-release.yml` from the tag push, so there is no caller above it today. A new caller
-  on the preview path must pass it too. A direct caller of `publish-homebrew.yml` that omits it fails before any
-  job starts. A caller higher up the chain that omits it passes an empty value, and the gate job
-  fails. Pass it by name rather than with `secrets: inherit`, which the GitHub Actions scan flags.
-  A manual run of `publish-homebrew.yml` from `main` is not nested, so it always sees the secret.
+  and stable/rc tag promotions start `build-release.yml` from the tag push, so there is no caller
+  above it today. A new caller on the stable, rc, or preview path must pass it too. A direct caller
+  of `publish-homebrew.yml` that omits it fails before any job starts. A caller higher up the chain
+  that omits it passes an empty value, and the gate job fails. Pass it by name rather than with
+  `secrets: inherit`, which the GitHub Actions scan flags. A manual run of `publish-homebrew.yml`
+  from `main` is not nested, so it always sees the secret.
 - **Required reviewers (optional):** GitHub applies them to every run that uses the environment,
   not only to manual dispatches, so each of the three jobs then waits for approval, including on
   the scheduled weekly run.
@@ -636,26 +674,35 @@ single `env:` line, so the change is that line plus the token check in the gate 
 
 The images job's anonymous pull check fails on purpose when a new harness image is first published:
 its package starts private. An org admin makes it public in the `homebrew-scion` organization's
-package settings, then reruns the publish with images on, as below (it rebuilds and re-pushes every
-image, and the check runs again). A rerun with `publish_images=false` skips the check and publishes
-the formula with no pull check at all, so choose it knowingly.
+package settings, then reruns the publish with images on, as below (for preview tags it rebuilds
+and re-pushes every image; for stable/rc tags it retags from the same-commit preview/rc images, and
+the pull check runs again). A rerun with `publish_images=false` skips the check and (for preview
+tags) publishes the formula with no pull check at all, so choose it knowingly.
 
 **A red `Publish to Homebrew` job does not mean the release failed.** It runs after the GitHub
 release, channel branch and `LATEST.json` steps, and nothing is rolled back when it fails: the
 release is published, and only the Homebrew images or formula are missing or stale. Fix the cause
 and rerun the publish as below. Rerunning the whole release workflow is not needed.
 
-**Rerunning a failed publish.** Run the workflow by hand from `main` (the default; other branches
-cannot use the `homebrew` environment) with the tag. Turn off a step that already succeeded:
+**Rerunning a failed publish or backfilling a stable/rc release.** Run the workflow by hand from
+`main` (the default; other branches cannot use the `homebrew` environment) with the tag. Because
+the images job stages `scripts/release/` from the workflow's ref (`main` on manual runs), a manual
+dispatch can also backfill an older stable release such as `v0.4.0` even if that tag predates
+`retag-homebrew-images.sh`. Turn off a step that already succeeded:
 
 ```bash
-gh workflow run publish-homebrew.yml -R GoogleCloudPlatform/scion -f tag=v0.3.0-preview.5
-gh workflow run publish-homebrew.yml -R GoogleCloudPlatform/scion -f tag=v0.3.0-preview.5 \
+gh workflow run publish-homebrew.yml -R GoogleCloudPlatform/scion -f tag=v0.4.0
+gh workflow run publish-homebrew.yml -R GoogleCloudPlatform/scion -f tag=v0.4.0-preview.6
+gh workflow run publish-homebrew.yml -R GoogleCloudPlatform/scion -f tag=v0.4.0-preview.6 \
   -f publish_images=false
 ```
 
-The script refuses to replace a newer version already in the tap, so rerunning an older preview
-cannot move users backwards; it fails instead.
+For stable and rc tags, the formula job is skipped automatically even when `publish_formula` is
+left at its default (`true`). For preview tags, the formula script refuses to replace a newer
+version already in the tap, so rerunning an older preview cannot move users backwards; it fails
+instead.
+
+The retag helper's tests run with `./scripts/release/test-retag-homebrew-images.sh`.
 
 **Older Linux hosts.** On Linux hosts whose glibc is older than 2.39 or libstdc++ older than
 6.0.33 (Homebrew's own build baseline, for example Debian 12, Ubuntu 22.04 or RHEL 9), Homebrew

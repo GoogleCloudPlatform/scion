@@ -693,21 +693,23 @@ jobs:
       # after this upload.
       draft: true
 
-  # Preview releases only: build the homebrew-scion images and update the
-  # tap formula. The called jobs read HOMEBREW_SCION_TOKEN from the
-  # "homebrew" environment, but a reusable workflow sees an environment
-  # secret only when its caller passes that secret, at every level of
-  # nesting. So this call passes it by name (the environment's value takes
-  # precedence over the passed one), and so must any caller of this
-  # workflow on the preview path (today none: weekly previews start this
-  # workflow from the tag push, see build-preview-weekly.yml). Without it the
-  # secret resolves to an empty string and the gate job fails. Passing it by
-  # name, not with `secrets: inherit`, keeps every other secret out of the
-  # called workflow.
+  # Stable, release-candidate, and preview releases (skip nightly): publish
+  # the ghcr.io/homebrew-scion container images, and for preview releases
+  # only, update the homebrew-scion tap formula (publish_formula is true
+  # only when channel == 'preview'). The called jobs read
+  # HOMEBREW_SCION_TOKEN from the "homebrew" environment, but a reusable
+  # workflow sees an environment secret only when its caller passes that
+  # secret, at every level of nesting. So this call passes it by name (the
+  # environment's value takes precedence over the passed one), and so must
+  # any caller of this workflow on the stable, rc, or preview path (today
+  # none: weekly previews and tag promotions start this workflow from the
+  # tag push, see build-preview-weekly.yml). Without it the secret resolves
+  # to an empty string and the gate job fails. Passing it by name, not with
+  # `secrets: inherit`, keeps every other secret out of the called workflow.
   publish-homebrew:
     name: Publish to Homebrew
     needs: [release, publish-release]
-    if: github.repository == 'GoogleCloudPlatform/scion' && needs.release.outputs.channel == 'preview'
+    if: github.repository == 'GoogleCloudPlatform/scion' && (needs.release.outputs.channel == 'preview' || needs.release.outputs.channel == 'rc' || needs.release.outputs.channel == 'stable')
     permissions:
       contents: read     # The called jobs only check out code
     uses: ./.github/workflows/publish-homebrew.yml
@@ -715,3 +717,4 @@ jobs:
       HOMEBREW_SCION_TOKEN: ${{ secrets.HOMEBREW_SCION_TOKEN }}  # see above
     with:
       tag: ${{ needs.release.outputs.tag }}
+      publish_formula: ${{ needs.release.outputs.channel == 'preview' }}
