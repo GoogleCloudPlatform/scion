@@ -75,7 +75,7 @@ var nonAuthoringTriggerWriteAllowed = map[string]map[string]bool{
 	},
 	// System cascade on source/target/principal deletion; fixed pause with system reason.
 	"trigger_creator_pause.go": {
-		"(*Server).pauseTriggerWithReason": true,
+		"(triggerService).pauseTriggerWithReason": true,
 	},
 	// Boot/startup installation-role backfill command only.
 	"trigger_installation_role_backfill.go": {

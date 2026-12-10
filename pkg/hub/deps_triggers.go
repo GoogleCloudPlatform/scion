@@ -16,10 +16,12 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
@@ -201,6 +203,23 @@ func (d triggerDeps) NewTriggerRevealer(ctx context.Context) TriggerRevealer {
 	return d.s.newExecRevealer(ctx)
 }
 
+func (d triggerDeps) Logger() *slog.Logger {
+	if d.s == nil || d.s.agentLifecycleLog == nil {
+		return slog.Default()
+	}
+	return d.s.agentLifecycleLog
+}
+
+func (d triggerDeps) ScheduledInitiator(attr store.InitiatorAttribution) firepayload.ScheduledInitiator {
+	if d.s == nil {
+		return firepayload.ScheduledInitiator{
+			CredentialKind: store.InitiatorCredentialKindLegacyUnknown,
+			LegacyUnknown:  true,
+		}
+	}
+	return d.s.scheduledInitiator(attr)
+}
+
 func triggerPresetCompileErrorView(cErr *TriggerPresetCompileError) *TriggerPresetCompileErrorView {
 	if cErr == nil {
 		return nil
@@ -242,4 +261,20 @@ func (s *Server) handleTriggerFires(w http.ResponseWriter, r *http.Request, proj
 
 func (s *Server) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
 	return s.triggerSvc().buildTriggerFireResponsesWithFacts(ctx, fires, hydrateChatFacts)
+}
+
+func (s *Server) pauseTriggersAuthoredByAgent(ctx context.Context, agent *store.Agent) {
+	s.triggerSvc().pauseTriggersAuthoredByAgent(ctx, agent)
+}
+
+func (s *Server) pauseTriggersAuthoredByUser(ctx context.Context, userID string) {
+	s.triggerSvc().pauseTriggersAuthoredByUser(ctx, userID)
+}
+
+func (s *Server) pauseTriggersTargetingAgent(ctx context.Context, agent *store.Agent) {
+	s.triggerSvc().pauseTriggersTargetingAgent(ctx, agent)
+}
+
+func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
+	return s.triggerSvc().pauseTriggerWithReason(ctx, ts, tr, reason)
 }
