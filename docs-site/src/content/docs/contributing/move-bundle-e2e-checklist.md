@@ -152,7 +152,7 @@ Covers local-disk Runtime Brokers (`docker`, `podman`, or Apple `container`) tha
 
 ### 2. Docker ↔ Kubernetes (NFS)
 
-Covers moving between a local-disk Runtime Broker (`docker`) and a Kubernetes Runtime Broker configured with `hub.k8s_nfs_home` enabled (with the agent started after enabling it) and `server.project_storage` with `backend: nfs`, `homes: nfs`, `homes_options.allow_incomplete_phases: true` (see [Agent home storage](/scion/reference/server-config/#agent-home-storage-serverhome_storage)), and a share with `pv_name`.
+Covers moving between a local-disk Runtime Broker (`docker`) and a Kubernetes Runtime Broker configured with `hub.k8s_nfs_home` enabled (with the agent started after enabling it) and `server.project_storage` with `backend: nfs`, `homes: nfs` (see [Agent home storage](/scion/reference/server-config/#agent-home-storage-serverhome_storage)), and a share with `pv_name`.
 
 - [ ] **Docker → Kubernetes (NFS):**
   ```bash
@@ -174,7 +174,7 @@ Covers moving between a local-disk Runtime Broker (`docker`) and a Kubernetes Ru
 
 ### 3. Kubernetes (NFS) ↔ Cloud Run (NFS)
 
-Covers moving between a Kubernetes NFS Runtime Broker (`hub.k8s_nfs_home` enabled, `homes: nfs`, `homes_options.allow_incomplete_phases: true`, `pv_name`) and a Cloud Run Instances Runtime Broker configured with NFS `server.project_storage` (`backend: nfs`, `nfs.mount_root`, `shares[0]`).
+Covers moving between a Kubernetes NFS Runtime Broker (`hub.k8s_nfs_home` enabled, `homes: nfs`, `pv_name`) and a Cloud Run Instances Runtime Broker configured with NFS `server.project_storage` (`backend: nfs`, `nfs.mount_root`, `shares[0]`).
 
 - [ ] **Kubernetes (NFS) → Cloud Run (NFS):**
   ```bash
