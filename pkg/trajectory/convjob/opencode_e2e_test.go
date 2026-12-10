@@ -15,15 +15,20 @@
 package convjob
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/opencode" // register built-in opencode converter
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
+	_ "modernc.org/sqlite"
 )
 
 // TestOpencodeEndToEnd_AllowlistCopyAndMultiGenFallback drives convjob.Run end
@@ -152,4 +157,154 @@ func TestOpencodeEndToEnd_AllowlistCopyAndMultiGenFallback(t *testing.T) {
 		t.Fatalf("unexpected multigen outcome: %+v", multiOut)
 	}
 	verifyStampedUsageAndATIF(t, loc, hubID, "proj-oc", "agent-oc-2", "run-oc-multigen", "opencode", "opencode-1", multiOut.InventorySeq, multiOut.DT)
+}
+
+// TestOpencodeEndToEnd_ShipperAllowlistCopyToConverter exercises the full
+// shipper allowlist -> snapshot -> converter round-trip: a real OpenCode 2.x
+// fixture DB (which includes a project table plus an injected extra table) and
+// a non-allowlisted sibling DB file are discovered via HarnessSpecFor("opencode"),
+// filtered with VacuumSQLiteSnapshotInCurrentProcess, verified to exclude both
+// the extra file and non-allowlisted tables, and converted end-to-end by
+// opencode-1.
+func TestOpencodeEndToEnd_ShipperAllowlistCopyToConverter(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	opencodeDir := filepath.Join(home, ".local", "share", "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o755); err != nil {
+		t.Fatalf("mkdir opencode dir: %v", err)
+	}
+
+	rawFixture, err := os.ReadFile(filepath.Join("..", "convert", "opencode", "testdata", "anthropic_session.db"))
+	if err != nil {
+		t.Fatalf("read anthropic_session.db: %v", err)
+	}
+	srcDBPath := filepath.Join(opencodeDir, "opencode.db")
+	if err := os.WriteFile(srcDBPath, rawFixture, 0o600); err != nil {
+		t.Fatalf("write opencode.db: %v", err)
+	}
+
+	// Add an unexpected extra table alongside the fixture's existing project table.
+	const extraSentinel = "SENTINEL_EXTRA_TABLE_E2E_11547"
+	srcDB, err := sql.Open("sqlite", srcDBPath)
+	if err != nil {
+		t.Fatalf("open opencode.db: %v", err)
+	}
+	if _, err := srcDB.Exec(`
+		CREATE TABLE extra_unlisted (id TEXT PRIMARY KEY, val TEXT);
+		INSERT INTO extra_unlisted VALUES ('x1', '` + extraSentinel + `');
+	`); err != nil {
+		_ = srcDB.Close()
+		t.Fatalf("insert extra_unlisted: %v", err)
+	}
+	if err := srcDB.Close(); err != nil {
+		t.Fatalf("close opencode.db: %v", err)
+	}
+
+	// Add a non-allowlisted sibling DB file in the same directory.
+	extraDBPath := filepath.Join(opencodeDir, "opencode-extra.db")
+	if err := os.WriteFile(extraDBPath, rawFixture, 0o600); err != nil {
+		t.Fatalf("write opencode-extra.db: %v", err)
+	}
+
+	spec, ok := shipper.HarnessSpecFor("opencode")
+	if !ok {
+		t.Fatal("HarnessSpecFor(opencode) = false")
+	}
+	disc, err := shipper.Discover(home, spec)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(disc.Artifacts) != 1 || disc.Artifacts[0].NativeRelativePath != ".local/share/opencode/opencode.db" {
+		t.Fatalf("unexpected discovered artifacts: %+v", disc.Artifacts)
+	}
+
+	snapPath := filepath.Join(t.TempDir(), "allowlist.db")
+	snapCtx := shipper.WithSnapshotAllowedTables(ctx, disc.Artifacts[0].AllowedTables)
+	if err := shipper.VacuumSQLiteSnapshotInCurrentProcess(snapCtx, disc.Artifacts[0].AbsPath, snapPath); err != nil {
+		t.Fatalf("VacuumSQLiteSnapshotInCurrentProcess: %v", err)
+	}
+	snapBytes, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	if bytes.Contains(snapBytes, []byte(extraSentinel)) {
+		t.Fatal("extra_unlisted sentinel leaked into allowlist_copy snapshot")
+	}
+
+	checkDB, err := sql.Open("sqlite", snapPath)
+	if err != nil {
+		t.Fatalf("open snapshot: %v", err)
+	}
+	rows, err := checkDB.Query(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC`)
+	if err != nil {
+		_ = checkDB.Close()
+		t.Fatalf("query sqlite_master: %v", err)
+	}
+	var gotTables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			_ = checkDB.Close()
+			t.Fatalf("scan table name: %v", err)
+		}
+		gotTables = append(gotTables, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		_ = checkDB.Close()
+		t.Fatalf("iterate sqlite_master: %v", err)
+	}
+	_ = rows.Close()
+	_ = checkDB.Close()
+	wantTables := []string{"session_message", "session_part", "session_v2"}
+	if !reflect.DeepEqual(gotTables, wantTables) {
+		t.Fatalf("snapshot tables = %v, want %v", gotTables, wantTables)
+	}
+
+	const hubID = "hub-oc-allowlist-e2e"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID:          hubID,
+		projectID:      "proj-oc",
+		agentID:        "agent-oc-rt",
+		runID:          "run-oc-roundtrip",
+		harness:        "opencode",
+		relPath:        disc.Artifacts[0].NativeRelativePath,
+		generation:     0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodAllowlistCopy,
+		fullPayload:    snapBytes,
+		chunkSize:      len(snapBytes),
+		committedAt:    tCommit,
+	})
+
+	sum, err := Run(ctx, Options{
+		Storage:   loc,
+		HubID:     hubID,
+		BaseURI:   "file://" + filepath.Join(rootDir, hubID),
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  &registryDispatchExecutor{},
+		InProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if sum.ExitCode() != ExitCodeOK {
+		t.Fatalf("ExitCode = %d, want 0 (summary=%+v)", sum.ExitCode(), sum)
+	}
+	if sum.DiscoveredRuns != 1 || sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("unexpected summary: %+v", sum)
+	}
+	out := sum.Runs[0]
+	if out.Status != RunStatusConverted || out.Harness != "opencode" || out.ParserVersion != "opencode-1" || out.UsageRecordCount != 2 {
+		t.Fatalf("unexpected outcome: %+v", out)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-oc", "agent-oc-rt", "run-oc-roundtrip", "opencode", "opencode-1", out.InventorySeq, out.DT)
 }

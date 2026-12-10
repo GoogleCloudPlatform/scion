@@ -174,6 +174,7 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	}
 	if agy.Rules[0].Root != ".gemini/antigravity-cli/conversations" ||
 		agy.Rules[0].Suffix != ".db" ||
+		agy.Rules[0].PathPattern != "*.db" ||
 		agy.Rules[0].Kind != TrajectoryArtifactKindSnapshot ||
 		len(agy.Rules[0].AllowedTables) != 0 {
 		t.Fatalf("unexpected antigravity rule[0]: %+v", agy.Rules[0])
@@ -195,7 +196,7 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	if oc.RequestIDScope != "" || oc.RequestIDEvent != "" {
 		t.Fatalf("opencode RequestIDScope=%q RequestIDEvent=%q, want empty (composite hook identity)", oc.RequestIDScope, oc.RequestIDEvent)
 	}
-	wantOCTables := []string{"project", "session_v2", "session_message", "session_part"}
+	wantOCTables := []string{"session_v2", "session_message", "session_part"}
 	if len(oc.Rules) != 1 ||
 		oc.Rules[0].Root != ".local/share/opencode" ||
 		oc.Rules[0].PathPattern != "opencode.db" ||
@@ -211,7 +212,7 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	// Defensive copy check: mutating the returned slice must not mutate the registry.
 	oc.Rules[0].AllowedTables[0] = "credential"
 	ocAgain, ok := HarnessTrajectorySpecFor("opencode")
-	if !ok || ocAgain.Rules[0].AllowedTables[0] != "project" {
+	if !ok || ocAgain.Rules[0].AllowedTables[0] != "session_v2" {
 		t.Fatalf("HarnessTrajectorySpecFor did not defensively copy AllowedTables: %+v", ocAgain.Rules)
 	}
 

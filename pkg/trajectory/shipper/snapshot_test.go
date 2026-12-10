@@ -114,13 +114,14 @@ func testSnapshotProducer() SnapshotProducer {
 func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
 	home := t.TempDir()
 
-	// Antigravity files: matching .db, matching brain transcript_full.jsonl,
-	// and non-matching files that must be ignored.
+	// Antigravity files: matching top-level .db, matching brain transcript_full.jsonl,
+	// and non-matching files (including nested subdirectory .db) that must be ignored.
 	agyDB := filepath.Join(home, ".gemini/antigravity-cli/conversations/sess-1.db")
+	agyDBNestedSkip := filepath.Join(home, ".gemini/antigravity-cli/conversations/sub/nested.db")
 	agyBrainOK := filepath.Join(home, ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl")
 	agyBrainSkip := filepath.Join(home, ".gemini/antigravity-cli/brain/conv-1/other.jsonl")
 	agyBrainDeepSkip := filepath.Join(home, ".gemini/antigravity-cli/brain/a/b/.system_generated/logs/transcript_full.jsonl")
-	for _, p := range []string{agyDB, agyBrainOK, agyBrainSkip, agyBrainDeepSkip} {
+	for _, p := range []string{agyDB, agyDBNestedSkip, agyBrainOK, agyBrainSkip, agyBrainDeepSkip} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 		require.NoError(t, os.WriteFile(p, []byte("x\n"), 0o600))
 	}
@@ -155,7 +156,7 @@ func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
 	require.Len(t, ocRes.Artifacts, 1)
 	assert.Equal(t, ".local/share/opencode/opencode.db", ocRes.Artifacts[0].NativeRelativePath)
 	assert.Equal(t, ArtifactKindSnapshot, ocRes.Artifacts[0].Kind)
-	assert.Equal(t, []string{"project", "session_v2", "session_message", "session_part"}, ocRes.Artifacts[0].AllowedTables)
+	assert.Equal(t, []string{"session_v2", "session_message", "session_part"}, ocRes.Artifacts[0].AllowedTables)
 }
 
 func TestSnapshotRoundTrip_ReassemblesByteIdenticallyAndOpens(t *testing.T) {
@@ -1736,4 +1737,98 @@ func assertSQLiteContainsSession(t *testing.T, dbBytes []byte, wantID, wantTitle
 	var title string
 	require.NoError(t, db.QueryRow(`SELECT title FROM session_v2 WHERE id = ?`, wantID).Scan(&title))
 	assert.Equal(t, wantTitle, title)
+}
+
+func TestOpencodeSnapshot_AllowlistExcludesExtraFileAndExtraTables(t *testing.T) {
+	home := t.TempDir()
+	opencodeDir := filepath.Join(home, ".local/share/opencode")
+	require.NoError(t, os.MkdirAll(opencodeDir, 0o755))
+
+	up := newRecordingUploader(nil)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s, err := New(Config{
+		HomeDir:          home,
+		RunID:            "run-oc-allowlist",
+		Harness:          "opencode",
+		MaxSegmentBytes:  64 * 1024,
+		MaxRoundBytes:    1 << 20,
+		Uploader:         up,
+		SnapshotProducer: testSnapshotProducer(),
+		Now:              func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	_, err = s.Baseline(context.Background())
+	require.NoError(t, err)
+
+	// Create the allowlisted opencode.db with the 3 converter-read tables plus
+	// two non-allowlisted tables (project and an unexpected extra table).
+	const (
+		projectSentinel = "SENTINEL_UNLISTED_PROJECT_ROW_11547"
+		extraSentinel   = "SENTINEL_UNLISTED_EXTRA_TABLE_ROW_11547"
+	)
+	mainDB := filepath.Join(opencodeDir, "opencode.db")
+	db, err := sql.Open("sqlite", mainDB)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		CREATE TABLE project (id TEXT PRIMARY KEY, name TEXT);
+		CREATE TABLE extra_unlisted (id TEXT PRIMARY KEY, payload TEXT);
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, title TEXT);
+		CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, data TEXT);
+		CREATE TABLE session_part (message_id TEXT, ordinal INTEGER, session_id TEXT, type TEXT, data TEXT, PRIMARY KEY (message_id, ordinal));
+		INSERT INTO project VALUES ('p1', '` + projectSentinel + `');
+		INSERT INTO extra_unlisted VALUES ('e1', '` + extraSentinel + `');
+		INSERT INTO session_v2 VALUES ('s1', 'p1', 'allowlisted-session');
+		INSERT INTO session_message VALUES ('m1', 's1', 1, '{"tokens":42}');
+		INSERT INTO session_part VALUES ('m1', 0, 's1', 'text', '{"text":"kept"}');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	// Also create a non-allowlisted sibling DB matching the old opencode*.db glob.
+	extraDB := filepath.Join(opencodeDir, "opencode-extra.db")
+	edb, err := sql.Open("sqlite", extraDB)
+	require.NoError(t, err)
+	_, err = edb.Exec(`
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT);
+		INSERT INTO session_v2 VALUES ('s-extra', 'must-not-ship');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, edb.Close())
+
+	res, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Empty(t, res.ArtifactErrors)
+	require.GreaterOrEqual(t, res.SegmentsShipped, 1)
+
+	for _, seg := range up.segments {
+		assert.Equal(t, ".local/share/opencode/opencode.db", seg.NativeRelativePath,
+			"non-allowlisted DB file must not be shipped")
+		assert.Equal(t, SnapshotMethodAllowlistCopy, seg.SnapshotMethod)
+	}
+
+	snapBytes := reassembleSnapshotGen(t, up.segments, 0)
+	assert.False(t, bytes.Contains(snapBytes, []byte(projectSentinel)), "project table data must not be shipped")
+	assert.False(t, bytes.Contains(snapBytes, []byte(extraSentinel)), "extra_unlisted table data must not be shipped")
+
+	snapPath := filepath.Join(t.TempDir(), "shipped.db")
+	require.NoError(t, os.WriteFile(snapPath, snapBytes, 0o600))
+	outDB, err := sql.Open("sqlite", snapPath)
+	require.NoError(t, err)
+	defer func() { _ = outDB.Close() }()
+
+	rows, err := outDB.Query(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC`)
+	require.NoError(t, err)
+	var gotTables []string
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		gotTables = append(gotTables, name)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	assert.Equal(t, []string{"session_message", "session_part", "session_v2"}, gotTables)
+
+	var partData string
+	require.NoError(t, outDB.QueryRow(`SELECT data FROM session_part WHERE message_id = 'm1'`).Scan(&partData))
+	assert.Equal(t, `{"text":"kept"}`, partData)
 }

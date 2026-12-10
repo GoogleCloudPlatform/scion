@@ -615,7 +615,7 @@ func PendingBytesForTrackedChecked(ctx context.Context, homeDir string, spec Har
 
 // patternCanDescendDir reports whether any file inside directory dirRelWithinRoot
 // could possibly match slash-separated path.Match pattern. For example,
-// pattern "opencode*.db" has 1 segment and never descends into subdirectories,
+// pattern "opencode.db" or "*.db" has 1 segment and never descends into subdirectories,
 // and "*/.system_generated/logs/transcript_full.jsonl" prunes sibling subtrees
 // whose segments cannot match.
 func patternCanDescendDir(pattern, dirRelWithinRoot string) bool {

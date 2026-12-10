@@ -144,7 +144,7 @@ type TrajectoryArtifactRule struct {
 	Kind   string
 	// PathPattern is an optional slash-separated glob pattern (path.Match
 	// syntax) matched against the path relative to Root (e.g.
-	// "*/.system_generated/logs/transcript_full.jsonl" or "opencode*.db").
+	// "*/.system_generated/logs/transcript_full.jsonl" or "opencode.db").
 	PathPattern string
 	// SnapshotMinInterval bounds how frequently snapshot/export artifacts are
 	// re-captured during periodic rounds (default 5m when <= 0).
@@ -228,6 +228,7 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 			{
 				Root:                ".gemini/antigravity-cli/conversations",
 				Suffix:              ".db",
+				PathPattern:         "*.db",
 				Kind:                TrajectoryArtifactKindSnapshot,
 				SnapshotMinInterval: DefaultTrajectorySnapshotMinInterval,
 			},
@@ -250,7 +251,6 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 				Kind:                TrajectoryArtifactKindSnapshot,
 				SnapshotMinInterval: DefaultTrajectorySnapshotMinInterval,
 				AllowedTables: []string{
-					"project",
 					"session_v2",
 					"session_message",
 					"session_part",
