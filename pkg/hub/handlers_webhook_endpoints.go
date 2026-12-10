@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -748,7 +749,7 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 						return cErr
 					}
 					if projCount >= store.MaxTriggersPerProject {
-						return errTriggerProjectLimitExceeded
+						return triggerhandlers.ErrTriggerProjectLimitExceeded
 					}
 					return nil
 				},
@@ -763,7 +764,7 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 						return cErr
 					}
 					if srcCount >= store.MaxActiveTriggersPerSource {
-						return errTriggerSourceLimitExceeded
+						return triggerhandlers.ErrTriggerSourceLimitExceeded
 					}
 					if cErr := tx.CreateTrigger(ctx, defaultTr); cErr != nil {
 						if errors.Is(cErr, store.ErrAlreadyExists) {
@@ -800,10 +801,10 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		case errors.Is(err, errWebhookEndpointBoundLimitExceeded):
 			writeError(w, http.StatusConflict, ErrCodeLimitExceeded,
 				fmt.Sprintf("agent has reached the maximum of %d bound webhook endpoints", store.MaxBoundWebhookEndpointsPerAgent), nil)
-		case errors.Is(err, errTriggerProjectLimitExceeded):
+		case errors.Is(err, triggerhandlers.ErrTriggerProjectLimitExceeded):
 			writeError(w, http.StatusConflict, ErrCodeLimitExceeded,
 				fmt.Sprintf("project has reached the maximum of %d triggers", store.MaxTriggersPerProject), nil)
-		case errors.Is(err, errTriggerSourceLimitExceeded):
+		case errors.Is(err, triggerhandlers.ErrTriggerSourceLimitExceeded):
 			writeError(w, http.StatusConflict, ErrCodeLimitExceeded,
 				fmt.Sprintf("webhook endpoint has reached the maximum of %d active triggers", store.MaxActiveTriggersPerSource), nil)
 		case errors.Is(err, errWebhookEndpointNameExists):

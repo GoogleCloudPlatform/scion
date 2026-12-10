@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"context"
@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -53,35 +54,35 @@ type TriggerPresetCompileErrorView struct {
 	Fields  []TriggerPresetFieldErrorView `json:"fields,omitempty"`
 }
 
-// triggerAuthz is the narrow authorization decider consumed by triggerService.
+// TriggerAuthz is the narrow authorization decider consumed by Service.
 // *AuthzService satisfies it.
-type triggerAuthz interface {
-	CheckAccess(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action) Decision
-	ComputeCapabilities(ctx context.Context, identity principal.Identity, resource authzkernel.Resource) *Capabilities
-	ComputeScopeCapabilities(ctx context.Context, identity principal.Identity, scopeType, scopeID, resourceType string) *Capabilities
+type TriggerAuthz interface {
+	CheckAccess(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action) authz.Decision
+	ComputeCapabilities(ctx context.Context, identity principal.Identity, resource authzkernel.Resource) *authz.Capabilities
+	ComputeScopeCapabilities(ctx context.Context, identity principal.Identity, scopeType, scopeID, resourceType string) *authz.Capabilities
 }
 
 // TriggerDispatchActionPairing carries the single-pass pairing outcome for a
 // submitted dispatch-class action against previous stored actions.
 type TriggerDispatchActionPairing struct {
 	Mode int
-	Prev *DispatchAgentEventPayload
+	Prev *firepayload.DispatchAgentEventPayload
 }
 
 // TriggerDispatchRoleChangeRecord carries the single-pass pairing and role
-// resolution outcome from authorizeTriggerActionSpecs / authorizeStoredTriggerActions
+// resolution outcome from AuthorizeTriggerActionSpecs / AuthorizeStoredTriggerActions
 // to EmitTriggerAgentRoleChangeAudits.
 type TriggerDispatchRoleChangeRecord struct {
 	ActionIndex int
-	Prev        *DispatchAgentEventPayload
+	Prev        *firepayload.DispatchAgentEventPayload
 	Mode        int
 	Changed     bool
 	Cause       string
 }
 
 var (
-	errTriggerExecProjectCap = errors.New("project active exec trigger limit exceeded")
-	errTriggerExecTargetCap  = errors.New("target agent active exec trigger limit exceeded")
+	ErrTriggerExecProjectCap = errors.New("project active exec trigger limit exceeded")
+	ErrTriggerExecTargetCap  = errors.New("target agent active exec trigger limit exceeded")
 )
 
 // FireActionPreview is the seam-local representation of a side-effect-free
@@ -93,7 +94,7 @@ type FireActionPreview struct {
 }
 
 // TriggerEventPublisher is the narrow project-event publisher consumed by
-// triggerService when persisting GitHub trigger source settings.
+// Service when persisting GitHub trigger source settings.
 type TriggerEventPublisher interface {
 	PublishProjectUpdated(ctx context.Context, project *store.Project)
 }
@@ -107,34 +108,34 @@ type TriggerRevealer interface {
 	ResolveEffectiveDispatchGitHubToken(stored, sourceKind string) string
 }
 
-// noOpTriggerRevealer is a zero-alloc fail-closed TriggerRevealer returned
+// NoOpTriggerRevealer is a zero-alloc fail-closed TriggerRevealer returned
 // when *Server or its store is nil, or when a caller passes a nil revealer.
 // Its exec redaction matches noOpExecRevealer byte-for-byte.
-type noOpTriggerRevealer struct{}
+type NoOpTriggerRevealer struct{}
 
-var _ TriggerRevealer = noOpTriggerRevealer{}
+var _ TriggerRevealer = NoOpTriggerRevealer{}
 
-func (noOpTriggerRevealer) PayloadFor(eventType, raw string) string {
+func (NoOpTriggerRevealer) PayloadFor(eventType, raw string) string {
 	if eventType != firepayload.ScheduledEventTypeExec && !firepayload.PayloadHasExecContent(raw) {
 		return raw
 	}
 	return firepayload.RedactExecPayload(raw)
 }
 
-func (noOpTriggerRevealer) ResolveCreator(string) (string, string) { return "", "" }
+func (NoOpTriggerRevealer) ResolveCreator(string) (string, string) { return "", "" }
 
-func (noOpTriggerRevealer) PreloadCreators([]store.Schedule) {}
+func (NoOpTriggerRevealer) PreloadCreators([]store.Schedule) {}
 
-func (noOpTriggerRevealer) Reveals(string) bool { return false }
+func (NoOpTriggerRevealer) Reveals(string) bool { return false }
 
-func (noOpTriggerRevealer) EffectiveDispatchAgentRole(_ store.Trigger, spec TriggerActionSpec) string {
+func (NoOpTriggerRevealer) EffectiveDispatchAgentRole(_ store.Trigger, spec TriggerActionSpec) string {
 	if spec.NoAuth {
 		return string(agentrole.AgentRoleNone)
 	}
 	return spec.AgentRole
 }
 
-func (noOpTriggerRevealer) ResolveEffectiveDispatchGitHubToken(stored, _ string) string {
+func (NoOpTriggerRevealer) ResolveEffectiveDispatchGitHubToken(stored, _ string) string {
 	if stored != "" {
 		return stored
 	}
@@ -152,7 +153,7 @@ const (
 )
 
 // AgentAuthoringFlipRequest describes a trigger-mutating operation evaluated
-// by triggerServiceDeps.AgentAuthoringFlip.
+// by Deps.AgentAuthoringFlip.
 type AgentAuthoringFlipRequest struct {
 	ProjectID          string
 	Verb               string
@@ -171,15 +172,15 @@ type AgentAuthoringFlipRequest struct {
 	RefuseMessage      string
 }
 
-// triggerServiceDeps is the hub-side dependency boundary for triggerService
+// Deps is the hub-side dependency boundary for Service
 // (ptone/scion#11464, R2-3). Methods are added only when a consumer in the
 // trigger handler surface calls them — no speculative methods.
 //
 // Production code implements this interface solely via triggerDeps in
 // pkg/hub/deps_triggers.go (enforced by trigger_deps_guard_test.go).
-type triggerServiceDeps interface {
+type Deps interface {
 	Store() store.Store
-	Authz() triggerAuthz
+	Authz() TriggerAuthz
 	Callers() hubdeps.Callers
 	Storage() storage.Storage
 	ExperimentEnabled(name string) bool
@@ -211,7 +212,7 @@ type triggerServiceDeps interface {
 	BuildDispatchFrameContext(sourceKind, sourceName, signatureMode, eventID string, githubAccessUnavailable bool) triggertemplate.FrameContext
 	BuildGitHubCommentTemplateVars(ev *hubfire.FireEvent, project *store.Project) triggertemplate.Vars
 	ResolveEffectiveDispatchGitHubToken(stored, sourceKind string) string
-	ResolveEffectiveDispatchRole(project *store.Project, payload DispatchAgentEventPayload, effectiveGitHubToken string) (effective, stored, source string)
+	ResolveEffectiveDispatchRole(project *store.Project, payload firepayload.DispatchAgentEventPayload, effectiveGitHubToken string) (effective, stored, source string)
 	HasProjectGitHubMintInstallation(project *store.Project) bool
 	SetTriggerSimulateAuditSink(sink trigger.SimulateAuditSink)
 	TriggerSimulateAudit() trigger.SimulateAuditSink
@@ -245,8 +246,8 @@ type triggerServiceDeps interface {
 	AuthorizeTriggerNotifyAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, spec *TriggerNotifySpec) (*store.TriggerNotifyPolicy, bool)
 	AuthorizeStoredExecTargetForUpdate(w http.ResponseWriter, r *http.Request, projectID, prevTargetID string) (prevLive bool, ok bool)
 	PairDispatchActions(w http.ResponseWriter, prevActions []store.TriggerAction, specs []TriggerActionSpec) (map[int]TriggerDispatchActionPairing, bool)
-	AuthorizeTriggerMessageAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
-	AuthorizeTriggerDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
+	AuthorizeTriggerMessageAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *firepayload.DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
+	AuthorizeTriggerDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *firepayload.DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
 	AuthorizeTriggerExecAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, ep *store.WebhookEndpoint, subjectMode string, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance) (payload string, targetAgentID string, ok bool)
 	AuthorizeTriggerGitHubCommentAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, matchTypes []string, spec *TriggerActionSpec) (payload string, ok bool)
 	EmitTriggerAgentRoleChangeAudits(ctx context.Context, projectID, triggerID string, newActions []store.TriggerAction, records []TriggerDispatchRoleChangeRecord)
@@ -265,25 +266,25 @@ type triggerServiceDeps interface {
 	CheckTriggerExecCapsInTx(ctx context.Context, tx store.Store, projectID string, newActions []store.TriggerAction, excludeTriggerID string) error
 }
 
-// triggerService holds trigger HTTP and authoring handlers decoupled from
-// *Server via triggerServiceDeps. It is a stateless value struct; all mutable
-// state stays on *Server and is read live through triggerServiceDeps. A zero
+// Service holds trigger HTTP and authoring handlers decoupled from
+// *Server via Deps. It is a stateless value struct; all mutable
+// state stays on *Server and is read live through Deps. A zero
 // value (nil deps) fails closed on every method.
-type triggerService struct {
-	d triggerServiceDeps
+type Service struct {
+	d Deps
 }
 
-// newTriggerService constructs a triggerService backed by d. In production
+// New constructs a Service backed by d. In production
 // code this constructor is called solely by (*Server).triggerSvc in
 // pkg/hub/deps_triggers.go (enforced by trigger_deps_guard_test.go).
-func newTriggerService(d triggerServiceDeps) triggerService {
-	return triggerService{d: d}
+func New(d Deps) Service {
+	return Service{d: d}
 }
 
 // identityFromContext returns the authenticated identity from ctx via
-// triggerServiceDeps.Callers(), stripping typed-nil identities and failing
+// Deps.Callers(), stripping typed-nil identities and failing
 // closed on nil deps.
-func (svc triggerService) identityFromContext(ctx context.Context) principal.Identity {
+func (svc Service) identityFromContext(ctx context.Context) principal.Identity {
 	if svc.d == nil {
 		return nil
 	}
@@ -299,8 +300,8 @@ func (svc triggerService) identityFromContext(ctx context.Context) principal.Ide
 }
 
 // agentIdentityFromContext returns the authenticated agent identity from ctx
-// via triggerServiceDeps.Callers(), stripping typed-nil identities.
-func (svc triggerService) agentIdentityFromContext(ctx context.Context) principal.AgentIdentity {
+// via Deps.Callers(), stripping typed-nil identities.
+func (svc Service) agentIdentityFromContext(ctx context.Context) principal.AgentIdentity {
 	id := svc.identityFromContext(ctx)
 	if id == nil {
 		return nil
@@ -312,13 +313,13 @@ func (svc triggerService) agentIdentityFromContext(ctx context.Context) principa
 }
 
 // isAgentCaller reports whether the authenticated identity in ctx is an agent.
-func (svc triggerService) isAgentCaller(ctx context.Context) bool {
+func (svc Service) isAgentCaller(ctx context.Context) bool {
 	id := svc.identityFromContext(ctx)
 	return id != nil && id.Type() == "agent"
 }
 
 // checkAgentReadScope enforces that agent callers hold ScopeProjectRead.
-func (svc triggerService) checkAgentReadScope(w http.ResponseWriter, r *http.Request) bool {
+func (svc Service) checkAgentReadScope(w http.ResponseWriter, r *http.Request) bool {
 	if agentIdent := svc.agentIdentityFromContext(r.Context()); agentIdent != nil {
 		if !agentIdent.HasScope(principal.ScopeProjectRead) {
 			apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
@@ -329,9 +330,9 @@ func (svc triggerService) checkAgentReadScope(w http.ResponseWriter, r *http.Req
 	return true
 }
 
-// logger returns the server's lifecycle logger via triggerServiceDeps.Logger(),
+// Logger returns the server's lifecycle logger via Deps.Logger(),
 // falling back to slog.Default() when deps or its logger is nil.
-func (svc triggerService) logger() *slog.Logger {
+func (svc Service) Logger() *slog.Logger {
 	if svc.d != nil {
 		if l := svc.d.Logger(); l != nil {
 			return l
@@ -342,27 +343,27 @@ func (svc triggerService) logger() *slog.Logger {
 
 // loadTriggerForProject loads triggerID and verifies it belongs to projectID,
 // writing 503/500/404 responses on failure.
-func (svc triggerService) loadTriggerForProject(w http.ResponseWriter, r *http.Request, projectID, triggerID string) (*store.Trigger, bool) {
+func (svc Service) loadTriggerForProject(w http.ResponseWriter, r *http.Request, projectID, triggerID string) (*store.Trigger, bool) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return nil, false
 	}
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return nil, false
 	}
 	tr, err := st.GetTrigger(r.Context(), triggerID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			NotFound(w, "Trigger")
+			apierr.NotFound(w, "Trigger")
 			return nil, false
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return nil, false
 	}
 	if tr.ProjectID != projectID {
-		NotFound(w, "Trigger")
+		apierr.NotFound(w, "Trigger")
 		return nil, false
 	}
 	return tr, true

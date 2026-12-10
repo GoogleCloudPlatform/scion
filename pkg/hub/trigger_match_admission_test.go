@@ -924,7 +924,7 @@ func TestTriggersAuthoring_SystemOneReattributionAuthority(t *testing.T) {
 	// 5. Agent re-attribution on S1-bearing trigger -> 400 D2 (agent_not_allowed), via direct helper.
 	agentCtx := contextWithIdentity(ctx, f.agentAAuth)
 	agentRec := httptest.NewRecorder()
-	ok := f.srv.triggerSvc().authorizeTriggerSystemOneReattribution(agentRec, agentCtx, f.projectID, []triggerrule.Rule{
+	ok := f.srv.triggerSvc().AuthorizeTriggerSystemOneReattribution(agentRec, agentCtx, f.projectID, []triggerrule.Rule{
 		{Dialect: "cel", Expr: celA},
 		{Dialect: "system_one", Expr: s1A},
 	})
@@ -947,7 +947,7 @@ func TestTriggersAuthoring_SystemOneReattributionAuthority(t *testing.T) {
 	require.Equal(t, http.StatusOK, recCEL.Code, recCEL.Body.String())
 
 	agentCELRec := httptest.NewRecorder()
-	assert.True(t, f.srv.triggerSvc().authorizeTriggerSystemOneReattribution(agentCELRec, agentCtx, f.projectID, []triggerrule.Rule{
+	assert.True(t, f.srv.triggerSvc().AuthorizeTriggerSystemOneReattribution(agentCELRec, agentCtx, f.projectID, []triggerrule.Rule{
 		{Dialect: "cel", Expr: celB},
 	}))
 }

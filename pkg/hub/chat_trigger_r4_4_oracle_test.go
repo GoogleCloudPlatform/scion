@@ -960,7 +960,7 @@ func TestR44Oracle_C1_SnapshotValidationFailureLogsContentFreeWarn(t *testing.T)
 
 		var resps []TriggerFireResponse
 		recs := captureLogs(t, func() {
-			resps = srv.triggerSvc().buildTriggerFireResponses(authCtx, fires)
+			resps = srv.triggerSvc().BuildTriggerFireResponses(authCtx, fires)
 		})
 		require.Len(t, resps, 3)
 		for _, r := range resps {
@@ -1170,13 +1170,13 @@ func TestR44Oracle_FireHistoryEventAccessDecisionGatesFacts(t *testing.T) {
 
 	// 1. Agent B lacks event visibility -> triggerEventAccessDecision denies ->
 	//    fire row is returned, but facts MUST be omitted (kills M3).
-	deniedResps := srv.triggerSvc().buildTriggerFireResponses(agentIdentCtx(agentB.ID), []store.TriggerFire{*fire})
+	deniedResps := srv.triggerSvc().BuildTriggerFireResponses(agentIdentCtx(agentB.ID), []store.TriggerFire{*fire})
 	require.Len(t, deniedResps, 1)
 	assert.Equal(t, fire.ID, deniedResps[0].ID)
 	assert.Empty(t, deniedResps[0].Facts, "agent without event visibility must receive fire row with facts omitted")
 
 	// 2. Agent A holds event visibility (fired own trigger for evID) -> facts present.
-	allowedAgentResps := srv.triggerSvc().buildTriggerFireResponses(agentIdentCtx(agentA.ID), []store.TriggerFire{*fire})
+	allowedAgentResps := srv.triggerSvc().BuildTriggerFireResponses(agentIdentCtx(agentA.ID), []store.TriggerFire{*fire})
 	require.Len(t, allowedAgentResps, 1)
 	require.NotEmpty(t, allowedAgentResps[0].Facts, "agent with event visibility must receive facts")
 	assert.JSONEq(t, string(snap), string(allowedAgentResps[0].Facts))
@@ -1185,7 +1185,7 @@ func TestR44Oracle_FireHistoryEventAccessDecisionGatesFacts(t *testing.T) {
 	ownerIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "session")
 	ownerCtx := contextWithIdentity(ctx, ownerIdent)
 	ownerCtx = contextWithCredentialContext(ownerCtx, credentialContextForIdentity(ownerIdent))
-	ownerResps := srv.triggerSvc().buildTriggerFireResponses(ownerCtx, []store.TriggerFire{*fire})
+	ownerResps := srv.triggerSvc().BuildTriggerFireResponses(ownerCtx, []store.TriggerFire{*fire})
 	require.Len(t, ownerResps, 1)
 	require.NotEmpty(t, ownerResps[0].Facts)
 	assert.JSONEq(t, string(snap), string(ownerResps[0].Facts))
@@ -1432,7 +1432,7 @@ func TestR44Oracle_NonChatHistorySkipsGetTriggerEventLookups(t *testing.T) {
 	reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(ident))
 	req = req.WithContext(reqCtx)
 	rr := httptest.NewRecorder()
-	histSrv.triggerSvc().getTriggerHistory(rr, req, projA.ID, tr.ID)
+	histSrv.triggerSvc().GetTriggerHistory(rr, req, projA.ID, tr.ID)
 
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	assert.Equal(t, int32(0), getEventCalls.Load(), "non-chat trigger history must perform zero GetTriggerEvent lookups")

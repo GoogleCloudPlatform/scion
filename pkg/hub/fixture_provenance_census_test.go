@@ -183,7 +183,7 @@ var fixtureCreateSites = []fixtureCreateSite{
 		"CompositeStore.CreateProject: transaction wrapper delegating to tx.CreateProject; every non-test caller is classified in fixtureCreateSites and stamps p"},
 	{"pkg/store/entadapter/composite.go", "c.ProjectStore.CreateProject(ctx, p)", false,
 		"CompositeStore.CreateProject: store wrapper delegating to ProjectStore.CreateProject before pruning leftover decision_retention overrides; every non-test caller is classified in fixtureCreateSites and stamps p"},
-	{"pkg/hub/handlers_triggers.go", "tx.CreateTrigger(ctx, &tr)", true,
+	{"pkg/hub/triggerhandlers/handlers_triggers.go", "tx.CreateTrigger(ctx, &tr)", true,
 		"trigger API create; stampTrigger from the request principal, in the create transaction"},
 	{"pkg/hub/handlers_webhook_endpoints.go", "tx.CreateWebhookEndpoint(ctx, &ep)", true,
 		"webhook endpoint API create; stampWebhookEndpoint from the request principal, in the create transaction"},

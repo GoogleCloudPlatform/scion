@@ -74,7 +74,7 @@ func TestTriggerDepsGuard(t *testing.T) {
 
 	t.Run("self_test", func(t *testing.T) {
 		validBase := map[string]string{
-			"pkg/hub/trigger_service_deps.go": `package hub
+			"pkg/hub/triggerhandlers/trigger_service_deps.go": `package hub
 type triggerServiceDeps interface {
 	Store() any
 	Authz() any
@@ -518,7 +518,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							}
 						}
 					}
-					if pkgDir == "pkg/hub" && d.Name.Name == "newTriggerService" && displayPath != "pkg/hub/trigger_service_deps.go" {
+					if pkgDir == "pkg/hub" && d.Name.Name == "newTriggerService" && displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" {
 						pos := fset.Position(d.Name.Pos())
 						violations = append(violations, fmt.Sprintf(
 							"%s:%d: newTriggerService declared outside pkg/hub/trigger_service_deps.go",
@@ -534,7 +534,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							continue
 						}
 						declIdents[ts.Name] = true
-						if trigGuardIsServiceType(ts.Type, pkgDir) && displayPath != "pkg/hub/trigger_service_deps.go" {
+						if trigGuardIsServiceType(ts.Type, pkgDir) && displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" {
 							pos := fset.Position(ts.Pos())
 							violations = append(violations, fmt.Sprintf(
 								"%s:%d: type %s wraps or aliases triggerService outside pkg/hub/trigger_service_deps.go",
@@ -547,7 +547,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 									if len(m.Names) > 0 {
 										for _, n := range m.Names {
 											inv.ifaceMethods[ts.Name.Name] = append(inv.ifaceMethods[ts.Name.Name], n.Name)
-											if displayPath == "pkg/hub/trigger_service_deps.go" && ts.Name.Name == "triggerServiceDeps" {
+											if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && ts.Name.Name == "triggerServiceDeps" {
 												requiredMethods = append(requiredMethods, n.Name)
 											}
 										}
@@ -566,7 +566,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 								if len(field.Names) != 0 {
 									continue
 								}
-								if trigGuardIsServiceType(field.Type, pkgDir) && displayPath != "pkg/hub/trigger_service_deps.go" {
+								if trigGuardIsServiceType(field.Type, pkgDir) && displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" {
 									pos := fset.Position(field.Pos())
 									violations = append(violations, fmt.Sprintf(
 										"%s:%d: struct %s embeds triggerService outside pkg/hub/trigger_service_deps.go",
@@ -588,7 +588,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 				switch node := n.(type) {
 				case *ast.CompositeLit:
 					if trigGuardIsServiceType(node.Type, pkgDir) {
-						if displayPath == "pkg/hub/trigger_service_deps.go" && enclosing == "newTriggerService" {
+						if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && enclosing == "newTriggerService" {
 							observed["triggerServiceLit@"+displayPath+":"+enclosing]++
 						} else {
 							pos := fset.Position(node.Pos())
@@ -619,7 +619,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							continue
 						}
 						if trigGuardLooksLikeService(sel.X, trigSvcVars, pkgDir) {
-							if displayPath == "pkg/hub/trigger_service_deps.go" && enclosing == "newTriggerService" {
+							if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && enclosing == "newTriggerService" {
 								continue
 							}
 							pos := fset.Position(sel.Pos())

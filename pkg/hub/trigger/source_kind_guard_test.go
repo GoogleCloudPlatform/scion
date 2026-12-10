@@ -687,11 +687,11 @@ func TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl(t *testing.T) {
 		root := findModuleRoot(t)
 		pkgs := loadCombinedNegativeControlPackages(t, root)
 		ghViolations, _ := scanSourceKindConstOrLiteralRefsInPackages(t, root, pkgs, "github", allowedGitHubLiteralOrConstFiles)
-		assert.Contains(t, ghViolations, "pkg/hub/handlers_triggers.go", "literal \"github\" in neutral file must be caught")
+		assert.Contains(t, ghViolations, "pkg/hub/triggerhandlers/handlers_triggers.go", "literal \"github\" in neutral file must be caught")
 		assert.Contains(t, ghViolations, "pkg/hub/trigger_metrics.go", "GitHub alias const from allowlisted file must be caught")
 
 		jiraViolations, _ := scanSourceKindConstOrLiteralRefsInPackages(t, root, pkgs, "jira", allowedJiraLiteralOrConstFiles)
-		assert.Contains(t, jiraViolations, "pkg/hub/handlers_triggers.go", "literal \"jira\" in neutral file must be caught")
+		assert.Contains(t, jiraViolations, "pkg/hub/triggerhandlers/handlers_triggers.go", "literal \"jira\" in neutral file must be caught")
 		assert.Contains(t, jiraViolations, "pkg/hub/trigger_metrics.go", "Jira alias const from allowlisted file must be caught")
 	})
 
@@ -704,7 +704,7 @@ func TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl(t *testing.T) {
 	t.Run("allows files under pkg/hub/trigger/github/", func(t *testing.T) {
 		assert.True(t, isAllowedTriggerSourceKindGitHubPath("pkg/hub/trigger/github/example.go"))
 		assert.False(t, isAllowedTriggerSourceKindGitHubPath("pkg/hub/trigger/signature.go"))
-		assert.False(t, isAllowedTriggerSourceKindGitHubPath("pkg/hub/handlers_triggers.go"))
+		assert.False(t, isAllowedTriggerSourceKindGitHubPath("pkg/hub/triggerhandlers/handlers_triggers.go"))
 	})
 }
 

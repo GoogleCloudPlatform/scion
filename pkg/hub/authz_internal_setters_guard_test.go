@@ -91,9 +91,9 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 		declFile: "pkg/hub/zz_alias_authz.go",
 		allowed: []authzSetterCaller{
 			{file: "pkg/hub/firecore_action.go", fn: "(*Server).previewFireAction"},
-			{file: "pkg/hub/handlers_trigger_simulate.go", fn: "(dryRunSourceAuthorizer).AuthorizeEventSource"},
-			{file: "pkg/hub/handlers_trigger_simulate.go", fn: "(dryRunSourceEnricher).Enrich"},
-			{file: "pkg/hub/handlers_trigger_simulate.go", fn: "(dryRunRecordedAuthorityChecker).CheckRecordedAuthority"},
+			{file: "pkg/hub/triggerhandlers/handlers_trigger_simulate.go", fn: "(dryRunSourceAuthorizer).AuthorizeEventSource"},
+			{file: "pkg/hub/triggerhandlers/handlers_trigger_simulate.go", fn: "(dryRunSourceEnricher).Enrich"},
+			{file: "pkg/hub/triggerhandlers/handlers_trigger_simulate.go", fn: "(dryRunRecordedAuthorityChecker).CheckRecordedAuthority"},
 		},
 	},
 	"dryRunPreviewContextKey": {
@@ -378,7 +378,7 @@ func run() { _, _ = hub.NewAuthzService(nil, nil).LaunchDeliveryCensus(nil, true
 					"pkg/hub/firecore_action.go": `package hub
 func (s *Server) previewFireAction() { _ = withDryRunPreview(nil) }
 `,
-					"pkg/hub/handlers_trigger_simulate.go": `package hub
+					"pkg/hub/triggerhandlers/handlers_trigger_simulate.go": `package hub
 func (a dryRunSourceAuthorizer) AuthorizeEventSource() { _ = withDryRunPreview(nil) }
 func (e dryRunSourceEnricher) Enrich() { _ = withDryRunPreview(nil) }
 func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority() { _ = withDryRunPreview(nil) }

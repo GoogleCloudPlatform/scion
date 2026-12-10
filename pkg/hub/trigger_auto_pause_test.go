@@ -518,7 +518,7 @@ func TestTriggerAutoPause_ConflictRetryOracles(t *testing.T) {
 
 		logHandler := &triggerPauseLogHandler{}
 		log := slog.New(logHandler)
-		f.srv.triggerSvc().pauseTriggersWithAuthority(ctx, f.projectID,
+		f.srv.triggerSvc().PauseTriggersWithAuthority(ctx, f.projectID,
 			store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalUser, ID: f.member.ID}, log)
 
 		// 1. Metadata-only edit: pause landed on retry (attempt 2), preserving edit.

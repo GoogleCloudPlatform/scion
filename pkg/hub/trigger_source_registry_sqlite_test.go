@@ -64,7 +64,7 @@ func TestAuthoringSupportedKindWithoutHooksFailsClosed(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", bytes.NewBufferString(reqBody))
 	req = req.WithContext(contextWithIdentity(req.Context(), NewDevUser(DevUserConfig{})))
 	rec := httptest.NewRecorder()
-	srv.triggerSvc().createTrigger(rec, req, proj.ID)
+	srv.triggerSvc().CreateTrigger(rec, req, proj.ID)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, "authoring-supported kind without AuthorizeCreate hook must fail closed")
 }
 

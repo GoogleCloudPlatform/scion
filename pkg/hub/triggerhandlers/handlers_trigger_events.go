@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"errors"
@@ -24,26 +24,28 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
 
-// handleTriggerEvents routes requests under
+// HandleTriggerEvents routes requests under
 // /api/v1/projects/{projectId}/trigger-events[/{id}] (§10.1, §10.2).
-func (svc triggerService) handleTriggerEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
+func (svc Service) HandleTriggerEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	if !svc.d.ExperimentEnabled(experiments.Triggers) {
-		NotFound(w, "route")
+		apierr.NotFound(w, "route")
 		return
 	}
 	identity := svc.identityFromContext(r.Context())
 	if identity == nil {
-		Unauthorized(w)
+		apierr.Unauthorized(w)
 		return
 	}
 	if !svc.checkAgentReadScope(w, r) {
@@ -51,23 +53,23 @@ func (svc triggerService) handleTriggerEvents(w http.ResponseWriter, r *http.Req
 	}
 	if agentIdentity := svc.agentIdentityFromContext(r.Context()); agentIdentity != nil {
 		if agentIdentity.ProjectID() != projectID {
-			Forbidden(w)
+			apierr.Forbidden(w)
 			return
 		}
 	}
 
 	if r.Method != http.MethodGet {
-		MethodNotAllowed(w, http.MethodGet)
+		apierr.MethodNotAllowed(w, http.MethodGet)
 		return
 	}
 
-	authzAction := ActionList
+	authzAction := authzkernel.ActionList
 	if eventPath != "" {
 		if strings.Contains(eventPath, "/") {
-			NotFound(w, "Trigger event")
+			apierr.NotFound(w, "Trigger event")
 			return
 		}
-		authzAction = ActionRead
+		authzAction = authzkernel.ActionRead
 	}
 
 	if !svc.d.AuthorizeTriggerEventAccess(w, r, projectID, authzAction) {
@@ -75,20 +77,20 @@ func (svc triggerService) handleTriggerEvents(w http.ResponseWriter, r *http.Req
 	}
 
 	if eventPath == "" {
-		svc.listTriggerEvents(w, r, projectID)
+		svc.ListTriggerEvents(w, r, projectID)
 		return
 	}
-	svc.getTriggerEvent(w, r, projectID, eventPath)
+	svc.GetTriggerEvent(w, r, projectID, eventPath)
 }
 
-func (svc triggerService) listTriggerEvents(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc Service) ListTriggerEvents(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 	ctx := r.Context()
@@ -104,7 +106,7 @@ func (svc triggerService) listTriggerEvents(w http.ResponseWriter, r *http.Reque
 			// Allow callers to filter by an endpoint name they can read without
 			// revealing endpoints owned by other principals.
 			if ep, err := st.GetWebhookEndpointByName(ctx, projectID, sourceID); err == nil && ep != nil {
-				if svc.d.WebhookEndpointAccessDecision(ctx, projectID, ActionRead, ep) {
+				if svc.d.WebhookEndpointAccessDecision(ctx, projectID, authzkernel.ActionRead, ep) {
 					sourceID = ep.ID
 				}
 			}
@@ -116,7 +118,7 @@ func (svc triggerService) listTriggerEvents(w http.ResponseWriter, r *http.Reque
 		switch status {
 		case store.TriggerEventStatusPending, store.TriggerEventStatusProcessed, store.TriggerEventStatusFailed:
 		default:
-			ValidationError(w, fmt.Sprintf("invalid status %q (expected pending, processed, or failed)", status), nil)
+			apierr.ValidationError(w, fmt.Sprintf("invalid status %q (expected pending, processed, or failed)", status), nil)
 			return
 		}
 	}
@@ -125,7 +127,7 @@ func (svc triggerService) listTriggerEvents(w http.ResponseWriter, r *http.Reque
 	if sinceRaw := strings.TrimSpace(query.Get("since")); sinceRaw != "" {
 		parsed, err := time.Parse(time.RFC3339Nano, sinceRaw)
 		if err != nil {
-			ValidationError(w, "invalid since timestamp (expected RFC3339)", nil)
+			apierr.ValidationError(w, "invalid since timestamp (expected RFC3339)", nil)
 			return
 		}
 		utc := parsed.UTC()
@@ -143,7 +145,7 @@ func (svc triggerService) listTriggerEvents(w http.ResponseWriter, r *http.Reque
 	if svc.isAgentCaller(ctx) {
 		identity := svc.identityFromContext(ctx)
 		if identity == nil || identity.ID() == "" {
-			Unauthorized(w)
+			apierr.Unauthorized(w)
 			return
 		}
 		filter.VisibleToAgentID = identity.ID()
@@ -152,11 +154,11 @@ func (svc triggerService) listTriggerEvents(w http.ResponseWriter, r *http.Reque
 
 	result, err := st.ListTriggerEvents(ctx, filter, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, ListTriggerEventsResponse{
+	apierr.WriteJSON(w, http.StatusOK, ListTriggerEventsResponse{
 		Scope:      scope,
 		Events:     buildTriggerEventSummaryResponses(result.Items),
 		NextCursor: result.NextCursor,
@@ -165,55 +167,55 @@ func (svc triggerService) listTriggerEvents(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (svc triggerService) getTriggerEvent(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
+func (svc Service) GetTriggerEvent(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 	ctx := r.Context()
 	ev, err := st.GetTriggerEvent(ctx, eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			NotFound(w, "Trigger event")
+			apierr.NotFound(w, "Trigger event")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if ev == nil || ev.ProjectID != projectID {
-		NotFound(w, "Trigger event")
+		apierr.NotFound(w, "Trigger event")
 		return
 	}
-	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
+	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, authzkernel.ActionRead, ev) {
 		return
 	}
 
 	payloadParam := strings.TrimSpace(r.URL.Query().Get("payload"))
 	if payloadParam == "1" || strings.EqualFold(payloadParam, "true") {
-		svc.streamTriggerEventPayload(w, r, projectID, ev)
+		svc.StreamTriggerEventPayload(w, r, projectID, ev)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, buildTriggerEventDetailResponse(*ev))
+	apierr.WriteJSON(w, http.StatusOK, BuildTriggerEventDetailResponse(*ev))
 }
 
-// streamTriggerEventPayload streams the raw JSON payload for ev under the
+// StreamTriggerEventPayload streams the raw JSON payload for ev under the
 // caller's already-verified trigger.read + row-visibility authorization
 // (Stage 2 §8, §9.2, S21). Overflow payloads are streamed directly from
 // hub-private pkg/storage without ever issuing a signed URL.
-func (svc triggerService) streamTriggerEventPayload(w http.ResponseWriter, r *http.Request, projectID string, ev *store.TriggerEvent) {
+func (svc Service) StreamTriggerEventPayload(w http.ResponseWriter, r *http.Request, projectID string, ev *store.TriggerEvent) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 
 	if ev.PayloadRef != "" {
 		if !trigger.IsValidOverflowPayloadPath(projectID, ev.PayloadRef) {
-			InternalError(w)
+			apierr.InternalError(w)
 			return
 		}
 		var stor storage.Storage
@@ -221,16 +223,16 @@ func (svc triggerService) streamTriggerEventPayload(w http.ResponseWriter, r *ht
 			stor = svc.d.Storage()
 		}
 		if stor == nil {
-			writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "trigger payload storage unavailable", nil)
+			apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "trigger payload storage unavailable", nil)
 			return
 		}
 		rc, obj, err := stor.Download(r.Context(), ev.PayloadRef)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				NotFound(w, "Trigger event payload")
+				apierr.NotFound(w, "Trigger event payload")
 				return
 			}
-			writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "trigger payload storage unavailable", nil)
+			apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "trigger payload storage unavailable", nil)
 			return
 		}
 		defer func() { _ = rc.Close() }()
@@ -251,20 +253,20 @@ func (svc triggerService) streamTriggerEventPayload(w http.ResponseWriter, r *ht
 	_, _ = io.WriteString(w, body)
 }
 
-// handleTriggerFires routes requests under
+// HandleTriggerFires routes requests under
 // /api/v1/projects/{projectId}/trigger-fires (Stage 2 §9.2).
-func (svc triggerService) handleTriggerFires(w http.ResponseWriter, r *http.Request, projectID, firePath string) {
+func (svc Service) HandleTriggerFires(w http.ResponseWriter, r *http.Request, projectID, firePath string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	if !svc.d.ExperimentEnabled(experiments.Triggers) {
-		NotFound(w, "route")
+		apierr.NotFound(w, "route")
 		return
 	}
 	identity := svc.identityFromContext(r.Context())
 	if identity == nil {
-		Unauthorized(w)
+		apierr.Unauthorized(w)
 		return
 	}
 	if !svc.checkAgentReadScope(w, r) {
@@ -272,34 +274,34 @@ func (svc triggerService) handleTriggerFires(w http.ResponseWriter, r *http.Requ
 	}
 	if agentIdentity := svc.agentIdentityFromContext(r.Context()); agentIdentity != nil {
 		if agentIdentity.ProjectID() != projectID {
-			Forbidden(w)
+			apierr.Forbidden(w)
 			return
 		}
 	}
 
 	if firePath != "" {
-		NotFound(w, "Trigger fire")
+		apierr.NotFound(w, "Trigger fire")
 		return
 	}
 	if r.Method != http.MethodGet {
-		MethodNotAllowed(w, http.MethodGet)
+		apierr.MethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	if !svc.d.AuthorizeTriggerAccess(w, r, projectID, ActionList) {
+	if !svc.d.AuthorizeTriggerAccess(w, r, projectID, authzkernel.ActionList) {
 		return
 	}
 
-	svc.listTriggerFires(w, r, projectID)
+	svc.ListTriggerFires(w, r, projectID)
 }
 
-func (svc triggerService) listTriggerFires(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc Service) ListTriggerFires(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		InternalError(w)
+		apierr.InternalError(w)
 		return
 	}
 	ctx := r.Context()
@@ -312,12 +314,12 @@ func (svc triggerService) listTriggerFires(w http.ResponseWriter, r *http.Reques
 			// revealing triggers owned by other principals.
 			resolved := ""
 			if tr, err := st.GetTriggerByName(ctx, projectID, triggerID); err == nil && tr != nil {
-				if svc.d.TriggerAccessDecision(ctx, projectID, ActionRead, tr) {
+				if svc.d.TriggerAccessDecision(ctx, projectID, authzkernel.ActionRead, tr) {
 					resolved = tr.ID
 				}
 			}
 			if resolved == "" {
-				ValidationError(w, "unknown trigger", nil)
+				apierr.ValidationError(w, "unknown trigger", nil)
 				return
 			}
 			triggerID = resolved
@@ -327,7 +329,7 @@ func (svc triggerService) listTriggerFires(w http.ResponseWriter, r *http.Reques
 	eventID := strings.TrimSpace(query.Get("eventId"))
 	if eventID != "" {
 		if _, parseErr := uuid.Parse(eventID); parseErr != nil {
-			ValidationError(w, "invalid eventId", nil)
+			apierr.ValidationError(w, "invalid eventId", nil)
 			return
 		}
 	}
@@ -345,7 +347,7 @@ func (svc triggerService) listTriggerFires(w http.ResponseWriter, r *http.Reques
 			store.TriggerFireStatusSkipped,
 			store.TriggerFireStatusExpired:
 		default:
-			ValidationError(w, fmt.Sprintf("invalid status %q", status), nil)
+			apierr.ValidationError(w, fmt.Sprintf("invalid status %q", status), nil)
 			return
 		}
 	}
@@ -354,7 +356,7 @@ func (svc triggerService) listTriggerFires(w http.ResponseWriter, r *http.Reques
 	if sinceRaw := strings.TrimSpace(query.Get("since")); sinceRaw != "" {
 		parsed, err := time.Parse(time.RFC3339Nano, sinceRaw)
 		if err != nil {
-			ValidationError(w, "invalid since timestamp (expected RFC3339)", nil)
+			apierr.ValidationError(w, "invalid since timestamp (expected RFC3339)", nil)
 			return
 		}
 		utc := parsed.UTC()
@@ -372,7 +374,7 @@ func (svc triggerService) listTriggerFires(w http.ResponseWriter, r *http.Reques
 	if svc.isAgentCaller(ctx) {
 		identity := svc.identityFromContext(ctx)
 		if identity == nil || identity.ID() == "" {
-			Unauthorized(w)
+			apierr.Unauthorized(w)
 			return
 		}
 		filter.VisibleToAgentID = identity.ID()
@@ -381,13 +383,13 @@ func (svc triggerService) listTriggerFires(w http.ResponseWriter, r *http.Reques
 
 	result, err := st.ListTriggerFires(ctx, filter, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, ListTriggerFiresResponse{
+	apierr.WriteJSON(w, http.StatusOK, ListTriggerFiresResponse{
 		Scope:      scope,
-		Fires:      svc.buildTriggerFireResponses(ctx, result.Items),
+		Fires:      svc.BuildTriggerFireResponses(ctx, result.Items),
 		NextCursor: result.NextCursor,
 		TotalCount: result.TotalCount,
 		ServerTime: time.Now().UTC(),

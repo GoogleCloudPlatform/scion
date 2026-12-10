@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package triggerhandlers
 
 import (
 	"bytes"
@@ -24,6 +24,10 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
@@ -134,30 +138,30 @@ type TriggerMatchSpec struct {
 
 // TriggerActionSpec holds the action executed when a trigger matches.
 type TriggerActionSpec struct {
-	Type               string                   `json:"type"`
-	AgentID            string                   `json:"agentId,omitempty"`
-	AgentName          string                   `json:"agentName,omitempty"`
-	Message            string                   `json:"message,omitempty"`
-	Interrupt          bool                     `json:"interrupt,omitempty"`
-	Plain              bool                     `json:"plain,omitempty"`
-	Wake               bool                     `json:"wake,omitempty"`
-	Offline            string                   `json:"offline,omitempty"`
-	QueueTTLSeconds    int                      `json:"queueTtlSeconds,omitempty"`
-	History            *MessageHistorySpec      `json:"history,omitempty"`
-	NameConflict       string                   `json:"nameConflict,omitempty"`
-	Template           string                   `json:"template,omitempty"`
-	Task               string                   `json:"task,omitempty"`
-	Branch             string                   `json:"branch,omitempty"`
-	Labels             map[string]string        `json:"labels,omitempty"`
-	Ephemeral          bool                     `json:"ephemeral,omitempty"`
-	GithubToken        string                   `json:"githubToken,omitempty"`
-	AgentRole          string                   `json:"agentRole,omitempty"`
-	AgentRoleSource    string                   `json:"agentRoleSource,omitempty"`
-	EffectiveAgentRole string                   `json:"effectiveAgentRole,omitempty"`
-	ReuseMessage       string                   `json:"reuseMessage,omitempty"`
-	AckComment         *DispatchAgentAckComment `json:"ackComment,omitempty"`
-	UntrustedVars      []string                 `json:"untrustedVars,omitempty"`
-	NoAuth             bool                     `json:"noAuth,omitempty"`
+	Type               string                               `json:"type"`
+	AgentID            string                               `json:"agentId,omitempty"`
+	AgentName          string                               `json:"agentName,omitempty"`
+	Message            string                               `json:"message,omitempty"`
+	Interrupt          bool                                 `json:"interrupt,omitempty"`
+	Plain              bool                                 `json:"plain,omitempty"`
+	Wake               bool                                 `json:"wake,omitempty"`
+	Offline            string                               `json:"offline,omitempty"`
+	QueueTTLSeconds    int                                  `json:"queueTtlSeconds,omitempty"`
+	History            *firepayload.MessageHistorySpec      `json:"history,omitempty"`
+	NameConflict       string                               `json:"nameConflict,omitempty"`
+	Template           string                               `json:"template,omitempty"`
+	Task               string                               `json:"task,omitempty"`
+	Branch             string                               `json:"branch,omitempty"`
+	Labels             map[string]string                    `json:"labels,omitempty"`
+	Ephemeral          bool                                 `json:"ephemeral,omitempty"`
+	GithubToken        string                               `json:"githubToken,omitempty"`
+	AgentRole          string                               `json:"agentRole,omitempty"`
+	AgentRoleSource    string                               `json:"agentRoleSource,omitempty"`
+	EffectiveAgentRole string                               `json:"effectiveAgentRole,omitempty"`
+	ReuseMessage       string                               `json:"reuseMessage,omitempty"`
+	AckComment         *firepayload.DispatchAgentAckComment `json:"ackComment,omitempty"`
+	UntrustedVars      []string                             `json:"untrustedVars,omitempty"`
+	NoAuth             bool                                 `json:"noAuth,omitempty"`
 
 	// github.comment action fields (Stage 3 §7.1).
 	Body          string `json:"body,omitempty"`
@@ -237,12 +241,12 @@ type TriggerResponse struct {
 
 // ListTriggersResponse is the paginated response of GET /triggers.
 type ListTriggersResponse struct {
-	Scope        string            `json:"scope,omitempty"`
-	Triggers     []TriggerResponse `json:"triggers"`
-	NextCursor   string            `json:"nextCursor,omitempty"`
-	TotalCount   int               `json:"totalCount"`
-	ServerTime   time.Time         `json:"serverTime"`
-	Capabilities *Capabilities     `json:"_capabilities,omitempty"`
+	Scope        string              `json:"scope,omitempty"`
+	Triggers     []TriggerResponse   `json:"triggers"`
+	NextCursor   string              `json:"nextCursor,omitempty"`
+	TotalCount   int                 `json:"totalCount"`
+	ServerTime   time.Time           `json:"serverTime"`
+	Capabilities *authz.Capabilities `json:"_capabilities,omitempty"`
 }
 
 // TriggerRuleTraceElement is one executed element in a trigger fire's
@@ -267,32 +271,32 @@ type TriggerRuleTrace struct {
 
 // TriggerFireResponse is the API representation of a trigger fire record.
 type TriggerFireResponse struct {
-	ID               string            `json:"id"`
-	TriggerID        string            `json:"triggerId"`
-	EventID          string            `json:"eventId"`
-	ProjectID        string            `json:"projectId"`
-	ActionIndex      int               `json:"actionIndex"`
-	Subject          string            `json:"subject,omitempty"`
-	ActionType       string            `json:"actionType,omitempty"`
-	Status           string            `json:"status"`
-	ResultRef        string            `json:"resultRef,omitempty"`
-	DeliveredVia     string            `json:"deliveredVia,omitempty"`
-	TargetAgentID    string            `json:"targetAgentId,omitempty"`
-	WaitUntil        *time.Time        `json:"waitUntil,omitempty"`
-	Attempts         int               `json:"attempts,omitempty"`
-	Error            string            `json:"error,omitempty"`
-	MatchedThrough   string            `json:"matchedThrough,omitempty"`
-	DecidedDialect   string            `json:"decidedDialect,omitempty"`
-	RuleTrace        *TriggerRuleTrace `json:"ruleTrace,omitempty"`
-	NotBefore        *time.Time        `json:"notBefore,omitempty"`
-	DeferredAt       *time.Time        `json:"deferredAt,omitempty"`
-	ExecSummary      *ExecSummary      `json:"execSummary,omitempty"`
-	Facts            json.RawMessage   `json:"facts,omitempty"`
-	HistoryIncluded  int               `json:"historyIncluded,omitempty"`
-	HistoryBytes     int               `json:"historyBytes,omitempty"`
-	HistoryTruncated bool              `json:"historyTruncated,omitempty"`
-	StartedAt        time.Time         `json:"startedAt"`
-	FinishedAt       *time.Time        `json:"finishedAt,omitempty"`
+	ID               string                   `json:"id"`
+	TriggerID        string                   `json:"triggerId"`
+	EventID          string                   `json:"eventId"`
+	ProjectID        string                   `json:"projectId"`
+	ActionIndex      int                      `json:"actionIndex"`
+	Subject          string                   `json:"subject,omitempty"`
+	ActionType       string                   `json:"actionType,omitempty"`
+	Status           string                   `json:"status"`
+	ResultRef        string                   `json:"resultRef,omitempty"`
+	DeliveredVia     string                   `json:"deliveredVia,omitempty"`
+	TargetAgentID    string                   `json:"targetAgentId,omitempty"`
+	WaitUntil        *time.Time               `json:"waitUntil,omitempty"`
+	Attempts         int                      `json:"attempts,omitempty"`
+	Error            string                   `json:"error,omitempty"`
+	MatchedThrough   string                   `json:"matchedThrough,omitempty"`
+	DecidedDialect   string                   `json:"decidedDialect,omitempty"`
+	RuleTrace        *TriggerRuleTrace        `json:"ruleTrace,omitempty"`
+	NotBefore        *time.Time               `json:"notBefore,omitempty"`
+	DeferredAt       *time.Time               `json:"deferredAt,omitempty"`
+	ExecSummary      *firepayload.ExecSummary `json:"execSummary,omitempty"`
+	Facts            json.RawMessage          `json:"facts,omitempty"`
+	HistoryIncluded  int                      `json:"historyIncluded,omitempty"`
+	HistoryBytes     int                      `json:"historyBytes,omitempty"`
+	HistoryTruncated bool                     `json:"historyTruncated,omitempty"`
+	StartedAt        time.Time                `json:"startedAt"`
+	FinishedAt       *time.Time               `json:"finishedAt,omitempty"`
 }
 
 // ListTriggerFiresResponse is the paginated response of GET /triggers/{id}/history
@@ -346,13 +350,13 @@ type TriggerEventDetailResponse struct {
 	Facts   json.RawMessage   `json:"facts,omitempty"`
 }
 
-// buildTriggerActionSpecRaw decodes a stored trigger action payload without
+// BuildTriggerActionSpecRaw decodes a stored trigger action payload without
 // redacting exec argv. For internal re-authoring only (PATCH/resume); NEVER
 // write its output to an HTTP response.
-func buildTriggerActionSpecRaw(actionType, rawPayload string) TriggerActionSpec {
+func BuildTriggerActionSpecRaw(actionType, rawPayload string) TriggerActionSpec {
 	spec := buildTriggerActionSpec(nil, actionType, rawPayload)
 	if actionType == store.TriggerActionExec && rawPayload != "" {
-		var p scheduledExecPayload
+		var p firepayload.ScheduledExecPayload
 		if json.Unmarshal([]byte(rawPayload), &p) == nil {
 			spec.AgentID = p.AgentID
 			spec.AgentName = p.AgentName
@@ -381,8 +385,8 @@ func buildTriggerActionSpec(rev TriggerRevealer, actionType, rawPayload string) 
 	// Fail-closed exec argv redaction: any row whose actionType is exec OR
 	// whose stored payload carries exec content ("command"/"timeoutSeconds")
 	// redacts argv unless rev confirms live agent.attach on the stored target.
-	if actionType == store.TriggerActionExec || payloadHasExecContent(rawPayload) {
-		var p scheduledExecPayload
+	if actionType == store.TriggerActionExec || firepayload.PayloadHasExecContent(rawPayload) {
+		var p firepayload.ScheduledExecPayload
 		if err := json.Unmarshal([]byte(rawPayload), &p); err != nil {
 			spec.CommandRedacted = true
 			return spec
@@ -406,7 +410,7 @@ func buildTriggerActionSpec(rev TriggerRevealer, actionType, rawPayload string) 
 	}
 	switch actionType {
 	case store.TriggerActionMessage:
-		var p MessageEventPayload
+		var p firepayload.MessageEventPayload
 		if json.Unmarshal([]byte(rawPayload), &p) == nil {
 			spec.AgentID = p.AgentID
 			spec.AgentName = p.AgentName
@@ -430,7 +434,7 @@ func buildTriggerActionSpec(rev TriggerRevealer, actionType, rawPayload string) 
 			}
 		}
 	case store.TriggerActionDispatchAgent:
-		var p DispatchAgentEventPayload
+		var p firepayload.DispatchAgentEventPayload
 		if json.Unmarshal([]byte(rawPayload), &p) == nil {
 			spec.AgentName = p.AgentName
 			spec.NameConflict = p.NameConflict
@@ -453,7 +457,7 @@ func buildTriggerActionSpec(rev TriggerRevealer, actionType, rawPayload string) 
 			spec.NoAuth = p.NoAuth
 		}
 	case store.TriggerActionGitHubComment:
-		var p GitHubCommentActionPayload
+		var p github.CommentActionPayload
 		if json.Unmarshal([]byte(rawPayload), &p) == nil {
 			spec.Body = p.Body
 			spec.Target = p.Target
@@ -466,13 +470,13 @@ func buildTriggerActionSpec(rev TriggerRevealer, actionType, rawPayload string) 
 	return spec
 }
 
-func buildTriggerResponse(rev TriggerRevealer, tr store.Trigger) TriggerResponse {
+func BuildTriggerResponse(rev TriggerRevealer, tr store.Trigger) TriggerResponse {
 	if rev == nil {
-		rev = noOpTriggerRevealer{}
+		rev = NoOpTriggerRevealer{}
 	}
 	types := make([]string, len(tr.MatchTypes))
 	copy(types, tr.MatchTypes)
-	normRules, rulesErr := triggerMatchRules(tr)
+	normRules, rulesErr := TriggerMatchRules(tr)
 	respRules := make([]TriggerMatchRuleSpec, len(normRules))
 	for i, r := range normRules {
 		respRules[i] = TriggerMatchRuleSpec{
@@ -492,11 +496,11 @@ func buildTriggerResponse(rev TriggerRevealer, tr store.Trigger) TriggerResponse
 		matchSpec.Dialect = respRules[0].Dialect
 		matchSpec.Expr = respRules[0].Expr
 	}
-	normActions, actionsErr := triggerActions(tr)
+	normActions, actionsErr := TriggerActions(tr)
 	respActions := make([]TriggerActionSpec, len(normActions))
 	for i, a := range normActions {
 		spec := buildTriggerActionSpec(rev, a.Type, a.Payload)
-		if actionSpecIsDispatchClass(spec) {
+		if ActionSpecIsDispatchClass(spec) {
 			// Condition A (ptone/scion#9837): the Hub is the single source of
 			// truth for githubToken normalization; GET/LIST/POST/PATCH/resume
 			// return the effective token so clients echo verbatim.
@@ -511,7 +515,7 @@ func buildTriggerResponse(rev TriggerRevealer, tr store.Trigger) TriggerResponse
 	var mirroredAction TriggerActionSpec
 	if actionsErr == nil && len(respActions) == 1 {
 		mirroredAction = respActions[0]
-	} else if actionsErr != nil && (tr.ActionType == store.TriggerActionExec || payloadHasExecContent(tr.ActionPayload)) {
+	} else if actionsErr != nil && (tr.ActionType == store.TriggerActionExec || firepayload.PayloadHasExecContent(tr.ActionPayload)) {
 		mirroredAction = TriggerActionSpec{
 			Type:            tr.ActionType,
 			CommandRedacted: true,
@@ -577,7 +581,7 @@ func buildTriggerResponse(rev TriggerRevealer, tr store.Trigger) TriggerResponse
 func buildTriggerResponses(rev TriggerRevealer, triggers []store.Trigger) []TriggerResponse {
 	out := make([]TriggerResponse, len(triggers))
 	for i := range triggers {
-		out[i] = buildTriggerResponse(rev, triggers[i])
+		out[i] = BuildTriggerResponse(rev, triggers[i])
 	}
 	return out
 }
@@ -599,7 +603,7 @@ func decodeTriggerFireRuleTrace(raw string) *TriggerRuleTrace {
 	return &parsed
 }
 
-func buildTriggerFireResponse(tf store.TriggerFire) TriggerFireResponse {
+func BuildTriggerFireResponse(tf store.TriggerFire) TriggerFireResponse {
 	return buildTriggerFireResponseWithRun(tf, nil)
 }
 
@@ -635,7 +639,7 @@ func buildTriggerFireResponseWithRun(tf store.TriggerFire, run *store.ScheduledE
 		FinishedAt:       tf.FinishedAt,
 	}
 	if run != nil && tf.ActionType == store.TriggerActionExec {
-		resp.ExecSummary = &ExecSummary{
+		resp.ExecSummary = &firepayload.ExecSummary{
 			Outcome:     run.Outcome,
 			ExitCode:    run.ExitCode,
 			DurationMS:  run.DurationMS,
@@ -647,11 +651,11 @@ func buildTriggerFireResponseWithRun(tf store.TriggerFire, run *store.ScheduledE
 	return resp
 }
 
-func (svc triggerService) buildTriggerFireResponses(ctx context.Context, fires []store.TriggerFire) []TriggerFireResponse {
+func (svc Service) BuildTriggerFireResponses(ctx context.Context, fires []store.TriggerFire) []TriggerFireResponse {
 	return svc.buildTriggerFireResponsesWithFacts(ctx, fires, true)
 }
 
-func (svc triggerService) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
+func (svc Service) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
 	var st store.Store
 	if svc.d != nil {
 		st = svc.d.Store()
@@ -692,7 +696,7 @@ func (svc triggerService) buildTriggerFireResponsesWithFacts(ctx context.Context
 			}
 			if ev != nil && ev.ProjectID == fires[i].ProjectID &&
 				ev.SourceKind == store.TriggerSourceKindChat && ev.Facts != "" &&
-				svc.d.TriggerEventAccessDecision(ctx, fires[i].ProjectID, ActionRead, ev) {
+				svc.d.TriggerEventAccessDecision(ctx, fires[i].ProjectID, authzkernel.ActionRead, ev) {
 				resp.Facts = validatedTriggerChatFactsJSON(*ev, !warnedInvalidFacts)
 				if resp.Facts == nil {
 					warnedInvalidFacts = true
@@ -715,7 +719,7 @@ func copyTriggerStringMap(in map[string]string) map[string]string {
 	return out
 }
 
-func copyTriggerStringListMap(in map[string][]string) map[string][]string {
+func CopyTriggerStringListMap(in map[string][]string) map[string][]string {
 	if len(in) == 0 {
 		return nil
 	}
@@ -732,10 +736,10 @@ func copyTriggerStringListMap(in map[string][]string) map[string][]string {
 	return out
 }
 
-func buildTriggerEventSummaryResponse(ev store.TriggerEvent) TriggerEventSummaryResponse {
+func BuildTriggerEventSummaryResponse(ev store.TriggerEvent) TriggerEventSummaryResponse {
 	attrs := copyTriggerStringMap(ev.Attributes)
 	if rawCT, hasCT := attrs["content_type"]; hasCT {
-		attrs["content_type"] = sanitizeEventContentType(rawCT)
+		attrs["content_type"] = SanitizeEventContentType(rawCT)
 	}
 	return TriggerEventSummaryResponse{
 		ID:        ev.ID,
@@ -750,7 +754,7 @@ func buildTriggerEventSummaryResponse(ev store.TriggerEvent) TriggerEventSummary
 		OccurredAt:   ev.OccurredAt,
 		ReceivedAt:   ev.ReceivedAt,
 		Attributes:   attrs,
-		Lists:        copyTriggerStringListMap(ev.Lists),
+		Lists:        CopyTriggerStringListMap(ev.Lists),
 		PayloadRef:   ev.PayloadRef,
 		PayloadBytes: ev.PayloadBytes,
 		Status:       ev.Status,
@@ -765,7 +769,7 @@ func buildTriggerEventSummaryResponse(ev store.TriggerEvent) TriggerEventSummary
 func buildTriggerEventSummaryResponses(events []store.TriggerEvent) []TriggerEventSummaryResponse {
 	out := make([]TriggerEventSummaryResponse, len(events))
 	for i := range events {
-		out[i] = buildTriggerEventSummaryResponse(events[i])
+		out[i] = BuildTriggerEventSummaryResponse(events[i])
 	}
 	return out
 }
@@ -774,10 +778,10 @@ func validatedTriggerChatFactsJSON(ev store.TriggerEvent, warn bool) json.RawMes
 	if ev.SourceKind != store.TriggerSourceKindChat || ev.Facts == "" {
 		return nil
 	}
-	return validateTriggerChatFactsForDisplay([]byte(ev.Facts), store.MaxTriggerEventFactsBytes, ev.ID, warn)
+	return ValidateTriggerChatFactsForDisplay([]byte(ev.Facts), store.MaxTriggerEventFactsBytes, ev.ID, warn)
 }
 
-func buildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailResponse {
+func BuildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailResponse {
 	var rawPayload json.RawMessage
 	if ev.Payload != "" {
 		if json.Valid([]byte(ev.Payload)) {
@@ -787,7 +791,7 @@ func buildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailRe
 		}
 	}
 	return TriggerEventDetailResponse{
-		TriggerEventSummaryResponse: buildTriggerEventSummaryResponse(ev),
+		TriggerEventSummaryResponse: BuildTriggerEventSummaryResponse(ev),
 		Headers:                     copyTriggerStringMap(ev.Headers),
 		Payload:                     rawPayload,
 		Facts:                       validatedTriggerChatFactsJSON(ev, true),
@@ -795,7 +799,7 @@ func buildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailRe
 }
 
 const (
-	neutralEventContentType = "application/octet-stream"
+	NeutralEventContentType = "application/octet-stream"
 	maxSafeContentTypeBytes = 128
 )
 
@@ -836,37 +840,37 @@ func trimHTTPOWS(s string) string {
 	return s[start:end]
 }
 
-// sanitizeEventContentType restricts an event's content_type attribute to a
+// SanitizeEventContentType restricts an event's content_type attribute to a
 // canonical lowercase media-type token ("type/subtype") plus an optional
 // allowlisted token parameter subset (charset, version). Any malformed value,
 // quoted string, comment, control byte, or unknown parameter is replaced with
-// neutralEventContentType while leaving the event body untouched.
-func sanitizeEventContentType(raw string) string {
+// NeutralEventContentType while leaving the event body untouched.
+func SanitizeEventContentType(raw string) string {
 	if len(raw) == 0 || len(raw) > maxSafeContentTypeBytes {
-		return neutralEventContentType
+		return NeutralEventContentType
 	}
 	for i := 0; i < len(raw); i++ {
 		if (raw[i] < 0x20 && raw[i] != '\t') || raw[i] > 0x7e {
-			return neutralEventContentType
+			return NeutralEventContentType
 		}
 	}
 	trimmed := trimHTTPOWS(raw)
 	if trimmed == "" {
-		return neutralEventContentType
+		return NeutralEventContentType
 	}
 	parts := strings.Split(trimmed, ";")
 	if len(parts) > 1+len(safeContentTypeParamMaxLen) {
-		return neutralEventContentType
+		return NeutralEventContentType
 	}
 	media := trimHTTPOWS(parts[0])
 	slash := strings.IndexByte(media, '/')
 	if slash <= 0 || slash >= len(media)-1 || strings.IndexByte(media[slash+1:], '/') >= 0 {
-		return neutralEventContentType
+		return NeutralEventContentType
 	}
 	mainType := media[:slash]
 	subType := media[slash+1:]
 	if !isSafeMediaTypeToken(mainType, 64) || !isSafeMediaTypeToken(subType, 64) {
-		return neutralEventContentType
+		return NeutralEventContentType
 	}
 
 	var b strings.Builder
@@ -879,23 +883,23 @@ func sanitizeEventContentType(raw string) string {
 	for _, rawParam := range parts[1:] {
 		p := trimHTTPOWS(rawParam)
 		if p == "" {
-			return neutralEventContentType
+			return NeutralEventContentType
 		}
 		eq := strings.IndexByte(p, '=')
 		if eq <= 0 || eq >= len(p)-1 || strings.IndexByte(p[eq+1:], '=') >= 0 {
-			return neutralEventContentType
+			return NeutralEventContentType
 		}
 		k := strings.ToLower(p[:eq])
 		v := p[eq+1:]
 		maxValLen, allowed := safeContentTypeParamMaxLen[k]
 		if !allowed || !isSafeMediaTypeToken(v, maxValLen) {
-			return neutralEventContentType
+			return NeutralEventContentType
 		}
 		if seenParams == nil {
 			seenParams = make(map[string]struct{}, len(parts)-1)
 		}
 		if _, dup := seenParams[k]; dup {
-			return neutralEventContentType
+			return NeutralEventContentType
 		}
 		seenParams[k] = struct{}{}
 		b.WriteString("; ")
@@ -906,12 +910,12 @@ func sanitizeEventContentType(raw string) string {
 	return b.String()
 }
 
-// validateTriggerChatFactsForDisplay validates a stored trigger_events.facts
+// ValidateTriggerChatFactsForDisplay validates a stored trigger_events.facts
 // snapshot against ScopeTriggerChat and maxBytes ([D1], O4). When validation
 // fails and warn is true, it emits one content-free WARN
 // trigger.chat.facts_unavailable carrying reason_class, event_id, snapshot_bytes,
 // and snapshot_cap (never message body text).
-func validateTriggerChatFactsForDisplay(raw []byte, maxBytes int, eventID string, warn bool) json.RawMessage {
+func ValidateTriggerChatFactsForDisplay(raw []byte, maxBytes int, eventID string, warn bool) json.RawMessage {
 	if len(raw) == 0 {
 		return nil
 	}
