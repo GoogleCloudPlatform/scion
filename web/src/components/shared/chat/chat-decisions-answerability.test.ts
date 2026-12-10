@@ -256,10 +256,25 @@ describe('403 on click (authoritative)', () => {
     );
   });
 
-  it('any other 403 shows the generic refusal', async () => {
-    const { el, events } = await clickDenied(denied('forbidden'));
+  it('any other 403 without a server message shows the generic refusal', async () => {
+    const { el, events } = await clickDenied(res(403, { error: { code: 'forbidden' } }));
     expectBlocked(el);
     expect(text(reason(el))).toBe("You can't answer this decision.");
+    expect(reason(el)!.querySelector('sl-icon')!.getAttribute('name')).toBe('lock');
+    expect(events[0]!.code).toBe('forbidden');
+  });
+
+  it('any other 403 with a server message preserves that message', async () => {
+    const { el, events } = await clickDenied(
+      res(403, {
+        error: {
+          code: 'forbidden',
+          message: 'Approving this proposal requires trigger.update permission',
+        },
+      })
+    );
+    expectBlocked(el);
+    expect(text(reason(el))).toBe('Approving this proposal requires trigger.update permission');
     expect(reason(el)!.querySelector('sl-icon')!.getAttribute('name')).toBe('lock');
     expect(events[0]!.code).toBe('forbidden');
   });

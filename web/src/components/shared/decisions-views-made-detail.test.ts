@@ -766,7 +766,7 @@ describe('renderPromptCard rule-proposal cards (ptone/scion#11608)', () => {
     const htmlLookingIntro =
       'Proposal digest: sha256:abc\n<img src=x onerror="window.__xss=1"><script>alert(1)</script><b>bold</b>';
     const root = mountTemplate(
-      renderPromptCard(prompt({ intro: htmlLookingIntro } as Partial<ProjectDecisionPromptView>), {
+      renderPromptCard(prompt({ intro: htmlLookingIntro }), {
         currentUserId: 'u-me',
         defaultProjectId: 'proj-1',
         onAnswered: vi.fn(),

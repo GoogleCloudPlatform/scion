@@ -3015,7 +3015,8 @@ describe('scion-chat-decisions comment-only 403 refusal (ptone/scion#9994)', () 
 
 describe('rule-proposal decision cards (ptone/scion#11608)', () => {
   function proposalView(over: Partial<DecisionView> = {}): DecisionView {
-    return view({
+    return {
+      ...noDefault(),
       rowId: 'rp-row-1',
       messageId: 'rp-msg-1',
       key: 'rule-proposal',
@@ -3023,13 +3024,12 @@ describe('rule-proposal decision cards (ptone/scion#11608)', () => {
       askerAgentId: 'agent-1',
       askerAgentName: 'trigger-bot',
       question: 'Approve update proposal for trigger?',
-      defaultChoiceId: undefined,
       choices: [
         { id: 'approve', label: 'Approve' },
         { id: 'reject', label: 'Reject' },
       ],
       ...over,
-    });
+    };
   }
 
   it('403 with a server message shows that message and disables the card', async () => {
@@ -3056,7 +3056,11 @@ describe('rule-proposal decision cards (ptone/scion#11608)', () => {
     );
     const closed = proposalView({
       status: 'withdrawn',
-      withdrawnReason: 'proposal approved',
+      withdrawn: {
+        at: '2026-12-10T12:00:00Z',
+        reason: 'proposal approved',
+        byName: 'trigger-bot',
+      },
     });
     apiFetch.mockResolvedValueOnce(res(200, { decision: closed, responseMessageId: '' }));
 
@@ -3078,7 +3082,11 @@ describe('rule-proposal decision cards (ptone/scion#11608)', () => {
     );
     const closed = proposalView({
       status: 'withdrawn',
-      withdrawnReason: 'proposal stale',
+      withdrawn: {
+        at: '2026-12-10T12:00:00Z',
+        reason: 'proposal stale',
+        byName: 'trigger-bot',
+      },
     });
     const staleMsg = 'target trigger changed since proposal was created; proposal marked stale';
     apiFetch.mockResolvedValueOnce(

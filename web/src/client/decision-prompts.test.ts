@@ -1098,16 +1098,7 @@ describe('rule-proposal decision answer responses and 403 messages (ptone/scion#
 
   it('preserves server message on 403 in answerabilityFromDenial and falls back when absent', () => {
     const serverMsg = 'Approving this proposal requires trigger.update permission';
-    expect(
-      (
-        answerabilityFromDenial as (
-          code: string,
-          reason: string | undefined,
-          askerName: string,
-          message?: string
-        ) => unknown
-      )('forbidden', undefined, 'trigger-agent', serverMsg)
-    ).toEqual({
+    expect(answerabilityFromDenial('forbidden', undefined, 'trigger-agent', serverMsg)).toEqual({
       state: 'blocked',
       reason: serverMsg,
     });
@@ -1121,7 +1112,11 @@ describe('rule-proposal decision answer responses and 403 messages (ptone/scion#
     const closed = view({
       rowId: 'rp-1',
       status: 'withdrawn',
-      withdrawnReason: 'proposal approved',
+      withdrawn: {
+        at: '2026-12-10T12:00:00Z',
+        reason: 'proposal approved',
+        byName: 'trigger-bot',
+      },
     });
     apiFetch.mockResolvedValueOnce(jsonRes(200, { decision: closed, responseMessageId: '' }));
     const out = await answerDecision('rp-1', 'approve', 'idem-rp-200', 'decisions_page');
@@ -1132,7 +1127,11 @@ describe('rule-proposal decision answer responses and 403 messages (ptone/scion#
     const closed = view({
       rowId: 'rp-2',
       status: 'withdrawn',
-      withdrawnReason: 'proposal stale',
+      withdrawn: {
+        at: '2026-12-10T12:00:00Z',
+        reason: 'proposal stale',
+        byName: 'trigger-bot',
+      },
     });
     apiFetch.mockResolvedValueOnce(
       jsonRes(409, {
