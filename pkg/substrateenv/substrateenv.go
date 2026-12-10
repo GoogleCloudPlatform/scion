@@ -12,25 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package substrateenv is the single source of truth for the names of the
-// env vars a Substrate actor's container carries when
-// V1SubstrateConfig.EgressTrustBundle is set, pointing every supported TLS
-// client at the projected egress-gateway trust bundle.
+// Package substrateenv is the single source of truth for environment variable
+// names and fixed system-info mount paths shared between the Substrate broker
+// runtime (pkg/runtime) and the in-actor control server
+// (pkg/sciontool/substrate and cmd/sciontool/commands).
 //
 // Two independent consumers must never drift apart:
-//   - pkg/runtime's buildActorTemplate sets exactly these vars (to the
-//     bundle file, except SSL_CERT_DIR which gets the bundle's mount
-//     directory) on the actor's container Env;
-//   - pkg/sciontool/substrate's runExec passes exactly the subset of these
-//     names that are actually set into its exec-invoked commands' own
-//     environment explicitly (see trustBundleEnvPairs), since a child
-//     process's environment there is built from scratch rather than
-//     inherited.
+//   - pkg/runtime's buildActorTemplate sets the egress trust bundle vars and
+//     bootstrap auth verification vars on the actor's container Env and mounts
+//     the system-info volume at SystemInfoMountPath;
+//   - pkg/sciontool/substrate and cmd/sciontool/commands consume those exact
+//     names and paths when verifying /scion/v1/bootstrap and when building
+//     clean environments for /scion/v1/exec.
 //
-// A name added to one list but not the other is exactly the defect class
-// this package exists to prevent: an exec-invoked TLS client would keep
-// silently losing the bundle even though the harness trusts it fine. This
-// package has no dependencies beyond the standard library (none at all,
+// This package has no dependencies beyond the standard library (none at all,
 // in fact), so both pkg/runtime (broker-side, heavy k8s/grpc dependencies)
 // and pkg/sciontool/substrate (the agent-side sciontool binary, which must
 // never import pkg/config — see execuser.go's own doc comment) can import
@@ -38,12 +33,70 @@
 // cycle.
 package substrateenv
 
+const (
+	// SystemInfoMountPath is the fixed read-only mount path for the Substrate
+	// system-info volume inside the actor container.
+	SystemInfoMountPath = "/run/ate"
+
+	// ActorMetadataDirName is the volume-relative directory where atelet
+	// projects per-actor identity fields (ActorMetadataDataSource).
+	ActorMetadataDirName = "actor"
+
+	// ActorMetadataAtespaceRelPath, ActorMetadataNameRelPath, and
+	// ActorMetadataUIDRelPath are the volume-relative paths configured in
+	// ActorMetadataDataSource for the actor's atespace, name, and UID.
+	ActorMetadataAtespaceRelPath = ActorMetadataDirName + "/atespace"
+	ActorMetadataNameRelPath     = ActorMetadataDirName + "/name"
+	ActorMetadataUIDRelPath      = ActorMetadataDirName + "/uid"
+
+	// ActorMetadataDir is the full absolute path to the read-only directory
+	// holding atelet-projected actor identity files (atespace, name, uid).
+	ActorMetadataDir = SystemInfoMountPath + "/" + ActorMetadataDirName
+
+	// BootstrapJWTAudienceDefault is the fixed JWT audience bound to
+	// MintActorJwt tokens minted for POST /scion/v1/bootstrap. Dedicated to
+	// bootstrap so an actor JWT minted for outbound egress (or cloud STS)
+	// cannot be replayed against /scion/v1/bootstrap.
+	BootstrapJWTAudienceDefault = "scion-substrate-bootstrap"
+
+	// EnvBootstrapJWTIssuer carries the trusted OIDC issuer URL for Substrate
+	// actor JWTs (e.g. "https://idp.ate-system.svc") on the ActorTemplate
+	// container. Public cluster configuration, never secret or per-agent.
+	EnvBootstrapJWTIssuer = "SCION_SUBSTRATE_BOOTSTRAP_JWT_ISSUER"
+
+	// EnvBootstrapJWTAudience carries the expected JWT audience for
+	// POST /scion/v1/bootstrap on the ActorTemplate container.
+	EnvBootstrapJWTAudience = "SCION_SUBSTRATE_BOOTSTRAP_JWT_AUDIENCE"
+
+	// EnvBootstrapJWTJWKS carries the canonical public JSON Web Key Set
+	// fetched from Substrate's OIDC issuer on the ActorTemplate container.
+	// Public verification keys only, never secret or per-agent.
+	EnvBootstrapJWTJWKS = "SCION_SUBSTRATE_BOOTSTRAP_JWT_JWKS"
+
+	// EnvBootstrapAllowFirstWins is an explicit opt-in escape hatch set on
+	// the ActorTemplate container only when the broker is configured with
+	// bootstrap_auth: first_bootstrap_wins.
+	EnvBootstrapAllowFirstWins = "SCION_SUBSTRATE_BOOTSTRAP_ALLOW_FIRST_WINS"
+)
+
+// BootstrapAuthEnvVarNames lists every bootstrap-authentication env var
+// owned by the Substrate runtime and substrate-serve. Both buildBootstrapEnv
+// (broker side) and handleBootstrap (serve side) drop/refuse these keys from
+// per-agent bootstrap payloads, and runSubstrateServe unsets them after
+// initializing the verifier so workload children do not inherit them.
+var BootstrapAuthEnvVarNames = []string{
+	EnvBootstrapJWTIssuer,
+	EnvBootstrapJWTAudience,
+	EnvBootstrapJWTJWKS,
+	EnvBootstrapAllowFirstWins,
+}
+
 // TrustBundleVarNames lists every env var name buildActorTemplate points at
 // the projected egress-gateway trust bundle, in the fixed order
 // buildActorTemplate emits them (and trustBundleEnvPairs, when built,
 // preserves). Every name's value is the bundle file itself
 // (substrateTrustBundleFile in pkg/runtime) except SSL_CERT_DIR, whose
-// value is the bundle's mount directory (substrateTrustBundleMountPath) —
+// value is the bundle's mount directory (SystemInfoMountPath) —
 // both consumers already know this from their own context, so this
 // package owns only the names, which is the only part that has to be
 // shared.

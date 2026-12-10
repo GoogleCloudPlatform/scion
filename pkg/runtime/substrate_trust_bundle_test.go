@@ -59,7 +59,9 @@ func TestBuildActorTemplate_EgressTrustBundleUnset_MatchesPreChangeGolden(t *tes
 				Name:    "scion-agent",
 				Image:   image,
 				Command: []string{"/usr/local/bin/sciontool", "substrate-serve"},
-				Env:     nil,
+				Env: []*ateapipb.EnvVar{
+					{Name: substrateenv.EnvBootstrapAllowFirstWins, Value: "1"},
+				},
 				VolumeMounts: []*ateapipb.VolumeMount{
 					{Name: "workspace", MountPath: "/workspace"},
 				},
@@ -152,6 +154,7 @@ func TestBuildActorTemplate_EgressTrustBundleSet(t *testing.T) {
 		{Name: "SSL_CERT_FILE", Value: "/run/ate/trust-bundle.pem"},
 		{Name: "CURL_CA_BUNDLE", Value: "/run/ate/trust-bundle.pem"},
 		{Name: "SSL_CERT_DIR", Value: "/run/ate"},
+		{Name: substrateenv.EnvBootstrapAllowFirstWins, Value: "1"},
 	}
 	gotEnv := tmpl.GetContainers()[0].GetEnv()
 	if len(gotEnv) != len(wantEnv) {
@@ -177,12 +180,15 @@ func TestBuildActorTemplate_EnvNamesMatchSharedTrustBundleVarNames(t *testing.T)
 
 	tmpl := mustBuildActorTemplate(t, "scion-test", "scion-fedcba", image, sc, nil)
 
-	gotNames := make([]string, len(tmpl.GetContainers()[0].GetEnv()))
-	for i, e := range tmpl.GetContainers()[0].GetEnv() {
-		gotNames[i] = e.GetName()
+	gotNames := make([]string, 0, len(tmpl.GetContainers()[0].GetEnv()))
+	for _, e := range tmpl.GetContainers()[0].GetEnv() {
+		if slices.Contains(substrateenv.BootstrapAuthEnvVarNames, e.GetName()) {
+			continue
+		}
+		gotNames = append(gotNames, e.GetName())
 	}
 	if !slices.Equal(gotNames, substrateenv.TrustBundleVarNames) {
-		t.Errorf("buildActorTemplate() Env names = %v, want substrateenv.TrustBundleVarNames = %v", gotNames, substrateenv.TrustBundleVarNames)
+		t.Errorf("buildActorTemplate() trust-bundle Env names = %v, want substrateenv.TrustBundleVarNames = %v", gotNames, substrateenv.TrustBundleVarNames)
 	}
 }
 
@@ -193,10 +199,9 @@ func TestBuildActorTemplate_EnvNamesMatchSharedTrustBundleVarNames(t *testing.T)
 // substrateTemplateNameFixture is one row of the table-driven
 // substrateTemplateName tests below: an image/config/resources input, and
 // the literal name substrateTemplateName produces for it with
-// EgressTrustBundle unset. Both rows were re-pinned for Substrate v1.0.0's
-// template hash (which prefixes "v1|", drops the removed sandbox_class /
-// sandbox_config_name fields, and hashes template-level CPU/memory limits
-// plus MEMORY snapshot fidelity and golden snapshot mode).
+// EgressTrustBundle unset under first_bootstrap_wins. Both rows were re-pinned
+// for substrate-serve/v3 (which folds bootstrap authentication mode/config
+// into the template hash).
 type substrateTemplateNameFixture struct {
 	name      string
 	image     string
@@ -221,7 +226,7 @@ func substrateTemplateNameFixtures() []substrateTemplateNameFixture {
 				SnapshotStorage: "gs://bucket/prefix/",
 			},
 			resources: &api.ResourceSpec{Limits: api.ResourceList{CPU: "2", Memory: "4Gi"}},
-			wantUnset: "scion-42877799ec2f",
+			wantUnset: "scion-7c1c7d580123",
 		},
 		{
 			// Worker selector set, resources nil (so buildActorTemplate's
@@ -235,7 +240,7 @@ func substrateTemplateNameFixtures() []substrateTemplateNameFixture {
 				SnapshotStorage: "gs://bucket/prefix/",
 			},
 			resources: nil,
-			wantUnset: "scion-01ebbc00f223",
+			wantUnset: "scion-4bd011f8d888",
 		},
 	}
 }
@@ -274,9 +279,10 @@ func TestBuildActorTemplate_LaunchArgv0IsAlwaysAbsolute(t *testing.T) {
 // unset, across a table of fixture configs (the original fixture plus one
 // with a worker selector and nil resources).
 func TestSubstrateTemplateName_UnchangedWhenEgressTrustBundleUnset(t *testing.T) {
+	firstWins := bootstrapTemplateAuth{Mode: config.SubstrateBootstrapAuthFirstWins}
 	for _, tc := range substrateTemplateNameFixtures() {
 		t.Run(tc.name, func(t *testing.T) {
-			got := substrateTemplateName(tc.image, tc.sc, tc.resources)
+			got := substrateTemplateName(tc.image, tc.sc, tc.resources, firstWins)
 			if got != tc.wantUnset {
 				t.Errorf("substrateTemplateName() with EgressTrustBundle unset = %q, want pinned value %q", got, tc.wantUnset)
 			}
@@ -291,13 +297,14 @@ func TestSubstrateTemplateName_UnchangedWhenEgressTrustBundleUnset(t *testing.T)
 // lacks the volume/mount/env a resumed or newly-scheduled actor would
 // otherwise need.
 func TestSubstrateTemplateName_ChangesWhenEgressTrustBundleSet(t *testing.T) {
+	firstWins := bootstrapTemplateAuth{Mode: config.SubstrateBootstrapAuthFirstWins}
 	for _, tc := range substrateTemplateNameFixtures() {
 		t.Run(tc.name, func(t *testing.T) {
-			before := substrateTemplateName(tc.image, tc.sc, tc.resources)
+			before := substrateTemplateName(tc.image, tc.sc, tc.resources, firstWins)
 
 			sc := tc.sc
 			sc.EgressTrustBundle = "egress-mitm.ate.dev"
-			after := substrateTemplateName(tc.image, sc, tc.resources)
+			after := substrateTemplateName(tc.image, sc, tc.resources, firstWins)
 
 			if before == after {
 				t.Error("substrateTemplateName() did not change when EgressTrustBundle was set — an existing golden template would be silently reused without the trust-bundle volume/mount/env")

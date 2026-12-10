@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 	"github.com/google/uuid"
@@ -479,16 +481,28 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 	if err != nil {
 		return err
 	}
-	nonce, err := r.bootstrapNonce(ctx, atespace, actorName, actorUID)
+	nonce, err := r.bootstrapNonce(ctx, atespace, actorName)
 	if err != nil {
-		return err
+		return redactBootstrapError(cfg, "", controlToken, err)
+	}
+	if substrate.EffectiveBootstrapAuth(r.cfg) == config.SubstrateBootstrapAuthActorJWT && r.jwksProvider != nil {
+		if kid := substrate.ExtractJWTHeaderKeyID(nonce); kid != "" {
+			if _, jwksJSON, jerr := r.jwksProvider.JWKS(ctx); jerr == nil && !substrate.JWKSContainsKeyID(jwksJSON, kid) {
+				runtimeLog().Warn("substrate: resumed actor MintActorJwt kid is not in cached JWKS; refreshing cached JWKS",
+					"atespace", atespace, "actor", actorName, "kid", kid)
+				if _, _, rerr := r.jwksProvider.Refresh(ctx); rerr != nil {
+					runtimeLog().Warn("substrate: failed to refresh actor JWT JWKS during resume",
+						"atespace", atespace, "actor", actorName, "error", rerr)
+				}
+			}
+		}
 	}
 	if err := postBootstrap(ctx, r.router, atespace, actorName, nonce, bootstrapRequest{
 		Env:          env,
 		Files:        files,
 		StartCmd:     startCmd,
 		ControlToken: controlToken,
-	}, func(s string) string { return redactEnvValues(s, substrateSecretCandidates(cfg)) }); err != nil {
+	}, redactBootstrapSecrets(cfg, nonce, controlToken)); err != nil {
 		if errors.Is(err, errBootstrapHijacked) {
 			runtimeLog().Error("substrate: bootstrap hijack detected during resume, deleting actor as a precaution",
 				"atespace", atespace, "actor", actorName)
@@ -512,12 +526,17 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 			r.dropRouterActor(atespace, actorName)
 			return fmt.Errorf("substrate: actor %s was bootstrapped by another caller before this broker's request reached it; deleted as a precaution (%w)", id, errSubstrateResumeHijackedDeleted)
 		}
+		if errors.Is(err, errBootstrapUnauthorized) && substrate.EffectiveBootstrapAuth(r.cfg) == config.SubstrateBootstrapAuthActorJWT {
+			return redactBootstrapError(cfg, nonce, controlToken, fmt.Errorf(
+				"substrate: volume-only resume re-bootstrap for %s rejected (401); if cluster actor JWT signing keys rotated and retired the key baked into this actor's original template, delete and recreate the agent to use a refreshed template: %w",
+				id, err))
+		}
 		var pathErr *bootstrapPathRejectedError
 		if errors.As(err, &pathErr) {
 			runtimeLog().Error("substrate: bootstrap rejected a file path",
 				"atespace", atespace, "actor", actorName, "code", pathErr.code, "path", pathErr.path)
 		}
-		return err
+		return redactBootstrapError(cfg, nonce, controlToken, err)
 	}
 	r.recordAgentState(id, actorUID, controlToken, cfg)
 	return nil

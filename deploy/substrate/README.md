@@ -44,15 +44,18 @@ In Substrate v1.0.0, both control-plane surfaces enforce authentication and
 authorization:
 
 - `ateapi` verifies Kubernetes `TokenRequest` bearer tokens (or mTLS client
-  certificates when `api_client_cert_file` is set), enforces OpenFGA
-  `AccessPolicy` permissions, and limits network ingress to namespaces labeled
-  `ate.dev/api-access: "true"`.
+  certificates when `api_client_cert_file` is set — required for
+  `Control.MintActorJwt`), enforces OpenFGA `AccessPolicy` permissions, and
+  limits network ingress to namespaces labeled `ate.dev/api-access: "true"`.
 - `atenet-router` requires TLS 1.3 mTLS on ports `443` (mapped to `8443`) and
   `8444` (`CONNECT`), and verifies client certificates against the SPIFFE IDs
   passed to the `atenet-router` Deployment's `--ingress-allowed-spiffe-ids` CLI
   flag (populated at install time by `ate-setup`'s
   `--ingress-allowed-spiffe-ids` flag / `ATE_INGRESS_ALLOWED_SPIFFE_IDS`
   variable).
+- `ate-idp-server` (`https://idp.${ATE_SYSTEM_NAMESPACE}.svc`) publishes the
+  actor OIDC discovery document and public JWKS used by `sciontool
+  substrate-serve` to cryptographically verify minted bootstrap JWTs.
 
 The broker runs in-cluster so it sits directly inside the cluster network beside
 `api.${ATE_SYSTEM_NAMESPACE}.svc` and `atenet-router.${ATE_SYSTEM_NAMESPACE}.svc`
@@ -213,8 +216,9 @@ or a hub-managed project's own settings file) may only *select* an
 operator-defined substrate profile by name; it may never define or override
 `api_endpoint`, `router_endpoint`, `ca_file`/`cluster_trust_bundle`,
 `router_ca_file`, `router_client_cert_file`, `router_server_name`,
-`router_connect_endpoint`, `api_client_cert_file`, `token_audience`,
-`egress_allow`, or any other key in this table. The broker refuses to construct
+`router_connect_endpoint`, `api_client_cert_file`, `bootstrap_auth`,
+`actor_jwt_issuer`, `token_audience`, `egress_allow`, or any other key in this
+table. The broker refuses to construct
 a substrate runtime outright — a clear config error, never a silent merge — if
 a project's settings define a substrate runtime block that doesn't match the
 operator's own global settings byte for byte. This matters because this block
@@ -374,6 +378,41 @@ EOF
 and `kubectl ate update access-policy --global -f ...` rather than
 overwriting existing members.)
 
+### `ate-api-server` `MintActorJwt` authorization (required for default `bootstrap_auth: actor_jwt`)
+
+By default (`bootstrap_auth: actor_jwt`, `.design/kubernetes/substrate-runtime.md` §5.2),
+the broker cryptographically authenticates `POST /scion/v1/bootstrap` by minting
+a short-lived, per-actor JWT via `ateapi`'s `Control.MintActorJwt` RPC and
+configuring `sciontool substrate-serve` in the `ActorTemplate` to verify the
+JWT's signature (against the cluster's public JWKS fetched via OIDC discovery
+from `actor_jwt_issuer`, defaulting to `https://idp.${ATE_SYSTEM_NAMESPACE}.svc`),
+issuer, audience (`scion-substrate-bootstrap`), expiration, and live per-actor
+metadata projected into `/run/ate/actor/{atespace,name,uid}`.
+
+In Agent Substrate, `Control.MintActorJwt` is gated on the `egress_gateway`
+relation (`can_mint_actor_jwt`), which is granted **only** to callers presenting
+an mTLS client certificate (`api_client_cert_file`, enabled by default in
+`broker.yaml`) whose SPIFFE ID is passed to `ate-api-server` via
+`--egress-gateway-spiffe-id` (configured via `ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS`
+during installation):
+
+```text
+spiffe://cluster.local/ns/${BROKER_NAMESPACE}/sa/scion-substrate-broker
+```
+
+Even a `global owner` OpenFGA binding receives `PermissionDenied` from
+`MintActorJwt` unless this SPIFFE ID is configured on `ate-api-server` and
+`api_client_cert_file` is set in broker settings. If your cluster uses a custom
+or federated actor JWT issuer URL, set `actor_jwt_issuer` explicitly in the
+broker's substrate runtime config.
+
+**Explicit legacy fallback:** on clusters where the operator cannot grant the
+broker `--egress-gateway-spiffe-id` on `ate-api-server`, set
+`bootstrap_auth: first_bootstrap_wins` in the broker's substrate runtime config.
+This opts back into the single-shot "first bootstrap wins" verifier (which
+relies on `atenet-router` mTLS + NetworkPolicy enforcement rather than per-actor
+JWT verification).
+
 ### `atenet-router` SPIFFE mTLS allowlist
 
 `atenet-router` only accepts mTLS connections from SPIFFE identities passed to
@@ -458,8 +497,10 @@ kubectl apply -f /tmp/broker.rendered.yaml
 #    until the Secret exists.
 kubectl create secret generic scion-substrate-broker-hub-credentials ...
 
-# 5. Grant ateapi AccessPolicy permissions and add the broker SPIFFE ID to
-#    atenet-router's --ingress-allowed-spiffe-ids CLI flag (or ate-setup's
+# 5. Grant ateapi AccessPolicy permissions, add the broker SPIFFE ID to
+#    ate-api-server's --egress-gateway-spiffe-id (required for MintActorJwt
+#    bootstrap auth), and add it to atenet-router's
+#    --ingress-allowed-spiffe-ids CLI flag (or ate-setup's
 #    ATE_INGRESS_ALLOWED_SPIFFE_IDS at install time — see "Substrate
 #    authorization and router allowlist" above).
 ```
@@ -605,7 +646,8 @@ scion runtime-broker status --broker "${HUB_BROKER_ID}"
 kubectl -n "${BROKER_NAMESPACE}" describe pod -l app=scion-substrate-broker
 
 # TokenRequest RBAC works (always required: substrate.Dial attaches per-RPC
-# ServiceAccount bearer credentials alongside optional api_client_cert_file mTLS):
+# ServiceAccount bearer credentials alongside api_client_cert_file mTLS, which
+# is required for default bootstrap_auth: actor_jwt):
 kubectl -n "${BROKER_NAMESPACE}" logs deploy/scion-substrate-broker | grep -i "substrate: mint ateapi token"
 
 # active_profile: substrate is doing its job — the broker's own heartbeat
@@ -665,8 +707,9 @@ kubectl -n "${SUBSTRATE_WORKER_NAMESPACE}" get networkpolicy \
   -l 'ate.dev/worker-pool' -o wide
 # Expect at least one NetworkPolicy. No result means either the WorkerPool
 # doesn't exist yet (start an agent on this profile first) or the
-# controller isn't running — either way, the bootstrap fallback currently
-# has no worker-side protection at all.
+# controller isn't running — either way, worker pods lack network-level
+# ingress restriction (and the first_bootstrap_wins fallback has no
+# worker-side protection at all).
 
 # (d) Confirm it actually blocks direct pod-IP access from outside
 # ate-system. Requires a real worker pod IP (start at least one agent
@@ -736,14 +779,17 @@ Once the broker is `Ready` and registered (verification commands above):
   `image`, `resources`, `env`, `secrets`, or `limits` made while suspended
   still require a full `stop` and `start`). While `hub.native_suspend` is off,
   suspend dispatches `/stop` and destroys the actor.
-- **Bootstrap auth is a fallback, not an identity-derived nonce.**
-  While `atenet-router` enforces TLS 1.3 mTLS via
-  `--ingress-allowed-spiffe-ids` (configured at install time via `ate-setup`'s
-  `ATE_INGRESS_ALLOWED_SPIFFE_IDS` / `--ingress-allowed-spiffe-ids`) on the
-  broker→router hop, `sciontool substrate-serve` still defaults to accepting
-  any bearer token, relying on a single-shot "first bootstrap wins" check plus
-  router SPIFFE mTLS and NetworkPolicies from *different owners*: `ate-setup`'s
-  built-in `NetworkPolicy/atenet-router` (which admits `8443`/`8444` from all
+- **Bootstrap auth fallback (`bootstrap_auth: first_bootstrap_wins`).**
+  By default (`bootstrap_auth: actor_jwt`), `sciontool substrate-serve` verifies
+  a `Control.MintActorJwt`-minted JWT bound to the actor's live
+  `/run/ate/actor/{atespace,name,uid}` identity and rejects unauthenticated or
+  forged requests with HTTP `401`. Only when an operator explicitly opts into
+  `bootstrap_auth: first_bootstrap_wins` does `sciontool substrate-serve` accept
+  any non-empty bearer token once, relying on `atenet-router` TLS 1.3 mTLS
+  (`--ingress-allowed-spiffe-ids`, configured at install time via `ate-setup`'s
+  `ATE_INGRESS_ALLOWED_SPIFFE_IDS` / `--ingress-allowed-spiffe-ids`) plus
+  multiple NetworkPolicies from *different owners*: `ate-setup`'s built-in
+  `NetworkPolicy/atenet-router` (which admits `8443`/`8444` from all
   namespaces, leaving SPIFFE mTLS as the primary router access boundary unless
   the operator deletes `NetworkPolicy/atenet-router` and relies on
   `atenet-router-restrict-ingress` from `cluster/networkpolicy.yaml`), the
@@ -813,11 +859,21 @@ Once the broker is `Ready` and registered (verification commands above):
   (no docker binary, no pod-list RBAC). If your deployment ever names either
   profile intentionally expecting docker/Kubernetes semantics, treat this
   repoint as a one-line thing to revisit.
+- **Volume-only resume across signing-key retirement.** In default
+  `bootstrap_auth: actor_jwt` mode, the public JWKS baked into an
+  `ActorTemplate` is immutable for actors created from that template. New
+  launches automatically refresh the broker's cached JWKS and build a new
+  content-addressed template when keys rotate, but if an older suspended actor
+  falls back to a volume-only resume (requiring re-bootstrap) *after* its
+  original template's signing key has been retired by `ate-api-server`,
+  re-bootstrap fails with HTTP `401`; delete and recreate the agent to use a
+  refreshed template.
 
 ## TODO (out of this folder for now)
 
 - **A hand-written worker-namespace ALLOW rule of our own.** Not shipped —
-  see "Bootstrap auth is a fallback" above for why a hand-written *allow*
+  see "Bootstrap auth fallback (`bootstrap_auth: first_bootstrap_wins`)" above
+  for why a hand-written *allow*
   would widen, not narrow, Substrate's own controller-generated policy. The
   default-deny baseline this folder does ship (`cluster/networkpolicy.yaml`)
   is a floor, not that allow rule; the real allow is Substrate's, and stays

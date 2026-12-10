@@ -96,7 +96,9 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
 | `router_client_cert_file` | PEM credential bundle (certificate chain and private key) presented to `atenet-router` for mTLS, re-read on every handshake. Defaults to `/run/podidentity.podcert.ate.dev/credential-bundle.pem`. |
 | `router_server_name` | Optional TLS server name verified on `atenet-router` (defaults to `router_endpoint`'s host). |
 | `router_connect_endpoint` | Optional `CONNECT`-over-TLS `host:port` for actor ports other than 80 (defaults to `<router_endpoint host>:8444`). |
-| `api_client_cert_file` | Optional PEM credential bundle presented to `ateapi` for mTLS, re-read on every handshake (when accepted, `ateapi` authenticates the broker's SPIFFE ID rather than the bearer token; `TokenRequest` RBAC remains required because `substrate.Dial` attaches per-RPC bearer credentials alongside mTLS). |
+| `api_client_cert_file` | PEM credential bundle presented to `ateapi` for mTLS, re-read on every handshake. Required for default `bootstrap_auth: actor_jwt` so `ateapi` authenticates the broker's SPIFFE ID against `--egress-gateway-spiffe-id` for `Control.MintActorJwt` (`TokenRequest` RBAC remains required because `substrate.Dial` attaches per-RPC bearer credentials alongside mTLS). |
+| `bootstrap_auth` | Bootstrap authentication mode (§5.2): `actor_jwt` (default, cryptographic verification using `Control.MintActorJwt`) or `first_bootstrap_wins` (explicit legacy fallback relying on single-shot claim + NetworkPolicy). |
+| `actor_jwt_issuer` | Optional HTTPS OIDC issuer URL whose `/.well-known/openid-configuration` and `jwks_uri` publish the signing keys for `Control.MintActorJwt` (§5.2). When unset under `actor_jwt` mode, inferred as `https://idp.<ns>.svc` from `api_endpoint` (`api.<ns>.svc[.cluster.local]`). |
 | `sandbox_class` | Deprecated and rejected in Substrate v1.0.0: sandbox class comes from the `WorkerPool`'s `spec.sandboxClasses` (`ate.dev/v1`), selected via `worker_selector`. |
 | `sandbox_config_name` | Deprecated and rejected in Substrate v1.0.0: `SandboxConfig` is referenced by the `WorkerPool`'s `spec.sandboxClasses[].configRef`, selected via `worker_selector`. |
 | `worker_selector` | Copied into the ActorTemplate's `workerSelector`, matched against a `WorkerPool`'s own `metadata.labels` (not a Pod label — see `deploy/substrate/README.md`). Map keys in YAML settings files should avoid `.` (dots) because `koanf` splits dot-delimited keys during settings loading before `ValidateOperatorOnlySubstrateProfile` runs. |
@@ -175,8 +177,11 @@ same image/resources/sandbox share one template.
   snapshot storage, effective template resource limits (`cpu_millicores`,
   `memory_bytes`), snapshot fidelity (`SNAPSHOT_FIDELITY_MEMORY`), golden
   snapshot mode (`GOLDEN_SNAPSHOT_MODE_ENABLED`), the container's added
-  capabilities, substrate-serve entrypoint version, the container's wakeup
-  probe)`, plus `egress_trust_bundle` appended only when it is non-empty. Same
+  capabilities, substrate-serve entrypoint version (`substrate-serve/v3`), the
+  container's wakeup probe)`, plus `egress_trust_bundle` appended when
+  non-empty, plus the bootstrap authentication parameters (`bootstrap_auth` mode,
+  and in `actor_jwt` mode the issuer, audience, and `sha256` of the
+  canonicalized public JWKS). Same
   inputs always produce the same name, so concurrent `Run`s for the same
   effective template converge on one `CreateActorTemplate` instead of racing to
   create distinct ones. The entrypoint version is folded in so a change to the
@@ -184,16 +189,25 @@ same image/resources/sandbox share one template.
   golden state built against an older one; resources are resolved to their
   effective millicore/byte limits (defaulting to `2` CPU / `4Gi` memory when
   unset, matching `buildActorTemplate`) before hashing so a default change
-  never silently reuses a stale golden template. `egress_trust_bundle` is
-  appended only when non-empty, since setting it changes `buildActorTemplate`'s
-  output (a new `system-info` volume and Env — see §7.1).
+  never silently reuses a stale golden template. Folding the canonical JWKS
+  digest into the template name ensures signing key rotation creates a fresh
+  template carrying the new public keys rather than reusing a golden snapshot
+  baked with stale keys.
 - **Contents:** one container running the pinned image, command
   `["/usr/local/bin/sciontool", "substrate-serve"]`, `Env` carrying no secrets
-  and no per-agent config ever (only the fixed CA-bundle paths when
-  `egress_trust_bundle` is set — see §7.1); template-level
-  `resources.limits` (`cpu_millicores` and `memory_bytes`, both required > 0 in
-  Substrate v1, from `cfg.Resources` limits -> requests -> defaults `2`/`4Gi`);
-  one `durableDir` volume at `/workspace`; `snapshot_config`
+  and no per-agent config ever — only cluster-wide public verification settings
+  (`SCION_SUBSTRATE_BOOTSTRAP_JWT_ISSUER`, `SCION_SUBSTRATE_BOOTSTRAP_JWT_AUDIENCE`,
+  `SCION_SUBSTRATE_BOOTSTRAP_JWT_JWKS` in `actor_jwt` mode, or
+  `SCION_SUBSTRATE_BOOTSTRAP_ALLOW_FIRST_WINS=1` in `first_bootstrap_wins` mode)
+  and the fixed CA-bundle paths when `egress_trust_bundle` is set (see §7.1);
+  template-level `resources.limits` (`cpu_millicores` and `memory_bytes`, both
+  required > 0 in Substrate v1, from `cfg.Resources` limits -> requests ->
+  defaults `2`/`4Gi`); one `durableDir` volume at `/workspace`; in `actor_jwt`
+  mode (and/or when `egress_trust_bundle` is set), a read-only `system-info`
+  volume at `/run/ate` projecting per-actor identity metadata
+  (`ActorMetadataDataSource` → `/run/ate/actor/{atespace,name,uid}`, regenerated
+  on every `Run` and `Restore` and never persisted in golden snapshots) and,
+  when `egress_trust_bundle` is set, the gateway trust bundle; `snapshot_config`
   (`preferred_fidelity` = `SNAPSHOT_FIDELITY_MEMORY`,
   `golden_snapshot_config.mode` = `GOLDEN_SNAPSHOT_MODE_ENABLED`, optional
   `storage_location` from `snapshot_storage`); `worker_selector` from config
@@ -346,33 +360,78 @@ Not currently supported: `/pty`, `/rehydrate`, `/tunnel/open`.
 
 `bootstrapNonce` is the single call site for the bootstrap request's bearer
 value, so the broker only ever has one place to change how it is derived.
-Two options exist:
+`sciontool substrate-serve` defaults to fail-closed (`DenyAllNonceVerifier`)
+when neither JWT verification nor explicit first-bootstrap-wins opt-in is
+configured; invalid or contradictory auth flags fail startup.
 
-- **Identity-derived** (not currently used): a bootstrap nonce minted via
-  `MintActorJWT` for the actor's own identity, verifiable only by the broker
-  and control plane. `StaticNonceVerifier` compares a presented bearer
-  against a fixed expected value in constant time, and stands in for this
-  once the identity-derived path is wired up.
-- **Fallback, currently in use: `FirstBootstrapWinsVerifier`.** The control
-  server accepts any **non-empty** bearer token (a missing or empty
-  `Authorization: Bearer` header is rejected with `401` before the verifier
-  is consulted — `bearerToken`), but the single-shot "first bootstrap wins"
-  check (§5.1, `409` on a second attempt) is the actual guard. This is
-  acceptable only together with `atenet-router`'s mandatory SPIFFE mTLS
+Two configured modes exist (`V1SubstrateConfig.BootstrapAuth`):
+
+- **Default: `actor_jwt` (`ActorJWTNonceVerifier` + `Control.MintActorJwt`).**
+  Before ensuring the `ActorTemplate`, the broker fetches the cluster's public
+  JWKS via OIDC Discovery (`<actor_jwt_issuer>/.well-known/openid-configuration`
+  → `jwks_uri`, cached with TTL and singleflight refresh, authenticated against
+  the broker's `servicedns` CA for in-cluster `.svc` issuers or OS roots for
+  external HTTPS issuers), canonicalizes the public-key-only JWKS, and embeds
+  the issuer, audience (`scion-substrate-bootstrap`), and canonical JWKS in the
+  `ActorTemplate` container `Env` (hashed into `substrateTemplateName`) along
+  with an `ActorMetadataDataSource` projecting `/run/ate/actor/{atespace,name,uid}`.
+  At bootstrap time (both fresh `Run` and volume-only `Resume` re-bootstrap),
+  the broker calls `ateapi`'s `Control.MintActorJwt` RPC for `<atespace>/<actor>`
+  with audience `scion-substrate-bootstrap` (300s expiry) and sends the minted
+  JWT as the `Authorization: Bearer` token on `POST /scion/v1/bootstrap`.
+  `sciontool substrate-serve` scrubs `SCION_SUBSTRATE_BOOTSTRAP_*` from its
+  process environment after loading the verifier (so child processes and
+  workloads never inherit them, and `POST /scion/v1/bootstrap` refuses to
+  override them), and on every `Verify` call verifies:
+  1. Compact JWS structure, asymmetric algorithm allowlist (`ES256/384/512`,
+     `RS256/384/512`), `typ` (`""` or `"JWT"`), and signature against the
+     embedded JWKS by `kid` (with key-type/algorithm pinning).
+  2. Exact `iss`, `aud` (`scion-substrate-bootstrap`), required `jti`/`exp`/
+     `nbf`/`iat` (`exp > iat`, 1-minute clock skew tolerance).
+  3. Actor claim type: rejects `worker-for-actor.ate.dev` tokens (even when
+     paired with `actor.ate.dev`), requires `actor.ate.dev` with non-empty
+     `atespace`, `actorName`, `actorUID`, empty `node`, and matching
+     `sub == "actor/<atespace>/<actorName>"`.
+  4. Live actor identity binding: reads `/run/ate/actor/{atespace,name,uid}`
+     from disk on each `Verify` call (never cached at startup, so golden
+     snapshot restores verify against the live target actor's identity;
+     symlinks and non-regular files are refused) and compares all three values
+     in constant time.
+  Invalid, expired, wrong-audience, wrong-actor, or unauthenticated calls
+  return HTTP `401` without consuming the single-shot bootstrap slot.
+  Signing-key rotation: new launches automatically refresh the broker's cached
+  JWKS and build a new content-addressed `ActorTemplate` carrying the rotated
+  keys. If an older suspended actor later undergoes a volume-only resume
+  (requiring re-bootstrap) after the signing key baked into its original
+  template has been retired, re-bootstrap fails with HTTP `401` and instructs
+  the operator to delete and recreate the agent.
+  Authorization note: `ateapi` gates `Control.MintActorJwt` on
+  `egress_gateway` (`--egress-gateway-spiffe-id` /
+  `ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS`) over mTLS (`api_client_cert_file`);
+  see `deploy/substrate/README.md`.
+- **Explicit fallback: `first_bootstrap_wins` (`FirstBootstrapWinsVerifier`).**
+  Selected only when `bootstrap_auth: first_bootstrap_wins` is set in operator
+  settings (passing `SCION_SUBSTRATE_BOOTSTRAP_ALLOW_FIRST_WINS=1` in the
+  template). The control server accepts any **non-empty** bearer token (a
+  missing or empty `Authorization: Bearer` header is rejected with `401` before
+  the verifier is consulted — `bearerToken`), and the single-shot "first
+  bootstrap wins" check (§5.1, `409` on a second attempt) is the actual guard.
+  This is acceptable only together with `atenet-router`'s mandatory SPIFFE mTLS
   allowlist (`--ingress-allowed-spiffe-ids`) and worker-side NetworkPolicies
   (plus optional router NetworkPolicy narrowing when `ate-setup`'s built-in
   `NetworkPolicy/atenet-router` is removed; see `deploy/substrate/README.md`) —
   the race window is otherwise any in-cluster caller able to reach the router
   before the broker's own bootstrap call.
-  **A `409` from `/bootstrap` is treated as a compromise:** the broker
-  deletes the actor and fails `Run` with a clear error.
+  **A `409` from `/bootstrap` is treated as a compromise in both modes:** the
+  broker deletes the actor and fails `Run` with a clear error.
 
 Threat model for `egress_allow` validation (§7) ties back to this: Substrate's
 egress default-deny plus the actor's own EgressPolicy is what keeps an actor
 off the router and other in-cluster services in the first place; an
-`egress_allow` entry that reached either would defeat the fallback nonce's
-NetworkPolicy assumption, which is why `V1SubstrateConfig.Validate` rejects
-CIDRs, catch-alls and internal-shaped hostnames outright.
+`egress_allow` entry that reached either would weaken defense-in-depth (and
+defeat the fallback nonce's NetworkPolicy assumption), which is why
+`V1SubstrateConfig.Validate` rejects CIDRs, catch-alls and internal-shaped
+hostnames outright.
 
 ### 5.3 Bootstrap payload
 
@@ -1225,8 +1284,6 @@ every runtime — not a substrate-specific mechanism:
   default — e.g. a runtime-aware harness-config seed, or resolving tags to
   digests generically — rather than requiring every substrate install to
   set a digest-pinned template `image:` by hand.
-- Identity-derived bootstrap nonce (`MintActorJwt`), replacing the current
-  fallback (§5.2).
 - `$HOME` durableDir layout if full stop-without-memory-snapshot preservation of
   `$HOME` is ever desired beyond `Suspender` (`MEMORY` snapshot fidelity +
   durable `/workspace` under `hub.native_suspend`, §4).

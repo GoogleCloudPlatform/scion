@@ -3479,6 +3479,23 @@ type V1CloudRunSandboxConfig struct {
 	SandboxBin string `json:"sandbox_bin,omitempty" yaml:"sandbox_bin,omitempty" koanf:"sandbox_bin"`
 }
 
+// Substrate bootstrap authentication modes for V1SubstrateConfig.BootstrapAuth.
+const (
+	// SubstrateBootstrapAuthActorJWT authenticates POST /scion/v1/bootstrap
+	// with a short-lived actor JWT minted via ateapi's Control.MintActorJwt
+	// RPC and verified in-actor against Substrate's OIDC JWKS and
+	// atelet-projected actor metadata (substrate-runtime.md §5.2). This is the
+	// default when BootstrapAuth is empty.
+	SubstrateBootstrapAuthActorJWT = "actor_jwt"
+
+	// SubstrateBootstrapAuthFirstWins selects the legacy first-bootstrap-wins
+	// fallback (accepting any non-empty bearer token on the first bootstrap
+	// call), for clusters where the broker does not hold ateapi's
+	// egress_gateway role for MintActorJwt. Requires enforcing NetworkPolicies
+	// restricting router ingress to the broker namespace.
+	SubstrateBootstrapAuthFirstWins = "first_bootstrap_wins"
+)
+
 // V1SubstrateConfig holds Substrate runtime settings (substrate-runtime.md
 // §2). Substrate is a Kubernetes-hosted actor
 // runtime; scion agents run as Substrate "actors". Selection is explicit
@@ -3609,7 +3626,23 @@ type V1SubstrateConfig struct {
 	// authenticates the broker by its SPIFFE pod identity instead of the
 	// bearer token; TokenRequest RBAC remains required because substrate.Dial
 	// still attaches per-RPC ServiceAccount token credentials alongside mTLS.
+	// Required for bootstrap_auth="actor_jwt" (the default), because ateapi
+	// grants MintActorJwt only to mTLS SPIFFE IDs configured in
+	// ate-api-server's --egress-gateway-spiffe-id list.
 	APIClientCertFile string `json:"api_client_cert_file,omitempty" yaml:"api_client_cert_file,omitempty" koanf:"api_client_cert_file"`
+	// BootstrapAuth selects how POST /scion/v1/bootstrap is authenticated
+	// (substrate-runtime.md §5.2): "actor_jwt" (default when empty) mints an
+	// actor-scoped JWT via ateapi's MintActorJwt RPC and verifies its
+	// signature, issuer, audience, and atelet-projected actor identity inside
+	// the actor; "first_bootstrap_wins" explicitly selects the legacy fallback
+	// for clusters where the broker cannot call MintActorJwt.
+	BootstrapAuth string `json:"bootstrap_auth,omitempty" yaml:"bootstrap_auth,omitempty" koanf:"bootstrap_auth"`
+	// ActorJWTIssuer overrides the OIDC issuer URL used to discover the
+	// public JWKS verifying MintActorJwt tokens (for example
+	// "https://idp.ate-system.svc" or a federated HTTPS issuer URL). When
+	// empty under bootstrap_auth="actor_jwt", it is inferred as
+	// "https://idp.<namespace>.svc" from api_endpoint ("api.<namespace>.svc").
+	ActorJWTIssuer string `json:"actor_jwt_issuer,omitempty" yaml:"actor_jwt_issuer,omitempty" koanf:"actor_jwt_issuer"`
 }
 
 // V1RuntimeConfig extends RuntimeConfig with a Type field.

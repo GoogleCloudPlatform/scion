@@ -66,9 +66,10 @@ scion delete warm-template-check
 
 Re-warm before pointing real traffic at anything that changes the template's
 content-addressed name — a new image digest, resource shape,
-`worker_selector`, or `egress_trust_bundle`. (In Substrate v1.0.0, sandbox
-class and `SandboxConfig` live on the `WorkerPool` via
-`cluster/workerpool.yaml` rather than in broker settings.)
+`worker_selector`, `egress_trust_bundle`, `bootstrap_auth`, `actor_jwt_issuer`,
+or an IdP signing-key rotation (which changes the embedded public JWKS digest).
+(In Substrate v1.0.0, sandbox class and `SandboxConfig` live on the
+`WorkerPool` via `cluster/workerpool.yaml` rather than in broker settings.)
 
 ## After a broker restart
 
@@ -517,19 +518,28 @@ this broker are:
   agent image is enforced. Recommend pinning `BROKER_IMAGE` by digest
   (`@sha256:...`) anyway when cutting a broker release, for the same
   supply-chain reasons.
-- **Bootstrap uses a single-use, first-caller-wins guard rather than an
-  identity-derived nonce.** The broker→router hop is encrypted and
-  authenticated via TLS 1.3 mTLS (`--ingress-allowed-spiffe-ids` on
-  `atenet-router`, populated at install time via `ate-setup`'s
-  `ATE_INGRESS_ALLOWED_SPIFFE_IDS`, plus optional L3/L4 narrowing when
-  `ate-setup`'s built-in `NetworkPolicy/atenet-router` is removed in favor of
-  `cluster/networkpolicy.yaml`), and both server CAs (`ca_file`,
+- **Bootstrap authentication defaults to `Control.MintActorJwt` (`bootstrap_auth: actor_jwt`), with an explicit legacy fallback (`first_bootstrap_wins`).**
+  The broker→router hop is encrypted and authenticated via TLS 1.3 mTLS
+  (`--ingress-allowed-spiffe-ids` on `atenet-router`, populated at install time
+  via `ate-setup`'s `ATE_INGRESS_ALLOWED_SPIFFE_IDS`, plus optional L3/L4
+  narrowing when `ate-setup`'s built-in `NetworkPolicy/atenet-router` is removed
+  in favor of `cluster/networkpolicy.yaml`), and both server CAs (`ca_file`,
   `router_ca_file`, `ClusterTrustBundle`) and projected `PodCertificate`
-  client bundles reload dynamically without restarting the broker. Inside
-  the actor, however, `sciontool substrate-serve` does not verify the
-  bootstrap nonce the broker generates; it simply accepts whichever caller
-  claims bootstrap first and refuses every later attempt, and the broker
-  treats a conflict (409) as a hijack and deletes the actor.
+  client bundles reload dynamically without restarting the broker. By default,
+  the broker fetches public JWKS via OIDC discovery (`actor_jwt_issuer`), embeds
+  them in the `ActorTemplate` alongside an `ActorMetadataDataSource`
+  (`/run/ate/actor/{atespace,name,uid}`), and mints a short-lived per-actor JWT
+  via `Control.MintActorJwt` (requires `api_client_cert_file` and
+  `--egress-gateway-spiffe-id` on `ate-api-server`). `sciontool substrate-serve`
+  cryptographically verifies the JWT signature, issuer, audience, timestamps,
+  actor-kind claim, and live projected actor identity before accepting bootstrap
+  (returning 401 without consuming the single-shot slot on failure). If cluster
+  signing keys rotate and retire the key baked into an older suspended actor's
+  template, a volume-only resume cannot re-bootstrap that actor; delete and
+  recreate the agent so it picks up a refreshed template. Only when
+  `bootstrap_auth: first_bootstrap_wins` is configured explicitly does
+  `sciontool substrate-serve` accept any non-empty bearer token once; in both
+  modes, the broker treats a conflict (409) as a hijack and deletes the actor.
 - **`/exec` does not run a login shell.** The actor's control server runs
   each exec command as the unprivileged `scion` user by switching uid and
   gid directly, in that user's home directory, and refuses a user that

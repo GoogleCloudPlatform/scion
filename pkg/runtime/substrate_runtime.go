@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -52,6 +53,10 @@ const (
 	actorRunningPollInterval   = 2 * time.Second
 	defaultHealthzTimeout      = 5 * time.Minute
 	defaultExecTimeout         = 60 * time.Second
+	// substrateBootstrapJWTExpirationSeconds is the lifetime requested from
+	// ateapi's Control.MintActorJwt for POST /scion/v1/bootstrap. 300s (5 min)
+	// is the minimum allowed by ateapi.proto (+k8s:minimum=300).
+	substrateBootstrapJWTExpirationSeconds = int64(300)
 )
 
 // substrateAgentRecord holds the fields List, Run(Resume), and Delete need
@@ -87,10 +92,11 @@ func (rec *substrateAgentRecord) agentName() string {
 
 // SubstrateRuntime implements runtime.Runtime for Agent Substrate.
 type SubstrateRuntime struct {
-	cfg    config.V1SubstrateConfig
-	client ateapipb.ControlClient
-	conn   *grpc.ClientConn // non-nil only when this runtime opened it (nil for injected test clients)
-	router *substrate.RouterClient
+	cfg          config.V1SubstrateConfig
+	client       ateapipb.ControlClient
+	conn         *grpc.ClientConn // non-nil only when this runtime opened it (nil for injected test clients)
+	router       *substrate.RouterClient
+	jwksProvider substrate.ActorJWKSProvider
 	// k8sClient is not read by any runtime method — the dialer receives its
 	// own clientset directly as a Dial parameter (below) and never reads
 	// this field back. Retained anyway so tests can inject a fake clientset
@@ -411,6 +417,15 @@ func newSubstrateRuntimeFromConfig(sc config.V1SubstrateConfig) (*SubstrateRunti
 		return nil, err
 	}
 
+	var jwksProvider substrate.ActorJWKSProvider
+	if substrate.EffectiveBootstrapAuth(sc) == config.SubstrateBootstrapAuthActorJWT {
+		jwksProvider, err = substrate.NewActorJWKSClient(ctx, k8sClient.Clientset, &sc)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+
 	return &SubstrateRuntime{
 		cfg:    sc,
 		client: substrate.NewControlClient(conn),
@@ -420,12 +435,20 @@ func newSubstrateRuntimeFromConfig(sc config.V1SubstrateConfig) (*SubstrateRunti
 			ConnectEndpoint: sc.RouterConnectEndpoint,
 			TLS:             routerTLS,
 		}),
+		jwksProvider:   jwksProvider,
 		k8sClient:      k8sClient.Clientset,
 		now:            time.Now,
 		sleep:          time.Sleep,
 		sleepCtx:       sleepWithContext,
 		healthzTimeout: defaultHealthzTimeout,
 	}, nil
+}
+
+// SetActorJWKSProviderForTest injects an ActorJWKSProvider into a
+// SubstrateRuntime built for tests (via NewSubstrateRuntimeForTest) so callers
+// can exercise the full MintActorJwt bootstrap path without a live OIDC server.
+func (r *SubstrateRuntime) SetActorJWKSProviderForTest(p substrate.ActorJWKSProvider) {
+	r.jwksProvider = p
 }
 
 // NewSubstrateRuntimeForTest builds a SubstrateRuntime with injected
@@ -588,9 +611,15 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 		return "", r.redact(cfg, err)
 	}
 
-	// Step 3: content-addressed template, created + waited-ready if new.
-	templateName := substrateTemplateName(cfg.Image, r.cfg, cfg.Resources)
-	tmpl, err := buildActorTemplate(atespace, templateName, cfg.Image, r.cfg, cfg.Resources)
+	// Step 3: resolve bootstrap auth material (OIDC JWKS when using actor_jwt)
+	// and ensure the content-addressed template exists and its golden snapshot
+	// is ready.
+	bootstrapAuth, err := r.resolveBootstrapTemplateAuth(ctx)
+	if err != nil {
+		return "", r.redact(cfg, err)
+	}
+	templateName := substrateTemplateName(cfg.Image, r.cfg, cfg.Resources, bootstrapAuth)
+	tmpl, err := buildActorTemplate(atespace, templateName, cfg.Image, r.cfg, cfg.Resources, bootstrapAuth)
 	if err != nil {
 		return "", err
 	}
@@ -682,17 +711,33 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 		cleanup()
 		return "", err
 	}
-	nonce, err := r.bootstrapNonce(ctx, atespace, actorName, actorUID)
+	nonce, err := r.bootstrapNonce(ctx, atespace, actorName)
 	if err != nil {
 		cleanup()
-		return "", r.redact(cfg, err)
+		return "", redactBootstrapError(cfg, "", controlToken, err)
+	}
+	var kidMissingFromTemplate bool
+	var missingKID string
+	var jwksRefreshErr error
+	if bootstrapAuth.Mode == config.SubstrateBootstrapAuthActorJWT && r.jwksProvider != nil {
+		if kid := substrate.ExtractJWTHeaderKeyID(nonce); kid != "" && !substrate.JWKSContainsKeyID([]byte(bootstrapAuth.JWKSJSON), kid) {
+			kidMissingFromTemplate = true
+			missingKID = kid
+			runtimeLog().Warn("substrate: minted actor JWT kid is not in the template JWKS; refreshing cached JWKS for subsequent launches",
+				"atespace", atespace, "actor", actorName, "kid", kid)
+			if _, _, rerr := r.jwksProvider.Refresh(ctx); rerr != nil {
+				jwksRefreshErr = rerr
+				runtimeLog().Warn("substrate: failed to refresh actor JWT JWKS after key-rotation signal",
+					"atespace", atespace, "actor", actorName, "error", rerr)
+			}
+		}
 	}
 	if err := postBootstrap(ctx, r.router, atespace, actorName, nonce, bootstrapRequest{
 		Env:          env,
 		Files:        files,
 		StartCmd:     startCmd,
 		ControlToken: controlToken,
-	}, func(s string) string { return redactEnvValues(s, substrateSecretCandidates(cfg)) }); err != nil {
+	}, redactBootstrapSecrets(cfg, nonce, controlToken)); err != nil {
 		if errors.Is(err, errBootstrapHijacked) {
 			// Treat as a compromise indicator, not a retry: delete the
 			// actor and its egress policy so nothing keeps running under
@@ -702,6 +747,17 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 				"atespace", atespace, "actor", actorName)
 			cleanup()
 			return "", fmt.Errorf("substrate: actor %s was bootstrapped by another caller before this broker's request reached it; deleted as a precaution", id)
+		}
+		if errors.Is(err, errBootstrapUnauthorized) && kidMissingFromTemplate {
+			cleanup()
+			if jwksRefreshErr != nil {
+				return "", redactBootstrapError(cfg, nonce, controlToken, fmt.Errorf(
+					"substrate: bootstrap for %s rejected (401) because minted actor JWT key ID %q is absent from the actor template's JWKS (signing keys rotated), and refreshing the broker's cached JWKS failed (%v): %w",
+					id, missingKID, jwksRefreshErr, err))
+			}
+			return "", redactBootstrapError(cfg, nonce, controlToken, fmt.Errorf(
+				"substrate: bootstrap for %s rejected (401) because minted actor JWT key ID %q is absent from the actor template's JWKS (signing keys rotated); the broker refreshed its cached JWKS — retry the launch to build an updated template: %w",
+				id, missingKID, err))
 		}
 		var pathErr *bootstrapPathRejectedError
 		if errors.As(err, &pathErr) {
@@ -722,7 +778,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 				"atespace", atespace, "actor", actorName, "code", pathErr.code, "path", pathErr.path)
 		}
 		cleanup()
-		return "", r.redact(cfg, err)
+		return "", redactBootstrapError(cfg, nonce, controlToken, err)
 	}
 
 	r.recordAgentState(id, actorUID, controlToken, cfg)
@@ -1163,23 +1219,58 @@ func (r *SubstrateRuntime) rejectLiveDuplicateActor(ctx context.Context, cfg Run
 	return nil
 }
 
+// resolveBootstrapTemplateAuth resolves the cluster-wide public verification
+// material (or explicit first-bootstrap-wins fallback) baked into an
+// ActorTemplate (substrate-runtime.md §5.2).
+func (r *SubstrateRuntime) resolveBootstrapTemplateAuth(ctx context.Context) (bootstrapTemplateAuth, error) {
+	mode := substrate.EffectiveBootstrapAuth(r.cfg)
+	if mode == config.SubstrateBootstrapAuthFirstWins {
+		return bootstrapTemplateAuth{Mode: config.SubstrateBootstrapAuthFirstWins}, nil
+	}
+	if r.jwksProvider == nil {
+		return bootstrapTemplateAuth{}, errors.New("substrate: actor_jwt bootstrap authentication requires an OIDC JWKS provider (configure actor_jwt_issuer or set bootstrap_auth: first_bootstrap_wins)")
+	}
+	issuer, jwksJSON, err := r.jwksProvider.JWKS(ctx)
+	if err != nil {
+		return bootstrapTemplateAuth{}, fmt.Errorf("substrate: resolve actor JWT verification keys: %w", err)
+	}
+	return bootstrapTemplateAuth{
+		Mode:     config.SubstrateBootstrapAuthActorJWT,
+		Issuer:   issuer,
+		Audience: substrateenv.BootstrapJWTAudienceDefault,
+		JWKSJSON: string(jwksJSON),
+	}, nil
+}
+
 // bootstrapNonce is the single call site for the bootstrap request's bearer
-// value, so the broker has one place to change how it is derived.
-// substrate-runtime.md §5.2 documents two options: MintActorJWT (verifiable
-// actor identity via a systemInfo volume) and the fallback this function
-// implements (first-bootstrap-wins, secured by a NetworkPolicy restricting
-// router ingress to the broker namespace). §5.2 records this fallback as
-// the one in use, not an open question.
-//
-// This is the fallback. It could not confirm MintActorJWT's alternative is
-// even possible from ateapi.proto alone: a systemInfo TrustBundleDataSource
-// projects a named, "allowlisted in atelet" trust bundle into the actor,
-// and whether one of those allowlisted names carries what's needed to
-// verify a substrate-issued actor JWT is opaque outside atelet's
-// implementation. Do not switch this to MintActorJWT without confirming
-// that it is actually usable here.
-func (r *SubstrateRuntime) bootstrapNonce(ctx context.Context, atespace, actorName, actorUID string) (string, error) {
-	return generateControlToken()
+// value, so the broker has one place to change how it is derived
+// (substrate-runtime.md §5.2):
+//   - actor_jwt (default): mints a short-lived, audience-bound actor JWT via
+//     ateapi's Control.MintActorJwt RPC, verified inside the actor against
+//     Substrate's OIDC JWKS and atelet-projected actor identity metadata;
+//   - first_bootstrap_wins (explicit fallback): generates a random 32-byte hex
+//     token, relying on router mTLS and enforcing NetworkPolicies.
+func (r *SubstrateRuntime) bootstrapNonce(ctx context.Context, atespace, actorName string) (string, error) {
+	if substrate.EffectiveBootstrapAuth(r.cfg) == config.SubstrateBootstrapAuthFirstWins {
+		return generateControlToken()
+	}
+	resp, err := r.client.MintActorJwt(ctx, &ateapipb.MintActorJwtRequest{
+		Actor:             &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		Audiences:         []string{substrateenv.BootstrapJWTAudienceDefault},
+		ExpirationSeconds: substrateBootstrapJWTExpirationSeconds,
+	})
+	if err != nil {
+		if status.Code(err) == codes.PermissionDenied {
+			return "", fmt.Errorf(
+				"substrate: MintActorJwt for %s/%s denied: ateapi grants MintActorJwt only to mTLS SPIFFE IDs listed in ate-api-server's --egress-gateway-spiffe-id (ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS); configure api_client_cert_file and add the broker SPIFFE ID, or set bootstrap_auth: %s for clusters without MintActorJwt access: %w",
+				atespace, actorName, config.SubstrateBootstrapAuthFirstWins, err)
+		}
+		return "", fmt.Errorf("substrate: MintActorJwt for %s/%s: %w", atespace, actorName, err)
+	}
+	if resp.GetActorJwt() == "" {
+		return "", fmt.Errorf("substrate: MintActorJwt for %s/%s returned empty actor_jwt", atespace, actorName)
+	}
+	return resp.GetActorJwt(), nil
 }
 
 // substrateEgressPolicyName is the only permitted EgressPolicy resource

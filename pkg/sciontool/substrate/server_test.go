@@ -36,7 +36,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 )
 
 // realTempDir returns t.TempDir() with any symlinks in its path resolved.
@@ -105,7 +108,7 @@ func decodeJSON[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 }
 
 func TestMethodNotAllowed_SetsAllow(t *testing.T) {
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	cases := []struct {
 		method, path, allow string
 	}{
@@ -127,7 +130,7 @@ func TestMethodNotAllowed_SetsAllow(t *testing.T) {
 }
 
 func TestHealthz_InitiallyAwaitingBootstrap(t *testing.T) {
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	rec := doJSON(t, srv.Handler(), http.MethodGet, "/scion/v1/healthz", "", nil)
 
 	if rec.Code != http.StatusOK {
@@ -148,7 +151,7 @@ func TestHealthz_InitiallyAwaitingBootstrap(t *testing.T) {
 // StateInitFailed's doc comment for why that matters given Substrate
 // doesn't observe a PID 1 exit as a failure signal either way.
 func TestHealthz_NonZeroInitFlipsToInitFailedButServerKeepsServing(t *testing.T) {
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
 			return 1
@@ -192,7 +195,7 @@ func TestHealthz_NonZeroInitFlipsToInitFailedButServerKeepsServing(t *testing.T)
 // clean (0) init exit must not flip healthz away from StateRunning.
 func TestHealthz_ZeroExitStaysRunning(t *testing.T) {
 	initDone := make(chan struct{})
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
 			defer close(initDone)
@@ -222,7 +225,7 @@ func TestHealthz_ZeroExitStaysRunning(t *testing.T) {
 }
 
 func TestBootstrap_BadNonceRejected(t *testing.T) {
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithNonceVerifier(StaticNonceVerifier{Expected: "correct-nonce"}),
 	)
@@ -240,7 +243,7 @@ func TestBootstrap_BadNonceRejected(t *testing.T) {
 }
 
 func TestBootstrap_MissingBearerRejected(t *testing.T) {
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithNonceVerifier(StaticNonceVerifier{Expected: "correct-nonce"}),
 	)
@@ -255,7 +258,7 @@ func TestBootstrap_MissingBearerRejected(t *testing.T) {
 func TestBootstrap_SingleShot_SecondCallGets409(t *testing.T) {
 	var runCount int
 	var mu sync.Mutex
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
 			mu.Lock()
@@ -324,7 +327,7 @@ func TestBootstrap_WritesFilesWithParentDirsAndEnv(t *testing.T) {
 	}
 
 	t.Setenv("SCION_SUBSTRATE_TEST_VAR", "")
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -368,7 +371,7 @@ func TestWriteBootstrapFile_EnforcesModeOnPreExistingFile(t *testing.T) {
 		t.Fatalf("failed to pre-create file: %v", err)
 	}
 
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	f := BootstrapFile{
 		Path:       filePath,
 		Mode:       0o600,
@@ -442,7 +445,7 @@ func TestWriteBootstrapFile_SetsModeAndOwnerAtomically(t *testing.T) {
 		withAgentHomeFixture(t, dir)
 		filePath := filepath.Join(dir, "fresh.json")
 
-		srv := NewServer(WithChownOwner(uid, gid))
+		srv := newFirstWinsTestServer(WithChownOwner(uid, gid))
 		f := BootstrapFile{
 			Path:       filePath,
 			Mode:       0o600,
@@ -462,7 +465,7 @@ func TestWriteBootstrapFile_SetsModeAndOwnerAtomically(t *testing.T) {
 			t.Fatalf("failed to pre-create file: %v", err)
 		}
 
-		srv := NewServer(WithChownOwner(uid, gid))
+		srv := newFirstWinsTestServer(WithChownOwner(uid, gid))
 		f := BootstrapFile{
 			Path:       filePath,
 			Mode:       0o640,
@@ -486,7 +489,7 @@ func TestWriteBootstrapFile_OmittedModeDefaultsToOwnerOnly(t *testing.T) {
 	withAgentHomeFixture(t, dir)
 	filePath := filepath.Join(dir, "omitted-mode.json")
 
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	f := BootstrapFile{
 		Path:       filePath,
 		ContentB64: base64.StdEncoding.EncodeToString([]byte("secret")),
@@ -514,7 +517,7 @@ func TestWriteBootstrapFile_ModeMaskedToPermissionBits(t *testing.T) {
 	withAgentHomeFixture(t, dir)
 	filePath := filepath.Join(dir, "setuid-attempt.json")
 
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	f := BootstrapFile{
 		Path:       filePath,
 		Mode:       0o4755, // setuid + rwxr-xr-x
@@ -562,7 +565,7 @@ func TestWriteBootstrapFile_RejectsWriteThroughPreExistingSymlinkDir(t *testing.
 
 	// A bootstrap file targets a path *inside* the symlinked directory.
 	targetPath := filepath.Join(configLink, "nested", "secret.json")
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	err := srv.writeBootstrapFile(BootstrapFile{
 		Path:       targetPath,
 		Mode:       0o600,
@@ -627,7 +630,7 @@ func TestWriteBootstrapFile_RejectsWriteThroughSymlinkWhenTargetSubpathAlreadyEx
 	}
 
 	targetPath := filepath.Join(configLink, "sub", "file")
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	err := srv.writeBootstrapFile(BootstrapFile{
 		Path:       targetPath,
 		Mode:       0o600,
@@ -684,7 +687,7 @@ func TestWriteBootstrapFile_RejectsSymlinkAtFirstComponentUnderHome(t *testing.T
 	}
 
 	targetPath := filepath.Join(configLink, "x")
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	err := srv.writeBootstrapFile(BootstrapFile{
 		Path:       targetPath,
 		Mode:       0o600,
@@ -721,7 +724,7 @@ func TestWriteBootstrapFile_DotDotCleansToLocationUnderHomeAndNowhereElse(t *tes
 	targetPath := fakeHome + "/a/../b/file"
 	wantPath := filepath.Join(fakeHome, "b", "file")
 
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	if err := srv.writeBootstrapFile(BootstrapFile{
 		Path:       targetPath,
 		Mode:       0o600,
@@ -773,7 +776,7 @@ func TestWriteBootstrapFile_LeafSymlinkIsReplacedNotWrittenThrough(t *testing.T)
 		t.Fatal(err)
 	}
 
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	if err := srv.writeBootstrapFile(BootstrapFile{
 		Path:       targetPath,
 		Mode:       0o600,
@@ -825,7 +828,7 @@ func TestWriteBootstrapFile_RefusesTargetOutsideAgentHome(t *testing.T) {
 
 	t.Run("outside-home target refused and untouched", func(t *testing.T) {
 		targetPath := filepath.Join(root, "etc", "ld.so.preload")
-		srv := NewServer(WithChownOwner(-1, -1))
+		srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 		err := srv.writeBootstrapFile(BootstrapFile{
 			Path:       targetPath,
 			Mode:       0o644,
@@ -855,7 +858,7 @@ func TestWriteBootstrapFile_RefusesTargetOutsideAgentHome(t *testing.T) {
 
 	t.Run("home-relative target still works", func(t *testing.T) {
 		targetPath := filepath.Join(fakeHome, "app", "x")
-		srv := NewServer(WithChownOwner(-1, -1))
+		srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 		if err := srv.writeBootstrapFile(BootstrapFile{
 			Path:       targetPath,
 			Mode:       0o640,
@@ -882,7 +885,7 @@ func TestWriteBootstrapFile_RefusesTargetOutsideAgentHome(t *testing.T) {
 			t.Fatal(err)
 		}
 		targetPath := filepath.Join(escapeLink, "payload")
-		srv := NewServer(WithChownOwner(-1, -1))
+		srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 		err := srv.writeBootstrapFile(BootstrapFile{
 			Path:       targetPath,
 			Mode:       0o644,
@@ -926,7 +929,7 @@ func TestWriteBootstrapFile_UnixUsernameMismatchFailsSafe(t *testing.T) {
 	}
 	targetPath := filepath.Join(otherUserHome, "app", "config.json")
 
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	err := srv.writeBootstrapFile(BootstrapFile{
 		Path:       targetPath,
 		Mode:       0o644,
@@ -964,7 +967,7 @@ func TestBootstrap_SymlinkedFileRejectionSurfacesAs422WithStableCode(t *testing.
 	}
 
 	targetPath := filepath.Join(configLink, "secret.json")
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1020,7 +1023,7 @@ func TestBootstrap_OutsideHomeTargetSurfacesAs422WithStableCode(t *testing.T) {
 	}
 
 	targetPath := filepath.Join(root, "etc", "ld.so.preload")
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1057,7 +1060,7 @@ func TestBootstrap_OutsideHomeTargetSurfacesAs422WithStableCode(t *testing.T) {
 // bounded read error reported as 413) instead of being buffered without
 // limit or silently truncated into a confusing 400.
 func TestBootstrap_OversizedBodyRejectedWithoutOOM(t *testing.T) {
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 
 	oversized := bytes.Repeat([]byte("a"), maxBootstrapBodyBytes+1)
 	body := `{"start_cmd":"true","control_token":"tok","env":{"PADDING":"` + string(oversized) + `"}}`
@@ -1080,7 +1083,7 @@ func TestBootstrap_OversizedBodyRejectedWithoutOOM(t *testing.T) {
 // traversal (codeBootstrapPathInvalid, not codeBootstrapPathSymlink), also
 // answered as 422 with the offending path in the body.
 func TestBootstrap_RejectsRelativePath(t *testing.T) {
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1129,7 +1132,7 @@ func TestBootstrap_RejectedPathLogLineIsSingleLineEvenWithEmbeddedNewline(t *tes
 	})
 
 	const forgedPath = "relative/path\nFAKE LOG LINE INJECTED\nmore.txt"
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	req := BootstrapRequest{
 		Files:        []BootstrapFile{{Path: forgedPath, ContentB64: base64.StdEncoding.EncodeToString([]byte("x"))}},
 		StartCmd:     "true",
@@ -1177,7 +1180,7 @@ func TestBootstrap_WriteFailureLogLineIsSingleLineEvenWithEmbeddedNewline(t *tes
 	})
 
 	const forgedPath = "/bootstrap\nFAKE LOG LINE INJECTED\nmore.txt"
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	req := BootstrapRequest{
 		Files:        []BootstrapFile{{Path: forgedPath, ContentB64: "not-valid-base64!!!"}},
 		StartCmd:     "true",
@@ -1220,7 +1223,7 @@ func TestBootstrap_RejectsNonDirComponentWith422(t *testing.T) {
 	}
 	targetPath := filepath.Join(plain, "sub", "f")
 
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	err := srv.writeBootstrapFile(BootstrapFile{
 		Path:       targetPath,
 		Mode:       0o600,
@@ -1256,7 +1259,7 @@ func TestBootstrap_PrivilegeDropCheckerSeesReqEnv(t *testing.T) {
 	t.Setenv(testVar, "")
 
 	var sawValue string
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithPrivilegeDropChecker(func() error {
 			sawValue = os.Getenv(testVar)
@@ -1308,7 +1311,7 @@ func TestBootstrap_ReqEnvNeverSetsPathOrDangerousVarsOnPID1(t *testing.T) {
 		reqEnv[k] = v
 	}
 
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1337,7 +1340,7 @@ func TestBootstrap_ReqEnvNeverSetsPathOrDangerousVarsOnPID1(t *testing.T) {
 // (traversability, home ownership).
 func TestBootstrap_RootfsFixupRunsBeforePrivilegeDropChecker(t *testing.T) {
 	var order []string
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithRootfsFixup(func() { order = append(order, "rootfsFixup") }),
 		WithPrivilegeDropChecker(func() error {
@@ -1369,7 +1372,7 @@ func TestBootstrap_RootfsFixupRunsBeforePrivilegeDropChecker(t *testing.T) {
 // the init runner must never be invoked, since the harness must not start.
 func TestBootstrap_PrivilegeDropPreconditionFails_RejectsWithoutStartingInit(t *testing.T) {
 	var initCalled bool
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithPrivilegeDropChecker(func() error {
 			return errors.New("CAP_SETUID absent and this message must never reach the client")
@@ -1408,7 +1411,7 @@ func TestBootstrap_PrivilegeDropPreconditionFails_RejectsWithoutStartingInit(t *
 // behaviour (200, init runner invoked).
 func TestBootstrap_PrivilegeDropPreconditionPasses_StartsInit(t *testing.T) {
 	initCh := make(chan struct{}, 1)
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithPrivilegeDropChecker(func() error { return nil }),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
@@ -1443,7 +1446,7 @@ func TestBootstrap_PrivilegeDropPreconditionPasses_StartsInit(t *testing.T) {
 // would already work against /exec during the window before the broker
 // acts on the non-2xx response and deletes the actor.
 func TestBootstrap_FailedBootstrapNeverPublishesControlToken(t *testing.T) {
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithPrivilegeDropChecker(func() error {
 			return errors.New("CAP_SETUID absent")
@@ -1478,7 +1481,7 @@ func TestBootstrap_FailedBootstrapNeverPublishesControlToken(t *testing.T) {
 }
 
 func TestExec_RequiresControlToken(t *testing.T) {
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := newFirstWinsTestServer(WithChownOwner(-1, -1))
 	// Not bootstrapped yet: no control token exists, so exec must always 401.
 	rec := doJSON(t, srv.Handler(), http.MethodPost, "/scion/v1/exec", "anything", ExecRequest{Argv: []string{"echo", "hi"}})
 	if rec.Code != http.StatusUnauthorized {
@@ -1487,7 +1490,7 @@ func TestExec_RequiresControlToken(t *testing.T) {
 }
 
 func TestExec_WrongTokenRejected(t *testing.T) {
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1506,7 +1509,7 @@ func TestExec_WrongTokenRejected(t *testing.T) {
 
 func TestExec_SucceedsWithCorrectToken(t *testing.T) {
 	withExecUserAsCurrent(t)
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1534,7 +1537,7 @@ func TestExec_SucceedsWithCorrectToken(t *testing.T) {
 }
 
 func TestExec_RejectsUnknownUser(t *testing.T) {
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1557,7 +1560,7 @@ func TestExec_RejectsUnknownUser(t *testing.T) {
 // must be refused the same way an unknown user already is, not silently
 // honored.
 func TestExec_RejectsRootUser(t *testing.T) {
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1610,7 +1613,7 @@ func TestClampExecTimeout_OverflowClampsRatherThanRemovingCap(t *testing.T) {
 
 func TestExec_NonZeroExitCodePropagated(t *testing.T) {
 	withExecUserAsCurrent(t)
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1639,7 +1642,7 @@ func TestExec_StdinRoundTripsThroughRealCommand(t *testing.T) {
 	const secret = "S3CR3T-1894-EXEC-STDIN"
 	withExecUserAsCurrent(t)
 
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1669,7 +1672,7 @@ func TestExec_StdinRoundTripsThroughRealCommand(t *testing.T) {
 
 func TestExec_StdinSupportedSetEvenWithoutStdin(t *testing.T) {
 	withExecUserAsCurrent(t)
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1706,7 +1709,7 @@ func TestExec_StdinNeverReachesSpawnedArgv(t *testing.T) {
 	}
 	t.Cleanup(func() { execCommandContext = orig })
 
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1741,7 +1744,7 @@ func TestExec_StdinNeverReachesSpawnedArgv(t *testing.T) {
 func TestExec_OversizeStdinRejectedWithoutEchoing(t *testing.T) {
 	const secret = "S3CR3T-OVERSIZE-MARKER"
 
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -1761,5 +1764,108 @@ func TestExec_OversizeStdinRejectedWithoutEchoing(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), secret) {
 		t.Errorf("oversize-stdin rejection echoed the payload back: %q", rec.Body.String())
+	}
+}
+
+func newFirstWinsTestServer(opts ...Option) *Server {
+	return NewServer(append([]Option{WithNonceVerifier(FirstBootstrapWinsVerifier{})}, opts...)...)
+}
+
+func TestNewServer_DefaultFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		srv  *Server
+	}{
+		{"no verifier option", NewServer(WithChownOwner(-1, -1))},
+		{"nil verifier option", NewServer(WithChownOwner(-1, -1), WithNonceVerifier(nil))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doJSON(t, tc.srv.Handler(), http.MethodPost, "/scion/v1/bootstrap", "any-bearer-token", BootstrapRequest{
+				StartCmd:     "true",
+				ControlToken: "tok",
+			})
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401; body=%s", rec.Code, rec.Body.String())
+			}
+			if tc.srv.isBootstrapped() {
+				t.Error("default fail-closed rejection must not consume the single-shot bootstrap slot")
+			}
+		})
+	}
+}
+
+func TestBootstrap_ActorJWTNonceVerifier_RejectsInvalidThenAcceptsValidThen409(t *testing.T) {
+	f := newTestActorJWTFixture(t)
+	v := f.newVerifier(t)
+	initDone := make(chan struct{}, 1)
+	srv := NewServer(
+		WithChownOwner(-1, -1),
+		WithNonceVerifier(v),
+		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
+			initDone <- struct{}{}
+			return 0
+		}),
+	)
+
+	// 1. Missing bearer -> 401.
+	rec := doJSON(t, srv.Handler(), http.MethodPost, "/scion/v1/bootstrap", "", BootstrapRequest{StartCmd: "true", ControlToken: "tok"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing bearer status = %d, want 401", rec.Code)
+	}
+
+	// 2. Forged token -> 401, does not consume slot.
+	rec = doJSON(t, srv.Handler(), http.MethodPost, "/scion/v1/bootstrap", "forged.jwt.token", BootstrapRequest{StartCmd: "true", ControlToken: "tok"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("forged bearer status = %d, want 401", rec.Code)
+	}
+	if srv.isBootstrapped() {
+		t.Fatal("forged bearer consumed bootstrap slot")
+	}
+
+	// 3. Valid MintActorJwt-shaped token -> 200.
+	validTok := signTestJWT(t, jose.ES256, f.ecKey, f.ecKID, "JWT", f.validPayload())
+	rec = doJSON(t, srv.Handler(), http.MethodPost, "/scion/v1/bootstrap", validTok, BootstrapRequest{
+		StartCmd:     "true",
+		ControlToken: "tok",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid JWT status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-initDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("init runner was not invoked")
+	}
+
+	// 4. Replay of valid JWT -> 409.
+	rec = doJSON(t, srv.Handler(), http.MethodPost, "/scion/v1/bootstrap", validTok, BootstrapRequest{
+		StartCmd:     "true",
+		ControlToken: "tok",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("replay status = %d, want 409", rec.Code)
+	}
+}
+
+func TestBootstrap_RefusesBootstrapAuthEnvOverride(t *testing.T) {
+	for _, key := range substrateenv.BootstrapAuthEnvVarNames {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "")
+			srv := newFirstWinsTestServer(
+				WithChownOwner(-1, -1),
+				WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
+			)
+			rec := doJSON(t, srv.Handler(), http.MethodPost, "/scion/v1/bootstrap", "any-token", BootstrapRequest{
+				Env:          map[string]string{key: "attacker-value"},
+				StartCmd:     "true",
+				ControlToken: "tok",
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+			if got := os.Getenv(key); got != "" {
+				t.Errorf("bootstrap allowed setting protected env %s=%q", key, got)
+			}
+		})
 	}
 }

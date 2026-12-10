@@ -115,7 +115,7 @@ func TestWriteBootstrapFile_EnforcedHooksPathNeverChowned(t *testing.T) {
 	}
 	homePrefix, hooksDir := withEnforcedHooksFixture(t)
 
-	srv := NewServer(WithChownOwner(1000, 1000))
+	srv := newFirstWinsTestServer(WithChownOwner(1000, 1000))
 	target := filepath.Join(homePrefix, "pre-start.d", "20-harness-provision")
 	content := []byte("#!/bin/sh\nexit 0\n")
 	f := BootstrapFile{
@@ -173,7 +173,7 @@ func TestWriteBootstrapFile_NonHooksPathStillChowned(t *testing.T) {
 	withAgentHomeFixture(t, dir)
 
 	self := os.Getuid()
-	srv := NewServer(WithChownOwner(self, os.Getgid()))
+	srv := newFirstWinsTestServer(WithChownOwner(self, os.Getgid()))
 	target := filepath.Join(dir, "harness", "manifest.json")
 	f := BootstrapFile{
 		Path:       target,
@@ -250,7 +250,7 @@ func TestBootstrap_ClearsStaleEnforcedHooksContentBeforeWriting(t *testing.T) {
 		StartCmd:     "true",
 		ControlToken: "tok",
 	}
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -330,7 +330,7 @@ func TestBootstrap_ClearFailureAbortsBootstrapBeforeAnyWriteOrInit(t *testing.T)
 		StartCmd:     "true",
 		ControlToken: "tok",
 	}
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
 			initCalled <- struct{}{}
@@ -395,7 +395,7 @@ func TestBootstrap_ClearFailureGenericErrorAbortsBootstrapBeforeAnyWriteOrInit(t
 		StartCmd:     "true",
 		ControlToken: "tok",
 	}
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
 			initCalled <- struct{}{}

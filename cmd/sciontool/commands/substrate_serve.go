@@ -22,9 +22,17 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 )
 
-var substrateServeAddr string
+var (
+	substrateServeAddr                 string
+	substrateServeBootstrapJWTIssuer   string
+	substrateServeBootstrapJWTAudience string
+	substrateServeBootstrapJWTJWKS     string
+	substrateServeActorMetadataDir     string
+	substrateServeAllowFirstWins       bool
+)
 
 // skipRootfsFixupEnv, when set to any non-empty value, skips the rootfs
 // fixup at both of its call sites (runSubstrateServe's startup call and
@@ -69,7 +77,7 @@ it to the harness and does not exit. Full eviction handling — suspending the
 actor within the worker's 30-minute grace period instead of just surviving
 the signal — is future work (see .design docs: substrate-runtime.md §11).`,
 	Run: func(cmd *cobra.Command, args []string) {
-		os.Exit(runSubstrateServe(substrateServeAddr))
+		os.Exit(runSubstrateServeWithFlags(substrateServeAddr, cmd.Flags().Changed("allow-first-bootstrap-wins")))
 	},
 }
 
@@ -77,6 +85,16 @@ func init() {
 	rootCmd.AddCommand(substrateServeCmd)
 	substrateServeCmd.Flags().StringVar(&substrateServeAddr, "addr", ":80",
 		"Address to listen on (the router targets :80 by default; overridable for tests)")
+	substrateServeCmd.Flags().StringVar(&substrateServeBootstrapJWTIssuer, "bootstrap-jwt-issuer", "",
+		"Trusted OIDC issuer URL for MintActorJwt bootstrap verification (defaults to "+substrateenv.EnvBootstrapJWTIssuer+")")
+	substrateServeCmd.Flags().StringVar(&substrateServeBootstrapJWTAudience, "bootstrap-jwt-audience", "",
+		"Expected JWT audience for MintActorJwt bootstrap verification (defaults to "+substrateenv.EnvBootstrapJWTAudience+" or "+substrateenv.BootstrapJWTAudienceDefault+")")
+	substrateServeCmd.Flags().StringVar(&substrateServeBootstrapJWTJWKS, "bootstrap-jwt-jwks", "",
+		"Public JWKS JSON verifying MintActorJwt bootstrap tokens (defaults to "+substrateenv.EnvBootstrapJWTJWKS+")")
+	substrateServeCmd.Flags().StringVar(&substrateServeActorMetadataDir, "actor-metadata-dir", substrateenv.ActorMetadataDir,
+		"Directory containing atelet-projected per-actor identity files (atespace, name, uid)")
+	substrateServeCmd.Flags().BoolVar(&substrateServeAllowFirstWins, "allow-first-bootstrap-wins", false,
+		"Explicitly allow the legacy first-bootstrap-wins fallback when MintActorJwt verification is not configured (or set "+substrateenv.EnvBootstrapAllowFirstWins+"=1)")
 }
 
 // substrateServeInitOptions returns the InitRunOptions substrate-serve's
@@ -469,6 +487,85 @@ func substrateServeInitRunner(runInit func(argv []string, opts InitRunOptions) i
 	}
 }
 
+// substrateBootstrapAuthOptions holds explicit flag overrides for bootstrap
+// authentication in substrate-serve; empty fields fall back to the
+// ActorTemplate container environment (pkg/substrateenv).
+type substrateBootstrapAuthOptions struct {
+	Issuer            string
+	Audience          string
+	JWKS              string
+	ActorMetadataDir  string
+	AllowFirstWins    bool
+	AllowFirstWinsSet bool
+}
+
+// resolveSubstrateBootstrapVerifier builds the NonceVerifier substrate-serve
+// enforces on POST /scion/v1/bootstrap (substrate-runtime.md §5.2):
+//   - When MintActorJwt verification material (issuer/audience/JWKS) is
+//     configured, it builds an ActorJWTNonceVerifier and fails startup on any
+//     incomplete, malformed, or contradictory configuration (never downgrading
+//     to FirstBootstrapWinsVerifier).
+//   - Only when AllowFirstWins (flag or SCION_SUBSTRATE_BOOTSTRAP_ALLOW_FIRST_WINS=1/true)
+//     is explicitly set without JWT configuration does it return
+//     FirstBootstrapWinsVerifier.
+//   - When neither is configured, it fails closed with DenyAllNonceVerifier so
+//     an unconfigured server rejects every bootstrap call with 401.
+func resolveSubstrateBootstrapVerifier(opts substrateBootstrapAuthOptions, getenv func(string) string) (substrate.NonceVerifier, error) {
+	issuer := opts.Issuer
+	if issuer == "" {
+		issuer = getenv(substrateenv.EnvBootstrapJWTIssuer)
+	}
+	audience := opts.Audience
+	if audience == "" {
+		audience = getenv(substrateenv.EnvBootstrapJWTAudience)
+	}
+	jwks := opts.JWKS
+	if jwks == "" {
+		jwks = getenv(substrateenv.EnvBootstrapJWTJWKS)
+	}
+	metadataDir := opts.ActorMetadataDir
+	if metadataDir == "" {
+		metadataDir = substrateenv.ActorMetadataDir
+	}
+
+	allowFirstWins := opts.AllowFirstWins
+	if !opts.AllowFirstWinsSet {
+		if rawAllow := strings.TrimSpace(getenv(substrateenv.EnvBootstrapAllowFirstWins)); rawAllow != "" {
+			switch strings.ToLower(rawAllow) {
+			case "1", "true":
+				allowFirstWins = true
+			case "0", "false":
+			default:
+				return nil, fmt.Errorf("invalid %s value %q (expected 1, true, 0, or false)", substrateenv.EnvBootstrapAllowFirstWins, rawAllow)
+			}
+		}
+	}
+
+	hasJWTConfig := issuer != "" || jwks != "" || audience != ""
+	if hasJWTConfig && allowFirstWins {
+		return nil, fmt.Errorf("cannot combine MintActorJwt bootstrap verification with first-bootstrap-wins fallback")
+	}
+	if hasJWTConfig {
+		verifier, err := substrate.NewActorJWTNonceVerifier(substrate.ActorJWTVerifierConfig{
+			Issuer:           issuer,
+			Audience:         audience,
+			JWKSJSON:         []byte(jwks),
+			ActorMetadataDir: metadataDir,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("configure MintActorJwt bootstrap verifier: %w", err)
+		}
+		log.Info("substrate-serve: bootstrap authentication using ActorJWTNonceVerifier (issuer=%s)", issuer)
+		return verifier, nil
+	}
+	if allowFirstWins {
+		log.Warn("substrate-serve: bootstrap authentication using explicit FirstBootstrapWinsVerifier fallback; rely on router mTLS and enforcing NetworkPolicies")
+		return substrate.FirstBootstrapWinsVerifier{}, nil
+	}
+	log.Warn("substrate-serve: no bootstrap authentication configured; rejecting all /scion/v1/bootstrap requests with 401")
+	return substrate.DenyAllNonceVerifier{}, nil
+}
+
 // newSubstrateServeServer builds the *substrate.Server substrate-serve
 // mounts, wiring both the init runner and the privilege-drop precondition
 // (see PrivilegeDropChecker's doc comment). Extracted so a test can drive
@@ -484,12 +581,14 @@ func substrateServeInitRunner(runInit func(argv []string, opts InitRunOptions) i
 // real agent-info.json. Calling the real RunInit directly here would let
 // bootstrap wrongly returning 200 under that regression drive the real
 // RunInit for real, in-process, where no test assertion could see it.
-func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) int) *substrate.Server {
-	return substrate.NewServer(
+func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) int, opts ...substrate.Option) *substrate.Server {
+	serverOpts := []substrate.Option{
 		substrate.WithPrivilegeDropChecker(substrateServePrivilegeDropChecker),
 		substrate.WithRootfsFixup(substrateServeRootfsFixup),
 		substrate.WithInitRunner(substrateServeInitRunner(runInit)),
-	)
+	}
+	serverOpts = append(serverOpts, opts...)
+	return substrate.NewServer(serverOpts...)
 }
 
 // newSubstrateHTTPServer builds the *http.Server substrate-serve listens
@@ -525,6 +624,10 @@ func newSubstrateHTTPServer(addr string, handler http.Handler) *http.Server {
 }
 
 func runSubstrateServe(addr string) int {
+	return runSubstrateServeWithFlags(addr, false)
+}
+
+func runSubstrateServeWithFlags(addr string, allowFirstWinsSet bool) int {
 	// substrate-serve is PID 1 inside the actor: reap reparented zombies the
 	// same way `sciontool init` does. RunInit (invoked after bootstrap)
 	// starts its own reaper too; a second startReaper call is harmless
@@ -567,7 +670,29 @@ func runSubstrateServe(addr string) int {
 		}
 	}
 
-	srv := newSubstrateServeServer(RunInit)
+	verifier, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{
+		Issuer:            substrateServeBootstrapJWTIssuer,
+		Audience:          substrateServeBootstrapJWTAudience,
+		JWKS:              substrateServeBootstrapJWTJWKS,
+		ActorMetadataDir:  substrateServeActorMetadataDir,
+		AllowFirstWins:    substrateServeAllowFirstWins,
+		AllowFirstWinsSet: allowFirstWinsSet,
+	}, os.Getenv)
+	if err != nil {
+		log.Error("substrate-serve: bootstrap verifier configuration failed: %v", err)
+		return 1
+	}
+	// Scrub bootstrap verification env vars after capturing them in the
+	// verifier so workload child processes do not inherit the JWKS JSON blob.
+	// Call os.Unsetenv with each named constant rather than a slice loop so
+	// TestHarnessStrippedEnvNames_MatchInitStripCalls verifies every stripped
+	// name stays synchronized with stagedsecrets.HarnessStrippedEnvNames.
+	_ = os.Unsetenv(substrateenv.EnvBootstrapJWTIssuer)
+	_ = os.Unsetenv(substrateenv.EnvBootstrapJWTAudience)
+	_ = os.Unsetenv(substrateenv.EnvBootstrapJWTJWKS)
+	_ = os.Unsetenv(substrateenv.EnvBootstrapAllowFirstWins)
+
+	srv := newSubstrateServeServer(RunInit, substrate.WithNonceVerifier(verifier))
 	httpServer := newSubstrateHTTPServer(addr, srv.Handler())
 
 	// substrate-runtime.md §5.6: log SIGTERM and keep running. Do not forward

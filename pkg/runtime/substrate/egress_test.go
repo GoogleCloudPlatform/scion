@@ -959,3 +959,29 @@ func TestValidate_RouterConnectEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_BootstrapAuthAndActorJWTIssuer(t *testing.T) {
+	for _, sc := range []*config.V1SubstrateConfig{
+		{},
+		{BootstrapAuth: config.SubstrateBootstrapAuthActorJWT},
+		{BootstrapAuth: config.SubstrateBootstrapAuthFirstWins},
+		{BootstrapAuth: config.SubstrateBootstrapAuthFirstWins, APIEndpoint: "custom.example.com:443"},
+		{BootstrapAuth: config.SubstrateBootstrapAuthActorJWT, APIEndpoint: "api.ate-system.svc:443"},
+		{BootstrapAuth: config.SubstrateBootstrapAuthActorJWT, APIEndpoint: "custom.example.com:443", ActorJWTIssuer: "https://idp.example.com"},
+		{BootstrapAuth: config.SubstrateBootstrapAuthActorJWT, ActorJWTIssuer: "https://idp.ate-system.svc"},
+	} {
+		if err := Validate(sc); err != nil {
+			t.Errorf("Validate(%+v) = %v, want nil", sc, err)
+		}
+	}
+
+	if err := Validate(&config.V1SubstrateConfig{BootstrapAuth: "invalid"}); err == nil || !strings.Contains(err.Error(), "bootstrap_auth") {
+		t.Errorf("Validate(invalid bootstrap_auth) = %v, want error naming bootstrap_auth", err)
+	}
+	if err := Validate(&config.V1SubstrateConfig{ActorJWTIssuer: "http://idp.ate-system.svc"}); err == nil || !strings.Contains(err.Error(), "actor_jwt_issuer") {
+		t.Errorf("Validate(http actor_jwt_issuer) = %v, want error naming actor_jwt_issuer", err)
+	}
+	if err := Validate(&config.V1SubstrateConfig{APIEndpoint: "custom.example.com:443"}); err == nil || !strings.Contains(err.Error(), "actor_jwt_issuer") {
+		t.Errorf("Validate(uninferrable api_endpoint under default actor_jwt) = %v, want error naming actor_jwt_issuer", err)
+	}
+}

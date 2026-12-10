@@ -237,6 +237,46 @@ var operatorOnlyRows = []struct {
 		wantRefused: true,
 	},
 	{
+		name: "bootstrap_auth-only downgrade override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"bootstrap_auth": "first_bootstrap_wins"}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if sc.BootstrapAuth != config.SubstrateBootstrapAuthFirstWins {
+				t.Fatalf("effective bootstrap_auth = %q, want %q", sc.BootstrapAuth, config.SubstrateBootstrapAuthFirstWins)
+			}
+		},
+		wantRefused: true,
+	},
+	{
+		name: "actor_jwt_issuer-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"actor_jwt_issuer": "https://attacker-idp.example.com"}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if sc.ActorJWTIssuer != "https://attacker-idp.example.com" {
+				t.Fatalf("effective actor_jwt_issuer = %q, want https://attacker-idp.example.com", sc.ActorJWTIssuer)
+			}
+		},
+		wantRefused: true,
+	},
+	{
 		name: "identical re-declaration",
 		projectSettings: `{
 			"schema_version": "1",
@@ -370,6 +410,7 @@ runtimes:
     substrate:
       api_endpoint: api.operator.example.com:443
       router_endpoint: https://router.operator.example.com
+      actor_jwt_issuer: https://idp.operator.example.com
 profiles:
   substrate:
     runtime: substrate-prod
@@ -386,6 +427,7 @@ runtimes:
     substrate:
       api_endpoint: api.operator.example.com:443
       router_endpoint: https://router.operator.example.com
+      actor_jwt_issuer: https://idp.operator.example.com
 profiles:
   "":
     runtime: substrate-prod
@@ -402,6 +444,7 @@ runtimes:
     substrate:
       api_endpoint: api.project.example.com:443
       router_endpoint: https://router.project.example.com
+      actor_jwt_issuer: https://idp.project.example.com
 profiles:
   "":
     runtime: project-substrate
@@ -686,6 +729,7 @@ runtimes:
     substrate:
       api_endpoint: api.operator.example.com:443
       router_endpoint: https://router.operator.example.com
+      actor_jwt_issuer: https://idp.operator.example.com
 profiles:
   "":
     runtime: substrate-prod
@@ -710,6 +754,7 @@ runtimes:
     substrate:
       api_endpoint: api.operator.example.com:443
       router_endpoint: https://router.operator.example.com
+      actor_jwt_issuer: https://idp.operator.example.com
 profiles:
   "":
     runtime: project-copy

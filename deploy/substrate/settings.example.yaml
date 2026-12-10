@@ -51,10 +51,22 @@ runtimes:
       # router_endpoint's host) and CONNECT endpoint (defaults to <host>:8444).
       # router_server_name: atenet-router.${ATE_SYSTEM_NAMESPACE}.svc
       # router_connect_endpoint: atenet-router.${ATE_SYSTEM_NAMESPACE}.svc:8444
-      # Optional mTLS client cert for ateapi (TokenRequest RBAC remains
+      # Projected PodCertificate client identity presented to ateapi for mTLS
+      # (re-read on every handshake). Required for default bootstrap_auth:
+      # actor_jwt because ateapi authorizes MintActorJwt only for SPIFFE IDs
+      # listed in ate-api-server's --egress-gateway-spiffe-id
+      # (ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS). TokenRequest RBAC remains
       # required because substrate.Dial attaches per-RPC bearer credentials
-      # alongside mTLS).
-      # api_client_cert_file: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+      # alongside mTLS.
+      api_client_cert_file: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+      # Bootstrap authentication mode (defaults to actor_jwt). Set to
+      # first_bootstrap_wins only as an explicit fallback on clusters where the
+      # broker cannot be authorized for Control.MintActorJwt (requires
+      # NetworkPolicy enforcement).
+      # bootstrap_auth: actor_jwt
+      # Optional OIDC issuer URL override for actor JWT verification (defaults
+      # to https://idp.<ns>.svc derived from api_endpoint).
+      # actor_jwt_issuer: https://idp.${ATE_SYSTEM_NAMESPACE}.svc
       # NOTE: Substrate v1.0.0 removed `sandbox_class` and
       # `sandbox_config_name` from broker settings; they are now configured on
       # the target WorkerPool (`spec.sandboxClasses[].configRef` in

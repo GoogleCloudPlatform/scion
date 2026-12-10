@@ -412,6 +412,9 @@ func TestResolveManagerForOpts_OperatorDefinedSubstrateProfilesSelectedByProject
 	restore := runtime.SetSubstrateRuntimeBuilderForTest(func(cfg config.V1SubstrateConfig) (*runtime.SubstrateRuntime, error) {
 		actorServer := newFakeSubstrateActorServer()
 		actorServers = append(actorServers, actorServer)
+		if cfg.BootstrapAuth == "" {
+			cfg.BootstrapAuth = config.SubstrateBootstrapAuthFirstWins
+		}
 		return runtime.NewSubstrateRuntimeForTest(sharedClient, substrate.NewRouterClient(actorServer.URL), nil, cfg), nil
 	})
 	t.Cleanup(restore)
@@ -554,6 +557,9 @@ func TestResolveManagerForOpts_ProjectDefinedSubstrateProfileRefused(t *testing.
 	restore := runtime.SetSubstrateRuntimeBuilderForTest(func(cfg config.V1SubstrateConfig) (*runtime.SubstrateRuntime, error) {
 		actorServer := newFakeSubstrateActorServer()
 		actorServers = append(actorServers, actorServer)
+		if cfg.BootstrapAuth == "" {
+			cfg.BootstrapAuth = config.SubstrateBootstrapAuthFirstWins
+		}
 		return runtime.NewSubstrateRuntimeForTest(sharedClient, substrate.NewRouterClient(actorServer.URL), nil, cfg), nil
 	})
 	t.Cleanup(restore)

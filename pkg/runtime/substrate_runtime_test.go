@@ -96,6 +96,7 @@ type fakeControlClient struct {
 	getActor                func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error)
 	deleteActor             func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error)
 	listActors              func(*ateapipb.ListActorsRequest) (*ateapipb.ListActorsResponse, error)
+	mintActorJwt            func(*ateapipb.MintActorJwtRequest) (*ateapipb.MintActorJwtResponse, error)
 
 	// createdActors backs the DEFAULT createActor closure's AlreadyExists
 	// behavior below (see newFakeControlClient) — keyed by "atespace/name",
@@ -167,6 +168,25 @@ func newFakeControlClient(rec *callRecorder) *fakeControlClient {
 		},
 		listActors: func(*ateapipb.ListActorsRequest) (*ateapipb.ListActorsResponse, error) {
 			return &ateapipb.ListActorsResponse{}, nil
+		},
+		mintActorJwt: func(req *ateapipb.MintActorJwtRequest) (*ateapipb.MintActorJwtResponse, error) {
+			sharedActorJWTAuthOnce.Do(func() {
+				sharedActorJWTAuthInst, sharedActorJWTAuthErr = newTestActorJWTAuthority("https://idp.ate-system.svc", "test-kid-1")
+			})
+			if sharedActorJWTAuthErr != nil {
+				return nil, status.Errorf(codes.Internal, "init test JWT authority: %v", sharedActorJWTAuthErr)
+			}
+			tok, err := sharedActorJWTAuthInst.mint(
+				req.GetActor().GetAtespace(),
+				req.GetActor().GetName(),
+				fakeActorUID,
+				req.GetAudiences(),
+				req.GetExpirationSeconds(),
+			)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "mint test actor JWT: %v", err)
+			}
+			return &ateapipb.MintActorJwtResponse{ActorJwt: tok}, nil
 		},
 	}
 	f.createActor = func(req *ateapipb.CreateActorRequest) (*ateapipb.Actor, error) {
@@ -248,6 +268,10 @@ func (f *fakeControlClient) GetActorTemplate(ctx context.Context, in *ateapipb.G
 func (f *fakeControlClient) DeleteActorTemplate(ctx context.Context, in *ateapipb.DeleteActorTemplateRequest, opts ...grpc.CallOption) (*ateapipb.ActorTemplate, error) {
 	f.rec.record("DeleteActorTemplate")
 	return nil, status.Error(codes.Unimplemented, "not used in this fake")
+}
+func (f *fakeControlClient) MintActorJwt(ctx context.Context, in *ateapipb.MintActorJwtRequest, opts ...grpc.CallOption) (*ateapipb.MintActorJwtResponse, error) {
+	f.rec.record("MintActorJwt")
+	return f.mintActorJwt(in)
 }
 
 // -----------------------------------------------------------------------
@@ -361,12 +385,20 @@ func newTestSubstrateHarness(t *testing.T, rec *callRecorder) (*SubstrateRuntime
 	rt := NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(server.URL), nil, config.V1SubstrateConfig{
 		SnapshotStorage: "gs://bucket/prefix/",
 	})
+	rt.SetActorJWKSProviderForTest(testSharedActorJWTAuthority(t).provider)
 	return rt, fc, fa, server.Close
 }
 
 func mustBuildActorTemplate(t *testing.T, atespace, templateName, imageDigest string, sc config.V1SubstrateConfig, resources *api.ResourceSpec) *ateapipb.ActorTemplate {
 	t.Helper()
-	tmpl, err := buildActorTemplate(atespace, templateName, imageDigest, sc, resources)
+	return mustBuildActorTemplateWithAuth(t, atespace, templateName, imageDigest, sc, resources, bootstrapTemplateAuth{
+		Mode: config.SubstrateBootstrapAuthFirstWins,
+	})
+}
+
+func mustBuildActorTemplateWithAuth(t *testing.T, atespace, templateName, imageDigest string, sc config.V1SubstrateConfig, resources *api.ResourceSpec, auth bootstrapTemplateAuth) *ateapipb.ActorTemplate {
+	t.Helper()
+	tmpl, err := buildActorTemplate(atespace, templateName, imageDigest, sc, resources, auth)
 	if err != nil {
 		t.Fatalf("buildActorTemplate() error = %v", err)
 	}
@@ -499,6 +531,7 @@ func TestSubstrateRun_HappyPath(t *testing.T) {
 		"ResumeActor",
 		"GetActor",
 		"healthz",
+		"MintActorJwt",
 		"bootstrap",
 	}
 	if strings.Join(gotCalls, ",") != strings.Join(wantOrder, ",") {
@@ -1231,8 +1264,9 @@ func TestSubstrateTemplateName_Stable(t *testing.T) {
 		SnapshotStorage: "gs://bucket/prefix/",
 	}
 
-	n1 := substrateTemplateName(image, baseCfg, resources)
-	n2 := substrateTemplateName(image, baseCfg, resources)
+	auth := testActorJWTBootstrapTemplateAuth(t)
+	n1 := substrateTemplateName(image, baseCfg, resources, auth)
+	n2 := substrateTemplateName(image, baseCfg, resources, auth)
 	if n1 != n2 {
 		t.Errorf("substrateTemplateName() not stable: %q != %q", n1, n2)
 	}
@@ -1240,27 +1274,27 @@ func TestSubstrateTemplateName_Stable(t *testing.T) {
 		t.Errorf("substrateTemplateName() = %q, want scion- prefix", n1)
 	}
 
-	n4 := substrateTemplateName(image, baseCfg, &api.ResourceSpec{Limits: api.ResourceList{CPU: "4"}})
+	n4 := substrateTemplateName(image, baseCfg, &api.ResourceSpec{Limits: api.ResourceList{CPU: "4"}}, auth)
 	if n1 == n4 {
 		t.Error("substrateTemplateName() did not change with resources")
 	}
 
-	n5 := substrateTemplateName(image, baseCfg, nil)
-	n6 := substrateTemplateName(image, baseCfg, &api.ResourceSpec{Limits: api.ResourceList{CPU: "2", Memory: "4Gi"}})
+	n5 := substrateTemplateName(image, baseCfg, nil, auth)
+	n6 := substrateTemplateName(image, baseCfg, &api.ResourceSpec{Limits: api.ResourceList{CPU: "2", Memory: "4Gi"}}, auth)
 	if n5 != n6 {
 		t.Error("substrateTemplateName() with nil resources did not match the resolved default resources")
 	}
 
 	workerSelectorCfg := baseCfg
 	workerSelectorCfg.WorkerSelector = map[string]string{"pool": "scion-agents"}
-	n8 := substrateTemplateName(image, workerSelectorCfg, resources)
+	n8 := substrateTemplateName(image, workerSelectorCfg, resources, auth)
 	if n1 == n8 {
 		t.Error("substrateTemplateName() did not change with worker_selector")
 	}
 
 	snapshotCfg := baseCfg
 	snapshotCfg.SnapshotStorage = "gs://other-bucket/prefix/"
-	n9 := substrateTemplateName(image, snapshotCfg, resources)
+	n9 := substrateTemplateName(image, snapshotCfg, resources, auth)
 	if n1 == n9 {
 		t.Error("substrateTemplateName() did not change with snapshot_storage")
 	}
@@ -1337,7 +1371,8 @@ func TestBuildActorTemplate_WakeupProbeTargetsServeHealthz(t *testing.T) {
 func TestBuildActorTemplate_WakeupProbeIsFreshPerCall(t *testing.T) {
 	image := "repo/image@sha256:" + strings.Repeat("b", 64)
 	cfg := config.V1SubstrateConfig{}
-	before := substrateTemplateName(image, cfg, nil)
+	auth := testActorJWTBootstrapTemplateAuth(t)
+	before := substrateTemplateName(image, cfg, nil, auth)
 
 	first := mustBuildActorTemplate(t, "scion-test", "scion-abc123", image, cfg, nil)
 	first.GetContainers()[0].GetWakeupProbe().GetHttpGet().Path = "/mutated"
@@ -1346,7 +1381,7 @@ func TestBuildActorTemplate_WakeupProbeIsFreshPerCall(t *testing.T) {
 	if got := second.GetContainers()[0].GetWakeupProbe().GetHttpGet().GetPath(); got != substrateHealthzPath {
 		t.Errorf("second template's WakeupProbe path = %q after mutating the first, want %q", got, substrateHealthzPath)
 	}
-	if after := substrateTemplateName(image, cfg, nil); after != before {
+	if after := substrateTemplateName(image, cfg, nil, auth); after != before {
 		t.Errorf("substrateTemplateName() changed after mutating a built template's probe: %q -> %q", before, after)
 	}
 }
@@ -1363,9 +1398,10 @@ func TestSubstrateTemplateName_ChangesWithImageDigest(t *testing.T) {
 	cfg := config.V1SubstrateConfig{}
 	image1 := "repo/image@sha256:" + strings.Repeat("a", 64)
 	image2 := "repo/image@sha256:" + strings.Repeat("b", 64)
+	auth := testActorJWTBootstrapTemplateAuth(t)
 
-	n1 := substrateTemplateName(image1, cfg, nil)
-	n2 := substrateTemplateName(image2, cfg, nil)
+	n1 := substrateTemplateName(image1, cfg, nil, auth)
+	n2 := substrateTemplateName(image2, cfg, nil, auth)
 	if n1 == n2 {
 		t.Error("substrateTemplateName() did not change with the image digest — an existing golden template would be silently reused with stale image content")
 	}
@@ -1379,21 +1415,22 @@ func TestSubstrateTemplateName_ChangesWithImageDigest(t *testing.T) {
 func TestSubstrateTemplateName_ChangesWithCapabilitySet(t *testing.T) {
 	image := "repo/image@sha256:" + strings.Repeat("b", 64)
 	cfg := config.V1SubstrateConfig{}
+	auth := testActorJWTBootstrapTemplateAuth(t)
 
-	before := substrateTemplateName(image, cfg, nil)
+	before := substrateTemplateName(image, cfg, nil, auth)
 
 	original := substrateContainerCapabilitiesAdd
 	substrateContainerCapabilitiesAdd = append([]string{}, original...)
 	t.Cleanup(func() { substrateContainerCapabilitiesAdd = original })
 
 	// Same capability set: hash must not change from this alone.
-	same := substrateTemplateName(image, cfg, nil)
+	same := substrateTemplateName(image, cfg, nil, auth)
 	if before != same {
 		t.Errorf("substrateTemplateName() changed with no actual capability-set change: %q != %q", before, same)
 	}
 
 	substrateContainerCapabilitiesAdd = []string{"SETUID", "SETGID", "CHOWN", "FOWNER"}
-	after := substrateTemplateName(image, cfg, nil)
+	after := substrateTemplateName(image, cfg, nil, auth)
 	if before == after {
 		t.Error("substrateTemplateName() did not change when the capability set changed — an existing golden template would be silently reused without the new capability")
 	}
@@ -2189,6 +2226,7 @@ func newRealSubstrateServeHarness(t *testing.T) (*SubstrateRuntime, string) {
 
 	srv := sciontoolsubstrate.NewServer(
 		sciontoolsubstrate.WithChownOwner(-1, -1),
+		sciontoolsubstrate.WithNonceVerifier(sciontoolsubstrate.FirstBootstrapWinsVerifier{}),
 		sciontoolsubstrate.WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
 	server := httptest.NewServer(srv.Handler())
@@ -2978,7 +3016,9 @@ func TestNewSubstrateRuntime_MemoizedAcrossCalls(t *testing.T) {
 	origBuilder := substrateRuntimeBuilder
 	substrateRuntimeBuilder = func(cfg config.V1SubstrateConfig) (*SubstrateRuntime, error) {
 		built++
-		return NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(server.URL), nil, cfg), nil
+		rt := NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(server.URL), nil, cfg)
+		rt.SetActorJWKSProviderForTest(testSharedActorJWTAuthority(t).provider)
+		return rt, nil
 	}
 	t.Cleanup(func() { substrateRuntimeBuilder = origBuilder })
 
@@ -3061,8 +3101,27 @@ func TestNewSubstrateRuntime_DifferentConfigsGetDifferentInstances(t *testing.T)
 	}
 	t.Cleanup(func() { substrateRuntimeBuilder = origBuilder })
 
-	cfgA := &config.V1SubstrateConfig{APIEndpoint: "a.example:443", RouterEndpoint: "https://a.example"}
-	cfgB := &config.V1SubstrateConfig{APIEndpoint: "b.example:443", RouterEndpoint: "https://b.example"}
+	cfgA := &config.V1SubstrateConfig{
+		APIEndpoint:    "a.example:443",
+		RouterEndpoint: "https://a.example",
+		ActorJWTIssuer: "https://idp.a.example",
+	}
+	cfgB := &config.V1SubstrateConfig{
+		APIEndpoint:    "b.example:443",
+		RouterEndpoint: "https://b.example",
+		ActorJWTIssuer: "https://idp.b.example",
+	}
+	cfgC := &config.V1SubstrateConfig{
+		APIEndpoint:    "a.example:443",
+		RouterEndpoint: "https://a.example",
+		ActorJWTIssuer: "https://idp.a.example",
+		BootstrapAuth:  config.SubstrateBootstrapAuthFirstWins,
+	}
+	cfgD := &config.V1SubstrateConfig{
+		APIEndpoint:    "a.example:443",
+		RouterEndpoint: "https://a.example",
+		ActorJWTIssuer: "https://idp.alt.example",
+	}
 
 	rtA, err := NewSubstrateRuntime(cfgA)
 	if err != nil {
@@ -3072,11 +3131,48 @@ func TestNewSubstrateRuntime_DifferentConfigsGetDifferentInstances(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewSubstrateRuntime(cfgB) error = %v", err)
 	}
-	if rtA == rtB {
-		t.Error("NewSubstrateRuntime() returned the same instance for two different configs")
+	rtC, err := NewSubstrateRuntime(cfgC)
+	if err != nil {
+		t.Fatalf("NewSubstrateRuntime(cfgC) error = %v", err)
 	}
-	if built != 2 {
-		t.Errorf("substrateRuntimeBuilder called %d times, want 2 (one per distinct config)", built)
+	rtD, err := NewSubstrateRuntime(cfgD)
+	if err != nil {
+		t.Fatalf("NewSubstrateRuntime(cfgD) error = %v", err)
+	}
+	if rtA == rtB || rtA == rtC || rtA == rtD || rtC == rtD {
+		t.Error("NewSubstrateRuntime() returned the same instance for configs differing in endpoints, bootstrap_auth, or actor_jwt_issuer")
+	}
+	if built != 4 {
+		t.Errorf("substrateRuntimeBuilder called %d times, want 4 (one per distinct config)", built)
+	}
+}
+
+func TestNewSubstrateRuntime_RejectsUninferrableActorJWTIssuer(t *testing.T) {
+	resetSubstrateRuntimeRegistryForTest(t)
+
+	built := 0
+	origBuilder := substrateRuntimeBuilder
+	substrateRuntimeBuilder = func(cfg config.V1SubstrateConfig) (*SubstrateRuntime, error) {
+		built++
+		return nil, errors.New("builder must not be called when actor_jwt_issuer cannot be inferred")
+	}
+	t.Cleanup(func() { substrateRuntimeBuilder = origBuilder })
+
+	_, err := NewSubstrateRuntime(&config.V1SubstrateConfig{
+		APIEndpoint:    "ateapi.example.com:443",
+		RouterEndpoint: "https://atenet-router.ate-system.svc",
+	})
+	if err == nil {
+		t.Fatal("NewSubstrateRuntime(uninferrable issuer) = nil, want ErrSubstrateProfileInvalid")
+	}
+	if !errors.Is(err, ErrSubstrateProfileInvalid) {
+		t.Errorf("error = %v, want ErrSubstrateProfileInvalid", err)
+	}
+	if !strings.Contains(err.Error(), "actor_jwt_issuer") {
+		t.Errorf("error = %v, want message naming actor_jwt_issuer", err)
+	}
+	if built != 0 {
+		t.Errorf("builder called %d times, want 0", built)
 	}
 }
 
@@ -3175,12 +3271,14 @@ func TestSubstrateAgentState_SharedAcrossConfigChange(t *testing.T) {
 	// NewSubstrateRuntime treat them as separate connection-registry
 	// entries.
 	substrateRuntimeBuilder = func(cfg config.V1SubstrateConfig) (*SubstrateRuntime, error) {
-		return NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(server.URL), nil, cfg), nil
+		rt := NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(server.URL), nil, cfg)
+		rt.SetActorJWKSProviderForTest(testSharedActorJWTAuthority(t).provider)
+		return rt, nil
 	}
 	t.Cleanup(func() { substrateRuntimeBuilder = origBuilder })
 
-	cfgA := &config.V1SubstrateConfig{APIEndpoint: "api.example:443", RouterEndpoint: "https://atenet-router.ate-system.svc"}
-	cfgB := &config.V1SubstrateConfig{APIEndpoint: "api.example:443", RouterEndpoint: "https://atenet-router.ate-system.svc", EgressAllow: []string{"api.example.com"}}
+	cfgA := &config.V1SubstrateConfig{APIEndpoint: "api.ate-system.svc:443", RouterEndpoint: "https://atenet-router.ate-system.svc"}
+	cfgB := &config.V1SubstrateConfig{APIEndpoint: "api.ate-system.svc:443", RouterEndpoint: "https://atenet-router.ate-system.svc", EgressAllow: []string{"api.example.com"}}
 
 	rtA, err := NewSubstrateRuntime(cfgA)
 	if err != nil {

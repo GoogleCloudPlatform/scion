@@ -105,6 +105,7 @@ func TestDeploySubstrateBrokerYAML_SettingsHaveOnlySubstrateProfiles(t *testing.
 	assert.Equal(t, "https://atenet-router.placeholder.svc", sub.RouterEndpoint)
 	assert.Equal(t, "/run/podidentity.podcert.ate.dev/servicedns-ca/trust-bundle.pem", sub.CAFile)
 	assert.Equal(t, "/run/podidentity.podcert.ate.dev/credential-bundle.pem", sub.RouterClientCertFile)
+	assert.Equal(t, "/run/podidentity.podcert.ate.dev/credential-bundle.pem", sub.APIClientCertFile)
 	assert.Empty(t, sub.ClusterTrustBundle)
 }
 
@@ -444,6 +445,7 @@ func TestDeploySubstrateSettingsExampleYAML_ValidatesAndLoads(t *testing.T) {
 	assert.Equal(t, "https://atenet-router.placeholder.svc", sub.RouterEndpoint)
 	assert.Equal(t, "/run/podidentity.podcert.ate.dev/servicedns-ca/trust-bundle.pem", sub.CAFile)
 	assert.Equal(t, "/run/podidentity.podcert.ate.dev/credential-bundle.pem", sub.RouterClientCertFile)
+	assert.Equal(t, "/run/podidentity.podcert.ate.dev/credential-bundle.pem", sub.APIClientCertFile)
 }
 
 func TestDeploySubstrateClusterYAML_V1WorkerPoolAndRouterTLSNetworkPolicy(t *testing.T) {

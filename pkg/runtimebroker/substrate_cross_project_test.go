@@ -67,7 +67,9 @@ func newTestSubstrateBrokerServer(t *testing.T) (*Server, *fakeSubstrateControlC
 	actorServer := newFakeSubstrateActorServer()
 	t.Cleanup(actorServer.Close)
 
-	rt := runtime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{})
+	rt := runtime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{
+		BootstrapAuth: config.SubstrateBootstrapAuthFirstWins,
+	})
 	mgr := agent.NewManager(rt)
 	t.Cleanup(mgr.Close)
 

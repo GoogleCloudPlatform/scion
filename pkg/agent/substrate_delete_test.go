@@ -244,6 +244,7 @@ func TestSubstrateAgentManagerDelete_RecordExists(t *testing.T) {
 
 	rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{
 		SnapshotStorage: "gs://bucket/prefix/",
+		BootstrapAuth:   config.SubstrateBootstrapAuthFirstWins,
 	})
 
 	const agentSlug = "sb-smoke-2"
@@ -418,7 +419,9 @@ func TestSubstrateAgentManagerDelete_RecordExistsAndRecordlessSameSlug(t *testin
 			actorServer := newFakeSubstrateActorServer()
 			defer actorServer.Close()
 
-			rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{})
+			rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{
+				BootstrapAuth: config.SubstrateBootstrapAuthFirstWins,
+			})
 
 			// The record-less other-project actor, injected directly (never
 			// through this runtime's Run, so it genuinely has no record).
@@ -512,7 +515,9 @@ func TestSubstrateAgentManagerDelete_SameSlugDifferentProjectsFailsClosed(t *tes
 			actorServer := newFakeSubstrateActorServer()
 			defer actorServer.Close()
 
-			rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{})
+			rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{
+				BootstrapAuth: config.SubstrateBootstrapAuthFirstWins,
+			})
 
 			runProjectAgent := func(projectName, projectID, projectPath string) (string, *ateapipb.Actor) {
 				labels := map[string]string{"scion.name": "dev", "scion.agent": "true"}
