@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -376,6 +377,9 @@ func TestServer_ReportDurationBackstopStop_IncludesVersion(t *testing.T) {
 	}
 	if calls[0].Heartbeat.Version != "v1.3.0" {
 		t.Errorf("Heartbeat.Version = %q, want %q", calls[0].Heartbeat.Version, "v1.3.0")
+	}
+	if calls[0].Heartbeat.HostOS != runtime.GOOS {
+		t.Errorf("Heartbeat.HostOS = %q, want %q", calls[0].Heartbeat.HostOS, runtime.GOOS)
 	}
 	if len(calls[0].Heartbeat.Projects) != 1 || len(calls[0].Heartbeat.Projects[0].Agents) != 1 {
 		t.Fatalf("unexpected heartbeat projects: %+v", calls[0].Heartbeat.Projects)

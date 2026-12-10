@@ -1002,6 +1002,11 @@ type brokerHeartbeatRequest struct {
 	// clears the stored version so a stale tag is not kept (ptone/scion#6382;
 	// see hubclient.BrokerHeartbeat.Version).
 	Version string `json:"version,omitempty"`
+	// HostOS is the broker's host operating system (runtime.GOOS), refreshing
+	// the stored host OS only when the heartbeat comes from the broker itself.
+	// Normalised to a bounded lowercase ASCII token; omitted, empty, or
+	// invalid input clears any stale value on a self-heartbeat.
+	HostOS string `json:"hostOs,omitempty"`
 	// Capabilities refreshes the broker's stored capabilities on every
 	// heartbeat (design §3.4 Amendment A2.2(b); see
 	// hubclient.BrokerHeartbeat.Capabilities). Omitted by an old broker, in
@@ -1492,8 +1497,14 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 	// stale stored version so the hub reports it as unknown rather than
 	// comparing an old tag (ptone/scion#5972, ptone/scion#6382).
 	heartbeatVersion := ""
+	heartbeatHostOS := ""
 	if brokerSelf {
 		heartbeatVersion = brokerVersionToken(heartbeat.Version)
+		heartbeatHostOS = api.NormalizeBrokerHostOS(heartbeat.HostOS)
+	} else if heartbeat.HostOS != "" {
+		s.agentLifecycleLog.Warn("heartbeat: ignoring hostOs sent with a request identity other than the broker itself",
+			"broker_id", id)
+		heartbeat.HostOS = ""
 	}
 	// Workload Identity targets decide which IAM member a mint binds, so
 	// they come only from the broker's own credentials (design §3.8: only
@@ -1556,6 +1567,10 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 				changed := false
 				if brokerSelf && b.Version != heartbeatVersion {
 					b.Version = heartbeatVersion
+					changed = true
+				}
+				if brokerSelf && b.HostOS != heartbeatHostOS {
+					b.HostOS = heartbeatHostOS
 					changed = true
 				}
 				if heartbeat.Capabilities != nil && !reflect.DeepEqual(b.Capabilities, heartbeat.Capabilities) {

@@ -1344,6 +1344,7 @@ func entBrokerToStore(b *ent.RuntimeBroker) *store.RuntimeBroker {
 		Name:            b.Name,
 		Slug:            b.Slug,
 		Version:         b.Version,
+		HostOS:          b.HostOs,
 		Status:          b.Status,
 		ConnectionState: b.ConnectionState,
 		Endpoint:        b.Endpoint,
@@ -1494,6 +1495,9 @@ func createRuntimeBroker(ctx context.Context, client *ent.Client, uid uuid.UUID,
 	if b.Version != "" {
 		create.SetVersion(b.Version)
 	}
+	if b.HostOS != "" {
+		create.SetHostOs(b.HostOS)
+	}
 	if b.Status != "" {
 		create.SetStatus(b.Status)
 	}
@@ -1606,6 +1610,7 @@ func (s *ProjectStore) UpdateRuntimeBroker(ctx context.Context, b *store.Runtime
 			SetName(b.Name).
 			SetSlug(b.Slug).
 			SetVersion(b.Version).
+			SetHostOs(b.HostOS).
 			SetStatus(b.Status).
 			SetConnectionState(b.ConnectionState).
 			SetLastHeartbeat(b.LastHeartbeat).
@@ -1687,6 +1692,7 @@ func (s *ProjectStore) RefreshRuntimeBrokerState(ctx context.Context, id string,
 			SetWorkloadIdentityTargets(marshalRawJSON(b.WorkloadIdentityTargets)).
 			SetRuntimes(marshalRawJSON(profiles)).
 			SetVersion(b.Version).
+			SetHostOs(b.HostOS).
 			SetUpdated(time.Now()).
 			AddLockVersion(1).
 			Save(ctx)

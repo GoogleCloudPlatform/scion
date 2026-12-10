@@ -1357,6 +1357,13 @@ type RuntimeBroker struct {
 
 	// Configuration
 	Version string `json:"version"` // Scion broker agent version
+	// HostOS is the broker's self-reported host operating system (runtime.GOOS),
+	// normalised to a bounded lowercase ASCII token (api.NormalizeBrokerHostOS).
+	// It is compatibility metadata only and must never be used as a security,
+	// isolation, or authorization boundary. Empty means unreported or unknown
+	// (including older brokers), on which compatibility gates must fail closed.
+	// Accepted only from broker-authenticated join and heartbeat calls.
+	HostOS string `json:"hostOs,omitempty"`
 
 	// Status
 	Status          string    `json:"status"`          // online, offline, degraded

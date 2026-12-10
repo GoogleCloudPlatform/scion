@@ -22,6 +22,8 @@ const (
 	FieldMode = "mode"
 	// FieldVersion holds the string denoting the version field in the database.
 	FieldVersion = "version"
+	// FieldHostOs holds the string denoting the host_os field in the database.
+	FieldHostOs = "host_os"
 	// FieldLockVersion holds the string denoting the lock_version field in the database.
 	FieldLockVersion = "lock_version"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -115,6 +117,7 @@ var Columns = []string{
 	FieldSlug,
 	FieldMode,
 	FieldVersion,
+	FieldHostOs,
 	FieldLockVersion,
 	FieldStatus,
 	FieldConnectionState,
@@ -227,6 +230,11 @@ func ByMode(opts ...sql.OrderTermOption) OrderOption {
 // ByVersion orders the results by the version field.
 func ByVersion(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldVersion, opts...).ToFunc()
+}
+
+// ByHostOs orders the results by the host_os field.
+func ByHostOs(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldHostOs, opts...).ToFunc()
 }
 
 // ByLockVersion orders the results by the lock_version field.

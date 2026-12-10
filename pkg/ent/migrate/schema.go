@@ -4028,6 +4028,7 @@ var (
 		{Name: "slug", Type: field.TypeString},
 		{Name: "mode", Type: field.TypeString, Default: "connected"},
 		{Name: "version", Type: field.TypeString, Nullable: true},
+		{Name: "host_os", Type: field.TypeString, Nullable: true},
 		{Name: "lock_version", Type: field.TypeInt64, Default: 0},
 		{Name: "status", Type: field.TypeString, Default: "offline"},
 		{Name: "connection_state", Type: field.TypeString, Default: "disconnected"},
@@ -4084,12 +4085,12 @@ var (
 			{
 				Name:    "runtimebroker_status",
 				Unique:  false,
-				Columns: []*schema.Column{RuntimeBrokersColumns[6]},
+				Columns: []*schema.Column{RuntimeBrokersColumns[7]},
 			},
 			{
 				Name:    "runtimebroker_runtime_target_id",
 				Unique:  true,
-				Columns: []*schema.Column{RuntimeBrokersColumns[32]},
+				Columns: []*schema.Column{RuntimeBrokersColumns[33]},
 			},
 		},
 	}

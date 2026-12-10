@@ -178,6 +178,9 @@ type HealthSummaryBroker struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	// HostOS is the broker's self-reported host operating system (runtime.GOOS),
+	// normalised to a bounded lowercase ASCII token. Compatibility metadata only.
+	HostOS string `json:"host_os,omitempty"`
 	// VersionStatus compares Version with hub.version: match, mismatch or
 	// unknown.
 	VersionStatus string `json:"version_status"`

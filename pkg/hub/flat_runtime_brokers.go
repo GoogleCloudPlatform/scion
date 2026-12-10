@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
@@ -529,6 +530,7 @@ func (s *Server) registerEmbeddedFlat(ctx context.Context, id *brokeridentity.Id
 			// The embedded broker runs in the hub binary, so its version is
 			// the hub's build token, written on every registration.
 			b.Version = hubBuildToken()
+			b.HostOS = api.NormalizeBrokerHostOS(runtime.GOOS)
 			if o.Capabilities != nil {
 				caps := *o.Capabilities
 				b.Capabilities = &caps

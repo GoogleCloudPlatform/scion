@@ -299,6 +299,7 @@ type BrokerJoinRequest struct {
 	JoinToken    string                `json:"joinToken"`
 	Hostname     string                `json:"hostname"`
 	Version      string                `json:"version"`
+	HostOS       string                `json:"hostOs,omitempty"`
 	Capabilities []string              `json:"capabilities,omitempty"`
 	Profiles     []store.BrokerProfile `json:"profiles,omitempty"`
 	// WorkspaceStorage is the broker's workspace storage descriptor. An
@@ -999,6 +1000,10 @@ func applyBrokerJoinRequest(broker *store.RuntimeBroker, req BrokerJoinRequest, 
 	// untagged build, which must show as unknown rather than keep a stale
 	// token from an earlier join (ptone/scion#5972).
 	broker.Version = brokerVersionToken(req.Version)
+	// HostOS is normalised to a bounded lowercase ASCII token; empty or
+	// invalid values store "" so older or re-joined brokers do not keep a
+	// stale host OS. Compatibility metadata only.
+	broker.HostOS = api.NormalizeBrokerHostOS(req.HostOS)
 	if broker.Version == "" || broker.Version == "unknown" {
 		slog.Warn("Runtime broker joined without a build version",
 			"broker_id", broker.ID,

@@ -194,6 +194,7 @@ func brokerForDisplay(b store.RuntimeBroker) store.RuntimeBroker {
 
 func brokerForDisplayBase(b store.RuntimeBroker) store.RuntimeBroker {
 	b.Version = brokerVersionToken(b.Version)
+	b.HostOS = api.NormalizeBrokerHostOS(b.HostOS)
 	if b.Status != store.BrokerStatusOnline {
 		if b.Status == store.BrokerStatusOffline {
 			b.ConnectionState = "disconnected"

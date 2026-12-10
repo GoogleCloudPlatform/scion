@@ -90,6 +90,26 @@ func (_u *RuntimeBrokerUpdate) ClearVersion() *RuntimeBrokerUpdate {
 	return _u
 }
 
+// SetHostOs sets the "host_os" field.
+func (_u *RuntimeBrokerUpdate) SetHostOs(v string) *RuntimeBrokerUpdate {
+	_u.mutation.SetHostOs(v)
+	return _u
+}
+
+// SetNillableHostOs sets the "host_os" field if the given value is not nil.
+func (_u *RuntimeBrokerUpdate) SetNillableHostOs(v *string) *RuntimeBrokerUpdate {
+	if v != nil {
+		_u.SetHostOs(*v)
+	}
+	return _u
+}
+
+// ClearHostOs clears the value of the "host_os" field.
+func (_u *RuntimeBrokerUpdate) ClearHostOs() *RuntimeBrokerUpdate {
+	_u.mutation.ClearHostOs()
+	return _u
+}
+
 // SetLockVersion sets the "lock_version" field.
 func (_u *RuntimeBrokerUpdate) SetLockVersion(v int64) *RuntimeBrokerUpdate {
 	_u.mutation.ResetLockVersion()
@@ -934,6 +954,12 @@ func (_u *RuntimeBrokerUpdate) sqlSave(ctx context.Context) (_node int, err erro
 	if _u.mutation.VersionCleared() {
 		_spec.ClearField(runtimebroker.FieldVersion, field.TypeString)
 	}
+	if value, ok := _u.mutation.HostOs(); ok {
+		_spec.SetField(runtimebroker.FieldHostOs, field.TypeString, value)
+	}
+	if _u.mutation.HostOsCleared() {
+		_spec.ClearField(runtimebroker.FieldHostOs, field.TypeString)
+	}
 	if value, ok := _u.mutation.LockVersion(); ok {
 		_spec.SetField(runtimebroker.FieldLockVersion, field.TypeInt64, value)
 	}
@@ -1244,6 +1270,26 @@ func (_u *RuntimeBrokerUpdateOne) SetNillableVersion(v *string) *RuntimeBrokerUp
 // ClearVersion clears the value of the "version" field.
 func (_u *RuntimeBrokerUpdateOne) ClearVersion() *RuntimeBrokerUpdateOne {
 	_u.mutation.ClearVersion()
+	return _u
+}
+
+// SetHostOs sets the "host_os" field.
+func (_u *RuntimeBrokerUpdateOne) SetHostOs(v string) *RuntimeBrokerUpdateOne {
+	_u.mutation.SetHostOs(v)
+	return _u
+}
+
+// SetNillableHostOs sets the "host_os" field if the given value is not nil.
+func (_u *RuntimeBrokerUpdateOne) SetNillableHostOs(v *string) *RuntimeBrokerUpdateOne {
+	if v != nil {
+		_u.SetHostOs(*v)
+	}
+	return _u
+}
+
+// ClearHostOs clears the value of the "host_os" field.
+func (_u *RuntimeBrokerUpdateOne) ClearHostOs() *RuntimeBrokerUpdateOne {
+	_u.mutation.ClearHostOs()
 	return _u
 }
 
@@ -2120,6 +2166,12 @@ func (_u *RuntimeBrokerUpdateOne) sqlSave(ctx context.Context) (_node *RuntimeBr
 	}
 	if _u.mutation.VersionCleared() {
 		_spec.ClearField(runtimebroker.FieldVersion, field.TypeString)
+	}
+	if value, ok := _u.mutation.HostOs(); ok {
+		_spec.SetField(runtimebroker.FieldHostOs, field.TypeString, value)
+	}
+	if _u.mutation.HostOsCleared() {
+		_spec.ClearField(runtimebroker.FieldHostOs, field.TypeString)
 	}
 	if value, ok := _u.mutation.LockVersion(); ok {
 		_spec.SetField(runtimebroker.FieldLockVersion, field.TypeInt64, value)
