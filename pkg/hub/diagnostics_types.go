@@ -31,6 +31,9 @@ type DiagnosticsLogResponse struct {
 	Entries      []DiagnosticLogEntry `json:"entries"`
 	HasMore      bool                 `json:"hasMore"`
 	GCPProjectID string               `json:"gcpProjectId,omitempty"`
+	// LogBackend names the backend the entries come from: "cloud_logging"
+	// or "loki".
+	LogBackend string `json:"logBackend,omitempty"`
 }
 
 // classifySource determines the source category of a log entry based on

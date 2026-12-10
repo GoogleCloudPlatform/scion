@@ -82,6 +82,7 @@ var requestPathSites = []requestPathSite{
 	{"public_ingress.go", "Server.writePublicIngressDenied", "URL.Path", 1, "sanitized and rendered into Option 4D click-through link (query dropped, fixed origin, html/template escaped); denied path logged via logging.RequestPath"},
 	{"public_ingress.go", "buildPublicIngressClickThroughLink", "URL(bare)", 1, "not a request URL: constructs fixed-origin url.URL for Option 4D click-through link; never logged"},
 	{"public_ingress.go", "parseValidPublicHubOrigin", "URL(bare)", 2, "not a request URL: parses server.hub.public_url origin for Option 4D click-through link; never logged"},
+	{"logquery_loki.go", "newLogQueryService", "URL(bare)", 1, "not a request URL: the configured Loki base URL (lokilog.Client.URL, which refuses userinfo, query and fragment at config and redacts), logged once at startup"},
 	{"public_ingress_routes.go", "exactCanonicalPath", "URL.EscapedPath", 1, "comparison: exact canonical path matching for publicIngressRoutes (not logged)"},
 	{"public_ingress_routes.go", "exactCanonicalPath", "URL.Path", 1, "comparison: exact canonical path matching for publicIngressRoutes (not logged)"},
 	{"admin_allow_list.go", "Server.handleAdminAllowListByEmail", "URL.Path", 1, "routing: extracts ids and sub-routes"},
