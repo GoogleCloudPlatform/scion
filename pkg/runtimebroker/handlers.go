@@ -7124,9 +7124,18 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 		return
 	}
 
-	// Try to read agent.log from the filesystem first (preferred source).
+	// Try to read agent.log from the filesystem first (preferred source) when
+	// the matched runtime mounts the agent home on the broker host. Runtimes
+	// that explicitly declare HomeReadableByBroker() == false (e.g. Substrate
+	// or non-NFS Kubernetes) copy the home into the runtime once at launch, so
+	// a stale or template-seeded file on broker disk must not shadow live
+	// runtime logs.
 	found := &m.entry
-	if found.ProjectPath != "" {
+	brokerReadableHome := true
+	if brh, ok := m.runtime.(scionrt.BrokerReadableHomeRuntime); ok {
+		brokerReadableHome = brh.HomeReadableByBroker()
+	}
+	if brokerReadableHome && found.ProjectPath != "" {
 		agentSlug := found.Slug
 		if agentSlug == "" {
 			agentSlug = found.Name
@@ -7170,7 +7179,16 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 		}
 		containerID = id
 	}
-	logs, err := rt.GetLogs(ctx, containerID)
+	var logs string
+	if tail > 0 {
+		if tlr, ok := rt.(scionrt.TailLogsRuntime); ok {
+			logs, err = tlr.GetLogsTail(ctx, containerID, tail)
+		} else {
+			logs, err = rt.GetLogs(ctx, containerID)
+		}
+	} else {
+		logs, err = rt.GetLogs(ctx, containerID)
+	}
 	if err != nil {
 		if errors.Is(err, scionrt.ErrLogsNotSupported) {
 			// The sentinel's own fixed text, never err.Error(): errors.Is also

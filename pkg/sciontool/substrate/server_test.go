@@ -115,6 +115,7 @@ func TestMethodNotAllowed_SetsAllow(t *testing.T) {
 		{http.MethodPost, "/scion/v1/healthz", http.MethodGet},
 		{http.MethodGet, "/scion/v1/bootstrap", http.MethodPost},
 		{http.MethodGet, "/scion/v1/exec", http.MethodPost},
+		{http.MethodPost, "/scion/v1/logs", http.MethodGet},
 	}
 	for _, tc := range cases {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

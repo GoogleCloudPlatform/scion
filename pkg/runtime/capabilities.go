@@ -31,6 +31,16 @@ import (
 // never returns this.
 var ErrLogsNotSupported = errors.New("agent logs are not available on this runtime")
 
+// TailLogsRuntime is an optional capability a Runtime may implement when it
+// can apply a line-count tail limit closer to the log source (for example an
+// in-actor control endpoint accepting ?lines=N) instead of transferring the
+// full log buffer before the broker slices it. tail == 0 requests all
+// available logs up to the runtime's own byte cap; negative values or values
+// exceeding api.MaxAgentLogTail are rejected.
+type TailLogsRuntime interface {
+	GetLogsTail(ctx context.Context, id string, tail int) (string, error)
+}
+
 // ExecCapability is implemented by a runtime whose exec depends on its
 // configuration. ExecAvailable reports, without running anything, whether
 // Exec and ExecWithStdin can reach an agent at all (for Cloud Run: an exec

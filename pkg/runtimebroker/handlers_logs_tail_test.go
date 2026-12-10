@@ -306,3 +306,154 @@ func TestTailLines(t *testing.T) {
 		})
 	}
 }
+
+type tailLogsMockRuntime struct {
+	*runtime.MockRuntime
+	getLogsTailFunc func(ctx context.Context, id string, tail int) (string, error)
+}
+
+func (m *tailLogsMockRuntime) GetLogsTail(ctx context.Context, id string, tail int) (string, error) {
+	return m.getLogsTailFunc(ctx, id, tail)
+}
+
+type nonBrokerReadableTailLogsMockRuntime struct {
+	*tailLogsMockRuntime
+}
+
+func (m *nonBrokerReadableTailLogsMockRuntime) HomeReadableByBroker() bool { return false }
+
+func TestGetLogs_TailLogsRuntimeCapability(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base := t.TempDir()
+	dotScion := filepath.Join(base, "project", config.DotScion)
+	agentHome := config.GetAgentHomePath(dotScion, "tail-cap-agent")
+	if err := os.MkdirAll(agentHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var plainCalls, tailCalls, gotTail int
+	rt := &tailLogsMockRuntime{
+		MockRuntime: &runtime.MockRuntime{
+			NameFunc: func() string { return "substrate" },
+			GetLogsFunc: func(_ context.Context, _ string) (string, error) {
+				plainCalls++
+				return "l1\nl2\nl3\n", nil
+			},
+		},
+		getLogsTailFunc: func(_ context.Context, _ string, tail int) (string, error) {
+			tailCalls++
+			gotTail = tail
+			return "l2\nl3\n", nil
+		},
+	}
+
+	mgr := &mockManager{
+		agents: []api.AgentInfo{
+			{
+				ID:          "scion-proj/tail-cap-agent",
+				ContainerID: "scion-proj/tail-cap-agent",
+				Name:        "tail-cap-agent",
+				Slug:        "tail-cap-agent",
+				ProjectPath: dotScion,
+				Phase:       "running",
+			},
+		},
+	}
+
+	cfg := testServerConfig()
+	cfg.BrokerID = "test-broker-id"
+	cfg.BrokerName = "test-host"
+	cfg.ForceRuntime = "substrate"
+	srv := New(cfg, mgr, rt, config.RuntimeBuildRecord{})
+
+	// With ?tail=2, GetLogsTail is used.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/tail-cap-agent/logs?tail=2", nil)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("tail=2 status = %d, want 200; body = %s", w.Code, w.Body.String())
+	}
+	if w.Body.String() != "l2\nl3\n" {
+		t.Errorf("tail=2 body = %q, want %q", w.Body.String(), "l2\nl3\n")
+	}
+	if tailCalls != 1 || gotTail != 2 || plainCalls != 0 {
+		t.Errorf("tail=2 calls: tailCalls=%d gotTail=%d plainCalls=%d, want 1/2/0", tailCalls, gotTail, plainCalls)
+	}
+
+	// Without tail (or tail=0), GetLogs is used.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/agents/tail-cap-agent/logs", nil)
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("no-tail status = %d, want 200; body = %s", w2.Code, w2.Body.String())
+	}
+	if w2.Body.String() != "l1\nl2\nl3\n" {
+		t.Errorf("no-tail body = %q, want %q", w2.Body.String(), "l1\nl2\nl3\n")
+	}
+	if plainCalls != 1 || tailCalls != 1 {
+		t.Errorf("no-tail calls: plainCalls=%d tailCalls=%d, want 1/1", plainCalls, tailCalls)
+	}
+}
+
+func TestGetLogs_SkipsBrokerLocalAgentLogWhenHomeNotBrokerReadable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base := t.TempDir()
+	dotScion := filepath.Join(base, "project", config.DotScion)
+	agentHome := config.GetAgentHomePath(dotScion, "substrate-agent")
+	if err := os.MkdirAll(agentHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a stale agent.log on broker disk (e.g. from a prior local runtime
+	// or template home) that must NOT shadow the live Substrate actor's logs.
+	if err := os.WriteFile(filepath.Join(agentHome, "agent.log"), []byte("stale-broker-disk-log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var tailCalls int
+	rt := &nonBrokerReadableTailLogsMockRuntime{
+		tailLogsMockRuntime: &tailLogsMockRuntime{
+			MockRuntime: &runtime.MockRuntime{
+				NameFunc: func() string { return "substrate" },
+				GetLogsFunc: func(_ context.Context, _ string) (string, error) {
+					return "live-actor-line-1\nlive-actor-line-2\n", nil
+				},
+			},
+			getLogsTailFunc: func(_ context.Context, _ string, tail int) (string, error) {
+				tailCalls++
+				return "live-actor-line-2\n", nil
+			},
+		},
+	}
+
+	mgr := &mockManager{
+		agents: []api.AgentInfo{
+			{
+				ID:          "scion-proj/substrate-agent",
+				ContainerID: "scion-proj/substrate-agent",
+				Name:        "substrate-agent",
+				Slug:        "substrate-agent",
+				ProjectPath: dotScion,
+				Phase:       "running",
+			},
+		},
+	}
+
+	cfg := testServerConfig()
+	cfg.BrokerID = "test-broker-id"
+	cfg.BrokerName = "test-host"
+	cfg.ForceRuntime = "substrate"
+	srv := New(cfg, mgr, rt, config.RuntimeBuildRecord{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/substrate-agent/logs?tail=1", nil)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", w.Code, w.Body.String())
+	}
+	if got := w.Body.String(); got != "live-actor-line-2\n" {
+		t.Errorf("body = %q, want %q (broker-local agent.log shadowed runtime)", got, "live-actor-line-2\n")
+	}
+	if tailCalls != 1 {
+		t.Errorf("tailCalls = %d, want 1", tailCalls)
+	}
+}

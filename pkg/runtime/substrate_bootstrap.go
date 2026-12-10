@@ -46,6 +46,7 @@ const (
 	substrateHealthzPath   = "/scion/v1/healthz"
 	substrateBootstrapPath = "/scion/v1/bootstrap"
 	substrateExecPath      = "/scion/v1/exec"
+	substrateLogsPath      = "/scion/v1/logs"
 )
 
 // Per-request deadlines for router calls. RouterClient itself carries no
@@ -65,6 +66,9 @@ const (
 	// trip has room for the server's own timeout_s enforcement plus
 	// network/processing overhead, instead of racing it.
 	execTimeoutSlack = 10 * time.Second
+	// logsRequestTimeout bounds a single GET /scion/v1/logs round trip
+	// through atenet-router.
+	logsRequestTimeout = 30 * time.Second
 )
 
 // healthzAwaitingBootstrap and healthzRunning are the two states substrate-serve's
@@ -134,6 +138,20 @@ type execResponse struct {
 	// command that read nothing, which must never look like success.
 	StdinSupported bool `json:"stdin_supported,omitempty"`
 }
+
+// logsResponse is the GET /scion/v1/logs body, matching
+// pkg/sciontool/substrate.LogsResponse.
+type logsResponse struct {
+	Logs      string `json:"logs"`
+	Truncated bool   `json:"truncated"`
+}
+
+// maxLogsResponseBodyBytes caps the HTTP response body doGetLogs will read
+// from GET /scion/v1/logs so a compromised or misbehaving actor cannot OOM
+// the broker. Derived from substrateserve.MaxLogsBytes allowing for worst-case
+// JSON unicode escaping (6 bytes per byte, e.g. "\u0000") plus JSON envelope
+// overhead.
+const maxLogsResponseBodyBytes = substrateserve.MaxLogsBytes*6 + 4096
 
 // defaultFileMode is applied to every auth and file-type-secret bootstrap
 // file. Neither api.FileMapping nor api.ResolvedSecret carries a mode, so a
@@ -648,10 +666,10 @@ func buildBootstrapFiles(cfg RunConfig) ([]bootstrapFile, error) {
 	return files, nil
 }
 
-// generateControlToken returns a random 32-byte hex string, used both as
-// the bearer for POST /scion/v1/exec (substrate-runtime.md §5.1) and, in the
-// fallback nonce (see (*SubstrateRuntime).bootstrapNonce), as the
-// bootstrap bearer itself.
+// generateControlToken returns a random 32-byte hex string, used as the
+// bearer for POST /scion/v1/exec and GET /scion/v1/logs
+// (substrate-runtime.md §5.1) and, in the fallback nonce (see
+// (*SubstrateRuntime).bootstrapNonce), as the bootstrap bearer itself.
 func generateControlToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -1035,6 +1053,61 @@ func doExec(ctx context.Context, router *substrate.RouterClient, atespace, actor
 			Code:    out.ExitCode,
 			Output:  truncateForError(redact(out.Stderr)),
 		}
+	}
+	return out, nil
+}
+
+// doGetLogs fetches the bounded agent.log tail from the actor's control server
+// (GET /scion/v1/logs) through the router, authorized with the actor's
+// control_token (substrate-runtime.md §5.1). When tail > 0, ?lines=<tail> is
+// passed so the control server slices the log before transfer.
+//
+// An HTTP 501 or Go's default 404 ("404 page not found") from a running actor
+// wraps ErrLogsNotSupported so older actor images without /scion/v1/logs
+// degrade cleanly to HTTP 501 runtime_logs_unsupported instead of a 500.
+//
+// redact is applied to any non-2xx response body before truncation and error
+// embedding, matching doExec and postBootstrap. nil means no redaction.
+func doGetLogs(ctx context.Context, router *substrate.RouterClient, atespace, actorName, controlToken string, tail int, redact func(string) string) (logsResponse, error) {
+	var out logsResponse
+	if redact == nil {
+		redact = func(s string) string { return s }
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, logsRequestTimeout)
+	defer cancel()
+
+	path := substrateLogsPath
+	if tail > 0 {
+		path = substrateLogsPath + "?lines=" + strconv.Itoa(tail)
+	}
+
+	resp, err := router.Do(ctx, atespace, actorName, substrateServePort, http.MethodGet, path, nil, http.Header{
+		"Authorization": []string{"Bearer " + controlToken},
+	})
+	if err != nil {
+		return out, fmt.Errorf("substrate: GET logs from %s/%s: %w", atespace, actorName, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyReadBytes))
+		if resp.StatusCode == http.StatusNotImplemented ||
+			(resp.StatusCode == http.StatusNotFound && strings.TrimSpace(string(raw)) == "404 page not found") {
+			return out, fmt.Errorf("substrate: control server does not expose %s: %w", substrateLogsPath, ErrLogsNotSupported)
+		}
+		return out, fmt.Errorf("substrate: get logs on %s/%s failed: status %d: %s", atespace, actorName, resp.StatusCode, truncateForError(redact(string(raw))))
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxLogsResponseBodyBytes+1))
+	if err != nil {
+		return out, fmt.Errorf("substrate: read logs response from %s/%s: %w", atespace, actorName, err)
+	}
+	if int64(len(raw)) > maxLogsResponseBodyBytes {
+		return out, fmt.Errorf("substrate: logs response from %s/%s exceeds %d-byte limit", atespace, actorName, maxLogsResponseBodyBytes)
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, fmt.Errorf("substrate: decode logs response from %s/%s: %w", atespace, actorName, err)
 	}
 	return out, nil
 }

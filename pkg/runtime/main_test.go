@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	scionlog "github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
 
 // namespaceEnvKeys are the environment variables defaultKubernetesNamespace
@@ -38,6 +40,17 @@ func runHermetic(m *testing.M) int {
 		return 1
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
+	// Sandbox pkg/sciontool/log inside the per-binary temp dir so tests that
+	// exercise the real substrate control server never write to $HOME/agent.log
+	// or fall back to /tmp/agent.log. SetLogPath alone does not alter
+	// slog.Default() or stdlib log.Default(). Registered after os.RemoveAll so
+	// LIFO teardown closes the cached fd before dir is removed (Windows).
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		realDir = dir
+	}
+	scionlog.SetLogPath(filepath.Join(realDir, "sciontool.log"))
+	defer scionlog.SetLogPath("")
 	// A path that does not exist: the file step of the chain is skipped and
 	// resolution falls through to "default".
 	serviceAccountNamespacePath = filepath.Join(dir, "namespace-absent")

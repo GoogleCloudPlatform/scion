@@ -84,7 +84,7 @@ type BootstrapRequest struct {
 	// form from the same helper.
 	StartCmd string `json:"start_cmd"`
 	// ControlToken is the bearer token required on all later
-	// /scion/v1/exec calls.
+	// /scion/v1/exec and /scion/v1/logs calls.
 	ControlToken string `json:"control_token"`
 }
 
@@ -116,4 +116,10 @@ type ExecResponse struct {
 	// ignored Stdin — the caller must treat that as a hard error rather than
 	// proceed as if the input had been delivered.
 	StdinSupported bool `json:"stdin_supported,omitempty"`
+}
+
+// LogsResponse is the body returned by GET /scion/v1/logs.
+type LogsResponse struct {
+	Logs      string `json:"logs"`
+	Truncated bool   `json:"truncated"`
 }

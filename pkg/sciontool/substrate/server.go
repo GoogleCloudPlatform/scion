@@ -139,13 +139,20 @@ type PrivilegeDropChecker func() error
 type RootfsFixup func()
 
 // Server implements the `sciontool substrate-serve` control server
-// (substrate-runtime.md §5.1): healthz, one-shot bootstrap, and authenticated
-// exec. /pty, /rehydrate and /tunnel/open are not currently supported.
+// (substrate-runtime.md §5.1): healthz, one-shot bootstrap, authenticated
+// exec, and authenticated logs. /pty, /rehydrate and /tunnel/open are not
+// currently supported.
 type Server struct {
 	nonceVerifier      NonceVerifier
 	runInit            InitRunner
 	privilegeDropCheck PrivilegeDropChecker
 	rootfsFixup        RootfsFixup
+
+	// logPath overrides the default <agentHomeDir>/agent.log target read by
+	// GET /scion/v1/logs. Empty in production (reads /home/scion/agent.log).
+	logPath string
+	// maxLogsBytes overrides MaxLogsBytes for tests. Zero uses MaxLogsBytes.
+	maxLogsBytes int64
 
 	// chownUID/chownGID own bootstrap-written files and directories,
 	// matching the "scion" user's ownership. -1 means "don't chown"
@@ -201,6 +208,13 @@ func WithChownOwner(uid, gid int) Option {
 	return func(s *Server) { s.chownUID, s.chownGID = uid, gid }
 }
 
+// WithLogPath overrides the file path read by GET /scion/v1/logs. Defaults to
+// <agentHomeDir>/agent.log (/home/scion/agent.log in production). Primarily
+// for tests.
+func WithLogPath(path string) Option {
+	return func(s *Server) { s.logPath = path }
+}
+
 // NewServer creates a Server ready to be mounted with Handler(). It defaults
 // to DenyAllNonceVerifier so an unconfigured server fails closed on
 // POST /scion/v1/bootstrap until a concrete verifier (such as
@@ -238,6 +252,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/scion/v1/healthz", s.handleHealthz)
 	mux.HandleFunc("/scion/v1/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("/scion/v1/exec", s.handleExec)
+	mux.HandleFunc("/scion/v1/logs", s.handleLogs)
 	return mux
 }
 
@@ -675,6 +690,17 @@ func writeFileAtomicMode(dir, path string, content []byte, mode os.FileMode, uid
 	return os.Rename(tmpPath, path)
 }
 
+func (s *Server) authorizeControlToken(r *http.Request) bool {
+	token, ok := bearerToken(r)
+	s.mu.Lock()
+	expected := s.controlToken
+	bootstrapped := s.bootstrapped
+	s.mu.Unlock()
+
+	return bootstrapped && expected != "" && ok &&
+		subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
+}
+
 func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -682,14 +708,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, ok := bearerToken(r)
-	s.mu.Lock()
-	expected := s.controlToken
-	bootstrapped := s.bootstrapped
-	s.mu.Unlock()
-
-	if !bootstrapped || expected == "" || !ok ||
-		subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
+	if !s.authorizeControlToken(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

@@ -241,7 +241,7 @@ same image/resources/sandbox share one template.
 | `Stop(ref)` | Same as `Delete`: an explicit stop deletes the actor rather than faking a stopped container. Checkpointing without discarding state goes through `Suspender.Suspend` (`POST /api/v1/agents/{id}/suspend` on the broker when `hub.native_suspend` is enabled). |
 | `SuspendSupported()` / `Suspend(ref)` / `Resume(ref)` | Implements `runtime.Suspender`: `SuspendSupported()` returns `true`. `Suspend` calls `SuspendActor` with `DURABILITY_MODE_SYNCHRONOUS` (checkpointing `SNAPSHOT_FIDELITY_MEMORY` + durable `/workspace`), polls `GetActor` through `ACTOR_STATE_SUSPENDING` until `ACTOR_STATE_SUSPENDED`, and drops pooled router `CONNECT` tunnels via `DropActor` while keeping the actor, its egress policy, and its in-memory control token/record (already-`SUSPENDED` is idempotent; `NotFound` wraps `ErrSuspendTargetGone` so the broker answers with the stop envelope). `Resume` checks `GetActor`, enforces `ref.RunID` (`ErrRunMismatch`), wraps `NotFound` or non-resumable state in `ErrNotSuspended`, waits for any in-flight `SUSPENDING` to settle, calls `ResumeActor`, polls until `ACTOR_STATE_RUNNING`, drops pooled router tunnels, and polls `/scion/v1/healthz` (`awaiting-bootstrap` returns `errSubstrateMemoryNotRestored` so callers re-start through `Run` with `cfg.Resume`). |
 | `List(labelFilter)` | `ListActors` across all atespaces (paginated via `ListOptions{PageSize: 1000, PageToken}`), keeping only actors in a `scion-`-prefixed atespace (`substrateAtespacePrefix`) — `List` has no project context to scope the call. `ACTOR_STATE_SUSPENDED` maps to `Phase: "suspended"` (`state.PhaseSuspended`), so `pkg/agent`'s `Start` pre-clean keeps natively suspended entries on `Resume`. Substrate actors carry no labels of their own, so `AgentInfo` for a **record-having** actor (one this runtime instance has an in-memory record for, from its own `Run`, keyed by actor UID) reports the real agent slug as `Name`/`"scion.name"`. A **record-less** actor (no in-memory record — e.g. right after a broker restart) is reported under its raw Substrate actor name (`scion-<uuid>`, or legacy `<project>--<agent>`) instead, deliberately: it is never resolvable by a caller-supplied slug or project filter at all, so it can appear in an unfiltered listing without ever being actioned by the wrong caller (§9, §10). When a `"scion.name"` filter has no project-scoping key alongside it and more than one record-having actor shares that slug, `List` excludes all of them rather than guessing (§9). |
-| `GetLogs(id)` | Returns `ErrLogsNotSupported` and makes no ateapi or Kubernetes call. Worker pods are shared across atespaces and users; reading one at the pod level would return other tenants' actor output — and any worker-level lines naming other atespaces — alongside the caller's own, so this is not currently supported. See `deploy/substrate/README.md`, "Known limitations" → "Logs", for the operator-facing `kubectl` alternative. |
+| `GetLogs(id)` / `GetLogsTail(id, tail)` | `GET /scion/v1/logs` (with `?lines=<tail>` when `tail > 0`, implementing optional `runtime.TailLogsRuntime`) via the router, authorized with the `control_token` minted at bootstrap (§5.3), header `ate-target-actor: <atespace>/<actor>` (§1). Checks `GetActor` first and requires `ACTOR_STATE_RUNNING` so reading logs never triggers an unintended router auto-resume on a suspended actor. Never reads shared worker pod logs or invokes the Kubernetes API. If an older actor image returns Go's default `404 page not found` (or `501`), wraps `ErrLogsNotSupported` so the broker degrades cleanly to HTTP 501 `runtime_logs_unsupported`. |
 | `Exec(id, argv)` | `POST /scion/v1/exec` via the router, authorized with the `control_token` minted at bootstrap (§5.3), header `ate-target-actor: <atespace>/<actor>` (§1). Returns stdout; a non-zero exit becomes an error that includes stderr. |
 | `Attach`, `Sync`, `GetWorkspacePath` | Return errors stating they are not currently supported / naming the hub workspace API. Substrate has no exec/attach/TTY primitive, declared via the optional `runtime.AttachCapableRuntime` capability (`SupportsAttach() bool`, returning `false`; see `pkg/runtime/capabilities.go`). Every caller that would otherwise reach this checks that capability before dialing, but each only ever holds what it has on hand: the broker's own direct-connect PTY handler (`handleAgentAttach`, `pty_handlers.go`) and its control-channel counterpart (`handlePTYStream`, `controlchannel.go`) each already resolved a live runtime instance for the agent (`AgentLookupResult.Runtime`) and ask it directly via `scionrt.HasAttachSupport`, rejecting before any WebSocket upgrade or tmux exec. The CLI never holds a live instance and does not read broker metadata either: before dialing it asks the Hub's attach preflight (a plain `GET` of the agent's `/pty`), and the Hub decides from the stored broker record (`Profiles[].Attach`, falling back to `Capabilities.Attach`) whether to take the broker path, the agent path, or refuse with a 503 reason. `scion attach`, `scion start -a` and `scion resume -a` all go through that preflight; managed agents are still refused by the CLI up front. The web UI terminal uses the same Hub preflight. |
 | `ImageExists` / `PullImage` / `ImageID` / `RemoveImage` | `true` / no-op / return the digest / no-op — Substrate pulls the image itself from the template. |
@@ -353,6 +353,18 @@ into the same `sciontool` binary as every other subcommand.
   `{"stdout":"...","stderr":"...","exit_code":N}`. Output is capped at 4 MiB
   per stream (truncated, with a flag on the response). Runs as the scion
   user via a direct `syscall.Credential` drop (`runExec`), never `su`.
+- `GET /scion/v1/logs` — auth: `Bearer <control_token>` from bootstrap (same
+  gate as `/exec`, so it remains readable even after `init-failed`). Optional
+  query parameter `?lines=N` (`0 <= N <= 10000`, matching
+  `api.MaxAgentLogTail`). Reads a bounded tail (up to `MaxLogsBytes` = 4 MiB,
+  seeking directly near EOF in O(1) for larger files and trimming any split
+  leading line) of the fixed `/home/scion/agent.log` file — never from any
+  caller-supplied path or environment variable. Opens every path component
+  with `O_NOFOLLOW` via `pkg/sciontool/dirfd` (`O_NONBLOCK|O_CLOEXEC` on the
+  leaf) and enforces `fstat` regular single-link file (`S_IFREG && Nlink == 1`),
+  refusing symlinks, hardlinks, FIFOs, devices, and directories with HTTP
+  `422` and a fixed path-free message. A missing `agent.log` returns `200 OK`
+  with `{"logs":"","truncated":false}`.
 
 Not currently supported: `/pty`, `/rehydrate`, `/tunnel/open`.
 
@@ -685,7 +697,7 @@ hop:
 - **Transport encryption:** the broker→router hop uses TLS 1.3 mTLS
   (`NewRouterTLSSource`, `PodCertificate` + `servicedns` CA, reloaded per
   handshake), protecting bootstrap payloads (including composed home, auth,
-  and secret files) and `/exec` traffic in transit.
+  and secret files), `/exec`, and `/logs` traffic in transit.
 
 ## 7. Egress model
 
@@ -1233,7 +1245,7 @@ every runtime — not a substrate-specific mechanism:
   this process's own delete requests could not distinguish this case from a
   genuinely pre-restart actor either, since the reason the deletion never
   finished is below scion.
-- Exec and Message against a record-less actor fail with an explicit
+- Exec, Logs, and Message against a record-less actor fail with an explicit
   "no control token cached" error — permanent for that specific actor, since
   bootstrap is one-shot (§5) and there is no way to re-mint or recover a
   token an earlier process already used.
