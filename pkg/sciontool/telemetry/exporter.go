@@ -99,6 +99,13 @@ type CloudExporter struct {
 	grpcConn      *grpc.ClientConn
 	protocol      string
 	endpoint      string
+
+	// logDest, when set, takes the logs in place of the destination above
+	// (SCION_OTEL_LOG_ENDPOINT).
+	logDest *logDestination
+	// logsOnly is set when logDest is the only destination: spans and
+	// metrics then have nowhere to go.
+	logsOnly bool
 }
 
 // NewCloudExporter creates a new cloud exporter.
@@ -122,20 +129,35 @@ func NewCloudExporter(ctx context.Context, config *Config) (*CloudExporter, erro
 		protocol: config.Protocol,
 		endpoint: config.Endpoint,
 	}
+	if config.LogEndpoint != "" {
+		dest, err := newLogDestination(config)
+		if err != nil {
+			return nil, err
+		}
+		exporter.logDest = dest
+	}
 
 	// Use GCP-native exporters when provider=gcp
 	if config.IsGCP() {
 		gcpExp, err := NewGCPExporter(config)
 		if err != nil {
+			_ = exporter.logDest.shutdown()
 			return nil, fmt.Errorf("creating GCP exporter: %w", err)
 		}
 		exporter.gcpExporter = gcpExp
+		return exporter, nil
+	}
+	if config.Endpoint == "" {
+		// Only the log destination is configured: traces and metrics have
+		// nowhere to go (routesSpans, routesMetrics).
+		exporter.logsOnly = true
 		return exporter, nil
 	}
 
 	// Generic OTLP HTTP has no raw proto forwarding path for all three
 	// signals. Reject it before accepting any receiver data.
 	if strings.HasPrefix(config.Endpoint, "http://") || strings.HasPrefix(config.Endpoint, "https://") {
+		_ = exporter.logDest.shutdown()
 		return nil, fmt.Errorf("generic OTLP gRPC endpoint must be a gRPC target without an HTTP URL scheme")
 	}
 	var err error
@@ -149,10 +171,23 @@ func NewCloudExporter(ctx context.Context, config *Config) (*CloudExporter, erro
 	}
 
 	if err != nil {
+		_ = exporter.logDest.shutdown()
 		return nil, err
 	}
 
 	return exporter, nil
+}
+
+// routesSpans reports whether the exporter sends spans anywhere: every
+// exporter does, except a log-only one.
+func (e *CloudExporter) routesSpans() bool {
+	return e != nil && !e.logsOnly
+}
+
+// routesMetrics reports whether the exporter sends metrics anywhere: every
+// exporter does, except a log-only one.
+func (e *CloudExporter) routesMetrics() bool {
+	return e != nil && !e.logsOnly
 }
 
 // initGRPC initializes the generic OTLP gRPC exporter.
@@ -310,6 +345,11 @@ func (e *CloudExporter) ExportProtoLogs(ctx context.Context, resourceLogs []*log
 		return errors.New("cloud exporter unavailable")
 	}
 
+	// Log-only destination, in place of either path below.
+	if e.logDest != nil {
+		return e.logDest.export(ctx, resourceLogs)
+	}
+
 	// GCP-native path
 	if e.gcpExporter != nil {
 		return e.gcpExporter.ExportProtoLogs(ctx, resourceLogs)
@@ -365,6 +405,13 @@ func (e *CloudExporter) Shutdown(ctx context.Context) error {
 		e.grpcConn = nil
 	}
 
+	if e.logDest != nil {
+		if err := e.logDest.shutdown(); err != nil {
+			errs = append(errs, err)
+		}
+		e.logDest = nil
+	}
+
 	if len(errs) > 0 {
 		return errs[0]
 	}
@@ -372,7 +419,7 @@ func (e *CloudExporter) Shutdown(ctx context.Context) error {
 }
 
 func (e *CloudExporter) shutdownComplete() bool {
-	return e == nil || (e.gcpExporter == nil || e.gcpExporter.shutdownComplete()) && e.traceExporter == nil && e.grpcConn == nil
+	return e == nil || (e.gcpExporter == nil || e.gcpExporter.shutdownComplete()) && e.traceExporter == nil && e.grpcConn == nil && e.logDest == nil
 }
 
 // SpanExporter returns the underlying trace.SpanExporter.
