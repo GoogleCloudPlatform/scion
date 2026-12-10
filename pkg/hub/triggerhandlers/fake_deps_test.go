@@ -1384,9 +1384,9 @@ type triggersTestFixture struct {
 	agentNoneJWT *fakeAgentIdentity
 }
 
-func setupTriggersTestFixture(t *testing.T) *triggersTestFixture {
+func setupTriggersTestFixture(t *testing.T, opts ...hubtest.Option) *triggersTestFixture {
 	t.Helper()
-	deps := newTestDeps(t)
+	deps := newTestDeps(t, opts...)
 	deps.experiments[experiments.Triggers] = true
 	svc := New(deps)
 	st := deps.Store()
