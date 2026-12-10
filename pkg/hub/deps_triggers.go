@@ -57,6 +57,12 @@ var (
 	_ TriggerEventPublisher = (*ChannelEventPublisher)(nil)
 	_ TriggerEventPublisher = (*PostgresEventPublisher)(nil)
 	_ TriggerEventPublisher = noopEventPublisher{}
+
+	// Re-export sentinel errors from pkg/hub/triggerhandlers so staying hub
+	// callers (e.g. handlers_webhook_endpoints.go) do not import
+	// pkg/hub/triggerhandlers directly.
+	errTriggerProjectLimitExceeded = triggerhandlers.ErrTriggerProjectLimitExceeded
+	errTriggerSourceLimitExceeded  = triggerhandlers.ErrTriggerSourceLimitExceeded
 )
 
 func (d triggerDeps) Store() store.Store {

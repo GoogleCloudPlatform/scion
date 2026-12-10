@@ -139,12 +139,42 @@ type Service struct {
 	delete(schedAST, "scheduler/_stub_base.go")
 	imp[schedulerPkgPath] = schedPkg
 
+	// Base triggerhandlers scaffolding shared by self-tests so planted snippets in
+	// pkg/hub/triggerhandlers stay concise and resolve triggerhandlers.Deps.ReattributeInitiator
+	// and (Service).ReattributeTriggerRevision.
+	mergedTrig := map[string]string{
+		"triggerhandlers/_stub_base.go": `package triggerhandlers
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+type Deps interface {
+	ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution
+}
+type Service struct {
+	d Deps
+}
+func (svc Service) ReattributeTriggerRevision(tr *store.Trigger, ceiling store.EffectCeiling) (store.InitiatorAttribution, bool) {
+	return store.InitiatorAttribution{}, true
+}
+`,
+	}
+	if extraTrig, ok := subpkgFiles["triggerhandlers"]; ok {
+		for k, v := range extraTrig {
+			mergedTrig[k] = v
+		}
+	}
+	trigPkg, trigInfo, trigAST := checkMemPkg(triggerHandlersPkgPath, "triggerhandlers", imp, mergedTrig)
+	delete(trigAST, "triggerhandlers/_stub_base.go")
+	imp[triggerHandlersPkgPath] = trigPkg
+
 	// Base hub scaffolding shared by self-tests so planted snippets stay concise.
 	mergedHub := map[string]string{
 		"_stub_base.go": `package hub
 import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 type Server struct{}
@@ -157,17 +187,10 @@ func newInitiatorAttribution(ctx context.Context) store.InitiatorAttribution {
 func (s *Server) triggerSvc() triggerService {
 	return triggerService{}
 }
-type triggerServiceDeps interface {
-	ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution
-}
-type triggerService struct {
-	d triggerServiceDeps
-}
+type triggerServiceDeps = triggerhandlers.Deps
+type triggerService = triggerhandlers.Service
 type triggerDeps struct {
 	s *Server
-}
-func (svc triggerService) reattributeTriggerRevision(tr *store.Trigger, ceiling store.EffectCeiling) (store.InitiatorAttribution, bool) {
-	return store.InitiatorAttribution{}, true
 }
 type schedulerServiceDeps = scheduler.Deps
 type schedulerService = scheduler.Service
@@ -196,15 +219,22 @@ type schedulerDeps struct {
 			info:  schedInfo,
 			files: schedAST,
 		},
+		{
+			fset:  fset,
+			pkg:   trigPkg,
+			info:  trigInfo,
+			files: trigAST,
+		},
 	}
 	pkgsByPath := map[string]*types.Package{
-		hubPkgPath:       hubPkg,
-		schedulerPkgPath: schedPkg,
+		hubPkgPath:             hubPkg,
+		schedulerPkgPath:       schedPkg,
+		triggerHandlersPkgPath: trigPkg,
 	}
 
 	subPkgNames := make([]string, 0, len(subpkgFiles))
 	for name := range subpkgFiles {
-		if name == "scheduler" {
+		if name == "scheduler" || name == "triggerhandlers" {
 			continue
 		}
 		subPkgNames = append(subPkgNames, name)
@@ -537,56 +567,60 @@ func (svc Service) UpdateSchedule() {
 
 	t.Run("R1_review1_O2_stale_all_tables_and_sink_without_helper", func(t *testing.T) {
 		// Adopted from review-1 probe (kills mutants m5, m6, m7):
-		// allow-listed updateTriggerCore without calling reattributeTriggerRevision
+		// allow-listed UpdateTriggerCore without calling ReattributeTriggerRevision
 		// must still be flagged, and stale entries in triggerCeilingLiteralAllowed
 		// and triggerUpdateWithAttrAllowed must be reported.
-		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
-			"handlers_triggers.go": `package hub
+		checked, targets := typeCheckSelfTestPackages(t, nil, map[string]map[string]string{
+			"triggerhandlers": {
+				"triggerhandlers/handlers_triggers.go": `package triggerhandlers
 import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (svc triggerService) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, a store.InitiatorAttribution) {
+func (svc Service) UpdateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, a store.InitiatorAttribution) {
 	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &a)
 }`,
-		}, nil)
+			},
+		})
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), true)
 		joined := strings.Join(violations, "\n")
 		for _, want := range []string{
-			"UpdateTrigger with non-nil attribution in handlers_triggers.go:(triggerService).updateTriggerCore",
-			"stale triggerCeilingLiteralAllowed allow-list entry handlers_triggers.go:(triggerService).createTriggerCore",
-			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(triggerService).updateTriggerCore",
-			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(triggerService).resumeTriggerCore",
+			"UpdateTrigger with non-nil attribution in triggerhandlers/handlers_triggers.go:(Service).UpdateTriggerCore",
+			"stale triggerCeilingLiteralAllowed allow-list entry triggerhandlers/handlers_triggers.go:(Service).CreateTriggerCore",
+			"stale triggerUpdateWithAttrAllowed allow-list entry triggerhandlers/handlers_triggers.go:(Service).UpdateTriggerCore",
+			"stale triggerUpdateWithAttrAllowed allow-list entry triggerhandlers/handlers_triggers.go:(Service).ResumeTriggerCore",
 		} {
 			assert.Contains(t, joined, want)
 		}
 	})
 
 	t.Run("positive_controls_create_literals_and_nil_UpdateTrigger_allowed", func(t *testing.T) {
-		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
-			"handlers_triggers.go": `package hub
+		checked, targets := typeCheckSelfTestPackages(t, nil, map[string]map[string]string{
+			"triggerhandlers": {
+				"triggerhandlers/handlers_triggers.go": `package triggerhandlers
 import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (svc triggerService) createTriggerCore(id string, ceiling store.EffectCeiling) {
+func (svc Service) CreateTriggerCore(id string, ceiling store.EffectCeiling) {
 	_ = &store.Trigger{ID: id, AuthorityCeiling: ceiling}
 }
-func (svc triggerService) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, ceiling store.EffectCeiling) {
-	attr, _ := svc.reattributeTriggerRevision(tr, ceiling)
+func (svc Service) UpdateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, ceiling store.EffectCeiling) {
+	attr, _ := svc.ReattributeTriggerRevision(tr, ceiling)
 	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &attr)
 }`,
-			"trigger_creator_pause.go": `package hub
+				"triggerhandlers/trigger_creator_pause.go": `package triggerhandlers
 import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, fields store.TriggerFieldMask, prev int) {
+func (svc Service) PauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, fields store.TriggerFieldMask, prev int) {
 	_ = ts.UpdateTrigger(ctx, &tr, fields, prev, true, nil)
 }`,
-		}, nil)
+			},
+		})
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
-		assert.Empty(t, violations, "legitimate create literal, guarded updateTriggerCore, and nil-attr UpdateTrigger must pass")
+		assert.Empty(t, violations, "legitimate create literal, guarded UpdateTriggerCore, and nil-attr UpdateTrigger must pass")
 	})
 
 	t.Run("P2c_iface_method_call_outside_allowlist_flagged", func(t *testing.T) {
@@ -673,34 +707,36 @@ func (svc Service) ResumeSchedule(ctx context.Context, schedule *store.Schedule)
 		assert.Contains(t, stderr.String(), "ReattributeDeps.DoesNotExist")
 	})
 
-	t.Run("triggerServiceDeps_ReattributeInitiator_enforced_outside_allowlist", func(t *testing.T) {
-		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
-			"trigger_rules.go": `package hub
+	t.Run("triggerhandlers_Deps_ReattributeInitiator_enforced_outside_allowlist", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, nil, map[string]map[string]string{
+			"triggerhandlers": {
+				"triggerhandlers/trigger_rules.go": `package triggerhandlers
 import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (svc triggerService) rogueTriggerHelper(ctx context.Context, tr *store.Trigger) {
+func (svc Service) rogueTriggerHelper(ctx context.Context, tr *store.Trigger) {
 	_ = svc.d.ReattributeInitiator(ctx, tr.InitiatorAttribution)
 }
-func (svc triggerService) aliasTriggerIface(ctx context.Context, tr *store.Trigger) {
+func (svc Service) aliasTriggerIface(ctx context.Context, tr *store.Trigger) {
 	f := svc.d.ReattributeInitiator
 	_ = f(ctx, tr.InitiatorAttribution)
 }
-func (svc triggerService) methodExprTriggerIface(ctx context.Context, tr *store.Trigger) {
-	me := triggerServiceDeps.ReattributeInitiator
+func (svc Service) methodExprTriggerIface(ctx context.Context, tr *store.Trigger) {
+	me := Deps.ReattributeInitiator
 	_ = me(svc.d, ctx, tr.InitiatorAttribution)
 }`,
-		}, nil)
+			},
+		})
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
-		require.Len(t, violations, 3, "must flag direct call, method value alias, and method expr of triggerServiceDeps.ReattributeInitiator: %v", violations)
+		require.Len(t, violations, 3, "must flag direct call, method value alias, and method expr of Deps.ReattributeInitiator in pkg/hub/triggerhandlers: %v", violations)
 		joined := strings.Join(violations, "\n")
-		assert.Contains(t, joined, "triggerServiceDeps.ReattributeInitiator in trigger_rules.go:(triggerService).rogueTriggerHelper")
-		assert.Contains(t, joined, "triggerServiceDeps.ReattributeInitiator in trigger_rules.go:(triggerService).aliasTriggerIface")
-		assert.Contains(t, joined, "triggerServiceDeps.ReattributeInitiator in trigger_rules.go:(triggerService).methodExprTriggerIface")
+		assert.Contains(t, joined, "Deps.ReattributeInitiator in triggerhandlers/trigger_rules.go:(Service).rogueTriggerHelper")
+		assert.Contains(t, joined, "Deps.ReattributeInitiator in triggerhandlers/trigger_rules.go:(Service).aliasTriggerIface")
+		assert.Contains(t, joined, "Deps.ReattributeInitiator in triggerhandlers/trigger_rules.go:(Service).methodExprTriggerIface")
 	})
 
-	t.Run("triggerService_and_triggerDeps_allowlisted_pass", func(t *testing.T) {
+	t.Run("triggerhandlers_Service_and_triggerDeps_allowlisted_pass", func(t *testing.T) {
 		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
 			"deps_triggers.go": `package hub
 import (
@@ -710,19 +746,22 @@ import (
 func (d triggerDeps) ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution {
 	return reattributeInitiator(ctx, prev)
 }`,
-			"trigger_rules.go": `package hub
+		}, map[string]map[string]string{
+			"triggerhandlers": {
+				"triggerhandlers/trigger_rules.go": `package triggerhandlers
 import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (svc triggerService) allowedReattribBody(ctx context.Context, tr *store.Trigger, ceiling store.EffectCeiling) {
+func (svc Service) allowedReattribBody(ctx context.Context, tr *store.Trigger, ceiling store.EffectCeiling) {
 	_ = svc.d.ReattributeInitiator(ctx, tr.InitiatorAttribution)
 }`,
-		}, nil)
+			},
+		})
 		allow := defaultTriggerReattributionAllowLists()
-		allow.reattribAllowed["trigger_rules.go"] = map[string]bool{"(triggerService).allowedReattribBody": true}
+		allow.reattribAllowed["triggerhandlers/trigger_rules.go"] = map[string]bool{"(Service).allowedReattribBody": true}
 		violations := checkTriggerReattributionPackages(checked, targets, allow, false)
-		assert.Empty(t, violations, "allow-listed triggerService helper and triggerDeps adapter must pass")
+		assert.Empty(t, violations, "allow-listed triggerhandlers.Service helper and triggerDeps adapter must pass")
 	})
 }
 

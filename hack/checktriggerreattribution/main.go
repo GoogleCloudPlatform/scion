@@ -82,9 +82,10 @@ import (
 )
 
 const (
-	hubPkgPath       = "github.com/GoogleCloudPlatform/scion/pkg/hub"
-	schedulerPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
-	storePkgPath     = "github.com/GoogleCloudPlatform/scion/pkg/store"
+	hubPkgPath             = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+	schedulerPkgPath       = "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+	triggerHandlersPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+	storePkgPath           = "github.com/GoogleCloudPlatform/scion/pkg/store"
 
 	// hubStoreFakesPkgPath is excluded from the trigger re-attribution scan by
 	// exact import path only: it is a testsupport-only store wrapper package
@@ -133,24 +134,24 @@ type triggerReattributionAllowLists struct {
 	triggerCeilingLiteralAllowed map[string]map[string]bool
 	// triggerUpdateWithAttrAllowed lists (relPath -> declKey) permitted to
 	// call UpdateTrigger(..., nonNilAttr), provided the function also calls
-	// (triggerService).reattributeTriggerRevision.
+	// triggerhandlers.(Service).ReattributeTriggerRevision.
 	triggerUpdateWithAttrAllowed map[string]map[string]bool
 }
 
 func defaultTriggerReattributionAllowLists() triggerReattributionAllowLists {
 	return triggerReattributionAllowLists{
 		reattribAllowed: map[string]map[string]bool{
-			"trigger_rules.go":                {"(triggerService).reattributeTriggerRevision": true},
-			"deps_triggers.go":                {"(triggerDeps).ReattributeInitiator": true},
-			"scheduler/handlers_schedules.go": {"(Service).UpdateSchedule": true, "(Service).ResumeSchedule": true},
-			"deps_scheduler.go":               {"(schedulerDeps).ReattributeInitiator": true},
+			"triggerhandlers/trigger_rules.go": {"(Service).ReattributeTriggerRevision": true},
+			"deps_triggers.go":                 {"(triggerDeps).ReattributeInitiator": true},
+			"scheduler/handlers_schedules.go":  {"(Service).UpdateSchedule": true, "(Service).ResumeSchedule": true},
+			"deps_scheduler.go":                {"(schedulerDeps).ReattributeInitiator": true},
 		},
 		triggerCeilingLiteralAllowed: map[string]map[string]bool{
-			"handlers_triggers.go":          {"(triggerService).createTriggerCore": true},
-			"handlers_webhook_endpoints.go": {"(*Server).createWebhookEndpoint": true},
+			"triggerhandlers/handlers_triggers.go": {"(Service).CreateTriggerCore": true},
+			"handlers_webhook_endpoints.go":        {"(*Server).createWebhookEndpoint": true},
 		},
 		triggerUpdateWithAttrAllowed: map[string]map[string]bool{
-			"handlers_triggers.go": {"(triggerService).updateTriggerCore": true, "(triggerService).resumeTriggerCore": true},
+			"triggerhandlers/handlers_triggers.go": {"(Service).UpdateTriggerCore": true, "(Service).ResumeTriggerCore": true},
 		},
 	}
 }
@@ -190,8 +191,8 @@ func defaultTriggerReattributionTargetSpecs() []triggerReattributionTargetSpec {
 	return []triggerReattributionTargetSpec{
 		{pkgPath: hubPkgPath, typeName: "", name: "reattributeInitiator", kind: targetKindFunc, role: targetRoleShape1, required: true},
 		{pkgPath: schedulerPkgPath, typeName: "Deps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
-		{pkgPath: hubPkgPath, typeName: "triggerServiceDeps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
-		{pkgPath: hubPkgPath, typeName: "triggerService", name: "reattributeTriggerRevision", kind: targetKindMethod, role: targetRoleGuardedHelper, required: true},
+		{pkgPath: triggerHandlersPkgPath, typeName: "Deps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
+		{pkgPath: triggerHandlersPkgPath, typeName: "Service", name: "ReattributeTriggerRevision", kind: targetKindMethod, role: targetRoleGuardedHelper, required: true},
 	}
 }
 

@@ -23,29 +23,39 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// TestTriggerDepsGuard enforces the triggerService / triggerServiceDeps seam
-// invariants across the entire module via a fast AST scan (modelled on
-// scheduler_deps_guard_test.go and gcp_deps_guard_test.go):
+const triggerHandlersPkgImportPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+
+// TestTriggerDepsGuard enforces the triggerhandlers.Service /
+// triggerhandlers.Deps seam invariants across the entire module via a fast AST
+// scan (modelled on scheduler_deps_guard_test.go and gcp_deps_guard_test.go):
 //
-//   - (a) triggerServiceDeps (declared in pkg/hub/trigger_service_deps.go) has
-//     triggerDeps in pkg/hub/deps_triggers.go as its sole non-test
-//     implementation across the module (including transitive struct/interface
-//     embedding).
-//   - (b) newTriggerService is declared only in pkg/hub/trigger_service_deps.go
+//   - (a) triggerhandlers.Deps (declared in
+//     pkg/hub/triggerhandlers/trigger_service_deps.go) has triggerDeps in
+//     pkg/hub/deps_triggers.go as its sole non-test implementation across the
+//     module (including transitive struct/interface embedding).
+//   - (b) triggerhandlers.New is declared only in
+//     pkg/hub/triggerhandlers/trigger_service_deps.go and referenced in
+//     non-test code exclusively by pkg/hub/zz_alias_triggerhandlers.go:newTriggerService
+//     (and pkg/hub/deps_triggers.go:(*Server).triggerSvc if called directly);
+//     newTriggerService is declared only in pkg/hub/zz_alias_triggerhandlers.go
 //     and referenced in non-test code exclusively by (*Server).triggerSvc in
-//     pkg/hub/deps_triggers.go. Direct triggerService{...} composite literals
-//     (including elided literals inside slice/array/map/struct containers),
-//     type aliases/definitions wrapping triggerService, struct embeddings of
-//     triggerService, and direct writes to the unexported .d field on
-//     triggerService values are forbidden outside
-//     pkg/hub/trigger_service_deps.go:newTriggerService.
-//   - (c) triggerDeps.Callers in pkg/hub/deps_triggers.go must return
-//     baseDeps{} and nothing else, so triggerService always uses hub's exact
-//     caller/identity classification.
+//     pkg/hub/deps_triggers.go. Direct triggerhandlers.Service{...} /
+//     triggerService{...} composite literals (including qualified selectors
+//     and elided literals inside slice/array/map/struct containers), type
+//     aliases/definitions wrapping triggerhandlers.Service (other than the
+//     generated pkg/hub/zz_alias_triggerhandlers.go alias), struct embeddings
+//     of triggerhandlers.Service, and direct writes to the unexported .d field
+//     on triggerhandlers.Service values are forbidden outside
+//     pkg/hub/triggerhandlers/trigger_service_deps.go:New.
+//   - (c) triggerDeps.Callers (and triggerDeps.Classifier if declared) in
+//     pkg/hub/deps_triggers.go must return baseDeps{} and nothing else, so
+//     triggerhandlers.Service always uses hub's exact caller/identity
+//     classification.
 func TestTriggerDepsGuard(t *testing.T) {
 	root := trigGuardFindRepoRoot(t)
 
@@ -59,7 +69,8 @@ func TestTriggerDepsGuard(t *testing.T) {
 
 	for _, key := range []string{
 		"newTriggerService@pkg/hub/deps_triggers.go:(*Server).triggerSvc",
-		"triggerServiceLit@pkg/hub/trigger_service_deps.go:newTriggerService",
+		"triggerhandlers.New@pkg/hub/zz_alias_triggerhandlers.go:newTriggerService",
+		"triggerServiceLit@pkg/hub/triggerhandlers/trigger_service_deps.go:New",
 		"baseDepsReturn@pkg/hub/deps_triggers.go:(triggerDeps).Callers",
 	} {
 		if observed[key] == 0 {
@@ -74,15 +85,25 @@ func TestTriggerDepsGuard(t *testing.T) {
 
 	t.Run("self_test", func(t *testing.T) {
 		validBase := map[string]string{
-			"pkg/hub/triggerhandlers/trigger_service_deps.go": `package hub
-type triggerServiceDeps interface {
+			"pkg/hub/triggerhandlers/trigger_service_deps.go": `package triggerhandlers
+type Deps interface {
 	Store() any
 	Authz() any
 	Callers() any
 	SourceKindPolicyEnabled() bool
 }
-type triggerService struct { d triggerServiceDeps }
-func newTriggerService(d triggerServiceDeps) triggerService { return triggerService{d: d} }
+type Service struct { d Deps }
+func New(d Deps) Service { return Service{d: d} }
+`,
+			"pkg/hub/zz_alias_triggerhandlers.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+type (
+	triggerService     = triggerhandlers.Service
+	triggerServiceDeps = triggerhandlers.Deps
+)
+func newTriggerService(p0 triggerhandlers.Deps) triggerhandlers.Service {
+	return triggerhandlers.New(p0)
+}
 `,
 			"pkg/hub/deps_triggers.go": `package hub
 type triggerDeps struct { s *Server }
@@ -130,11 +151,21 @@ func setOther() {
 				wantErr: false,
 			},
 			{
-				name: "valid_unrelated_trigger_service_in_other_pkg_passes",
+				name: "valid_unrelated_service_in_other_pkg_passes",
 				files: withOverlay(map[string]string{
-					"pkg/hubclient/triggers.go": `package hubclient
-type triggerService struct { c int }
-func newClientTriggers() triggerService { return triggerService{c: 1} }
+					"pkg/artifacts/service.go": `package artifacts
+type Service struct { d int }
+func New() Service { return Service{d: 1} }
+`,
+				}),
+				wantErr: false,
+			},
+			{
+				name: "valid_unrelated_deps_embed_outside_triggerhandlers_passes",
+				files: withOverlay(map[string]string{
+					"pkg/other/unrelated_deps.go": `package other
+type Deps interface { Ping() }
+type wrapper struct{ Deps }
 `,
 				}),
 				wantErr: false,
@@ -184,10 +215,40 @@ type rogueIfaceEmbed struct{ triggerServiceDeps }
 				wantErr: true,
 			},
 			{
+				name: "a_planted_second_implementer_via_qualified_deps_embedding",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_deps_embed.go": `package other
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+type rogueDepsEmbed struct{ triggerhandlers.Deps }
+`,
+				}),
+				wantErr: true,
+			},
+			{
 				name: "b_planted_second_constructor_caller_in_hub",
 				files: withOverlay(map[string]string{
 					"pkg/hub/rogue_caller.go": `package hub
 func rogue() triggerService { return newTriggerService(nil) }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_direct_triggerhandlers_new_caller_outside_hub",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_trig_new.go": `package other
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+func rogue() triggerhandlers.Service { return triggerhandlers.New(nil) }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_dot_import_triggerhandlers_new_outside_hub",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_dot_import.go": `package other
+import . "github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+func rogue() Service { return New(nil) }
 `,
 				}),
 				wantErr: true,
@@ -209,11 +270,21 @@ func rogue() triggerService { return triggerService{d: nil} }
 				wantErr: true,
 			},
 			{
+				name: "b_planted_qualified_struct_literal_outside_constructor",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_qual_lit.go": `package other
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+func rogue() any { return triggerhandlers.Service{} }
+`,
+				}),
+				wantErr: true,
+			},
+			{
 				name: "b_planted_field_write_on_zero_value",
 				files: withOverlay(map[string]string{
-					"pkg/hub/rogue_write_zero.go": `package hub
-func rogue(d triggerServiceDeps) triggerService {
-	var svc triggerService
+					"pkg/hub/triggerhandlers/rogue_write_zero.go": `package triggerhandlers
+func rogue(d Deps) Service {
+	var svc Service
 	svc.d = d
 	return svc
 }
@@ -224,9 +295,9 @@ func rogue(d triggerServiceDeps) triggerService {
 			{
 				name: "b_planted_field_write_on_new",
 				files: withOverlay(map[string]string{
-					"pkg/hub/rogue_write_new.go": `package hub
-func rogue(d triggerServiceDeps) *triggerService {
-	svc := new(triggerService)
+					"pkg/hub/triggerhandlers/rogue_write_new.go": `package triggerhandlers
+func rogue(d Deps) *Service {
+	svc := new(Service)
 	svc.d = d
 	return svc
 }
@@ -237,8 +308,8 @@ func rogue(d triggerServiceDeps) *triggerService {
 			{
 				name: "b_planted_field_write_on_receiver",
 				files: withOverlay(map[string]string{
-					"pkg/hub/rogue_write_recv.go": `package hub
-func (svc *triggerService) rogue(d triggerServiceDeps) {
+					"pkg/hub/triggerhandlers/rogue_write_recv.go": `package triggerhandlers
+func (svc *Service) rogue(d Deps) {
 	svc.d = d
 }
 `,
@@ -316,6 +387,13 @@ func rogue() triggerService {
 				}),
 				wantErr: true,
 			},
+			{
+				name: "c_planted_classifier_returns_non_base_deps",
+				files: withOverlay(map[string]string{
+					"pkg/hub/deps_triggers.go": validBase["pkg/hub/deps_triggers.go"] + "\nfunc (d triggerDeps) Classifier() any { return nil }\n",
+				}),
+				wantErr: true,
+			},
 		}
 
 		for _, tc := range cases {
@@ -350,6 +428,7 @@ func rogue() triggerService {
 
 type trigGuardPkgInventory struct {
 	pkgDir       string
+	dotImported  bool
 	methods      map[string]map[string]bool
 	embeds       map[string][]string
 	declAt       map[string]string
@@ -370,7 +449,8 @@ func (inv *trigGuardPkgInventory) hasMethod(typeName, method string, visited map
 	}
 	visited[typeName] = true
 	for _, emb := range inv.embeds[typeName] {
-		if emb == "triggerServiceDeps" && inv.pkgDir == "pkg/hub" {
+		if (emb == "triggerServiceDeps" && inv.pkgDir == "pkg/hub") ||
+			(emb == "Deps" && (inv.pkgDir == "pkg/hub/triggerhandlers" || inv.dotImported)) {
 			for _, m := range crossPkgMethods {
 				if m == method {
 					return true
@@ -379,7 +459,7 @@ func (inv *trigGuardPkgInventory) hasMethod(typeName, method string, visited map
 			continue
 		}
 		if sel, ok := strings.CutPrefix(emb, "sel:"); ok {
-			if sel == "triggerServiceDeps" {
+			if sel == "Deps" || sel == "triggerServiceDeps" {
 				for _, m := range crossPkgMethods {
 					if m == method {
 						return true
@@ -404,21 +484,56 @@ func (inv *trigGuardPkgInventory) hasAllMethods(typeName string, required []stri
 	return true
 }
 
-func trigGuardIsServiceType(expr ast.Expr, pkgDir string) bool {
-	if pkgDir != "pkg/hub" {
-		return false
+func trigGuardImportAliases(file *ast.File) (map[string]bool, token.Pos) {
+	aliases := map[string]bool{}
+	var dotImportPos token.Pos
+	for _, imp := range file.Imports {
+		if imp.Path == nil {
+			continue
+		}
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || p != triggerHandlersPkgImportPath {
+			continue
+		}
+		if imp.Name != nil {
+			if imp.Name.Name == "." {
+				dotImportPos = imp.Pos()
+			} else if imp.Name.Name != "_" {
+				aliases[imp.Name.Name] = true
+			}
+		} else {
+			aliases["triggerhandlers"] = true
+		}
 	}
+	return aliases, dotImportPos
+}
+
+func trigGuardIsServiceType(expr ast.Expr, pkgDir string, trigAliases map[string]bool, dotImported bool) bool {
 	switch t := expr.(type) {
 	case *ast.StarExpr:
-		return trigGuardIsServiceType(t.X, pkgDir)
+		return trigGuardIsServiceType(t.X, pkgDir, trigAliases, dotImported)
 	case *ast.Ident:
-		return t.Name == "triggerService"
+		if t.Name == "triggerService" {
+			return true
+		}
+		return (pkgDir == "pkg/hub/triggerhandlers" || dotImported) && t.Name == "Service"
 	case *ast.SelectorExpr:
-		return t.Sel != nil && t.Sel.Name == "triggerService"
+		if t.Sel == nil {
+			return false
+		}
+		if t.Sel.Name == "triggerService" {
+			return true
+		}
+		if t.Sel.Name == "Service" {
+			if x, ok := t.X.(*ast.Ident); ok && trigAliases[x.Name] {
+				return true
+			}
+		}
+		return false
 	case *ast.IndexExpr:
-		return trigGuardIsServiceType(t.X, pkgDir)
+		return trigGuardIsServiceType(t.X, pkgDir, trigAliases, dotImported)
 	case *ast.IndexListExpr:
-		return trigGuardIsServiceType(t.X, pkgDir)
+		return trigGuardIsServiceType(t.X, pkgDir, trigAliases, dotImported)
 	default:
 		return false
 	}
@@ -487,7 +602,17 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 			return fmt.Errorf("parse %s: %w", displayPath, parseErr)
 		}
 
+		trigAliases, dotImportPos := trigGuardImportAliases(file)
+		dotImported := dotImportPos.IsValid()
 		inv := getPkg(pkgDir)
+		if dotImported {
+			inv.dotImported = true
+			pos := fset.Position(dotImportPos)
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: dot import of %s is forbidden",
+				displayPath, pos.Line, triggerHandlersPkgImportPath,
+			))
+		}
 
 		for _, decl := range file.Decls {
 			enclosing := ""
@@ -506,7 +631,8 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							}
 							inv.methods[recvName][d.Name.Name] = true
 						}
-						if displayPath == "pkg/hub/deps_triggers.go" && recvName == "triggerDeps" && d.Name.Name == "Callers" {
+						if displayPath == "pkg/hub/deps_triggers.go" && recvName == "triggerDeps" &&
+							(d.Name.Name == "Callers" || d.Name.Name == "Classifier") {
 							if trigGuardReturnsOnlyEmptyBaseDeps(d) {
 								observed["baseDepsReturn@"+displayPath+":"+enclosing]++
 							} else {
@@ -518,10 +644,17 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							}
 						}
 					}
-					if pkgDir == "pkg/hub" && d.Name.Name == "newTriggerService" && displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" {
+					if d.Name.Name == "newTriggerService" && displayPath != "pkg/hub/zz_alias_triggerhandlers.go" {
 						pos := fset.Position(d.Name.Pos())
 						violations = append(violations, fmt.Sprintf(
-							"%s:%d: newTriggerService declared outside pkg/hub/trigger_service_deps.go",
+							"%s:%d: newTriggerService declared outside pkg/hub/zz_alias_triggerhandlers.go",
+							displayPath, pos.Line,
+						))
+					}
+					if pkgDir == "pkg/hub/triggerhandlers" && d.Recv == nil && d.Name.Name == "New" && displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" {
+						pos := fset.Position(d.Name.Pos())
+						violations = append(violations, fmt.Sprintf(
+							"%s:%d: triggerhandlers.New declared outside pkg/hub/triggerhandlers/trigger_service_deps.go",
 							displayPath, pos.Line,
 						))
 					}
@@ -534,10 +667,13 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							continue
 						}
 						declIdents[ts.Name] = true
-						if trigGuardIsServiceType(ts.Type, pkgDir) && displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" {
+						isGeneratedServiceAlias := displayPath == "pkg/hub/zz_alias_triggerhandlers.go" && ts.Name.Name == "triggerService" && ts.Assign.IsValid()
+						if trigGuardIsServiceType(ts.Type, pkgDir, trigAliases, dotImported) &&
+							displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" &&
+							!isGeneratedServiceAlias {
 							pos := fset.Position(ts.Pos())
 							violations = append(violations, fmt.Sprintf(
-								"%s:%d: type %s wraps or aliases triggerService outside pkg/hub/trigger_service_deps.go",
+								"%s:%d: type %s wraps or aliases triggerhandlers.Service outside pkg/hub/triggerhandlers/trigger_service_deps.go",
 								displayPath, pos.Line, ts.Name.Name,
 							))
 						}
@@ -547,7 +683,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 									if len(m.Names) > 0 {
 										for _, n := range m.Names {
 											inv.ifaceMethods[ts.Name.Name] = append(inv.ifaceMethods[ts.Name.Name], n.Name)
-											if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && ts.Name.Name == "triggerServiceDeps" {
+											if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && ts.Name.Name == "Deps" {
 												requiredMethods = append(requiredMethods, n.Name)
 											}
 										}
@@ -560,16 +696,21 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 							}
 							continue
 						}
+						// Do not treat generated alias `type triggerServiceDeps = triggerhandlers.Deps`
+						// as a concrete struct implementer.
+						if displayPath == "pkg/hub/zz_alias_triggerhandlers.go" && ts.Assign.IsValid() {
+							continue
+						}
 						inv.declAt[ts.Name.Name] = displayPath
 						if st, ok := ts.Type.(*ast.StructType); ok && st.Fields != nil {
 							for _, field := range st.Fields.List {
 								if len(field.Names) != 0 {
 									continue
 								}
-								if trigGuardIsServiceType(field.Type, pkgDir) && displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" {
+								if trigGuardIsServiceType(field.Type, pkgDir, trigAliases, dotImported) && displayPath != "pkg/hub/triggerhandlers/trigger_service_deps.go" {
 									pos := fset.Position(field.Pos())
 									violations = append(violations, fmt.Sprintf(
-										"%s:%d: struct %s embeds triggerService outside pkg/hub/trigger_service_deps.go",
+										"%s:%d: struct %s embeds triggerhandlers.Service outside pkg/hub/triggerhandlers/trigger_service_deps.go",
 										displayPath, pos.Line, ts.Name.Name,
 									))
 								}
@@ -582,13 +723,13 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 				}
 			}
 
-			trigSvcVars := trigGuardLocalServiceVars(decl, pkgDir)
+			trigSvcVars := trigGuardLocalServiceVars(decl, pkgDir, trigAliases, dotImported)
 			seenSelIdents := make(map[*ast.Ident]bool)
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch node := n.(type) {
 				case *ast.CompositeLit:
-					if trigGuardIsServiceType(node.Type, pkgDir) {
-						if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && enclosing == "newTriggerService" {
+					if trigGuardIsServiceType(node.Type, pkgDir, trigAliases, dotImported) {
+						if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && enclosing == "New" {
 							observed["triggerServiceLit@"+displayPath+":"+enclosing]++
 						} else {
 							pos := fset.Position(node.Pos())
@@ -597,18 +738,18 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 								where = "package-level declaration"
 							}
 							violations = append(violations, fmt.Sprintf(
-								"%s:%d: triggerService composite literal in %s (only pkg/hub/trigger_service_deps.go:newTriggerService may construct triggerService)",
+								"%s:%d: triggerhandlers.Service composite literal in %s (only pkg/hub/triggerhandlers/trigger_service_deps.go:New may construct triggerhandlers.Service)",
 								displayPath, pos.Line, where,
 							))
 						}
-					} else if trigGuardHasElidedServiceLit(node, pkgDir) {
+					} else if trigGuardHasElidedServiceLit(node, pkgDir, trigAliases, dotImported) {
 						pos := fset.Position(node.Pos())
 						where := enclosing
 						if where == "" {
 							where = "package-level declaration"
 						}
 						violations = append(violations, fmt.Sprintf(
-							"%s:%d: elided triggerService composite literal in %s (only pkg/hub/trigger_service_deps.go:newTriggerService may construct triggerService)",
+							"%s:%d: elided triggerhandlers.Service composite literal in %s (only pkg/hub/triggerhandlers/trigger_service_deps.go:New may construct triggerhandlers.Service)",
 							displayPath, pos.Line, where,
 						))
 					}
@@ -618,8 +759,8 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 						if !ok || sel.Sel == nil || sel.Sel.Name != "d" {
 							continue
 						}
-						if trigGuardLooksLikeService(sel.X, trigSvcVars, pkgDir) {
-							if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && enclosing == "newTriggerService" {
+						if trigGuardLooksLikeService(sel.X, trigSvcVars, pkgDir, trigAliases, dotImported) {
+							if displayPath == "pkg/hub/triggerhandlers/trigger_service_deps.go" && enclosing == "New" {
 								continue
 							}
 							pos := fset.Position(sel.Pos())
@@ -628,7 +769,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 								where = "package-level declaration"
 							}
 							violations = append(violations, fmt.Sprintf(
-								"%s:%d: direct write to triggerService.d in %s (triggerService deps may be set only by pkg/hub/trigger_service_deps.go:newTriggerService)",
+								"%s:%d: direct write to triggerhandlers.Service.d in %s (triggerhandlers.Service deps may be set only by pkg/hub/triggerhandlers/trigger_service_deps.go:New)",
 								displayPath, pos.Line, where,
 							))
 						}
@@ -636,15 +777,21 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 				case *ast.SelectorExpr:
 					if node.Sel != nil {
 						seenSelIdents[node.Sel] = true
-						if pkgDir == "pkg/hub" && node.Sel.Name == "newTriggerService" {
-							checkTrigNewRef(fset, displayPath, enclosing, node.Sel, &violations, observed)
+						if node.Sel.Name == "newTriggerService" {
+							checkTrigNewAliasRef(fset, displayPath, enclosing, node.Sel, &violations, observed)
+						} else if node.Sel.Name == "New" {
+							if x, ok := node.X.(*ast.Ident); ok && trigAliases[x.Name] {
+								checkTrigNewRef(fset, displayPath, enclosing, node.Sel, &violations, observed)
+							}
 						}
 					}
 				case *ast.Ident:
 					if declIdents[node] || seenSelIdents[node] {
 						return true
 					}
-					if pkgDir == "pkg/hub" && node.Name == "newTriggerService" {
+					if node.Name == "newTriggerService" {
+						checkTrigNewAliasRef(fset, displayPath, enclosing, node, &violations, observed)
+					} else if (pkgDir == "pkg/hub/triggerhandlers" || dotImported) && node.Name == "New" {
 						checkTrigNewRef(fset, displayPath, enclosing, node, &violations, observed)
 					}
 				}
@@ -659,11 +806,11 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 	}
 
 	if len(requiredMethods) == 0 {
-		violations = append(violations, "triggerServiceDeps interface declaration with >=1 method not found in pkg/hub/trigger_service_deps.go")
+		violations = append(violations, "Deps interface declaration with >=1 method not found in pkg/hub/triggerhandlers/trigger_service_deps.go")
 		return violations, observed, filesScanned, nil
 	}
 
-	// (a) Check triggerServiceDeps implementers across all non-test named types.
+	// (a) Check triggerhandlers.Deps implementers across all non-test named types.
 	var hubImpls []string
 	for pkgDir, inv := range byPkg {
 		typeNames := make(map[string]bool)
@@ -688,7 +835,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 				continue
 			}
 			violations = append(violations, fmt.Sprintf(
-				"triggerServiceDeps implemented outside pkg/hub by %s:%s (%s)",
+				"triggerhandlers.Deps implemented outside pkg/hub by %s:%s (%s)",
 				pkgDir, tn, inv.declAt[tn],
 			))
 		}
@@ -696,7 +843,7 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 	sort.Strings(hubImpls)
 	if len(hubImpls) != 1 || hubImpls[0] != "triggerDeps" {
 		violations = append(violations, fmt.Sprintf(
-			"triggerServiceDeps must have exactly one pkg/hub implementer (triggerDeps in pkg/hub/deps_triggers.go), found %v",
+			"triggerhandlers.Deps must have exactly one pkg/hub implementer (triggerDeps in pkg/hub/deps_triggers.go), found %v",
 			hubImpls,
 		))
 	}
@@ -704,7 +851,11 @@ func scanTreeForTriggerDepsGuard(root string) ([]string, map[string]int, int, er
 	return violations, observed, filesScanned, nil
 }
 
-func trigGuardHasElidedServiceLit(cl *ast.CompositeLit, pkgDir string) bool {
+// trigGuardHasElidedServiceLit reports whether cl is a slice, array, map, or
+// anonymous-struct composite literal whose element/value/field type is
+// triggerhandlers.Service (or *triggerhandlers.Service / triggerService) and
+// contains an elided (untyped) nested composite literal element.
+func trigGuardHasElidedServiceLit(cl *ast.CompositeLit, pkgDir string, trigAliases map[string]bool, dotImported bool) bool {
 	if cl == nil || cl.Type == nil {
 		return false
 	}
@@ -725,11 +876,11 @@ func trigGuardHasElidedServiceLit(cl *ast.CompositeLit, pkgDir string) bool {
 	}
 	switch t := cl.Type.(type) {
 	case *ast.ArrayType:
-		if trigGuardIsServiceType(t.Elt, pkgDir) {
+		if trigGuardIsServiceType(t.Elt, pkgDir, trigAliases, dotImported) {
 			return containsElided(cl.Elts)
 		}
 	case *ast.MapType:
-		if trigGuardIsServiceType(t.Value, pkgDir) {
+		if trigGuardIsServiceType(t.Value, pkgDir, trigAliases, dotImported) {
 			return containsElided(cl.Elts)
 		}
 	case *ast.StructType:
@@ -737,7 +888,7 @@ func trigGuardHasElidedServiceLit(cl *ast.CompositeLit, pkgDir string) bool {
 			return false
 		}
 		for _, f := range t.Fields.List {
-			if trigGuardIsServiceType(f.Type, pkgDir) {
+			if trigGuardIsServiceType(f.Type, pkgDir, trigAliases, dotImported) {
 				return containsElided(cl.Elts)
 			}
 		}
@@ -745,17 +896,18 @@ func trigGuardHasElidedServiceLit(cl *ast.CompositeLit, pkgDir string) bool {
 	return false
 }
 
-func trigGuardLocalServiceVars(decl ast.Decl, pkgDir string) map[string]bool {
+// trigGuardLocalServiceVars collects, per top-level declaration, the local
+// names (receivers, parameters, and local variables) known to hold a
+// triggerhandlers.Service or *triggerhandlers.Service value so direct writes
+// to their .d field are caught.
+func trigGuardLocalServiceVars(decl ast.Decl, pkgDir string, trigAliases map[string]bool, dotImported bool) map[string]bool {
 	vars := map[string]bool{}
-	if pkgDir != "pkg/hub" {
-		return vars
-	}
 	addFields := func(fl *ast.FieldList) {
 		if fl == nil {
 			return
 		}
 		for _, f := range fl.List {
-			if trigGuardIsServiceType(f.Type, pkgDir) {
+			if trigGuardIsServiceType(f.Type, pkgDir, trigAliases, dotImported) {
 				for _, n := range f.Names {
 					vars[n.Name] = true
 				}
@@ -779,16 +931,16 @@ func trigGuardLocalServiceVars(decl ast.Decl, pkgDir string) map[string]bool {
 					if !ok {
 						continue
 					}
-					if trigGuardIsServiceSource(t.Rhs[i], vars, pkgDir) {
+					if trigGuardIsServiceSource(t.Rhs[i], vars, pkgDir, trigAliases, dotImported) {
 						vars[id.Name] = true
 					}
 				}
 			case *ast.ValueSpec:
 				for i, id := range t.Names {
-					if trigGuardIsServiceType(t.Type, pkgDir) {
+					if trigGuardIsServiceType(t.Type, pkgDir, trigAliases, dotImported) {
 						vars[id.Name] = true
 					}
-					if i < len(t.Values) && trigGuardIsServiceSource(t.Values[i], vars, pkgDir) {
+					if i < len(t.Values) && trigGuardIsServiceSource(t.Values[i], vars, pkgDir, trigAliases, dotImported) {
 						vars[id.Name] = true
 					}
 				}
@@ -799,53 +951,54 @@ func trigGuardLocalServiceVars(decl ast.Decl, pkgDir string) map[string]bool {
 	return vars
 }
 
-func trigGuardIsServiceSource(e ast.Expr, vars map[string]bool, pkgDir string) bool {
-	if pkgDir != "pkg/hub" {
-		return false
-	}
+func trigGuardIsServiceSource(e ast.Expr, vars map[string]bool, pkgDir string, trigAliases map[string]bool, dotImported bool) bool {
 	switch t := e.(type) {
 	case *ast.UnaryExpr:
-		return trigGuardIsServiceSource(t.X, vars, pkgDir)
+		return trigGuardIsServiceSource(t.X, vars, pkgDir, trigAliases, dotImported)
 	case *ast.ParenExpr:
-		return trigGuardIsServiceSource(t.X, vars, pkgDir)
+		return trigGuardIsServiceSource(t.X, vars, pkgDir, trigAliases, dotImported)
 	case *ast.CompositeLit:
-		return trigGuardIsServiceType(t.Type, pkgDir)
+		return trigGuardIsServiceType(t.Type, pkgDir, trigAliases, dotImported)
 	case *ast.Ident:
 		return vars[t.Name]
 	case *ast.CallExpr:
 		switch f := t.Fun.(type) {
 		case *ast.Ident:
-			if f.Name == "new" && len(t.Args) == 1 && trigGuardIsServiceType(t.Args[0], pkgDir) {
+			if f.Name == "new" && len(t.Args) == 1 && trigGuardIsServiceType(t.Args[0], pkgDir, trigAliases, dotImported) {
 				return true
 			}
-			return f.Name == "newTriggerService" || f.Name == "triggerSvc"
+			return f.Name == "newTriggerService" || f.Name == "triggerSvc" || ((pkgDir == "pkg/hub/triggerhandlers" || dotImported) && f.Name == "New")
 		case *ast.SelectorExpr:
-			if f.Sel != nil && (f.Sel.Name == "newTriggerService" || f.Sel.Name == "triggerSvc") {
-				return true
+			if f.Sel != nil {
+				if f.Sel.Name == "newTriggerService" || f.Sel.Name == "triggerSvc" {
+					return true
+				}
+				if f.Sel.Name == "New" {
+					if x, ok := f.X.(*ast.Ident); ok && trigAliases[x.Name] {
+						return true
+					}
+				}
 			}
 		}
 	}
 	return false
 }
 
-func trigGuardLooksLikeService(x ast.Expr, vars map[string]bool, pkgDir string) bool {
-	if pkgDir != "pkg/hub" {
-		return false
-	}
+func trigGuardLooksLikeService(x ast.Expr, vars map[string]bool, pkgDir string, trigAliases map[string]bool, dotImported bool) bool {
 	switch t := x.(type) {
 	case *ast.Ident:
 		return vars[t.Name]
 	case *ast.ParenExpr:
-		return trigGuardLooksLikeService(t.X, vars, pkgDir)
+		return trigGuardLooksLikeService(t.X, vars, pkgDir, trigAliases, dotImported)
 	case *ast.StarExpr:
-		return trigGuardLooksLikeService(t.X, vars, pkgDir)
+		return trigGuardLooksLikeService(t.X, vars, pkgDir, trigAliases, dotImported)
 	case *ast.CallExpr:
-		return trigGuardIsServiceSource(t, vars, pkgDir)
+		return trigGuardIsServiceSource(t, vars, pkgDir, trigAliases, dotImported)
 	}
 	return false
 }
 
-func checkTrigNewRef(
+func checkTrigNewAliasRef(
 	fset *token.FileSet,
 	displayPath, enclosing string,
 	ident *ast.Ident,
@@ -863,6 +1016,29 @@ func checkTrigNewRef(
 	}
 	*violations = append(*violations, fmt.Sprintf(
 		"%s:%d: newTriggerService referenced in %s (only pkg/hub/deps_triggers.go:(*Server).triggerSvc is permitted)",
+		displayPath, pos.Line, where,
+	))
+}
+
+func checkTrigNewRef(
+	fset *token.FileSet,
+	displayPath, enclosing string,
+	ident *ast.Ident,
+	violations *[]string,
+	observed map[string]int,
+) {
+	if (displayPath == "pkg/hub/zz_alias_triggerhandlers.go" && enclosing == "newTriggerService") ||
+		(displayPath == "pkg/hub/deps_triggers.go" && enclosing == "(*Server).triggerSvc") {
+		observed["triggerhandlers.New@"+displayPath+":"+enclosing]++
+		return
+	}
+	pos := fset.Position(ident.Pos())
+	where := enclosing
+	if where == "" {
+		where = "package-level declaration"
+	}
+	*violations = append(*violations, fmt.Sprintf(
+		"%s:%d: triggerhandlers.New referenced in %s (only pkg/hub/zz_alias_triggerhandlers.go:newTriggerService or pkg/hub/deps_triggers.go:(*Server).triggerSvc is permitted)",
 		displayPath, pos.Line, where,
 	))
 }

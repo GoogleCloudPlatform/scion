@@ -59,6 +59,7 @@ var guardScanSubdirs = []string{
 	"oidckeys",
 	"scheduler",
 	"scimserver",
+	"triggerhandlers",
 	"webchat",
 }
 

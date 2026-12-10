@@ -47,10 +47,11 @@ import (
 )
 
 const (
-	hubPkgPath           = "github.com/GoogleCloudPlatform/scion/pkg/hub"
-	storePkgPath         = "github.com/GoogleCloudPlatform/scion/pkg/store"
-	hubStoreFakesPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
-	hubStoreFakesDAGRel  = "internal/hubstorefakes"
+	hubPkgPath             = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+	triggerHandlersPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+	storePkgPath           = "github.com/GoogleCloudPlatform/scion/pkg/store"
+	hubStoreFakesPkgPath   = "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	hubStoreFakesDAGRel    = "internal/hubstorefakes"
 )
 
 var guardedTriggerMutatorNames = []string{
@@ -74,8 +75,8 @@ var nonAuthoringTriggerWriteAllowed = map[string]map[string]bool{
 		"(*Server).purgeFixtureWebhookEndpoint": true,
 	},
 	// System cascade on source/target/principal deletion; fixed pause with system reason.
-	"trigger_creator_pause.go": {
-		"(triggerService).pauseTriggerWithReason": true,
+	"triggerhandlers/trigger_creator_pause.go": {
+		"(Service).PauseTriggerWithReason": true,
 	},
 	// Boot/startup installation-role backfill command only.
 	"trigger_installation_role_backfill.go": {
@@ -146,11 +147,11 @@ func defaultTriggerFlipGateSpecs() []triggerFlipGateSpec {
 			required:  true,
 		},
 		{
-			pkgPath:   hubPkgPath,
-			typeName:  "triggerServiceDeps",
+			pkgPath:   triggerHandlersPkgPath,
+			typeName:  "Deps",
 			method:    "AgentAuthoringFlip",
 			kind:      gateKindIfaceMethod,
-			constPkg:  hubPkgPath,
+			constPkg:  triggerHandlersPkgPath,
 			constName: "AgentAuthoringFlipHandled",
 			required:  true,
 		},
