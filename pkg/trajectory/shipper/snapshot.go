@@ -783,8 +783,59 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 		}
 	}()
 
-	// Step C: Ship chunked segments [0, ArtifactSize) from tmpFile.
+	// Step C: Validate the exact snapshot copy bytes through the shared
+	// schema-validation choke point (covering both fresh Step B snapshots and
+	// resumed/retried Step A snapshots), then ship chunked segments
+	// [0, ArtifactSize) from tmpFile.
 	snap := entry.SnapshotInProgress
+	if art.Kind == ArtifactKindSnapshot {
+		var schemaProfile string
+		if rule, rerr := matchArtifactRule(art.NativeRelativePath, s.spec); rerr == nil {
+			schemaProfile = rule.SchemaProfile
+		}
+		if schemaProfile == "" {
+			schemaProfile = art.SchemaProfile
+		}
+		if schemaProfile != "" {
+			if verr := validateSnapshotCopyBeforeShip(ctx, tmpFile, snap.ArtifactSize, snap.SnapshotMethod, schemaProfile); verr != nil {
+				_ = tmpFile.Close()
+				tmpFile = nil
+				s.deleteCachedSnapshotHash(snap.TempName)
+				_ = removeTmpFileNoFollow(resolvedHome, snap.TempName)
+				entry.SnapshotInProgress = nil
+				entry.Pending = nil
+				if errors.Is(verr, context.Canceled) || (errors.Is(verr, context.DeadlineExceeded) && ctx.Err() != nil) {
+					return true, verr
+				}
+				if errors.Is(verr, ErrSnapshotSchemaMismatch) {
+					res.SchemaMismatchSkipped++
+					s.schemaMismatchSkipped.Add(1)
+					slog.Warn("trajectory shipper: skipping sqlite snapshot due to schema mismatch",
+						"artifact", art.NativeRelativePath,
+						"harness", s.spec.Name,
+						"reason", verr.Error(),
+					)
+					fp.applyToEntry(entry)
+					entry.Rejected = true
+					entry.RejectedReason = verr.Error()
+					entry.RejectedRunID = s.cfg.RunID
+					entry.ConsecutiveFailures = 0
+					entry.LastError = verr.Error()
+					entry.UpdatedAt = &now
+					if err := SaveState(s.cfg.HomeDir, st); err != nil {
+						return true, err
+					}
+					return false, nil
+				}
+				entry.ConsecutiveFailures++
+				entry.LastError = verr.Error()
+				entry.UpdatedAt = &now
+				_ = SaveState(s.cfg.HomeDir, st)
+				res.ArtifactErrors[art.NativeRelativePath] = fmt.Errorf("validate snapshot copy schema: %w", verr)
+				return false, nil
+			}
+		}
+	}
 	for *remainingBudget > 0 && entry.RawCommittedOffset < snap.ArtifactSize {
 		if err := ctx.Err(); err != nil {
 			return true, err

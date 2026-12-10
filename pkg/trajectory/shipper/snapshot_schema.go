@@ -15,10 +15,14 @@
 package shipper
 
 import (
+	"archive/tar"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -125,8 +129,9 @@ func SnapshotSchemaProfileFromContext(ctx context.Context) string {
 }
 
 // ValidateSQLiteSchema opens dbPath read-only and verifies that its non-internal
-// tables and columns match expected exactly. Any extra or missing table, or any
-// extra or missing column, returns an error wrapping ErrSnapshotSchemaMismatch.
+// schema objects match expected exactly. Any unexpected object type (such as
+// views or triggers), any extra or missing table, or any extra or missing
+// column returns an error wrapping ErrSnapshotSchemaMismatch.
 func ValidateSQLiteSchema(ctx context.Context, dbPath string, expected map[string][]string) error {
 	if strings.TrimSpace(dbPath) == "" {
 		return errors.New("shipper: dbPath is required for SQLite schema validation")
@@ -152,20 +157,31 @@ func validateSQLiteSchemaDB(ctx context.Context, db *sql.DB, expected map[string
 		return fmt.Errorf("%w: expected schema is empty", ErrSnapshotSchemaMismatch)
 	}
 
-	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC`)
+	rows, err := db.QueryContext(ctx, `SELECT type, name FROM sqlite_master ORDER BY type ASC, name ASC`)
 	if err != nil {
 		return fmt.Errorf("query sqlite_master: %w", err)
 	}
 	actualTables := make(map[string]struct{})
 	var tableNames []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var objType, name string
+		if err := rows.Scan(&objType, &name); err != nil {
 			_ = rows.Close()
-			return fmt.Errorf("scan table name: %w", err)
+			return fmt.Errorf("scan sqlite_master row: %w", err)
 		}
-		actualTables[name] = struct{}{}
-		tableNames = append(tableNames, name)
+		switch objType {
+		case "table":
+			if strings.HasPrefix(name, "sqlite_") {
+				continue
+			}
+			actualTables[name] = struct{}{}
+			tableNames = append(tableNames, name)
+		case "index":
+			// Indexes on expected tables (and sqlite_autoindex_*) are permitted.
+		default:
+			_ = rows.Close()
+			return fmt.Errorf("%w: unexpected schema object %s %q", ErrSnapshotSchemaMismatch, objType, name)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -242,4 +258,100 @@ func validateSQLiteSchemaDB(ctx context.Context, db *sql.DB, expected map[string
 	}
 
 	return nil
+}
+
+// validateSnapshotCopyBeforeShip is the single shared schema-validation choke
+// point for every path that can ship a schema-profiled SQLite snapshot copy:
+//   - in-container fresh snapshots (Step B -> Step C in shipSnapshotArtifactLocked)
+//   - in-container resumed/retried snapshots (Step A -> Step C in shipSnapshotArtifactLocked)
+//   - broker crash-harvest raw copies (shipHarvestSnapshotLocked)
+//
+// It reads the exact [0, copySize) bytes from copyFile (without altering
+// copyFile's offset or touching the live source file) into a private temp
+// directory outside the agent home, unpacking "db" and optional "wal" members
+// for SnapshotMethodRawCopyTar or copying the single SQLite file otherwise,
+// and validates that copy against schemaProfile via ValidateSQLiteSchema.
+func validateSnapshotCopyBeforeShip(
+	ctx context.Context,
+	copyFile *os.File,
+	copySize int64,
+	snapshotMethod string,
+	schemaProfile string,
+) error {
+	if schemaProfile == "" {
+		return nil
+	}
+	expected, ok := ExpectedSQLiteSchemaForProfile(schemaProfile)
+	if !ok {
+		return fmt.Errorf("%w: unknown schema profile %q", ErrSnapshotSchemaMismatch, schemaProfile)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if copyFile == nil || copySize <= 0 {
+		return errors.New("shipper: empty snapshot copy for schema validation")
+	}
+
+	tmpDir, err := os.MkdirTemp("", "scion-snapshot-validate-*")
+	if err != nil {
+		return fmt.Errorf("create snapshot schema validation temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	dbPath := filepath.Join(tmpDir, "db")
+	sr := io.NewSectionReader(copyFile, 0, copySize)
+
+	switch snapshotMethod {
+	case SnapshotMethodRawCopyTar:
+		walPath := dbPath + "-wal"
+		sawDB := false
+		tr := tar.NewReader(sr)
+		for {
+			hdr, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("read raw-copy tar for schema validation: %w", err)
+			}
+			var dstPath string
+			switch hdr.Name {
+			case "db":
+				dstPath = dbPath
+				sawDB = true
+			case "wal":
+				dstPath = walPath
+			default:
+				return fmt.Errorf("unexpected raw-copy tar member %q", hdr.Name)
+			}
+			out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+			if err != nil {
+				return fmt.Errorf("create raw-copy validation file %s: %w", hdr.Name, err)
+			}
+			if err := copyExactContext(ctx, out, tr, hdr.Size); err != nil {
+				_ = out.Close()
+				return fmt.Errorf("extract raw-copy member %s for schema validation: %w", hdr.Name, err)
+			}
+			if err := out.Close(); err != nil {
+				return fmt.Errorf("close raw-copy validation file %s: %w", hdr.Name, err)
+			}
+		}
+		if !sawDB {
+			return errors.New("raw-copy tar missing db member")
+		}
+	default:
+		out, err := os.OpenFile(dbPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+		if err != nil {
+			return fmt.Errorf("create snapshot validation file: %w", err)
+		}
+		if err := copyExactContext(ctx, out, sr, copySize); err != nil {
+			_ = out.Close()
+			return fmt.Errorf("copy snapshot for schema validation: %w", err)
+		}
+		if err := out.Close(); err != nil {
+			return fmt.Errorf("close snapshot validation file: %w", err)
+		}
+	}
+
+	return ValidateSQLiteSchema(ctx, dbPath, expected)
 }

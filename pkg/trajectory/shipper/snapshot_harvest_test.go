@@ -22,10 +22,12 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -822,4 +824,317 @@ func TestShipper_HarvestMode_SkipsTableFilteredSnapshotsFailClosed(t *testing.T)
 	if len(up.shipped) != 0 {
 		t.Fatalf("direct shipHarvestSnapshotLocked must fail closed for table-filtered rule, got %d segments", len(up.shipped))
 	}
+}
+
+func TestShipper_HarvestMode_AntigravitySchemaValidation(t *testing.T) {
+	const (
+		convUUID1 = "8b810649-6799-4a39-80eb-136c0a95b575"
+		convUUID2 = "c7056d3a-2c69-451f-8fb8-3403aeccac62"
+	)
+
+	t.Run("matching_db_with_wal_harvested", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		ctx := context.Background()
+		home := t.TempDir()
+		rel := ".gemini/antigravity-cli/conversations/" + convUUID1 + ".db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+		now := time.Date(2026, 12, 10, 20, 0, 0, 0, time.UTC)
+		inUp := &rawCopyFakeUploader{}
+		inShipper, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-harvest-ok",
+			Harness:          "antigravity",
+			Uploader:         inUp,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inShipper.Baseline(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		createPinnedAntigravityTestDB(t, dbPath, true)
+		if _, err := inShipper.RunRound(ctx, RoundOptions{Reason: ReasonPeriodic}); err != nil {
+			t.Fatalf("initial in-container RunRound: %v", err)
+		}
+		if len(inUp.shipped) == 0 {
+			t.Fatalf("expected initial in-container snapshot to ship")
+		}
+
+		// Write an uncheckpointed valid row into the WAL while keeping the
+		// writer open (simulating a crash before checkpoint).
+		writerDB, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = writerDB.Close() }()
+		if _, err := writerDB.Exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writerDB.Exec(`INSERT INTO steps (idx, step_type, status, has_subtrajectory, step_format) VALUES (9, 1, 2, 0, 1);`); err != nil {
+			t.Fatal(err)
+		}
+
+		harvUp := &rawCopyFakeUploader{}
+		harvester, err := New(Config{
+			HomeDir:              home,
+			RunID:                "run-agy-harvest-ok",
+			Harness:              "antigravity",
+			HarvestMode:          true,
+			SkipHarvestSnapshots: false,
+			NoCreateStateDir:     true,
+			Uploader:             harvUp,
+			Now:                  func() time.Time { return now.Add(time.Minute) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := harvester.RunRound(ctx, RoundOptions{Final: true, Reason: "broker_harvest_crash"})
+		if err != nil {
+			t.Fatalf("harvest RunRound: %v", err)
+		}
+		if len(res.ArtifactErrors) != 0 {
+			t.Fatalf("unexpected artifact errors: %v", res.ArtifactErrors)
+		}
+		if res.SchemaMismatchSkipped != 0 || harvester.SchemaMismatchSkipped() != 0 {
+			t.Fatalf("expected 0 schema mismatch skips, got round=%d total=%d", res.SchemaMismatchSkipped, harvester.SchemaMismatchSkipped())
+		}
+		if len(harvUp.shipped) == 0 {
+			t.Fatalf("expected matching antigravity DB to be harvested via raw_copy_tar")
+		}
+		for i, seg := range harvUp.shipped {
+			if seg.NativeRelativePath != rel {
+				t.Errorf("seg[%d].NativeRelativePath = %q, want %q", i, seg.NativeRelativePath, rel)
+			}
+			if seg.SnapshotMethod != SnapshotMethodRawCopyTar {
+				t.Errorf("seg[%d].SnapshotMethod = %q, want %q", i, seg.SnapshotMethod, SnapshotMethodRawCopyTar)
+			}
+		}
+		if strings.Contains(logBuf.String(), "schema mismatch") {
+			t.Errorf("unexpected schema mismatch warning in logs: %s", logBuf.String())
+		}
+
+		// Verify the shipped raw_copy_tar contains db+wal and decodes with the new row.
+		tarBytes := gunzipSegments(t, harvUp.shipped)
+		members, _ := untarRawCopy(t, tarBytes)
+		if len(members["db"]) == 0 || len(members["wal"]) == 0 {
+			t.Fatalf("expected non-empty db and wal members in raw_copy_tar, got db=%d wal=%d", len(members["db"]), len(members["wal"]))
+		}
+		verifyDir := t.TempDir()
+		verifyDB := filepath.Join(verifyDir, "db")
+		if err := os.WriteFile(verifyDB, members["db"], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(verifyDB+"-wal", members["wal"], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateSQLiteSchema(ctx, verifyDB, PinnedAntigravitySQLiteSchema()); err != nil {
+			t.Fatalf("ValidateSQLiteSchema on harvested copy: %v", err)
+		}
+		checkDB, err := sql.Open("sqlite", sqliteReadOnlyDSN(verifyDB))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = checkDB.Close() }()
+		var cnt int
+		if err := checkDB.QueryRow(`SELECT COUNT(*) FROM steps WHERE idx = 9`).Scan(&cnt); err != nil {
+			t.Fatalf("query harvested copy: %v", err)
+		}
+		if cnt != 1 {
+			t.Fatalf("expected uncheckpointed step idx=9 in harvested copy, got count=%d", cnt)
+		}
+	})
+
+	t.Run("refused_db_not_harvested_after_new_run_id", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		ctx := context.Background()
+		home := t.TempDir()
+		rel := ".gemini/antigravity-cli/conversations/" + convUUID1 + ".db"
+		dbPath := filepath.Join(home, filepath.FromSlash(rel))
+
+		now := time.Date(2026, 12, 10, 20, 0, 0, 0, time.UTC)
+		inUp := &rawCopyFakeUploader{}
+		inShipper, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-1",
+			Harness:          "antigravity",
+			Uploader:         inUp,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inShipper.Baseline(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		createPinnedAntigravityTestDB(t, dbPath, false)
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`CREATE TABLE unexpected_extra (id INTEGER PRIMARY KEY, val TEXT);`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		inRes, err := inShipper.RunRound(ctx, RoundOptions{Reason: ReasonPeriodic})
+		if err != nil {
+			t.Fatalf("in-container RunRound: %v", err)
+		}
+		if inRes.SchemaMismatchSkipped != 1 || len(inUp.shipped) != 0 {
+			t.Fatalf("expected initial refusal: skips=%d shipped=%d", inRes.SchemaMismatchSkipped, len(inUp.shipped))
+		}
+
+		// Reset log buffer and harvest under a NEW RunID.
+		logBuf.Reset()
+		harvUp := &rawCopyFakeUploader{}
+		harvester, err := New(Config{
+			HomeDir:              home,
+			RunID:                "run-2",
+			Harness:              "antigravity",
+			HarvestMode:          true,
+			SkipHarvestSnapshots: false,
+			NoCreateStateDir:     true,
+			Uploader:             harvUp,
+			Now:                  func() time.Time { return now.Add(time.Minute) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := harvester.RunRound(ctx, RoundOptions{Final: true, Reason: "broker_harvest_crash"})
+		if err != nil {
+			t.Fatalf("harvest RunRound: %v", err)
+		}
+		if len(res.ArtifactErrors) != 0 {
+			t.Fatalf("unexpected artifact errors: %v", res.ArtifactErrors)
+		}
+		if len(harvUp.shipped) != 0 {
+			t.Fatalf("refused DB must not be harvested after RunID change, got %d segments", len(harvUp.shipped))
+		}
+		if res.SchemaMismatchSkipped != 1 || harvester.SchemaMismatchSkipped() != 1 {
+			t.Fatalf("expected SchemaMismatchSkipped=1 on harvest, got round=%d total=%d", res.SchemaMismatchSkipped, harvester.SchemaMismatchSkipped())
+		}
+		if !strings.Contains(logBuf.String(), "level=WARN") || !strings.Contains(logBuf.String(), "schema mismatch") {
+			t.Fatalf("expected neutral WARN log on harvest schema mismatch, got: %s", logBuf.String())
+		}
+		st, ok, err := LoadState(home)
+		if err != nil || !ok {
+			t.Fatalf("LoadState: ok=%v err=%v", ok, err)
+		}
+		if st.Artifacts[rel] == nil || !st.Artifacts[rel].Rejected || st.Artifacts[rel].RejectedRunID != "run-2" {
+			t.Fatalf("expected Rejected=true for run-2, got %+v", st.Artifacts[rel])
+		}
+	})
+
+	t.Run("drifted_db_not_harvested_and_sibling_still_harvested", func(t *testing.T) {
+		logBuf := captureSlogOutput(t)
+		ctx := context.Background()
+		home := t.TempDir()
+		driftedRel := ".gemini/antigravity-cli/conversations/" + convUUID1 + ".db"
+		goodRel := ".gemini/antigravity-cli/conversations/" + convUUID2 + ".db"
+		driftedPath := filepath.Join(home, filepath.FromSlash(driftedRel))
+		goodPath := filepath.Join(home, filepath.FromSlash(goodRel))
+
+		now := time.Date(2026, 12, 10, 20, 0, 0, 0, time.UTC)
+		inUp := &rawCopyFakeUploader{}
+		inShipper, err := New(Config{
+			HomeDir:          home,
+			RunID:            "run-agy-drift",
+			Harness:          "antigravity",
+			Uploader:         inUp,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inShipper.Baseline(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		createPinnedAntigravityTestDB(t, driftedPath, true)
+		createPinnedAntigravityTestDB(t, goodPath, true)
+		if _, err := inShipper.RunRound(ctx, RoundOptions{Reason: ReasonPeriodic}); err != nil {
+			t.Fatalf("initial in-container RunRound: %v", err)
+		}
+
+		// Drift convUUID1 via uncheckpointed WAL DDL while keeping writer open.
+		driftWriter, err := sql.Open("sqlite", driftedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = driftWriter.Close() }()
+		if _, err := driftWriter.Exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := driftWriter.Exec(`CREATE TABLE wal_drifted_table (id INTEGER PRIMARY KEY, val TEXT);`); err != nil {
+			t.Fatal(err)
+		}
+
+		// Update sibling valid DB with a valid row so it has new data to harvest.
+		goodWriter, err := sql.Open("sqlite", goodPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := goodWriter.Exec(`INSERT INTO steps (idx, step_type, status, has_subtrajectory, step_format) VALUES (7, 1, 2, 0, 1);`); err != nil {
+			t.Fatal(err)
+		}
+		if err := goodWriter.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		logBuf.Reset()
+		harvUp := &rawCopyFakeUploader{}
+		harvester, err := New(Config{
+			HomeDir:              home,
+			RunID:                "run-agy-drift",
+			Harness:              "antigravity",
+			HarvestMode:          true,
+			SkipHarvestSnapshots: false,
+			NoCreateStateDir:     true,
+			Uploader:             harvUp,
+			Now:                  func() time.Time { return now.Add(time.Minute) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := harvester.RunRound(ctx, RoundOptions{Final: true, Reason: "broker_harvest_crash"})
+		if err != nil {
+			t.Fatalf("harvest RunRound: %v", err)
+		}
+		if len(res.ArtifactErrors) != 0 {
+			t.Fatalf("unexpected artifact errors: %v", res.ArtifactErrors)
+		}
+		if res.SchemaMismatchSkipped != 1 || harvester.SchemaMismatchSkipped() != 1 {
+			t.Fatalf("expected SchemaMismatchSkipped=1, got round=%d total=%d", res.SchemaMismatchSkipped, harvester.SchemaMismatchSkipped())
+		}
+		if !strings.Contains(logBuf.String(), "level=WARN") || !strings.Contains(logBuf.String(), "wal_drifted_table") {
+			t.Fatalf("expected WARN log mentioning wal_drifted_table, got: %s", logBuf.String())
+		}
+		if len(harvUp.shipped) == 0 {
+			t.Fatalf("expected valid sibling DB to still be harvested")
+		}
+		for _, seg := range harvUp.shipped {
+			if seg.NativeRelativePath != goodRel {
+				t.Fatalf("drifted DB must not be harvested; got segment for %q", seg.NativeRelativePath)
+			}
+			if seg.SnapshotMethod != SnapshotMethodRawCopyTar {
+				t.Errorf("sibling segment method = %q, want %q", seg.SnapshotMethod, SnapshotMethodRawCopyTar)
+			}
+		}
+		st, ok, err := LoadState(home)
+		if err != nil || !ok {
+			t.Fatalf("LoadState: ok=%v err=%v", ok, err)
+		}
+		if st.Artifacts[driftedRel] == nil || !st.Artifacts[driftedRel].Rejected {
+			t.Fatalf("expected drifted DB to be parked Rejected=true, got %+v", st.Artifacts[driftedRel])
+		}
+	})
 }

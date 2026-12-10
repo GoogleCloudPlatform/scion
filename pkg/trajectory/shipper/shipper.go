@@ -681,6 +681,7 @@ func (s *Shipper) discoverTrackedForHarvestLocked(ctx context.Context, st *State
 			NativeRelativePath: rel,
 			Kind:               kind,
 			SessionID:          extractSessionID(s.spec.Name, rel),
+			SchemaProfile:      rule.SchemaProfile,
 		})
 	}
 	sort.Slice(disc.Artifacts, func(i, j int) bool {
@@ -1185,12 +1186,19 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 					exportCmd = make([]string, len(matchedRule.ExportCommand))
 					copy(exportCmd, matchedRule.ExportCommand)
 				}
+				var allowedTables []string
+				if len(matchedRule.AllowedTables) > 0 {
+					allowedTables = make([]string, len(matchedRule.AllowedTables))
+					copy(allowedTables, matchedRule.AllowedTables)
+				}
 				disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{
 					NativeRelativePath:  rel,
 					Kind:                matchedRule.Kind,
 					SessionID:           extractSessionID(s.spec.Name, rel),
 					SnapshotMinInterval: matchedRule.SnapshotMinInterval,
 					ExportCommand:       exportCmd,
+					AllowedTables:       allowedTables,
+					SchemaProfile:       matchedRule.SchemaProfile,
 				})
 			}
 			sort.Slice(disc.Artifacts, func(i, j int) bool {
