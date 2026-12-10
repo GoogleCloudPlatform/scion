@@ -113,7 +113,7 @@ jobs:
           else
             echo "starter_hub=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(web/|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+          if grep -qE '^(web/|hack/e2e/playwright-install\.sh$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
             echo "web=true" >> "$GITHUB_OUTPUT"
           else
             echo "web=false" >> "$GITHUB_OUTPUT"
@@ -496,8 +496,8 @@ jobs:
             exit 1
           fi
 
-      - name: Test fast-test shard planner and hang watchdog
-        run: make fastshard-selftest hangwatch-selftest testpart-selftest
+      - name: Test fast-test shard planner, hang watchdog and Playwright install wrapper
+        run: make fastshard-selftest hangwatch-selftest testpart-selftest playwright-install-selftest
 
       - name: Check Annotation Prefix
         run: make check-annotation-prefix
@@ -2282,9 +2282,39 @@ jobs:
       # --only-shell: the suite runs headless, which uses only the headless
       # shell, so the full Chromium download is skipped. WebKit is
       # deliberately not installed (the optional WebKit project is off).
-      - name: Install Playwright Chromium
+      # Cached on a headless-shell-specific key (separate from web-e2e.yml's
+      # full-Chromium cache); only shard 1 on pushes to main saves.
+      - name: Read Playwright version
+        id: playwright
         working-directory: ./web
-        run: npx playwright install --with-deps --only-shell chromium
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright Chromium cache
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright Chromium
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        working-directory: ./web
+        # Worst-case: 3*(140+15) + 30 backoff = 495s (< 10m step timeout).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install --only-shell chromium
+
+      - name: Save Playwright Chromium cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser-cache.outputs.cache-primary-key }}
+
+      - name: Install Playwright Chromium system dependencies
+        timeout-minutes: 10
+        working-directory: ./web
+        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       - name: Run chat-mobile suite
         working-directory: ./web
@@ -2368,9 +2398,33 @@ jobs:
         working-directory: ./web
         run: npm ci
 
-      - name: Install Playwright Chromium
+      - name: Read Playwright version
+        id: playwright
         working-directory: ./web
-        run: npx playwright install --with-deps --only-shell chromium
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      # Shares the headless-shell cache key populated by chat-mobile-e2e
+      # (shard 1 on pushes to main). Intentionally omits actions/cache/save
+      # so chat-mobile-e2e shard 1 remains the single writer for this key.
+      - name: Restore Playwright Chromium cache
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright Chromium
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        working-directory: ./web
+        # Worst-case: 3*(140+15) + 30 backoff = 495s (< 10m step timeout).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install --only-shell chromium
+
+      - name: Install Playwright Chromium system dependencies
+        timeout-minutes: 10
+        working-directory: ./web
+        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       - name: Run web perf budgets
         working-directory: ./web

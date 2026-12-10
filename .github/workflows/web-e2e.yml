@@ -297,52 +297,73 @@ jobs:
       # chat-mobile-e2e job in ci.yml: the terminal-entrypoints test that
       # Ctrl-clicks a terminal link expects the new tab to load the link's
       # href, and under the headless shell that tab stays on about:blank.
-      # Browser binaries are keyed on the Playwright version; the key names
-      # full Chromium so a headless-shell-only cache is never restored. The
-      # OS packages Chromium needs are not cacheable and are installed each
-      # run.
-      - name: Cache Playwright Chromium
+      # Browser binaries are keyed on OS, arch and the Playwright version; the
+      # key names full Chromium so a headless-shell-only cache is never
+      # restored. Like the Go caches, only pushes to main save (and only one
+      # fast matrix job saves the shared Chromium key, avoiding both PR cache
+      # writes and 30-way save races). Browser download and OS package install
+      # are separate steps, each with bounded per-attempt timeouts and retries
+      # (hack/e2e/playwright-install.sh), so a slow apt mirror or hung download
+      # fails fast and retries instead of consuming the whole job timeout.
+      - name: Restore Playwright Chromium cache
         id: browser-cache
         if: matrix.suite != 'artifacts-review'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-full-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-chromium-full-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
-      # A normal install of full Chromium takes about 1-3 minutes; the
-      # timeout makes a stalled download fail fast instead of using up the
-      # job timeout, with headroom for a slow but progressing download.
       - name: Install Chromium
         if: matrix.suite != 'artifacts-review' && steps.browser-cache.outputs.cache-hit != 'true'
         timeout-minutes: 10
         working-directory: ./web
-        run: npx playwright install --with-deps --no-shell chromium
+        # Worst-case: 3*(140+15) + 10 + 20 = 495s (< 10m step timeout).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install --no-shell chromium
+
+      - name: Save Playwright Chromium cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite == 'iap-driver' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser-cache.outputs.cache-primary-key }}
 
       - name: Install Chromium system dependencies
-        if: matrix.suite != 'artifacts-review' && steps.browser-cache.outputs.cache-hit == 'true'
+        if: matrix.suite != 'artifacts-review'
+        timeout-minutes: 10
         working-directory: ./web
-        run: npx playwright install-deps chromium
+        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       # artifacts-review runs across Chromium, Firefox and WebKit (ptone/scion#6142),
       # so it uses a separate cache key to avoid inflating the Chromium-only cache.
-      - name: Cache Playwright browsers (artifacts-review)
+      - name: Restore Playwright browsers cache (artifacts-review)
         id: all-browsers-cache
         if: matrix.suite == 'artifacts-review'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-all-browsers-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-all-browsers-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Chromium, Firefox and WebKit (artifacts-review)
         if: matrix.suite == 'artifacts-review' && steps.all-browsers-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 15
+        timeout-minutes: 12
         working-directory: ./web
-        run: npx playwright install --with-deps --no-shell chromium firefox webkit
+        # Worst-case: 3*(200+15) + 30 backoff = 675s (< 12m step timeout).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 200 --backoff 10 -- install --no-shell chromium firefox webkit
+
+      - name: Save Playwright browsers cache (artifacts-review)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite == 'artifacts-review' && steps.all-browsers-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.all-browsers-cache.outputs.cache-primary-key }}
 
       - name: Install browser system dependencies (artifacts-review)
-        if: matrix.suite == 'artifacts-review' && steps.all-browsers-cache.outputs.cache-hit == 'true'
+        if: matrix.suite == 'artifacts-review'
+        timeout-minutes: 15
         working-directory: ./web
-        run: npx playwright install-deps chromium firefox webkit
+        # Worst-case: 3*(240+15) + 30 backoff + 2*35 apt cleanup = 865s (< 15m).
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 240 --backoff 10 -- install-deps chromium firefox webkit
 
       # CHROMIUM_EXECUTABLE / TERMINAL_OWNER_CHROMIUM point every suite at
       # the Playwright full Chromium binary, from chromium.executablePath().
