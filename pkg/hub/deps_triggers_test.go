@@ -1580,11 +1580,12 @@ func TestTriggerDeps_P2d_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.True(t, hasIdx1)
 	assert.Equal(t, int(dispatchPairCreate), p1.Mode)
 
+	otherErr := errors.New("other")
 	assert.Equal(t, float64(0), testing.AllocsPerRun(100, func() {
 		_ = deps.IsRuleProposalAgentCaller(ctx)
 		_ = deps.CheckAgentAuthoringFloor(wDiscard, reqNoIdent)
 		_ = deps.TriggerSourceLimitMessage(store.TriggerSourceKindWebhook)
-		_ = deps.WriteFixtureRootError(wDiscard, errors.New("other"))
+		_ = deps.WriteFixtureRootError(wDiscard, otherErr)
 		deps.EmitTriggerAgentRoleChangeAudits(ctx, "proj-1", "tr-1", nil, nil)
 		deps.InvalidateTriggerRuleCache("proj-1", "tr-1", 1)
 	}), "zero-alloc P2d triggerDeps methods must allocate 0 bytes")
