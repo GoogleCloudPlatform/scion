@@ -190,6 +190,17 @@ func (s *Server) ruleProposalsEnabled() bool {
 	return s != nil && s.experimentEnabled(experiments.RuleProposals)
 }
 
+// ruleProposalCardReadable reports whether identity may read rule-proposal
+// decision cards in projectID (hub.rule_proposals enabled and trigger.create
+// granted). Shared across project decision listing, Intro hydration, and SSE
+// chat.decision.updated filtering so the three gates cannot drift.
+func (s *Server) ruleProposalCardReadable(ctx context.Context, identity Identity, projectID string) bool {
+	if s == nil || identity == nil || !s.ruleProposalsEnabled() {
+		return false
+	}
+	return s.triggerAccessDecisionForIdentity(ctx, identity, projectID, ActionCreate, nil).allowed
+}
+
 func (s *Server) ruleProposalsConfig(ctx context.Context) opsettings.EffectiveRuleProposalsConfig {
 	def := opsettings.DefaultRuleProposalsConfig()
 	if s == nil {

@@ -652,7 +652,7 @@ func (s *Server) buildProjectReadableScope(
 	// trigger.create when hub.rule_proposals is enabled (ptone/scion#10465).
 	// The synthetic channel has no chat thread, so conversationAvailable is
 	// false to avoid rendering a dead "Open in chat" link.
-	if s.ruleProposalsEnabled() && s.triggerAccessDecision(ctx, project.ID, ActionCreate, nil).allowed {
+	if s.ruleProposalCardReadable(ctx, GetIdentityFromContext(ctx), project.ID) {
 		rpKey := ruleProposalChatKey(project.ID)
 		if !seenKeys[rpKey] {
 			seenKeys[rpKey] = true
@@ -1527,15 +1527,23 @@ func (s *Server) buildProjectDecisionPromptViews(
 	var replacedByIDs []string
 	var promptMsgIDs []string
 	var rpPromptMsgIDs []string
+	var rpReadableCache map[string]bool
 	var allDecisions []*store.Decision
 	for _, item := range page {
 		if item.promptAvail && item.raw.MessageID != "" {
 			promptMsgIDs = append(promptMsgIDs, item.raw.MessageID)
-			if rpProjectID, isRP := isRuleProposalChatKey(item.raw.ChatKey); isRP &&
-				scope.readable[item.raw.ChatKey] &&
-				s.ruleProposalsEnabled() &&
-				s.triggerAccessDecision(ctx, rpProjectID, ActionCreate, nil).allowed {
-				rpPromptMsgIDs = append(rpPromptMsgIDs, item.raw.MessageID)
+			if rpProjectID, isRP := isRuleProposalChatKey(item.raw.ChatKey); isRP && scope.readable[item.raw.ChatKey] {
+				allowed, ok := rpReadableCache[rpProjectID]
+				if !ok {
+					if rpReadableCache == nil {
+						rpReadableCache = make(map[string]bool)
+					}
+					allowed = s.ruleProposalCardReadable(ctx, GetIdentityFromContext(ctx), rpProjectID)
+					rpReadableCache[rpProjectID] = allowed
+				}
+				if allowed {
+					rpPromptMsgIDs = append(rpPromptMsgIDs, item.raw.MessageID)
+				}
 			}
 		}
 		for _, d := range item.raw.Decisions {
