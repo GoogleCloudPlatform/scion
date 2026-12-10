@@ -1383,7 +1383,7 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 
 	// Initialize OTel logging
 	ctx := context.Background()
-	logProvider, logCleanup, otelErr := logging.InitOTelLogging(ctx, logging.OTelConfig{})
+	logProvider, logCleanup, otelErr := logging.InitOTelLogging(ctx, logging.OTelConfig{ServiceName: component})
 	if otelErr != nil {
 		log.Printf("Warning: failed to initialize OTel logging: %v", otelErr)
 	}
