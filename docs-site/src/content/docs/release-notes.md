@@ -17,6 +17,16 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Grafana Loki as a log backend (experimental)
+
+Hub and broker logs can go to [Grafana Loki](https://grafana.com/oss/loki/) instead of Google Cloud Logging, and the Web UI can read them back:
+
+- **Export:** the log bridge can send OTLP over HTTP to a log-only destination: `SCION_OTEL_LOG_ENDPOINT` (for example `http://loki:3100/otlp`), `SCION_OTEL_LOG_PROTOCOL=http` and `SCION_OTEL_LOG_HEADERS`. The shared `SCION_OTEL_ENDPOINT` stays with Hub metrics. Records carry the component as `service.name` and a `hub` attribute.
+- **Reading (experiment `hub.loki_log_backend`, server layer, alpha, off by default):** start the hub with `SCION_LOG_QUERY_BACKEND=loki` and `SCION_LOKI_URL` (optionally `SCION_LOKI_TENANT_ID`, `SCION_LOKI_USERNAME` and `SCION_LOKI_PASSWORD`). The agent **Logs** viewer and **Admin → Monitoring → Diagnostics** then read the server log from Loki.
+- **Not yet in Loki:** message, artifact and agent-side telemetry logs. On a Loki backend, `/message-logs` answers `501` and the project **Messages** section stays hidden.
+
+See [Observability — Grafana Loki](/scion/hosted/single-node/observability/#grafana-loki).
+
 ## Experiments promoted to default-ON (batch 1/5)
 
 Twenty low-risk experiments are now enabled by default. Administrators can still turn any of them off in **Admin → Experiments** (or via `PUT /api/v1/admin/experiments`). No database schema migration or `DowngradeFloor` bump is required.

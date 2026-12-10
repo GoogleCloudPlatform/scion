@@ -158,6 +158,50 @@ When a harness provisioner configures native telemetry, the variables that contr
 
 These harness-specific env vars are injected at agent start time via the harness config's `env` map and are separate from the Scion telemetry settings. Scion injects `SCION_HARNESS` into every agent container, and `SCION_MODEL` when the agent's configuration names a model, to enable harness-aware telemetry attribution (see [Native Metrics Pipeline](/scion/hosted/single-node/metrics/#native-metrics-pipeline) for how a missing model is labelled).
 
+## Grafana Loki
+
+[Grafana Loki](https://grafana.com/oss/loki/) is an alternative to Cloud Logging for hub and broker logs, for deployments that do not use Google Cloud. The hub and broker send their logs to Loki's native OTLP endpoint, and the hub reads them back for the Web UI log viewers. Reading from Loki is behind the `hub.loki_log_backend` experiment (server layer, alpha, off by default).
+
+### Sending Hub and Broker Logs to Loki
+
+Loki accepts OTLP logs only over HTTP (Loki 3.x, `POST /otlp/v1/logs`). Point the log bridge at it with the log-only variables, on every hub and broker process:
+
+```bash
+export SCION_OTEL_LOG_ENDPOINT="http://loki:3100/otlp"   # /v1/logs is appended
+export SCION_OTEL_LOG_PROTOCOL=http
+# Multi-tenant Loki, or Grafana Cloud credentials:
+export SCION_OTEL_LOG_HEADERS='{"X-Scope-OrgID":"tenant-a"}'
+```
+
+With `SCION_OTEL_LOG_ENDPOINT` set, the bridge reads only the `SCION_OTEL_LOG_*` variables (`ENDPOINT`, `PROTOCOL`, `HEADERS`, `INSECURE`). The shared `SCION_OTEL_*` headers and TLS settings stay with `SCION_OTEL_ENDPOINT`, which Hub metrics also use over gRPC, so a collector credential is never sent to Loki. An `https://` endpoint uses the system trust store (or the standard `OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE`).
+
+Each record is exported with the component as `service.name` (`scion-hub`, `scion-broker` or `scion-server`), which Loki indexes as the `service_name` label. Record attributes such as `agent_id`, `project_id`, `broker_id`, `subsystem` and `hub` (the hub name, as in the Cloud Logging `hub` label) become structured metadata. Loki needs structured metadata enabled (`limits_config.allow_structured_metadata`, the default since Loki 3.0).
+
+Instead of exporting directly, you can keep `SCION_OTEL_ENDPOINT` pointed at an OpenTelemetry Collector or Grafana Alloy and add an `otlphttp` exporter for Loki there.
+
+### Reading Logs from Loki in the Web UI
+
+Start the hub with Loki as its log query backend, then enable the experiment:
+
+```bash
+export SCION_LOG_QUERY_BACKEND=loki
+export SCION_LOKI_URL="http://loki:3100"
+# Optional:
+export SCION_LOKI_TENANT_ID="tenant-a"       # sent as X-Scope-OrgID
+export SCION_LOKI_USERNAME="123456"          # HTTP basic auth (Grafana Cloud user ID)
+export SCION_LOKI_PASSWORD="<access-policy-token>"
+
+scion server start --enable-hub
+scion hub experiments enable hub.loki_log_backend
+```
+
+These variables are read once at startup. While the experiment is off, the log endpoints answer `501` as if no log backend were configured. With it on, the agent **Logs** viewer and **Admin → Monitoring → Diagnostics** read the server log from Loki: `GET /api/v1/agents/:id/cloud-logs`, `GET /api/v1/admin/diagnostics/logs` and their `/stream` counterparts. They keep the same response shape, with Cloud Logging severity names, and the diagnostics response carries `logBackend: "loki"`. Streams poll Loki every 2 seconds over a 30-second window, so entries that arrive late are still delivered once.
+
+**Current limits:**
+
+- Only the server log (hub and broker) is read from Loki. Message logs (`/message-logs`) answer `501` on a Loki backend, and the project **Messages** section stays hidden. The agent message viewer reads the hub message store as before. Artifact logs and agent-side telemetry logs are not read from Loki either, so the `agent`, `messages` and `artifacts` diagnostics sources return nothing.
+- There are no links to an external log console.
+
 ## Agent Logs
 
 Agent logs are written to `/home/scion/agent.log` inside the container. The sciontool logging system writes to both stderr and this file.
@@ -168,7 +212,7 @@ Each `agent.log` line starts with a UTC RFC 3339 timestamp, followed by `[sciont
 
 Scion provides a built-in Cloud Log Viewer in the Web UI to stream agent and system diagnostics logs in real time. It is backed by the Hub API:
 - `GET /api/v1/agents/:id/logs` (and `GET /api/v1/projects/:projectId/agents/:agentId/logs`) retrieves the persisted `agent.log` from the agent's Runtime Broker.
-- `GET /api/v1/agents/:id/cloud-logs` and `GET /api/v1/agents/:id/cloud-logs/stream` (and their project-scoped counterparts), plus `GET /api/v1/admin/diagnostics/logs` and `GET /api/v1/admin/diagnostics/logs/stream` (requires `hub.diagnostics.read`), query and tail Google Cloud Logging. On all six cloud log endpoints, the `severity` query parameter accepts only a Cloud Logging severity name (`DEFAULT`, `DEBUG`, `INFO`, `NOTICE`, `WARNING`, `ERROR`, `CRITICAL`, `ALERT`, or `EMERGENCY`, matched ASCII case-insensitively); any other non-empty value is refused before a filter is built with HTTP `400` (`validation_error`, `details.field: "severity"`).
+- `GET /api/v1/agents/:id/cloud-logs` and `GET /api/v1/agents/:id/cloud-logs/stream` (and their project-scoped counterparts), plus `GET /api/v1/admin/diagnostics/logs` and `GET /api/v1/admin/diagnostics/logs/stream` (requires `hub.diagnostics.read`), query and tail the hub's log backend: Google Cloud Logging, or [Grafana Loki](#grafana-loki). On all six cloud log endpoints, the `severity` query parameter accepts only a Cloud Logging severity name (`DEFAULT`, `DEBUG`, `INFO`, `NOTICE`, `WARNING`, `ERROR`, `CRITICAL`, `ALERT`, or `EMERGENCY`, matched ASCII case-insensitively); any other non-empty value is refused before a filter is built with HTTP `400` (`validation_error`, `details.field: "severity"`).
 
 ### Log Ownership and Permissions
 
