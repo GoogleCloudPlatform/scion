@@ -30,6 +30,7 @@ import (
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/codex"       // register built-in codex converter
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli"   // register built-in gemini-cli converter
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/musecode"    // register built-in muse-code converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/opencode"    // register built-in opencode converter
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/pi"          // register built-in pi converter
 	"github.com/spf13/cobra"
 )

@@ -189,8 +189,11 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	if !ok {
 		t.Fatal("HarnessTrajectorySpecFor(opencode) = false, want true")
 	}
-	if oc.ConverterParserVersion != "" {
-		t.Fatalf("opencode ConverterParserVersion = %q, want empty", oc.ConverterParserVersion)
+	if oc.ConverterParserVersion != "opencode-1" {
+		t.Fatalf("opencode ConverterParserVersion = %q, want opencode-1", oc.ConverterParserVersion)
+	}
+	if oc.RequestIDScope != "" || oc.RequestIDEvent != "" {
+		t.Fatalf("opencode RequestIDScope=%q RequestIDEvent=%q, want empty (composite hook identity)", oc.RequestIDScope, oc.RequestIDEvent)
 	}
 	wantOCTables := []string{"project", "session_v2", "session_message", "session_part"}
 	if len(oc.Rules) != 1 ||

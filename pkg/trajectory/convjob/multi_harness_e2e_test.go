@@ -249,7 +249,7 @@ func (e *registryDispatchExecutor) Execute(ctx context.Context, req trajectory.N
 // end over LocalStorage with runs of:
 //   - claude (built-in converter -> claude-1)
 //   - antigravity (test-only second converter -> antigravity-1)
-//   - opencode (no converter registered -> skipped_no_converter)
+//   - copilot (no converter registered -> skipped_no_converter)
 //
 // Verifies per-harness routing, parser_version, harness stamping, ATIF
 // validity, and --parser-version without --harness.
@@ -270,7 +270,7 @@ func TestMultiHarnessRoutingEndToEnd(t *testing.T) {
 		t.Fatalf("read claude fixture: %v", err)
 	}
 	agTranscript := []byte(`{"session_id":"ag-sess-1","id":"req-ag-1","ts":"2026-11-26T10:00:01Z","model":"gemini-3-pro","text":"hello from antigravity","input":120,"output":45}` + "\n")
-	opencodePayload := []byte("sqlite-placeholder-bytes")
+	copilotPayload := []byte(`{"type":"placeholder"}` + "\n")
 
 	tCommit := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 
@@ -286,11 +286,11 @@ func TestMultiHarnessRoutingEndToEnd(t *testing.T) {
 		harness: "antigravity", relPath: ".gemini/antigravity-cli/brain/ag-sess-1/.system_generated/logs/transcript_full.jsonl",
 		generation: 0, byteStart: 0, raw: agTranscript, committedAt: tCommit.Add(time.Minute), v2: true,
 	})
-	// 3. OpenCode run (harness with no registered converter).
+	// 3. Unregistered harness run (harness with no registered converter).
 	writeRawSegment(t, loc, testSegmentSpec{
-		hubID: hubID, projectID: "proj-mh", agentID: "agent-oc", runID: "run-oc-1",
-		harness: "opencode", relPath: ".local/share/opencode/opencode.db",
-		generation: 0, byteStart: 0, raw: opencodePayload, committedAt: tCommit.Add(2 * time.Minute), v2: true,
+		hubID: hubID, projectID: "proj-mh", agentID: "agent-copilot", runID: "run-copilot-1",
+		harness: "copilot", relPath: ".copilot/session.jsonl",
+		generation: 0, byteStart: 0, raw: copilotPayload, committedAt: tCommit.Add(2 * time.Minute), v2: true,
 	})
 
 	exec := &registryDispatchExecutor{}
@@ -337,7 +337,7 @@ func TestMultiHarnessRoutingEndToEnd(t *testing.T) {
 	}
 	verifyStampedUsageAndATIF(t, loc, hubID, "proj-mh", "agent-ag", "run-ag-1", "antigravity", "antigravity-1", 1, agOut.DT)
 
-	// Verify OpenCode run skipped cleanly in SkipCounts (contract-v3 §G).
+	// Verify unregistered harness run skipped cleanly in SkipCounts (contract-v3 §G).
 	if sum.SkipCounts[RunStatusSkippedNoConverter] != 1 {
 		t.Fatalf("SkipCounts[%q] = %d, want 1 (SkipCounts=%+v)", RunStatusSkippedNoConverter, sum.SkipCounts[RunStatusSkippedNoConverter], sum.SkipCounts)
 	}
