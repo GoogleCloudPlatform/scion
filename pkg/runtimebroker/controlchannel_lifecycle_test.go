@@ -658,3 +658,129 @@ func TestControlChannel_D4_HandleStreamOpenRejectsUnknownTypeAndDuplicateID(t *t
 		waitWG(t, client)
 	})
 }
+
+// TestControlChannel_CloseStreamAndMarkDisconnectedAtomic verifies that
+// CloseStream claims handler closure before releasing streamMu, so a
+// concurrent markDisconnected cannot observe an empty stream map and return
+// while the handler is still open (ptone/scion#11579).
+func TestControlChannel_CloseStreamAndMarkDisconnectedAtomic(t *testing.T) {
+	t.Run("markDisconnected waits until CloseStream claims handler close", func(t *testing.T) {
+		h := &StreamHandler{
+			streamID: "s-race",
+			closeCh:  make(chan struct{}),
+		}
+		client := &ControlChannelClient{
+			connected: true,
+			log:       slog.Default(),
+			streams: map[string]*StreamHandler{
+				"s-race": h,
+			},
+		}
+
+		// Hold h.closeMu so CloseStream pauses inside handler.claimClose().
+		// If CloseStream released c.streamMu before calling claimClose(),
+		// markDisconnected() will see an empty c.streams and return while
+		// h.closed is still false.
+		h.closeMu.Lock()
+		unlocked := false
+		unlockCloseMu := func() {
+			if !unlocked {
+				unlocked = true
+				h.closeMu.Unlock()
+			}
+		}
+		defer unlockCloseMu()
+
+		closeStreamStarted := make(chan struct{})
+		closeStreamDone := make(chan struct{})
+		go func() {
+			defer close(closeStreamDone)
+			close(closeStreamStarted)
+			_ = client.CloseStream("s-race", "done", 0)
+		}()
+
+		<-closeStreamStarted
+		// Give CloseStream time to acquire streamMu and park on h.closeMu.
+		time.Sleep(10 * time.Millisecond)
+
+		markDone := make(chan struct{})
+		go func() {
+			defer close(markDone)
+			client.markDisconnected()
+		}()
+
+		select {
+		case <-markDone:
+			// h.closeMu is still held here, so h.closed is guaranteed false.
+			closed := h.closed
+			unlockCloseMu()
+			<-closeStreamDone
+			t.Fatalf("markDisconnected returned before CloseStream claimed handler close (h.closed=%v)", closed)
+		case <-time.After(20 * time.Millisecond):
+			// Expected: markDisconnected is blocked on streamMu (or closeMu)
+			// until handler.claimClose() completes.
+		}
+
+		unlockCloseMu()
+
+		select {
+		case <-markDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for markDisconnected to return")
+		}
+		select {
+		case <-closeStreamDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for CloseStream to return")
+		}
+
+		if !h.isClosed() {
+			t.Fatal("streamHandler was not closed after markDisconnected and CloseStream returned")
+		}
+		select {
+		case <-h.closeCh:
+		default:
+			t.Fatal("streamHandler.closeCh was not closed after markDisconnected and CloseStream returned")
+		}
+	})
+
+	t.Run("concurrent CloseStream and markDisconnected always leave handler closed", func(t *testing.T) {
+		const iterations = 1000
+		for i := 0; i < iterations; i++ {
+			h := &StreamHandler{
+				streamID: "s-race",
+				closeCh:  make(chan struct{}),
+			}
+			client := &ControlChannelClient{
+				connected: true,
+				log:       slog.Default(),
+				streams: map[string]*StreamHandler{
+					"s-race": h,
+				},
+			}
+
+			start := make(chan struct{})
+			closeStreamDone := make(chan struct{})
+			go func() {
+				defer close(closeStreamDone)
+				<-start
+				_ = client.CloseStream("s-race", "done", 0)
+			}()
+
+			close(start)
+			client.markDisconnected()
+
+			if !h.isClosed() {
+				<-closeStreamDone
+				t.Fatalf("iteration %d: streamHandler was not closed when markDisconnected returned", i)
+			}
+			select {
+			case <-h.closeCh:
+			default:
+				<-closeStreamDone
+				t.Fatalf("iteration %d: streamHandler.closeCh was not closed when markDisconnected returned", i)
+			}
+			<-closeStreamDone
+		}
+	})
+}

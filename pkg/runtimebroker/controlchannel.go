@@ -1575,10 +1575,16 @@ func (c *ControlChannelClient) SendStreamData(streamID string, data []byte) erro
 // to the connection on which the stream was opened; after a disconnect or
 // reconnect, close frames for old streams are dropped with a debug log.
 func (c *ControlChannelClient) CloseStream(streamID, reason string, code int) error {
+	// Claim closure while still holding streamMu (matching markDisconnected's
+	// streamMu -> closeMu lock order) so a concurrent markDisconnected cannot
+	// observe the stream already removed and return before handler.closeCh is
+	// closed.
 	c.streamMu.Lock()
 	handler, ok := c.streams[streamID]
+	var claimed bool
 	if ok {
 		delete(c.streams, streamID)
+		claimed = handler.claimClose()
 	}
 	c.streamMu.Unlock()
 
@@ -1589,7 +1595,7 @@ func (c *ControlChannelClient) CloseStream(streamID, reason string, code int) er
 		return nil
 	}
 
-	if !handler.claimClose() {
+	if !claimed {
 		// Another path (input overflow) already closed the stream and
 		// reported its code to the Hub; do not send a second one.
 		return nil
