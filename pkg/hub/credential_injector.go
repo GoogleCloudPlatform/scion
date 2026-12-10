@@ -258,6 +258,12 @@ func cloneTelemetryConfig(src *api.TelemetryConfig) *api.TelemetryConfig {
 		}
 		c.GCPProjectID = cloneStringPtr(src.Cloud.GCPProjectID)
 		c.CloudLogging = cloneBoolPtr(src.Cloud.CloudLogging)
+		if src.Cloud.Logs != nil {
+			l := *src.Cloud.Logs
+			l.Headers = maps.Clone(src.Cloud.Logs.Headers)
+			l.Insecure = cloneBoolPtr(src.Cloud.Logs.Insecure)
+			c.Logs = &l
+		}
 		t.Cloud = &c
 	}
 	if src.Hub != nil {
