@@ -236,10 +236,10 @@ A `system_one:<json>` `--where` value **must be a strict JSON envelope** (plain 
 Pass the envelope inline with `--where`:
 
 ```bash
-scion trigger create triage-outages \
-  --endpoint <endpoint-id> \
+scion trigger create --name triage-outages \
+  --webhook <endpoint-id> \
   --where 'system_one:{"inputs":["event.payload"],"payload_paths":["body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug or outage?"}],"output":{"question":"needs_triage"}}}' \
-  --action message --target @oncall --message 'Possible outage: {{event.subject}}'
+  --action message --agent oncall --message 'Possible outage: ${event.subject}'
 ```
 
 - **Envelope fields:** `inputs` (required), `spec` (required), and optional `payload_paths` (up to 8 dotted paths into `event.payload`), `dialect` (`"system_one"`), `params`, `on_oversize` (`"reject"` default; `"truncate"` is not supported for JSON fields), `timeout`.
