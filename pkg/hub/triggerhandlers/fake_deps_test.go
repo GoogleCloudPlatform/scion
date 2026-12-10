@@ -462,6 +462,10 @@ func (d *fakeDeps) AuthorizeTriggerEditRow(w http.ResponseWriter, r *http.Reques
 	return d.authorizeTriggerRowInternal(w, r, projectID, action, tr, true)
 }
 
+func (d *fakeDeps) AuthorizeTriggerTargetRead(w http.ResponseWriter, r *http.Request, projectID string, tr *store.Trigger) bool {
+	return d.authorizeTriggerRowInternal(w, r, projectID, authzkernel.ActionRead, tr, false)
+}
+
 func (d *fakeDeps) authorizeTriggerRowInternal(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, tr *store.Trigger, edit bool) bool {
 	identity := d.Callers().Identity(r.Context())
 	if principal.IsNilIdentity(identity) {
