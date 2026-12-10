@@ -75,6 +75,59 @@ func TestScheduledEvent_Create(t *testing.T) {
 	assert.WithinDuration(t, expectedFireAt, evt.FireAt, 5*time.Second)
 }
 
+func TestScheduledEvent_CreateWithName(t *testing.T) {
+	f := setupScheduledEventTest(t)
+
+	// Message event with optional name (surrounding whitespace trimmed).
+	req := CreateScheduledEventRequest{
+		Name:      "  CI check for PR 42  ",
+		EventType: "message",
+		FireIn:    "30m",
+		AgentName: "test-agent",
+		Message:   "Recheck CI",
+	}
+	rec := doScheduledEventRequest(t, f, f.admin, http.MethodPost, "/api/v1/projects/"+f.projectID+"/scheduled-events", req)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	var evt store.ScheduledEvent
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&evt))
+	assert.Equal(t, "CI check for PR 42", evt.Name)
+
+	// Duplicate name is allowed for one-shot events.
+	rec2 := doScheduledEventRequest(t, f, f.admin, http.MethodPost, "/api/v1/projects/"+f.projectID+"/scheduled-events", req)
+	require.Equal(t, http.StatusCreated, rec2.Code, rec2.Body.String())
+
+	// Get and List both return the stored name.
+	getRec := doScheduledEventRequest(t, f, f.admin, http.MethodGet, "/api/v1/projects/"+f.projectID+"/scheduled-events/"+evt.ID, nil)
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	var got store.ScheduledEvent
+	require.NoError(t, json.NewDecoder(getRec.Body).Decode(&got))
+	assert.Equal(t, "CI check for PR 42", got.Name)
+
+	listRec := doScheduledEventRequest(t, f, f.admin, http.MethodGet, "/api/v1/projects/"+f.projectID+"/scheduled-events", nil)
+	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+	var listResp ListScheduledEventsResponse
+	require.NoError(t, json.NewDecoder(listRec.Body).Decode(&listResp))
+	require.Len(t, listResp.Events, 2)
+	assert.Equal(t, "CI check for PR 42", listResp.Events[0].Name)
+	assert.Equal(t, "CI check for PR 42", listResp.Events[1].Name)
+
+	// Exec one-shot event also stores Name.
+	f.deps.execSchedulesEnabled = true
+	execReq := CreateScheduledEventRequest{
+		Name:      "exec-smoke",
+		EventType: "exec",
+		FireIn:    "10m",
+		AgentName: "test-agent",
+		Command:   []string{"/bin/true"},
+	}
+	execRec := doScheduledEventRequest(t, f, f.admin, http.MethodPost, "/api/v1/projects/"+f.projectID+"/scheduled-events", execReq)
+	require.Equal(t, http.StatusCreated, execRec.Code, execRec.Body.String())
+	var execEvt store.ScheduledEvent
+	require.NoError(t, json.NewDecoder(execRec.Body).Decode(&execEvt))
+	assert.Equal(t, "exec-smoke", execEvt.Name)
+}
+
 func TestScheduledEvent_CreateDispatchAgentRequiresAgentCreateScope(t *testing.T) {
 	f := setupScheduledEventTest(t)
 

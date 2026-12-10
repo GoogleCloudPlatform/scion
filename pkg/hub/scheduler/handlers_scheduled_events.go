@@ -32,6 +32,7 @@ import (
 
 // CreateScheduledEventRequest is the API request for creating a scheduled event.
 type CreateScheduledEventRequest struct {
+	Name      string `json:"name,omitempty"`    // Optional human-readable label
 	EventType string `json:"eventType"`         // Required: "message", "dispatch_agent" or "exec"
 	FireAt    string `json:"fireAt,omitempty"`  // ISO 8601 absolute time
 	FireIn    string `json:"fireIn,omitempty"`  // Duration string (e.g. "30m")
@@ -325,6 +326,7 @@ func (svc Service) CreateScheduledEvent(w http.ResponseWriter, r *http.Request, 
 	evt := store.ScheduledEvent{
 		ID:        api.NewUUID(),
 		ProjectID: projectID,
+		Name:      strings.TrimSpace(req.Name),
 		EventType: req.EventType,
 		FireAt:    fireAt,
 		Payload:   payload,

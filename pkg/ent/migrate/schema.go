@@ -4233,6 +4233,7 @@ var (
 		{Name: "authority_ceiling_boundary_project_id", Type: field.TypeString, Default: ""},
 		{Name: "authority_ceiling_source_expires_at", Type: field.TypeTime, Nullable: true},
 		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "name", Type: field.TypeString, Nullable: true},
 		{Name: "event_type", Type: field.TypeString},
 		{Name: "fire_at", Type: field.TypeTime},
 		{Name: "payload", Type: field.TypeString},
@@ -4253,7 +4254,7 @@ var (
 			{
 				Name:    "scheduledevent_fire_at",
 				Unique:  false,
-				Columns: []*schema.Column{ScheduledEventsColumns[16]},
+				Columns: []*schema.Column{ScheduledEventsColumns[17]},
 			},
 			{
 				Name:    "scheduledevent_project_id",
@@ -4263,7 +4264,7 @@ var (
 			{
 				Name:    "scheduledevent_status",
 				Unique:  false,
-				Columns: []*schema.Column{ScheduledEventsColumns[18]},
+				Columns: []*schema.Column{ScheduledEventsColumns[19]},
 			},
 		},
 	}

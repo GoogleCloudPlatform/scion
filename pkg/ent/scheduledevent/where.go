@@ -126,6 +126,11 @@ func ProjectID(v uuid.UUID) predicate.ScheduledEvent {
 	return predicate.ScheduledEvent(sql.FieldEQ(FieldProjectID, v))
 }
 
+// Name applies equality check predicate on the "name" field. It's identical to NameEQ.
+func Name(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldName, v))
+}
+
 // EventType applies equality check predicate on the "event_type" field. It's identical to EventTypeEQ.
 func EventType(v string) predicate.ScheduledEvent {
 	return predicate.ScheduledEvent(sql.FieldEQ(FieldEventType, v))
@@ -1049,6 +1054,81 @@ func ProjectIDLT(v uuid.UUID) predicate.ScheduledEvent {
 // ProjectIDLTE applies the LTE predicate on the "project_id" field.
 func ProjectIDLTE(v uuid.UUID) predicate.ScheduledEvent {
 	return predicate.ScheduledEvent(sql.FieldLTE(FieldProjectID, v))
+}
+
+// NameEQ applies the EQ predicate on the "name" field.
+func NameEQ(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEQ(FieldName, v))
+}
+
+// NameNEQ applies the NEQ predicate on the "name" field.
+func NameNEQ(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNEQ(FieldName, v))
+}
+
+// NameIn applies the In predicate on the "name" field.
+func NameIn(vs ...string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIn(FieldName, vs...))
+}
+
+// NameNotIn applies the NotIn predicate on the "name" field.
+func NameNotIn(vs ...string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotIn(FieldName, vs...))
+}
+
+// NameGT applies the GT predicate on the "name" field.
+func NameGT(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGT(FieldName, v))
+}
+
+// NameGTE applies the GTE predicate on the "name" field.
+func NameGTE(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldGTE(FieldName, v))
+}
+
+// NameLT applies the LT predicate on the "name" field.
+func NameLT(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLT(FieldName, v))
+}
+
+// NameLTE applies the LTE predicate on the "name" field.
+func NameLTE(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldLTE(FieldName, v))
+}
+
+// NameContains applies the Contains predicate on the "name" field.
+func NameContains(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldContains(FieldName, v))
+}
+
+// NameHasPrefix applies the HasPrefix predicate on the "name" field.
+func NameHasPrefix(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldHasPrefix(FieldName, v))
+}
+
+// NameHasSuffix applies the HasSuffix predicate on the "name" field.
+func NameHasSuffix(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldHasSuffix(FieldName, v))
+}
+
+// NameIsNil applies the IsNil predicate on the "name" field.
+func NameIsNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldIsNull(FieldName))
+}
+
+// NameNotNil applies the NotNil predicate on the "name" field.
+func NameNotNil() predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldNotNull(FieldName))
+}
+
+// NameEqualFold applies the EqualFold predicate on the "name" field.
+func NameEqualFold(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldEqualFold(FieldName, v))
+}
+
+// NameContainsFold applies the ContainsFold predicate on the "name" field.
+func NameContainsFold(v string) predicate.ScheduledEvent {
+	return predicate.ScheduledEvent(sql.FieldContainsFold(FieldName, v))
 }
 
 // EventTypeEQ applies the EQ predicate on the "event_type" field.

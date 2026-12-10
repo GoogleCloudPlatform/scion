@@ -47,6 +47,8 @@ type ScheduledEvent struct {
 	AuthorityCeilingSourceExpiresAt *time.Time `json:"authority_ceiling_source_expires_at,omitempty"`
 	// ProjectID holds the value of the "project_id" field.
 	ProjectID uuid.UUID `json:"project_id,omitempty"`
+	// Name holds the value of the "name" field.
+	Name string `json:"name,omitempty"`
 	// EventType holds the value of the "event_type" field.
 	EventType string `json:"event_type,omitempty"`
 	// FireAt holds the value of the "fire_at" field.
@@ -102,7 +104,7 @@ func (*ScheduledEvent) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case scheduledevent.FieldAttributionVersion, scheduledevent.FieldAuthorizationRevision, scheduledevent.FieldAuthorityCeilingVersion:
 			values[i] = new(sql.NullInt64)
-		case scheduledevent.FieldInitiatorPrincipalKind, scheduledevent.FieldInitiatorPrincipalID, scheduledevent.FieldInitiatorCredentialKind, scheduledevent.FieldInitiatorCredentialID, scheduledevent.FieldInitiatorCredentialSnapshot, scheduledevent.FieldAuthorityCeilingKind, scheduledevent.FieldAuthorityCeilingPermissionIds, scheduledevent.FieldAuthorityCeilingBoundaryKind, scheduledevent.FieldAuthorityCeilingBoundaryProjectID, scheduledevent.FieldEventType, scheduledevent.FieldPayload, scheduledevent.FieldStatus, scheduledevent.FieldCreatedBy, scheduledevent.FieldError, scheduledevent.FieldScheduleID:
+		case scheduledevent.FieldInitiatorPrincipalKind, scheduledevent.FieldInitiatorPrincipalID, scheduledevent.FieldInitiatorCredentialKind, scheduledevent.FieldInitiatorCredentialID, scheduledevent.FieldInitiatorCredentialSnapshot, scheduledevent.FieldAuthorityCeilingKind, scheduledevent.FieldAuthorityCeilingPermissionIds, scheduledevent.FieldAuthorityCeilingBoundaryKind, scheduledevent.FieldAuthorityCeilingBoundaryProjectID, scheduledevent.FieldName, scheduledevent.FieldEventType, scheduledevent.FieldPayload, scheduledevent.FieldStatus, scheduledevent.FieldCreatedBy, scheduledevent.FieldError, scheduledevent.FieldScheduleID:
 			values[i] = new(sql.NullString)
 		case scheduledevent.FieldAuthorityCeilingSourceExpiresAt, scheduledevent.FieldFireAt, scheduledevent.FieldFiredAt, scheduledevent.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -221,6 +223,12 @@ func (_m *ScheduledEvent) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field project_id", values[i])
 			} else if value != nil {
 				_m.ProjectID = *value
+			}
+		case scheduledevent.FieldName:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field name", values[i])
+			} else if value.Valid {
+				_m.Name = value.String
 			}
 		case scheduledevent.FieldEventType:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -383,6 +391,9 @@ func (_m *ScheduledEvent) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("project_id=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ProjectID))
+	builder.WriteString(", ")
+	builder.WriteString("name=")
+	builder.WriteString(_m.Name)
 	builder.WriteString(", ")
 	builder.WriteString("event_type=")
 	builder.WriteString(_m.EventType)

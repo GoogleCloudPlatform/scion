@@ -120,7 +120,7 @@ func TestScheduleCommandStructure(t *testing.T) {
 
 	assert.Contains(t, names, "list")
 	assert.Contains(t, names, "get <id>")
-	assert.Contains(t, names, "cancel <id>")
+	assert.Contains(t, names, "cancel <id-or-name>")
 	assert.Contains(t, names, "create")
 }
 
@@ -1636,10 +1636,11 @@ func TestScheduleList_OneShotTargetAndSanitizedExcerpt(t *testing.T) {
 	assert.Contains(t, lines[5], "agent-uuid-4")
 	assert.Contains(t, lines[5], "<redacted>")
 
-	// Row 5: empty payload shows "-" placeholders.
+	// Row 5: empty name and payload show "-" placeholders.
 	assert.Contains(t, lines[6], "55555555")
 	fields := strings.Fields(lines[6])
-	assert.Equal(t, "-", fields[2])
+	assert.Equal(t, "-", fields[1])
+	assert.Equal(t, "-", fields[3])
 	assert.Equal(t, "-", fields[len(fields)-1])
 }
 
@@ -1883,5 +1884,253 @@ func TestScheduleCreate_DefaultAgentAndCancelHint(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(jsonOut), &evt))
 		assert.Equal(t, createdEventID, evt.ID)
 		assert.NotContains(t, jsonOut, "cancel with:")
+	})
+}
+
+func TestScheduleCreateOneShot_OptionalName(t *testing.T) {
+	saveScheduleFlags(t)
+	require.NotNil(t, scheduleCreateCmd.Flags().Lookup("name"), "schedule create must accept --name")
+
+	scheduleType = "message"
+	scheduleIn = "15m"
+	scheduleAt = ""
+	scheduleAgent = "lead"
+	scheduleMessage = "Recheck CI"
+	scheduleName = "  CI check for PR 42  "
+	outputFormat = ""
+
+	req := buildCreateEventRequest()
+	assert.Equal(t, "CI check for PR 42", req.Name)
+
+	var gotReq hubclient.CreateScheduledEventRequest
+	hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, "/api/v1/projects/proj-1/scheduled-events", r.URL.Path)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotReq))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(hubclient.ScheduledEvent{
+			ID:        "11111111-2222-3333-4444-555555555555",
+			ProjectID: "proj-1",
+			Name:      gotReq.Name,
+			EventType: gotReq.EventType,
+			FireAt:    time.Now().Add(15 * time.Minute).UTC(),
+			Status:    "pending",
+		})
+	}, hubsync.CredentialKindOAuth)
+
+	out := captureStdout(t, func() {
+		require.NoError(t, scheduleCreateViaHub(context.Background(), hubCtx, "proj-1", nil, nil))
+	})
+	assert.Equal(t, "CI check for PR 42", gotReq.Name)
+	assert.Contains(t, out, "Name:    CI check for PR 42")
+
+	// Exec one-shot event also carries Name.
+	scheduleType = "exec"
+	scheduleName = "exec-check"
+	scheduleMessage = ""
+	execReq, err := buildCreateEventRequestForCmd(nil, []string{"/bin/true"})
+	require.NoError(t, err)
+	assert.Equal(t, "exec-check", execReq.Name)
+}
+
+func TestScheduleListAndGet_OneShotNameDisplay(t *testing.T) {
+	saveScheduleFlags(t)
+	outputFormat, scheduleListType, scheduleStatus, scheduleType, scheduleListAgent, scheduleListLimit, scheduleListAll =
+		"", "events", "", "", "", 50, false
+
+	now := time.Now().UTC()
+	hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(hubclient.ListScheduledEventsResponse{
+			Events: []hubclient.ScheduledEvent{
+				{
+					ID:        "11111111-1111-1111-1111-111111111111",
+					ProjectID: "proj-1",
+					Name:      "CI\tcheck\nPR 42",
+					EventType: "message",
+					Status:    "pending",
+					FireAt:    now.Add(10 * time.Minute),
+					CreatedAt: now,
+				},
+				{
+					ID:        "22222222-2222-2222-2222-222222222222",
+					ProjectID: "proj-1",
+					Name:      "",
+					EventType: "message",
+					Status:    "pending",
+					FireAt:    now.Add(20 * time.Minute),
+					CreatedAt: now,
+				},
+			},
+			TotalCount: 2,
+			ServerTime: now,
+		})
+	}, hubsync.CredentialKindOAuth)
+
+	out := captureStdout(t, func() {
+		require.NoError(t, scheduleListViaHub(context.Background(), hubCtx, "proj-1"))
+	})
+	assert.Contains(t, out, "ID")
+	assert.Contains(t, out, "NAME")
+	assert.Contains(t, out, "CI check PR 42")
+	assert.Contains(t, out, "22222222")
+
+	detailOut := captureStdout(t, func() {
+		printEventDetail(&hubclient.ScheduledEvent{
+			ID:        "11111111-1111-1111-1111-111111111111",
+			ProjectID: "proj-1",
+			Name:      "ci-check",
+			EventType: "message",
+			Status:    "pending",
+			FireAt:    now.Add(10 * time.Minute),
+			CreatedAt: now,
+		})
+	})
+	assert.Contains(t, detailOut, "Name:       ci-check")
+
+	unnamedOut := captureStdout(t, func() {
+		printEventDetail(&hubclient.ScheduledEvent{
+			ID:        "22222222-2222-2222-2222-222222222222",
+			ProjectID: "proj-1",
+			EventType: "message",
+			Status:    "pending",
+			FireAt:    now.Add(10 * time.Minute),
+			CreatedAt: now,
+		})
+	})
+	assert.NotContains(t, unnamedOut, "Name:")
+}
+
+func TestScheduleCancel_ByIDPrefixAndName(t *testing.T) {
+	saveScheduleFlags(t)
+	outputFormat = ""
+
+	const (
+		id1 = "11111111-aaaa-4bbb-8ccc-111111111111"
+		id2 = "22222222-aaaa-4bbb-8ccc-222222222222"
+		id3 = "33333333-aaaa-4bbb-8ccc-333333333333"
+	)
+	now := time.Now().UTC()
+
+	t.Run("unique name cancels across pagination and ignores fired duplicate", func(t *testing.T) {
+		var cancelledID string
+		hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/scheduled-events":
+				if r.URL.Query().Get("cursor") == "" {
+					_ = json.NewEncoder(w).Encode(hubclient.ListScheduledEventsResponse{
+						Scope: hubclient.ScheduleListScopeCaller,
+						Events: []hubclient.ScheduledEvent{
+							{ID: id1, Name: "ci-check", EventType: "message", Status: "fired", FireAt: now.Add(-5 * time.Minute)},
+						},
+						NextCursor: "page-2",
+						TotalCount: 2,
+						ServerTime: now,
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(hubclient.ListScheduledEventsResponse{
+					Scope: hubclient.ScheduleListScopeCaller,
+					Events: []hubclient.ScheduledEvent{
+						{ID: id2, Name: "ci-check", EventType: "message", Status: "pending", FireAt: now.Add(10 * time.Minute)},
+					},
+					TotalCount: 2,
+					ServerTime: now,
+				})
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/proj-1/scheduled-events/"+id2:
+				cancelledID = id2
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindAgentToken)
+
+		out := captureStdout(t, func() {
+			require.NoError(t, scheduleCancelViaHub(context.Background(), hubCtx, "proj-1", "ci-check"))
+		})
+		assert.Equal(t, id2, cancelledID)
+		assert.Contains(t, out, fmt.Sprintf("Scheduled event %s cancelled.", id2))
+	})
+
+	t.Run("ambiguous pending name errors and lists candidates", func(t *testing.T) {
+		hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.ListScheduledEventsResponse{
+				Events: []hubclient.ScheduledEvent{
+					{ID: id1, Name: "ci-check", EventType: "message", Status: "pending", FireAt: now.Add(5 * time.Minute)},
+					{ID: id2, Name: "ci-check", EventType: "message", Status: "pending", FireAt: now.Add(15 * time.Minute)},
+					{ID: id3, Name: "other", EventType: "message", Status: "pending", FireAt: now.Add(20 * time.Minute)},
+				},
+				TotalCount: 3,
+				ServerTime: now,
+			})
+		}, hubsync.CredentialKindOAuth)
+
+		err := scheduleCancelViaHub(context.Background(), hubCtx, "proj-1", "ci-check")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errSchedulePrefixAmbiguous)
+		assert.Contains(t, err.Error(), `ambiguous event name "ci-check"`)
+		assert.Contains(t, err.Error(), id1)
+		assert.Contains(t, err.Error(), id2)
+		assert.NotContains(t, err.Error(), id3)
+	})
+
+	t.Run("non-pending named event returns clear status error", func(t *testing.T) {
+		hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.ListScheduledEventsResponse{
+				Events: []hubclient.ScheduledEvent{
+					{ID: id1, Name: "done-check", EventType: "message", Status: "fired", FireAt: now.Add(-5 * time.Minute)},
+				},
+				TotalCount: 1,
+				ServerTime: now,
+			})
+		}, hubsync.CredentialKindOAuth)
+
+		err := scheduleCancelViaHub(context.Background(), hubCtx, "proj-1", "done-check")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), id1)
+		assert.Contains(t, err.Error(), `"fired"`)
+	})
+
+	t.Run("full UUID bypasses list and cancels directly", func(t *testing.T) {
+		var listHits int
+		var cancelledID string
+		hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet:
+				listHits++
+				http.NotFound(w, r)
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/proj-1/scheduled-events/"+id1:
+				cancelledID = id1
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		_ = captureStdout(t, func() {
+			require.NoError(t, scheduleCancelViaHub(context.Background(), hubCtx, "proj-1", id1))
+		})
+		assert.Equal(t, 0, listHits)
+		assert.Equal(t, id1, cancelledID)
+	})
+
+	t.Run("unknown name surfaces caller-scope hint for agent", func(t *testing.T) {
+		hubCtx := newScheduleTestHubContext(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.ListScheduledEventsResponse{
+				Scope:      hubclient.ScheduleListScopeCaller,
+				Events:     []hubclient.ScheduledEvent{},
+				ServerTime: now,
+			})
+		}, hubsync.CredentialKindAgentToken)
+
+		err := scheduleCancelViaHub(context.Background(), hubCtx, "proj-1", "missing-name")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errSchedulePrefixNotFound)
+		assert.Contains(t, err.Error(), "held by this agent")
 	})
 }

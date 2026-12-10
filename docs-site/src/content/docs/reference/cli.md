@@ -1950,6 +1950,7 @@ Manage one-shot scheduled events and recurring cron schedules on the Hub for the
 
 - `scion schedule create [-- <argv...>]`: Schedule a one-shot event. Requires timing (`--in <duration>` or `--at <ISO-8601>`) and `--agent <name>`.
     - Flags:
+        - `--name <name>`: Optional label for the scheduled event (shown in `list` and `get`, and accepted by `cancel <name>` when unique among visible pending events).
         - `--in <duration>`, `--at <ISO-8601>`: Relative delay (for example `30m`, `1h`) or absolute fire timestamp (mutually exclusive; one required).
         - `--type <message|exec>`: Event type (default: `message`; `exec` requires the `hub.conduit` and `hub.exec_schedules` experiments on the Hub).
         - `--agent <name>` (required): Target agent name.
@@ -1974,7 +1975,7 @@ Manage one-shot scheduled events and recurring cron schedules on the Hub for the
         - `--all`: Return all events and schedules without a limit. Cannot be combined with `--limit`.
 - `scion schedule get <id>`: Inspect a one-shot event or recurring schedule by full UUID or unique UUID prefix. For `exec` events and schedules, displays `Command` (or `<redacted, N args, sha256:...>` when redacted), `Timeout`, `Capture` (when set), and `execSummary` fields (`Outcome`, `Exit Code`, `Duration`, `Output`, `Capture`, `Out Status` on events; `Last Outcome` and `Last Exit Code` from the latest history entry on recurring schedules).
 - `scion schedule events output <event-id>`: Fetch the captured output of an `exec` scheduled event (requires live `agent.attach` on the target agent; available in both human and agent mode). Prints pretty-printed JSON for `json` mode or raw text for `tail` mode; pass `--json` for the full response envelope.
-- `scion schedule cancel <id>`: Cancel a `pending` one-shot event (accepts full UUID or unique UUID prefix).
+- `scion schedule cancel <id-or-name>`: Cancel a `pending` one-shot event (accepts full UUID, unique UUID prefix, or unique event name among the caller's visible pending events; lists candidates when ambiguous).
 - `scion schedule pause <id>`, `scion schedule resume <id>`, `scion schedule delete <id>`: Pause, resume, or delete a recurring schedule by full UUID or unique UUID prefix. Resuming a schedule records the caller's authority (and for `exec` schedules, requires live `agent.attach` on the stored target).
 - `scion schedule run <id>`: Trigger a recurring schedule once immediately by full UUID or unique UUID prefix without changing its cron timing (`nextRunAt`) or status (paused schedules stay paused). Records a manual run (`"manual": true`) under the caller's live authority (requires `scheduled_event.update` plus live target authorization for the event type). For `exec` schedules, polls the run to completion and prints its status and, when output capture is enabled and the caller has live `agent.attach`, the captured output. Available in both human and agent mode; pass `--json` for the event and optional `execOutput` JSON envelope.
 - `scion schedule history <id>`: Show recent execution history for a recurring schedule by full UUID or unique UUID prefix (adds `OUTCOME`, `EXIT`, `DURATION`, and `OUTPUT` columns when any entry is an `exec` run).

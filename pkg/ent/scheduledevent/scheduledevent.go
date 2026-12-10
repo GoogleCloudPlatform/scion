@@ -43,6 +43,8 @@ const (
 	FieldAuthorityCeilingSourceExpiresAt = "authority_ceiling_source_expires_at"
 	// FieldProjectID holds the string denoting the project_id field in the database.
 	FieldProjectID = "project_id"
+	// FieldName holds the string denoting the name field in the database.
+	FieldName = "name"
 	// FieldEventType holds the string denoting the event_type field in the database.
 	FieldEventType = "event_type"
 	// FieldFireAt holds the string denoting the fire_at field in the database.
@@ -93,6 +95,7 @@ var Columns = []string{
 	FieldAuthorityCeilingBoundaryProjectID,
 	FieldAuthorityCeilingSourceExpiresAt,
 	FieldProjectID,
+	FieldName,
 	FieldEventType,
 	FieldFireAt,
 	FieldPayload,
@@ -214,6 +217,11 @@ func ByAuthorityCeilingSourceExpiresAt(opts ...sql.OrderTermOption) OrderOption 
 // ByProjectID orders the results by the project_id field.
 func ByProjectID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldProjectID, opts...).ToFunc()
+}
+
+// ByName orders the results by the name field.
+func ByName(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldName, opts...).ToFunc()
 }
 
 // ByEventType orders the results by the event_type field.
