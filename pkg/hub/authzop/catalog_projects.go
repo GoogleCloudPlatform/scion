@@ -1584,7 +1584,7 @@ var projectOperations = []OperationSpec{
 		DenialCodes:      []DenialCode{DenialForbidden},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub", Function: "TestTriggersAuthzMatrix"},
-			{Package: "pkg/hub", Function: "TestTriggerEventsAndHistory_AuthzMatrix"},
+			{Package: "pkg/hub/triggerhandlers", Function: "TestTriggerEventsAndHistory_AuthzMatrix"},
 			{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"},
 		},
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
@@ -1609,7 +1609,7 @@ var projectOperations = []OperationSpec{
 		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub", Function: "TestTriggersAuthzMatrix"},
-			{Package: "pkg/hub", Function: "TestTriggerEventsAndHistory_AuthzMatrix"},
+			{Package: "pkg/hub/triggerhandlers", Function: "TestTriggerEventsAndHistory_AuthzMatrix"},
 			{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"},
 		},
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),

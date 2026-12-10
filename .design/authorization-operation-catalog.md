@@ -4634,7 +4634,7 @@
 ### Tests
 
 - `pkg/hub:TestTriggersAuthzMatrix`
-- `pkg/hub:TestTriggerEventsAndHistory_AuthzMatrix`
+- `pkg/hub/triggerhandlers:TestTriggerEventsAndHistory_AuthzMatrix`
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
 
 ---
@@ -4671,7 +4671,7 @@
 ### Tests
 
 - `pkg/hub:TestTriggersAuthzMatrix`
-- `pkg/hub:TestTriggerEventsAndHistory_AuthzMatrix`
+- `pkg/hub/triggerhandlers:TestTriggerEventsAndHistory_AuthzMatrix`
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
 
 ---
@@ -17338,7 +17338,7 @@
 
 ### Tests
 
-- `pkg/hub:TestTriggerPresets_Routes`
+- `pkg/hub/triggerhandlers:TestTriggerPresets_Routes`
 - `pkg/hub:TestTriggerPresets_AnyTokenReadsAndCompiles`
 
 ### Exemptions
@@ -17373,7 +17373,7 @@
 
 ### Tests
 
-- `pkg/hub:TestTriggerPresets_Routes`
+- `pkg/hub/triggerhandlers:TestTriggerPresets_Routes`
 - `pkg/hub:TestTriggerPresets_AnyTokenReadsAndCompiles`
 
 ### Exemptions
