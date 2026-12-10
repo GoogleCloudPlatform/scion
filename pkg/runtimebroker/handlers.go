@@ -5923,6 +5923,43 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	// stop (don't risk stopping a same-slug agent in another project) and let
 	// the start below create it.
 	if stopTarget == "" {
+		// Before treating an unresolved target as absent and starting a fresh
+		// container/actor, fail closed with 409 agent_identity_unknown if a
+		// runtime restart left record-less actors in this project's scope
+		// (RecordlessActorProber). With unique UUID-based actor names, Run
+		// would otherwise mint a second actor alongside the pre-restart one
+		// instead of colliding with AlreadyExists.
+		_, mgrIsProber := managerRuntimeOf(mgr).(scionrt.RecordlessActorProber)
+		if projectID != "" && (s.hasRecordlessProber() || mgrIsProber) {
+			probeManagers := s.allManagers(ctx)
+			if mgrIsProber {
+				seenMgr := false
+				for _, m := range probeManagers {
+					if m == mgr {
+						seenMgr = true
+						break
+					}
+				}
+				if !seenMgr {
+					probeManagers = append(probeManagers, mgr)
+				}
+			}
+			scope, recordless, perr := recordlessActorProbe(ctx, probeManagers, projectID)
+			if perr != nil {
+				trace.SpanFromContext(ctx).SetStatus(codes.Error, perr.Error())
+				s.agentLifecycleLog.Warn("Restart: record-less actor probe failed",
+					"agent_id", id, "project_id", projectID, "error", perr)
+				RuntimeError(w, "Failed to restart agent")
+				return
+			}
+			if len(recordless) > 0 {
+				bodyMsg := fmt.Sprintf("%d actor(s) with no runtime-process record after a runtime restart; agent identity unknown; operator cleanup required", len(recordless))
+				s.agentLifecycleLog.Warn("Restart: agent identity unknown after a runtime process restart",
+					"agent_id", id, "project_id", projectID, logKeyRuntimeScope, scope, "recordless_actors", recordless, "error", bodyMsg)
+				AgentIdentityUnknown(w, bodyMsg)
+				return
+			}
+		}
 		s.agentLifecycleLog.Warn("Restart: agent not found in project, proceeding with start", "agent_id", id)
 	} else if err := stopMgr.StopTarget(ctx, resolvedStopRef(stopTarget, match, restartReq.PreviousRunID)); err != nil {
 		if isContainerStopTolerable(err) {

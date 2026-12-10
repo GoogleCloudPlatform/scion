@@ -88,6 +88,11 @@ func (r *SubstrateRuntime) Suspend(ctx context.Context, ref RunRef) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockSubstrateActor(ctx, ref.ID)
+	if err != nil {
+		return fmt.Errorf("substrate: wait for actor %s lock: %w", ref.ID, err)
+	}
+	defer unlock()
 	if ref.RunID != "" {
 		actor, gerr := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
 			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
@@ -199,6 +204,11 @@ func (r *SubstrateRuntime) Resume(ctx context.Context, ref RunRef) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockSubstrateActor(ctx, ref.ID)
+	if err != nil {
+		return fmt.Errorf("substrate: wait for actor %s lock: %w", ref.ID, err)
+	}
+	defer unlock()
 	actor, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
 		Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 	})

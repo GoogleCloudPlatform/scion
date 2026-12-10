@@ -132,16 +132,18 @@ kubectl -n "${BROKER_NAMESPACE}" logs --prefix --tail=-1 -l app=scion-substrate-
 #    -- note that pod name (call it POD below) and read the
 #    "recordless_actors" field on that same line.
 #
-#    The actor THIS delete/stop is for is named "<project-slug>--<agent-slug>"
-#    -- act ONLY on that one name, and only if it appears in POD's WARN line
-#    and passes both checks below. The WARN line lists every record-less
-#    actor in the atespace, which routinely includes OTHER pre-restart
-#    agents in the same project that are still running. Those other names are
-#    NOT part of this procedure and must not be deleted here: each is cleaned
-#    up through its own agent's delete/stop, when that request hits this same
-#    409.
+#    Each actor created by Scion has a unique UUID-based name ("scion-<uuid>",
+#    or "<project-slug>--<agent-slug>" for actors created before UUID naming).
+#    Match the actor name from the Hub's recorded container ID for this agent
+#    ("<atespace>/<actor>") against POD's WARN line -- act ONLY on that one
+#    name, and only if it appears in POD's WARN line and passes both checks
+#    below. The WARN line lists every record-less actor in the atespace, which
+#    routinely includes OTHER pre-restart agents in the same project that are
+#    still running. Those other names are NOT part of this procedure and must
+#    not be deleted here: each is cleaned up through its own agent's
+#    delete/stop, when that request hits this same 409.
 #
-#    For the one name that matches <project-slug>--<agent-slug>:
+#    For the one name confirmed from the Hub's container ID:
 #      (i)  confirm its .metadata.createTime predates the broker CONTAINER's
 #           current start in POD -- not POD's .status.startTime, which is
 #           when the POD started and does NOT move when the kubelet restarts
@@ -299,9 +301,11 @@ left behind.
   cannot trigger cross-project 409s or actor-count disclosure against another
   project's atespace.
 - **(b)** Once at least one record-less actor exists in a project's
-  atespace, *every* delete or stop of an absent slug in that project returns
-  409 instead of the usual idempotent 404/202, until every record-less actor
-  in that atespace has been cleaned up (above).
+  atespace, *every* delete, stop, or restart of an absent slug in that
+  project returns 409 (`agent_identity_unknown`) instead of the usual
+  idempotent 404/202 or fresh start, and `Run(Resume=true)` for an
+  unrecorded agent in that atespace also fails closed, until every
+  record-less actor in that atespace has been cleaned up (above).
 - **(c)** A narrow window between `CreateActor` succeeding and this process
   recording it (spanning the running-wait, health check, and bootstrap —
   tens of seconds) makes a new actor look record-less to any concurrent

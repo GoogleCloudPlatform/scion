@@ -17,6 +17,7 @@ package runtimebroker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -73,24 +75,29 @@ func (c *suspendingControlClient) ResumeActor(_ context.Context, in *ateapipb.Re
 }
 
 type statefulSubstrateActorServer struct {
-	mu           sync.Mutex
-	healthzState string
-	srv          *httptest.Server
+	mu            sync.Mutex
+	healthzStates map[string]string
+	srv           *httptest.Server
 }
 
 func newStatefulSubstrateActorServer(t *testing.T) *statefulSubstrateActorServer {
 	t.Helper()
-	s := &statefulSubstrateActorServer{healthzState: "awaiting-bootstrap"}
+	s := &statefulSubstrateActorServer{healthzStates: make(map[string]string)}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/scion/v1/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/scion/v1/healthz", func(w http.ResponseWriter, r *http.Request) {
+		target := r.Header.Get(substrate.TargetActorHeader)
 		s.mu.Lock()
-		st := s.healthzState
+		st := s.healthzStates[target]
+		if st == "" {
+			st = "awaiting-bootstrap"
+		}
 		s.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]string{"state": st})
 	})
-	mux.HandleFunc("/scion/v1/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/scion/v1/bootstrap", func(w http.ResponseWriter, r *http.Request) {
+		target := r.Header.Get(substrate.TargetActorHeader)
 		s.mu.Lock()
-		s.healthzState = "running"
+		s.healthzStates[target] = "running"
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	})
@@ -131,7 +138,8 @@ func TestSubstrateBroker_SuspendIsNative(t *testing.T) {
 
 	t.Run("own project", func(t *testing.T) {
 		srv, fc, _ := newSuspendingSubstrateBroker(t)
-		runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+		idA := runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+		_, gotActorA, _ := strings.Cut(idA, "/")
 
 		w := httptest.NewRecorder()
 		srv.handleAgentAction(w, httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/suspend", nil), "dev", projAID, api.AgentActionSuspend)
@@ -149,8 +157,8 @@ func TestSubstrateBroker_SuspendIsNative(t *testing.T) {
 			t.Fatalf("SuspendActor calls = %d, want 1", len(fc.suspendCalls))
 		}
 		req := fc.suspendCalls[0]
-		if req.GetActor().GetAtespace() != atespaceA || req.GetActor().GetName() != actorA {
-			t.Errorf("SuspendActor actor = %s/%s, want %s/%s", req.GetActor().GetAtespace(), req.GetActor().GetName(), atespaceA, actorA)
+		if req.GetActor().GetAtespace() != atespaceA || req.GetActor().GetName() != gotActorA {
+			t.Errorf("SuspendActor actor = %s/%s, want %s/%s", req.GetActor().GetAtespace(), req.GetActor().GetName(), atespaceA, gotActorA)
 		}
 		if req.GetOptions().GetMode() != ateapipb.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS {
 			t.Errorf("SuspendActor mode = %v, want SYNCHRONOUS", req.GetOptions().GetMode())
@@ -158,7 +166,7 @@ func TestSubstrateBroker_SuspendIsNative(t *testing.T) {
 		if len(fc.deleteActorCalls) != 0 {
 			t.Errorf("DeleteActor calls = %v, want none: a suspend keeps the actor", fc.deleteActorCalls)
 		}
-		if a := fc.actors[atespaceA+"/"+actorA]; a == nil || a.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+		if a := fc.actors[idA]; a == nil || a.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
 			t.Errorf("actor after suspend = %v, want kept and SUSPENDED", a)
 		}
 	})
@@ -256,6 +264,123 @@ func TestSubstrateBroker_SuspendIsNative(t *testing.T) {
 		}
 		if strings.Contains(w.Body.String(), `"suspendMode"`) {
 			t.Fatalf("body=%s, must not report suspendMode when target actor disappeared", w.Body.String())
+		}
+	})
+
+	t.Run("run-scoped delete and stop reject stale runId and recreate mints new UUID actor", func(t *testing.T) {
+		srv, fc, rt := newSuspendingSubstrateBroker(t)
+		projPath := testProjectScionDir(t, "proja")
+		cfg1 := runtime.RunConfig{
+			Name:         actorA,
+			Project:      "proja",
+			ProjectID:    projAID,
+			Image:        "us-docker.pkg.dev/proj/repo/scion-agent@sha256:" + strings.Repeat("a", 64),
+			UnixUsername: "scion",
+			NoAuth:       true,
+			Annotations:  map[string]string{projectkeys.LabelProjectPath: projPath},
+			Labels: map[string]string{
+				"scion.name":               "dev",
+				"scion.agent":              "true",
+				projectkeys.LabelProject:   "proja",
+				projectkeys.LabelProjectID: projAID,
+				api.LabelRunID:             "run-1",
+			},
+		}
+		id1, err := rt.Run(context.Background(), cfg1)
+		if err != nil {
+			t.Fatalf("Run(run-1): %v", err)
+		}
+
+		// Stale delete and stop with run-old must return 404 run_mismatch without deleting id1.
+		wDelStale := httptest.NewRecorder()
+		srv.deleteAgent(wDelStale, httptest.NewRequest(http.MethodDelete, "/api/v1/agents/dev?runId=run-old", nil), "dev", projAID)
+		if wDelStale.Code != http.StatusNotFound || decodeBrokerAPIError(t, wDelStale) != api.BrokerErrorCodeRunMismatch {
+			t.Fatalf("stale delete status=%d body=%s, want 404 %s", wDelStale.Code, wDelStale.Body.String(), api.BrokerErrorCodeRunMismatch)
+		}
+		wStopStale := httptest.NewRecorder()
+		srv.stopAgent(wStopStale, httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/stop?runId=run-old", nil), "dev", projAID)
+		if wStopStale.Code != http.StatusNotFound || decodeBrokerAPIError(t, wStopStale) != api.BrokerErrorCodeRunMismatch {
+			t.Fatalf("stale stop status=%d body=%s, want 404 %s", wStopStale.Code, wStopStale.Body.String(), api.BrokerErrorCodeRunMismatch)
+		}
+		fc.mu.Lock()
+		if _, ok := fc.actors[id1]; !ok || len(fc.deleteActorCalls) != 0 {
+			fc.mu.Unlock()
+			t.Fatalf("stale delete/stop touched actor %q (deleteCalls=%d)", id1, len(fc.deleteActorCalls))
+		}
+		fc.mu.Unlock()
+
+		// Direct runtime-level ErrRunMismatch after in-place suspend + resume
+		// rotating run-1 -> run-2: finishResolvedStop must translate runtime
+		// ErrRunMismatch to 404 run_mismatch without mutating the resumed actor.
+		if err := rt.Suspend(context.Background(), runtime.RunRef{ID: id1, RunID: "run-1"}); err != nil {
+			t.Fatalf("Suspend(run-1): %v", err)
+		}
+		cfgResumed := cfg1
+		cfgResumed.Resume = true
+		cfgResumed.Labels = map[string]string{
+			"scion.name":               "dev",
+			"scion.agent":              "true",
+			projectkeys.LabelProject:   "proja",
+			projectkeys.LabelProjectID: projAID,
+			api.LabelRunID:             "run-2",
+		}
+		resumedID, err := rt.Run(context.Background(), cfgResumed)
+		if err != nil {
+			t.Fatalf("Run(Resume=true, run-2): %v", err)
+		}
+		if resumedID != id1 {
+			t.Fatalf("in-place resume returned %q, want same UUID actor %q", resumedID, id1)
+		}
+
+		// Simulate the broker having resolved id1 while it still carried run-1,
+		// right before in-place resume rotated the actor to run-2.
+		wStopRace := httptest.NewRecorder()
+		span := trace.SpanFromContext(context.Background())
+		if ok := srv.finishResolvedStop(context.Background(), wStopRace, span, "dev", projAID,
+			stopResolution{target: id1, mgr: srv.manager, runID: "run-1"},
+			runtime.RunRef{ID: id1, RunID: "run-1"},
+			stopOp,
+		); ok {
+			t.Fatal("finishResolvedStop() returned true on runtime ErrRunMismatch, want false")
+		}
+		if wStopRace.Code != http.StatusNotFound || decodeBrokerAPIError(t, wStopRace) != api.BrokerErrorCodeRunMismatch {
+			t.Fatalf("raced stop status=%d body=%s, want 404 %s", wStopRace.Code, wStopRace.Body.String(), api.BrokerErrorCodeRunMismatch)
+		}
+		if _, err := srv.manager.DeleteTarget(context.Background(), "dev", "dev", runtime.RunRef{ID: id1, RunID: "run-1"}, false, "", false); !errors.Is(err, runtime.ErrRunMismatch) {
+			t.Fatalf("DeleteTarget(stale run-1 after in-place resume) = %v, want ErrRunMismatch", err)
+		}
+		fc.mu.Lock()
+		if _, ok := fc.actors[id1]; !ok || len(fc.deleteActorCalls) != 0 {
+			fc.mu.Unlock()
+			t.Fatalf("raced stale stop/delete touched resumed actor %q (deleteCalls=%d)", id1, len(fc.deleteActorCalls))
+		}
+		fc.mu.Unlock()
+
+		// Matching runId (run-2) delete removes id1.
+		wDel := httptest.NewRecorder()
+		srv.deleteAgent(wDel, httptest.NewRequest(http.MethodDelete, "/api/v1/agents/dev?runId=run-2", nil), "dev", projAID)
+		if wDel.Code != http.StatusNoContent {
+			t.Fatalf("matching delete status=%d body=%s, want 204", wDel.Code, wDel.Body.String())
+		}
+
+		// Immediate recreate of the same slug mints a distinct UUID actor name.
+		cfg2 := cfg1
+		cfg2.Labels = map[string]string{
+			"scion.name":               "dev",
+			"scion.agent":              "true",
+			projectkeys.LabelProject:   "proja",
+			projectkeys.LabelProjectID: projAID,
+			api.LabelRunID:             "run-3",
+		}
+		id2, err := rt.Run(context.Background(), cfg2)
+		if err != nil {
+			t.Fatalf("Run(run-3): %v", err)
+		}
+		if id2 == id1 {
+			t.Fatalf("recreated actor reused container ID %q", id1)
+		}
+		if got, err := srv.LookupContainerID(context.Background(), "dev", projAID); err != nil || got != id2 {
+			t.Fatalf("LookupContainerID after recreate = (%q, %v), want (%q, nil)", got, err, id2)
 		}
 	})
 }

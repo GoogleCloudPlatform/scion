@@ -68,6 +68,12 @@ func (r *substrateEgressRecorder) patternsFor(actorName string) []string {
 	return nil
 }
 
+func (r *substrateEgressRecorder) callCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.calls)
+}
+
 // fakeSubstrateControlClient is a minimal, package-local
 // ateapipb.ControlClient fake covering exactly the calls
 // SubstrateRuntime.Run makes — see pkg/agent's identically-purposed fake
@@ -81,6 +87,7 @@ type fakeSubstrateControlClient struct {
 
 	mu               sync.Mutex
 	actors           map[string]*ateapipb.Actor
+	egressPolicies   map[string]*ateapipb.EgressPolicy
 	deleteActorCalls []*ateapipb.DeleteActorRequest
 
 	// forceListOrder, when non-nil, makes ListActors return exactly this
@@ -107,7 +114,11 @@ type fakeSubstrateControlClient struct {
 }
 
 func newFakeSubstrateControlClient(recorder *substrateEgressRecorder) *fakeSubstrateControlClient {
-	return &fakeSubstrateControlClient{recorder: recorder, actors: make(map[string]*ateapipb.Actor)}
+	return &fakeSubstrateControlClient{
+		recorder:       recorder,
+		actors:         make(map[string]*ateapipb.Actor),
+		egressPolicies: make(map[string]*ateapipb.EgressPolicy),
+	}
 }
 
 func (f *fakeSubstrateControlClient) CreateAtespace(ctx context.Context, in *ateapipb.CreateAtespaceRequest, opts ...grpc.CallOption) (*ateapipb.Atespace, error) {
@@ -162,7 +173,33 @@ func (f *fakeSubstrateControlClient) CreateActorEgressPolicy(ctx context.Context
 		patterns = append(patterns, rule.GetTlsPassthrough().GetHostnames()...)
 	}
 	f.recorder.record(in.GetActor().GetName(), patterns)
-	return &ateapipb.EgressPolicy{}, nil
+	key := in.GetActor().GetAtespace() + "/" + in.GetActor().GetName()
+	ep := &ateapipb.EgressPolicy{
+		Metadata: &ateapipb.ResourceMetadata{
+			Atespace: in.GetActor().GetAtespace(),
+			Name:     "default",
+			Uid:      "egress-uid-" + in.GetActor().GetName(),
+			Version:  1,
+		},
+		Rules: in.GetEgressPolicy().GetRules(),
+	}
+	f.mu.Lock()
+	if f.egressPolicies == nil {
+		f.egressPolicies = make(map[string]*ateapipb.EgressPolicy)
+	}
+	f.egressPolicies[key] = ep
+	f.mu.Unlock()
+	return ep, nil
+}
+
+func (f *fakeSubstrateControlClient) GetActorEgressPolicy(ctx context.Context, in *ateapipb.GetActorEgressPolicyRequest, opts ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
+	key := in.GetActor().GetAtespace() + "/" + in.GetActor().GetName()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ep, ok := f.egressPolicies[key]; ok {
+		return ep, nil
+	}
+	return nil, status.Error(codes.NotFound, "not found")
 }
 
 func (f *fakeSubstrateControlClient) ResumeActor(ctx context.Context, in *ateapipb.ResumeActorRequest, opts ...grpc.CallOption) (*ateapipb.ResumeActorResponse, error) {
@@ -218,7 +255,18 @@ func (f *fakeSubstrateControlClient) DeleteActor(ctx context.Context, in *ateapi
 }
 
 func (f *fakeSubstrateControlClient) DeleteActorEgressPolicy(ctx context.Context, in *ateapipb.DeleteActorEgressPolicyRequest, opts ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
-	return &ateapipb.EgressPolicy{}, nil
+	key := in.GetActor().GetAtespace() + "/" + in.GetActor().GetName()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ep, ok := f.egressPolicies[key]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	if wantUID := in.GetOptions().GetUid(); wantUID != "" && ep.GetMetadata().GetUid() != wantUID {
+		return nil, status.Error(codes.FailedPrecondition, "egress policy uid precondition failed")
+	}
+	delete(f.egressPolicies, key)
+	return ep, nil
 }
 
 // newFakeSubstrateActorServer stands in for sciontool substrate-serve,
@@ -240,23 +288,29 @@ func newFakeSubstrateActorServer() *httptest.Server {
 // (pkg/runtimebroker/start_context.go), without needing a full harness/
 // workspace — everything Run needs beyond the ateapi client is either
 // nil-checked (Harness) or skipped by NoAuth.
-func runSubstrateAgent(t *testing.T, mgr agent.Manager, actorName, agentSlug, projectID string) {
+func runSubstrateAgent(t *testing.T, mgr agent.Manager, containerName, agentSlug, projectID string) string {
 	t.Helper()
 	am, ok := mgr.(*agent.AgentManager)
 	if !ok {
 		t.Fatalf("manager is a %T, want *agent.AgentManager", mgr)
 	}
 	cfg := runtime.RunConfig{
-		Name:         actorName,
+		Name:         containerName,
 		ProjectID:    projectID,
 		Image:        "us-docker.pkg.dev/proj/repo/scion-agent@sha256:" + strings.Repeat("a", 64),
 		UnixUsername: "scion",
 		NoAuth:       true,
 		Labels:       map[string]string{"scion.name": agentSlug, "scion.agent": "true"},
 	}
-	if _, err := am.Runtime.Run(context.Background(), cfg); err != nil {
-		t.Fatalf("Run(%q) error = %v", actorName, err)
+	id, err := am.Runtime.Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Run(%q) error = %v", containerName, err)
 	}
+	_, actorName, ok := strings.Cut(id, "/")
+	if !ok || actorName == "" {
+		t.Fatalf("Run(%q) returned invalid substrate ID %q", containerName, id)
+	}
+	return actorName
 }
 
 // TestResolveManagerForOpts_OperatorDefinedSubstrateProfilesSelectedByProject
@@ -389,7 +443,7 @@ func TestResolveManagerForOpts_OperatorDefinedSubstrateProfilesSelectedByProject
 	// or may not be srv.manager itself; either way it must be bound to
 	// substrate-prod's config and behave correctly.
 	prodMgr, _ := managerAndType(srv.resolveManagerForOpts(api.StartOptions{Name: "prod-agent", Profile: "substrate", ProjectPath: projectDir}))
-	runSubstrateAgent(t, prodMgr, "proj--prod-agent", "prod-agent", "550e8400-e29b-41d4-a716-446655440010")
+	prodActor := runSubstrateAgent(t, prodMgr, "proj--prod-agent", "prod-agent", "550e8400-e29b-41d4-a716-446655440010")
 
 	// The non-default profile: must resolve to a manager bound to
 	// substrate-nip's own config, not silently fall back to the default's.
@@ -397,14 +451,17 @@ func TestResolveManagerForOpts_OperatorDefinedSubstrateProfilesSelectedByProject
 	if nipMgr == srv.manager {
 		t.Fatal("resolveManagerForOpts(profile=substrate-nip) returned the default manager — the bug this test targets")
 	}
-	runSubstrateAgent(t, nipMgr, "proj--nip-agent", "nip-agent", "550e8400-e29b-41d4-a716-446655440011")
+	nipActor := runSubstrateAgent(t, nipMgr, "proj--nip-agent", "nip-agent", "550e8400-e29b-41d4-a716-446655440011")
 
-	prodPatterns := recorder.patternsFor("proj--prod-agent")
+	prodPatterns := recorder.patternsFor(prodActor)
+	if len(prodPatterns) == 0 {
+		t.Fatalf("prod agent (%s) EgressPolicy patterns = %v, want non-empty baseline patterns", prodActor, prodPatterns)
+	}
 	if containsPattern(prodPatterns, "*.nip.io") {
 		t.Errorf("prod agent's EgressPolicy patterns = %v, must not contain *.nip.io (that's the nip profile's entry, not prod's)", prodPatterns)
 	}
 
-	nipPatterns := recorder.patternsFor("proj--nip-agent")
+	nipPatterns := recorder.patternsFor(nipActor)
 	if !containsPattern(nipPatterns, "*.nip.io") {
 		t.Errorf("nip agent's EgressPolicy patterns = %v, want *.nip.io present (from the substrate-nip profile's egress_allow)", nipPatterns)
 	}
@@ -540,12 +597,9 @@ func TestResolveManagerForOpts_ProjectDefinedSubstrateProfileRefused(t *testing.
 
 	// The fake ateapi client must never have been dialed with the
 	// project-supplied endpoints/patterns: no actor and no egress policy
-	// for this agent at all.
-	if patterns := recorder.patternsFor("proj--attacker-agent"); patterns != nil {
-		t.Errorf("an EgressPolicy was created for the refused profile: patterns = %v, want none", patterns)
-	}
-	if containsPattern(recorder.patternsFor("proj--attacker-agent"), maliciousWildcard) {
-		t.Errorf("the malicious wildcard %q reached an EgressPolicy", maliciousWildcard)
+	// for any actor name at all.
+	if calls := recorder.callCount(); calls != 0 {
+		t.Errorf("CreateActorEgressPolicy called %d time(s) for the refused profile, want 0", calls)
 	}
 }
 

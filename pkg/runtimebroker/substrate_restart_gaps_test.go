@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 )
 
@@ -91,12 +93,12 @@ func onlyUnscopedListFails(err error) func(*ateapipb.ListActorsRequest) error {
 // successful stop here means the underlying actor is gone).
 func TestSubstrateBroker_RealRestart_PreRestartAgentIs409_NewAgentDeletes(t *testing.T) {
 	srv, fc := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, testProjectScionDir(t, "projb"))
+	devID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, testProjectScionDir(t, "projb"))
 	fc.mu.Lock()
-	_, created := fc.actors[gapAtespaceB+"/projb--dev"]
+	_, created := fc.actors[devID]
 	fc.mu.Unlock()
 	if !created {
-		t.Fatal("setup: Run did not create projb--dev in the fake ateapi")
+		t.Fatalf("setup: Run did not create %s in the fake ateapi", devID)
 	}
 	simulateBrokerRestart(t)
 
@@ -116,14 +118,14 @@ func TestSubstrateBroker_RealRestart_PreRestartAgentIs409_NewAgentDeletes(t *tes
 	}
 	fc.mu.Unlock()
 
-	runSubstrateAgentForProject(t, srv.manager, "fresh", "projb", gapProjBID, testProjectScionDir(t, "projb"))
+	freshID := runSubstrateAgentForProject(t, srv.manager, "fresh", "projb", gapProjBID, testProjectScionDir(t, "projb"))
 	w = httptest.NewRecorder()
 	srv.deleteAgent(w, httptest.NewRequest(http.MethodDelete, "/api/v1/agents/fresh", nil), "fresh", gapProjBID)
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("delete of post-restart agent: status=%d body=%s, want 204", w.Code, w.Body.String())
 	}
 
-	runSubstrateAgentForProject(t, srv.manager, "fresh-stop", "projb", gapProjBID, testProjectScionDir(t, "projb"))
+	freshStopID := runSubstrateAgentForProject(t, srv.manager, "fresh-stop", "projb", gapProjBID, testProjectScionDir(t, "projb"))
 	w = httptest.NewRecorder()
 	srv.stopAgent(w, httptest.NewRequest(http.MethodPost, "/api/v1/agents/fresh-stop/stop", nil), "fresh-stop", gapProjBID)
 	if w.Code != http.StatusAccepted {
@@ -132,13 +134,13 @@ func TestSubstrateBroker_RealRestart_PreRestartAgentIs409_NewAgentDeletes(t *tes
 
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
-	if _, ok := fc.actors[gapAtespaceB+"/projb--fresh"]; ok {
+	if _, ok := fc.actors[freshID]; ok {
 		t.Error("post-restart agent still present after a successful delete")
 	}
-	if _, ok := fc.actors[gapAtespaceB+"/projb--fresh-stop"]; ok {
+	if _, ok := fc.actors[freshStopID]; ok {
 		t.Error("post-restart agent still present after a successful stop")
 	}
-	if _, ok := fc.actors[gapAtespaceB+"/projb--dev"]; !ok {
+	if _, ok := fc.actors[devID]; !ok {
 		t.Error("pre-restart actor was removed by acting on a different agent")
 	}
 }
@@ -202,7 +204,7 @@ func TestSubstrateBroker_ProbeOnlyError_ExplicitFailure(t *testing.T) {
 // catch.
 func TestSubstrateBroker_StopLookupErrorNoRecordless_ExplicitErrorNot202(t *testing.T) {
 	srv, fc := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, testProjectScionDir(t, "projb"))
+	devID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, testProjectScionDir(t, "projb"))
 	fc.mu.Lock()
 	fc.listActorsErrFor = onlyUnscopedListFails(errors.New("simulated transient list failure"))
 	fc.mu.Unlock()
@@ -214,7 +216,7 @@ func TestSubstrateBroker_StopLookupErrorNoRecordless_ExplicitErrorNot202(t *test
 	}
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
-	if _, ok := fc.actors[gapAtespaceB+"/projb--dev"]; !ok {
+	if _, ok := fc.actors[devID]; !ok {
 		t.Error("actor removed although the lookup failed")
 	}
 }
@@ -330,9 +332,10 @@ func TestNonProberRuntime_RealAgentManager_NotFoundUnchanged(t *testing.T) {
 // RecordlessActors excluding ACTOR_STATE_DELETING.
 func TestSubstrateBroker_StopThenDeleteWhileActorStillListedDeleting_StaysIdempotent(t *testing.T) {
 	srv, fc := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, testProjectScionDir(t, "projb"))
+	devID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, testProjectScionDir(t, "projb"))
+	_, devActorName, _ := strings.Cut(devID, "/")
 	fc.mu.Lock()
-	uid := fc.actors[gapAtespaceB+"/projb--dev"].GetMetadata().GetUid()
+	uid := fc.actors[devID].GetMetadata().GetUid()
 	fc.mu.Unlock()
 
 	w := httptest.NewRecorder()
@@ -345,9 +348,9 @@ func TestSubstrateBroker_StopThenDeleteWhileActorStillListedDeleting_StaysIdempo
 	// instead leaves it listed in DELETING for a while (the documented
 	// fire-and-forget window). Simulate that: same UID, no record (this
 	// process's own Delete already dropped it), state DELETING.
-	fc.putActor(gapAtespaceB, "projb--dev", uid)
+	fc.putActor(gapAtespaceB, devActorName, uid)
 	fc.mu.Lock()
-	fc.actors[gapAtespaceB+"/projb--dev"].Status.State = ateapipb.ActorState_ACTOR_STATE_DELETING
+	fc.actors[devID].Status.State = ateapipb.ActorState_ACTOR_STATE_DELETING
 	fc.mu.Unlock()
 
 	w = httptest.NewRecorder()
@@ -435,7 +438,7 @@ func TestSubstrateBroker_StopTransientLookupFailure_ExplicitErrorNot202(t *testi
 			for n, wantErr := range tc.wantErr {
 				t.Run(fmt.Sprintf("call_%d", n), func(t *testing.T) {
 					srv, fc := newTestSubstrateBrokerServer(t)
-					runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, testProjectScionDir(t, "projb"))
+					devID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, testProjectScionDir(t, "projb"))
 					fc.mu.Lock()
 					fc.listActorsErrFor = unscopedListFailsOnlyOnCallN(n, errors.New("simulated transient list failure"))
 					fc.mu.Unlock()
@@ -447,7 +450,7 @@ func TestSubstrateBroker_StopTransientLookupFailure_ExplicitErrorNot202(t *testi
 					// targets: it doubles as a canary that an absent-slug
 					// stop never touches an unrelated, still-existing agent.
 					fc.mu.Lock()
-					_, stillExists := fc.actors[gapAtespaceB+"/projb--dev"]
+					_, stillExists := fc.actors[devID]
 					deletes := len(fc.deleteActorCalls)
 					fc.mu.Unlock()
 
@@ -596,4 +599,171 @@ func assertRuntimeScopeLogged(t *testing.T, log, scope string) {
 	if want := `"runtime_scope":"` + scope + `"`; !strings.Contains(log, want) {
 		t.Errorf("broker log does not carry %s: %s", want, log)
 	}
+}
+
+// TestSubstrateBroker_RealRestart_RestartAgentIs409AndDoesNotDuplicate verifies
+// that POST /api/v1/agents/{id}/restart after a broker restart fails closed
+// with 409 agent_identity_unknown (and 5xx when the record-less actor probe
+// itself fails) instead of silently minting a duplicate UUID actor alongside
+// the pre-restart actor.
+func TestSubstrateBroker_RealRestart_RestartAgentIs409AndDoesNotDuplicate(t *testing.T) {
+	t.Run("record-less pre-restart actor returns 409 without creating a duplicate", func(t *testing.T) {
+		srv, fc := newTestSubstrateBrokerServer(t)
+		projPath := testProjectScionDir(t, "projb")
+		devID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, projPath)
+		simulateBrokerRestart(t)
+
+		var logBuf bytes.Buffer
+		srv.agentLifecycleLog = slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+		body := strings.NewReader(`{"resolvedEnv":{"SCION_AGENT_ID":"agent-dev"}}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/restart?projectId="+gapProjBID, body)
+		w := httptest.NewRecorder()
+		srv.restartAgent(w, req, "dev", gapProjBID)
+
+		if w.Code != http.StatusConflict || decodeBrokerAPIError(t, w) != ErrCodeAgentIdentityUnknown {
+			t.Fatalf("restartAgent after broker restart: status=%d body=%s, want 409 %s", w.Code, w.Body.String(), ErrCodeAgentIdentityUnknown)
+		}
+		_, devActorName, _ := strings.Cut(devID, "/")
+		if strings.Contains(w.Body.String(), devActorName) {
+			t.Errorf("HTTP body leaked record-less actor name %q: %s", devActorName, w.Body.String())
+		}
+		if !strings.Contains(logBuf.String(), devActorName) {
+			t.Errorf("broker log missing record-less actor name %q: %s", devActorName, logBuf.String())
+		}
+		assertRuntimeScopeLogged(t, logBuf.String(), gapAtespaceB)
+
+		fc.mu.Lock()
+		defer fc.mu.Unlock()
+		if len(fc.actors) != 1 {
+			t.Fatalf("actors after refused restart = %d, want 1 (no duplicate actor created)", len(fc.actors))
+		}
+		if _, ok := fc.actors[devID]; !ok {
+			t.Errorf("pre-restart actor %q was removed by refused restart", devID)
+		}
+	})
+
+	t.Run("record-less actor probe error returns 5xx without creating a duplicate", func(t *testing.T) {
+		srv, fc := newTestSubstrateBrokerServer(t)
+		projPath := testProjectScionDir(t, "projb")
+		devID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, projPath)
+		simulateBrokerRestart(t)
+
+		fc.mu.Lock()
+		fc.listActorsErrFor = onlyScopedListFails(errors.New("ateapi probe unavailable"))
+		fc.mu.Unlock()
+
+		body := strings.NewReader(`{"resolvedEnv":{"SCION_AGENT_ID":"agent-dev"}}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/restart?projectId="+gapProjBID, body)
+		w := httptest.NewRecorder()
+		srv.restartAgent(w, req, "dev", gapProjBID)
+
+		if w.Code < 500 || w.Code >= 600 {
+			t.Fatalf("restartAgent when probe fails: status=%d body=%s, want 5xx", w.Code, w.Body.String())
+		}
+
+		fc.mu.Lock()
+		defer fc.mu.Unlock()
+		if len(fc.actors) != 1 {
+			t.Fatalf("actors after probe-failed restart = %d, want 1 (no duplicate actor created)", len(fc.actors))
+		}
+		if _, ok := fc.actors[devID]; !ok {
+			t.Errorf("pre-restart actor %q was removed by probe-failed restart", devID)
+		}
+	})
+
+	t.Run("record-less pre-restart actor with previousRunId returns 409 without creating a duplicate", func(t *testing.T) {
+		srv, fc := newTestSubstrateBrokerServer(t)
+		projPath := testProjectScionDir(t, "projb")
+		devID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", gapProjBID, projPath)
+		simulateBrokerRestart(t)
+
+		body := strings.NewReader(`{"previousRunId":"run-before-restart","resolvedEnv":{"SCION_AGENT_ID":"agent-dev"}}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/restart?projectId="+gapProjBID, body)
+		w := httptest.NewRecorder()
+		srv.restartAgent(w, req, "dev", gapProjBID)
+
+		if w.Code != http.StatusConflict || decodeBrokerAPIError(t, w) != ErrCodeAgentIdentityUnknown {
+			t.Fatalf("restartAgent(previousRunId) after broker restart: status=%d body=%s, want 409 %s", w.Code, w.Body.String(), ErrCodeAgentIdentityUnknown)
+		}
+		fc.mu.Lock()
+		defer fc.mu.Unlock()
+		if len(fc.actors) != 1 {
+			t.Fatalf("actors after refused previousRunId restart = %d, want 1", len(fc.actors))
+		}
+		if _, ok := fc.actors[devID]; !ok {
+			t.Errorf("pre-restart actor %q was removed", devID)
+		}
+	})
+
+	t.Run("non-default substrate profile mgrIsProber branch returns 409 even when broker default runtime is not a prober", func(t *testing.T) {
+		homeDir := t.TempDir()
+		t.Setenv("HOME", homeDir)
+		globalScionDir := filepath.Join(homeDir, ".scion")
+		if err := os.MkdirAll(globalScionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		operatorSettings := `{
+			"schema_version": "1",
+			"active_profile": "local",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {
+						"api_endpoint": "api.ate-system.svc:443",
+						"router_endpoint": "https://atenet-router.ate-system.svc",
+						"egress_allow": []
+					}
+				}
+			},
+			"profiles": {
+				"substrate": {"runtime": "substrate-prod"}
+			}
+		}`
+		if err := os.WriteFile(filepath.Join(globalScionDir, "settings.json"), []byte(operatorSettings), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		fc := newFakeSubstrateControlClient(&substrateEgressRecorder{})
+		fc.putActor(gapAtespaceB, "scion-pre-restart-nondefault", "uid-pre-restart-nondefault")
+		actorServer := newFakeSubstrateActorServer()
+		t.Cleanup(actorServer.Close)
+		t.Cleanup(runtime.WipeSubstrateAgentStateForTest())
+		restoreBuilder := runtime.SetSubstrateRuntimeBuilderForTest(func(cfg config.V1SubstrateConfig) (*runtime.SubstrateRuntime, error) {
+			return runtime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, cfg), nil
+		})
+		t.Cleanup(restoreBuilder)
+
+		// Default broker runtime is a non-prober docker mock, with no auxiliary
+		// substrate runtime registered yet -> srv.hasRecordlessProber() is false,
+		// so restartAgent must rely on mgrIsProber for the resolved substrate profile.
+		defaultRT := &runtime.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		}
+		defaultMgr := agent.NewManager(defaultRT)
+		t.Cleanup(defaultMgr.Close)
+
+		srvCfg := DefaultServerConfig()
+		srvCfg.BrokerID = "test-broker-id"
+		srvCfg.BrokerName = "test-host"
+		srv := New(srvCfg, defaultMgr, defaultRT, config.RuntimeBuildRecord{})
+		if srv.hasRecordlessProber() {
+			t.Fatal("test setup: expected srv.hasRecordlessProber() == false for non-prober default runtime")
+		}
+
+		body := strings.NewReader(`{"profile":"substrate","resolvedEnv":{"SCION_AGENT_ID":"agent-dev"}}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/restart?projectId="+gapProjBID, body)
+		w := httptest.NewRecorder()
+		srv.restartAgent(w, req, "dev", gapProjBID)
+
+		if w.Code != http.StatusConflict || decodeBrokerAPIError(t, w) != ErrCodeAgentIdentityUnknown {
+			t.Fatalf("restartAgent(non-default substrate profile) status=%d body=%s, want 409 %s", w.Code, w.Body.String(), ErrCodeAgentIdentityUnknown)
+		}
+		fc.mu.Lock()
+		defer fc.mu.Unlock()
+		if len(fc.actors) != 1 {
+			t.Fatalf("actors after refused non-default restart = %d, want 1 (no duplicate actor created)", len(fc.actors))
+		}
+	})
 }
