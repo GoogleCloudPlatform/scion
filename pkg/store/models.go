@@ -911,9 +911,10 @@ func redactMCPServersForResponse(servers map[string]api.MCPServerConfig, canAtta
 }
 
 // redactTelemetryForResponse returns a deep copy of cfg with the cloud-export
-// header map (which routinely carries authorization values for the OTLP
-// collector) cleared unless canAttach is true. Every other field is copied
-// through unchanged. The input is never mutated.
+// header maps (telemetry.cloud.headers and telemetry.cloud.logs.headers,
+// which routinely carry authorization values for the OTLP collector or the
+// log backend) cleared unless canAttach is true. Every other field is
+// copied through unchanged. The input is never mutated.
 func redactTelemetryForResponse(cfg *api.TelemetryConfig, canAttach bool) *api.TelemetryConfig {
 	if cfg == nil {
 		return nil
@@ -921,18 +922,28 @@ func redactTelemetryForResponse(cfg *api.TelemetryConfig, canAttach bool) *api.T
 	copied := *cfg
 	if cfg.Cloud != nil {
 		cloud := *cfg.Cloud
-		if !canAttach {
-			cloud.Headers = nil
-		} else if len(cfg.Cloud.Headers) > 0 {
-			headers := make(map[string]string, len(cfg.Cloud.Headers))
-			for k, v := range cfg.Cloud.Headers {
-				headers[k] = v
+		cloud.Headers = redactHeadersForResponse(cfg.Cloud.Headers, canAttach)
+		if cfg.Cloud.Logs != nil {
+			logs := *cfg.Cloud.Logs
+			logs.Headers = redactHeadersForResponse(cfg.Cloud.Logs.Headers, canAttach)
+			if cfg.Cloud.Logs.Insecure != nil {
+				insecure := *cfg.Cloud.Logs.Insecure
+				logs.Insecure = &insecure
 			}
-			cloud.Headers = headers
+			cloud.Logs = &logs
 		}
 		copied.Cloud = &cloud
 	}
 	return &copied
+}
+
+// redactHeadersForResponse returns a copy of headers, or nil unless
+// canAttach is true.
+func redactHeadersForResponse(headers map[string]string, canAttach bool) map[string]string {
+	if !canAttach || len(headers) == 0 {
+		return nil
+	}
+	return maps.Clone(headers)
 }
 
 // MarshalJSON is the single choke point through which AppliedConfig.Env can

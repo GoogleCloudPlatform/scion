@@ -353,52 +353,108 @@ func restoreMaskedServerSecretsAgainst(incoming, stored, compare *config.V1Serve
 	return nil
 }
 
+// The telemetry header maps whose values GET masks: the cloud
+// destination's and the log destination's (telemetry.cloud.logs). Both
+// routinely carry credentials for the collector or the log backend.
+const (
+	telemetryCloudHeadersPath = "telemetry.cloud.headers"
+	telemetryLogsHeadersPath  = "telemetry.cloud.logs.headers"
+)
+
 // maskedTelemetry returns t with every non-empty telemetry.cloud.headers
-// value replaced by maskedValue, to match the other secret fields. t
-// itself is never modified (the DB-mode GET passes the snapshot's own
-// config): when a value is masked, the result is a copy holding a new
-// headers map; otherwise it is t.
+// and telemetry.cloud.logs.headers value replaced by maskedValue, to match
+// the other secret fields. t itself is never modified (the DB-mode GET
+// passes the snapshot's own config): when a value is masked, the result is
+// a copy holding new header maps; otherwise it is t.
 func maskedTelemetry(t *opsettings.TelemetrySettings) *opsettings.TelemetrySettings {
 	if t == nil || t.Cloud == nil {
 		return t
 	}
+	headers, cloudMasked := maskedHeaderValues(t.Cloud.Headers)
+	logsMasked := false
+	var logs *config.V1TelemetryLogsConfig
+	if t.Cloud.Logs != nil {
+		var logHeaders map[string]string
+		if logHeaders, logsMasked = maskedHeaderValues(t.Cloud.Logs.Headers); logsMasked {
+			l := *t.Cloud.Logs
+			l.Headers = logHeaders
+			logs = &l
+		}
+	}
+	if !cloudMasked && !logsMasked {
+		return t
+	}
+	cloud := *t.Cloud
+	if cloudMasked {
+		cloud.Headers = headers
+	}
+	if logsMasked {
+		cloud.Logs = logs
+	}
+	out := *t
+	out.Cloud = &cloud
+	return &out
+}
+
+// maskedHeaderValues returns a copy of headers with every non-empty value
+// replaced by maskedValue, and true; or headers itself and false when no
+// value is non-empty.
+func maskedHeaderValues(headers map[string]string) (map[string]string, bool) {
 	masked := false
-	for _, v := range t.Cloud.Headers {
+	for _, v := range headers {
 		if v != "" {
 			masked = true
 			break
 		}
 	}
 	if !masked {
-		return t
+		return headers, false
 	}
-	headers := make(map[string]string, len(t.Cloud.Headers))
-	for k, v := range t.Cloud.Headers {
+	out := make(map[string]string, len(headers))
+	for k, v := range headers {
 		if v != "" {
 			v = maskedValue
 		}
-		headers[k] = v
+		out[k] = v
 	}
-	cloud := *t.Cloud
-	cloud.Headers = headers
-	out := *t
-	out.Cloud = &cloud
-	return &out
+	return out, true
 }
 
-// maskedTelemetryHeaderNames returns the names of the telemetry.cloud
-// headers in t that hold maskedValue, sorted.
+// maskedTelemetryHeaderNames returns the paths of the telemetry header
+// values in t that hold maskedValue (telemetry.cloud.headers.<name> and
+// telemetry.cloud.logs.headers.<name>), sorted.
 func maskedTelemetryHeaderNames(t *config.V1TelemetryConfig) []string {
 	if t == nil || t.Cloud == nil {
 		return nil
 	}
-	var names []string
-	for k, v := range t.Cloud.Headers {
-		if v == maskedValue {
-			names = append(names, k)
-		}
+	names := maskedHeaderPaths(telemetryCloudHeadersPath, t.Cloud.Headers)
+	if t.Cloud.Logs != nil {
+		names = append(names, maskedHeaderPaths(telemetryLogsHeadersPath, t.Cloud.Logs.Headers)...)
 	}
 	sort.Strings(names)
+	return names
+}
+
+// maskedHeaderPaths returns prefix.<name> for each header in headers that
+// holds maskedValue.
+func maskedHeaderPaths(prefix string, headers map[string]string) []string {
+	var names []string
+	for k, v := range headers {
+		if v == maskedValue {
+			names = append(names, prefix+"."+k)
+		}
+	}
+	return names
+}
+
+// maskedDocHeaderPaths is maskedHeaderPaths for a decoded JSON object.
+func maskedDocHeaderPaths(prefix string, headers map[string]any) []string {
+	var names []string
+	for k, v := range headers {
+		if v == maskedValue {
+			names = append(names, prefix+"."+k)
+		}
+	}
 	return names
 }
 
@@ -424,29 +480,61 @@ func restoreMaskedTelemetryHeaders(incoming, stored *config.V1TelemetryConfig, c
 		return nil
 	}
 	if !cloudUnchanged {
-		return fmt.Errorf("telemetry.cloud.headers.%s is the masked placeholder %q but other fields of telemetry.cloud changed; send the real value", names[0], maskedValue)
+		return maskedTelemetryHeaderChangedError(names[0])
 	}
-	var storedHeaders map[string]string
+	var storedHeaders, storedLogHeaders map[string]string
 	if stored != nil && stored.Cloud != nil {
 		storedHeaders = stored.Cloud.Headers
+		if stored.Cloud.Logs != nil {
+			storedLogHeaders = stored.Cloud.Logs.Headers
+		}
 	}
-	headers := make(map[string]string, len(incoming.Cloud.Headers))
-	for k, v := range incoming.Cloud.Headers {
+	headers, err := restoreMaskedHeaderValues(telemetryCloudHeadersPath, incoming.Cloud.Headers, storedHeaders)
+	if err != nil {
+		return err
+	}
+	incoming.Cloud.Headers = headers
+	if incoming.Cloud.Logs != nil {
+		logHeaders, err := restoreMaskedHeaderValues(telemetryLogsHeadersPath, incoming.Cloud.Logs.Headers, storedLogHeaders)
+		if err != nil {
+			return err
+		}
+		incoming.Cloud.Logs.Headers = logHeaders
+	}
+	return nil
+}
+
+// restoreMaskedHeaderValues returns headers with each value that holds
+// maskedValue replaced by the stored value of the same header, in a new
+// map; headers itself when none does. A masked header with no usable
+// stored value is an error (checkStoredSecret); prefix names it.
+func restoreMaskedHeaderValues(prefix string, headers, stored map[string]string) (map[string]string, error) {
+	if len(maskedHeaderPaths(prefix, headers)) == 0 {
+		return headers, nil
+	}
+	out := make(map[string]string, len(headers))
+	for k, v := range headers {
 		if v == maskedValue {
-			sv, ok := storedHeaders[k]
+			sv, ok := stored[k]
 			var sp *string
 			if ok {
 				sp = &sv
 			}
-			if err := checkStoredSecret("telemetry.cloud.headers."+k, sp); err != nil {
-				return err
+			if err := checkStoredSecret(prefix+"."+k, sp); err != nil {
+				return nil, err
 			}
 			v = sv
 		}
-		headers[k] = v
+		out[k] = v
 	}
-	incoming.Cloud.Headers = headers
-	return nil
+	return out, nil
+}
+
+// maskedTelemetryHeaderChangedError is the error for a masked telemetry
+// header value (path, as maskedTelemetryHeaderNames gives it) sent with a
+// changed telemetry.cloud.
+func maskedTelemetryHeaderChangedError(path string) error {
+	return fmt.Errorf("%s is the masked placeholder %q but other fields of telemetry.cloud changed; send the real value", path, maskedValue)
 }
 
 // telemetryCloudUnchanged reports whether the telemetry documents next
@@ -466,7 +554,8 @@ func telemetryCloudUnchanged(next, cur json.RawMessage) bool {
 }
 
 // cloudWithoutHeaders returns the cloud member of a telemetry document
-// without headers and without members that carry no value.
+// without its header maps (headers and logs.headers) and without members
+// that carry no value.
 func cloudWithoutHeaders(doc json.RawMessage) (map[string]any, bool) {
 	var t map[string]any
 	if len(doc) > 0 {
@@ -480,6 +569,15 @@ func cloudWithoutHeaders(doc json.RawMessage) (map[string]any, bool) {
 		if k != "headers" {
 			out[k] = v
 		}
+	}
+	if logs, ok := out["logs"].(map[string]any); ok {
+		l := make(map[string]any, len(logs))
+		for k, v := range logs {
+			if k != "headers" {
+				l[k] = v
+			}
+		}
+		out["logs"] = l
 	}
 	pruneNoValue(out)
 	return out, true
@@ -511,13 +609,14 @@ func pruneNoValue(m map[string]any) {
 // the DB-backed save, applied to the documents of one row read: next is
 // the telemetry document the write will store (the request merged on the
 // row) and cur is that row's document before the request was applied
-// (sectionMergeOptions.baseOut). Each telemetry.cloud.headers value in
-// next that holds maskedValue is replaced with the same header's value in
-// cur, only when next and cur hold the same telemetry.cloud object apart
-// from headers (telemetryCloudUnchanged); otherwise, or when cur holds no
-// usable value for a masked header, it returns an error (400). The write
-// is a CAS on the revision of the same row read, so a concurrent change to
-// the row yields a 409 rather than a restored header beside it.
+// (sectionMergeOptions.baseOut). Each telemetry.cloud.headers and
+// telemetry.cloud.logs.headers value in next that holds maskedValue is
+// replaced with the same header's value in cur, only when next and cur
+// hold the same telemetry.cloud object apart from those header maps
+// (telemetryCloudUnchanged); otherwise, or when cur holds no usable value
+// for a masked header, it returns an error (400). The write is a CAS on
+// the revision of the same row read, so a concurrent change to the row
+// yields a 409 rather than a restored header beside it.
 //
 // The values restored come from the row, never from the snapshot GET was
 // built from: on a replica whose snapshot is stale, the row wins. With no
@@ -529,20 +628,15 @@ func restoreMaskedTelemetryHeadersInDoc(next, cur json.RawMessage) (json.RawMess
 	if err := json.Unmarshal(next, &doc); err != nil {
 		return nil, 0, err
 	}
-	cloud, _ := doc["cloud"].(map[string]any)
-	headers, _ := cloud["headers"].(map[string]any)
-	var names []string
-	for k, v := range headers {
-		if v == maskedValue {
-			names = append(names, k)
-		}
-	}
+	headers, logHeaders := telemetryDocHeaderMaps(doc)
+	names := append(maskedDocHeaderPaths(telemetryCloudHeadersPath, headers),
+		maskedDocHeaderPaths(telemetryLogsHeadersPath, logHeaders)...)
 	if len(names) == 0 {
 		return next, 0, nil
 	}
 	sort.Strings(names)
 	if !telemetryCloudUnchanged(next, cur) {
-		return nil, 0, fmt.Errorf("telemetry.cloud.headers.%s is the masked placeholder %q but other fields of telemetry.cloud changed; send the real value", names[0], maskedValue)
+		return nil, 0, maskedTelemetryHeaderChangedError(names[0])
 	}
 	var curDoc map[string]any
 	if len(cur) > 0 {
@@ -550,23 +644,46 @@ func restoreMaskedTelemetryHeadersInDoc(next, cur json.RawMessage) (json.RawMess
 			return nil, 0, err
 		}
 	}
-	curCloud, _ := curDoc["cloud"].(map[string]any)
-	curHeaders, _ := curCloud["headers"].(map[string]any)
-	for _, k := range names {
-		var sp *string
-		if sv, ok := curHeaders[k].(string); ok {
-			sp = &sv
+	curHeaders, curLogHeaders := telemetryDocHeaderMaps(curDoc)
+	restored := 0
+	for _, m := range []struct {
+		prefix      string
+		next, saved map[string]any
+	}{
+		{telemetryCloudHeadersPath, headers, curHeaders},
+		{telemetryLogsHeadersPath, logHeaders, curLogHeaders},
+	} {
+		for k, v := range m.next {
+			if v != maskedValue {
+				continue
+			}
+			var sp *string
+			if sv, ok := m.saved[k].(string); ok {
+				sp = &sv
+			}
+			if err := checkStoredSecret(m.prefix+"."+k, sp); err != nil {
+				return nil, 0, err
+			}
+			m.next[k] = *sp
+			restored++
 		}
-		if err := checkStoredSecret("telemetry.cloud.headers."+k, sp); err != nil {
-			return nil, 0, err
-		}
-		headers[k] = *sp
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
 		return nil, 0, err
 	}
-	return out, len(names), nil
+	return out, restored, nil
+}
+
+// telemetryDocHeaderMaps returns the telemetry.cloud.headers and
+// telemetry.cloud.logs.headers objects of a decoded telemetry document,
+// each nil when absent. They are the document's own maps, not copies.
+func telemetryDocHeaderMaps(doc map[string]any) (headers, logHeaders map[string]any) {
+	cloud, _ := doc["cloud"].(map[string]any)
+	headers, _ = cloud["headers"].(map[string]any)
+	logs, _ := cloud["logs"].(map[string]any)
+	logHeaders, _ = logs["headers"].(map[string]any)
+	return headers, logHeaders
 }
 
 // telemetryCloudUnchangedFile reports, for a file-mode save, whether the
