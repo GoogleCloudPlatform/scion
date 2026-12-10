@@ -112,6 +112,58 @@ func NewOTelHandler(component string, lp log.LoggerProvider) slog.Handler {
 	return WithSanitizedErrorAttrs(otelslog.NewHandler(component, otelslog.WithLoggerProvider(lp)))
 }
 
+// newLogBridgeHandler returns the OTel bridge handler for one of the
+// server's logs (ServerLogID, MessageLogID or ArtifactLogID): every record
+// carries the log's name under AttrLogName and the hub name under AttrHub
+// (see withHubAttr). A non-nil level drops the records below it; the server
+// log leaves it nil, as the shared level filter gates its whole chain. It
+// returns nil when lp is nil.
+func newLogBridgeHandler(component, logName, hubName string, lp log.LoggerProvider, level slog.Leveler) slog.Handler {
+	h := NewOTelHandler(component, lp)
+	if h == nil {
+		return nil
+	}
+	h = withHubAttr(h.WithAttrs([]slog.Attr{slog.String(AttrLogName, logName)}), hubName)
+	if level != nil {
+		h = &minLevelHandler{inner: h, level: level}
+	}
+	return h
+}
+
+// minLevelHandler passes on only the records at or above level, which it
+// consults on every record so a level that changes at run time applies.
+type minLevelHandler struct {
+	inner slog.Handler
+	level slog.Leveler
+}
+
+func (h *minLevelHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= h.level.Level() && h.inner.Enabled(ctx, level)
+}
+
+func (h *minLevelHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Level < h.level.Level() {
+		return nil
+	}
+	return h.inner.Handle(ctx, r)
+}
+
+func (h *minLevelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &minLevelHandler{inner: h.inner.WithAttrs(attrs), level: h.level}
+}
+
+func (h *minLevelHandler) WithGroup(name string) slog.Handler {
+	return &minLevelHandler{inner: h.inner.WithGroup(name), level: h.level}
+}
+
+// levelOrInfo returns level, or info when it is nil.
+func levelOrInfo(level slog.Leveler) slog.Leveler {
+	if level == nil {
+		return slog.LevelInfo
+	}
+	return level
+}
+
 // SetupWithOTel initializes the global logger with optional OTel bridge.
 // If lp is nil, falls back to standard Setup behavior.
 // Extra handlers (e.g., CloudHandler) are appended to the handler chain.
@@ -133,7 +185,7 @@ func SetupWithOTel(component, hubName string, debug bool, useGCP bool, lp log.Lo
 	}
 
 	if lp != nil {
-		handlers = append(handlers, withHubAttr(NewOTelHandler(component, lp), hubName))
+		handlers = append(handlers, newLogBridgeHandler(component, ServerLogID, hubName, lp, nil))
 	}
 
 	handlers = append(handlers, extraHandlers...)

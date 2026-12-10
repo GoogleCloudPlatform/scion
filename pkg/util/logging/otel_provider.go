@@ -96,7 +96,8 @@ func normalizeOTelLogProtocol(p string) (string, error) {
 // SkipTLSVerify. Plaintext together with any TLS option is an error.
 //
 // When config.ServiceName is set, the provider's resource carries it as
-// service.name, with the build version as service.version.
+// service.name, with OTelServiceNamespace as service.namespace and the build
+// version as service.version.
 func NewLoggerProvider(ctx context.Context, config OTelConfig) (log.LoggerProvider, func(), error) {
 	if config.Endpoint == "" {
 		return nil, func() {}, nil
@@ -151,6 +152,7 @@ func bridgeResource(config OTelConfig) *resource.Resource {
 	}
 	ours := resource.NewSchemaless(
 		attribute.String("service.name", config.ServiceName),
+		attribute.String("service.namespace", OTelServiceNamespace),
 		attribute.String("service.version", version.Short()),
 	)
 	merged, err := resource.Merge(resource.Default(), ours)
@@ -206,7 +208,7 @@ func newGRPCLogExporter(ctx context.Context, config OTelConfig) (sdklog.Exporter
 }
 
 func newHTTPLogExporter(ctx context.Context, config OTelConfig) (sdklog.Exporter, error) {
-	endpointURL, plaintext, err := httpLogEndpointURL(config.Endpoint, config.Insecure)
+	endpointURL, plaintext, err := OTLPHTTPLogsURL(config.Endpoint, config.Insecure)
 	if err != nil {
 		return nil, err
 	}
@@ -233,8 +235,9 @@ func newHTTPLogExporter(ctx context.Context, config OTelConfig) (sdklog.Exporter
 	return exporter, nil
 }
 
-// httpLogEndpointURL returns the full OTLP/HTTP logs URL for endpoint and
-// whether it is plaintext.
+// OTLPHTTPLogsURL returns the full OTLP/HTTP logs URL for endpoint and
+// whether it is plaintext. The server's log bridge and the agents' log
+// destination (pkg/sciontool/telemetry) both use it.
 //
 // An endpoint with a scheme keeps it: http is plaintext, https is TLS, and
 // insecure together with https is an error. An endpoint without a scheme
@@ -242,7 +245,7 @@ func newHTTPLogExporter(ctx context.Context, config OTelConfig) (sdklog.Exporter
 // TLS otherwise. The path gets /v1/logs appended unless it already ends with
 // it, so both "http://loki:3100/otlp" and "http://loki:3100/otlp/v1/logs"
 // export to Loki's OTLP endpoint.
-func httpLogEndpointURL(endpoint string, insecure bool) (string, bool, error) {
+func OTLPHTTPLogsURL(endpoint string, insecure bool) (string, bool, error) {
 	raw := strings.TrimSpace(endpoint)
 	if !strings.Contains(raw, "://") {
 		scheme := "https"

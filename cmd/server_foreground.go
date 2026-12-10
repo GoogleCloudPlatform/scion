@@ -1480,11 +1480,12 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 
 	// Initialize message logger
 	msgLogCfg := logging.MessageLoggerConfig{
-		Component: component,
-		HubName:   hubName,
-		HubID:     hubID,
-		UseGCP:    useGCP,
-		Level:     logging.ResolveLogLeveler(enableDebug),
+		Component:    component,
+		HubName:      hubName,
+		HubID:        hubID,
+		UseGCP:       useGCP,
+		Level:        logging.ResolveLogLeveler(enableDebug),
+		OTelProvider: logProvider,
 	}
 	if ch, ok := cloudHandler.(*logging.ResilientCloudHandler); ok && ch != nil {
 		msgLogCfg.CloudClient = ch.Client()
@@ -1503,11 +1504,12 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 	// no artifacts).
 	if enableHub {
 		artLogCfg := logging.ArtifactLoggerConfig{
-			Component: component,
-			HubName:   hubName,
-			HubID:     hubID,
-			UseGCP:    useGCP,
-			Level:     logging.ResolveLogLeveler(enableDebug),
+			Component:    component,
+			HubName:      hubName,
+			HubID:        hubID,
+			UseGCP:       useGCP,
+			Level:        logging.ResolveLogLeveler(enableDebug),
+			OTelProvider: logProvider,
 		}
 		if ch, ok := cloudHandler.(*logging.ResilientCloudHandler); ok && ch != nil {
 			artLogCfg.CloudClient = ch.Client()
