@@ -72,7 +72,7 @@ With `SCION_LOG_GCP=true`, logs use GCP's expected format:
 | `GOOGLE_CLOUD_PROJECT` | GCP project ID (priority 2 for Cloud Logging) | - |
 | `SCION_SERVER_REQUEST_LOG_PATH` | Write HTTP request logs to a file at this path | (disabled) |
 | `SCION_LOG_PATH` | Override `sciontool`'s log file path for local sandboxing | `/home/scion/agent.log` (or `$HOME/agent.log`) |
-| `SCION_OTEL_LOG_ENDPOINT` | Log-only OTLP destination for the hub and broker log bridge (for example Grafana Loki's `http://loki:3100/otlp`). When set, only the `SCION_OTEL_LOG_*` variables configure it: the shared `SCION_OTEL_*` headers and TLS settings are not used | (disabled) |
+| `SCION_OTEL_LOG_ENDPOINT` | Log-only OTLP destination for the hub and broker log bridge (for example Grafana Loki's `http://loki:3100/otlp`), which carries the server, message and artifact logs, each record marked with `log_name`. When set, only the `SCION_OTEL_LOG_*` variables configure it: the shared `SCION_OTEL_*` headers and TLS settings are not used. Agents read the same variables, set from `telemetry.cloud.logs` | (disabled) |
 | `SCION_OTEL_LOG_PROTOCOL` | Transport for `SCION_OTEL_LOG_ENDPOINT`: `grpc` or `http` (OTLP/HTTP; `/v1/logs` is appended to the URL path) | `grpc` |
 | `SCION_OTEL_LOG_HEADERS` | Headers for `SCION_OTEL_LOG_ENDPOINT`, as a JSON object (for example `{"X-Scope-OrgID":"tenant-a"}`) | - |
 | `SCION_OTEL_LOG_INSECURE` | Plaintext for a `SCION_OTEL_LOG_ENDPOINT` without a scheme (`http://` and `https://` endpoints follow their scheme) | `false` |

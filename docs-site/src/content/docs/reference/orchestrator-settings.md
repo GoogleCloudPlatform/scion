@@ -482,6 +482,10 @@ Settings for forwarding telemetry to Google Cloud or a generic OTLP backend.
 | `tls.insecure_skip_verify` | bool | `false` | Skip TLS certificate verification (development only). |
 | `batch.max_size` | int | `512` | Maximum spans per batch export. |
 | `batch.timeout` | string | `5s` | Maximum wait time before flushing a partial batch. |
+| `logs.endpoint` | string | — | Log-only OTLP destination for the agent's logs, for example Grafana Loki's `http://loki:3100/otlp`. When set, the agent's logs go here instead of to the destination above, which keeps the traces and metrics. See [Sending Agent Logs to Loki](/scion/hosted/single-node/observability/#sending-agent-logs-to-loki). |
+| `logs.protocol` | string | `grpc` | Transport for `logs.endpoint`: `grpc` (a `host:port` address) or `http` (OTLP/HTTP; `/v1/logs` is appended to the URL path). Loki accepts only `http`. |
+| `logs.headers` | map | — | Headers for `logs.endpoint`, for example `X-Scope-OrgID` for a multi-tenant Loki. The `headers` above are not sent to it. |
+| `logs.insecure` | bool | `false` | Plaintext to a `host:port` `logs.endpoint`; `http://` and `https://` URLs follow their scheme. |
 
 ### Hub Reporting (`telemetry.hub`)
 
@@ -584,6 +588,10 @@ Settings can be overridden using environment variables with the `SCION_` prefix.
 | `telemetry.cloud.tls.ca_file` | `SCION_OTEL_CA_FILE` |
 | `telemetry.cloud.tls.cert_file` | `SCION_OTEL_CERT_FILE` |
 | `telemetry.cloud.tls.key_file` | `SCION_OTEL_KEY_FILE` |
+| `telemetry.cloud.logs.endpoint` | `SCION_OTEL_LOG_ENDPOINT` |
+| `telemetry.cloud.logs.protocol` | `SCION_OTEL_LOG_PROTOCOL` |
+| `telemetry.cloud.logs.headers` | `SCION_OTEL_LOG_HEADERS` |
+| `telemetry.cloud.logs.insecure` | `SCION_OTEL_LOG_INSECURE` |
 | `telemetry.hub.enabled` | `SCION_TELEMETRY_HUB_ENABLED` |
 
 See [Local Governance](/scion/local/local-governance/) for more on variable substitution.
