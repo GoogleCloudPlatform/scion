@@ -1879,7 +1879,7 @@ var hubOperations = []OperationSpec{
 		AuthorityEval:    AuthorityEvalNone,
 		DenialCodes:      []DenialCode{DenialForbidden},
 		TestRefs: []TestRef{
-			{Package: "pkg/hub", Function: "TestTriggerPresets_Routes"},
+			{Package: "pkg/hub/triggerhandlers", Function: "TestTriggerPresets_Routes"},
 			{Package: "pkg/hub", Function: "TestTriggerPresets_AnyTokenReadsAndCompiles"},
 		},
 		Exemptions: []Exemption{{
@@ -1905,7 +1905,7 @@ var hubOperations = []OperationSpec{
 		AuthorityEval:    AuthorityEvalNone,
 		DenialCodes:      []DenialCode{DenialForbidden},
 		TestRefs: []TestRef{
-			{Package: "pkg/hub", Function: "TestTriggerPresets_Routes"},
+			{Package: "pkg/hub/triggerhandlers", Function: "TestTriggerPresets_Routes"},
 			{Package: "pkg/hub", Function: "TestTriggerPresets_AnyTokenReadsAndCompiles"},
 		},
 		Exemptions: []Exemption{{

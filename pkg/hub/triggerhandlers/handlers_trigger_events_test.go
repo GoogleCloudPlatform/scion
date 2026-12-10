@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package triggerhandlers
 
 import (
 	"context"
@@ -26,15 +26,16 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestTriggerEventsExperimentOff_Returns404(t *testing.T) {
 	f := setupTriggersTestFixture(t)
-	enableTriggersExperimentForTest(t, f.srv, false)
+	f.deps.experiments[experiments.Triggers] = false
 
 	for _, tc := range []struct {
 		name string
@@ -64,15 +65,8 @@ func TestTriggerHistoryAndEvents_PaginationFilteringAndSerializers(t *testing.T)
 	f := setupTriggersTestFixture(t)
 	ctx := context.Background()
 
-	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "deploy-ep"})
-	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
-	var ep WebhookEndpointCreatedResponse
-	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
-
-	otherEpRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "other-ep"})
-	require.Equal(t, http.StatusCreated, otherEpRec.Code, otherEpRec.Body.String())
-	var otherEp WebhookEndpointCreatedResponse
-	require.NoError(t, json.Unmarshal(otherEpRec.Body.Bytes(), &otherEp))
+	ep := f.seedWebhookEndpoint(t, f.ownerAuth, "deploy-ep")
+	otherEp := f.seedWebhookEndpoint(t, f.ownerAuth, "other-ep")
 
 	trRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "deploy-trigger",
@@ -267,10 +261,7 @@ func TestTriggerEventsAndHistory_AuthzMatrix(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// Owner creates an endpoint + trigger; Agent A and Agent B each create their own endpoints + triggers.
-	ownerEpRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "owner-ep"})
-	require.Equal(t, http.StatusCreated, ownerEpRec.Code)
-	var ownerEp WebhookEndpointCreatedResponse
-	require.NoError(t, json.Unmarshal(ownerEpRec.Body.Bytes(), &ownerEp))
+	ownerEp := f.seedWebhookEndpoint(t, f.ownerAuth, "owner-ep")
 
 	ownerTrRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "owner-tr",
@@ -281,15 +272,8 @@ func TestTriggerEventsAndHistory_AuthzMatrix(t *testing.T) {
 	var ownerTr TriggerResponse
 	require.NoError(t, json.Unmarshal(ownerTrRec.Body.Bytes(), &ownerTr))
 
-	epARec := f.doWebhookEndpoint(t, f.agentAAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "agent-a-ep"})
-	require.Equal(t, http.StatusCreated, epARec.Code)
-	var epA WebhookEndpointCreatedResponse
-	require.NoError(t, json.Unmarshal(epARec.Body.Bytes(), &epA))
-
-	epADeletedRec := f.doWebhookEndpoint(t, f.agentAAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "agent-a-ep-deleted"})
-	require.Equal(t, http.StatusCreated, epADeletedRec.Code)
-	var epADeleted WebhookEndpointCreatedResponse
-	require.NoError(t, json.Unmarshal(epADeletedRec.Body.Bytes(), &epADeleted))
+	epA := f.seedWebhookEndpoint(t, f.agentAAuth, "agent-a-ep")
+	epADeleted := f.seedWebhookEndpoint(t, f.agentAAuth, "agent-a-ep-deleted")
 
 	trARec := f.doTrigger(t, f.agentAAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "agent-a-tr",
@@ -300,10 +284,7 @@ func TestTriggerEventsAndHistory_AuthzMatrix(t *testing.T) {
 	var trA TriggerResponse
 	require.NoError(t, json.Unmarshal(trARec.Body.Bytes(), &trA))
 
-	epBRec := f.doWebhookEndpoint(t, f.agentBAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "agent-b-ep"})
-	require.Equal(t, http.StatusCreated, epBRec.Code)
-	var epB WebhookEndpointCreatedResponse
-	require.NoError(t, json.Unmarshal(epBRec.Body.Bytes(), &epB))
+	epB := f.seedWebhookEndpoint(t, f.agentBAuth, "agent-b-ep")
 
 	seedEvent := func(sourceID, dedupKey string, offset time.Duration) *store.TriggerEvent {
 		ts := now.Add(offset)
@@ -352,13 +333,13 @@ func TestTriggerEventsAndHistory_AuthzMatrix(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, claimed)
-	delEpRec := f.doWebhookEndpoint(t, f.agentAAuth, epADeleted.ID, http.MethodDelete, nil)
-	require.Equal(t, http.StatusNoContent, delEpRec.Code)
+	_, _, err = f.store.DeleteWebhookEndpoint(ctx, f.projectID, epADeleted.ID)
+	require.NoError(t, err)
 
 	t.Run("project roles: owner, admin, member 200; viewer 403", func(t *testing.T) {
 		for _, caller := range []struct {
 			name string
-			auth UserIdentity
+			auth principal.UserIdentity
 		}{
 			{"owner", f.ownerAuth},
 			{"admin", f.adminAuth},
@@ -375,25 +356,25 @@ func TestTriggerEventsAndHistory_AuthzMatrix(t *testing.T) {
 	})
 
 	t.Run("UAT scopes and project boundary", func(t *testing.T) {
-		projBoundary := TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.projectID}
-		wrongBoundary := TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.otherProjID}
+		projBoundary := principal.TokenBoundary{Kind: principal.BoundaryKindProject, ProjectID: f.projectID}
+		wrongBoundary := principal.TokenBoundary{Kind: principal.BoundaryKindProject, ProjectID: f.otherProjID}
 
-		noScopeUAT := scheduleTestUAT(t, f.ownerAuth, projBoundary, "project:read")
+		noScopeUAT := triggerTestUAT(t, f.ownerAuth, projBoundary, "project:read")
 		assert.Equal(t, http.StatusForbidden, f.doTriggerEvents(t, noScopeUAT, "", http.MethodGet, nil).Code)
 		assert.Equal(t, http.StatusForbidden, f.doTriggerEvents(t, noScopeUAT, ownerEvent.ID, http.MethodGet, nil).Code)
 		assert.Equal(t, http.StatusForbidden, f.doTrigger(t, noScopeUAT, ownerTr.ID+"/history", http.MethodGet, nil).Code)
 
-		listOnlyUAT := scheduleTestUAT(t, f.ownerAuth, projBoundary, "trigger:list")
+		listOnlyUAT := triggerTestUAT(t, f.ownerAuth, projBoundary, "trigger:list")
 		assert.Equal(t, http.StatusOK, f.doTriggerEvents(t, listOnlyUAT, "", http.MethodGet, nil).Code)
 		assert.Equal(t, http.StatusForbidden, f.doTriggerEvents(t, listOnlyUAT, ownerEvent.ID, http.MethodGet, nil).Code)
 		assert.Equal(t, http.StatusForbidden, f.doTrigger(t, listOnlyUAT, ownerTr.ID+"/history", http.MethodGet, nil).Code)
 
-		readOnlyUAT := scheduleTestUAT(t, f.ownerAuth, projBoundary, "trigger:read")
+		readOnlyUAT := triggerTestUAT(t, f.ownerAuth, projBoundary, "trigger:read")
 		assert.Equal(t, http.StatusForbidden, f.doTriggerEvents(t, readOnlyUAT, "", http.MethodGet, nil).Code)
 		assert.Equal(t, http.StatusOK, f.doTriggerEvents(t, readOnlyUAT, ownerEvent.ID, http.MethodGet, nil).Code)
 		assert.Equal(t, http.StatusOK, f.doTrigger(t, readOnlyUAT, ownerTr.ID+"/history", http.MethodGet, nil).Code)
 
-		wrongProjUAT := scheduleTestUAT(t, f.ownerAuth, wrongBoundary, "trigger:list", "trigger:read")
+		wrongProjUAT := triggerTestUAT(t, f.ownerAuth, wrongBoundary, "trigger:list", "trigger:read")
 		assert.Equal(t, http.StatusForbidden, f.doTriggerEvents(t, wrongProjUAT, "", http.MethodGet, nil).Code)
 		assert.Equal(t, http.StatusForbidden, f.doTriggerEvents(t, wrongProjUAT, ownerEvent.ID, http.MethodGet, nil).Code)
 		assert.Equal(t, http.StatusForbidden, f.doTrigger(t, wrongProjUAT, ownerTr.ID+"/history", http.MethodGet, nil).Code)
@@ -471,10 +452,7 @@ func TestProjectTriggerFires_PaginationFilteringAndAuthz(t *testing.T) {
 	ctx := context.Background()
 
 	// Create owner endpoint and two owner triggers.
-	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "fires-ep"})
-	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
-	var ep WebhookEndpointCreatedResponse
-	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+	ep := f.seedWebhookEndpoint(t, f.ownerAuth, "fires-ep")
 
 	tr1Rec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "fires-tr-1",
@@ -495,10 +473,7 @@ func TestProjectTriggerFires_PaginationFilteringAndAuthz(t *testing.T) {
 	require.NoError(t, json.Unmarshal(tr2Rec.Body.Bytes(), &tr2))
 
 	// Agent A creates its own endpoint and trigger.
-	epARec := f.doWebhookEndpoint(t, f.agentAAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "agent-a-fires-ep"})
-	require.Equal(t, http.StatusCreated, epARec.Code, epARec.Body.String())
-	var epA WebhookEndpointCreatedResponse
-	require.NoError(t, json.Unmarshal(epARec.Body.Bytes(), &epA))
+	epA := f.seedWebhookEndpoint(t, f.agentAAuth, "agent-a-fires-ep")
 
 	trARec := f.doTrigger(t, f.agentAAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "agent-a-fires-tr",
@@ -667,7 +642,7 @@ func TestProjectTriggerFires_PaginationFilteringAndAuthz(t *testing.T) {
 	// Authz matrix: owner/admin/member -> 200; viewer -> 403.
 	for _, tc := range []struct {
 		name string
-		auth Identity
+		auth principal.Identity
 		want int
 	}{
 		{"owner", f.ownerAuth, http.StatusOK},
@@ -679,12 +654,12 @@ func TestProjectTriggerFires_PaginationFilteringAndAuthz(t *testing.T) {
 	}
 
 	// UAT scopes and project boundary.
-	projBoundary := TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.projectID}
-	wrongBoundary := TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.otherProjID}
-	assert.Equal(t, http.StatusForbidden, f.doTriggerFires(t, scheduleTestUAT(t, f.ownerAuth, projBoundary, "project:read"), "", http.MethodGet, nil).Code)
-	assert.Equal(t, http.StatusOK, f.doTriggerFires(t, scheduleTestUAT(t, f.ownerAuth, projBoundary, "trigger:list"), "", http.MethodGet, nil).Code)
-	assert.Equal(t, http.StatusForbidden, f.doTriggerFires(t, scheduleTestUAT(t, f.ownerAuth, projBoundary, "trigger:read"), "", http.MethodGet, nil).Code)
-	assert.Equal(t, http.StatusForbidden, f.doTriggerFires(t, scheduleTestUAT(t, f.ownerAuth, wrongBoundary, "trigger:list"), "", http.MethodGet, nil).Code)
+	projBoundary := principal.TokenBoundary{Kind: principal.BoundaryKindProject, ProjectID: f.projectID}
+	wrongBoundary := principal.TokenBoundary{Kind: principal.BoundaryKindProject, ProjectID: f.otherProjID}
+	assert.Equal(t, http.StatusForbidden, f.doTriggerFires(t, triggerTestUAT(t, f.ownerAuth, projBoundary, "project:read"), "", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusOK, f.doTriggerFires(t, triggerTestUAT(t, f.ownerAuth, projBoundary, "trigger:list"), "", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusForbidden, f.doTriggerFires(t, triggerTestUAT(t, f.ownerAuth, projBoundary, "trigger:read"), "", http.MethodGet, nil).Code)
+	assert.Equal(t, http.StatusForbidden, f.doTriggerFires(t, triggerTestUAT(t, f.ownerAuth, wrongBoundary, "trigger:list"), "", http.MethodGet, nil).Code)
 
 	// Agent callers see only fires of triggers they hold (scope="caller").
 	assert.Equal(t, http.StatusForbidden, f.doTriggerFires(t, f.agentNoneJWT, "", http.MethodGet, nil).Code)
@@ -715,10 +690,10 @@ func TestProjectTriggerFires_PaginationFilteringAndAuthz(t *testing.T) {
 	assert.Empty(t, agentBFires.Fires)
 
 	// Cross-project agent -> 403 Forbidden (O8).
-	otherProjAgent := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: api.NewUUID()},
-		ProjectID: f.otherProjID,
-		Scopes:    []AgentTokenScope{ScopeProjectRead},
-	}}
+	otherProjAgent := &fakeAgentIdentity{
+		id:        api.NewUUID(),
+		projectID: f.otherProjID,
+		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+	}
 	assert.Equal(t, http.StatusForbidden, f.doTriggerFires(t, otherProjAgent, "", http.MethodGet, nil).Code)
 }
