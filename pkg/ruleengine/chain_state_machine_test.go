@@ -547,115 +547,105 @@ func TestC1_StateTransitionTable(t *testing.T) {
 // cancel the shared group evalCtx, because the dispatcher holds an interest
 // across the claim loop and r2 (a distinct, live run) is about to join.
 func TestProbe9801_GroupEarlyWithdrawBeforeSecondClaimMustNotCancelSurvivor(t *testing.T) {
-	if prev := runtime.GOMAXPROCS(0); prev < 4 {
-		runtime.GOMAXPROCS(4)
-		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
-	}
-	const (
-		targetHits  = 2
-		maxAttempts = 500
-	)
-	hits, defects := 0, 0
-	for i := 0; i < maxAttempts && hits < targetHits; i++ {
-		io := newCountingFakeIODialect("io_pr_r1", 5*time.Second)
-		eng, _ := newChainTestEngine(t, "pr_r1", io)
-		c1 := mustCompile(t, eng, "pr_r1", "io_pr_r1", "a", ruleengine.KindFilter)
-		c2 := mustCompile(t, eng, "pr_r1", "io_pr_r1", "b", ruleengine.KindFilter)
-		tr := ruleengine.NewBudgetTracker(5 * time.Second)
-		ioDom := ruleengine.Domain{Ctx: context.Background(), Budget: ruleengine.Budget{MaxEvalTime: 5 * time.Second, Tracker: tr}}
-		inCtx1, cancel1 := context.WithCancel(context.Background())
-		inCtx2, cancel2 := context.WithCancel(context.Background())
-		mk := func(inCtx context.Context) (*ruleengine.ChainRun, *ruleengine.PendingStep, *ruleengine.PendingStep) {
-			r, err := eng.NewChainRun(ruleengine.ChainDomains{Inline: ruleengine.Domain{Ctx: inCtx}, IO: ioDom},
-				ruleengine.Chain{Elements: []ruleengine.ChainElement{{Index: 1, Compiled: c1}, {Index: 2, Compiled: c2, GroupKey: "gk"}}},
-				ruleengine.Input{Activation: map[string]any{"x": 1}, AdmittedInputKey: "k1"}, ruleengine.ChainLimits{}, nil, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, p1, _, _ := r.Next()
-			if err := eng.EvaluatePending(p1); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := r.Resume(); err != nil {
-				t.Fatal(err)
-			}
-			_, p2, _, _ := r.Next()
-			return r, p1, p2
-		}
-		r1, r1p1, r1p2 := mk(inCtx1)
-		r2, _, r2p2 := mk(inCtx2)
-		var sawCanceledCtx atomic.Bool
-		io.setHandler("b", func(ctx context.Context, c ruleengine.Compiled, _ ruleengine.Input, _ ruleengine.Budget) (ruleengine.Decision, error) {
-			if ctx.Err() != nil {
-				sawCanceledCtx.Store(true)
-				return ruleengine.Decision{}, ctx.Err()
-			}
-			return ruleengine.Decision{Kind: c.Kind(), Bool: true}, nil
-		})
-		calls0 := io.callCount()
+	io := newCountingFakeIODialect("io_pr_r1", 5*time.Second)
+	eng, _ := newChainTestEngine(t, "pr_r1", io)
+	c1 := mustCompile(t, eng, "pr_r1", "io_pr_r1", "a", ruleengine.KindFilter)
+	c2 := mustCompile(t, eng, "pr_r1", "io_pr_r1", "b", ruleengine.KindFilter)
+	tr := ruleengine.NewBudgetTracker(5 * time.Second)
+	ioDom := ruleengine.Domain{Ctx: context.Background(), Budget: ruleengine.Budget{MaxEvalTime: 5 * time.Second, Tracker: tr}}
+	inCtx1Base, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	inCtx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
 
-		done := make(chan error, 1)
-		go func() { _, err := eng.EvaluateGroup(r1p2, []*ruleengine.PendingStep{r2p2}); done <- err }()
+	beforeClaim := make(chan struct{})
+	r2Locked := make(chan struct{})
+	inCtx1 := &onDoneHookCtx{
+		Context: inCtx1Base,
+		onDone: func() {
+			close(beforeClaim)
+			<-r2Locked
+		},
+	}
 
-		hit := false
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			unlock := ruleengine.HookLockRun(r2)
-			s1 := ruleengine.HookState(r1)
-			if s1 == ruleengine.HookStateDispatched {
-				if ruleengine.HookStateLocked(r2) == ruleengine.HookStatePending {
-					hit = true
-					_ = eng.EvaluatePending(r1p1) // stale replay terminates r1 (locks r1 only)
-				}
-				unlock()
-				break
-			}
-			if s1 != ruleengine.HookStatePending {
-				unlock()
-				break
-			}
-			unlock()
-			runtime.Gosched()
+	mk := func(inCtx context.Context) (*ruleengine.ChainRun, *ruleengine.PendingStep, *ruleengine.PendingStep) {
+		r, err := eng.NewChainRun(ruleengine.ChainDomains{Inline: ruleengine.Domain{Ctx: inCtx}, IO: ioDom},
+			ruleengine.Chain{Elements: []ruleengine.ChainElement{{Index: 1, Compiled: c1}, {Index: 2, Compiled: c2, GroupKey: "gk"}}},
+			ruleengine.Input{Activation: map[string]any{"x": 1}, AdmittedInputKey: "k1"}, ruleengine.ChainLimits{}, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("EvaluateGroup: %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			buf := make([]byte, 1<<20)
-			t.Fatalf("deadlock: %s", buf[:runtime.Stack(buf, true)])
+		_, p1, _, _ := r.Next()
+		if err := eng.EvaluatePending(p1); err != nil {
+			t.Fatal(err)
 		}
-		if !hit {
-			cancel1()
-			cancel2()
-			continue
+		if _, err := r.Resume(); err != nil {
+			t.Fatal(err)
 		}
-		hits++
-		if _, err := r2.Resume(); err != nil {
-			t.Fatalf("r2.Resume: %v", err)
-		}
-		res2, _ := r2.Result()
-		res1, _ := r1.Result()
-		if !res1.Stopped || res1.Steps[len(res1.Steps)-1].Reason != ruleengine.ReasonInvalidCompletion {
-			t.Fatalf("r1 should be terminal invalid_completion: %+v", res1)
-		}
-		calls := io.callCount() - calls0
-		if len(res2.Steps) != 2 || res2.Steps[1].Class != ruleengine.StepClassPass || sawCanceledCtx.Load() || calls != 1 {
-			defects++
-			if defects == 1 {
-				t.Logf("first defect: r2 step2 = %+v (Err=%v); dialect calls=%d sawCanceledCtx=%v; inCtx2.Err=%v",
-					res2.Steps[len(res2.Steps)-1], res2.Steps[len(res2.Steps)-1].Err, calls, sawCanceledCtx.Load(), inCtx2.Err())
-			}
-		}
-		cancel1()
-		cancel2()
+		_, p2, _, _ := r.Next()
+		return r, p1, p2
 	}
-	if hits == 0 {
-		t.Fatalf("failed to force early-withdraw-before-second-claim interleaving in %d attempts (A-3: must not skip)", maxAttempts)
+	r1, r1p1, r1p2 := mk(inCtx1)
+	r2, _, r2p2 := mk(inCtx2)
+	var sawCanceledCtx atomic.Bool
+	io.setHandler("b", func(ctx context.Context, c ruleengine.Compiled, _ ruleengine.Input, _ ruleengine.Budget) (ruleengine.Decision, error) {
+		if ctx.Err() != nil {
+			sawCanceledCtx.Store(true)
+			return ruleengine.Decision{}, ctx.Err()
+		}
+		return ruleengine.Decision{Kind: c.Kind(), Bool: true}, nil
+	})
+	calls0 := io.callCount()
+
+	inCtx1.armed.Store(true)
+	done := make(chan error, 1)
+	go func() { _, err := eng.EvaluateGroup(r1p2, []*ruleengine.PendingStep{r2p2}); done <- err }()
+
+	// Pause EvaluateGroup after Step 1a unlocks all runs and before the claim
+	// loop so we hold r2.mu before r1 is claimed.
+	select {
+	case <-beforeClaim:
+	case <-time.After(5 * time.Second):
+		t.Fatal("EvaluateGroup did not reach pre-claim context check")
 	}
-	if defects > 0 {
-		t.Fatalf("cross-run cancellation: %d/%d forced interleavings canceled live run r2's evaluation after r1 alone withdrew", defects, hits)
+
+	var unlockR2Once sync.Once
+	rawUnlockR2 := ruleengine.HookLockRun(r2)
+	unlockR2 := func() { unlockR2Once.Do(rawUnlockR2) }
+	defer unlockR2()
+	close(r2Locked)
+
+	// EvaluateGroup claims r1 and then blocks on r2.mu in claimAndDispatchGroup.
+	waitRunState(t, r1, ruleengine.HookStateDispatched, "r1")
+	if got := ruleengine.HookStateLocked(r2); got != ruleengine.HookStatePending {
+		t.Fatalf("expected r2 pending while r2.mu held, got %d", got)
+	}
+	// Stale replay terminates r1 (locks r1 only) while r2 is still unclaimed.
+	_ = eng.EvaluatePending(r1p1)
+	unlockR2()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("EvaluateGroup: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		buf := make([]byte, 1<<20)
+		t.Fatalf("deadlock: %s", buf[:runtime.Stack(buf, true)])
+	}
+
+	if _, err := r2.Resume(); err != nil {
+		t.Fatalf("r2.Resume: %v", err)
+	}
+	res2, _ := r2.Result()
+	res1, _ := r1.Result()
+	if !res1.Stopped || res1.Steps[len(res1.Steps)-1].Reason != ruleengine.ReasonInvalidCompletion {
+		t.Fatalf("r1 should be terminal invalid_completion: %+v", res1)
+	}
+	calls := io.callCount() - calls0
+	if len(res2.Steps) != 2 || res2.Steps[1].Class != ruleengine.StepClassPass || sawCanceledCtx.Load() || calls != 1 {
+		t.Fatalf("cross-run cancellation: r2 step2 = %+v (Err=%v); dialect calls=%d sawCanceledCtx=%v; inCtx2.Err=%v",
+			res2.Steps[len(res2.Steps)-1], res2.Steps[len(res2.Steps)-1].Err, calls, sawCanceledCtx.Load(), inCtx2.Err())
 	}
 }
 
