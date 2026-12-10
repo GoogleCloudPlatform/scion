@@ -23,7 +23,9 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
+	systemonespec "github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -150,6 +152,9 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 	inlineWhereRe := regexp.MustCompile("CEL `--where`: `([^`]+)`")
 
 	compiled := 0
+	celCompiled := 0
+	systemOneSeen := 0
+	s1Env := trigger.SystemOneContentEnv()
 	for _, p := range docPaths {
 		raw, rErr := os.ReadFile(p)
 		require.NoError(t, rErr, "read doc %s", p)
@@ -170,6 +175,7 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 			cErr := rules.CompileMatch(context.Background(), triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: expr})
 			assert.NoError(t, cErr, "doc %s fenced cel block failed v3 compile:\n%s", filepath.Base(p), expr)
 			compiled++
+			celCompiled++
 		}
 		for _, m := range whereFlagRe.FindAllStringSubmatch(content, -1) {
 			rawExpr := m[1]
@@ -180,9 +186,20 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 			if expr == "" {
 				continue
 			}
+			if rawJSON, ok := strings.CutPrefix(expr, "system_one:"); ok {
+				env, pErr := systemonespec.ParseEnvelope([]byte(rawJSON))
+				if assert.NoError(t, pErr, "doc %s --where system_one example failed ParseEnvelope: %s", filepath.Base(p), expr) {
+					vErr := systemonespec.ValidateInputs(env.Inputs, s1Env)
+					assert.NoError(t, vErr, "doc %s --where system_one example failed ValidateInputs: %s", filepath.Base(p), expr)
+				}
+				compiled++
+				systemOneSeen++
+				continue
+			}
 			cErr := rules.CompileMatch(context.Background(), triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: expr})
 			assert.NoError(t, cErr, "doc %s --where example failed v3 compile: %s", filepath.Base(p), expr)
 			compiled++
+			celCompiled++
 		}
 		for _, m := range inlineWhereRe.FindAllStringSubmatch(content, -1) {
 			expr := strings.TrimSpace(m[1])
@@ -192,7 +209,10 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 			cErr := rules.CompileMatch(context.Background(), triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: expr})
 			assert.NoError(t, cErr, "doc %s inline --where example failed v3 compile: %s", filepath.Base(p), expr)
 			compiled++
+			celCompiled++
 		}
 	}
-	require.GreaterOrEqual(t, compiled, 7, "expected at least 7 documented CEL examples (including double-quoted --where) to be verified under v3")
+	require.GreaterOrEqual(t, celCompiled, 7, "expected at least 7 documented CEL examples (including double-quoted --where) to be verified under v3")
+	require.GreaterOrEqual(t, systemOneSeen, 1, "expected at least 1 documented system_one: --where example to be validated")
+	require.GreaterOrEqual(t, compiled, celCompiled+systemOneSeen)
 }

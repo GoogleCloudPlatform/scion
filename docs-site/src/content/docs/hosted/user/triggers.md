@@ -213,7 +213,7 @@ A `system_one` element selects inputs strictly from the **trigger content enviro
 | `event.attributes` | `json` | 8,192 B | `untrusted` | Flat transport metadata map; includes the hub-set client IP (`remote_ip`) and sender metadata (for example `sender: agent:<id>` on `hub_token` endpoints). **When this field is selected, these values are sent to the external model provider.** |
 | `event.payload` | `json` | 24,576 B | `untrusted` | Inline JSON payload (use `payload_paths` to send only the needed subtrees; for `--chat` triggers, pass `"inputs": ["event.payload"], "payload_paths": ["body"]` because `event.message.*` is CEL-only) |
 
-A `--where 'system_one:<json>'` value **must be a strict JSON envelope** (plain prose is rejected; unknown fields and duplicate keys fail compilation):
+A `system_one:<json>` `--where` value **must be a strict JSON envelope** (plain prose is rejected; unknown fields and duplicate keys fail compilation):
 
 ```json
 {
@@ -231,6 +231,15 @@ A `--where 'system_one:<json>'` value **must be a strict JSON envelope** (plain 
     "output": {"question": "needs_triage"}
   }
 }
+```
+
+Pass the envelope inline with `--where`:
+
+```bash
+scion trigger create triage-outages \
+  --endpoint <endpoint-id> \
+  --where 'system_one:{"inputs":["event.payload"],"payload_paths":["body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug or outage?"}],"output":{"question":"needs_triage"}}}' \
+  --action message --target @oncall --message 'Possible outage: {{event.subject}}'
 ```
 
 - **Envelope fields:** `inputs` (required), `spec` (required), and optional `payload_paths` (up to 8 dotted paths into `event.payload`), `dialect` (`"system_one"`), `params`, `on_oversize` (`"reject"` default; `"truncate"` is not supported for JSON fields), `timeout`.
