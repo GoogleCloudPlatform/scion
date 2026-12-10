@@ -536,6 +536,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ChatReactions:            testAdminPolicyDeny,
 	experiments.WorkspaceMigration:       testAdminPolicyDeny,
 	experiments.UATSecretReadSelector:    testAdminPolicyDeny,
+	experiments.LokiLogBackend:           testAdminPolicyDeny,
 }
 
 // testAdminPolicyInputs are the vocabularies the classification must cover.
