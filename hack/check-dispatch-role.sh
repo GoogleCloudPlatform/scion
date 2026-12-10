@@ -3,8 +3,9 @@
 # under pkg/hub/... must go through (*Server).nextDispatchRole (ptone/scion#9837 §8).
 #
 # Runs hack/checkdispatchrole, which type-checks pkg/hub and any subpackage
-# importing pkg/hub via go/packages + go/types. Wired into `make ci-full` and
-# its own CI step (mirroring hack/check-trigger-reattribution.sh).
+# importing pkg/hub or pkg/hub/internal/firepayload via go/packages + go/types.
+# Wired into `make ci-full` and its own CI step (mirroring
+# hack/check-trigger-reattribution.sh).
 #
 # Exit codes: 0 pass, 1 findings, 2 could not analyse.
 
