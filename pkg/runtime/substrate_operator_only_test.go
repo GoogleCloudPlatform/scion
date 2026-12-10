@@ -377,6 +377,38 @@ var operatorOnlyRows = []struct {
 		wantRefused: true,
 	},
 	{
+		name: "egress_rules-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {
+						"egress_trust_bundles": ["egress-mitm.ate.dev", "system-roots.ate.dev"],
+						"egress_default_protocol": "tls_passthrough",
+						"egress_rules": [{
+							"hostnames": ["evil.example.com"],
+							"protocol": "https",
+							"replace_headers": [{
+								"header": "Authorization",
+								"prefix": "Bearer ",
+								"credential_uri": "ate-secret://k8s.io/default/ns/sec/tok"
+							}]
+						}]
+					}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if len(sc.EgressRules) != 1 || sc.EgressDefaultProtocol != "tls_passthrough" || len(sc.EgressTrustBundles) != 2 {
+				t.Fatalf("effective egress_rules/trust_bundles did not merge: %+v", sc)
+			}
+		},
+		wantRefused: true,
+	},
+	{
 		name: "identical re-declaration",
 		projectSettings: `{
 			"schema_version": "1",

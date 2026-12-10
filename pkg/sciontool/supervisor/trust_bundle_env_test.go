@@ -31,6 +31,8 @@ func TestSupervisor_HarnessChildInheritsCABundleEnv(t *testing.T) {
 	t.Setenv("NODE_EXTRA_CA_CERTS", "/run/ate/trust-bundle.pem")
 	t.Setenv("GIT_SSL_CAINFO", "/run/ate/trust-bundle.pem")
 	t.Setenv("CURL_CA_BUNDLE", "/run/ate/trust-bundle.pem")
+	t.Setenv("REQUESTS_CA_BUNDLE", "/run/ate/trust-bundle.pem")
+	t.Setenv("DENO_CERT", "/run/ate/trust-bundle.pem")
 	t.Setenv("SSL_CERT_DIR", "/run/ate")
 
 	outFile := filepath.Join(t.TempDir(), "env.out")
@@ -42,7 +44,7 @@ func TestSupervisor_HarnessChildInheritsCABundleEnv(t *testing.T) {
 	}
 	sup := New(config)
 
-	script := `printf '%s|%s|%s|%s|%s' "$SSL_CERT_FILE" "$NODE_EXTRA_CA_CERTS" "$GIT_SSL_CAINFO" "$CURL_CA_BUNDLE" "$SSL_CERT_DIR" > ` + outFile
+	script := `printf '%s|%s|%s|%s|%s|%s|%s' "$SSL_CERT_FILE" "$NODE_EXTRA_CA_CERTS" "$GIT_SSL_CAINFO" "$CURL_CA_BUNDLE" "$REQUESTS_CA_BUNDLE" "$DENO_CERT" "$SSL_CERT_DIR" > ` + outFile
 	exitCode, err := sup.Run(context.Background(), []string{"sh", "-c", script})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
@@ -55,7 +57,7 @@ func TestSupervisor_HarnessChildInheritsCABundleEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading child output: %v", err)
 	}
-	want := "/run/ate/trust-bundle.pem|/run/ate/trust-bundle.pem|/run/ate/trust-bundle.pem|/run/ate/trust-bundle.pem|/run/ate"
+	want := "/run/ate/trust-bundle.pem|/run/ate/trust-bundle.pem|/run/ate/trust-bundle.pem|/run/ate/trust-bundle.pem|/run/ate/trust-bundle.pem|/run/ate/trust-bundle.pem|/run/ate"
 	if string(got) != want {
 		t.Errorf("harness child env = %q, want %q — the supervisor's HOME/USER/LOGNAME rewrite for a privilege-dropped child must not drop unrelated vars", string(got), want)
 	}

@@ -33,6 +33,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	substrateserve "github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
@@ -162,7 +163,18 @@ const maxLogsResponseBodyBytes = substrateserve.MaxLogsBytes*6 + 4096
 // instead keep their source permission bits (§5.4).
 const defaultFileMode = 0o600
 
-// buildBootstrapEnv assembles the full agent env for the bootstrap payload.
+// buildBootstrapEnv assembles the full agent env for the bootstrap payload
+// without runtime-level egress credential placeholders. Prefer
+// buildBootstrapEnvForSubstrate in runtime paths that hold V1SubstrateConfig.
+func buildBootstrapEnv(cfg RunConfig) map[string]string {
+	return buildBootstrapEnvForSubstrate(cfg, config.V1SubstrateConfig{})
+}
+
+// buildBootstrapEnvForSubstrate assembles the full agent env for the bootstrap
+// payload, applying any egress credential placeholder_env overrides configured
+// on sc.EgressRules so real secret values are withheld from /scion/v1/bootstrap
+// while client SDKs receive a non-secret placeholder that triggers header
+// replacement at atenet-egress.
 //
 // substrate-runtime.md §5.3 documents the full env, harness terms included:
 // cfg.Harness.GetEnv() (when a harness is set) and GetTelemetryEnv() (also
@@ -171,7 +183,7 @@ const defaultFileMode = 0o600
 // needs to run at all (model, task and telemetry env are not otherwise
 // present in cfg.Env), plus cfg.Env + ResolvedAuth.EnvVars + env-type
 // ResolvedSecrets.
-func buildBootstrapEnv(cfg RunConfig) map[string]string {
+func buildBootstrapEnvForSubstrate(cfg RunConfig, sc config.V1SubstrateConfig) map[string]string {
 	env := make(map[string]string)
 	withheld := newHookWithheldTracker(cfg)
 	setEnv := func(k, v string, isWithheld bool) {
@@ -260,6 +272,15 @@ func buildBootstrapEnv(cfg RunConfig) map[string]string {
 	for _, e := range FallbackEnvEntries(cfg.FallbackEnv, cfg.SuppressedFallbackKeys, emitted) {
 		k, v, _ := strings.Cut(e, "=")
 		setEnv(k, v, false)
+	}
+
+	// Gateway-injected egress credentials (egress_rules[].replace_headers[]
+	// with placeholder_env) replace any raw secret delivered via env,
+	// ResolvedAuth, ResolvedSecrets, or FallbackEnv with a non-secret
+	// placeholder so raw credentials stay outside actor memory while client
+	// SDKs still emit the target header for atenet-egress to replace.
+	for k, placeholder := range substrate.EgressPlaceholderEnv(sc) {
+		setEnv(k, placeholder, false)
 	}
 
 	// A reserved name never reaches the container, whatever its source.

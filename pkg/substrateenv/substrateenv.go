@@ -13,9 +13,11 @@
 // limitations under the License.
 
 // Package substrateenv is the single source of truth for environment variable
-// names and fixed system-info mount paths shared between the Substrate broker
-// runtime (pkg/runtime) and the in-actor control server
-// (pkg/sciontool/substrate and cmd/sciontool/commands).
+// names (including egress trust bundle vars for V1SubstrateConfig.EgressTrustBundle
+// and EgressTrustBundles, plus bootstrap auth verification vars) and fixed
+// system-info mount paths shared between the Substrate broker runtime
+// (pkg/runtime) and the in-actor control server (pkg/sciontool/substrate and
+// cmd/sciontool/commands).
 //
 // Two independent consumers must never drift apart:
 //   - pkg/runtime's buildActorTemplate sets the egress trust bundle vars and
@@ -105,5 +107,7 @@ var TrustBundleVarNames = []string{
 	"GIT_SSL_CAINFO",
 	"SSL_CERT_FILE",
 	"CURL_CA_BUNDLE",
+	"REQUESTS_CA_BUNDLE",
+	"DENO_CERT",
 	"SSL_CERT_DIR",
 }

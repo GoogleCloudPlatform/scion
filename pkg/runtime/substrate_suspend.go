@@ -361,7 +361,7 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 		return "", r.redact(cfg, fmt.Errorf("substrate: cannot resume actor %s after a broker restart: no actor record or no control token cached in memory or persisted state; delete the agent and start it again", id))
 	}
 
-	env := buildBootstrapEnv(cfg)
+	env := buildBootstrapEnvForSubstrate(cfg, r.cfg)
 	policy, err := r.egressPolicy(cfg, env, atespace, actorName)
 	if err != nil {
 		return "", r.redact(cfg, err)

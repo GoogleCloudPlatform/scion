@@ -136,3 +136,30 @@ runtimes:
 	assert.Contains(t, output, "runtimes/substrate-prod/substrate/egress_trust_bundle",
 		"the error output should name the egress_trust_bundle field that failed validation")
 }
+
+func TestConfigValidateCmd_SubstrateDualTrustAndEgressRulesValid(t *testing.T) {
+	writeGlobalSettingsForValidate(t, `
+schema_version: "1"
+runtimes:
+  substrate-prod:
+    type: substrate
+    substrate:
+      api_endpoint: "api.ate-system.svc:443"
+      router_endpoint: "https://atenet-router.ate-system.svc"
+      egress_trust_bundles:
+        - egress-mitm.ate.dev
+        - system-roots.ate.dev
+      egress_default_protocol: tls_passthrough
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          protocol: https
+          replace_headers:
+            - header: x-api-key
+              credential_uri: ate-secret://k8s.io/default/scion-creds/anthropic/api-key
+              placeholder_env: ANTHROPIC_API_KEY
+`)
+
+	cmd := configValidateCmd
+	err := cmd.RunE(cmd, nil)
+	require.NoError(t, err, "dual trust bundles and egress_rules should validate cleanly via `scion config validate`")
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestSubstrateEgressHostnames_TelemetryHost(t *testing.T) {
@@ -1228,4 +1229,245 @@ func containsHost(hosts []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestBuildEgressPolicy_MixedHttpsCredentialInjectionAndTLSPassthrough(t *testing.T) {
+	sc := config.V1SubstrateConfig{
+		EgressTrustBundles:    []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+		EgressDefaultProtocol: "tls_passthrough",
+		EgressAllow:           []string{"github.com", "registry.npmjs.org"},
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"api.anthropic.com"},
+				Protocol:  "https",
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:         "x-api-key",
+						CredentialURI:  "ate-secret://k8s.io/default/scion-creds/anthropic/api-key",
+						PlaceholderEnv: "ANTHROPIC_API_KEY",
+					},
+				},
+			},
+			{
+				Hostnames: []string{"api.github.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header: "X-Actor-Token",
+						Prefix: "Bearer ",
+						ActorJWT: &config.V1SubstrateActorJWTSource{
+							Audiences:         []string{"https://b.example", "https://a.example"},
+							ExpirationSeconds: 900,
+						},
+					},
+					{
+						Header:        "Authorization",
+						Prefix:        "Bearer ",
+						CredentialURI: "ate-secret://k8s.io/default/scion-creds/github/token",
+					},
+				},
+			},
+		},
+	}
+
+	hosts, err := substrateEgressHostnames(RunConfig{TrustedHubEndpoint: "http://hub.scion.svc.cluster.local:8080"}, map[string]string{}, sc)
+	if err != nil {
+		t.Fatalf("substrateEgressHostnames() error = %v", err)
+	}
+	req, err := buildEgressPolicy("scion-proj", "agent-a", hosts, "http://hub.scion.svc.cluster.local:8080", sc)
+	if err != nil {
+		t.Fatalf("buildEgressPolicy() error = %v", err)
+	}
+
+	rules := req.GetEgressPolicy().GetRules()
+	// Expect 4 rules:
+	// 1. http:8080 -> hub.scion.svc.cluster.local
+	// 2. https:443 -> api.anthropic.com (x-api-key effect)
+	// 3. https:443 -> api.github.com (Authorization + X-Actor-Token effects, sorted)
+	// 4. tls_passthrough:443 -> github.com, oauth2.googleapis.com, registry.npmjs.org
+	if len(rules) != 4 {
+		t.Fatalf("got %d rules, want 4:\n%v", len(rules), rules)
+	}
+
+	// Verify no (host, port) ties across all emitted rules.
+	seen := map[string]int{}
+	var foundAnthropic, foundGitHubAPI, foundPassthrough bool
+	for idx, r := range rules {
+		var ruleHosts []string
+		var rulePorts []int32
+		switch {
+		case r.GetHttp() != nil:
+			ruleHosts, rulePorts = r.GetHttp().GetHostnames(), r.GetHttp().GetPorts().GetNumbers()
+		case r.GetHttps() != nil:
+			ruleHosts, rulePorts = r.GetHttps().GetHostnames(), r.GetHttps().GetPorts().GetNumbers()
+			if slices.Equal(ruleHosts, []string{"api.anthropic.com"}) {
+				foundAnthropic = true
+				wantEffects := &ateapipb.HttpRuleEffects{
+					ReplaceHeaders: []*ateapipb.CredentialHeader{
+						{
+							Header:        "x-api-key",
+							CredentialUri: "ate-secret://k8s.io/default/scion-creds/anthropic/api-key",
+						},
+					},
+				}
+				if !proto.Equal(r.GetHttps().GetEffects(), wantEffects) {
+					t.Errorf("anthropic effects = %v, want %v", r.GetHttps().GetEffects(), wantEffects)
+				}
+			}
+			if slices.Equal(ruleHosts, []string{"api.github.com"}) {
+				foundGitHubAPI = true
+				wantEffects := &ateapipb.HttpRuleEffects{
+					ReplaceHeaders: []*ateapipb.CredentialHeader{
+						{
+							Header:        "Authorization",
+							Prefix:        "Bearer ",
+							CredentialUri: "ate-secret://k8s.io/default/scion-creds/github/token",
+						},
+						{
+							Header: "X-Actor-Token",
+							Prefix: "Bearer ",
+							ActorJwt: &ateapipb.ActorJwtSource{
+								Audiences:         []string{"https://a.example", "https://b.example"},
+								ExpirationSeconds: 900,
+							},
+						},
+					},
+				}
+				if !proto.Equal(r.GetHttps().GetEffects(), wantEffects) {
+					t.Errorf("github API effects = %v, want %v", r.GetHttps().GetEffects(), wantEffects)
+				}
+			}
+		case r.GetTlsPassthrough() != nil:
+			ruleHosts, rulePorts = r.GetTlsPassthrough().GetHostnames(), r.GetTlsPassthrough().GetPorts().GetNumbers()
+			wantHosts := []string{"github.com", "oauth2.googleapis.com", "registry.npmjs.org"}
+			if slices.Equal(ruleHosts, wantHosts) && slices.Equal(rulePorts, []int32{443}) {
+				foundPassthrough = true
+			}
+		}
+		for _, h := range ruleHosts {
+			for _, p := range rulePorts {
+				key := fmt.Sprintf("%s|%d", h, p)
+				if prev, dup := seen[key]; dup {
+					t.Fatalf("admission tie: %s appears in both rules[%d] and rules[%d]", key, prev, idx)
+				}
+				seen[key] = idx
+			}
+		}
+	}
+	if !foundAnthropic || !foundGitHubAPI || !foundPassthrough {
+		t.Fatalf("missing expected rules: anthropic=%v githubAPI=%v passthrough=%v\nrules=%v",
+			foundAnthropic, foundGitHubAPI, foundPassthrough, rules)
+	}
+}
+
+func TestBuildEgressPolicy_SystemRootsOnlyKeepsTLSPassthrough(t *testing.T) {
+	sc := config.V1SubstrateConfig{EgressTrustBundle: "system-roots.ate.dev"}
+	req, err := buildEgressPolicy("scion-proj", "agent-a", []string{"api.example.com"}, "", sc)
+	if err != nil {
+		t.Fatalf("buildEgressPolicy() error = %v", err)
+	}
+	byRule := policyHostsByRule(t, req)
+	if !slices.Equal(byRule["tls_passthrough:443"], []string{"api.example.com"}) {
+		t.Fatalf("rules = %v, want tls_passthrough:443 when only system-roots.ate.dev is projected", byRule)
+	}
+}
+
+func TestBuildEgressPolicy_CustomPortRuleDoesNotOpenPort443(t *testing.T) {
+	sc := config.V1SubstrateConfig{
+		EgressTrustBundles: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"custom.example.com"},
+				Protocol:  "https",
+				Ports:     []int{8443},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "Authorization", Prefix: "Bearer ", CredentialURI: "ate-secret://k8s.io/default/ns/sec/tok"},
+				},
+			},
+		},
+	}
+	hosts, err := substrateEgressHostnames(RunConfig{}, map[string]string{}, sc)
+	if err != nil {
+		t.Fatalf("substrateEgressHostnames() error = %v", err)
+	}
+	req, err := buildEgressPolicy("scion-proj", "agent-a", hosts, "", sc)
+	if err != nil {
+		t.Fatalf("buildEgressPolicy() error = %v", err)
+	}
+	for _, r := range req.GetEgressPolicy().GetRules() {
+		if r.GetHttps() != nil && slices.Contains(r.GetHttps().GetPorts().GetNumbers(), 443) && slices.Contains(r.GetHttps().GetHostnames(), "custom.example.com") {
+			t.Fatalf("custom.example.com unexpectedly opened on port 443: %v", r)
+		}
+		if r.GetTlsPassthrough() != nil && slices.Contains(r.GetTlsPassthrough().GetHostnames(), "custom.example.com") {
+			t.Fatalf("custom.example.com unexpectedly opened as tls_passthrough: %v", r)
+		}
+	}
+}
+
+func TestBuildEgressPolicy_WildcardRuleNotShadowedByTenantHost(t *testing.T) {
+	sc := config.V1SubstrateConfig{
+		EgressTrustBundles:    []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+		EgressDefaultProtocol: "tls_passthrough",
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"*.example.com"},
+				Protocol:  "https",
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "Authorization", Prefix: "Bearer ", CredentialURI: "ate-secret://k8s.io/default/ns/git/tok"},
+				},
+			},
+		},
+	}
+	cfg := RunConfig{
+		GitClone: &api.GitCloneConfig{URL: "https://git.example.com/org/repo.git"},
+	}
+	hosts, err := substrateEgressHostnames(cfg, map[string]string{}, sc)
+	if err != nil {
+		t.Fatalf("substrateEgressHostnames() error = %v", err)
+	}
+	if containsHost(hosts, "git.example.com") {
+		t.Fatalf("substrateEgressHostnames() = %v, must not emit exact git.example.com that would shadow wildcard egress_rules entry *.example.com", hosts)
+	}
+	req, err := buildEgressPolicy("scion-proj", "agent-a", hosts, "", sc)
+	if err != nil {
+		t.Fatalf("buildEgressPolicy() error = %v", err)
+	}
+	for _, r := range req.GetEgressPolicy().GetRules() {
+		if r.GetTlsPassthrough() != nil && slices.Contains(r.GetTlsPassthrough().GetHostnames(), "git.example.com") {
+			t.Fatalf("git.example.com emitted in tls_passthrough rule, shadowing *.example.com https rule: %v", r)
+		}
+	}
+}
+
+func TestBuildEgressPolicy_TrustedHubOverrideAndConflict(t *testing.T) {
+	t.Run("https hub overridden by explicit tls_passthrough rule", func(t *testing.T) {
+		sc := config.V1SubstrateConfig{
+			EgressTrustBundles: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+			EgressRules: []config.V1SubstrateEgressRule{
+				{Hostnames: []string{"hub.example.com"}, Protocol: "tls_passthrough"},
+			},
+		}
+		req, err := buildEgressPolicy("scion-proj", "agent-a", []string{"api.anthropic.com", "hub.example.com"}, "https://hub.example.com", sc)
+		if err != nil {
+			t.Fatalf("buildEgressPolicy() error = %v", err)
+		}
+		byRule := policyHostsByRule(t, req)
+		if !slices.Equal(byRule["tls_passthrough:443"], []string{"hub.example.com"}) {
+			t.Errorf("tls_passthrough:443 = %v, want [hub.example.com]", byRule["tls_passthrough:443"])
+		}
+		if !slices.Equal(byRule["https:443"], []string{"api.anthropic.com"}) {
+			t.Errorf("https:443 = %v, want [api.anthropic.com]", byRule["https:443"])
+		}
+	})
+
+	t.Run("http hub conflicting with explicit https rule on same port fails closed", func(t *testing.T) {
+		sc := config.V1SubstrateConfig{
+			EgressTrustBundles: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+			EgressRules: []config.V1SubstrateEgressRule{
+				{Hostnames: []string{"hub.example.com"}, Protocol: "https", Ports: []int{80}},
+			},
+		}
+		if _, err := buildEgressPolicy("scion-proj", "agent-a", []string{"hub.example.com"}, "http://hub.example.com:80", sc); err == nil {
+			t.Fatal("buildEgressPolicy() = nil error, want conflict error between http hub and https rule on port 80")
+		}
+	})
 }

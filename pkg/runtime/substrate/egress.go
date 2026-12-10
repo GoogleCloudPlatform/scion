@@ -20,13 +20,17 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // egressAllowCatchAllValues are exact egress_allow entries (compared after
@@ -155,6 +159,21 @@ func Validate(s *config.V1SubstrateConfig) error {
 	}
 	if err := ValidateEgressTrustBundle(s.EgressTrustBundle); err != nil {
 		return fmt.Errorf("%segress_trust_bundle: %w", prefix, err)
+	}
+	if err := ValidateEgressTrustBundles(s.EgressTrustBundles); err != nil {
+		return fmt.Errorf("%segress_trust_bundles: %w", prefix, err)
+	}
+	if s.EgressTrustBundle != "" && len(s.EgressTrustBundles) > 0 {
+		return fmt.Errorf("%segress_trust_bundle and %segress_trust_bundles are mutually exclusive; set only one", prefix, prefix)
+	}
+	if err := ValidateEgressDefaultProtocol(s); err != nil {
+		return fmt.Errorf("%segress_default_protocol: %w", prefix, err)
+	}
+	if err := ValidateEgressRules(s); err != nil {
+		return fmt.Errorf("%segress_rules: %w", prefix, err)
+	}
+	if err := validateTrustBundleProtocolCompatibility(s); err != nil {
+		return fmt.Errorf("%segress_trust_bundles: %w", prefix, err)
 	}
 	if err := ValidateBootstrapAuth(s.BootstrapAuth); err != nil {
 		return fmt.Errorf("%sbootstrap_auth: %w", prefix, err)
@@ -388,28 +407,487 @@ func ValidateRouterConnectEndpoint(raw string) error {
 	return nil
 }
 
-// supportedEgressTrustBundle is the only egress-MITM trust bundle name
-// scion/Substrate supports — see docs/guides/egress-trust-bundle.md and
-// demos/egress/egress-template.yaml.tmpl in agent-substrate/substrate. Kept
-// as a single named constant rather than a slice: ValidateEgressTrustBundle's
-// doc comment explains why a future second name is meant to grow this into
-// an allowlist, not change the field's type.
-const supportedEgressTrustBundle = "egress-mitm.ate.dev"
+const (
+	// EgressMITMTrustBundle is Substrate's well-known egress gateway MITM CA
+	// trust bundle name (docs/guides/egress-trust-bundle.md in
+	// agent-substrate/substrate). Required for https (MITM) egress rules.
+	EgressMITMTrustBundle = "egress-mitm.ate.dev"
+	// SystemRootsTrustBundle is Substrate's well-known public WebPKI root CA
+	// trust bundle name. Project alongside EgressMITMTrustBundle when an actor
+	// mixes https (MITM) and tls_passthrough egress rules.
+	SystemRootsTrustBundle = "system-roots.ate.dev"
+
+	// EgressProtocolHTTPS selects gateway-intercepted (MITM) HTTPS egress
+	// rules on atenet-egress.
+	EgressProtocolHTTPS = "https"
+	// EgressProtocolTLSPassthrough selects SNI-filtered TLS passthrough egress
+	// rules without gateway decryption.
+	EgressProtocolTLSPassthrough = "tls_passthrough"
+
+	// DefaultEgressPlaceholderValue is the default non-secret placeholder
+	// injected into a PlaceholderEnv actor environment variable when
+	// V1SubstrateCredentialHeader.PlaceholderValue is unset.
+	DefaultEgressPlaceholderValue = "scion-egress-injected"
+)
+
+// Substrate EgressPolicy / CredentialHeader admission bounds matching
+// third_party/ateapipb/ateapi.proto and
+// agent-substrate/substrate/cmd/ateapi/internal/apivalidation/egress_policy.go.
+const (
+	maxEgressRulePorts        = 16
+	maxEgressReplaceHeaders   = 16
+	maxActorJWTAudiences      = 16
+	maxActorJWTAudienceLength = 512
+	minActorJWTExpirationSec  = 300
+	maxActorJWTExpirationSec  = 3600
+	egressDefaultPublicPort   = 443
+	maxEgressPolicyRulesLimit = 256
+)
+
+var (
+	// httpHeaderNamePattern matches RFC 9110 HTTP token characters, matching
+	// Substrate's formatPattern_ate_http_header_name (non-empty).
+	httpHeaderNamePattern = regexp.MustCompile(`^[-A-Za-z0-9!#$%&'*+.^_` + "`" + `|~]+$`)
+	// httpHeaderValuePattern rejects ASCII control characters except HTAB,
+	// matching Substrate's formatPattern_ate_http_header_value.
+	httpHeaderValuePattern = regexp.MustCompile("^[^\\x00-\\x08\\x0A-\\x1F\\x7F]*$")
+	// placeholderEnvNamePattern matches valid POSIX environment variable names.
+	placeholderEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+	reservedPlaceholderEnvNames = map[string]bool{
+		"PATH":    true,
+		"HOME":    true,
+		"USER":    true,
+		"LOGNAME": true,
+		"SHELL":   true,
+		"PWD":     true,
+		"TERM":    true,
+		"LANG":    true,
+	}
+)
+
+func isSupportedTrustBundleName(name string) bool {
+	return name == EgressMITMTrustBundle || name == SystemRootsTrustBundle
+}
 
 // ValidateEgressTrustBundle rejects an egress_trust_bundle value that is not
-// empty (off) and not exactly supportedEgressTrustBundle — the only
-// egress-MITM trust bundle name scion/Substrate supports. An unsupported name
-// would not fail here; it would fail much later and much less clearly, at
-// actor start, with atelet's own "unknown trust bundle" error — see
-// docs/guides/egress-trust-bundle.md's "Operational notes". Failing fast
-// here with an error that names the one supported value is strictly better
-// than forwarding an actor-start failure the operator would have to go dig
-// a log line out for.
+// empty (off) and not one of Substrate's built-in trust bundle names
+// ("egress-mitm.ate.dev" or "system-roots.ate.dev"). Failing fast here with an
+// error naming the supported values avoids an opaque actor-start failure in
+// atelet later.
 func ValidateEgressTrustBundle(name string) error {
-	if name == "" || name == supportedEgressTrustBundle {
+	if name == "" || isSupportedTrustBundleName(name) {
 		return nil
 	}
-	return fmt.Errorf("egress_trust_bundle %q is not supported; the only egress-MITM trust bundle name scion/Substrate supports is %q", name, supportedEgressTrustBundle)
+	return fmt.Errorf("egress_trust_bundle %q is not supported; supported Substrate trust bundle names are %q and %q",
+		name, EgressMITMTrustBundle, SystemRootsTrustBundle)
+}
+
+// ValidateEgressTrustBundles validates an explicit list of Substrate trust
+// bundle names (egress_trust_bundles), rejecting empty elements, unknown names,
+// and duplicates.
+func ValidateEgressTrustBundles(names []string) error {
+	seen := make(map[string]struct{}, len(names))
+	for i, name := range names {
+		if !isSupportedTrustBundleName(name) {
+			return fmt.Errorf("egress_trust_bundles[%d] %q is not supported; supported Substrate trust bundle names are %q and %q",
+				i, name, EgressMITMTrustBundle, SystemRootsTrustBundle)
+		}
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("egress_trust_bundles[%d] %q is duplicated", i, name)
+		}
+		seen[name] = struct{}{}
+	}
+	return nil
+}
+
+// ResolvedEgressTrustBundles returns the exact trust bundle names to project
+// into the ActorTemplate's system-info TrustBundleDataSource.Names, or nil
+// when trust-bundle projection is off.
+//
+// When the legacy single-string EgressTrustBundle is set to
+// "egress-mitm.ate.dev" and the runtime mixes https with tls_passthrough rules
+// (via EgressDefaultProtocol or EgressRules), "system-roots.ate.dev" is
+// appended automatically so passthrough TLS connections validate against
+// public WebPKI roots alongside MITM-intercepted connections.
+func ResolvedEgressTrustBundles(sc config.V1SubstrateConfig) []string {
+	if len(sc.EgressTrustBundles) > 0 {
+		return slices.Clone(sc.EgressTrustBundles)
+	}
+	if sc.EgressTrustBundle == "" {
+		return nil
+	}
+	if sc.EgressTrustBundle == EgressMITMTrustBundle && configUsesTLSPassthrough(sc) {
+		return []string{EgressMITMTrustBundle, SystemRootsTrustBundle}
+	}
+	return []string{sc.EgressTrustBundle}
+}
+
+// HasEgressMITMTrustBundle reports whether the runtime's resolved trust bundle
+// list includes Substrate's MITM gateway CA ("egress-mitm.ate.dev").
+func HasEgressMITMTrustBundle(sc config.V1SubstrateConfig) bool {
+	if len(sc.EgressTrustBundles) > 0 {
+		return slices.Contains(sc.EgressTrustBundles, EgressMITMTrustBundle)
+	}
+	return sc.EgressTrustBundle == EgressMITMTrustBundle
+}
+
+// EffectiveDefaultEgressProtocol returns the default TLS protocol for public
+// egress hosts (and https:// hub endpoints) not covered by an explicit
+// egress_rules entry: EgressDefaultProtocol when explicitly set, otherwise
+// "https" when "egress-mitm.ate.dev" is projected, else "tls_passthrough".
+func EffectiveDefaultEgressProtocol(sc config.V1SubstrateConfig) string {
+	if sc.EgressDefaultProtocol != "" {
+		return sc.EgressDefaultProtocol
+	}
+	if HasEgressMITMTrustBundle(sc) {
+		return EgressProtocolHTTPS
+	}
+	return EgressProtocolTLSPassthrough
+}
+
+// EffectiveRuleProtocol returns the resolved TLS protocol for one
+// V1SubstrateEgressRule: its explicit Protocol if set, else "https" when
+// ReplaceHeaders is non-empty, else EffectiveDefaultEgressProtocol(sc).
+func EffectiveRuleProtocol(sc config.V1SubstrateConfig, rule config.V1SubstrateEgressRule) string {
+	if rule.Protocol != "" {
+		return rule.Protocol
+	}
+	if len(rule.ReplaceHeaders) > 0 {
+		return EgressProtocolHTTPS
+	}
+	return EffectiveDefaultEgressProtocol(sc)
+}
+
+func configUsesTLSPassthrough(sc config.V1SubstrateConfig) bool {
+	if sc.EgressDefaultProtocol == EgressProtocolTLSPassthrough {
+		return true
+	}
+	for _, r := range sc.EgressRules {
+		if r.Protocol == EgressProtocolTLSPassthrough {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateEgressDefaultProtocol validates V1SubstrateConfig.EgressDefaultProtocol.
+func ValidateEgressDefaultProtocol(s *config.V1SubstrateConfig) error {
+	if s == nil || s.EgressDefaultProtocol == "" {
+		return nil
+	}
+	switch s.EgressDefaultProtocol {
+	case EgressProtocolHTTPS:
+		if !HasEgressMITMTrustBundle(*s) {
+			return fmt.Errorf("%q requires %q in egress_trust_bundle or egress_trust_bundles",
+				EgressProtocolHTTPS, EgressMITMTrustBundle)
+		}
+		return nil
+	case EgressProtocolTLSPassthrough:
+		return nil
+	default:
+		return fmt.Errorf("%q is not supported; use %q or %q",
+			s.EgressDefaultProtocol, EgressProtocolHTTPS, EgressProtocolTLSPassthrough)
+	}
+}
+
+func validateTrustBundleProtocolCompatibility(s *config.V1SubstrateConfig) error {
+	if s == nil || len(s.EgressTrustBundles) == 0 {
+		return nil
+	}
+	if HasEgressMITMTrustBundle(*s) && configUsesTLSPassthrough(*s) && !slices.Contains(s.EgressTrustBundles, SystemRootsTrustBundle) {
+		return fmt.Errorf("combining %q with %s egress rules requires %q in egress_trust_bundles so passthrough TLS connections validate public certificates",
+			EgressMITMTrustBundle, EgressProtocolTLSPassthrough, SystemRootsTrustBundle)
+	}
+	return nil
+}
+
+// ValidateCredentialURI validates a Substrate credential provider URI matching
+// ateapi's validCredentialURI admission rule:
+// "ate-secret://<provider-class>/<provider-name>/<tail>", with a DNS-1123
+// subdomain host (no port, no userinfo), no query or fragment, no
+// percent-encoding or whitespace/control chars, no trailing slash, and at
+// least two non-empty path segments.
+func ValidateCredentialURI(raw string) error {
+	if raw == "" {
+		return fmt.Errorf("credential_uri must not be empty")
+	}
+	if !strings.HasPrefix(raw, "ate-secret://") {
+		return fmt.Errorf("credential_uri %q must use the ate-secret:// scheme", raw)
+	}
+	if strings.Contains(raw, "%") {
+		return fmt.Errorf("credential_uri %q must not contain percent-encoding", raw)
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return fmt.Errorf("credential_uri %q must not include a query or fragment", raw)
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] <= 0x20 || raw[i] == 0x7f {
+			return fmt.Errorf("credential_uri %q must not contain whitespace or control characters", raw)
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("credential_uri %q is not a valid URI: %w", raw, err)
+	}
+	if u.Scheme != "ate-secret" || u.Host == "" || u.Host != u.Hostname() {
+		return fmt.Errorf("credential_uri %q must name a provider host without a port", raw)
+	}
+	if u.User != nil {
+		return fmt.Errorf("credential_uri %q must not include userinfo", raw)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("credential_uri %q must not include a query or fragment", raw)
+	}
+	if errs := validation.IsDNS1123Subdomain(u.Host); len(errs) != 0 {
+		return fmt.Errorf("credential_uri %q has invalid provider host %q: %s", raw, u.Host, strings.Join(errs, "; "))
+	}
+	escapedPath := u.EscapedPath()
+	if escapedPath != u.Path {
+		return fmt.Errorf("credential_uri %q must not contain percent-encoded or special path characters", raw)
+	}
+	if !strings.HasPrefix(escapedPath, "/") || strings.HasSuffix(escapedPath, "/") {
+		return fmt.Errorf("credential_uri %q path must start with '/' and must not end with '/'", raw)
+	}
+	parts := strings.Split(strings.TrimPrefix(escapedPath, "/"), "/")
+	if len(parts) < 2 {
+		return fmt.Errorf("credential_uri %q must have at least two path segments (ate-secret://<provider-class>/<provider-name>/<tail>)", raw)
+	}
+	for _, part := range parts {
+		if part == "" {
+			return fmt.Errorf("credential_uri %q must not contain empty path segments", raw)
+		}
+	}
+	return nil
+}
+
+// ValidateEgressRules validates V1SubstrateConfig.EgressRules against both
+// Scion's public-FQDN security boundary and Substrate's EgressPolicy admission
+// rules.
+func ValidateEgressRules(s *config.V1SubstrateConfig) error {
+	if s == nil || len(s.EgressRules) == 0 {
+		return nil
+	}
+
+	claimedHostPort := make(map[string]int) // "host|port" -> rule index
+	placeholders := make(map[string]string) // env name -> effective placeholder value
+	expandedRules := 0
+
+	for i, rule := range s.EgressRules {
+		if len(rule.Hostnames) == 0 {
+			return fmt.Errorf("[%d].hostnames must contain at least one public hostname", i)
+		}
+
+		// Validate protocol explicitly before resolving effective protocol.
+		if rule.Protocol != "" && rule.Protocol != EgressProtocolHTTPS && rule.Protocol != EgressProtocolTLSPassthrough {
+			return fmt.Errorf("[%d].protocol %q is not supported; use %q or %q (cleartext http is not permitted for public egress rules)",
+				i, rule.Protocol, EgressProtocolHTTPS, EgressProtocolTLSPassthrough)
+		}
+		effProto := EffectiveRuleProtocol(*s, rule)
+		if effProto == EgressProtocolHTTPS && !HasEgressMITMTrustBundle(*s) {
+			return fmt.Errorf("[%d]: %s egress rules require %q in egress_trust_bundle or egress_trust_bundles",
+				i, EgressProtocolHTTPS, EgressMITMTrustBundle)
+		}
+
+		// Validate ports (optional; defaults to [443]).
+		ports := rule.Ports
+		if len(ports) == 0 {
+			ports = []int{egressDefaultPublicPort}
+		}
+		if len(ports) > maxEgressRulePorts {
+			return fmt.Errorf("[%d].ports has %d entries, exceeding Substrate's maximum of %d", i, len(ports), maxEgressRulePorts)
+		}
+		seenPorts := make(map[int]struct{}, len(ports))
+		for j, p := range ports {
+			if p < 1 || p > 65535 {
+				return fmt.Errorf("[%d].ports[%d] %d is out of range (must be 1..65535)", i, j, p)
+			}
+			if _, dup := seenPorts[p]; dup {
+				return fmt.Errorf("[%d].ports[%d] %d is duplicated", i, j, p)
+			}
+			seenPorts[p] = struct{}{}
+		}
+		expandedRules += len(ports)
+
+		// Validate hostnames with the same public-FQDN grammar as egress_allow.
+		seenHosts := make(map[string]struct{}, len(rule.Hostnames))
+		for j, rawHost := range rule.Hostnames {
+			if strings.TrimSpace(rawHost) == "" {
+				return fmt.Errorf("[%d].hostnames[%d] must not be empty", i, j)
+			}
+			normalized, err := NormalizeEgressAllowEntry(rawHost)
+			if err != nil {
+				return fmt.Errorf("[%d].hostnames[%d]: %w", i, j, err)
+			}
+			if _, dup := seenHosts[normalized]; dup {
+				return fmt.Errorf("[%d].hostnames[%d] %q is duplicated within the same rule", i, j, normalized)
+			}
+			seenHosts[normalized] = struct{}{}
+
+			for _, p := range ports {
+				key := fmt.Sprintf("%s|%d", normalized, p)
+				if prevIdx, exists := claimedHostPort[key]; exists {
+					return fmt.Errorf("[%d].hostnames[%d] %q on port %d ties with egress_rules[%d]", i, j, normalized, p, prevIdx)
+				}
+				claimedHostPort[key] = i
+			}
+		}
+
+		// Validate replace_headers.
+		if len(rule.ReplaceHeaders) > 0 {
+			if effProto != EgressProtocolHTTPS {
+				return fmt.Errorf("[%d].replace_headers is only supported on %s rules, not %s",
+					i, EgressProtocolHTTPS, effProto)
+			}
+			if len(rule.ReplaceHeaders) > maxEgressReplaceHeaders {
+				return fmt.Errorf("[%d].replace_headers has %d entries, exceeding Substrate's maximum of %d",
+					i, len(rule.ReplaceHeaders), maxEgressReplaceHeaders)
+			}
+			seenHeaders := make(map[string]struct{}, len(rule.ReplaceHeaders))
+			for j, hdr := range rule.ReplaceHeaders {
+				if err := validateCredentialHeader(i, j, hdr, seenHeaders, placeholders); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	if expandedRules > maxEgressPolicyRulesLimit {
+		return fmt.Errorf("configured egress_rules expand to %d rules across ports, exceeding Substrate's maximum of %d",
+			expandedRules, maxEgressPolicyRulesLimit)
+	}
+
+	return nil
+}
+
+func validateCredentialHeader(ruleIdx, hdrIdx int, hdr config.V1SubstrateCredentialHeader, seenHeaders map[string]struct{}, placeholders map[string]string) error {
+	loc := fmt.Sprintf("[%d].replace_headers[%d]", ruleIdx, hdrIdx)
+	if hdr.Header == "" {
+		return fmt.Errorf("%s.header is required", loc)
+	}
+	if !httpHeaderNamePattern.MatchString(hdr.Header) {
+		return fmt.Errorf("%s.header %q is not a valid HTTP header name", loc, hdr.Header)
+	}
+	normHeader := strings.ToLower(hdr.Header)
+	if _, dup := seenHeaders[normHeader]; dup {
+		return fmt.Errorf("%s.header %q is duplicated (HTTP header names are case-insensitive)", loc, hdr.Header)
+	}
+	seenHeaders[normHeader] = struct{}{}
+
+	if hdr.Prefix != "" && !httpHeaderValuePattern.MatchString(hdr.Prefix) {
+		return fmt.Errorf("%s.prefix contains invalid HTTP header control characters", loc)
+	}
+
+	hasURI := hdr.CredentialURI != ""
+	hasJWT := hdr.ActorJWT != nil
+	if hasURI == hasJWT {
+		if hasURI {
+			return fmt.Errorf("%s must set exactly one of credential_uri or actor_jwt, not both", loc)
+		}
+		return fmt.Errorf("%s must set either credential_uri or actor_jwt", loc)
+	}
+	if hasURI {
+		if err := ValidateCredentialURI(hdr.CredentialURI); err != nil {
+			return fmt.Errorf("%s: %w", loc, err)
+		}
+	}
+	if hasJWT {
+		if err := validateActorJWTSource(loc, hdr.ActorJWT); err != nil {
+			return err
+		}
+	}
+
+	if hdr.PlaceholderEnv == "" {
+		if hdr.PlaceholderValue != "" {
+			return fmt.Errorf("%s.placeholder_value requires placeholder_env to be set", loc)
+		}
+		return nil
+	}
+	if err := validatePlaceholderEnvName(hdr.PlaceholderEnv); err != nil {
+		return fmt.Errorf("%s.placeholder_env: %w", loc, err)
+	}
+	if hdr.PlaceholderValue != "" && !httpHeaderValuePattern.MatchString(hdr.PlaceholderValue) {
+		return fmt.Errorf("%s.placeholder_value contains invalid control characters", loc)
+	}
+	effVal := hdr.PlaceholderValue
+	if effVal == "" {
+		effVal = DefaultEgressPlaceholderValue
+	}
+	if prev, exists := placeholders[hdr.PlaceholderEnv]; exists && prev != effVal {
+		return fmt.Errorf("%s.placeholder_env %q has conflicting placeholder values across rules (%q vs %q)",
+			loc, hdr.PlaceholderEnv, prev, effVal)
+	}
+	placeholders[hdr.PlaceholderEnv] = effVal
+	return nil
+}
+
+func validateActorJWTSource(loc string, jwt *config.V1SubstrateActorJWTSource) error {
+	if len(jwt.Audiences) == 0 {
+		return fmt.Errorf("%s.actor_jwt.audiences must contain at least one audience", loc)
+	}
+	if len(jwt.Audiences) > maxActorJWTAudiences {
+		return fmt.Errorf("%s.actor_jwt.audiences has %d entries, exceeding Substrate's maximum of %d",
+			loc, len(jwt.Audiences), maxActorJWTAudiences)
+	}
+	seenAud := make(map[string]struct{}, len(jwt.Audiences))
+	for k, aud := range jwt.Audiences {
+		if aud == "" {
+			return fmt.Errorf("%s.actor_jwt.audiences[%d] must not be empty", loc, k)
+		}
+		if len(aud) > maxActorJWTAudienceLength {
+			return fmt.Errorf("%s.actor_jwt.audiences[%d] exceeds %d characters", loc, k, maxActorJWTAudienceLength)
+		}
+		if _, dup := seenAud[aud]; dup {
+			return fmt.Errorf("%s.actor_jwt.audiences[%d] %q is duplicated", loc, k, aud)
+		}
+		seenAud[aud] = struct{}{}
+	}
+	if jwt.ExpirationSeconds < minActorJWTExpirationSec || jwt.ExpirationSeconds > maxActorJWTExpirationSec {
+		return fmt.Errorf("%s.actor_jwt.expiration_seconds %d must be between %d and %d",
+			loc, jwt.ExpirationSeconds, minActorJWTExpirationSec, maxActorJWTExpirationSec)
+	}
+	return nil
+}
+
+func validatePlaceholderEnvName(name string) error {
+	if !placeholderEnvNamePattern.MatchString(name) {
+		return fmt.Errorf("%q is not a valid environment variable name", name)
+	}
+	if strings.HasPrefix(name, "SCION_") {
+		return fmt.Errorf("%q uses the reserved SCION_ prefix", name)
+	}
+	if slices.Contains(substrateenv.TrustBundleVarNames, name) {
+		return fmt.Errorf("%q is reserved for the projected egress trust bundle", name)
+	}
+	if reservedPlaceholderEnvNames[name] || envpolicy.HookDenied(name) {
+		return fmt.Errorf("%q is a reserved runtime or hook-denied environment variable", name)
+	}
+	return nil
+}
+
+// EgressPlaceholderEnv returns the map of placeholder environment variables
+// configured across sc.EgressRules[].ReplaceHeaders[]. Each entry's real
+// secret value is withheld from /scion/v1/bootstrap and replaced with the
+// returned non-secret placeholder so client SDKs emit the target header for
+// atenet-egress to replace while raw secrets stay out of actor memory.
+func EgressPlaceholderEnv(sc config.V1SubstrateConfig) map[string]string {
+	var out map[string]string
+	for _, rule := range sc.EgressRules {
+		for _, hdr := range rule.ReplaceHeaders {
+			if hdr.PlaceholderEnv == "" {
+				continue
+			}
+			val := hdr.PlaceholderValue
+			if val == "" {
+				val = DefaultEgressPlaceholderValue
+			}
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[hdr.PlaceholderEnv] = val
+		}
+	}
+	return out
 }
 
 // ValidateEgressAllow is allowlist-first: it accepts only public FQDNs —

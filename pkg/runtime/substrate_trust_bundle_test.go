@@ -153,6 +153,8 @@ func TestBuildActorTemplate_EgressTrustBundleSet(t *testing.T) {
 		{Name: "GIT_SSL_CAINFO", Value: "/run/ate/trust-bundle.pem"},
 		{Name: "SSL_CERT_FILE", Value: "/run/ate/trust-bundle.pem"},
 		{Name: "CURL_CA_BUNDLE", Value: "/run/ate/trust-bundle.pem"},
+		{Name: "REQUESTS_CA_BUNDLE", Value: "/run/ate/trust-bundle.pem"},
+		{Name: "DENO_CERT", Value: "/run/ate/trust-bundle.pem"},
 		{Name: "SSL_CERT_DIR", Value: "/run/ate"},
 		{Name: substrateenv.EnvBootstrapAllowFirstWins, Value: "1"},
 	}
@@ -310,5 +312,101 @@ func TestSubstrateTemplateName_ChangesWhenEgressTrustBundleSet(t *testing.T) {
 				t.Error("substrateTemplateName() did not change when EgressTrustBundle was set — an existing golden template would be silently reused without the trust-bundle volume/mount/env")
 			}
 		})
+	}
+}
+
+func TestBuildActorTemplate_DualTrustBundlesExplicitAndAutoPromoted(t *testing.T) {
+	image := "repo/image@sha256:" + strings.Repeat("a", 64)
+	tests := []struct {
+		name      string
+		sc        config.V1SubstrateConfig
+		wantNames []string
+	}{
+		{
+			name: "explicit egress_trust_bundles dual projection",
+			sc: config.V1SubstrateConfig{
+				EgressTrustBundles: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+			},
+			wantNames: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+		},
+		{
+			name: "legacy egress_trust_bundle auto-adds system-roots when default protocol is tls_passthrough",
+			sc: config.V1SubstrateConfig{
+				EgressTrustBundle:     "egress-mitm.ate.dev",
+				EgressDefaultProtocol: "tls_passthrough",
+			},
+			wantNames: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+		},
+		{
+			name: "legacy egress_trust_bundle auto-adds system-roots when egress_rules mixes tls_passthrough",
+			sc: config.V1SubstrateConfig{
+				EgressTrustBundle: "egress-mitm.ate.dev",
+				EgressRules: []config.V1SubstrateEgressRule{
+					{Hostnames: []string{"registry.npmjs.org"}, Protocol: "tls_passthrough"},
+				},
+			},
+			wantNames: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+		},
+		{
+			name: "system-roots only",
+			sc: config.V1SubstrateConfig{
+				EgressTrustBundle: "system-roots.ate.dev",
+			},
+			wantNames: []string{"system-roots.ate.dev"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpl := mustBuildActorTemplate(t, "scion-test", "scion-dual", image, tc.sc, nil)
+			if len(tmpl.GetVolumes()) != 2 {
+				t.Fatalf("Volumes = %d, want 2", len(tmpl.GetVolumes()))
+			}
+			gotNames := tmpl.GetVolumes()[1].GetSystemInfo().GetDataSources()[0].GetTrustBundle().GetNames()
+			if !slices.Equal(gotNames, tc.wantNames) {
+				t.Errorf("TrustBundle.Names = %v, want %v", gotNames, tc.wantNames)
+			}
+			gotEnvNames := make([]string, 0, len(tmpl.GetContainers()[0].GetEnv()))
+			for _, e := range tmpl.GetContainers()[0].GetEnv() {
+				if slices.Contains(substrateenv.BootstrapAuthEnvVarNames, e.GetName()) {
+					continue
+				}
+				gotEnvNames = append(gotEnvNames, e.GetName())
+			}
+			if !slices.Equal(gotEnvNames, substrateenv.TrustBundleVarNames) {
+				t.Errorf("Env names = %v, want %v", gotEnvNames, substrateenv.TrustBundleVarNames)
+			}
+		})
+	}
+}
+
+func TestSubstrateTemplateName_DualTrustBundleAndRuleReuse(t *testing.T) {
+	image := "repo/image@sha256:" + strings.Repeat("b", 64)
+	mitmOnly := config.V1SubstrateConfig{EgressTrustBundle: "egress-mitm.ate.dev"}
+	dual := config.V1SubstrateConfig{EgressTrustBundles: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"}}
+	dualWithCreds := config.V1SubstrateConfig{
+		EgressTrustBundles:    []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+		EgressDefaultProtocol: "tls_passthrough",
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"api.anthropic.com"},
+				Protocol:  "https",
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "x-api-key", CredentialURI: "ate-secret://k8s.io/default/creds/anthropic/key"},
+				},
+			},
+		},
+	}
+
+	firstWins := bootstrapTemplateAuth{Mode: config.SubstrateBootstrapAuthFirstWins}
+	nameMITM := substrateTemplateName(image, mitmOnly, nil, firstWins)
+	nameDual := substrateTemplateName(image, dual, nil, firstWins)
+	nameDualWithCreds := substrateTemplateName(image, dualWithCreds, nil, firstWins)
+
+	if nameMITM == nameDual {
+		t.Errorf("template name did not change when system-roots.ate.dev was added: both %q", nameMITM)
+	}
+	if nameDual != nameDualWithCreds {
+		t.Errorf("per-actor egress_rules changed template name (%q -> %q), want golden snapshot reuse when projected trust bundles are unchanged", nameDual, nameDualWithCreds)
 	}
 }

@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -182,5 +184,99 @@ func TestBuildBootstrapEnv_IgnoresOnDemandAndUnknown(t *testing.T) {
 		if v == odVal || v == unkVal {
 			t.Errorf("substrateSecretCandidates included non-deliverable secret %q", k)
 		}
+	}
+}
+
+func TestBuildBootstrapEnvForSubstrate_PlaceholderEnvSuppressesRawSecrets(t *testing.T) {
+	const rawAnthropic = "sk-ant-raw-secret-must-not-enter-actor"
+	const rawGitHub = "ghp_raw_token_must_not_enter_actor"
+
+	sc := config.V1SubstrateConfig{
+		EgressTrustBundles: []string{substrate.EgressMITMTrustBundle, substrate.SystemRootsTrustBundle},
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"api.anthropic.com"},
+				Protocol:  substrate.EgressProtocolHTTPS,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:         "x-api-key",
+						CredentialURI:  "ate-secret://k8s.io/default/creds/anthropic/api-key",
+						PlaceholderEnv: "ANTHROPIC_API_KEY",
+					},
+				},
+			},
+			{
+				Hostnames: []string{"api.github.com"},
+				Protocol:  substrate.EgressProtocolHTTPS,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:           "Authorization",
+						Prefix:           "Bearer ",
+						CredentialURI:    "ate-secret://k8s.io/default/creds/github/token",
+						PlaceholderEnv:   "GITHUB_TOKEN",
+						PlaceholderValue: "custom-placeholder-gh",
+					},
+				},
+			},
+			{
+				Hostnames: []string{"api.openai.com"},
+				Protocol:  substrate.EgressProtocolHTTPS,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:         "Authorization",
+						Prefix:         "Bearer ",
+						CredentialURI:  "ate-secret://k8s.io/default/creds/openai/api-key",
+						PlaceholderEnv: "OPENAI_API_KEY",
+					},
+				},
+			},
+		},
+	}
+
+	cfg := RunConfig{
+		UnixUsername: "scion",
+		Env:          []string{"ANTHROPIC_API_KEY=" + rawAnthropic},
+		ResolvedAuth: &api.ResolvedAuth{
+			EnvVars: map[string]string{"ANTHROPIC_API_KEY": rawAnthropic},
+		},
+		ResolvedSecrets: []api.ResolvedSecret{
+			{Name: "GITHUB_TOKEN", Type: "environment", Target: "GITHUB_TOKEN", Value: rawGitHub},
+		},
+		FallbackEnv: map[string]string{
+			"ANTHROPIC_API_KEY": rawAnthropic,
+		},
+	}
+
+	env := buildBootstrapEnvForSubstrate(cfg, sc)
+
+	if got := env["ANTHROPIC_API_KEY"]; got != substrate.DefaultEgressPlaceholderValue {
+		t.Errorf("env[ANTHROPIC_API_KEY] = %q, want %q", got, substrate.DefaultEgressPlaceholderValue)
+	}
+	if got := env["GITHUB_TOKEN"]; got != "custom-placeholder-gh" {
+		t.Errorf("env[GITHUB_TOKEN] = %q, want %q", got, "custom-placeholder-gh")
+	}
+	if got := env["OPENAI_API_KEY"]; got != substrate.DefaultEgressPlaceholderValue {
+		t.Errorf("env[OPENAI_API_KEY] = %q, want %q (populated even when no raw secret exists in cfg)", got, substrate.DefaultEgressPlaceholderValue)
+	}
+	for k, v := range env {
+		if strings.Contains(v, rawAnthropic) || strings.Contains(v, rawGitHub) {
+			t.Errorf("raw secret leaked into bootstrap env[%q] = %q", k, v)
+		}
+	}
+
+	// Raw secrets still remain in broker-side redaction candidates so any
+	// broker error before bootstrap still scrubs them.
+	candidates := substrateSecretCandidates(cfg)
+	var sawAnthropic, sawGitHub bool
+	for _, v := range candidates {
+		if v == rawAnthropic {
+			sawAnthropic = true
+		}
+		if v == rawGitHub {
+			sawGitHub = true
+		}
+	}
+	if !sawAnthropic || !sawGitHub {
+		t.Errorf("substrateSecretCandidates missing raw secrets: anthropic=%v github=%v", sawAnthropic, sawGitHub)
 	}
 }

@@ -246,45 +246,63 @@ dedicated to the broker, or point `state_namespace` at a dedicated namespace
 and move `scion-substrate-broker-state` into that namespace so the broker's
 Secrets RBAC does not overlap with `scion-substrate-broker-hub-credentials`.
 
-### `egress_trust_bundle`: only needed under sdsmint
+### `egress_trust_bundle`, `egress_trust_bundles`, and `egress_rules`: sdsmint MITM & credential injection
 
-In Substrate v1.0.0, `buildEgressPolicy` emits protocol- and port-aware
-`EgressPolicy` rules: when `egress_trust_bundle` is unset, public hosts on
+In Substrate v1, `buildEgressPolicy` emits protocol- and port-aware
+`EgressPolicy` rules: when no MITM trust bundle is configured, public hosts on
 port 443 use `TlsPassthrough` (SNI-filtered without TLS decryption, so actors
-validate origins against public roots); when `egress_trust_bundle` is set,
-public hosts on port 443 switch to `Https` (gateway-intercepted) for clusters
-running the **sdsmint** egress gateway
-(`hack/install-ate.sh --deploy-atenet --experimental-use-sdsmint`). Under
-sdsmint the gateway terminates every TLS connection and re-originates it with
-a per-SNI leaf certificate chained to its own CA — not the origin's — so an
-actor validating only the public roots rejects it and every HTTPS request
-fails.
+validate origins against public roots); when `egress-mitm.ate.dev` is
+projected, public hosts on port 443 default to `Https` (gateway-intercepted)
+for clusters running the **sdsmint** egress gateway
+(`hack/install-ate.sh --deploy-atenet --experimental-use-sdsmint`) unless
+`egress_default_protocol: tls_passthrough` or per-host `egress_rules` select
+`tls_passthrough`. Under sdsmint, connections matched by an `https` rule have
+TLS terminated at the gateway and re-originated with a per-SNI leaf certificate
+chained to its own CA — not the origin's — so an actor validating only public
+roots rejects it unless the MITM CA is projected.
 
-Set `runtimes.<name>.substrate.egress_trust_bundle: egress-mitm.ate.dev` —
-the only egress-MITM trust bundle name scion/Substrate supports — **if and
-only if the cluster runs sdsmint and the actor makes any HTTPS/TLS request.** When set,
-`buildActorTemplate` (`pkg/runtime/substrate_template.go`) adds a
-`system-info` volume (`trust_bundle.names: ["egress-mitm.ate.dev"]`) that
-projects the gateway's CA to `/run/ate/trust-bundle.pem`, and points
-`NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, and `CURL_CA_BUNDLE`
-at that file, plus `SSL_CERT_DIR=/run/ate`. See
-`docs/guides/egress-trust-bundle.md` in agent-substrate/substrate for the full
-guide.
+Substrate supports two built-in trust bundle names:
 
-`SSL_CERT_DIR` makes the gateway CA **exclusive** for Go and Python's `ssl`
-module, but is only **additive** for curl, git, and Node — those keep
-trusting the public root set too, so a curl/git success on its own isn't
-proof the gateway did the validating (check the certificate issuer, or force
-curl to use only the projected bundle with
-`--capath /nonexistent --cacert /run/ate/trust-bundle.pem`). substrate-serve's
-exec path (`/scion/v1/exec`) carries these vars through explicitly via a
-direct credential drop (never `su`), so no particular `su` version or
-feature needs to be present in the image for them to survive it.
+- `egress-mitm.ate.dev` — the sdsmint egress gateway MITM CA;
+- `system-roots.ate.dev` — Substrate's public WebPKI root CA store.
 
-**Setting this on a plain (non-sdsmint) install breaks every actor** — with
-nothing backing the `ClusterTrustBundle` name, the actor fails to start
-entirely. Leaving `egress_trust_bundle` empty (the default) is
-byte-identical to not having this feature at all.
+Configure either `egress_trust_bundle` (single name) or `egress_trust_bundles`
+(list, mutually exclusive with `egress_trust_bundle`). When mixing `https`
+(MITM) rules with `tls_passthrough` rules, project **both**
+`egress-mitm.ate.dev` and `system-roots.ate.dev` (`egress_trust_bundles:
+["egress-mitm.ate.dev", "system-roots.ate.dev"]`, or legacy
+`egress_trust_bundle: egress-mitm.ate.dev` which appends `system-roots.ate.dev`
+automatically when mixed with `tls_passthrough`). When enabled,
+`buildActorTemplate` (`pkg/runtime/substrate_template.go`) adds a `system-info`
+volume projecting the resolved bundles to `/run/ate/trust-bundle.pem`, and
+points `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`,
+`CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, and `DENO_CERT` at that file, plus
+`SSL_CERT_DIR=/run/ate`. See `docs/guides/egress-trust-bundle.md` in
+agent-substrate/substrate for the full guide.
+
+To inject API keys or GitHub tokens at `atenet-egress` without placing raw
+secrets inside actor memory or `/scion/v1/bootstrap`, add `egress_rules` with
+`protocol: https` and `replace_headers` referencing `ate-secret://` credential
+provider URIs (or `actor_jwt`). Setting `placeholder_env` (for example
+`ANTHROPIC_API_KEY` or `GITHUB_TOKEN`) suppresses any raw secret for that
+environment variable from bootstrap and injects a non-secret placeholder
+(`scion-egress-injected` by default) so client SDKs still emit the target
+header for `atenet-egress` to replace. See `deploy/substrate/settings.example.yaml`
+and `docs/guides/egress-credential-injection.md` in agent-substrate/substrate
+for credential provider setup (`k8s-credential-provider-namespace-policy`).
+
+`SSL_CERT_DIR` scopes Go and Python's `ssl` module to `/run/ate` (which holds
+both the MITM CA and public WebPKI roots when `system-roots.ate.dev` is
+projected, or only the MITM CA otherwise), while curl, git, and Node treat
+their vars additively on top of system roots. substrate-serve's exec path
+(`/scion/v1/exec`) carries all `substrateenv.TrustBundleVarNames` through
+explicitly via a direct credential drop (never `su`).
+
+**Setting `egress-mitm.ate.dev` on a plain (non-sdsmint) install breaks every
+actor** — with nothing backing the `ClusterTrustBundle` name, the actor fails
+to start entirely. Leaving both `egress_trust_bundle` and
+`egress_trust_bundles` empty (the default) is byte-identical to not having this
+feature at all.
 
 ### `websocket_egress`: opt in to Conduit & outbound tunnels on Substrate v1.1.0-rc.2+
 

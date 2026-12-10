@@ -766,7 +766,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	// Step 5: egress policy. (r.cfg was already validated at the top of
 	// Run; r.cfg is immutable for the lifetime of this call, so revalidating
 	// it here would only ever re-check the same result.)
-	env := buildBootstrapEnv(cfg)
+	env := buildBootstrapEnvForSubstrate(cfg, r.cfg)
 	policy, err := r.egressPolicy(cfg, env, atespace, actorName)
 	if err != nil {
 		cleanup()
