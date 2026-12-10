@@ -1229,6 +1229,15 @@ type auditLoggerSource interface {
 
 var _ auditLoggerSource = (*Server)(nil)
 
+// ruleProposalCardReader is implemented by an access settings provider that
+// evaluates whether a caller may read rule-proposal decision cards (*Server in
+// production, wired via SetAccessSettingsProvider).
+type ruleProposalCardReader interface {
+	ruleProposalCardReadable(ctx context.Context, identity Identity, projectID string) bool
+}
+
+var _ ruleProposalCardReader = (*Server)(nil)
+
 // auditLogger returns the hub's audit logger when the access settings
 // provider carries one, otherwise nil (LogInviteAuditFailure treats nil as
 // a no-op).
@@ -2736,8 +2745,8 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 			closeReason = eventstreams.CloseAccessChanged
 			return true
 		}
-		// Still authorized: drop cached per-agent decisions so the message
-		// rules are decided again.
+		// Still authorized: drop cached per-agent, DM, and rule-proposal
+		// decisions so visibility rules are decided again.
 		viewer = ws.newSSEMessageViewer(r)
 		return false
 	}
@@ -2901,6 +2910,16 @@ func sseUserMessageSubject(subject string) (subjectAgentID string, agentSubject,
 	return "", false, false
 }
 
+// sseProjectDecisionUpdatedSubject matches project.<pid>.chat.decision.updated
+// and returns <pid>.
+func sseProjectDecisionUpdatedSubject(subject string) (projectID string, ok bool) {
+	tokens := strings.Split(subject, ".")
+	if len(tokens) == 5 && tokens[0] == "project" && tokens[1] != "" && tokens[2] == "chat" && tokens[3] == "decision" && tokens[4] == "updated" {
+		return tokens[1], true
+	}
+	return "", false
+}
+
 // sseUserMessage holds the UserMessageEvent fields the visibility rules
 // read.
 type sseUserMessage struct {
@@ -2955,12 +2974,17 @@ type sseMessageViewer struct {
 	// conversationID and whether that answer may be cached.
 	decideDM  func(conversationID string) (allowed, cacheable bool)
 	dmAllowed map[string]bool
+	// decideRuleProposal reports whether the caller may read rule-proposal
+	// decision cards in projectID and whether that answer may be cached.
+	decideRuleProposal func(projectID string) (allowed, cacheable bool)
+	rpAllowed          map[string]bool
 }
 
 func (ws *WebServer) newSSEMessageViewer(r *http.Request) *sseMessageViewer {
 	v := &sseMessageViewer{
 		attach:    map[string]bool{},
 		dmAllowed: map[string]bool{},
+		rpAllowed: map[string]bool{},
 	}
 	su := getWebSessionUser(r.Context())
 	if su == nil {
@@ -3006,14 +3030,36 @@ func (ws *WebServer) newSSEMessageViewer(r *http.Request) *sseMessageViewer {
 		}
 		return false, true
 	}
+	if reader, ok := ws.accessSettings.(ruleProposalCardReader); ok {
+		v.decideRuleProposal = func(projectID string) (bool, bool) {
+			return reader.ruleProposalCardReadable(ctx, identity, projectID), true
+		}
+	}
 	return v
 }
 
 // visible reports whether evt may be written to the caller's stream. On
-// the user message subjects it matches the subject and decodes the payload
-// once, then applies the DM rule and the attach-or-participant rule, in
-// that order. Other events pass through.
+// project.<pid>.chat.decision.updated, rule-proposal card events are delivered
+// only to callers who satisfy ruleProposalCardReadable (unparseable payloads
+// fail closed). On the user message subjects it matches the subject and decodes
+// the payload once, then applies the DM rule and the attach-or-participant rule,
+// in that order. Other events pass through.
 func (v *sseMessageViewer) visible(evt Event) bool {
+	if subjectProjectID, ok := sseProjectDecisionUpdatedSubject(evt.Subject); ok {
+		var env struct {
+			ThreadID string `json:"threadId"`
+		}
+		if err := json.Unmarshal(evt.Data, &env); err != nil {
+			return false
+		}
+		if rpProjectID, isRP := isRuleProposalChatKey(env.ThreadID); isRP {
+			if rpProjectID != subjectProjectID {
+				return false
+			}
+			return v.canReadRuleProposals(rpProjectID)
+		}
+		return true
+	}
 	subjectAgentID, agentSubject, ok := sseUserMessageSubject(evt.Subject)
 	if !ok {
 		return true
@@ -3066,6 +3112,23 @@ func (v *sseMessageViewer) hasAttach(agentID string) bool {
 	allowed, cacheable := v.decideAttach(agentID)
 	if cacheable {
 		v.attach[agentID] = allowed
+	}
+	return allowed
+}
+
+func (v *sseMessageViewer) canReadRuleProposals(projectID string) bool {
+	if allowed, ok := v.rpAllowed[projectID]; ok {
+		return allowed
+	}
+	if v.decideRuleProposal == nil {
+		return false
+	}
+	allowed, cacheable := v.decideRuleProposal(projectID)
+	if cacheable {
+		if v.rpAllowed == nil {
+			v.rpAllowed = map[string]bool{}
+		}
+		v.rpAllowed[projectID] = allowed
 	}
 	return allowed
 }

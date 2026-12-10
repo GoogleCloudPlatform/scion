@@ -392,7 +392,10 @@ type triggerAccess struct {
 // users are decided via trigger.<action>; agents manage only rows whose
 // current initiator principal is that agent, and do not PATCH definitions.
 func (s *Server) triggerAccessDecision(ctx context.Context, projectID string, action Action, row *triggerRow) triggerAccess {
-	identity := GetIdentityFromContext(ctx)
+	return s.triggerAccessDecisionForIdentity(ctx, GetIdentityFromContext(ctx), projectID, action, row)
+}
+
+func (s *Server) triggerAccessDecisionForIdentity(ctx context.Context, identity Identity, projectID string, action Action, row *triggerRow) triggerAccess {
 	if identity == nil {
 		return triggerAccess{reason: "no identity"}
 	}

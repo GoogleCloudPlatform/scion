@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -512,7 +513,9 @@ func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request, ro
 	}
 
 	// Rule proposal decision cards (ptone/scion#10465) delegate directly to
-	// the atomic rule-proposal approve/reject handlers.
+	// the atomic rule-proposal approve/reject handlers, adapting their
+	// responses to the standard DecisionAnswerResponse / 409 details.decision
+	// contract (ptone/scion#11608).
 	if rpProjectID, ok := isRuleProposalChatKey(chatKey); ok {
 		res, lerr := s.store.ListRuleProposals(ctx, store.RuleProposalFilter{
 			ProjectID:   rpProjectID,
@@ -527,17 +530,20 @@ func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request, ro
 			return
 		}
 		prop := &res.Items[0]
+		rec := newBufferedResponseWriter()
 		switch choice.ID {
 		case ruleProposalChoiceApprove:
-			s.approveRuleProposalCore(w, r, rpProjectID, prop.ID, ApproveRuleProposalRequest{
+			s.approveRuleProposalCore(rec, r, rpProjectID, prop.ID, ApproveRuleProposalRequest{
 				ContentDigest: prop.ContentDigest,
 				BaseRevision:  prop.BaseRevision,
 			})
 		case ruleProposalChoiceReject:
-			s.rejectRuleProposalCore(w, r, rpProjectID, prop.ID, comment)
+			s.rejectRuleProposalCore(rec, r, rpProjectID, prop.ID, comment)
 		default:
 			ValidationError(w, fmt.Sprintf("unsupported rule proposal choice %q", choice.ID), nil)
+			return
 		}
+		s.writeRuleProposalDecisionAnswerResponse(w, ctx, d, rec)
 		return
 	}
 
@@ -1033,4 +1039,51 @@ func (s *Server) publishDecisionUpdatedAt(ctx context.Context, projectID, messag
 // multi-row withdrawal) that batch bell recomputes once per call.
 func (s *Server) publishDecisionUpdatedEventAt(projectID, messageID, threadID string, view DecisionView) {
 	s.publishActionUpdated(msgaction.DecisionKindSpec.Name, projectID, messageID, threadID, view)
+}
+
+// writeRuleProposalDecisionAnswerResponse adapts approveRuleProposalCore and
+// rejectRuleProposalCore outputs to the POST /api/v1/decisions/{rowId}/answer
+// contract: 200 carries DecisionAnswerResponse with the closed DecisionView,
+// and 409 proposal_not_pending/proposal_stale/proposal_expired carries
+// details.decision with the same DecisionView. All other statuses (including
+// 403 verb-permission denials and 400 validation errors) pass through verbatim.
+func (s *Server) writeRuleProposalDecisionAnswerResponse(w http.ResponseWriter, ctx context.Context, orig *store.Decision, rec *bufferedResponseWriter) {
+	status := rec.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	currentDecisionView := func() DecisionView {
+		if cur, err := s.store.GetDecision(ctx, orig.ID); err == nil && cur != nil {
+			return s.decisionViewFor(ctx, cur)
+		}
+		return s.decisionViewFor(ctx, orig)
+	}
+	if status == http.StatusOK {
+		writeJSON(w, http.StatusOK, DecisionAnswerResponse{
+			Decision: currentDecisionView(),
+		})
+		return
+	}
+	if status == http.StatusConflict {
+		var errResp ErrorResponse
+		if err := json.Unmarshal(rec.body.Bytes(), &errResp); err == nil {
+			switch errResp.Error.Code {
+			case ErrCodeProposalNotPending, ErrCodeProposalStale, ErrCodeProposalExpired:
+				details := make(map[string]interface{}, len(errResp.Error.Details)+1)
+				for k, v := range errResp.Error.Details {
+					details[k] = v
+				}
+				details["decision"] = currentDecisionView()
+				writeError(w, http.StatusConflict, errResp.Error.Code, errResp.Error.Message, details)
+				return
+			}
+		}
+	}
+	for k, vals := range rec.header {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(rec.body.Bytes())
 }
