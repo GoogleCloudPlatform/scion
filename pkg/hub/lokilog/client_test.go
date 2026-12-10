@@ -138,7 +138,7 @@ func TestQuery(t *testing.T) {
 	if e.Payload["subsystem"] != "hub.agents" || e.Payload["request_id"] != "req-9" || e.Payload["message"] != "newest" {
 		t.Errorf("payload = %v", e.Payload)
 	}
-	for _, internal := range []string{"service_name", "severity_number", "severity_text", "scope_name", "hub"} {
+	for _, internal := range []string{"service_name", "service_namespace", "log_name", "severity_number", "severity_text", "scope_name", "hub"} {
 		if _, ok := e.Payload[internal]; ok {
 			t.Errorf("payload keeps %q: %v", internal, e.Payload)
 		}
@@ -188,7 +188,7 @@ func TestQuery_TimeRangeAndLimits(t *testing.T) {
 
 func TestQuery_NoStreamSendsNothing(t *testing.T) {
 	fake, c := startFakeLoki(t, Config{})
-	entries, err := c.Query(context.Background(), Options{Sources: []string{"messages"}}, time.Time{}, time.Time{})
+	entries, err := c.Query(context.Background(), Options{LogID: "scion-other"}, time.Time{}, time.Time{})
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("Query = (%v, %v), want no entries and no error", entries, err)
 	}
@@ -286,5 +286,70 @@ func TestQuery_CategorizedValueAccepted(t *testing.T) {
 	}
 	if !entries[0].Timestamp.Equal(time.Unix(0, 1765368000000000000)) {
 		t.Errorf("timestamp = %v", entries[0].Timestamp)
+	}
+}
+
+// TestNewEntry_DedicatedLogs checks the conversion of message, artifact and
+// agent log lines: the log name comes from log_name, the dedicated logs'
+// attributes are promoted to labels as the Cloud Logging handlers promote
+// them, and an agent line takes its identity from the stamped attributes.
+func TestNewEntry_DedicatedLogs(t *testing.T) {
+	ts := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	msg := newEntry(ts, "message dispatched", hubLine(map[string]string{
+		"log_name": MessageLogName, "sender": "agent:a", "sender_id": "a-1", "recipient": "user:u",
+		"recipient_id": "u-1", "msg_type": "instruction", "urgent": "true", "message_content": "hi",
+		"action": "not-promoted-here",
+	}))
+	if msg.LogName != MessageLogName {
+		t.Errorf("message log name = %q", msg.LogName)
+	}
+	for k, want := range map[string]string{"sender": "agent:a", "sender_id": "a-1", "recipient": "user:u", "recipient_id": "u-1", "msg_type": "instruction", "urgent": "true"} {
+		if msg.Labels[k] != want {
+			t.Errorf("message label %s = %q, want %q (labels %v)", k, msg.Labels[k], want, msg.Labels)
+		}
+	}
+	if _, ok := msg.Labels["action"]; ok {
+		t.Errorf("message entry promotes an artifact attribute: %v", msg.Labels)
+	}
+	if msg.Payload["message_content"] != "hi" {
+		t.Errorf("message payload = %v, want message_content", msg.Payload)
+	}
+
+	art := newEntry(ts, "artifact read", hubLine(map[string]string{
+		"log_name": ArtifactLogName, "artifact_id": "art-1", "action": "read", "outcome": "allow", "sender": "x",
+	}))
+	if art.LogName != ArtifactLogName || art.Labels["artifact_id"] != "art-1" || art.Labels["action"] != "read" || art.Labels["outcome"] != "allow" {
+		t.Errorf("artifact entry = %+v", art)
+	}
+	if _, ok := art.Labels["sender"]; ok {
+		t.Errorf("artifact entry promotes a message attribute: %v", art.Labels)
+	}
+
+	agent := newEntry(ts, "api_request", map[string]string{
+		"service_name": "claude-code", "service_namespace": "scion", "log_name": AgentLogName,
+		"scion_agent_id": "a-1", "scion_project_id": "p-1", "scion_broker_id": "b-1", "hub": "hub-a",
+		// Record attributes a harness wrote under the server's identity
+		// names: they must not label the entry as another agent's.
+		"agent_id": "victim", "project_id": "other-project",
+	})
+	if agent.LogName != AgentLogName {
+		t.Errorf("agent log name = %q", agent.LogName)
+	}
+	for k, want := range map[string]string{"agent_id": "a-1", "project_id": "p-1", "broker_id": "b-1", "hub": "hub-a", "component": "claude-code"} {
+		if agent.Labels[k] != want {
+			t.Errorf("agent label %s = %q, want %q (labels %v)", k, agent.Labels[k], want, agent.Labels)
+		}
+	}
+
+	if agent.Payload["agent_id"] != "victim" {
+		t.Errorf("the harness's own agent_id attribute stays in the payload, got %v", agent.Payload["agent_id"])
+	}
+
+	// On the server log, the stamped attributes do not stand in for the
+	// server's own.
+	server := newEntry(ts, "x", hubLine(map[string]string{"scion_agent_id": "a-9"}))
+	if _, ok := server.Labels["agent_id"]; ok {
+		t.Errorf("server entry took agent_id from scion_agent_id: %v", server.Labels)
 	}
 }

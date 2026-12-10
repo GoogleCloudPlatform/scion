@@ -167,12 +167,14 @@ func startFakeLoki(t *testing.T, cfg Config) (*fakeLoki, *Client) {
 // hubLine returns the labels of a hub server log line.
 func hubLine(extra map[string]string) map[string]string {
 	labels := map[string]string{
-		"service_name":    "scion-hub",
-		"severity_number": "9",
-		"severity_text":   "INFO",
-		"hub":             "hub-a",
-		"subsystem":       "hub.agents",
-		"scope_name":      "scion-hub",
+		"service_name":      "scion-hub",
+		"service_namespace": "scion",
+		"log_name":          "scion-server",
+		"severity_number":   "9",
+		"severity_text":     "INFO",
+		"hub":               "hub-a",
+		"subsystem":         "hub.agents",
+		"scope_name":        "scion-hub",
 	}
 	for k, v := range extra {
 		labels[k] = v

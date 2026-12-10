@@ -492,9 +492,9 @@ func (s *Server) handleAgentMessageLogs(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	lq := s.messageLogQuery()
+	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoMessageLogBackend, nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
@@ -588,9 +588,9 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	lq := s.messageLogQuery()
+	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoMessageLogBackend, nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
@@ -712,9 +712,9 @@ func (s *Server) handleProjectMessageLogs(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	lq := s.messageLogQuery()
+	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoMessageLogBackend, nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
@@ -797,9 +797,9 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	lq := s.messageLogQuery()
+	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoMessageLogBackend, nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 

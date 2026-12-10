@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package lokilog queries the Scion server log from Grafana Loki: the logs
-// the hub and broker export through their OTel log bridge
-// (pkg/util/logging) to Loki's native OTLP endpoint. It is the Loki
-// counterpart of the hub's Cloud Logging query service, and returns entries
-// in the same shape.
+// Package lokilog queries the Scion logs from Grafana Loki: the server,
+// message and artifact logs the hub and broker export through their OTel
+// log bridge (pkg/util/logging), and the agent log the agents' telemetry
+// pipeline forwards (pkg/sciontool/telemetry), all to Loki's native OTLP
+// endpoint. It is the Loki counterpart of the hub's Cloud Logging query
+// service, and returns entries in the same shape.
 package lokilog
 
 import (
@@ -84,9 +85,9 @@ type Entry struct {
 	Timestamp time.Time
 	Severity  string
 	Message   string
-	// Labels holds the identifying labels the Cloud Logging handler
-	// promotes: agent_id, project_id, broker_id, hub, and component (the
-	// service name).
+	// Labels holds the labels the Cloud Logging handlers promote: agent_id,
+	// project_id, broker_id, hub and component (the service name), and the
+	// message and artifact attributes of those logs.
 	Labels map[string]string
 	// Payload holds the other attributes (subsystem, request_id, error,
 	// ...) and message, like Cloud Logging's jsonPayload.
@@ -309,18 +310,40 @@ func convertValue(labels map[string]string, value []json.RawMessage) (Entry, err
 }
 
 // identityLabels are copied to Entry.Labels, as the Cloud Logging handler
-// promotes them to labels.
+// promotes them to labels. On the agent log, an identity the server's
+// attribute leaves empty is read from the identity the agents' pipeline
+// stamps (scionIdentity).
 var identityLabels = []string{labelAgentID, labelProjectID, labelBrokerID, labelHub}
+
+// scionIdentity maps an identity label to the stamped attribute that holds
+// it on the agent log.
+var scionIdentity = map[string]string{
+	labelAgentID:   labelScionAgentID,
+	labelProjectID: labelScionProjectID,
+	labelBrokerID:  labelScionBrokerID,
+}
+
+// promotedLabels are the attributes the Cloud Logging handler of a
+// dedicated log also promotes to labels (pkg/util/logging message_log.go and
+// artifact_log.go), which the web message viewer reads from the labels.
+var promotedLabels = map[string][]string{
+	MessageLogName: {
+		labelSender, labelSenderID, labelRecipient, labelRecipientID, "msg_type", labelLogKind,
+		"urgent", "broadcasted", "cross_project", "sender_project_id", "recipient_project_id",
+	},
+	ArtifactLogName: {"artifact_id", "action", "outcome", "reason", "principal_kind", "principal_id"},
+}
 
 // internalLabels are Loki or OTel bookkeeping that Entry.Payload leaves out.
 var internalLabels = map[string]bool{
 	labelServiceName:         true,
+	labelServiceNamespace:    true,
 	labelSeverityNumber:      true,
 	labelSeverityText:        true,
 	labelDetectedLevel:       true,
+	labelLogName:             true,
 	"level":                  true,
 	"service_version":        true,
-	"service_namespace":      true,
 	"service_instance_id":    true,
 	"observed_timestamp":     true,
 	"flags":                  true,
@@ -333,7 +356,13 @@ var internalLabels = map[string]bool{
 }
 
 // newEntry builds the entry for one line of a stream with the given labels.
+// Its log name is the line's log_name, or the server log for a line without
+// one.
 func newEntry(ts time.Time, line string, labels map[string]string) Entry {
+	logName := labels[labelLogName]
+	if logName == "" {
+		logName = ServerLogName
+	}
 	entry := Entry{
 		Timestamp: ts,
 		Severity:  SeverityName(labels),
@@ -341,9 +370,21 @@ func newEntry(ts time.Time, line string, labels map[string]string) Entry {
 		Labels:    map[string]string{},
 		Payload:   map[string]interface{}{"message": line},
 		ID:        entryID(ts, line, labels),
-		LogName:   ServerLogName,
+		LogName:   logName,
 	}
 	for _, key := range identityLabels {
+		v := labels[key]
+		if stamped, ok := scionIdentity[key]; ok && logName == AgentLogName {
+			// The agent log's identity is the one the pipeline stamps:
+			// a record attribute of the same name is the harness's own
+			// data and stays in the payload.
+			v = labels[stamped]
+		}
+		if v != "" {
+			entry.Labels[key] = v
+		}
+	}
+	for _, key := range promotedLabels[logName] {
 		if v := labels[key]; v != "" {
 			entry.Labels[key] = v
 		}
