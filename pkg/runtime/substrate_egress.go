@@ -275,6 +275,7 @@ func substrateEgressHostnames(cfg RunConfig, env map[string]string, sc config.V1
 	// signals at different collectors.
 	for _, key := range []string{
 		"SCION_OTEL_ENDPOINT",                // pkg/sciontool/telemetry, pkg/util/logging: scion's own var.
+		"SCION_OTEL_LOG_ENDPOINT",            // pkg/sciontool/telemetry: the log-only destination (telemetry.cloud.logs).
 		"OTEL_EXPORTER_OTLP_ENDPOINT",        // OTel SDK standard var, if a harness sets it directly.
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", // OTel SDK per-signal override.
 	} {

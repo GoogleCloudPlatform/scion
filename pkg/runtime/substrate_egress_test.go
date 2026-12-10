@@ -41,6 +41,11 @@ func TestSubstrateEgressHostnames_TelemetryHost(t *testing.T) {
 			want: "otel-collector.example.com",
 		},
 		{
+			name: "SCION_OTEL_LOG_ENDPOINT",
+			env:  map[string]string{"SCION_OTEL_LOG_ENDPOINT": "http://loki.example.com:3100/otlp"},
+			want: "loki.example.com",
+		},
+		{
 			name: "OTEL_EXPORTER_OTLP_ENDPOINT",
 			env:  map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otlp.example.com:4318"},
 			want: "otlp.example.com",
