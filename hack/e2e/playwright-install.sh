@@ -18,14 +18,15 @@
 # fails fast and retries instead of consuming the whole job timeout.
 #
 # Worst-case wall-time budget for N attempts with --attempt-timeout T,
-# --backoff B, kill_after K (15s), and per-retry apt cleanup C (<=30s:
-# up to 10s leftover-process reap + 20s dpkg repair; 0s for browser install):
+# --backoff B, kill_after K (15s), and per-retry apt cleanup C (<=35s:
+# up to 10s leftover-process reap + 25s dpkg repair [20s + 5s --kill-after];
+# 0s for browser install):
 #   N*(T + K) + B*N*(N-1)/2 + (N-1)*C
 # Example budgets (N=3, K=15s, B=10s):
 #   Chromium install      (T=140s, C=0s):  3*155 + 30      = 495s (8m15s < 10m step)
-#   Chromium install-deps (T=140s, C=30s): 3*155 + 30 + 60 = 555s (9m15s < 10m step)
+#   Chromium install-deps (T=140s, C=35s): 3*155 + 30 + 70 = 565s (9m25s < 10m step)
 #   All-browsers install  (T=200s, C=0s):  3*215 + 30      = 675s (11m15s < 12m step)
-#   All-browsers deps     (T=240s, C=30s): 3*255 + 30 + 60 = 855s (14m15s < 15m step)
+#   All-browsers deps     (T=240s, C=35s): 3*255 + 30 + 70 = 865s (14m25s < 15m step)
 #
 # Usage:
 #   playwright-install.sh [--max-attempts N] [--attempt-timeout SEC] [--backoff SEC] -- <playwright-args...>

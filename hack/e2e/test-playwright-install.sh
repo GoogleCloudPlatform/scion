@@ -345,9 +345,12 @@ assert_eq "no-dpkg on browser install exit code" "$rc" "0"
 assert_eq "no-dpkg on browser install dpkg not called" "$(wc -l < "$DPKG_LOG" | tr -d ' ')" "0"
 
 # 10. Leftover apt-get/dpkg processes after an install-deps timeout are
-# terminated via pkill (under sudo when non-root) before the next attempt.
+# terminated via exact-name pgrep/pkill (under sudo when non-root), escalating
+# from SIGTERM to SIGKILL when a child ignores SIGTERM, before the next attempt.
 LOCK_BIN="$TMP_DIR/lock-bin"
+PGREP_LOG="$TMP_DIR/pgrep-log.txt"
 PKILL_LOG="$TMP_DIR/pkill-log.txt"
+PKILL_MODE="$TMP_DIR/pkill-mode.txt"
 LOCK_STATE="$TMP_DIR/lock-state.txt"
 COUNT_LOCK="$TMP_DIR/count-lock.txt"
 FAKE_TIMEOUT_ONCE="$TMP_DIR/fake-timeout-once.sh"
@@ -359,6 +362,10 @@ echo 1 >> "$COUNT_LOCK"
 n="\$(wc -l < "$COUNT_LOCK" | tr -d ' ')"
 if [ "\$n" -eq 1 ]; then
   sleep 30
+fi
+if [ -f "$LOCK_STATE" ]; then
+  echo "apt lock still held on retry" >&2
+  exit 99
 fi
 exit 0
 EOF
@@ -384,8 +391,14 @@ done
 exec /usr/bin/env -i "PATH=$PATH" "$@"
 EOF
 
+# Stub pgrep honours its arguments: only exact-name '-x apt-get|dpkg' matches
+# the simulated leftover apt process.
 cat > "$LOCK_BIN/pgrep" <<EOF
 #!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$PGREP_LOG"
+if [ "\$#" -ne 2 ] || [ "\$1" != "-x" ] || [ "\$2" != "apt-get|dpkg" ]; then
+  exit 2
+fi
 if [ -f "$LOCK_STATE" ]; then
   echo "99999"
   exit 0
@@ -393,11 +406,29 @@ fi
 exit 1
 EOF
 
+# Stub pkill models TERM vs KILL and exact-name '-x apt-get|dpkg' matching.
 cat > "$LOCK_BIN/pkill" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$PKILL_LOG"
-rm -f "$LOCK_STATE"
-exit 0
+mode="\$(cat "$PKILL_MODE")"
+if [ "\$#" -ne 3 ] || [ "\$2" != "-x" ] || [ "\$3" != "apt-get|dpkg" ]; then
+  exit 2
+fi
+case "\$1" in
+  -TERM)
+    if [ "\$mode" = "term-exits" ]; then
+      rm -f "$LOCK_STATE"
+    fi
+    exit 0
+    ;;
+  -KILL)
+    rm -f "$LOCK_STATE"
+    exit 0
+    ;;
+  *)
+    exit 2
+    ;;
+esac
 EOF
 
 cat > "$LOCK_BIN/dpkg" <<'EOF'
@@ -406,14 +437,40 @@ exit 0
 EOF
 chmod +x "$FAKE_TIMEOUT_ONCE" "$LOCK_BIN/id" "$LOCK_BIN/sudo" "$LOCK_BIN/pgrep" "$LOCK_BIN/pkill" "$LOCK_BIN/dpkg"
 
+# 10a. Child exits on SIGTERM: exact-match pgrep/pkill clears lock without SIGKILL.
+echo "term-exits" > "$PKILL_MODE"
 touch "$LOCK_STATE"
 : > "$COUNT_LOCK"
+: > "$PGREP_LOG"
 : > "$PKILL_LOG"
 rc=0
-out="$(PATH="$LOCK_BIN:$PATH" PLAYWRIGHT_BIN="$FAKE_TIMEOUT_ONCE" PLAYWRIGHT_KILL_AFTER=1s PLAYWRIGHT_LOCK_WAIT_SECS=2 "$TARGET" --max-attempts 2 --attempt-timeout 1 --backoff 0 -- install-deps chromium 2>&1)" || rc=$?
-assert_eq "leftover-apt exit code" "$rc" "0"
-assert_eq "leftover-apt attempt count" "$(wc -l < "$COUNT_LOCK" | tr -d ' ')" "2"
-assert_contains "leftover-apt pkill called" "$(cat "$PKILL_LOG")" "-TERM -x apt-get|dpkg"
+out="$(PATH="$LOCK_BIN:$PATH" PLAYWRIGHT_BIN="$FAKE_TIMEOUT_ONCE" PLAYWRIGHT_KILL_AFTER=1s PLAYWRIGHT_LOCK_WAIT_SECS=1 "$TARGET" --max-attempts 2 --attempt-timeout 1 --backoff 0 -- install-deps chromium 2>&1)" || rc=$?
+assert_eq "leftover-apt term exit code" "$rc" "0"
+assert_eq "leftover-apt term attempt count" "$(wc -l < "$COUNT_LOCK" | tr -d ' ')" "2"
+assert_eq "leftover-apt term lock cleared" "$([ -f "$LOCK_STATE" ] && echo held || echo cleared)" "cleared"
+assert_eq "leftover-apt term pgrep exact match" "$(sort -u "$PGREP_LOG")" "-x apt-get|dpkg"
+assert_contains "leftover-apt term pkill called" "$(cat "$PKILL_LOG")" "-TERM -x apt-get|dpkg"
+if grep -q -- "-KILL" "$PKILL_LOG"; then
+  echo "FAIL: leftover-apt term path unexpectedly sent SIGKILL" >&2
+  fail=$((fail + 1))
+else
+  pass=$((pass + 1))
+fi
+
+# 10b. Child ignores SIGTERM: lock stays held until SIGKILL escalation clears it.
+echo "ignore-term" > "$PKILL_MODE"
+touch "$LOCK_STATE"
+: > "$COUNT_LOCK"
+: > "$PGREP_LOG"
+: > "$PKILL_LOG"
+rc=0
+out="$(PATH="$LOCK_BIN:$PATH" PLAYWRIGHT_BIN="$FAKE_TIMEOUT_ONCE" PLAYWRIGHT_KILL_AFTER=1s PLAYWRIGHT_LOCK_WAIT_SECS=1 "$TARGET" --max-attempts 2 --attempt-timeout 1 --backoff 0 -- install-deps chromium 2>&1)" || rc=$?
+assert_eq "leftover-apt kill exit code" "$rc" "0"
+assert_eq "leftover-apt kill attempt count" "$(wc -l < "$COUNT_LOCK" | tr -d ' ')" "2"
+assert_eq "leftover-apt kill lock cleared" "$([ -f "$LOCK_STATE" ] && echo held || echo cleared)" "cleared"
+assert_eq "leftover-apt kill pgrep exact match" "$(sort -u "$PGREP_LOG")" "-x apt-get|dpkg"
+assert_contains "leftover-apt kill pkill TERM called" "$(cat "$PKILL_LOG")" "-TERM -x apt-get|dpkg"
+assert_contains "leftover-apt kill pkill KILL called" "$(cat "$PKILL_LOG")" "-KILL -x apt-get|dpkg"
 
 echo "test-playwright-install: ${pass} passed, ${fail} failed"
 exit "$fail"

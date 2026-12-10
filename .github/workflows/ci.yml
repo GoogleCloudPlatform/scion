@@ -2313,7 +2313,7 @@ jobs:
       - name: Install Playwright Chromium system dependencies
         timeout-minutes: 10
         working-directory: ./web
-        # Worst-case: 3*(140+15) + 30 backoff + 2*30 apt cleanup = 555s (< 10m).
+        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
         run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       - name: Run chat-mobile suite
@@ -2423,7 +2423,7 @@ jobs:
       - name: Install Playwright Chromium system dependencies
         timeout-minutes: 10
         working-directory: ./web
-        # Worst-case: 3*(140+15) + 30 backoff + 2*30 apt cleanup = 555s (< 10m).
+        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
         run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       - name: Run web perf budgets

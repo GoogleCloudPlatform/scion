@@ -331,7 +331,7 @@ jobs:
         if: matrix.suite != 'artifacts-review'
         timeout-minutes: 10
         working-directory: ./web
-        # Worst-case: 3*(140+15) + 30 backoff + 2*30 apt cleanup = 555s (< 10m).
+        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
         run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
 
       # artifacts-review runs across Chromium, Firefox and WebKit (ptone/scion#6142),
@@ -362,7 +362,7 @@ jobs:
         if: matrix.suite == 'artifacts-review'
         timeout-minutes: 15
         working-directory: ./web
-        # Worst-case: 3*(240+15) + 30 backoff + 2*30 apt cleanup = 855s (< 15m).
+        # Worst-case: 3*(240+15) + 30 backoff + 2*35 apt cleanup = 865s (< 15m).
         run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 240 --backoff 10 -- install-deps chromium firefox webkit
 
       # CHROMIUM_EXECUTABLE / TERMINAL_OWNER_CHROMIUM point every suite at
