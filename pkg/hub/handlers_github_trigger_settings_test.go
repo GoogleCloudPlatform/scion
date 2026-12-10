@@ -493,6 +493,86 @@ func TestProjectGitHubTriggerSettings_ReadinessAndRepoRoutingWarning(t *testing.
 	assert.Equal(t, []string{WarningGitHubTriggersMultiProjectRepo}, respB.Warnings)
 }
 
+// TestProjectGitHubTriggerSettings_ScopedTokens pins bearer-token boundary and
+// selector enforcement for GET and PUT /api/v1/projects/{id}/trigger-sources/github.
+func TestProjectGitHubTriggerSettings_ScopedTokens(t *testing.T) {
+	srv, s := testServer(t)
+	setGitHubTriggersExperimentForRouting(t, srv, true)
+
+	ownerID := tid("ght-tok-owner")
+	projID := tid("ght-tok-proj")
+	otherProjID := tid("ght-tok-other")
+	createRS1Project(t, s, projID, ownerID)
+	require.NoError(t, s.CreateProject(context.Background(), &store.Project{
+		ID:      otherProjID,
+		Name:    "ght-tok-other",
+		Slug:    "ght-tok-other",
+		Created: time.Now(),
+		Updated: time.Now(),
+	}))
+	bindProjectRoleForGitHubTriggerTest(t, s, otherProjID, ownerID, store.ProjectRoleOwner)
+
+	mintHub := func(scopes ...string) string {
+		key, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(ownerID), CreateTokenParams{
+			UserID: ownerID, Name: "ght-hub-" + tid("tok"), Boundary: hubBoundary(), Scopes: scopes,
+		})
+		require.NoError(t, err)
+		return key
+	}
+	mintProj := func(targetProjID string, scopes ...string) string {
+		key, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(ownerID), CreateTokenParams{
+			UserID: ownerID, Name: "ght-proj-" + tid("tok"), Boundary: projectBoundary(targetProjID), Scopes: scopes,
+		})
+		require.NoError(t, err)
+		return key
+	}
+
+	projReadTok := mintProj(projID, "project:read")
+	projConfigureTok := mintProj(projID, "github_trigger:configure")
+	otherProjBothTok := mintProj(otherProjID, "project:read", "github_trigger:configure")
+	hubReadTok := mintHub("project:read")
+	hubConfigureTok := mintHub("github_trigger:configure")
+	hubUnrelatedTok := mintHub("template:read")
+
+	path := "/api/v1/projects/" + projID + "/trigger-sources/github"
+	putBody := ProjectGitHubTriggerSettingsUpdateRequest{
+		UnmatchedCommandReply: true,
+		UnmatchedCommandText:  "Scoped token update",
+	}
+
+	// GET requires project:read on a covering boundary (projID or hub).
+	rec := doRequestWithToken(t, srv, projReadTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, hubReadTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, projConfigureTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "configure selector without project:read must fail GET: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, otherProjBothTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "other-project boundary must fail GET: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, hubUnrelatedTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "unrelated hub token must fail GET: %s", rec.Body.String())
+
+	// PUT requires github_trigger:configure on a covering boundary (projID or hub).
+	rec = doRequestWithToken(t, srv, projReadTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "project:read without github_trigger:configure must fail PUT: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, otherProjBothTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "other-project boundary must fail PUT: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, hubUnrelatedTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "unrelated hub token must fail PUT: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, projConfigureTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, hubConfigureTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
 func TestProjectGitHubTriggerSettings_Capabilities(t *testing.T) {
 	srv, s, _ := tsaServer(t)
 	setGitHubTriggersExperimentForRouting(t, srv, true)

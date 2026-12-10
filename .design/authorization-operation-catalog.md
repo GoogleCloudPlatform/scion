@@ -7745,7 +7745,7 @@
 
 ### Tests
 
-- `pkg/hub/triggerhandlers:TestProjectGitHubTriggerSettings_ScopedTokens`
+- `pkg/hub:TestProjectGitHubTriggerSettings_ScopedTokens`
 
 ---
 
@@ -7785,7 +7785,7 @@
 
 ### Tests
 
-- `pkg/hub/triggerhandlers:TestProjectGitHubTriggerSettings_ScopedTokens`
+- `pkg/hub:TestProjectGitHubTriggerSettings_ScopedTokens`
 
 ---
 
