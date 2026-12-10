@@ -153,8 +153,9 @@ Ordered Match Rules & CEL Guidance:
   on --chat triggers), system_one sees only the generic trigger content
   environment: event.type, event.source_kind, event.subject, event.attributes,
   and event.payload (for --chat bodies, use
-  "inputs":["event.payload"],"payload_paths":["body"]). See the scion-triggers
-  skill for the full schema and chat trigger guidance.
+  "inputs":["event.payload"],"payload_paths":["body"]). Dry-run validate first
+  with ` + "`scion trigger validate --where ...`" + ` before submitting. See the
+  scion-triggers skill for the full schema and chat trigger guidance.
 
 Examples:
   # Deliver a message to agent "lead" whenever webhook endpoint "deploys" receives an event
