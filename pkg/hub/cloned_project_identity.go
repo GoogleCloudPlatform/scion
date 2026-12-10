@@ -482,16 +482,16 @@ func (c identityAlignmentCounts) attrs() []any {
 // startClonedProjectIdentityAlignment runs alignClonedProjectIdentities in
 // the background at hub start.
 func (s *Server) startClonedProjectIdentityAlignment(ctx context.Context) {
-	go func() {
+	s.startupStorageWork.goTracked(ctx, func(runCtx context.Context) {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("cloned project identity: recovered from panic", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
-		ctx, cancel := context.WithTimeout(ctx, clonedProjectIdentityTimeout)
+		runCtx, cancel := context.WithTimeout(runCtx, clonedProjectIdentityTimeout)
 		defer cancel()
-		s.alignClonedProjectIdentities(ctx)
-	}()
+		s.alignClonedProjectIdentities(runCtx)
+	})
 }
 
 // alignClonedProjectIdentities makes the hub project ID the workspace

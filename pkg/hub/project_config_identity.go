@@ -169,16 +169,16 @@ func (s *Server) startProjectConfigIdentityEnsure(ctx context.Context) {
 	if !s.workspaceBackendShared() {
 		return
 	}
-	go func() {
+	s.startupStorageWork.goTracked(ctx, func(runCtx context.Context) {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("project configuration identity: recovered from panic", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
-		ctx, cancel := context.WithTimeout(ctx, projectConfigIdentityTimeout)
+		runCtx, cancel := context.WithTimeout(runCtx, projectConfigIdentityTimeout)
 		defer cancel()
-		s.ensureProjectConfigIdentities(ctx)
-	}()
+		s.ensureProjectConfigIdentities(runCtx)
+	})
 }
 
 // projectConfigIdentityCounts summarizes one ensureProjectConfigIdentities pass.

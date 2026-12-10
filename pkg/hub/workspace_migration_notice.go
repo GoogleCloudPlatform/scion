@@ -161,7 +161,16 @@ func (s *Server) storageMigrationPending(key, projectID string) (bool, string) {
 	}
 	if !c.running && (c.failedAt.IsZero() || time.Since(c.failedAt) >= storageMigrationNoticeRetry) {
 		c.running = true
-		go s.computeStorageMigrationPlan(key, c.gen)
+		gen := c.gen
+		parentCtx := s.ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		if !s.startupStorageWork.goTracked(parentCtx, func(planCtx context.Context) {
+			s.computeStorageMigrationPlan(planCtx, key, gen)
+		}) {
+			c.running = false
+		}
 	}
 	return false, ""
 }
@@ -173,26 +182,29 @@ func (s *Server) startStorageMigrationNoticePlan(ctx context.Context) {
 	if !s.workspaceBackendShared() {
 		return
 	}
-	go func() {
-		op, err := s.store.GetMaintenanceOperation(ctx, projectStorageMigrateKey)
+	s.startupStorageWork.goTracked(ctx, func(runCtx context.Context) {
+		op, err := s.store.GetMaintenanceOperation(runCtx, projectStorageMigrateKey)
+		if runCtx.Err() != nil {
+			return
+		}
 		if err == nil && op.Status == store.MaintenanceStatusCompleted {
 			return
 		}
 		key, err := s.storageMigrationLayoutKey()
-		if err != nil {
+		if err != nil || runCtx.Err() != nil {
 			return
 		}
 		s.storageMigrationPending(key, "")
-	}()
+	})
 }
 
 // computeStorageMigrationPlan runs the migration as a dry run (no object
 // storage listing) and caches the projects with something to move.
-func (s *Server) computeStorageMigrationPlan(key string, gen uint64) {
+func (s *Server) computeStorageMigrationPlan(ctx context.Context, key string, gen uint64) {
 	c := &s.storageMigrationNotice
-	ctx, cancel := context.WithTimeout(context.Background(), storageMigrationNoticeTimeout)
+	planCtx, cancel := context.WithTimeout(ctx, storageMigrationNoticeTimeout)
 	defer cancel()
-	pending, err := s.planStorageMigration(ctx)
+	pending, err := s.planStorageMigration(planCtx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.running = false
