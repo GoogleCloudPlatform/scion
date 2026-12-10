@@ -147,6 +147,15 @@ Ordered Match Rules & CEL Guidance:
   refuses on 64 KiB input (passes on 16 KiB). Runtime evaluation refusals record
   skipped ("rule evaluation failed") in trigger history.
 
+  System One (system_one:<json>): must be a JSON envelope (prose is rejected)
+  with inputs, optional payload_paths, and spec (version 1, binary or choice
+  questions, output; binding optional). Unlike CEL (which sees event.message.*
+  on --chat triggers), system_one sees only the generic trigger content
+  environment: event.type, event.source_kind, event.subject, event.attributes,
+  and event.payload (for --chat bodies, use
+  "inputs":["event.payload"],"payload_paths":["body"]). See the scion-triggers
+  skill for the full schema and chat trigger guidance.
+
 Examples:
   # Deliver a message to agent "lead" whenever webhook endpoint "deploys" receives an event
   scion trigger create --name deploy-finished --webhook deploys --agent lead --message "Check incoming deploy event" --wake
@@ -169,7 +178,13 @@ Examples:
   scion trigger create --name ops-router --chat <conversation-id> \
     --where 'event.message.body.matches("(?i)deploy\\s+prod")' \
     --subject 'event.subject' --on-subject reuse \
-    --agent lead --message "Check matching chat message" --wake`,
+    --agent lead --message "Check matching chat message" --wake
+
+  # Combine a cheap CEL guard with a system_one JSON envelope on a bound chat conversation
+  scion trigger create --name chat-triage --chat <conversation-id> \
+    --where 'event.message.kind == "text" && event.actor.kind == "user"' \
+    --where 'system_one:{"inputs":["event.payload"],"payload_paths":["body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug?"}],"output":{"question":"needs_triage"}}}' \
+    --agent lead --message "Triage matching chat message" --wake`,
 	RunE: runTriggerCreate,
 }
 
