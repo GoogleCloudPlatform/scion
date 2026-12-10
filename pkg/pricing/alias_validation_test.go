@@ -180,6 +180,21 @@ func TestWithAliases_ValidationRules(t *testing.T) {
 			wantSub: "normalizes to existing model_key",
 		},
 		{
+			name:    "normalised form shadows real model via google-vertex prefix",
+			aliases: map[string]string{"google-vertex/model-a": "model-b"},
+			wantSub: "normalizes to existing model_key",
+		},
+		{
+			name:    "normalised form shadows real model via @default suffix",
+			aliases: map[string]string{"model-a@default": "model-b"},
+			wantSub: "normalizes to existing model_key",
+		},
+		{
+			name:    "normalised form shadows real model via google-vertex prefix and @default suffix",
+			aliases: map[string]string{"google-vertex/model-a@default": "model-b"},
+			wantSub: "normalizes to existing model_key",
+		},
+		{
 			name:      "normalised form shadows override model via provider prefix",
 			overrides: []PriceRow{overrideRow},
 			aliases:   map[string]string{"anthropic/custom-model": "model-a"},

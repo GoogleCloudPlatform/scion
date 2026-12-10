@@ -92,6 +92,10 @@ func TestGenerate_SyntheticFixture(t *testing.T) {
 	if _, badAlias := snap.ModelAliases["claude-opus-4.20250514"]; badAlias {
 		t.Errorf("dated key claude-opus-4-20250514 must not emit alias claude-opus-4.20250514")
 	}
+	// Dated Claude key emits its Vertex AI @YYYYMMDD alias.
+	if got := snap.ModelAliases["claude-opus-4@20250514"]; got != "claude-opus-4-20250514" {
+		t.Errorf("alias claude-opus-4@20250514 = %q, want claude-opus-4-20250514", got)
+	}
 
 	// 2. Context-tier + 1h cache write above 100k on claude-haiku-5-5.
 	haiku100k, ok := byKey[rowKey{"claude-haiku-5-5", "default", 100000}]

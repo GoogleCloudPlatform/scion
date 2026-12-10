@@ -214,6 +214,11 @@ var (
 	// can emit dot-versioned aliases (claude-haiku-4.5) used by Copilot CLI.
 	claudeDashVersionPattern = regexp.MustCompile(`^(claude-[a-z]+-\d+)-(\d{1,2})$`)
 
+	// Matches dated Claude model keys ending in -YYYYMMDD (e.g.
+	// claude-haiku-4-5-20251001) so we can emit Vertex AI @YYYYMMDD aliases
+	// (claude-haiku-4-5@20251001 -> claude-haiku-4-5-20251001).
+	claudeDatedVersionPattern = regexp.MustCompile(`^(claude-[a-z0-9-]+)-(\d{8})$`)
+
 	snapshotFilePattern = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})\.json$`)
 )
 
@@ -372,6 +377,16 @@ func Generate(litellmJSON []byte, opts Options) (*pricing.Snapshot, error) {
 			dotAlias := m[1] + "." + m[2]
 			if _, existsAsModel := selected[dotAlias]; !existsAsModel {
 				aliases[dotAlias] = canon
+			}
+		}
+
+		// Emit Vertex AI @YYYYMMDD alias for dated Claude models
+		// (e.g. claude-haiku-4-5@20251001 -> claude-haiku-4-5-20251001)
+		// only if the @-dated name is not itself a real model in this snapshot.
+		if m := claudeDatedVersionPattern.FindStringSubmatch(canon); m != nil {
+			vertexAlias := m[1] + "@" + m[2]
+			if _, existsAsModel := selected[vertexAlias]; !existsAsModel {
+				aliases[vertexAlias] = canon
 			}
 		}
 	}
