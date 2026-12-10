@@ -1233,3 +1233,186 @@ func WriteTriggerRuleError(w http.ResponseWriter, slot string, err error) {
 
 	apierr.WriteErrorFromErr(w, err, "")
 }
+
+// ValidateTriggerMatchSubmissionOnly validates trigger match syntax, schema,
+// element bounds, CEL compile, System One spec shape, and static declared-field
+// membership against the trigger content environment WITHOUT any authority,
+// DialectFor/instance lookup, D1 allowlist, D2 agent-exclusion, or provider I/O
+// checks (design §3.6.2(2)). Returns the validated match rule count and true on
+// success; writes the structured HTTP 400 error response and returns (0, false)
+// on failure.
+func (svc Service) ValidateTriggerMatchSubmissionOnly(
+	w http.ResponseWriter,
+	ctx context.Context,
+	spec *TriggerMatchSpec,
+	defaultTypes bool,
+) (int, bool) {
+	var types []string
+	if spec != nil {
+		types = spec.Types
+	}
+	if len(types) == 0 {
+		if !defaultTypes {
+			apierr.ValidationError(w, "match.types must contain at least 1 entry", nil)
+			return 0, false
+		}
+		types = []string{DefaultWebhookMatchType}
+	}
+	if err := triggerrule.ValidateMatchTypes(types); err != nil {
+		apierr.ValidationError(w, err.Error(), nil)
+		return 0, false
+	}
+	if spec != nil && spec.Rules != nil && HasAmbiguousScalarWithRules(spec.Dialect, spec.Expr) {
+		WriteAmbiguousTriggerMatchError(w)
+		return 0, false
+	}
+
+	var rawRules []TriggerMatchRuleSpec
+	switch {
+	case spec == nil:
+		rawRules = nil
+	case spec.Rules != nil:
+		rawRules = spec.Rules
+	default:
+		if spec.Expr == "" {
+			if strings.TrimSpace(spec.Dialect) != "" {
+				apierr.ValidationError(w, "match.dialect requires a non-empty match.expr", nil)
+				return 0, false
+			}
+			rawRules = nil
+		} else {
+			rawRules = []TriggerMatchRuleSpec{{Dialect: spec.Dialect, Expr: spec.Expr}}
+		}
+	}
+
+	if len(rawRules) == 0 {
+		return 0, true
+	}
+	if len(rawRules) > triggerrule.MaxMatchRules {
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule,
+			fmt.Sprintf("match.rules exceeds maximum of %d elements (got %d)", triggerrule.MaxMatchRules, len(rawRules)),
+			map[string]any{"field": "match", "category": "size", "max_elements": triggerrule.MaxMatchRules, "count": len(rawRules)})
+		return 0, false
+	}
+
+	normalized := make([]store.TriggerMatchRule, len(rawRules))
+	for i, elem := range rawRules {
+		normalized[i] = store.TriggerMatchRule{
+			Dialect: NormalizedTriggerRuleDialect(elem.Dialect),
+			Expr:    elem.Expr,
+		}
+	}
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		apierr.WriteErrorFromErr(w, err, "")
+		return 0, false
+	}
+	if len(encoded) > triggerrule.MaxMatchRulesJSONBytes {
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRule,
+			fmt.Sprintf("encoded match.rules length %d exceeds maximum of %d bytes", len(encoded), triggerrule.MaxMatchRulesJSONBytes),
+			map[string]any{"field": "match", "category": "size", "max_bytes": triggerrule.MaxMatchRulesJSONBytes, "bytes": len(encoded)})
+		return 0, false
+	}
+
+	var failures []TriggerElementFailure
+	for i, elem := range normalized {
+		elemNum := i + 1
+		if err := ValidateTriggerDialectName(elem.Dialect); err != nil {
+			failures = append(failures, TriggerElementFailure{
+				Entry:   map[string]any{"element": elemNum, "category": "dialect", "message": err.Error(), "line": 1, "column": 1},
+				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
+				Kind:    ruleengine.KindFilter,
+			})
+			continue
+		}
+		if err := ValidateTriggerRuleExpr("match.expr", elem.Expr); err != nil {
+			failures = append(failures, TriggerElementFailure{
+				Entry:   map[string]any{"element": elemNum, "category": "control_characters", "message": err.Error(), "line": 1, "column": 1},
+				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
+				Kind:    ruleengine.KindFilter,
+			})
+			continue
+		}
+		if elem.Expr == "" {
+			msg := "match rule expression must not be empty"
+			failures = append(failures, TriggerElementFailure{
+				Entry:   map[string]any{"element": elemNum, "category": "empty", "message": msg, "line": 1, "column": 1},
+				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, msg),
+				Kind:    ruleengine.KindFilter,
+			})
+			continue
+		}
+		if len(elem.Expr) > triggerrule.MaxMatchRuleBytes {
+			msg := fmt.Sprintf("rule length %d exceeds maximum of %d bytes", len(elem.Expr), triggerrule.MaxMatchRuleBytes)
+			failures = append(failures, TriggerElementFailure{
+				Entry:   map[string]any{"element": elemNum, "category": "size", "message": msg, "line": 1, "column": 1},
+				Summary: fmt.Sprintf("invalid match rule [element %d] at line 1, column 1 (size): %s", elemNum, msg),
+				Kind:    ruleengine.KindFilter,
+			})
+			continue
+		}
+
+		switch elem.Dialect {
+		case ruleengine.DialectCEL:
+			if err := svc.CompileTriggerMatchRule(ctx, ruleengine.DialectCEL, elem.Expr); err != nil {
+				var ce *celengine.CompileError
+				if errors.As(err, &ce) {
+					failures = append(failures, TriggerElementFailure{
+						Entry: map[string]any{
+							"element": elemNum, "category": ce.Category, "message": ce.Message, "line": ce.Line, "column": ce.Column,
+						},
+						Summary: fmt.Sprintf("invalid match rule [element %d] at line %d, column %d (%s): %s",
+							elemNum, ce.Line, ce.Column, ce.Category, ce.Message),
+						Kind: ruleengine.Kind(ce.Kind),
+					})
+					continue
+				}
+				apierr.WriteErrorFromErr(w, err, "")
+				return 0, false
+			}
+		case systemone.DialectName:
+			// Syntax, spec-shape, and static declared-field validation only:
+			// no DialectFor/instance lookup, no authority, no D1 allowlist, no D2 check, no provider I/O.
+			env, err := systemonespec.ParseEnvelope([]byte(elem.Expr))
+			if err == nil {
+				// Hard-codes the static "trigger" env; ptone/scion#11605 P2 widens this to envFor(sourceKind).
+				err = systemonespec.ValidateInputs(env.Inputs, trigger.SystemOneContentEnv())
+			}
+			if err != nil {
+				var soCE *systemonespec.CompileError
+				if errors.As(err, &soCE) {
+					entry := map[string]any{
+						"element": elemNum, "dialect": elem.Dialect, "category": string(soCE.Category), "message": soCE.Message, "line": 1, "column": 1,
+					}
+					if soCE.Path != "" {
+						entry["path"] = soCE.Path
+					}
+					failures = append(failures, TriggerElementFailure{
+						Entry:   entry,
+						Summary: fmt.Sprintf("invalid match rule [element %d] (%s): %s", elemNum, soCE.Category, soCE.Message),
+						Kind:    ruleengine.KindFilter,
+					})
+					continue
+				}
+				failures = append(failures, TriggerElementFailure{
+					Entry:   map[string]any{"element": elemNum, "dialect": elem.Dialect, "category": "syntax", "message": err.Error(), "line": 1, "column": 1},
+					Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
+					Kind:    ruleengine.KindFilter,
+				})
+				continue
+			}
+		default:
+			failures = append(failures, TriggerElementFailure{
+				Entry:    map[string]any{"element": elemNum, "dialect": elem.Dialect, "reason": "dialect_not_allowed", "category": "dialect_not_allowed"},
+				Summary:  fmt.Sprintf("unsupported match dialect %q [element %d]: dialect_not_allowed", elem.Dialect, elemNum),
+				Consumer: triggerrule.ConsumerName,
+			})
+		}
+	}
+
+	if len(failures) > 0 {
+		WriteTriggerMatchElementErrors(w, failures)
+		return 0, false
+	}
+	return len(normalized), true
+}

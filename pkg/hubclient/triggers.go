@@ -83,6 +83,9 @@ type TriggerService interface {
 	// Simulate dry-run evaluates triggers against a stored event without firing, claiming, or enqueuing.
 	Simulate(ctx context.Context, req *SimulateTriggersRequest) (*SimulateTriggersResponse, error)
 
+	// Validate dry-run validates trigger match rules without creating a trigger, proposal, or decision card.
+	Validate(ctx context.Context, req *ValidateTriggerMatchRequest) (*ValidateTriggerMatchResponse, error)
+
 	// Dialects returns the admitted-dialect capability list for authoring new trigger match rules.
 	Dialects(ctx context.Context) ([]TriggerDialectCapability, error)
 
@@ -982,6 +985,29 @@ func (s *triggerService) Simulate(ctx context.Context, req *SimulateTriggersRequ
 		return nil, err
 	}
 	return apiclient.DecodeRequired[SimulateTriggersResponse](resp)
+}
+
+// ValidateTriggerMatchRequest is the request body for POST /triggers/validate.
+type ValidateTriggerMatchRequest struct {
+	Match      *TriggerMatchSpec `json:"match,omitempty"`
+	SourceKind string            `json:"sourceKind,omitempty"`
+}
+
+// ValidateTriggerMatchResponse is the response body of POST /triggers/validate.
+type ValidateTriggerMatchResponse struct {
+	Valid     bool `json:"valid"`
+	RuleCount int  `json:"ruleCount"`
+}
+
+func (s *triggerService) Validate(ctx context.Context, req *ValidateTriggerMatchRequest) (*ValidateTriggerMatchResponse, error) {
+	if req == nil {
+		req = &ValidateTriggerMatchRequest{}
+	}
+	resp, err := s.c.post(ctx, s.basePath()+"/validate", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ValidateTriggerMatchResponse](resp)
 }
 
 func (s *triggerEventService) Get(ctx context.Context, id string) (*TriggerEventDetail, error) {

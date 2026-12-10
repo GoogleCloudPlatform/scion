@@ -77,6 +77,8 @@ type (
 	TriggerSubjectSpec                        = triggerhandlers.TriggerSubjectSpec
 	TriggerTxHooks                            = triggerhandlers.TriggerTxHooks
 	UpdateTriggerRequest                      = triggerhandlers.UpdateTriggerRequest
+	ValidateTriggerMatchRequest               = triggerhandlers.ValidateTriggerMatchRequest
+	ValidateTriggerMatchResponse              = triggerhandlers.ValidateTriggerMatchResponse
 	WebhookEndpointBoundAgent                 = triggerhandlers.WebhookEndpointBoundAgent
 	WebhookEndpointCreatedResponse            = triggerhandlers.WebhookEndpointCreatedResponse
 	WebhookEndpointRateLimitSpec              = triggerhandlers.WebhookEndpointRateLimitSpec

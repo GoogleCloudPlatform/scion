@@ -781,3 +781,37 @@ func TestTriggerService_Simulate(t *testing.T) {
 	assert.Equal(t, "1/1", resp.Candidates[0].MatchedThrough)
 	assert.Equal(t, []string{"rules changed since this event; trace reflects current rules"}, resp.Notes)
 }
+
+func TestTriggerService_Validate(t *testing.T) {
+	var gotPath, gotMethod string
+	var gotReq ValidateTriggerMatchRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotMethod = r.Method
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotReq))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ValidateTriggerMatchResponse{
+			Valid:     true,
+			RuleCount: 1,
+		})
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	resp, err := c.Triggers("proj-1").Validate(context.Background(), &ValidateTriggerMatchRequest{
+		SourceKind: "webhook",
+		Match: &TriggerMatchSpec{
+			Types: []string{"webhook.received"},
+			Rules: []TriggerMatchRuleSpec{{Dialect: "cel", Expr: `event.type == "webhook.received"`}},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/triggers/validate", gotPath)
+	assert.Equal(t, "webhook", gotReq.SourceKind)
+	assert.True(t, resp.Valid)
+	assert.Equal(t, 1, resp.RuleCount)
+}
