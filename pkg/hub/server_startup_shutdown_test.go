@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,9 +260,13 @@ func TestServer_Shutdown_CancelsAndJoinsComputeStorageMigrationPlan(t *testing.T
 		entered := make(chan struct{})
 		ctxCancelled := make(chan struct{})
 		release := make(chan struct{})
+		var listCalls atomic.Int32
 
 		st := &hubstorefakes.HookStore{
 			OnListProjects: func(ctx context.Context, _ store.ProjectFilter, _ store.ListOptions) (*store.ListResult[store.Project], error) {
+				if listCalls.Add(1) > 1 {
+					return nil, context.Canceled
+				}
 				close(entered)
 				select {
 				case <-ctx.Done():
@@ -284,6 +289,11 @@ func TestServer_Shutdown_CancelsAndJoinsComputeStorageMigrationPlan(t *testing.T
 		srv.storageMigrationPending(key, "proj-1")
 		assertShutdownWaitsAndCancels(t, srv, entered, ctxCancelled, release)
 
+		// Clear the retry backoff recorded by the cancelled plan so the
+		// post-shutdown call reaches startupStorageWork.goTracked instead of
+		// short-circuiting on c.failedAt.
+		srv.storageMigrationNotice.invalidate()
+
 		// After shutdown, storageMigrationPending must not admit a new plan or
 		// leave running stuck true.
 		srv.storageMigrationPending("other-key", "proj-1")
@@ -292,6 +302,14 @@ func TestServer_Shutdown_CancelsAndJoinsComputeStorageMigrationPlan(t *testing.T
 		srv.storageMigrationNotice.mu.Unlock()
 		if running {
 			t.Fatal("expected storageMigrationNotice.running to stay false after post-shutdown storageMigrationPending")
+		}
+		// Join any erroneously admitted goroutine before checking call count so
+		// a missing post-stop admission guard cannot slip past a race.
+		if err := srv.Shutdown(context.Background()); err != nil {
+			t.Fatalf("second Shutdown returned error: %v", err)
+		}
+		if got := listCalls.Load(); got != 1 {
+			t.Fatalf("expected no second OnListProjects call after Shutdown, got %d", got)
 		}
 	})
 }
