@@ -31,22 +31,82 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// extractScionLines returns every `scion ...` command from fenced code blocks.
-func extractScionLines(t *testing.T, path string) []string {
+// hasTrailingContinuation reports whether s ends with an unescaped trailing
+// backslash (an odd number of trailing '\' characters), indicating bash line
+// continuation.
+func hasTrailingContinuation(s string) bool {
+	n := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		n++
+	}
+	return n%2 == 1
+}
+
+// extractFencedLogicalLines returns trimmed logical lines from inside fenced
+// code blocks, joining bash lines continued with a trailing backslash.
+func extractFencedLogicalLines(t *testing.T, path string) []string {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	require.NoError(t, err, "reading %s", path)
-	var lines []string
+
+	var out []string
+	var buf strings.Builder
 	inFence := false
-	for _, raw := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(raw), "```") {
+
+	flush := func() {
+		if buf.Len() > 0 {
+			out = append(out, buf.String())
+			buf.Reset()
+		}
+	}
+
+	for _, raw := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "```") {
+			flush()
 			inFence = !inFence
 			continue
 		}
 		if !inFence {
 			continue
 		}
-		s := strings.TrimSpace(raw)
+		// In bash, comment lines do not continue across a trailing backslash.
+		// Preserve "# scion ..." as a root shell prompt (handled by callers).
+		if buf.Len() == 0 && strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "# scion ") {
+			continue
+		}
+		if hasTrailingContinuation(trimmed) {
+			piece := strings.TrimRight(strings.TrimSuffix(trimmed, `\`), " \t")
+			if piece != "" {
+				if buf.Len() > 0 {
+					buf.WriteByte(' ')
+				}
+				buf.WriteString(piece)
+			}
+			continue
+		}
+		if buf.Len() > 0 {
+			if trimmed != "" {
+				buf.WriteByte(' ')
+				buf.WriteString(trimmed)
+			}
+			flush()
+			continue
+		}
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	flush()
+	return out
+}
+
+// extractScionLines returns every `scion ...` command from fenced code blocks,
+// joining backslash-continued shell lines before filtering.
+func extractScionLines(t *testing.T, path string) []string {
+	t.Helper()
+	var lines []string
+	for _, s := range extractFencedLogicalLines(t, path) {
 		s = strings.TrimPrefix(s, "$ ")
 		s = strings.TrimPrefix(s, "# ") // shell prompt, not comment
 		if strings.HasPrefix(s, "#") {  // comment line
@@ -386,6 +446,109 @@ func TestDocSyntax(t *testing.T) {
 				"expected findCommandProblems to reject %q", invalid)
 		}
 	})
+
+	t.Run("continuation_lines", func(t *testing.T) {
+		t.Run("valid_multiline_command", func(t *testing.T) {
+			tmp := filepath.Join(t.TempDir(), "valid-multi.md")
+			md := "```bash\n" +
+				"scion decisions list \\\n" +
+				"  --format json \\\n" +
+				"  -q release\n" +
+				"scion hub status --json\n" +
+				"```\n"
+			require.NoError(t, os.WriteFile(tmp, []byte(md), 0644))
+			lines := extractScionLines(t, tmp)
+			require.Equal(t, []string{
+				"scion decisions list --format json -q release",
+				"scion hub status --json",
+			}, lines)
+			assert.Empty(t, findCommandProblems(lines, tmp))
+		})
+
+		t.Run("catches_invalid_flag_on_continuation_line", func(t *testing.T) {
+			tmp := filepath.Join(t.TempDir(), "bad-multi.md")
+			md := "```bash\n" +
+				"$ scion trigger create \\\n" +
+				"  --endpoint ep-1 \\\n" +
+				"  --target agent-1\n" +
+				"```\n"
+			require.NoError(t, os.WriteFile(tmp, []byte(md), 0644))
+			lines := extractScionLines(t, tmp)
+			require.Equal(t, []string{
+				"scion trigger create --endpoint ep-1 --target agent-1",
+			}, lines)
+			problems := findCommandProblems(lines, tmp)
+			require.Len(t, problems, 2)
+			assert.Contains(t, problems[0], "--endpoint")
+			assert.Contains(t, problems[1], "--target")
+		})
+
+		t.Run("escaped_backslash_does_not_continue", func(t *testing.T) {
+			tmp := filepath.Join(t.TempDir(), "escaped-bs.md")
+			md := "```bash\n" +
+				"scion message @alice@example.com done\\\\\n" +
+				"scion hub status --no-such-flag\n" +
+				"```\n"
+			require.NoError(t, os.WriteFile(tmp, []byte(md), 0644))
+			lines := extractScionLines(t, tmp)
+			require.Equal(t, []string{
+				`scion message @alice@example.com done\\`,
+				"scion hub status --no-such-flag",
+			}, lines)
+			problems := findCommandProblems(lines, tmp)
+			require.Len(t, problems, 1)
+			assert.Contains(t, problems[0], "--no-such-flag")
+		})
+
+		t.Run("comment_trailing_backslash_does_not_swallow_command", func(t *testing.T) {
+			tmp := filepath.Join(t.TempDir(), "comment-bs.md")
+			md := "```sh\n" +
+				"# comment ending with \\\n" +
+				"scion hub status --no-such-flag\n" +
+				"```\n"
+			require.NoError(t, os.WriteFile(tmp, []byte(md), 0644))
+			lines := extractScionLines(t, tmp)
+			require.Equal(t, []string{"scion hub status --no-such-flag"}, lines)
+			problems := findCommandProblems(lines, tmp)
+			require.Len(t, problems, 1)
+			assert.Contains(t, problems[0], "--no-such-flag")
+		})
+
+		t.Run("fence_boundary_flushes_dangling_continuation", func(t *testing.T) {
+			tmp := filepath.Join(t.TempDir(), "fence-flush.md")
+			md := "```bash\n" +
+				"scion hub status --json \\\n" +
+				"```\n\n" +
+				"```bash\n" +
+				"scion list --no-such-flag\n" +
+				"```\n"
+			require.NoError(t, os.WriteFile(tmp, []byte(md), 0644))
+			lines := extractScionLines(t, tmp)
+			require.Equal(t, []string{
+				"scion hub status --json",
+				"scion list --no-such-flag",
+			}, lines)
+			problems := findCommandProblems(lines, tmp)
+			require.Len(t, problems, 1)
+			assert.Contains(t, problems[0], "--no-such-flag")
+		})
+
+		t.Run("placeholder_extractor_joins_continuations", func(t *testing.T) {
+			tmp := filepath.Join(t.TempDir(), "placeholder-multi.md")
+			md := "```bash\n" +
+				"scion decisions record <key> <choice-id> \\\n" +
+				"  --form <message-id>\n" +
+				"```\n"
+			require.NoError(t, os.WriteFile(tmp, []byte(md), 0644))
+			lines := fencedScionLinesWithPlaceholders(t, tmp)
+			require.Equal(t, []string{
+				"scion decisions record <key> <choice-id> --form <message-id>",
+			}, lines)
+			problems := placeholderFlagProblems(lines, tmp)
+			require.Len(t, problems, 1)
+			assert.Contains(t, problems[0], "--form")
+		})
+	})
 }
 
 func TestAcceptsPositionalArgs(t *testing.T) {
@@ -415,20 +578,13 @@ func TestAcceptsPositionalArgs(t *testing.T) {
 }
 
 // fencedScionLinesWithPlaceholders returns every `scion ...` line from
-// fenced code blocks, placeholder lines included (extractScionLines skips
-// those).
+// fenced code blocks, joining backslash-continued lines and including
+// placeholder lines (extractScionLines skips those).
 func fencedScionLinesWithPlaceholders(t *testing.T, path string) []string {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	require.NoError(t, err, "reading %s", path)
 	var lines []string
-	inFence := false
-	for _, raw := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(raw), "```") {
-			inFence = !inFence
-			continue
-		}
-		if s := strings.TrimSpace(raw); inFence && strings.HasPrefix(s, "scion ") {
+	for _, s := range extractFencedLogicalLines(t, path) {
+		if strings.HasPrefix(s, "scion ") {
 			lines = append(lines, s)
 		}
 	}
