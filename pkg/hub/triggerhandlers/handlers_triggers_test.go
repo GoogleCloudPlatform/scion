@@ -2267,7 +2267,7 @@ func TestTriggersRevision_WriteConflict_ProjectScopeAndReadAccess(t *testing.T) 
 				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
 				InitiatorPrincipalID:    f.owner.ID,
 				InitiatorCredentialKind: store.InitiatorCredentialKindSession,
-				AuthorizationRevision:   cur.InitiatorAttribution.AuthorizationRevision + 1,
+				AuthorizationRevision:   cur.AuthorizationRevision + 1,
 			}
 			require.NoError(t, f.store.UpdateTrigger(hookCtx, cur, store.TriggerFieldMask{}, cur.Revision, &ownerAttr))
 		},
@@ -2605,7 +2605,7 @@ func TestTriggersRevision_AC3_ConflictDetailGatingPauseResumeDelete(t *testing.T
 			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
 			InitiatorPrincipalID:    f.owner.ID,
 			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
-			AuthorizationRevision:   cur.InitiatorAttribution.AuthorizationRevision + 1,
+			AuthorizationRevision:   cur.AuthorizationRevision + 1,
 		}
 		require.NoError(t, f.store.UpdateTrigger(hookCtx, cur, store.TriggerFieldMask{}, cur.Revision, &ownerAttr))
 	}
