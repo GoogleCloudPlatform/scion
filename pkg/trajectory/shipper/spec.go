@@ -23,6 +23,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -108,6 +109,13 @@ type ArtifactRule struct {
 	// (default-deny). Table-filtered rules emit SnapshotMethodAllowlistCopy and
 	// are never raw-copied by host broker harvest.
 	AllowedTables []string
+	// FilenamePattern, when non-nil, restricts discovered paths relative to Root
+	// to names matching this regular expression.
+	FilenamePattern *regexp.Regexp
+	// SchemaProfile, when non-empty on an ArtifactKindSnapshot rule, validates
+	// the SQLite database's tables and columns against the named expected schema
+	// before snapshotting.
+	SchemaProfile string
 }
 
 // HarnessSpec defines the allow-listed artifact discovery rules for a harness.
@@ -142,6 +150,13 @@ func HarnessSpecFor(name string) (HarnessSpec, bool) {
 			allowedTables = make([]string, len(r.AllowedTables))
 			copy(allowedTables, r.AllowedTables)
 		}
+		var filenamePattern *regexp.Regexp
+		var schemaProfile string
+		if reg.Harness == "antigravity" && r.Kind == telemetrycontract.TrajectoryArtifactKindSnapshot &&
+			strings.Trim(r.Root, "/") == ".gemini/antigravity-cli/conversations" {
+			filenamePattern = antigravityConversationDBNamePattern
+			schemaProfile = SchemaProfileAntigravity
+		}
 		rules[i] = ArtifactRule{
 			Root:                r.Root,
 			Suffix:              r.Suffix,
@@ -150,6 +165,8 @@ func HarnessSpecFor(name string) (HarnessSpec, bool) {
 			SnapshotMinInterval: r.SnapshotMinInterval,
 			ExportCommand:       exportCmd,
 			AllowedTables:       allowedTables,
+			FilenamePattern:     filenamePattern,
+			SchemaProfile:       schemaProfile,
 		}
 	}
 	return HarnessSpec{
@@ -172,6 +189,7 @@ type DiscoveredArtifact struct {
 	SnapshotMinInterval time.Duration
 	ExportCommand       []string
 	AllowedTables       []string
+	SchemaProfile       string
 }
 
 // RefusedPath records a path skipped during discovery due to a safety check
@@ -252,6 +270,9 @@ func matchArtifactRule(rel string, spec HarnessSpec) (ArtifactRule, error) {
 			if err != nil || !matched {
 				continue
 			}
+		}
+		if rule.FilenamePattern != nil && !rule.FilenamePattern.MatchString(rest) {
+			continue
 		}
 		return rule, nil
 	}
@@ -492,6 +513,9 @@ func walkRuleDir(
 					continue
 				}
 			}
+			if rule.FilenamePattern != nil && !rule.FilenamePattern.MatchString(childRelWithinRoot) {
+				continue
+			}
 			matchedRule, err := matchArtifactRule(childRel, spec)
 			if err != nil {
 				res.Refused = append(res.Refused, RefusedPath{
@@ -531,6 +555,7 @@ func walkRuleDir(
 				SnapshotMinInterval: matchedRule.SnapshotMinInterval,
 				ExportCommand:       exportCmd,
 				AllowedTables:       allowedTables,
+				SchemaProfile:       matchedRule.SchemaProfile,
 			})
 		}
 		if errors.Is(rerr, io.EOF) {

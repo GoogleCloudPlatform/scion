@@ -645,6 +645,9 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 			if len(art.AllowedTables) > 0 {
 				prodCtx = WithSnapshotAllowedTables(prodCtx, art.AllowedTables)
 			}
+			if art.SchemaProfile != "" {
+				prodCtx = WithSnapshotSchemaProfile(prodCtx, art.SchemaProfile)
+			}
 			prodErr = s.produceSnapshot(prodCtx, srcAbs, dstPath)
 		}
 		if prodErr != nil {
@@ -656,6 +659,26 @@ func (s *Shipper) shipSnapshotArtifactLocked(
 				fp.applyToEntry(entry)
 				entry.ConsecutiveFailures = 0
 				entry.LastError = ""
+				entry.UpdatedAt = &now
+				if err := SaveState(s.cfg.HomeDir, st); err != nil {
+					return true, err
+				}
+				return false, nil
+			}
+			if errors.Is(prodErr, ErrSnapshotSchemaMismatch) {
+				res.SchemaMismatchSkipped++
+				s.schemaMismatchSkipped.Add(1)
+				slog.Warn("trajectory shipper: skipping sqlite snapshot due to schema mismatch",
+					"artifact", art.NativeRelativePath,
+					"harness", s.spec.Name,
+					"reason", prodErr.Error(),
+				)
+				fp.applyToEntry(entry)
+				entry.Rejected = true
+				entry.RejectedReason = prodErr.Error()
+				entry.RejectedRunID = s.cfg.RunID
+				entry.ConsecutiveFailures = 0
+				entry.LastError = prodErr.Error()
 				entry.UpdatedAt = &now
 				if err := SaveState(s.cfg.HomeDir, st); err != nil {
 					return true, err

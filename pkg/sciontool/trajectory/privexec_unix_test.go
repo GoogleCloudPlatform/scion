@@ -374,12 +374,33 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 	//    - child runs as UID 65534 without SUPER_SECRET_TOKEN (checked in TestMain)
 	//    - root opens produced temp file via pinned openTmpFileNoFollow (owner + nlink==1)
 	//    - concatenated decompressed segments match artifact_size and artifact_sha256
-	convRel := ".gemini/antigravity-cli/conversations/conv-root.db"
+	convRel := ".gemini/antigravity-cli/conversations/11111111-2222-4333-8444-555555555555.db"
 	dbPath := filepath.Join(home, filepath.FromSlash(convRel))
 	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
 	db, err := sql.Open("sqlite", dbPath)
 	require.NoError(t, err)
-	_, err = db.Exec(`CREATE TABLE events (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO events(body) VALUES ('root-drop-verified');`)
+	_, err = db.Exec(`
+		CREATE TABLE battle_mode_infos (idx INTEGER PRIMARY KEY, data BLOB);
+		CREATE TABLE executor_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+		CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+		CREATE TABLE steps (
+			idx INTEGER PRIMARY KEY,
+			step_type INTEGER NOT NULL DEFAULT 0,
+			status INTEGER NOT NULL DEFAULT 0,
+			has_subtrajectory NUMERIC NOT NULL DEFAULT false,
+			metadata BLOB,
+			error_details BLOB,
+			permissions BLOB,
+			task_details BLOB,
+			render_info BLOB,
+			step_payload BLOB,
+			step_format INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE trajectory_meta (trajectory_id TEXT PRIMARY KEY, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+		CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY DEFAULT "main", data BLOB);
+		INSERT INTO trajectory_meta(trajectory_id, cascade_id, trajectory_type, source) VALUES ('root-drop-verified', 'c1', 1, 1);
+	`)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 

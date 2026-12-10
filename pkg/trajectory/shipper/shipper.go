@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -208,11 +209,19 @@ type Config struct {
 // uploads them through an Uploader, and maintains durable watermarks under an
 // exclusive inter-process lock.
 type Shipper struct {
-	mu                sync.RWMutex
-	cfg               Config
-	spec              HarnessSpec
-	now               func() time.Time
-	snapshotHashCache map[string]cachedSnapshotHash
+	mu                    sync.RWMutex
+	cfg                   Config
+	spec                  HarnessSpec
+	now                   func() time.Time
+	snapshotHashCache     map[string]cachedSnapshotHash
+	schemaMismatchSkipped atomic.Int64
+}
+
+// SchemaMismatchSkipped returns the cumulative count of SQLite snapshots
+// skipped by this Shipper instance because their schema did not match the
+// expected profile.
+func (s *Shipper) SchemaMismatchSkipped() int64 {
+	return s.schemaMismatchSkipped.Load()
 }
 
 func (s *Shipper) noCreate() bool {
@@ -1049,19 +1058,20 @@ type RoundOptions struct {
 
 // RoundResult summarizes a single RunRound or ResumeCatchup execution.
 type RoundResult struct {
-	Reason              string
-	ArtifactsScanned    int
-	SegmentsShipped     int
-	BytesShipped        int64
-	GenerationBumps     int
-	GapArtifacts        int
-	CaptureUnavailable  bool
-	PolicyRefused       bool
-	PolicyRefusedReason string
-	Truncated           bool
-	BudgetExhausted     bool
-	RefusedPaths        []RefusedPath
-	ArtifactErrors      map[string]error
+	Reason                string
+	ArtifactsScanned      int
+	SegmentsShipped       int
+	BytesShipped          int64
+	GenerationBumps       int
+	GapArtifacts          int
+	SchemaMismatchSkipped int
+	CaptureUnavailable    bool
+	PolicyRefused         bool
+	PolicyRefusedReason   string
+	Truncated             bool
+	BudgetExhausted       bool
+	RefusedPaths          []RefusedPath
+	ArtifactErrors        map[string]error
 }
 
 // ResumeCatchup ships any unshipped complete bytes left by a prior container or
