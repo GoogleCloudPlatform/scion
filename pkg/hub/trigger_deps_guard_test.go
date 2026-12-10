@@ -513,7 +513,7 @@ func trigGuardIsServiceType(expr ast.Expr, pkgDir string, trigAliases map[string
 	case *ast.StarExpr:
 		return trigGuardIsServiceType(t.X, pkgDir, trigAliases, dotImported)
 	case *ast.Ident:
-		if t.Name == "triggerService" {
+		if pkgDir == "pkg/hub" && t.Name == "triggerService" {
 			return true
 		}
 		return (pkgDir == "pkg/hub/triggerhandlers" || dotImported) && t.Name == "Service"
