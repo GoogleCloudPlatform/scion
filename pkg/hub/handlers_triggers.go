@@ -565,7 +565,8 @@ func (svc triggerService) handleTriggers(w http.ResponseWriter, r *http.Request,
 	pathParts := strings.SplitN(triggerPath, "/", 2)
 	var authzAction Action
 	authoring := false
-	if triggerPath == "" {
+	switch triggerPath {
+	case "":
 		switch r.Method {
 		case http.MethodGet:
 			authzAction = ActionList
@@ -576,19 +577,19 @@ func (svc triggerService) handleTriggers(w http.ResponseWriter, r *http.Request,
 			MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 			return
 		}
-	} else if triggerPath == "dialects" {
+	case "dialects":
 		if r.Method != http.MethodGet {
 			MethodNotAllowed(w, http.MethodGet)
 			return
 		}
 		authzAction = ActionRead
-	} else if triggerPath == "simulate" {
+	case "simulate":
 		if r.Method != http.MethodPost {
 			MethodNotAllowed(w, http.MethodPost)
 			return
 		}
 		authzAction = ActionRead
-	} else {
+	default:
 		subAction := ""
 		if len(pathParts) > 1 {
 			subAction = pathParts[1]
