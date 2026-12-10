@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1185,4 +1186,180 @@ func TestNeverSuspend_ForcePrincipalAllowlist(t *testing.T) {
 			assert.False(t, forced)
 		})
 	}
+}
+
+type defaultComposeDispatcher struct {
+	wakeTrackingDispatcher
+	stops atomic.Int32
+}
+
+func (d *defaultComposeDispatcher) DispatchAgentStop(_ context.Context, _ *store.Agent) error {
+	d.stops.Add(1)
+	return nil
+}
+
+func TestLifecycleDefaults_IdleAndNeverSuspendCompose(t *testing.T) {
+	// 1. Construct a default server with zero experiment overrides and verify
+	// both lifecycle experiments are enabled by default.
+	srv, s := testServer(t)
+	ctx := context.Background()
+	require.True(t, srv.experimentEnabled(experiments.IdleSuspend), "lifecycle.idle_suspend must be enabled by default")
+	require.True(t, srv.experimentEnabled(experiments.NeverSuspend), "lifecycle.never_suspend must be enabled by default")
+	assert.False(t, srv.config.AutoSuspendIdle, "server.hub.auto_suspend_idle must remain false by default")
+
+	disp := &defaultComposeDispatcher{}
+	srv.SetDispatcher(disp)
+	t.Cleanup(func() { srv.autoWakeWork.wg.Wait() })
+
+	// 2. Enable idle auto-suspend sweep with a 15-minute idle window.
+	srv.mu.Lock()
+	srv.config.AutoSuspendIdle = true
+	srv.config.IdleSuspendAfter = 15 * time.Minute
+	srv.mu.Unlock()
+
+	// Seed a human project member, project, and online runtime broker.
+	userID := tid("def-compose-user")
+	createTestUserWithRole(t, s, userID, "def-compose-user@test.com", store.UserRoleMember, store.SystemRoleHubMember)
+	user, err := s.GetUser(ctx, userID)
+	require.NoError(t, err)
+
+	projectID := tid("def-compose-proj")
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID: projectID, Name: "Default Compose Project", Slug: "def-compose-proj",
+		GitRemote: "https://github.com/example/def-compose.git",
+		OwnerID:   userID, CreatedBy: userID,
+	}))
+	createTestUserWithProjectRole(t, s, userID, user.Email, projectID, store.ProjectRoleMember)
+
+	brokerID := tid("def-compose-broker")
+	require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "Default Compose Broker", Slug: "def-compose-broker",
+		Status: store.BrokerStatusOnline, CreatedBy: userID,
+	}))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: projectID, BrokerID: brokerID, BrokerName: "Default Compose Broker",
+		Status: store.BrokerStatusOnline,
+	}))
+
+	// 3. Create two agents via the HTTP API: neverAgent with suspendPolicy="never"
+	// (proving create-time suspendPolicy is accepted by default) and autoAgent
+	// with default suspendPolicy="auto".
+	createAgent := func(name string, extra map[string]any) *store.Agent {
+		t.Helper()
+		body := map[string]any{
+			"name":          name,
+			"projectId":     projectID,
+			"provisionOnly": true,
+		}
+		for k, v := range extra {
+			body[k] = v
+		}
+		rec := doRequestAsUser(t, srv, user, http.MethodPost, "/api/v1/agents", body)
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var created CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+		require.NotNil(t, created.Agent)
+		return created.Agent
+	}
+
+	neverAgent := createAgent("compose-never", map[string]any{"suspendPolicy": store.SuspendPolicyNever})
+	assert.Equal(t, store.SuspendPolicyNever, neverAgent.SuspendPolicy)
+
+	autoAgent := createAgent("compose-auto", nil)
+	assert.Equal(t, store.SuspendPolicyAuto, autoAgent.SuspendPolicy)
+
+	// Mark both agents running and idle-eligible past the 15-minute window.
+	now := time.Now().UTC()
+	idleSince := now.Add(-30 * time.Minute)
+	lastSeen := now.Add(-15 * time.Second)
+	db := s.(*entadapter.CompositeStore).DB()
+	for _, ag := range []*store.Agent{neverAgent, autoAgent} {
+		_, err := s.SetRunIntent(ctx, ag.ID, store.RunIntentRunning)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx,
+			"UPDATE agents SET phase = ?, runtime_broker_id = ?, run_id = ?, activity = ?, activity_since = ?, last_seen = ? WHERE id = ?",
+			string(state.PhaseRunning), brokerID, "run-"+ag.Name, string(state.ActivityIdle), idleSince, lastSeen, ag.ID,
+		)
+		require.NoError(t, err)
+	}
+
+	// 4. Verify GET /api/v1/agents/{id} includes idleSuspendAt for autoAgent
+	// and omits idleSuspendAt for neverAgent.
+	getAgentJSON := func(agentID string) map[string]any {
+		t.Helper()
+		rec := doRequestAsUser(t, srv, user, http.MethodGet, "/api/v1/agents/"+agentID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		return out
+	}
+
+	autoJSON := getAgentJSON(autoAgent.ID)
+	assert.NotEmpty(t, autoJSON["idleSuspendAt"], "autoAgent GET response must include idleSuspendAt")
+
+	neverJSON := getAgentJSON(neverAgent.ID)
+	_, hasNeverIdleAt := neverJSON["idleSuspendAt"]
+	assert.False(t, hasNeverIdleAt, "neverAgent GET response must omit idleSuspendAt")
+
+	// 5. Run the idle-suspend sweep: autoAgent suspends with reason=idle,
+	// while neverAgent stays running (only 1 broker stop dispatched).
+	srv.agentIdleSuspendHandler()(ctx)
+	require.Eventually(t, func() bool {
+		a, err := s.GetAgent(ctx, autoAgent.ID)
+		return err == nil && a.Phase == string(state.PhaseSuspended)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	gotAuto, err := s.GetAgent(ctx, autoAgent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseSuspended), gotAuto.Phase)
+	assert.Equal(t, string(state.SuspendReasonIdle), gotAuto.SuspendReason)
+
+	gotNever, err := s.GetAgent(ctx, neverAgent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), gotNever.Phase)
+	assert.Equal(t, store.SuspendPolicyNever, gotNever.SuspendPolicy)
+	assert.Equal(t, int32(1), disp.stops.Load(), "only autoAgent must be stopped by idle sweep")
+
+	// 6. Send a DM without --wake to idle-suspended autoAgent and verify
+	// auto-wake resumes it and delivers the message automatically.
+	readyDone := make(chan struct{})
+	var readyWG sync.WaitGroup
+	readyWG.Add(1)
+	t.Cleanup(func() {
+		close(readyDone)
+		readyWG.Wait()
+	})
+	go func() {
+		defer readyWG.Done()
+		for {
+			select {
+			case <-readyDone:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			a, err := s.GetAgent(context.Background(), autoAgent.ID)
+			if err == nil && a.Phase == string(state.PhaseStarting) {
+				_ = s.UpdateAgentStatus(context.Background(), autoAgent.ID, store.AgentStatusUpdate{
+					Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle),
+				})
+			}
+		}
+	}()
+
+	dmRec := doRequestAsUser(t, srv, user, http.MethodPost, "/api/v1/agents/"+autoAgent.ID+"/message", map[string]any{
+		"message": "wake up default compose",
+	})
+	require.Equal(t, http.StatusOK, dmRec.Code, "body: %s", dmRec.Body.String())
+	require.Len(t, disp.getStartCalls(), 1, "autoAgent must be auto-woken without --wake")
+	assert.Equal(t, autoAgent.ID, disp.getStartCalls()[0].AgentID)
+	require.Len(t, disp.getMessageCalls(), 1, "DM must be delivered after auto-wake")
+	assert.Equal(t, "wake up default compose", disp.getMessageCalls()[0].Message)
+
+	// 7. Send POST /api/v1/agents/{neverAgent.ID}/suspend without force: true
+	// and verify 409 agent_never_suspend.
+	suspRec := doRequestAsUser(t, srv, user, http.MethodPost, "/api/v1/agents/"+neverAgent.ID+"/suspend", nil)
+	require.Equal(t, http.StatusConflict, suspRec.Code, "body: %s", suspRec.Body.String())
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(suspRec.Body.Bytes(), &errResp))
+	assert.Equal(t, ErrCodeAgentNeverSuspend, errResp.Error.Code)
 }

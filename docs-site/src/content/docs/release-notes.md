@@ -17,6 +17,14 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Experiments promoted to default-ON: `lifecycle.idle_suspend` and `lifecycle.never_suspend`
+
+`lifecycle.idle_suspend` and `lifecycle.never_suspend` (server and web layers) are now enabled by default. Administrators can still turn either off in **Admin → Operations Settings → Experiments** (or via `PUT /api/v1/admin/experiments`). No database schema migration or `DowngradeFloor` bump is required.
+
+- **Idle auto-suspend sweep remains opt-in (`server.hub.auto_suspend_idle: false`):** Flipping `lifecycle.idle_suspend` to default-ON does **not** start idle-suspending running agents on existing hubs unless `server.hub.auto_suspend_idle` is also set to `true`.
+- **Auto-wake and delivery stamping now active by default:** Agents suspended by the Hub (`suspendReason: "idle"` or `"stalled"`) now auto-wake on incoming direct messages, web chat messages, `@`-mentions, notifications, or scheduled messages without `--wake` or `agent.lifecycle` permission (and `scion suspend` / **Keep suspended** converts them to `user` suspension in place). Message delivery also stamps `last_delivery_at` even while `server.hub.auto_suspend_idle` is `false` so enabling the sweep later cannot open an unmarked window.
+- **Never-suspend policy now active by default:** Creating or updating agents with `suspendPolicy: "never"` (`--never-suspend` / Web UI controls), exempting them from idle and stalled auto-suspend and bulk suspend, requiring human `force: true` for manual suspend, and reporting the `scion.hub.never_suspend_agents` gauge are now active by default (including for any pre-existing `suspend_policy = 'never'` rows unless `lifecycle.never_suspend` has an explicit `false` override).
+
 ## Experiments promoted to default-ON (batch 1/5)
 
 Twenty low-risk experiments are now enabled by default. Administrators can still turn any of them off in **Admin → Experiments** (or via `PUT /api/v1/admin/experiments`). No database schema migration or `DowngradeFloor` bump is required.

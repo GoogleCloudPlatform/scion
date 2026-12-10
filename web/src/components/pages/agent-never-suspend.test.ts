@@ -177,6 +177,7 @@ describe('Never-suspend create form (scion-page-agent-create)', () => {
   }
 
   it('hides the Never suspend checkbox when experiment is off', async () => {
+    setFeatureFlag(NEVER_SUSPEND_FLAG, false);
     const el = await mountCreate();
     expect(el.shadowRoot?.querySelector('[data-testid="never-suspend-checkbox"]')).toBeNull();
   });
@@ -273,6 +274,7 @@ describe('Never-suspend edit form (scion-page-agent-edit)', () => {
   }
 
   it('hides the suspendPolicy field when experiment is off', async () => {
+    setFeatureFlag(NEVER_SUSPEND_FLAG, false);
     const { form } = await mountEdit();
     expect(form.shadowRoot?.querySelector('[data-testid="suspend-policy-toggle"]')).toBeNull();
   });
@@ -402,6 +404,7 @@ describe('Never-suspend agent detail (scion-page-agent-detail)', () => {
   }
 
   it('hides badge and policy row when experiment is off', async () => {
+    setFeatureFlag(NEVER_SUSPEND_FLAG, false);
     const el = await mountDetail();
     expect(el.shadowRoot?.querySelector('[data-testid="never-suspend-badge"]')).toBeNull();
     expect(el.shadowRoot?.querySelector('[data-testid="agent-suspend-policy"]')).toBeNull();
@@ -523,6 +526,7 @@ describe('Never-suspend hub-wide agents view (scion-page-agents)', () => {
   }
 
   it('hides Never suspend pill in Traits when experiment is off, while keeping Traits column', async () => {
+    setFeatureFlag(NEVER_SUSPEND_FLAG, false);
     const el = await mountAgents();
     expect(el.shadowRoot?.querySelector('[data-testid="suspend-policy-filter"]')).toBeNull();
     expect(el.shadowRoot?.querySelector('[data-testid="traits-col-header"]')).not.toBeNull();

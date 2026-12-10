@@ -63,7 +63,7 @@ Suspending an agent that is already `suspended` succeeds without contacting the 
 
 Suspending an agent also preserves a terminal or error-bearing activity (`completed`, `idle`, or `harness_error`) across the suspend instead of clearing it, so you can still tell whether a suspended agent finished its task, went idle, or hit a model error before it was suspended. `scion list` displays both next to `suspended` in the **PHASE** column, for example `suspended (idle)` or `suspended · completed (stalled)`, and the web shows the same label on the agent's status badge, with the reason explained in its tooltip and in a **Suspend reason** row on the agent page (`--activity` without `--phase` still matches active or terminal agents rather than suspended rows carrying a retained activity). The creator's default auto-subscription (and the web UI's default subscription triggers) includes `SUSPENDED`, so supervisors are notified when an agent enters `suspended` (whether suspended manually or by auto-suspend). For membership-loss holds (`suspension.held`), see [Agent Suspension When a Member Leaves a Project](/scion/reference/agent-suspension/).
 
-**Auto-wake on new work (`lifecycle.idle_suspend`).** When the [`lifecycle.idle_suspend`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled (alpha, off by default), an agent the Hub suspended on its own (`suspendReason` `idle` or `stalled`) is resumed automatically whenever a direct message, web chat message, `@`-mention, notification, or scheduled message arrives for it — no `--wake` flag or `agent.lifecycle` permission is required on the sender (messaging permission is enough). Direct messages, primary web chat targets, and scheduled messages wait for the resume and then deliver; `@`-mentions, secondary web chat targets, and notifications are accepted immediately and delivered after a background resume. Agents suspended explicitly (`suspendReason` `user`), agents suspended before `suspendReason` was recorded, and held agents are never woken automatically.
+**Auto-wake on new work (`lifecycle.idle_suspend`).** When the [`lifecycle.idle_suspend`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled (alpha, on by default), an agent the Hub suspended on its own (`suspendReason` `idle` or `stalled`) is resumed automatically whenever a direct message, web chat message, `@`-mention, notification, or scheduled message arrives for it — no `--wake` flag or `agent.lifecycle` permission is required on the sender (messaging permission is enough). Direct messages, primary web chat targets, and scheduled messages wait for the resume and then deliver; `@`-mentions, secondary web chat targets, and notifications are accepted immediately and delivered after a background resume. Agents suspended explicitly (`suspendReason` `user`), agents suspended before `suspendReason` was recorded, and held agents are never woken automatically.
 
 **Last terminal screen (`hub.suspend_screen`).** While the [`hub.suspend_screen`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled (alpha, on by default), the Hub makes a best-effort, timeout-bounded capture of the agent's visible `scion` tmux pane immediately before stopping the container on manual suspend and on stalled or idle auto-suspend (not on membership-loss holds). The saved screen (ANSI-preserving, capped at 64 KiB) is replaced on each subsequent suspend and deleted automatically with the agent. Callers with `agent.attach` permission can view it via `scion look <agent>` (which prints a "saved at" banner on stderr) or in the **Last screen** card on the agent's **Status** tab in the Web UI. Runtimes without an exec path simply record no saved screen.
 
@@ -514,7 +514,7 @@ grace period and wake them again when new work arrives for them.
 Idle auto-suspend needs **both**:
 
 - the [`lifecycle.idle_suspend`](/scion/reference/experiments/#server-experiments-with-notes)
-  experiment (alpha, off by default), and
+  experiment (alpha, on by default), and
 - `server.hub.auto_suspend_idle: true` (off by default; **Auto-suspend idle
   agents** in **Admin > Operations Settings > Lifecycle & Retention**).
 
@@ -622,7 +622,7 @@ For the settings, see [`server.hub`](/scion/reference/server-config/#hub-setting
 Standing leads, listeners, and service agents may need to stay running through
 idle and stalled auto-suspend sweeps and routine bulk suspends. When the
 [`lifecycle.never_suspend`](/scion/reference/experiments/#server-experiments-with-notes)
-experiment is enabled (alpha, off by default; independent of
+experiment is enabled (alpha, on by default; independent of
 `lifecycle.idle_suspend`), you can mark an agent with `suspendPolicy: "never"`.
 
 ### What Never-Suspend Does and Does Not Do

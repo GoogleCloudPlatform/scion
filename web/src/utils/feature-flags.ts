@@ -58,6 +58,8 @@ const DEFAULT_ON_FLAGS = new Set([
   'hub.flat_runtime_brokers',
   'hub.user_delete_force_cascade',
   'hub.view_as_member',
+  'lifecycle.idle_suspend',
+  'lifecycle.never_suspend',
   'web.agent_edit',
   'web.artifact_manage_access',
   'web.artifact_review_editor',
@@ -515,7 +517,7 @@ export function githubTriggersEnabled(): boolean {
  * Idle suspend and auto-wake (lifecycle.idle_suspend, ptone/scion#7826):
  * offers "Keep suspended" on an agent the hub suspended (reason idle or
  * stalled), which converts it to a user suspension. Presentation only: the
- * hub checks the experiment before converting. Default OFF.
+ * hub checks the experiment before converting. Default ON.
  */
 export const IDLE_SUSPEND_FLAG = 'lifecycle.idle_suspend';
 
@@ -600,7 +602,7 @@ export function messagePoliciesEnabled(): boolean {
  * gates the Never suspend create checkbox, badge, edit toggle, force-suspend
  * confirmation dialog, and hub-wide agent list Traits pill. Presentation
  * only: the hub enforces the experiment on create, PATCH, suspend, and
- * auto-suspend sweeps. Default OFF.
+ * auto-suspend sweeps. Default ON.
  */
 export const NEVER_SUSPEND_FLAG = 'lifecycle.never_suspend';
 
