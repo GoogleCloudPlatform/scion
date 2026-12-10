@@ -320,6 +320,17 @@ func TestRuleProposalClosurePaths_EmitSingleDecisionUpdatedEvent(t *testing.T) {
 		})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assertSingleClosedEvent(t, ch, sub.DecisionRef)
+
+		// Re-closing an already-withdrawn decision card (or retrying approve)
+		// must emit 0 additional chat.decision.updated events (kills mutant h).
+		prop, err := f.store.GetRuleProposal(ctx, sub.Proposal.ID)
+		require.NoError(t, err)
+		f.srv.closeRuleProposalDecisionCard(ctx, prop, "duplicate close")
+		secondRec := postDecisionAnswer(t, f, f.ownerAuth, sub.DecisionRef, DecisionAnswerRequest{
+			ChoiceID: ruleProposalChoiceApprove,
+		})
+		require.Equal(t, http.StatusConflict, secondRec.Code)
+		assert.Empty(t, drainDecisionUpdatedEvents(ch), "already-withdrawn card must not emit duplicate chat.decision.updated events")
 	})
 
 	t.Run("reject", func(t *testing.T) {
@@ -511,4 +522,207 @@ func TestRuleProposalDecisionAnswer_VerbPermissionEnforcedServerSide(t *testing.
 	trAfter, err := f.store.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "original", trAfter.Description)
+}
+
+// TestRuleProposalProjectDecisionsView_NonRuleProposalNeverGetsIntro verifies
+// that decision prompts on non-rule-proposal chat keys (e.g. DMs) never gain
+// an intro field from the rule-proposal intro path.
+func TestRuleProposalProjectDecisionsView_NonRuleProposalNeverGetsIntro(t *testing.T) {
+	f, _ := setupRuleProposalAnswerContractFixture(t)
+	ctx := context.Background()
+
+	dmKey, err := messages.DMConversationKey("agent", f.agentA.ID, "user", f.owner.ID)
+	require.NoError(t, err)
+	const secretDMIntro = "private-dm-intro-must-not-appear-on-project-decisions"
+	dmMsg := &store.Message{
+		ID:            api.NewUUID(),
+		ProjectID:     f.projectID,
+		Sender:        "agent:" + f.agentA.Slug,
+		SenderID:      f.agentA.ID,
+		Recipient:     "user:" + f.owner.ID,
+		Msg:           secretDMIntro,
+		Type:          messages.TypeDecisionPrompt,
+		DispatchState: store.MessageDispatchDispatched,
+		CreatedAt:     time.Now().UTC(),
+	}
+	dmDecs, err := messages.NormalizeDecisions("decisions", []messages.DecisionInput{{
+		ID:       "dm-choice",
+		Question: "Continue deploy?",
+		Choices: []messages.ChoiceInput{
+			{ID: "yes", Label: "Yes"},
+			{ID: "no", Label: "No"},
+		},
+	}})
+	require.NoError(t, err)
+	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message:        dmMsg,
+		ChatKey:        dmKey,
+		Intro:          secretDMIntro,
+		AskerAgentID:   f.agentA.ID,
+		AskerAgentName: f.agentA.Slug,
+		Decisions:      dmDecs,
+	})
+	require.NoError(t, err)
+
+	rec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodGet,
+		"/api/v1/projects/"+f.projectID+"/decisions?tab=pending", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), secretDMIntro, "non-rule-proposal prompt must never expose intro")
+
+	var resp ProjectPendingDecisionsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	var foundDM *ProjectDecisionPromptView
+	for i := range resp.Prompts {
+		if resp.Prompts[i].ChatKey == dmKey {
+			foundDM = &resp.Prompts[i]
+			break
+		}
+	}
+	require.NotNil(t, foundDM, "DM prompt must appear in owner's project decisions")
+	assert.Empty(t, foundDM.Intro, "non-rule-proposal prompt must have empty Intro")
+}
+
+// TestRuleProposalProjectDecisionsView_IntroReCheckGateEnforced verifies that
+// buildProjectDecisionPromptViews enforces the ruleProposalsEnabled +
+// trigger.create read check directly, not solely relying on scope.readable
+// admission (kills mutant g).
+func TestRuleProposalProjectDecisionsView_IntroReCheckGateEnforced(t *testing.T) {
+	f, epID := setupRuleProposalAnswerContractFixture(t)
+	ctx := context.Background()
+
+	sub := submitCreateRuleProposalForContract(t, f, epID, "intro-recheck-trigger")
+	rpChatKey := ruleProposalChatKey(f.projectID)
+
+	openPrompts, err := f.store.ListOpenPrompts(ctx, []string{f.projectID}, []string{rpChatKey})
+	require.NoError(t, err)
+	require.Len(t, openPrompts, 1)
+
+	proj, err := f.store.GetProject(ctx, f.projectID)
+	require.NoError(t, err)
+	forgedSet := &decisionScopeSet{
+		projectReadableScope: &projectReadableScope{
+			project:               proj,
+			chatKeys:              []string{rpChatKey},
+			conversationLabel:     map[string]string{rpChatKey: "Rule proposals"},
+			conversationAvailable: map[string]bool{rpChatKey: false},
+			userCanPost:           map[string]bool{rpChatKey: true},
+			agentNames:            map[string]string{f.agentA.ID: f.agentA.Slug},
+		},
+		projectIDs: []string{f.projectID},
+		projects:   map[string]*store.Project{f.projectID: proj},
+		readable:   map[string]bool{rpChatKey: true},
+		keyProject: map[string]string{rpChatKey: f.projectID},
+	}
+	page := []classifiedOpenPrompt{{raw: openPrompts[0], promptAvail: true}}
+
+	// Viewer lacks trigger.create: even with readable[rpChatKey]=true in the
+	// scope set, buildProjectDecisionPromptViews must NOT populate Intro.
+	viewerCtx := rpAuthoredRequest(t, f.viewerAuth, http.MethodGet, "/api/v1/projects/"+f.projectID+"/decisions", nil).Context()
+	viewerViews := f.srv.buildProjectDecisionPromptViews(viewerCtx, forgedSet, page)
+	require.Len(t, viewerViews, 1)
+	assert.Empty(t, viewerViews[0].Intro, "caller without trigger.create must not receive Intro even if scope.readable is true")
+
+	// Control: owner with trigger.create receives Intro.
+	ownerCtx := rpAuthoredRequest(t, f.ownerAuth, http.MethodGet, "/api/v1/projects/"+f.projectID+"/decisions", nil).Context()
+	ownerViews := f.srv.buildProjectDecisionPromptViews(ownerCtx, forgedSet, page)
+	require.Len(t, ownerViews, 1)
+	assert.Contains(t, ownerViews[0].Intro, sub.Proposal.ContentDigest)
+}
+
+// TestRuleProposalDecisionAnswer_InvalidRule400PassThrough verifies that a 400
+// invalid_rule error from approveRuleProposalCore passes through POST
+// /api/v1/decisions/{rowId}/answer unchanged (status and body) while leaving
+// both proposal and decision row pending.
+func TestRuleProposalDecisionAnswer_InvalidRule400PassThrough(t *testing.T) {
+	f, epID := setupRuleProposalAnswerContractFixture(t)
+	ctx := context.Background()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	mkInvalidProposal := func(name string) (*store.RuleProposal, string) {
+		propID := api.NewUUID()
+		payload := CreateTriggerRequest{
+			Name:   name,
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: epID},
+			Match: &TriggerMatchSpec{
+				Types:   []string{"webhook.received"},
+				Dialect: "system_one",
+				Expr:    `event.message.body == "hi"`,
+			},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentB.ID, Message: "hi"},
+		}
+		rawBytes, err := json.Marshal(payload)
+		require.NoError(t, err)
+		intro := "Invalid rule proposal " + name
+		msg := &store.Message{
+			ID:            api.NewUUID(),
+			ProjectID:     f.projectID,
+			Sender:        "agent:" + f.agentA.Slug,
+			SenderID:      f.agentA.ID,
+			Recipient:     "project:" + f.projectID,
+			Msg:           intro,
+			Type:          messages.TypeDecisionPrompt,
+			DispatchState: store.MessageDispatchDispatched,
+			CreatedAt:     now,
+		}
+		decs, err := messages.NormalizeDecisions("decisions", []messages.DecisionInput{{
+			ID:       ruleProposalDecisionKey(propID),
+			Question: "Approve create proposal for trigger?",
+			Choices: []messages.ChoiceInput{
+				{ID: ruleProposalChoiceApprove, Label: "Approve"},
+				{ID: ruleProposalChoiceReject, Label: "Reject"},
+			},
+		}})
+		require.NoError(t, err)
+		dpRes, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+			Message:        msg,
+			ChatKey:        ruleProposalChatKey(f.projectID),
+			Intro:          intro,
+			AskerAgentID:   f.agentA.ID,
+			AskerAgentName: f.agentA.Slug,
+			Decisions:      decs,
+		})
+		require.NoError(t, err)
+		rowID := dpRes.Decisions[0].RowID
+		prop := &store.RuleProposal{
+			ID:                    propID,
+			ProjectID:             f.projectID,
+			Consumer:              store.RuleProposalConsumerTrigger,
+			Verb:                  store.RuleProposalVerbCreate,
+			ProposerPrincipalKind: store.DelegationPrincipalAgent,
+			ProposerPrincipalID:   f.agentA.ID,
+			Content:               string(rawBytes),
+			ContentDigest:         store.ComputeRuleProposalDigest(rawBytes),
+			Status:                store.RuleProposalStatusPending,
+			DecisionRef:           &rowID,
+			CreatedAt:             now,
+			ExpiresAt:             now.Add(24 * time.Hour),
+		}
+		require.NoError(t, f.store.CreateRuleProposal(ctx, prop))
+		return prop, rowID
+	}
+
+	propDirect, _ := mkInvalidProposal("invalid-rule-direct")
+	directRec := oracleProposalRequest(t, f.srv, f.ownerAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/rule-proposals/"+propDirect.ID+"/approve",
+		ApproveRuleProposalRequest{ContentDigest: propDirect.ContentDigest})
+	require.Equal(t, http.StatusBadRequest, directRec.Code, directRec.Body.String())
+
+	propCard, cardRowID := mkInvalidProposal("invalid-rule-card")
+	cardRec := postDecisionAnswer(t, f, f.ownerAuth, cardRowID, DecisionAnswerRequest{
+		ChoiceID: ruleProposalChoiceApprove,
+		Surface:  store.DecisionSurfaceDecisionsPage,
+	})
+	require.Equal(t, http.StatusBadRequest, cardRec.Code, cardRec.Body.String())
+	assert.Equal(t, directRec.Body.String(), cardRec.Body.String(), "400 invalid_rule body must pass through unchanged")
+
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(cardRec.Body.Bytes(), &errResp))
+	assert.Equal(t, "invalid_rule", errResp.Error.Code)
+
+	propAfter, err := f.store.GetRuleProposal(ctx, propCard.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.RuleProposalStatusPending, propAfter.Status)
+	decAfter, err := f.store.GetDecision(ctx, cardRowID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DecisionStatusPending, decAfter.Status)
 }
