@@ -1391,7 +1391,7 @@ func (svc Service) GetTrigger(w http.ResponseWriter, r *http.Request, projectID,
 	if !ok {
 		return
 	}
-	if !svc.d.AuthorizeTriggerRow(w, r, projectID, authzkernel.ActionRead, tr) {
+	if !svc.d.AuthorizeTriggerTargetRead(w, r, projectID, tr) {
 		return
 	}
 	setTriggerETag(w, tr.Revision)
@@ -2680,7 +2680,7 @@ func (svc Service) GetTriggerHistory(w http.ResponseWriter, r *http.Request, pro
 	if !ok {
 		return
 	}
-	if !svc.d.AuthorizeTriggerRow(w, r, projectID, authzkernel.ActionRead, tr) {
+	if !svc.d.AuthorizeTriggerTargetRead(w, r, projectID, tr) {
 		return
 	}
 

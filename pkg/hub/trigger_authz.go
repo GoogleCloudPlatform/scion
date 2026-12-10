@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -458,6 +459,95 @@ func (s *Server) authorizeTriggerRow(w http.ResponseWriter, r *http.Request, pro
 		return true
 	}
 	logAuthzDenial(r, identity, triggerResource(projectID), action, d.reason)
+	if d.byPolicy {
+		writeForbidden(w, "You don't have permission to access triggers in this project")
+	} else if d.notHeldByAgent {
+		writeForbidden(w, "Trigger is not visible to this agent (agent callers can only access triggers they hold)")
+	} else {
+		writeForbidden(w, "")
+	}
+	return false
+}
+
+// agentIsMessageTarget reports whether identity is an agent in the same
+// project as tr and is the target of at least one stored "message" action on
+// tr (matched by stored AgentID only, never AgentName or request input).
+// Fails closed on nil inputs, empty IDs, cross-project rows, or decode errors.
+func agentIsMessageTarget(identity Identity, tr *store.Trigger) bool {
+	if identity == nil || tr == nil {
+		return false
+	}
+	agentIdent, ok := identity.(AgentIdentity)
+	if !ok {
+		return false
+	}
+	callerID := agentIdent.ID()
+	callerProjectID := agentIdent.ProjectID()
+	if callerID == "" || callerProjectID == "" {
+		return false
+	}
+	// Check same project FIRST before scanning stored actions.
+	if tr.ProjectID == "" || tr.ProjectID != callerProjectID {
+		return false
+	}
+	actions, err := triggerActions(*tr)
+	if err != nil {
+		return false
+	}
+	for _, act := range actions {
+		if act.Type != store.TriggerActionMessage {
+			continue
+		}
+		var payload MessageEventPayload
+		if err := json.Unmarshal([]byte(act.Payload), &payload); err != nil {
+			return false
+		}
+		if payload.AgentID != "" && payload.AgentID == callerID {
+			return true
+		}
+	}
+	return false
+}
+
+// triggerTargetReadDecision decides ActionRead on tr for GetTrigger and
+// GetTriggerHistory. It runs the standard hold check first; only when that
+// fails for an agent caller, and hub.triggers_target_agent_read is enabled, it
+// admits the message-target agent read-only.
+func (s *Server) triggerTargetReadDecision(ctx context.Context, projectID string, tr *store.Trigger) triggerAccess {
+	var row *triggerRow
+	if tr != nil {
+		row = triggerRowOf(tr)
+	}
+	d := s.triggerAccessDecision(ctx, projectID, ActionRead, row)
+	if d.allowed {
+		return d
+	}
+	identity := GetIdentityFromContext(ctx)
+	if identity != nil && identity.Type() == "agent" &&
+		s.experimentEnabled(experiments.TriggersTargetAgentRead) &&
+		tr != nil && tr.ProjectID == projectID &&
+		agentIsMessageTarget(identity, tr) {
+		return triggerAccess{allowed: true, reason: "message target read"}
+	}
+	return d
+}
+
+// authorizeTriggerTargetRead authorizes ActionRead on tr for GetTrigger and
+// GetTriggerHistory, writing the denial response at most once.
+func (s *Server) authorizeTriggerTargetRead(w http.ResponseWriter, r *http.Request, projectID string, tr *store.Trigger) bool {
+	identity := GetIdentityFromContext(r.Context())
+	if identity == nil {
+		Unauthorized(w)
+		return false
+	}
+	if tr != nil && identity.Type() != "agent" {
+		return true
+	}
+	d := s.triggerTargetReadDecision(r.Context(), projectID, tr)
+	if d.allowed {
+		return true
+	}
+	logAuthzDenial(r, identity, triggerResource(projectID), ActionRead, d.reason)
 	if d.byPolicy {
 		writeForbidden(w, "You don't have permission to access triggers in this project")
 	} else if d.notHeldByAgent {
