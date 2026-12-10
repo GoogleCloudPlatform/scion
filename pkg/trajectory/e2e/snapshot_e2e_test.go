@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func TestVerticalSlice_SnapshotShipReassembleAndDedupe(t *testing.T) {
 	env := setupE2EForHarness(t, true, "antigravity")
 	ctx := context.Background()
 
-	rel := ".gemini/antigravity-cli/conversations/conv-e2e.db"
+	rel := ".gemini/antigravity-cli/conversations/11111111-2222-4333-8444-555555555551.db"
 	dbPath := filepath.Join(env.homeDir, filepath.FromSlash(rel))
 	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
 
@@ -82,10 +83,9 @@ func TestVerticalSlice_SnapshotShipReassembleAndDedupe(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(`PRAGMA journal_mode=WAL;`)
 	require.NoError(t, err)
-	_, err = db.Exec(`CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL);`)
-	require.NoError(t, err)
+	initPinnedAntigravitySchema(t, db)
 	for i := 0; i < 40; i++ {
-		_, err = db.Exec(`INSERT INTO messages(text) VALUES (?);`, strings.Repeat("e2e-snap-row-", 20))
+		_, err = db.Exec(`INSERT INTO steps(idx, step_payload) VALUES (?, ?);`, i, strings.Repeat("e2e-snap-row-", 20))
 		require.NoError(t, err)
 	}
 	require.NoError(t, db.Close())
@@ -144,7 +144,7 @@ func TestVerticalSlice_SnapshotShipReassembleAndDedupe(t *testing.T) {
 	re0DB, err := sql.Open("sqlite", re0Path)
 	require.NoError(t, err)
 	var cnt0 int
-	require.NoError(t, re0DB.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&cnt0))
+	require.NoError(t, re0DB.QueryRow(`SELECT COUNT(*) FROM steps`).Scan(&cnt0))
 	require.NoError(t, re0DB.Close())
 	assert.Equal(t, 40, cnt0)
 
@@ -157,7 +157,7 @@ func TestVerticalSlice_SnapshotShipReassembleAndDedupe(t *testing.T) {
 	// 3. Modify DB and ship generation 1 on session_end.
 	db2, err := sql.Open("sqlite", dbPath)
 	require.NoError(t, err)
-	_, err = db2.Exec(`INSERT INTO messages(text) VALUES (?);`, "row-41-after-change")
+	_, err = db2.Exec(`INSERT INTO steps(idx, step_payload) VALUES (?, ?);`, 40, "row-41-after-change")
 	require.NoError(t, err)
 	require.NoError(t, db2.Close())
 
@@ -180,7 +180,7 @@ func TestVerticalSlice_SnapshotShipReassembleAndDedupe(t *testing.T) {
 	re1DB, err := sql.Open("sqlite", re1Path)
 	require.NoError(t, err)
 	var cnt1 int
-	require.NoError(t, re1DB.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&cnt1))
+	require.NoError(t, re1DB.QueryRow(`SELECT COUNT(*) FROM steps`).Scan(&cnt1))
 	require.NoError(t, re1DB.Close())
 	assert.Equal(t, 41, cnt1)
 }
@@ -287,7 +287,7 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 	// 2. In-container shipper baselines empty home, then antigravity creates its
 	//    unfiltered SQLite DB in WAL mode and ships gen 0 via vacuum_into.
 	homeDir := t.TempDir()
-	rel := ".gemini/antigravity-cli/conversations/conv-s4.db"
+	rel := ".gemini/antigravity-cli/conversations/11111111-2222-4333-8444-555555555552.db"
 	dbPath := filepath.Join(homeDir, filepath.FromSlash(rel))
 	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
 
@@ -307,9 +307,8 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(`PRAGMA journal_mode=WAL;`)
 	require.NoError(t, err)
-	_, err = db.Exec(`CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);`)
-	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO sessions(body) VALUES ('pre-crash-row');`)
+	initPinnedAntigravitySchema(t, db)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_payload) VALUES (0, 'pre-crash-row');`)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
@@ -329,14 +328,14 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pinTx.Rollback() })
 	var pinCnt int
-	require.NoError(t, pinTx.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&pinCnt))
+	require.NoError(t, pinTx.QueryRow(`SELECT COUNT(*) FROM steps`).Scan(&pinCnt))
 	require.Equal(t, 1, pinCnt)
 
 	writerDB, err := sql.Open("sqlite", dbPath)
 	require.NoError(t, err)
 	_, err = writerDB.Exec(`PRAGMA wal_autocheckpoint=0;`)
 	require.NoError(t, err)
-	_, err = writerDB.Exec(`INSERT INTO sessions(body) VALUES ('post-crash-wal-row');`)
+	_, err = writerDB.Exec(`INSERT INTO steps(idx, step_payload) VALUES (1, 'post-crash-wal-row');`)
 	require.NoError(t, err)
 	require.NoError(t, writerDB.Close())
 
@@ -444,7 +443,7 @@ func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
 	require.NoError(t, recDB.QueryRow(`PRAGMA integrity_check;`).Scan(&integrity))
 	assert.Equal(t, "ok", integrity)
 
-	qRows, err := recDB.Query(`SELECT body FROM sessions ORDER BY id;`)
+	qRows, err := recDB.Query(`SELECT step_payload FROM steps ORDER BY idx;`)
 	require.NoError(t, err)
 	var bodies []string
 	for qRows.Next() {
@@ -677,6 +676,26 @@ func TestBrokerHarvest_FilteredSnapshotSkipped_EndToEnd(t *testing.T) {
 		require.NotNil(t, r.SnapshotMethod)
 		assert.NotEqual(t, telemetrycontract.TrajectorySnapshotMethodRawCopyTar, *r.SnapshotMethod)
 		assert.Equal(t, telemetrycontract.TrajectorySnapshotMethodAllowlistCopy, *r.SnapshotMethod)
+	}
+}
+
+func initPinnedAntigravitySchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	schema := shipper.PinnedAntigravitySQLiteSchema()
+	tables := make([]string, 0, len(schema))
+	for tbl := range schema {
+		tables = append(tables, tbl)
+	}
+	sort.Strings(tables)
+	for _, tbl := range tables {
+		cols := schema[tbl]
+		colDefs := make([]string, 0, len(cols))
+		for _, col := range cols {
+			colDefs = append(colDefs, `"`+strings.ReplaceAll(col, `"`, `""`)+`"`)
+		}
+		stmt := `CREATE TABLE "` + strings.ReplaceAll(tbl, `"`, `""`) + `" (` + strings.Join(colDefs, ", ") + `);`
+		_, err := db.Exec(stmt)
+		require.NoError(t, err, "create pinned table %s", tbl)
 	}
 }
 
