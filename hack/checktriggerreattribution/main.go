@@ -146,11 +146,11 @@ func defaultTriggerReattributionAllowLists() triggerReattributionAllowLists {
 			"deps_scheduler.go":               {"(schedulerDeps).ReattributeInitiator": true},
 		},
 		triggerCeilingLiteralAllowed: map[string]map[string]bool{
-			"handlers_triggers.go":          {"(*Server).createTriggerCore": true},
+			"handlers_triggers.go":          {"(triggerService).createTriggerCore": true},
 			"handlers_webhook_endpoints.go": {"(*Server).createWebhookEndpoint": true},
 		},
 		triggerUpdateWithAttrAllowed: map[string]map[string]bool{
-			"handlers_triggers.go": {"(*Server).updateTriggerCore": true, "(*Server).resumeTriggerCore": true},
+			"handlers_triggers.go": {"(triggerService).updateTriggerCore": true, "(triggerService).resumeTriggerCore": true},
 		},
 	}
 }

@@ -3820,6 +3820,9 @@ func TestInstallationAgentDefaultRole_PairDispatchActionsNegativeControl(t *test
 			if id, ok := node.Fun.(*ast.Ident); ok && id.Name == "pairDispatchActions" {
 				authCalledPair = true
 			}
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "PairDispatchActions" {
+				authCalledPair = true
+			}
 		case *ast.IndexExpr:
 			if id, ok := node.X.(*ast.Ident); ok && id.Name == "prevActions" {
 				t.Errorf("authorizeTriggerActionSpecs directly indexes prevActions (raw array-index pairing forbidden by RQ4-3)")

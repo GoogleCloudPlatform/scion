@@ -160,8 +160,8 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 	)
 
 	// Active-trigger limit messages stay identical.
-	assert.Contains(t, triggerSourceLimitMessage(store.TriggerSourceKindGitHub), "GitHub trigger source has reached the maximum")
-	assert.Contains(t, triggerSourceLimitMessage(store.TriggerSourceKindWebhook), "webhook endpoint has reached the maximum")
+	assert.Contains(t, triggerSourceLimitMessage(triggerDeps{s: &Server{}}, store.TriggerSourceKindGitHub), "GitHub trigger source has reached the maximum")
+	assert.Contains(t, triggerSourceLimitMessage(triggerDeps{s: &Server{}}, store.TriggerSourceKindWebhook), "webhook endpoint has reached the maximum")
 
 	// Hub registration populates every expected hook.
 	reg, ok := LookupTriggerSourceHub(store.TriggerSourceKindGitHub)

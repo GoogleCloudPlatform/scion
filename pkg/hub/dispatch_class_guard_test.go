@@ -52,11 +52,11 @@ var dispatchClassGuardAllowed = map[seamCallerSite]string{
 	{file: "pkg/hub/trigger_creator_pause.go", fn: "(triggerService).pauseTriggersTargetingAgent"}: "SQL prefilter lists message triggers; triggerTargetsAgent skips dispatch-class message actions via trigger.ActionIsDispatchClass",
 
 	// Trigger authoring dispatch switches (payload decoding & per-type validation).
-	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).authorizeTriggerActionSpecs"}:  "routes dispatch_agent specs to dispatch_agent authoring validator; message case handles offline=start separately",
-	{file: "pkg/hub/handlers_triggers.go", fn: "validateTriggerActionCrossFields"}:       "per-action-type cross-field schema validation switch",
-	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).authorizeStoredTriggerAction"}: "routes stored dispatch_agent actions on resume; message case handles offline=start separately",
-	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).updateTriggerCore"}:            "validates action.type enum membership on trigger PATCH",
-	{file: "pkg/hub/rule_proposals.go", fn: "validateTriggerActionSpecsSubmissionOnly"}:  "validates action.type enum membership on rule proposal submission",
+	{file: "pkg/hub/handlers_triggers.go", fn: "(triggerService).authorizeTriggerActionSpecs"}:  "routes dispatch_agent specs to dispatch_agent authoring validator; message case handles offline=start separately",
+	{file: "pkg/hub/handlers_triggers.go", fn: "validateTriggerActionCrossFields"}:              "per-action-type cross-field schema validation switch",
+	{file: "pkg/hub/handlers_triggers.go", fn: "(triggerService).authorizeStoredTriggerAction"}: "routes stored dispatch_agent actions on resume; message case handles offline=start separately",
+	{file: "pkg/hub/handlers_triggers.go", fn: "(triggerService).updateTriggerCore"}:            "validates action.type enum membership on trigger PATCH",
+	{file: "pkg/hub/rule_proposals.go", fn: "validateTriggerActionSpecsSubmissionOnly"}:         "validates action.type enum membership on rule proposal submission",
 
 	// Presentation, simulation, render, metrics, and error sanitization.
 	{file: "pkg/hub/handlers_trigger_simulate.go", fn: "summarizeActionPreviewNote"}:   "presentation-only action preview summary switch",

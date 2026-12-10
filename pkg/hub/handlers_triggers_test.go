@@ -4427,7 +4427,7 @@ func TestTriggersRevision_WriteConflict_ProjectScopeAndReadAccess(t *testing.T) 
 	// 1. Project-scope mismatch on re-read -> 404 Not Found (never 409 / no currentRevision).
 	ownerCtx := contextWithIdentity(ctx, f.ownerAuth)
 	recMismatch := httptest.NewRecorder()
-	f.srv.writeTriggerRevisionConflict(recMismatch, ownerCtx, f.otherProjID, tr.ID, "conflict")
+	f.srv.triggerSvc().writeTriggerRevisionConflict(recMismatch, ownerCtx, f.otherProjID, tr.ID, "conflict")
 	require.Equal(t, http.StatusNotFound, recMismatch.Code, recMismatch.Body.String())
 	assert.NotContains(t, recMismatch.Body.String(), "currentRevision")
 
@@ -4482,7 +4482,7 @@ func TestTriggersRevision_WriteConflict_ProjectScopeAndReadAccess(t *testing.T) 
 
 	// 4. Caller with no identity / no read permission -> 409 revision_conflict WITHOUT currentRevision.
 	recNoAuth := httptest.NewRecorder()
-	f.srv.writeTriggerRevisionConflict(recNoAuth, ctx, f.projectID, tr.ID, "conflict")
+	f.srv.triggerSvc().writeTriggerRevisionConflict(recNoAuth, ctx, f.projectID, tr.ID, "conflict")
 	require.Equal(t, http.StatusConflict, recNoAuth.Code, recNoAuth.Body.String())
 	code, _, hasCur = decodeRevisionConflictDetails(t, recNoAuth.Body.Bytes())
 	assert.Equal(t, ErrCodeRevisionConflict, code)

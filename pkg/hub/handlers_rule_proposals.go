@@ -487,7 +487,7 @@ func (s *Server) approveRuleProposalCore(w http.ResponseWriter, r *http.Request,
 					return false
 				}
 			},
-			AuditCause: &triggerAuditCause{
+			AuditCause: &TriggerAuditCause{
 				ProposalID:  prop.ID,
 				DecisionRef: decisionRef,
 			},
