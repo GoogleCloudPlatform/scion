@@ -63,4 +63,54 @@ describe('scion-page-diagnostics', () => {
     }
     expect(paths).toEqual(['/admin/monitoring/health']);
   });
+
+  it('names Loki in the status banner when the hub reads logs from Loki', async () => {
+    apiFetch.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === '/healthz'
+          ? new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+          : new Response(JSON.stringify({ entries: [], hasMore: false, logBackend: 'loki' }), {
+              status: 200,
+            })
+      )
+    );
+    try {
+      const el = document.createElement('scion-page-diagnostics') as DiagnosticsEl;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        const banner = el.shadowRoot?.querySelector('.status-banner')?.textContent ?? '';
+        expect(banner).toContain('Loki:');
+        expect(banner).toContain('Active');
+      });
+      expect(el.shadowRoot?.querySelector('.status-banner')?.textContent).not.toContain(
+        'Cloud Logging:'
+      );
+      expect(el.shadowRoot?.querySelector('.degradation-panel')).toBeNull();
+    } finally {
+      apiFetch.mockReset();
+      apiFetch.mockImplementation((path: string) =>
+        Promise.resolve(
+          path === '/healthz'
+            ? new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+            : new Response('{}', { status: 501 })
+        )
+      );
+    }
+  });
+
+  it('lists both log backends when none is configured', async () => {
+    const el = document.createElement('scion-page-diagnostics') as DiagnosticsEl;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('.degradation-panel')).not.toBeNull();
+    });
+    const panel = el.shadowRoot?.querySelector('.degradation-panel')?.textContent ?? '';
+    expect(panel).toContain('No log backend is configured');
+    expect(panel).toContain('SCION_CLOUD_LOGGING=true');
+    expect(panel).toContain('SCION_LOG_QUERY_BACKEND=loki');
+    expect(panel).toContain('hub.loki_log_backend');
+    const banner = el.shadowRoot?.querySelector('.status-banner')?.textContent ?? '';
+    expect(banner).toContain('Cloud Logging:');
+    expect(banner).toContain('Unavailable');
+  });
 });
