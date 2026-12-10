@@ -16,7 +16,7 @@
 // over pkg/hub/... (mixed-rule-arrays-design.md §11.6, ptone/scion#9916,
 // hardened in ptone/scion#9990): every trigger re-attribution or
 // AuthorityCeiling / InitiatorAttribution write outside allow-listed create
-// and schedule paths must go through (*Server).reattributeTriggerRevision.
+// and schedule paths must go through (triggerService).reattributeTriggerRevision.
 //
 // It type-checks every non-test package under ./pkg/hub/... that is pkg/hub
 // or transitively imports pkg/store using go/packages + go/types. Because
@@ -26,11 +26,11 @@
 // test binary.
 //
 // Checked shapes:
-//  1. Any reference to a shape-1 re-attribution target (hub.reattributeInitiator
-//     or scheduler.Deps.ReattributeInitiator — direct call, local function
-//     or method value alias, method expression, or package-level var/func-literal
-//     alias) resolved via go/types outside reattribAllowed (explicit file +
-//     receiver+func table).
+//  1. Any reference to a shape-1 re-attribution target (hub.reattributeInitiator,
+//     scheduler.Deps.ReattributeInitiator, or hub.triggerServiceDeps.ReattributeInitiator —
+//     direct call, local function or method value alias, method expression, or
+//     package-level var/func-literal alias) resolved via go/types outside
+//     reattribAllowed (explicit file + receiver+func table).
 //  2. Any direct assignment, increment/decrement, copy destination, or
 //     address-of targeting store.Trigger's .AuthorityCeiling or
 //     .InitiatorAttribution — including promoted writes through the embedded
@@ -57,7 +57,7 @@
 //     signature matches the UpdateTrigger sink and whose last argument is not
 //     untyped nil, unless the enclosing declaration is in
 //     triggerUpdateWithAttrAllowed AND calls
-//     (*Server).reattributeTriggerRevision.
+//     (triggerService).reattributeTriggerRevision.
 //  5. Stale allow-list check (when scanning ./pkg/hub/...): every allow-listed
 //     (file, receiver+func) entry across all three tables must actually match
 //     a guarded shape in the tree.
@@ -133,14 +133,15 @@ type triggerReattributionAllowLists struct {
 	triggerCeilingLiteralAllowed map[string]map[string]bool
 	// triggerUpdateWithAttrAllowed lists (relPath -> declKey) permitted to
 	// call UpdateTrigger(..., nonNilAttr), provided the function also calls
-	// (*Server).reattributeTriggerRevision.
+	// (triggerService).reattributeTriggerRevision.
 	triggerUpdateWithAttrAllowed map[string]map[string]bool
 }
 
 func defaultTriggerReattributionAllowLists() triggerReattributionAllowLists {
 	return triggerReattributionAllowLists{
 		reattribAllowed: map[string]map[string]bool{
-			"trigger_rules.go":                {"(*Server).reattributeTriggerRevision": true},
+			"trigger_rules.go":                {"(triggerService).reattributeTriggerRevision": true},
+			"deps_triggers.go":                {"(triggerDeps).ReattributeInitiator": true},
 			"scheduler/handlers_schedules.go": {"(Service).UpdateSchedule": true, "(Service).ResumeSchedule": true},
 			"deps_scheduler.go":               {"(schedulerDeps).ReattributeInitiator": true},
 		},
@@ -189,7 +190,8 @@ func defaultTriggerReattributionTargetSpecs() []triggerReattributionTargetSpec {
 	return []triggerReattributionTargetSpec{
 		{pkgPath: hubPkgPath, typeName: "", name: "reattributeInitiator", kind: targetKindFunc, role: targetRoleShape1, required: true},
 		{pkgPath: schedulerPkgPath, typeName: "Deps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
-		{pkgPath: hubPkgPath, typeName: "Server", name: "reattributeTriggerRevision", kind: targetKindMethod, role: targetRoleGuardedHelper, required: true},
+		{pkgPath: hubPkgPath, typeName: "triggerServiceDeps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
+		{pkgPath: hubPkgPath, typeName: "triggerService", name: "reattributeTriggerRevision", kind: targetKindMethod, role: targetRoleGuardedHelper, required: true},
 	}
 }
 

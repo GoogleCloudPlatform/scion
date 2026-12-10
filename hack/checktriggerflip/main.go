@@ -112,11 +112,100 @@ func verifyExcludedTestSupportInAreaDAG(dagPath string) error {
 	return fmt.Errorf("%s is not declared as 'testsupport %s' in %s", hubStoreFakesPkgPath, hubStoreFakesDAGRel, dagPath)
 }
 
+type gateKind int
+
+const (
+	gateKindMethod gateKind = iota
+	gateKindIfaceMethod
+)
+
+type triggerFlipGateSpec struct {
+	pkgPath   string
+	typeName  string
+	method    string
+	kind      gateKind
+	constPkg  string
+	constName string
+	required  bool
+}
+
+type resolvedGatePair struct {
+	gateFunc     *types.Func
+	handledConst *types.Const
+}
+
+func defaultTriggerFlipGateSpecs() []triggerFlipGateSpec {
+	return []triggerFlipGateSpec{
+		{
+			pkgPath:   hubPkgPath,
+			typeName:  "Server",
+			method:    "agentAuthoringFlip",
+			kind:      gateKindMethod,
+			constPkg:  hubPkgPath,
+			constName: "agentAuthoringFlipHandled",
+			required:  true,
+		},
+		{
+			pkgPath:   hubPkgPath,
+			typeName:  "triggerServiceDeps",
+			method:    "AgentAuthoringFlip",
+			kind:      gateKindIfaceMethod,
+			constPkg:  hubPkgPath,
+			constName: "AgentAuthoringFlipHandled",
+			required:  true,
+		},
+	}
+}
+
 type triggerFlipTargets struct {
 	mutatorFuncs map[*types.Func]string
 	mutatorSigs  map[string]*types.Signature
-	gateFunc     *types.Func
-	handledConst *types.Const
+	gates        []resolvedGatePair
+}
+
+func resolveGateFunc(pkg *types.Package, spec triggerFlipGateSpec) *types.Func {
+	if pkg == nil {
+		return nil
+	}
+	typeObj := pkg.Scope().Lookup(spec.typeName)
+	if typeObj == nil {
+		return nil
+	}
+	switch spec.kind {
+	case gateKindMethod:
+		for _, recvType := range []types.Type{types.NewPointer(typeObj.Type()), typeObj.Type()} {
+			mset := types.NewMethodSet(recvType)
+			if sel := mset.Lookup(pkg, spec.method); sel != nil {
+				if fn, ok := sel.Obj().(*types.Func); ok {
+					return fn
+				}
+			}
+		}
+	case gateKindIfaceMethod:
+		iface, ok := typeObj.Type().Underlying().(*types.Interface)
+		if !ok {
+			return nil
+		}
+		for i := 0; i < iface.NumMethods(); i++ {
+			m := iface.Method(i)
+			if m.Name() == spec.method {
+				return m
+			}
+		}
+	}
+	return nil
+}
+
+func resolveGateConst(pkg *types.Package, constName string) *types.Const {
+	if pkg == nil {
+		return nil
+	}
+	if obj := pkg.Scope().Lookup(constName); obj != nil {
+		if c, ok := obj.(*types.Const); ok {
+			return c
+		}
+	}
+	return nil
 }
 
 func stripSignatureRecv(sig *types.Signature) *types.Signature {
@@ -126,7 +215,7 @@ func stripSignatureRecv(sig *types.Signature) *types.Signature {
 	return types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
 }
 
-func resolveTriggerFlipTargets(storePkg, hubPkg *types.Package) (triggerFlipTargets, error) {
+func resolveTriggerFlipTargets(storePkg *types.Package, pkgsByPath map[string]*types.Package, specs []triggerFlipGateSpec) (triggerFlipTargets, error) {
 	if storePkg == nil {
 		return triggerFlipTargets{}, fmt.Errorf("missing store package")
 	}
@@ -188,34 +277,34 @@ func resolveTriggerFlipTargets(storePkg, hubPkg *types.Package) (triggerFlipTarg
 		recordMatchingMethods(types.NewMethodSet(types.NewPointer(t)))
 	}
 
-	var gateFunc *types.Func
-	var handledConst *types.Const
-	if hubPkg != nil {
-		if srvObj := hubPkg.Scope().Lookup("Server"); srvObj != nil {
-			mset := types.NewMethodSet(types.NewPointer(srvObj.Type()))
-			if sel := mset.Lookup(hubPkg, "agentAuthoringFlip"); sel != nil {
-				if fn, ok := sel.Obj().(*types.Func); ok {
-					gateFunc = fn
-				}
+	var gates []resolvedGatePair
+	for _, spec := range specs {
+		gateFunc := resolveGateFunc(pkgsByPath[spec.pkgPath], spec)
+		if gateFunc == nil {
+			if spec.required {
+				return triggerFlipTargets{}, fmt.Errorf("required gate %s.%s not found in %s", spec.typeName, spec.method, spec.pkgPath)
 			}
+			continue
 		}
-		if hcObj := hubPkg.Scope().Lookup("agentAuthoringFlipHandled"); hcObj != nil {
-			if c, ok := hcObj.(*types.Const); ok {
-				handledConst = c
+		handledConst := resolveGateConst(pkgsByPath[spec.constPkg], spec.constName)
+		if handledConst == nil {
+			if spec.required {
+				return triggerFlipTargets{}, fmt.Errorf("required handled constant %s not found in %s", spec.constName, spec.constPkg)
 			}
+			continue
 		}
+		gates = append(gates, resolvedGatePair{
+			gateFunc:     gateFunc,
+			handledConst: handledConst,
+		})
 	}
-	if gateFunc == nil {
-		return triggerFlipTargets{}, fmt.Errorf("(*Server).agentAuthoringFlip not found in %s", hubPkgPath)
-	}
-	if handledConst == nil {
-		return triggerFlipTargets{}, fmt.Errorf("agentAuthoringFlipHandled not found in %s", hubPkgPath)
+	if len(gates) == 0 {
+		return triggerFlipTargets{}, fmt.Errorf("no trigger authoring-flip gates resolved")
 	}
 	return triggerFlipTargets{
 		mutatorFuncs: funcs,
 		mutatorSigs:  sigs,
-		gateFunc:     gateFunc,
-		handledConst: handledConst,
+		gates:        gates,
 	}, nil
 }
 
@@ -251,11 +340,11 @@ func isAllowedNonAuthoring(allow map[string]map[string]bool, relPath, declKey st
 }
 
 func exprCallsGate(e ast.Expr, info *types.Info, gateFunc *types.Func) bool {
-	call, ok := e.(*ast.CallExpr)
+	call, ok := unwrapParens(e).(*ast.CallExpr)
 	if !ok {
 		return false
 	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
+	sel, ok := unwrapParens(call.Fun).(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -263,11 +352,14 @@ func exprCallsGate(e ast.Expr, info *types.Info, gateFunc *types.Func) bool {
 }
 
 func exprIsHandledConst(e ast.Expr, info *types.Info, handledConst *types.Const) bool {
-	ident, ok := e.(*ast.Ident)
-	if !ok {
+	switch n := unwrapParens(e).(type) {
+	case *ast.Ident:
+		return info.Uses[n] == handledConst
+	case *ast.SelectorExpr:
+		return info.Uses[n.Sel] == handledConst
+	default:
 		return false
 	}
-	return info.Uses[ident] == handledConst
 }
 
 func condMatchesGate(cond ast.Expr, info *types.Info, targets triggerFlipTargets) bool {
@@ -275,8 +367,13 @@ func condMatchesGate(cond ast.Expr, info *types.Info, targets triggerFlipTargets
 	if !ok || bin.Op != token.EQL {
 		return false
 	}
-	return (exprCallsGate(bin.X, info, targets.gateFunc) && exprIsHandledConst(bin.Y, info, targets.handledConst)) ||
-		(exprCallsGate(bin.Y, info, targets.gateFunc) && exprIsHandledConst(bin.X, info, targets.handledConst))
+	for _, g := range targets.gates {
+		if (exprCallsGate(bin.X, info, g.gateFunc) && exprIsHandledConst(bin.Y, info, g.handledConst)) ||
+			(exprCallsGate(bin.Y, info, g.gateFunc) && exprIsHandledConst(bin.X, info, g.handledConst)) {
+			return true
+		}
+	}
+	return false
 }
 
 // callMayReturn returns false for calls known never to return (panic, os.Exit,
@@ -737,6 +834,10 @@ func analyzePackages(pkgs []*packages.Package, repoRoot string, targets triggerF
 }
 
 func loadAndCheck(dir string, pattern string, allow map[string]map[string]bool, checkStale bool) ([]string, error) {
+	return loadAndCheckWithSpecs(dir, pattern, defaultTriggerFlipGateSpecs(), allow, checkStale)
+}
+
+func loadAndCheckWithSpecs(dir string, pattern string, specs []triggerFlipGateSpec, allow map[string]map[string]bool, checkStale bool) ([]string, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
 			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps,
@@ -750,23 +851,26 @@ func loadAndCheck(dir string, pattern string, allow map[string]map[string]bool, 
 		return nil, fmt.Errorf("no packages loaded for %s", pattern)
 	}
 	var loadErrs []string
-	var storePkg, hubPkg *types.Package
+	var storePkg *types.Package
+	pkgsByPath := make(map[string]*types.Package)
 	var selected []*packages.Package
 	for _, p := range pkgs {
 		for _, e := range p.Errors {
 			loadErrs = append(loadErrs, e.Error())
 		}
-		if p.PkgPath == hubPkgPath {
-			hubPkg = p.Types
+		if p.Types != nil {
+			pkgsByPath[p.PkgPath] = p.Types
 		}
 		importsStore := p.PkgPath == hubPkgPath
 		packages.Visit([]*packages.Package{p}, func(dep *packages.Package) bool {
+			if dep.Types != nil {
+				if _, exists := pkgsByPath[dep.PkgPath]; !exists {
+					pkgsByPath[dep.PkgPath] = dep.Types
+				}
+			}
 			if dep.PkgPath == storePkgPath {
 				storePkg = dep.Types
 				importsStore = true
-			}
-			if dep.PkgPath == hubPkgPath && hubPkg == nil {
-				hubPkg = dep.Types
 			}
 			return true
 		}, nil)
@@ -780,7 +884,7 @@ func loadAndCheck(dir string, pattern string, allow map[string]map[string]bool, 
 	if len(selected) == 0 {
 		return nil, fmt.Errorf("no packages selected under %s", pattern)
 	}
-	targets, err := resolveTriggerFlipTargets(storePkg, hubPkg)
+	targets, err := resolveTriggerFlipTargets(storePkg, pkgsByPath, specs)
 	if err != nil {
 		return nil, err
 	}
@@ -874,7 +978,28 @@ func runSelfTest(repoRoot string, out io.Writer) int {
 			return true
 		}, nil)
 	}
-	targets, err := resolveTriggerFlipTargets(storePkg, pkgs[0].Types)
+	selfPkgPath := pkgs[0].PkgPath
+	selfSpecs := []triggerFlipGateSpec{
+		{
+			pkgPath:   selfPkgPath,
+			typeName:  "Server",
+			method:    "agentAuthoringFlip",
+			kind:      gateKindMethod,
+			constPkg:  selfPkgPath,
+			constName: "agentAuthoringFlipHandled",
+			required:  true,
+		},
+		{
+			pkgPath:   selfPkgPath,
+			typeName:  "triggerServiceDeps",
+			method:    "AgentAuthoringFlip",
+			kind:      gateKindIfaceMethod,
+			constPkg:  selfPkgPath,
+			constName: "AgentAuthoringFlipHandled",
+			required:  true,
+		},
+	}
+	targets, err := resolveTriggerFlipTargets(storePkg, map[string]*types.Package{selfPkgPath: pkgs[0].Types}, selfSpecs)
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "self-test resolve targets: %v\n", err)
 		return 2
@@ -944,6 +1069,23 @@ func runSelfTest(repoRoot string, out io.Writer) int {
 	return 0
 }
 
+func runWithSpecs(repoRoot, pattern string, specs []triggerFlipGateSpec, allow map[string]map[string]bool, checkStale bool, stdout, stderr io.Writer) int {
+	findings, err := loadAndCheckWithSpecs(repoRoot, pattern, specs, allow, checkStale)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "ABORT: %v\n", err)
+		return 2
+	}
+	if len(findings) > 0 {
+		_, _ = fmt.Fprintf(stderr, "FAIL: %d trigger-authoring-flip finding(s):\n", len(findings))
+		for _, f := range findings {
+			_, _ = fmt.Fprintf(stderr, "  %s\n", f)
+		}
+		return 1
+	}
+	_, _ = fmt.Fprintln(stdout, "check-trigger-flip: PASS (all pkg/hub trigger write sites are dominated by an authoring-flip gate or are verified system-actor cascade/purge/backfill paths)")
+	return 0
+}
+
 func main() {
 	repoRoot, err := os.Getwd()
 	if err != nil {
@@ -961,17 +1103,5 @@ func main() {
 		os.Exit(2)
 	}
 
-	findings, err := loadAndCheck(repoRoot, "./pkg/hub/...", nonAuthoringTriggerWriteAllowed, true)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ABORT: %v\n", err)
-		os.Exit(2)
-	}
-	if len(findings) > 0 {
-		fmt.Fprintf(os.Stderr, "FAIL: %d trigger-authoring-flip finding(s):\n", len(findings))
-		for _, f := range findings {
-			fmt.Fprintf(os.Stderr, "  %s\n", f)
-		}
-		os.Exit(1)
-	}
-	fmt.Println("check-trigger-flip: PASS (all pkg/hub trigger write sites are dominated by (*Server).agentAuthoringFlip or are verified system-actor cascade/purge/backfill paths)")
+	os.Exit(runWithSpecs(repoRoot, "./pkg/hub/...", defaultTriggerFlipGateSpecs(), nonAuthoringTriggerWriteAllowed, true, os.Stdout, os.Stderr))
 }

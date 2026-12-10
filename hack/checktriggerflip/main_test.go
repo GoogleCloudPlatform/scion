@@ -44,7 +44,7 @@ func TestCheckTriggerFlip_SelfTest(t *testing.T) {
 	if rc != 0 {
 		t.Fatalf("runSelfTest exited %d:\n%s", rc, buf.String())
 	}
-	if !strings.Contains(buf.String(), "12/12 negative controls caught") {
+	if !strings.Contains(buf.String(), "14/14 negative controls caught") {
 		t.Fatalf("unexpected self-test output:\n%s", buf.String())
 	}
 }
@@ -133,7 +133,17 @@ func (s *Server) allowListedBadRequest(r *http.Request, tx store.Store, id strin
 			return true
 		}, nil)
 	}
-	targets, err := resolveTriggerFlipTargets(storePkg, pkgs[0].Types)
+	targets, err := resolveTriggerFlipTargets(storePkg, map[string]*types.Package{pkgs[0].PkgPath: pkgs[0].Types}, []triggerFlipGateSpec{
+		{
+			pkgPath:   pkgs[0].PkgPath,
+			typeName:  "Server",
+			method:    "agentAuthoringFlip",
+			kind:      gateKindMethod,
+			constPkg:  pkgs[0].PkgPath,
+			constName: "agentAuthoringFlipHandled",
+			required:  true,
+		},
+	})
 	if err != nil {
 		t.Fatalf("resolveTriggerFlipTargets: %v", err)
 	}
@@ -320,7 +330,17 @@ func (s *Server) goodWithTxAfterGate(ctx context.Context, st store.Store, tr *st
 			return true
 		}, nil)
 	}
-	targets, err := resolveTriggerFlipTargets(storePkg, pkgs[0].Types)
+	targets, err := resolveTriggerFlipTargets(storePkg, map[string]*types.Package{pkgs[0].PkgPath: pkgs[0].Types}, []triggerFlipGateSpec{
+		{
+			pkgPath:   pkgs[0].PkgPath,
+			typeName:  "Server",
+			method:    "agentAuthoringFlip",
+			kind:      gateKindMethod,
+			constPkg:  pkgs[0].PkgPath,
+			constName: "agentAuthoringFlipHandled",
+			required:  true,
+		},
+	})
 	if err != nil {
 		t.Fatalf("resolveTriggerFlipTargets: %v", err)
 	}
@@ -357,5 +377,190 @@ func (s *Server) goodWithTxAfterGate(ctx context.Context, st store.Store, tr *st
 		if _, ok := wantByLine[ln]; !ok {
 			t.Errorf("line %d: unexpected finding(s): %v", ln, got)
 		}
+	}
+}
+
+// TestCheckTriggerFlip_TableGateSpecs verifies the table-driven gate-spec
+// contract:
+//   - (a) dominating triggerServiceDeps.AgentAuthoringFlip() == AgentAuthoringFlipHandled passes,
+//   - (b) non-dominating sibling-branch call flags,
+//   - (c) cross-mismatched gate/const pair (even when sharing the same Go type) flags,
+//   - (d) missing required iface gate spec exits 2 (fail closed).
+func TestCheckTriggerFlip_TableGateSpecs(t *testing.T) {
+	root := repoRootFromTest(t)
+	tmpDir := t.TempDir()
+	goMod := "module gatepair\n\ngo 1.24\n\nrequire github.com/GoogleCloudPlatform/scion v0.0.0\n\nreplace github.com/GoogleCloudPlatform/scion => " + root + "\n"
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte(goMod), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	src := `package gatepair
+
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// Shared outcome type so cross-mismatched comparisons compile and prove
+// condMatchesGate pairs each gate with its own handled constant.
+type sharedFlipOutcome int
+
+const (
+	flipContinue sharedFlipOutcome = iota
+	serverFlipHandled
+	depsFlipHandled
+)
+
+type Server struct{}
+
+func (s *Server) agentAuthoringFlip() sharedFlipOutcome { return flipContinue }
+
+type triggerServiceDeps interface {
+	AgentAuthoringFlip() sharedFlipOutcome
+}
+
+type triggerService struct {
+	d triggerServiceDeps
+}
+
+// Positive: dominating iface gate with its own handled const passes.
+func (svc triggerService) goodIfaceGate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	if svc.d.AgentAuthoringFlip() == depsFlipHandled {
+		return nil
+	}
+	return tx.CreateTrigger(ctx, tr)
+}
+
+// Negative: non-dominating sibling-branch iface gate flags.
+func (svc triggerService) badIfaceSiblingBranch(ctx context.Context, tx store.Store, tr *store.Trigger, cond bool) error {
+	if cond {
+		if svc.d.AgentAuthoringFlip() == depsFlipHandled {
+			return nil
+		}
+	}
+	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, nil) // WANT: not dominated (gate at line
+}
+
+// Negative: cross-mismatch (iface gate compared against server handled const) flags.
+func (svc triggerService) badCrossMismatchIfaceWithServerConst(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	if svc.d.AgentAuthoringFlip() == serverFlipHandled {
+		return nil
+	}
+	return tx.CreateTrigger(ctx, tr) // WANT: (triggerService).badCrossMismatchIfaceWithServerConst calls CreateTrigger
+}
+
+// Negative: cross-mismatch (server gate compared against iface handled const) flags.
+func (s *Server) badCrossMismatchServerWithIfaceConst(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	if s.agentAuthoringFlip() == depsFlipHandled {
+		return nil
+	}
+	return tx.CreateTrigger(ctx, tr) // WANT: (*Server).badCrossMismatchServerWithIfaceConst calls CreateTrigger
+}
+`
+	srcPath := filepath.Join(tmpDir, "gatepair.go")
+	if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
+		t.Fatalf("write gatepair.go: %v", err)
+	}
+
+	specs := []triggerFlipGateSpec{
+		{
+			pkgPath:   "gatepair",
+			typeName:  "Server",
+			method:    "agentAuthoringFlip",
+			kind:      gateKindMethod,
+			constPkg:  "gatepair",
+			constName: "serverFlipHandled",
+			required:  true,
+		},
+		{
+			pkgPath:   "gatepair",
+			typeName:  "triggerServiceDeps",
+			method:    "AgentAuthoringFlip",
+			kind:      gateKindIfaceMethod,
+			constPkg:  "gatepair",
+			constName: "depsFlipHandled",
+			required:  true,
+		},
+	}
+
+	// (a), (b), (c): verify findings match // WANT markers exactly.
+	cfg := &packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
+			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps,
+		Dir: tmpDir,
+		Env: append(os.Environ(), "GOFLAGS=-mod=mod"),
+	}
+	pkgs, err := packages.Load(cfg, ".")
+	if err != nil {
+		t.Fatalf("packages.Load: %v", err)
+	}
+	var storePkg *types.Package
+	for _, p := range pkgs {
+		if len(p.Errors) > 0 {
+			t.Fatalf("type-check errors: %v", p.Errors)
+		}
+		packages.Visit([]*packages.Package{p}, func(dep *packages.Package) bool {
+			if dep.PkgPath == storePkgPath {
+				storePkg = dep.Types
+			}
+			return true
+		}, nil)
+	}
+	targets, err := resolveTriggerFlipTargets(storePkg, map[string]*types.Package{"gatepair": pkgs[0].Types}, specs)
+	if err != nil {
+		t.Fatalf("resolveTriggerFlipTargets: %v", err)
+	}
+	findings := analyzePackages(pkgs, "", targets, nil, false)
+	wantByLine := parseWantMarkers([]byte(src))
+	gotByLine := make(map[int][]string)
+	for _, f := range findings {
+		ln, ok := findingLine(f)
+		if !ok {
+			t.Fatalf("unparsed finding: %s", f)
+		}
+		gotByLine[ln] = append(gotByLine[ln], f)
+	}
+	for ln, wantSubstr := range wantByLine {
+		got := gotByLine[ln]
+		if len(got) == 0 {
+			t.Errorf("line %d: missing expected finding (%q)\nall findings:\n%s", ln, wantSubstr, strings.Join(findings, "\n"))
+			continue
+		}
+		matched := false
+		for _, g := range got {
+			if strings.Contains(g, wantSubstr) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("line %d: expected substring %q, got %v", ln, wantSubstr, got)
+		}
+	}
+	for ln, got := range gotByLine {
+		if _, ok := wantByLine[ln]; !ok {
+			t.Errorf("line %d: unexpected finding(s): %v", ln, got)
+		}
+	}
+
+	// (d): missing required iface gate spec must fail closed with exit 2.
+	missingIfaceSpecs := []triggerFlipGateSpec{
+		{
+			pkgPath:   hubPkgPath,
+			typeName:  "triggerServiceDeps",
+			method:    "DoesNotExist",
+			kind:      gateKindIfaceMethod,
+			constPkg:  hubPkgPath,
+			constName: "AgentAuthoringFlipHandled",
+			required:  true,
+		},
+	}
+	var stdout, stderr bytes.Buffer
+	rc := runWithSpecs(root, "./pkg/hub/...", missingIfaceSpecs, nonAuthoringTriggerWriteAllowed, false, &stdout, &stderr)
+	if rc != 2 {
+		t.Fatalf("expected exit 2 on missing required iface gate spec, got %d (stderr=%s)", rc, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "triggerServiceDeps.DoesNotExist") {
+		t.Fatalf("expected stderr to name missing gate spec, got: %s", stderr.String())
 	}
 }

@@ -132,3 +132,44 @@ func (s *Server) badInterfaceAlias(ctx context.Context, tx store.Store, tr *stor
 	var u triggerUpdaterAlias = tx
 	return u.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, nil) // WANT: (*Server).badInterfaceAlias calls UpdateTrigger
 }
+
+type AgentAuthoringFlipOutcome int
+
+const (
+	AgentAuthoringFlipContinue AgentAuthoringFlipOutcome = iota
+	AgentAuthoringFlipHandled
+)
+
+type triggerServiceDeps interface {
+	AgentAuthoringFlip() AgentAuthoringFlipOutcome
+}
+
+type triggerService struct {
+	d triggerServiceDeps
+}
+
+// Positive control: dominating triggerServiceDeps.AgentAuthoringFlip gate passes.
+func (svc triggerService) goodDepsFlip(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	if svc.d.AgentAuthoringFlip() == AgentAuthoringFlipHandled {
+		return nil
+	}
+	return tx.CreateTrigger(ctx, tr)
+}
+
+// Negative control: non-dominating sibling-branch triggerServiceDeps.AgentAuthoringFlip gate flags.
+func (svc triggerService) badDepsSiblingBranchGate(ctx context.Context, tx store.Store, tr *store.Trigger, cond bool) error {
+	if cond {
+		if svc.d.AgentAuthoringFlip() == AgentAuthoringFlipHandled {
+			return nil
+		}
+	}
+	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, nil) // WANT: not dominated (gate at line
+}
+
+// Negative control: wrong outcome constant on triggerServiceDeps.AgentAuthoringFlip gate flags.
+func (svc triggerService) badDepsWrongOutcomeConst(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	if svc.d.AgentAuthoringFlip() == AgentAuthoringFlipContinue {
+		return nil
+	}
+	return tx.CreateTrigger(ctx, tr) // WANT: (triggerService).badDepsWrongOutcomeConst calls CreateTrigger
+}

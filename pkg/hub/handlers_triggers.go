@@ -1959,7 +1959,7 @@ func (s *Server) updateTriggerCore(
 			writeCorruptTriggerMatchRulesError(w)
 			return nil, false
 		}
-		attr, ok := s.reattributeTriggerRevision(w, ctx, projectID, tr, resultingMatchRules, ceiling)
+		attr, ok := s.triggerSvc().reattributeTriggerRevision(w, ctx, projectID, tr, resultingMatchRules, ceiling)
 		if !ok {
 			return nil, false
 		}
@@ -2349,7 +2349,7 @@ func (s *Server) resumeTriggerCore(
 	tr.ActionsCorrupt = false
 	tr.ActionType = ""
 	tr.ActionPayload = ""
-	newAttr, ok := s.reattributeTriggerRevision(w, ctx, projectID, tr, existingRules, ceiling)
+	newAttr, ok := s.triggerSvc().reattributeTriggerRevision(w, ctx, projectID, tr, existingRules, ceiling)
 	if !ok {
 		return nil, false
 	}
