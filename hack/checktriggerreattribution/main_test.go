@@ -546,17 +546,17 @@ import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (s *Server) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, a store.InitiatorAttribution) {
+func (svc triggerService) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, a store.InitiatorAttribution) {
 	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &a)
 }`,
 		}, nil)
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), true)
 		joined := strings.Join(violations, "\n")
 		for _, want := range []string{
-			"UpdateTrigger with non-nil attribution in handlers_triggers.go:(*Server).updateTriggerCore",
-			"stale triggerCeilingLiteralAllowed allow-list entry handlers_triggers.go:(*Server).createTriggerCore",
-			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(*Server).updateTriggerCore",
-			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(*Server).resumeTriggerCore",
+			"UpdateTrigger with non-nil attribution in handlers_triggers.go:(triggerService).updateTriggerCore",
+			"stale triggerCeilingLiteralAllowed allow-list entry handlers_triggers.go:(triggerService).createTriggerCore",
+			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(triggerService).updateTriggerCore",
+			"stale triggerUpdateWithAttrAllowed allow-list entry handlers_triggers.go:(triggerService).resumeTriggerCore",
 		} {
 			assert.Contains(t, joined, want)
 		}
@@ -569,11 +569,11 @@ import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (s *Server) createTriggerCore(id string, ceiling store.EffectCeiling) {
+func (svc triggerService) createTriggerCore(id string, ceiling store.EffectCeiling) {
 	_ = &store.Trigger{ID: id, AuthorityCeiling: ceiling}
 }
-func (s *Server) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, ceiling store.EffectCeiling) {
-	attr, _ := s.triggerSvc().reattributeTriggerRevision(tr, ceiling)
+func (svc triggerService) updateTriggerCore(ctx context.Context, tx store.TriggerStore, tr *store.Trigger, fields store.TriggerFieldMask, prev int, ceiling store.EffectCeiling) {
+	attr, _ := svc.reattributeTriggerRevision(tr, ceiling)
 	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &attr)
 }`,
 			"trigger_creator_pause.go": `package hub

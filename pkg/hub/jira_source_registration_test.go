@@ -74,7 +74,7 @@ func TestJiraTriggerSourceRegistration(t *testing.T) {
 	)
 
 	// Active-trigger limit message.
-	assert.Contains(t, triggerSourceLimitMessage(store.TriggerSourceKindJira), "Jira trigger source has reached the maximum")
+	assert.Contains(t, triggerSourceLimitMessage(triggerDeps{s: &Server{}}, store.TriggerSourceKindJira), "Jira trigger source has reached the maximum")
 
 	// Hub registration populates only the expected Jira hooks.
 	reg, ok := LookupTriggerSourceHub(store.TriggerSourceKindJira)

@@ -713,18 +713,6 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = directFlipOut
 	_ = depsFlipOut
 
-	var directLint, fwdLint []TriggerLintWarning
-	directLintAllocs := testing.AllocsPerRun(100, func() {
-		directLint = srv.triggerSvc().lintStoredTriggerRules(ctx, *sampleTrigger)
-	})
-	fwdLintAllocs := testing.AllocsPerRun(100, func() {
-		fwdLint = srv.lintStoredTriggerRules(ctx, *sampleTrigger)
-	})
-	assert.Equal(t, directLintAllocs, fwdLintAllocs,
-		"Server.lintStoredTriggerRules forwarder must not allocate")
-	_ = directLint
-	_ = fwdLint
-
 	var directReattr, depsReattr store.InitiatorAttribution
 	directReattrAllocs := testing.AllocsPerRun(100, func() {
 		directReattr = reattributeInitiator(devCtx, samplePrevAttr)
@@ -736,18 +724,6 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		"triggerDeps.ReattributeInitiator must not allocate more than reattributeInitiator")
 	_ = directReattr
 	_ = depsReattr
-
-	var directCaps, fwdCaps []TriggerDialectCapability
-	var directCapsErr, fwdCapsErr error
-	directCapsAllocs := testing.AllocsPerRun(100, func() {
-		directCaps, directCapsErr = srv.triggerSvc().triggerDialectCapabilities(ctx, "proj-1")
-	})
-	fwdCapsAllocs := testing.AllocsPerRun(100, func() {
-		fwdCaps, fwdCapsErr = srv.triggerDialectCapabilities(ctx, "proj-1")
-	})
-	assert.Equal(t, directCapsAllocs, fwdCapsAllocs,
-		"Server.triggerDialectCapabilities forwarder must not allocate")
-	_, _, _, _ = directCaps, fwdCaps, directCapsErr, fwdCapsErr
 
 	var directCompileErr, fwdCompileErr error
 	directCompileAllocs := testing.AllocsPerRun(100, func() {
@@ -846,6 +822,9 @@ func TestTriggerDeps_P2b_LiveAdapterAndZeroAllocs(t *testing.T) {
 	var typedNilEvents *ChannelEventPublisher
 	srv.events = typedNilEvents
 	assert.True(t, deps.Events() == nil, "typed-nil *ChannelEventPublisher must return untyped nil from Events()")
+	var typedNilPG *PostgresEventPublisher
+	srv.events = typedNilPG
+	assert.True(t, deps.Events() == nil, "typed-nil *PostgresEventPublisher must return untyped nil from Events()")
 	srv.events = noopEventPublisher{}
 	assert.True(t, deps.Events() != nil, "live Server.events set after construction must be observed by Events()")
 	srv.events = nil
@@ -1241,12 +1220,7 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 
 	// Nil *Server forwarders for P2c fail closed without panicking.
 	t.Run("rules_nil_server_forwarders", func(t *testing.T) {
-		caps, err := nilSrv.triggerDialectCapabilities(devCtx, "proj-1")
-		assert.Nil(t, caps)
-		assert.ErrorIs(t, err, errTriggerRuleEngineNotInitialized)
-
 		assert.ErrorIs(t, nilSrv.compileTriggerMatchRule(devCtx, ruleengine.DialectCEL, "true"), errTriggerRuleEngineNotInitialized)
-		assert.Nil(t, nilSrv.lintStoredTriggerRules(devCtx, store.Trigger{ID: "tr-1"}))
 
 		wMatch := httptest.NewRecorder()
 		_, _, okMatch := nilSrv.writeAndValidateTriggerMatch(wMatch, devCtx, "proj-1", nil, TriggerMatchValidationOpts{DefaultTypes: true})
@@ -1325,18 +1299,6 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 	}
 
 	// Nil *Server fails closed on P2b forwarders without panicking.
-	t.Run("render_nil_server", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/tr-1/render?eventId=ev-1", nil).WithContext(devCtx)
-		nilSrv.renderTrigger(w, r, "proj-1", "tr-1")
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
-	})
-	t.Run("simulate_nil_server", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/simulate", strings.NewReader(`{"eventId":"ev-1"}`)).WithContext(devCtx)
-		nilSrv.simulateTriggers(w, r, "proj-1")
-		assert.Equal(t, http.StatusTooManyRequests, w.Code)
-	})
 	t.Run("github_settings_nil_server", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/trigger-sources/github", nil).WithContext(devCtx)
@@ -1360,4 +1322,305 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 
 		assert.Nil(t, (dryRunLimitsPreviewer{}).PreviewLimits(ctx, &store.Trigger{ID: "tr-1"}, nil))
 	})
+}
+
+func TestTriggerDeps_P2d_LiveAdapterAndZeroAllocs(t *testing.T) {
+	ctx := context.Background()
+	devCtx := contextWithIdentity(ctx, &DevUser{id: DevUserID})
+	proj := &store.Project{ID: "proj-1", Name: "proj-1"}
+	sampleTrigger := &store.Trigger{ID: "tr-1", ProjectID: "proj-1", Name: "t1", Revision: 1}
+	sampleSpec := &TriggerActionSpec{Type: store.TriggerActionMessage, Message: "hi"}
+	sampleCeiling := store.EffectCeiling{Kind: store.EffectCeilingPrincipal}
+	sampleProv := store.AuthorityProvenance{}
+
+	// Pin local constants against hub constants so they never drift.
+	assert.Equal(t, int(dispatchPairByIndex), triggerDispatchPairByIndex)
+	assert.Equal(t, MessageOfflineStart, triggerMessageOfflineStart)
+	assert.Equal(t, scheduledWakePermission, triggerReuseWakePermission)
+	assert.Equal(t, scheduledMessagePermission, triggerReuseMessagePermission)
+	assert.Equal(t, mutationTypeTriggerPause, triggerMutationTypePause)
+	assert.Equal(t, mutationTypeTriggerDelete, triggerMutationTypeDelete)
+
+	// Nil *Server must fail closed on every P2d Deps method without panicking.
+	nilDeps := triggerDeps{s: nil}
+	wNil := httptest.NewRecorder()
+	reqNil := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers", strings.NewReader(`{}`)).WithContext(devCtx)
+
+	assert.False(t, nilDeps.AuthorizeTriggerEditRow(wNil, reqNil, "proj-1", ActionUpdate, sampleTrigger))
+	assert.False(t, nilDeps.IsRuleProposalAgentCaller(devCtx))
+	assert.False(t, nilDeps.CheckAgentAuthoringFloor(wNil, reqNil))
+	assert.False(t, nilDeps.AuthorizeDeferredAuthoringCredential(wNil, reqNil))
+	rawNil, okRawNil := nilDeps.ReadRawTriggerRequestJSON(wNil, reqNil, &CreateTriggerRequest{})
+	assert.Nil(t, rawNil)
+	assert.False(t, okRawNil)
+
+	ceilNil, provNil, okCeilNil := nilDeps.TriggerRevisionAuthorityCeiling(wNil, reqNil, "proj-1", ActionCreate)
+	assert.Equal(t, store.EffectCeiling{}, ceilNil)
+	assert.Equal(t, store.AuthorityProvenance{}, provNil)
+	assert.False(t, okCeilNil)
+
+	epNil, okEPNil := nilDeps.ResolveTriggerWebhookSource(wNil, reqNil, "proj-1", "ep-1")
+	assert.Nil(t, epNil)
+	assert.False(t, okEPNil)
+
+	notifyNil, okNotifyNil := nilDeps.AuthorizeTriggerNotifyAuthoring(wNil, reqNil, "proj-1", store.TriggerSourceKindWebhook, &TriggerNotifySpec{})
+	assert.Nil(t, notifyNil)
+	assert.False(t, okNotifyNil)
+
+	prevLiveNil, okExecTargetNil := nilDeps.AuthorizeStoredExecTargetForUpdate(wNil, reqNil, "proj-1", "agent-1")
+	assert.False(t, prevLiveNil)
+	assert.False(t, okExecTargetNil)
+
+	pairingsNil, okPairNil := nilDeps.PairDispatchActions(wNil, nil, []TriggerActionSpec{*sampleSpec})
+	assert.Nil(t, pairingsNil)
+	assert.False(t, okPairNil)
+
+	pMsg, cMsg, causeMsg, okMsg := nilDeps.AuthorizeTriggerMessageAuthoring(wNil, reqNil, "proj-1", "", store.TriggerSourceKindWebhook, nil, sampleSpec, sampleCeiling, sampleProv, nil, triggerDispatchPairByIndex)
+	assert.Empty(t, pMsg)
+	assert.False(t, cMsg)
+	assert.Empty(t, causeMsg)
+	assert.False(t, okMsg)
+
+	pDA, cDA, causeDA, okDA := nilDeps.AuthorizeTriggerDispatchAgentAuthoring(wNil, reqNil, "proj-1", "", store.TriggerSourceKindWebhook, nil, sampleSpec, sampleCeiling, sampleProv, nil, triggerDispatchPairByIndex)
+	assert.Empty(t, pDA)
+	assert.False(t, cDA)
+	assert.Empty(t, causeDA)
+	assert.False(t, okDA)
+
+	pExec, tidExec, okExec := nilDeps.AuthorizeTriggerExecAuthoring(wNil, reqNil, "proj-1", store.TriggerSourceKindWebhook, nil, "", sampleSpec, sampleCeiling, sampleProv)
+	assert.Empty(t, pExec)
+	assert.Empty(t, tidExec)
+	assert.False(t, okExec)
+
+	pGH, okGH := nilDeps.AuthorizeTriggerGitHubCommentAuthoring(wNil, reqNil, "proj-1", store.TriggerSourceKindGitHub, nil, sampleSpec)
+	assert.Empty(t, pGH)
+	assert.False(t, okGH)
+
+	assert.NotPanics(t, func() {
+		nilDeps.EmitTriggerAgentRoleChangeAudits(devCtx, "proj-1", "tr-1", nil, []TriggerDispatchRoleChangeRecord{{Changed: true}})
+		nilDeps.InvalidateTriggerRuleCache("proj-1", "tr-1", 1)
+	})
+
+	assert.False(t, nilDeps.ValidateTriggerSourceCreate(wNil, reqNil, store.TriggerSourceKindGitHub, ""))
+	srcCreateNil, okSrcCreateNil := nilDeps.AuthorizeTriggerSourceCreate(wNil, reqNil, store.TriggerSourceKindGitHub, proj, "")
+	assert.Empty(t, srcCreateNil)
+	assert.False(t, okSrcCreateNil)
+	srcUpdNil, okSrcUpdNil := nilDeps.ValidateAndAuthorizeTriggerSourceUpdate(wNil, reqNil, store.TriggerSourceKindGitHub, "proj-1", store.TriggerSourceKindWebhook, "", false)
+	assert.Empty(t, srcUpdNil)
+	assert.False(t, okSrcUpdNil)
+	assert.False(t, nilDeps.ReauthorizeStoredTriggerSource(wNil, reqNil, store.TriggerSourceKindGitHub, "proj-1", sampleTrigger))
+	assert.False(t, nilDeps.ValidateTriggerSourceChangeWithoutActions(wNil, reqNil, store.TriggerSourceKindGitHub, store.TriggerSourceKindWebhook, sampleTrigger, nil))
+	assert.False(t, nilDeps.AuthorizeTriggerSourceResume(wNil, reqNil, store.TriggerSourceKindGitHub, "proj-1", sampleTrigger))
+	assert.Empty(t, nilDeps.TriggerSourceLimitMessage(store.TriggerSourceKindGitHub))
+	assert.Equal(t, store.InitiatorAttribution{}, nilDeps.NewInitiatorAttribution(devCtx))
+	assert.Nil(t, nilDeps.NewTriggerAudit(devCtx, triggerMutationTypePause, "tr-1"))
+	assert.Error(t, nilDeps.StampTrigger(devCtx, nil, sampleTrigger))
+	assert.False(t, nilDeps.WriteFixtureRootError(wNil, errFixtureRootUnresolved))
+	assert.Error(t, nilDeps.CheckTriggerExecCapsInTx(devCtx, nil, "proj-1", nil, ""))
+	assert.Empty(t, wNil.Body.Bytes(), "nil *Server P2d Deps methods must not write to ResponseWriter")
+
+	// Zero-value and nil-deps triggerService must fail closed with 503 on all P2d handlers/cores.
+	zeroSvc := triggerService{}
+	nilDepsSvc := newTriggerService(nil)
+	for _, tc := range []struct {
+		name string
+		svc  triggerService
+	}{
+		{name: "zero_value", svc: zeroSvc},
+		{name: "nil_deps", svc: nilDepsSvc},
+	} {
+		t.Run("p2d_handlers_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/triggers", nil).WithContext(devCtx)
+			tc.svc.handleTriggers(w, r, "proj-1", "")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.createTrigger(w, r, "proj-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tr, ok := tc.svc.createTriggerCore(w, r, "proj-1", &CreateTriggerRequest{}, nil, nil)
+			assert.Nil(t, tr)
+			assert.False(t, ok)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.listTriggers(w, r, "proj-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.getTrigger(w, r, "proj-1", "tr-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.updateTrigger(w, r, "proj-1", "tr-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tr, ok = tc.svc.updateTriggerCore(w, r, "proj-1", sampleTrigger, &UpdateTriggerRequest{}, 1, nil)
+			assert.Nil(t, tr)
+			assert.False(t, ok)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.pauseTrigger(w, r, "proj-1", "tr-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tr, ok = tc.svc.pauseTriggerCore(w, r, "proj-1", sampleTrigger, 1, nil)
+			assert.Nil(t, tr)
+			assert.False(t, ok)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.resumeTrigger(w, r, "proj-1", "tr-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tr, ok = tc.svc.resumeTriggerCore(w, r, "proj-1", sampleTrigger, 1, nil)
+			assert.Nil(t, tr)
+			assert.False(t, ok)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.deleteTrigger(w, r, "proj-1", "tr-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			assert.False(t, tc.svc.deleteTriggerCore(w, r, "proj-1", sampleTrigger, 1, nil))
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.getTriggerHistory(w, r, "proj-1", "tr-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			acts, recs, ok := tc.svc.authorizeTriggerActionSpecs(w, r, "proj-1", "", store.TriggerSourceKindWebhook, nil, nil, "", []TriggerActionSpec{*sampleSpec}, sampleCeiling, sampleProv)
+			assert.Nil(t, acts)
+			assert.Nil(t, recs)
+			assert.False(t, ok)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			acts, recs, ok = tc.svc.authorizeStoredTriggerActions(w, r, "proj-1", "", store.TriggerSourceKindWebhook, nil, nil, "", []store.TriggerAction{{Type: store.TriggerActionMessage}}, sampleCeiling, sampleProv)
+			assert.Nil(t, acts)
+			assert.Nil(t, recs)
+			assert.False(t, ok)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			p, rec, ok := tc.svc.authorizeStoredTriggerAction(w, r, "proj-1", "", store.TriggerSourceKindWebhook, nil, nil, "", store.TriggerActionMessage, `{}`, sampleCeiling, sampleProv)
+			assert.Empty(t, p)
+			assert.Nil(t, rec)
+			assert.False(t, ok)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+			w = httptest.NewRecorder()
+			tc.svc.writeTriggerRevisionConflict(w, devCtx, "proj-1", "tr-1", "conflict")
+			assert.Equal(t, http.StatusConflict, w.Code)
+			assert.NotContains(t, w.Body.String(), "currentRevision")
+		})
+	}
+
+	// Nil *Server forwarders for P2d fail closed without panicking.
+	var nilSrv *Server
+	t.Run("p2d_nil_server_forwarders", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/triggers", nil).WithContext(devCtx)
+		w := httptest.NewRecorder()
+		nilSrv.handleTriggers(w, r, "proj-1", "")
+		assert.Equal(t, http.StatusNotFound, w.Code)
+
+		w = httptest.NewRecorder()
+		tr, ok := nilSrv.createTriggerCore(w, r, "proj-1", &CreateTriggerRequest{}, nil, nil)
+		assert.Nil(t, tr)
+		assert.False(t, ok)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+		w = httptest.NewRecorder()
+		tr, ok = nilSrv.updateTriggerCore(w, r, "proj-1", sampleTrigger, &UpdateTriggerRequest{}, 1, nil)
+		assert.Nil(t, tr)
+		assert.False(t, ok)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+		w = httptest.NewRecorder()
+		tr, ok = nilSrv.pauseTriggerCore(w, r, "proj-1", sampleTrigger, 1, nil)
+		assert.Nil(t, tr)
+		assert.False(t, ok)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+		w = httptest.NewRecorder()
+		tr, ok = nilSrv.resumeTriggerCore(w, r, "proj-1", sampleTrigger, 1, nil)
+		assert.Nil(t, tr)
+		assert.False(t, ok)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+		w = httptest.NewRecorder()
+		assert.False(t, nilSrv.deleteTriggerCore(w, r, "proj-1", sampleTrigger, 1, nil))
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	})
+
+	// F4: P2d *Server forwarders and zero-alloc triggerDeps methods must add 0 allocations.
+	srv := &Server{}
+	deps := triggerDeps{s: srv}
+	wDiscard := httptest.NewRecorder()
+	reqNoIdent := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers", nil)
+
+	assert.Equal(t, float64(0), testing.AllocsPerRun(100, func() {
+		_ = deps.IsRuleProposalAgentCaller(ctx)
+		_ = deps.CheckAgentAuthoringFloor(wDiscard, reqNoIdent)
+		_ = deps.TriggerSourceLimitMessage(store.TriggerSourceKindWebhook)
+		_ = deps.WriteFixtureRootError(wDiscard, errors.New("other"))
+		deps.EmitTriggerAgentRoleChangeAudits(ctx, "proj-1", "tr-1", nil, nil)
+		deps.InvalidateTriggerRuleCache("proj-1", "tr-1", 1)
+	}), "zero-alloc P2d triggerDeps methods must allocate 0 bytes")
+
+	// Forwarder allocation parity: *Server forwarder adds 0 allocations over triggerService.
+	directHandleAllocs := testing.AllocsPerRun(100, func() {
+		srv.triggerSvc().handleTriggers(wDiscard, reqNoIdent, "proj-1", "")
+	})
+	fwdHandleAllocs := testing.AllocsPerRun(100, func() {
+		srv.handleTriggers(wDiscard, reqNoIdent, "proj-1", "")
+	})
+	assert.Equal(t, directHandleAllocs, fwdHandleAllocs, "Server.handleTriggers forwarder must add 0 allocations")
+
+	directCreateAllocs := testing.AllocsPerRun(100, func() {
+		_, _ = srv.triggerSvc().createTriggerCore(wDiscard, reqNoIdent, "proj-1", &CreateTriggerRequest{}, nil, nil)
+	})
+	fwdCreateAllocs := testing.AllocsPerRun(100, func() {
+		_, _ = srv.createTriggerCore(wDiscard, reqNoIdent, "proj-1", &CreateTriggerRequest{}, nil, nil)
+	})
+	assert.Equal(t, directCreateAllocs, fwdCreateAllocs, "Server.createTriggerCore forwarder must add 0 allocations")
+
+	directUpdateAllocs := testing.AllocsPerRun(100, func() {
+		_, _ = srv.triggerSvc().updateTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, &UpdateTriggerRequest{}, 1, nil)
+	})
+	fwdUpdateAllocs := testing.AllocsPerRun(100, func() {
+		_, _ = srv.updateTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, &UpdateTriggerRequest{}, 1, nil)
+	})
+	assert.Equal(t, directUpdateAllocs, fwdUpdateAllocs, "Server.updateTriggerCore forwarder must add 0 allocations")
+
+	directPauseAllocs := testing.AllocsPerRun(100, func() {
+		_, _ = srv.triggerSvc().pauseTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+	})
+	fwdPauseAllocs := testing.AllocsPerRun(100, func() {
+		_, _ = srv.pauseTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+	})
+	assert.Equal(t, directPauseAllocs, fwdPauseAllocs, "Server.pauseTriggerCore forwarder must add 0 allocations")
+
+	directResumeAllocs := testing.AllocsPerRun(100, func() {
+		_, _ = srv.triggerSvc().resumeTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+	})
+	fwdResumeAllocs := testing.AllocsPerRun(100, func() {
+		_, _ = srv.resumeTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+	})
+	assert.Equal(t, directResumeAllocs, fwdResumeAllocs, "Server.resumeTriggerCore forwarder must add 0 allocations")
+
+	directDeleteAllocs := testing.AllocsPerRun(100, func() {
+		_ = srv.triggerSvc().deleteTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+	})
+	fwdDeleteAllocs := testing.AllocsPerRun(100, func() {
+		_ = srv.deleteTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+	})
+	assert.Equal(t, directDeleteAllocs, fwdDeleteAllocs, "Server.deleteTriggerCore forwarder must add 0 allocations")
 }

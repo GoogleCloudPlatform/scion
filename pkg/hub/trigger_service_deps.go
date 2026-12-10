@@ -58,7 +58,31 @@ type TriggerPresetCompileErrorView struct {
 type triggerAuthz interface {
 	CheckAccess(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action) Decision
 	ComputeCapabilities(ctx context.Context, identity principal.Identity, resource authzkernel.Resource) *Capabilities
+	ComputeScopeCapabilities(ctx context.Context, identity principal.Identity, scopeType, scopeID, resourceType string) *Capabilities
 }
+
+// TriggerDispatchActionPairing carries the single-pass pairing outcome for a
+// submitted dispatch-class action against previous stored actions.
+type TriggerDispatchActionPairing struct {
+	Mode int
+	Prev *DispatchAgentEventPayload
+}
+
+// TriggerDispatchRoleChangeRecord carries the single-pass pairing and role
+// resolution outcome from authorizeTriggerActionSpecs / authorizeStoredTriggerActions
+// to EmitTriggerAgentRoleChangeAudits.
+type TriggerDispatchRoleChangeRecord struct {
+	ActionIndex int
+	Prev        *DispatchAgentEventPayload
+	Mode        int
+	Changed     bool
+	Cause       string
+}
+
+var (
+	errTriggerExecProjectCap = errors.New("project active exec trigger limit exceeded")
+	errTriggerExecTargetCap  = errors.New("target agent active exec trigger limit exceeded")
+)
 
 // FireActionPreview is the seam-local representation of a side-effect-free
 // action validation and recorded-authority preview result.
@@ -209,6 +233,36 @@ type triggerServiceDeps interface {
 	GitHubOwnerRepo(remote string) string
 	IsGitHubTriggerCandidate(installationID int64, proj *store.Project, repo string) bool
 	ApplyGitHubPrimaryRouting(candidates []store.Project, routing map[string]store.GitHubTriggerRoute, repo string) (selected []store.Project, bypassed []string, status string, isOK bool)
+
+	// --- P2d: core trigger authoring CRUD (handlers_triggers.go) ---
+	AuthorizeTriggerEditRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, tr *store.Trigger) bool
+	IsRuleProposalAgentCaller(ctx context.Context) bool
+	CheckAgentAuthoringFloor(w http.ResponseWriter, r *http.Request) bool
+	AuthorizeDeferredAuthoringCredential(w http.ResponseWriter, r *http.Request) bool
+	ReadRawTriggerRequestJSON(w http.ResponseWriter, r *http.Request, v any) ([]byte, bool)
+	TriggerRevisionAuthorityCeiling(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action) (store.EffectCeiling, store.AuthorityProvenance, bool)
+	ResolveTriggerWebhookSource(w http.ResponseWriter, r *http.Request, projectID, idOrName string) (*store.WebhookEndpoint, bool)
+	AuthorizeTriggerNotifyAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, spec *TriggerNotifySpec) (*store.TriggerNotifyPolicy, bool)
+	AuthorizeStoredExecTargetForUpdate(w http.ResponseWriter, r *http.Request, projectID, prevTargetID string) (prevLive bool, ok bool)
+	PairDispatchActions(w http.ResponseWriter, prevActions []store.TriggerAction, specs []TriggerActionSpec) ([]TriggerDispatchActionPairing, bool)
+	AuthorizeTriggerMessageAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
+	AuthorizeTriggerDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
+	AuthorizeTriggerExecAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, ep *store.WebhookEndpoint, subjectMode string, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance) (payload string, targetAgentID string, ok bool)
+	AuthorizeTriggerGitHubCommentAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, matchTypes []string, spec *TriggerActionSpec) (payload string, ok bool)
+	EmitTriggerAgentRoleChangeAudits(ctx context.Context, projectID, triggerID string, newActions []store.TriggerAction, records []TriggerDispatchRoleChangeRecord)
+	ValidateTriggerSourceCreate(w http.ResponseWriter, r *http.Request, sourceKind, reqSourceID string) bool
+	AuthorizeTriggerSourceCreate(w http.ResponseWriter, r *http.Request, sourceKind string, project *store.Project, reqSourceID string) (resolvedSourceID string, ok bool)
+	ValidateAndAuthorizeTriggerSourceUpdate(w http.ResponseWriter, r *http.Request, sourceKind, projectID, oldSourceKind, reqSourceID string, matchTypesProvided bool) (resolvedSourceID string, ok bool)
+	ReauthorizeStoredTriggerSource(w http.ResponseWriter, r *http.Request, sourceKind, projectID string, tr *store.Trigger) bool
+	ValidateTriggerSourceChangeWithoutActions(w http.ResponseWriter, r *http.Request, sourceKind, oldSourceKind string, tr *store.Trigger, oldActions []store.TriggerAction) bool
+	AuthorizeTriggerSourceResume(w http.ResponseWriter, r *http.Request, sourceKind, projectID string, tr *store.Trigger) bool
+	TriggerSourceLimitMessage(sourceKind string) string
+	NewInitiatorAttribution(ctx context.Context) store.InitiatorAttribution
+	NewTriggerAudit(ctx context.Context, mutationType, triggerID string) *store.MutationAuditRecord
+	InvalidateTriggerRuleCache(projectID, triggerID string, revision int64)
+	StampTrigger(ctx context.Context, tx store.Store, tr *store.Trigger) error
+	WriteFixtureRootError(w http.ResponseWriter, err error) bool
+	CheckTriggerExecCapsInTx(ctx context.Context, tx store.Store, projectID string, newActions []store.TriggerAction, excludeTriggerID string) error
 }
 
 // triggerService holds trigger HTTP and authoring handlers decoupled from

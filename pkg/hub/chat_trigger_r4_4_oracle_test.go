@@ -1432,7 +1432,7 @@ func TestR44Oracle_NonChatHistorySkipsGetTriggerEventLookups(t *testing.T) {
 	reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(ident))
 	req = req.WithContext(reqCtx)
 	rr := httptest.NewRecorder()
-	histSrv.getTriggerHistory(rr, req, projA.ID, tr.ID)
+	histSrv.triggerSvc().getTriggerHistory(rr, req, projA.ID, tr.ID)
 
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	assert.Equal(t, int32(0), getEventCalls.Load(), "non-chat trigger history must perform zero GetTriggerEvent lookups")
