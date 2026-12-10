@@ -85,10 +85,11 @@ func flushProvider(t *testing.T, lp interface{}) {
 // resourceAttr returns the string value of the resource attribute key in
 // the first resource of req.
 func resourceAttr(req *collogspb.ExportLogsServiceRequest, key string) string {
-	for _, rl := range req.GetResourceLogs() {
-		return kvString(rl.GetResource().GetAttributes(), key)
+	rls := req.GetResourceLogs()
+	if len(rls) == 0 {
+		return ""
 	}
-	return ""
+	return kvString(rls[0].GetResource().GetAttributes(), key)
 }
 
 // firstRecordAttrs returns the string attributes of the first log record in req.
@@ -96,8 +97,8 @@ func firstRecordAttrs(req *collogspb.ExportLogsServiceRequest) map[string]string
 	out := map[string]string{}
 	for _, rl := range req.GetResourceLogs() {
 		for _, sl := range rl.GetScopeLogs() {
-			for _, lr := range sl.GetLogRecords() {
-				for _, kv := range lr.GetAttributes() {
+			if lrs := sl.GetLogRecords(); len(lrs) > 0 {
+				for _, kv := range lrs[0].GetAttributes() {
 					out[kv.GetKey()] = kv.GetValue().GetStringValue()
 				}
 				return out
