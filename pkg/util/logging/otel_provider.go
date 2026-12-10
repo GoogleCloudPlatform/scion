@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/otlptls"
@@ -59,6 +60,12 @@ const (
 	OTelProtocolGRPC = "grpc"
 	OTelProtocolHTTP = "http"
 )
+
+// otelShutdownTimeout bounds the log provider's shutdown: the export of the
+// records still buffered and the exporter's own shutdown. Both OTLP log
+// exporters retry a failed export for up to a minute, so without a deadline
+// an unreachable log destination would hold up the server's exit that long.
+const otelShutdownTimeout = 5 * time.Second
 
 // otlpLogsPath is the OTLP/HTTP path the exporter appends to a base
 // endpoint URL, as for OTEL_EXPORTER_OTLP_ENDPOINT: "http://loki:3100/otlp"
@@ -121,7 +128,12 @@ func NewLoggerProvider(ctx context.Context, config OTelConfig) (log.LoggerProvid
 	provider := sdklog.NewLoggerProvider(opts...)
 
 	cleanup := func() {
-		if err := provider.Shutdown(ctx); err != nil {
+		// ctx may be cancelled by the time the server shuts down, and the
+		// SDK drops the buffered records on a cancelled context, so the
+		// shutdown keeps ctx's values but gets its own deadline.
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), otelShutdownTimeout)
+		defer cancel()
+		if err := provider.Shutdown(shutdownCtx); err != nil {
 			// Log to stderr since the logger may be shutting down
 			fmt.Fprintf(os.Stderr, "error shutting down log provider: %v\n", err)
 		}
