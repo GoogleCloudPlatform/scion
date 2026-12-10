@@ -1630,7 +1630,7 @@ var projectOperations = []OperationSpec{
 		AuthorityEval:    AuthorityEvalNone,
 		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
-			{Package: "pkg/hub/triggerhandlers", Function: "TestTriggerRender"},
+			{Package: "pkg/hub", Function: "TestTriggerRender"},
 			{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"},
 		},
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
