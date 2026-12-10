@@ -93,7 +93,16 @@ func TestGroupUnknownSubcommand_TriggerOracle(t *testing.T) {
 		assert.NotEqual(t, 0, res.code, "stdout=%q", res.stdout)
 		assert.Contains(t, res.stderr, `unknown command "chatt" for "scion trigger"`)
 		assert.Contains(t, res.stderr, "Did you mean this?")
-		assert.Contains(t, res.stderr, "  chat\n")
+		assert.Contains(t, res.stderr, "\tchat\n")
+		assert.NotContains(t, res.stderr, "\ufffd")
+	})
+
+	t.Run("root unknown command did you mean suggestion has no replacement char", func(t *testing.T) {
+		res := runSSHCLI(t, dir, home, nil, "triggerr")
+		assert.NotEqual(t, 0, res.code, "stdout=%q", res.stdout)
+		assert.Contains(t, res.stderr, `unknown command "triggerr" for "scion"`)
+		assert.Contains(t, res.stderr, "Did you mean this?")
+		assert.Contains(t, res.stderr, "\ttrigger\n")
 		assert.NotContains(t, res.stderr, "\ufffd")
 	})
 }
@@ -186,7 +195,7 @@ func TestGroupUnknownSubcommand_HiddenAndWindowsGate(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `unknown command "visible-lea" for "scion secret-group"`)
 		assert.Contains(t, err.Error(), "Did you mean this?")
-		assert.Contains(t, err.Error(), "  visible-leaf\n")
+		assert.Contains(t, err.Error(), "\tvisible-leaf\n")
 	})
 
 	t.Run("windows-gated groups keep their gating", func(t *testing.T) {

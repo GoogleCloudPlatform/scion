@@ -703,10 +703,7 @@ func unknownSubcommandError(cmd *cobra.Command, arg string) error {
 		if suggestions := cmd.SuggestionsFor(arg); len(suggestions) > 0 {
 			sb.WriteString("\n\nDid you mean this?\n")
 			for _, s := range suggestions {
-				// Use spaces rather than '\t' because formatCLIErrorBanner
-				// sanitizes control characters (including tabs) via
-				// safeMultilineText.
-				_, _ = fmt.Fprintf(&sb, "  %v\n", s)
+				_, _ = fmt.Fprintf(&sb, "\t%v\n", s)
 			}
 		}
 	}

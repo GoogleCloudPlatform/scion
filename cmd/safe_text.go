@@ -42,14 +42,16 @@ func safeText(s string) string {
 
 // safeMultilineText returns s with CRLF ("\r\n") line endings normalized to
 // LF ('\n') and every remaining rune that safeText replaces, except newline
-// ('\n'), replaced with U+FFFD. Standalone carriage returns ('\r' not followed
-// by '\n') are still replaced with U+FFFD to prevent line-overwrite spoofing.
+// ('\n') and horizontal tab ('\t'), replaced with U+FFFD. Standalone carriage
+// returns ('\r' not followed by '\n') are still replaced with U+FFFD to prevent
+// line-overwrite spoofing.
 // Use it for multi-line output such as CLI error messages that may combine
-// hub-sourced text with multi-line local hints or CRLF-terminated output.
+// hub-sourced text with multi-line local hints, Cobra suggestions, or
+// CRLF-terminated output.
 func safeMultilineText(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	unsafe := func(r rune) bool {
-		return r != '\n' && unsafeTextRune(r)
+		return r != '\n' && r != '\t' && unsafeTextRune(r)
 	}
 	if strings.IndexFunc(s, unsafe) < 0 {
 		return s

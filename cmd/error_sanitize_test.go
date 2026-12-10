@@ -32,10 +32,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func assertNoUnsafeTerminalRunes(t *testing.T, s string, allowNewline bool) {
+func assertNoUnsafeTerminalRunes(t *testing.T, s string, allowMultiline bool) {
 	t.Helper()
 	for _, r := range s {
-		if allowNewline && r == '\n' {
+		if allowMultiline && (r == '\n' || r == '\t') {
 			continue
 		}
 		assert.False(t, unsafeTextRune(r), "unexpected unsafe rune %U in %q", r, s)
@@ -61,7 +61,7 @@ func TestFormatCLIError_SanitizesHubErrors(t *testing.T) {
 		assert.Contains(t, out, "https://alice:xxxxx@hub.example.com/a")
 		assert.Contains(t, out, "\uFFFD[31mred\uFFFD[0m")
 		assert.Contains(t, out, "\uFFFD]52;c;aGk=\uFFFD")
-		assert.Contains(t, out, "\uFFFDspoof\uFFFD\uFFFD2J\uFFFD\uFFFDevil\uFFFDiso\uFFFD")
+		assert.Contains(t, out, "\uFFFDspoof\t\uFFFD2J\uFFFD\uFFFDevil\uFFFDiso\uFFFD")
 		assert.Contains(t, out, "req-\uFFFD]0;title\uFFFD-1")
 	})
 
