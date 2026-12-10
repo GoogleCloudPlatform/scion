@@ -3368,6 +3368,20 @@ type V1TelemetryCloudConfig struct {
 	Provider     string                  `json:"provider,omitempty" yaml:"provider,omitempty" koanf:"provider"`
 	GCPProjectID *string                 `json:"gcp_project_id,omitempty" yaml:"gcp_project_id,omitempty" koanf:"gcp_project_id"`
 	CloudLogging *bool                   `json:"cloud_logging,omitempty" yaml:"cloud_logging,omitempty" koanf:"cloud_logging"`
+	// Logs is a log-only OTLP destination for the agents' logs, such as
+	// Grafana Loki, which takes the logs in place of the destination above;
+	// traces and metrics keep that one.
+	Logs *V1TelemetryLogsConfig `json:"logs,omitempty" yaml:"logs,omitempty" koanf:"logs"`
+}
+
+// V1TelemetryLogsConfig is a log-only OTLP destination for the agents'
+// logs. None of the cloud destination's headers or TLS settings apply to
+// it.
+type V1TelemetryLogsConfig struct {
+	Endpoint string            `json:"endpoint,omitempty" yaml:"endpoint,omitempty" koanf:"endpoint"`
+	Protocol string            `json:"protocol,omitempty" yaml:"protocol,omitempty" koanf:"protocol"`
+	Headers  map[string]string `json:"headers,omitempty" yaml:"headers,omitempty" koanf:"headers"`
+	Insecure *bool             `json:"insecure,omitempty" yaml:"insecure,omitempty" koanf:"insecure"`
 }
 
 // V1TelemetryTLSConfig holds TLS settings for cloud OTLP export.
@@ -5198,6 +5212,8 @@ func mapTelemetryEnvKey(key string) string {
 //	"ca_file" -> "telemetry.cloud.tls.ca_file"
 //	"cert_file" -> "telemetry.cloud.tls.cert_file"
 //	"key_file" -> "telemetry.cloud.tls.key_file"
+//	"log_endpoint" -> "telemetry.cloud.logs.endpoint" (and log_protocol,
+//	log_headers, log_insecure)
 func mapOtelEnvKey(key string) string {
 	switch key {
 	case "endpoint":
@@ -5216,6 +5232,9 @@ func mapOtelEnvKey(key string) string {
 		return "telemetry.cloud.tls.cert_file"
 	case "key_file":
 		return "telemetry.cloud.tls.key_file"
+	case "log_endpoint", "log_protocol", "log_headers", "log_insecure":
+		// The log-only destination (SCION_OTEL_LOG_*).
+		return "telemetry.cloud.logs." + strings.TrimPrefix(key, "log_")
 	default:
 		return "telemetry.cloud." + key
 	}

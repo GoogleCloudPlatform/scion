@@ -1754,6 +1754,26 @@ func mergeTelemetryConfig(base, override *api.TelemetryConfig) *api.TelemetryCon
 		if override.Cloud.CloudLogging != nil {
 			result.Cloud.CloudLogging = override.Cloud.CloudLogging
 		}
+		if override.Cloud.Logs != nil {
+			if result.Cloud.Logs == nil {
+				result.Cloud.Logs = &api.TelemetryLogs{}
+			} else {
+				logsCopy := *result.Cloud.Logs
+				result.Cloud.Logs = &logsCopy
+			}
+			if override.Cloud.Logs.Endpoint != "" {
+				result.Cloud.Logs.Endpoint = override.Cloud.Logs.Endpoint
+			}
+			if override.Cloud.Logs.Protocol != "" {
+				result.Cloud.Logs.Protocol = override.Cloud.Logs.Protocol
+			}
+			if override.Cloud.Logs.Headers != nil {
+				result.Cloud.Logs.Headers = mergeMaps(result.Cloud.Logs.Headers, override.Cloud.Logs.Headers)
+			}
+			if override.Cloud.Logs.Insecure != nil {
+				result.Cloud.Logs.Insecure = override.Cloud.Logs.Insecure
+			}
+		}
 	}
 	if override.Hub != nil {
 		if result.Hub == nil {

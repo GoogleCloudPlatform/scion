@@ -81,6 +81,11 @@ var layer1RoundTripSamples = map[string]string{
 	"telemetry.cloud.batch":                    `{"max_size":256}`,
 	"telemetry.cloud.batch.max_size":           `256`,
 	"telemetry.cloud.batch.timeout":            `"10s"`,
+	"telemetry.cloud.logs":                     `{"endpoint":"http://loki:3100/otlp"}`,
+	"telemetry.cloud.logs.endpoint":            `"http://loki:3100/otlp"`,
+	"telemetry.cloud.logs.protocol":            `"http"`,
+	"telemetry.cloud.logs.headers":             `{"X-Scope-OrgID":"tenant-a"}`,
+	"telemetry.cloud.logs.insecure":            `true`,
 	"telemetry.hub":                            `{"report_interval":"60s"}`,
 	"telemetry.hub.enabled":                    `true`,
 	"telemetry.hub.report_interval":            `"60s"`,
@@ -1127,6 +1132,11 @@ func TestTelemetryCloudFields_Known(t *testing.T) {
 		"provider":                 "string",
 		"gcp_project_id":           "*string",
 		"cloud_logging":            "*bool",
+		"logs":                     "*config.V1TelemetryLogsConfig",
+		"logs.endpoint":            "string",
+		"logs.protocol":            "string",
+		"logs.headers":             "map[string]string",
+		"logs.insecure":            "*bool",
 	}
 	got := map[string]string{}
 	var walk func(prefix string, rt reflect.Type)
