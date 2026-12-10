@@ -668,15 +668,19 @@ func removeCommands(parent *cobra.Command, prefix string, shouldRemove func(stri
 
 // rejectUnknownSubcommands makes a non-Runnable command group Runnable with an
 // Args validator (matching hubCmd, configCmd, artifactCmd, and messagePolicyCmd)
-// so Cobra rejects unknown subcommands with "unknown command" and a non-zero
-// exit instead of falling through to parent help with exit 0. Bare "<group>"
-// and "<group> help ..." still print help via pflag.ErrHelp before
+// so Cobra rejects unknown subcommands with "unknown command" (plus Cobra's
+// "Did you mean ...?" suggestions where available) and a non-zero exit instead
+// of falling through to parent help with exit 0. Bare "<group>" and
+// "<group> help ..." still print help via pflag.ErrHelp before
 // PersistentPreRunE runs.
 func rejectUnknownSubcommands(cmd *cobra.Command) {
 	rejectUnknownSubcommandsWithRemoved(cmd, nil)
 }
 
 func rejectUnknownSubcommandsWithRemoved(cmd *cobra.Command, removed map[string]string) {
+	if cmd.SuggestionsMinimumDistance <= 0 {
+		cmd.SuggestionsMinimumDistance = 2
+	}
 	cmd.Args = func(c *cobra.Command, args []string) error {
 		if len(args) == 0 || args[0] == "help" {
 			return pflag.ErrHelp
@@ -684,9 +688,52 @@ func rejectUnknownSubcommandsWithRemoved(cmd *cobra.Command, removed map[string]
 		if canonical, ok := removed[args[0]]; ok {
 			return &agentModeUnavailableError{command: c.CommandPath() + " " + canonical}
 		}
-		return cobra.NoArgs(c, args)
+		return unknownSubcommandError(c, args[0])
 	}
 	cmd.Run = func(*cobra.Command, []string) {}
+}
+
+// unknownSubcommandError formats Cobra's standard unknown-command error for
+// cmd, including "Did you mean this?" suggestions whenever Cobra offers them.
+// SuggestionsFor considers only available (non-hidden) subcommands, so hidden
+// subcommand names are never revealed.
+func unknownSubcommandError(cmd *cobra.Command, arg string) error {
+	var sb strings.Builder
+	if !cmd.DisableSuggestions && cmd.SuggestionsMinimumDistance > 0 {
+		if suggestions := cmd.SuggestionsFor(arg); len(suggestions) > 0 {
+			sb.WriteString("\n\nDid you mean this?\n")
+			for _, s := range suggestions {
+				// Use spaces rather than '\t' because formatCLIErrorBanner
+				// sanitizes control characters (including tabs) via
+				// safeMultilineText.
+				_, _ = fmt.Fprintf(&sb, "  %v\n", s)
+			}
+		}
+	}
+	return fmt.Errorf("unknown command %q for %q%s", arg, cmd.CommandPath(), sb.String())
+}
+
+// rejectUnknownSubcommandsInTree walks every descendant of root (leaving root
+// itself untouched so Cobra's own root handling and non-Runnable root usage
+// stay intact) and attaches rejectUnknownSubcommands to every non-Runnable
+// command group. Hidden groups are walked too so they still reject unknown
+// subcommands without revealing hidden children.
+func rejectUnknownSubcommandsInTree(root *cobra.Command) {
+	var walk func(parent *cobra.Command)
+	walk = func(parent *cobra.Command) {
+		for _, child := range parent.Commands() {
+			if child.Name() == "help" {
+				continue
+			}
+			if child.HasSubCommands() {
+				if !child.Runnable() {
+					rejectUnknownSubcommands(child)
+				}
+				walk(child)
+			}
+		}
+	}
+	walk(root)
 }
 
 // wrapArgsWithRemoved wraps an already-Runnable command's Args validator so

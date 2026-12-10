@@ -16,7 +16,6 @@ package cmd
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -75,7 +74,7 @@ func unknownSubcommandHelpError(root *cobra.Command, args []string) error {
 	if !target.HasSubCommands() {
 		return nil
 	}
-	return fmt.Errorf("unknown command %q for %q", positional[0], target.CommandPath())
+	return unknownSubcommandError(target, positional[0])
 }
 
 // helpRequested reports whether args hold --help or -h before a "--"
