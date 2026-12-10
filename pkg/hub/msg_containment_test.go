@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -889,6 +890,9 @@ func TestC1_FireEvent_StatusWriteFailureIsNotRetried(t *testing.T) {
 	})
 
 	srv := containmentTestServer(ms)
+	// Exercise the non-detached fireEvent fallback path (where the event is
+	// not pre-claimed into "firing" status before execution).
+	setExperimentOverrides(t, srv, map[string]bool{experiments.IdleSuspend: false})
 	srv.SetDispatcher(spy)
 
 	sched := NewScheduler(ms.asStore(), slog.Default())

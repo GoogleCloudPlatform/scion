@@ -403,6 +403,15 @@ func TestRecoverRedaction_ArtifactReviewDismissAsync(t *testing.T) {
 				OnHasAgentDeliveryHold: func(context.Context, string) (bool, error) {
 					return false, nil
 				},
+				OnMarkAgentDelivery: func(_ context.Context, id string) (*store.Agent, bool, error) {
+					return &store.Agent{
+						ID:             id,
+						Slug:           "owner-agent",
+						ProjectID:      "proj-1",
+						Phase:          string(state.PhaseRunning),
+						LastDeliveryAt: &now,
+					}, false, nil
+				},
 			}
 			srv := &Server{store: st, messageLog: slog.Default()}
 			srv.SetDispatcher(&chatArtifactsPanicDispatcher{val: tc.val})

@@ -109,9 +109,10 @@ func TestScheduleRunNow_MessageRecordsManualAndPreservesCron(t *testing.T) {
 	require.NotNil(t, created.NextRunAt)
 	origNextRun := created.NextRunAt.UTC()
 
-	// Trigger "Run now".
+	// Trigger "Run now" (detaches by default for message schedules under lifecycle.idle_suspend).
 	runRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/schedules/"+created.ID+"/run", nil)
-	require.Equal(t, http.StatusOK, runRec.Code, runRec.Body.String())
+	require.Equal(t, http.StatusAccepted, runRec.Code, runRec.Body.String())
+	srv.scheduledDetachedFires.wg.Wait()
 
 	var evtResp ScheduledEventResponse
 	require.NoError(t, json.NewDecoder(runRec.Body).Decode(&evtResp))
@@ -165,7 +166,8 @@ func TestScheduleRunNow_PausedScheduleRunsWithoutResuming(t *testing.T) {
 	require.Equal(t, store.ScheduleStatusPaused, pausedBefore.Status)
 
 	runRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/schedules/"+created.ID+"/run", nil)
-	require.Equal(t, http.StatusOK, runRec.Code, runRec.Body.String())
+	require.Equal(t, http.StatusAccepted, runRec.Code, runRec.Body.String())
+	srv.scheduledDetachedFires.wg.Wait()
 
 	var evtResp ScheduledEventResponse
 	require.NoError(t, json.NewDecoder(runRec.Body).Decode(&evtResp))
@@ -384,6 +386,8 @@ func TestScheduleRunNow_OverlapWithCronAndConcurrentManual(t *testing.T) {
 // "pending" (which loadPersistedTimers would replay on restart).
 func TestScheduleRunNow_ClientDisconnectDoesNotStrandPendingEvent(t *testing.T) {
 	srv, s, projectID := setupScheduleTest(t)
+	// Exercise the synchronous (non-detached) manual fire path.
+	setExperimentOverrides(t, srv, map[string]bool{experiments.IdleSuspend: false})
 	ctx := context.Background()
 
 	createRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/schedules", CreateScheduleRequest{
@@ -538,7 +542,8 @@ func TestScheduleRunNow_UsesRunnerAttributionAndCeilingNotAuthor(t *testing.T) {
 	runReq.Header.Set("Authorization", "Bearer "+uatKey)
 	runRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(runRec, runReq)
-	require.Equal(t, http.StatusOK, runRec.Code, runRec.Body.String())
+	require.Equal(t, http.StatusAccepted, runRec.Code, runRec.Body.String())
+	srv.scheduledDetachedFires.wg.Wait()
 
 	var evtResp ScheduledEventResponse
 	require.NoError(t, json.NewDecoder(runRec.Body).Decode(&evtResp))

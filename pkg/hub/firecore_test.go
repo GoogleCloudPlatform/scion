@@ -2595,10 +2595,30 @@ func TestFireCoreDetaches_NoScheduleLookup(t *testing.T) {
 		Payload:    `{"agentId":"a1","message":"stay"}`,
 	}
 
+	// With lifecycle.idle_suspend enabled by default, both wake:true and
+	// wake:false message fires detach so auto-wake can run off the evaluator.
+	assert.True(t, srv.scheduleFireDetaches(sc, wakeEvt))
+	assert.True(t, srv.scheduleFireDetaches(sc, nonWakeEvt))
+	assert.True(t, sched.eventFireDetaches(wakeEvt))
+	assert.True(t, sched.eventFireDetaches(nonWakeEvt))
+
+	// With lifecycle.idle_suspend disabled, wake:false message fires do not detach.
+	origExperiments := srv.experiments
+	var exps []experiments.Experiment
+	for _, e := range experiments.Default().All() {
+		if e.Name == experiments.IdleSuspend {
+			e.Default = false
+		}
+		exps = append(exps, e)
+	}
+	offReg, err := experiments.NewRegistry(exps, nil)
+	require.NoError(t, err)
+	srv.experiments = offReg
 	assert.True(t, srv.scheduleFireDetaches(sc, wakeEvt))
 	assert.False(t, srv.scheduleFireDetaches(sc, nonWakeEvt))
 	assert.True(t, sched.eventFireDetaches(wakeEvt))
 	assert.False(t, sched.eventFireDetaches(nonWakeEvt))
+	srv.experiments = origExperiments
 
 	// Empty evt.EventType on scheduleFireDetaches falls back to sched.EventType.
 	inheritTypeEvt := wakeEvt
