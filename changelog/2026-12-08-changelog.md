@@ -10,7 +10,7 @@ This was mostly a hardening day: credentials are bound to their token subject, u
 ## 🚀 Features
 * **Agent pane readiness diagnostics** (#6969, #6985, #6967, #6959, #6980, #6987): Harnesses can declare diagnostics for their terminal pane, such as extra lines in the `antigravity` composer. Whitespace-only composer input is cleared automatically. Readiness diagnostics and per-agent readiness streaks appear in expiry and failure notices, including over Conduit and on exec failures.
 * **Project settings** (#6939, #6941, #6921): Project names can be edited in Project Settings. In workstation mode, new projects default to a linked local directory. The profile Settings entry moves to the top with a gear icon.
-* **Experimental additions** (#6992, #6986, #6908): Behind `hub.uat_secret_read_selector`, user access tokens can carry an opt-in `project:secret_read` selector, which creating a `full` agent from a token then requires. Triggers carry a revision for compare-and-set updates. CSP report budgets are shared fairly across clients.
+* **Experimental additions** (#6992, #6986, #6908): Behind `hub.uat_secret_read_selector`, user access tokens can carry an opt-in `project:secret_read` selector, which is then required when creating a `full` agent from a token. Triggers carry a revision for compare-and-set updates. CSP report budgets are shared fairly across clients.
 * **NFS homes on Helm and Terraform** (#6998): NFS-backed Agent homes no longer need the incomplete-phases gate, and Helm and Terraform support `homes: nfs`.
 
 ## 🔒 Security
