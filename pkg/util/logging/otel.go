@@ -95,6 +95,11 @@ type OTelConfig struct {
 	Headers map[string]string
 	// ProjectID is the GCP project ID.
 	ProjectID string
+	// ServiceName is exported as the resource's service.name (for example
+	// "scion-hub"), so a backend can tell the components apart; Grafana
+	// Loki indexes it as the service_name label. Empty keeps the SDK
+	// default resource.
+	ServiceName string
 }
 
 // NewOTelHandler creates an slog handler that bridges to OTel logs, with
@@ -128,7 +133,7 @@ func SetupWithOTel(component, hubName string, debug bool, useGCP bool, lp log.Lo
 	}
 
 	if lp != nil {
-		handlers = append(handlers, NewOTelHandler(component, lp))
+		handlers = append(handlers, withHubAttr(NewOTelHandler(component, lp), hubName))
 	}
 
 	handlers = append(handlers, extraHandlers...)

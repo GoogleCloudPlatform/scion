@@ -1392,7 +1392,7 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 
 	// Initialize OTel logging
 	ctx := context.Background()
-	logProvider, logCleanup, otelErr := logging.InitOTelLogging(ctx, logging.OTelConfig{})
+	logProvider, logCleanup, otelErr := logging.InitOTelLogging(ctx, logging.OTelConfig{ServiceName: component})
 	if logCleanup != nil {
 		cleanups = append(cleanups, logCleanup)
 	}
