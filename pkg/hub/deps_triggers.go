@@ -636,7 +636,7 @@ func (d triggerDeps) AuthorizeStoredExecTargetForUpdate(w http.ResponseWriter, r
 	return d.s.authorizeStoredExecTargetForUpdate(w, r, projectID, prevTargetID)
 }
 
-func (d triggerDeps) PairDispatchActions(w http.ResponseWriter, prevActions []store.TriggerAction, specs []TriggerActionSpec) ([]TriggerDispatchActionPairing, bool) {
+func (d triggerDeps) PairDispatchActions(w http.ResponseWriter, prevActions []store.TriggerAction, specs []TriggerActionSpec) (map[int]TriggerDispatchActionPairing, bool) {
 	if d.s == nil {
 		return nil, false
 	}
@@ -648,7 +648,7 @@ func (d triggerDeps) PairDispatchActions(w http.ResponseWriter, prevActions []st
 		writeError(w, pairErr.status, pairErr.code, pairErr.message, pairErr.details)
 		return nil, false
 	}
-	out := make([]TriggerDispatchActionPairing, len(pairings))
+	out := make(map[int]TriggerDispatchActionPairing, len(pairings))
 	for i, p := range pairings {
 		out[i] = TriggerDispatchActionPairing{
 			Mode: int(p.Mode),

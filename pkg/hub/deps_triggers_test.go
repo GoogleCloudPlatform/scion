@@ -1566,6 +1566,20 @@ func TestTriggerDeps_P2d_LiveAdapterAndZeroAllocs(t *testing.T) {
 	wDiscard := httptest.NewRecorder()
 	reqNoIdent := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers", nil)
 
+	// PairDispatchActions must return an action-index-keyed map (empty for non-dispatch actions,
+	// sparse when action 0 is plain message and action 1 is dispatch_agent).
+	sparsePairings, okSparse := deps.PairDispatchActions(wDiscard, nil, []TriggerActionSpec{
+		{Type: store.TriggerActionMessage, Message: "plain"},
+		{Type: store.TriggerActionDispatchAgent, Template: "dev", Task: "go"},
+	})
+	require.True(t, okSparse)
+	assert.Len(t, sparsePairings, 1)
+	_, hasIdx0 := sparsePairings[0]
+	assert.False(t, hasIdx0)
+	p1, hasIdx1 := sparsePairings[1]
+	assert.True(t, hasIdx1)
+	assert.Equal(t, int(dispatchPairCreate), p1.Mode)
+
 	assert.Equal(t, float64(0), testing.AllocsPerRun(100, func() {
 		_ = deps.IsRuleProposalAgentCaller(ctx)
 		_ = deps.CheckAgentAuthoringFloor(wDiscard, reqNoIdent)

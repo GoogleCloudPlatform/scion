@@ -244,7 +244,7 @@ type triggerServiceDeps interface {
 	ResolveTriggerWebhookSource(w http.ResponseWriter, r *http.Request, projectID, idOrName string) (*store.WebhookEndpoint, bool)
 	AuthorizeTriggerNotifyAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, spec *TriggerNotifySpec) (*store.TriggerNotifyPolicy, bool)
 	AuthorizeStoredExecTargetForUpdate(w http.ResponseWriter, r *http.Request, projectID, prevTargetID string) (prevLive bool, ok bool)
-	PairDispatchActions(w http.ResponseWriter, prevActions []store.TriggerAction, specs []TriggerActionSpec) ([]TriggerDispatchActionPairing, bool)
+	PairDispatchActions(w http.ResponseWriter, prevActions []store.TriggerAction, specs []TriggerActionSpec) (map[int]TriggerDispatchActionPairing, bool)
 	AuthorizeTriggerMessageAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
 	AuthorizeTriggerDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request, projectID, prevSourceKind, sourceKind string, ep *store.WebhookEndpoint, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance, prevPayload *DispatchAgentEventPayload, pairingMode int) (payload string, changed bool, cause string, ok bool)
 	AuthorizeTriggerExecAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, ep *store.WebhookEndpoint, subjectMode string, spec *TriggerActionSpec, ceiling store.EffectCeiling, prov store.AuthorityProvenance) (payload string, targetAgentID string, ok bool)
