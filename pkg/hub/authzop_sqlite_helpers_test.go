@@ -1671,6 +1671,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{projectId}/webhook-endpoints/{id}/rotate-secret": {"projectId": f.project, "id": f.webhookEndpoint},
 		"/api/v1/projects/{projectId}/triggers":                             {"projectId": f.project},
 		"/api/v1/projects/{projectId}/triggers/dialects":                    {"projectId": f.project},
+		"/api/v1/projects/{projectId}/triggers/validate":                    {"projectId": f.project},
 		"/api/v1/projects/{projectId}/triggers/{id}":                        {"projectId": f.project, "id": f.trigger},
 		"/api/v1/projects/{projectId}/triggers/{id}/history":                {"projectId": f.project, "id": f.trigger},
 		"/api/v1/projects/{projectId}/triggers/{id}/render":                 {"projectId": f.project, "id": f.trigger},
@@ -1961,6 +1962,12 @@ func bodyOverrides(f idFixtures) map[overrideKey]map[string]interface{} {
 			"action": map[string]interface{}{"type": "message", "agentId": f.agent, "message": "li-msg"},
 		},
 		{"trigger.update", "/api/v1/projects/{projectId}/triggers/{id}"}: {"description": "li-trigger-updated"},
+		{"trigger.validate", "/api/v1/projects/{projectId}/triggers/validate"}: {
+			"match": map[string]interface{}{
+				"types": []string{"webhook.received"},
+				"rules": []map[string]string{{"dialect": "cel", "expr": `event.type == "webhook.received"`}},
+			},
+		},
 	}
 }
 

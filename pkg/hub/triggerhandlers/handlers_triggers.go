@@ -593,6 +593,12 @@ func (svc Service) HandleTriggers(w http.ResponseWriter, r *http.Request, projec
 			return
 		}
 		authzAction = authzkernel.ActionRead
+	case "validate":
+		if r.Method != http.MethodPost {
+			apierr.MethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		authzAction = authzkernel.ActionRead
 	default:
 		subAction := ""
 		if len(pathParts) > 1 {
@@ -676,6 +682,10 @@ func (svc Service) HandleTriggers(w http.ResponseWriter, r *http.Request, projec
 	}
 	if triggerPath == "simulate" {
 		svc.SimulateTriggers(w, r, projectID)
+		return
+	}
+	if triggerPath == "validate" {
+		svc.ValidateTriggerMatch(w, r, projectID)
 		return
 	}
 

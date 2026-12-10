@@ -30,7 +30,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -38,8 +37,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
-	systemonespec "github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/google/uuid"
 )
@@ -597,182 +594,18 @@ func readRawTriggerRequestJSON(w http.ResponseWriter, r *http.Request, v any) ([
 }
 
 // validateTriggerMatchSubmissionOnly validates trigger match syntax, schema,
-// element bounds, CEL compile, and System One spec shape WITHOUT any authority,
-// D1 allowlist, D2 agent-exclusion, or provider I/O checks (design §3.6.2(2)).
+// element bounds, CEL compile, System One spec shape, and static declared-field
+// membership against the trigger content environment WITHOUT any authority,
+// DialectFor/instance lookup, D1 allowlist, D2 agent-exclusion, or provider I/O
+// checks (design §3.6.2(2)).
 func (s *Server) validateTriggerMatchSubmissionOnly(
 	w http.ResponseWriter,
 	ctx context.Context,
 	spec *TriggerMatchSpec,
 	defaultTypes bool,
 ) bool {
-	var types []string
-	if spec != nil {
-		types = spec.Types
-	}
-	if len(types) == 0 {
-		if !defaultTypes {
-			ValidationError(w, "match.types must contain at least 1 entry", nil)
-			return false
-		}
-		types = []string{defaultWebhookMatchType}
-	}
-	if err := triggerrule.ValidateMatchTypes(types); err != nil {
-		ValidationError(w, err.Error(), nil)
-		return false
-	}
-	if spec != nil && spec.Rules != nil && hasAmbiguousScalarWithRules(spec.Dialect, spec.Expr) {
-		writeAmbiguousTriggerMatchError(w)
-		return false
-	}
-
-	var rawRules []TriggerMatchRuleSpec
-	switch {
-	case spec == nil:
-		rawRules = nil
-	case spec.Rules != nil:
-		rawRules = spec.Rules
-	default:
-		if spec.Expr == "" {
-			if strings.TrimSpace(spec.Dialect) != "" {
-				ValidationError(w, "match.dialect requires a non-empty match.expr", nil)
-				return false
-			}
-			rawRules = nil
-		} else {
-			rawRules = []TriggerMatchRuleSpec{{Dialect: spec.Dialect, Expr: spec.Expr}}
-		}
-	}
-
-	if len(rawRules) == 0 {
-		return true
-	}
-	if len(rawRules) > triggerrule.MaxMatchRules {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule,
-			fmt.Sprintf("match.rules exceeds maximum of %d elements (got %d)", triggerrule.MaxMatchRules, len(rawRules)),
-			map[string]any{"field": "match", "category": "size", "max_elements": triggerrule.MaxMatchRules, "count": len(rawRules)})
-		return false
-	}
-
-	normalized := make([]store.TriggerMatchRule, len(rawRules))
-	for i, elem := range rawRules {
-		normalized[i] = store.TriggerMatchRule{
-			Dialect: normalizedTriggerRuleDialect(elem.Dialect),
-			Expr:    elem.Expr,
-		}
-	}
-	encoded, err := json.Marshal(normalized)
-	if err != nil {
-		writeErrorFromErr(w, err, "")
-		return false
-	}
-	if len(encoded) > triggerrule.MaxMatchRulesJSONBytes {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule,
-			fmt.Sprintf("encoded match.rules length %d exceeds maximum of %d bytes", len(encoded), triggerrule.MaxMatchRulesJSONBytes),
-			map[string]any{"field": "match", "category": "size", "max_bytes": triggerrule.MaxMatchRulesJSONBytes, "bytes": len(encoded)})
-		return false
-	}
-
-	var failures []TriggerElementFailure
-	for i, elem := range normalized {
-		elemNum := i + 1
-		if err := validateTriggerDialectName(elem.Dialect); err != nil {
-			failures = append(failures, TriggerElementFailure{
-				Entry:   map[string]any{"element": elemNum, "category": "dialect", "message": err.Error(), "line": 1, "column": 1},
-				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
-				Kind:    ruleengine.KindFilter,
-			})
-			continue
-		}
-		if err := validateTriggerRuleExpr("match.expr", elem.Expr); err != nil {
-			failures = append(failures, TriggerElementFailure{
-				Entry:   map[string]any{"element": elemNum, "category": "control_characters", "message": err.Error(), "line": 1, "column": 1},
-				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
-				Kind:    ruleengine.KindFilter,
-			})
-			continue
-		}
-		if elem.Expr == "" {
-			msg := "match rule expression must not be empty"
-			failures = append(failures, TriggerElementFailure{
-				Entry:   map[string]any{"element": elemNum, "category": "empty", "message": msg, "line": 1, "column": 1},
-				Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, msg),
-				Kind:    ruleengine.KindFilter,
-			})
-			continue
-		}
-		if len(elem.Expr) > triggerrule.MaxMatchRuleBytes {
-			msg := fmt.Sprintf("rule length %d exceeds maximum of %d bytes", len(elem.Expr), triggerrule.MaxMatchRuleBytes)
-			failures = append(failures, TriggerElementFailure{
-				Entry:   map[string]any{"element": elemNum, "category": "size", "message": msg, "line": 1, "column": 1},
-				Summary: fmt.Sprintf("invalid match rule [element %d] at line 1, column 1 (size): %s", elemNum, msg),
-				Kind:    ruleengine.KindFilter,
-			})
-			continue
-		}
-
-		switch elem.Dialect {
-		case ruleengine.DialectCEL:
-			if err := s.compileTriggerMatchRule(ctx, ruleengine.DialectCEL, elem.Expr); err != nil {
-				var ce *celengine.CompileError
-				if errors.As(err, &ce) {
-					failures = append(failures, TriggerElementFailure{
-						Entry: map[string]any{
-							"element": elemNum, "category": ce.Category, "message": ce.Message, "line": ce.Line, "column": ce.Column,
-						},
-						Summary: fmt.Sprintf("invalid match rule [element %d] at line %d, column %d (%s): %s",
-							elemNum, ce.Line, ce.Column, ce.Category, ce.Message),
-						Kind: ruleengine.Kind(ce.Kind),
-					})
-					continue
-				}
-				writeErrorFromErr(w, err, "")
-				return false
-			}
-		case systemone.DialectName:
-			// Syntax, spec-shape, and static declared-field validation only:
-			// no DialectFor/instance lookup, no authority, no D1 allowlist, no D2 check, no provider I/O.
-			env, err := systemonespec.ParseEnvelope([]byte(elem.Expr))
-			if err == nil {
-				// Hard-codes the static "trigger" env; ptone/scion#11605 P2 widens this to envFor(sourceKind).
-				err = systemonespec.ValidateInputs(env.Inputs, trigger.SystemOneContentEnv())
-			}
-			if err != nil {
-				var soCE *systemonespec.CompileError
-				if errors.As(err, &soCE) {
-					entry := map[string]any{
-						"element": elemNum, "dialect": elem.Dialect, "category": string(soCE.Category), "message": soCE.Message, "line": 1, "column": 1,
-					}
-					if soCE.Path != "" {
-						entry["path"] = soCE.Path
-					}
-					failures = append(failures, TriggerElementFailure{
-						Entry:   entry,
-						Summary: fmt.Sprintf("invalid match rule [element %d] (%s): %s", elemNum, soCE.Category, soCE.Message),
-						Kind:    ruleengine.KindFilter,
-					})
-					continue
-				}
-				failures = append(failures, TriggerElementFailure{
-					Entry:   map[string]any{"element": elemNum, "dialect": elem.Dialect, "category": "syntax", "message": err.Error(), "line": 1, "column": 1},
-					Summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
-					Kind:    ruleengine.KindFilter,
-				})
-				continue
-			}
-		default:
-			failures = append(failures, TriggerElementFailure{
-				Entry:    map[string]any{"element": elemNum, "dialect": elem.Dialect, "reason": "dialect_not_allowed", "category": "dialect_not_allowed"},
-				Summary:  fmt.Sprintf("unsupported match dialect %q [element %d]: dialect_not_allowed", elem.Dialect, elemNum),
-				Consumer: triggerrule.ConsumerName,
-			})
-		}
-	}
-
-	if len(failures) > 0 {
-		writeTriggerMatchElementErrors(w, failures)
-		return false
-	}
-	return true
+	_, ok := s.triggerSvc().ValidateTriggerMatchSubmissionOnly(w, ctx, spec, defaultTypes)
+	return ok
 }
 
 func validateTriggerActionSpecsSubmissionOnly(w http.ResponseWriter, specs []TriggerActionSpec) bool {
