@@ -990,6 +990,7 @@ func TestC1_ExecuteSchedule_DenialRecordsErrorOnEvent(t *testing.T) {
 
 	// Execute the schedule through the real production wrapper.
 	srv.executeSchedule(ctx, schedule, time.Now())
+	srv.scheduledDetachedFires.wg.Wait()
 
 	// Zero dispatch calls.
 	assert.Empty(t, spy.getCalls(), "recurring denial must produce zero dispatch calls")

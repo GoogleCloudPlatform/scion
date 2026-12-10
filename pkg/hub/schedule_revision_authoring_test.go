@@ -327,6 +327,7 @@ func TestExecuteScheduleCopiesAuthorityCeiling(t *testing.T) {
 	sc.AuthorityCeiling = store.EffectCeiling{Kind: store.EffectCeilingBounded, Version: permissions.CeilingVersionV1, PermissionIDs: []string{"agent.create"}}
 
 	srv.executeSchedule(context.Background(), *sc, sc.CreatedAt)
+	srv.scheduledDetachedFires.wg.Wait()
 
 	res, err := s.ListScheduledEvents(context.Background(), store.ScheduledEventFilter{ProjectID: projectID, ScheduleID: id}, store.ListOptions{})
 	require.NoError(t, err)

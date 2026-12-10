@@ -182,6 +182,7 @@ func TestScheduleCreatorPause_FireWithLiveCreatorFires(t *testing.T) {
 	require.NoError(t, s.CreateSchedule(ctx, sc))
 
 	srv.executeSchedule(ctx, *mustGetSchedule(t, s, sc.ID), time.Now().UTC())
+	srv.scheduledDetachedFires.wg.Wait()
 
 	got := mustGetSchedule(t, s, sc.ID)
 	assert.Equal(t, store.ScheduleStatusActive, got.Status)
@@ -228,6 +229,7 @@ func TestScheduleCreatorPause_BackstopPauseErrorFallsBackToFire(t *testing.T) {
 	require.NoError(t, s.DeleteAgent(ctx, authzHelperAgentID))
 
 	srv.executeSchedule(ctx, *mustGetSchedule(t, s, sc.ID), time.Now().UTC())
+	srv.scheduledDetachedFires.wg.Wait()
 
 	got := mustGetSchedule(t, s, sc.ID)
 	assert.Equal(t, store.ScheduleStatusActive, got.Status, "a failed pause leaves the schedule active")
@@ -467,6 +469,7 @@ func TestScheduleTargetPause_FireWithDeletedMessageTargetPauses(t *testing.T) {
 			require.NoError(t, s.CreateSchedule(ctx, sc))
 
 			srv.executeSchedule(ctx, *mustGetSchedule(t, s, sc.ID), time.Now().UTC())
+			srv.scheduledDetachedFires.wg.Wait()
 
 			got := mustGetSchedule(t, s, sc.ID)
 			assert.Equal(t, store.ScheduleStatusActive, got.Status)
@@ -495,6 +498,7 @@ func TestScheduleTargetPause_BackstopPauseErrorFallsBackToRefusedFire(t *testing
 	require.NoError(t, s.CreateSchedule(ctx, sc))
 
 	srv.executeSchedule(ctx, *mustGetSchedule(t, s, sc.ID), time.Now().UTC())
+	srv.scheduledDetachedFires.wg.Wait()
 
 	got := mustGetSchedule(t, s, sc.ID)
 	assert.Equal(t, store.ScheduleStatusActive, got.Status)

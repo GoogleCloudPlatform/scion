@@ -335,6 +335,7 @@ func TestScheduledMessageAuthority(t *testing.T) {
 			sc, err := f.store.GetSchedule(ctx, sched.ID)
 			require.NoError(t, err)
 			f.srv.executeSchedule(ctx, *sc, time.Now())
+			f.srv.scheduledDetachedFires.wg.Wait()
 			res, err := f.store.ListScheduledEvents(ctx, store.ScheduledEventFilter{ScheduleID: sched.ID}, store.ListOptions{})
 			require.NoError(t, err)
 			var fresh []store.ScheduledEvent

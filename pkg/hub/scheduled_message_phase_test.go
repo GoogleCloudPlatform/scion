@@ -224,6 +224,7 @@ func TestScheduledMessage_WithoutWake_RecordsInEventAndScheduleHistory(t *testin
 		require.NoError(t, f.store.CreateSchedule(ctx, row))
 
 		f.srv.executeSchedule(ctx, *row, time.Now().UTC())
+		f.srv.scheduledDetachedFires.wg.Wait()
 
 		gotSched, err := f.store.GetSchedule(ctx, row.ID)
 		require.NoError(t, err)
