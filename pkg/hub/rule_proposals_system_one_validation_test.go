@@ -34,7 +34,7 @@ type invalidRuleErrorEnvelope struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 		Details struct {
-			Field  string `json:"field"`
+			Field    string `json:"field"`
 			Elements []struct {
 				Element  int    `json:"element"`
 				Dialect  string `json:"dialect"`

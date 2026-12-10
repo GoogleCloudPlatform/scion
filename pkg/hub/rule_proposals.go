@@ -733,6 +733,7 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 			// no DialectFor/instance lookup, no authority, no D1 allowlist, no D2 check, no provider I/O.
 			env, err := systemonespec.ParseEnvelope([]byte(elem.Expr))
 			if err == nil {
+				// Hard-codes the static "trigger" env; ptone/scion#11605 P2 widens this to envFor(sourceKind).
 				err = systemonespec.ValidateInputs(env.Inputs, trigger.SystemOneContentEnv())
 			}
 			if err != nil {
