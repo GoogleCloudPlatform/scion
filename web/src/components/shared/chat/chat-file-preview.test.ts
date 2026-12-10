@@ -1249,7 +1249,10 @@ describe('scion-chat-file-preview', () => {
     el.target = MD_ATTACHMENT;
     await settle(el);
 
-    expect(dialog(el)?.textContent).not.toContain('Copy');
+    const buttons = Array.from(dialog(el)?.querySelectorAll('sl-button') ?? []).map((b) =>
+      b.textContent?.trim()
+    );
+    expect(buttons).not.toContain('Copy');
   });
 
   it('classifies a path target with an image extension as an image, not text', async () => {

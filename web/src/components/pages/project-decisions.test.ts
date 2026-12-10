@@ -321,6 +321,7 @@ describe('<scion-page-project-decisions>', () => {
   }
 
   it('renders 404 and makes zero API calls when web.decisions is disabled', async () => {
+    setFeatureFlag(DECISIONS_FLAG, false);
     const el = await mount();
     expect(el.shadowRoot?.querySelector('scion-page-404')).not.toBeNull();
     expect(requests).toEqual([]);
@@ -1193,6 +1194,7 @@ describe('<scion-page-project-decisions>', () => {
 
   it('refreshes on chat-message-received for decision-prompt only and dynamically toggles on FEATURE_FLAGS_CHANGED_EVENT', async () => {
     // Start with flags OFF -> 404, zero requests
+    setFeatureFlag(DECISIONS_FLAG, false);
     const el = await mount();
     const root = el.shadowRoot!;
     expect(root.querySelector('scion-page-404')).not.toBeNull();

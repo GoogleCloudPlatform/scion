@@ -58,6 +58,7 @@ func TestUserMeInboxSummary_FlagOffAndMethodCheck(t *testing.T) {
 	require.NoError(t, err)
 
 	// Flag off: GET -> 404, non-GET -> 405 before experiment gate.
+	setInboxDashboardExperiment(t, f.srv, false)
 	assert.Equal(t, http.StatusNotFound, doRequestAsUser(t, f.srv, memberUser, http.MethodGet, userMeInboxSummaryPath, nil).Code)
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
 		rec := doRequestAsUser(t, f.srv, memberUser, method, userMeInboxSummaryPath, nil)
@@ -78,6 +79,7 @@ func TestUserMeInboxSummary_FlagOffAndMethodCheck(t *testing.T) {
 // query parameter validation.
 func TestUserMeInboxSummary_AuthAndValidation(t *testing.T) {
 	f := newChatFixture(t)
+	setServerExperimentDefault(t, f.srv, experiments.Decisions, false)
 	setInboxDashboardExperiment(t, f.srv, true)
 	setServerExperimentDefault(t, f.srv, experiments.Artifacts, false)
 	ctx := context.Background()
@@ -754,6 +756,7 @@ func TestUserMeInboxSummary_PendingSecretsCappedUsesLiveCount(t *testing.T) {
 
 func TestUserMeInboxSummary_PendingSecretApproveRejectHints(t *testing.T) {
 	f := newPendingFixture(t, "inbox-hints")
+	setInboxDashboardExperiment(t, f.Server, false)
 	pub := NewChannelEventPublisher()
 	defer pub.Close()
 	f.Server.SetEventPublisher(pub)
@@ -1154,6 +1157,7 @@ func TestUserMeInboxSummary_WaitingStatusHints(t *testing.T) {
 	}
 
 	// Flag OFF: PublishAgentStatus emits no inbox hint and does not query members.
+	setInboxDashboardExperiment(t, srv, false)
 	memberCounter.listMembers.Store(0)
 	pub.PublishAgentStatus(ctx, agent)
 	drainNoEvent(ownerCh, "flag off enter waiting owner")

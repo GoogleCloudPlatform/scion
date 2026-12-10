@@ -191,6 +191,8 @@ async function mount(
 ): Promise<ScionPageArtifactDetail> {
   window.__SCION_FEATURES__ = {
     'hub.artifacts': flag,
+    'hub.artifacts_open_review_check': false,
+    'hub.artifacts_review_drafts': false,
     'web.artifact_review_editor': false,
     'web.artifact_manage_access': false,
   };
@@ -2278,6 +2280,8 @@ describe('artifact page: refresh, origin and version labels', () => {
   async function mountAs(path = `/projects/p-1/artifacts/${ID}`): Promise<ScionPageArtifactDetail> {
     window.__SCION_FEATURES__ = {
       'hub.artifacts': true,
+      'hub.artifacts_open_review_check': false,
+      'hub.artifacts_review_drafts': false,
       'web.artifact_review_editor': false,
       'web.artifact_manage_access': false,
     };

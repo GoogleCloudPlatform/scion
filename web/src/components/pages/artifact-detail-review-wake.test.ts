@@ -244,7 +244,7 @@ async function mountAndEnterReview(): Promise<ScionPageArtifactDetail> {
 function clickSaveReview(el: ScionPageArtifactDetail): void {
   const saveBtn = Array.from(
     el.shadowRoot!.querySelectorAll<HTMLElement>('.edit-footer sl-button')
-  ).find((b) => b.textContent?.includes('Save review'));
+  ).find((b) => b.textContent?.includes('Submit Review'));
   expect(saveBtn).toBeDefined();
   saveBtn!.click();
 }

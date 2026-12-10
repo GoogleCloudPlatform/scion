@@ -572,9 +572,7 @@ func TestReincarnateMove_BundleDryRun_HandlerWiring(t *testing.T) {
 		}
 		require.NoError(t, f.s.UpdateRuntimeBroker(ctx, f.src))
 		f.srv.SetStorage(newFakeMoveBundleStorage())
-		if enableExp {
-			setExperimentOverrides(t, f.srv, map[string]bool{experiments.AgentMoveBundle: true})
-		}
+		setExperimentOverrides(t, f.srv, map[string]bool{experiments.AgentMoveBundle: enableExp})
 		return f
 	}
 
@@ -668,9 +666,7 @@ func TestReincarnateMove_EmptyPerAgent_BundleWorkspaceGate(t *testing.T) {
 		if withStorage {
 			f.srv.SetStorage(newFakeMoveBundleStorage())
 		}
-		if enableExp {
-			setExperimentOverrides(t, f.srv, map[string]bool{experiments.AgentMoveBundle: true})
-		}
+		setExperimentOverrides(t, f.srv, map[string]bool{experiments.AgentMoveBundle: enableExp})
 		return f
 	}
 

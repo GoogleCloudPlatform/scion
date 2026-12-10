@@ -261,10 +261,14 @@ describe('cold load: startup plus both nav instances', () => {
   beforeAll(async () => {
     await import('../components/shared/nav.js');
   }, 60_000);
-  beforeEach(() => clearAdminStatus());
+  beforeEach(() => {
+    clearAdminStatus();
+    window.__SCION_FEATURES__ = { 'web.inbox_dashboard': false };
+  });
   afterEach(() => {
     document.body.innerHTML = '';
     clearAdminStatus();
+    delete window.__SCION_FEATURES__;
     vi.unstubAllGlobals();
   });
 

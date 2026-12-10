@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,6 +85,7 @@ func getAgentViaAPI(t *testing.T, srv *Server, agentID string) store.Agent {
 func TestApplyAgentUpdate_PatchMaxTurnsKeepsUnmentionedInlineConfig(t *testing.T) {
 	disp := newReincarnateTestDispatcher()
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	ctx := context.Background()
 	agent := newInlineMergeTestAgent(t, s, project, broker)
 
@@ -126,6 +128,7 @@ func TestApplyAgentUpdate_PatchMaxTurnsKeepsUnmentionedInlineConfig(t *testing.T
 func TestApplyAgentUpdate_PatchExplicitKeyChangesOnlyThatKey(t *testing.T) {
 	disp := newReincarnateTestDispatcher()
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	// Host volumes in agent config are refused on a hosted hub
 	// (hostedguard); the merge behaviour is the workstation one.
 	srv.workstation = true
@@ -218,6 +221,7 @@ func TestMergePresentInlineFields(t *testing.T) {
 func TestApplyAgentUpdate_PatchMixedCaseKeyIsMerged(t *testing.T) {
 	disp := newReincarnateTestDispatcher()
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	agent := newInlineMergeTestAgent(t, s, project, broker)
 
 	rec := patchAgentConfig(t, srv, agent.ID, map[string]interface{}{"Max_Turns": 9})
@@ -234,6 +238,7 @@ func TestApplyAgentUpdate_PatchMixedCaseKeyIsMerged(t *testing.T) {
 func TestApplyAgentUpdate_HarnessSwitchIsRefused(t *testing.T) {
 	disp := newReincarnateTestDispatcher()
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	ctx := context.Background()
 	agent := newInlineMergeTestAgent(t, s, project, broker)
 

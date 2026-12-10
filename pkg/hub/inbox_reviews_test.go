@@ -41,8 +41,9 @@ func enableInboxAndArtifacts(t *testing.T, srv *Server) artifacts.Store {
 	t.Helper()
 	st, _ := enableArtifactsForTest(t, srv)
 	setExperimentOverrides(t, srv, map[string]bool{
-		experiments.InboxDashboard: true,
-		experiments.Artifacts:      true,
+		experiments.InboxDashboard:        true,
+		experiments.Artifacts:             true,
+		experiments.ArtifactsReviewDrafts: false,
 	})
 	require.True(t, srv.experimentEnabled(experiments.InboxDashboard))
 	require.True(t, srv.experimentEnabled(experiments.Artifacts))
@@ -323,8 +324,9 @@ func TestUserMeInboxSummary_ReviewsDisabledAndError(t *testing.T) {
 
 	// Error isolation when hub.artifacts is on but artifact store is not configured.
 	setExperimentOverrides(t, srv, map[string]bool{
-		experiments.InboxDashboard: true,
-		experiments.Artifacts:      true,
+		experiments.InboxDashboard:        true,
+		experiments.Artifacts:             true,
+		experiments.ArtifactsReviewDrafts: false,
 	})
 	respErr := decodeInboxSummary(t, doRequestAsUser(t, srv, u, http.MethodGet, userMeInboxSummaryPath, nil))
 	assert.Equal(t, InboxStateError, respErr.Categories[InboxCategoryReviews].State)
@@ -681,8 +683,9 @@ func TestUserMeInboxSummary_ReviewsAndNotificationHints(t *testing.T) {
 
 	// --- Flag ON: each mutation emits to the exact target user only ---
 	setExperimentOverrides(t, srv, map[string]bool{
-		experiments.InboxDashboard: true,
-		experiments.Artifacts:      true,
+		experiments.InboxDashboard:        true,
+		experiments.Artifacts:             true,
+		experiments.ArtifactsReviewDrafts: false,
 	})
 	artOn := decodeArtifactID(t, userArtifactRequest(t, srv, owner, http.MethodPost, "/api/v1/artifacts?name=doc.md&scope="+p1.ID, []byte("v1\n")))
 	gOnRec := userArtifactRequest(t, srv, owner, http.MethodPost, "/api/v1/artifacts/"+artOn+"/grants", grantBody)

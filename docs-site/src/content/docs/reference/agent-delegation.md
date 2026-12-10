@@ -13,7 +13,7 @@ access, is suspended or deleted, or stops controlling the agent, or the grant is
 expires, the agent's delegated access stops.
 
 :::caution[Experimental]
-Issuance and exchange are behind the `hub.agent_delegation` experiment (default off). See
+Issuance and exchange are behind the `hub.agent_delegation` experiment (default on). See
 [Experiments](/scion/reference/experiments/).
 :::
 

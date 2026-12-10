@@ -295,7 +295,10 @@ export function buildFixture() {
       status: 200,
       body: { _capabilities: { actions: ['create'] }, projects: [PROJECT], totalCount: 1 },
     },
-    [p]: { status: 200, body: PROJECT },
+    [p]: {
+      status: 200,
+      body: { ...PROJECT, _capabilities: { ...PROJECT._capabilities, canLeave: true } },
+    },
     [`${p}/metrics-summary`]: { status: 200, body: { available: false } },
     [`${p}/metrics/summary`]: {
       status: 200,

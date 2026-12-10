@@ -46,7 +46,8 @@
  * - domElements: measured on BASELINE_COMMIT against the built production
  *   bundle served by serve-dist.mjs; identical on all loads per view,
  *   4x-slowed loads included (3 runs × 4 loads = 12 loads per view:
- *   grid 2437, list 2358, graph 2949).
+ *   grid 2477, list 2398, graph 2989 — +40 constant page/shell elements
+ *   from flipping 11 LayerWeb experiments to default-ON in ptone/scion#11432).
  * - longTasks: retained from main 48a6715 — the median of the 6 normal
  *   loads of 2 runs on main 48a6715, rounded up (grid 3-7, list 3-7,
  *   graph 4-9 per load), so that no run median (up to 7 in every view)
@@ -76,7 +77,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { median } from '../lib.mjs';
 import { loadFixture, setupBudgetMocks } from './mock-api.js';
 
-const BASELINE_COMMIT = 'main 1a58f2c8';
+const BASELINE_COMMIT = 'main 30db80e0 + ptone/scion#11432';
 const LOADS = 3;
 const DOM_MARGIN = 10;
 // The page's Date, a few minutes after the fixture's agent times, so
@@ -96,19 +97,19 @@ const VIEWS: ViewBudget[] = [
     view: 'grid',
     selector: '.agent-card',
     expected: 25,
-    baseline: { domElements: 2437, longTasks: 7 },
+    baseline: { domElements: 2477, longTasks: 7 },
   },
   {
     view: 'list',
     selector: '.agent-table-container tbody tr',
     expected: 25,
-    baseline: { domElements: 2358, longTasks: 6 },
+    baseline: { domElements: 2398, longTasks: 6 },
   },
   {
     view: 'graph',
     selector: '.node-wrapper',
     expected: 100,
-    baseline: { domElements: 2949, longTasks: 7 },
+    baseline: { domElements: 2989, longTasks: 7 },
   },
 ];
 

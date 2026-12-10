@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -380,6 +381,7 @@ func TestReincarnateMove_EmptyPerAgent(t *testing.T) {
 		f := setupMoveFixture(t, true, func(dst *store.RuntimeBroker) {
 			dst.WorkspaceStorage.NFS.ExportID = "0a0a0a0a-0000-4000-8000-000000000000"
 		})
+		setServerExperimentDefault(t, f.srv, experiments.AgentMoveBundle, false)
 		makeEmptyPerAgent(t, f)
 		count := f.agentCount(t)
 		rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "h", TargetBroker: f.dst.ID})
@@ -391,6 +393,7 @@ func TestReincarnateMove_EmptyPerAgent(t *testing.T) {
 	})
 	t.Run("placement local keeps the 400", func(t *testing.T) {
 		f := setupMoveFixture(t, true, nil)
+		setServerExperimentDefault(t, f.srv, experiments.AgentMoveBundle, false)
 		makeEmptyPerAgent(t, f)
 		require.NoError(t, f.s.SetAgentWorkspacePlacement(context.Background(), f.agent.ID, api.WorkspacePlacementLocal))
 		count := f.agentCount(t)

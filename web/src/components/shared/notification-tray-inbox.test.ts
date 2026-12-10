@@ -157,6 +157,7 @@ describe('notification tray: Inbox link and empty state', () => {
   }
 
   it('renders no Inbox header link, standard empty state, and never loads or fetches inbox summary when flag is off', async () => {
+    setFeatureFlag(INBOX_DASHBOARD_FLAG, false);
     summaryResponse = makeSummary(5);
     const tray = await mountTray();
 

@@ -492,7 +492,9 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
     el.shadowRoot!.querySelector<HTMLElement>('sl-button.draft-cancel-discard')!.click();
     await settle(el);
 
-    expect(state.requests.some((r) => r.method === 'DELETE')).toBe(false);
+    expect(
+      state.requests.some((r) => r.method === 'DELETE' && r.url.includes('/review-draft'))
+    ).toBe(false);
     expect(state.draft?.rev).toBe(1);
     expect(state.draft?.body).toBe(MARKED_TEXT);
   });

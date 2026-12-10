@@ -57,7 +57,9 @@ func TestAdminEffectivePermissions_ExperimentGate(t *testing.T) {
 
 	url := "/api/v1/admin/effective-permissions?principalType=user&principalId=" + target.ID
 
-	t.Run("default off returns 404 for GET and HEAD", func(t *testing.T) {
+	t.Run("disabled returns 404 for GET and HEAD", func(t *testing.T) {
+		assert.True(t, srv.experimentEnabled(experiments.EffectivePermissions))
+		epSetExperiment(t, srv, false)
 		assert.False(t, srv.experimentEnabled(experiments.EffectivePermissions))
 
 		recGet := doRequestAsUser(t, srv, hubAdmin, http.MethodGet, url, nil)

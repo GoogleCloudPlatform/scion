@@ -200,7 +200,12 @@ async function settle(el: ScionPageArtifactDetail, n = 20): Promise<void> {
 }
 
 async function mount(editorFlag: boolean): Promise<ScionPageArtifactDetail> {
-  window.__SCION_FEATURES__ = { 'hub.artifacts': true, 'web.artifact_review_editor': editorFlag };
+  window.__SCION_FEATURES__ = {
+    'hub.artifacts': true,
+    'hub.artifacts_open_review_check': false,
+    'hub.artifacts_review_drafts': false,
+    'web.artifact_review_editor': editorFlag,
+  };
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
   el.pageData = { path: `/projects/p-1/artifacts/${ID}` } as ScionPageArtifactDetail['pageData'];
   document.body.appendChild(el);
@@ -1151,7 +1156,12 @@ describe('artifact page: graphical review editor experiment', () => {
     await startReview(el);
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.next = 'We {++really ++}ship in Q3.\n';
-    window.__SCION_FEATURES__ = { 'hub.artifacts': true, 'web.artifact_review_editor': false };
+    window.__SCION_FEATURES__ = {
+      'hub.artifacts': true,
+      'hub.artifacts_open_review_check': false,
+      'hub.artifacts_review_drafts': false,
+      'web.artifact_review_editor': false,
+    };
     el.requestUpdate();
     await settle(el);
     // The layout of the review that is open does not change.

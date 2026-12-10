@@ -65,7 +65,7 @@ func TestViewAsMember_ExperimentRegistered(t *testing.T) {
 	exp, ok := experiments.Default().Lookup(experiments.ViewAsMember)
 	require.True(t, ok, "hub.view_as_member must be registered")
 	assert.Equal(t, "hub.view_as_member", exp.Name)
-	assert.False(t, exp.Default, "hub.view_as_member must default to off")
+	assert.True(t, exp.Default, "hub.view_as_member must default to on")
 	assert.Equal(t, experiments.StageAlpha, exp.Stage)
 	assert.True(t, exp.HasLayer(experiments.LayerServer))
 	assert.True(t, exp.HasLayer(experiments.LayerWeb))
@@ -596,7 +596,8 @@ func TestViewAsMember_EndToEnd_WebToHub(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 	resp.Body.Close()
 
-	// Experiment is off by default: enter -> 404.
+	// Experiment disabled: enter -> 404.
+	enableViewAsMemberExperiment(t, srv, false)
 	resp = postToggle(adminClient, `{"enabled":true}`, nil)
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 	resp.Body.Close()

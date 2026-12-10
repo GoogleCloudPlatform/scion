@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,6 +209,7 @@ func TestReincarnateMove_ForceEmptyPerAgent(t *testing.T) {
 	f.agent = a
 	count := f.agentCount(t)
 
+	setServerExperimentDefault(t, f.srv, experiments.AgentMoveBundle, false)
 	rec := f.reincarnate(t, ReincarnateAgentRequest{DryRun: true, TargetBroker: f.dst.ID})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	_, _, v := decodeMoveRefusal(t, rec)

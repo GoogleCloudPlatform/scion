@@ -362,6 +362,7 @@ describe('notification tray: loading for the signed-in user', () => {
   });
 
   it('sends one request when the user arrives after mount', async () => {
+    window.__SCION_FEATURES__ = { 'web.decisions': false, 'web.inbox_dashboard': false };
     const tray = await mount(null);
     expect(listRequests()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);

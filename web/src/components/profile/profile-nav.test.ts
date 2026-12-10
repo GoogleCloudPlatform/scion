@@ -433,9 +433,8 @@ describe('scion-profile-nav — Decisions entry & badge (ptone/scion#7996)', () 
     const flags = await import('../../utils/feature-flags.js');
     delete window.__SCION_FEATURES__;
     flags.resetServerFlagStateForTests();
-    if (options.flagsEnabled ?? true) {
-      flags.setFeatureFlag(flags.DECISIONS_FLAG, true);
-    }
+    flags.setFeatureFlag(flags.INBOX_DASHBOARD_FLAG, false);
+    flags.setFeatureFlag(flags.DECISIONS_FLAG, options.flagsEnabled ?? true);
 
     vi.stubGlobal(
       'fetch',
@@ -552,6 +551,7 @@ describe('scion-profile-nav — Decisions entry & badge (ptone/scion#7996)', () 
     const flags = await import('../../utils/feature-flags.js');
     delete window.__SCION_FEATURES__;
     flags.resetServerFlagStateForTests();
+    flags.setFeatureFlag(flags.INBOX_DASHBOARD_FLAG, false);
     flags.setFeatureFlag(flags.DECISIONS_FLAG, true);
 
     vi.stubGlobal(
@@ -670,6 +670,7 @@ describe('scion-profile-nav — Decisions entry & badge (ptone/scion#7996)', () 
     const flags = await import('../../utils/feature-flags.js');
     delete window.__SCION_FEATURES__;
     flags.resetServerFlagStateForTests();
+    flags.setFeatureFlag(flags.INBOX_DASHBOARD_FLAG, false);
     flags.setFeatureFlag(flags.DECISIONS_FLAG, true);
 
     vi.stubGlobal(
@@ -762,6 +763,7 @@ describe('scion-profile-nav — Decisions entry & badge (ptone/scion#7996)', () 
     const flags = await import('../../utils/feature-flags.js');
     delete window.__SCION_FEATURES__;
     flags.resetServerFlagStateForTests();
+    flags.setFeatureFlag(flags.INBOX_DASHBOARD_FLAG, false);
     flags.setFeatureFlag(flags.DECISIONS_FLAG, true);
 
     let resolveProbe!: (r: Response) => void;
@@ -836,6 +838,7 @@ describe('scion-profile-nav — Decisions entry & badge (ptone/scion#7996)', () 
     const flags = await import('../../utils/feature-flags.js');
     delete window.__SCION_FEATURES__;
     flags.resetServerFlagStateForTests();
+    flags.setFeatureFlag(flags.INBOX_DASHBOARD_FLAG, false);
     flags.setFeatureFlag(flags.DECISIONS_FLAG, true);
 
     vi.stubGlobal(
@@ -900,6 +903,8 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
   afterEach(async () => {
     element?.remove();
     element = null;
+    const { stateManager } = await import('../../client/state.js');
+    stateManager.disconnect();
     const { clearAdminStatus } = await import('../../client/admin-status.js');
     clearAdminStatus();
     const flags = await import('../../utils/feature-flags.js');
@@ -916,14 +921,21 @@ describe('scion-profile-nav — View as member switch (ptone/scion#9074)', () =>
     role?: 'admin' | 'member' | 'viewer';
     collapsed?: boolean;
   }): Promise<HTMLElement> {
+    class StubEventSource extends EventTarget {
+      readyState = 0;
+      onopen: ((ev: Event) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      close(): void {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal('EventSource', StubEventSource);
     const { clearAdminStatus } = await import('../../client/admin-status.js');
     clearAdminStatus();
     const flags = await import('../../utils/feature-flags.js');
     delete window.__SCION_FEATURES__;
     flags.resetServerFlagStateForTests();
-    if (opts.flagOn) {
-      flags.setFeatureFlag(flags.VIEW_AS_MEMBER_FLAG, true);
-    }
+    flags.setFeatureFlag(flags.VIEW_AS_MEMBER_FLAG, opts.flagOn);
 
     vi.stubGlobal(
       'fetch',
@@ -1142,6 +1154,8 @@ describe('scion-profile-nav — Inbox navigation & child routes (ptone/scion#929
   afterEach(async () => {
     element?.remove();
     element = null;
+    const { stateManager } = await import('../../client/state.js');
+    stateManager.disconnect();
     const { inboxSummaryStore } = await import('../../client/inbox-summary.js');
     inboxSummaryStore.resetForTests();
     const { resetProfileDecisionProbeCacheForTests } =
@@ -1162,6 +1176,15 @@ describe('scion-profile-nav — Inbox navigation & child routes (ptone/scion#929
     currentPath?: string;
     waitingOnYou?: number;
   }): Promise<HTMLElement & { updateComplete: Promise<boolean>; currentPath: string }> {
+    class StubEventSource extends EventTarget {
+      readyState = 0;
+      onopen: ((ev: Event) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      close(): void {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal('EventSource', StubEventSource);
     const { inboxSummaryStore } = await import('../../client/inbox-summary.js');
     inboxSummaryStore.resetForTests();
     const { resetProfileDecisionProbeCacheForTests } =
@@ -1170,12 +1193,8 @@ describe('scion-profile-nav — Inbox navigation & child routes (ptone/scion#929
     const flags = await import('../../utils/feature-flags.js');
     delete window.__SCION_FEATURES__;
     flags.resetServerFlagStateForTests();
-    if (options.inboxEnabled) {
-      flags.setFeatureFlag(flags.INBOX_DASHBOARD_FLAG, true);
-    }
-    if (options.decisionsEnabled ?? true) {
-      flags.setFeatureFlag(flags.DECISIONS_FLAG, true);
-    }
+    flags.setFeatureFlag(flags.INBOX_DASHBOARD_FLAG, options.inboxEnabled);
+    flags.setFeatureFlag(flags.DECISIONS_FLAG, options.decisionsEnabled ?? true);
     if (options.agentSecretsEnabled) {
       flags.setFeatureFlag(flags.AGENT_SECRETS_FLAG, true);
     }
@@ -1389,11 +1408,11 @@ describe('scion-profile-nav — Settings nav item (ptone/scion#11393)', () => {
     const sectionTitles = sections.map(
       (s) => s.querySelector('.nav-section-title')?.textContent?.trim() ?? ''
     );
-    expect(sectionTitles).toEqual(['Settings', 'Configuration', 'Integrations']);
+    expect(sectionTitles).toEqual(['Inbox', 'Settings', 'Configuration', 'Integrations']);
     expect(sectionTitles).not.toContain('Notifications');
 
-    const firstSection = sections[0];
-    const settingsLink = firstSection?.querySelector<HTMLAnchorElement>(
+    const settingsSection = sections[1];
+    const settingsLink = settingsSection?.querySelector<HTMLAnchorElement>(
       'a[href="/profile/settings"]'
     );
     expect(settingsLink).not.toBeNull();

@@ -1412,8 +1412,9 @@ func TestDecisions_SingleGateMatrixAndRetiredOverrides(t *testing.T) {
 	require.Len(t, twoRes.Decisions, 2)
 
 	// Wire OperationalSettings to the real SQLite store pre-seeded with both retired
-	// experiment overrides set to true (simulating an upgraded hub before enablement).
-	seedRaw := json.RawMessage(`{"overrides":{"web.chat_choices":true,"web.project_decisions":true}}`)
+	// experiment overrides set to true and web.decisions explicitly off (simulating
+	// a hub where an admin disabled web.decisions while retired overrides remain).
+	seedRaw := json.RawMessage(`{"overrides":{"web.chat_choices":true,"web.project_decisions":true,"web.decisions":false}}`)
 	_, err := f.store.UpsertHubSetting(ctx, "experiments", seedRaw, "seed@example.com", 0, "managed")
 	require.NoError(t, err)
 	ops := NewOperationalSettings(f.store, emptyKoanf(), emptyKoanf())
@@ -1443,7 +1444,8 @@ func TestDecisions_SingleGateMatrixAndRetiredOverrides(t *testing.T) {
 	decEntry := findEntry(adminGet, experiments.Decisions)
 	require.NotNil(t, decEntry)
 	assert.False(t, decEntry.Enabled)
-	assert.Nil(t, decEntry.Override)
+	require.NotNil(t, decEntry.Override)
+	assert.False(t, *decEntry.Override)
 
 	// Attempting to write either retired name returns 400.
 	for _, retiredName := range []string{"web.chat_choices", "web.project_decisions"} {

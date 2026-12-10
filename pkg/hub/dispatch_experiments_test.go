@@ -91,7 +91,7 @@ func TestCloudRunNativeIdentityExperiment_Dispatched(t *testing.T) {
 		t.Errorf("on: start dispatch defaults = %+v, want %s", start, experiments.CloudRunNativeIdentity)
 	}
 
-	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true}}`)
+	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true,"web.decisions":false}}`)
 	if got := off.dispatchExperiments(); slices.Contains(got, experiments.CloudRunNativeIdentity) {
 		t.Errorf("off: dispatch experiments = %v include %s", got, experiments.CloudRunNativeIdentity)
 	}
@@ -118,7 +118,7 @@ func TestDecisionsExperiment_OnWire(t *testing.T) {
 	if req.Config == nil || req.Config.HubAgentDefaults == nil || !slices.Contains(req.Config.HubAgentDefaults.Experiments, experiments.Decisions) {
 		t.Errorf("on: create dispatch does not carry %s: %+v", experiments.Decisions, req.Config)
 	}
-	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true}}`)
+	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true,"web.decisions":false}}`)
 	if got := off.dispatchExperiments(); slices.Contains(got, experiments.Decisions) {
 		t.Errorf("off: dispatch experiments = %v include %s", got, experiments.Decisions)
 	}
@@ -163,7 +163,7 @@ func dispatchExperimentsServer(t *testing.T, raw string) *Server {
 // Create, start and restart dispatches carry the experiment only while it is
 // enabled, and an admin toggle applies to the next dispatch.
 func TestDispatch_Experiments_OnWire(t *testing.T) {
-	srv := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false}}`)
+	srv := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false}}`)
 	d := srv.CreateAuthenticatedDispatcher()
 	if d.dispatchExperimentsProvider == nil {
 		t.Fatal("CreateAuthenticatedDispatcher did not install the dispatch experiments provider")
@@ -198,12 +198,12 @@ func TestDispatch_Experiments_OnWire(t *testing.T) {
 	// dispatch experiments (ptone/scion#9486).
 	fresh := dispatchExperimentsServer(t, "")
 	d = fresh.CreateAuthenticatedDispatcher()
-	wantFresh := []string{experiments.K8sNFSHome, experiments.AgentPlugins, experiments.BrokerLayoutRepair, experiments.Artifacts}
+	wantFresh := []string{experiments.K8sNFSHome, experiments.AgentPlugins, experiments.BrokerLayoutRepair, experiments.Decisions, experiments.Artifacts, experiments.CodeSpanMentions}
 	if got := d.dispatchExperiments(); !slices.Equal(got, wantFresh) {
 		t.Errorf("fresh hub defaults: want %v, got %v", wantFresh, got)
 	}
 
-	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":false,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false}}`)
+	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":false,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false}}`)
 	d = off.CreateAuthenticatedDispatcher()
 	if got := d.dispatchExperiments(); got != nil {
 		t.Errorf("all off: want no experiments, got %v", got)

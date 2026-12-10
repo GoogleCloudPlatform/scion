@@ -92,7 +92,9 @@ async function flush(): Promise<void> {
 
 /** Takes the single outstanding list request. */
 function takeList(): Pending {
-  const lists = pending.filter((p) => p.method === 'GET');
+  const lists = pending.filter(
+    (p) => p.method === 'GET' && p.url.startsWith('/api/v1/notifications')
+  );
   expect(lists).toHaveLength(1);
   pending.splice(pending.indexOf(lists[0]), 1);
   return lists[0];

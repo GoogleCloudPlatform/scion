@@ -503,29 +503,28 @@ func TestArtifactsExperiment_Registered(t *testing.T) {
 	}
 }
 
-// TestAgentDelegation_RegisteredDefaultOff pins hub.agent_delegation as a
-// server-layer experiment that is off unless an operator turns it on.
-func TestAgentDelegation_RegisteredDefaultOff(t *testing.T) {
+// TestAgentDelegation_RegisteredDefaultOn pins hub.agent_delegation as a
+// server-layer experiment that ships on by default.
+func TestAgentDelegation_RegisteredDefaultOn(t *testing.T) {
 	entry, ok := Default().Lookup(AgentDelegation)
 	if !ok {
 		t.Fatalf("compiled registry entry %q absent", AgentDelegation)
 	}
-	if entry.Name != "hub.agent_delegation" || entry.Default || len(entry.Layers) != 1 || entry.Layers[0] != LayerServer || entry.Stage != StageAlpha {
+	if entry.Name != "hub.agent_delegation" || !entry.Default || len(entry.Layers) != 1 || entry.Layers[0] != LayerServer || entry.Stage != StageAlpha {
 		t.Errorf("agent delegation experiment metadata mismatch: %+v", entry)
 	}
 }
 
-// TestFederationProjectVisitors_RegisteredDefaultOff pins
-// federation.project_visitors as an experiment that is off unless an
-// operator turns it on. It gates the web Visitors tab and admin switch and
-// the hub routes, so it needs both layers: GET /api/v1/experiments carries
-// only web-layer experiments.
-func TestFederationProjectVisitors_RegisteredDefaultOff(t *testing.T) {
+// TestFederationProjectVisitors_RegisteredDefaultOn pins
+// federation.project_visitors as an experiment that ships on by default. It
+// gates the web Visitors tab and admin switch and the hub routes, so it needs
+// both layers: GET /api/v1/experiments carries only web-layer experiments.
+func TestFederationProjectVisitors_RegisteredDefaultOn(t *testing.T) {
 	entry, ok := Default().Lookup(FederationProjectVisitors)
 	if !ok {
 		t.Fatalf("compiled registry entry %q absent", FederationProjectVisitors)
 	}
-	if entry.Name != "federation.project_visitors" || entry.Default || entry.Stage != StageAlpha || entry.Issue != "ptone/scion#4603" {
+	if entry.Name != "federation.project_visitors" || !entry.Default || entry.Stage != StageAlpha || entry.Issue != "ptone/scion#4603" {
 		t.Errorf("project visitors experiment metadata mismatch: %+v", entry)
 	}
 	if len(entry.Layers) != 2 || !entry.HasLayer(LayerWeb) || !entry.HasLayer(LayerServer) {
@@ -555,10 +554,10 @@ func TestAgentBadges_RegisteredDefaultOff(t *testing.T) {
 	}
 }
 
-// TestTerminalKeyBar_RegisteredDefaultOff pins web.terminal_key_bar
+// TestTerminalKeyBar_RegisteredDefaultOn pins web.terminal_key_bar
 // (ptone/scion#9338): a presentation-only web gate, so it has only the web
-// layer, and it ships off.
-func TestTerminalKeyBar_RegisteredDefaultOff(t *testing.T) {
+// layer, and it ships on.
+func TestTerminalKeyBar_RegisteredDefaultOn(t *testing.T) {
 	entry, ok := Default().Lookup(TerminalKeyBar)
 	if !ok {
 		t.Fatalf("compiled registry entry %q absent", TerminalKeyBar)
@@ -566,8 +565,8 @@ func TestTerminalKeyBar_RegisteredDefaultOff(t *testing.T) {
 	if entry.Name != "web.terminal_key_bar" {
 		t.Errorf("Name = %q, want web.terminal_key_bar", entry.Name)
 	}
-	if entry.Default {
-		t.Error("Default = true, want false")
+	if !entry.Default {
+		t.Error("Default = false, want true")
 	}
 	if len(entry.Layers) != 1 || entry.Layers[0] != LayerWeb {
 		t.Errorf("Layers = %v, want exactly LayerWeb", entry.Layers)
@@ -599,10 +598,10 @@ func TestAgentsColumnPicker_RegisteredDefaultOff(t *testing.T) {
 	}
 }
 
-// TestAttachmentArtifacts_RegisteredDefaultOff pins hub.attachment_artifacts
+// TestAttachmentArtifacts_RegisteredDefaultOn pins hub.attachment_artifacts
 // (ptone/scion#4595): it gates the hub's attachment upload path and the web
-// surfaces of later phases, so it has both layers, and it ships off.
-func TestAttachmentArtifacts_RegisteredDefaultOff(t *testing.T) {
+// surfaces of later phases, so it has both layers, and it ships on.
+func TestAttachmentArtifacts_RegisteredDefaultOn(t *testing.T) {
 	entry, ok := Default().Lookup(AttachmentArtifacts)
 	if !ok {
 		t.Fatalf("compiled registry entry %q absent", AttachmentArtifacts)
@@ -610,8 +609,8 @@ func TestAttachmentArtifacts_RegisteredDefaultOff(t *testing.T) {
 	if entry.Name != "hub.attachment_artifacts" {
 		t.Errorf("Name = %q, want hub.attachment_artifacts", entry.Name)
 	}
-	if entry.Default {
-		t.Error("Default = true, want false")
+	if !entry.Default {
+		t.Error("Default = false, want true")
 	}
 	if len(entry.Layers) != 2 || !entry.HasLayer(LayerWeb) || !entry.HasLayer(LayerServer) {
 		t.Errorf("Layers = %v, want exactly LayerWeb and LayerServer", entry.Layers)
@@ -621,11 +620,11 @@ func TestAttachmentArtifacts_RegisteredDefaultOff(t *testing.T) {
 	}
 }
 
-// TestDecisions_RegisteredDefaultOff pins web.decisions (ptone/scion#7514,
+// TestDecisions_RegisteredDefaultOn pins web.decisions (ptone/scion#7514,
 // ptone/scion#8223): the hub enforces it on sends, routes, history and the
-// bell, the web toggles cards, pages and settings, it ships off, and the two
+// bell, the web toggles cards, pages and settings, it ships on, and the two
 // retired names are in Retired().
-func TestDecisions_RegisteredDefaultOff(t *testing.T) {
+func TestDecisions_RegisteredDefaultOn(t *testing.T) {
 	reg := Default()
 	entry, ok := reg.Lookup(Decisions)
 	if !ok {
@@ -634,8 +633,8 @@ func TestDecisions_RegisteredDefaultOff(t *testing.T) {
 	if entry.Name != "web.decisions" {
 		t.Errorf("Name = %q, want web.decisions", entry.Name)
 	}
-	if entry.Default {
-		t.Error("Default = true, want false")
+	if !entry.Default {
+		t.Error("Default = false, want true")
 	}
 	if len(entry.Layers) != 2 || !entry.HasLayer(LayerWeb) || !entry.HasLayer(LayerServer) {
 		t.Errorf("Layers = %v, want exactly LayerWeb and LayerServer", entry.Layers)
@@ -697,11 +696,11 @@ func TestAsyncAgentStartExperimentRegistered(t *testing.T) {
 	}
 }
 
-// TestAgentEditHeld_RegisteredDefaultOff pins hub.agent_edit_held
+// TestAgentEditHeld_RegisteredDefaultOn pins hub.agent_edit_held
 // (ptone/scion#3976): it changes what the hub does with config edits of a
 // running agent, so it has LayerServer, and the web UI mirrors it, so it has
-// LayerWeb; it ships off, separately from the Edit page experiment.
-func TestAgentEditHeld_RegisteredDefaultOff(t *testing.T) {
+// LayerWeb; it ships on.
+func TestAgentEditHeld_RegisteredDefaultOn(t *testing.T) {
 	entry, ok := Default().Lookup(AgentEditHeld)
 	if !ok {
 		t.Fatalf("compiled registry entry %q absent", AgentEditHeld)
@@ -709,8 +708,8 @@ func TestAgentEditHeld_RegisteredDefaultOff(t *testing.T) {
 	if entry.Name != "hub.agent_edit_held" {
 		t.Errorf("Name = %q, want hub.agent_edit_held", entry.Name)
 	}
-	if entry.Default {
-		t.Error("Default = true, want false")
+	if !entry.Default {
+		t.Error("Default = false, want true")
 	}
 	if len(entry.Layers) != 2 || !entry.HasLayer(LayerWeb) || !entry.HasLayer(LayerServer) {
 		t.Errorf("Layers = %v, want exactly LayerWeb and LayerServer", entry.Layers)
@@ -791,7 +790,7 @@ func TestImageTagVersionDefaultExperimentRegistered(t *testing.T) {
 
 // TestImageTagSettingExperimentRegistered pins hub.image_tag_setting
 // (ptone/scion#6625): the hub decides whether image_tag applies, so it is
-// server-layer only, and it ships off.
+// server-layer only, and it ships on.
 func TestImageTagSettingExperimentRegistered(t *testing.T) {
 	e, ok := Default().Lookup(ImageTagSetting)
 	if !ok {
@@ -800,8 +799,8 @@ func TestImageTagSettingExperimentRegistered(t *testing.T) {
 	if ImageTagSetting != "hub.image_tag_setting" {
 		t.Fatalf("frozen name changed: %q", ImageTagSetting)
 	}
-	if e.Default {
-		t.Fatal("the image tag setting must default to off")
+	if !e.Default {
+		t.Fatal("the image tag setting must default to on")
 	}
 	if !e.HasLayer(LayerServer) || e.HasLayer(LayerWeb) {
 		t.Fatalf("must be a server-layer (only) experiment, got %v", e.Layers)
@@ -813,7 +812,7 @@ func TestImageTagSettingExperimentRegistered(t *testing.T) {
 
 // TestReincarnateHarnessSwitchExperimentRegistered pins
 // hub.reincarnate_harness_switch (ptone/scion#7757): the hub handler is the
-// only gate, so it is server-layer only, and it ships off.
+// only gate, so it is server-layer only, and it ships on.
 func TestReincarnateHarnessSwitchExperimentRegistered(t *testing.T) {
 	e, ok := Default().Lookup(ReincarnateHarnessSwitch)
 	if !ok {
@@ -822,8 +821,8 @@ func TestReincarnateHarnessSwitchExperimentRegistered(t *testing.T) {
 	if ReincarnateHarnessSwitch != "hub.reincarnate_harness_switch" {
 		t.Fatalf("frozen name changed: %q", ReincarnateHarnessSwitch)
 	}
-	if e.Default {
-		t.Fatal("the reincarnate harness switch must default to off")
+	if !e.Default {
+		t.Fatal("the reincarnate harness switch must default to on")
 	}
 	if !e.HasLayer(LayerServer) || e.HasLayer(LayerWeb) {
 		t.Fatalf("must be a server-layer (only) experiment, got %v", e.Layers)
@@ -1100,7 +1099,7 @@ func TestMessagePoliciesExperimentRegistered(t *testing.T) {
 }
 
 // TestEffectivePermissionsExperimentRegistered pins hub.effective_permissions
-// (ptone/scion#8439, D6): server+web layers, alpha, default off, owned by authz.
+// (ptone/scion#8439, D6): server+web layers, alpha, default on, owned by authz.
 func TestEffectivePermissionsExperimentRegistered(t *testing.T) {
 	e, ok := Default().Lookup(EffectivePermissions)
 	if !ok {
@@ -1109,8 +1108,8 @@ func TestEffectivePermissionsExperimentRegistered(t *testing.T) {
 	if EffectivePermissions != "hub.effective_permissions" {
 		t.Fatalf("frozen name changed: %q", EffectivePermissions)
 	}
-	if e.Default {
-		t.Fatal("hub.effective_permissions must default to off")
+	if !e.Default {
+		t.Fatal("hub.effective_permissions must default to on")
 	}
 	if !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
 		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)
@@ -1163,7 +1162,7 @@ func TestAgentSecretsExperimentRegistered(t *testing.T) {
 }
 
 // TestTemplateDriftWarningExperimentRegistered pins hub.template_drift_warning
-// (ptone/scion#8495): server-only layer, alpha, default off, owned by templates.
+// (ptone/scion#8495): server-only layer, alpha, default on, owned by templates.
 func TestTemplateDriftWarningExperimentRegistered(t *testing.T) {
 	e, ok := Default().Lookup(TemplateDriftWarning)
 	if !ok {
@@ -1172,8 +1171,8 @@ func TestTemplateDriftWarningExperimentRegistered(t *testing.T) {
 	if TemplateDriftWarning != "hub.template_drift_warning" {
 		t.Fatalf("frozen name changed: %q", TemplateDriftWarning)
 	}
-	if e.Default {
-		t.Fatal("hub.template_drift_warning must default to off")
+	if !e.Default {
+		t.Fatal("hub.template_drift_warning must default to on")
 	}
 	if len(e.Layers) != 1 || !e.HasLayer(LayerServer) {
 		t.Fatalf("must be a server-only experiment, got %v", e.Layers)

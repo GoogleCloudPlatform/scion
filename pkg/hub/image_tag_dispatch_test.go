@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -130,7 +131,9 @@ func TestDispatch_ImageTagProviderInstalled(t *testing.T) {
 	setTestImageTagFileTier(t, ops, "v0.3.0", nil)
 	d := srv.CreateAuthenticatedDispatcher()
 	require.NotNil(t, d.imageTagProvider, "CreateAuthenticatedDispatcher did not install the image tag provider")
-	assert.Equal(t, "", d.ImageTagFor("", ""), "off by default")
+	assert.Equal(t, "v0.3.0", d.ImageTagFor("", ""), "on by default")
+	setImageTagExperiment(t, ops, false)
+	assert.Equal(t, "", d.ImageTagFor("", ""))
 	setImageTagExperiment(t, ops, true)
 	assert.Equal(t, "v0.3.0", d.ImageTagFor("", ""))
 }
@@ -221,6 +224,7 @@ func TestSystemImagesPull_ImageTag(t *testing.T) {
 // same 412, and an echo of the stored value still saves.
 func TestPutServerConfigFile_ImageTagNeedsExperiment(t *testing.T) {
 	srv, _, settingsPath := fileModeGCPIdentityServer(t)
+	setServerExperimentDefault(t, srv, experiments.ImageTagSetting, false)
 	put := func(body string) *httptest.ResponseRecorder {
 		rr := httptest.NewRecorder()
 		srv.handlePutServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body))

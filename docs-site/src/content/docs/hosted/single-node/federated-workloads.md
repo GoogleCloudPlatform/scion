@@ -6,7 +6,7 @@ description: Register GCP service accounts, peer-hub agents, and CI OIDC jobs as
 Federated workload linking lets a Hub administrator register a non-person OIDC principal — a **GCP service account**, a **peer-hub agent**, or a **CI OIDC job** (such as GitHub Actions or GitLab CI) — as a linked local workload account. Once registered, project owners can grant that workload `project-visitor` access so it can message agents and watch its direct-message conversations over the Hub API or the [MCP Server](/scion/hosted/user/mcp-server/).
 
 :::note[Experimental feature gate]
-Federated workloads reuse the **`federation.project_visitors`** [experiment](/scion/reference/experiments/) (off by default). While it is off, the workload registration and list routes return `404` and workload tokens remain raw federated identities (refused as message senders). MCP access also requires **`hub.mcp_server`**.
+Federated workloads reuse the **`federation.project_visitors`** [experiment](/scion/reference/experiments/) (on by default). While it is off, the workload registration and list routes return `404` and workload tokens remain raw federated identities (refused as message senders). MCP access also requires **`hub.mcp_server`**.
 :::
 
 ## How registration and grants work

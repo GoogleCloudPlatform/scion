@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -558,6 +559,7 @@ func TestMentionDot_WrappedInPunctuationAndMarkdown(t *testing.T) {
 	}
 	setTopicConversationID(t, db, s, humanTopic, proj.ID)
 
+	setServerExperimentDefault(t, srv, experiments.CodeSpanMentions, false)
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/chat/conversations/"+humanTopic+"/messages",
 		map[string]string{"content": "heads up (@alice-smith) and **@bob-jones**! (`@carol`) (**@md-wrap-bystander**)"})
 	if rec.Code != http.StatusCreated {
@@ -881,6 +883,7 @@ func TestEmailMentionResolution_KnownUsersOnly(t *testing.T) {
 	setTopicConversationID(t, db, s, topicID, proj.ID)
 	convID := def162GroupConv(t, s, proj.ID, topicID)
 
+	setServerExperimentDefault(t, srv, experiments.CodeSpanMentions, false)
 	// 1. Human -> agent-routed chat send (with secondary @em-reviewer mention).
 	humanBody := "@em-builder ask @em-reviewer, cc @alice.smith@test.com and @hub.peer@test.com; " +
 		"leave @unknown@example.com, alice.smith@test.com, user@example.com, and `@alice.smith@test.com`:\n" +

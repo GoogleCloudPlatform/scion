@@ -439,6 +439,7 @@ describe('<scion-page-profile-decisions> (ptone/scion#7996)', () => {
   }
 
   it('renders 404 and sends zero /decisions requests when flags are off, or 404s when hub returns 404', async () => {
+    setFeatureFlag(DECISIONS_FLAG, false);
     let el = await mount();
     expect(el.shadowRoot?.querySelector('scion-page-404')).not.toBeNull();
     expect(requestedUrls).toEqual([]);
@@ -871,6 +872,7 @@ describe('<scion-page-profile-decisions> (ptone/scion#7996)', () => {
 
   it('piggybacks <scion-profile-nav> badge onto <scion-page-profile-decisions> fetch without issuing a ?limit=0 probe', async () => {
     await import('../profile/profile-nav.js');
+    setFeatureFlag('web.inbox_dashboard', false);
     setFeatureFlag(DECISIONS_FLAG, true);
 
     window.history.replaceState(null, '', '/profile/decisions');

@@ -104,6 +104,7 @@ describe('scion-chat-message attachment chip menu (#4598, #4599)', () => {
   });
 
   it('hides the attachment menu when hub.attachment_artifacts is off', async () => {
+    setFeatureFlag(ATTACHMENT_ARTIFACTS_FLAG, false);
     setFeatureFlag(ARTIFACTS_FLAG, true);
     const el = await mountMessage();
     expect(el.shadowRoot?.querySelector('.attachment-menu')).toBeNull();

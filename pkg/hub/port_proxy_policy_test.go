@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/portforward"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
@@ -356,6 +357,7 @@ func TestAgentPortHubResponses_PagePolicyOnConduitPath(t *testing.T) {
 	})
 
 	t.Run("conduit_upstream_timeout_504_browser_and_api", func(t *testing.T) {
+		setServerExperimentDefault(t, f.srv, experiments.PortView, false)
 		for _, accept := range []string{"text/html", "application/json"} {
 			resp := doHub(base+"/slow", map[string]string{
 				"Authorization": "Bearer " + f.userToken,

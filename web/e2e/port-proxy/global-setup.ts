@@ -237,6 +237,17 @@ async function setUp(dir: string): Promise<void> {
     ? await createIdentity(hub, dir, ready.projectId, 'outsider', null)
     : undefined;
 
+  // Legacy path-proxy suite (view === false) verifies the pre-port_view 401
+  // contract on multi-file sub-resources, so disable default-on hub.port_view
+  // before restarting the hub without dev auth.
+  if (!view) {
+    const exp = (await adminJSON(hub, 'GET', '/api/v1/admin/experiments')) as { revision: number };
+    await adminJSON(hub, 'PUT', '/api/v1/admin/experiments', {
+      overrides: { 'hub.port_view': false },
+      expected_revision: exp.revision,
+    });
+  }
+
   // The journeys run against a hub without development sign-in, as in
   // production: a request without credentials is not signed in. The
   // agents reconnect on their own; the spec waits for them.

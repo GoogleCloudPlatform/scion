@@ -148,8 +148,10 @@ test('a markdown attachment renders as preview by default, toggles to source, an
   await expect(dialog.locator('scion-code-editor')).toBeVisible();
   await expect(dialog).toContainText(TEXT_ATTACHMENT_BODY.trim().split('\n')[0]);
 
-  await dialog.locator('sl-button', { hasText: 'Copy' }).click();
-  await expect(dialog.locator('sl-button', { hasText: 'Copied!' })).toBeVisible();
+  await dialog.locator('sl-button', { hasText: /^\s*Copy\s*$/ }).click();
+  await expect(
+    dialog.locator('sl-button:not(.copy-attachment-ref-btn)', { hasText: 'Copied!' })
+  ).toBeVisible();
 });
 
 test('a binary/non-previewable attachment stays a download chip, never an inline overlay', async ({

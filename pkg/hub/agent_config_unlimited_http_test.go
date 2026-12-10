@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -592,6 +593,7 @@ func TestHTTPAgentDispatcher_UnlimitedWarningOnCreateAndStart(t *testing.T) {
 func TestAgentConfigPatch_UnlimitedLookupErrorWritesNothing(t *testing.T) {
 	disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	_, fault := installBrokerReadFault(t, srv)
 	agent := newEditTestAgent(t, s, project, broker, state.PhaseStopped)
 	fault.Arm()

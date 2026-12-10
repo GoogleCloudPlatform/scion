@@ -110,6 +110,7 @@
       "fields": [
         "_capabilities.actions:array",
         "_capabilities.actions[]:string",
+        "_capabilities.canLeave:boolean",
         "_capabilities:object",
         "agentCount:number",
         "created:string",

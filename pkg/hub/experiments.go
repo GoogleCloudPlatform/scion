@@ -139,13 +139,6 @@ func (s *Server) experimentEnabledIn(snap ExperimentsSnapshot, name string) bool
 // this deployment when it differs by deployment from the compiled default,
 // with ok true; otherwise ok is false and the compiled default applies.
 //
-// hub.attachment_artifacts defaults on wherever the artifact service is
-// ready (attachmentArtifactsReady), local blob storage included
-// (ptone/scion#5828), and on every hub whose resource storage is an object
-// store (ptone/scion#5827): uploads then go to the artifact service and
-// reach each recipient agent through inbox delivery, so a workstation or
-// single-node hub needs no object storage for attachments.
-//
 // hub.conduit uses the startup deployment default recorded via
 // SetConduitDeploymentDefault when set (e.g. off in hosted HA stage 1).
 func (s *Server) deploymentExperimentDefault(name string) (bool, bool) {
@@ -154,9 +147,6 @@ func (s *Server) deploymentExperimentDefault(name string) (bool, bool) {
 			return def.on, true
 		}
 		return false, false
-	}
-	if name == experiments.AttachmentArtifacts && (s.objectStorageConfigured() || s.attachmentArtifactsReady()) {
-		return true, true
 	}
 	return false, false
 }

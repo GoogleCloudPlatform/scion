@@ -246,27 +246,32 @@ describe('chat thread row model memoization', () => {
   });
 
   it('does not rebuild the row model for context menu, preview, reply or edit state', async () => {
-    const thread = await mountThread();
-    const rows = vi.spyOn(thread, 'renderMessages');
-    const msg = thread.messages[0];
+    window.__SCION_FEATURES__ = { 'hub.attachment_artifacts': false };
+    try {
+      const thread = await mountThread();
+      const rows = vi.spyOn(thread, 'renderMessages');
+      const msg = thread.messages[0];
 
-    thread.contextMenuMessage = msg;
-    thread.contextMenuPosition = { x: 10, y: 10 };
-    thread.contextMenuAsSheet = false;
-    await thread.updateComplete;
-    thread.contextMenuMessage = null;
-    thread.composerReplyTo = { messageId: msg.id, senderName: 'me', content: 'hello' };
-    await thread.updateComplete;
-    thread.composerReplyTo = null;
-    thread.composerEditMessage = { messageId: msg.id, content: msg.msg };
-    await thread.updateComplete;
-    thread.composerEditMessage = null;
-    thread.filePreview = { kind: 'gcs', messageId: msg.id, bucket: 'b', object: 'o', name: 'o' };
-    await thread.updateComplete;
-    thread.filePreview = null;
-    await thread.updateComplete;
+      thread.contextMenuMessage = msg;
+      thread.contextMenuPosition = { x: 10, y: 10 };
+      thread.contextMenuAsSheet = false;
+      await thread.updateComplete;
+      thread.contextMenuMessage = null;
+      thread.composerReplyTo = { messageId: msg.id, senderName: 'me', content: 'hello' };
+      await thread.updateComplete;
+      thread.composerReplyTo = null;
+      thread.composerEditMessage = { messageId: msg.id, content: msg.msg };
+      await thread.updateComplete;
+      thread.composerEditMessage = null;
+      thread.filePreview = { kind: 'gcs', messageId: msg.id, bucket: 'b', object: 'o', name: 'o' };
+      await thread.updateComplete;
+      thread.filePreview = null;
+      await thread.updateComplete;
 
-    expect(rows).toHaveBeenCalledTimes(0);
+      expect(rows).toHaveBeenCalledTimes(0);
+    } finally {
+      delete window.__SCION_FEATURES__;
+    }
   });
 
   it('labels dates and names senders correctly after ingest', async () => {

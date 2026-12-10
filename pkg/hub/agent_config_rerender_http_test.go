@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
@@ -111,6 +112,7 @@ func TestAgentConfigPatch_RerenderingBrokerAppliesT2AtStart(t *testing.T) {
 func TestAgentConfigPatch_OlderBrokerHoldsT2ForReincarnation(t *testing.T) {
 	disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	setServerExperimentDefault(t, srv, experiments.AgentEditHeld, false)
 	agent := newEditTestAgent(t, s, project, broker, state.PhaseStopped)
 
 	resp, code, body := patchAgentBody(t, srv, agent.ID, t2PatchBody())

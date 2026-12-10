@@ -151,6 +151,7 @@ describe('<scion-nav> project Decisions item & live badge', () => {
   }
 
   it('hides Decisions nav item and makes zero /decisions requests when web.decisions is disabled', async () => {
+    setFeatureFlag(DECISIONS_FLAG, false);
     const nav = await mountNav();
     expect(nav.shadowRoot?.querySelector('a.nav-link[href="/projects/p-1/decisions"]')).toBeNull();
     expect(decisionsUrls).toEqual([]);
@@ -265,6 +266,7 @@ describe('<scion-nav> project Decisions item & live badge', () => {
   });
 
   it('dynamically mounts and tears down Decisions nav item on FEATURE_FLAGS_CHANGED_EVENT', async () => {
+    setFeatureFlag(DECISIONS_FLAG, false);
     waitingOnYouCount = 2;
     const nav = await mountNav();
     expect(nav.shadowRoot?.querySelector('a.nav-link[href="/projects/p-1/decisions"]')).toBeNull();

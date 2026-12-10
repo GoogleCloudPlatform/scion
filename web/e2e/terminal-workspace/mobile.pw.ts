@@ -286,7 +286,8 @@ test('with the keyboard up, the terminal fills what the keyboard leaves and open
     })
     .toBeLessThanOrEqual(frame + 1);
   const area = await box(page, terminalArea(page));
-  expect(area.height).toBeGreaterThan(frame * 0.8);
+  // With web.terminal_key_bar default-on, the key bar shares the frame above the keyboard.
+  expect(area.height).toBeGreaterThan(frame * 0.75);
   // The menu still opens the drawer with the keyboard up and blurs xterm's textarea.
   await menuButton(page).click();
   await expect(rail(page)).toBeVisible();

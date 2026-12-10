@@ -62,13 +62,13 @@ describe('decisionsEnabled (single flag gate)', () => {
   });
 
   it('follows web.decisions alone', () => {
-    expect(decisionsEnabled()).toBe(false);
-
-    setFeatureFlag(DECISIONS_FLAG, true);
     expect(decisionsEnabled()).toBe(true);
 
     setFeatureFlag(DECISIONS_FLAG, false);
     expect(decisionsEnabled()).toBe(false);
+
+    setFeatureFlag(DECISIONS_FLAG, true);
+    expect(decisionsEnabled()).toBe(true);
   });
 });
 

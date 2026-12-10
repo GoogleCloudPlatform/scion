@@ -543,12 +543,14 @@ describe('scion-chat-thread interrupt send payload', () => {
 // Cancel hands the draft back to the composer.
 describe('scion-chat-thread wake on send', () => {
   beforeEach(() => {
+    window.__SCION_FEATURES__ = { 'hub.attachment_artifacts': false };
     apiFetch.mockReset();
     apiFetch.mockResolvedValue(emptyHistory());
     showConfirmMock.mockReset();
   });
 
   afterEach(() => {
+    delete window.__SCION_FEATURES__;
     document.body.innerHTML = '';
   });
 
@@ -5261,6 +5263,7 @@ describe('scion-chat-thread search result navigation', () => {
   const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 
   beforeEach(() => {
+    window.__SCION_FEATURES__ = { 'hub.attachment_artifacts': false };
     apiFetch.mockReset();
     apiFetch.mockResolvedValue({
       ok: true,
@@ -5292,6 +5295,7 @@ describe('scion-chat-thread search result navigation', () => {
     } else {
       delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollIntoView;
     }
+    delete window.__SCION_FEATURES__;
     document.body.innerHTML = '';
   });
 

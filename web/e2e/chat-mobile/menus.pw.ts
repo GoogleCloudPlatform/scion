@@ -615,8 +615,9 @@ test.describe('on desktop, menus are clamped inside the viewport', () => {
     // Desktop width (1440x900).
     await assertExportDropdownAnchoredAndTooltipWorks();
 
-    // Narrower desktop width where the header still renders the full action row.
-    await page.setViewportSize({ width: 960, height: 720 });
+    // Narrower desktop width where the header still renders the full action row
+    // (including the default-on web.decisions button without collapsing into More actions).
+    await page.setViewportSize({ width: 1024, height: 720 });
     await assertExportDropdownAnchoredAndTooltipWorks();
   });
 });

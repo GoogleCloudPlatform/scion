@@ -117,7 +117,8 @@ func TestArtifactsReviewDraftsOnRoutes(t *testing.T) {
 	const draftMarked = "# Plan\n\nWe {~~ship~>launch~~} in Q3.{>>confirm<<}\n"
 	putRev0 := []byte(`{"rev":0,"base":1,"entry":"plan.md","body":` + mustJSONString(t, draftMarked) + `,"note":"wip note"}`)
 
-	// Default / explicit experiment off -> 404 on every method, nothing stored.
+	// Explicit experiment off -> 404 on every method, nothing stored.
+	setReviewDraftsForTest(t, srv, false)
 	require.False(t, srv.experimentEnabled(experiments.ArtifactsReviewDrafts))
 	for _, m := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 		rec = userArtifactRequest(t, srv, reviewer, m, draftURL, putRev0)
@@ -313,12 +314,12 @@ func TestArtifactHostFeatureEnabledReviewDrafts(t *testing.T) {
 	assert.Equal(t, experiments.ArtifactsReviewDrafts, artifacts.FeatureReviewDrafts)
 	h := newArtifactHost(srv)
 	ctx := context.Background()
-	assert.False(t, h.FeatureEnabled(ctx, artifacts.FeatureReviewDrafts), "default off")
+	assert.True(t, h.FeatureEnabled(ctx, artifacts.FeatureReviewDrafts), "default on")
 	assert.False(t, h.FeatureEnabled(ctx, "hub.unregistered_review_drafts"), "unregistered fails closed")
-	setReviewDraftsForTest(t, srv, true)
-	assert.True(t, h.FeatureEnabled(ctx, artifacts.FeatureReviewDrafts))
 	setReviewDraftsForTest(t, srv, false)
 	assert.False(t, h.FeatureEnabled(ctx, artifacts.FeatureReviewDrafts))
+	setReviewDraftsForTest(t, srv, true)
+	assert.True(t, h.FeatureEnabled(ctx, artifacts.FeatureReviewDrafts))
 }
 
 // TestReapArtifactVersionsReapsReviewDraftsWhenExperimentOff proves that
@@ -327,6 +328,7 @@ func TestArtifactHostFeatureEnabledReviewDrafts(t *testing.T) {
 func TestReapArtifactVersionsReapsReviewDraftsWhenExperimentOff(t *testing.T) {
 	srv, s := testServer(t)
 	enableArtifactsForTest(t, srv)
+	setReviewDraftsForTest(t, srv, false)
 	require.False(t, srv.experimentEnabled(experiments.ArtifactsReviewDrafts))
 	ctx := context.Background()
 
@@ -610,6 +612,7 @@ func TestArtifactsReviewDraftsListRoute(t *testing.T) {
 	const listURL = "/api/v1/artifacts/review-drafts"
 
 	// Experiment off -> 404.
+	setReviewDraftsForTest(t, srv, false)
 	require.False(t, srv.experimentEnabled(experiments.ArtifactsReviewDrafts))
 	rec := userArtifactRequest(t, srv, alice, http.MethodGet, listURL, nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code)

@@ -143,6 +143,7 @@ describe('InboxSummaryStore', () => {
   });
 
   it('does not fetch when web.inbox_dashboard flag is off', async () => {
+    setFeatureFlag(INBOX_DASHBOARD_FLAG, false);
     store.ensureStarted('user-1');
     await vi.advanceTimersByTimeAsync(100);
     expect(fetchMock).not.toHaveBeenCalled();

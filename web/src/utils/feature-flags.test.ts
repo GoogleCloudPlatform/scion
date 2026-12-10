@@ -213,17 +213,17 @@ describe('feature-flags: web.decisions consolidation', () => {
 
   // The one allowed reference to each retired name outside compiledRetired
   // (see the experiment-removal checklist).
-  it('retired names resolve OFF by default and do not turn on web.decisions', () => {
+  it('retired names resolve OFF by default and do not affect web.decisions', () => {
     expect(isFeatureEnabled('web.chat_choices')).toBe(false);
     expect(isFeatureEnabled('web.project_decisions')).toBe(false);
-    expect(decisionsEnabled()).toBe(false);
+    expect(decisionsEnabled()).toBe(true);
   });
 
-  it('DECISIONS_FLAG is web.decisions, defaults OFF, and toggles decisionsEnabled()', () => {
+  it('DECISIONS_FLAG is web.decisions, defaults ON, and toggles decisionsEnabled()', () => {
     expect(DECISIONS_FLAG).toBe('web.decisions');
-    expect(decisionsEnabled()).toBe(false);
-    setFeatureFlag(DECISIONS_FLAG, true);
     expect(decisionsEnabled()).toBe(true);
+    setFeatureFlag(DECISIONS_FLAG, false);
+    expect(decisionsEnabled()).toBe(false);
   });
 });
 
@@ -555,12 +555,12 @@ describe('messagePoliciesEnabled (hub.message_policies)', () => {
 });
 
 describe('ARTIFACTS_FLAG and ATTACHMENT_ARTIFACTS_FLAG (ptone/scion#7407)', () => {
-  it('exports ARTIFACTS_FLAG (default ON) and ATTACHMENT_ARTIFACTS_FLAG (default OFF)', async () => {
+  it('exports ARTIFACTS_FLAG (default ON) and ATTACHMENT_ARTIFACTS_FLAG (default ON)', async () => {
     const { ARTIFACTS_FLAG, ATTACHMENT_ARTIFACTS_FLAG } = await import('./feature-flags.js');
     expect(ARTIFACTS_FLAG).toBe('hub.artifacts');
     expect(isFeatureEnabled(ARTIFACTS_FLAG)).toBe(true);
     expect(ATTACHMENT_ARTIFACTS_FLAG).toBe('hub.attachment_artifacts');
-    expect(isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG)).toBe(false);
+    expect(isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG)).toBe(true);
   });
 });
 

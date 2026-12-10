@@ -121,6 +121,7 @@ const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 function enableDecisionsFlags(enabled = true): void {
   window.__SCION_FEATURES__ = {
     [DECISIONS_FLAG]: enabled,
+    'web.inbox_dashboard': false,
   };
 }
 
@@ -367,6 +368,7 @@ describe('notification tray: decisions_waiting', () => {
       Promise.resolve(jsonResponse([decisionsRow(1, 1), agentRow('a-1')]))
     );
 
+    enableDecisionsFlags(false);
     const tray = new ScionNotificationTray();
     tray.user = alice;
     document.body.appendChild(tray);
