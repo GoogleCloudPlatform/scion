@@ -379,7 +379,11 @@ export function formatDecisionLogWhen(iso: string): string {
 export const RULE_PROPOSALS_CHAT_KEY_PREFIX = 'rule-proposals:';
 
 export function isRuleProposalChatKey(chatKey: string | undefined): boolean {
-  return typeof chatKey === 'string' && chatKey.startsWith(RULE_PROPOSALS_CHAT_KEY_PREFIX);
+  return (
+    typeof chatKey === 'string' &&
+    chatKey.startsWith(RULE_PROPOSALS_CHAT_KEY_PREFIX) &&
+    chatKey.length > RULE_PROPOSALS_CHAT_KEY_PREFIX.length
+  );
 }
 
 export function conversationDisplayLabel(chatKey: string, conversationLabel: string): string {
