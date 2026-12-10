@@ -42,6 +42,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	systemonespec "github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -1343,6 +1344,10 @@ func TestTriggerCreateHelp_RegexAndCELAuthorGuidance(t *testing.T) {
 	assert.Contains(t, help, "not on the whole payload")
 	assert.Contains(t, help, "64 KiB")
 	assert.Contains(t, help, `skipped ("rule evaluation failed")`)
+	assert.Contains(t, help, "system_one:<json>")
+	assert.Contains(t, help, "event.source_kind")
+	assert.Contains(t, help, "payload_paths")
+	assert.Contains(t, help, "scion-triggers")
 
 	whereFlag := triggerCreateCmd.Flags().Lookup("where")
 	require.NotNil(t, whereFlag)
@@ -1386,10 +1391,27 @@ func TestTriggerCreateHelp_ExampleCompilesAndEvaluatesOnWebhookEvent(t *testing.
 	require.NoError(t, err)
 
 	ctx := context.Background()
+	s1Env := trigger.SystemOneContentEnv()
+	celCount, s1Count := 0, 0
 	for i, m := range allWhereMatches {
 		parsed := parseTriggerWhereArg(m[1])
+		if parsed.Dialect == triggerDialectSystemOne {
+			s1Count++
+			env, err := systemonespec.ParseEnvelope([]byte(parsed.Expr))
+			require.NoError(t, err, "help example --where %d ParseEnvelope", i)
+			require.NoError(t, systemonespec.ValidateInputs(env.Inputs, s1Env), "help example --where %d ValidateInputs", i)
+			_, err = systemonespec.Compile([]byte(parsed.Expr), systemonespec.CompileOptions{
+				Kind:        systemonespec.KindFilter,
+				Environment: &s1Env,
+			})
+			require.NoError(t, err, "help example --where %d Compile", i)
+			continue
+		}
+		celCount++
 		require.NoError(t, rules.CompileMatch(ctx, triggerrule.Rule{Dialect: parsed.Dialect, Expr: parsed.Expr}), "help example --where %d", i)
 	}
+	require.GreaterOrEqual(t, celCount, 2, "expected CEL --where examples in triggerCreateCmd.Long")
+	require.GreaterOrEqual(t, s1Count, 1, "expected system_one --where example in triggerCreateCmd.Long")
 	whereRules := make([]triggerrule.Rule, len(whereMatches))
 	for i, m := range whereMatches {
 		parsed := parseTriggerWhereArg(m[1])

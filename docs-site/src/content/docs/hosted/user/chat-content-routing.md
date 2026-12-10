@@ -49,6 +49,10 @@ scion trigger create \
 
 When `--type` is omitted with `--chat`, it defaults to `chat.message.text`. Pass `--type chat.message.*` to match all chat message event kinds (text, events, and reactions).
 
+For chat-source `message` actions, you can also attach recent conversation context with `--history <1..50>` and/or `--history-since <duration>` (`> 0` and `<= 24h`, e.g. `30m`). Fired `trigger.fired` envelopes carry `facts` (the hub-captured `trigger_chat` snapshot), `reply_to` (`{conversation_id, thread_id?, message_id}`), and `external_payload.history` when history flags are configured.
+
+When combining a cheap CEL guard with a `system_one:` rule on a `--chat` trigger, remember that `event.message.*` is CEL-only; `system_one` sees only the generic `trigger` content environment (`event.type`, `event.source_kind`, `event.subject`, `event.attributes`, `event.payload`), so pass `"inputs": ["event.payload"], "payload_paths": ["body"]` to inspect the message body (see [System One elements](/scion/hosted/user/triggers/#system-one-elements)).
+
 ### List chat triggers
 
 Filter the project's triggers to only chat triggers:

@@ -208,10 +208,42 @@ A `system_one` element selects inputs strictly from the **trigger content enviro
 | Input field | Kind | Max bytes | Trust grade | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `event.type` | `text` | 128 B | `untrusted` | Event type string (for example `webhook.received`) |
-| `event.source_kind` | `text` | 32 B | `trusted` | Hub-set source kind (`webhook`, `github`, `jira`) |
+| `event.source_kind` | `text` | 32 B | `trusted` | Hub-set source kind (`webhook`, `github`, `jira`, `chat`) |
 | `event.subject` | `text` | 256 B | `untrusted` | Event subject string |
 | `event.attributes` | `json` | 8,192 B | `untrusted` | Flat transport metadata map; includes the hub-set client IP (`remote_ip`) and sender metadata (for example `sender: agent:<id>` on `hub_token` endpoints). **When this field is selected, these values are sent to the external model provider.** |
-| `event.payload` | `json` | 24,576 B | `untrusted` | Inline JSON payload (use `payload_paths` to send only the needed subtrees) |
+| `event.payload` | `json` | 24,576 B | `untrusted` | Inline JSON payload (use `payload_paths` to send only the needed subtrees; for `--chat` triggers, pass `"inputs": ["event.payload"], "payload_paths": ["body"]` because `event.message.*` is CEL-only) |
+
+A `system_one:<json>` `--where` value **must be a strict JSON envelope** (plain prose is rejected; unknown fields and duplicate keys fail compilation):
+
+```json
+{
+  "inputs": ["event.payload"],
+  "payload_paths": ["body"],
+  "spec": {
+    "version": 1,
+    "questions": [
+      {
+        "id": "needs_triage",
+        "type": "binary",
+        "instructions": "Is this message reporting a production bug or outage?"
+      }
+    ],
+    "output": {"question": "needs_triage"}
+  }
+}
+```
+
+Pass the envelope inline with `--where`:
+
+```bash
+scion trigger create --name triage-outages \
+  --webhook <endpoint-id> \
+  --where 'system_one:{"inputs":["event.payload"],"payload_paths":["body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug or outage?"}],"output":{"question":"needs_triage"}}}' \
+  --action message --agent oncall --message 'Possible outage: ${event.subject}'
+```
+
+- **Envelope fields:** `inputs` (required), `spec` (required), and optional `payload_paths` (up to 8 dotted paths into `event.payload`), `dialect` (`"system_one"`), `params`, `on_oversize` (`"reject"` default; `"truncate"` is not supported for JSON fields), `timeout`.
+- **`spec` fields:** `version: 1`, `questions` (1–8 questions of type `"binary"` with optional `criteria: {"true", "false"}`, or `"choice"` with 2–64 `options` and non-empty `output.match`; `"score"` is rejected in v1), `output` (`{"question": "<id>", "match": [...]}`), and optional `binding` (`{"instance": "..."}` or `{"pool": "..."}` — omit to use the project's default allow-listed instance).
 
 :::caution[External egress of `event.attributes`]
 `event.attributes` includes the hub-set client IP (`remote_ip`) and sender metadata (for example `sender: agent:<id>`). Only select `event.attributes` in a `system_one` element's `inputs` when sending those values to the external model provider is acceptable.

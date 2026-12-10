@@ -228,6 +228,8 @@ var dispatchExperimentNames = []string{
 	experiments.GitHubTriggers,
 	experiments.JiraIntegration,
 	experiments.RuleProposals,
+	experiments.SystemOne,
+	experiments.ChatTriggers,
 	experiments.MessageDeliveryStatus,
 }
 
