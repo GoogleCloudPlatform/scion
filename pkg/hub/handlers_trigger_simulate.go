@@ -65,27 +65,18 @@ type SimulateTriggersResponse struct {
 // SetTriggerSimulateAuditSink overrides the audit sink used for
 // trigger.simulate records (primarily for tests). Passing nil restores the
 // default SlogAuditSink.
-func (s *Server) SetTriggerSimulateAuditSink(sink trigger.SimulateAuditSink) {
-	if s == nil {
+func (svc triggerService) SetTriggerSimulateAuditSink(sink trigger.SimulateAuditSink) {
+	if svc.d == nil {
 		return
 	}
-	s.triggers.mu.Lock()
-	s.triggers.simulateAudit = sink
-	s.triggers.mu.Unlock()
+	svc.d.SetTriggerSimulateAuditSink(sink)
 }
 
-func (s *Server) triggerSimulateAudit() trigger.SimulateAuditSink {
-	if s != nil {
-		s.triggers.mu.Lock()
-		sink := s.triggers.simulateAudit
-		if sink == nil {
-			sink = trigger.NewSlogAuditSink(trigger.SlogAuditConfig{})
-			s.triggers.simulateAudit = sink
-		}
-		s.triggers.mu.Unlock()
-		return sink
+func (svc triggerService) triggerSimulateAudit() trigger.SimulateAuditSink {
+	if svc.d == nil {
+		return trigger.NewSlogAuditSink(trigger.SlogAuditConfig{})
 	}
-	return trigger.NewSlogAuditSink(trigger.SlogAuditConfig{})
+	return svc.d.TriggerSimulateAudit()
 }
 
 const defaultTriggerSimulateRateWindow = 250 * time.Millisecond
@@ -94,48 +85,20 @@ const defaultTriggerSimulateRateWindow = 250 * time.Millisecond
 // for POST /triggers/simulate (test helper). Zero uses the 250ms default; a
 // negative duration disables the cap for tests that issue rapid sequential
 // simulate calls against the same project.
-func (s *Server) SetTriggerSimulateRateWindow(d time.Duration) {
-	if s == nil {
+func (svc triggerService) SetTriggerSimulateRateWindow(d time.Duration) {
+	if svc.d == nil {
 		return
 	}
-	s.triggers.mu.Lock()
-	s.triggers.simulateRateWindow = d
-	s.triggers.simulateLastAt = nil
-	s.triggers.mu.Unlock()
+	svc.d.SetTriggerSimulateRateWindow(d)
 }
 
 // allowTriggerSimulate enforces the design §3.3 hard cap of one simulate
 // request per 250 ms per project per replica.
-func (s *Server) allowTriggerSimulate(projectID string) bool {
-	if s == nil || projectID == "" {
-		return true
-	}
-	s.triggers.mu.Lock()
-	defer s.triggers.mu.Unlock()
-
-	win := s.triggers.simulateRateWindow
-	if win < 0 {
-		return true
-	}
-	if win == 0 {
-		win = defaultTriggerSimulateRateWindow
-	}
-	now := time.Now()
-	if s.triggers.simulateLastAt == nil {
-		s.triggers.simulateLastAt = make(map[string]time.Time)
-	}
-	if last, ok := s.triggers.simulateLastAt[projectID]; ok && now.Sub(last) < win {
+func (svc triggerService) allowTriggerSimulate(projectID string) bool {
+	if svc.d == nil {
 		return false
 	}
-	if len(s.triggers.simulateLastAt) >= 1000 {
-		for k, ts := range s.triggers.simulateLastAt {
-			if now.Sub(ts) >= win {
-				delete(s.triggers.simulateLastAt, k)
-			}
-		}
-	}
-	s.triggers.simulateLastAt[projectID] = now
-	return true
+	return svc.d.AllowTriggerSimulate(projectID)
 }
 
 // simulateTriggers handles POST /api/v1/projects/{projectId}/triggers/simulate.
@@ -148,10 +111,14 @@ func (s *Server) allowTriggerSimulate(projectID string) bool {
 //     / IO dialects.
 //   - Emits one content-free trigger.simulate audit record (IDs and counts only).
 //   - includeValues defaults to true for users and false for agents.
-func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc triggerService) simulateTriggers(w http.ResponseWriter, r *http.Request, projectID string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return
+	}
 	ctx := r.Context()
 
-	if !s.allowTriggerSimulate(projectID) {
+	if !svc.allowTriggerSimulate(projectID) {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusTooManyRequests, ErrCodeRateLimited,
 			"trigger simulate rate limit exceeded (max 1 request per 250ms per project)", nil)
@@ -181,13 +148,19 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		return
 	}
 
+	st := svc.d.Store()
+	if st == nil {
+		InternalError(w)
+		return
+	}
+
 	// Default includeValues: true for users, false for agents (§3.3, §3.5).
-	includeValues := GetAgentIdentityFromContext(ctx) == nil
+	includeValues := svc.agentIdentityFromContext(ctx) == nil
 	if req.IncludeValues != nil {
 		includeValues = *req.IncludeValues
 	}
 
-	ev, err := s.store.GetTriggerEvent(ctx, eventID)
+	ev, err := st.GetTriggerEvent(ctx, eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 			NotFound(w, "Trigger event")
@@ -202,11 +175,11 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		NotFound(w, "Trigger event")
 		return
 	}
-	if !s.authorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
+	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
 		return
 	}
 
-	candidates, ok := s.loadSimulateCandidates(w, r, projectID, ev, req.TriggerIDs)
+	candidates, ok := svc.loadSimulateCandidates(w, r, projectID, ev, req.TriggerIDs)
 	if !ok {
 		return
 	}
@@ -220,16 +193,16 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		Mode:          trigger.EvalDryRun,
 		IncludeValues: includeValues,
 	}, trigger.EvalDeps{
-		Rules:                    s.TriggerRules(),
-		Store:                    s.store,
-		SubjectClaims:            trigger.NewSubjectClaims(s.store, s.store, nil),
-		Experiment:               s.experimentEnabled,
-		SourceAuthorizer:         dryRunSourceAuthorizer{srv: s},
-		SourceEnricher:           dryRunSourceEnricher{srv: s},
-		RecordedAuthorityChecker: dryRunRecordedAuthorityChecker{srv: s},
-		PreFireRefuser:           serverTriggerCore{srv: s},
-		ActionPreviewer:          dryRunActionPreviewer{srv: s},
-		LimitsPreviewer:          dryRunLimitsPreviewer{srv: s},
+		Rules:                    svc.d.TriggerRules(),
+		Store:                    st,
+		SubjectClaims:            trigger.NewSubjectClaims(st, st, nil),
+		Experiment:               svc.d.ExperimentEnabled,
+		SourceAuthorizer:         dryRunSourceAuthorizer(svc),
+		SourceEnricher:           dryRunSourceEnricher(svc),
+		RecordedAuthorityChecker: dryRunRecordedAuthorityChecker(svc),
+		PreFireRefuser:           svc.d.TriggerPreFireRefuser(),
+		ActionPreviewer:          dryRunActionPreviewer(svc),
+		LimitsPreviewer:          dryRunLimitsPreviewer(svc),
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "trigger simulate: evaluation failed",
@@ -312,7 +285,7 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 		}
 	}
 
-	s.triggerSimulateAudit().RecordSimulate(ctx, trigger.SimulateAuditRecord{
+	svc.triggerSimulateAudit().RecordSimulate(ctx, trigger.SimulateAuditRecord{
 		ProjectID:      projectID,
 		SourceKind:     ev.SourceKind,
 		SourceID:       ev.SourceID,
@@ -334,13 +307,22 @@ func (s *Server) simulateTriggers(w http.ResponseWriter, r *http.Request, projec
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) loadSimulateCandidates(
+func (svc triggerService) loadSimulateCandidates(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
 	ev *store.TriggerEvent,
 	triggerIDs []string,
 ) ([]*store.Trigger, bool) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return nil, false
+	}
+	st := svc.d.Store()
+	if st == nil {
+		InternalError(w)
+		return nil, false
+	}
 	ctx := r.Context()
 
 	if len(triggerIDs) > 0 {
@@ -352,11 +334,11 @@ func (s *Server) loadSimulateCandidates(
 				continue
 			}
 			seen[tid] = true
-			tr, ok := s.loadTriggerForProject(w, r, projectID, tid)
+			tr, ok := svc.loadTriggerForProject(w, r, projectID, tid)
 			if !ok {
 				return nil, false
 			}
-			if !s.authorizeTriggerRow(w, r, projectID, ActionRead, triggerRowOf(tr)) {
+			if !svc.d.AuthorizeTriggerRow(w, r, projectID, ActionRead, tr) {
 				return nil, false
 			}
 			out = append(out, tr)
@@ -384,7 +366,7 @@ func (s *Server) loadSimulateCandidates(
 		cursor string
 	)
 	for {
-		res, err := s.store.ListTriggers(ctx, filter, store.ListOptions{
+		res, err := st.ListTriggers(ctx, filter, store.ListOptions{
 			Limit:  store.MaxTriggersPerProject,
 			Cursor: cursor,
 		})
@@ -408,11 +390,11 @@ func (s *Server) loadSimulateCandidates(
 		return cmp.Compare(a.ID, b.ID)
 	})
 
-	isAgent := GetAgentIdentityFromContext(ctx) != nil
+	isAgent := svc.agentIdentityFromContext(ctx) != nil
 	out := make([]*store.Trigger, 0, len(all))
 	for i := range all {
 		tr := &all[i]
-		if isAgent && !s.triggerAccessDecision(ctx, projectID, ActionRead, triggerRowOf(tr)).allowed {
+		if isAgent && !svc.d.TriggerAccessDecision(ctx, projectID, ActionRead, tr) {
 			continue
 		}
 		out = append(out, tr)
@@ -424,43 +406,55 @@ func (s *Server) loadSimulateCandidates(
 // withDryRunPreview(ctx) so dry-run simulate stays strictly read-only without
 // updating provider status in the store.
 type dryRunSourceAuthorizer struct {
-	srv *Server
+	d triggerServiceDeps
 }
 
 func (a dryRunSourceAuthorizer) AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error) {
-	return serverTriggerCore(a).AuthorizeEventSource(withDryRunPreview(ctx), ev)
+	if a.d == nil {
+		return false, errors.New("trigger source authorizer unavailable")
+	}
+	return a.d.AuthorizeEventSource(withDryRunPreview(ctx), ev)
 }
 
-// dryRunSourceEnricher wraps serverTriggerCore's SourceEnricher with
+// dryRunSourceEnricher wraps triggerServiceDeps's enrichment seam with
 // withDryRunPreview(ctx) so GitHub installation token minting never writes
 // project.GitHubAppStatus or publishes project-updated events (R2, design rev 1.1 §9).
 type dryRunSourceEnricher struct {
-	srv *Server
+	d triggerServiceDeps
 }
 
 func (e dryRunSourceEnricher) NeedsEnrichment(ev *hubfire.FireEvent) bool {
-	return serverTriggerCore(e).NeedsEnrichment(ev)
+	if e.d == nil {
+		return false
+	}
+	return e.d.NeedsTriggerEventEnrichment(ev)
 }
 
 func (e dryRunSourceEnricher) Enrich(ctx context.Context, ev *hubfire.FireEvent) (map[string]string, map[string][]string, error) {
-	return serverTriggerCore(e).Enrich(withDryRunPreview(ctx), ev)
+	if e.d == nil {
+		return nil, nil, errors.New("github enrichment: hub unavailable")
+	}
+	return e.d.EnrichTriggerEvent(withDryRunPreview(ctx), ev)
 }
 
 // dryRunRecordedAuthorityChecker runs M1 recorded-authority verification for
 // System One-bearing triggers under withDryRunPreview(ctx) so dry-run simulate
 // matches live refusals while suppressing decision-audit emissions.
 type dryRunRecordedAuthorityChecker struct {
-	srv *Server
+	d triggerServiceDeps
 }
 
 func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority(ctx context.Context, tr *store.Trigger) (string, error) {
-	return serverTriggerCore(c).CheckRecordedAuthority(withDryRunPreview(ctx), tr)
+	if c.d == nil {
+		return "", errors.New("trigger recorded authority checker unavailable")
+	}
+	return c.d.CheckTriggerRecordedAuthority(withDryRunPreview(ctx), tr)
 }
 
 // dryRunActionPreviewer validates each action and checks the trigger's recorded
 // authority without firing, mutating state, or emitting fire audit records.
 type dryRunActionPreviewer struct {
-	srv *Server
+	d triggerServiceDeps
 }
 
 func (p dryRunActionPreviewer) PreviewAction(
@@ -493,7 +487,15 @@ func (p dryRunActionPreviewer) PreviewAction(
 		FireAt:     ev.ReceivedAt,
 	}
 
-	prev := p.srv.previewFireAction(ctx, req)
+	var prev FireActionPreview
+	if p.d == nil {
+		prev = FireActionPreview{
+			Validate: "failed",
+			Note:     "server not configured",
+		}
+	} else {
+		prev = p.d.PreviewFireAction(ctx, req)
+	}
 	note := prev.Note
 	if note == "" && prev.Validate == trigger.ActionCheckOK && prev.Authority == trigger.ActionCheckOK {
 		note = summarizeActionPreviewNote(act)
@@ -545,7 +547,7 @@ func summarizeActionPreviewNote(act store.TriggerAction) string {
 // dryRunLimitsPreviewer checks rate and concurrency caps read-only without
 // locking, recording rate decisions, or emitting notifications.
 type dryRunLimitsPreviewer struct {
-	srv *Server
+	d triggerServiceDeps
 }
 
 func (l dryRunLimitsPreviewer) PreviewLimits(
@@ -553,7 +555,11 @@ func (l dryRunLimitsPreviewer) PreviewLimits(
 	tr *store.Trigger,
 	actions []store.TriggerAction,
 ) *trigger.CandidateLimitsTrace {
-	if l.srv == nil || l.srv.store == nil || tr == nil {
+	if l.d == nil || tr == nil {
+		return nil
+	}
+	st := l.d.Store()
+	if st == nil {
 		return nil
 	}
 	out := &trigger.CandidateLimitsTrace{
@@ -563,7 +569,7 @@ func (l dryRunLimitsPreviewer) PreviewLimits(
 	if tr.MaxFiresPerMinute > 0 {
 		maxPerMin := min(tr.MaxFiresPerMinute, store.MaxTriggerFiresPerMinute)
 		since := time.Now().UTC().Add(-time.Minute)
-		if recent, err := l.srv.store.CountRecentTriggerFires(ctx, tr.ID, since, ""); err == nil && recent >= maxPerMin {
+		if recent, err := st.CountRecentTriggerFires(ctx, tr.ID, since, ""); err == nil && recent >= maxPerMin {
 			out.Rate = trigger.LimitPreviewWouldSkip
 		}
 	}
@@ -571,15 +577,19 @@ func (l dryRunLimitsPreviewer) PreviewLimits(
 	hasDispatch := trigger.ActionsHaveDispatchClass(actions)
 	if hasDispatch {
 		out.Concurrency = trigger.LimitPreviewOK
-		maxConc := triggerMaxConcurrentDispatches(&hubfire.FireTriggerRef{
-			MaxConcurrentDispatches: tr.MaxConcurrentDispatches,
-		})
-		if liveForTrigger, err := l.srv.countLiveAgentsMatching(ctx, store.AgentFilter{
+		maxConc := tr.MaxConcurrentDispatches
+		if maxConc <= 0 {
+			maxConc = store.DefaultTriggerMaxConcurrentDispatches
+		}
+		if maxConc > store.MaxTriggerConcurrentDispatches {
+			maxConc = store.MaxTriggerConcurrentDispatches
+		}
+		if liveForTrigger, err := l.d.CountLiveAgentsMatching(ctx, store.AgentFilter{
 			ProjectID: tr.ProjectID,
 			Labels:    map[string]string{firepayload.TriggerLabelKeyTrigger: tr.ID},
 		}); err == nil && liveForTrigger >= maxConc {
 			out.Concurrency = trigger.LimitPreviewWouldSkip
-		} else if liveInProject, err := l.srv.countLiveAgentsMatching(ctx, store.AgentFilter{
+		} else if liveInProject, err := l.d.CountLiveAgentsMatching(ctx, store.AgentFilter{
 			ProjectID: tr.ProjectID,
 			LabelKeys: []string{firepayload.TriggerLabelKeyTrigger},
 		}); err == nil && liveInProject >= store.MaxLiveTriggerAgentsPerProject {

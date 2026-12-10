@@ -80,14 +80,23 @@ type TriggerRenderResponse struct {
 // It requires trigger.read on the trigger and read access on the event under the
 // caller's own identity, exercises no recorded authority, creates nothing, and
 // never logs event or rendered values (Stage 2 §5.8, §9.2).
-func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID, triggerID string) {
+func (svc triggerService) renderTrigger(w http.ResponseWriter, r *http.Request, projectID, triggerID string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		InternalError(w)
+		return
+	}
 	ctx := r.Context()
 
-	tr, ok := s.loadTriggerForProject(w, r, projectID, triggerID)
+	tr, ok := svc.loadTriggerForProject(w, r, projectID, triggerID)
 	if !ok {
 		return
 	}
-	if !s.authorizeTriggerRow(w, r, projectID, ActionRead, triggerRowOf(tr)) {
+	if !svc.d.AuthorizeTriggerRow(w, r, projectID, ActionRead, tr) {
 		return
 	}
 
@@ -97,7 +106,7 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
-	ev, err := s.store.GetTriggerEvent(ctx, eventID)
+	ev, err := st.GetTriggerEvent(ctx, eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 			NotFound(w, "Trigger event")
@@ -112,11 +121,11 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 		NotFound(w, "Trigger event")
 		return
 	}
-	if !s.authorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
+	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
 		return
 	}
 
-	project, pErr := s.store.GetProject(ctx, projectID)
+	project, pErr := st.GetProject(ctx, projectID)
 	if pErr != nil {
 		if errors.Is(pErr, store.ErrNotFound) || errors.Is(pErr, store.ErrInvalidInput) {
 			NotFound(w, "Project")
@@ -137,7 +146,7 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 	signatureMode := ""
 	var ep *store.WebhookEndpoint
 	if ev.SourceKind == store.TriggerSourceKindWebhook && ev.SourceID != "" {
-		if loaded, epErr := s.store.GetWebhookEndpoint(ctx, ev.SourceID); epErr == nil && loaded != nil && loaded.ProjectID == projectID {
+		if loaded, epErr := st.GetWebhookEndpoint(ctx, ev.SourceID); epErr == nil && loaded != nil && loaded.ProjectID == projectID {
 			ep = loaded
 			sourceName = loaded.Name
 		}
@@ -163,11 +172,7 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 			SubjectMode: tr.SubjectMode,
 		}),
 	}
-	vars := buildDispatchTemplateVars(fireReq, &dispatchAgentAuthorized{
-		projectName:   projectName,
-		sourceName:    sourceName,
-		signatureMode: signatureMode,
-	})
+	vars := svc.d.BuildDispatchTemplateVars(fireReq, projectName, sourceName, signatureMode)
 
 	resp := TriggerRenderResponse{
 		Errors: []TriggerRenderError{},
@@ -210,33 +215,11 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 		// Render stays authority-free: compute the GitHub-unavailable trailer
 		// note from the stored githubToken mode and the project's GitHub App
 		// installation without evaluating the trigger's recorded FireAuthority.
-		effectiveGitHubToken := resolveEffectiveDispatchGitHubToken(p.GithubToken, ev.SourceKind)
-		if p.NoAuth {
-			resp.EffectiveAgentRole = string(AgentRoleNone)
-			resp.StoredAgentRole = string(AgentRoleNone)
-			resp.AgentRoleSource = firepayload.AgentRoleSourceExplicit
-		} else if p.AgentRole != "" {
-			resp.StoredAgentRole = p.AgentRole
-			src := p.AgentRoleSource
-			if src == "" {
-				src = firepayload.AgentRoleSourceExplicit
-			}
-			resp.AgentRoleSource = src
-			if src == firepayload.AgentRoleSourceInstallationDefault || src == firepayload.AgentRoleSourceLadder {
-				resp.EffectiveAgentRole = string(minRole(AgentRole(p.AgentRole), s.effectiveMaxAgentRole(project)))
-			} else {
-				resp.EffectiveAgentRole = p.AgentRole
-			}
-		} else if effectiveGitHubToken == firepayload.DispatchAgentGitHubTokenInstallation {
-			resp.EffectiveAgentRole = string(minRole(s.projectDefaultInstallationAgentRole(project), s.effectiveMaxAgentRole(project)))
-			resp.AgentRoleSource = firepayload.AgentRoleSourceInstallationDefault
-		} else {
-			resp.EffectiveAgentRole = string(minRole(s.projectDefaultAgentRole(project), s.effectiveMaxAgentRole(project)))
-			resp.AgentRoleSource = firepayload.AgentRoleSourceLadder
-		}
+		effectiveGitHubToken := svc.d.ResolveEffectiveDispatchGitHubToken(p.GithubToken, ev.SourceKind)
+		resp.EffectiveAgentRole, resp.StoredAgentRole, resp.AgentRoleSource = svc.d.ResolveEffectiveDispatchRole(project, p, effectiveGitHubToken)
 		githubAccessUnavailable := effectiveGitHubToken == firepayload.DispatchAgentGitHubTokenInstallation &&
-			!s.hasProjectGitHubMintInstallation(project)
-		frameOpt := triggertemplate.WithFrame(buildDispatchFrameContext(
+			!svc.d.HasProjectGitHubMintInstallation(project)
+		frameOpt := triggertemplate.WithFrame(svc.d.BuildDispatchFrameContext(
 			ev.SourceKind,
 			sourceName,
 			signatureMode,
@@ -288,7 +271,7 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 			}
 			slices.Sort(keys)
 			renderedLabels := make(map[string]TriggerRenderSlotResult, len(keys))
-			merged := make(map[string]string, len(keys)+hubAppliedTriggerLabelCount)
+			merged := make(map[string]string, len(keys)+firepayload.HubAppliedTriggerLabelCount)
 			allLabelsOK := true
 			for _, k := range keys {
 				res, rErr := renderSlotPreview(p.Labels[k], triggertemplate.SlotLabel, vars, p.UntrustedVars)
@@ -370,9 +353,9 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 			writeJSON(w, http.StatusOK, resp)
 			return
 		}
-		commentVars := buildGitHubCommentTemplateVars(fireReq.Event, project)
-		if res, rErr := renderSlotPreview(p.Body, TriggerTemplateSlotGitHubCommentBody, commentVars, p.UntrustedVars); rErr != nil {
-			resp.Errors = append(resp.Errors, toTriggerRenderError(TriggerTemplateSlotGitHubCommentBody, rErr))
+		commentVars := svc.d.BuildGitHubCommentTemplateVars(fireReq.Event, project)
+		if res, rErr := renderSlotPreview(p.Body, firepayload.TriggerTemplateSlotGitHubCommentBody, commentVars, p.UntrustedVars); rErr != nil {
+			resp.Errors = append(resp.Errors, toTriggerRenderError(firepayload.TriggerTemplateSlotGitHubCommentBody, rErr))
 		} else {
 			resp.Slots.Body = &res
 		}

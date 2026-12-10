@@ -59,12 +59,12 @@ var dispatchClassGuardAllowed = map[seamCallerSite]string{
 	{file: "pkg/hub/rule_proposals.go", fn: "validateTriggerActionSpecsSubmissionOnly"}:  "validates action.type enum membership on rule proposal submission",
 
 	// Presentation, simulation, render, metrics, and error sanitization.
-	{file: "pkg/hub/handlers_trigger_simulate.go", fn: "summarizeActionPreviewNote"}: "presentation-only action preview summary switch",
-	{file: "pkg/hub/handlers_trigger_render.go", fn: "(*Server).renderTrigger"}:      "decodes DispatchAgentEventPayload for dry-run template render",
-	{file: "pkg/hub/trigger_response.go", fn: "buildTriggerActionSpec"}:              "decodes DispatchAgentEventPayload into API TriggerActionSpec",
-	{file: "pkg/hub/trigger_metrics.go", fn: "normalizeTriggerActionLabel"}:          "normalizes Prometheus action_type metric label cardinality",
-	{file: "pkg/hub/trigger_dispatch.go", fn: "sanitizeTriggerFireError"}:            "presentation/error-text: fallback generic error text switch per action type (HeadlessMissingEnvError/scheduleBlockedAgentError passthrough uses trigger.ActionIsDispatchClass)",
-	{file: "pkg/hub/firecore_action.go", fn: "fireAuthorityRefusalText"}:             "formats scheduled-event refusal text for dispatch_agent schedules",
+	{file: "pkg/hub/handlers_trigger_simulate.go", fn: "summarizeActionPreviewNote"}:   "presentation-only action preview summary switch",
+	{file: "pkg/hub/handlers_trigger_render.go", fn: "(triggerService).renderTrigger"}: "decodes DispatchAgentEventPayload for dry-run template render",
+	{file: "pkg/hub/trigger_response.go", fn: "buildTriggerActionSpec"}:                "decodes DispatchAgentEventPayload into API TriggerActionSpec",
+	{file: "pkg/hub/trigger_metrics.go", fn: "normalizeTriggerActionLabel"}:            "normalizes Prometheus action_type metric label cardinality",
+	{file: "pkg/hub/trigger_dispatch.go", fn: "sanitizeTriggerFireError"}:              "presentation/error-text: fallback generic error text switch per action type (HeadlessMissingEnvError/scheduleBlockedAgentError passthrough uses trigger.ActionIsDispatchClass)",
+	{file: "pkg/hub/firecore_action.go", fn: "fireAuthorityRefusalText"}:               "formats scheduled-event refusal text for dispatch_agent schedules",
 
 	// Scheduled events & schedules (separate feature's eventType values, not trigger actions).
 	{file: "pkg/hub/raw_tombstone.go", fn: "(*Server).validateScheduledEventPayloadJSON"}:               "validates scheduled-event payload JSON by eventType",
