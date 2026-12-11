@@ -342,6 +342,27 @@ func parseTriggerQueueTTL(raw string) (int, error) {
 	return secs, nil
 }
 
+func parseTriggerMaxEventAge(raw string) (int, error) {
+	if raw == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, newUsageError("invalid --max-event-age %q: %v", triggerTerminalText(raw, false), err)
+	}
+	if d == 0 {
+		return 0, nil
+	}
+	if d%time.Second != 0 {
+		return 0, newUsageError("invalid --max-event-age %q: must be a whole number of seconds", triggerTerminalText(raw, false))
+	}
+	secs := int(d / time.Second)
+	if secs < store.MinTriggerEventAgeSeconds || secs > store.MaxTriggerEventAgeSeconds {
+		return 0, newUsageError("--max-event-age must be 0 or between 60s and 24h (got %s)", d)
+	}
+	return secs, nil
+}
+
 func buildDispatchAgentActionSpec(v *dispatchAgentFlagValues, allowExplicit bool) (hubclient.TriggerActionSpec, []string, error) {
 	taskText := v.task
 	taskFile := strings.TrimSpace(v.taskFile)
@@ -534,6 +555,7 @@ var (
 	triggerUpdateCoalesceWindow    string
 	triggerUpdateMaxFiresPerMinute int
 	triggerUpdateMaxConcurrent     int
+	triggerUpdateMaxEventAge       string
 	triggerUpdateRevision          int64
 
 	triggerUpdateAction        string
@@ -616,6 +638,18 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 		}
 		v := triggerUpdateMaxConcurrent
 		req.MaxConcurrentDispatches = &v
+		anyChange = true
+	}
+	if flags.Changed("max-event-age") {
+		raw := strings.TrimSpace(triggerUpdateMaxEventAge)
+		if raw == "" {
+			return newUsageError("--max-event-age cannot be empty (use 0 to reset to default)")
+		}
+		secs, ageErr := parseTriggerMaxEventAge(raw)
+		if ageErr != nil {
+			return ageErr
+		}
+		req.MaxEventAgeSeconds = &secs
 		anyChange = true
 	}
 	if flags.Changed("notify-user") || flags.Changed("notify-agent") || flags.Changed("notify-on") {
@@ -1153,6 +1187,7 @@ func init() {
 	f.StringVar(&triggerUpdateCoalesceWindow, "coalesce", "", "Updated coalescing window duration (0 or 0s clears, max 10m, e.g. 30s)")
 	f.IntVar(&triggerUpdateMaxFiresPerMinute, "max-per-minute", 0, "Updated maximum fires per minute (0 = unlimited; max 600)")
 	f.IntVar(&triggerUpdateMaxConcurrent, "max-concurrent", 0, "Updated maximum concurrent live agents for dispatch-agent triggers (0 = default 5; max 50)")
+	f.StringVar(&triggerUpdateMaxEventAge, "max-event-age", "", `Updated maximum event age as a Go duration (0 for default 10m, or 60s..24h): exec/dispatch_agent fires older than the bound are skipped; a message fire is delivered regardless of age unless it would start an offline agent (offline:"start"), which is bounded the same way`)
 	f.BoolVar(&triggerUpdateNotifyUser, "notify-user", true, "Notify the trigger creator on failure (use --notify-user=false to disable)")
 	f.StringVar(&triggerUpdateNotifyAgent, "notify-agent", "", "Updated agent ID or name to message on failure (empty clears)")
 	f.StringSliceVar(&triggerUpdateNotifyOn, "notify-on", nil, "Updated comma-separated outcomes to notify on (failed,refused,expired[,skipped])")

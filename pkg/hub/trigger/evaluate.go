@@ -679,6 +679,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			SubjectMode:             tr.SubjectMode,
 			MaxFiresPerMinute:       tr.MaxFiresPerMinute,
 			MaxConcurrentDispatches: tr.MaxConcurrentDispatches,
+			MaxEventAgeSeconds:      tr.MaxEventAgeSeconds,
 		}
 		trigAct := baseAct.WithTrigger(trigRef)
 
@@ -1112,11 +1113,15 @@ func previewCandidateActions(
 		}
 		if deps.PreFireRefuser != nil {
 			if reason, _, refused := deps.PreFireRefuser.PreFireRefusal(ctx, tr, act, baseEvent); refused {
+				authority := ActionCheckRefused
+				if IsEventTooOldReason(reason) {
+					authority = ActionCheckSkipped
+				}
 				out = append(out, CandidateActionTrace{
 					Index:     actionIdx,
 					Type:      act.Type,
 					Validate:  ActionCheckOK,
-					Authority: ActionCheckRefused,
+					Authority: authority,
 					Note:      reason,
 				})
 				continue

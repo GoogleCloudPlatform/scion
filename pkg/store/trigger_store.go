@@ -67,6 +67,12 @@ const (
 	DefaultTriggerMaxConcurrentDispatches = 5
 	MaxTriggerConcurrentDispatches        = 50
 	MaxLiveTriggerAgentsPerProject        = 25
+	// MinTriggerEventAgeSeconds and MaxTriggerEventAgeSeconds bound the
+	// per-trigger maximum event age override for exec, dispatch_agent, and
+	// offline-start message fires (0 = default window; explicit overrides must
+	// be in [60s, 24h]).
+	MinTriggerEventAgeSeconds = 60
+	MaxTriggerEventAgeSeconds = 86400
 )
 
 // Trigger source kinds, rule dialects, action types, subject modes, statuses,
@@ -344,6 +350,7 @@ type Trigger struct {
 	CoalesceWindowSeconds   int                  `json:"coalesceWindowSeconds,omitempty"`
 	MaxFiresPerMinute       int                  `json:"maxFiresPerMinute"`
 	MaxConcurrentDispatches int                  `json:"maxConcurrentDispatches"`
+	MaxEventAgeSeconds      int                  `json:"maxEventAgeSeconds"`
 	IncludeAgentMessages    bool                 `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPolicy `json:"notify,omitempty"`
 	Status                  string               `json:"status"`
@@ -408,6 +415,7 @@ type TriggerFieldMask struct {
 	CoalesceWindowSeconds   bool
 	MaxFiresPerMinute       bool
 	MaxConcurrentDispatches bool
+	MaxEventAgeSeconds      bool
 	IncludeAgentMessages    bool
 	Notify                  bool
 	Status                  bool

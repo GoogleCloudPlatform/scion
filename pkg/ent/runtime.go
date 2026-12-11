@@ -4995,32 +4995,36 @@ func init() {
 	triggerDescMaxConcurrentDispatches := triggerFields[19].Descriptor()
 	// trigger.DefaultMaxConcurrentDispatches holds the default value on creation for the max_concurrent_dispatches field.
 	trigger.DefaultMaxConcurrentDispatches = triggerDescMaxConcurrentDispatches.Default.(int)
+	// triggerDescMaxEventAgeSeconds is the schema descriptor for max_event_age_seconds field.
+	triggerDescMaxEventAgeSeconds := triggerFields[20].Descriptor()
+	// trigger.DefaultMaxEventAgeSeconds holds the default value on creation for the max_event_age_seconds field.
+	trigger.DefaultMaxEventAgeSeconds = triggerDescMaxEventAgeSeconds.Default.(int)
 	// triggerDescIncludeAgentMessages is the schema descriptor for include_agent_messages field.
-	triggerDescIncludeAgentMessages := triggerFields[20].Descriptor()
+	triggerDescIncludeAgentMessages := triggerFields[21].Descriptor()
 	// trigger.DefaultIncludeAgentMessages holds the default value on creation for the include_agent_messages field.
 	trigger.DefaultIncludeAgentMessages = triggerDescIncludeAgentMessages.Default.(bool)
 	// triggerDescStatus is the schema descriptor for status field.
-	triggerDescStatus := triggerFields[22].Descriptor()
+	triggerDescStatus := triggerFields[23].Descriptor()
 	// trigger.DefaultStatus holds the default value on creation for the status field.
 	trigger.DefaultStatus = triggerDescStatus.Default.(string)
 	// triggerDescRevision is the schema descriptor for revision field.
-	triggerDescRevision := triggerFields[24].Descriptor()
+	triggerDescRevision := triggerFields[25].Descriptor()
 	// trigger.DefaultRevision holds the default value on creation for the revision field.
 	trigger.DefaultRevision = triggerDescRevision.Default.(int64)
 	// triggerDescFireCount is the schema descriptor for fire_count field.
-	triggerDescFireCount := triggerFields[28].Descriptor()
+	triggerDescFireCount := triggerFields[29].Descriptor()
 	// trigger.DefaultFireCount holds the default value on creation for the fire_count field.
 	trigger.DefaultFireCount = triggerDescFireCount.Default.(int)
 	// triggerDescErrorCount is the schema descriptor for error_count field.
-	triggerDescErrorCount := triggerFields[29].Descriptor()
+	triggerDescErrorCount := triggerFields[30].Descriptor()
 	// trigger.DefaultErrorCount holds the default value on creation for the error_count field.
 	trigger.DefaultErrorCount = triggerDescErrorCount.Default.(int)
 	// triggerDescCreated is the schema descriptor for created field.
-	triggerDescCreated := triggerFields[31].Descriptor()
+	triggerDescCreated := triggerFields[32].Descriptor()
 	// trigger.DefaultCreated holds the default value on creation for the created field.
 	trigger.DefaultCreated = triggerDescCreated.Default.(func() time.Time)
 	// triggerDescUpdated is the schema descriptor for updated field.
-	triggerDescUpdated := triggerFields[32].Descriptor()
+	triggerDescUpdated := triggerFields[33].Descriptor()
 	// trigger.DefaultUpdated holds the default value on creation for the updated field.
 	trigger.DefaultUpdated = triggerDescUpdated.Default.(func() time.Time)
 	// trigger.UpdateDefaultUpdated holds the default value on update for the updated field.

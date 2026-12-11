@@ -427,6 +427,7 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 				Name:                  tr.Name,
 				ActionIndex:           fire.ActionIndex,
 				SubjectMode:           tr.SubjectMode,
+				MaxEventAgeSeconds:    tr.MaxEventAgeSeconds,
 				FireSubject:           fire.Subject,
 				HasSystemOne:          retryHasSystemOne,
 				RuleProposalsSnapshot: retryRuleProposalsOn,

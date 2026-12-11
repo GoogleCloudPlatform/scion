@@ -1319,9 +1319,12 @@ func (a *dispatchAgentAction) Preauthorize(ctx context.Context, req hubfire.Fire
 		return nil, nil
 	}
 	// Defence in depth for callers invoking fireAction directly (bypassing
-	// trigger.Dispatcher's PreFireRefuser hook).
-	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, store.TriggerAction{Type: req.ActionType, Payload: req.Payload}, req.Event); refused {
-		return &FireRefusal{Reason: reason}, nil
+	// trigger.Dispatcher's PreFireRefuser hook), and for retry paths that skip
+	// only the first-admission event-age bound while keeping all other pre-fire
+	// guards on a single source of truth.
+	act := store.TriggerAction{Type: req.ActionType, Payload: req.Payload}
+	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, act, req.Event, isFirstFireAdmission(req)); refused {
+		return &FireRefusal{Reason: reason, Skip: trigger.IsEventTooOldReason(reason)}, nil
 	}
 	return nil, nil
 }

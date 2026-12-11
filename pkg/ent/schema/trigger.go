@@ -84,6 +84,8 @@ func (Trigger) Fields() []ent.Field {
 			Default(0),
 		field.Int("max_concurrent_dispatches").
 			Default(0),
+		field.Int("max_event_age_seconds").
+			Default(0),
 		field.Bool("include_agent_messages").
 			Default(false),
 		field.Text("notify").

@@ -206,6 +206,15 @@ func (a *execAction) Preauthorize(ctx context.Context, req hubfire.FireRequest) 
 			a.refuseExecFire(ctx, req, FireAuthority{}, p, errors.New("missing trigger event"))
 			return &FireRefusal{Reason: execReasonRefused}, nil
 		}
+		if isFirstFireAdmission(req) {
+			now := time.Now().UTC()
+			if maxAge, tooOld := triggerEventTooOld(0, req.Event, now); tooOld {
+				ageSec := int64(now.Sub(req.Event.ReceivedAt) / time.Second)
+				maxAgeSec := int64(maxAge / time.Second)
+				reason := trigger.FormatEventTooOldError(ageSec, maxAgeSec)
+				return nil, a.skipExecFire(ctx, req, p, reason, reason)
+			}
+		}
 		_, replayRefusal, replayErr := a.srv.checkTriggerFireReplaySafety(ctx, req.Event)
 		if replayErr != nil {
 			return nil, fmt.Errorf("exec trigger fire: %w", replayErr)

@@ -161,6 +161,18 @@ When a `dispatch_agent` trigger creates you:
   `--notify-agent`, `--notify-on`), at most once per
   `(trigger, sink, outcome, reason)` per fixed UTC hour bucket (fires reaped
   after a Hub crash or cancelled by coalescing do not notify).
+- **Limits — maximum event age (`--max-event-age`):** `exec` and
+  `dispatch_agent` fires older than the bound (measured from Hub receipt time;
+  **10 minutes** by default, matching the schedule staleness window) are
+  skipped; a `message` fire is delivered regardless of age unless it would start
+  an offline agent (`offline:"start"`), which is bounded the same way (provider
+  comment fires are unaffected). Events drained after an outage or backlog that
+  exceed this bound are recorded in history as `skipped` with reason
+  `event_too_old` (and numeric `age_seconds`/`max_age_seconds` details) rather
+  than executing late side effects. Pass `--max-event-age <duration>` (between
+  `60s` and `24h`, e.g. `--max-event-age 2h`) on `scion trigger create` or
+  `scion trigger update` to narrow or widen the window up to the 24h cap (`0`
+  resets to the 10m default).
 
 ## What agents can and cannot author
 

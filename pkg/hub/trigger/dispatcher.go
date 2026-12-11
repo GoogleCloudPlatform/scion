@@ -89,6 +89,7 @@ const (
 	ErrFireRateLimit                     = "rate limit"
 	ErrFireConcurrencyLimit              = "concurrency limit"
 	ErrFireProjectTriggerAgentCap        = "project trigger-agent cap"
+	ErrFireEventTooOld                   = "event_too_old"
 
 	// ReuseDeferBackoff is the bounded retry delay when a reuse target agent's
 	// create launch is still in flight (Stage 3 §6.2 rev 1.16).
@@ -119,6 +120,7 @@ const (
 	FireSkipReasonRateLimit                  = "rate_limit"
 	FireSkipReasonConcurrency                = "concurrency"
 	FireSkipReasonProjectCap                 = "project_cap"
+	FireSkipReasonEventTooOld                = "event_too_old"
 	FireSkipReasonOther                      = "other"
 )
 
@@ -147,13 +149,29 @@ func FireSkipReasons() []string {
 		FireSkipReasonRateLimit,
 		FireSkipReasonConcurrency,
 		FireSkipReasonProjectCap,
+		FireSkipReasonEventTooOld,
 		FireSkipReasonOther,
 	}
+}
+
+// FormatEventTooOldError formats the content-free skipped-fire error text
+// for an event that exceeded the trigger's maximum event age bound.
+func FormatEventTooOldError(ageSeconds, maxAgeSeconds int64) string {
+	return fmt.Sprintf("%s: {\"age_seconds\":%d,\"max_age_seconds\":%d}", ErrFireEventTooOld, ageSeconds, maxAgeSeconds)
+}
+
+// IsEventTooOldReason reports whether errMsg is an event_too_old skip reason.
+func IsEventTooOldReason(errMsg string) bool {
+	trimmed := strings.TrimSpace(errMsg)
+	return trimmed == ErrFireEventTooOld || strings.HasPrefix(trimmed, ErrFireEventTooOld+":")
 }
 
 // NormalizeFireSkipReason maps a skipped trigger fire's persisted error text
 // onto a closed-set metric label value so label cardinality stays bounded.
 func NormalizeFireSkipReason(errMsg string) string {
+	if IsEventTooOldReason(errMsg) {
+		return FireSkipReasonEventTooOld
+	}
 	switch strings.TrimSpace(errMsg) {
 	case ErrFireRuleBudgetExhausted:
 		return FireSkipReasonRuleBudgetExhausted
@@ -833,6 +851,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			SubjectMode:             tr.SubjectMode,
 			MaxFiresPerMinute:       tr.MaxFiresPerMinute,
 			MaxConcurrentDispatches: tr.MaxConcurrentDispatches,
+			MaxEventAgeSeconds:      tr.MaxEventAgeSeconds,
 			FireSubject:             fireSubject,
 		}
 
@@ -937,9 +956,13 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			// deterministic, and before claiming, coalescing, deferral, or subject reuse.
 			if refuser, ok := d.core.(PreFireRefuser); ok {
 				if reason, auditReason, refused := refuser.PreFireRefusal(ctx, tr, act, &baseEvent); refused {
+					status := store.TriggerFireStatusRefused
+					if IsEventTooOldReason(reason) {
+						status = store.TriggerFireStatusSkipped
+					}
 					claimedDirect, rErr := d.recordActionDirectFire(
 						ctx, tr, ev, actionIdx, act.Type, fireSubject,
-						store.TriggerFireStatusRefused, reason,
+						status, reason,
 						matchedThrough, decidedDialect, ruleTraceStr, auditReason, false,
 					)
 					if rErr != nil {
@@ -947,7 +970,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
 					}
 					if claimedDirect {
-						recordTrigOutcome(store.TriggerFireStatusRefused, reason, d.now().UTC())
+						recordTrigOutcome(status, reason, d.now().UTC())
 					} else {
 						hasUnflushedTerminal = true
 					}

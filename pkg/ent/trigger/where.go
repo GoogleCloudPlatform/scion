@@ -225,6 +225,11 @@ func MaxConcurrentDispatches(v int) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldMaxConcurrentDispatches, v))
 }
 
+// MaxEventAgeSeconds applies equality check predicate on the "max_event_age_seconds" field. It's identical to MaxEventAgeSecondsEQ.
+func MaxEventAgeSeconds(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldMaxEventAgeSeconds, v))
+}
+
 // IncludeAgentMessages applies equality check predicate on the "include_agent_messages" field. It's identical to IncludeAgentMessagesEQ.
 func IncludeAgentMessages(v bool) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldIncludeAgentMessages, v))
@@ -2378,6 +2383,46 @@ func MaxConcurrentDispatchesLT(v int) predicate.Trigger {
 // MaxConcurrentDispatchesLTE applies the LTE predicate on the "max_concurrent_dispatches" field.
 func MaxConcurrentDispatchesLTE(v int) predicate.Trigger {
 	return predicate.Trigger(sql.FieldLTE(FieldMaxConcurrentDispatches, v))
+}
+
+// MaxEventAgeSecondsEQ applies the EQ predicate on the "max_event_age_seconds" field.
+func MaxEventAgeSecondsEQ(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldMaxEventAgeSeconds, v))
+}
+
+// MaxEventAgeSecondsNEQ applies the NEQ predicate on the "max_event_age_seconds" field.
+func MaxEventAgeSecondsNEQ(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNEQ(FieldMaxEventAgeSeconds, v))
+}
+
+// MaxEventAgeSecondsIn applies the In predicate on the "max_event_age_seconds" field.
+func MaxEventAgeSecondsIn(vs ...int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldIn(FieldMaxEventAgeSeconds, vs...))
+}
+
+// MaxEventAgeSecondsNotIn applies the NotIn predicate on the "max_event_age_seconds" field.
+func MaxEventAgeSecondsNotIn(vs ...int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNotIn(FieldMaxEventAgeSeconds, vs...))
+}
+
+// MaxEventAgeSecondsGT applies the GT predicate on the "max_event_age_seconds" field.
+func MaxEventAgeSecondsGT(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGT(FieldMaxEventAgeSeconds, v))
+}
+
+// MaxEventAgeSecondsGTE applies the GTE predicate on the "max_event_age_seconds" field.
+func MaxEventAgeSecondsGTE(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGTE(FieldMaxEventAgeSeconds, v))
+}
+
+// MaxEventAgeSecondsLT applies the LT predicate on the "max_event_age_seconds" field.
+func MaxEventAgeSecondsLT(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLT(FieldMaxEventAgeSeconds, v))
+}
+
+// MaxEventAgeSecondsLTE applies the LTE predicate on the "max_event_age_seconds" field.
+func MaxEventAgeSecondsLTE(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLTE(FieldMaxEventAgeSeconds, v))
 }
 
 // IncludeAgentMessagesEQ applies the EQ predicate on the "include_agent_messages" field.

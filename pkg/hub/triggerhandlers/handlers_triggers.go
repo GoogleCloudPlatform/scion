@@ -149,6 +149,18 @@ func ValidateTriggerLimits(hasDispatchAgent bool, maxFiresPerMinute, maxConcurre
 	return nil
 }
 
+// ValidateTriggerMaxEventAge validates the per-trigger maxEventAgeSeconds
+// override: 0 means the default window; explicit values must be in [60, 86400].
+func ValidateTriggerMaxEventAge(maxEventAgeSeconds int) error {
+	if maxEventAgeSeconds == 0 {
+		return nil
+	}
+	if maxEventAgeSeconds < store.MinTriggerEventAgeSeconds || maxEventAgeSeconds > store.MaxTriggerEventAgeSeconds {
+		return fmt.Errorf("maxEventAgeSeconds must be 0 or between %d and %d", store.MinTriggerEventAgeSeconds, store.MaxTriggerEventAgeSeconds)
+	}
+	return nil
+}
+
 func writeAmbiguousTriggerActionsError(w http.ResponseWriter) {
 	apierr.WriteError(
 		w,
@@ -431,6 +443,7 @@ type CreateTriggerRequest struct {
 	Subject                 *TriggerSubjectSpec  `json:"subject,omitempty"`
 	MaxFiresPerMinute       int                  `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches int                  `json:"maxConcurrentDispatches,omitempty"`
+	MaxEventAgeSeconds      *int                 `json:"maxEventAgeSeconds,omitempty"`
 	IncludeAgentMessages    bool                 `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifySpec   `json:"notify,omitempty"`
 }
@@ -535,6 +548,7 @@ type UpdateTriggerRequest struct {
 	Subject                 *TriggerSubjectPatchSpec `json:"subject,omitempty"`
 	MaxFiresPerMinute       *int                     `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches *int                     `json:"maxConcurrentDispatches,omitempty"`
+	MaxEventAgeSeconds      *int                     `json:"maxEventAgeSeconds,omitempty"`
 	IncludeAgentMessages    *bool                    `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPatchSpec  `json:"notify,omitempty"`
 	ExpectedRevision        *int64                   `json:"expectedRevision,omitempty"`
@@ -1220,6 +1234,14 @@ func (svc Service) CreateTriggerCore(
 		apierr.ValidationError(w, err.Error(), nil)
 		return nil, false
 	}
+	maxEventAgeSeconds := 0
+	if req.MaxEventAgeSeconds != nil {
+		maxEventAgeSeconds = *req.MaxEventAgeSeconds
+	}
+	if err := ValidateTriggerMaxEventAge(maxEventAgeSeconds); err != nil {
+		apierr.ValidationError(w, err.Error(), map[string]any{"field": "maxEventAgeSeconds"})
+		return nil, false
+	}
 	notifyPolicy, ok := svc.d.AuthorizeTriggerNotifyAuthoring(w, r, projectID, sourceKind, req.Notify)
 	if !ok {
 		return nil, false
@@ -1242,6 +1264,7 @@ func (svc Service) CreateTriggerCore(
 		CoalesceWindowSeconds:   coalesceSeconds,
 		MaxFiresPerMinute:       req.MaxFiresPerMinute,
 		MaxConcurrentDispatches: req.MaxConcurrentDispatches,
+		MaxEventAgeSeconds:      maxEventAgeSeconds,
 		IncludeAgentMessages:    req.IncludeAgentMessages,
 		Notify:                  notifyPolicy,
 		Status:                  store.TriggerStatusActive,
@@ -1828,6 +1851,14 @@ func (svc Service) UpdateTriggerCore(
 	if req.MaxConcurrentDispatches != nil {
 		tr.MaxConcurrentDispatches = *req.MaxConcurrentDispatches
 		fields.MaxConcurrentDispatches = true
+	}
+	if req.MaxEventAgeSeconds != nil {
+		if err := ValidateTriggerMaxEventAge(*req.MaxEventAgeSeconds); err != nil {
+			apierr.ValidationError(w, err.Error(), map[string]any{"field": "maxEventAgeSeconds"})
+			return nil, false
+		}
+		tr.MaxEventAgeSeconds = *req.MaxEventAgeSeconds
+		fields.MaxEventAgeSeconds = true
 	}
 	if req.IncludeAgentMessages != nil {
 		tr.IncludeAgentMessages = *req.IncludeAgentMessages

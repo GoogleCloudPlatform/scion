@@ -198,7 +198,7 @@ func (a *providerFireAction) Preauthorize(ctx context.Context, req hubfire.FireR
 	if a.subjectToPreFireGuards && !trigger.ActionSubjectToPreFireGuards(act) {
 		return &FireRefusal{Reason: refusedText}, nil
 	}
-	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, act, req.Event); refused {
+	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, act, req.Event, isFirstFireAdmission(req)); refused {
 		return &FireRefusal{Reason: reason}, nil
 	}
 	return nil, nil

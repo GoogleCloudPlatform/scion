@@ -69,6 +69,7 @@ var (
 	triggerCoalesceWindow    string
 	triggerMaxFiresPerMinute int
 	triggerMaxConcurrent     int
+	triggerMaxEventAge       string
 	triggerNotifyUser        bool
 	triggerNotifyAgent       string
 	triggerNotifyOn          []string
@@ -821,6 +822,13 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 	}
 	req.MaxFiresPerMinute = triggerMaxFiresPerMinute
 	req.MaxConcurrentDispatches = triggerMaxConcurrent
+	if strings.TrimSpace(triggerMaxEventAge) != "" {
+		secs, ageErr := parseTriggerMaxEventAge(strings.TrimSpace(triggerMaxEventAge))
+		if ageErr != nil {
+			return nil, nil, ageErr
+		}
+		req.MaxEventAgeSeconds = &secs
+	}
 	req.IncludeAgentMessages = triggerIncludeAgentMsgs
 
 	notifyAgentRef := strings.TrimSpace(triggerNotifyAgent)
@@ -1400,6 +1408,7 @@ func init() {
 	triggerCreateCmd.Flags().StringVar(&triggerCoalesceWindow, "coalesce", "", "Coalescing window duration (0s disables, max 10m, e.g. 30s)")
 	triggerCreateCmd.Flags().IntVar(&triggerMaxFiresPerMinute, "max-per-minute", 0, "Maximum fires per minute for this trigger (0 = unlimited; max 600)")
 	triggerCreateCmd.Flags().IntVar(&triggerMaxConcurrent, "max-concurrent", 0, "Maximum concurrent live agents for dispatch-agent triggers (0 = default 5; max 50)")
+	triggerCreateCmd.Flags().StringVar(&triggerMaxEventAge, "max-event-age", "", `Maximum event age as a Go duration (0 or 60s..24h; default 10m): exec/dispatch_agent fires older than the bound are skipped; a message fire is delivered regardless of age unless it would start an offline agent (offline:"start"), which is bounded the same way`)
 	triggerCreateCmd.Flags().BoolVar(&triggerNotifyUser, "notify-user", true, "Notify the trigger creator on failure (use --notify-user=false to disable)")
 	triggerCreateCmd.Flags().StringVar(&triggerNotifyAgent, "notify-agent", "", "Agent ID or name to message on trigger failure")
 	triggerCreateCmd.Flags().StringSliceVar(&triggerNotifyOn, "notify-on", nil, "Comma-separated outcomes to notify on (failed,refused,expired[,skipped])")
