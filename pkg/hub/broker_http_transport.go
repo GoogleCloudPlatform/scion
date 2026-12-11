@@ -894,3 +894,77 @@ func (t *brokerHTTPTransport) CleanupProject(ctx context.Context, brokerID, brok
 	}
 	return nil
 }
+
+const maxSnapshotResponseBodyBytes = 64 << 10
+
+// brokerSnapshotTagWireRequest is the strict wire body sent to Runtime Broker's
+// POST /api/v1/agents/{id}/snapshot-tag (which rejects unknown fields; Force is
+// Hub-only policy).
+type brokerSnapshotTagWireRequest struct {
+	Name      string `json:"name"`
+	Published bool   `json:"published,omitempty"`
+}
+
+// brokerSnapshotClient is implemented by AuthenticatedBrokerClient,
+// HTTPRuntimeBrokerClient, ControlChannelBrokerClient, and HybridBrokerClient.
+// Keeping it separate from RuntimeBrokerClient leaves existing test doubles
+// unchanged.
+type brokerSnapshotClient interface {
+	SnapshotTagAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string, req SnapshotTagRequest) (*SnapshotTagInfo, error)
+	RevertAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string) error
+}
+
+var errSnapshotNotSupported = errors.New("runtime broker client does not support snapshot operations")
+
+func snapshotTagAgentPath(agentID string) string {
+	return fmt.Sprintf("/api/v1/agents/%s/%s", url.PathEscape(agentID), api.AgentActionSnapshotTag)
+}
+
+func revertAgentPath(agentID string) string {
+	return fmt.Sprintf("/api/v1/agents/%s/%s", url.PathEscape(agentID), api.AgentActionRevert)
+}
+
+func (t *brokerHTTPTransport) snapshotTagAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string, req SnapshotTagRequest) (*SnapshotTagInfo, error) {
+	body, err := json.Marshal(brokerSnapshotTagWireRequest{Name: req.Name, Published: req.Published})
+	if err != nil {
+		return nil, fmt.Errorf("marshal snapshot-tag request: %w", err)
+	}
+	endpoint := strings.TrimSuffix(brokerEndpoint, "/") + snapshotTagAgentPath(agentID)
+	if query := stopAgentQuery(ctx, projectID, runID); query != "" {
+		endpoint += "?" + query
+	}
+	resp, err := t.doRequest(ctx, brokerID, http.MethodPost, endpoint, body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send snapshot-tag request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, stopAgentError(brokerHTTPError(brokerID, resp), runID)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSnapshotResponseBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read snapshot-tag response: %w", err)
+	}
+	var info SnapshotTagInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return nil, fmt.Errorf("decode snapshot-tag response: %w", err)
+	}
+	return &info, nil
+}
+
+func (t *brokerHTTPTransport) revertAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string) error {
+	endpoint := strings.TrimSuffix(brokerEndpoint, "/") + revertAgentPath(agentID)
+	if query := stopAgentQuery(ctx, projectID, runID); query != "" {
+		endpoint += "?" + query
+	}
+	resp, err := t.doRequest(ctx, brokerID, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("failed to send revert request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return stopAgentError(brokerHTTPError(brokerID, resp), runID)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxSnapshotResponseBodyBytes))
+	return nil
+}

@@ -6802,3 +6802,59 @@ func withRecordedRuntimeURL(ctx context.Context, endpoint string) string {
 	}
 	return endpoint + "?" + param
 }
+
+// SnapshotTagAgent requests a snapshot tag on a remote runtime broker.
+func (c *HTTPRuntimeBrokerClient) SnapshotTagAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string, req SnapshotTagRequest) (*SnapshotTagInfo, error) {
+	return c.transport.snapshotTagAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, runID, req)
+}
+
+// RevertAgent requests an in-place revert on a remote runtime broker.
+func (c *HTTPRuntimeBrokerClient) RevertAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string) error {
+	return c.transport.revertAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, runID)
+}
+
+// DispatchAgentSnapshotTag dispatches POST /api/v1/agents/{id}/snapshot-tag to
+// the agent's assigned runtime broker.
+func (d *HTTPAgentDispatcher) DispatchAgentSnapshotTag(ctx context.Context, agent *store.Agent, req SnapshotTagRequest) (*SnapshotTagInfo, error) {
+	sc, ok := d.client.(brokerSnapshotClient)
+	if !ok {
+		return nil, errSnapshotNotSupported
+	}
+	if err := requireRuntimeBrokerAssigned(agent); err != nil {
+		return nil, err
+	}
+	if err := d.placementBackstop(ctx, agent); err != nil {
+		return nil, err
+	}
+	ctx = withRecordedRuntime(ctx, agent.Runtime)
+	ctx = withDispatchAgentID(ctx, agent.ID)
+
+	endpoint, err := d.getBrokerEndpoint(ctx, agent.RuntimeBrokerID)
+	if err != nil {
+		return nil, err
+	}
+	return sc.SnapshotTagAgent(ctx, agent.RuntimeBrokerID, endpoint, agent.Slug, agent.ProjectID, agent.RunID, req)
+}
+
+// DispatchAgentRevert dispatches POST /api/v1/agents/{id}/revert to the
+// agent's assigned runtime broker.
+func (d *HTTPAgentDispatcher) DispatchAgentRevert(ctx context.Context, agent *store.Agent) error {
+	sc, ok := d.client.(brokerSnapshotClient)
+	if !ok {
+		return errSnapshotNotSupported
+	}
+	if err := requireRuntimeBrokerAssigned(agent); err != nil {
+		return err
+	}
+	if err := d.placementBackstop(ctx, agent); err != nil {
+		return err
+	}
+	ctx = withRecordedRuntime(ctx, agent.Runtime)
+	ctx = withDispatchAgentID(ctx, agent.ID)
+
+	endpoint, err := d.getBrokerEndpoint(ctx, agent.RuntimeBrokerID)
+	if err != nil {
+		return err
+	}
+	return sc.RevertAgent(ctx, agent.RuntimeBrokerID, endpoint, agent.Slug, agent.ProjectID, agent.RunID)
+}
