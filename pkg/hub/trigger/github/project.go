@@ -29,6 +29,7 @@ var keptPrimaryKeys = []string{
 	"issue",
 	"comment",
 	"review",
+	"check_suite",
 	"label",
 	"assignee",
 	"requested_reviewer",

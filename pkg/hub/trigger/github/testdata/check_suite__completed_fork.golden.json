@@ -1,0 +1,88 @@
+{
+  "handled": true,
+  "source_kind": "github",
+  "source_id": "987654",
+  "delivery_id": "00000000-0000-4000-8000-completed-fork",
+  "type": "github.check_suite",
+  "subject": "github:octo-org/octo-repo@fork-patch-1",
+  "occurred_at": "2026-05-01T10:15:00Z",
+  "installation_id": 987654,
+  "repo_full_name": "octo-org/octo-repo",
+  "sender_login": "github-actions[bot]",
+  "sender_id": 41898282,
+  "sender_type": "Bot",
+  "payload_bytes": 992,
+  "truncated": false,
+  "attributes": {
+    "action": "completed",
+    "app_slug": "github-actions",
+    "conclusion": "failure",
+    "created_at": "2026-05-01T10:12:00Z",
+    "default_branch": "main",
+    "delivery": "00000000-0000-4000-8000-completed-fork",
+    "event": "check_suite",
+    "head_branch": "fork-patch-1",
+    "head_sha": "99887766554433221100ffeeddccbbaa99887766",
+    "html_url": "https://github.com/octo-org/octo-repo/commit/99887766554433221100ffeeddccbbaa99887766/checks",
+    "installation_id": "987654",
+    "is_pull_request": "false",
+    "provider": "github",
+    "repo": "octo-org/octo-repo",
+    "repo_name": "octo-repo",
+    "repo_owner": "octo-org",
+    "repo_private": "false",
+    "sender": "github-actions[bot]",
+    "sender_id": "41898282",
+    "sender_type": "Bot",
+    "status": "completed",
+    "updated_at": "2026-05-01T10:15:00Z"
+  },
+  "lists": {
+    "pull_request_numbers": []
+  },
+  "projected_payload": {
+    "action": "completed",
+    "check_suite": {
+      "after": "99887766554433221100ffeeddccbbaa99887766",
+      "app": {
+        "html_url": "https://github.com/apps/github-actions",
+        "id": 15368,
+        "name": "GitHub Actions",
+        "slug": "github-actions"
+      },
+      "before": "00112233445566778899aabbccddeeff00112233",
+      "conclusion": "failure",
+      "created_at": "2026-05-01T10:12:00Z",
+      "head_branch": "fork-patch-1",
+      "head_sha": "99887766554433221100ffeeddccbbaa99887766",
+      "html_url": "https://github.com/octo-org/octo-repo/commit/99887766554433221100ffeeddccbbaa99887766/checks",
+      "id": 22001101,
+      "latest_check_runs_count": 2,
+      "node_id": "CS_kwDOA1B2C38AAAABT7f9GB",
+      "pull_requests": [],
+      "status": "completed",
+      "updated_at": "2026-05-01T10:15:00Z"
+    },
+    "installation": {
+      "id": 987654
+    },
+    "repository": {
+      "default_branch": "main",
+      "full_name": "octo-org/octo-repo",
+      "html_url": "https://github.com/octo-org/octo-repo",
+      "id": 1296269,
+      "name": "octo-repo",
+      "owner": {
+        "id": 100,
+        "login": "octo-org",
+        "type": "Organization"
+      },
+      "private": false
+    },
+    "sender": {
+      "id": 41898282,
+      "login": "github-actions[bot]",
+      "type": "Bot"
+    }
+  }
+}

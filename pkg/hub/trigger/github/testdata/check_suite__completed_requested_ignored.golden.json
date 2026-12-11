@@ -1,0 +1,19 @@
+{
+  "handled": false,
+  "source_kind": "",
+  "source_id": "",
+  "delivery_id": "",
+  "type": "",
+  "subject": "",
+  "occurred_at": "",
+  "installation_id": 0,
+  "repo_full_name": "",
+  "sender_login": "",
+  "sender_id": 0,
+  "sender_type": "",
+  "payload_bytes": 0,
+  "truncated": false,
+  "attributes": null,
+  "lists": null,
+  "projected_payload": null
+}

@@ -69,6 +69,9 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 			return Result{}, errors.New("github trigger: invalid action identifier")
 		}
 		action = strings.ToLower(actionRaw)
+		if eventName == EventCheckSuite && action != "completed" {
+			return Result{Handled: false}, nil
+		}
 	}
 
 	instMap, err := reqMap(root, "installation", "installation")
@@ -181,6 +184,8 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 		number               int64
 		pushRef              string
 		pushCommitsTruncated bool
+		checkSuiteHeadBranch string
+		checkSuiteHeadSHA    string
 		occurredAt           time.Time
 		rawCommandBody       string
 	)
@@ -198,15 +203,26 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 		number, occurredAt, rawCommandBody, err = normalizePullRequestReviewComment(root, action, repoFullName, opts, attrs, lists)
 	case EventPush:
 		pushRef, occurredAt, pushCommitsTruncated, err = normalizePush(root, repoMap, defaultBranch, opts, attrs, lists)
+	case EventCheckSuite:
+		number, checkSuiteHeadBranch, checkSuiteHeadSHA, occurredAt, err = normalizeCheckSuite(root, attrs, lists)
 	}
 	if err != nil {
 		return base, err
 	}
 
 	var subject string
-	if eventName == EventPush {
+	switch eventName {
+	case EventPush:
 		subject = formatPushSubject(repoFullName, pushRef)
-	} else {
+	case EventCheckSuite:
+		if number > 0 {
+			subject = fmt.Sprintf("github:%s#%d", repoFullName, number)
+		} else if checkSuiteHeadBranch != "" {
+			subject = formatPushSubject(repoFullName, checkSuiteHeadBranch)
+		} else {
+			subject = formatPushSubject(repoFullName, checkSuiteHeadSHA)
+		}
+	default:
 		subject = fmt.Sprintf("github:%s#%d", repoFullName, number)
 	}
 	if len(subject) > MaxSubjectBytes || !allPrintable(subject) {
@@ -252,7 +268,7 @@ func Normalize(eventName, deliveryID string, payload []byte, opts Options) (Resu
 	}
 
 	eventType := SourceKind + "." + eventName
-	if action != "" {
+	if action != "" && eventName != EventCheckSuite {
 		eventType += "." + action
 	}
 
@@ -891,6 +907,116 @@ func normalizePush(
 	return ref, occurredAt, commitsTruncated, nil
 }
 
+func normalizeCheckSuite(
+	root map[string]any,
+	attrs map[string]string,
+	lists map[string][]string,
+) (int64, string, string, time.Time, error) {
+	csMap, err := reqMap(root, "check_suite", "check_suite")
+	if err != nil {
+		return 0, "", "", time.Time{}, err
+	}
+
+	headSHA, err := reqString(csMap, "head_sha", "check_suite.head_sha")
+	if err != nil {
+		return 0, "", "", time.Time{}, err
+	}
+	attrs["head_sha"] = cleanUTF8(headSHA)
+
+	conclusion, err := optString(csMap, "conclusion", "check_suite.conclusion")
+	if err != nil {
+		return 0, "", "", time.Time{}, err
+	}
+	if conclusion != "" {
+		attrs["conclusion"] = strings.ToLower(conclusion)
+	}
+
+	status, err := optString(csMap, "status", "check_suite.status")
+	if err != nil {
+		return 0, "", "", time.Time{}, err
+	}
+	if status != "" {
+		attrs["status"] = strings.ToLower(status)
+	}
+
+	var headBranch string
+	if rawBranch, exists := csMap["head_branch"]; exists && rawBranch != nil {
+		s, ok := rawBranch.(string)
+		if !ok {
+			return 0, "", "", time.Time{}, errors.New("github trigger: check_suite.head_branch must be a string")
+		}
+		if s != "" {
+			headBranch = cleanUTF8(s)
+			escapedHeadBranch, headBranchEscaped := escapeNonPrintableRef(headBranch)
+			attrs["head_branch"] = escapedHeadBranch
+			if headBranchEscaped {
+				attrs["head_branch_escaped"] = "true"
+			}
+		}
+	}
+
+	if appMap, ok := optMap(csMap, "app"); ok {
+		if slug := optCleanString(appMap, "slug"); slug != "" {
+			attrs["app_slug"] = slug
+		}
+	}
+
+	if htmlURL := optCleanString(csMap, "html_url"); htmlURL != "" {
+		attrs["html_url"] = htmlURL
+	}
+
+	prNumbers := []string{}
+	var firstPRNumber int64
+	if rawPRs, exists := csMap["pull_requests"]; exists && rawPRs != nil {
+		arr, ok := rawPRs.([]any)
+		if !ok {
+			return 0, "", "", time.Time{}, errors.New("github trigger: check_suite.pull_requests must be a JSON array")
+		}
+		prNumbers = make([]string, 0, len(arr))
+		for _, elem := range arr {
+			prMap, ok := elem.(map[string]any)
+			if !ok {
+				continue
+			}
+			n, hasNum, err := optInt64(prMap, "number", "check_suite.pull_requests[].number")
+			if err != nil {
+				return 0, "", "", time.Time{}, err
+			}
+			if hasNum && n > 0 {
+				if firstPRNumber == 0 {
+					firstPRNumber = n
+				}
+				prNumbers = append(prNumbers, strconv.FormatInt(n, 10))
+			}
+		}
+	}
+	lists["pull_request_numbers"] = prNumbers
+	if firstPRNumber > 0 {
+		attrs["is_pull_request"] = "true"
+		attrs["number"] = strconv.FormatInt(firstPRNumber, 10)
+	} else {
+		attrs["is_pull_request"] = "false"
+	}
+
+	createdAt, createdStr, err := optTimestamp(csMap, "created_at", "check_suite.created_at")
+	if err != nil {
+		return 0, "", "", time.Time{}, err
+	}
+	updatedAt, updatedStr, err := optTimestamp(csMap, "updated_at", "check_suite.updated_at")
+	if err != nil {
+		return 0, "", "", time.Time{}, err
+	}
+	if createdStr != "" {
+		attrs["created_at"] = createdStr
+	}
+	if updatedStr != "" {
+		attrs["updated_at"] = updatedStr
+	}
+
+	occurredAt := firstNonZeroTime(updatedAt, createdAt)
+	return firstPRNumber, headBranch, attrs["head_sha"], occurredAt, nil
+}
+
 // formatPushSubject formats github:<owner>/<repo>@<ref> bounded to MaxSubjectBytes.
 // When the full subject exceeds 256 bytes or contains non-printable runes, it
 // deterministically truncates the escaped printable ref on a UTF-8 rune boundary
@@ -1177,6 +1303,7 @@ func enforceAttributesCeiling(attrs map[string]string, maxBytes int) error {
 		"stale": true, "payload_truncated": true, "lists_truncated": true,
 		"mention_detection": true, "mention": true, "command": true,
 		"head_ref": true, "head_ref_escaped": true, "head_sha": true, "base_ref": true, "base_ref_escaped": true, "base_sha": true,
+		"head_branch": true, "head_branch_escaped": true, "conclusion": true, "status": true, "app_slug": true,
 		"ref": true, "ref_truncated": true, "ref_escaped": true, "before": true, "after": true, "is_default_branch": true,
 		"forced": true, "created": true, "deleted": true, "commit_count": true,
 		"comment_id": true, "review_id": true, "line": true, "path": true,

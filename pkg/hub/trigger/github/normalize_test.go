@@ -2057,3 +2057,177 @@ func TestNormalize_PullRequestRefEscaping(t *testing.T) {
 		assert.NotContains(t, resPrint.Attributes, "head_ref_escaped")
 	})
 }
+
+func makeCheckSuitePayload(action string, headBranch any, prNumbers []int64, conclusion, updatedAt string) []byte {
+	prs := make([]map[string]any, 0, len(prNumbers))
+	for _, n := range prNumbers {
+		prs = append(prs, map[string]any{"number": n})
+	}
+	cs := map[string]any{
+		"id":            22001100,
+		"head_branch":   headBranch,
+		"head_sha":      "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+		"status":        "completed",
+		"conclusion":    conclusion,
+		"html_url":      "https://github.com/octo-org/octo-repo/commit/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2/checks",
+		"pull_requests": prs,
+		"app": map[string]any{
+			"id":   15368,
+			"slug": "github-actions",
+			"name": "GitHub Actions",
+		},
+	}
+	if updatedAt != "" {
+		cs["updated_at"] = updatedAt
+	}
+	payload := map[string]any{
+		"action":      action,
+		"check_suite": cs,
+		"repository": map[string]any{
+			"id":             1296269,
+			"full_name":      "octo-org/octo-repo",
+			"name":           "octo-repo",
+			"private":        false,
+			"default_branch": "main",
+			"html_url":       "https://github.com/octo-org/octo-repo",
+			"owner":          map[string]any{"id": 100, "login": "octo-org", "type": "Organization"},
+		},
+		"sender": map[string]any{
+			"id":    41898282,
+			"login": "github-actions[bot]",
+			"type":  "Bot",
+		},
+		"installation": map[string]any{"id": 987654},
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func TestNormalize_CheckSuite(t *testing.T) {
+	baseNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	freshTS := "2026-05-01T11:30:00Z"
+
+	t.Run("supported_event_flag", func(t *testing.T) {
+		assert.True(t, IsSupportedEvent(EventCheckSuite))
+		assert.False(t, IsSupportedEvent("check_run"))
+	})
+
+	t.Run("completed_pr_subject_attributes_and_lists", func(t *testing.T) {
+		raw := makeCheckSuitePayload("completed", "feat/ci", []int64{42, 99}, "success", freshTS)
+		res, err := Normalize(EventCheckSuite, "d-cs-pr", raw, Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		assert.Equal(t, "github.check_suite", res.Type)
+		assert.Equal(t, "completed", res.Action)
+		assert.Equal(t, "github:octo-org/octo-repo#42", res.Subject)
+		assert.Equal(t, "completed", res.Attributes["action"])
+		assert.Equal(t, "success", res.Attributes["conclusion"])
+		assert.Equal(t, "completed", res.Attributes["status"])
+		assert.Equal(t, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", res.Attributes["head_sha"])
+		assert.Equal(t, "feat/ci", res.Attributes["head_branch"])
+		assert.NotContains(t, res.Attributes, "head_branch_escaped")
+		assert.Equal(t, "github-actions", res.Attributes["app_slug"])
+		assert.Equal(t, "true", res.Attributes["is_pull_request"])
+		assert.Equal(t, "42", res.Attributes["number"])
+		assert.Equal(t, "Bot", res.Attributes["sender_type"])
+		assert.Equal(t, []string{"42", "99"}, res.Lists["pull_request_numbers"])
+		assert.NotContains(t, res.Attributes, "stale")
+		assert.False(t, NeedsPullRequestEnrichment(res.SourceKind, res.Attributes))
+	})
+
+	t.Run("completed_fork_empty_pull_requests_uses_branch_subject", func(t *testing.T) {
+		raw := makeCheckSuitePayload("completed", "fork-patch-1", nil, "failure", freshTS)
+		res, err := Normalize(EventCheckSuite, "d-cs-fork", raw, Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		assert.Equal(t, "github.check_suite", res.Type)
+		assert.Equal(t, "github:octo-org/octo-repo@fork-patch-1", res.Subject)
+		assert.Equal(t, "false", res.Attributes["is_pull_request"])
+		assert.NotContains(t, res.Attributes, "number")
+		assert.Empty(t, res.Lists["pull_request_numbers"])
+		assert.False(t, NeedsPullRequestEnrichment(res.SourceKind, res.Attributes))
+	})
+
+	t.Run("completed_null_head_branch_falls_back_to_head_sha_subject", func(t *testing.T) {
+		raw := makeCheckSuitePayload("completed", nil, nil, "neutral", freshTS)
+		res, err := Normalize(EventCheckSuite, "d-cs-detached", raw, Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		assert.Equal(t, "github:octo-org/octo-repo@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", res.Subject)
+		assert.Equal(t, "false", res.Attributes["is_pull_request"])
+		assert.NotContains(t, res.Attributes, "head_branch")
+	})
+
+	t.Run("requested_and_rerequested_return_unhandled", func(t *testing.T) {
+		for _, act := range []string{"requested", "rerequested", "REQUESTED", "rerequested"} {
+			raw := makeCheckSuitePayload(act, "feat/ci", []int64{42}, "", freshTS)
+			res, err := Normalize(EventCheckSuite, "d-cs-"+act, raw, Options{ReceivedAt: baseNow})
+			require.NoError(t, err, "action=%s", act)
+			assert.False(t, res.Handled, "action=%s must be ignored", act)
+			assert.Empty(t, res.Type)
+		}
+	})
+
+	t.Run("head_branch_escaping_protected_flag_and_subject_hash", func(t *testing.T) {
+		// Non-printable Unicode rune (ZWSP) and backslash are escaped injectively.
+		zwspBranch := "feat/\u200bci"
+		literalBranch := `feat/\u{200b}ci`
+
+		resZWSP, err := Normalize(EventCheckSuite, "d-cs-zwsp", makeCheckSuitePayload("completed", zwspBranch, nil, "success", freshTS), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, `feat/\u{200b}ci`, resZWSP.Attributes["head_branch"])
+		assert.Equal(t, "true", resZWSP.Attributes["head_branch_escaped"])
+		assert.LessOrEqual(t, len(resZWSP.Subject), MaxSubjectBytes)
+		assert.True(t, allPrintable(resZWSP.Subject))
+		assert.Contains(t, resZWSP.Subject, "~")
+
+		resLit, err := Normalize(EventCheckSuite, "d-cs-lit", makeCheckSuitePayload("completed", literalBranch, nil, "success", freshTS), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, `feat/\\u{200b}ci`, resLit.Attributes["head_branch"])
+		assert.Equal(t, "true", resLit.Attributes["head_branch_escaped"])
+		assert.NotEqual(t, resZWSP.Attributes["head_branch"], resLit.Attributes["head_branch"], "escaping must be injective")
+
+		// Long printable head_branch (>256 bytes) triggers push-style subject hashing.
+		longBranch := "feat/" + strings.Repeat("b", 300)
+		resLong, err := Normalize(EventCheckSuite, "d-cs-long", makeCheckSuitePayload("completed", longBranch, nil, "success", freshTS), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, formatPushSubject("octo-org/octo-repo", longBranch), resLong.Subject)
+		assert.LessOrEqual(t, len(resLong.Subject), MaxSubjectBytes)
+		assert.Contains(t, resLong.Subject, "~")
+		assert.Equal(t, longBranch, resLong.Attributes["head_branch"])
+		assert.NotContains(t, resLong.Attributes, "head_branch_escaped")
+	})
+
+	t.Run("head_branch_attributes_ceiling_fails_closed_and_protects_escaped_flag", func(t *testing.T) {
+		zwspOverflow := "feat/" + strings.Repeat("\u200b", 900)
+		_, err := Normalize(EventCheckSuite, "d-cs-ceiling", makeCheckSuitePayload("completed", zwspOverflow, nil, "success", freshTS), Options{ReceivedAt: baseNow})
+		require.ErrorIs(t, err, ErrAttributesCeilingExceeded)
+
+		// Verify head_branch_escaped is protected and never dropped before failing.
+		attrs := map[string]string{
+			"provider":            "github",
+			"event":               EventCheckSuite,
+			"action":              "completed",
+			"head_branch":         strings.Repeat("a", DefaultMaxAttributesBytes),
+			"head_branch_escaped": "true",
+		}
+		err = enforceAttributesCeiling(attrs, DefaultMaxAttributesBytes)
+		require.ErrorIs(t, err, ErrAttributesCeilingExceeded)
+		assert.Equal(t, "true", attrs["head_branch_escaped"])
+	})
+
+	t.Run("freshness_stale_and_missing_timestamp_fail_closed", func(t *testing.T) {
+		staleTS := baseNow.Add(-StaleThreshold - time.Minute).Format(time.RFC3339)
+		resStale, err := Normalize(EventCheckSuite, "d-cs-stale", makeCheckSuitePayload("completed", "feat/ci", []int64{42}, "success", staleTS), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, "true", resStale.Attributes["stale"])
+
+		resMissingTS, err := Normalize(EventCheckSuite, "d-cs-no-ts", makeCheckSuitePayload("completed", "feat/ci", []int64{42}, "success", ""), Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		assert.Equal(t, "true", resMissingTS.Attributes["stale"])
+		assert.Equal(t, baseNow, resMissingTS.OccurredAt)
+	})
+}

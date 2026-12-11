@@ -42,6 +42,7 @@ const (
 	EventPullRequestReview        = "pull_request_review"
 	EventPullRequestReviewComment = "pull_request_review_comment"
 	EventPush                     = "push"
+	EventCheckSuite               = "check_suite"
 )
 
 // Stage 3 attribute, list, and projected payload size bounds (§4.3, §5.2–5.8).
@@ -264,7 +265,8 @@ func IsSupportedEvent(eventName string) bool {
 		EventIssueComment,
 		EventPullRequestReview,
 		EventPullRequestReviewComment,
-		EventPush:
+		EventPush,
+		EventCheckSuite:
 		return true
 	default:
 		return false
