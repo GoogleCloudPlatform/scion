@@ -4648,8 +4648,10 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	// of replaying the original task prompt. A wake-with-message or explicit
 	// task still passes that task through.
 	priorCompleted := priorStatus != nil && strings.EqualFold(strings.TrimSpace(priorStatus.Activity), string(state.ActivityCompleted))
+	taskIsFallback := false
 	if task == "" && !resume && !priorCompleted && agent.AppliedConfig != nil {
 		task = agent.AppliedConfig.Task
+		taskIsFallback = task != ""
 	}
 
 	// Assemble the resolved env (shared with DispatchAgentRestart; see
@@ -4779,6 +4781,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		PreviousProjectIDs:          d.previousProjectIDs(ctx, projectInfo),
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
+		TaskIsFallback:              taskIsFallback,
 		WakeForMessage:              opts.WakeForMessage,
 		WakeReadyHoldSeconds:        wakeReadyHoldSeconds(opts.WakeForMessage, opts.WakeReadyHoldTTL),
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),

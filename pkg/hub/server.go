@@ -1289,6 +1289,10 @@ type StartExtras struct {
 	// before this start, resume, or restart (wire key priorStatus;
 	// ptone/scion#8900). Nil sends nothing.
 	PriorStatus *api.PriorStatus
+	// TaskIsFallback is true when Task was populated from AppliedConfig.Task
+	// rather than an explicit start task (wire key taskIsFallback). False sends
+	// nothing.
+	TaskIsFallback bool
 	// WakeForMessage is true when this start was triggered by an incoming
 	// message waking a suspended agent (wire key wakeForMessage). False sends
 	// nothing.
@@ -1441,6 +1445,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if extras.PriorStatus != nil {
 		payload["priorStatus"] = extras.PriorStatus
+	}
+	if extras.TaskIsFallback {
+		payload["taskIsFallback"] = true
 	}
 	if extras.WakeForMessage {
 		payload["wakeForMessage"] = true

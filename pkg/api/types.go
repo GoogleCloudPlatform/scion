@@ -1678,6 +1678,7 @@ type PriorStatus struct {
 type StartOptions struct {
 	Name                    string
 	Task                    string
+	TaskIsFallback          bool // Task was populated from stored config fallback (AppliedConfig.Task), not an explicit user prompt
 	PriorStatus             *PriorStatus
 	WakeForMessage          bool                                           // start was triggered by a waking message
 	OnDeferredResumePrepare func(wake, standalone string, ready ReadySpec) `json:"-"` // broker hook: register unarmed entry before Runtime.Run; nil outside the broker

@@ -4302,6 +4302,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		LaunchTimeoutSeconds   int                   `json:"launchTimeoutSeconds,omitempty"`
 		LaunchKeepaliveSeconds int                   `json:"launchKeepaliveSeconds,omitempty"`
 		PriorStatus            *api.PriorStatus      `json:"priorStatus,omitempty"`
+		TaskIsFallback         bool                  `json:"taskIsFallback,omitempty"`
 		WakeForMessage         bool                  `json:"wakeForMessage,omitempty"`
 		WakeReadyHoldSeconds   int                   `json:"wakeReadyHoldSeconds,omitempty"`
 		InitFirewall           *RemoteInitFirewall   `json:"initFirewall,omitempty"`
@@ -4743,6 +4744,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		}
 	}
 	opts.PriorStatus = startReq.PriorStatus
+	opts.TaskIsFallback = startReq.TaskIsFallback
 	opts.WakeForMessage = startReq.WakeForMessage
 
 	// Clear any stale deferred resume instruction from an earlier run before

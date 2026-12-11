@@ -1327,3 +1327,38 @@ func TestPendingResume_RestoreRacingArmOrCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestStartAgent_TaskIsFallbackAndConduitWakeHoldTTL(t *testing.T) {
+	mgr := newWakeResumeFakeManager(t)
+	srv := newWakeResumeTestBroker(t, mgr)
+	clock := &fakePendingResumeClock{}
+	srv.pendingResume.afterFunc = clock.afterFunc
+
+	mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+	w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+		"task":                 "original brief",
+		"taskIsFallback":       true,
+		"wakeForMessage":       true,
+		"wakeReadyHoldSeconds": 600,
+	})
+	if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+		t.Fatalf("start status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	mgr.mu.Lock()
+	gotOpts := append([]api.StartOptions(nil), mgr.startOpts...)
+	mgr.mu.Unlock()
+	if len(gotOpts) != 1 {
+		t.Fatalf("startOpts count = %d, want 1", len(gotOpts))
+	}
+	if !gotOpts[0].TaskIsFallback {
+		t.Error("expected StartOptions.TaskIsFallback == true from taskIsFallback wire key")
+	}
+	if gotOpts[0].Task != "original brief" {
+		t.Errorf("StartOptions.Task = %q, want %q", gotOpts[0].Task, "original brief")
+	}
+	wantTTL := 600*time.Second + pendingResumeReadyHoldMargin
+	if durs := clock.scheduledDurations(); len(durs) != 1 || durs[0] != wantTTL {
+		t.Fatalf("scheduled TTLs = %v, want [%v] (Conduit 10m + 30s margin)", durs, wantTTL)
+	}
+}

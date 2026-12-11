@@ -814,3 +814,231 @@ func TestStart_HermesFreshStartWithPriorCompleted(t *testing.T) {
 		}
 	})
 }
+
+// TestStart_NonResumePriorStatus_WrapsFallbackBriefWithoutOverwritingPrompt
+// verifies Area 3 behavior for Resume=false starts when PriorStatus is non-nil
+// and non-completed:
+//   - PriorStatus == nil replays the original brief verbatim with SCION_INITIAL_TASK=1;
+//   - PriorStatus != nil (idle / waiting_for_input) wraps the brief with prior
+//     activity/timestamp/summary, omits SCION_INITIAL_TASK, and never overwrites
+//     prompt.md across consecutive restarts;
+//   - TaskIsFallback=true with an absent prompt.md seeds raw brief, not wrapper;
+//   - WakeForMessage=true defers the restart notice behind queued messages.
+func TestStart_NonResumePriorStatus_WrapsFallbackBriefWithoutOverwritingPrompt(t *testing.T) {
+	ts := time.Date(2026, 12, 10, 20, 15, 0, 0, time.UTC)
+	const origBrief = "Read your brief at /workspace/brief.md and follow it."
+
+	t.Run("prior nil replays fallback verbatim with SCION_INITIAL_TASK", func(t *testing.T) {
+		_, projectScionDir := newResumePhaseTestFixture(t, func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return nil, nil
+		})
+		agentDir := filepath.Join(projectScionDir, "agents", "resume-test")
+		if err := os.WriteFile(filepath.Join(agentDir, "prompt.md"), []byte(origBrief), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hcDir := writeTestContainerScriptHarnessConfig(t, "claude", "")
+
+		var got runtime.RunConfig
+		mgr := NewManager(&runtime.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, cfg runtime.RunConfig) (string, error) {
+				got = cfg
+				return "mock-id", nil
+			},
+		})
+		if _, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "resume-test",
+			ProjectPath:       projectScionDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            false,
+			Task:              origBrief,
+			TaskIsFallback:    true,
+			HarnessConfig:     "claude",
+			HarnessConfigPath: hcDir,
+			PriorStatus:       nil,
+		}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got.Task != origBrief {
+			t.Errorf("RunConfig.Task = %q, want %q", got.Task, origBrief)
+		}
+		if !hasEnvKey(got.Env, envInitialTask) {
+			t.Error("SCION_INITIAL_TASK must be set on first-ever start (PriorStatus == nil)")
+		}
+	})
+
+	t.Run("idle and waiting_for_input wrap brief and keep prompt.md idempotent across two restarts", func(t *testing.T) {
+		for _, activity := range []string{"idle", "waiting_for_input"} {
+			t.Run(activity, func(t *testing.T) {
+				_, projectScionDir := newResumePhaseTestFixture(t, func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					return nil, nil
+				})
+				agentDir := filepath.Join(projectScionDir, "agents", "resume-test")
+				promptPath := filepath.Join(agentDir, "prompt.md")
+				// Start with prompt.md absent to verify TaskIsFallback seeds raw brief only.
+				_ = os.Remove(promptPath)
+				hcDir := writeTestContainerScriptHarnessConfig(t, "claude", "")
+
+				prior := &api.PriorStatus{
+					Activity: activity,
+					Summary:  "waiting on review",
+					At:       ts,
+				}
+				var got1, got2 runtime.RunConfig
+				call := 0
+				mgr := NewManager(&runtime.MockRuntime{
+					ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+					RunFunc: func(_ context.Context, cfg runtime.RunConfig) (string, error) {
+						call++
+						if call == 1 {
+							got1 = cfg
+						} else {
+							got2 = cfg
+						}
+						return "mock-id", nil
+					},
+				})
+
+				// Restart 1: Hub sends AppliedConfig.Task with TaskIsFallback=true.
+				if _, err := mgr.Start(context.Background(), api.StartOptions{
+					Name:              "resume-test",
+					ProjectPath:       projectScionDir,
+					BrokerMode:        true,
+					NoAuth:            true,
+					Resume:            false,
+					Task:              origBrief,
+					TaskIsFallback:    true,
+					HarnessConfig:     "claude",
+					HarnessConfigPath: hcDir,
+					PriorStatus:       prior,
+				}); err != nil {
+					t.Fatalf("Start 1: %v", err)
+				}
+
+				diskPrompt1, err := os.ReadFile(promptPath)
+				if err != nil {
+					t.Fatalf("read prompt.md after restart 1: %v", err)
+				}
+				if string(diskPrompt1) != origBrief {
+					t.Fatalf("prompt.md after restart 1 = %q, want raw brief %q", string(diskPrompt1), origBrief)
+				}
+
+				// Restart 2: Broker reads prompt.md with Task="".
+				if _, err := mgr.Start(context.Background(), api.StartOptions{
+					Name:              "resume-test",
+					ProjectPath:       projectScionDir,
+					BrokerMode:        true,
+					NoAuth:            true,
+					Resume:            false,
+					Task:              "",
+					HarnessConfig:     "claude",
+					HarnessConfigPath: hcDir,
+					PriorStatus:       prior,
+				}); err != nil {
+					t.Fatalf("Start 2: %v", err)
+				}
+
+				diskPrompt2, err := os.ReadFile(promptPath)
+				if err != nil {
+					t.Fatalf("read prompt.md after restart 2: %v", err)
+				}
+				if string(diskPrompt2) != origBrief {
+					t.Fatalf("prompt.md after restart 2 = %q, want raw brief %q", string(diskPrompt2), origBrief)
+				}
+
+				for idx, got := range []runtime.RunConfig{got1, got2} {
+					if !strings.Contains(got.Task, "Restarted in a fresh harness session (last reported status: "+activity+" at 2026-12-10T20:15:00Z, summary: \"waiting on review\").") {
+						t.Errorf("restart %d: Task missing status header: %q", idx+1, got.Task)
+					}
+					if !strings.Contains(got.Task, "Original start brief (reference only):\n"+origBrief) {
+						t.Errorf("restart %d: Task missing reference brief: %q", idx+1, got.Task)
+					}
+					if strings.Count(got.Task, "Restarted in a fresh harness session") != 1 {
+						t.Errorf("restart %d: Task must not double-wrap: %q", idx+1, got.Task)
+					}
+					if hasEnvKey(got.Env, envInitialTask) {
+						t.Errorf("restart %d: SCION_INITIAL_TASK must be absent for prior-status restart notice", idx+1)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("WakeForMessage defers restart notice behind queued messages", func(t *testing.T) {
+		_, projectScionDir := newResumePhaseTestFixture(t, func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return nil, nil
+		})
+		agentDir := filepath.Join(projectScionDir, "agents", "resume-test")
+		if err := os.WriteFile(filepath.Join(agentDir, "prompt.md"), []byte(origBrief), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hcDir := writeTestContainerScriptHarnessConfig(t, "claude", "")
+
+		var (
+			gotCfg        runtime.RunConfig
+			preparedWake  string
+			preparedStand string
+			armedWake     string
+			armedStand    string
+			cancelCalled  bool
+		)
+		mgr := NewManager(&runtime.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, cfg runtime.RunConfig) (string, error) {
+				gotCfg = cfg
+				return "mock-id", nil
+			},
+		})
+		if _, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "resume-test",
+			ProjectPath:       projectScionDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            false,
+			Task:              origBrief,
+			TaskIsFallback:    true,
+			WakeForMessage:    true,
+			HarnessConfig:     "claude",
+			HarnessConfigPath: hcDir,
+			PriorStatus: &api.PriorStatus{
+				Activity: "idle",
+				Summary:  "waiting for owner",
+				At:       ts,
+			},
+			OnDeferredResumePrepare: func(wake, standalone string, _ api.ReadySpec) {
+				preparedWake = wake
+				preparedStand = standalone
+			},
+			OnDeferredResume: func(wake, standalone string) {
+				armedWake = wake
+				armedStand = standalone
+			},
+			OnDeferredResumeCancel: func() {
+				cancelCalled = true
+			},
+		}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		if gotCfg.Task != "" {
+			t.Errorf("RunConfig.Task = %q, want empty when deferred via WakeForMessage", gotCfg.Task)
+		}
+		if hasEnvKey(gotCfg.Env, envInitialTask) {
+			t.Error("SCION_INITIAL_TASK must be absent when restart notice is deferred")
+		}
+		if cancelCalled {
+			t.Error("OnDeferredResumeCancel must not be called on successful start")
+		}
+		const wantWake = "Restarted in a fresh session (last reported status: idle). Check workspace/messages as needed."
+		if preparedWake != wantWake || armedWake != wantWake {
+			t.Errorf("deferred wake = (%q, %q), want %q", preparedWake, armedWake, wantWake)
+		}
+		if !strings.Contains(preparedStand, "Restarted in a fresh harness session") || !strings.Contains(preparedStand, origBrief) {
+			t.Errorf("deferred standalone = %q, want full restart notice with brief", preparedStand)
+		}
+		if armedStand != preparedStand {
+			t.Errorf("armed standalone mismatch: got %q, want %q", armedStand, preparedStand)
+		}
+	})
+}

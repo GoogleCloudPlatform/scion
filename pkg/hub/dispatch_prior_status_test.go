@@ -86,6 +86,7 @@ func TestDispatch_StartAndRestartCarryPriorStatus(t *testing.T) {
 
 		require.NoError(t, d.DispatchAgentStart(ctx, ag, "follow-up task", false))
 		assert.Equal(t, "follow-up task", client.lastTask)
+		assert.False(t, client.lastStartExtras.TaskIsFallback, "explicit task must not set TaskIsFallback")
 		require.NotNil(t, client.lastStartExtras.PriorStatus)
 	})
 
@@ -118,6 +119,7 @@ func TestDispatch_StartAndRestartCarryPriorStatus(t *testing.T) {
 
 		require.NoError(t, d.DispatchAgentStart(ctx, ag, "", false))
 		assert.Equal(t, "original brief task", client.lastTask)
+		assert.True(t, client.lastStartExtras.TaskIsFallback, "AppliedConfig.Task fallback must set TaskIsFallback")
 		assert.Nil(t, client.lastStartExtras.PriorStatus)
 	})
 
@@ -398,6 +400,16 @@ func TestApplyStartExtras_WakeForMessage(t *testing.T) {
 	applyStartExtras(payload, StartExtras{WakeForMessage: true, WakeReadyHoldSeconds: 300})
 	assert.Equal(t, true, payload["wakeForMessage"])
 	assert.Equal(t, 300, payload["wakeReadyHoldSeconds"])
+}
+
+func TestApplyStartExtras_TaskIsFallback(t *testing.T) {
+	payload := map[string]any{}
+	applyStartExtras(payload, StartExtras{})
+	assert.NotContains(t, payload, "taskIsFallback", "false TaskIsFallback sends nothing")
+
+	payload = map[string]any{}
+	applyStartExtras(payload, StartExtras{TaskIsFallback: true})
+	assert.Equal(t, true, payload["taskIsFallback"])
 }
 
 // TestExecDispatchStart_PreservesWakeForMessageAcrossDeferredHandoff (T10b)
