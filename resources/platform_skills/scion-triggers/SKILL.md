@@ -219,7 +219,7 @@ When `hub.triggers_target_agent_read` is enabled, after a human approves a rule 
 
 When `hub.system_one` is enabled and the project has allow-listed at least one System One provider instance, you can add a model-backed `system_one:` element to `--where` (note: agent-authored triggers with `system_one` rules cannot use the direct self-message carve-out and require human approval).
 
-- **Dry-run before submitting:** validate CEL and `system_one:` match rules without creating a trigger or proposal using `scion trigger validate --where ...` (same flags as `trigger create`; exits non-zero with structured `invalid_rule` errors on bad syntax or undeclared fields).
+- **Dry-run before submitting:** validate CEL and `system_one:` match rules without creating a trigger or proposal using `scion trigger validate --where ...` (same match flags as `trigger create`; exits non-zero with structured `invalid_rule` errors on bad syntax or undeclared fields).
 - **Must be valid JSON (never prose):** prose after `system_one:` is rejected (`invalid character ...`). The parser enforces strict JSON with unknown-field and duplicate-key rejection.
 - **JSON envelope shape:**
 

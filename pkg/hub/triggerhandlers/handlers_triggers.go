@@ -770,9 +770,25 @@ func TriggerSourceLimitMessage(d Deps, sourceKind string) string {
 	return fmt.Sprintf("webhook endpoint has reached the maximum of %d active triggers", store.MaxActiveTriggersPerSource)
 }
 
+const maxReflectedSourceKindBytes = 64
+
+func truncateReflectedSourceKind(sourceKind string) string {
+	if len(sourceKind) <= maxReflectedSourceKindBytes {
+		return sourceKind
+	}
+	cut := maxReflectedSourceKindBytes
+	for cut > 0 && cut > maxReflectedSourceKindBytes-utf8.UTFMax && !utf8.RuneStart(sourceKind[cut]) {
+		cut--
+	}
+	if cut == 0 || !utf8.RuneStart(sourceKind[cut]) {
+		cut = maxReflectedSourceKindBytes
+	}
+	return sourceKind[:cut] + "..."
+}
+
 func UnsupportedTriggerSourceKindError(w http.ResponseWriter, sourceKind string) {
 	apierr.ValidationError(w, fmt.Sprintf("unsupported source kind %q (supported: %s)",
-		sourceKind, strings.Join(trigger.SupportedAuthoringSourceKinds(), ", ")), nil)
+		truncateReflectedSourceKind(sourceKind), strings.Join(trigger.SupportedAuthoringSourceKinds(), ", ")), nil)
 }
 
 func setTriggerETag(w http.ResponseWriter, rev int64) {

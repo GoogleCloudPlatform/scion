@@ -97,27 +97,34 @@ func runTriggerValidate(cmd *cobra.Command, args []string) error {
 
 	resp, err := hubCtx.Client.Triggers(projectID).Validate(ctx, req)
 	if err != nil {
+		wrapped := wrapTriggerHubError(hubCtx, fmt.Errorf("match rule validation failed: %w", formatTriggerAPIError(err)))
 		if wantJSON {
 			var apiErr *apiclient.APIError
 			if errors.As(err, &apiErr) && !apiErr.NonJSONBody {
-				_ = outputTriggerJSON(triggerValidateJSONErrorEnvelope{
+				if outErr := outputTriggerJSON(triggerValidateJSONErrorEnvelope{
 					Error: triggerValidateJSONErrorBody{
 						Code:      apiErr.Code,
 						Message:   apiErr.Message,
 						Details:   apiErr.Details,
 						RequestID: apiErr.RequestID,
 					},
-				})
+				}); outErr == nil {
+					return &jsonReportedError{msg: wrapped.Error()}
+				}
 			}
 		}
-		return wrapTriggerHubError(hubCtx, fmt.Errorf("match rule validation failed: %w", formatTriggerAPIError(err)))
+		return wrapped
 	}
 
 	if wantJSON {
 		return outputTriggerJSON(resp)
 	}
 
-	fmt.Printf("Match rules valid (%d rules).\n", resp.RuleCount)
+	if resp.RuleCount == 1 {
+		fmt.Println("Match rules valid (1 rule).")
+	} else {
+		fmt.Printf("Match rules valid (%d rules).\n", resp.RuleCount)
+	}
 	return nil
 }
 

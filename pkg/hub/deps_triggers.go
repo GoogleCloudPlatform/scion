@@ -422,6 +422,8 @@ func (d triggerDeps) SetTriggerSimulateRateWindow(dur time.Duration) {
 	d.s.triggers.mu.Unlock()
 }
 
+const maxTriggerSimulateRateEntries = 1000
+
 func (d triggerDeps) AllowTriggerSimulate(projectID string) bool {
 	if d.s == nil {
 		return false
@@ -446,11 +448,14 @@ func (d triggerDeps) AllowTriggerSimulate(projectID string) bool {
 	if last, ok := d.s.triggers.simulateLastAt[projectID]; ok && now.Sub(last) < win {
 		return false
 	}
-	if len(d.s.triggers.simulateLastAt) >= 1000 {
+	if _, exists := d.s.triggers.simulateLastAt[projectID]; !exists && len(d.s.triggers.simulateLastAt) >= maxTriggerSimulateRateEntries {
 		for k, ts := range d.s.triggers.simulateLastAt {
 			if now.Sub(ts) >= win {
 				delete(d.s.triggers.simulateLastAt, k)
 			}
+		}
+		if len(d.s.triggers.simulateLastAt) >= maxTriggerSimulateRateEntries {
+			return false
 		}
 	}
 	d.s.triggers.simulateLastAt[projectID] = now
