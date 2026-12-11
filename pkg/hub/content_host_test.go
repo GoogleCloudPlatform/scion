@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -162,13 +163,13 @@ func TestArtifactsContentHostOnRoutes(t *testing.T) {
 	require.True(t, strings.HasPrefix(loc, artifacts.RouteView), loc)
 	view := hostRequest(srv, http.MethodGet, loTestHost, loc, nil, nil)
 	require.Equal(t, http.StatusOK, view.Code, view.Body.String())
-	assert.Contains(t, view.Header().Get("Content-Security-Policy"), "script-src "+loTestHost+artifacts.RouteView)
+	assert.Contains(t, view.Header().Get("Content-Security-Policy"), "img-src "+loTestHost+artifacts.RouteView)
 	assertContentHostHeaders(t, view, "view 200")
 
 	view = hostRequest(srv, http.MethodGet, "unrelated.example.org", loc, nil, nil)
 	require.Equal(t, http.StatusOK, view.Code)
 	csp := view.Header().Get("Content-Security-Policy")
-	assert.Contains(t, csp, "script-src "+loTestHubHost+artifacts.RouteView)
+	assert.Contains(t, csp, "img-src "+loTestHubHost+artifacts.RouteView)
 	assert.NotContains(t, csp, "unrelated.example.org")
 }
 
@@ -193,7 +194,7 @@ func TestArtifactsContentHostForwardedHeaders(t *testing.T) {
 		require.Equal(t, http.StatusSeeOther, shared.Code)
 		view := hostRequest(srv, http.MethodGet, loTestHubHost, shared.Header().Get("Location"), nil, fwd)
 		require.Equal(t, http.StatusOK, view.Code)
-		assert.Contains(t, view.Header().Get("Content-Security-Policy"), "script-src "+loTestHubHost+artifacts.RouteView, "test A %v", fwd)
+		assert.Contains(t, view.Header().Get("Content-Security-Policy"), "img-src "+loTestHubHost+artifacts.RouteView, "test A %v", fwd)
 	}
 
 	fwd := map[string]string{"X-Forwarded-Host": loTestHubHost, "Authorization": bearer}
@@ -203,7 +204,7 @@ func TestArtifactsContentHostForwardedHeaders(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, shared.Code)
 	view := hostRequest(srv, http.MethodGet, loTestHost, shared.Header().Get("Location"), nil, fwd)
 	require.Equal(t, http.StatusOK, view.Code)
-	assert.Contains(t, view.Header().Get("Content-Security-Policy"), "script-src "+loTestHost+artifacts.RouteView, "test B")
+	assert.Contains(t, view.Header().Get("Content-Security-Policy"), "img-src "+loTestHost+artifacts.RouteView, "test B")
 }
 
 // TestArtifactsContentHostOutermost: the guard runs before authentication,
@@ -458,9 +459,10 @@ func TestArtifactsContentHostSameSiteIgnoredIsUnset(t *testing.T) {
 		out.LocationIsView = strings.HasPrefix(loc, artifacts.RouteView)
 		view := hostRequest(srv, http.MethodGet, loTestHubHost, loc, nil, nil)
 		out.ViewCode = view.Code
-		// The capability differs per link; the rest of the CSP must not.
+		// The capability and per-response nonce differ per request; the rest of the CSP must not.
 		capability := strings.SplitN(strings.TrimPrefix(loc, artifacts.RouteView), "/", 2)[0]
-		out.CSP = strings.ReplaceAll(view.Header().Get("Content-Security-Policy"), capability, "CAPABILITY")
+		csp := strings.ReplaceAll(view.Header().Get("Content-Security-Policy"), capability, "CAPABILITY")
+		out.CSP = regexp.MustCompile(`'nonce-[A-Za-z0-9_-]+'`).ReplaceAllString(csp, "'nonce-NONCE'")
 		out.Referrer = view.Header().Get("Referrer-Policy")
 		out.CacheControl = view.Header().Get("Cache-Control")
 		out.AllowOrigin = view.Header().Get("Access-Control-Allow-Origin")
@@ -478,7 +480,7 @@ func TestArtifactsContentHostSameSiteIgnoredIsUnset(t *testing.T) {
 	assert.Equal(t, http.StatusOK, unset.ViewCode)
 	assert.True(t, unset.LocationIsView)
 	assert.Equal(t, http.StatusOK, unset.IgnoredHostCode, "an unset content URL confines no host")
-	assert.Contains(t, unset.CSP, "script-src "+loTestHubHost+artifacts.RouteView)
+	assert.Contains(t, unset.CSP, "img-src "+loTestHubHost+artifacts.RouteView)
 	assert.Equal(t, unset, ignored, "an ignored same-site content URL does not serve as an unset one")
 }
 
