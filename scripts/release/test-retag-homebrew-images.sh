@@ -300,6 +300,11 @@ check_rc "nightly tag rejected with exit 2" 2 "$RC"
 run_retag "$repo_val" v0.4.0-rc.01
 check_rc "leading-zero rc tag rejected with exit 2" 2 "$RC"
 
+run_retag "$repo_val" --help
+check_rc "--help exits 2" 2 "$RC"
+check_contains "--help prints usage header" "Usage:" "$OUT"
+check_contains "--help documents --dry-run" "--dry-run" "$OUT"
+
 run_retag "$repo_val" --bogus v0.4.0
 check_rc "unknown option exits 2" 2 "$RC"
 
@@ -610,6 +615,25 @@ STUB_CREATE_TRANSIENT_REF="ghcr.io/homebrew-scion/scion-claude:v0.4.0" \
 check_rc "transient create 502: retries and exits 0" 0 "$RC"
 check_contains "transient create 502: logs retry" "transient imagetools create error for ghcr.io/homebrew-scion/scion-claude:v0.4.0" "$OUT"
 
+# 8h. Non-registry buildx/docker errors containing "not found" fail closed (exit 1, NOT fallback 3).
+reset_registry
+seed_tag_images "ghcr.io/homebrew-scion" "v0.4.0-preview.6"
+printf 'ERR:ERROR: builder "missing" not found' \
+  > "${tmp}/reg/$(reg_key "ghcr.io/homebrew-scion/scion-claude:v0.4.0-preview.6")"
+run_retag "$repo_happy" v0.4.0
+check_rc "builder not found: exits 1 (not fallback 3)" 1 "$RC"
+check_contains "builder not found: reports inspect failure" 'builder "missing" not found' "$OUT"
+check_not_contains "builder not found: zero creates" "imagetools create" "$(cat "${tmp}/docker.log")"
+
+reset_registry
+seed_tag_images "ghcr.io/homebrew-scion" "v0.4.0-preview.6"
+printf 'ERR:ERROR: context "missing" not found' \
+  > "${tmp}/reg/$(reg_key "ghcr.io/homebrew-scion/scion-codex:v0.4.0-preview.6")"
+run_retag "$repo_happy" v0.4.0
+check_rc "context not found: exits 1 (not fallback 3)" 1 "$RC"
+check_contains "context not found: reports inspect failure" 'context "missing" not found' "$OUT"
+check_not_contains "context not found: zero creates" "imagetools create" "$(cat "${tmp}/docker.log")"
+
 # ---------------------------------------------------------------------------
 # 9. Hard write / catalog errors (exit 1, NOT fallback exit 3)
 # ---------------------------------------------------------------------------
@@ -654,6 +678,8 @@ check_rc "dry-run: exits 0" 0 "$RC"
 check_contains "dry-run: prints planned tag command" "[dry-run] docker buildx imagetools create -t ghcr.io/homebrew-scion/scion-claude:v0.4.0" "$OUT"
 check_contains "dry-run: prints planned missing short-sha command" "[dry-run] docker buildx imagetools create -t ghcr.io/homebrew-scion/scion-claude:${short_sha}" "$OUT"
 check_not_contains "dry-run: performs zero imagetools create calls" "imagetools create" "$(cat "${tmp}/docker.log")"
+check_contains "dry-run: github_output reports retagged=false" "retagged=false" "$(cat "${tmp}/github_output")"
+check_contains "dry-run: github_output preserves selected source_tag" "source_tag=v0.4.0-preview.6" "$(cat "${tmp}/github_output")"
 check_eq "dry-run: writes no step summary" "" "$(cat "${tmp}/step_summary")"
 
 # ---------------------------------------------------------------------------
