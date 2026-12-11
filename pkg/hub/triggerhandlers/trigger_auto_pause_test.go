@@ -295,7 +295,7 @@ func TestTriggerAutoPause_ConflictRetryOracles(t *testing.T) {
 						InitiatorPrincipalKind:  store.DelegationPrincipalUser,
 						InitiatorPrincipalID:    f.owner.ID,
 						InitiatorCredentialKind: store.InitiatorCredentialKindSession,
-						AuthorizationRevision:   cur.InitiatorAttribution.AuthorizationRevision + 1,
+						AuthorizationRevision:   cur.AuthorizationRevision + 1,
 					}
 					require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{}, cur.Revision, &liveAttr))
 				}
@@ -340,7 +340,7 @@ func TestTriggerAutoPause_ConflictRetryOracles(t *testing.T) {
 		gotReattr, err := rawStore.GetTrigger(ctx, trReattr.ID)
 		require.NoError(t, err)
 		assert.Equal(t, store.TriggerStatusActive, gotReattr.Status)
-		assert.Equal(t, f.owner.ID, gotReattr.InitiatorAttribution.InitiatorPrincipalID)
+		assert.Equal(t, f.owner.ID, gotReattr.InitiatorPrincipalID)
 		assert.Empty(t, logHandler.warnsWithTriggerID(trReattr.ID))
 
 		// 3. Deleted concurrently (ErrNotFound on update or on re-read): skipped silently, no Warn.
