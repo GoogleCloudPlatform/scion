@@ -37,6 +37,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
@@ -188,6 +189,11 @@ var (
 	// its "default" EgressPolicy, recorded at CreateActorEgressPolicy so
 	// DeleteResource can pass a UID precondition when deleting the policy.
 	substrateActorEgressUIDs = make(map[string]string)
+	// substratePreparedActors records actor UIDs whose control server has been
+	// quiesced and reset to awaiting-bootstrap via /scion/v1/prepare-snapshot
+	// immediately before suspending, so CreateTag does not need to wake them
+	// again if they are already suspended in a clean taggable state.
+	substratePreparedActors = make(map[string]bool)
 )
 
 type substrateInFlightCreate struct {
@@ -402,6 +408,7 @@ func WipeSubstrateAgentStateForTest() (restore func()) {
 	prevIDToUID, prevEgressUIDs, prevStoreKeys := substrateActorIDToUID, substrateActorEgressUIDs, substrateStoreKeyByID
 	prevEntryGen, prevDeletedGen := substrateEntryGen, substrateDeletedGen
 	prevGen, prevReads := substrateStateGen, substrateInFlightReads
+	prevPrepared := substratePreparedActors
 	substrateControlTokens = make(map[string]string)
 	substrateAgentRecords = make(map[string]*substrateAgentRecord)
 	substrateExecSecrets = make(map[string]map[string]string)
@@ -416,6 +423,7 @@ func WipeSubstrateAgentStateForTest() (restore func()) {
 	substrateDeletedGen = make(map[string]uint64)
 	substrateStateGen = 0
 	substrateInFlightReads = 0
+	substratePreparedActors = make(map[string]bool)
 	substrateAgentStateMu.Unlock()
 	return func() {
 		substrateAgentStateMu.Lock()
@@ -425,6 +433,7 @@ func WipeSubstrateAgentStateForTest() (restore func()) {
 		substrateActorIDToUID, substrateActorEgressUIDs, substrateStoreKeyByID = prevIDToUID, prevEgressUIDs, prevStoreKeys
 		substrateEntryGen, substrateDeletedGen = prevEntryGen, prevDeletedGen
 		substrateStateGen, substrateInFlightReads = prevGen, prevReads
+		substratePreparedActors = prevPrepared
 		substrateAgentStateMu.Unlock()
 	}
 }
@@ -721,27 +730,53 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	}
 
 	// Step 3: resolve bootstrap auth material (OIDC JWKS when using actor_jwt)
-	// and ensure the content-addressed template exists and its golden snapshot
-	// is ready. Pin the template in-flight until CreateActor returns so a
-	// concurrent ActorTemplate GC sweep cannot delete it between
-	// ensureActorTemplate and CreateActor.
+	// and the ActorTemplate (plus optional source_tag).
+	// When source_tag is configured (cfg.SourceTag overrides r.cfg.SourceTag),
+	// verify the tag is completed and accessible (including cross-atespace
+	// TAG_SCOPE_PUBLISHED tags) and resolve the tag's matching ActorTemplate
+	// after verifying it matches Scion's security invariants. Otherwise create
+	// or reuse the content-addressed template in the project's atespace and
+	// wait for its blank golden snapshot. Pin the template in-flight until
+	// CreateActor returns so a concurrent ActorTemplate GC sweep cannot delete
+	// it between template resolution and CreateActor.
 	bootstrapAuth, err := r.resolveBootstrapTemplateAuth(ctx)
 	if err != nil {
 		return "", r.redact(cfg, err)
 	}
-	templateName := substrateTemplateName(cfg.Image, r.cfg, cfg.Resources, bootstrapAuth)
-	tmpl, err := buildActorTemplate(atespace, templateName, cfg.Image, r.cfg, cfg.Resources, bootstrapAuth)
-	if err != nil {
-		return "", err
+	sourceTagRaw := cfg.SourceTag
+	if sourceTagRaw == "" {
+		sourceTagRaw = r.cfg.SourceTag
 	}
-	releaseTemplate := acquireSubstrateTemplateUse(r.APIEndpoint(), atespace, templateName, r.nowNow())
+	var (
+		actorTemplateRef *ateapipb.ObjectRef
+		sourceTagRef     *ateapipb.ObjectRef
+		releaseTemplate  = func(time.Time) {}
+	)
 	defer func() { releaseTemplate(r.nowNow()) }()
-	if err := ensureActorTemplate(ctx, r.client, atespace, templateName, tmpl, templateReadyTimeout(r.cfg), r.nowNow, r.sleepWithCtx, hooks); err != nil {
-		var cpErr *templateCheckpointError
-		if errors.As(err, &cpErr) {
-			return "", cpErr.err
+	if sourceTagRaw != "" {
+		if api.IsBrokerModeFromContext(ctx) && !api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.SubstrateSnapshots) {
+			return "", fmt.Errorf("substrate: source_tag is not enabled on the hub (experiment %s is off)", experiments.SubstrateSnapshots)
 		}
-		return "", r.redact(cfg, err)
+		actorTemplateRef, sourceTagRef, err = r.resolveSourceTagForRun(ctx, cfg, atespace, sourceTagRaw, bootstrapAuth)
+		if err != nil {
+			return "", r.redact(cfg, err)
+		}
+		releaseTemplate = acquireSubstrateTemplateUse(r.APIEndpoint(), actorTemplateRef.GetAtespace(), actorTemplateRef.GetName(), r.nowNow())
+	} else {
+		templateName := substrateTemplateName(cfg.Image, r.cfg, cfg.Resources, bootstrapAuth)
+		tmpl, err := buildActorTemplate(atespace, templateName, cfg.Image, r.cfg, cfg.Resources, bootstrapAuth)
+		if err != nil {
+			return "", err
+		}
+		releaseTemplate = acquireSubstrateTemplateUse(r.APIEndpoint(), atespace, templateName, r.nowNow())
+		if err := ensureActorTemplate(ctx, r.client, atespace, templateName, tmpl, templateReadyTimeout(r.cfg), r.nowNow, r.sleepWithCtx, hooks); err != nil {
+			var cpErr *templateCheckpointError
+			if errors.As(err, &cpErr) {
+				return "", cpErr.err
+			}
+			return "", r.redact(cfg, err)
+		}
+		actorTemplateRef = &ateapipb.ObjectRef{Atespace: atespace, Name: templateName}
 	}
 
 	// Step 4: checkpoint immediately before CreateActor, mint a unique
@@ -760,7 +795,8 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	actor, err := r.client.CreateActor(ctx, &ateapipb.CreateActorRequest{
 		Actor: &ateapipb.Actor{
 			Metadata:      &ateapipb.ResourceMetadata{Atespace: atespace, Name: actorName},
-			ActorTemplate: &ateapipb.ObjectRef{Atespace: atespace, Name: templateName},
+			ActorTemplate: actorTemplateRef,
+			SourceTag:     sourceTagRef,
 		},
 	})
 	releaseTemplate(r.nowNow())
@@ -830,9 +866,25 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 
 	// Step 7: wait for the control server to be awaiting bootstrap.
 	hooks.progress(api.LaunchStepStartupGate)
-	if err := waitForHealthz(ctx, r.router, atespace, actorName, healthzAwaitingBootstrap, r.healthzTimeout, r.sleepWithCtx); err != nil {
-		cleanup()
-		return "", r.redact(cfg, err)
+	// When forked from a source_tag, fail fast if the restored memory snapshot
+	// woke up already running or init-failed (i.e. tagged without running
+	// prepare-snapshot first) instead of waiting out the full healthz timeout.
+	if sourceTagRef != nil {
+		hz, err := r.waitForAnyHealthz(ctx, atespace, actorName)
+		if err != nil {
+			cleanup()
+			return "", r.redact(cfg, err)
+		}
+		if hz != healthzAwaitingBootstrap {
+			cleanup()
+			return "", r.redact(cfg, fmt.Errorf("substrate: actor %s forked from source_tag %s/%s woke in control-server state %q instead of %q; ensure the tag was created with snapshot-tag (prepare-snapshot) before suspending",
+				id, sourceTagRef.GetAtespace(), sourceTagRef.GetName(), hz, healthzAwaitingBootstrap))
+		}
+	} else {
+		if err := waitForHealthz(ctx, r.router, atespace, actorName, healthzAwaitingBootstrap, r.healthzTimeout, r.sleepWithCtx); err != nil {
+			cleanup()
+			return "", r.redact(cfg, err)
+		}
 	}
 
 	// Step 8: bootstrap (startCmd and files were assembled pre-flight above).
@@ -1414,6 +1466,7 @@ func (r *SubstrateRuntime) forgetActorStateIfUID(id, uid string) {
 		if uid != "" {
 			delete(v.agentRecords, uid)
 			delete(v.actorEgressUIDs, uid)
+			delete(substratePreparedActors, uid)
 		}
 		if uid == "" || v.actorIDToUID[id] == uid {
 			delete(v.controlTokens, id)
@@ -1559,6 +1612,7 @@ func (r *SubstrateRuntime) evictStaleActorState(ctx context.Context, uid, atespa
 			if rec := v.agentRecords[uid]; rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
 				delete(v.agentRecords, uid)
 				delete(v.actorEgressUIDs, uid)
+				delete(substratePreparedActors, uid)
 			}
 		}
 		for _, rec := range v.agentRecords {
@@ -2095,6 +2149,7 @@ func (r *SubstrateRuntime) clearDeletedLocalState(id, atespace, actorName, uid, 
 			for _, recUID := range matchedUIDs {
 				delete(v.agentRecords, recUID)
 				delete(v.actorEgressUIDs, recUID)
+				delete(substratePreparedActors, recUID)
 			}
 			delete(v.controlTokens, id)
 			delete(v.execSecrets, id)
@@ -2115,6 +2170,7 @@ func (r *SubstrateRuntime) clearDeletedLocalState(id, atespace, actorName, uid, 
 			}
 			delete(v.agentRecords, uid)
 			delete(v.actorEgressUIDs, uid)
+			delete(substratePreparedActors, uid)
 			var otherOwnerUID string
 			for otherUID, rec := range v.agentRecords {
 				if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
@@ -2142,11 +2198,13 @@ func (r *SubstrateRuntime) clearDeletedLocalState(id, atespace, actorName, uid, 
 			if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
 				delete(v.agentRecords, recUID)
 				delete(v.actorEgressUIDs, recUID)
+				delete(substratePreparedActors, recUID)
 			}
 		}
 		if cachedUID := v.actorIDToUID[id]; cachedUID != "" {
 			delete(v.agentRecords, cachedUID)
 			delete(v.actorEgressUIDs, cachedUID)
+			delete(substratePreparedActors, cachedUID)
 		}
 		delete(v.controlTokens, id)
 		delete(v.execSecrets, id)
@@ -2898,7 +2956,11 @@ func (r *SubstrateRuntime) redact(cfg RunConfig, err error) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(redactEnvValues(err.Error(), substrateSecretCandidates(cfg)))
+	msg := redactEnvValues(err.Error(), substrateSecretCandidates(cfg))
+	if errors.Is(err, ErrTagNotFound) {
+		return &redactedSentinelError{msg: msg, sentinel: ErrTagNotFound}
+	}
+	return errors.New(msg)
 }
 
 // redactExecErr is redact's counterpart for Exec and ExecWithStdin, which
@@ -2948,6 +3010,8 @@ func redactSubstrateExecError(err error, secrets map[string]string) error {
 		return &redactedExecError{msg: msg, cause: context.DeadlineExceeded}
 	case errors.Is(err, ErrPTYUnsupported):
 		return &redactedExecError{msg: msg, cause: ErrPTYUnsupported}
+	case errors.Is(err, errPrepareSnapshotUnsupported):
+		return &redactedExecError{msg: msg, cause: errPrepareSnapshotUnsupported}
 	default:
 		return errors.New(msg)
 	}
@@ -3003,9 +3067,9 @@ func (ec *execCallRedactor) redactErr(err error) error {
 
 // redactedExecError is a redacted error message that unwraps only to a safe
 // redacted or sentinel cause (such as a redacted *CommandExitError,
-// context.Canceled, context.DeadlineExceeded, or ErrPTYUnsupported), never to
-// the original unredacted error chain, so errors.As / errors.Is keep working
-// after redactExecErr.
+// context.Canceled, context.DeadlineExceeded, ErrPTYUnsupported, or
+// errPrepareSnapshotUnsupported), never to the original unredacted error chain,
+// so errors.As / errors.Is keep working after redactExecErr.
 type redactedExecError struct {
 	msg   string
 	cause error

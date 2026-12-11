@@ -202,3 +202,67 @@ func TestPublishCredentialState_RefusesUnsafeStateDir(t *testing.T) {
 		assertEmptyDir(t, dir)
 	})
 }
+
+func TestPublishCredentialStateWithStop_StopsWriterSynchronously(t *testing.T) {
+	dir := useStateDir(t)
+	now := time.Now()
+	c := stateTestClient(t, "http://127.0.0.1:1", stateToken(t, "agent-1", "jti-stop-1", now, now.Add(time.Hour)))
+
+	writeStarted := make(chan struct{}, 1)
+	releaseWrite := make(chan struct{})
+	origWrite := writeCredentialStateFn
+	t.Cleanup(func() { writeCredentialStateFn = origWrite })
+
+	var writes int
+	writeCredentialStateFn = func(st CredentialState) error {
+		writes++
+		if writes == 2 {
+			writeStarted <- struct{}{}
+			<-releaseWrite
+		}
+		return origWrite(st)
+	}
+
+	ok, stop := PublishCredentialStateWithStop(context.Background(), c)
+	if !ok {
+		t.Fatal("PublishCredentialStateWithStop returned false")
+	}
+
+	// Trigger a second background write and hold it open while calling stop().
+	c.cstate.update(func(st *CredentialState) {
+		st.Credential.JTI = "jti-stop-2"
+	})
+	<-writeStarted
+
+	stopDone := make(chan struct{})
+	go func() {
+		stop()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+		t.Fatal("stop() returned while an in-flight credential-state write was still running")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(releaseWrite)
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stop() did not return after in-flight write completed")
+	}
+
+	// Scrubbing the state file after stop() must never be racing a late write.
+	statePath := filepath.Join(dir, credentialStateFileName)
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove state file: %v", err)
+	}
+	c.cstate.update(func(st *CredentialState) {
+		st.Credential.JTI = "jti-stop-3"
+	})
+	time.Sleep(30 * time.Millisecond)
+	if _, err := os.Lstat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("credential state file was recreated after stop(): err=%v", err)
+	}
+}

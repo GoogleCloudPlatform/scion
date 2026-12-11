@@ -3048,6 +3048,29 @@ func (s *Server) createAgentInProject(
 	}
 	stampAgentPersistence(agent, persistence, persistenceSource)
 
+	// Substrate source_tag (GoogleCloudPlatform/scion#7085): gated behind
+	// hub.substrate_snapshots and validated syntactically before storing or
+	// dispatching the agent (checking both inline config and template config).
+	effectiveSourceTag := ""
+	if jc := s.templateJobConfig(ctx, resolvedTemplate); jc != nil && jc.Substrate != nil && jc.Substrate.SourceTag != "" {
+		effectiveSourceTag = jc.Substrate.SourceTag
+	}
+	if req.Config != nil && req.Config.Substrate != nil && req.Config.Substrate.SourceTag != "" {
+		effectiveSourceTag = req.Config.Substrate.SourceTag
+	}
+	if effectiveSourceTag != "" {
+		if !s.experimentEnabled(experiments.SubstrateSnapshots) {
+			writeError(w, http.StatusPreconditionFailed, ErrCodeExperimentDisabled,
+				fmt.Sprintf("Substrate source_tag is not enabled on this Hub (experiment %s is off)", experiments.SubstrateSnapshots),
+				map[string]interface{}{"experiment": experiments.SubstrateSnapshots})
+			return
+		}
+		if err := api.ValidateSubstrateTagRef(effectiveSourceTag); err != nil {
+			ValidationError(w, "invalid config.substrate.source_tag: "+err.Error(), nil)
+			return
+		}
+	}
+
 	// Populate GCP identity in applied config.
 	// When no GCP identity is specified anywhere in the ladder below, the
 	// applied config is left unset (see the final default: arm) rather than
@@ -5358,6 +5381,10 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentAction(w, r, id, api.AgentActionStop)
 	case AgentRouteActionSuspend:
 		s.handleAgentAction(w, r, id, api.AgentActionSuspend)
+	case AgentRouteActionSnapshotTag:
+		s.handleAgentAction(w, r, id, api.AgentActionSnapshotTag)
+	case AgentRouteActionRevert:
+		s.handleAgentAction(w, r, id, api.AgentActionRevert)
 	case AgentRouteActionRestart:
 		s.handleAgentAction(w, r, id, api.AgentActionRestart)
 	case AgentRouteActionMessage:
@@ -7365,6 +7392,10 @@ actionDispatch:
 		s.updateAgentStatus(w, r, id)
 	case api.AgentActionStart, api.AgentActionStop, api.AgentActionSuspend, api.AgentActionRestart:
 		s.handleAgentLifecycle(w, r, id, action)
+	case api.AgentActionSnapshotTag:
+		s.handleAgentSnapshotTag(w, r, id)
+	case api.AgentActionRevert:
+		s.handleAgentRevert(w, r, id)
 	case api.AgentActionMessage:
 		s.handleAgentMessage(w, r, id)
 	case api.AgentActionExec:

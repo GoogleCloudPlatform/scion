@@ -65,6 +65,8 @@ const (
 	AgentRouteActionStart               AgentSubRouteID = "agents.action.start"
 	AgentRouteActionStop                AgentSubRouteID = "agents.action.stop"
 	AgentRouteActionSuspend             AgentSubRouteID = "agents.action.suspend"
+	AgentRouteActionSnapshotTag         AgentSubRouteID = "agents.action.snapshotTag"
+	AgentRouteActionRevert              AgentSubRouteID = "agents.action.revert"
 	AgentRouteActionRestart             AgentSubRouteID = "agents.action.restart"
 	AgentRouteActionMessage             AgentSubRouteID = "agents.action.message"
 	AgentRouteActionExec                AgentSubRouteID = "agents.action.exec"
@@ -106,6 +108,8 @@ const (
 	ProjectAgentRouteActionStart       AgentSubRouteID = "projects.agents.action.start"
 	ProjectAgentRouteActionStop        AgentSubRouteID = "projects.agents.action.stop"
 	ProjectAgentRouteActionSuspend     AgentSubRouteID = "projects.agents.action.suspend"
+	ProjectAgentRouteActionSnapshotTag AgentSubRouteID = "projects.agents.action.snapshotTag"
+	ProjectAgentRouteActionRevert      AgentSubRouteID = "projects.agents.action.revert"
 	ProjectAgentRouteActionRestart     AgentSubRouteID = "projects.agents.action.restart"
 	ProjectAgentRouteActionMessage     AgentSubRouteID = "projects.agents.action.message"
 	ProjectAgentRouteActionExec        AgentSubRouteID = "projects.agents.action.exec"
@@ -313,6 +317,8 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRouteActionStart, form: agentFormByID, segs: []string{"start"}, ops: postOp(opAgentLifecycleControl)},
 	{id: AgentRouteActionStop, form: agentFormByID, segs: []string{"stop"}, ops: postOp(opAgentLifecycleControl)},
 	{id: AgentRouteActionSuspend, form: agentFormByID, segs: []string{"suspend"}, ops: postOp(opAgentLifecycleControl)},
+	{id: AgentRouteActionSnapshotTag, form: agentFormByID, segs: []string{"snapshot-tag"}, ops: postOp(opAgentLifecycleControl)},
+	{id: AgentRouteActionRevert, form: agentFormByID, segs: []string{"revert"}, ops: postOp(opAgentLifecycleControl)},
 	{id: AgentRouteActionRestart, form: agentFormByID, segs: []string{"restart"}, ops: postOp(opAgentLifecycleControl)},
 	{id: AgentRouteActionMessage, form: agentFormByID, segs: []string{"message"}, ops: postOp(opAgentActionMessage)},
 	{id: AgentRouteActionExec, form: agentFormByID, segs: []string{"exec"}, ops: postOp(opAgentExec)},
@@ -380,6 +386,8 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: ProjectAgentRouteActionStart, form: agentFormProject, segs: []string{"start"}, ops: postOp(opAgentLifecycleControl)},
 	{id: ProjectAgentRouteActionStop, form: agentFormProject, segs: []string{"stop"}, ops: postOp(opAgentLifecycleControl)},
 	{id: ProjectAgentRouteActionSuspend, form: agentFormProject, segs: []string{"suspend"}, ops: postOp(opAgentLifecycleControl)},
+	{id: ProjectAgentRouteActionSnapshotTag, form: agentFormProject, segs: []string{"snapshot-tag"}, ops: postOp(opAgentLifecycleControl)},
+	{id: ProjectAgentRouteActionRevert, form: agentFormProject, segs: []string{"revert"}, ops: postOp(opAgentLifecycleControl)},
 	{id: ProjectAgentRouteActionRestart, form: agentFormProject, segs: []string{"restart"}, ops: postOp(opAgentLifecycleControl)},
 	{id: ProjectAgentRouteActionMessage, form: agentFormProject, segs: []string{"message"}, ops: postOp(opAgentActionMessage)},
 	{id: ProjectAgentRouteActionExec, form: agentFormProject, segs: []string{"exec"}, ops: postOp(opAgentExec)},

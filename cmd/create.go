@@ -468,4 +468,7 @@ func init() {
 
 	// Never-suspend policy flag
 	createCmd.Flags().BoolVar(&neverSuspendFlag, "never-suspend", false, "Exempt this agent from automatic idle and stalled suspension")
+
+	// Substrate snapshot source tag flag
+	createCmd.Flags().StringVar(&sourceTagFlag, "source-tag", "", "Substrate snapshot tag (<tag> or <atespace>/<tag>) to fork this agent from")
 }

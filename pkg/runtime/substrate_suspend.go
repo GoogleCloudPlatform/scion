@@ -369,7 +369,7 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 			return "", fmt.Errorf("substrate: actor %s belongs to agent_id %q, not %q; refusing to resume across agent identities", id, recAgentID, wantAgentID)
 		}
 	}
-	if (actorUID != "" && !hasRec) || !r.hasControlToken(id) {
+	if (actorUID != "" && !hasRec) || (!r.hasControlToken(id) && !isActorPrepared(actorUID)) {
 		return "", r.redact(cfg, fmt.Errorf("substrate: cannot resume actor %s after a broker restart: no actor record or no control token cached in memory or persisted state; delete the agent and start it again", id))
 	}
 
@@ -423,6 +423,10 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 		}
 		return id, nil
 	case healthzRunning:
+		if !r.hasControlToken(id) {
+			resuspend()
+			return "", r.redact(cfg, fmt.Errorf("substrate: cannot resume running actor %s: no control token cached in memory or persisted state; delete the agent and start it again", id))
+		}
 		unstageSecrets := r.stageExecSecrets(id, substrateSecretCandidates(cfg))
 		defer unstageSecrets()
 		if err := r.refreshHubCredentials(ctx, cfg, env, id); err != nil {

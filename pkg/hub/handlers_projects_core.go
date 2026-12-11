@@ -3444,6 +3444,8 @@ var projectAgentRouteActions = map[AgentSubRouteID]string{
 	ProjectAgentRouteActionStart:       api.AgentActionStart,
 	ProjectAgentRouteActionStop:        api.AgentActionStop,
 	ProjectAgentRouteActionSuspend:     api.AgentActionSuspend,
+	ProjectAgentRouteActionSnapshotTag: api.AgentActionSnapshotTag,
+	ProjectAgentRouteActionRevert:      api.AgentActionRevert,
 	ProjectAgentRouteActionRestart:     api.AgentActionRestart,
 	ProjectAgentRouteActionMessage:     api.AgentActionMessage,
 	ProjectAgentRouteActionExec:        api.AgentActionExec,
@@ -3994,7 +3996,7 @@ func (s *Server) handleProjectAgentAction(w http.ResponseWriter, r *http.Request
 	// kind: users via policy, agents via ScopeAgentLifecycle within their own
 	// project, everything else denied. authorizeAgentLifecycle logs the denial.
 	switch action {
-	case api.AgentActionStart, api.AgentActionStop, api.AgentActionSuspend, api.AgentActionRestart, api.AgentActionExec, api.AgentActionResetAuth, api.AgentActionEnv, api.AgentActionRestore:
+	case api.AgentActionStart, api.AgentActionStop, api.AgentActionSuspend, api.AgentActionRestart, api.AgentActionSnapshotTag, api.AgentActionRevert, api.AgentActionExec, api.AgentActionResetAuth, api.AgentActionEnv, api.AgentActionRestore:
 		if !s.authorizeAgentLifecycle(w, r, agent, agentActionPermission(action)) {
 			return
 		}
@@ -4005,6 +4007,10 @@ func (s *Server) handleProjectAgentAction(w http.ResponseWriter, r *http.Request
 		s.updateAgentStatus(w, r, agent.ID)
 	case api.AgentActionStart, api.AgentActionStop, api.AgentActionSuspend, api.AgentActionRestart:
 		s.handleAgentLifecycle(w, r, agent.ID, action)
+	case api.AgentActionSnapshotTag:
+		s.handleAgentSnapshotTag(w, r, agent.ID)
+	case api.AgentActionRevert:
+		s.handleAgentRevert(w, r, agent.ID)
 	case api.AgentActionExec:
 		s.handleAgentExec(w, r, agent.ID)
 	case api.AgentActionEnv:

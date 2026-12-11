@@ -5,6 +5,7 @@ Copyright 2026 The Scion Authors.
 package commands
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -63,16 +64,19 @@ var substrateServeCmd = &cobra.Command{
 	Long: `substrate-serve runs sciontool as PID 1 inside a Substrate actor. It
 listens on the port the inbound router targets by default (:80) and serves:
 
-  GET  /scion/v1/healthz    liveness + bootstrap state ("awaiting-bootstrap"
-                            or "running"); no auth
-  POST /scion/v1/bootstrap  one-shot per-agent config (env, files, start
-                            command); runs the existing "sciontool init"
-                            path in-process once accepted
-  POST /scion/v1/exec       authenticated exec, used for message delivery
-                            and other broker-side operations
-  GET  /scion/v1/logs       authenticated bounded tail of /home/scion/agent.log
-  GET  /scion/v1/pty        authenticated WebSocket PTY attach to the
-                            "scion" tmux session
+  GET  /scion/v1/healthz           liveness + bootstrap state ("awaiting-bootstrap"
+                                   or "running"); no auth
+  POST /scion/v1/bootstrap         per-agent config (env, files, start command);
+                                   runs the existing "sciontool init" path
+                                   in-process once accepted
+  POST /scion/v1/prepare-snapshot  authenticated workload quiesce + state scrub,
+                                   returning to "awaiting-bootstrap" before
+                                   suspending and tagging the actor
+  POST /scion/v1/exec              authenticated exec, used for message delivery
+                                   and other broker-side operations
+  GET  /scion/v1/logs              authenticated bounded tail of /home/scion/agent.log
+  GET  /scion/v1/pty               authenticated WebSocket PTY attach to the
+                                   "scion" tmux session
 
 /rehydrate and /tunnel/open are not currently supported.
 
@@ -610,7 +614,9 @@ func resolveSubstrateBootstrapVerifier(opts substrateBootstrapAuthOptions, geten
 
 func substrateServeBootstrapInitRunner(runInit func(argv []string, opts InitRunOptions) int, controlPort int) substrate.BootstrapInitRunner {
 	return func(argv []string, opts substrate.BootstrapInitOptions) int {
-		return runInit(argv, substrateServeInitOptionsForBootstrap(opts, controlPort))
+		initOpts := substrateServeInitOptionsForBootstrap(opts, controlPort)
+		initOpts.ShutdownCtx = opts.ShutdownCtx
+		return runInit(argv, initOpts)
 	}
 }
 
@@ -634,6 +640,7 @@ func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) in
 		substrate.WithPrivilegeDropChecker(substrateServePrivilegeDropChecker),
 		substrate.WithRootfsFixup(substrateServeRootfsFixup),
 		substrate.WithBootstrapInitRunner(substrateServeBootstrapInitRunner(runInit, defaultSubstrateServePort)),
+		substrate.WithQuiesceFunc(substrate.DefaultQuiesceWorkload),
 	}
 	serverOpts = append(serverOpts, opts...)
 	return substrate.NewServer(serverOpts...)

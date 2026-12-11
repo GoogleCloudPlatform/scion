@@ -1522,3 +1522,106 @@ every runtime — not a substrate-specific mechanism:
   so a resume/re-bootstrap over a persisted `$HOME` cannot turn it into a
   root write against workload-controlled content the way it still could for
   a project/hub hook.
+
+## 12. Snapshot tags (`source_tag`), prepare-snapshot, and `RevertActor`
+
+Issue #7085 wires Agent Substrate's durable snapshot tagging (`CreateTag`,
+`Actor.source_tag`) and in-place checkpoint rollback (`RevertActor`) into
+`SubstrateRuntime`, the Runtime Broker, the Hub (gated behind
+`hub.substrate_snapshots`), `hubclient`, and `scion create`/`scion start
+--source-tag`.
+
+### 12.1 Clean memory-snapshot tagging (`POST /scion/v1/prepare-snapshot`)
+
+Because Scion's `ActorTemplate` uses `SNAPSHOT_FIDELITY_MEMORY`, tagging a
+live running actor without quiescing would freeze the source actor's live
+tmux session, `control_token`, PID 1 environment/secrets, and `~/.scion`
+credentials into the tag and hand them to every forked actor.
+
+When `SubstrateRuntime.CreateTag` is called:
+
+1. If the actor is suspended and not already recorded as prepared for
+   snapshotting, the runtime resumes it so the control server is reachable.
+2. When `GET /scion/v1/healthz` reports `running` or `init-failed`, the
+   runtime sends `POST /scion/v1/prepare-snapshot` authenticated with the
+   actor's `control_token`.
+3. Inside `sciontool substrate-serve`, `prepare-snapshot` cancels both the
+   active `RunInit` context (skipping Hub `"stopping"`/`"stopped"` status
+   reports, local crash status writes, and session-end hooks, and synchronously
+   stopping the credential-state writer goroutine before `RunInit` returns) and
+   any in-flight `/scion/v1/exec` handlers, waits for both to drain, quiesces
+   tmux plus every live non-zombie process running under the `scion` UID via
+   `/proc` (`SIGTERM` -> `SIGKILL` + `procreap.ReapUnmanagedZombies()`, failing
+   closed if any process survives or `/proc/<pid>/status` cannot be read),
+   resets PID 1 in-memory state (`hub.ResetTokenStore()`, `log.Reset()`, and
+   verbatim restoration of the full pre-bootstrap `os.Environ()` snapshot so
+   dynamically set variables such as refreshed `GITHUB_TOKEN` are also
+   cleared), removes tracked bootstrap files,
+   `/run/sciontool/{auth,credential-state.json}`, `/run/scion/{mem,git-ssh}`,
+   enforced hooks, private root tmp, per-actor `$HOME`/`.scion` state
+   (including `~/prompt.md`, `~/.scion/harness/`, `~/.scion/hooks/`,
+   `~/.local/share/keyrings/`, `~/.config/gcloud/`, `~/.config/gh/hosts.yml`,
+   runtime-written per-harness credential and MCP config files, env-overridden
+   harness/keyring/gcloud/ADC targets, analytics outboxes,
+   `.scion/trajectory-shipper/`, and `.scion/services/`), and `/tmp`
+   credential caches & runtime marker files via fd-anchored `O_NOFOLLOW`
+   helpers while preserving `/workspace` and
+   warm caches (e.g., `~/.cache`), clears the `control_token`, and transitions
+   `/healthz` back to `awaiting-bootstrap`.
+4. `SubstrateRuntime` synchronously suspends the actor
+   (`DURABILITY_MODE_SYNCHRONOUS`), records it as prepared, and calls
+   `CreateTag` with `TAG_SCOPE_ATESPACE` (or `TAG_SCOPE_PUBLISHED` when
+   `published: true`, which requires `hub.config.update` from a human principal
+   on the Hub) and polls until
+   `durable_snapshot.state == SNAPSHOT_STORAGE_STATE_COMPLETED`.
+
+Older agent images whose `sciontool substrate-serve` does not implement
+`/scion/v1/prepare-snapshot` answer `404`; `CreateTag` surfaces a clear
+upgrade-image error instead of silently tagging an unscrubbed running actor.
+
+### 12.2 Forking from `source_tag` and template security invariants
+
+`source_tag` is configured with precedence: CLI `--source-tag` /
+`StartOptions.SourceTag` > agent/template `config.substrate.source_tag` >
+profile `substrate_source_tag` > runtime `runtimes.<name>.substrate.source_tag`.
+Values are either `<tag>` (resolved in the project's atespace) or
+`<atespace>/<tag>` (cross-atespace, requiring `TAG_SCOPE_PUBLISHED`).
+
+Before calling `CreateActor` with `source_tag` (and before delivering any
+bootstrap secrets), `SubstrateRuntime` calls `GetTag`, verifies the tag is
+not deleting, has `SNAPSHOT_STORAGE_STATE_COMPLETED`, and is
+`TAG_SCOPE_PUBLISHED` when cross-atespace, resolves the tag's
+`actor_template_uid` in the tag's atespace, and verifies that the
+`ActorTemplate` strictly matches Scion's security invariants:
+
+- single container with exact digest-pinned image match against `cfg.Image`
+- exact command `["/usr/local/bin/sciontool", "substrate-serve"]` and empty args
+- container `env` matches only the expected trust-bundle CA variables (empty
+  when `egress_trust_bundle` is unset) with no duplicate keys
+- container `volume_mounts` match only the expected workspace and optional
+  read-only trust-bundle mount with no duplicate mount names
+- container `resources` and `security_context` (including capability drops/adds)
+  match the expected Scion template build
+- `wakeup_probe`, `worker_selector`, and `snapshot_config` (`storage_location`
+  and `preferred_fidelity`) match `r.cfg`
+- volumes contain only `workspace` (`DurableDir`) and, when configured,
+  `system-info` with the exact `egress_trust_bundle`, rejecting duplicate volume
+  names and unexpected proto3 union siblings
+
+When the forked actor reaches `RUNNING`, `SubstrateRuntime` probes `/healthz`
+and fails fast (deleting the actor) if the tag woke in any state other than
+`awaiting-bootstrap`. On clean bootstrap, `sciontool init` preserves the
+already-populated `/workspace` without re-cloning, and root-eligible
+pre-start hooks continue to execute with hardened `HOME=/root` and `cwd=/`
+(see `pkg/sciontool/hooks/lifecycle_enforced_unix.go`), while the harness
+provisioner runs dropped as the workload user.
+
+### 12.3 In-place rollback (`RevertActor`)
+
+`SubstrateRuntime.Revert` calls Substrate's `RevertActor` RPC (preserving
+the actor UID and atespace), polls `ACTOR_STATE_REVERTING` until
+`ACTOR_STATE_SUSPENDED`, drops pooled router tunnels, and leaves the actor
+record in place. A subsequent `Run(Resume: true)` wakes the reverted actor
+and either re-bootstraps with a fresh `control_token` (when reverting to a
+prepared tag checkpoint) or rotates credentials in place (when reverting to
+a running suspend checkpoint).

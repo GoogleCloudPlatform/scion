@@ -63,6 +63,16 @@ type AgentService interface {
 	// Suspend pauses a running agent, preserving state for later resume.
 	Suspend(ctx context.Context, agentID string) (*LifecycleResponse, error)
 
+	// SnapshotTag prepares, suspends, and tags an agent's Substrate snapshot.
+	SnapshotTag(ctx context.Context, agentID string, req *SnapshotTagRequest) (*SnapshotTagResponse, error)
+
+	// Revert rolls an agent back in place to its last durable Substrate snapshot.
+	Revert(ctx context.Context, agentID string) (*RevertAgentResponse, error)
+
+	// RevertWithOptions rolls an agent back in place to its last durable
+	// Substrate snapshot with optional request options (such as Force).
+	RevertWithOptions(ctx context.Context, agentID string, req *RevertAgentRequest) (*RevertAgentResponse, error)
+
 	// Restart restarts an agent.
 	Restart(ctx context.Context, agentID string) (*LifecycleResponse, error)
 
@@ -687,6 +697,67 @@ func (s *agentService) Stop(ctx context.Context, agentID string) (*LifecycleResp
 // Suspend pauses a running agent, preserving state for later resume.
 func (s *agentService) Suspend(ctx context.Context, agentID string) (*LifecycleResponse, error) {
 	return s.lifecycle(ctx, agentID, "suspend")
+}
+
+// SnapshotTagRequest is the request body for AgentService.SnapshotTag.
+type SnapshotTagRequest struct {
+	Name      string `json:"name"`
+	Published bool   `json:"published,omitempty"`
+	Force     bool   `json:"force,omitempty"`
+}
+
+// SnapshotTagInfo describes a created Substrate snapshot Tag.
+type SnapshotTagInfo struct {
+	Atespace  string `json:"atespace"`
+	Name      string `json:"name"`
+	Published bool   `json:"published"`
+	Template  string `json:"template,omitempty"`
+	State     string `json:"state,omitempty"`
+}
+
+// SnapshotTagResponse is the response from AgentService.SnapshotTag.
+type SnapshotTagResponse struct {
+	Agent *Agent           `json:"agent"`
+	Tag   *SnapshotTagInfo `json:"tag"`
+}
+
+// RevertAgentRequest is the optional request body for AgentService.RevertWithOptions.
+type RevertAgentRequest struct {
+	Force bool `json:"force,omitempty"`
+}
+
+// RevertAgentResponse is the response from AgentService.Revert and RevertWithOptions.
+type RevertAgentResponse struct {
+	Agent    *Agent `json:"agent"`
+	Reverted bool   `json:"reverted"`
+}
+
+// SnapshotTag prepares, suspends, and tags an agent's Substrate snapshot.
+func (s *agentService) SnapshotTag(ctx context.Context, agentID string, req *SnapshotTagRequest) (*SnapshotTagResponse, error) {
+	resp, err := s.c.post(ctx, s.agentPath(agentID)+"/"+api.AgentActionSnapshotTag, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[SnapshotTagResponse](resp)
+}
+
+// Revert rolls an agent back in place to its last durable Substrate snapshot.
+func (s *agentService) Revert(ctx context.Context, agentID string) (*RevertAgentResponse, error) {
+	return s.RevertWithOptions(ctx, agentID, nil)
+}
+
+// RevertWithOptions rolls an agent back in place to its last durable Substrate
+// snapshot with optional request fields (such as Force).
+func (s *agentService) RevertWithOptions(ctx context.Context, agentID string, req *RevertAgentRequest) (*RevertAgentResponse, error) {
+	var body any
+	if req != nil {
+		body = req
+	}
+	resp, err := s.c.post(ctx, s.agentPath(agentID)+"/"+api.AgentActionRevert, body, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[RevertAgentResponse](resp)
 }
 
 // Restart restarts an agent.

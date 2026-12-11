@@ -234,6 +234,17 @@
           }
         }
       }
+    },
+    "substrate": {
+      "type": "object",
+      "description": "Substrate-specific configuration.",
+      "properties": {
+        "source_tag": {
+          "type": "string",
+          "description": "Substrate Tag reference (\"<tag>\" in the project's atespace or \"<atespace>/<tag>\" for a published cross-atespace tag) to fork fresh actors from instead of booting from the blank ActorTemplate golden snapshot. Ignored on non-Substrate runtimes and on resume."
+        }
+      },
+      "additionalProperties": false
     }
   },
   "$defs": {

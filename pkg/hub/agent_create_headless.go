@@ -784,6 +784,26 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	}
 	stampAgentPersistence(agent, persistence, persistenceSource)
 
+	// Substrate source_tag (GoogleCloudPlatform/scion#7085): enforce
+	// hub.substrate_snapshots and syntax validation on headless/scheduled
+	// dispatch as well as HTTP create.
+	headlessSourceTag := ""
+	if jc := s.templateJobConfig(ctx, tmpl); jc != nil && jc.Substrate != nil && jc.Substrate.SourceTag != "" {
+		headlessSourceTag = jc.Substrate.SourceTag
+	}
+	if agent.AppliedConfig != nil && agent.AppliedConfig.InlineConfig != nil &&
+		agent.AppliedConfig.InlineConfig.Substrate != nil && agent.AppliedConfig.InlineConfig.Substrate.SourceTag != "" {
+		headlessSourceTag = agent.AppliedConfig.InlineConfig.Substrate.SourceTag
+	}
+	if headlessSourceTag != "" {
+		if !s.experimentEnabled(experiments.SubstrateSnapshots) {
+			return nil, fmt.Errorf("substrate source_tag is not enabled on this Hub (experiment %s is off)", experiments.SubstrateSnapshots)
+		}
+		if err := api.ValidateSubstrateTagRef(headlessSourceTag); err != nil {
+			return nil, fmt.Errorf("invalid config.substrate.source_tag: %w", err)
+		}
+	}
+
 	var saOrigin store.SAAssignmentOrigin
 	if s.willBeShellAgent(agent, project) {
 		// Execution containers (shell harness) never inherit project default

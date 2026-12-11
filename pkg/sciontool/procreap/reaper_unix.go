@@ -7,11 +7,15 @@ Copyright 2025 The Scion Authors.
 package procreap
 
 import (
-	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
+
+var startReaperOnce sync.Once
 
 // StartReaper starts a goroutine that reaps zombie child processes which are
 // not currently owned by an in-flight exec.Cmd, and logs them.
@@ -28,15 +32,30 @@ import (
 // from exec.Cmd.Wait. Filtering to only the zombie PIDs that no exec.Cmd
 // currently claims (see managedPIDs) avoids that race while still
 // fulfilling PID 1's reaping duty for everything else.
+//
+// StartReaper is idempotent: repeated calls (for example across in-process
+// re-bootstraps inside substrate-serve) do not launch duplicate SIGCHLD
+// reaper goroutines.
 func StartReaper() {
-	go func() {
-		sigs := make(chan os.Signal, 1)
-		signal.Notify(sigs, syscall.SIGCHLD)
+	startReaperOnce.Do(func() {
+		go func() {
+			sigs := make(chan os.Signal, 1)
+			signal.Notify(sigs, syscall.SIGCHLD)
 
-		for range sigs {
-			reapUnmanagedZombies()
-		}
-	}()
+			for range sigs {
+				reapUnmanagedZombies()
+			}
+		}()
+	})
+}
+
+// ReapUnmanagedZombies synchronously performs one non-blocking pass reaping
+// zombie children that are not owned by an in-flight procreap-managed
+// exec.Cmd. Callers that need to reap terminated workload descendants without
+// racing managed exec.Cmd.Wait calls should call this instead of bare
+// wait4(-1, ...).
+func ReapUnmanagedZombies() {
+	reapUnmanagedZombies()
 }
 
 // reapUnmanagedZombies reaps every current zombie child except those

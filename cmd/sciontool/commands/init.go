@@ -214,6 +214,13 @@ type InitRunOptions struct {
 	// for why substrate needs all four fields above and how it resolves
 	// this one (also .design/kubernetes/substrate-runtime.md §§1, 5.6-5.7, 8).
 	ResolveWorkingDir func() (string, error)
+
+	// ShutdownCtx, when non-nil, lets an embedded caller (substrate-serve's
+	// POST /scion/v1/prepare-snapshot) cancel a running RunInit cleanly so
+	// the actor can be quiesced and snapshotted without reporting a "stopped"
+	// phase overwrite to the Hub. A nil ShutdownCtx preserves RunInit's
+	// existing behaviour unchanged.
+	ShutdownCtx context.Context
 }
 
 // forwardsTermSignal reports whether RunInit should install its own
@@ -1409,8 +1416,11 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// starts, so doctor never reads a state left by an earlier run as
 	// this one's. Only published when init runs as root.
 	credStateCtx, credStateCancel := context.WithCancel(context.Background())
-	defer credStateCancel()
-	hub.PublishCredentialState(credStateCtx, hubClient)
+	_, stopCredState := hub.PublishCredentialStateWithStop(credStateCtx, hubClient)
+	defer func() {
+		credStateCancel()
+		stopCredState()
+	}()
 
 	if metadataServer != nil {
 		// Remove pre-existing gcloud configuration state so that gcloud
@@ -1475,14 +1485,24 @@ func RunInit(args []string, opts InitRunOptions) int {
 	config.WorkloadIsolation = shellIsolation
 	sup := supervisor.New(config)
 
-	// Create a cancellable context for graceful shutdown
-	ctx, cancel := context.WithCancel(context.Background())
+	// Create a cancellable context for graceful shutdown. When ShutdownCtx is
+	// supplied by an embedded caller (e.g. substrate-serve's prepare-snapshot),
+	// cancelling it drives a clean supervisor teardown without reporting a
+	// final "stopped" status to the Hub.
+	parentCtx := context.Background()
+	if opts.ShutdownCtx != nil {
+		parentCtx = opts.ShutdownCtx
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	// Set up signal handling with pre-stop hook for graceful shutdown.
 	// requestedShutdown tracks whether the process received an intentional
 	// SIGTERM/SIGINT so classifyExit can distinguish a clean stop from a crash.
 	var requestedShutdown atomic.Bool
+	isShutdownRequested := func() bool {
+		return requestedShutdown.Load() || (opts.ShutdownCtx != nil && opts.ShutdownCtx.Err() != nil)
+	}
 	if opts.forwardsTermSignal() {
 		sigHandler := supervisor.NewSignalHandler(sup, cancel).
 			WithPreStopHook(func() error {
@@ -1578,6 +1598,16 @@ func RunInit(args []string, opts InitRunOptions) int {
 	if beforeSupervisorRunForTest != nil {
 		beforeSupervisorRunForTest(config)
 	}
+	if opts.ShutdownCtx != nil && opts.ShutdownCtx.Err() != nil {
+		log.Info("Init shutdown requested before harness launch; exiting cleanly")
+		if svcManager != nil {
+			svcShutdownCtx, svcShutdownCancel := context.WithTimeout(context.Background(), gracePeriod)
+			_ = runServicesShutdown(svcShutdownCtx, svcManager)
+			svcShutdownCancel()
+		}
+		stagedTokenCleanExit = true
+		return 0
+	}
 	go func() {
 		code, err := sup.Run(ctx, supChildArgs)
 		exitChan <- struct {
@@ -1603,6 +1633,15 @@ func RunInit(args []string, opts InitRunOptions) int {
 	select {
 	case result := <-exitChan:
 		observeChildStartupPath(true)
+		if opts.ShutdownCtx != nil && opts.ShutdownCtx.Err() != nil {
+			if svcManager != nil {
+				svcShutdownCtx, svcShutdownCancel := context.WithTimeout(context.Background(), gracePeriod)
+				_ = runServicesShutdown(svcShutdownCtx, svcManager)
+				svcShutdownCancel()
+			}
+			stagedTokenCleanExit = true
+			return 0
+		}
 		// Child exited immediately - likely a startup error
 		if result.err != nil {
 			log.Error("Child exited immediately with error: %v (uid=%d, gid=%d)", result.err, os.Geteuid(), os.Getegid())
@@ -1616,7 +1655,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 		// wrapper as the harness never starting.
 		harnessCode := readHarnessExitCode()
 		if outcome, crashed := classifyImmediateExit(result.code, harnessCode,
-			childRecordsHarnessExitCode(childArgs, os.Getenv), readHarnessTail(), requestedShutdown.Load()); crashed {
+			childRecordsHarnessExitCode(childArgs, os.Getenv), readHarnessTail(), isShutdownRequested()); crashed {
 			log.Error("Harness exited immediately: %s", outcome.message)
 			reportInitFailureWithExitCode(agentHome, errors.New(outcome.message), &outcome.exitCode)
 			return outcome.exitCode
@@ -2144,15 +2183,16 @@ waitLoop:
 		log.Info("Recovered harness exit code %d from %s", *harnessCode, harnessExitCodePath)
 	}
 
-	outcome := classifyExit(result.code, result.err, harnessCode, limitsExceeded, requestedShutdown.Load(), readHarnessTail())
+	outcome := classifyExit(result.code, result.err, harnessCode, limitsExceeded, isShutdownRequested(), readHarnessTail())
 	finalCode := outcome.exitCode
+	snapshotQuiesce := opts.ShutdownCtx != nil && opts.ShutdownCtx.Err() != nil
 	// Clean for the staged token file also requires that the child exited 0
-	// or that a stop was requested (RunInit then exits 0, see initExitCode):
-	// when the harness exit-code file says 0 but the child exits non-zero,
-	// the container exits non-zero and is restarted with the same payload,
-	// so the file is kept.
-	stagedTokenCleanExit = finalCode == 0 && !outcome.isCrash && !outcome.limitsExceeded && result.err == nil &&
-		(result.code == 0 || outcome.signaled)
+	// or that a stop/snapshot-quiesce was requested (RunInit then exits 0,
+	// see initExitCode): when the harness exit-code file says 0 but the child
+	// exits non-zero, the container exits non-zero and is restarted with the
+	// same payload, so the file is kept.
+	stagedTokenCleanExit = snapshotQuiesce || (finalCode == 0 && !outcome.isCrash && !outcome.limitsExceeded && result.err == nil &&
+		(result.code == 0 || outcome.signaled))
 	limitsExceeded = outcome.limitsExceeded
 
 	// Report a session whose session-end hook has not run (the agent is
@@ -2169,7 +2209,9 @@ waitLoop:
 	// runs ahead of the stopping and final status reports.
 	stopHeldReportSender()
 	runFlushSQLiteUsageBeforeBackstop(telemetryPipeline)
-	runReportOpenSessionAtShutdown(agentHome, outcome, hub.NewClient)
+	if !snapshotQuiesce {
+		runReportOpenSessionAtShutdown(agentHome, outcome, hub.NewClient)
+	}
 
 	// Run the bounded Final=true trajectory flush after the supervised wait
 	// loop and open-session report (before stopping/final status reports) so
@@ -2192,8 +2234,12 @@ waitLoop:
 		}
 	}
 
-	// Report shutting down to Hub if in hosted mode
-	runReportStoppingToHub()
+	// Report shutting down to Hub if in hosted mode, unless this exit is a
+	// snapshot-preparation quiesce driven by ShutdownCtx (where the Hub/broker
+	// owns the transition to suspended).
+	if !snapshotQuiesce {
+		runReportStoppingToHub()
+	}
 
 	// Stop metadata server
 	if metadataServer != nil {
@@ -2211,34 +2257,53 @@ waitLoop:
 		svcShutdownCancel()
 	}
 
-	// Run session-end hooks (graceful shutdown)
-	log.Info("Running session-end hooks...")
-	if err := lifecycleManager.RunSessionEnd(); err != nil {
-		log.Error("Session-end hooks failed: %v", err)
+	// Run session-end hooks (graceful shutdown), skipped during
+	// snapshot-preparation quiesce so workload hooks cannot mutate state or
+	// spawn detached processes immediately before scrubbing.
+	if !snapshotQuiesce {
+		log.Info("Running session-end hooks...")
+		if err := lifecycleManager.RunSessionEnd(); err != nil {
+			log.Error("Session-end hooks failed: %v", err)
+		}
 	}
 
 	// Update local agent-info.json BEFORE the Hub report so the broker
 	// heartbeat can relay crash/limits state even if the Hub call is slow
-	// or fails entirely.
-	if outcome.isCrash {
-		// HYBRID mapping: an unexpected non-zero exit becomes PhaseError with
-		// the activity cleared (crash detail lives in the message + exitCode).
-		// `crashed` activity is only valid on PhaseStopped per state validation.
-		_ = statusHandler.UpdatePhaseAndMessage(state.PhaseError, "", outcome.message)
-	} else if limitsExceeded {
-		_ = statusHandler.UpdatePhaseAndMessage(state.PhaseStopped, state.ActivityLimitsExceeded, "limits exceeded")
+	// or fails entirely. Skipped during snapshot-preparation quiesce so a
+	// quiesce-killed harness exit code is never recorded as a crash.
+	if !snapshotQuiesce {
+		if outcome.isCrash {
+			// HYBRID mapping: an unexpected non-zero exit becomes PhaseError with
+			// the activity cleared (crash detail lives in the message + exitCode).
+			// `crashed` activity is only valid on PhaseStopped per state validation.
+			_ = statusHandler.UpdatePhaseAndMessage(state.PhaseError, "", outcome.message)
+		} else if limitsExceeded {
+			_ = statusHandler.UpdatePhaseAndMessage(state.PhaseStopped, state.ActivityLimitsExceeded, "limits exceeded")
+		}
 	}
 
 	// Report final status to Hub, distinguishing clean stop from crash.
-	if hubClient := hub.NewClient(); hubClient != nil && hubClient.IsConfigured() {
-		hubCtx, hubCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		hubErr := hubClient.UpdateStatus(hubCtx, finalStatusUpdate(outcome))
-		if hubErr != nil {
-			log.Error("Failed to report final status to Hub: %v", hubErr)
-		} else {
-			log.Info("Reported final status to Hub (exitCode=%d, crash=%v)", finalCode, outcome.isCrash)
+	// Skip during snapshot-preparation quiesce so we do not race with the
+	// Hub/broker transitioning the agent to suspended.
+	if !snapshotQuiesce {
+		if hubClient := hub.NewClient(); hubClient != nil && hubClient.IsConfigured() {
+			hubCtx, hubCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			hubErr := hubClient.UpdateStatus(hubCtx, finalStatusUpdate(outcome))
+			if hubErr != nil {
+				log.Error("Failed to report final status to Hub: %v", hubErr)
+			} else {
+				log.Info("Reported final status to Hub (exitCode=%d, crash=%v)", finalCode, outcome.isCrash)
+			}
+			hubCancel()
 		}
-		hubCancel()
+	}
+
+	// Intentional snapshot-preparation quiesce always exits cleanly (code 0)
+	// even if terminating tmux caused the harness to write a non-zero exit
+	// code before ShutdownCtx unwound RunInit.
+	if snapshotQuiesce {
+		log.Info("Snapshot-preparation quiesce complete")
+		return 0
 	}
 
 	if limitsExceeded {

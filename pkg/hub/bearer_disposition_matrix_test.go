@@ -677,6 +677,22 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.suspend_screen experiment is off, as in this fixture, so the admitting token gets 404 before authz; the dedicated test enables the experiment and drives RBAC on GET",
 		Pin:    "TestSuspendScreen_ManualSuspendAndRBACAndLook",
 	},
+	{OperationID: "agent.lifecycle.control", Method: "POST", Pattern: "/api/v1/agents/{id}/snapshot-tag"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.substrate_snapshots experiment is off, as in this fixture, so the admitting token gets 404 after authz; the dedicated test enables hub.substrate_snapshots and drives POST with session, member, agent, non-member, and scoped UATs",
+		Pin:    "TestSubstrateSnapshots_AuthzAndExperimentGate",
+	},
+	{OperationID: "agent.lifecycle.control", Method: "POST", Pattern: "/api/v1/agents/{id}/revert"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.substrate_snapshots experiment is off, as in this fixture, so the admitting token gets 404 after authz; the dedicated test enables hub.substrate_snapshots and drives POST with session, member, agent, non-member, and scoped UATs",
+		Pin:    "TestSubstrateSnapshots_AuthzAndExperimentGate",
+	},
+	{OperationID: "agent.lifecycle.control", Method: "POST", Pattern: "/api/v1/projects/{projectId}/agents/{id}/snapshot-tag"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.substrate_snapshots experiment is off, as in this fixture, so the admitting token gets 404 after authz; the dedicated test enables hub.substrate_snapshots and drives POST with session, member, agent, non-member, and scoped UATs",
+		Pin:    "TestSubstrateSnapshots_AuthzAndExperimentGate",
+	},
+	{OperationID: "agent.lifecycle.control", Method: "POST", Pattern: "/api/v1/projects/{projectId}/agents/{id}/revert"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.substrate_snapshots experiment is off, as in this fixture, so the admitting token gets 404 after authz; the dedicated test enables hub.substrate_snapshots and drives POST with session, member, agent, non-member, and scoped UATs",
+		Pin:    "TestSubstrateSnapshots_AuthzAndExperimentGate",
+	},
 	// Global catalog and project-scope branches whose refusal the generic
 	// probes cannot observe. Each is pinned by a test that drives real
 	// tokens through the branch.
