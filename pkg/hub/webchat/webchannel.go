@@ -148,7 +148,9 @@ func (b *webChannelBus) Publish(ctx context.Context, topic string, msg *messages
 
 	// Reply affinity — only record "web" affinity when the message is explicitly tagged
 	// for the web channel (not during untagged fan-out across all broker spokes).
-	if msg.Channel == "web" {
+	// Only the user's own messages count: an agent's outbound reply says nothing
+	// about where the user last wrote from and must not overwrite e.g. "telegram".
+	if msg.Channel == "web" && strings.HasPrefix(msg.Sender, "user:") {
 		if err := b.store.RecordChannel(ctx, userID, projectID, agentID, "web", time.Now().UTC()); err != nil {
 			b.log.Error("Failed to record conversation context",
 				"user_id", userID, "project_id", projectID, "agent_id", agentID, "error", err)
