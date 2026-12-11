@@ -2001,14 +2001,44 @@ describe('share dialog, manage mode (Manage access, ptone/scion#7107)', () => {
       await settle(el);
       expect($(el, '.revealed-link-input')).toBeNull();
 
-      // Re-reveal and then close dialog: revealed URL must be cleared from memory.
+      // Re-reveal and close programmatically: revealed URL must be cleared immediately
+      // from memory and hidden DOM before reopening.
       ($(el, '.link-reveal-btn') as HTMLElement).click();
       await settle(el);
       expect($(el, '.revealed-link-input')).not.toBeNull();
 
       el.open = false;
       await settle(el);
-      el.open = true;
+      expect($(el, '.revealed-link-input')).toBeNull();
+    });
+
+    it('clears revealed URLs immediately on artifact switch while open and on disconnect', async () => {
+      const retrievable: ShareLink = {
+        ...link('l-switch', 5),
+        retrievable: true,
+        canReveal: true,
+        canExtend: true,
+      };
+      mockServer({ links: [retrievable] });
+      const el = await mount();
+
+      ($(el, '.link-reveal-btn') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.revealed-link-input')).not.toBeNull();
+
+      // Switch artifact while open -> revealed URL is cleared immediately.
+      el.artifact = artifact({ id: '00000000-0000-4000-8000-000000000002' });
+      await settle(el);
+      expect($(el, '.revealed-link-input')).toBeNull();
+
+      // Switch back, reveal again, and disconnect -> revealed URL is cleared immediately.
+      el.artifact = artifact({ id: ID });
+      await settle(el);
+      ($(el, '.link-reveal-btn') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.revealed-link-input')).not.toBeNull();
+
+      el.remove();
       await settle(el);
       expect($(el, '.revealed-link-input')).toBeNull();
     });

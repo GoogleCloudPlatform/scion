@@ -243,6 +243,8 @@ export class ScionArtifactShareDialog extends LitElement {
    * answers after the dialog closed or reopened is never shown.
    */
   private createGen = 0;
+  /** Bumped whenever revealed share-link URLs are forgotten so stale in-flight reveals are discarded. */
+  private revealGen = 0;
   /** Bumped whenever the review-request offer is cleared or replaced. */
   private reviewOfferGen = 0;
 
@@ -470,11 +472,19 @@ export class ScionArtifactShareDialog extends LitElement {
     super.disconnectedCallback();
     if (this.searchTimer) clearTimeout(this.searchTimer);
     this.forgetCreated();
+    this.forgetRevealed();
     this.forgetReviewOffer();
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
-    if (!this.reviewOffer || changed.has('open')) return;
+    if (changed.has('open')) return;
+    if (changed.has('artifact')) {
+      const prev = changed.get('artifact') as Artifact | null | undefined;
+      if (prev?.id !== this.artifact?.id) {
+        this.forgetRevealed();
+      }
+    }
+    if (!this.reviewOffer) return;
     if (changed.has('canRequestReview') && !this.canRequestReview) {
       this.forgetReviewOffer();
     } else if (changed.has('artifact')) {
@@ -496,9 +506,10 @@ export class ScionArtifactShareDialog extends LitElement {
       if (!needsAccessData(this.states)) return;
       void this.load();
     } else {
-      // A created link is shown once: forget it as soon as the dialog
-      // closes, so it stays neither in memory nor in the hidden dialog.
+      // A created or revealed link stays neither in memory nor in the hidden
+      // dialog once it closes.
       this.forgetCreated();
+      this.forgetRevealed();
       this.forgetReviewOffer();
     }
   }
@@ -546,6 +557,7 @@ export class ScionArtifactShareDialog extends LitElement {
   }
 
   private forgetRevealed(): void {
+    this.revealGen++;
     this.revealedUrls = new Map();
     this.revealingId = '';
     this.copiedLinkId = '';
@@ -721,15 +733,16 @@ export class ScionArtifactShareDialog extends LitElement {
     }
     this.revealingId = link.id;
     this.error = null;
+    const gen = this.revealGen;
     try {
       const resp = await revealLink(a.id, link.id);
-      if (!this.open || this.artifact?.id !== a.id) return;
+      if (gen !== this.revealGen || !this.open || this.artifact?.id !== a.id) return;
       const url = createdLinkUrl(resp, window.location.origin);
       this.revealedUrls = new Map(this.revealedUrls).set(link.id, url);
     } catch (err) {
-      this.fail(err, 'Could not reveal the link');
+      if (gen === this.revealGen) this.fail(err, 'Could not reveal the link');
     } finally {
-      this.revealingId = '';
+      if (gen === this.revealGen) this.revealingId = '';
     }
   }
 
@@ -738,9 +751,10 @@ export class ScionArtifactShareDialog extends LitElement {
     if (!a || this.revealingId) return;
     this.revealingId = link.id;
     this.error = null;
+    const gen = this.revealGen;
     try {
       const resp = await revealLink(a.id, link.id);
-      if (!this.open || this.artifact?.id !== a.id) return;
+      if (gen !== this.revealGen || !this.open || this.artifact?.id !== a.id) return;
       const url = createdLinkUrl(resp, window.location.origin);
       if (await copyToClipboard(url)) {
         this.copiedLinkId = link.id;
@@ -749,9 +763,9 @@ export class ScionArtifactShareDialog extends LitElement {
         this.error = 'Could not copy. Select the link and copy it yourself.';
       }
     } catch (err) {
-      this.fail(err, 'Could not copy the link');
+      if (gen === this.revealGen) this.fail(err, 'Could not copy the link');
     } finally {
-      this.revealingId = '';
+      if (gen === this.revealGen) this.revealingId = '';
     }
   }
 
