@@ -128,7 +128,13 @@ runtimes:
       #       - header: Authorization
       #         prefix: "Bearer "
       #         credential_uri: ate-secret://k8s.io/default/scion-creds/github/token
-      #         placeholder_env: GITHUB_TOKEN
+      #         # Caveat: do NOT set placeholder_env: GITHUB_TOKEN when Scion's
+      #         # GitHub App token refresh is active, or when agents perform
+      #         # git HTTPS operations against github.com via sciontool
+      #         # credential-helper (which uses HTTP Basic auth on github.com,
+      #         # not Bearer auth on api.github.com). Use a dedicated API var
+      #         # or omit placeholder_env for REST-only tools.
+      #         placeholder_env: GITHUB_API_TOKEN
       # Enable outbound WebSocket egress for actors (Conduit agent sessions,
       # port forwarding, and auto-expose). Requires Agent Substrate v1.1.0-rc.2+
       # (WebSocket over HTTP/1.1 in atenet-egress); leave false (default) on

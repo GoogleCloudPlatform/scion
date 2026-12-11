@@ -15,11 +15,15 @@
 package runtime
 
 import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -279,4 +283,174 @@ func TestBuildBootstrapEnvForSubstrate_PlaceholderEnvSuppressesRawSecrets(t *tes
 	if !sawAnthropic || !sawGitHub {
 		t.Errorf("substrateSecretCandidates missing raw secrets: anthropic=%v github=%v", sawAnthropic, sawGitHub)
 	}
+}
+
+func TestBuildBootstrapFilesForSubstrate_ScrubsStagedHarnessSecretFiles(t *testing.T) {
+	const rawAnthropic = "sk-ant-raw-secret-staged-on-disk-9911"
+	const otherSecret = "other-secret-must-stay-intact-4422"
+
+	homeDir := t.TempDir()
+	secretsDir := filepath.Join(homeDir, ".scion", "harness", "secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatalf("mkdir secrets dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(secretsDir, "ANTHROPIC_API_KEY"), []byte(rawAnthropic), 0o600); err != nil {
+		t.Fatalf("write ANTHROPIC_API_KEY: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(secretsDir, "OTHER_SECRET"), []byte(otherSecret), 0o600); err != nil {
+		t.Fatalf("write OTHER_SECRET: %v", err)
+	}
+
+	sc := config.V1SubstrateConfig{
+		EgressTrustBundles: []string{substrate.EgressMITMTrustBundle, substrate.SystemRootsTrustBundle},
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"api.anthropic.com"},
+				Protocol:  substrate.EgressProtocolHTTPS,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:         "x-api-key",
+						CredentialURI:  "ate-secret://k8s.io/default/creds/anthropic/api-key",
+						PlaceholderEnv: "ANTHROPIC_API_KEY",
+					},
+				},
+			},
+		},
+	}
+
+	files, err := buildBootstrapFilesForSubstrate(RunConfig{
+		UnixUsername: "scion",
+		HomeDir:      homeDir,
+	}, sc)
+	if err != nil {
+		t.Fatalf("buildBootstrapFilesForSubstrate() error = %v", err)
+	}
+
+	got := make(map[string]string, len(files))
+	for _, f := range files {
+		raw, err := base64.StdEncoding.DecodeString(f.ContentB64)
+		if err != nil {
+			t.Fatalf("decode %s: %v", f.Path, err)
+		}
+		got[filepath.ToSlash(f.Path)] = string(raw)
+		if strings.Contains(string(raw), rawAnthropic) {
+			t.Errorf("raw secret leaked into bootstrap file %s", f.Path)
+		}
+	}
+
+	anthPath := filepath.ToSlash(filepath.Clean(filepath.Join(util.GetHomeDir("scion"), ".scion", "harness", "secrets", "ANTHROPIC_API_KEY")))
+	if got[anthPath] != substrate.DefaultEgressPlaceholderValue {
+		t.Errorf("file %s = %q, want %q", anthPath, got[anthPath], substrate.DefaultEgressPlaceholderValue)
+	}
+	otherPath := filepath.ToSlash(filepath.Clean(filepath.Join(util.GetHomeDir("scion"), ".scion", "harness", "secrets", "OTHER_SECRET")))
+	if got[otherPath] != otherSecret {
+		t.Errorf("file %s = %q, want %q", otherPath, got[otherPath], otherSecret)
+	}
+}
+
+func TestBuildBootstrapEnvForSubstrate_SharedProfileVertexAINotClobbered(t *testing.T) {
+	sc := config.V1SubstrateConfig{
+		EgressTrustBundles:    []string{substrate.EgressMITMTrustBundle, substrate.SystemRootsTrustBundle},
+		EgressDefaultProtocol: substrate.EgressProtocolTLSPassthrough,
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"api.anthropic.com"},
+				Protocol:  substrate.EgressProtocolHTTPS,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:         "x-api-key",
+						CredentialURI:  "ate-secret://k8s.io/default/creds/anthropic/api-key",
+						PlaceholderEnv: "ANTHROPIC_API_KEY",
+					},
+				},
+			},
+			{
+				Hostnames: []string{"api.example.com"},
+				Protocol:  substrate.EgressProtocolHTTPS,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:         "Authorization",
+						Prefix:         "Bearer ",
+						CredentialURI:  "ate-secret://k8s.io/default/creds/example/token",
+						PlaceholderEnv: "CUSTOM_API_TOKEN",
+					},
+				},
+			},
+		},
+	}
+
+	t.Run("auto-detected Claude vertex-ai preserves regional egress host and skips ANTHROPIC_API_KEY placeholder", func(t *testing.T) {
+		cfg := RunConfig{
+			UnixUsername: "scion",
+			Harness:      harness.New("claude"),
+			Env: []string{
+				"GOOGLE_CLOUD_PROJECT=my-gcp-project",
+				"GOOGLE_CLOUD_REGION=us-central1",
+			},
+		}
+		env := buildBootstrapEnvForSubstrate(cfg, sc)
+		if _, exists := env["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want omitted for vertex-ai agent", env["ANTHROPIC_API_KEY"])
+		}
+		if env["CUSTOM_API_TOKEN"] != substrate.DefaultEgressPlaceholderValue {
+			t.Errorf("env[CUSTOM_API_TOKEN] = %q, want non-auth placeholder populated", env["CUSTOM_API_TOKEN"])
+		}
+		hosts, err := substrateEgressHostnames(cfg, env, sc)
+		if err != nil {
+			t.Fatalf("substrateEgressHostnames() error = %v", err)
+		}
+		if !containsHost(hosts, "us-central1-aiplatform.googleapis.com") {
+			t.Errorf("substrateEgressHostnames() = %v, want us-central1-aiplatform.googleapis.com present", hosts)
+		}
+	})
+
+	t.Run("explicit vertex-ai deletes stray raw ANTHROPIC_API_KEY without injecting placeholder", func(t *testing.T) {
+		const rawKey = "sk-ant-stray-raw-secret-7788"
+		cfg := RunConfig{
+			UnixUsername: "scion",
+			Harness:      harness.New("claude"),
+			Env: []string{
+				"SCION_HARNESS_SELECTED_AUTH=vertex-ai",
+				"GOOGLE_CLOUD_PROJECT=my-gcp-project",
+				"GOOGLE_CLOUD_REGION=us-east1",
+				"ANTHROPIC_API_KEY=" + rawKey,
+			},
+		}
+		env := buildBootstrapEnvForSubstrate(cfg, sc)
+		if v, exists := env["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want deleted for explicit vertex-ai", v)
+		}
+		for k, v := range env {
+			if strings.Contains(v, rawKey) {
+				t.Errorf("raw secret leaked into env[%q]", k)
+			}
+		}
+	})
+
+	t.Run("no-auth mode skips harness API key placeholder while keeping non-auth placeholder", func(t *testing.T) {
+		cfg := RunConfig{
+			UnixUsername: "scion",
+			Harness:      harness.New("claude"),
+			NoAuth:       true,
+		}
+		env := buildBootstrapEnvForSubstrate(cfg, sc)
+		if _, exists := env["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want omitted in NoAuth mode", env["ANTHROPIC_API_KEY"])
+		}
+		if env["CUSTOM_API_TOKEN"] != substrate.DefaultEgressPlaceholderValue {
+			t.Errorf("env[CUSTOM_API_TOKEN] = %q, want non-auth placeholder populated", env["CUSTOM_API_TOKEN"])
+		}
+	})
+
+	t.Run("Claude OAuth token skips ANTHROPIC_API_KEY placeholder", func(t *testing.T) {
+		cfg := RunConfig{
+			UnixUsername: "scion",
+			Harness:      harness.New("claude"),
+			Env:          []string{"CLAUDE_CODE_OAUTH_TOKEN=oauth-live-token"},
+		}
+		env := buildBootstrapEnvForSubstrate(cfg, sc)
+		if _, exists := env["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want omitted when CLAUDE_CODE_OAUTH_TOKEN is set", env["ANTHROPIC_API_KEY"])
+		}
+	})
 }

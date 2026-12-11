@@ -204,7 +204,8 @@ private or in-cluster address — DNS rebinding, or a service that does this
 by design.
 
 **An actor's own git-clone remote and telemetry endpoint are added to its
-egress allowlist only when `egress_allow` also covers them.** Both are
+egress allowlist only when `egress_allow` or a port-443 `egress_rules` entry
+also covers them.** Both are
 tenant-controllable (a workload's own `SCION_GIT_CLONE_URL`, or its
 `SCION_OTEL_ENDPOINT`/`OTEL_EXPORTER_OTLP_*` telemetry endpoints), and
 passing the same public-FQDN grammar above is not enough to trust them on
@@ -213,8 +214,8 @@ nip.io/sslip.io that resolves an embedded IP octet on request (the cloud
 metadata address included), is a perfectly well-formed public hostname. An
 operator who wants an actor's real git remote or telemetry collector to
 actually be reachable must list that host — or a wildcard covering it — in
-`egress_allow` themselves; an uncovered host is silently dropped (logged,
-never added) rather than granted by default.
+`egress_allow` or a port-443 `egress_rules` entry themselves; an uncovered host
+is silently dropped (logged, never added) rather than granted by default.
 
 **The hub host added to an actor's egress allowlist comes from broker or
 operator configuration only** — the request-level hub endpoint, the hub
@@ -280,14 +281,21 @@ points `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`,
 `SSL_CERT_DIR=/run/ate`. See `docs/guides/egress-trust-bundle.md` in
 agent-substrate/substrate for the full guide.
 
-To inject API keys or GitHub tokens at `atenet-egress` without placing raw
-secrets inside actor memory or `/scion/v1/bootstrap`, add `egress_rules` with
-`protocol: https` and `replace_headers` referencing `ate-secret://` credential
-provider URIs (or `actor_jwt`). Setting `placeholder_env` (for example
-`ANTHROPIC_API_KEY` or `GITHUB_TOKEN`) suppresses any raw secret for that
-environment variable from bootstrap and injects a non-secret placeholder
-(`scion-egress-injected` by default) so client SDKs still emit the target
-header for `atenet-egress` to replace. See `deploy/substrate/settings.example.yaml`
+To inject API keys or service tokens at `atenet-egress` without placing raw
+secrets inside actor memory, staged harness secret files, or
+`/scion/v1/bootstrap`, add `egress_rules` with `protocol: https` and
+`replace_headers` referencing `ate-secret://` credential provider URIs (or
+`actor_jwt`). Setting `placeholder_env` (for example `ANTHROPIC_API_KEY` or
+`OPENAI_API_KEY`) suppresses any raw secret for that environment variable from
+bootstrap and injects a non-secret placeholder (`scion-egress-injected` by
+default) so client SDKs still emit the target header while zero-secret Hub
+deployments satisfy auth preflight without overriding explicit or auto-detected
+non-API-key auth modes (such as `vertex-ai` or `oauth-token`). Avoid setting
+`placeholder_env: GITHUB_TOKEN` when Scion's GitHub App token refresh flow is
+enabled (it conflicts with installation token refresh) or when agents need
+`git` HTTPS operations against `github.com` via `sciontool credential-helper`
+(an `api.github.com`-only Bearer header rule does not cover `github.com` git
+HTTP Basic auth). See `deploy/substrate/settings.example.yaml`
 and `docs/guides/egress-credential-injection.md` in agent-substrate/substrate
 for credential provider setup (`k8s-credential-provider-namespace-policy`).
 

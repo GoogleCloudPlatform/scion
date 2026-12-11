@@ -97,7 +97,7 @@ func TestBuildActorTemplate_EgressTrustBundleUnset_MatchesPreChangeGolden(t *tes
 }
 
 // TestBuildActorTemplate_EgressTrustBundleSet confirms the exact volume,
-// mount, and five env vars buildActorTemplate adds when EgressTrustBundle
+// mount, and seven env vars buildActorTemplate adds when EgressTrustBundle
 // is set — mirroring demos/egress/egress-template.yaml.tmpl
 // (agent-substrate/substrate v1.0.0) and docs/guides/egress-trust-bundle.md.
 func TestBuildActorTemplate_EgressTrustBundleSet(t *testing.T) {
@@ -408,5 +408,17 @@ func TestSubstrateTemplateName_DualTrustBundleAndRuleReuse(t *testing.T) {
 	}
 	if nameDual != nameDualWithCreds {
 		t.Errorf("per-actor egress_rules changed template name (%q -> %q), want golden snapshot reuse when projected trust bundles are unchanged", nameDual, nameDualWithCreds)
+	}
+
+	dualReversed := config.V1SubstrateConfig{EgressTrustBundles: []string{"system-roots.ate.dev", "egress-mitm.ate.dev"}}
+	nameDualReversed := substrateTemplateName(image, dualReversed, nil, firstWins)
+	if nameDual != nameDualReversed {
+		t.Errorf("reversed egress_trust_bundles order changed template name (%q -> %q), want order-independent golden hash", nameDual, nameDualReversed)
+	}
+	tmplReversed := mustBuildActorTemplate(t, "scion-test", nameDualReversed, image, dualReversed, nil)
+	gotNames := tmplReversed.GetVolumes()[1].GetSystemInfo().GetDataSources()[0].GetTrustBundle().GetNames()
+	wantNames := []string{"egress-mitm.ate.dev", "system-roots.ate.dev"}
+	if !slices.Equal(gotNames, wantNames) {
+		t.Errorf("reversed TrustBundle.Names = %v, want canonical %v", gotNames, wantNames)
 	}
 }

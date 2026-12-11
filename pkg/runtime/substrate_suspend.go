@@ -488,7 +488,7 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 	if err != nil {
 		return err
 	}
-	files, err := buildBootstrapFiles(cfg)
+	files, err := buildBootstrapFilesForSubstrate(cfg, r.cfg)
 	if err != nil {
 		return err
 	}

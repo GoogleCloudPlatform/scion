@@ -281,9 +281,9 @@ var substrateRuntimeBuilder = newSubstrateRuntimeFromConfig
 
 // substrateRuntimeCacheKey returns a canonical, deterministic string key for
 // cfg. encoding/json sorts map keys and has no other source of
-// nondeterminism for this struct (all fields are booleans, strings, a string
-// map, or a string slice), so two configs with the same field values always
-// produce the same key regardless of construction order.
+// nondeterminism for this struct (all fields are booleans, strings, string maps,
+// slices, or nested egress rule structs), so two configs with the same field
+// values always produce the same key regardless of construction order.
 func substrateRuntimeCacheKey(cfg config.V1SubstrateConfig) (string, error) {
 	b, err := json.Marshal(cfg)
 	if err != nil {
@@ -558,6 +558,17 @@ func (r *SubstrateRuntime) PerProfileInstances() bool { return true }
 
 var _ PerProfileInstancesRuntime = (*SubstrateRuntime)(nil)
 
+// EgressPlaceholderEnv implements EgressPlaceholderEnvRuntime. Returns the
+// non-secret placeholder env map configured across r.cfg.EgressRules so
+// pkg/agent and pkg/runtimebroker can replace raw secrets prior to harness
+// staging (ApplyAuthSettings) and satisfy auth preflight (CheckStagedAuth /
+// env-gather) when secrets live solely in Substrate credential providers.
+func (r *SubstrateRuntime) EgressPlaceholderEnv() map[string]string {
+	return substrate.EgressPlaceholderEnv(r.cfg)
+}
+
+var _ EgressPlaceholderEnvRuntime = (*SubstrateRuntime)(nil)
+
 // SupportsAttach implements AttachCapableRuntime. Substrate supports
 // interactive PTY attach through the broker's DialPTY path (WebSocket to
 // /scion/v1/pty on sciontool substrate-serve via atenet-router) and, when
@@ -675,7 +686,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	if err != nil {
 		return "", r.redact(cfg, err)
 	}
-	files, err := buildBootstrapFiles(cfg)
+	files, err := buildBootstrapFilesForSubstrate(cfg, r.cfg)
 	if err != nil {
 		return "", r.redact(cfg, err)
 	}

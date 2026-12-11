@@ -1471,3 +1471,108 @@ func TestBuildEgressPolicy_TrustedHubOverrideAndConflict(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildEgressPolicy_WildcardRuleNotShadowedByHardcodedOrEgressAllow(t *testing.T) {
+	t.Run("wildcard egress_rules suppress exact hardcoded and egress_allow hosts", func(t *testing.T) {
+		sc := config.V1SubstrateConfig{
+			EgressTrustBundles:    []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+			EgressDefaultProtocol: "tls_passthrough",
+			EgressAllow:           []string{"api.github.com", "pypi.org"},
+			EgressRules: []config.V1SubstrateEgressRule{
+				{
+					Hostnames: []string{"*.anthropic.com", "*.github.com"},
+					Protocol:  "https",
+					ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+						{Header: "x-api-key", CredentialURI: "ate-secret://k8s.io/default/ns/creds/key"},
+					},
+				},
+			},
+		}
+		hosts, err := substrateEgressHostnames(RunConfig{}, map[string]string{}, sc)
+		if err != nil {
+			t.Fatalf("substrateEgressHostnames() error = %v", err)
+		}
+		if containsHost(hosts, "api.anthropic.com") || containsHost(hosts, "api.github.com") {
+			t.Fatalf("substrateEgressHostnames() = %v, must not emit exact hosts covered by wildcard egress_rules", hosts)
+		}
+		req, err := buildEgressPolicy("scion-proj", "agent-a", hosts, "", sc)
+		if err != nil {
+			t.Fatalf("buildEgressPolicy() error = %v", err)
+		}
+		for _, r := range req.GetEgressPolicy().GetRules() {
+			if r.GetTlsPassthrough() != nil {
+				for _, h := range r.GetTlsPassthrough().GetHostnames() {
+					if h == "api.anthropic.com" || h == "api.github.com" {
+						t.Fatalf("exact host %q emitted in tls_passthrough rule, shadowing wildcard https rule: %v", h, r)
+					}
+				}
+			}
+		}
+		// Even if buildEgressPolicy is called directly with exact hosts in hostnames,
+		// Step C must still not shadow wildcard port-443 egress_rules.
+		directReq, err := buildEgressPolicy("scion-proj", "agent-a", []string{"api.anthropic.com", "api.github.com", "pypi.org"}, "", sc)
+		if err != nil {
+			t.Fatalf("direct buildEgressPolicy() error = %v", err)
+		}
+		for _, r := range directReq.GetEgressPolicy().GetRules() {
+			if r.GetTlsPassthrough() != nil {
+				if !slices.Equal(r.GetTlsPassthrough().GetHostnames(), []string{"pypi.org"}) {
+					t.Errorf("direct tls_passthrough hostnames = %v, want [pypi.org] only", r.GetTlsPassthrough().GetHostnames())
+				}
+			}
+		}
+	})
+
+	t.Run("exact egress_rules coexists with broader wildcard egress_allow", func(t *testing.T) {
+		sc := config.V1SubstrateConfig{
+			EgressTrustBundles:    []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+			EgressDefaultProtocol: "tls_passthrough",
+			EgressAllow:           []string{"*.github.com"},
+			EgressRules: []config.V1SubstrateEgressRule{
+				{
+					Hostnames: []string{"api.github.com"},
+					Protocol:  "https",
+					ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+						{Header: "Authorization", Prefix: "Bearer ", CredentialURI: "ate-secret://k8s.io/default/ns/gh/tok"},
+					},
+				},
+			},
+		}
+		hosts, err := substrateEgressHostnames(RunConfig{}, map[string]string{}, sc)
+		if err != nil {
+			t.Fatalf("substrateEgressHostnames() error = %v", err)
+		}
+		req, err := buildEgressPolicy("scion-proj", "agent-a", hosts, "", sc)
+		if err != nil {
+			t.Fatalf("buildEgressPolicy() error = %v", err)
+		}
+		byRule := policyHostsByRule(t, req)
+		if !slices.Equal(byRule["https:443"], []string{"api.github.com"}) {
+			t.Errorf("https:443 = %v, want [api.github.com]", byRule["https:443"])
+		}
+		if !slices.Contains(byRule["tls_passthrough:443"], "*.github.com") {
+			t.Errorf("tls_passthrough:443 = %v, want *.github.com preserved", byRule["tls_passthrough:443"])
+		}
+	})
+}
+
+func TestBuildEgressPolicy_ChunksHostnamesOver256(t *testing.T) {
+	hosts := make([]string, 300)
+	for i := range hosts {
+		hosts[i] = fmt.Sprintf("h%03d.example.com", i)
+	}
+	req, err := buildEgressPolicy("scion-proj", "agent-a", hosts, "", config.V1SubstrateConfig{})
+	if err != nil {
+		t.Fatalf("buildEgressPolicy() error = %v", err)
+	}
+	rules := req.GetEgressPolicy().GetRules()
+	if len(rules) != 2 {
+		t.Fatalf("len(rules) = %d, want 2 chunked rules for 300 hostnames", len(rules))
+	}
+	if got := len(rules[0].GetTlsPassthrough().GetHostnames()); got != 256 {
+		t.Errorf("rules[0] hostnames count = %d, want 256", got)
+	}
+	if got := len(rules[1].GetTlsPassthrough().GetHostnames()); got != 44 {
+		t.Errorf("rules[1] hostnames count = %d, want 44", got)
+	}
+}

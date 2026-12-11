@@ -697,6 +697,7 @@
                   "hostnames": {
                     "type": "array",
                     "minItems": 1,
+                    "maxItems": 256,
                     "items": { "type": "string", "minLength": 1 },
                     "description": "Public FQDNs (optionally wildcarded as \"*.example.com\") governed by this egress rule, validated by the same public-FQDN grammar as egress_allow."
                   },
@@ -729,6 +730,7 @@
                         },
                         "credential_uri": {
                           "type": "string",
+                          "minLength": 1,
                           "description": "Substrate credential provider URI (ate-secret://<provider-class>/<provider-name>/<tail>). Mutually exclusive with actor_jwt."
                         },
                         "actor_jwt": {
@@ -755,6 +757,7 @@
                         },
                         "placeholder_env": {
                           "type": "string",
+                          "minLength": 1,
                           "description": "Optional actor environment variable name whose real secret value is withheld from bootstrap and replaced with a non-secret placeholder so client SDKs emit the target header."
                         },
                         "placeholder_value": {
@@ -763,6 +766,13 @@
                         }
                       },
                       "required": ["header"],
+                      "oneOf": [
+                        { "required": ["credential_uri"] },
+                        { "required": ["actor_jwt"] }
+                      ],
+                      "dependentRequired": {
+                        "placeholder_value": ["placeholder_env"]
+                      },
                       "additionalProperties": false
                     },
                     "description": "Gateway-side credential header replacement effects applied to matching HTTPS requests (not supported on tls_passthrough)."
@@ -807,7 +817,19 @@
               "description": "Kubernetes namespace where the broker persists per-actor state Secrets (agent metadata records, /exec control tokens, and exec error redaction secrets). Defaults to the broker pod's own namespace when running in-cluster."
             }
           },
-          "additionalProperties": false
+          "additionalProperties": false,
+          "not": {
+            "allOf": [
+              {
+                "required": ["egress_trust_bundle"],
+                "properties": { "egress_trust_bundle": { "minLength": 1 } }
+              },
+              {
+                "required": ["egress_trust_bundles"],
+                "properties": { "egress_trust_bundles": { "minItems": 1 } }
+              }
+            ]
+          }
         },
         "safe_to_evict": {
           "type": "boolean",

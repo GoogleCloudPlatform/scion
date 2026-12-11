@@ -23,10 +23,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// substrateSchemaProperties loads the embedded settings-v1 schema the same
-// way validateAgainstSchema does, and returns the property set of
+// substrateSchemaObject loads the embedded settings-v1 schema the same way
+// validateAgainstSchema does and returns the raw schema object for
 // $defs.runtimeConfig.properties.substrate.
-func substrateSchemaProperties(t *testing.T) map[string]bool {
+func substrateSchemaObject(t *testing.T) map[string]interface{} {
 	t.Helper()
 
 	schemaData, err := schemasFS.ReadFile(settingsSchemaFiles["1"])
@@ -44,75 +44,84 @@ func substrateSchemaProperties(t *testing.T) map[string]bool {
 	runtimeProps, ok := runtimeConfig["properties"].(map[string]interface{})
 	require.True(t, ok, "$defs.runtimeConfig has no properties")
 
-	substrate, ok := runtimeProps["substrate"].(map[string]interface{})
+	substrateObj, ok := runtimeProps["substrate"].(map[string]interface{})
 	require.True(t, ok, "$defs.runtimeConfig.properties has no substrate")
-
-	substrateProps, ok := substrate["properties"].(map[string]interface{})
-	require.True(t, ok, "substrate object has no properties")
-
-	result := make(map[string]bool, len(substrateProps))
-	for name := range substrateProps {
-		result[name] = true
-	}
-	return result
+	return substrateObj
 }
 
-// v1SubstrateConfigJSONFields returns the set of JSON field names declared on
-// V1SubstrateConfig, derived from its `json` struct tags (stripping
-// ",omitempty"). Every field must carry a usable json tag: none of
-// V1SubstrateConfig's fields are deliberately excluded from JSON today, so a
-// missing or "-" json tag fails the test instead of being silently skipped
-// (a silent skip would let a new field bypass the schema tie unnoticed). If
-// V1SubstrateConfig ever gains a field that is genuinely JSON-exempt, that
-// exemption should be visible here rather than absorbed by a blanket skip.
-// It also asserts that each field's `yaml` and `koanf` tag names match its
-// `json` name, since settings files are keyed by the yaml/koanf name.
-func v1SubstrateConfigJSONFields(t *testing.T) map[string]bool {
+// assertStructMatchesSchema recursively checks that every field of structType
+// has matching json/yaml/koanf tags and corresponds 1:1 with schemaObj's
+// "properties" map, recursing into nested struct, pointer-to-struct, and
+// slice-of-struct fields (such as egress_rules -> replace_headers -> actor_jwt).
+func assertStructMatchesSchema(t *testing.T, path string, structType reflect.Type, schemaObj map[string]interface{}) {
 	t.Helper()
 
-	rt := reflect.TypeOf(V1SubstrateConfig{})
-	result := make(map[string]bool, rt.NumField())
-	for i := 0; i < rt.NumField(); i++ {
-		field := rt.Field(i)
+	props, ok := schemaObj["properties"].(map[string]interface{})
+	require.True(t, ok, "%s schema object has no properties", path)
+
+	structFields := make(map[string]reflect.StructField, structType.NumField())
+	for i := 0; i < structType.NumField(); i++ {
+		field := structType.Field(i)
 		jsonTag := field.Tag.Get("json")
 		jsonName := strings.Split(jsonTag, ",")[0]
 		if jsonTag == "" || jsonTag == "-" || jsonName == "" || jsonName == "-" {
-			t.Errorf("V1SubstrateConfig.%s has no usable json tag (got %q); every field must "+
+			t.Errorf("%s.%s has no usable json tag (got %q); every field must "+
 				"name itself explicitly, since none of this struct's fields are deliberately "+
-				"excluded from JSON", field.Name, jsonTag)
+				"excluded from JSON", structType.Name(), field.Name, jsonTag)
 			continue
 		}
-		result[jsonName] = true
+		structFields[jsonName] = field
 
 		if yamlName := strings.Split(field.Tag.Get("yaml"), ",")[0]; yamlName != jsonName {
-			t.Errorf("V1SubstrateConfig.%s yaml tag name %q does not match json name %q",
-				field.Name, yamlName, jsonName)
+			t.Errorf("%s.%s yaml tag name %q does not match json name %q",
+				structType.Name(), field.Name, yamlName, jsonName)
 		}
 		if koanfName := strings.Split(field.Tag.Get("koanf"), ",")[0]; koanfName != jsonName {
-			t.Errorf("V1SubstrateConfig.%s koanf tag name %q does not match json name %q",
-				field.Name, koanfName, jsonName)
+			t.Errorf("%s.%s koanf tag name %q does not match json name %q",
+				structType.Name(), field.Name, koanfName, jsonName)
 		}
 	}
-	return result
+
+	for name, field := range structFields {
+		propRaw, exists := props[name]
+		if !exists {
+			t.Errorf("%s field with json tag %q has no matching property in schema %s", structType.Name(), name, path)
+			continue
+		}
+		propSchema, ok := propRaw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		ft := field.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		switch ft.Kind() {
+		case reflect.Struct:
+			assertStructMatchesSchema(t, path+"."+name, ft, propSchema)
+		case reflect.Slice:
+			elem := ft.Elem()
+			if elem.Kind() == reflect.Pointer {
+				elem = elem.Elem()
+			}
+			if elem.Kind() == reflect.Struct {
+				itemsSchema, ok := propSchema["items"].(map[string]interface{})
+				require.True(t, ok, "schema %s.%s has no object items schema", path, name)
+				assertStructMatchesSchema(t, path+"."+name+"[]", elem, itemsSchema)
+			}
+		}
+	}
+	for name := range props {
+		if _, exists := structFields[name]; !exists {
+			t.Errorf("schema %s has property %q with no matching %s field", path, name, structType.Name())
+		}
+	}
 }
 
 // TestSubstrateSchemaStructTie asserts that the substrate object in the
-// embedded settings-v1 schema and V1SubstrateConfig's json tags name exactly
-// the same set of fields, in both directions: it fails if a new
-// V1SubstrateConfig field is ever added without a matching schema property
-// (or vice versa).
+// embedded settings-v1 schema and V1SubstrateConfig (including nested egress
+// rule/header/JWT structs) name exactly the same set of fields in both
+// directions, with matching json/yaml/koanf tags.
 func TestSubstrateSchemaStructTie(t *testing.T) {
-	schemaFields := substrateSchemaProperties(t)
-	structFields := v1SubstrateConfigJSONFields(t)
-
-	for name := range structFields {
-		if !schemaFields[name] {
-			t.Errorf("V1SubstrateConfig field with json tag %q has no matching property in the schema's substrate object", name)
-		}
-	}
-	for name := range schemaFields {
-		if !structFields[name] {
-			t.Errorf("schema's substrate object has property %q with no matching V1SubstrateConfig field", name)
-		}
-	}
+	assertStructMatchesSchema(t, "substrate", reflect.TypeOf(V1SubstrateConfig{}), substrateSchemaObject(t))
 }

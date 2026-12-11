@@ -1575,6 +1575,14 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	warnings = append(warnings, hcEnvWarnings...)
 	warnings = append(warnings, settingsHCWarnings...)
 
+	// When the target runtime injects egress credentials at the gateway
+	// (Substrate egress_rules[].replace_headers[].placeholder_env), replace
+	// any raw secret values in opts.Env, opts.ResolvedSecrets, and
+	// authEnvOverlay BEFORE auth staging (ApplyAuthSettings) so raw secrets
+	// are never written to .scion/harness/secrets/<NAME> on disk.
+	egressPlaceholders := runtime.RuntimeEgressPlaceholderEnv(m.Runtime)
+	sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, egressPlaceholders)
+
 	// Agents created in no-auth mode persist auth_selectedType "none". The
 	// start, restart, resume and wake paths may reach here without NoAuth
 	// set, so treat "none" as a request for no-auth mode instead of an auth
@@ -1612,6 +1620,10 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		}
 		// Auto-detect an auth type when nothing explicit selected one yet.
 		autoDetectAuthSelectedType(&auth, authMeta, &opts)
+		// Supply runtime-configured egress credential placeholders for the
+		// selected auth method (or zero-secret api-key auto-detect) without
+		// overriding real non-API-key credentials such as vertex-ai or oauth.
+		applyEgressPlaceholderAuth(&auth, authMeta, &opts, egressPlaceholders)
 		util.Debugf("auth: after overlay — selectedType=%q", auth.SelectedType)
 		resolved, err := h.ResolveAuth(auth)
 		if err != nil {
@@ -5508,6 +5520,140 @@ func autoDetectAuthSelectedType(auth *api.AuthConfig, authMeta *config.HarnessAu
 	// runtimebroker preflight calls the same function, so both agree.
 	if detected := harness.AutoDetectAuthType(authMeta, fileSecretNames, envKeys, gcpSAAssigned); detected != "" {
 		auth.SelectedType = detected
+	}
+}
+
+// sanitizeEgressPlaceholderSecrets replaces any raw secret matching a
+// runtime-configured egress placeholder_env key in opts.Env,
+// opts.ResolvedSecrets, and authEnvOverlay before ApplyAuthSettings runs, so
+// raw credentials are never staged to .scion/harness/secrets/<NAME>. It also
+// seeds non-auth placeholder env keys into opts.Env immediately.
+func sanitizeEgressPlaceholderSecrets(opts *api.StartOptions, authEnvOverlay map[string]string, authMeta *config.HarnessAuthMetadata, placeholders map[string]string) {
+	if len(placeholders) == 0 {
+		return
+	}
+	if len(opts.ResolvedSecrets) > 0 {
+		var cloned []api.ResolvedSecret
+		for i, sec := range opts.ResolvedSecrets {
+			if sec.Type != "environment" && sec.Type != "" {
+				continue
+			}
+			target := sec.Target
+			if target == "" {
+				target = sec.Name
+			}
+			if placeholder, ok := placeholders[target]; ok {
+				if cloned == nil {
+					cloned = append([]api.ResolvedSecret(nil), opts.ResolvedSecrets...)
+				}
+				cloned[i].Value = placeholder
+			}
+		}
+		if cloned != nil {
+			opts.ResolvedSecrets = cloned
+		}
+	}
+
+	configKeys := configAuthEnvKeySet(authMeta)
+	for k, placeholder := range placeholders {
+		if opts.Env != nil && opts.Env[k] != "" {
+			opts.Env[k] = placeholder
+		}
+		if authEnvOverlay != nil && authEnvOverlay[k] != "" {
+			authEnvOverlay[k] = placeholder
+		}
+		if !isAuthEnvKey(k, configKeys) {
+			if opts.Env == nil {
+				opts.Env = make(map[string]string)
+			}
+			opts.Env[k] = placeholder
+		}
+	}
+}
+
+// applyEgressPlaceholderAuth wires runtime-configured egress credential
+// placeholders into auth resolution so zero-secret Hub deployments satisfy
+// CheckStagedAuth and container-side provision.py (e.g., Claude API-key
+// approval, Codex auth.json, Gemini selectedType) without hijacking explicit
+// or auto-detected non-API-key auth modes (such as vertex-ai, oauth-token, or
+// auth-file) on a shared Substrate profile.
+func applyEgressPlaceholderAuth(auth *api.AuthConfig, authMeta *config.HarnessAuthMetadata, opts *api.StartOptions, placeholders map[string]string) {
+	if len(placeholders) == 0 || auth == nil {
+		return
+	}
+	configKeys := configAuthEnvKeySet(authMeta)
+	if auth.SelectedType != "" {
+		keyGroups := harness.RequiredAuthEnvKeysFromConfig(authMeta, auth.SelectedType)
+		requiredKeys := make(map[string]struct{})
+		for _, group := range keyGroups {
+			satisfied := false
+			for _, k := range group {
+				requiredKeys[k] = struct{}{}
+				if auth.EnvVars[k] != "" {
+					satisfied = true
+				}
+			}
+			if satisfied {
+				continue
+			}
+			for _, k := range group {
+				if placeholder, ok := placeholders[k]; ok {
+					if auth.EnvVars == nil {
+						auth.EnvVars = make(map[string]string)
+					}
+					auth.EnvVars[k] = placeholder
+					if opts.Env == nil {
+						opts.Env = make(map[string]string)
+					}
+					opts.Env[k] = placeholder
+					break
+				}
+			}
+		}
+		// When the selected auth type is a known metadata type (e.g.,
+		// vertex-ai, oauth-token, auth-file), drop any placeholder-managed
+		// auth key not required by that type so ApplyAuthSettings does not
+		// stage an unused .scion/harness/secrets/<NAME> file.
+		if authMeta != nil {
+			if _, knownType := authMeta.Types[auth.SelectedType]; knownType && len(auth.EnvVars) > 0 {
+				for k := range placeholders {
+					if _, needed := requiredKeys[k]; !needed {
+						delete(auth.EnvVars, k)
+					}
+				}
+			}
+		}
+		return
+	}
+
+	// No auth type was explicitly selected or auto-detected from real caller
+	// credentials. Only inject auth-candidate placeholders when no local auth
+	// material is already gathered (e.g., workstation ADC/OAuth/Vertex vars).
+	hasLocalAuth := auth.GoogleAppCredentials != "" ||
+		auth.GoogleCloudProject != "" ||
+		len(auth.Files) > 0 ||
+		len(auth.EnvVars) > 0
+	if hasLocalAuth {
+		return
+	}
+
+	injected := false
+	for k, placeholder := range placeholders {
+		if !isAuthEnvKey(k, configKeys) {
+			continue
+		}
+		if auth.EnvVars == nil {
+			auth.EnvVars = make(map[string]string)
+		}
+		auth.EnvVars[k] = placeholder
+		if opts.Env == nil {
+			opts.Env = make(map[string]string)
+		}
+		opts.Env[k] = placeholder
+		injected = true
+	}
+	if injected {
+		autoDetectAuthSelectedType(auth, authMeta, opts)
 	}
 }
 

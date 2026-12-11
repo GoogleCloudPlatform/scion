@@ -317,3 +317,23 @@ type AgentResourceCleaner interface {
 type OwnedAgentResourceCleaner interface {
 	CleanupOwnedAgentResources(ctx context.Context, agentName, projectID, runtimeBrokerID, runID string) error
 }
+
+// EgressPlaceholderEnvRuntime is an optional capability a Runtime may
+// implement when its egress gateway injects credentials on the wire (for
+// example Substrate's atenet-egress replace_headers with placeholder_env) so
+// raw secrets stay out of actor memory and staged harness secret files.
+// EgressPlaceholderEnv returns a map of environment variable name to
+// non-secret placeholder value, or nil when none are configured.
+type EgressPlaceholderEnvRuntime interface {
+	EgressPlaceholderEnv() map[string]string
+}
+
+// RuntimeEgressPlaceholderEnv returns rt's configured egress credential
+// placeholder env vars, or nil when rt does not implement
+// EgressPlaceholderEnvRuntime or has none configured.
+func RuntimeEgressPlaceholderEnv(rt Runtime) map[string]string {
+	if p, ok := rt.(EgressPlaceholderEnvRuntime); ok {
+		return p.EgressPlaceholderEnv()
+	}
+	return nil
+}

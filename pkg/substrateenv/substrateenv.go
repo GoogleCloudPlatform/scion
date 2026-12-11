@@ -19,13 +19,17 @@
 // (pkg/runtime) and the in-actor control server (pkg/sciontool/substrate and
 // cmd/sciontool/commands).
 //
-// Two independent consumers must never drift apart:
-//   - pkg/runtime's buildActorTemplate sets the egress trust bundle vars and
-//     bootstrap auth verification vars on the actor's container Env and mounts
-//     the system-info volume at SystemInfoMountPath;
+// Three independent consumers must never drift apart:
+//   - pkg/runtime's buildActorTemplate sets the egress trust bundle vars (to
+//     the bundle file, except SSL_CERT_DIR which gets the bundle's mount
+//     directory) and bootstrap auth verification vars on the actor's container
+//     Env, and mounts the system-info volume at SystemInfoMountPath;
 //   - pkg/sciontool/substrate and cmd/sciontool/commands consume those exact
 //     names and paths when verifying /scion/v1/bootstrap and when building
-//     clean environments for /scion/v1/exec.
+//     clean environments for /scion/v1/exec (see trustBundleEnvPairs);
+//   - pkg/sciontool/initenv's StartupChildEnv forwards the trust bundle set
+//     from PID 1 to startup child processes (such as git during workspace
+//     setup).
 //
 // This package has no dependencies beyond the standard library (none at all,
 // in fact), so both pkg/runtime (broker-side, heavy k8s/grpc dependencies)

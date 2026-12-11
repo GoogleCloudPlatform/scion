@@ -2220,3 +2220,80 @@ func TestValidateSettings_UnknownKeyInsideRef(t *testing.T) {
 	assert.Contains(t, errs[0].Error(), "server/maintenance")
 	assert.Contains(t, errs[0].Error(), "bogus_key")
 }
+
+func TestValidateSettings_SubstrateEgressSchemaConstraints(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "mutually exclusive egress_trust_bundle and egress_trust_bundles",
+			yaml: `
+schema_version: "1"
+runtimes:
+  sub:
+    type: substrate
+    substrate:
+      egress_trust_bundle: egress-mitm.ate.dev
+      egress_trust_bundles:
+        - egress-mitm.ate.dev
+`,
+		},
+		{
+			name: "replace_headers missing both credential_uri and actor_jwt",
+			yaml: `
+schema_version: "1"
+runtimes:
+  sub:
+    type: substrate
+    substrate:
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          replace_headers:
+            - header: x-api-key
+`,
+		},
+		{
+			name: "replace_headers setting both credential_uri and actor_jwt",
+			yaml: `
+schema_version: "1"
+runtimes:
+  sub:
+    type: substrate
+    substrate:
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          replace_headers:
+            - header: Authorization
+              credential_uri: ate-secret://k8s.io/default/ns/sec/k
+              actor_jwt:
+                audiences: ["https://api.anthropic.com"]
+                expiration_seconds: 300
+`,
+		},
+		{
+			name: "placeholder_value without placeholder_env",
+			yaml: `
+schema_version: "1"
+runtimes:
+  sub:
+    type: substrate
+    substrate:
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          replace_headers:
+            - header: x-api-key
+              credential_uri: ate-secret://k8s.io/default/ns/sec/k
+              placeholder_value: dummy
+`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			errs, err := ValidateSettings([]byte(tc.yaml), "1")
+			require.NoError(t, err)
+			assert.NotEmpty(t, errs, "expected schema validation error for %s", tc.name)
+		})
+	}
+}

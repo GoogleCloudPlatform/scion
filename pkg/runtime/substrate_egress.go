@@ -319,9 +319,15 @@ func substrateEgressHostnames(cfg RunConfig, env map[string]string, sc config.V1
 	}
 
 	for _, h := range hardcodedModelEgressHosts {
-		add(h)
+		if !substrate.EgressAllowCovers(operatorEgressRules443, h) {
+			add(h)
+		}
 	}
-	if err := addVertexAIHost(add, cfg, env); err != nil {
+	if err := addVertexAIHost(func(h string) {
+		if !substrate.EgressAllowCovers(operatorEgressRules443, h) {
+			add(h)
+		}
+	}, cfg, env); err != nil {
 		return nil, err
 	}
 
@@ -329,8 +335,13 @@ func substrateEgressHostnames(cfg RunConfig, env map[string]string, sc config.V1
 	// exact normalized form ValidateEgressAllow validated it in, so this
 	// sends exactly that string, not a re-normalized or merely trimmed one
 	// — see operatorEgressAllow's own doc comment for why that matters.
+	// Skip entries already covered by an explicit port-443 egress_rules entry
+	// (exact or wildcard) so an exact egress_allow host cannot shadow a
+	// wildcard egress_rules entry's protocol or replace_headers effects.
 	for _, h := range operatorEgressAllow {
-		add(h)
+		if !substrate.EgressAllowCovers(operatorEgressRules443, h) {
+			add(h)
+		}
 	}
 
 	sort.Strings(hosts)
@@ -403,9 +414,13 @@ var substrateEgressProtocolOrder = map[string]int{
 // substratePublicEgressPort is the port public hosts are reached on.
 const substratePublicEgressPort = 443
 
-// substrateMaxEgressPolicyRules matches Substrate's EgressPolicy.rules
-// admission cap (third_party/ateapipb/ateapi.proto).
-const substrateMaxEgressPolicyRules = 256
+// substrateMaxEgressPolicyRules and substrateMaxEgressRuleHostnames match
+// Substrate's EgressPolicy.rules and per-rule hostnames admission caps
+// (third_party/ateapipb/ateapi.proto).
+const (
+	substrateMaxEgressPolicyRules   = 256
+	substrateMaxEgressRuleHostnames = 256
+)
 
 func ruleIncludesPort(rule config.V1SubstrateEgressRule, target int) bool {
 	if len(rule.Ports) == 0 {
@@ -518,7 +533,10 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 	}
 
 	// Step A: explicit operator egress_rules (per-host protocol, ports, and
-	// optional credential-injection effects).
+	// optional credential-injection effects). Track port-443 explicit patterns
+	// so Step B/C never emit an exact default rule that shadows a wildcard
+	// explicit rule on port 443.
+	var explicitRules443 []string
 	for i, rule := range sc.EgressRules {
 		protoName := substrate.EffectiveRuleProtocol(sc, rule)
 		if protoName != substrateEgressProtoHTTPS && protoName != substrateEgressProtoTLSPassthrough {
@@ -547,6 +565,9 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 				if p < 1 || p > 65535 {
 					return nil, fmt.Errorf("substrate: egress_rules[%d] has invalid port %d (must be 1..65535)", i, p)
 				}
+				if p == substratePublicEgressPort {
+					explicitRules443 = append(explicitRules443, normalized)
+				}
 				if err := add(protoName, normalized, int32(p), effects, effectsKey, true); err != nil {
 					return nil, err
 				}
@@ -560,8 +581,15 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 		return nil, err
 	}
 	if hubHost != "" {
-		if err := add(hubProtocol, hubHost, hubPort, nil, "", false); err != nil {
-			return nil, err
+		// If the trusted hub is an https:// endpoint on port 443 already
+		// covered by an explicit port-443 egress_rules pattern (exact or
+		// wildcard), let the explicit rule govern it without shadowing.
+		// Cleartext http:// hubs still go through add() so conflicts with a
+		// TLS rule on the same (host, port) fail closed.
+		if hubProtocol == substrateEgressProtoHTTP || hubPort != substratePublicEgressPort || !substrate.EgressAllowCovers(explicitRules443, hubHost) {
+			if err := add(hubProtocol, hubHost, hubPort, nil, "", false); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -570,6 +598,12 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 		if h == hubHost && (hubProtocol != publicProtocol || hubPort != substratePublicEgressPort) {
 			// The hub's own explicit-port rule above replaces the default
 			// public 443 rule for it.
+			continue
+		}
+		if substrate.EgressAllowCovers(explicitRules443, h) {
+			// Already governed by an explicit port-443 egress_rules entry
+			// (exact or wildcard); never emit an exact default rule that
+			// would outrank a wildcard's protocol or replace_headers effects.
 			continue
 		}
 		if err := add(publicProtocol, h, substratePublicEgressPort, nil, "", false); err != nil {
@@ -591,29 +625,32 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 		return keys[i].effectsKey < keys[j].effectsKey
 	})
 
-	if len(keys) > substrateMaxEgressPolicyRules {
-		return nil, fmt.Errorf("substrate: egress policy has %d rules, exceeding Substrate's maximum of %d", len(keys), substrateMaxEgressPolicyRules)
-	}
-
 	rules := make([]*ateapipb.EgressRule, 0, len(keys))
 	for _, k := range keys {
 		hosts := groups[k]
 		sort.Strings(hosts)
-		ports := &ateapipb.Ports{Numbers: []int32{k.port}}
-		switch k.protocol {
-		case substrateEgressProtoHTTP:
-			rules = append(rules, &ateapipb.EgressRule{Http: &ateapipb.HttpRule{Hostnames: hosts, Ports: ports}})
-		case substrateEgressProtoHTTPS:
-			var effects *ateapipb.HttpRuleEffects
-			if raw := effectsByKey[k.effectsKey]; raw != nil {
-				effects = proto.Clone(raw).(*ateapipb.HttpRuleEffects)
+		for start := 0; start < len(hosts); start += substrateMaxEgressRuleHostnames {
+			end := min(start+substrateMaxEgressRuleHostnames, len(hosts))
+			chunk := hosts[start:end]
+			ports := &ateapipb.Ports{Numbers: []int32{k.port}}
+			switch k.protocol {
+			case substrateEgressProtoHTTP:
+				rules = append(rules, &ateapipb.EgressRule{Http: &ateapipb.HttpRule{Hostnames: chunk, Ports: ports}})
+			case substrateEgressProtoHTTPS:
+				var effects *ateapipb.HttpRuleEffects
+				if raw := effectsByKey[k.effectsKey]; raw != nil {
+					effects = proto.Clone(raw).(*ateapipb.HttpRuleEffects)
+				}
+				rules = append(rules, &ateapipb.EgressRule{Https: &ateapipb.HttpsRule{Hostnames: chunk, Ports: ports, Effects: effects}})
+			case substrateEgressProtoTLSPassthrough:
+				rules = append(rules, &ateapipb.EgressRule{TlsPassthrough: &ateapipb.TlsPassthroughRule{Hostnames: chunk, Ports: ports}})
+			default:
+				return nil, fmt.Errorf("substrate: unsupported egress protocol %q", k.protocol)
 			}
-			rules = append(rules, &ateapipb.EgressRule{Https: &ateapipb.HttpsRule{Hostnames: hosts, Ports: ports, Effects: effects}})
-		case substrateEgressProtoTLSPassthrough:
-			rules = append(rules, &ateapipb.EgressRule{TlsPassthrough: &ateapipb.TlsPassthroughRule{Hostnames: hosts, Ports: ports}})
-		default:
-			return nil, fmt.Errorf("substrate: unsupported egress protocol %q", k.protocol)
 		}
+	}
+	if len(rules) > substrateMaxEgressPolicyRules {
+		return nil, fmt.Errorf("substrate: egress policy has %d rules, exceeding Substrate's maximum of %d", len(rules), substrateMaxEgressPolicyRules)
 	}
 
 	return &ateapipb.CreateActorEgressPolicyRequest{

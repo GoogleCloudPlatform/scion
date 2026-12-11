@@ -15,6 +15,7 @@
 package substrate
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -1543,4 +1544,61 @@ func TestValidate_EgressRulesAndProtocolCompatibility(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateEgressRules_LimitsAndCoalescing(t *testing.T) {
+	t.Run("single rule exceeding 256 hostnames rejected", func(t *testing.T) {
+		hosts := make([]string, 257)
+		for i := range hosts {
+			hosts[i] = fmt.Sprintf("h%03d.example.com", i)
+		}
+		cfg := config.V1SubstrateConfig{
+			EgressRules: []config.V1SubstrateEgressRule{
+				{Hostnames: hosts, Protocol: EgressProtocolTLSPassthrough},
+			},
+		}
+		if err := Validate(&cfg); err == nil || !strings.Contains(err.Error(), "256") {
+			t.Fatalf("Validate() = %v, want error mentioning 256 hostnames limit", err)
+		}
+	})
+
+	t.Run("150 separate two-port passthrough rules coalesce to 2 rules and pass", func(t *testing.T) {
+		rules := make([]config.V1SubstrateEgressRule, 150)
+		for i := range rules {
+			rules[i] = config.V1SubstrateEgressRule{
+				Hostnames: []string{fmt.Sprintf("svc%03d.example.com", i)},
+				Protocol:  EgressProtocolTLSPassthrough,
+				Ports:     []int{443, 8443},
+			}
+		}
+		cfg := config.V1SubstrateConfig{EgressRules: rules}
+		if err := Validate(&cfg); err != nil {
+			t.Fatalf("Validate() = %v, want nil (150 rules coalesce to 2 buckets)", err)
+		}
+	})
+
+	t.Run("257 distinct port buckets rejected", func(t *testing.T) {
+		rules := make([]config.V1SubstrateEgressRule, 257)
+		for i := range rules {
+			rules[i] = config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				Protocol:  EgressProtocolTLSPassthrough,
+				Ports:     []int{1000 + i},
+			}
+		}
+		cfg := config.V1SubstrateConfig{EgressRules: rules}
+		if err := Validate(&cfg); err == nil || !strings.Contains(err.Error(), "256") {
+			t.Fatalf("Validate() = %v, want error exceeding 256 coalesced rules", err)
+		}
+	})
+
+	t.Run("ResolvedEgressTrustBundles returns canonical sorted order", func(t *testing.T) {
+		got := ResolvedEgressTrustBundles(config.V1SubstrateConfig{
+			EgressTrustBundles: []string{SystemRootsTrustBundle, EgressMITMTrustBundle},
+		})
+		want := []string{EgressMITMTrustBundle, SystemRootsTrustBundle}
+		if !slices.Equal(got, want) {
+			t.Errorf("ResolvedEgressTrustBundles() = %v, want canonical %v", got, want)
+		}
+	})
 }

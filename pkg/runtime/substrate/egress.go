@@ -118,8 +118,9 @@ var egressAllowSpecialUseTLDs = map[string]string{
 //
 //   - the removed sandbox_class / sandbox_config_name keys;
 //   - router_endpoint (https:// URL) and router_connect_endpoint (host:port);
-//   - egress_allow (public hosts; see ValidateEgressAllow) and
-//     egress_trust_bundle.
+//   - egress_allow (public hosts; see ValidateEgressAllow),
+//     egress_trust_bundle / egress_trust_bundles, egress_default_protocol, and
+//     egress_rules (including credential_uri / actor_jwt / placeholder_env).
 //
 // Threat model: the bootstrap nonce fallback (substrate-runtime.md §5.2)
 // trusts whichever caller reaches the control server's /bootstrap endpoint
@@ -434,6 +435,7 @@ const (
 // third_party/ateapipb/ateapi.proto and
 // agent-substrate/substrate/cmd/ateapi/internal/apivalidation/egress_policy.go.
 const (
+	maxEgressRuleHostnames    = 256
 	maxEgressRulePorts        = 16
 	maxEgressReplaceHeaders   = 16
 	maxActorJWTAudiences      = 16
@@ -450,7 +452,7 @@ var (
 	httpHeaderNamePattern = regexp.MustCompile(`^[-A-Za-z0-9!#$%&'*+.^_` + "`" + `|~]+$`)
 	// httpHeaderValuePattern rejects ASCII control characters except HTAB,
 	// matching Substrate's formatPattern_ate_http_header_value.
-	httpHeaderValuePattern = regexp.MustCompile("^[^\\x00-\\x08\\x0A-\\x1F\\x7F]*$")
+	httpHeaderValuePattern = regexp.MustCompile(`^[^\x00-\x08\x0A-\x1F\x7F]*$`)
 	// placeholderEnvNamePattern matches valid POSIX environment variable names.
 	placeholderEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -501,9 +503,11 @@ func ValidateEgressTrustBundles(names []string) error {
 	return nil
 }
 
-// ResolvedEgressTrustBundles returns the exact trust bundle names to project
-// into the ActorTemplate's system-info TrustBundleDataSource.Names, or nil
-// when trust-bundle projection is off.
+// ResolvedEgressTrustBundles returns the canonically sorted trust bundle names
+// to project into the ActorTemplate's system-info TrustBundleDataSource.Names,
+// or nil when trust-bundle projection is off. Sorting makes golden template
+// hashing independent of list order in settings.yaml (Substrate treats
+// TrustBundleDataSource.Names as an unordered set).
 //
 // When the legacy single-string EgressTrustBundle is set to
 // "egress-mitm.ate.dev" and the runtime mixes https with tls_passthrough rules
@@ -512,7 +516,9 @@ func ValidateEgressTrustBundles(names []string) error {
 // public WebPKI roots alongside MITM-intercepted connections.
 func ResolvedEgressTrustBundles(sc config.V1SubstrateConfig) []string {
 	if len(sc.EgressTrustBundles) > 0 {
-		return slices.Clone(sc.EgressTrustBundles)
+		out := slices.Clone(sc.EgressTrustBundles)
+		slices.Sort(out)
+		return out
 	}
 	if sc.EgressTrustBundle == "" {
 		return nil
@@ -669,13 +675,21 @@ func ValidateEgressRules(s *config.V1SubstrateConfig) error {
 		return nil
 	}
 
+	type coalescedBucket struct {
+		protocol   string
+		port       int
+		effectsKey string
+	}
 	claimedHostPort := make(map[string]int) // "host|port" -> rule index
 	placeholders := make(map[string]string) // env name -> effective placeholder value
-	expandedRules := 0
+	bucketHostCounts := make(map[coalescedBucket]int)
 
 	for i, rule := range s.EgressRules {
 		if len(rule.Hostnames) == 0 {
 			return fmt.Errorf("[%d].hostnames must contain at least one public hostname", i)
+		}
+		if len(rule.Hostnames) > maxEgressRuleHostnames {
+			return fmt.Errorf("[%d].hostnames has %d entries, exceeding Substrate's maximum of %d per rule", i, len(rule.Hostnames), maxEgressRuleHostnames)
 		}
 
 		// Validate protocol explicitly before resolving effective protocol.
@@ -707,7 +721,6 @@ func ValidateEgressRules(s *config.V1SubstrateConfig) error {
 			}
 			seenPorts[p] = struct{}{}
 		}
-		expandedRules += len(ports)
 
 		// Validate hostnames with the same public-FQDN grammar as egress_allow.
 		seenHosts := make(map[string]struct{}, len(rule.Hostnames))
@@ -750,14 +763,60 @@ func ValidateEgressRules(s *config.V1SubstrateConfig) error {
 				}
 			}
 		}
+
+		effectsKey := canonicalReplaceHeadersKey(rule.ReplaceHeaders)
+		for _, p := range ports {
+			bucketHostCounts[coalescedBucket{
+				protocol:   effProto,
+				port:       p,
+				effectsKey: effectsKey,
+			}] += len(seenHosts)
+		}
 	}
 
-	if expandedRules > maxEgressPolicyRulesLimit {
-		return fmt.Errorf("configured egress_rules expand to %d rules across ports, exceeding Substrate's maximum of %d",
-			expandedRules, maxEgressPolicyRulesLimit)
+	coalescedRules := 0
+	for _, hostCount := range bucketHostCounts {
+		coalescedRules += (hostCount + maxEgressRuleHostnames - 1) / maxEgressRuleHostnames
+	}
+	if coalescedRules > maxEgressPolicyRulesLimit {
+		return fmt.Errorf("configured egress_rules coalesce to %d rules across ports and effects, exceeding Substrate's maximum of %d",
+			coalescedRules, maxEgressPolicyRulesLimit)
 	}
 
 	return nil
+}
+
+// canonicalReplaceHeadersKey returns a deterministic identity string for a
+// rule's gateway-side replace_headers effects (ignoring broker-only placeholder
+// env fields), matching buildRuleEffects grouping in pkg/runtime.
+func canonicalReplaceHeadersKey(headers []config.V1SubstrateCredentialHeader) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	sorted := slices.Clone(headers)
+	slices.SortFunc(sorted, func(a, b config.V1SubstrateCredentialHeader) int {
+		if c := strings.Compare(strings.ToLower(a.Header), strings.ToLower(b.Header)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Header, b.Header)
+	})
+	var b strings.Builder
+	for _, h := range sorted {
+		fmt.Fprintf(&b, "%d:%s|%d:%s|%d:%s|",
+			len(h.Header), h.Header,
+			len(h.Prefix), h.Prefix,
+			len(h.CredentialURI), h.CredentialURI)
+		if h.ActorJWT != nil {
+			auds := slices.Clone(h.ActorJWT.Audiences)
+			slices.Sort(auds)
+			fmt.Fprintf(&b, "jwt:%d:%d:", h.ActorJWT.ExpirationSeconds, len(auds))
+			for _, a := range auds {
+				fmt.Fprintf(&b, "%d:%s,", len(a), a)
+			}
+		}
+		b.WriteByte(';')
+	}
+	return b.String()
 }
 
 func validateCredentialHeader(ruleIdx, hdrIdx int, hdr config.V1SubstrateCredentialHeader, seenHeaders map[string]struct{}, placeholders map[string]string) error {

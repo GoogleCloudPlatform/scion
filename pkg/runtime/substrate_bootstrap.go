@@ -33,8 +33,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	substrateserve "github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
@@ -279,8 +281,26 @@ func buildBootstrapEnvForSubstrate(cfg RunConfig, sc config.V1SubstrateConfig) m
 	// ResolvedAuth, ResolvedSecrets, or FallbackEnv with a non-secret
 	// placeholder so raw credentials stay outside actor memory while client
 	// SDKs still emit the target header for atenet-egress to replace.
-	for k, placeholder := range substrate.EgressPlaceholderEnv(sc) {
-		setEnv(k, placeholder, false)
+	//
+	// Evaluate auth-mode suppression against the pre-placeholder env so a
+	// shared Substrate profile's API-key placeholder does not override or break
+	// agents using a non-API-key auth method (for example vertex-ai, OAuth
+	// token, auth-file, or no-auth mode). Even when an API-key placeholder is
+	// suppressed, delete any raw secret that arrived under that key so raw
+	// credentials never enter /scion/v1/bootstrap.
+	if placeholders := substrate.EgressPlaceholderEnv(sc); len(placeholders) > 0 {
+		prePlaceholderEnv := make(map[string]string, len(env))
+		for k, v := range env {
+			prePlaceholderEnv[k] = v
+		}
+		for k, placeholder := range placeholders {
+			if shouldSuppressEgressPlaceholder(k, cfg, prePlaceholderEnv) {
+				delete(env, k)
+				withheld.Delete(k)
+				continue
+			}
+			setEnv(k, placeholder, false)
+		}
 	}
 
 	// A reserved name never reaches the container, whatever its source.
@@ -298,6 +318,70 @@ func buildBootstrapEnvForSubstrate(cfg RunConfig, sc config.V1SubstrateConfig) m
 		env[envpolicy.HookWithheldEnvVar] = marker
 	}
 	return env
+}
+
+// knownHarnessAPIKeyPlaceholders are well-known harness API-key env vars that
+// should not be auto-injected when an agent on a shared Substrate profile uses
+// a different auth mode (such as vertex-ai, oauth-token, auth-file, or no-auth).
+var knownHarnessAPIKeyPlaceholders = map[string]bool{
+	"ANTHROPIC_API_KEY": true,
+	"OPENAI_API_KEY":    true,
+	"GEMINI_API_KEY":    true,
+	"GOOGLE_API_KEY":    true,
+}
+
+func shouldSuppressEgressPlaceholder(key string, cfg RunConfig, prePlaceholderEnv map[string]string) bool {
+	if !knownHarnessAPIKeyPlaceholders[key] {
+		return false
+	}
+	if cfg.NoAuth {
+		return true
+	}
+	selectedAuth := prePlaceholderEnv["SCION_HARNESS_SELECTED_AUTH"]
+	if selectedAuth != "" && selectedAuth != "api-key" {
+		return true
+	}
+	// When the caller/hub explicitly provided a value for this key (which will
+	// be replaced with the placeholder), do not suppress it unless an explicit
+	// non-api-key auth type was selected above.
+	if prePlaceholderEnv[key] != "" {
+		return false
+	}
+	var harnessName string
+	if cfg.Harness != nil {
+		harnessName = cfg.Harness.Name()
+	}
+	var resolvedFiles []api.FileMapping
+	if cfg.ResolvedAuth != nil {
+		resolvedFiles = cfg.ResolvedAuth.Files
+	}
+	switch key {
+	case "ANTHROPIC_API_KEY":
+		if _, usesVertex, err := harness.ResolveVertexAIHost(harnessName, prePlaceholderEnv, resolvedFiles); err == nil && usesVertex {
+			return true
+		}
+		if prePlaceholderEnv["CLAUDE_CODE_OAUTH_TOKEN"] != "" {
+			return true
+		}
+		for _, f := range resolvedFiles {
+			if strings.HasSuffix(f.ContainerPath, "/.claude/.credentials.json") {
+				return true
+			}
+		}
+	case "GEMINI_API_KEY", "GOOGLE_API_KEY":
+		hasGCPRegion := prePlaceholderEnv["GOOGLE_CLOUD_REGION"] != "" ||
+			prePlaceholderEnv["GOOGLE_CLOUD_LOCATION"] != "" ||
+			prePlaceholderEnv["CLOUD_ML_REGION"] != ""
+		if prePlaceholderEnv["GOOGLE_CLOUD_PROJECT"] != "" && hasGCPRegion {
+			return true
+		}
+		for _, f := range resolvedFiles {
+			if strings.HasSuffix(f.ContainerPath, "/.gemini/oauth_creds.json") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // substrateSecretCandidates returns every value from cfg that must never
@@ -637,6 +721,16 @@ func dedupeBootstrapFilesByPath(groups ...[]bootstrapFile) []bootstrapFile {
 // chosen); the error on overflow names only the cap and the total size,
 // never any path or content.
 func buildBootstrapFiles(cfg RunConfig) ([]bootstrapFile, error) {
+	return buildBootstrapFilesForSubstrate(cfg, config.V1SubstrateConfig{})
+}
+
+// buildBootstrapFilesForSubstrate assembles the bootstrap files payload and
+// scrubs any staged harness env-secret file (.scion/harness/secrets/<NAME>)
+// whose name matches a configured egress placeholder_env entry, replacing its
+// bytes with the non-secret placeholder as defense-in-depth so raw secrets
+// never enter /scion/v1/bootstrap even when a caller bypasses broker-side
+// placeholder substitution.
+func buildBootstrapFilesForSubstrate(cfg RunConfig, sc config.V1SubstrateConfig) ([]bootstrapFile, error) {
 	containerHome := util.GetHomeDir(cfg.UnixUsername)
 
 	homeFiles, err := homeBootstrapFiles(cfg.HomeDir, containerHome)
@@ -677,6 +771,18 @@ func buildBootstrapFiles(cfg RunConfig) ([]bootstrapFile, error) {
 	}
 
 	files := dedupeBootstrapFilesByPath(homeFiles, authFiles, secretFiles)
+
+	if placeholders := substrate.EgressPlaceholderEnv(sc); len(placeholders) > 0 {
+		secretsDir := filepath.Clean(filepath.Join(containerHome, ".scion", "harness", "secrets"))
+		for i := range files {
+			if filepath.Clean(filepath.Dir(files[i].Path)) == secretsDir {
+				if placeholder, ok := placeholders[filepath.Base(files[i].Path)]; ok {
+					files[i].ContentB64 = base64.StdEncoding.EncodeToString([]byte(placeholder))
+					files[i].decodedSize = int64(len(placeholder))
+				}
+			}
+		}
+	}
 
 	var total int64
 	for _, f := range files {

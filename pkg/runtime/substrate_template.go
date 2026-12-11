@@ -184,7 +184,7 @@ const substrateDefaultCPULimit = "2"
 // resolves them, so a change to a default never silently reuses an old
 // golden template), the snapshot fidelity and golden-snapshot mode, the
 // container's added capabilities, the entrypoint version, the container's
-// wakeup probe, and the conditional egress_trust_bundle input (appended
+// wakeup probe, and the conditional egress trust bundle inputs (appended
 // only when non-empty) — every template-content input listed in
 // substrate-runtime.md §3. All of these are template content, so changing
 // any of them in settings — or in this runtime's own code — must not
@@ -340,7 +340,7 @@ const substrateTrustBundleFile = substrateTrustBundleMountPath + "/" + substrate
 // the only Env this function ever sets is cluster-wide public verification
 // config (MintActorJwt issuer/audience/public JWKS or the explicit
 // first-bootstrap-wins opt-in) and the fixed CA-bundle paths when
-// sc.EgressTrustBundle is set.
+// egress_trust_bundle or egress_trust_bundles is set.
 func buildActorTemplate(atespace, templateName, imageDigest string, sc config.V1SubstrateConfig, resources *api.ResourceSpec, auth bootstrapTemplateAuth) (*ateapipb.ActorTemplate, error) {
 	limits, err := substrateTemplateLimits(resources)
 	if err != nil {
