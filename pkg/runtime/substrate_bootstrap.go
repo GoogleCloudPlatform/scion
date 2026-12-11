@@ -893,6 +893,59 @@ func truncateForError(s string) string {
 	return fmt.Sprintf("%s...[truncated %d bytes]", s[:cut], len(s)-cut)
 }
 
+// bootstrapHTTPStatusError represents a non-200 HTTP response from
+// /scion/v1/bootstrap (other than 409 hijack and 422 path rejection).
+// Preserving the status code lets rebootstrapResumedActor tell definite
+// pre-commit rejections (where substrate-serve never published controlToken)
+// apart from ambiguous 5xx/router responses.
+type bootstrapHTTPStatusError struct {
+	atespace   string
+	actorName  string
+	statusCode int
+	body       string
+	cause      error
+}
+
+func (e *bootstrapHTTPStatusError) Error() string {
+	if e.cause != nil {
+		return fmt.Sprintf("substrate: bootstrap %s/%s failed: status %d: %s: %v", e.atespace, e.actorName, e.statusCode, e.body, e.cause)
+	}
+	return fmt.Sprintf("substrate: bootstrap %s/%s failed: status %d: %s", e.atespace, e.actorName, e.statusCode, e.body)
+}
+
+func (e *bootstrapHTTPStatusError) Unwrap() error {
+	return e.cause
+}
+
+// isBootstrapDefinitelyPreCommitError reports whether err is an HTTP 4xx
+// response from /scion/v1/bootstrap (other than 409) that guarantees
+// substrate-serve never published the request's control_token.
+func isBootstrapDefinitelyPreCommitError(err error) bool {
+	if errors.Is(err, errBootstrapUnauthorized) {
+		return true
+	}
+	var pathErr *bootstrapPathRejectedError
+	if errors.As(err, &pathErr) {
+		return true
+	}
+	var statusErr *bootstrapHTTPStatusError
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	switch statusErr.statusCode {
+	case http.StatusBadRequest,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusMethodNotAllowed,
+		http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType,
+		http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
 // postBootstrap sends the bootstrap payload through the router, authorized
 // with nonce (substrate-runtime.md §5.3). Any non-2xx status is an error; 409
 // specifically becomes errBootstrapHijacked (see its doc comment) rather
@@ -940,10 +993,16 @@ func postBootstrap(ctx context.Context, router *substrate.RouterClient, atespace
 		}
 		return &bootstrapPathRejectedError{code: code, path: path, detail: truncateForError(detail)}
 	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("substrate: bootstrap %s/%s failed: status %d: %s: %w", atespace, actorName, resp.StatusCode, truncateForError(msg), errBootstrapUnauthorized)
+	statusErr := &bootstrapHTTPStatusError{
+		atespace:   atespace,
+		actorName:  actorName,
+		statusCode: resp.StatusCode,
+		body:       truncateForError(msg),
 	}
-	return fmt.Errorf("substrate: bootstrap %s/%s failed: status %d: %s", atespace, actorName, resp.StatusCode, truncateForError(msg))
+	if resp.StatusCode == http.StatusUnauthorized {
+		statusErr.cause = errBootstrapUnauthorized
+	}
+	return statusErr
 }
 
 // maxExecStdinBytes bounds the raw (pre-base64) stdin payload doExec will
@@ -980,6 +1039,27 @@ func readExecStdin(stdin io.Reader) ([]byte, error) {
 // specifically, and only that, checks errors.Is(err, errStdinUnsupported)
 // rather than treating every doExec error the same way.
 var errStdinUnsupported = errors.New("control server did not confirm stdin support")
+
+// execHTTPStatusError represents a non-200 HTTP response from the actor's
+// /scion/v1/exec endpoint. Preserving the HTTP status code lets Exec and
+// ExecWithStdin distinguish 401 Unauthorized (e.g. a control token rotated by
+// another broker replica during re-bootstrap) from transport or command errors
+// without changing the formatted error string.
+type execHTTPStatusError struct {
+	atespace   string
+	actorName  string
+	statusCode int
+	body       string
+}
+
+func (e *execHTTPStatusError) Error() string {
+	return fmt.Sprintf("substrate: exec on %s/%s failed: status %d: %s", e.atespace, e.actorName, e.statusCode, e.body)
+}
+
+func isExecUnauthorizedError(err error) bool {
+	var statusErr *execHTTPStatusError
+	return errors.As(err, &statusErr) && statusErr.statusCode == http.StatusUnauthorized
+}
 
 // doExec sends argv through the router to the actor's control server,
 // authorized with the actor's control_token (substrate-runtime.md §4). When
@@ -1028,7 +1108,12 @@ func doExec(ctx context.Context, router *substrate.RouterClient, atespace, actor
 
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyReadBytes))
-		return out, fmt.Errorf("substrate: exec on %s/%s failed: status %d: %s", atespace, actorName, resp.StatusCode, truncateForError(redact(string(msg))))
+		return out, &execHTTPStatusError{
+			atespace:   atespace,
+			actorName:  actorName,
+			statusCode: resp.StatusCode,
+			body:       truncateForError(redact(string(msg))),
+		}
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -1057,6 +1142,26 @@ func doExec(ctx context.Context, router *substrate.RouterClient, atespace, actor
 		}
 	}
 	return out, nil
+}
+
+// logsHTTPStatusError represents a non-200 HTTP response from the actor's
+// /scion/v1/logs endpoint (other than 501/default-404 ErrLogsNotSupported).
+// Preserving the HTTP status code lets GetLogsTail detect HTTP 401 after a
+// cross-replica control token rotation and retry once with the refreshed token.
+type logsHTTPStatusError struct {
+	atespace   string
+	actorName  string
+	statusCode int
+	body       string
+}
+
+func (e *logsHTTPStatusError) Error() string {
+	return fmt.Sprintf("substrate: get logs on %s/%s failed: status %d: %s", e.atespace, e.actorName, e.statusCode, e.body)
+}
+
+func isLogsUnauthorizedError(err error) bool {
+	var statusErr *logsHTTPStatusError
+	return errors.As(err, &statusErr) && statusErr.statusCode == http.StatusUnauthorized
 }
 
 // doGetLogs fetches the bounded agent.log tail from the actor's control server
@@ -1098,7 +1203,12 @@ func doGetLogs(ctx context.Context, router *substrate.RouterClient, atespace, ac
 			(resp.StatusCode == http.StatusNotFound && strings.TrimSpace(string(raw)) == "404 page not found") {
 			return out, fmt.Errorf("substrate: control server does not expose %s: %w", substrateLogsPath, ErrLogsNotSupported)
 		}
-		return out, fmt.Errorf("substrate: get logs on %s/%s failed: status %d: %s", atespace, actorName, resp.StatusCode, truncateForError(redact(string(raw))))
+		return out, &logsHTTPStatusError{
+			atespace:   atespace,
+			actorName:  actorName,
+			statusCode: resp.StatusCode,
+			body:       truncateForError(redact(string(raw))),
+		}
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxLogsResponseBodyBytes+1))

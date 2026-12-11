@@ -120,3 +120,30 @@ func TestCurrentServiceAccountIdentity_MissingFiles(t *testing.T) {
 		t.Errorf("error should name the missing path, got: %v", err)
 	}
 }
+
+func TestCurrentPodNamespace(t *testing.T) {
+	dir := t.TempDir()
+	nsFile := filepath.Join(dir, "namespace")
+	if err := os.WriteFile(nsFile, []byte("scion-broker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := currentPodNamespace(nsFile)
+	if err != nil {
+		t.Fatalf("currentPodNamespace() error = %v", err)
+	}
+	if got != "scion-broker" {
+		t.Errorf("currentPodNamespace() = %q, want %q", got, "scion-broker")
+	}
+
+	emptyFile := filepath.Join(dir, "empty-ns")
+	if err := os.WriteFile(emptyFile, []byte("   \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := currentPodNamespace(emptyFile); err == nil {
+		t.Error("currentPodNamespace(empty) expected error, got nil")
+	}
+
+	if _, err := currentPodNamespace(filepath.Join(dir, "does-not-exist")); err == nil {
+		t.Error("currentPodNamespace(missing) expected error, got nil")
+	}
+}

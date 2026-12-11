@@ -17,12 +17,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -426,4 +428,106 @@ func TestStart_WakeForMessage_SkipsDeferredResumeOnMemoryRestoredActor(t *testin
 			}
 		})
 	}
+}
+
+// TestStart_NativeSuspendResume_MissingBrokerLocalState verifies that a broker
+// pod restart wiping the ephemeral container rootfs still lets AgentManager.Start
+// resume a natively suspended Substrate actor in place (re-provisioning the
+// ephemeral agent metadata directory and keeping RunConfig.Resume=true without
+// false state-loss warnings), while a non-suspended resume with missing local
+// state still fails closed with ErrAgentStateDirUnavailable.
+func TestStart_NativeSuspendResume_MissingBrokerLocalState(t *testing.T) {
+	t.Run("natively suspended actor survives missing broker local dir", func(t *testing.T) {
+		projectScionDir, hcDir := setupResumeStateFixture(t, "sub-restarted", false, false, "schema_version: \"1\"\n")
+
+		var gotRunCfg runtime.RunConfig
+		calls := 0
+		mock := &runtime.MockRuntime{
+			NameFunc: func() string { return "substrate" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+				phase := string(state.PhaseSuspended)
+				if calls > 0 {
+					phase = string(state.PhaseRunning)
+				}
+				return []api.AgentInfo{{
+					ID:          "11111111-1111-4111-8111-111111111111",
+					ContainerID: "scion-proj/proj--sub-restarted",
+					RunID:       "run-pre-restart",
+					Name:        "sub-restarted",
+					Phase:       phase,
+					ProjectID:   identityProjB,
+					Labels: map[string]string{
+						"scion.name":       "sub-restarted",
+						api.LabelAgentID:   "11111111-1111-4111-8111-111111111111",
+						api.LabelRunID:     "run-pre-restart",
+						"scion.project_id": identityProjB,
+					},
+				}}, nil
+			},
+			RunFunc: func(_ context.Context, cfg runtime.RunConfig) (string, error) {
+				calls++
+				gotRunCfg = cfg
+				if cfg.OnMemoryRestored != nil {
+					cfg.OnMemoryRestored()
+				}
+				return "scion-proj/proj--sub-restarted", nil
+			},
+		}
+		rt := &resumeSuspender{MockRuntime: mock, supported: true}
+
+		info, err := NewManager(rt).Start(context.Background(), api.StartOptions{
+			Name:              "sub-restarted",
+			ProjectPath:       projectScionDir,
+			Template:          "dev-tpl",
+			Image:             "repo/scion@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			HarnessConfig:     "gemini-cli",
+			HarnessConfigPath: hcDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            true,
+			RunID:             "run-post-restart",
+			Env: map[string]string{
+				"SCION_PROJECT_ID": identityProjB,
+				"SCION_AGENT_ID":   "11111111-1111-4111-8111-111111111111",
+			},
+		})
+		if err != nil {
+			t.Fatalf("Start() error = %v, want nil for natively suspended resume after broker pod restart", err)
+		}
+		if !gotRunCfg.Resume {
+			t.Errorf("RunConfig.Resume = false, want true so SubstrateRuntime restores the suspended actor in place")
+		}
+		if info.StartNotice != "" {
+			t.Errorf("StartNotice = %q, want empty when native suspend preserved memory and workspace", info.StartNotice)
+		}
+	})
+
+	t.Run("missing broker local dir without suspended actor still fails closed", func(t *testing.T) {
+		projectScionDir, hcDir := setupResumeStateFixture(t, "sub-gone", false, false, "schema_version: \"1\"\n")
+		mock := &runtime.MockRuntime{
+			NameFunc: func() string { return "substrate" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+				return nil, nil
+			},
+		}
+		rt := &resumeSuspender{MockRuntime: mock, supported: true}
+
+		_, err := NewManager(rt).Start(context.Background(), api.StartOptions{
+			Name:              "sub-gone",
+			ProjectPath:       projectScionDir,
+			Template:          "dev-tpl",
+			Image:             "repo/scion@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			HarnessConfig:     "gemini-cli",
+			HarnessConfigPath: hcDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            true,
+			Env: map[string]string{
+				"SCION_PROJECT_ID": identityProjB,
+			},
+		})
+		if !errors.Is(err, config.ErrAgentStateDirUnavailable) {
+			t.Fatalf("Start() error = %v, want errors.Is(err, config.ErrAgentStateDirUnavailable)", err)
+		}
+	})
 }

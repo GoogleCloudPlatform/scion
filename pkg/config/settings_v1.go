@@ -3677,6 +3677,13 @@ type V1SubstrateConfig struct {
 	// ValidateOperatorOnlySubstrateProfile so project/repo settings cannot
 	// override it.
 	WebSocketEgress bool `json:"websocket_egress,omitempty" yaml:"websocket_egress,omitempty" koanf:"websocket_egress"`
+	// StateNamespace is the Kubernetes namespace where the broker persists
+	// per-actor state Secrets (agent metadata records, /exec control tokens,
+	// and exec error redaction secrets) so broker restarts and multi-replica
+	// deployments preserve actor control. Defaults to the broker pod's own
+	// namespace (/var/run/secrets/kubernetes.io/serviceaccount/namespace)
+	// when running in-cluster.
+	StateNamespace string `json:"state_namespace,omitempty" yaml:"state_namespace,omitempty" koanf:"state_namespace"`
 }
 
 // V1RuntimeConfig extends RuntimeConfig with a Type field.

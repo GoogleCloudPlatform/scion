@@ -303,6 +303,43 @@ func TestV1SubstrateConfig_Validate_EgressTrustBundle(t *testing.T) {
 	}
 }
 
+func TestValidateStateNamespace(t *testing.T) {
+	valid := []string{"", "a", "default", "scion-broker", "scion-broker-state", strings.Repeat("a", 63)}
+	for _, ns := range valid {
+		if err := ValidateStateNamespace(ns); err != nil {
+			t.Errorf("ValidateStateNamespace(%q) = %v, want nil", ns, err)
+		}
+		if err := Validate(&config.V1SubstrateConfig{StateNamespace: ns}); err != nil {
+			t.Errorf("Validate(StateNamespace=%q) = %v, want nil", ns, err)
+		}
+	}
+
+	invalid := []string{
+		"UPPER",
+		"has_underscore",
+		"has.dot",
+		"-leading-dash",
+		"trailing-dash-",
+		"with space",
+		"../escape",
+		"ns/sub",
+		strings.Repeat("a", 64),
+	}
+	for _, ns := range invalid {
+		if err := ValidateStateNamespace(ns); err == nil {
+			t.Errorf("ValidateStateNamespace(%q) = nil, want error", ns)
+		}
+		err := Validate(&config.V1SubstrateConfig{StateNamespace: ns})
+		if err == nil {
+			t.Errorf("Validate(StateNamespace=%q) = nil, want error", ns)
+			continue
+		}
+		if !strings.Contains(err.Error(), "state_namespace") {
+			t.Errorf("Validate(StateNamespace=%q) error = %v, want it to name state_namespace", ns, err)
+		}
+	}
+}
+
 // TestValidateEgressAllow_RejectsBypasses covers a set of bypasses a naive
 // validator could miss: each of these must be rejected, never nil, from
 // ValidateEgressAllow.

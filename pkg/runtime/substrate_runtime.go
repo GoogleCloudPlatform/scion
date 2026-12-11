@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -62,20 +63,20 @@ const (
 // substrateAgentRecord holds the fields List, Run(Resume), and Delete need
 // that ListActors/GetActor cannot return (Substrate actors carry no labels —
 // substrate-runtime.md §4), synthesised from the broker's own record of what
-// it passed to Run. A broker restart loses this for actors it did not create
-// in this process lifetime (substrate-runtime.md §4); a ConfigMap-backed store
-// is future work.
+// it passed to Run. Persisted alongside the control token and exec redaction
+// secrets in a per-actor Kubernetes Secret (substrate_state_store.go) so
+// restarts and multi-replica deployments preserve actor identity and control.
 type substrateAgentRecord struct {
-	Atespace      string
-	ActorName     string
-	ContainerName string
-	Labels        map[string]string
-	Template      string
-	HarnessConfig string
-	Project       string
-	ProjectID     string
-	ProjectPath   string
-	Image         string
+	Atespace      string            `json:"atespace,omitempty"`
+	ActorName     string            `json:"actor_name,omitempty"`
+	ContainerName string            `json:"container_name,omitempty"`
+	Labels        map[string]string `json:"labels,omitempty"`
+	Template      string            `json:"template,omitempty"`
+	HarnessConfig string            `json:"harness_config,omitempty"`
+	Project       string            `json:"project,omitempty"`
+	ProjectID     string            `json:"project_id,omitempty"`
+	ProjectPath   string            `json:"project_path,omitempty"`
+	Image         string            `json:"image,omitempty"`
 }
 
 // agentName returns the Scion agent slug (or container name when scion.name
@@ -97,13 +98,21 @@ type SubstrateRuntime struct {
 	conn         *grpc.ClientConn // non-nil only when this runtime opened it (nil for injected test clients)
 	router       *substrate.RouterClient
 	jwksProvider substrate.ActorJWKSProvider
-	// k8sClient is not read by any runtime method — the dialer receives its
-	// own clientset directly as a Dial parameter (below) and never reads
-	// this field back. Retained anyway so tests can inject a fake clientset
-	// and assert, with a real client-go fake's Actions(), that GetLogs makes
-	// no Kubernetes call — a meaningful regression guard only as long as
-	// this field stays unread by anything else.
+	// k8sClient is not read by GetLogs — the dialer, JWKS client, and
+	// stateStore receive their own clientset references directly at
+	// construction. Retained so tests can inject a fake clientset and assert,
+	// with a real client-go fake's Actions(), that GetLogs makes no Kubernetes
+	// call.
 	k8sClient kubernetes.Interface
+
+	// stateStore persists per-actor records, control tokens, and exec
+	// redaction secrets outside process memory (Kubernetes Secrets in
+	// production). Nil in in-memory-only unit test fixtures.
+	stateStore substrateStateStore
+	// stateCache is nil in production so all SubstrateRuntime instances in
+	// the broker process share the package-level maps (see
+	// substrateAgentStateMu). Non-nil only in isolated multi-replica HA tests.
+	stateCache *substrateAgentStateCache
 
 	now   func() time.Time
 	sleep func(time.Duration)
@@ -384,22 +393,42 @@ func SetSubstrateRuntimeBuilderForTest(builder func(config.V1SubstrateConfig) (*
 // t.Cleanup) to restore the previous contents.
 func WipeSubstrateAgentStateForTest() (restore func()) {
 	substrateAgentStateMu.Lock()
-	prevTokens, prevRecords, prevSecrets, prevInFlight := substrateControlTokens, substrateAgentRecords, substrateExecSecrets, substrateInFlightCreates
+	prevTokens, prevRecords, prevSecrets := substrateControlTokens, substrateAgentRecords, substrateExecSecrets
+	prevInFlight, prevInFlightSeq := substrateInFlightCreates, substrateInFlightCreateSeq
+	prevStaged, prevNextStage := substrateStagedExecSecrets, substrateNextStageID
+	prevIDToUID, prevStoreKeys := substrateActorIDToUID, substrateStoreKeyByID
+	prevEntryGen, prevDeletedGen := substrateEntryGen, substrateDeletedGen
+	prevGen, prevReads := substrateStateGen, substrateInFlightReads
 	substrateControlTokens = make(map[string]string)
 	substrateAgentRecords = make(map[string]*substrateAgentRecord)
 	substrateExecSecrets = make(map[string]map[string]string)
 	substrateInFlightCreates = make(map[uint64]substrateInFlightCreate)
+	substrateInFlightCreateSeq = 0
+	substrateStagedExecSecrets = make(map[string]map[uint64]map[string]string)
+	substrateNextStageID = 0
+	substrateActorIDToUID = make(map[string]string)
+	substrateStoreKeyByID = make(map[string]string)
+	substrateEntryGen = make(map[string]uint64)
+	substrateDeletedGen = make(map[string]uint64)
+	substrateStateGen = 0
+	substrateInFlightReads = 0
 	substrateAgentStateMu.Unlock()
 	return func() {
 		substrateAgentStateMu.Lock()
-		substrateControlTokens, substrateAgentRecords, substrateExecSecrets, substrateInFlightCreates = prevTokens, prevRecords, prevSecrets, prevInFlight
+		substrateControlTokens, substrateAgentRecords, substrateExecSecrets = prevTokens, prevRecords, prevSecrets
+		substrateInFlightCreates, substrateInFlightCreateSeq = prevInFlight, prevInFlightSeq
+		substrateStagedExecSecrets, substrateNextStageID = prevStaged, prevNextStage
+		substrateActorIDToUID, substrateStoreKeyByID = prevIDToUID, prevStoreKeys
+		substrateEntryGen, substrateDeletedGen = prevEntryGen, prevDeletedGen
+		substrateStateGen, substrateInFlightReads = prevGen, prevReads
 		substrateAgentStateMu.Unlock()
 	}
 }
 
 // newSubstrateRuntimeFromConfig builds a fresh SubstrateRuntime by dialing
-// ateapi and building an in-cluster Kubernetes client. This is
-// substrateRuntimeBuilder's production implementation.
+// ateapi, building an in-cluster Kubernetes client, and loading persisted
+// per-actor state from Kubernetes Secrets. This is substrateRuntimeBuilder's
+// production implementation.
 func newSubstrateRuntimeFromConfig(sc config.V1SubstrateConfig) (*SubstrateRuntime, error) {
 	k8sClient, err := k8s.NewClientWithContext("", "")
 	if err != nil {
@@ -436,7 +465,17 @@ func newSubstrateRuntimeFromConfig(sc config.V1SubstrateConfig) (*SubstrateRunti
 		digestResolver = substrate.NewDigestResolver(sc)
 	}
 
-	return &SubstrateRuntime{
+	stateNS := sc.StateNamespace
+	if stateNS == "" {
+		ns, nsErr := substrate.CurrentPodNamespace()
+		if nsErr != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("substrate: determine state persistence namespace (set state_namespace or run in-cluster): %w", nsErr)
+		}
+		stateNS = ns
+	}
+
+	rt := &SubstrateRuntime{
 		cfg:    sc,
 		client: substrate.NewControlClient(conn),
 		conn:   conn,
@@ -447,12 +486,23 @@ func newSubstrateRuntimeFromConfig(sc config.V1SubstrateConfig) (*SubstrateRunti
 		}),
 		jwksProvider:   jwksProvider,
 		k8sClient:      k8sClient.Clientset,
+		stateStore:     newK8sSubstrateStateStore(k8sClient.Clientset, stateNS),
 		now:            time.Now,
 		sleep:          time.Sleep,
 		sleepCtx:       sleepWithContext,
 		healthzTimeout: defaultHealthzTimeout,
 		digestResolver: digestResolver,
-	}, nil
+	}
+
+	loadCtx, cancel := context.WithTimeout(ctx, substrateStateStartupTimeout)
+	defer cancel()
+	count, lerr := rt.syncAllStateFromStore(loadCtx)
+	if lerr != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("substrate: load persisted actor state from namespace %q (ensure the broker ServiceAccount has Secrets RBAC): %w", stateNS, lerr)
+	}
+	runtimeLog().Info("substrate: loaded persisted actor state", "namespace", stateNS, "count", count)
+	return rt, nil
 }
 
 // SetActorJWKSProviderForTest injects an ActorJWKSProvider into a
@@ -468,12 +518,20 @@ func (r *SubstrateRuntime) SetActorJWKSProviderForTest(p substrate.ActorJWKSProv
 // real SubstrateRuntime — List/Delete/Run's actual logic, not a
 // reimplementation of it — through a fake ateapipb.ControlClient and
 // substrate.RouterClient, the same way this package's own tests do.
+// When both k8sClient is non-nil and cfg.StateNamespace is non-empty,
+// Kubernetes Secret state persistence is enabled against k8sClient in that
+// namespace.
 func NewSubstrateRuntimeForTest(client ateapipb.ControlClient, router *substrate.RouterClient, k8sClient kubernetes.Interface, cfg config.V1SubstrateConfig) *SubstrateRuntime {
+	var stateStore substrateStateStore
+	if k8sClient != nil && cfg.StateNamespace != "" {
+		stateStore = newK8sSubstrateStateStore(k8sClient, cfg.StateNamespace)
+	}
 	return &SubstrateRuntime{
 		cfg:            cfg,
 		client:         client,
 		router:         router,
 		k8sClient:      k8sClient,
+		stateStore:     stateStore,
 		now:            time.Now,
 		sleep:          func(time.Duration) {},
 		sleepCtx:       func(context.Context, time.Duration) error { return nil },
@@ -680,9 +738,10 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	}
 	actorUID := actor.GetMetadata().GetUid()
 
-	// Every step below cleans up the actor + policy on failure (best
-	// effort — a fresh context, since ctx may already be near its
-	// deadline/cancelled).
+	// Every step below cleans up the actor + policy (and any persisted state
+	// Secret) on failure (best effort — a fresh context, since ctx may already
+	// be near its deadline/cancelled).
+	statePersisted := false
 	cleanup := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -694,6 +753,13 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 			Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 			Options: deleteOptionsForUID(actorUID),
 		})
+		if statePersisted {
+			if _, _, derr := r.deletePersistedState(cleanupCtx, id, substrateDeleteOptions{ActorUID: actorUID}); derr != nil {
+				runtimeLog().Warn("substrate: cleanup failed to delete persisted actor state secret",
+					"actor", id, "error", derr)
+			}
+			r.stateCache.deleteLocalState(id, actorUID)
+		}
 		r.dropRouterActor(atespace, actorName)
 	}
 
@@ -759,6 +825,19 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 			}
 		}
 	}
+	// Persist the actor record, control token, and exec redaction secrets
+	// BEFORE posting the one-shot bootstrap request so a broker crash
+	// immediately after /scion/v1/bootstrap returns 200 can never orphan the
+	// control token. If Save or postBootstrap fails, cleanup removes both the
+	// actor and the Secret.
+	nextState := r.buildActorState(id, actorUID, controlToken, cfg, false)
+	if r.stateStore != nil {
+		statePersisted = true
+		if _, err := r.savePersistedState(ctx, nextState); err != nil {
+			cleanup()
+			return "", redactBootstrapError(cfg, nonce, controlToken, err)
+		}
+	}
 	if err := postBootstrap(ctx, r.router, atespace, actorName, nonce, bootstrapRequest{
 		Env:                  env,
 		Files:                files,
@@ -809,7 +888,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 		return "", redactBootstrapError(cfg, nonce, controlToken, err)
 	}
 
-	r.recordAgentState(id, actorUID, controlToken, cfg)
+	r.stateCache.recordLocalState(nextState, r.storeKey())
 
 	// Step 9.
 	return id, nil
@@ -830,23 +909,98 @@ func (r *SubstrateRuntime) egressPolicy(cfg RunConfig, env map[string]string, at
 	return policy, nil
 }
 
-// recordAgentState updates the process-wide in-memory control token (when
-// controlToken is non-empty; empty preserves the existing token across a
-// memory-restored resume), exec secret redaction candidates, and UID-keyed
-// agent record for id.
-func (r *SubstrateRuntime) recordAgentState(id, actorUID, controlToken string, cfg RunConfig) {
-	r.recordAgentStateInternal(id, actorUID, controlToken, cfg, false)
+func (r *SubstrateRuntime) storeKey() string {
+	if r.stateStore == nil {
+		return ""
+	}
+	return r.stateStore.Key()
 }
 
-// recordAgentStateMergingSecrets is recordAgentState for an in-place
-// memory-restored resume: it keeps prior secret redaction candidates alongside
-// this start's candidates because restored guest processes still hold
-// initial-boot secrets in memory.
-func (r *SubstrateRuntime) recordAgentStateMergingSecrets(id, actorUID, controlToken string, cfg RunConfig) {
-	r.recordAgentStateInternal(id, actorUID, controlToken, cfg, true)
+func (r *SubstrateRuntime) syncAllStateFromStore(ctx context.Context) (int, error) {
+	if r.stateStore == nil {
+		return 0, nil
+	}
+	startGen := r.stateCache.beginStoreRead()
+	defer r.stateCache.endStoreRead()
+	states, err := r.stateStore.LoadAll(ctx)
+	if err != nil {
+		return 0, err
+	}
+	r.stateCache.applyLoadedStates(r.stateStore.Key(), "", startGen, states)
+	return len(states), nil
 }
 
-func (r *SubstrateRuntime) recordAgentStateInternal(id, actorUID, controlToken string, cfg RunConfig, mergePriorSecrets bool) {
+func (r *SubstrateRuntime) syncAtespaceStateFromStore(ctx context.Context, atespace string) error {
+	if r.stateStore == nil {
+		return nil
+	}
+	startGen := r.stateCache.beginStoreRead()
+	defer r.stateCache.endStoreRead()
+	states, err := r.stateStore.LoadByAtespace(ctx, atespace)
+	if err != nil {
+		return err
+	}
+	r.stateCache.applyLoadedStates(r.stateStore.Key(), atespace, startGen, states)
+	return nil
+}
+
+func (r *SubstrateRuntime) refreshStateByID(ctx context.Context, id string) error {
+	if r.stateStore == nil {
+		return nil
+	}
+	startGen := r.stateCache.beginStoreRead()
+	defer r.stateCache.endStoreRead()
+	st, err := r.stateStore.LoadByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	r.stateCache.applyLoadedStateByID(r.stateStore.Key(), id, startGen, st)
+	return nil
+}
+
+func (r *SubstrateRuntime) savePersistedState(ctx context.Context, st *substrateActorState) (*substrateStateVersion, error) {
+	if r.stateStore == nil {
+		return nil, nil
+	}
+	return r.stateStore.Save(ctx, st)
+}
+
+func (r *SubstrateRuntime) rollbackPersistedState(ctx context.Context, id string, expectedVersion *substrateStateVersion, expectedActorUID, expectedControlToken string, restoreState *substrateActorState) (bool, error) {
+	if r.stateStore == nil {
+		return false, nil
+	}
+	return r.stateStore.Rollback(ctx, id, expectedVersion, expectedActorUID, expectedControlToken, restoreState)
+}
+
+func (r *SubstrateRuntime) deletePersistedState(ctx context.Context, id string, opts substrateDeleteOptions) (bool, string, error) {
+	if r.stateStore == nil {
+		return false, "", nil
+	}
+	return r.stateStore.Delete(ctx, id, opts)
+}
+
+func (r *SubstrateRuntime) actorUIDIsLive(atespace, actorName string) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, uid string) (bool, error) {
+		actor, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
+			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		})
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return false, nil
+			}
+			return false, err
+		}
+		return actor.GetMetadata().GetUid() == uid, nil
+	}
+}
+
+// buildActorState constructs the atomic per-actor state bundle for id. When
+// controlToken is empty, the previously recorded control token for id is
+// preserved (for memory-restored resumes). When mergePriorSecrets is true,
+// prior exec redaction candidates are retained alongside cfg's candidates and
+// non-empty previously recorded metadata fields are preserved if omitted on
+// resume.
+func (r *SubstrateRuntime) buildActorState(id, actorUID, controlToken string, cfg RunConfig, mergePriorSecrets bool) *substrateActorState {
 	// The project path isn't a RunConfig field of its own (unlike Project/
 	// ProjectID) — pkg/agent/run.go carries it as an annotation
 	// ("scion.project_path", set unconditionally by Start from the
@@ -860,41 +1014,88 @@ func (r *SubstrateRuntime) recordAgentStateInternal(id, actorUID, controlToken s
 	}
 	atespace, actorName, _ := splitSubstrateID(id)
 
-	recordLabels := substrateRecordLabels(cfg)
+	recordLabels := maps.Clone(substrateRecordLabels(cfg))
 	nextSecrets := substrateSecretCandidates(cfg)
-	substrateAgentStateMu.Lock()
-	if controlToken != "" {
-		substrateControlTokens[id] = controlToken
+
+	var prevToken string
+	var prevSecrets map[string]string
+	var prevRec *substrateAgentRecord
+	r.stateCache.withLock(func(v *substrateStateView) {
+		prevToken = v.controlTokens[id]
+		prevSecrets = v.execSecrets[id]
+		if actorUID != "" {
+			prevRec = v.agentRecords[actorUID]
+		}
+	})
+
+	effectiveToken := controlToken
+	if effectiveToken == "" {
+		effectiveToken = prevToken
 	}
+
+	effectiveSecrets := nextSecrets
 	if mergePriorSecrets {
-		substrateExecSecrets[id] = mergeSubstrateExecSecrets(substrateExecSecrets[id], nextSecrets)
-	} else {
-		substrateExecSecrets[id] = nextSecrets
+		effectiveSecrets = mergeSubstrateExecSecrets(prevSecrets, nextSecrets)
 	}
+
+	var rec *substrateAgentRecord
 	if actorUID != "" {
-		recordedImage := cfg.Image
-		if !substrate.IsValidDigestPinnedImage(recordedImage) {
-			if prev := substrateAgentRecords[actorUID]; prev != nil && substrate.IsValidDigestPinnedImage(prev.Image) {
-				recordedImage = prev.Image
+		containerName := cfg.Name
+		harnessCfg := labelValue(recordLabels, "scion.harness_config")
+		template := cfg.Template
+		project := cfg.Project
+		projectID := cfg.ProjectID
+		image := cfg.Image
+		if !substrate.IsValidDigestPinnedImage(image) && prevRec != nil && substrate.IsValidDigestPinnedImage(prevRec.Image) {
+			image = prevRec.Image
+		}
+		if mergePriorSecrets && prevRec != nil {
+			if containerName == "" {
+				containerName = prevRec.ContainerName
+			}
+			if harnessCfg == "" {
+				harnessCfg = prevRec.HarnessConfig
+			}
+			if template == "" {
+				template = prevRec.Template
+			}
+			if project == "" {
+				project = prevRec.Project
+			}
+			if projectID == "" {
+				projectID = prevRec.ProjectID
+			}
+			if projectPath == "" {
+				projectPath = prevRec.ProjectPath
+			}
+			if image == "" {
+				image = prevRec.Image
 			}
 		}
-		substrateAgentRecords[actorUID] = &substrateAgentRecord{
+		rec = &substrateAgentRecord{
 			Atespace:      atespace,
 			ActorName:     actorName,
-			ContainerName: cfg.Name,
+			ContainerName: containerName,
 			Labels:        recordLabels,
 			// scion.harness_config is the same label key
 			// CloudRunSandboxRuntime.Run populates HarnessConfig from — see
 			// labelValue and its use in cloudrun_sandbox_runtime.go.
-			HarnessConfig: labelValue(recordLabels, "scion.harness_config"),
-			Template:      cfg.Template,
-			Project:       cfg.Project,
-			ProjectID:     cfg.ProjectID,
+			HarnessConfig: harnessCfg,
+			Template:      template,
+			Project:       project,
+			ProjectID:     projectID,
 			ProjectPath:   projectPath,
-			Image:         recordedImage,
+			Image:         image,
 		}
 	}
-	substrateAgentStateMu.Unlock()
+
+	return &substrateActorState{
+		ActorID:      id,
+		ActorUID:     actorUID,
+		Record:       rec,
+		ControlToken: effectiveToken,
+		ExecSecrets:  effectiveSecrets,
+	}
 }
 
 // substrateRecordLabels returns a cloned copy of the labels recorded for a
@@ -988,19 +1189,19 @@ func substrateRecordMatchesRunConfig(rec *substrateAgentRecord, atespace string,
 	return substrateIdentityMatches(rec.Atespace, rec.ProjectID, rec.Labels["scion.name"], rec.ContainerName, atespace, cfg)
 }
 
-func findRecordedActorsForRun(atespace string, cfg RunConfig) []substrateRecordedActor {
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
+func (r *SubstrateRuntime) findRecordedActorsForRun(atespace string, cfg RunConfig) []substrateRecordedActor {
 	var matches []substrateRecordedActor
-	for uid, rec := range substrateAgentRecords {
-		if substrateRecordMatchesRunConfig(rec, atespace, cfg) {
-			matches = append(matches, substrateRecordedActor{
-				uid:       uid,
-				atespace:  rec.Atespace,
-				actorName: rec.ActorName,
-			})
+	r.stateCache.withLock(func(v *substrateStateView) {
+		for uid, rec := range v.agentRecords {
+			if substrateRecordMatchesRunConfig(rec, atespace, cfg) {
+				matches = append(matches, substrateRecordedActor{
+					uid:       uid,
+					atespace:  rec.Atespace,
+					actorName: rec.ActorName,
+				})
+			}
 		}
-	}
+	})
 	sort.Slice(matches, func(i, j int) bool {
 		if matches[i].actorName != matches[j].actorName {
 			return matches[i].actorName < matches[j].actorName
@@ -1010,26 +1211,51 @@ func findRecordedActorsForRun(atespace string, cfg RunConfig) []substrateRecorde
 	return matches
 }
 
-func (r *SubstrateRuntime) evictStaleActorState(uid, atespace, actorName string) {
+func (r *SubstrateRuntime) evictStaleActorState(ctx context.Context, uid, atespace, actorName string) {
 	id := atespace + "/" + actorName
-	substrateAgentStateMu.Lock()
-	if uid != "" {
-		if rec := substrateAgentRecords[uid]; rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
-			delete(substrateAgentRecords, uid)
+	if uid != "" && r.stateStore != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), substrateStateDeleteTimeout)
+		defer cancel()
+		if _, _, derr := r.deletePersistedState(cleanupCtx, id, substrateDeleteOptions{ActorUID: uid}); derr != nil {
+			runtimeLog().Warn("substrate: failed to delete stale persisted actor state secret",
+				"actor", id, "uid", uid, "error", derr)
 		}
 	}
 	stillOwned := false
-	for _, rec := range substrateAgentRecords {
-		if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
-			stillOwned = true
-			break
+	r.stateCache.withLock(func(v *substrateStateView) {
+		if uid != "" {
+			if rec := v.agentRecords[uid]; rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
+				delete(v.agentRecords, uid)
+			}
 		}
-	}
-	if !stillOwned {
-		delete(substrateControlTokens, id)
-		delete(substrateExecSecrets, id)
-	}
-	substrateAgentStateMu.Unlock()
+		for _, rec := range v.agentRecords {
+			if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
+				stillOwned = true
+				break
+			}
+		}
+		if !stillOwned {
+			delete(v.controlTokens, id)
+			delete(v.execSecrets, id)
+			delete(v.actorIDToUID, id)
+			delete(v.storeKeyByID, id)
+			*v.gen++
+			g := *v.gen
+			delete(v.entryGen, id)
+			if *v.inFlightReads > 0 {
+				v.deletedGen[id] = g
+			}
+		} else if uid != "" && v.actorIDToUID[id] == uid {
+			// Re-point actorIDToUID if another live record still owns id.
+			delete(v.actorIDToUID, id)
+			for otherUID, rec := range v.agentRecords {
+				if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
+					v.actorIDToUID[id] = otherUID
+					break
+				}
+			}
+		}
+	})
 	if !stillOwned {
 		r.dropRouterActor(atespace, actorName)
 	}
@@ -1056,19 +1282,19 @@ func (r *SubstrateRuntime) tryResumeCandidate(ctx context.Context, cfg RunConfig
 		existingUID := existing.GetMetadata().GetUid()
 		if existing.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_DELETING {
 			if expectedUID != "" {
-				r.evictStaleActorState(expectedUID, atespace, actorName)
+				r.evictStaleActorState(ctx, expectedUID, atespace, actorName)
 			}
 			return "", false, true, nil
 		}
 		if expectedUID != "" && existingUID != "" && existingUID != expectedUID {
-			r.evictStaleActorState(expectedUID, atespace, actorName)
+			r.evictStaleActorState(ctx, expectedUID, atespace, actorName)
 			return "", false, false, nil
 		}
 		resumedID, rerr := r.runResume(ctx, cfg, atespace, actorName, existing)
 		return resumedID, true, false, rerr
 	case status.Code(gerr) == codes.NotFound:
 		if expectedUID != "" {
-			r.evictStaleActorState(expectedUID, atespace, actorName)
+			r.evictStaleActorState(ctx, expectedUID, atespace, actorName)
 		}
 		return "", false, true, nil
 	default:
@@ -1076,15 +1302,21 @@ func (r *SubstrateRuntime) tryResumeCandidate(ctx context.Context, cfg RunConfig
 	}
 }
 
-// tryRunResume resolves an existing actor for Run(Resume=true): first via this
-// broker's in-memory substrateAgentRecords (matching the UUID-named actor),
-// falling back to a legacy cfg.Name GetActor lookup for pre-UUID actors (when
-// cfg.Name is a valid k8s-short-name), and failing closed if no record exists
-// while record-less actors remain in the project's atespace (e.g. after a
-// broker restart). Returns ("", false, nil) only when no actor exists to
-// resume and Run may start fresh.
+// tryRunResume resolves an existing actor for Run(Resume=true): first syncing
+// persisted state for this atespace (when a state store is configured) and
+// checking substrateAgentRecords (matching the UUID-named actor), falling back
+// to a legacy cfg.Name GetActor lookup for pre-UUID actors (when cfg.Name is a
+// valid k8s-short-name), and failing closed if no record exists while
+// record-less actors remain in the project's atespace (e.g. pre-persistence
+// actors after a broker restart). Returns ("", false, nil) only when no actor
+// exists to resume and Run may start fresh.
 func (r *SubstrateRuntime) tryRunResume(ctx context.Context, cfg RunConfig, atespace string) (string, bool, error) {
-	candidates := findRecordedActorsForRun(atespace, cfg)
+	if r.stateStore != nil {
+		if err := r.syncAtespaceStateFromStore(ctx, atespace); err != nil {
+			return "", false, r.redact(cfg, fmt.Errorf("substrate: load persisted actor state for atespace %s: %w", atespace, err))
+		}
+	}
+	candidates := r.findRecordedActorsForRun(atespace, cfg)
 	legacyAlreadyGone := false
 
 	switch len(candidates) {
@@ -1113,14 +1345,14 @@ func (r *SubstrateRuntime) tryRunResume(ctx context.Context, cfg RunConfig, ates
 				case err == nil:
 					existingUID := existing.GetMetadata().GetUid()
 					if existing.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_DELETING {
-						r.evictStaleActorState(cand.uid, atespace, cand.actorName)
+						r.evictStaleActorState(ctx, cand.uid, atespace, cand.actorName)
 						if cand.actorName == cfg.Name {
 							legacyAlreadyGone = true
 						}
 						continue
 					}
 					if cand.uid != "" && existingUID != "" && existingUID != cand.uid {
-						r.evictStaleActorState(cand.uid, atespace, cand.actorName)
+						r.evictStaleActorState(ctx, cand.uid, atespace, cand.actorName)
 						continue
 					}
 					key := cand.actorName + "\x00" + existingUID
@@ -1129,7 +1361,7 @@ func (r *SubstrateRuntime) tryRunResume(ctx context.Context, cfg RunConfig, ates
 						live = append(live, liveCandidate{actorName: cand.actorName, uid: cand.uid})
 					}
 				case status.Code(err) == codes.NotFound:
-					r.evictStaleActorState(cand.uid, atespace, cand.actorName)
+					r.evictStaleActorState(ctx, cand.uid, atespace, cand.actorName)
 					if cand.actorName == cfg.Name {
 						legacyAlreadyGone = true
 					}
@@ -1165,7 +1397,7 @@ func (r *SubstrateRuntime) tryRunResume(ctx context.Context, cfg RunConfig, ates
 		return "", false, r.redact(cfg, fmt.Errorf("substrate: check existing actors in atespace %s before resume: %w", atespace, perr))
 	}
 	if len(recordless) > 0 {
-		return "", false, fmt.Errorf("substrate: cannot resume after a broker restart: %d actor(s) in atespace %s have no in-memory record or control token; delete the stale actor(s) and start the agent again", len(recordless), atespace)
+		return "", false, fmt.Errorf("substrate: cannot resume after a broker restart: %d actor(s) in atespace %s have no in-memory or persisted record or control token; delete the stale actor(s) and start the agent again", len(recordless), atespace)
 	}
 	return "", false, nil
 }
@@ -1178,25 +1410,29 @@ func (r *SubstrateRuntime) reserveFreshCreate(ctx context.Context, cfg RunConfig
 	slug := cfg.Labels["scion.name"]
 	var seq uint64
 	reserved := false
+	var conflictErr error
 
 	if slug != "" || cfg.Name != "" {
-		substrateAgentStateMu.Lock()
-		for _, inflight := range substrateInFlightCreates {
-			if substrateIdentityMatches(inflight.atespace, inflight.projectID, inflight.slug, inflight.containerName, atespace, cfg) {
-				substrateAgentStateMu.Unlock()
-				return nil, fmt.Errorf("substrate: container name %q already in use in atespace %q", substrateRunDisplayName(cfg), atespace)
+		r.stateCache.withLock(func(v *substrateStateView) {
+			for _, inflight := range v.inFlightCreates {
+				if substrateIdentityMatches(inflight.atespace, inflight.projectID, inflight.slug, inflight.containerName, atespace, cfg) {
+					conflictErr = fmt.Errorf("substrate: container name %q already in use in atespace %q", substrateRunDisplayName(cfg), atespace)
+					return
+				}
 			}
+			*v.inFlightCreateSeq++
+			seq = *v.inFlightCreateSeq
+			v.inFlightCreates[seq] = substrateInFlightCreate{
+				atespace:      atespace,
+				projectID:     cfg.ProjectID,
+				slug:          slug,
+				containerName: cfg.Name,
+			}
+			reserved = true
+		})
+		if conflictErr != nil {
+			return nil, conflictErr
 		}
-		substrateInFlightCreateSeq++
-		seq = substrateInFlightCreateSeq
-		substrateInFlightCreates[seq] = substrateInFlightCreate{
-			atespace:      atespace,
-			projectID:     cfg.ProjectID,
-			slug:          slug,
-			containerName: cfg.Name,
-		}
-		reserved = true
-		substrateAgentStateMu.Unlock()
 	}
 
 	var once sync.Once
@@ -1205,9 +1441,9 @@ func (r *SubstrateRuntime) reserveFreshCreate(ctx context.Context, cfg RunConfig
 			return
 		}
 		once.Do(func() {
-			substrateAgentStateMu.Lock()
-			delete(substrateInFlightCreates, seq)
-			substrateAgentStateMu.Unlock()
+			r.stateCache.withLock(func(v *substrateStateView) {
+				delete(v.inFlightCreates, seq)
+			})
 		})
 	}
 
@@ -1221,27 +1457,32 @@ func (r *SubstrateRuntime) reserveFreshCreate(ctx context.Context, cfg RunConfig
 // rejectLiveDuplicateActor prevents a fresh Run from creating a second live
 // actor for the same agent in the same project while a previously recorded
 // actor is still live (for example when AgentManager.Start's pre-clean List
-// failed transiently). Stale records for actors already deleted, DELETING, or
-// replaced by a different UID are evicted so recreation proceeds with a fresh
-// UUID actor name.
+// failed transiently, or another broker replica started the actor). Stale
+// records for actors already deleted, DELETING, or replaced by a different UID
+// are evicted so recreation proceeds with a fresh UUID actor name.
 func (r *SubstrateRuntime) rejectLiveDuplicateActor(ctx context.Context, cfg RunConfig, atespace string) error {
-	for _, cand := range findRecordedActorsForRun(atespace, cfg) {
+	if r.stateStore != nil {
+		if err := r.syncAtespaceStateFromStore(ctx, atespace); err != nil {
+			return r.redact(cfg, fmt.Errorf("substrate: load persisted actor state for atespace %s: %w", atespace, err))
+		}
+	}
+	for _, cand := range r.findRecordedActorsForRun(atespace, cfg) {
 		existing, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
 			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: cand.actorName},
 		})
 		if err != nil {
 			if status.Code(err) == codes.NotFound {
-				r.evictStaleActorState(cand.uid, atespace, cand.actorName)
+				r.evictStaleActorState(ctx, cand.uid, atespace, cand.actorName)
 				continue
 			}
 			return r.redact(cfg, fmt.Errorf("substrate: get actor %s/%s: %w", atespace, cand.actorName, err))
 		}
 		if existing.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_DELETING {
-			r.evictStaleActorState(cand.uid, atespace, cand.actorName)
+			r.evictStaleActorState(ctx, cand.uid, atespace, cand.actorName)
 			continue
 		}
 		if existingUID := existing.GetMetadata().GetUid(); cand.uid != "" && existingUID != "" && existingUID != cand.uid {
-			r.evictStaleActorState(cand.uid, atespace, cand.actorName)
+			r.evictStaleActorState(ctx, cand.uid, atespace, cand.actorName)
 			continue
 		}
 		// Matches agent.isContainerNameInUseError's pattern-match on the error
@@ -1372,7 +1613,7 @@ func (r *SubstrateRuntime) Delete(ctx context.Context, ref RunRef) error {
 			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 		})
 		if status.Code(gerr) == codes.NotFound {
-			if r.clearDeletedActorState(id, atespace, actorName, "", ref.RunID) {
+			if r.cleanupDeletedActorState(ctx, id, atespace, actorName, "", ref.RunID) {
 				r.dropRouterActor(atespace, actorName)
 			}
 			return nil
@@ -1381,7 +1622,10 @@ func (r *SubstrateRuntime) Delete(ctx context.Context, ref RunRef) error {
 			return fmt.Errorf("substrate: get actor %s: %w", id, gerr)
 		}
 		uid = actor.GetMetadata().GetUid()
-		if run := recordedRunIDForUID(uid); run != "" && run != ref.RunID {
+		if err := r.refreshStateByID(ctx, id); err != nil {
+			return fmt.Errorf("substrate: load persisted actor state for %s: %w", id, err)
+		}
+		if run := r.recordedRunIDForUID(uid); run != "" && run != ref.RunID {
 			runtimeLog().Info("Delete left an actor of another run untouched",
 				"actor", id, "run_id", ref.RunID, "actor_run_id", run)
 			return fmt.Errorf("substrate: actor %s belongs to run %q, not %q: %w", id, run, ref.RunID, ErrRunMismatch)
@@ -1443,65 +1687,138 @@ func (r *SubstrateRuntime) Delete(ctx context.Context, ref RunRef) error {
 		uid = deletedActor.GetMetadata().GetUid()
 	}
 
-	if r.clearDeletedActorState(id, atespace, actorName, uid, ref.RunID) {
+	if r.cleanupDeletedActorState(ctx, id, atespace, actorName, uid, ref.RunID) {
 		r.dropRouterActor(atespace, actorName)
 	}
 	return nil
 }
 
-func (r *SubstrateRuntime) clearDeletedActorState(id, atespace, actorName, uid, expectedRunID string) bool {
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-
-	if expectedRunID != "" && uid == "" {
-		var matchedUIDs []string
-		for recUID, rec := range substrateAgentRecords {
-			if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
-				if run := rec.Labels[api.LabelRunID]; run != "" && run != expectedRunID {
-					return false
+// cleanupDeletedActorState removes persisted and local broker state for a
+// deleted (or already-NotFound) actor without disturbing state belonging to a
+// newer incarnation or different run. Returns true when pooled router
+// transports for id should be dropped.
+func (r *SubstrateRuntime) cleanupDeletedActorState(ctx context.Context, id, atespace, actorName, uid, expectedRunID string) bool {
+	if r.stateStore != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), substrateStateDeleteTimeout)
+		defer cancel()
+		if uid != "" {
+			if _, _, derr := r.deletePersistedState(cleanupCtx, id, substrateDeleteOptions{
+				ActorUID: uid,
+				RunID:    expectedRunID,
+			}); derr != nil {
+				runtimeLog().Warn("substrate: failed to delete persisted actor state secret after actor deletion",
+					"actor", id, "error", derr)
+			}
+		} else {
+			// Neither GetActor nor DeleteActor observed a live incarnation;
+			// guard Secret cleanup against concurrently recreated actors or
+			// runs sharing id.
+			deleted, deletedUID, derr := r.deletePersistedState(cleanupCtx, id, substrateDeleteOptions{
+				RunID:     expectedRunID,
+				IsLiveUID: r.actorUIDIsLive(atespace, actorName),
+			})
+			if derr != nil {
+				runtimeLog().Warn("substrate: failed to delete persisted actor state secret after actor deletion",
+					"actor", id, "error", derr)
+			} else if deleted {
+				return r.clearDeletedLocalState(id, atespace, actorName, deletedUID, expectedRunID)
+			} else {
+				// Secret was either already absent or belongs to a different
+				// live incarnation/run; converge local cache to store without
+				// blind eviction.
+				if rerr := r.refreshStateByID(cleanupCtx, id); rerr != nil {
+					runtimeLog().Debug("substrate: post-delete persisted state refresh failed",
+						"actor", id, "error", rerr)
 				}
-				matchedUIDs = append(matchedUIDs, recUID)
+				return r.clearDeletedLocalState(id, atespace, actorName, "", expectedRunID)
 			}
 		}
-		for _, recUID := range matchedUIDs {
-			delete(substrateAgentRecords, recUID)
-		}
-		delete(substrateControlTokens, id)
-		delete(substrateExecSecrets, id)
-		return true
 	}
+	return r.clearDeletedLocalState(id, atespace, actorName, uid, expectedRunID)
+}
 
-	if uid != "" {
-		if expectedRunID != "" {
-			if rec := substrateAgentRecords[uid]; rec != nil {
-				if run := rec.Labels[api.LabelRunID]; run != "" && run != expectedRunID {
-					return false
+func (r *SubstrateRuntime) clearDeletedLocalState(id, atespace, actorName, uid, expectedRunID string) bool {
+	dropRouter := false
+	r.stateCache.withLock(func(v *substrateStateView) {
+		markEvicted := func() {
+			*v.gen++
+			g := *v.gen
+			delete(v.entryGen, id)
+			if *v.inFlightReads > 0 {
+				v.deletedGen[id] = g
+			}
+		}
+
+		if expectedRunID != "" && uid == "" {
+			var matchedUIDs []string
+			for recUID, rec := range v.agentRecords {
+				if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
+					if run := rec.Labels[api.LabelRunID]; run != "" && run != expectedRunID {
+						return
+					}
+					matchedUIDs = append(matchedUIDs, recUID)
 				}
 			}
+			for _, recUID := range matchedUIDs {
+				delete(v.agentRecords, recUID)
+			}
+			delete(v.controlTokens, id)
+			delete(v.execSecrets, id)
+			delete(v.actorIDToUID, id)
+			delete(v.storeKeyByID, id)
+			markEvicted()
+			dropRouter = true
+			return
 		}
-		delete(substrateAgentRecords, uid)
-		stillOwnedByOther := false
-		for _, rec := range substrateAgentRecords {
+
+		if uid != "" {
+			if expectedRunID != "" {
+				if rec := v.agentRecords[uid]; rec != nil {
+					if run := rec.Labels[api.LabelRunID]; run != "" && run != expectedRunID {
+						return
+					}
+				}
+			}
+			delete(v.agentRecords, uid)
+			var otherOwnerUID string
+			for otherUID, rec := range v.agentRecords {
+				if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
+					otherOwnerUID = otherUID
+					break
+				}
+			}
+			if otherOwnerUID == "" {
+				if cachedUID := v.actorIDToUID[id]; cachedUID != "" && cachedUID != uid {
+					return
+				}
+				delete(v.controlTokens, id)
+				delete(v.execSecrets, id)
+				delete(v.actorIDToUID, id)
+				delete(v.storeKeyByID, id)
+				markEvicted()
+				dropRouter = true
+			} else if v.actorIDToUID[id] == uid {
+				v.actorIDToUID[id] = otherOwnerUID
+			}
+			return
+		}
+
+		for recUID, rec := range v.agentRecords {
 			if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
-				stillOwnedByOther = true
-				break
+				delete(v.agentRecords, recUID)
 			}
 		}
-		if !stillOwnedByOther {
-			delete(substrateControlTokens, id)
-			delete(substrateExecSecrets, id)
+		if cachedUID := v.actorIDToUID[id]; cachedUID != "" {
+			delete(v.agentRecords, cachedUID)
 		}
-		return !stillOwnedByOther
-	}
-
-	for recUID, rec := range substrateAgentRecords {
-		if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
-			delete(substrateAgentRecords, recUID)
-		}
-	}
-	delete(substrateControlTokens, id)
-	delete(substrateExecSecrets, id)
-	return true
+		delete(v.controlTokens, id)
+		delete(v.execSecrets, id)
+		delete(v.actorIDToUID, id)
+		delete(v.storeKeyByID, id)
+		markEvicted()
+		dropRouter = true
+	})
+	return dropRouter
 }
 
 // Stop deletes the actor, discarding its runtime state; native checkpointing
@@ -1598,136 +1915,141 @@ func (r *SubstrateRuntime) List(ctx context.Context, labelFilter map[string]stri
 		}
 	}
 
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-
-	// Ambiguity guard: labelFilter identifies a caller looking for one
-	// specific agent slug ("scion.name") without narrowing to a project (no
-	// project-name or project-ID label key — see isProjectNameLabelKey/
-	// isProjectIDLabelKey below), which is the shape any List by
-	// "scion.name" without a project-scope key reaches: for example
-	// AgentManager.Delete/Stop's own re-list
-	// (pkg/agent/manager.go — the local CLI path via cmd/delete.go) and the
-	// unlabelled fallbacks in LookupContainerID and LookupAgent
-	// (pkg/runtimebroker/server.go). LookupContainerID/LookupAgent's
-	// primary, project-scoped query (scopedNameFilter) is unaffected. The
-	// broker delete path resolves through
-	// resolveDeleteTarget/AgentManager.DeleteTarget, which filters by
-	// project ID rather than by slug and never re-lists by "scion.name", so
-	// it does not reach this guard. If two or more
-	// record-having actors share that slug (only possible across different
-	// projects — see the per-project uniqueness this runtime otherwise
-	// relies on), an unscoped query has no way to pick the right one, and
-	// picking one arbitrarily (e.g. ListActors order) risks acting on the
-	// wrong project's agent. Rather than guess, every actor sharing that
-	// slug is excluded from an unscoped-by-slug result: the caller sees no
-	// match (a no-op) instead of a wrong-actor match. A project-scoped
-	// query for the same slug is unaffected. Record-less actors do reach
-	// this loop (the tally below ranges over every actor ListActors
-	// returned) but are skipped by the rec == nil check, so they never
-	// contribute a count; they also can't collide with a record-having
-	// actor's tally in the first place, since a record-less actor reports
-	// its own raw Substrate actor name ("scion-<uuid>", or legacy
-	// "<project>--<agent>") as "scion.name" (see this function's doc
-	// comment), never a bare slug.
-	requestedName, hasNameFilter := labelFilter["scion.name"]
-	hasProjectScope := false
-	for k, v := range labelFilter {
-		if v != "" && (isProjectNameLabelKey(k) || isProjectIDLabelKey(k)) {
-			hasProjectScope = true
-			break
-		}
-	}
-
-	slugCounts := make(map[string]int)
-	if hasNameFilter && !hasProjectScope {
-		for _, actor := range actors {
-			if !strings.HasPrefix(actor.GetMetadata().GetAtespace(), substrateAtespacePrefix) {
-				continue
-			}
-			rec := substrateAgentRecords[actor.GetMetadata().GetUid()]
-			if rec == nil {
-				continue
-			}
-			if name := rec.agentName(); name != "" {
-				slugCounts[name]++
-			}
+	if r.stateStore != nil {
+		if _, err := r.syncAllStateFromStore(ctx); err != nil {
+			return nil, fmt.Errorf("substrate: load persisted actor state: %w", err)
 		}
 	}
 
 	var agents []api.AgentInfo
-	for _, actor := range actors {
-		if !strings.HasPrefix(actor.GetMetadata().GetAtespace(), substrateAtespacePrefix) {
-			continue
-		}
-
-		actorName := actor.GetMetadata().GetName()
-		atespace := actor.GetMetadata().GetAtespace()
-		rec := substrateAgentRecords[actor.GetMetadata().GetUid()]
-
-		// "scion.agent" is always set (pkg/runtimebroker lists all agents
-		// by it), so a record-less actor still appears in an unfiltered
-		// listing even though — see this function's doc comment — it
-		// never carries a slug or project identity a caller can filter or
-		// match by.
-		labels := map[string]string{
-			"scion.name":  actorName,
-			"scion.agent": "true",
-		}
-		var template, harnessConfig, project, projectID, projectPath, image string
-		if rec != nil {
-			for k, v := range rec.Labels {
-				labels[k] = v
+	r.stateCache.withLock(func(v *substrateStateView) {
+		// Ambiguity guard: labelFilter identifies a caller looking for one
+		// specific agent slug ("scion.name") without narrowing to a project (no
+		// project-name or project-ID label key — see isProjectNameLabelKey/
+		// isProjectIDLabelKey below), which is the shape any List by
+		// "scion.name" without a project-scope key reaches: for example
+		// AgentManager.Delete/Stop's own re-list
+		// (pkg/agent/manager.go — the local CLI path via cmd/delete.go) and the
+		// unlabelled fallbacks in LookupContainerID and LookupAgent
+		// (pkg/runtimebroker/server.go). LookupContainerID/LookupAgent's
+		// primary, project-scoped query (scopedNameFilter) is unaffected. The
+		// broker delete path resolves through
+		// resolveDeleteTarget/AgentManager.DeleteTarget, which filters by
+		// project ID rather than by slug and never re-lists by "scion.name", so
+		// it does not reach this guard. If two or more
+		// record-having actors share that slug (only possible across different
+		// projects — see the per-project uniqueness this runtime otherwise
+		// relies on), an unscoped query has no way to pick the right one, and
+		// picking one arbitrarily (e.g. ListActors order) risks acting on the
+		// wrong project's agent. Rather than guess, every actor sharing that
+		// slug is excluded from an unscoped-by-slug result: the caller sees no
+		// match (a no-op) instead of a wrong-actor match. A project-scoped
+		// query for the same slug is unaffected. Record-less actors do reach
+		// this loop (the tally below ranges over every actor ListActors
+		// returned) but are skipped by the rec == nil check, so they never
+		// contribute a count; they also can't collide with a record-having
+		// actor's tally in the first place, since a record-less actor reports
+		// its own raw Substrate actor name ("scion-<uuid>", or legacy
+		// "<project>--<agent>") as "scion.name" (see this function's doc
+		// comment), never a bare slug.
+		requestedName, hasNameFilter := labelFilter["scion.name"]
+		hasProjectScope := false
+		for k, lv := range labelFilter {
+			if lv != "" && (isProjectNameLabelKey(k) || isProjectIDLabelKey(k)) {
+				hasProjectScope = true
+				break
 			}
-			if name := rec.agentName(); name != "" {
-				labels["scion.name"] = name
+		}
+
+		slugCounts := make(map[string]int)
+		if hasNameFilter && !hasProjectScope {
+			for _, actor := range actors {
+				if !strings.HasPrefix(actor.GetMetadata().GetAtespace(), substrateAtespacePrefix) {
+					continue
+				}
+				rec := v.agentRecords[actor.GetMetadata().GetUid()]
+				if rec == nil {
+					continue
+				}
+				if name := rec.agentName(); name != "" {
+					slugCounts[name]++
+				}
 			}
-			template = rec.Template
-			harnessConfig = rec.HarnessConfig
-			project = rec.Project
-			projectID = rec.ProjectID
-			projectPath = rec.ProjectPath
-			image = rec.Image
 		}
 
-		if rec != nil && hasNameFilter && !hasProjectScope &&
-			labels["scion.name"] == requestedName && slugCounts[requestedName] > 1 {
-			continue
-		}
+		for _, actor := range actors {
+			if !strings.HasPrefix(actor.GetMetadata().GetAtespace(), substrateAtespacePrefix) {
+				continue
+			}
 
-		if !substrateLabelsMatch(labels, project, projectID, labelFilter) {
-			continue
-		}
+			actorName := actor.GetMetadata().GetName()
+			atespace := actor.GetMetadata().GetAtespace()
+			rec := v.agentRecords[actor.GetMetadata().GetUid()]
 
-		agents = append(agents, api.AgentInfo{
-			ID:          labels[api.LabelAgentID],
-			ContainerID: atespace + "/" + actorName,
-			// Name is the agent slug (labels["scion.name"]), matching every
-			// other runtime's convention (e.g. DockerRuntime.List) — not
-			// the Substrate actor name, which is a unique UUID-based name
-			// ("scion-<uuid>", or legacy containerName(project, agent)).
-			// AgentManager.Delete/Stop (pkg/agent/manager.go) match a
-			// caller-supplied agent ID against Name, so a raw actor name
-			// never matches and both silently no-op instead of deleting
-			// anything (hardening that call path in general is future work;
-			// this is the substrate-specific root cause). This only ever
-			// differs from the actor name for a record-having actor
-			// (labels["scion.name"] above is populated from rec.agentName());
-			// see this function's doc comment for why a record-less actor is
-			// deliberately not given the same treatment.
-			Name:          labels["scion.name"],
-			Runtime:       r.Name(),
-			Phase:         substratePhase(actor.GetStatus().GetState()),
-			Labels:        labels,
-			Template:      template,
-			HarnessConfig: harnessConfig,
-			Project:       project,
-			ProjectID:     projectID,
-			ProjectPath:   projectPath,
-			Image:         image,
-			RunID:         labels[api.LabelRunID],
-		})
-	}
+			// "scion.agent" is always set (pkg/runtimebroker lists all agents
+			// by it), so a record-less actor still appears in an unfiltered
+			// listing even though — see this function's doc comment — it
+			// never carries a slug or project identity a caller can filter or
+			// match by.
+			labels := map[string]string{
+				"scion.name":  actorName,
+				"scion.agent": "true",
+			}
+			var template, harnessConfig, project, projectID, projectPath, image string
+			if rec != nil {
+				for k, lv := range rec.Labels {
+					labels[k] = lv
+				}
+				if name := rec.agentName(); name != "" {
+					labels["scion.name"] = name
+				}
+				template = rec.Template
+				harnessConfig = rec.HarnessConfig
+				project = rec.Project
+				projectID = rec.ProjectID
+				projectPath = rec.ProjectPath
+				image = rec.Image
+			}
+
+			if rec != nil && hasNameFilter && !hasProjectScope &&
+				labels["scion.name"] == requestedName && slugCounts[requestedName] > 1 {
+				continue
+			}
+
+			if !substrateLabelsMatch(labels, project, projectID, labelFilter) {
+				continue
+			}
+
+			agents = append(agents, api.AgentInfo{
+				ID:          labels[api.LabelAgentID],
+				ContainerID: atespace + "/" + actorName,
+				// Name is the agent slug (labels["scion.name"]), matching every
+				// other runtime's convention (e.g. DockerRuntime.List) — not
+				// the Substrate actor name, which is a unique UUID-based name
+				// ("scion-<uuid>", or legacy containerName(project, agent)).
+				// AgentManager.Delete/Stop (pkg/agent/manager.go) match a
+				// caller-supplied agent ID against Name, so a raw actor name
+				// never matches and both silently no-op instead of deleting
+				// anything (hardening that call path in general is future work;
+				// this is the substrate-specific root cause). This only ever
+				// differs from the actor name for a record-having actor
+				// (labels["scion.name"] above is populated from rec.agentName());
+				// see this function's doc comment for why a record-less actor is
+				// deliberately not given the same treatment.
+				Name:          labels["scion.name"],
+				Runtime:       r.Name(),
+				Phase:         substratePhase(actor.GetStatus().GetState()),
+				Labels:        labels,
+				Template:      template,
+				HarnessConfig: harnessConfig,
+				Project:       project,
+				ProjectID:     projectID,
+				ProjectPath:   projectPath,
+				Image:         image,
+				RunID:         labels[api.LabelRunID],
+			})
+		}
+	})
 	return agents, nil
 }
 
@@ -1795,62 +2117,67 @@ func (r *SubstrateRuntime) RecordlessActors(ctx context.Context, projectID strin
 		}
 	}
 
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-
-	for _, actor := range rawActors {
-		if actor.GetMetadata().GetAtespace() != atespace {
-			continue
+	if r.stateStore != nil {
+		if err := r.syncAtespaceStateFromStore(ctx, atespace); err != nil {
+			return atespace, nil, fmt.Errorf("substrate: load persisted actor state for atespace %s: %w", atespace, err)
 		}
-		if substrateAgentRecords[actor.GetMetadata().GetUid()] != nil {
-			continue
-		}
-		if actor.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_DELETING {
-			// A record-less actor already in ACTOR_STATE_DELETING needs no
-			// protection here: Delete (above) removes
-			// the egress policy before DeleteActor, so a delete already in
-			// flight has no leak left to prevent, restart or not. Excluding
-			// it here is also what keeps ordinary, no-restart operation
-			// working: Stop is Delete (this runtime's Stop doc
-			// comment), which drops the in-memory record immediately but
-			// leaves the actor listed in DELETING for some time afterward
-			// (the fire-and-forget note above) — without this exclusion, an
-			// absent-slug delete/stop in the same project during that window
-			// would falsely report "broker restarted" even though nothing
-			// restarted.
-			//
-			// This exclusion is safe to apply unconditionally, not just
-			// "usually", with respect to the egress leak it exists to avoid
-			// counting: the actor's egress policy is already gone by the
-			// time it reaches DELETING (Delete's own ordering, above), so
-			// there is nothing left here for the count to protect, whether
-			// or not the actor's DELETING state itself ever resolves. The
-			// proto documents no transition out of DELETING back to a live
-			// state either: RevertActor, the one RPC that returns an actor
-			// to a pre-delete state, only accepts CRASHED/RUNNING/SUSPENDED
-			// actors (third_party/ateapipb/ateapi.proto), and a
-			// deleted actor simply stops being listed (there is no
-			// ACTOR_STATE_DELETED for it to sit in). ActorStatus.state is
-			// also `+k8s:required` in ateapi.proto, so a listed actor's state is
-			// never zero-valued/unknown here. DELETING actors are observed
-			// either to finish deleting or to stay stuck; none returns to a
-			// live state.
-			//
-			// It is NOT unconditionally safe with respect to the broader
-			// invariant this whole mechanism protects: an actor already
-			// DELETING when a broker restart happens is excluded here, so a
-			// delete of its slug afterward returns the ordinary idempotent
-			// 404 instead of 409, and the hub drops its record while the
-			// actor may still be sitting in the cluster, stuck. That is a
-			// deliberate, documented exception (its egress policy is
-			// already gone, so this exclusion trades a rare, already-leaked
-			// actor for not reintroducing a false 409 on ordinary
-			// stop-then-delete). See deploy/substrate/README.md, "After a
-			// broker restart", consequence (d).
-			continue
-		}
-		actors = append(actors, RecordlessActor{Name: actor.GetMetadata().GetName(), UID: actor.GetMetadata().GetUid()})
 	}
+
+	r.stateCache.withLock(func(v *substrateStateView) {
+		for _, actor := range rawActors {
+			if actor.GetMetadata().GetAtespace() != atespace {
+				continue
+			}
+			if v.agentRecords[actor.GetMetadata().GetUid()] != nil {
+				continue
+			}
+			if actor.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_DELETING {
+				// A record-less actor already in ACTOR_STATE_DELETING needs no
+				// protection here: Delete (above) removes
+				// the egress policy before DeleteActor, so a delete already in
+				// flight has no leak left to prevent, restart or not. Excluding
+				// it here is also what keeps ordinary, no-restart operation
+				// working: Stop is Delete (this runtime's Stop doc
+				// comment), which drops the in-memory record immediately but
+				// leaves the actor listed in DELETING for some time afterward
+				// (the fire-and-forget note above) — without this exclusion, an
+				// absent-slug delete/stop in the same project during that window
+				// would falsely report "broker restarted" even though nothing
+				// restarted.
+				//
+				// This exclusion is safe to apply unconditionally, not just
+				// "usually", with respect to the egress leak it exists to avoid
+				// counting: the actor's egress policy is already gone by the
+				// time it reaches DELETING (Delete's own ordering, above), so
+				// there is nothing left here for the count to protect, whether
+				// or not the actor's DELETING state itself ever resolves. The
+				// proto documents no transition out of DELETING back to a live
+				// state either: RevertActor, the one RPC that returns an actor
+				// to a pre-delete state, only accepts CRASHED/RUNNING/SUSPENDED
+				// actors (third_party/ateapipb/ateapi.proto), and a
+				// deleted actor simply stops being listed (there is no
+				// ACTOR_STATE_DELETED for it to sit in). ActorStatus.state is
+				// also `+k8s:required` in ateapi.proto, so a listed actor's state is
+				// never zero-valued/unknown here. DELETING actors are observed
+				// either to finish deleting or to stay stuck; none returns to a
+				// live state.
+				//
+				// It is NOT unconditionally safe with respect to the broader
+				// invariant this whole mechanism protects: an actor already
+				// DELETING when a broker restart happens is excluded here, so a
+				// delete of its slug afterward returns the ordinary idempotent
+				// 404 instead of 409, and the hub drops its record while the
+				// actor may still be sitting in the cluster, stuck. That is a
+				// deliberate, documented exception (its egress policy is
+				// already gone, so this exclusion trades a rare, already-leaked
+				// actor for not reintroducing a false 409 on ordinary
+				// stop-then-delete). See deploy/substrate/README.md, "After a
+				// broker restart", consequence (d).
+				continue
+			}
+			actors = append(actors, RecordlessActor{Name: actor.GetMetadata().GetName(), UID: actor.GetMetadata().GetUid()})
+		}
+	})
 	return atespace, actors, nil
 }
 
@@ -1936,8 +2263,7 @@ var _ TailLogsRuntime = (*SubstrateRuntime)(nil)
 
 // GetLogs implements substrate-runtime.md §4: GET /scion/v1/logs via the
 // router, using the control_token minted at bootstrap, to read the actor's
-// /home/scion/agent.log without ever touching shared worker pod logs or the
-// Kubernetes API.
+// /home/scion/agent.log without ever touching shared worker pod logs.
 func (r *SubstrateRuntime) GetLogs(ctx context.Context, id string) (string, error) {
 	return r.GetLogsTail(ctx, id, 0)
 }
@@ -1950,8 +2276,10 @@ func (r *SubstrateRuntime) GetLogs(ctx context.Context, id string) (string, erro
 // Before calling through atenet-router, GetLogsTail verifies via ateapi
 // GetActor that the actor is currently ACTOR_STATE_RUNNING so reading logs on
 // a suspended actor never triggers an unintended router auto-resume
-// (pkg/runtime/substrate/router.go). It never reads shared worker pod logs or
-// invokes the Kubernetes API.
+// (pkg/runtime/substrate/router.go). It never reads shared worker pod logs.
+// When a durable state store is configured, a cache miss or HTTP 401 reloads
+// the actor's persisted control token Secret in O(1) and retries once on
+// cross-replica token rotation.
 func (r *SubstrateRuntime) GetLogsTail(ctx context.Context, id string, tail int) (string, error) {
 	if tail < 0 || tail > api.MaxAgentLogTail {
 		return "", fmt.Errorf("substrate: invalid log tail %d: must be between 0 and %d", tail, api.MaxAgentLogTail)
@@ -1962,31 +2290,78 @@ func (r *SubstrateRuntime) GetLogsTail(ctx context.Context, id string, tail int)
 		return "", err
 	}
 
-	substrateAgentStateMu.Lock()
-	token, ok := substrateControlTokens[id]
-	substrateAgentStateMu.Unlock()
-	if !ok {
-		return "", fmt.Errorf("substrate: no control token cached for %s (only the broker process that bootstrapped it holds this in memory; lost on that process's restart, or if a different broker process bootstrapped this actor)", id)
+	token, err := r.resolveControlToken(ctx, id)
+	if err != nil {
+		return "", err
 	}
 
+	redactor := r.newExecCallRedactor(ctx, id)
 	actor, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
 		Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 	})
 	if err != nil {
-		return "", r.redactExecErr(id, fmt.Errorf("substrate: get actor %s for logs: %w", id, err))
+		return "", redactor.redactErr(fmt.Errorf("substrate: get actor %s for logs: %w", id, err))
 	}
 	if state := actor.GetStatus().GetState(); state != ateapipb.ActorState_ACTOR_STATE_RUNNING {
 		return "", fmt.Errorf("substrate: actor %s is %s; logs are only available while the actor is running", id, state)
 	}
 
-	res, err := doGetLogs(ctx, r.router, atespace, actorName, token, tail, r.execRedactor(id))
+	res, err := doGetLogs(ctx, r.router, atespace, actorName, token, tail, redactor.redactString)
+	if err != nil && isLogsUnauthorizedError(err) {
+		if refreshed, ok := r.refreshControlTokenAfterUnauthorized(ctx, id, token); ok {
+			redactor = r.newExecCallRedactor(ctx, id)
+			res, err = doGetLogs(ctx, r.router, atespace, actorName, refreshed, tail, redactor.redactString)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, ErrLogsNotSupported) {
 			return "", err
 		}
-		return "", r.redactExecErr(id, err)
+		return "", redactor.redactErr(err)
 	}
 	return res.Logs, nil
+}
+
+func (r *SubstrateRuntime) controlTokenFor(id string) (string, bool) {
+	var token string
+	var ok bool
+	r.stateCache.withLock(func(v *substrateStateView) {
+		token, ok = v.controlTokens[id]
+	})
+	return token, ok && token != ""
+}
+
+func (r *SubstrateRuntime) resolveControlToken(ctx context.Context, id string) (string, error) {
+	if token, ok := r.controlTokenFor(id); ok {
+		return token, nil
+	}
+	if r.stateStore != nil {
+		if err := r.refreshStateByID(ctx, id); err != nil {
+			return "", fmt.Errorf("substrate: load persisted control token for %s: %w", id, err)
+		}
+		if token, ok := r.controlTokenFor(id); ok {
+			return token, nil
+		}
+	}
+	return "", fmt.Errorf("substrate: no control token cached for %s (not found in broker memory or persisted state; lost if bootstrapped before state persistence was enabled)", id)
+}
+
+// refreshControlTokenAfterUnauthorized reloads persisted state for id after an
+// HTTP 401 from /scion/v1/exec, /scion/v1/logs, or /scion/v1/pty and reports a
+// replacement token when another replica rotated the actor's control token
+// (e.g. during re-bootstrap).
+func (r *SubstrateRuntime) refreshControlTokenAfterUnauthorized(ctx context.Context, id, staleToken string) (string, bool) {
+	if r.stateStore == nil {
+		return "", false
+	}
+	if err := r.refreshStateByID(ctx, id); err != nil {
+		return "", false
+	}
+	refreshed, ok := r.controlTokenFor(id)
+	if !ok || refreshed == staleToken {
+		return "", false
+	}
+	return refreshed, true
 }
 
 // Exec implements substrate-runtime.md §4: POST /scion/v1/exec via the
@@ -1997,16 +2372,21 @@ func (r *SubstrateRuntime) Exec(ctx context.Context, id string, cmd []string) (s
 		return "", err
 	}
 
-	substrateAgentStateMu.Lock()
-	token, ok := substrateControlTokens[id]
-	substrateAgentStateMu.Unlock()
-	if !ok {
-		return "", fmt.Errorf("substrate: no control token cached for %s (only the broker process that bootstrapped it holds this in memory; lost on that process's restart, or if a different broker process bootstrapped this actor)", id)
+	token, err := r.resolveControlToken(ctx, id)
+	if err != nil {
+		return "", err
 	}
 
-	res, err := doExec(ctx, r.router, atespace, actorName, token, cmd, nil, r.ExecUser(), defaultExecTimeout, r.execRedactor(id))
+	redactor := r.newExecCallRedactor(ctx, id)
+	res, err := doExec(ctx, r.router, atespace, actorName, token, cmd, nil, r.ExecUser(), defaultExecTimeout, redactor.redactString)
+	if err != nil && isExecUnauthorizedError(err) {
+		if refreshed, ok := r.refreshControlTokenAfterUnauthorized(ctx, id, token); ok {
+			redactor = r.newExecCallRedactor(ctx, id)
+			res, err = doExec(ctx, r.router, atespace, actorName, refreshed, cmd, nil, r.ExecUser(), defaultExecTimeout, redactor.redactString)
+		}
+	}
 	if err != nil {
-		return "", r.redactExecErr(id, err)
+		return "", redactor.redactErr(err)
 	}
 	return res.Stdout, nil
 }
@@ -2049,11 +2429,9 @@ func (r *SubstrateRuntime) ExecWithStdin(ctx context.Context, id string, cmd []s
 		return "", err
 	}
 
-	substrateAgentStateMu.Lock()
-	token, ok := substrateControlTokens[id]
-	substrateAgentStateMu.Unlock()
-	if !ok {
-		return "", fmt.Errorf("substrate: no control token cached for %s (only the broker process that bootstrapped it holds this in memory; lost on that process's restart, or if a different broker process bootstrapped this actor)", id)
+	token, err := r.resolveControlToken(ctx, id)
+	if err != nil {
+		return "", err
 	}
 
 	data, err := readExecStdin(stdin)
@@ -2061,7 +2439,16 @@ func (r *SubstrateRuntime) ExecWithStdin(ctx context.Context, id string, cmd []s
 		return "", err
 	}
 
-	if _, err := doExec(ctx, r.router, atespace, actorName, token, execStdinProbeArgv(), []byte("x"), r.ExecUser(), defaultExecTimeout, r.execRedactor(id)); err != nil {
+	probeRedactor := r.newExecCallRedactor(ctx, id)
+	_, err = doExec(ctx, r.router, atespace, actorName, token, execStdinProbeArgv(), []byte("x"), r.ExecUser(), defaultExecTimeout, probeRedactor.redactString)
+	if err != nil && isExecUnauthorizedError(err) {
+		if refreshed, ok := r.refreshControlTokenAfterUnauthorized(ctx, id, token); ok {
+			token = refreshed
+			probeRedactor = r.newExecCallRedactor(ctx, id)
+			_, err = doExec(ctx, r.router, atespace, actorName, token, execStdinProbeArgv(), []byte("x"), r.ExecUser(), defaultExecTimeout, probeRedactor.redactString)
+		}
+	}
+	if err != nil {
 		if errors.Is(err, errStdinUnsupported) {
 			// Only this specific failure means what it says: the probe
 			// reached the control server, ran, and the server never
@@ -2069,14 +2456,21 @@ func (r *SubstrateRuntime) ExecWithStdin(ctx context.Context, id string, cmd []s
 			// (a transport error, an auth rejection, "true" missing from
 			// the image) has nothing to do with version skew and must not
 			// be reported as if it did.
-			return "", r.redactExecErr(id, fmt.Errorf("substrate: stdin capability probe failed for %s: control server may be running an image older than the reset-auth stdin change; upgrade the actor's sciontool image: %w", id, err))
+			return "", probeRedactor.redactErr(fmt.Errorf("substrate: stdin capability probe failed for %s: control server may be running an image older than the reset-auth stdin change; upgrade the actor's sciontool image: %w", id, err))
 		}
-		return "", r.redactExecErr(id, fmt.Errorf("substrate: stdin capability probe failed for %s: %w", id, err))
+		return "", probeRedactor.redactErr(fmt.Errorf("substrate: stdin capability probe failed for %s: %w", id, err))
 	}
 
-	res, err := doExec(ctx, r.router, atespace, actorName, token, cmd, data, r.ExecUser(), defaultExecTimeout, r.execRedactor(id))
+	cmdRedactor := r.newExecCallRedactor(ctx, id)
+	res, err := doExec(ctx, r.router, atespace, actorName, token, cmd, data, r.ExecUser(), defaultExecTimeout, cmdRedactor.redactString)
+	if err != nil && isExecUnauthorizedError(err) {
+		if refreshed, ok := r.refreshControlTokenAfterUnauthorized(ctx, id, token); ok {
+			cmdRedactor = r.newExecCallRedactor(ctx, id)
+			res, err = doExec(ctx, r.router, atespace, actorName, refreshed, cmd, data, r.ExecUser(), defaultExecTimeout, cmdRedactor.redactString)
+		}
+	}
 	if err != nil {
-		return "", r.redactExecErr(id, err)
+		return "", cmdRedactor.redactErr(err)
 	}
 	return res.Stdout, nil
 }
@@ -2180,16 +2574,13 @@ func (r *SubstrateRuntime) redact(cfg RunConfig, err error) error {
 // secret material this path guards against going further.
 //
 // doExec already redacts the control-server output it embeds, before
-// truncating it (see execRedactor); this pass covers the rest of the
+// truncating it (see execCallRedactor); this pass covers the rest of the
 // message.
 func (r *SubstrateRuntime) redactExecErr(id string, err error) error {
-	if err == nil {
-		return nil
-	}
-	secrets, ok := substrateExecSecretsFor(id)
-	if !ok {
-		return err
-	}
+	return r.newExecCallRedactor(context.Background(), id).redactErr(err)
+}
+
+func redactSubstrateExecError(err error, secrets map[string]string) error {
 	// Keep doExec's command exit typed, including when a caller wrapped it
 	// (ExecWithStdin's stdin probe does), so callers can still tell a
 	// command result from a runtime failure. Its Output was already
@@ -2224,6 +2615,54 @@ func (r *SubstrateRuntime) redactExecErr(id string, err error) error {
 	}
 }
 
+// execCallRedactor lazily resolves the merged local/staged + persisted exec
+// redaction candidates (including SUBSTRATE_CONTROL_TOKEN) at most once per
+// failing control-server call (making zero store calls on the happy path) so
+// both pre-truncation redaction (doExec, doGetLogs, DialPTY) and post-call
+// error wrapping see rotated secrets and tokens from peer replicas.
+type execCallRedactor struct {
+	rt      *SubstrateRuntime
+	ctx     context.Context
+	id      string
+	loaded  bool
+	secrets map[string]string
+	hasAny  bool
+}
+
+func (r *SubstrateRuntime) newExecCallRedactor(ctx context.Context, id string) *execCallRedactor {
+	return &execCallRedactor{rt: r, ctx: ctx, id: id}
+}
+
+func (ec *execCallRedactor) load() (map[string]string, bool) {
+	if !ec.loaded {
+		ec.secrets, ec.hasAny = ec.rt.execSecretsForErrorRedaction(ec.ctx, ec.id)
+		ec.loaded = true
+	}
+	return ec.secrets, ec.hasAny
+}
+
+func (ec *execCallRedactor) redactString(s string) string {
+	if s == "" {
+		return s
+	}
+	secrets, ok := ec.load()
+	if !ok {
+		return s
+	}
+	return redactEnvValues(s, secrets)
+}
+
+func (ec *execCallRedactor) redactErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	secrets, ok := ec.load()
+	if !ok {
+		return err
+	}
+	return redactSubstrateExecError(err, secrets)
+}
+
 // redactedExecError is a redacted error message that unwraps only to a safe
 // redacted or sentinel cause (such as a redacted *CommandExitError,
 // context.Canceled, context.DeadlineExceeded, or ErrPTYUnsupported), never to
@@ -2238,38 +2677,76 @@ func (e *redactedExecError) Error() string { return e.msg }
 
 func (e *redactedExecError) Unwrap() error { return e.cause }
 
-// execRedactor returns the redaction doExec and doGetLogs apply to
-// control-server output for id before truncating it: the same
-// substrateExecSecrets lookup redactExecErr uses, or no redaction when id has
-// no cached entry.
-func (r *SubstrateRuntime) execRedactor(id string) func(string) string {
-	secrets, ok := substrateExecSecretsFor(id)
-	if !ok {
-		return nil
+// execSecretsFor returns the locally cached and staged secret candidates for
+// id together with its cached control token (if any) so neither bootstrap
+// secrets nor the bearer token can leak through control-server error bodies.
+func (r *SubstrateRuntime) execSecretsFor(id string) (map[string]string, bool) {
+	var base map[string]string
+	var hasBase bool
+	var token string
+	var overlays []map[string]string
+	r.stateCache.withLock(func(v *substrateStateView) {
+		base, hasBase = v.execSecrets[id]
+		token = v.controlTokens[id]
+		if staged := v.stagedExecSecrets[id]; len(staged) > 0 {
+			ids := make([]uint64, 0, len(staged))
+			for stageID := range staged {
+				ids = append(ids, stageID)
+			}
+			slices.Sort(ids)
+			overlays = make([]map[string]string, 0, len(ids))
+			for _, stageID := range ids {
+				overlays = append(overlays, staged[stageID])
+			}
+		}
+	})
+	if len(overlays) == 0 && token == "" {
+		return base, hasBase
 	}
-	return func(s string) string { return redactEnvValues(s, secrets) }
+	merged := maps.Clone(base)
+	if merged == nil {
+		merged = make(map[string]string, 1)
+	}
+	for _, overlay := range overlays {
+		merged = mergeSubstrateExecSecrets(merged, overlay)
+	}
+	if token != "" {
+		merged["SUBSTRATE_CONTROL_TOKEN"] = token
+	}
+	return merged, true
 }
 
-// substrateExecSecretsFor returns the secret candidates cached for id at Run
-// together with the actor's cached controlToken (if any) so neither bootstrap
-// secrets nor the bearer token can leak through control-server error bodies.
-func substrateExecSecretsFor(id string) (map[string]string, bool) {
-	substrateAgentStateMu.Lock()
-	secrets := substrateExecSecrets[id]
-	token := substrateControlTokens[id]
-	substrateAgentStateMu.Unlock()
-	if len(secrets) == 0 && token == "" {
-		return nil, false
+// execSecretsForErrorRedaction returns the merged union of locally cached (and
+// staged) exec secrets + control token and any persisted exec secrets + control
+// token in r.stateStore without mutating cached state, using a short detached
+// timeout so an already cancelled or timed-out call context still redacts
+// secrets rotated on peer replicas.
+func (r *SubstrateRuntime) execSecretsForErrorRedaction(ctx context.Context, id string) (map[string]string, bool) {
+	cached, hasCached := r.execSecretsFor(id)
+	if r.stateStore == nil {
+		return cached, hasCached
 	}
-	if token == "" {
-		return secrets, true
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	merged := make(map[string]string, len(secrets)+1)
-	for k, v := range secrets {
-		merged[k] = v
+	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), substrateStateRedactionTimeout)
+	defer cancel()
+	st, err := r.stateStore.LoadByID(storeCtx, id)
+	if err != nil || st == nil || (len(st.ExecSecrets) == 0 && st.ControlToken == "") {
+		return cached, hasCached
 	}
-	merged["SUBSTRATE_CONTROL_TOKEN"] = token
-	return merged, true
+	persisted := st.ExecSecrets
+	if st.ControlToken != "" {
+		persisted = maps.Clone(st.ExecSecrets)
+		if persisted == nil {
+			persisted = make(map[string]string, 1)
+		}
+		persisted["SUBSTRATE_CONTROL_TOKEN"] = st.ControlToken
+	}
+	if !hasCached || len(cached) == 0 {
+		return persisted, true
+	}
+	return mergeSubstrateExecSecrets(persisted, cached), true
 }
 
 // resolveImageDigest enforces Substrate's digest-pinning requirement

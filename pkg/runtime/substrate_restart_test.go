@@ -34,10 +34,7 @@ import (
 // the outer state afterward, so this needs no cleanup of its own.
 func wipeSubstrateAgentStateForRestart(t *testing.T) {
 	t.Helper()
-	substrateAgentStateMu.Lock()
-	substrateControlTokens = make(map[string]string)
-	substrateAgentRecords = make(map[string]*substrateAgentRecord)
-	substrateAgentStateMu.Unlock()
+	_ = WipeSubstrateAgentStateForTest()
 }
 
 // recordlessNames extracts just the names from RecordlessActors' result, for

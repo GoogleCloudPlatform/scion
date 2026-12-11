@@ -701,7 +701,13 @@
               "type": "string",
               "description": "Go duration string bounding how long tag-to-digest resolutions are cached in memory (e.g. \"5m\"). Empty defaults to 5m; \"0s\" disables caching."
             },
-            "websocket_egress": { "type": "boolean", "description": "Set to true when the cluster's Agent Substrate version supports outbound WebSocket upgrades through atenet-egress (v1.1.0-rc.2+). Enables Conduit agent sessions, port-forward tunnels, and auto-expose inside Substrate actors. Defaults to false for safe behavior on Substrate v1.0.x." }
+            "websocket_egress": { "type": "boolean", "description": "Set to true when the cluster's Agent Substrate version supports outbound WebSocket upgrades through atenet-egress (v1.1.0-rc.2+). Enables Conduit agent sessions, port-forward tunnels, and auto-expose inside Substrate actors. Defaults to false for safe behavior on Substrate v1.0.x." },
+            "state_namespace": {
+              "type": "string",
+              "maxLength": 63,
+              "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "description": "Kubernetes namespace where the broker persists per-actor state Secrets (agent metadata records, /exec control tokens, and exec error redaction secrets). Defaults to the broker pod's own namespace when running in-cluster."
+            }
           },
           "additionalProperties": false
         },

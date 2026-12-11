@@ -22,6 +22,24 @@ import (
 	"strings"
 )
 
+// CurrentPodNamespace returns the calling pod's own Kubernetes namespace read
+// from kubelet's mounted ServiceAccount namespace file.
+func CurrentPodNamespace() (string, error) {
+	return currentPodNamespace(serviceAccountNamespaceFile)
+}
+
+func currentPodNamespace(namespaceFile string) (string, error) {
+	nsBytes, err := os.ReadFile(namespaceFile)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", namespaceFile, err)
+	}
+	namespace := strings.TrimSpace(string(nsBytes))
+	if namespace == "" {
+		return "", fmt.Errorf("%s is empty", namespaceFile)
+	}
+	return namespace, nil
+}
+
 // currentServiceAccountIdentity determines the namespace and ServiceAccount
 // name the calling pod itself runs as, so the dialer can request a token
 // for that ServiceAccount (deploy/substrate/broker.yaml grants it RBAC to do
@@ -39,13 +57,9 @@ import (
 // claim could at most make the CreateToken call fail with Forbidden; it
 // cannot escalate privilege.
 func currentServiceAccountIdentity(tokenFile, namespaceFile string) (namespace, name string, err error) {
-	nsBytes, err := os.ReadFile(namespaceFile)
+	namespace, err = currentPodNamespace(namespaceFile)
 	if err != nil {
-		return "", "", fmt.Errorf("read %s: %w", namespaceFile, err)
-	}
-	namespace = strings.TrimSpace(string(nsBytes))
-	if namespace == "" {
-		return "", "", fmt.Errorf("%s is empty", namespaceFile)
+		return "", "", err
 	}
 
 	tokBytes, err := os.ReadFile(tokenFile)

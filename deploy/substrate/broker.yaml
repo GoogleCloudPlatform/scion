@@ -73,6 +73,43 @@ roleRef:
   name: scion-substrate-broker-tokenrequest
   apiGroup: rbac.authorization.k8s.io
 ---
+# Durable per-actor broker state (agent metadata records, /exec control
+# tokens, and exec error redaction secrets) is stored as one Kubernetes Secret
+# per actor in ${BROKER_NAMESPACE} (or runtimes.<name>.substrate.state_namespace
+# if configured), so broker restarts and multi-replica deployments preserve
+# List, /exec, Suspend, Resume, Stop, and Delete. Kubernetes RBAC cannot scope
+# `create` or `list` with `resourceNames`; the broker filters `list` by label
+# `scion.dev/substrate-state=actor` and refuses to modify or delete any Secret
+# that does not carry that label and type `scion.dev/substrate-actor-state`.
+#
+# Least-privilege note: keep ${BROKER_NAMESPACE} dedicated to the broker, or
+# set `state_namespace` to a separate dedicated state namespace (and move this
+# Role and RoleBinding into that namespace instead of ${BROKER_NAMESPACE}) so
+# the broker's Secrets RBAC is isolated from `scion-substrate-broker-hub-credentials`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scion-substrate-broker-state
+  namespace: ${BROKER_NAMESPACE}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scion-substrate-broker-state
+  namespace: ${BROKER_NAMESPACE}
+subjects:
+  - kind: ServiceAccount
+    name: scion-substrate-broker
+    namespace: ${BROKER_NAMESPACE}
+roleRef:
+  kind: Role
+  name: scion-substrate-broker-state
+  apiGroup: rbac.authorization.k8s.io
+---
 # ClusterTrustBundle is cluster-scoped. The Deployment below projects the
 # servicedns CA bundle directly into the pod via Kubernetes projected
 # volumes (referenced by `ca_file` in settings.yaml), which kubelet rotates
@@ -218,6 +255,12 @@ data:
           snapshot_storage: "${SNAPSHOT_STORAGE_URI}"
           egress_allow: []
           template_ready_timeout: 10m
+          # Optional: override the Kubernetes namespace where per-actor state
+          # Secrets are stored. Defaults to the broker pod's own namespace
+          # (${BROKER_NAMESPACE}). If you set a different namespace, create the
+          # `scion-substrate-broker-state` Role and RoleBinding in that target
+          # namespace (and remove them from ${BROKER_NAMESPACE}).
+          # state_namespace: ${BROKER_NAMESPACE}
     profiles:
       substrate:
         runtime: substrate-prod
@@ -268,11 +311,14 @@ metadata:
     app: scion-substrate-broker
 spec:
   replicas: 1
-  # Recreate, not the apps/v1 default RollingUpdate: a rolling update briefly
-  # runs the old and new broker pods together, and both share the same
-  # broker_id (server.broker.broker_id in the ConfigMap above), which makes
-  # the hub's control channel flap while it sees a duplicate broker-ID
-  # connection.
+  # Recreate, not the apps/v1 default RollingUpdate, when running a single
+  # registered broker_id over the Hub control channel: two pods sharing the
+  # same server.broker.broker_id briefly overlap during a rolling update and
+  # cause the Hub control channel to flap. Per-actor Substrate state is
+  # persisted in Kubernetes Secrets (scion-substrate-broker-state Role above),
+  # so restarts, rollouts, and multi-replica HA deployments sharing a state
+  # namespace preserve actor identity, /exec control tokens, and redaction
+  # secrets without orphaning live or suspended actors.
   strategy:
     type: Recreate
   selector:

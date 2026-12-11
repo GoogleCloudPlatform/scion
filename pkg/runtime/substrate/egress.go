@@ -176,6 +176,35 @@ func Validate(s *config.V1SubstrateConfig) error {
 	if err := ValidateImageDigestCacheTTL(s.ImageDigestCacheTTL); err != nil {
 		return fmt.Errorf("%simage_digest_cache_ttl: %w", prefix, err)
 	}
+	if err := ValidateStateNamespace(s.StateNamespace); err != nil {
+		return fmt.Errorf("%sstate_namespace: %w", prefix, err)
+	}
+	return nil
+}
+
+// ValidateStateNamespace accepts an empty string (default: pod's own
+// namespace) or a valid Kubernetes Namespace name (DNS-1123 label: 1..63
+// lowercase alphanumeric characters or '-', starting and ending with an
+// alphanumeric character).
+func ValidateStateNamespace(ns string) error {
+	if ns == "" {
+		return nil
+	}
+	if len(ns) > 63 {
+		return fmt.Errorf("state_namespace %q exceeds 63 characters", ns)
+	}
+	for i := 0; i < len(ns); i++ {
+		c := ns[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if isLower || isDigit {
+			continue
+		}
+		if c == '-' && i > 0 && i < len(ns)-1 {
+			continue
+		}
+		return fmt.Errorf("state_namespace %q must be a valid Kubernetes DNS-1123 label (lowercase alphanumeric and '-', starting and ending with an alphanumeric character)", ns)
+	}
 	return nil
 }
 
