@@ -11,7 +11,7 @@
   "sender_login": "github-actions[bot]",
   "sender_id": 41898282,
   "sender_type": "Bot",
-  "payload_bytes": 1279,
+  "payload_bytes": 1542,
   "truncated": false,
   "attributes": {
     "action": "completed",
@@ -58,6 +58,18 @@
       "conclusion": "success",
       "created_at": "2026-05-01T10:10:00Z",
       "head_branch": "feat/ci-routing",
+      "head_commit": {
+        "author": {
+          "name": "Monalisa Octocat"
+        },
+        "committer": {
+          "name": "GitHub"
+        },
+        "id": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+        "message": "feat: add CI completion routing",
+        "timestamp": "2026-05-01T10:09:30Z",
+        "tree_id": "11223344556677889900aabbccddeeff11223344"
+      },
       "head_sha": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
       "html_url": "https://github.com/octo-org/octo-repo/commit/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2/checks",
       "id": 22001100,

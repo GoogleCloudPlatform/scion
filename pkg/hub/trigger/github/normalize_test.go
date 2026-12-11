@@ -2162,7 +2162,7 @@ func TestNormalize_CheckSuite(t *testing.T) {
 	})
 
 	t.Run("requested_and_rerequested_return_unhandled", func(t *testing.T) {
-		for _, act := range []string{"requested", "rerequested", "REQUESTED", "rerequested"} {
+		for _, act := range []string{"requested", "rerequested", "REQUESTED", "REREQUESTED"} {
 			raw := makeCheckSuitePayload(act, "feat/ci", []int64{42}, "", freshTS)
 			res, err := Normalize(EventCheckSuite, "d-cs-"+act, raw, Options{ReceivedAt: baseNow})
 			require.NoError(t, err, "action=%s", act)

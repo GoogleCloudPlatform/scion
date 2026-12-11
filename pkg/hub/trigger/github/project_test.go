@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -984,4 +985,206 @@ func TestProjectPayload_PushStructuralPropertyBound(t *testing.T) {
 			assert.LessOrEqualf(t, len(out), DefaultMaxPayloadBytes, "path=%s variant=%s exceeded 64 KiB", pathLabel, adv.name)
 		}
 	}
+}
+
+func TestNormalize_CheckSuiteHeadCommitReducedStripsEmails(t *testing.T) {
+	baseNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("strips_author_and_committer_emails_and_drops_extra_keys", func(t *testing.T) {
+		raw, err := json.Marshal(map[string]any{
+			"action": "completed",
+			"check_suite": map[string]any{
+				"id":          22001100,
+				"head_branch": "feat/ci-routing",
+				"head_sha":    "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+				"status":      "completed",
+				"conclusion":  "success",
+				"created_at":  "2026-05-01T10:10:00Z",
+				"updated_at":  "2026-05-01T10:15:00Z",
+				"app":         map[string]any{"id": 15368, "slug": "github-actions"},
+				"pull_requests": []any{
+					map[string]any{"id": 90042, "number": 42},
+				},
+				"head_commit": map[string]any{
+					"id":        "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+					"tree_id":   "11223344556677889900aabbccddeeff11223344",
+					"message":   "feat: add CI completion routing",
+					"timestamp": "2026-05-01T10:09:30Z",
+					"author": map[string]any{
+						"name":     "Monalisa Octocat",
+						"username": "monalisa",
+						"email":    "monalisa@example.com",
+					},
+					"committer": map[string]any{
+						"name":  "GitHub",
+						"email": "noreply@github.com",
+					},
+					"extra_key": "should-be-dropped",
+				},
+			},
+			"repository": map[string]any{
+				"id":             1296269,
+				"full_name":      "octo-org/octo-repo",
+				"name":           "octo-repo",
+				"private":        false,
+				"default_branch": "main",
+				"html_url":       "https://github.com/octo-org/octo-repo",
+				"owner":          map[string]any{"id": 100, "login": "octo-org", "type": "Organization"},
+			},
+			"sender":       map[string]any{"id": 41898282, "login": "github-actions[bot]", "type": "Bot"},
+			"installation": map[string]any{"id": 987654},
+		})
+		require.NoError(t, err)
+
+		res, err := Normalize(EventCheckSuite, "d-cs-head-commit", raw, Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		assert.False(t, res.Truncated)
+		assert.NotContains(t, res.Attributes, "payload_truncated")
+
+		payloadStr := string(res.Payload)
+		assert.NotContains(t, payloadStr, "monalisa@example.com")
+		assert.NotContains(t, payloadStr, "noreply@github.com")
+		assert.NotContains(t, payloadStr, `"email"`)
+		assert.NotContains(t, payloadStr, "extra_key")
+
+		var proj map[string]any
+		require.NoError(t, json.Unmarshal(res.Payload, &proj))
+		csMap, ok := proj["check_suite"].(map[string]any)
+		require.True(t, ok)
+		hcMap, ok := csMap["head_commit"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", hcMap["id"])
+		assert.Equal(t, "feat: add CI completion routing", hcMap["message"])
+
+		authorMap, ok := hcMap["author"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "Monalisa Octocat", authorMap["name"])
+		assert.Equal(t, "monalisa", authorMap["username"])
+		assert.NotContains(t, authorMap, "email")
+
+		committerMap, ok := hcMap["committer"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "GitHub", committerMap["name"])
+		assert.NotContains(t, committerMap, "email")
+	})
+
+	t.Run("bounds_oversize_head_commit_fields_and_marks_truncated", func(t *testing.T) {
+		raw, err := json.Marshal(map[string]any{
+			"action": "completed",
+			"check_suite": map[string]any{
+				"id":          22001101,
+				"head_branch": "feat/ci-routing",
+				"head_sha":    "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+				"status":      "completed",
+				"conclusion":  "success",
+				"created_at":  "2026-05-01T10:10:00Z",
+				"updated_at":  "2026-05-01T10:15:00Z",
+				"head_commit": map[string]any{
+					"id":      "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+					"message": strings.Repeat("m", MaxPushCommitMessageBytes+500),
+					"author": map[string]any{
+						"name":  strings.Repeat("a", MaxPushActorNameBytes+100),
+						"email": "secret@example.com",
+					},
+				},
+			},
+			"repository":   map[string]any{"id": 1296269, "full_name": "octo-org/octo-repo", "name": "octo-repo", "default_branch": "main"},
+			"sender":       map[string]any{"id": 41898282, "login": "github-actions[bot]", "type": "Bot"},
+			"installation": map[string]any{"id": 987654},
+		})
+		require.NoError(t, err)
+
+		res, err := Normalize(EventCheckSuite, "d-cs-head-commit-big", raw, Options{ReceivedAt: baseNow})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		assert.True(t, res.Truncated)
+		assert.Equal(t, "true", res.Attributes["payload_truncated"])
+		assert.NotContains(t, string(res.Payload), "secret@example.com")
+
+		var proj map[string]any
+		require.NoError(t, json.Unmarshal(res.Payload, &proj))
+		hcMap := proj["check_suite"].(map[string]any)["head_commit"].(map[string]any)
+		assert.LessOrEqual(t, len(hcMap["message"].(string)), MaxPushCommitMessageBytes)
+		assert.LessOrEqual(t, len(hcMap["author"].(map[string]any)["name"].(string)), MaxPushActorNameBytes)
+	})
+}
+
+func TestNormalize_CheckSuiteManyPullRequestsCappedUnderCeiling(t *testing.T) {
+	baseNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	// 1200 pull_requests[] entries push both the projected check_suite payload
+	// well past 64 KiB and lists["pull_request_numbers"] past the 8 KiB ceiling.
+	const prCount = 1200
+	prs := make([]map[string]any, prCount)
+	for i := range prs {
+		num := 10000 + i
+		prs[i] = map[string]any{
+			"url":    fmt.Sprintf("https://api.github.com/repos/octo-org/octo-repo/pulls/%d", num),
+			"id":     900000 + i,
+			"number": num,
+			"head": map[string]any{
+				"ref": fmt.Sprintf("feat/pr-branch-%04d", i),
+				"sha": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+				"repo": map[string]any{
+					"id":   1296269,
+					"name": "octo-repo",
+				},
+			},
+			"base": map[string]any{
+				"ref": "main",
+				"sha": "00112233445566778899aabbccddeeff00112233",
+				"repo": map[string]any{
+					"id":   1296269,
+					"name": "octo-repo",
+				},
+			},
+		}
+	}
+
+	raw, err := json.Marshal(map[string]any{
+		"action": "completed",
+		"check_suite": map[string]any{
+			"id":            22001200,
+			"head_branch":   "feat/many-prs",
+			"head_sha":      "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+			"status":        "completed",
+			"conclusion":    "success",
+			"created_at":    "2026-05-01T10:10:00Z",
+			"updated_at":    "2026-05-01T10:15:00Z",
+			"app":           map[string]any{"id": 15368, "slug": "github-actions"},
+			"pull_requests": prs,
+		},
+		"repository":   map[string]any{"id": 1296269, "full_name": "octo-org/octo-repo", "name": "octo-repo", "default_branch": "main"},
+		"sender":       map[string]any{"id": 41898282, "login": "github-actions[bot]", "type": "Bot"},
+		"installation": map[string]any{"id": 987654},
+	})
+	require.NoError(t, err)
+	require.Greater(t, len(raw), DefaultMaxPayloadBytes, "input payload must exceed 64 KiB ceiling")
+
+	res, err := Normalize(EventCheckSuite, "d-cs-many-prs", raw, Options{ReceivedAt: baseNow})
+	require.NoError(t, err)
+	require.True(t, res.Handled)
+	assert.True(t, res.Truncated)
+	assert.Equal(t, "true", res.Attributes["payload_truncated"])
+	assert.LessOrEqual(t, res.PayloadBytes, DefaultMaxPayloadBytes)
+	assert.LessOrEqual(t, len(res.Payload), DefaultMaxPayloadBytes)
+	assert.Equal(t, "true", res.Attributes["is_pull_request"])
+	assert.Equal(t, "10000", res.Attributes["number"])
+	assert.Equal(t, "github:octo-org/octo-repo#10000", res.Subject)
+
+	var proj map[string]any
+	require.NoError(t, json.Unmarshal(res.Payload, &proj))
+	csMap, ok := proj["check_suite"].(map[string]any)
+	require.True(t, ok)
+	projPRs, ok := csMap["pull_requests"].([]any)
+	require.True(t, ok)
+	assert.Len(t, projPRs, 20, "oversize check_suite.pull_requests array must be capped")
+
+	assert.Equal(t, "true", res.Attributes["lists_truncated"])
+	assert.NotEmpty(t, res.Lists["pull_request_numbers"])
+	assert.Less(t, len(res.Lists["pull_request_numbers"]), prCount, "pull_request_numbers must be list-capped")
+	listsJSON, err := json.Marshal(res.Lists)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(listsJSON), DefaultMaxListsBytes)
 }
