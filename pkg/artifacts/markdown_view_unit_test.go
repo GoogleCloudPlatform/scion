@@ -157,7 +157,7 @@ func TestRenderMarkdownViewFeatures(t *testing.T) {
 	barIdx := strings.Index(doc, `id="scion-md-copy"`)
 	srcIdx := strings.Index(doc, `id="scion-md-source"`)
 	mainIdx := strings.Index(doc, `<main class="scion-md-body">`)
-	if !(barIdx >= 0 && srcIdx > barIdx && mainIdx > srcIdx) {
+	if barIdx < 0 || srcIdx <= barIdx || mainIdx <= srcIdx {
 		t.Errorf("unexpected DOM order: bar=%d src=%d main=%d", barIdx, srcIdx, mainIdx)
 	}
 
