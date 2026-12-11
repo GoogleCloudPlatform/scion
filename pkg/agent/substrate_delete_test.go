@@ -17,6 +17,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -44,10 +46,12 @@ import (
 type fakeSubstrateControlClient struct {
 	ateapipb.ControlClient
 
-	mu                sync.Mutex
-	actors            map[string]*ateapipb.Actor // key: "<atespace>/<name>"
-	deleteActorCalls  []*ateapipb.DeleteActorRequest
-	deleteEgressCalls []*ateapipb.DeleteActorEgressPolicyRequest
+	mu                    sync.Mutex
+	actors                map[string]*ateapipb.Actor // key: "<atespace>/<name>"
+	egressPolicies        map[string]*ateapipb.EgressPolicy
+	leaveDeletingOnDelete bool
+	deleteActorCalls      []*ateapipb.DeleteActorRequest
+	deleteEgressCalls     []*ateapipb.DeleteActorEgressPolicyRequest
 
 	// forceListOrder, when non-nil, makes ListActors return exactly this
 	// slice in exactly this order instead of ranging over the (unordered)
@@ -59,7 +63,10 @@ type fakeSubstrateControlClient struct {
 }
 
 func newFakeSubstrateControlClient() *fakeSubstrateControlClient {
-	return &fakeSubstrateControlClient{actors: make(map[string]*ateapipb.Actor)}
+	return &fakeSubstrateControlClient{
+		actors:         make(map[string]*ateapipb.Actor),
+		egressPolicies: make(map[string]*ateapipb.EgressPolicy),
+	}
 }
 
 // putActor directly registers an actor as if some earlier CreateActor call
@@ -109,7 +116,32 @@ func (f *fakeSubstrateControlClient) CreateActor(ctx context.Context, in *ateapi
 }
 
 func (f *fakeSubstrateControlClient) CreateActorEgressPolicy(ctx context.Context, in *ateapipb.CreateActorEgressPolicyRequest, opts ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
-	return &ateapipb.EgressPolicy{}, nil
+	key := in.GetActor().GetAtespace() + "/" + in.GetActor().GetName()
+	ep := &ateapipb.EgressPolicy{
+		Metadata: &ateapipb.ResourceMetadata{
+			Atespace: in.GetActor().GetAtespace(),
+			Name:     "default",
+			Uid:      "egress-uid-" + in.GetActor().GetName(),
+			Version:  1,
+		},
+	}
+	f.mu.Lock()
+	if f.egressPolicies == nil {
+		f.egressPolicies = make(map[string]*ateapipb.EgressPolicy)
+	}
+	f.egressPolicies[key] = ep
+	f.mu.Unlock()
+	return ep, nil
+}
+
+func (f *fakeSubstrateControlClient) GetActorEgressPolicy(ctx context.Context, in *ateapipb.GetActorEgressPolicyRequest, opts ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
+	key := in.GetActor().GetAtespace() + "/" + in.GetActor().GetName()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ep, ok := f.egressPolicies[key]; ok {
+		return ep, nil
+	}
+	return nil, status.Error(codes.NotFound, "not found")
 }
 
 func (f *fakeSubstrateControlClient) ResumeActor(ctx context.Context, in *ateapipb.ResumeActorRequest, opts ...grpc.CallOption) (*ateapipb.ResumeActorResponse, error) {
@@ -142,15 +174,36 @@ func (f *fakeSubstrateControlClient) DeleteActor(ctx context.Context, in *ateapi
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteActorCalls = append(f.deleteActorCalls, in)
-	delete(f.actors, in.GetActor().GetAtespace()+"/"+in.GetActor().GetName())
-	return &ateapipb.Actor{}, nil
+	key := in.GetActor().GetAtespace() + "/" + in.GetActor().GetName()
+	a, ok := f.actors[key]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	if wantUID := in.GetOptions().GetUid(); wantUID != "" && a.GetMetadata().GetUid() != wantUID {
+		return nil, status.Error(codes.FailedPrecondition, "uid precondition failed")
+	}
+	if f.leaveDeletingOnDelete {
+		a.Status = &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_DELETING}
+		return a, nil
+	}
+	delete(f.actors, key)
+	return a, nil
 }
 
 func (f *fakeSubstrateControlClient) DeleteActorEgressPolicy(ctx context.Context, in *ateapipb.DeleteActorEgressPolicyRequest, opts ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteEgressCalls = append(f.deleteEgressCalls, in)
-	return &ateapipb.EgressPolicy{}, nil
+	key := in.GetActor().GetAtespace() + "/" + in.GetActor().GetName()
+	ep, ok := f.egressPolicies[key]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	if wantUID := in.GetOptions().GetUid(); wantUID != "" && ep.GetMetadata().GetUid() != wantUID {
+		return nil, status.Error(codes.FailedPrecondition, "egress policy uid precondition failed")
+	}
+	delete(f.egressPolicies, key)
+	return ep, nil
 }
 
 // newFakeSubstrateActorServer stands in for sciontool substrate-serve,
@@ -202,8 +255,16 @@ func TestSubstrateAgentManagerDelete_RecordExists(t *testing.T) {
 		NoAuth:       true, // skip needing a real api.Harness for buildSubstrateStartCmd
 		Labels:       map[string]string{"scion.name": agentSlug, "scion.agent": "true"},
 	}
-	if _, err := rt.Run(context.Background(), cfg); err != nil {
+	id, err := rt.Run(context.Background(), cfg)
+	if err != nil {
 		t.Fatalf("Run() error = %v", err)
+	}
+	wantAtespace, wantActorName, ok := strings.Cut(id, "/")
+	if !ok || wantActorName == "" {
+		t.Fatalf("Run() returned malformed id %q", id)
+	}
+	if wantActorName == cfg.Name {
+		t.Fatalf("Run() actor name = %q, want a unique UUID-based name rather than cfg.Name", wantActorName)
 	}
 
 	mgr := NewManager(rt)
@@ -219,18 +280,18 @@ func TestSubstrateAgentManagerDelete_RecordExists(t *testing.T) {
 		t.Fatal("DeleteActor was never called — Delete() silently no-opped instead of finding the actor")
 	}
 	got := fc.deleteActorCalls[len(fc.deleteActorCalls)-1].GetActor()
-	if got.GetName() != cfg.Name {
-		t.Errorf("DeleteActor actor name = %q, want %q", got.GetName(), cfg.Name)
+	if got.GetName() != wantActorName {
+		t.Errorf("DeleteActor actor name = %q, want %q", got.GetName(), wantActorName)
 	}
-	if !strings.HasPrefix(got.GetAtespace(), "scion-") {
-		t.Errorf("DeleteActor atespace = %q, want a \"scion-\"-prefixed atespace", got.GetAtespace())
+	if got.GetAtespace() != wantAtespace || !strings.HasPrefix(got.GetAtespace(), "scion-") {
+		t.Errorf("DeleteActor atespace = %q, want %q", got.GetAtespace(), wantAtespace)
 	}
 	if len(fc.deleteEgressCalls) == 0 {
 		t.Fatal("DeleteActorEgressPolicy was never called — Delete() silently no-opped instead of finding the actor")
 	}
 	gotEgress := fc.deleteEgressCalls[len(fc.deleteEgressCalls)-1].GetActor()
-	if gotEgress.GetName() != cfg.Name || gotEgress.GetAtespace() != got.GetAtespace() {
-		t.Errorf("DeleteActorEgressPolicy actor = %s/%s, want %s/%s", gotEgress.GetAtespace(), gotEgress.GetName(), got.GetAtespace(), cfg.Name)
+	if gotEgress.GetName() != wantActorName || gotEgress.GetAtespace() != wantAtespace {
+		t.Errorf("DeleteActorEgressPolicy actor = %s/%s, want %s/%s", gotEgress.GetAtespace(), gotEgress.GetName(), wantAtespace, wantActorName)
 	}
 }
 
@@ -372,8 +433,13 @@ func TestSubstrateAgentManagerDelete_RecordExistsAndRecordlessSameSlug(t *testin
 				NoAuth:       true,
 				Labels:       map[string]string{"scion.name": "dev", "scion.agent": "true"},
 			}
-			if _, err := rt.Run(context.Background(), cfg); err != nil {
+			id, err := rt.Run(context.Background(), cfg)
+			if err != nil {
 				t.Fatalf("Run() error = %v", err)
+			}
+			_, wantActorName, ok := strings.Cut(id, "/")
+			if !ok || wantActorName == "" {
+				t.Fatalf("Run() returned malformed id %q", id)
 			}
 
 			fc.mu.Lock()
@@ -411,8 +477,8 @@ func TestSubstrateAgentManagerDelete_RecordExistsAndRecordlessSameSlug(t *testin
 			}
 			for _, call := range fc.deleteActorCalls {
 				got := call.GetActor()
-				if got.GetName() != cfg.Name {
-					t.Errorf("DeleteActor actor = %s/%s, want the record-having %q, not the record-less other-project actor", got.GetAtespace(), got.GetName(), cfg.Name)
+				if got.GetName() != wantActorName {
+					t.Errorf("DeleteActor actor = %s/%s, want the record-having %q, not the record-less other-project actor", got.GetAtespace(), got.GetName(), wantActorName)
 				}
 			}
 			if _, ok := fc.actors[otherAtespace+"/"+otherActor]; !ok {
@@ -448,7 +514,7 @@ func TestSubstrateAgentManagerDelete_SameSlugDifferentProjectsFailsClosed(t *tes
 
 			rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{})
 
-			runProjectAgent := func(projectName, projectID, projectPath string) *ateapipb.Actor {
+			runProjectAgent := func(projectName, projectID, projectPath string) (string, *ateapipb.Actor) {
 				labels := map[string]string{"scion.name": "dev", "scion.agent": "true"}
 				for k, v := range projectkeys.ProjectNameLabels(projectName) {
 					labels[k] = v
@@ -466,16 +532,17 @@ func TestSubstrateAgentManagerDelete_SameSlugDifferentProjectsFailsClosed(t *tes
 					Labels:       labels,
 					Annotations:  projectkeys.ProjectPathLabels(projectPath),
 				}
-				if _, err := rt.Run(context.Background(), cfg); err != nil {
+				id, err := rt.Run(context.Background(), cfg)
+				if err != nil {
 					t.Fatalf("Run(%q) error = %v", cfg.Name, err)
 				}
 				fc.mu.Lock()
 				defer fc.mu.Unlock()
-				return fc.actors[scionruntime.SubstrateAtespaceNameForTest(projectID)+"/"+cfg.Name]
+				return id, fc.actors[id]
 			}
 
-			actorA := runProjectAgent("projA", "aaaaaaaaaaaa", "/projects/projA")
-			actorB := runProjectAgent("projB", "bbbbbbbbbbbb", "/projects/projB")
+			idA, actorA := runProjectAgent("projA", "aaaaaaaaaaaa", "/projects/projA")
+			idB, actorB := runProjectAgent("projB", "bbbbbbbbbbbb", "/projects/projB")
 			if actorA == nil || actorB == nil {
 				t.Fatalf("test setup: actorA=%v actorB=%v, want both non-nil", actorA, actorB)
 			}
@@ -507,12 +574,74 @@ func TestSubstrateAgentManagerDelete_SameSlugDifferentProjectsFailsClosed(t *tes
 			if len(fc.deleteActorCalls) != 0 {
 				t.Fatalf(`Delete("dev") called DeleteActor %v, want zero calls (ambiguous slug across two projects — must fail closed even with ProjectPath set)`, fc.deleteActorCalls)
 			}
-			if _, ok := fc.actors[scionruntime.SubstrateAtespaceNameForTest("aaaaaaaaaaaa")+"/projA--dev"]; !ok {
+			if _, ok := fc.actors[idA]; !ok {
 				t.Error("projA's actor was removed — it must be untouched")
 			}
-			if _, ok := fc.actors[scionruntime.SubstrateAtespaceNameForTest("bbbbbbbbbbbb")+"/projB--dev"]; !ok {
+			if _, ok := fc.actors[idB]; !ok {
 				t.Error("projB's actor was removed — it must be untouched")
 			}
 		})
+	}
+}
+
+// TestSubstrateAgentManagerDeleteTarget_RunScopedDoubleCallWhileDeleting covers
+// AgentManager.DeleteTarget's Stop-then-Delete sequence with a non-empty RunID
+// when Substrate keeps the actor visible in ACTOR_STATE_DELETING after Stop:
+//   - a stale RunID must fail with ErrRunMismatch without issuing any delete RPC;
+//   - a matching RunID must succeed idempotently across Stop and Delete.
+func TestSubstrateAgentManagerDeleteTarget_RunScopedDoubleCallWhileDeleting(t *testing.T) {
+	t.Cleanup(scionruntime.WipeSubstrateAgentStateForTest())
+
+	fc := newFakeSubstrateControlClient()
+	fc.leaveDeletingOnDelete = true
+	actorServer := newFakeSubstrateActorServer()
+	defer actorServer.Close()
+
+	rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{})
+	id, err := rt.Run(context.Background(), scionruntime.RunConfig{
+		Name:         "projA--dev",
+		Project:      "projA",
+		ProjectID:    "550e8400-e29b-41d4-a716-446655440000",
+		Image:        "us-docker.pkg.dev/proj/repo/scion-agent@sha256:" + strings.Repeat("a", 64),
+		UnixUsername: "scion",
+		NoAuth:       true,
+		Labels: map[string]string{
+			"scion.name":   "dev",
+			"scion.agent":  "true",
+			api.LabelRunID: "run-1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+
+	mgr := NewManager(rt)
+	defer mgr.Close()
+
+	// Stale RunID must return ErrRunMismatch and never call DeleteActor or
+	// DeleteActorEgressPolicy.
+	if _, err := mgr.DeleteTarget(context.Background(), "dev", "dev", scionruntime.RunRef{ID: id, RunID: "run-stale"}, false, "", false); !errors.Is(err, scionruntime.ErrRunMismatch) {
+		t.Fatalf("DeleteTarget(stale RunID) error = %v, want ErrRunMismatch", err)
+	}
+	fc.mu.Lock()
+	if len(fc.deleteActorCalls) != 0 || len(fc.deleteEgressCalls) != 0 {
+		fc.mu.Unlock()
+		t.Fatalf("stale DeleteTarget mutated actor: deleteActorCalls=%d deleteEgressCalls=%d", len(fc.deleteActorCalls), len(fc.deleteEgressCalls))
+	}
+	fc.mu.Unlock()
+
+	// Matching RunID: Stop deletes egress policy & moves actor to DELETING
+	// (dropping the in-memory record); DeleteTarget's second leg (Delete) sees
+	// the DELETING actor with no remaining policy and completes idempotently.
+	if _, err := mgr.DeleteTarget(context.Background(), "dev", "dev", scionruntime.RunRef{ID: id, RunID: "run-1"}, false, "", false); err != nil {
+		t.Fatalf("DeleteTarget(matching RunID) error = %v, want nil", err)
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if len(fc.deleteEgressCalls) != 1 {
+		t.Errorf("deleteEgressCalls = %d, want 1 (second leg skips DeleteActorEgressPolicy when GetActorEgressPolicy returns NotFound)", len(fc.deleteEgressCalls))
+	}
+	if len(fc.deleteActorCalls) != 2 {
+		t.Errorf("deleteActorCalls = %d, want 2 (Stop + Delete legs)", len(fc.deleteActorCalls))
 	}
 }

@@ -46,6 +46,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/substratecaps"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
+	"github.com/google/uuid"
 )
 
 // -----------------------------------------------------------------------
@@ -383,13 +384,19 @@ func resetSubstrateAgentStateForTest(t *testing.T) {
 	substrateAgentStateMu.Lock()
 	oldTokens := substrateControlTokens
 	oldRecords := substrateAgentRecords
+	oldSecrets := substrateExecSecrets
+	oldInFlight := substrateInFlightCreates
 	substrateControlTokens = make(map[string]string)
 	substrateAgentRecords = make(map[string]*substrateAgentRecord)
+	substrateExecSecrets = make(map[string]map[string]string)
+	substrateInFlightCreates = make(map[uint64]substrateInFlightCreate)
 	substrateAgentStateMu.Unlock()
 	t.Cleanup(func() {
 		substrateAgentStateMu.Lock()
 		substrateControlTokens = oldTokens
 		substrateAgentRecords = oldRecords
+		substrateExecSecrets = oldSecrets
+		substrateInFlightCreates = oldInFlight
 		substrateAgentStateMu.Unlock()
 	})
 }
@@ -464,9 +471,22 @@ func TestSubstrateRun_HappyPath(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 
-	wantID := substrateAtespaceName(testSubstrateRunConfig().ProjectID) + "/test-agent"
-	if id != wantID {
-		t.Errorf("Run() id = %q, want %q", id, wantID)
+	wantAtespace := substrateAtespaceName(testSubstrateRunConfig().ProjectID)
+	gotAtespace, gotActorName, err := splitSubstrateID(id)
+	if err != nil {
+		t.Fatalf("splitSubstrateID(%q) error = %v", id, err)
+	}
+	if gotAtespace != wantAtespace {
+		t.Errorf("Run() atespace = %q, want %q", gotAtespace, wantAtespace)
+	}
+	if gotActorName == testSubstrateRunConfig().Name {
+		t.Errorf("Run() actor name = %q, must be a unique UUID-based name rather than reusing cfg.Name", gotActorName)
+	}
+	if !strings.HasPrefix(gotActorName, substrateActorNamePrefix) {
+		t.Errorf("Run() actor name = %q, want prefix %q", gotActorName, substrateActorNamePrefix)
+	}
+	if _, uerr := uuid.Parse(strings.TrimPrefix(gotActorName, substrateActorNamePrefix)); uerr != nil {
+		t.Errorf("Run() actor name %q does not carry a valid UUID after %q: %v", gotActorName, substrateActorNamePrefix, uerr)
 	}
 
 	gotCalls := rec.list()
@@ -514,28 +534,34 @@ func TestSubstrateRun_HappyPath(t *testing.T) {
 
 // TestSubstrateRun_AlreadyExistsMapsToContainerNameInUse is the regression
 // test for Run's codes.AlreadyExists handling (substrate_runtime.go, the
-// CreateActor error branch): a second Run for the same atespace/actor name
-// — the shape a restart against a pre-existing, record-less actor takes,
-// since the broker skips its own pre-create existence check in that case
-// (restartAgent, pkg/runtimebroker/handlers.go) and relies entirely on this
-// mapping — must surface an error agent.isContainerNameInUseError's
-// substring match recognizes ("container name" and "already in use"), not
-// a generic wrapped gRPC error, and must never create a second egress
-// policy for an actor that was never actually created.
+// CreateActor error branch): a server-side AlreadyExists collision on
+// CreateActor (while restartAgent separately fails closed via
+// recordlessActorProbe after a broker restart) must surface an error
+// agent.isContainerNameInUseError's substring match recognizes ("container
+// name" and "already in use"), not a generic wrapped gRPC error, and must
+// never create a second egress policy for an actor that was never actually
+// created.
 func TestSubstrateRun_AlreadyExistsMapsToContainerNameInUse(t *testing.T) {
 	rec := &callRecorder{}
 	rt, _, _, closeServer := newTestSubstrateHarness(t, rec)
 	defer closeServer()
 
-	cfg := testSubstrateRunConfig()
-	if _, err := rt.Run(context.Background(), cfg); err != nil {
+	// Pin the minted actor name for this test so CreateActor itself collides
+	// with AlreadyExists even for a different agent slug (simulating a server-
+	// side AlreadyExists collision directly on CreateActor).
+	rt.newActorName = func() string { return "scion-11111111-1111-4111-8111-111111111111" }
+
+	cfg1 := testSubstrateRunConfig()
+	if _, err := rt.Run(context.Background(), cfg1); err != nil {
 		t.Fatalf("first Run() error = %v", err)
 	}
 	callsAfterFirstRun := len(rec.list())
 
-	_, err := rt.Run(context.Background(), cfg)
+	cfg2 := testSubstrateRunConfig()
+	cfg2.Name = "other-agent"
+	_, err := rt.Run(context.Background(), cfg2)
 	if err == nil {
-		t.Fatal("second Run() for the same atespace/actor name: expected an error, got nil")
+		t.Fatal("second Run() with colliding actor name: expected an error, got nil")
 	}
 	lowerMsg := strings.ToLower(err.Error())
 	if !strings.Contains(lowerMsg, "container name") || !strings.Contains(lowerMsg, "already in use") {

@@ -578,6 +578,13 @@ func TestSubstrateRunResume_FullLifecycleAndCredentialRefresh(t *testing.T) {
 
 	w := newWireRecorder()
 	actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
+	var createdActorName string
+	w.replies["CreateActor"] = func(req proto.Message) (proto.Message, error) {
+		a := proto.Clone(req.(*ateapipb.CreateActorRequest).GetActor()).(*ateapipb.Actor)
+		a.Metadata.Uid = fakeActorUID
+		createdActorName = a.Metadata.GetName()
+		return a, nil
+	}
 	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
 		ref := req.(*ateapipb.GetActorRequest).GetActor()
 		return &ateapipb.Actor{
@@ -589,7 +596,7 @@ func TestSubstrateRunResume_FullLifecycleAndCredentialRefresh(t *testing.T) {
 		return &ateapipb.ListActorsResponse{Actors: []*ateapipb.Actor{{
 			Metadata: &ateapipb.ResourceMetadata{
 				Atespace: substrateAtespaceName("550e8400-e29b-41d4-a716-446655440000"),
-				Name:     "test-agent",
+				Name:     createdActorName,
 				Uid:      fakeActorUID,
 			},
 			Status: &ateapipb.ActorStatus{State: actorState},

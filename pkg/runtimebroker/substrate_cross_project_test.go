@@ -108,15 +108,14 @@ func testProjectScionDir(t *testing.T, projectName string) string {
 // (projectkeys.ProjectPathLabels(projectDir), set unconditionally
 // once the project directory resolves, lines ~1207-1227) — plus the
 // RunConfig.Project/ProjectID fields Start sets directly alongside the
-// labels. actorName follows containerName(projectName, agentSlug) =
-// "<project>--<agent>", also matching Start's convention.
-func runSubstrateAgentForProject(t *testing.T, mgr agent.Manager, agentSlug, projectName, projectID, projectPath string) {
+// labels. Returns the "<atespace>/<actor>" container ID minted by Run.
+func runSubstrateAgentForProject(t *testing.T, mgr agent.Manager, agentSlug, projectName, projectID, projectPath string) string {
 	t.Helper()
 	am, ok := mgr.(*agent.AgentManager)
 	if !ok {
 		t.Fatalf("manager is a %T, want *agent.AgentManager", mgr)
 	}
-	actorName := projectName + "--" + agentSlug
+	containerName := projectName + "--" + agentSlug
 	labels := map[string]string{
 		"scion.name":  agentSlug,
 		"scion.agent": "true",
@@ -128,7 +127,7 @@ func runSubstrateAgentForProject(t *testing.T, mgr agent.Manager, agentSlug, pro
 		labels[k] = v
 	}
 	cfg := runtime.RunConfig{
-		Name:         actorName,
+		Name:         containerName,
 		Project:      projectName,
 		ProjectID:    projectID,
 		Image:        "us-docker.pkg.dev/proj/repo/scion-agent@sha256:" + strings.Repeat("a", 64),
@@ -137,9 +136,11 @@ func runSubstrateAgentForProject(t *testing.T, mgr agent.Manager, agentSlug, pro
 		Labels:       labels,
 		Annotations:  projectkeys.ProjectPathLabels(projectPath),
 	}
-	if _, err := am.Runtime.Run(context.Background(), cfg); err != nil {
-		t.Fatalf("Run(%q) error = %v", actorName, err)
+	id, err := am.Runtime.Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Run(%q) error = %v", containerName, err)
 	}
+	return id
 }
 
 // TestSubstrateBroker_RecordlessActorNotResolvableAcrossProjects is the
@@ -295,30 +296,28 @@ func TestSubstrateBroker_RecordlessActorNoOpEvenInItsOwnProject(t *testing.T) {
 // request directed at each project in turn.
 func TestSubstrateBroker_SameSlugDifferentProjects_DeleteScopedToOwnProject(t *testing.T) {
 	const (
-		actorA  = "proja--dev"
 		projAID = "aaaaaaaaaaaa"
-		actorB  = "projb--dev"
 		projBID = "bbbbbbbbbbbb"
 	)
-	var atespaceA = runtime.SubstrateAtespaceNameForTest("aaaaaaaaaaaa")
-	var atespaceB = runtime.SubstrateAtespaceNameForTest("bbbbbbbbbbbb")
 
 	tests := []struct {
-		name              string
-		targetProjectID   string
-		targetAtespace    string
-		targetActor       string
-		untouchedAtespace string
-		untouchedActor    string
+		name            string
+		targetProjectID string
+		deleteProjectA  bool
 	}{
-		{"delete project A", projAID, atespaceA, actorA, atespaceB, actorB},
-		{"delete project B", projBID, atespaceB, actorB, atespaceA, actorA},
+		{"delete project A", projAID, true},
+		{"delete project B", projBID, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, fc := newTestSubstrateBrokerServer(t)
-			runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
-			runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
+			idA := runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+			idB := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
+			targetID, untouchedID := idB, idA
+			if tt.deleteProjectA {
+				targetID, untouchedID = idA, idB
+			}
+			targetAtespace, targetActor, _ := strings.Cut(targetID, "/")
 
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/dev", nil)
@@ -347,14 +346,14 @@ func TestSubstrateBroker_SameSlugDifferentProjects_DeleteScopedToOwnProject(t *t
 			}
 			for i, call := range fc.deleteActorCalls {
 				gotActor := call.GetActor()
-				if gotActor.GetAtespace() != tt.targetAtespace || gotActor.GetName() != tt.targetActor {
-					t.Errorf("DeleteActor call %d = %s/%s, want %s/%s", i, gotActor.GetAtespace(), gotActor.GetName(), tt.targetAtespace, tt.targetActor)
+				if gotActor.GetAtespace() != targetAtespace || gotActor.GetName() != targetActor {
+					t.Errorf("DeleteActor call %d = %s/%s, want %s/%s", i, gotActor.GetAtespace(), gotActor.GetName(), targetAtespace, targetActor)
 				}
 			}
-			if _, ok := fc.actors[tt.targetAtespace+"/"+tt.targetActor]; ok {
+			if _, ok := fc.actors[targetID]; ok {
 				t.Error("the requested project's actor is still present after delete")
 			}
-			if _, ok := fc.actors[tt.untouchedAtespace+"/"+tt.untouchedActor]; !ok {
+			if _, ok := fc.actors[untouchedID]; !ok {
 				t.Error("the other project's same-slug actor was removed — it must never be touched by a delete scoped to a different project")
 			}
 		})
@@ -373,12 +372,10 @@ func TestSubstrateBroker_SameSlugDifferentProjects_LookupContainerIDResolvesOwnP
 		projAID = "aaaaaaaaaaaa"
 		projBID = "bbbbbbbbbbbb"
 	)
-	wantAContain := runtime.SubstrateAtespaceNameForTest(projAID) + "/proja--dev"
-	wantBContain := runtime.SubstrateAtespaceNameForTest(projBID) + "/projb--dev"
 
 	srv, _ := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
-	runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
+	wantAContain := runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+	wantBContain := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
 
 	if got, err := srv.LookupContainerID(context.Background(), "dev", projAID); got != wantAContain || err != nil {
 		t.Errorf(`LookupContainerID("dev", projA) = (%q, %v), want (%q, nil)`, got, err, wantAContain)
@@ -393,14 +390,10 @@ func TestSubstrateBroker_SameSlugDifferentProjects_LookupContainerIDResolvesOwnP
 // case) resolves and deletes normally through resolveDeleteTarget/
 // DeleteTarget.
 func TestSubstrateBroker_UniqueSlugDeleteStillSucceeds(t *testing.T) {
-	const (
-		actorA  = "proja--dev"
-		projAID = "aaaaaaaaaaaa"
-	)
-	var atespaceA = runtime.SubstrateAtespaceNameForTest("aaaaaaaaaaaa")
+	const projAID = "aaaaaaaaaaaa"
 
 	srv, fc := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+	idA := runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/dev", nil)
@@ -414,7 +407,7 @@ func TestSubstrateBroker_UniqueSlugDeleteStillSucceeds(t *testing.T) {
 	if len(fc.deleteActorCalls) == 0 {
 		t.Fatal(`deleteAgent("dev", projA) called DeleteActor 0 times, want at least 1 — the single-project happy path must still delete`)
 	}
-	if _, ok := fc.actors[atespaceA+"/"+actorA]; ok {
+	if _, ok := fc.actors[idA]; ok {
 		t.Error("projA's actor is still present after delete")
 	}
 }
@@ -431,14 +424,12 @@ func TestSubstrateBroker_UniqueSlugDeleteStillSucceeds(t *testing.T) {
 // nothing.
 func TestSubstrateBroker_DeleteAbsentSlugInProject_NotFound(t *testing.T) {
 	const (
-		actorA  = "proja--dev"
 		projAID = "aaaaaaaaaaaa"
 		projBID = "bbbbbbbbbbbb"
 	)
-	var atespaceA = runtime.SubstrateAtespaceNameForTest("aaaaaaaaaaaa")
 
 	srv, fc := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+	idA := runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/dev", nil)
@@ -453,7 +444,7 @@ func TestSubstrateBroker_DeleteAbsentSlugInProject_NotFound(t *testing.T) {
 	if len(fc.deleteActorCalls) != 0 {
 		t.Errorf(`deleteAgent("dev", projB) called DeleteActor %v, want zero — project B has no "dev" of its own, project A's must never be the fallback target`, fc.deleteActorCalls)
 	}
-	if _, ok := fc.actors[atespaceA+"/"+actorA]; !ok {
+	if _, ok := fc.actors[idA]; !ok {
 		t.Error("projA's actor was removed by a project-B-scoped delete that had no matching entry in project B — it must never be the wrong-actor target")
 	}
 }
@@ -597,15 +588,14 @@ func TestSubstrateBroker_DeleteAllListCallsFail_ExplicitFailureNot404(t *testing
 // record-less actor could be the very thing meant.
 func TestSubstrateBroker_MixedAtespace_RecordedDeletesRecordlessTriggersIdentityUnknown(t *testing.T) {
 	const (
-		recordedName = "projb--dev"
-		ghostName    = "projb--ghost"
-		projBID      = "bbbbbbbbbbbb"
+		ghostName = "projb--ghost"
+		projBID   = "bbbbbbbbbbbb"
 	)
 	var atespaceB = runtime.SubstrateAtespaceNameForTest("bbbbbbbbbbbb")
 
 	t.Run("deleting the recorded agent succeeds and touches only it", func(t *testing.T) {
 		srv, fc := newTestSubstrateBrokerServer(t)
-		runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
+		recordedID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
 		fc.putActor(atespaceB, ghostName, "uid-ghost-recordless")
 
 		w := httptest.NewRecorder()
@@ -617,7 +607,7 @@ func TestSubstrateBroker_MixedAtespace_RecordedDeletesRecordlessTriggersIdentity
 		}
 		fc.mu.Lock()
 		defer fc.mu.Unlock()
-		if _, ok := fc.actors[atespaceB+"/"+recordedName]; ok {
+		if _, ok := fc.actors[recordedID]; ok {
 			t.Error("the recorded agent is still present after delete")
 		}
 		if _, ok := fc.actors[atespaceB+"/"+ghostName]; !ok {
@@ -627,7 +617,7 @@ func TestSubstrateBroker_MixedAtespace_RecordedDeletesRecordlessTriggersIdentity
 
 	t.Run("deleting an unrelated absent slug returns 409", func(t *testing.T) {
 		srv, fc := newTestSubstrateBrokerServer(t)
-		runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
+		recordedID := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
 		fc.putActor(atespaceB, ghostName, "uid-ghost-recordless")
 
 		w := httptest.NewRecorder()
@@ -645,7 +635,7 @@ func TestSubstrateBroker_MixedAtespace_RecordedDeletesRecordlessTriggersIdentity
 		if len(fc.deleteActorCalls) != 0 {
 			t.Errorf(`deleteAgent(nonexistent-slug) called DeleteActor %v, want zero`, fc.deleteActorCalls)
 		}
-		if _, ok := fc.actors[atespaceB+"/"+recordedName]; !ok {
+		if _, ok := fc.actors[recordedID]; !ok {
 			t.Error("the unrelated recorded agent was removed by a 409'd delete of an unknown slug")
 		}
 	})
@@ -681,14 +671,10 @@ func TestSubstrateBroker_LogsForRecordlessAgent_ExplicitNotFound(t *testing.T) {
 // "dev" — resolveDeleteTarget finds it scoped to project B's own ID, and
 // the delete proceeds and succeeds normally.
 func TestSubstrateBroker_ScopedDeleteMatchesOwnProject(t *testing.T) {
-	const (
-		actorB  = "projb--dev"
-		projBID = "bbbbbbbbbbbb"
-	)
-	var atespaceB = runtime.SubstrateAtespaceNameForTest("bbbbbbbbbbbb")
+	const projBID = "bbbbbbbbbbbb"
 
 	srv, fc := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
+	idB := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/dev", nil)
@@ -702,7 +688,7 @@ func TestSubstrateBroker_ScopedDeleteMatchesOwnProject(t *testing.T) {
 	if len(fc.deleteActorCalls) == 0 {
 		t.Fatal(`deleteAgent("dev", projB) called DeleteActor 0 times, want at least 1 — project B's own agent must still delete normally`)
 	}
-	if _, ok := fc.actors[atespaceB+"/"+actorB]; ok {
+	if _, ok := fc.actors[idB]; ok {
 		t.Error("projB's actor is still present after delete")
 	}
 }
@@ -788,13 +774,11 @@ func TestSubstrateBroker_NoMatchDelete_NeverMarksWrongProjectAgentInfo(t *testin
 	}
 
 	const (
-		actorA  = "proja--dev"
 		projAID = "aaaaaaaaaaaa"
 		projBID = "bbbbbbbbbbbb"
 	)
-	var atespaceA = runtime.SubstrateAtespaceNameForTest("aaaaaaaaaaaa")
 	srv, fc := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+	idA := runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/dev?deleteFiles=true&softDelete=true", nil)
@@ -812,7 +796,7 @@ func TestSubstrateBroker_NoMatchDelete_NeverMarksWrongProjectAgentInfo(t *testin
 	}
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
-	if _, ok := fc.actors[atespaceA+"/"+actorA]; !ok {
+	if _, ok := fc.actors[idA]; !ok {
 		t.Error("projA's actor was removed — it must be untouched")
 	}
 }
@@ -897,37 +881,35 @@ func TestSubstrateBroker_NoMatchDelete_LogsAtInfo(t *testing.T) {
 // iteration order to catch a project-blind, pick-first stop regression.
 func TestSubstrateBroker_SameSlugDifferentProjects_StopScopedToOwnProject(t *testing.T) {
 	const (
-		actorA  = "proja--dev"
 		projAID = "aaaaaaaaaaaa"
-		actorB  = "projb--dev"
 		projBID = "bbbbbbbbbbbb"
 	)
-	var atespaceA = runtime.SubstrateAtespaceNameForTest("aaaaaaaaaaaa")
-	var atespaceB = runtime.SubstrateAtespaceNameForTest("bbbbbbbbbbbb")
 
 	tests := []struct {
-		name              string
-		targetProjectID   string
-		targetAtespace    string
-		targetActor       string
-		untouchedAtespace string
-		untouchedActor    string
-		listAFirst        bool
+		name            string
+		targetProjectID string
+		stopProjectA    bool
+		listAFirst      bool
 	}{
-		{"stop project A, list A first", projAID, atespaceA, actorA, atespaceB, actorB, true},
-		{"stop project A, list B first", projAID, atespaceA, actorA, atespaceB, actorB, false},
-		{"stop project B, list A first", projBID, atespaceB, actorB, atespaceA, actorA, true},
-		{"stop project B, list B first", projBID, atespaceB, actorB, atespaceA, actorA, false},
+		{"stop project A, list A first", projAID, true, true},
+		{"stop project A, list B first", projAID, true, false},
+		{"stop project B, list A first", projBID, false, true},
+		{"stop project B, list B first", projBID, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, fc := newTestSubstrateBrokerServer(t)
-			runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
-			runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
+			idA := runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+			idB := runSubstrateAgentForProject(t, srv.manager, "dev", "projb", projBID, testProjectScionDir(t, "projb"))
+			targetID, untouchedID := idB, idA
+			if tt.stopProjectA {
+				targetID, untouchedID = idA, idB
+			}
+			targetAtespace, targetActor, _ := strings.Cut(targetID, "/")
 
 			fc.mu.Lock()
-			actorAObj := fc.actors[atespaceA+"/"+actorA]
-			actorBObj := fc.actors[atespaceB+"/"+actorB]
+			actorAObj := fc.actors[idA]
+			actorBObj := fc.actors[idB]
 			if tt.listAFirst {
 				fc.forceListOrder = []*ateapipb.Actor{actorAObj, actorBObj}
 			} else {
@@ -949,13 +931,13 @@ func TestSubstrateBroker_SameSlugDifferentProjects_StopScopedToOwnProject(t *tes
 				t.Fatalf("stopAgent(\"dev\", %q) called DeleteActor %d times, want exactly 1: %v", tt.targetProjectID, len(fc.deleteActorCalls), fc.deleteActorCalls)
 			}
 			gotActor := fc.deleteActorCalls[0].GetActor()
-			if gotActor.GetAtespace() != tt.targetAtespace || gotActor.GetName() != tt.targetActor {
-				t.Errorf("DeleteActor called for %s/%s, want %s/%s", gotActor.GetAtespace(), gotActor.GetName(), tt.targetAtespace, tt.targetActor)
+			if gotActor.GetAtespace() != targetAtespace || gotActor.GetName() != targetActor {
+				t.Errorf("DeleteActor called for %s/%s, want %s/%s", gotActor.GetAtespace(), gotActor.GetName(), targetAtespace, targetActor)
 			}
-			if _, ok := fc.actors[tt.targetAtespace+"/"+tt.targetActor]; ok {
+			if _, ok := fc.actors[targetID]; ok {
 				t.Error("the requested project's actor is still present after a scoped stop")
 			}
-			if _, ok := fc.actors[tt.untouchedAtespace+"/"+tt.untouchedActor]; !ok {
+			if _, ok := fc.actors[untouchedID]; !ok {
 				t.Error("the other project's same-slug actor was removed — it must never be touched by a stop scoped to a different project")
 			}
 		})
@@ -971,13 +953,11 @@ func TestSubstrateBroker_SameSlugDifferentProjects_StopScopedToOwnProject(t *tes
 // Manager.Stop.
 func TestSubstrateBroker_StopAbsentSlugInProject_TouchesNothing(t *testing.T) {
 	const (
-		actorA  = "proja--dev"
 		projAID = "aaaaaaaaaaaa"
 		projBID = "bbbbbbbbbbbb"
 	)
-	var atespaceA = runtime.SubstrateAtespaceNameForTest("aaaaaaaaaaaa")
 	srv, fc := newTestSubstrateBrokerServer(t)
-	runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
+	idA := runSubstrateAgentForProject(t, srv.manager, "dev", "proja", projAID, testProjectScionDir(t, "proja"))
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/stop", nil)
@@ -996,7 +976,7 @@ func TestSubstrateBroker_StopAbsentSlugInProject_TouchesNothing(t *testing.T) {
 	if len(fc.deleteActorCalls) != 0 {
 		t.Errorf(`stopAgent("dev", projB) called DeleteActor %v, want zero — project B has no "dev" of its own`, fc.deleteActorCalls)
 	}
-	if _, ok := fc.actors[atespaceA+"/"+actorA]; !ok {
+	if _, ok := fc.actors[idA]; !ok {
 		t.Error("projA's actor was removed by a project-B-scoped stop that had no matching entry in project B")
 	}
 }
