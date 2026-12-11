@@ -941,7 +941,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 
 	// hub.conduit, hub.agent_delegation, federation.project_visitors,
 	// hub.agent_edit_held, hub.user_delete_force_cascade,
-	// hub.artifact_archive, hub.artifacts_open_review_check,
+	// hub.artifacts_open_review_check,
 	// hub.project_self_leave and hub.runtime_orphan_reconcile on too, so
 	// their experiment-gated
 	// routes are live: the registry above with them also defaulting on (no
@@ -950,7 +950,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	for _, e := range srv.experimentRegistry().All() {
 		if e.Name == conduitExperiment || e.Name == experiments.AgentDelegation || e.Name == experiments.FederationProjectVisitors ||
 			e.Name == experiments.AgentEditHeld ||
-			e.Name == experiments.UserDeleteForceCascade || e.Name == experiments.ArtifactArchive ||
+			e.Name == experiments.UserDeleteForceCascade ||
 			e.Name == experiments.AttachmentArtifacts ||
 			e.Name == experiments.ArtifactsOpenReviewCheck || e.Name == experiments.ArtifactsReviewDrafts ||
 			e.Name == experiments.ArtifactsTransfer || e.Name == experiments.ArtifactsReviewRequests ||

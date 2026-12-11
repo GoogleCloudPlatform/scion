@@ -35,8 +35,8 @@ import (
 const chatRetentionAdminPath = "/api/v1/admin/chat-retention"
 
 // chatRetentionAdminServer is a server with live, store-backed operational
-// settings, and its hub admin and member users. The experiment is turned on
-// when on is true.
+// settings, and its hub admin and member users. The hub.chat_retention
+// experiment override is explicitly set to on.
 func chatRetentionAdminServer(t *testing.T, on bool) (*Server, store.Store, *store.User, *store.User) {
 	t.Helper()
 	srv, s := testServerWithOps(t, nil)
@@ -45,12 +45,10 @@ func chatRetentionAdminServer(t *testing.T, on bool) (*Server, store.Store, *sto
 	require.NoError(t, err)
 	member, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "cr-member", store.SystemRoleHubMember))
 	require.NoError(t, err)
-	if on {
-		ops := srv.GetOperationalSettings()
-		doc := fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.ChatRetention)
-		_, err := ops.Update(ctx, "experiments", json.RawMessage(doc), "test", ops.SectionRevision("experiments"), "managed")
-		require.NoError(t, err)
-	}
+	ops := srv.GetOperationalSettings()
+	doc := fmt.Sprintf(`{"overrides":{%q:%t}}`, experiments.ChatRetention, on)
+	_, err = ops.Update(ctx, "experiments", json.RawMessage(doc), "test", ops.SectionRevision("experiments"), "managed")
+	require.NoError(t, err)
 	return srv, s, admin, member
 }
 

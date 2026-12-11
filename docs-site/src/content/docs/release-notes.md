@@ -17,6 +17,14 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Experiments promoted to default-ON: `hub.chat_retention`, `hub.decision_retention`, and `hub.artifact_archive`
+
+`hub.chat_retention`, `hub.decision_retention`, and `hub.artifact_archive` (server and web layers) are now enabled by default. Administrators can still turn any of them off in **Admin → Operations Settings → Experiments** (or via `PUT /api/v1/admin/experiments`). No database schema migration or `DowngradeFloor` bump is required.
+
+- **Retention sweeps remain opt-in (`enabled: false`, no retention window):** Both `chat_retention` and `decision_retention` fail closed to `enabled: false` (legal hold) with no retention window (`null` = keep forever) when absent from `hub_settings`. Standard hubs delete nothing on upgrade; the **Chat retention** and **Decision retention** panels in **Admin → Operations Settings → Lifecycle & Retention**, their admin APIs, and their preview/run maintenance operations are now accessible by default.
+- **Upgrade edge case — previously tested retention paused only via experiment reset:** If an existing hub previously opted into `hub.chat_retention` or `hub.decision_retention`, saved `enabled: true` in `hub_settings` (with a window, or for `chat_retention` even without a window since deleted-conversation cleanup runs whenever `enabled: true`), and later paused the sweeper solely by resetting the experiment override to default (`null`) instead of setting `enabled: false` or an explicit `false` override, upgrading will re-enable the experiment and resume the sweeper on the first 1-minute scheduler tick. Verify `enabled: false` (or set an explicit `false` experiment override) before upgrading if you previously tested retention.
+- **Artifact zip downloads (`hub.artifact_archive`):** Read-only `.zip` downloads of ready artifact versions (`GET`/`HEAD /api/v1/artifacts/{id}/versions/{seq}/archive`, the `archive` response field, and **Download all (.zip)** on the Files tab) are now available by default when `hub.artifacts` is enabled. This feature runs no background job and mutates or deletes no data.
+
 ## Experiments promoted to default-ON: `lifecycle.idle_suspend` and `lifecycle.never_suspend`
 
 `lifecycle.idle_suspend` and `lifecycle.never_suspend` (server and web layers) are now enabled by default. Administrators can still turn either off in **Admin → Operations Settings → Experiments** (or via `PUT /api/v1/admin/experiments`). No database schema migration or `DowngradeFloor` bump is required.

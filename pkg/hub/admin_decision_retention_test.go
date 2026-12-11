@@ -45,12 +45,10 @@ func decisionRetentionAdminServer(t *testing.T, on bool) (*Server, store.Store, 
 	require.NoError(t, err)
 	member, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "dr-member", store.SystemRoleHubMember))
 	require.NoError(t, err)
-	if on {
-		ops := srv.GetOperationalSettings()
-		doc := fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.DecisionRetention)
-		_, err := ops.Update(ctx, "experiments", json.RawMessage(doc), "test", ops.SectionRevision("experiments"), "managed")
-		require.NoError(t, err)
-	}
+	ops := srv.GetOperationalSettings()
+	doc := fmt.Sprintf(`{"overrides":{%q:%t}}`, experiments.DecisionRetention, on)
+	_, err = ops.Update(ctx, "experiments", json.RawMessage(doc), "test", ops.SectionRevision("experiments"), "managed")
+	require.NoError(t, err)
 	return srv, s, admin, member
 }
 
