@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -38,18 +37,17 @@ const maxEchoedImageBytes = 128
 
 func quoteImageValue(image string) string {
 	redacted := config.RedactImageRegistry(image)
-	if utf8.RuneCountInString(redacted) > maxEchoedImageBytes {
-		redacted = string([]rune(redacted)[:maxEchoedImageBytes]) + "..."
+	if len(redacted) <= maxEchoedImageBytes {
+		if quoted := strconv.Quote(redacted); len(quoted) <= maxEchoedImageBytes+2 {
+			return quoted
+		}
 	}
-	quoted := strconv.Quote(redacted)
-	if len(quoted) <= maxEchoedImageBytes+2 {
-		return quoted
-	}
-	// Shrink rune-by-rune until the escaped quoted form fits comfortably
-	// inside maxEchoedImageBytes+2 bytes (accounting for surrounding quotes
-	// and the "..." ellipsis).
+	// Shrink rune-by-rune until the escaped quoted form fits inside
+	// maxEchoedImageBytes+2 bytes (accounting for surrounding quotes
+	// and a single "..." ellipsis).
 	runes := []rune(redacted)
-	for n := len(runes); n > 0; n-- {
+	start := min(len(runes), maxEchoedImageBytes-3)
+	for n := start; n > 0; n-- {
 		candidate := strconv.Quote(string(runes[:n]) + "...")
 		if len(candidate) <= maxEchoedImageBytes+2 {
 			return candidate

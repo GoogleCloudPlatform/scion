@@ -752,7 +752,11 @@ func TestSubstrateRun_TagToDigestResolution(t *testing.T) {
 	if got := createdTmpl.GetContainers()[0].GetImage(); got != wantPinned {
 		t.Errorf("ActorTemplate image = %q, want %q", got, wantPinned)
 	}
-	wantTmplName := substrateTemplateName(wantPinned, rt.cfg, cfg.Resources)
+	bootstrapAuth, err := rt.resolveBootstrapTemplateAuth(context.Background())
+	if err != nil {
+		t.Fatalf("resolveBootstrapTemplateAuth() error = %v", err)
+	}
+	wantTmplName := substrateTemplateName(wantPinned, rt.cfg, cfg.Resources, bootstrapAuth)
 	if got := createdTmpl.GetMetadata().GetName(); got != wantTmplName {
 		t.Errorf("ActorTemplate name = %q, want %q (hashed from pinned digest)", got, wantTmplName)
 	}

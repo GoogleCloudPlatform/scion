@@ -183,4 +183,38 @@ func TestQuoteImageValue_RedactsAndBoundsBytes(t *testing.T) {
 			t.Errorf("len(PublicMessage) = %d, want < 512: %q", len(imgErr.PublicMessage()), imgErr.PublicMessage())
 		}
 	})
+
+	t.Run("truncates long inputs with a single trailing ellipsis", func(t *testing.T) {
+		exact := strings.Repeat("a", maxEchoedImageBytes)
+		if got := quoteImageValue(exact); got != `"`+exact+`"` {
+			t.Errorf("quoteImageValue(exact) = %q, want unclipped quoted string", got)
+		}
+
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{
+				name: "long pure ASCII",
+				raw:  strings.Repeat("a", 200),
+			},
+			{
+				name: "long mixed escaped characters",
+				raw:  strings.Repeat("a", 120) + "\n\x1b" + strings.Repeat("b", 20),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := quoteImageValue(tc.raw)
+				if len(got) > maxEchoedImageBytes+2 {
+					t.Errorf("len(quoteImageValue) = %d, want <= %d (%s)", len(got), maxEchoedImageBytes+2, got)
+				}
+				if !strings.HasSuffix(got, `..."`) {
+					t.Errorf("quoteImageValue = %s, want single trailing ellipsis", got)
+				}
+				if strings.Contains(got, "......") {
+					t.Errorf("quoteImageValue = %s, unexpectedly contains double ellipsis", got)
+				}
+			})
+		}
+	})
 }
