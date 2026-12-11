@@ -397,7 +397,7 @@ func (s *Server) execDispatchStart(ctx context.Context, d store.BrokerDispatch) 
 		opts.WakeForMessage = args.WakeForMessage
 		opts.WakeReadyHoldTTL = args.WakeReadyHoldTTL
 		if opts.WakeForMessage && opts.WakeReadyHoldTTL <= 0 {
-			opts.WakeReadyHoldTTL = s.messageReadyHoldTTL()
+			opts.WakeReadyHoldTTL = s.wakePendingResumeHoldTTL(ctx, agent)
 		}
 	}
 	// The warning for secrets the start goes without is worded for the

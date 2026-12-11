@@ -580,10 +580,9 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 	provisioned := rest == string(state.PhaseCreated) || rest == string(state.PhaseProvisioning)
 	resumedFromSuspended := opts.Resume && !opts.NewGeneration && opts.Kind != store.StartClaimRestart &&
 		(rest == string(state.PhaseSuspended) || agent.IdleSuspendClaimActive)
-	resumedFromRunID := ""
-	if resumedFromSuspended {
-		resumedFromRunID = agent.RunID
-	}
+	priorRunID := agent.RunID
+	hasPriorStatus := dispatchPriorStatus(agent) != nil
+	hasDeliveryHold := false
 	// Taken before the dispatch, which may record a new placement: a start
 	// replacing a previous run's ephemeral workspace warns about it
 	// (ptone/scion#3819). A provisioned agent has no previous run, and a
@@ -660,9 +659,19 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			s.asyncStartAllowed()
 		var res *StartDispatchResult
 		wakeForMessage := opts.Kind == store.StartClaimWake
+		if !wakeForMessage && opts.Task == "" && (opts.Resume || hasPriorStatus) && s.store != nil {
+			hasHold, holdErr := s.store.HasAgentDeliveryHold(ctx, agent.ID)
+			if holdErr != nil {
+				slog.Warn("start: delivery hold check failed; proceeding without deferred resume",
+					"agent_id", agent.ID, "error", holdErr)
+			} else if hasHold {
+				hasDeliveryHold = true
+				wakeForMessage = true
+			}
+		}
 		var wakeReadyHoldTTL time.Duration
 		if wakeForMessage {
-			wakeReadyHoldTTL = s.messageReadyHoldTTL()
+			wakeReadyHoldTTL = s.wakePendingResumeHoldTTL(ctx, agent)
 		}
 		// Clear stale pre-dispatch ContainerStatus=="created" so only a fresh
 		// broker reply (local or cross-node) can report "created", without
@@ -719,8 +728,8 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			// no started status, and hand the claim to the launch, whose
 			// end settles it.
 			sd.settle()
-			if resumedFromSuspended {
-				s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+			if resumedFromSuspended || hasDeliveryHold {
+				s.rebindSuspendedHeldMessages(ctx, agent, priorRunID)
 			}
 			accepted = true
 			if opts.OnLaunchAccepted != nil {
@@ -736,16 +745,16 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			if err := opts.AfterStart(ctx, st); err != nil {
 				return false, err
 			}
-			if resumedFromSuspended {
-				s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+			if resumedFromSuspended || hasDeliveryHold {
+				s.rebindSuspendedHeldMessages(ctx, agent, priorRunID)
 			}
 			return false, nil
 		}
 		if err := s.writeStartedStatus(ctx, agent, st.ClearRemnants); err != nil {
 			return false, err
 		}
-		if resumedFromSuspended {
-			s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+		if resumedFromSuspended || hasDeliveryHold {
+			s.rebindSuspendedHeldMessages(ctx, agent, priorRunID)
 		}
 		return false, nil
 	})
@@ -762,7 +771,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		}
 		s.addEphemeralWorkspaceStartWarning(ctx, agent, hadEphemeral)
 		s.noteStartPendingOutcome(ctx, agent, stillPending)
-		if !accepted && resumedFromSuspended {
+		if !accepted && (resumedFromSuspended || hasDeliveryHold) {
 			s.maybeScheduleHeldMessageRedriveIfConnected(agent.ID)
 			s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
 		}
@@ -799,6 +808,14 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		s.settleFailedProvisionedStart(ctx, agent.ID, *agent.RunIntentAt, refusedStartMessage(err))
 	}
 	return err
+}
+
+func (s *Server) wakePendingResumeHoldTTL(ctx context.Context, agent *store.Agent) time.Duration {
+	ttl := s.messageReadyHoldTTL()
+	if s.agentUsesConduitDelivery(ctx, agent) && messageHoldTTL > ttl {
+		ttl = messageHoldTTL
+	}
+	return ttl
 }
 
 func (s *Server) rebindSuspendedHeldMessages(ctx context.Context, agent *store.Agent, fromRunID string) {
