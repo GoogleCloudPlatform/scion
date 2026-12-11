@@ -71,14 +71,14 @@ type Guard func(pattern string, handler http.Handler) http.Handler
 type Service struct {
 	host Host
 
-	mu       sync.RWMutex
+	mu              sync.RWMutex
 	store           Store
 	blobs           storage.Storage
 	hubID           string
 	viewKeys        ViewKeys
 	linkTokenCipher LinkTokenCipher
 	limits          func(context.Context) Limits
-	provider func() Backend
+	provider        func() Backend
 	// reviewNotifier is told about each finalized review version.
 	reviewNotifier func(context.Context, ReviewNotice)
 	// reviewDeliveryNotifier, when set, replaces reviewNotifier and returns
