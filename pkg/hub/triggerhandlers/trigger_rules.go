@@ -178,12 +178,18 @@ type TriggerMatchValidationOpts struct {
 	// so non-CEL rules compile against the matching content environment
 	// ("trigger_chat" for chat triggers, "trigger" otherwise).
 	SourceKind string
-	// AllowStoredAdmissionSkip is true on PATCH only (never create or resume;
-	// mixed-rule-arrays-design.md §11.3, ptone/scion#9916). When true, elements
-	// matching StoredRules under the caller's identity rule carry through
-	// without re-admission (still running shape, size, and control-char checks).
+	// AllowStoredAdmissionSkip is true on same-kind PATCH only (never create,
+	// resume, or cross-kind PATCH; mixed-rule-arrays-design.md §11.3,
+	// ptone/scion#9916). When true, elements matching StoredRules under the
+	// caller's identity rule carry through without re-admission (still running
+	// shape, size, and control-char checks).
 	AllowStoredAdmissionSkip bool
-	StoredRules              []triggerrule.Rule
+	// StoredRules holds the trigger's previously persisted match rules on every
+	// PATCH (both same-kind and cross-kind; nil on create and resume). It
+	// drives D2 agent system_one prefix enforcement independently of
+	// AllowStoredAdmissionSkip, and supplies the baseline for unchanged-element
+	// matching when AllowStoredAdmissionSkip is true.
+	StoredRules []triggerrule.Rule
 }
 
 // ValidateTriggerMatchForm validates and compacts an opaque Match.Form JSON
@@ -848,15 +854,16 @@ func (svc Service) WriteAndValidateTriggerMatch(
 	// identity (with full D1 re-admission on every new/changed S1 element).
 	// Evaluated lazily only when storedRules actually contain a system_one
 	// element so CEL-only and flag-off paths make zero permission lookups.
+	hasStoredRules := len(opts.StoredRules) > 0
 	enforceAgentPrefix := isAgent
-	if isAgent && opts.AllowStoredAdmissionSkip && lastStoredSystemOneIndex(opts.StoredRules) >= 0 {
+	if isAgent && hasStoredRules && lastStoredSystemOneIndex(opts.StoredRules) >= 0 {
 		if svc.d.AgentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
 			enforceAgentPrefix = false
 		}
 	}
 
 	if len(rawRules) == 0 {
-		if enforceAgentPrefix && opts.AllowStoredAdmissionSkip {
+		if enforceAgentPrefix && hasStoredRules {
 			if removedFailures := validateAgentSystemOnePrefix(nil, opts.StoredRules, nil); len(removedFailures) > 0 {
 				WriteTriggerMatchElementErrors(w, removedFailures)
 				return nil, nil, false
@@ -1086,7 +1093,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 		}
 	}
 
-	if enforceAgentPrefix && opts.AllowStoredAdmissionSkip {
+	if enforceAgentPrefix && hasStoredRules {
 		failures = append(failures, validateAgentSystemOnePrefix(normalized, opts.StoredRules, agentFailedElems)...)
 	}
 

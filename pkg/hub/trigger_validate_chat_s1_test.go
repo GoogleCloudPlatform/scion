@@ -19,6 +19,7 @@ package hub
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -465,5 +466,221 @@ func TestTriggerDirectPatch_ChatSystemOneSourceKindChange(t *testing.T) {
 		var updated TriggerResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
 		assert.Equal(t, store.TriggerSourceKindChat, updated.Source.Kind)
+	})
+}
+
+// TestTriggerDirectPatch_AgentCrossKindSystemOnePrefixEnforced verifies that
+// D2 agent system_one prefix enforcement holds on cross-kind direct PATCHes
+// (both chat→webhook and webhook→chat) even though AllowStoredAdmissionSkip is
+// false when source.kind changes:
+//   - agent clearing match.rules ([]) in either direction -> 400 invalid_rule (agent_not_allowed);
+//   - agent replacing stored system_one with CEL in either direction -> 400 invalid_rule (agent_not_allowed);
+//   - positive control: direct-authoring agent (rule.author_direct + trigger.create + trigger.update)
+//     keeping the stored generic-env system_one rule across webhook→chat -> 200 OK.
+func TestTriggerDirectPatch_AgentCrossKindSystemOnePrefixEnforced(t *testing.T) {
+	chatBodyS1Bound := `{"inputs":["event.message.body"],"spec":{"version":1,"binding":{"instance":"hub-judge"},"questions":[{"id":"q1","type":"binary","instructions":"Is this a trivia question?"}],"output":{"question":"q1"}}}`
+	genericPayloadS1Bound := `{"inputs":["event.payload"],"spec":{"version":1,"binding":{"instance":"hub-judge"},"questions":[{"id":"q1","type":"binary","instructions":"Is this payload relevant?"}],"output":{"question":"q1"}}}`
+
+	setupFixture := func(t *testing.T, agentPerms []string) (*triggersTestFixture, string) {
+		t.Helper()
+		f := setupTriggersTestFixture(t)
+		f.srv.SetTriggerSimulateRateWindow(-1)
+		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
+
+		cur := f.srv.experimentRegistry()
+		active := make([]experiments.Experiment, 0, len(cur.All()))
+		for _, e := range cur.All() {
+			switch e.Name {
+			case experiments.Triggers, experiments.ChatTriggers, experiments.SystemOne, experiments.RuleProposals:
+				e.Default = true
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, cur.Retired())
+		require.NoError(t, err)
+		f.srv.setExperimentRegistry(reg)
+
+		roleDef := createTestRoleDefinition(t, f.store, "cross-kind-agent-role-"+uuid.NewString()[:8], store.RoleScopeProject, agentPerms)
+		_, err = f.store.CreateRoleBinding(t.Context(), &store.RoleBinding{
+			RoleDefinitionID: roleDef.ID,
+			PrincipalType:    store.RoleBindingPrincipalAgent,
+			PrincipalID:      f.agentA.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedBy:        f.owner.ID,
+			CreatedAt:        time.Now().UTC(),
+		})
+		require.NoError(t, err)
+
+		now := time.Now().UTC()
+		inst := &store.SystemOneInstance{
+			ID:        uuid.NewString(),
+			Name:      "hub-judge",
+			Adapter:   "typesafe",
+			Model:     "jev-v1",
+			Endpoint:  "https://judge.example.com",
+			Auth:      store.SystemOneInstanceAuth{Kind: "api_key"},
+			Enabled:   true,
+			Revision:  1,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		require.NoError(t, f.store.CreateSystemOneInstance(t.Context(), inst))
+		_, _, err = f.store.SetProjectSystemOneInstances(t.Context(), f.projectID, []string{"hub-judge"})
+		require.NoError(t, err)
+
+		epRec := f.doWebhookEndpoint(t, f.agentAAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "agent-cross-kind-ep"})
+		require.Equal(t, http.StatusCreated, epRec.Code, "body=%s", epRec.Body.String())
+		var ep WebhookEndpointCreatedResponse
+		require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+		return f, ep.ID
+	}
+
+	seedAgentOwnedTrigger := func(t *testing.T, f *triggersTestFixture, name, sourceKind, sourceID string, matchTypes []string, s1Expr string) string {
+		t.Helper()
+		id := uuid.NewString()
+		tr := &store.Trigger{
+			ID:         id,
+			ProjectID:  f.projectID,
+			Name:       name,
+			SourceKind: sourceKind,
+			SourceID:   sourceID,
+			MatchTypes: matchTypes,
+			MatchRules: []store.TriggerMatchRule{
+				{Dialect: "system_one", Expr: s1Expr},
+			},
+			Actions: []store.TriggerAction{{
+				Type:    store.TriggerActionMessage,
+				Payload: `{"agentId":"` + f.agentA.ID + `","message":"triggered"}`,
+			}},
+			Status:    store.TriggerStatusActive,
+			CreatedBy: f.agentA.ID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+				InitiatorPrincipalID:    f.agentA.ID,
+				InitiatorCredentialKind: "agent_jwt",
+				AuthorizationRevision:   1,
+			},
+		}
+		require.NoError(t, f.store.CreateTrigger(t.Context(), tr))
+		return id
+	}
+
+	assertAgentNotAllowed := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
+		eb := decodeTriggerRuleError(t, rec)
+		assert.Equal(t, ErrCodeInvalidRule, eb.Code)
+		assert.Equal(t, "system_one", eb.Details["dialect"])
+		assert.Equal(t, triggerReasonAgentNotAllowed, eb.Details["reason"])
+		assert.Equal(t, triggerReasonAgentNotAllowed, eb.Details["category"])
+	}
+
+	emptyRules := []triggerhandlers.TriggerMatchRuleSpec{}
+	celOnlyRules := []triggerhandlers.TriggerMatchRuleSpec{
+		{Dialect: "cel", Expr: "true"},
+	}
+
+	updateOnlyPerms := []string{"rule.author_direct", "trigger.update"}
+	createAndUpdatePerms := []string{"rule.author_direct", "trigger.create", "trigger.update"}
+
+	t.Run("chat_to_webhook_clear_rules_rejected", func(t *testing.T) {
+		f, epID := setupFixture(t, updateOnlyPerms)
+		trID := seedAgentOwnedTrigger(t, f, "ag-chat-to-wh-clear", store.TriggerSourceKindChat, "", []string{"chat.message.text"}, chatBodyS1Bound)
+
+		whTypes := []string{"webhook.received"}
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindWebhook,
+				ID:   epID,
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &whTypes,
+				Rules: &emptyRules,
+			},
+		})
+		assertAgentNotAllowed(t, rec)
+	})
+
+	t.Run("webhook_to_chat_clear_rules_rejected", func(t *testing.T) {
+		f, epID := setupFixture(t, updateOnlyPerms)
+		trID := seedAgentOwnedTrigger(t, f, "ag-wh-to-chat-clear", store.TriggerSourceKindWebhook, epID, []string{"webhook.received"}, genericPayloadS1Bound)
+
+		chatTypes := []string{"chat.message.text"}
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   "",
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &chatTypes,
+				Rules: &emptyRules,
+			},
+		})
+		assertAgentNotAllowed(t, rec)
+	})
+
+	t.Run("chat_to_webhook_replace_with_cel_rejected", func(t *testing.T) {
+		f, epID := setupFixture(t, updateOnlyPerms)
+		trID := seedAgentOwnedTrigger(t, f, "ag-chat-to-wh-cel", store.TriggerSourceKindChat, "", []string{"chat.message.text"}, chatBodyS1Bound)
+
+		whTypes := []string{"webhook.received"}
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindWebhook,
+				ID:   epID,
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &whTypes,
+				Rules: &celOnlyRules,
+			},
+		})
+		assertAgentNotAllowed(t, rec)
+	})
+
+	t.Run("webhook_to_chat_replace_with_cel_rejected", func(t *testing.T) {
+		f, epID := setupFixture(t, updateOnlyPerms)
+		trID := seedAgentOwnedTrigger(t, f, "ag-wh-to-chat-cel", store.TriggerSourceKindWebhook, epID, []string{"webhook.received"}, genericPayloadS1Bound)
+
+		chatTypes := []string{"chat.message.text"}
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   "",
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &chatTypes,
+				Rules: &celOnlyRules,
+			},
+		})
+		assertAgentNotAllowed(t, rec)
+	})
+
+	t.Run("webhook_to_chat_keep_stored_s1_prefix_accepted", func(t *testing.T) {
+		f, epID := setupFixture(t, createAndUpdatePerms)
+
+		trID := seedAgentOwnedTrigger(t, f, "ag-wh-to-chat-keep", store.TriggerSourceKindWebhook, epID, []string{"webhook.received"}, genericPayloadS1Bound)
+
+		chatTypes := []string{"chat.message.text"}
+		keptRules := []triggerhandlers.TriggerMatchRuleSpec{
+			{Dialect: "system_one", Expr: genericPayloadS1Bound},
+		}
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   "",
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &chatTypes,
+				Rules: &keptRules,
+			},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+		var updated TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+		assert.Equal(t, store.TriggerSourceKindChat, updated.Source.Kind)
+		require.Len(t, updated.Match.Rules, 1)
+		assert.Equal(t, "system_one", updated.Match.Rules[0].Dialect)
 	})
 }
