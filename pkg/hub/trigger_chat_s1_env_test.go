@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
@@ -47,6 +48,16 @@ func TestRegisterTriggerRules_RegistersTriggerChatSystemOneEnv(t *testing.T) {
 	}
 	srv.initSystemOneRuntime()
 	require.NoError(t, registerRuleConsumers(srv))
+
+	active := experiments.Default().Active()
+	for i := range active {
+		if active[i].Name == experiments.SystemOne {
+			active[i].Default = true
+		}
+	}
+	reg, err := experiments.NewRegistry(active, experiments.Default().Retired())
+	require.NoError(t, err)
+	srv.setExperimentRegistry(reg)
 
 	d, err := eng.DialectFor(triggerrule.ConsumerName, systemone.DialectName)
 	require.NoError(t, err)
