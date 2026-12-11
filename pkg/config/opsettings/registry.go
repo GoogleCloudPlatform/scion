@@ -955,9 +955,10 @@ func compileSchemas() {
 
 					// Kubernetes placement defaults (ptone/scion#5085); shapes
 					// only.
-					"node_selector":      map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
-					"tolerations":        map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
-					"runtime_class_name": map[string]interface{}{"type": "string"},
+					"node_selector":        map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
+					"tolerations":          map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
+					"runtime_class_name":   map[string]interface{}{"type": "string"},
+					"substrate_source_tag": map[string]interface{}{"type": "string"},
 				},
 				// Each property is a V1ProfileConfig field (pinned by
 				// TestProfilesSectionSchema_MatchesProfileConfig). A key the

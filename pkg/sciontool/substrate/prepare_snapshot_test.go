@@ -29,7 +29,6 @@ import (
 	"testing"
 	"time"
 
-	scionhub "github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
 
@@ -180,6 +179,7 @@ func TestPrepareSnapshot_QuiescesScrubsRestoresEnvAndAllowsRebootstrap(t *testin
 	var initStarts atomic.Int32
 	var initCancelled atomic.Bool
 	var quiesceCalls atomic.Int32
+	var preScrubResetCalls atomic.Int32
 	initStartedCh := make(chan struct{}, 2)
 
 	srv := NewServer(
@@ -188,6 +188,9 @@ func TestPrepareSnapshot_QuiescesScrubsRestoresEnvAndAllowsRebootstrap(t *testin
 		WithQuiesceFunc(func(ctx context.Context) error {
 			quiesceCalls.Add(1)
 			return nil
+		}),
+		WithPreScrubReset(func() {
+			preScrubResetCalls.Add(1)
 		}),
 		WithContextInitRunner(func(ctx context.Context, argv []string, forwardTermSignal bool) int {
 			n := initStarts.Add(1)
@@ -222,14 +225,14 @@ func TestPrepareSnapshot_QuiescesScrubsRestoresEnvAndAllowsRebootstrap(t *testin
 	secretPath := filepath.Join(homeDir, ".config", "actor-a-secret.json")
 	hookPath := filepath.Join(homeDir, ".scion", "hooks", "pre-start.sh")
 	customGHTokenPath := filepath.Join(runtimeTmpDir, "custom-gh-token")
-	customGHTokenExpiry := scionhub.GitHubTokenExpiryPath(customGHTokenPath)
+	customGHTokenExpiry := customGHTokenPath + ".expiry"
 
 	rec := doBootstrap(t, h, BootstrapRequest{
 		ControlToken: "tok-actor-a",
 		Env: map[string]string{
 			"SCION_PREP_RESTORE_EXISTING": "actor-a-override",
 			"SCION_PREP_ACTOR_A_ONLY":     "secret-a",
-			scionhub.EnvGitHubTokenPath:   customGHTokenPath,
+			envGitHubTokenPath:            customGHTokenPath,
 		},
 		Files: []BootstrapFile{
 			{
@@ -249,16 +252,6 @@ func TestPrepareSnapshot_QuiescesScrubsRestoresEnvAndAllowsRebootstrap(t *testin
 		t.Fatalf("bootstrap A status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	<-initStartedCh
-
-	// Simulate PID 1 holding an isolated in-memory token store for Actor A.
-	restoreTokenStore := scionhub.SetRuntimeTokenStoreForTest()
-	defer restoreTokenStore()
-	if err := scionhub.ConfigureIsolatedTokenStore(scionhub.TokenStoreMemory, ""); err != nil {
-		t.Fatalf("ConfigureIsolatedTokenStore: %v", err)
-	}
-	if err := scionhub.WriteTokenFile("actor-a-mem-token", -1, -1); err != nil {
-		t.Fatalf("WriteTokenFile: %v", err)
-	}
 
 	// Simulate per-actor runtime artifacts created while Actor A ran, including
 	// agent.log, .gitconfig, context.yaml, session-metrics, analytics outbox,
@@ -389,9 +382,9 @@ func TestPrepareSnapshot_QuiescesScrubsRestoresEnvAndAllowsRebootstrap(t *testin
 			t.Errorf("expected %s to be scrubbed, lstat err = %v", p, err)
 		}
 	}
-	// Verify PID 1 in-memory token store was reset to TokenStoreHome.
-	if got := scionhub.CurrentTokenStoreMode(); got != scionhub.TokenStoreHome {
-		t.Errorf("CurrentTokenStoreMode after prepare-snapshot = %v, want TokenStoreHome", got)
+	// Verify PreScrubReset hook ran once before scrubbing.
+	if got := preScrubResetCalls.Load(); got != 1 {
+		t.Errorf("preScrubReset calls after prepare-snapshot = %d, want 1", got)
 	}
 	// Warm dependency cache MUST remain intact.
 	if raw, err := os.ReadFile(warmCacheFile); err != nil || string(raw) != "warm-cache" {

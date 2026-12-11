@@ -124,6 +124,13 @@ type ContextInitRunner func(ctx context.Context, argv []string, forwardTermSigna
 // or sockets survive into a tagged memory snapshot.
 type QuiesceFunc func(ctx context.Context) error
 
+// PreScrubResetFunc resets any process-level in-memory credential/token caches
+// owned by the cmd layer during POST /scion/v1/prepare-snapshot before on-disk
+// state is scrubbed. Injected via WithPreScrubReset so pkg/sciontool/substrate
+// never imports pkg/sciontool/hub (whose telemetry dependencies would
+// transitively leak into pkg/runtime, pkg/hub, and extras modules).
+type PreScrubResetFunc func()
+
 // PrivilegeDropChecker is InitRunner's synchronous companion: when the
 // privilege drop that setupHostUser is about to attempt cannot succeed,
 // Run() must return an error and the broker must delete the actor, not just
@@ -173,6 +180,7 @@ type Server struct {
 	runBootstrapInit       BootstrapInitRunner
 	runInitCtx             ContextInitRunner
 	quiesceFunc            QuiesceFunc
+	preScrubReset          PreScrubResetFunc
 	prepareSnapshotTimeout time.Duration
 	privilegeDropCheck     PrivilegeDropChecker
 	rootfsFixup            RootfsFixup
@@ -249,6 +257,12 @@ func WithContextInitRunner(r ContextInitRunner) Option {
 // DefaultQuiesceWorkload; tests may pass a stub or nil.
 func WithQuiesceFunc(fn QuiesceFunc) Option {
 	return func(s *Server) { s.quiesceFunc = fn }
+}
+
+// WithPreScrubReset configures a hook invoked during POST /scion/v1/prepare-snapshot
+// before scrubbing on-disk per-actor state (e.g. hub.ResetTokenStore).
+func WithPreScrubReset(fn PreScrubResetFunc) Option {
+	return func(s *Server) { s.preScrubReset = fn }
 }
 
 // WithPrepareSnapshotTimeout overrides the bounded wait for the in-process

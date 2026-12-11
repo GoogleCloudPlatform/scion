@@ -52,6 +52,7 @@ func TestRevokeSuspendedCredentialsCallersAreAClosedSet(t *testing.T) {
 		"pkg/hub/handlers_agent_lifecycle.go Server.suspendAgent",
 		"pkg/hub/server.go Server.autoSuspendAgent",
 		"pkg/hub/server.go Server.completeAutoSuspendRecord",
+		"pkg/hub/substrate_snapshots.go Server.finalizeSuspendedAfterSnapshotOp",
 		"pkg/hub/token_budget_breach.go Server.budgetSuspendAgent",
 	}, callers)
 

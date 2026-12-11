@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
@@ -512,6 +513,12 @@ var startupRootfsFixup = fixupRootfsForScionUser
 // touching a real rootfs.
 var bootstrapRootfsFixup = fixupRootfsForScionUser
 
+// substrateServeQuiesceWorkload is newSubstrateServeServer's workload quiesce
+// hook, as a package var so wiring tests in this package can verify
+// prepare-snapshot end to end without running real tmux/proc kills against the
+// test host.
+var substrateServeQuiesceWorkload = substrate.DefaultQuiesceWorkload
+
 // substrateServeInitRunner builds the substrate.InitRunner that delegates to
 // runInit, passing along the InitRunOptions substrateServeInitOptions built
 // (including its ResolveWorkingDir closure). Extracted from
@@ -640,7 +647,10 @@ func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) in
 		substrate.WithPrivilegeDropChecker(substrateServePrivilegeDropChecker),
 		substrate.WithRootfsFixup(substrateServeRootfsFixup),
 		substrate.WithBootstrapInitRunner(substrateServeBootstrapInitRunner(runInit, defaultSubstrateServePort)),
-		substrate.WithQuiesceFunc(substrate.DefaultQuiesceWorkload),
+		substrate.WithQuiesceFunc(func(ctx context.Context) error {
+			return substrateServeQuiesceWorkload(ctx)
+		}),
+		substrate.WithPreScrubReset(hub.ResetTokenStore),
 	}
 	serverOpts = append(serverOpts, opts...)
 	return substrate.NewServer(serverOpts...)

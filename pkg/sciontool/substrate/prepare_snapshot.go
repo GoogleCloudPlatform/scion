@@ -25,13 +25,13 @@ import (
 	"strings"
 	"time"
 
-	scionhub "github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
 
 const (
 	defaultPrepareSnapshotInitWaitTimeout = 30 * time.Second
 	defaultQuiesceTimeout                 = 10 * time.Second
+	envGitHubTokenPath                    = "SCION_GITHUB_TOKEN_PATH"
 )
 
 // System runtime state paths populated by RunInit / sciontool hooks that must
@@ -190,6 +190,7 @@ func (s *Server) handlePrepareSnapshot(w http.ResponseWriter, r *http.Request) {
 	bootstrappedFiles := append([]string(nil), s.bootstrappedFiles...)
 	waitTimeout := s.prepareSnapshotTimeout
 	quiesce := s.quiesceFunc
+	preScrubReset := s.preScrubReset
 	s.mu.Unlock()
 
 	if waitTimeout <= 0 {
@@ -266,7 +267,9 @@ func (s *Server) handlePrepareSnapshot(w http.ResponseWriter, r *http.Request) {
 	// Reset PID 1's in-memory Hub token store (clearing memory tokens and
 	// restoring default TokenStoreHome mode) and release any cached open fd to
 	// Actor A's agent.log before scrubbing on-disk state.
-	scionhub.ResetTokenStore()
+	if preScrubReset != nil {
+		preScrubReset()
+	}
 	log.Close()
 
 	if err := scrubPerActorState(bootstrappedFiles); err != nil {
@@ -358,8 +361,8 @@ func scrubPerActorState(bootstrappedFiles []string) error {
 	// GOOGLE_APPLICATION_CREDENTIALS, or GH_CONFIG_DIR/XDG_CONFIG_HOME) when
 	// they resolve inside agentHomeDir or runtimeTmpDir.
 	var dynamicPaths []string
-	if ghTok := strings.TrimSpace(os.Getenv(scionhub.EnvGitHubTokenPath)); ghTok != "" {
-		dynamicPaths = append(dynamicPaths, ghTok, scionhub.GitHubTokenExpiryPath(ghTok))
+	if ghTok := strings.TrimSpace(os.Getenv(envGitHubTokenPath)); ghTok != "" {
+		dynamicPaths = append(dynamicPaths, ghTok, ghTok+".expiry")
 	}
 	if logEnv := strings.TrimSpace(os.Getenv(log.EnvLogPath)); logEnv != "" {
 		dynamicPaths = append(dynamicPaths, logEnv)
@@ -474,5 +477,43 @@ func restoreProcessEnv(preBootstrapEnv map[string]string) {
 		if cur, ok := os.LookupEnv(k); !ok || cur != v {
 			_ = os.Setenv(k, v)
 		}
+	}
+}
+
+// SetSnapshotScrubDirsForTest redirects the root/home/tmp directories scrubbed
+// by POST /scion/v1/prepare-snapshot under base for tests in other packages
+// (e.g. cmd/sciontool/commands wiring tests) so they never touch real host
+// paths. Returns a cleanup function restoring the previous values.
+func SetSnapshotScrubDirsForTest(base string) func() {
+	origHome := agentHomeDir
+	origHooksHome := enforcedHooksHomePrefix
+	origHooksDir := enforcedHooksDir
+	origTmpDir := privateRootTmpDir
+	origAuthDir := isolatedAuthDir
+	origCredState := credentialStatePath
+	origMemDir := runtimeMemDir
+	origGitSSHDir := runtimeGitSSHDir
+	origSysTmpDir := runtimeTmpDir
+
+	agentHomeDir = filepath.Join(base, "home", "scion")
+	enforcedHooksHomePrefix = filepath.Join(agentHomeDir, ".scion", "hooks")
+	enforcedHooksDir = filepath.Join(base, "run", "hooks")
+	privateRootTmpDir = filepath.Join(base, "run", "tmp")
+	isolatedAuthDir = filepath.Join(base, "run", "auth")
+	credentialStatePath = filepath.Join(base, "run", "sciontool", "credential-state.json")
+	runtimeMemDir = filepath.Join(base, "run", "mem")
+	runtimeGitSSHDir = filepath.Join(base, "run", "git-ssh")
+	runtimeTmpDir = filepath.Join(base, "tmp")
+
+	return func() {
+		agentHomeDir = origHome
+		enforcedHooksHomePrefix = origHooksHome
+		enforcedHooksDir = origHooksDir
+		privateRootTmpDir = origTmpDir
+		isolatedAuthDir = origAuthDir
+		credentialStatePath = origCredState
+		runtimeMemDir = origMemDir
+		runtimeGitSSHDir = origGitSSHDir
+		runtimeTmpDir = origSysTmpDir
 	}
 }
