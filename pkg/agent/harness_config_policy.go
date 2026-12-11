@@ -1012,6 +1012,10 @@ var restoreSecretsAllowTestHook func(name string) bool
 // on the home: a link at a secret file is replaced, never written through, and
 // a linked directory component is refused.
 func restoreSecretsRecord(agentDir, agentHome, agentID string, current *harnessConfigIdentity, allow func(name string) bool) ([]string, error) {
+	return restoreSecretsRecordExcluding(agentDir, agentHome, agentID, current, allow, nil)
+}
+
+func restoreSecretsRecordExcluding(agentDir, agentHome, agentID string, current *harnessConfigIdentity, allow func(name string) bool, exclude map[string]string) ([]string, error) {
 	if err := recoverSecretsRecordOld(agentDir); err != nil {
 		return nil, err
 	}
@@ -1045,6 +1049,10 @@ func restoreSecretsRecord(agentDir, agentHome, agentID string, current *harnessC
 	var names, dropped []string
 	for _, e := range entries {
 		if !e.Type().IsRegular() || e.Name() == secretsIdentityFile {
+			continue
+		}
+		if _, excluded := exclude[e.Name()]; excluded {
+			dropped = append(dropped, e.Name())
 			continue
 		}
 		if crossRevision && !allow(e.Name()) {
@@ -1081,6 +1089,7 @@ type recordUpdate struct {
 	Current        *harnessConfigIdentity
 	FreshSatisfied bool
 	Allow          func(name string) bool
+	Exclude        map[string]string
 }
 
 var recordSecretsBetweenRenamesHook func() error
@@ -1155,6 +1164,9 @@ func recordSecrets(agentDir, agentHome, agentID string, u recordUpdate) (bool, e
 		var lost []string
 		for _, n := range oldNames {
 			if _, ok := newSet[n]; ok {
+				continue
+			}
+			if _, excluded := u.Exclude[n]; excluded {
 				continue
 			}
 			if u.Current == nil || oldID.matches(u.Current) || u.Allow == nil || u.Allow(n) {

@@ -7384,6 +7384,20 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 	// Phase 1: Auth-aware env key extraction
 	// Resolve harness type and auth_selected_type, then derive required keys.
 	secretInfo := make(map[string]api.SecretKeyInfo)
+	// Resolve the dispatch runtime name and any runtime-supplied egress
+	// credential placeholder env vars once per preflight so Phase 1 (GCP
+	// identity + auth satisfaction) and the final omitRequiredKey filter share
+	// the exact same operator-validated settings view.
+	preflightProfile := ""
+	if req.Config != nil {
+		preflightProfile = req.Config.Profile
+	}
+	dispatchRuntimeName, egressPlaceholders, _ := s.resolveRuntimePreflightForOpts(api.StartOptions{
+		Name:        req.Name,
+		ProjectPath: req.ProjectPath,
+		Profile:     preflightProfile,
+	})
+
 	harnessConfigName := s.resolveHarnessConfigForEnvGather(req, settings)
 	if s.config.Debug {
 		s.envSecretLog.Debug("extractRequiredEnvKeys: harness resolution",
@@ -7565,27 +7579,19 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 		// req.Config.Profile with no saved-profile fallback — there is
 		// nothing to fall back to differently than buildStartContext would.
 		//
-		// resolveRuntimeNameForOpts, not resolveManagerForOpts: this only
-		// needs the resolved runtime's name, not a manager to dispatch
-		// through, and resolveManagerForOpts's settings-differs branch
-		// builds and caches a real client (a Kubernetes or Cloud Run client,
-		// for example) to get one. Calling that here would build the client
-		// a second time (buildStartContext builds its own later) and
-		// overwrite the auxiliary-runtime cache entry with a throwaway one.
-		preflightProfile := ""
-		if req.Config != nil {
-			preflightProfile = req.Config.Profile
-		}
+		// resolveRuntimePreflightForOpts (resolved once above), not
+		// resolveManagerForOpts: this only needs the resolved runtime's name
+		// and placeholder env map, not a manager to dispatch through, and
+		// resolveManagerForOpts's settings-differs branch builds and caches a
+		// real client (a Kubernetes or Cloud Run client, for example) to get
+		// one. Calling that here would build the client a second time
+		// (buildStartContext builds its own later) and overwrite the
+		// auxiliary-runtime cache entry with a throwaway one.
 		//
 		// Its error is not handled here: createAgent checks the same
 		// resolution before calling this function and refuses the create
 		// with it (ptone/scion#4888), so on error this only sees the
 		// default runtime's name, as before.
-		dispatchRuntimeName, egressPlaceholders, _ := s.resolveRuntimePreflightForOpts(api.StartOptions{
-			Name:        req.Name,
-			ProjectPath: req.ProjectPath,
-			Profile:     preflightProfile,
-		})
 		effectiveGCPMode := effectiveGCPMetadataMode(isKubernetesRuntimeName(dispatchRuntimeName), req.Config, req.ResolvedEnv)
 		gcpSAAssigned := effectiveGCPMode == store.GCPMetadataModeAssign || effectiveGCPMode == store.GCPMetadataModePassthrough
 
@@ -7866,25 +7872,14 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 	// Likewise, for an installation-only GitHub token agent, blocked GitHub
 	// token keys (GITHUB_TOKEN, GH_* aliases, SCION_USER_GITHUB_TOKEN) are
 	// never gathered from the caller.
-	// Runtime-supplied egress credential placeholder env keys are satisfied by
-	// the gateway (atenet-egress) rather than gathered as raw secrets from the
-	// Hub/caller. Look up the dispatch runtime once when not already resolved
-	// in Phase 1 (for example, when authMeta is nil).
-	preflightProfile := ""
-	if req.Config != nil {
-		preflightProfile = req.Config.Profile
-	}
-	_, preflightPlaceholders, _ := s.resolveRuntimePreflightForOpts(api.StartOptions{
-		Name:        req.Name,
-		ProjectPath: req.ProjectPath,
-		Profile:     preflightProfile,
-	})
-
+	// Runtime-supplied egress credential placeholder env keys (resolved once
+	// above) are satisfied by the gateway (atenet-egress) rather than gathered
+	// as raw secrets from the Hub/caller.
 	omitRequiredKey := func(k string) bool {
 		if agent.IsHubOnlyEnvKey(k) || (req.GitHubTokenInstallationOnly && api.IsBlockedInstallationGitHubEnvKey(k)) {
 			return true
 		}
-		if _, isPlaceholder := preflightPlaceholders[k]; isPlaceholder && secretInfo[k].Type != "file" {
+		if _, isPlaceholder := egressPlaceholders[k]; isPlaceholder && secretInfo[k].Type != "file" {
 			return true
 		}
 		return false
@@ -8348,7 +8343,32 @@ func (s *Server) resolveRuntimePreflightForOpts(opts api.StartOptions) (string, 
 	if s.isFlat() {
 		return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
 	}
+	substratePlaceholders := func(vs *config.VersionedSettings, profile string, rtCfg config.V1RuntimeConfig) map[string]string {
+		if rtCfg.Substrate == nil {
+			return nil
+		}
+		if scionrt.ValidateOperatorOnlySubstrateProfile(vs, profile) != nil {
+			return nil
+		}
+		if substrate.Validate(rtCfg.Substrate) != nil {
+			return nil
+		}
+		return substrate.EgressPlaceholderEnv(*rtCfg.Substrate)
+	}
 	if s.config.ForceRuntime != "" {
+		// Mirror resolveForcedManagerForOpts for per-profile runtimes (such as
+		// substrate): when an explicit profile names a valid config of the
+		// forced runtime type, use that profile's own placeholder env map
+		// rather than the default instance's.
+		if opts.Profile != "" && canonicalRuntimeTypeName(s.config.ForceRuntime) == "substrate" {
+			projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
+			if vs, _, err := s.loadRuntimeSettings(projectDir); err == nil && vs != nil {
+				if rtCfg, runtimeType, rerr := vs.ResolveRuntime(opts.Profile); rerr == nil &&
+					canonicalRuntimeTypeName(runtimeType) == canonicalRuntimeTypeName(s.config.ForceRuntime) {
+					return runtimeType, substratePlaceholders(vs, opts.Profile, rtCfg), nil
+				}
+			}
+		}
 		if s.config.ForceRuntime == defRT.Name() {
 			return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
 		}
@@ -8383,13 +8403,10 @@ func (s *Server) resolveRuntimePreflightForOpts(opts api.StartOptions) (string, 
 		// Zero-profile fallback (no requested profile and no active_profile).
 		return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
 	}
-	if runtimeType == "substrate" && rtCfg.Substrate != nil {
-		if scionrt.ValidateOperatorOnlySubstrateProfile(vs, opts.Profile) == nil {
-			return runtimeType, substrate.EgressPlaceholderEnv(*rtCfg.Substrate), nil
-		}
-		return runtimeType, nil, nil
+	if runtimeType == "substrate" {
+		return runtimeType, substratePlaceholders(vs, opts.Profile, rtCfg), nil
 	}
-	if runtimeType == defRT.Name() {
+	if runtimeType == defRT.Name() && !scionrt.HasPerProfileInstances(defRT) {
 		return runtimeType, scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
 	}
 	return runtimeType, nil, nil

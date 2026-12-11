@@ -288,3 +288,131 @@ func TestEgressPlaceholderAuth_DoesNotHijackVertexAIOrOAuth(t *testing.T) {
 		}
 	})
 }
+
+// TestEgressPlaceholderAuth_LocalModeHostEnvScrubbed proves that in local mode
+// (BrokerMode=false), a raw API key gathered from the workstation's os.Getenv
+// is replaced with the non-secret placeholder before ApplyAuthSettings writes
+// .scion/harness/secrets/<NAME> to disk.
+func TestEgressPlaceholderAuth_LocalModeHostEnvScrubbed(t *testing.T) {
+	const rawHostSecret = "sk-ant-workstation-host-env-secret-7731"
+	t.Setenv("ANTHROPIC_API_KEY", rawHostSecret)
+
+	cs, authMeta := embeddedContainerScriptHarness(t, "claude")
+	agentHome := t.TempDir()
+
+	opts := api.StartOptions{
+		Name:       "agent-local",
+		BrokerMode: false,
+	}
+	placeholders := map[string]string{
+		"ANTHROPIC_API_KEY": substrate.DefaultEgressPlaceholderValue,
+	}
+
+	authEnvOverlay := buildAuthEnvOverlay(opts.Env, opts.ResolvedSecrets)
+	sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, placeholders)
+
+	// Local mode passes localSources=true so GatherAuthWithEnv reads os.Getenv.
+	auth := harness.GatherAuthWithEnv(authEnvOverlay, true, authMeta)
+	if auth.EnvVars["ANTHROPIC_API_KEY"] != rawHostSecret {
+		t.Fatalf("test setup: expected GatherAuthWithEnv to read host ANTHROPIC_API_KEY, got %q", auth.EnvVars["ANTHROPIC_API_KEY"])
+	}
+
+	applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders)
+	if auth.EnvVars["ANTHROPIC_API_KEY"] != substrate.DefaultEgressPlaceholderValue {
+		t.Fatalf("auth.EnvVars[ANTHROPIC_API_KEY] = %q, want %q", auth.EnvVars["ANTHROPIC_API_KEY"], substrate.DefaultEgressPlaceholderValue)
+	}
+
+	resolved, err := cs.ResolveAuth(auth)
+	if err != nil {
+		t.Fatalf("ResolveAuth: %v", err)
+	}
+	if err := cs.ApplyAuthSettings(agentHome, resolved); err != nil {
+		t.Fatalf("ApplyAuthSettings: %v", err)
+	}
+
+	stagedPath := filepath.Join(agentHome, ".scion", "harness", "secrets", "ANTHROPIC_API_KEY")
+	data, err := os.ReadFile(stagedPath)
+	if err != nil {
+		t.Fatalf("read staged secret %s: %v", stagedPath, err)
+	}
+	if string(data) != substrate.DefaultEgressPlaceholderValue {
+		t.Errorf("staged secret = %q, want %q", string(data), substrate.DefaultEgressPlaceholderValue)
+	}
+	if strings.Contains(string(data), rawHostSecret) {
+		t.Errorf("raw workstation host secret leaked to %s", stagedPath)
+	}
+}
+
+// TestEgressPlaceholderAuth_ExactRevisionRestartExcludesRecordedSecret proves
+// that on an exact-revision restart, a stale raw secret previously recorded in
+// agentDir/harness-secrets/ is neither restored into agentHome nor preserved
+// in the secrets record once its key is managed by an egress placeholder_env.
+func TestEgressPlaceholderAuth_ExactRevisionRestartExcludesRecordedSecret(t *testing.T) {
+	agentDir := t.TempDir()
+	agentHome := t.TempDir()
+	id := &harnessConfigIdentity{
+		Name:     "claude",
+		Source:   "global",
+		Revision: "rev-1",
+	}
+
+	// Simulate an earlier run that staged both a raw ANTHROPIC_API_KEY and a
+	// non-placeholder file secret (gcloud-adc) and recorded them.
+	secretsDir := filepath.Join(agentHome, ".scion", "harness", "secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatalf("mkdir secrets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(secretsDir, "ANTHROPIC_API_KEY"), []byte("sk-ant-stale-recorded-9912"), 0o600); err != nil {
+		t.Fatalf("write ANTHROPIC_API_KEY: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(secretsDir, "gcloud-adc"), []byte(`{"type":"authorized_user"}`), 0o600); err != nil {
+		t.Fatalf("write gcloud-adc: %v", err)
+	}
+	if _, err := recordSecrets(agentDir, agentHome, "agent-restart", recordUpdate{
+		Names:          []string{"ANTHROPIC_API_KEY", "gcloud-adc"},
+		Current:        id,
+		FreshSatisfied: true,
+	}); err != nil {
+		t.Fatalf("seed recordSecrets: %v", err)
+	}
+
+	// Restart into a fresh home with ANTHROPIC_API_KEY now managed by egress
+	// placeholder_env (same harness-config revision).
+	restartHome := t.TempDir()
+	placeholders := map[string]string{
+		"ANTHROPIC_API_KEY": substrate.DefaultEgressPlaceholderValue,
+	}
+	restored, err := restoreSecretsRecordExcluding(agentDir, restartHome, "agent-restart", id, func(string) bool { return true }, placeholders)
+	if err != nil {
+		t.Fatalf("restoreSecretsRecordExcluding: %v", err)
+	}
+	for _, name := range restored {
+		if name == "ANTHROPIC_API_KEY" {
+			t.Errorf("restored = %v, ANTHROPIC_API_KEY must be excluded on exact-revision restart", restored)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(restartHome, ".scion", "harness", "secrets", "ANTHROPIC_API_KEY")); !os.IsNotExist(err) {
+		t.Errorf("stale raw ANTHROPIC_API_KEY should not be restored into restartHome (stat err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(restartHome, ".scion", "harness", "secrets", "gcloud-adc")); err != nil {
+		t.Errorf("non-placeholder secret gcloud-adc should still be restored: %v", err)
+	}
+
+	// Updating the record with only gcloud-adc (even when FreshSatisfied=false)
+	// should replace the record and purge the stale raw ANTHROPIC_API_KEY.
+	replaced, err := recordSecrets(agentDir, restartHome, "agent-restart", recordUpdate{
+		Names:          []string{"gcloud-adc"},
+		Current:        id,
+		FreshSatisfied: false,
+		Exclude:        placeholders,
+	})
+	if err != nil {
+		t.Fatalf("recordSecrets update: %v", err)
+	}
+	if !replaced {
+		t.Fatalf("recordSecrets replaced = false, want true so stale excluded secret is purged")
+	}
+	if _, err := os.Stat(filepath.Join(agentDir, config.HarnessSecretsRecordDirName, "ANTHROPIC_API_KEY")); !os.IsNotExist(err) {
+		t.Errorf("stale raw ANTHROPIC_API_KEY should be purged from harness-secrets record (stat err=%v)", err)
+	}
+}

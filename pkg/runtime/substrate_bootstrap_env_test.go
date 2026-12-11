@@ -16,16 +16,19 @@ package runtime
 
 import (
 	"encoding/base64"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	harnessesEmbed "github.com/GoogleCloudPlatform/scion/harnesses"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"gopkg.in/yaml.v3"
 )
 
 // TestBuildBootstrapEnv_GCPTelemetryCredentials_Present proves that when the
@@ -451,6 +454,106 @@ func TestBuildBootstrapEnvForSubstrate_SharedProfileVertexAINotClobbered(t *test
 		env := buildBootstrapEnvForSubstrate(cfg, sc)
 		if _, exists := env["ANTHROPIC_API_KEY"]; exists {
 			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want omitted when CLAUDE_CODE_OAUTH_TOKEN is set", env["ANTHROPIC_API_KEY"])
+		}
+	})
+}
+
+func loadTestContainerScriptHarness(t *testing.T, name string) *harness.ContainerScriptHarness {
+	t.Helper()
+	data, err := fs.ReadFile(harnessesEmbed.FS, name+"/config.yaml")
+	if err != nil {
+		t.Fatalf("read %s/config.yaml: %v", name, err)
+	}
+	var entry config.HarnessConfigEntry
+	if err := yaml.Unmarshal(data, &entry); err != nil {
+		t.Fatalf("parse %s/config.yaml: %v", name, err)
+	}
+	cs, err := harness.NewContainerScriptHarness(t.TempDir(), entry)
+	if err != nil {
+		t.Fatalf("NewContainerScriptHarness(%s): %v", name, err)
+	}
+	return cs
+}
+
+func TestBuildBootstrapForSubstrate_CodexAuthFileAndSuppressedSecretFiles(t *testing.T) {
+	codexCS := loadTestContainerScriptHarness(t, "codex")
+	sc := config.V1SubstrateConfig{
+		EgressTrustBundles: []string{substrate.EgressMITMTrustBundle, substrate.SystemRootsTrustBundle},
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"api.openai.com"},
+				Protocol:  substrate.EgressProtocolHTTPS,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:         "Authorization",
+						Prefix:         "Bearer ",
+						CredentialURI:  "ate-secret://k8s.io/default/creds/openai/api-key",
+						PlaceholderEnv: "CODEX_API_KEY",
+					},
+				},
+			},
+		},
+	}
+
+	t.Run("codex auth-file staged in HomeDir suppresses CODEX_API_KEY even when ResolvedAuth.Files is empty", func(t *testing.T) {
+		homeDir := t.TempDir()
+		inputsDir := filepath.Join(homeDir, ".scion", "harness", "inputs")
+		secretsDir := filepath.Join(homeDir, ".scion", "harness", "secrets")
+		if err := os.MkdirAll(inputsDir, 0o700); err != nil {
+			t.Fatalf("mkdir inputs: %v", err)
+		}
+		if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+			t.Fatalf("mkdir secrets: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(secretsDir, "CODEX_AUTH"), []byte(`{"token":"real"}`), 0o600); err != nil {
+			t.Fatalf("write CODEX_AUTH: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(secretsDir, "CODEX_API_KEY"), []byte("sk-stale-raw"), 0o600); err != nil {
+			t.Fatalf("write stale CODEX_API_KEY: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(inputsDir, "auth-candidates.json"), []byte(`{"file_secret_files":{"CODEX_AUTH":"$HOME/.scion/harness/secrets/CODEX_AUTH"}}`), 0o600); err != nil {
+			t.Fatalf("write auth-candidates.json: %v", err)
+		}
+
+		cfg := RunConfig{
+			UnixUsername: "scion",
+			HomeDir:      homeDir,
+			Harness:      codexCS,
+			ResolvedAuth: &api.ResolvedAuth{Method: "container-script"}, // Files cleared by ApplyAuthSettings
+		}
+		env := buildBootstrapEnvForSubstrate(cfg, sc)
+		if v, exists := env["CODEX_API_KEY"]; exists {
+			t.Errorf("env[CODEX_API_KEY] = %q, want suppressed when CODEX_AUTH file secret is staged", v)
+		}
+
+		files, err := buildBootstrapFilesForSubstrate(cfg, sc)
+		if err != nil {
+			t.Fatalf("buildBootstrapFilesForSubstrate: %v", err)
+		}
+		for _, f := range files {
+			if filepath.Base(f.Path) == "CODEX_API_KEY" {
+				t.Errorf("suppressed secret file %s should be omitted from bootstrap files", f.Path)
+			}
+		}
+	})
+
+	t.Run("codex CODEX_API_KEY suppressed under NoAuth and explicit auth-file", func(t *testing.T) {
+		envNoAuth := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			Harness:      codexCS,
+			NoAuth:       true,
+		}, sc)
+		if v, exists := envNoAuth["CODEX_API_KEY"]; exists {
+			t.Errorf("NoAuth env[CODEX_API_KEY] = %q, want suppressed", v)
+		}
+
+		envAuthFile := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			Harness:      codexCS,
+			Env:          []string{"SCION_HARNESS_SELECTED_AUTH=auth-file"},
+		}, sc)
+		if v, exists := envAuthFile["CODEX_API_KEY"]; exists {
+			t.Errorf("auth-file env[CODEX_API_KEY] = %q, want suppressed", v)
 		}
 	})
 }

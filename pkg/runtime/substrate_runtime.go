@@ -634,11 +634,11 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	if isEmptyPerAgentRun(cfg) {
 		return "", errEmptyPerAgentSubstrate
 	}
-	// Fail fast on a misconfigured egress_allow before touching the control
-	// plane at all. NewSubstrateRuntime already validates this at
-	// construction time; this is a defensive re-check in case a
-	// SubstrateRuntime was ever built by another path (e.g. tests) that
-	// skipped it.
+	// Fail fast on a misconfigured substrate block (endpoints, egress_allow,
+	// trust bundles, egress_rules) before touching the control plane at all.
+	// NewSubstrateRuntime already validates this at construction time; this is
+	// a defensive re-check in case a SubstrateRuntime was ever built by another
+	// path (e.g. tests) that skipped it.
 	if err := substrate.Validate(&r.cfg); err != nil {
 		return "", err
 	}

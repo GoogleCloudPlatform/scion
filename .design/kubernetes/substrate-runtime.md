@@ -773,8 +773,8 @@ are emitted on port `443` using `EffectiveDefaultEgressProtocol` (`https` when
 `egress-mitm.ate.dev` is projected unless overridden by
 `egress_default_protocol: tls_passthrough`, else `tls_passthrough`); the
 trusted hub endpoint gets an explicit-port `Http` rule for `http://` or the
-public TLS rule on its own port for `https://` (unless an explicit port-443 TLS
-`egress_rules` entry already covers it).
+public TLS rule on its own port for `https://` (unless an explicit TLS
+`egress_rules` entry on that port already covers it).
 The allowlist covers:
 
 - the operator-configured hub endpoint host (never a creator/template

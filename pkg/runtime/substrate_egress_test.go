@@ -1470,6 +1470,40 @@ func TestBuildEgressPolicy_TrustedHubOverrideAndConflict(t *testing.T) {
 			t.Fatal("buildEgressPolicy() = nil error, want conflict error between http hub and https rule on port 80")
 		}
 	})
+
+	t.Run("non-443 https hub covered by wildcard egress_rules on same port is not shadowed", func(t *testing.T) {
+		sc := config.V1SubstrateConfig{
+			EgressTrustBundles:    []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+			EgressDefaultProtocol: "tls_passthrough",
+			EgressRules: []config.V1SubstrateEgressRule{
+				{
+					Hostnames: []string{"*.example.com"},
+					Ports:     []int{8443},
+					Protocol:  "https",
+					ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+						{Header: "Authorization", Prefix: "Bearer ", CredentialURI: "ate-secret://k8s.io/default/ns/hub/tok"},
+					},
+				},
+			},
+		}
+		req, err := buildEgressPolicy("scion-proj", "agent-a", []string{"hub.example.com", "api.anthropic.com"}, "https://hub.example.com:8443", sc)
+		if err != nil {
+			t.Fatalf("buildEgressPolicy() error = %v", err)
+		}
+		for _, r := range req.GetEgressPolicy().GetRules() {
+			if r.GetTlsPassthrough() != nil && slices.Contains(r.GetTlsPassthrough().GetPorts().GetNumbers(), int32(8443)) {
+				t.Fatalf("port 8443 emitted as tls_passthrough, shadowing *.example.com https rule: %v", r)
+			}
+			if r.GetHttps() != nil && slices.Contains(r.GetHttps().GetPorts().GetNumbers(), int32(8443)) {
+				if slices.Contains(r.GetHttps().GetHostnames(), "hub.example.com") {
+					t.Fatalf("exact hub.example.com emitted on port 8443, shadowing *.example.com: %v", r)
+				}
+				if !slices.Equal(r.GetHttps().GetHostnames(), []string{"*.example.com"}) {
+					t.Errorf("https:8443 hostnames = %v, want [*.example.com]", r.GetHttps().GetHostnames())
+				}
+			}
+		}
+	})
 }
 
 func TestBuildEgressPolicy_WildcardRuleNotShadowedByHardcodedOrEgressAllow(t *testing.T) {

@@ -1475,11 +1475,16 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			}
 			// Restore exactly the secret files the control plane recorded;
 			// ApplyAuthSettings considers only these besides the secrets
-			// staged from this start's resolution.
+			// staged from this start's resolution. Exclude keys currently
+			// managed by runtime egress credential placeholders (even on an
+			// exact-revision restart) so a stale raw secret from a prior run
+			// is never restored onto disk when switching to gateway injection
+			// or another auth mode.
+			placeholders := runtime.RuntimeEgressPlaceholderEnv(m.Runtime)
 			var restored []string
 			err := writeAgentHome(ctx, func() error {
 				var restoreErr error
-				restored, restoreErr = restoreSecretsRecord(agentDir, agentHome, agentID, hcIdentity, cs.RestorableSecretName)
+				restored, restoreErr = restoreSecretsRecordExcluding(agentDir, agentHome, agentID, hcIdentity, cs.RestorableSecretName, placeholders)
 				return restoreErr
 			})
 			if err != nil {
@@ -1684,6 +1689,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 					Current:        hcIdentity,
 					FreshSatisfied: cs.FreshResolutionSatisfiedAuth(),
 					Allow:          cs.RestorableSecretName,
+					Exclude:        egressPlaceholders,
 				}); err != nil {
 					return nil, fmt.Errorf("record harness secrets: %w", err)
 				}
@@ -5580,6 +5586,18 @@ func sanitizeEgressPlaceholderSecrets(opts *api.StartOptions, authEnvOverlay map
 func applyEgressPlaceholderAuth(auth *api.AuthConfig, authMeta *config.HarnessAuthMetadata, opts *api.StartOptions, placeholders map[string]string) {
 	if len(placeholders) == 0 || auth == nil {
 		return
+	}
+	// Scrub any raw secret gathered into auth.EnvVars (for example from host
+	// os.Getenv in local mode where GatherAuthWithEnv runs after
+	// sanitizeEgressPlaceholderSecrets) so raw credentials never reach
+	// ApplyAuthSettings or recordSecrets on disk.
+	for k, placeholder := range placeholders {
+		if auth.EnvVars[k] != "" {
+			auth.EnvVars[k] = placeholder
+			if opts.Env != nil && opts.Env[k] != "" {
+				opts.Env[k] = placeholder
+			}
+		}
 	}
 	configKeys := configAuthEnvKeySet(authMeta)
 	if auth.SelectedType != "" {

@@ -59,9 +59,30 @@ runtimes:
             - header: x-api-key
               credential_uri: ate-secret://k8s.io/default/scion-creds/anthropic/api-key
               placeholder_env: ANTHROPIC_API_KEY
+  substrate-plain:
+    type: substrate
+    substrate:
+      api_endpoint: "api.ate-system.svc:443"
+      router_endpoint: "https://atenet-router.ate-system.svc"
+  substrate-invalid:
+    type: substrate
+    substrate:
+      api_endpoint: "api.ate-system.svc:443"
+      router_endpoint: "https://atenet-router.ate-system.svc"
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          protocol: tls_passthrough
+          replace_headers:
+            - header: x-api-key
+              credential_uri: ate-secret://k8s.io/default/scion-creds/anthropic/api-key
+              placeholder_env: ANTHROPIC_API_KEY
 profiles:
   substrate:
     runtime: substrate-prod
+  substrate-plain:
+    runtime: substrate-plain
+  substrate-invalid:
+    runtime: substrate-invalid
 harness_configs:
   claude:
     harness: claude
@@ -174,6 +195,53 @@ harness_configs:
 		}
 		if !slices.Contains(keys, "ANTHROPIC_API_KEY") {
 			t.Errorf("required keys = %v, tampered project-level substrate egress_rules must not satisfy ANTHROPIC_API_KEY", keys)
+		}
+	})
+
+	t.Run("ForceRuntime substrate honors explicit profile placeholder_env per profile", func(t *testing.T) {
+		origForce := srv.config.ForceRuntime
+		srv.config.ForceRuntime = "substrate"
+		t.Cleanup(func() { srv.config.ForceRuntime = origForce })
+
+		reqWithPlaceholder := CreateAgentRequest{
+			Name:        "claude-forced-placeholder",
+			ProjectPath: projectDir,
+			Config:      &CreateAgentConfig{Template: "claude", Profile: "substrate"},
+		}
+		keys, _, _, _, err := srv.extractRequiredEnvKeysChecked(reqWithPlaceholder, "")
+		if err != nil {
+			t.Fatalf("extractRequiredEnvKeysChecked(substrate): %v", err)
+		}
+		if slices.Contains(keys, "ANTHROPIC_API_KEY") {
+			t.Errorf("required keys (profile=substrate, ForceRuntime=substrate) = %v, ANTHROPIC_API_KEY should be satisfied", keys)
+		}
+
+		reqPlain := CreateAgentRequest{
+			Name:        "claude-forced-plain",
+			ProjectPath: projectDir,
+			Config:      &CreateAgentConfig{Template: "claude", Profile: "substrate-plain"},
+		}
+		plainKeys, _, _, _, err := srv.extractRequiredEnvKeysChecked(reqPlain, "")
+		if err != nil {
+			t.Fatalf("extractRequiredEnvKeysChecked(substrate-plain): %v", err)
+		}
+		if !slices.Contains(plainKeys, "ANTHROPIC_API_KEY") {
+			t.Errorf("required keys (profile=substrate-plain, ForceRuntime=substrate) = %v, want ANTHROPIC_API_KEY", plainKeys)
+		}
+	})
+
+	t.Run("invalid substrate egress_rules do not satisfy ANTHROPIC_API_KEY", func(t *testing.T) {
+		req := CreateAgentRequest{
+			Name:        "claude-invalid-substrate",
+			ProjectPath: projectDir,
+			Config:      &CreateAgentConfig{Template: "claude", Profile: "substrate-invalid"},
+		}
+		keys, _, _, _, err := srv.extractRequiredEnvKeysChecked(req, "")
+		if err != nil {
+			t.Fatalf("extractRequiredEnvKeysChecked(substrate-invalid): %v", err)
+		}
+		if !slices.Contains(keys, "ANTHROPIC_API_KEY") {
+			t.Errorf("required keys (profile=substrate-invalid) = %v, want ANTHROPIC_API_KEY (invalid egress_rules must not satisfy preflight)", keys)
 		}
 	})
 }

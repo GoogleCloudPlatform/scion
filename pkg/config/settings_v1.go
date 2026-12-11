@@ -3739,7 +3739,7 @@ type V1SubstrateCredentialHeader struct {
 	// JWT for the requesting actor. Mutually exclusive with CredentialURI.
 	ActorJWT *V1SubstrateActorJWTSource `json:"actor_jwt,omitempty" yaml:"actor_jwt,omitempty" koanf:"actor_jwt"`
 	// PlaceholderEnv optionally names an actor environment variable (such as
-	// "ANTHROPIC_API_KEY" or "GITHUB_TOKEN") whose real value is suppressed
+	// "ANTHROPIC_API_KEY" or "OPENAI_API_KEY") whose real value is suppressed
 	// from /scion/v1/bootstrap and replaced with a non-secret placeholder so
 	// client SDKs emit the target header for atenet-egress to replace while raw
 	// secret material never enters actor memory.

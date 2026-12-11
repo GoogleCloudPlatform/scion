@@ -533,10 +533,10 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 	}
 
 	// Step A: explicit operator egress_rules (per-host protocol, ports, and
-	// optional credential-injection effects). Track port-443 explicit patterns
+	// optional credential-injection effects). Track explicit patterns per port
 	// so Step B/C never emit an exact default rule that shadows a wildcard
-	// explicit rule on port 443.
-	var explicitRules443 []string
+	// explicit rule on that port.
+	explicitRulesByPort := make(map[int32][]string)
 	for i, rule := range sc.EgressRules {
 		protoName := substrate.EffectiveRuleProtocol(sc, rule)
 		if protoName != substrateEgressProtoHTTPS && protoName != substrateEgressProtoTLSPassthrough {
@@ -565,9 +565,7 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 				if p < 1 || p > 65535 {
 					return nil, fmt.Errorf("substrate: egress_rules[%d] has invalid port %d (must be 1..65535)", i, p)
 				}
-				if p == substratePublicEgressPort {
-					explicitRules443 = append(explicitRules443, normalized)
-				}
+				explicitRulesByPort[int32(p)] = append(explicitRulesByPort[int32(p)], normalized)
 				if err := add(protoName, normalized, int32(p), effects, effectsKey, true); err != nil {
 					return nil, err
 				}
@@ -581,12 +579,12 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 		return nil, err
 	}
 	if hubHost != "" {
-		// If the trusted hub is an https:// endpoint on port 443 already
-		// covered by an explicit port-443 egress_rules pattern (exact or
-		// wildcard), let the explicit rule govern it without shadowing.
-		// Cleartext http:// hubs still go through add() so conflicts with a
-		// TLS rule on the same (host, port) fail closed.
-		if hubProtocol == substrateEgressProtoHTTP || hubPort != substratePublicEgressPort || !substrate.EgressAllowCovers(explicitRules443, hubHost) {
+		// If the trusted hub is an https:// endpoint already covered by an
+		// explicit egress_rules pattern on that port (exact or wildcard), let
+		// the explicit rule govern it without shadowing. Cleartext http://
+		// hubs still go through add() so conflicts with a TLS rule on the same
+		// (host, port) fail closed.
+		if hubProtocol == substrateEgressProtoHTTP || !substrate.EgressAllowCovers(explicitRulesByPort[hubPort], hubHost) {
 			if err := add(hubProtocol, hubHost, hubPort, nil, "", false); err != nil {
 				return nil, err
 			}
@@ -600,7 +598,7 @@ func buildEgressPolicy(atespace, actorName string, hostnames []string, trustedHu
 			// public 443 rule for it.
 			continue
 		}
-		if substrate.EgressAllowCovers(explicitRules443, h) {
+		if substrate.EgressAllowCovers(explicitRulesByPort[substratePublicEgressPort], h) {
 			// Already governed by an explicit port-443 egress_rules entry
 			// (exact or wildcard); never emit an exact default rule that
 			// would outrank a wildcard's protocol or replace_headers effects.
