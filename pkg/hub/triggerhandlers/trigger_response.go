@@ -222,6 +222,7 @@ type TriggerResponse struct {
 	Subject                 TriggerSubjectSpec   `json:"subject"`
 	MaxFiresPerMinute       int                  `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches int                  `json:"maxConcurrentDispatches,omitempty"`
+	MaxEventAgeSeconds      int                  `json:"maxEventAgeSeconds,omitempty"`
 	IncludeAgentMessages    bool                 `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifySpec   `json:"notify,omitempty"`
 	Status                  string               `json:"status"`
@@ -561,6 +562,7 @@ func BuildTriggerResponse(rev TriggerRevealer, tr store.Trigger) TriggerResponse
 		},
 		MaxFiresPerMinute:       tr.MaxFiresPerMinute,
 		MaxConcurrentDispatches: tr.MaxConcurrentDispatches,
+		MaxEventAgeSeconds:      tr.MaxEventAgeSeconds,
 		IncludeAgentMessages:    tr.IncludeAgentMessages,
 		Notify:                  notifySpec,
 		Status:                  tr.Status,

@@ -1195,6 +1195,7 @@ func entTriggerToStore(e *ent.Trigger) *store.Trigger {
 		CoalesceWindowSeconds:   e.CoalesceWindowSeconds,
 		MaxFiresPerMinute:       e.MaxFiresPerMinute,
 		MaxConcurrentDispatches: e.MaxConcurrentDispatches,
+		MaxEventAgeSeconds:      e.MaxEventAgeSeconds,
 		IncludeAgentMessages:    e.IncludeAgentMessages,
 		Notify:                  unmarshalTriggerNotify(e.Notify),
 		Status:                  e.Status,
@@ -1460,6 +1461,7 @@ func (s *TriggerStore) CreateTrigger(ctx context.Context, tr *store.Trigger) err
 		SetCoalesceWindowSeconds(tr.CoalesceWindowSeconds).
 		SetMaxFiresPerMinute(tr.MaxFiresPerMinute).
 		SetMaxConcurrentDispatches(tr.MaxConcurrentDispatches).
+		SetMaxEventAgeSeconds(tr.MaxEventAgeSeconds).
 		SetIncludeAgentMessages(tr.IncludeAgentMessages).
 		SetStatus(status).
 		SetFireCount(tr.FireCount).
@@ -1762,6 +1764,9 @@ func (s *TriggerStore) UpdateTrigger(
 	}
 	if fields.MaxConcurrentDispatches {
 		update = update.SetMaxConcurrentDispatches(tr.MaxConcurrentDispatches)
+	}
+	if fields.MaxEventAgeSeconds {
+		update = update.SetMaxEventAgeSeconds(tr.MaxEventAgeSeconds)
 	}
 	if fields.IncludeAgentMessages {
 		update = update.SetIncludeAgentMessages(tr.IncludeAgentMessages)

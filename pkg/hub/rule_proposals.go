@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -121,6 +122,7 @@ type triggerCanonicalProjection struct {
 	Notify                  *store.TriggerNotifyPolicy `json:"notify,omitempty"`
 	MaxFiresPerMinute       int                        `json:"max_fires_per_minute"`
 	MaxConcurrentDispatches int                        `json:"max_concurrent_dispatches"`
+	MaxEventAgeSeconds      int                        `json:"max_event_age_seconds,omitempty"`
 	AuthorizationRevision   int                        `json:"authorization_revision"`
 }
 
@@ -174,6 +176,7 @@ func computeTriggerTargetDigest(tr *store.Trigger) (string, error) {
 		Notify:                  tr.Notify,
 		MaxFiresPerMinute:       tr.MaxFiresPerMinute,
 		MaxConcurrentDispatches: tr.MaxConcurrentDispatches,
+		MaxEventAgeSeconds:      tr.MaxEventAgeSeconds,
 		AuthorizationRevision:   tr.AuthorizationRevision,
 	}
 	raw, err := json.Marshal(proj)
@@ -709,6 +712,12 @@ func (s *Server) validateTriggerCreateProposalSubmission(w http.ResponseWriter, 
 		ValidationError(w, err.Error(), nil)
 		return false
 	}
+	if req.MaxEventAgeSeconds != nil {
+		if err := triggerhandlers.ValidateTriggerMaxEventAge(*req.MaxEventAgeSeconds); err != nil {
+			ValidationError(w, err.Error(), map[string]any{"field": "maxEventAgeSeconds"})
+			return false
+		}
+	}
 	if !validateTriggerNotifySubmissionOnly(w, req.Notify) {
 		return false
 	}
@@ -830,6 +839,12 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 		}
 		if err := validateTriggerLimits(hasDispatch, maxFires, maxConc); err != nil {
 			ValidationError(w, err.Error(), nil)
+			return false
+		}
+	}
+	if req.MaxEventAgeSeconds != nil {
+		if err := triggerhandlers.ValidateTriggerMaxEventAge(*req.MaxEventAgeSeconds); err != nil {
+			ValidationError(w, err.Error(), map[string]any{"field": "maxEventAgeSeconds"})
 			return false
 		}
 	}

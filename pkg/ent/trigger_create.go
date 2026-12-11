@@ -468,6 +468,20 @@ func (_c *TriggerCreate) SetNillableMaxConcurrentDispatches(v *int) *TriggerCrea
 	return _c
 }
 
+// SetMaxEventAgeSeconds sets the "max_event_age_seconds" field.
+func (_c *TriggerCreate) SetMaxEventAgeSeconds(v int) *TriggerCreate {
+	_c.mutation.SetMaxEventAgeSeconds(v)
+	return _c
+}
+
+// SetNillableMaxEventAgeSeconds sets the "max_event_age_seconds" field if the given value is not nil.
+func (_c *TriggerCreate) SetNillableMaxEventAgeSeconds(v *int) *TriggerCreate {
+	if v != nil {
+		_c.SetMaxEventAgeSeconds(*v)
+	}
+	return _c
+}
+
 // SetIncludeAgentMessages sets the "include_agent_messages" field.
 func (_c *TriggerCreate) SetIncludeAgentMessages(v bool) *TriggerCreate {
 	_c.mutation.SetIncludeAgentMessages(v)
@@ -767,6 +781,10 @@ func (_c *TriggerCreate) defaults() {
 		v := trigger.DefaultMaxConcurrentDispatches
 		_c.mutation.SetMaxConcurrentDispatches(v)
 	}
+	if _, ok := _c.mutation.MaxEventAgeSeconds(); !ok {
+		v := trigger.DefaultMaxEventAgeSeconds
+		_c.mutation.SetMaxEventAgeSeconds(v)
+	}
 	if _, ok := _c.mutation.IncludeAgentMessages(); !ok {
 		v := trigger.DefaultIncludeAgentMessages
 		_c.mutation.SetIncludeAgentMessages(v)
@@ -880,6 +898,9 @@ func (_c *TriggerCreate) check() error {
 	}
 	if _, ok := _c.mutation.MaxConcurrentDispatches(); !ok {
 		return &ValidationError{Name: "max_concurrent_dispatches", err: errors.New(`ent: missing required field "Trigger.max_concurrent_dispatches"`)}
+	}
+	if _, ok := _c.mutation.MaxEventAgeSeconds(); !ok {
+		return &ValidationError{Name: "max_event_age_seconds", err: errors.New(`ent: missing required field "Trigger.max_event_age_seconds"`)}
 	}
 	if _, ok := _c.mutation.IncludeAgentMessages(); !ok {
 		return &ValidationError{Name: "include_agent_messages", err: errors.New(`ent: missing required field "Trigger.include_agent_messages"`)}
@@ -1073,6 +1094,10 @@ func (_c *TriggerCreate) createSpec() (*Trigger, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.MaxConcurrentDispatches(); ok {
 		_spec.SetField(trigger.FieldMaxConcurrentDispatches, field.TypeInt, value)
 		_node.MaxConcurrentDispatches = value
+	}
+	if value, ok := _c.mutation.MaxEventAgeSeconds(); ok {
+		_spec.SetField(trigger.FieldMaxEventAgeSeconds, field.TypeInt, value)
+		_node.MaxEventAgeSeconds = value
 	}
 	if value, ok := _c.mutation.IncludeAgentMessages(); ok {
 		_spec.SetField(trigger.FieldIncludeAgentMessages, field.TypeBool, value)
@@ -1661,6 +1686,24 @@ func (u *TriggerUpsert) UpdateMaxConcurrentDispatches() *TriggerUpsert {
 // AddMaxConcurrentDispatches adds v to the "max_concurrent_dispatches" field.
 func (u *TriggerUpsert) AddMaxConcurrentDispatches(v int) *TriggerUpsert {
 	u.Add(trigger.FieldMaxConcurrentDispatches, v)
+	return u
+}
+
+// SetMaxEventAgeSeconds sets the "max_event_age_seconds" field.
+func (u *TriggerUpsert) SetMaxEventAgeSeconds(v int) *TriggerUpsert {
+	u.Set(trigger.FieldMaxEventAgeSeconds, v)
+	return u
+}
+
+// UpdateMaxEventAgeSeconds sets the "max_event_age_seconds" field to the value that was provided on create.
+func (u *TriggerUpsert) UpdateMaxEventAgeSeconds() *TriggerUpsert {
+	u.SetExcluded(trigger.FieldMaxEventAgeSeconds)
+	return u
+}
+
+// AddMaxEventAgeSeconds adds v to the "max_event_age_seconds" field.
+func (u *TriggerUpsert) AddMaxEventAgeSeconds(v int) *TriggerUpsert {
+	u.Add(trigger.FieldMaxEventAgeSeconds, v)
 	return u
 }
 
@@ -2483,6 +2526,27 @@ func (u *TriggerUpsertOne) AddMaxConcurrentDispatches(v int) *TriggerUpsertOne {
 func (u *TriggerUpsertOne) UpdateMaxConcurrentDispatches() *TriggerUpsertOne {
 	return u.Update(func(s *TriggerUpsert) {
 		s.UpdateMaxConcurrentDispatches()
+	})
+}
+
+// SetMaxEventAgeSeconds sets the "max_event_age_seconds" field.
+func (u *TriggerUpsertOne) SetMaxEventAgeSeconds(v int) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetMaxEventAgeSeconds(v)
+	})
+}
+
+// AddMaxEventAgeSeconds adds v to the "max_event_age_seconds" field.
+func (u *TriggerUpsertOne) AddMaxEventAgeSeconds(v int) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.AddMaxEventAgeSeconds(v)
+	})
+}
+
+// UpdateMaxEventAgeSeconds sets the "max_event_age_seconds" field to the value that was provided on create.
+func (u *TriggerUpsertOne) UpdateMaxEventAgeSeconds() *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateMaxEventAgeSeconds()
 	})
 }
 
@@ -3505,6 +3569,27 @@ func (u *TriggerUpsertBulk) AddMaxConcurrentDispatches(v int) *TriggerUpsertBulk
 func (u *TriggerUpsertBulk) UpdateMaxConcurrentDispatches() *TriggerUpsertBulk {
 	return u.Update(func(s *TriggerUpsert) {
 		s.UpdateMaxConcurrentDispatches()
+	})
+}
+
+// SetMaxEventAgeSeconds sets the "max_event_age_seconds" field.
+func (u *TriggerUpsertBulk) SetMaxEventAgeSeconds(v int) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetMaxEventAgeSeconds(v)
+	})
+}
+
+// AddMaxEventAgeSeconds adds v to the "max_event_age_seconds" field.
+func (u *TriggerUpsertBulk) AddMaxEventAgeSeconds(v int) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.AddMaxEventAgeSeconds(v)
+	})
+}
+
+// UpdateMaxEventAgeSeconds sets the "max_event_age_seconds" field to the value that was provided on create.
+func (u *TriggerUpsertBulk) UpdateMaxEventAgeSeconds() *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateMaxEventAgeSeconds()
 	})
 }
 

@@ -1320,8 +1320,15 @@ func (a *dispatchAgentAction) Preauthorize(ctx context.Context, req hubfire.Fire
 	}
 	// Defence in depth for callers invoking fireAction directly (bypassing
 	// trigger.Dispatcher's PreFireRefuser hook).
-	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, store.TriggerAction{Type: req.ActionType, Payload: req.Payload}, req.Event); refused {
-		return &FireRefusal{Reason: reason}, nil
+	act := store.TriggerAction{Type: req.ActionType, Payload: req.Payload}
+	if isFirstFireAdmission(req) {
+		if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, act, req.Event); refused {
+			return &FireRefusal{Reason: reason, Skip: trigger.IsEventTooOldReason(reason)}, nil
+		}
+		return nil, nil
+	}
+	if refusal, _ := a.srv.githubBotSenderRefusal(ctx, req.Event); refusal != nil {
+		return &FireRefusal{Reason: refusal.Reason}, nil
 	}
 	return nil, nil
 }

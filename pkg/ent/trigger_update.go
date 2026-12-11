@@ -585,6 +585,27 @@ func (_u *TriggerUpdate) AddMaxConcurrentDispatches(v int) *TriggerUpdate {
 	return _u
 }
 
+// SetMaxEventAgeSeconds sets the "max_event_age_seconds" field.
+func (_u *TriggerUpdate) SetMaxEventAgeSeconds(v int) *TriggerUpdate {
+	_u.mutation.ResetMaxEventAgeSeconds()
+	_u.mutation.SetMaxEventAgeSeconds(v)
+	return _u
+}
+
+// SetNillableMaxEventAgeSeconds sets the "max_event_age_seconds" field if the given value is not nil.
+func (_u *TriggerUpdate) SetNillableMaxEventAgeSeconds(v *int) *TriggerUpdate {
+	if v != nil {
+		_u.SetMaxEventAgeSeconds(*v)
+	}
+	return _u
+}
+
+// AddMaxEventAgeSeconds adds value to the "max_event_age_seconds" field.
+func (_u *TriggerUpdate) AddMaxEventAgeSeconds(v int) *TriggerUpdate {
+	_u.mutation.AddMaxEventAgeSeconds(v)
+	return _u
+}
+
 // SetIncludeAgentMessages sets the "include_agent_messages" field.
 func (_u *TriggerUpdate) SetIncludeAgentMessages(v bool) *TriggerUpdate {
 	_u.mutation.SetIncludeAgentMessages(v)
@@ -1027,6 +1048,12 @@ func (_u *TriggerUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedMaxConcurrentDispatches(); ok {
 		_spec.AddField(trigger.FieldMaxConcurrentDispatches, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.MaxEventAgeSeconds(); ok {
+		_spec.SetField(trigger.FieldMaxEventAgeSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedMaxEventAgeSeconds(); ok {
+		_spec.AddField(trigger.FieldMaxEventAgeSeconds, field.TypeInt, value)
 	}
 	if value, ok := _u.mutation.IncludeAgentMessages(); ok {
 		_spec.SetField(trigger.FieldIncludeAgentMessages, field.TypeBool, value)
@@ -1667,6 +1694,27 @@ func (_u *TriggerUpdateOne) AddMaxConcurrentDispatches(v int) *TriggerUpdateOne 
 	return _u
 }
 
+// SetMaxEventAgeSeconds sets the "max_event_age_seconds" field.
+func (_u *TriggerUpdateOne) SetMaxEventAgeSeconds(v int) *TriggerUpdateOne {
+	_u.mutation.ResetMaxEventAgeSeconds()
+	_u.mutation.SetMaxEventAgeSeconds(v)
+	return _u
+}
+
+// SetNillableMaxEventAgeSeconds sets the "max_event_age_seconds" field if the given value is not nil.
+func (_u *TriggerUpdateOne) SetNillableMaxEventAgeSeconds(v *int) *TriggerUpdateOne {
+	if v != nil {
+		_u.SetMaxEventAgeSeconds(*v)
+	}
+	return _u
+}
+
+// AddMaxEventAgeSeconds adds value to the "max_event_age_seconds" field.
+func (_u *TriggerUpdateOne) AddMaxEventAgeSeconds(v int) *TriggerUpdateOne {
+	_u.mutation.AddMaxEventAgeSeconds(v)
+	return _u
+}
+
 // SetIncludeAgentMessages sets the "include_agent_messages" field.
 func (_u *TriggerUpdateOne) SetIncludeAgentMessages(v bool) *TriggerUpdateOne {
 	_u.mutation.SetIncludeAgentMessages(v)
@@ -2139,6 +2187,12 @@ func (_u *TriggerUpdateOne) sqlSave(ctx context.Context) (_node *Trigger, err er
 	}
 	if value, ok := _u.mutation.AddedMaxConcurrentDispatches(); ok {
 		_spec.AddField(trigger.FieldMaxConcurrentDispatches, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.MaxEventAgeSeconds(); ok {
+		_spec.SetField(trigger.FieldMaxEventAgeSeconds, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedMaxEventAgeSeconds(); ok {
+		_spec.AddField(trigger.FieldMaxEventAgeSeconds, field.TypeInt, value)
 	}
 	if value, ok := _u.mutation.IncludeAgentMessages(); ok {
 		_spec.SetField(trigger.FieldIncludeAgentMessages, field.TypeBool, value)

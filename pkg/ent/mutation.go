@@ -149083,6 +149083,8 @@ type TriggerMutation struct {
 	addmax_fires_per_minute               *int
 	max_concurrent_dispatches             *int
 	addmax_concurrent_dispatches          *int
+	max_event_age_seconds                 *int
+	addmax_event_age_seconds              *int
 	include_agent_messages                *bool
 	notify                                *string
 	status                                *string
@@ -150724,6 +150726,62 @@ func (m *TriggerMutation) ResetMaxConcurrentDispatches() {
 	m.addmax_concurrent_dispatches = nil
 }
 
+// SetMaxEventAgeSeconds sets the "max_event_age_seconds" field.
+func (m *TriggerMutation) SetMaxEventAgeSeconds(i int) {
+	m.max_event_age_seconds = &i
+	m.addmax_event_age_seconds = nil
+}
+
+// MaxEventAgeSeconds returns the value of the "max_event_age_seconds" field in the mutation.
+func (m *TriggerMutation) MaxEventAgeSeconds() (r int, exists bool) {
+	v := m.max_event_age_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMaxEventAgeSeconds returns the old "max_event_age_seconds" field's value of the Trigger entity.
+// If the Trigger object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerMutation) OldMaxEventAgeSeconds(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMaxEventAgeSeconds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMaxEventAgeSeconds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMaxEventAgeSeconds: %w", err)
+	}
+	return oldValue.MaxEventAgeSeconds, nil
+}
+
+// AddMaxEventAgeSeconds adds i to the "max_event_age_seconds" field.
+func (m *TriggerMutation) AddMaxEventAgeSeconds(i int) {
+	if m.addmax_event_age_seconds != nil {
+		*m.addmax_event_age_seconds += i
+	} else {
+		m.addmax_event_age_seconds = &i
+	}
+}
+
+// AddedMaxEventAgeSeconds returns the value that was added to the "max_event_age_seconds" field in this mutation.
+func (m *TriggerMutation) AddedMaxEventAgeSeconds() (r int, exists bool) {
+	v := m.addmax_event_age_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetMaxEventAgeSeconds resets all changes to the "max_event_age_seconds" field.
+func (m *TriggerMutation) ResetMaxEventAgeSeconds() {
+	m.max_event_age_seconds = nil
+	m.addmax_event_age_seconds = nil
+}
+
 // SetIncludeAgentMessages sets the "include_agent_messages" field.
 func (m *TriggerMutation) SetIncludeAgentMessages(b bool) {
 	m.include_agent_messages = &b
@@ -151364,7 +151422,7 @@ func (m *TriggerMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerMutation) Fields() []string {
-	fields := make([]string, 0, 47)
+	fields := make([]string, 0, 48)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, trigger.FieldInitiatorPrincipalKind)
 	}
@@ -151466,6 +151524,9 @@ func (m *TriggerMutation) Fields() []string {
 	}
 	if m.max_concurrent_dispatches != nil {
 		fields = append(fields, trigger.FieldMaxConcurrentDispatches)
+	}
+	if m.max_event_age_seconds != nil {
+		fields = append(fields, trigger.FieldMaxEventAgeSeconds)
 	}
 	if m.include_agent_messages != nil {
 		fields = append(fields, trigger.FieldIncludeAgentMessages)
@@ -151582,6 +151643,8 @@ func (m *TriggerMutation) Field(name string) (ent.Value, bool) {
 		return m.MaxFiresPerMinute()
 	case trigger.FieldMaxConcurrentDispatches:
 		return m.MaxConcurrentDispatches()
+	case trigger.FieldMaxEventAgeSeconds:
+		return m.MaxEventAgeSeconds()
 	case trigger.FieldIncludeAgentMessages:
 		return m.IncludeAgentMessages()
 	case trigger.FieldNotify:
@@ -151685,6 +151748,8 @@ func (m *TriggerMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldMaxFiresPerMinute(ctx)
 	case trigger.FieldMaxConcurrentDispatches:
 		return m.OldMaxConcurrentDispatches(ctx)
+	case trigger.FieldMaxEventAgeSeconds:
+		return m.OldMaxEventAgeSeconds(ctx)
 	case trigger.FieldIncludeAgentMessages:
 		return m.OldIncludeAgentMessages(ctx)
 	case trigger.FieldNotify:
@@ -151958,6 +152023,13 @@ func (m *TriggerMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetMaxConcurrentDispatches(v)
 		return nil
+	case trigger.FieldMaxEventAgeSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMaxEventAgeSeconds(v)
+		return nil
 	case trigger.FieldIncludeAgentMessages:
 		v, ok := value.(bool)
 		if !ok {
@@ -152075,6 +152147,9 @@ func (m *TriggerMutation) AddedFields() []string {
 	if m.addmax_concurrent_dispatches != nil {
 		fields = append(fields, trigger.FieldMaxConcurrentDispatches)
 	}
+	if m.addmax_event_age_seconds != nil {
+		fields = append(fields, trigger.FieldMaxEventAgeSeconds)
+	}
 	if m.addrevision != nil {
 		fields = append(fields, trigger.FieldRevision)
 	}
@@ -152104,6 +152179,8 @@ func (m *TriggerMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedMaxFiresPerMinute()
 	case trigger.FieldMaxConcurrentDispatches:
 		return m.AddedMaxConcurrentDispatches()
+	case trigger.FieldMaxEventAgeSeconds:
+		return m.AddedMaxEventAgeSeconds()
 	case trigger.FieldRevision:
 		return m.AddedRevision()
 	case trigger.FieldFireCount:
@@ -152160,6 +152237,13 @@ func (m *TriggerMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddMaxConcurrentDispatches(v)
+		return nil
+	case trigger.FieldMaxEventAgeSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddMaxEventAgeSeconds(v)
 		return nil
 	case trigger.FieldRevision:
 		v, ok := value.(int64)
@@ -152427,6 +152511,9 @@ func (m *TriggerMutation) ResetField(name string) error {
 		return nil
 	case trigger.FieldMaxConcurrentDispatches:
 		m.ResetMaxConcurrentDispatches()
+		return nil
+	case trigger.FieldMaxEventAgeSeconds:
+		m.ResetMaxEventAgeSeconds()
 		return nil
 	case trigger.FieldIncludeAgentMessages:
 		m.ResetIncludeAgentMessages()

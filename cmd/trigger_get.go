@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -260,6 +261,9 @@ func printTriggerDetail(tr *hubclient.Trigger) {
 	}
 	if tr.Notify != nil {
 		fmt.Printf("  Notify:      %s\n", formatTriggerNotifySummary(tr.Notify))
+	}
+	if tr.MaxEventAgeSeconds > 0 {
+		fmt.Printf("  Max Event Age: %s\n", (time.Duration(tr.MaxEventAgeSeconds) * time.Second).String())
 	}
 	fmt.Printf("  Fires:       %d (errors: %d)\n", tr.FireCount, tr.ErrorCount)
 	if tr.LastFireAt != nil {

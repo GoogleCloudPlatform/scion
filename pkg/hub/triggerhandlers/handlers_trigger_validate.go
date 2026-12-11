@@ -27,8 +27,9 @@ import (
 // ValidateTriggerMatchRequest is the request body for
 // POST /api/v1/projects/{projectId}/triggers/validate (ptone/scion#11604).
 type ValidateTriggerMatchRequest struct {
-	Match      *TriggerMatchSpec `json:"match,omitempty"`
-	SourceKind string            `json:"sourceKind,omitempty"`
+	Match              *TriggerMatchSpec `json:"match,omitempty"`
+	SourceKind         string            `json:"sourceKind,omitempty"`
+	MaxEventAgeSeconds *int              `json:"maxEventAgeSeconds,omitempty"`
 }
 
 // ValidateTriggerMatchResponse is the closed-shape, content-free 200 OK body
@@ -84,6 +85,13 @@ func (svc Service) ValidateTriggerMatch(w http.ResponseWriter, r *http.Request, 
 		sourcePolicy, ok := trigger.LookupSourceKind(sourceKind)
 		if !ok || !sourcePolicy.AuthoringSupported {
 			UnsupportedTriggerSourceKindError(w, sourceKind)
+			return
+		}
+	}
+
+	if req.MaxEventAgeSeconds != nil {
+		if err := ValidateTriggerMaxEventAge(*req.MaxEventAgeSeconds); err != nil {
+			apierr.ValidationError(w, err.Error(), map[string]any{"field": "maxEventAgeSeconds"})
 			return
 		}
 	}

@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -61,13 +63,57 @@ func (s *Server) checkTriggerFireReplaySafety(
 // Fire never re-resolves authority or target lookup.
 type FireAuthorized any
 
+// isFirstFireAdmission reports whether req represents a fire's first admission
+// rather than a retry of an already-admitted fire.
+func isFirstFireAdmission(req hubfire.FireRequest) bool {
+	if req.FireAttempts != nil {
+		return *req.FireAttempts <= 1
+	}
+	return req.Attempts <= 1
+}
+
+// triggerMaxEventAge returns the effective maximum event age for a trigger.
+// Zero/absent uses firepayload.ScheduledExecMaxWindow (10m); explicit values
+// are clamped to [store.MinTriggerEventAgeSeconds, store.MaxTriggerEventAgeSeconds].
+func triggerMaxEventAge(maxEventAgeSeconds int) time.Duration {
+	if maxEventAgeSeconds <= 0 {
+		return firepayload.ScheduledExecMaxWindow
+	}
+	if maxEventAgeSeconds < store.MinTriggerEventAgeSeconds {
+		maxEventAgeSeconds = store.MinTriggerEventAgeSeconds
+	}
+	if maxEventAgeSeconds > store.MaxTriggerEventAgeSeconds {
+		maxEventAgeSeconds = store.MaxTriggerEventAgeSeconds
+	}
+	return time.Duration(maxEventAgeSeconds) * time.Second
+}
+
+// triggerEventTooOld reports whether ev.ReceivedAt is older than the trigger's
+// effective maximum event age at now. Clock is ev.ReceivedAt only (hub-assigned
+// at ingress; never OccurredAt or provider attributes).
+func triggerEventTooOld(tr *store.Trigger, ev *hubfire.FireEvent, now time.Time) (maxAge time.Duration, tooOld bool) {
+	override := 0
+	if tr != nil && tr.MaxEventAgeSeconds > 0 {
+		override = tr.MaxEventAgeSeconds
+	} else if ev != nil && ev.Trigger != nil && ev.Trigger.MaxEventAgeSeconds > 0 {
+		override = ev.Trigger.MaxEventAgeSeconds
+	}
+	maxAge = triggerMaxEventAge(override)
+	if ev == nil || ev.ReceivedAt.IsZero() {
+		return maxAge, false
+	}
+	return maxAge, now.Sub(ev.ReceivedAt) > maxAge
+}
+
 // FireRefusal represents an authorization or standing refusal of a fire. The
 // generic Reason is persisted on the fire record; detailed causes are logged
 // by Authorize. Cause, when non-nil, carries the wrapped internal error for
-// direct caller inspection without widening FireOutcome.Error.
+// direct caller inspection without widening FireOutcome.Error. When Skip is
+// true, the fire core records FireStatusSkipped instead of FireStatusRefused.
 type FireRefusal struct {
 	Reason string
 	Cause  error
+	Skip   bool
 }
 
 // FireAction defines one deferred action type handled by the fire core. Name
@@ -304,6 +350,12 @@ func (s *Server) fireActionWithRawError(ctx context.Context, req hubfire.FireReq
 			}, err
 		}
 		if refusal != nil {
+			if refusal.Skip {
+				return hubfire.FireOutcome{
+					Status: hubfire.FireStatusSkipped,
+					Error:  refusal.Reason,
+				}, nil
+			}
 			return hubfire.FireOutcome{
 				Status: hubfire.FireStatusRefused,
 				Error:  refusal.Reason,
@@ -350,6 +402,12 @@ func (s *Server) fireActionWithRawError(ctx context.Context, req hubfire.FireReq
 		}, err
 	}
 	if refusal != nil {
+		if refusal.Skip {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusSkipped,
+				Error:  refusal.Reason,
+			}, nil
+		}
 		rawErr := refusal.Cause
 		if rawErr == nil {
 			rawErr = scheduledKnownError(refusal.Reason)

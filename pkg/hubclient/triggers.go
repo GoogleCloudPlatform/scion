@@ -453,6 +453,7 @@ type Trigger struct {
 	Subject                 TriggerSubjectSpec   `json:"subject"`
 	MaxFiresPerMinute       int                  `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches int                  `json:"maxConcurrentDispatches,omitempty"`
+	MaxEventAgeSeconds      int                  `json:"maxEventAgeSeconds,omitempty"`
 	IncludeAgentMessages    bool                 `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifySpec   `json:"notify,omitempty"`
 	Status                  string               `json:"status"`
@@ -481,6 +482,7 @@ type CreateTriggerRequest struct {
 	Subject                 *TriggerSubjectSpec `json:"subject,omitempty"`
 	MaxFiresPerMinute       int                 `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches int                 `json:"maxConcurrentDispatches,omitempty"`
+	MaxEventAgeSeconds      *int                `json:"maxEventAgeSeconds,omitempty"`
 	IncludeAgentMessages    bool                `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifySpec  `json:"notify,omitempty"`
 }
@@ -496,6 +498,7 @@ type UpdateTriggerRequest struct {
 	Subject                 *TriggerSubjectPatchSpec `json:"subject,omitempty"`
 	MaxFiresPerMinute       *int                     `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches *int                     `json:"maxConcurrentDispatches,omitempty"`
+	MaxEventAgeSeconds      *int                     `json:"maxEventAgeSeconds,omitempty"`
 	IncludeAgentMessages    *bool                    `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPatchSpec  `json:"notify,omitempty"`
 	// ExpectedRevision sets the expected trigger revision in the request body
@@ -989,8 +992,9 @@ func (s *triggerService) Simulate(ctx context.Context, req *SimulateTriggersRequ
 
 // ValidateTriggerMatchRequest is the request body for POST /triggers/validate.
 type ValidateTriggerMatchRequest struct {
-	Match      *TriggerMatchSpec `json:"match,omitempty"`
-	SourceKind string            `json:"sourceKind,omitempty"`
+	Match              *TriggerMatchSpec `json:"match,omitempty"`
+	SourceKind         string            `json:"sourceKind,omitempty"`
+	MaxEventAgeSeconds *int              `json:"maxEventAgeSeconds,omitempty"`
 }
 
 // ValidateTriggerMatchResponse is the response body of POST /triggers/validate.

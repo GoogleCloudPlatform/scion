@@ -86,6 +86,8 @@ type Trigger struct {
 	MaxFiresPerMinute int `json:"max_fires_per_minute,omitempty"`
 	// MaxConcurrentDispatches holds the value of the "max_concurrent_dispatches" field.
 	MaxConcurrentDispatches int `json:"max_concurrent_dispatches,omitempty"`
+	// MaxEventAgeSeconds holds the value of the "max_event_age_seconds" field.
+	MaxEventAgeSeconds int `json:"max_event_age_seconds,omitempty"`
 	// IncludeAgentMessages holds the value of the "include_agent_messages" field.
 	IncludeAgentMessages bool `json:"include_agent_messages,omitempty"`
 	// Notify holds the value of the "notify" field.
@@ -124,7 +126,7 @@ func (*Trigger) scanValues(columns []string) ([]any, error) {
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case trigger.FieldIncludeAgentMessages:
 			values[i] = new(sql.NullBool)
-		case trigger.FieldAttributionVersion, trigger.FieldAuthorizationRevision, trigger.FieldAuthorityCeilingVersion, trigger.FieldCoalesceWindowSeconds, trigger.FieldMaxFiresPerMinute, trigger.FieldMaxConcurrentDispatches, trigger.FieldRevision, trigger.FieldFireCount, trigger.FieldErrorCount:
+		case trigger.FieldAttributionVersion, trigger.FieldAuthorizationRevision, trigger.FieldAuthorityCeilingVersion, trigger.FieldCoalesceWindowSeconds, trigger.FieldMaxFiresPerMinute, trigger.FieldMaxConcurrentDispatches, trigger.FieldMaxEventAgeSeconds, trigger.FieldRevision, trigger.FieldFireCount, trigger.FieldErrorCount:
 			values[i] = new(sql.NullInt64)
 		case trigger.FieldInitiatorPrincipalKind, trigger.FieldInitiatorPrincipalID, trigger.FieldInitiatorCredentialKind, trigger.FieldInitiatorCredentialID, trigger.FieldInitiatorCredentialSnapshot, trigger.FieldAuthorityCeilingKind, trigger.FieldAuthorityCeilingPermissionIds, trigger.FieldAuthorityCeilingBoundaryKind, trigger.FieldAuthorityCeilingBoundaryProjectID, trigger.FieldName, trigger.FieldDescription, trigger.FieldSourceKind, trigger.FieldSourceID, trigger.FieldMatchTypes, trigger.FieldMatchDialect, trigger.FieldMatchRule, trigger.FieldMatchRules, trigger.FieldMatchForm, trigger.FieldActionType, trigger.FieldActionPayload, trigger.FieldActions, trigger.FieldSubjectDialect, trigger.FieldSubjectRule, trigger.FieldSubjectMode, trigger.FieldNotify, trigger.FieldStatus, trigger.FieldStatusReason, trigger.FieldLastFireStatus, trigger.FieldLastFireError, trigger.FieldCreatedBy:
 			values[i] = new(sql.NullString)
@@ -368,6 +370,12 @@ func (_m *Trigger) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.MaxConcurrentDispatches = int(value.Int64)
 			}
+		case trigger.FieldMaxEventAgeSeconds:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field max_event_age_seconds", values[i])
+			} else if value.Valid {
+				_m.MaxEventAgeSeconds = int(value.Int64)
+			}
 		case trigger.FieldIncludeAgentMessages:
 			if value, ok := values[i].(*sql.NullBool); !ok {
 				return fmt.Errorf("unexpected type %T for field include_agent_messages", values[i])
@@ -606,6 +614,9 @@ func (_m *Trigger) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("max_concurrent_dispatches=")
 	builder.WriteString(fmt.Sprintf("%v", _m.MaxConcurrentDispatches))
+	builder.WriteString(", ")
+	builder.WriteString("max_event_age_seconds=")
+	builder.WriteString(fmt.Sprintf("%v", _m.MaxEventAgeSeconds))
 	builder.WriteString(", ")
 	builder.WriteString("include_agent_messages=")
 	builder.WriteString(fmt.Sprintf("%v", _m.IncludeAgentMessages))

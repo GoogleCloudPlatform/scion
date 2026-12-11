@@ -79,6 +79,7 @@ type FireTriggerRef struct {
 	FireSubject             string             // dispatcher-derived fire subject (subject_rule output or bounded event subject, Stage 1 §6.3 / Stage 2 §5.6)
 	MaxFiresPerMinute       int                // per-trigger fire rate cap (0 = unlimited, Stage 2 §7.4)
 	MaxConcurrentDispatches int                // per-trigger dispatch_agent concurrency cap (0 = default 5, Stage 2 §7.4)
+	MaxEventAgeSeconds      int                // per-trigger max event age for exec/dispatch_agent fires (0 = default 10m)
 	RateDecision            *EventRateDecision // optional shared per-(trigger, event) rate-limit decision (action-arrays §3.5)
 	// HasSystemOne reports whether the firing trigger contains any system_one
 	// match rule so action-time M1/D2 re-checks run for agent-recorded System
