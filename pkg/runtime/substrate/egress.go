@@ -795,10 +795,7 @@ func canonicalReplaceHeadersKey(headers []config.V1SubstrateCredentialHeader) st
 	}
 	sorted := slices.Clone(headers)
 	slices.SortFunc(sorted, func(a, b config.V1SubstrateCredentialHeader) int {
-		if c := strings.Compare(strings.ToLower(a.Header), strings.ToLower(b.Header)); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Header, b.Header)
+		return strings.Compare(strings.ToLower(a.Header), strings.ToLower(b.Header))
 	})
 	var b strings.Builder
 	for _, h := range sorted {

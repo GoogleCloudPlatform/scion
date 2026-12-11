@@ -435,11 +435,7 @@ func buildRuleEffects(headers []config.V1SubstrateCredentialHeader) (*ateapipb.H
 	}
 	sorted := slices.Clone(headers)
 	sort.Slice(sorted, func(i, j int) bool {
-		li, lj := strings.ToLower(sorted[i].Header), strings.ToLower(sorted[j].Header)
-		if li != lj {
-			return li < lj
-		}
-		return sorted[i].Header < sorted[j].Header
+		return strings.ToLower(sorted[i].Header) < strings.ToLower(sorted[j].Header)
 	})
 	pbHeaders := make([]*ateapipb.CredentialHeader, 0, len(sorted))
 	for _, h := range sorted {
