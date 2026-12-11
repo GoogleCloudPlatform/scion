@@ -49,13 +49,15 @@ func TestRegisterTriggerRules_RegistersTriggerChatSystemOneEnv(t *testing.T) {
 	srv.initSystemOneRuntime()
 	require.NoError(t, registerRuleConsumers(srv))
 
-	active := experiments.Default().Active()
-	for i := range active {
-		if active[i].Name == experiments.SystemOne {
-			active[i].Default = true
+	cur := srv.experimentRegistry()
+	active := make([]experiments.Experiment, 0, len(cur.All()))
+	for _, e := range cur.All() {
+		if e.Name == experiments.SystemOne {
+			e.Default = true
 		}
+		active = append(active, e)
 	}
-	reg, err := experiments.NewRegistry(active, experiments.Default().Retired())
+	reg, err := experiments.NewRegistry(active, cur.Retired())
 	require.NoError(t, err)
 	srv.setExperimentRegistry(reg)
 
