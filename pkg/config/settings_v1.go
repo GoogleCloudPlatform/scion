@@ -3621,7 +3621,8 @@ type V1SubstrateConfig struct {
 	TemplateReadyTimeout string `json:"template_ready_timeout,omitempty" yaml:"template_ready_timeout,omitempty" koanf:"template_ready_timeout"`
 	// TemplateGCInterval sets how often the Runtime Broker sweeps unused
 	// Scion-managed ActorTemplates (a Go duration string, e.g. "1h"). Empty
-	// defaults to 1 hour; "0s" disables periodic template garbage collection.
+	// defaults to 1 hour; positive values must be at least 1m; "0s" disables
+	// periodic template garbage collection.
 	TemplateGCInterval string `json:"template_gc_interval,omitempty" yaml:"template_gc_interval,omitempty" koanf:"template_gc_interval"`
 	// TemplateGCTTL sets how long an unreferenced Scion-managed ActorTemplate
 	// must remain idle (since creation, update, or last observed use) before

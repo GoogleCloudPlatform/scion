@@ -16,6 +16,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -205,6 +206,9 @@ func (r *AppleContainerRuntime) DeleteResource(ctx context.Context, h api.Resour
 // egress policy is deleted before the actor itself (substrate-runtime.md §9),
 // passing DeleteOptions.Uid so a concurrent replace cannot lose its new actor.
 func (r *SubstrateRuntime) DeleteResource(ctx context.Context, h api.ResourceHandle) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("substrate: runtime control client is not initialized")
+	}
 	if h.Kind != api.ResourceKindSubstrateActor {
 		return fmt.Errorf("substrate: unsupported resource kind %q", h.Kind)
 	}
@@ -236,13 +240,16 @@ func (r *SubstrateRuntime) DeleteResource(ctx context.Context, h api.ResourceHan
 	}
 
 	// Delete the egress policy first while this actor UID still holds the name
-	// (substrate-runtime.md §9). Use the cached egress policy UID precondition
-	// when available so a concurrent replace cannot have its new policy deleted.
-	if _, err := r.client.DeleteActorEgressPolicy(ctx, &ateapipb.DeleteActorEgressPolicyRequest{
-		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-		Name:    substrateEgressPolicyName,
-		Options: deleteOptionsForUID(r.recordedEgressPolicyUID(h.UID)),
-	}); err != nil && status.Code(err) != codes.NotFound && status.Code(err) != codes.FailedPrecondition {
+	// (substrate-runtime.md §9), guarded by the policy's UID precondition (both
+	// from the local cache and via GetActorEgressPolicy + GetActor re-check
+	// across broker restarts) so a replacement actor's policy is never removed.
+	if err := r.deleteActorEgressPolicyForUID(ctx, atespace, actorName, h.UID); err != nil {
+		if errors.Is(err, errSubstrateActorUIDChanged) {
+			runtimeLog().Info("Launch cleanup skipped a substrate actor whose UID changed before egress cleanup",
+				"atespace", atespace, "actor", actorName, "uid", h.UID)
+			r.forgetActorRecordByUID(h.UID)
+			return nil
+		}
 		return fmt.Errorf("substrate: launch cleanup delete egress policy for %s: %w", id, err)
 	}
 

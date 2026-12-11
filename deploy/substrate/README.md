@@ -904,9 +904,10 @@ Once the broker is `Ready` and registered (verification commands above):
   behavior, worker pods lose their intended ingress restriction with no
   signal from anything in `deploy/substrate/` (though the default-deny
   baseline means the failure mode is "unreachable" rather than "open").
-- **No Helm chart, no template GC, no doctor integration.** This is a
-  minimal fixture. The polished chart, template garbage collection, and
-  automated pre-flight checks are future work.
+- **No Helm chart, no doctor integration.** This is a
+  minimal fixture. The polished chart and automated pre-flight checks are
+  future work. (Periodic ActorTemplate garbage collection is enabled by
+  default; see `OPERATIONS.md`.)
 - **No in-cluster Hub-credential rotation.** See "Secret creation" step 3.
   (Server CAs via `ca_file`/`router_ca_file`/`ClusterTrustBundle` and workload
   client certs via projected `PodCertificate` reload automatically without

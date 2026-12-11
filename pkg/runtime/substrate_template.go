@@ -580,6 +580,7 @@ func ensureActorTemplate(
 	existing, err := client.GetActorTemplate(ctx, &ateapipb.GetActorTemplateRequest{
 		ActorTemplate: &ateapipb.ObjectRef{Atespace: atespace, Name: templateName},
 	})
+	reportedProgress := false
 	if err != nil {
 		if status.Code(err) != codes.NotFound {
 			return fmt.Errorf("substrate: get actor template %s/%s: %w", atespace, templateName, err)
@@ -589,7 +590,11 @@ func ensureActorTemplate(
 		if err := hooks.checkpoint(ctx, CheckpointStepActorTemplate); err != nil {
 			return &templateCheckpointError{err: err}
 		}
+		// Report progress before CreateActorTemplate because Substrate's
+		// CreateActorTemplate may block while building the golden snapshot and
+		// return an already-ready template without entering the poll loop.
 		hooks.progress(api.LaunchStepActorTemplate)
+		reportedProgress = true
 		created, err := client.CreateActorTemplate(ctx, &ateapipb.CreateActorTemplateRequest{ActorTemplate: tmpl})
 		if err != nil && status.Code(err) != codes.AlreadyExists {
 			return fmt.Errorf("substrate: create actor template %s/%s: %w", atespace, templateName, err)
@@ -604,10 +609,12 @@ func ensureActorTemplate(
 		return cleanupFailedTemplate(existing, msg)
 	}
 
-	// Report progress while polling an in-progress golden snapshot build (both
-	// when this launch created the template and when it joined a build started
-	// by another concurrent launch).
-	hooks.progress(api.LaunchStepActorTemplate)
+	// Report progress once when joining a golden snapshot build started by
+	// another concurrent launch (CreateActorTemplate branch above already
+	// reported it).
+	if !reportedProgress {
+		hooks.progress(api.LaunchStepActorTemplate)
+	}
 
 	deadline := now().Add(timeout)
 	for {

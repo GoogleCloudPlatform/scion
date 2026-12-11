@@ -199,7 +199,7 @@ func Validate(s *config.V1SubstrateConfig) error {
 	if err := ValidateStateNamespace(s.StateNamespace); err != nil {
 		return fmt.Errorf("%sstate_namespace: %w", prefix, err)
 	}
-	if err := validateNonNegativeDuration(s.TemplateGCInterval); err != nil {
+	if err := validateTemplateGCInterval(s.TemplateGCInterval); err != nil {
 		return fmt.Errorf("%stemplate_gc_interval: %w", prefix, err)
 	}
 	if err := validateNonNegativeDuration(s.TemplateGCTTL); err != nil {
@@ -233,6 +233,30 @@ func ValidateStateNamespace(ns string) error {
 			continue
 		}
 		return fmt.Errorf("state_namespace %q must be a valid Kubernetes DNS-1123 label (lowercase alphanumeric and '-', starting and ending with an alphanumeric character)", ns)
+	}
+	return nil
+}
+
+// MinTemplateGCInterval is the shortest non-zero interval allowed for
+// periodic ActorTemplate GC sweeps so a misconfiguration cannot spin
+// cluster-wide list RPCs against ate-api-server.
+const MinTemplateGCInterval = time.Minute
+
+// validateTemplateGCInterval accepts "" (use default), "0s" (disable GC), or
+// any Go duration >= MinTemplateGCInterval.
+func validateTemplateGCInterval(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: %w", raw, err)
+	}
+	if d < 0 {
+		return fmt.Errorf("duration %q must be non-negative", raw)
+	}
+	if d > 0 && d < MinTemplateGCInterval {
+		return fmt.Errorf("duration %q must be 0s (disabled) or at least %s", raw, MinTemplateGCInterval)
 	}
 	return nil
 }

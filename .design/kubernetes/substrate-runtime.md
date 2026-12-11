@@ -118,7 +118,7 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
 | `image_digest_allowed_registries` | Optional allowlist of public registry authorities (exact `host[:port]` or single-level `*.domain[:port]`) permitted for tag-to-digest resolution. When empty, any validated public registry hostname is permitted. |
 | `image_digest_cache_ttl` | In-memory TTL for resolved tag-to-digest mappings (Go duration string; defaults to `5m`, `"0s"` disables caching, max `24h`). |
 | `state_namespace` | Optional Kubernetes namespace (DNS-1123 label) where the broker persists per-actor state Secrets (`scion.dev/substrate-actor-state`, labeled `scion.dev/substrate-state=actor`) storing `substrateAgentRecords`, `substrateControlTokens`, and bounded `substrateExecSecrets`. Defaults to the broker pod's own namespace (`/var/run/secrets/kubernetes.io/serviceaccount/namespace`) when running in-cluster. |
-| `template_gc_interval` | How often the broker sweeps unused Scion-managed ActorTemplates. Go duration string; defaults to `1h`; `"0s"` disables background template GC. |
+| `template_gc_interval` | How often the broker sweeps unused Scion-managed ActorTemplates. Go duration string; defaults to `1h`; minimum non-zero value `1m`; `"0s"` disables background template GC. |
 | `template_gc_ttl` | Minimum idle age (since creation, update, or last observed use) before an unreferenced Scion-managed ActorTemplate is eligible for TTL eviction. Go duration string; defaults to `24h`; `"0s"` disables TTL eviction. |
 | `template_gc_max_count` | Optional per-atespace cap on Scion-managed ActorTemplates; when positive and an atespace exceeds this count after TTL eviction, the oldest unreferenced templates are evicted (LRU). `0` disables count-based eviction. |
 
@@ -283,9 +283,10 @@ same image/resources/sandbox share one template.
   in-progress golden build younger than `template_ready_timeout`. A template's
   own `golden_tag` is excluded from external tag checks because
   `DeleteActorTemplate` deletes it atomically with the template. Remaining
-  templates are evicted if their golden snapshot failed, if idle age reaches
-  `template_gc_ttl`, or if per-atespace count exceeds `template_gc_max_count`
-  (LRU by idle age), using `DeleteOptions{Uid}` preconditions.
+  templates are evicted if their golden snapshot failed, if an unready build
+  has exceeded `template_ready_timeout`, if idle age reaches `template_gc_ttl`,
+  or if per-atespace count exceeds `template_gc_max_count` (LRU by idle age),
+  using `DeleteOptions{Uid}` preconditions.
 
 ## 4. Runtime lifecycle
 
@@ -302,7 +303,7 @@ capabilities:
 | `Name()` | Always `"substrate"` (§2). |
 | `Run(cfg)` | Steps below (or in-place `runResume` when `cfg.Resume` is true and the actor exists). |
 | `Delete(ref)` | See §9. |
-| `DeleteResource(h)` / `ResourceAbsent(h)` / `ListedObjectHandle(o)` | Implements UID-preconditioned async-launch cleanup and ownership reconciliation for `api.ResourceKindSubstrateActor` handles (`Namespace: atespace`, `Name: actorName`, `UID: ResourceMetadata.uid`). `DeleteResource` verifies `GetActor`'s UID matches `h.UID` before deleting the actor's `default` `EgressPolicy` first (passing its cached policy UID precondition when known) and then `DeleteActor` with `DeleteOptions{Uid: h.UID}`, returning `nil` on `NotFound` or `FailedPrecondition` without touching a replacement actor's state. |
+| `DeleteResource(h)` / `ResourceAbsent(h)` / `ListedObjectHandle(o)` | Implements UID-preconditioned async-launch cleanup and ownership reconciliation for `api.ResourceKindSubstrateActor` handles (`Namespace: atespace`, `Name: actorName`, `UID: ResourceMetadata.uid`). `DeleteResource` verifies `GetActor`'s UID matches `h.UID` before deleting the actor's `default` `EgressPolicy` first (passing its cached policy UID precondition, or fetching via `GetActorEgressPolicy` and re-verifying `GetActor` when the cache is cold) and then `DeleteActor` with `DeleteOptions{Uid: h.UID}`, returning `nil` on `NotFound` or `FailedPrecondition` without touching a replacement actor's state. |
 | `TemplateGCInterval()` / `CollectUnusedTemplates(ctx)` | Implements `runtime.TemplateGarbageCollector` (§3). |
 | `Stop(ref)` | Same as `Delete`: an explicit stop deletes the actor rather than faking a stopped container. Checkpointing without discarding state goes through `Suspender.Suspend` (`POST /api/v1/agents/{id}/suspend` on the broker when `hub.native_suspend` is enabled). |
 | `SuspendSupported()` / `Suspend(ref)` / `Resume(ref)` | Implements `runtime.Suspender`: `SuspendSupported()` returns `true`. `Suspend` calls `SuspendActor` with `DURABILITY_MODE_SYNCHRONOUS` (checkpointing `SNAPSHOT_FIDELITY_MEMORY` + durable `/workspace`), polls `GetActor` through `ACTOR_STATE_SUSPENDING` until `ACTOR_STATE_SUSPENDED`, and drops pooled router `CONNECT` tunnels via `DropActor` while keeping the actor, its egress policy, and its in-memory control token/record (already-`SUSPENDED` is idempotent; `NotFound` wraps `ErrSuspendTargetGone` so the broker answers with the stop envelope). `Resume` checks `GetActor`, enforces `ref.RunID` (`ErrRunMismatch`), wraps `NotFound` or non-resumable state in `ErrNotSuspended`, waits for any in-flight `SUSPENDING` to settle, calls `ResumeActor`, polls until `ACTOR_STATE_RUNNING`, drops pooled router tunnels, and polls `/scion/v1/healthz` (`awaiting-bootstrap` returns `errSubstrateMemoryNotRestored` so callers re-start through `Run` with `cfg.Resume`). |
@@ -1231,8 +1232,8 @@ local cache entries (`control_token`, `substrateExecSecrets`, and
 `substrateAgentRecords[uid]`, using `DeleteActor`'s returned UID if speculative
 `GetActor` failed and never clearing state belonging to another run), and calls
 `r.router.DropActor(atespace, actorName)` when no other record owns that actor
-ID. The ActorTemplate itself is never deleted by `Delete` — template GC is
-future work (§11).
+ID. The ActorTemplate itself is never deleted by `Delete` — unused templates
+are reclaimed by periodic template GC (§3).
 
 **Delete is fire-and-forget.** The broker counts `DeleteActor`
 being accepted (not erroring) as success; it does not confirm the actor

@@ -65,8 +65,9 @@ periodic background template GC sweep to reclaim unused templates and their
 golden snapshots without manual cleanup:
 
 - `runtimes.<name>.substrate.template_gc_interval`: sweep cadence (Go duration;
-  default `1h`; set `"0s"` to disable background GC). The first sweep runs one
-  full interval after startup/discovery (never immediately at `t=0`).
+  default `1h`; minimum non-zero value `1m`; set `"0s"` to disable background
+  GC). The first sweep runs one full interval after startup/discovery (never
+  immediately at `t=0`).
 - `runtimes.<name>.substrate.template_gc_ttl`: minimum idle age before an
   unreferenced template is evicted (Go duration; default `24h`; set `"0s"` to
   disable TTL eviction). Idle age is measured from the latest of `create_time`,
@@ -84,8 +85,8 @@ Safety invariants:
   suspended, suspending, resuming, crashed, reverting, or deleting), any actor
   snapshot, any actor `source_tag`, any non-golden `Tag`, an in-flight `Run`,
   or an in-progress golden build younger than `template_ready_timeout`.
-- Failed golden-snapshot templates with no references are reclaimed on the next
-  sweep.
+- Failed golden-snapshot templates and unready builds that have exceeded
+  `template_ready_timeout` with no references are reclaimed on the next sweep.
 - If any `ListActorTemplates`, `ListActors`, or `ListTags` RPC fails, the sweep
   fails closed and deletes nothing. Every `DeleteActorTemplate` passes
   `DeleteOptions.Uid` so a concurrently replaced template is never touched.

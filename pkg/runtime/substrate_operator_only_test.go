@@ -428,6 +428,66 @@ var operatorOnlyRows = []struct {
 		wantRefused:     false,
 	},
 	{
+		name: "template_gc_interval-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"template_gc_interval": "1m"}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if sc.TemplateGCInterval != "1m" {
+				t.Fatalf("effective template_gc_interval = %q, want 1m", sc.TemplateGCInterval)
+			}
+		},
+		wantRefused: true,
+	},
+	{
+		name: "template_gc_ttl-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"template_gc_ttl": "1s"}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if sc.TemplateGCTTL != "1s" {
+				t.Fatalf("effective template_gc_ttl = %q, want 1s", sc.TemplateGCTTL)
+			}
+		},
+		wantRefused: true,
+	},
+	{
+		name: "template_gc_max_count-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"template_gc_max_count": 1}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if sc.TemplateGCMaxCount != 1 {
+				t.Fatalf("effective template_gc_max_count = %d, want 1", sc.TemplateGCMaxCount)
+			}
+		},
+		wantRefused: true,
+	},
+	{
 		name: "profile selected by name only",
 		projectSettings: `{
 			"schema_version": "1",

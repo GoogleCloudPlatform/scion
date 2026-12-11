@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -38,11 +39,17 @@ const (
 	// last observed use) before an unreferenced Scion-managed ActorTemplate is
 	// evicted by TTL when V1SubstrateConfig.TemplateGCTTL is unset.
 	defaultTemplateGCTTL = 24 * time.Hour
+
+	// maxSubstrateTemplateLastUsed caps the process-wide last-used map so a
+	// broker with template GC disabled cannot accumulate unbounded entries over
+	// long uptimes with rotating image digests or resource shapes.
+	maxSubstrateTemplateLastUsed = 4096
 )
 
-// Process-wide template activity tracking, shared across all SubstrateRuntime
-// instances (matching substrateAgentStateMu's process-wide scope so multiple
-// substrate profiles pointing at the same cluster coordinate safely):
+// Process-wide template activity tracking, scoped by normalized APIEndpoint so
+// multiple profiles targeting the same Substrate cluster coordinate safely
+// while distinct Substrate clusters never share pins or cross-prune each
+// other's last-used timestamps:
 //   - substrateTemplateInFlight refcounts templates currently between
 //     ensureActorTemplate and CreateActor in an active Run; GC never deletes
 //     any template with a positive count.
@@ -55,20 +62,52 @@ var (
 	substrateTemplateLastUsed = make(map[string]time.Time)
 )
 
-func substrateTemplateKey(atespace, name string) string {
+func normalizeSubstrateAPIEndpoint(endpoint string) string {
+	return strings.ToLower(strings.TrimSpace(endpoint))
+}
+
+func substrateTemplateRefKey(atespace, name string) string {
 	return atespace + "/" + name
 }
 
-// acquireSubstrateTemplateUse pins atespace/name as in-flight and updates its
-// last-used timestamp. The returned release func is idempotent (safe to invoke
-// both explicitly after CreateActor and in a defer).
-func acquireSubstrateTemplateUse(atespace, name string, now time.Time) func(time.Time) {
-	key := substrateTemplateKey(atespace, name)
+func substrateTemplateUsageKey(apiEndpoint, atespace, name string) string {
+	return normalizeSubstrateAPIEndpoint(apiEndpoint) + "|" + atespace + "/" + name
+}
+
+func recordSubstrateTemplateLastUsedLocked(key string, now time.Time) {
+	if existing, ok := substrateTemplateLastUsed[key]; ok {
+		if now.After(existing) {
+			substrateTemplateLastUsed[key] = now
+		}
+		return
+	}
+	if len(substrateTemplateLastUsed) >= maxSubstrateTemplateLastUsed {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, t := range substrateTemplateLastUsed {
+			if substrateTemplateInFlight[k] > 0 {
+				continue
+			}
+			if oldestKey == "" || t.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = t
+			}
+		}
+		if oldestKey != "" {
+			delete(substrateTemplateLastUsed, oldestKey)
+		}
+	}
+	substrateTemplateLastUsed[key] = now
+}
+
+// acquireSubstrateTemplateUse pins (apiEndpoint, atespace, name) as in-flight
+// and updates its last-used timestamp. The returned release func is idempotent
+// (safe to invoke both explicitly after CreateActor and in a defer).
+func acquireSubstrateTemplateUse(apiEndpoint, atespace, name string, now time.Time) func(time.Time) {
+	key := substrateTemplateUsageKey(apiEndpoint, atespace, name)
 	substrateTemplateUsageMu.Lock()
 	substrateTemplateInFlight[key]++
-	if now.After(substrateTemplateLastUsed[key]) {
-		substrateTemplateLastUsed[key] = now
-	}
+	recordSubstrateTemplateLastUsedLocked(key, now)
 	substrateTemplateUsageMu.Unlock()
 
 	var once sync.Once
@@ -80,9 +119,7 @@ func acquireSubstrateTemplateUse(atespace, name string, now time.Time) func(time
 			} else {
 				substrateTemplateInFlight[key] = n
 			}
-			if doneAt.After(substrateTemplateLastUsed[key]) {
-				substrateTemplateLastUsed[key] = doneAt
-			}
+			recordSubstrateTemplateLastUsedLocked(key, doneAt)
 			substrateTemplateUsageMu.Unlock()
 		})
 	}
@@ -97,9 +134,7 @@ func isSubstrateTemplateInFlight(key string) bool {
 
 func touchSubstrateTemplateLastUsed(key string, now time.Time) {
 	substrateTemplateUsageMu.Lock()
-	if now.After(substrateTemplateLastUsed[key]) {
-		substrateTemplateLastUsed[key] = now
-	}
+	recordSubstrateTemplateLastUsedLocked(key, now)
 	substrateTemplateUsageMu.Unlock()
 }
 
@@ -116,10 +151,11 @@ func deleteSubstrateTemplateLastUsed(key string) {
 	substrateTemplateUsageMu.Unlock()
 }
 
-func pruneSubstrateTemplateLastUsed(present map[string]bool) {
+func pruneSubstrateTemplateLastUsed(apiEndpoint string, present map[string]bool) {
+	prefix := normalizeSubstrateAPIEndpoint(apiEndpoint) + "|"
 	substrateTemplateUsageMu.Lock()
 	for k := range substrateTemplateLastUsed {
-		if !present[k] && substrateTemplateInFlight[k] == 0 {
+		if strings.HasPrefix(k, prefix) && !present[k] && substrateTemplateInFlight[k] == 0 {
 			delete(substrateTemplateLastUsed, k)
 		}
 	}
@@ -144,7 +180,8 @@ func ResetSubstrateTemplateUsageForTest() (restore func()) {
 }
 
 // templateGCInterval resolves V1SubstrateConfig.TemplateGCInterval: empty
-// returns defaultTemplateGCInterval; "0s" returns 0 (disabled).
+// returns defaultTemplateGCInterval; "0s" returns 0 (disabled); positive
+// durations shorter than substrate.MinTemplateGCInterval clamp to the floor.
 func templateGCInterval(sc config.V1SubstrateConfig) time.Duration {
 	if sc.TemplateGCInterval == "" {
 		return defaultTemplateGCInterval
@@ -152,6 +189,9 @@ func templateGCInterval(sc config.V1SubstrateConfig) time.Duration {
 	d, err := time.ParseDuration(sc.TemplateGCInterval)
 	if err != nil || d < 0 {
 		return defaultTemplateGCInterval
+	}
+	if d > 0 && d < substrate.MinTemplateGCInterval {
+		return substrate.MinTemplateGCInterval
 	}
 	return d
 }
@@ -200,6 +240,9 @@ var _ TemplateGarbageCollector = (*SubstrateRuntime)(nil)
 // template is never deleted.
 func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (TemplateGCResult, error) {
 	var res TemplateGCResult
+	if r == nil || r.client == nil {
+		return res, fmt.Errorf("substrate: template GC: runtime control client is not initialized")
+	}
 
 	ttl := templateGCTTL(r.cfg)
 	maxCount := templateGCMaxCount(r.cfg)
@@ -222,32 +265,33 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 
 	now := r.nowNow().UTC()
 	readyTimeout := templateReadyTimeout(r.cfg)
+	apiEndpoint := r.APIEndpoint()
 
 	// Map each template's own golden tag ("<atespace>/<tagName>") to the
-	// owning template's key and UID so we do not mistake a template's own
+	// owning template's ref key and UID so we do not mistake a template's own
 	// golden tag for an external tag reference (DeleteActorTemplate removes
 	// the template together with its golden tag).
 	type goldenOwner struct {
-		key string
-		uid string
+		refKey string
+		uid    string
 	}
 	goldenTagOwners := make(map[string]goldenOwner)
-	presentScionKeys := make(map[string]bool)
+	presentUsageKeys := make(map[string]bool)
 	for _, tmpl := range templates {
 		atespace := tmpl.GetMetadata().GetAtespace()
 		name := tmpl.GetMetadata().GetName()
-		key := substrateTemplateKey(atespace, name)
+		refKey := substrateTemplateRefKey(atespace, name)
 		if isScionManagedTemplate(atespace, name) {
-			presentScionKeys[key] = true
+			presentUsageKeys[substrateTemplateUsageKey(apiEndpoint, atespace, name)] = true
 		}
 		if gt := tmpl.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag(); gt != nil && gt.GetName() != "" {
 			gtAtespace := gt.GetAtespace()
 			if gtAtespace == "" {
 				gtAtespace = atespace
 			}
-			goldenTagOwners[substrateTemplateKey(gtAtespace, gt.GetName())] = goldenOwner{
-				key: key,
-				uid: tmpl.GetMetadata().GetUid(),
+			goldenTagOwners[substrateTemplateRefKey(gtAtespace, gt.GetName())] = goldenOwner{
+				refKey: refKey,
+				uid:    tmpl.GetMetadata().GetUid(),
 			}
 		}
 	}
@@ -266,7 +310,7 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 			if refAtespace == "" {
 				refAtespace = actorAtespace
 			}
-			referencedByRef[substrateTemplateKey(refAtespace, ref.GetName())] = true
+			referencedByRef[substrateTemplateRefKey(refAtespace, ref.GetName())] = true
 		}
 		for _, snap := range actor.GetStatus().GetSnapshots() {
 			if uid := snap.GetActorTemplateUid(); uid != "" {
@@ -278,8 +322,8 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 			if stAtespace == "" {
 				stAtespace = actorAtespace
 			}
-			if owner, ok := goldenTagOwners[substrateTemplateKey(stAtespace, st.GetName())]; ok {
-				referencedByRef[owner.key] = true
+			if owner, ok := goldenTagOwners[substrateTemplateRefKey(stAtespace, st.GetName())]; ok {
+				referencedByRef[owner.refKey] = true
 				if owner.uid != "" {
 					referencedByUID[owner.uid] = true
 				}
@@ -294,7 +338,7 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 	for _, tag := range tags {
 		tagAtespace := tag.GetMetadata().GetAtespace()
 		tagName := tag.GetMetadata().GetName()
-		tagKey := substrateTemplateKey(tagAtespace, tagName)
+		tagKey := substrateTemplateRefKey(tagAtespace, tagName)
 		tagUID := tag.GetStatus().GetActorTemplateUid()
 		snapUID := tag.GetStatus().GetSnapshot().GetActorTemplateUid()
 
@@ -318,13 +362,13 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 	}
 
 	type gcCandidate struct {
-		tmpl     *ateapipb.ActorTemplate
-		atespace string
-		name     string
-		uid      string
-		key      string
-		lastUsed time.Time
-		failed   bool
+		tmpl           *ateapipb.ActorTemplate
+		atespace       string
+		name           string
+		uid            string
+		usageKey       string
+		lastUsed       time.Time
+		evictImmediate bool
 	}
 
 	perAtespaceTotal := make(map[string]int)
@@ -339,11 +383,21 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 		res.Scanned++
 		perAtespaceTotal[atespace]++
 
+		refKey := substrateTemplateRefKey(atespace, name)
+		usageKey := substrateTemplateUsageKey(apiEndpoint, atespace, name)
 		uid := tmpl.GetMetadata().GetUid()
-		key := substrateTemplateKey(atespace, name)
+		if uid == "" {
+			// Fail closed: never delete a template without a server-assigned
+			// UID (cannot verify external UID references or send a UID
+			// precondition on DeleteActorTemplate).
+			runtimeLog().Warn("substrate: template GC skipping ActorTemplate with empty UID",
+				"atespace", atespace, "template", name)
+			res.SkippedActive++
+			continue
+		}
 
-		if referencedByRef[key] || (uid != "" && referencedByUID[uid]) {
-			touchSubstrateTemplateLastUsed(key, now)
+		if referencedByRef[refKey] || referencedByUID[uid] {
+			touchSubstrateTemplateLastUsed(usageKey, now)
 			res.SkippedReferenced++
 			continue
 		}
@@ -351,7 +405,7 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 			res.SkippedReferenced++
 			continue
 		}
-		if isSubstrateTemplateInFlight(key) {
+		if isSubstrateTemplateInFlight(usageKey) {
 			res.SkippedActive++
 			continue
 		}
@@ -361,25 +415,31 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 		}
 
 		failed := templateErrorMessage(tmpl) != ""
+		stuckUnready := false
 		if !templateIsReady(tmpl) && !failed {
 			// Golden snapshot build may still be running (possibly from
-			// another broker replica). Protect it for at least readyTimeout.
+			// another broker replica). Protect it for at least readyTimeout;
+			// once older than readyTimeout without becoming ready, treat it as
+			// a stuck/abandoned build eligible for immediate eviction so it
+			// neither blocks future launches nor outranks healthy warm
+			// templates under LRU-only GC.
 			ct := templateCreateTime(tmpl)
 			if ct.IsZero() || now.Sub(ct) < readyTimeout {
 				res.SkippedActive++
 				continue
 			}
+			stuckUnready = true
 		}
 
-		lastUsed := effectiveTemplateLastUsed(tmpl, key, now)
+		lastUsed := effectiveTemplateLastUsed(tmpl, usageKey, now)
 		perAtespaceCandidates[atespace] = append(perAtespaceCandidates[atespace], gcCandidate{
-			tmpl:     tmpl,
-			atespace: atespace,
-			name:     name,
-			uid:      uid,
-			key:      key,
-			lastUsed: lastUsed,
-			failed:   failed,
+			tmpl:           tmpl,
+			atespace:       atespace,
+			name:           name,
+			uid:            uid,
+			usageKey:       usageKey,
+			lastUsed:       lastUsed,
+			evictImmediate: failed || stuckUnready,
 		})
 	}
 
@@ -388,10 +448,11 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 		selected := make([]bool, len(cands))
 		selectedCount := 0
 
-		// Pass 1: evict failed unreferenced golden templates immediately and
-		// any candidate whose idle age meets or exceeds TTL.
+		// Pass 1: evict failed or timed-out-unready unreferenced golden
+		// templates immediately, plus any candidate whose idle age meets or
+		// exceeds TTL.
 		for i, c := range cands {
-			if c.failed || (ttl > 0 && !now.Before(c.lastUsed.Add(ttl))) {
+			if c.evictImmediate || (ttl > 0 && !now.Before(c.lastUsed.Add(ttl))) {
 				selected[i] = true
 				selectedCount++
 			}
@@ -447,7 +508,7 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 		}
 		// Re-check in-flight state right before deleting in case a local Run
 		// acquired this template while the list calls were in progress.
-		if isSubstrateTemplateInFlight(c.key) {
+		if isSubstrateTemplateInFlight(c.usageKey) {
 			res.SkippedActive++
 			continue
 		}
@@ -458,13 +519,13 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 		if err != nil {
 			switch status.Code(err) {
 			case codes.NotFound:
-				deleteSubstrateTemplateLastUsed(c.key)
-				delete(presentScionKeys, c.key)
+				deleteSubstrateTemplateLastUsed(c.usageKey)
+				delete(presentUsageKeys, c.usageKey)
 				continue
 			case codes.FailedPrecondition:
 				// Concurrently referenced or replaced (e.g. another broker
 				// replica created an actor on this template).
-				touchSubstrateTemplateLastUsed(c.key, now)
+				touchSubstrateTemplateLastUsed(c.usageKey, now)
 				res.SkippedReferenced++
 				continue
 			default:
@@ -475,11 +536,11 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 			}
 		}
 		res.Deleted++
-		deleteSubstrateTemplateLastUsed(c.key)
-		delete(presentScionKeys, c.key)
+		deleteSubstrateTemplateLastUsed(c.usageKey)
+		delete(presentUsageKeys, c.usageKey)
 	}
 
-	pruneSubstrateTemplateLastUsed(presentScionKeys)
+	pruneSubstrateTemplateLastUsed(apiEndpoint, presentUsageKeys)
 	return res, nil
 }
 

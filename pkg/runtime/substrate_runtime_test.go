@@ -95,6 +95,7 @@ type fakeControlClient struct {
 	updateActorEgressPolicy func(*ateapipb.UpdateActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
 	deleteActorEgressPolicy func(*ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
 	resumeActor             func(*ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error)
+	suspendActor            func(*ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error)
 	getActor                func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error)
 	deleteActor             func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error)
 	listActors              func(*ateapipb.ListActorsRequest) (*ateapipb.ListActorsResponse, error)
@@ -149,6 +150,9 @@ func newFakeControlClient(rec *callRecorder) *fakeControlClient {
 		},
 		resumeActor: func(*ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error) {
 			return &ateapipb.ResumeActorResponse{}, nil
+		},
+		suspendActor: func(*ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error) {
+			return &ateapipb.SuspendActorResponse{}, nil
 		},
 		getActor: func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{
@@ -237,6 +241,10 @@ func (f *fakeControlClient) CreateActor(ctx context.Context, in *ateapipb.Create
 func (f *fakeControlClient) ResumeActor(ctx context.Context, in *ateapipb.ResumeActorRequest, opts ...grpc.CallOption) (*ateapipb.ResumeActorResponse, error) {
 	f.rec.record("ResumeActor")
 	return f.resumeActor(in)
+}
+func (f *fakeControlClient) SuspendActor(ctx context.Context, in *ateapipb.SuspendActorRequest, opts ...grpc.CallOption) (*ateapipb.SuspendActorResponse, error) {
+	f.rec.record("SuspendActor")
+	return f.suspendActor(in)
 }
 func (f *fakeControlClient) DeleteActor(ctx context.Context, in *ateapipb.DeleteActorRequest, opts ...grpc.CallOption) (*ateapipb.Actor, error) {
 	f.rec.record("DeleteActor")

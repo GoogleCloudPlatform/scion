@@ -47,7 +47,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Bounds not exposed as settings (only TemplateReadyTimeout is
+// Bounds not exposed as settings (TemplateReadyTimeout and TemplateGC* are
 // configurable — substrate-runtime.md §2).
 const (
 	defaultActorRunningTimeout = 5 * time.Minute
@@ -284,9 +284,9 @@ var substrateRuntimeBuilder = newSubstrateRuntimeFromConfig
 
 // substrateRuntimeCacheKey returns a canonical, deterministic string key for
 // cfg. encoding/json sorts map keys and has no other source of
-// nondeterminism for this struct (all fields are booleans, strings, string maps,
-// slices, or nested egress rule structs), so two configs with the same field
-// values always produce the same key regardless of construction order.
+// nondeterminism for this struct (all fields are booleans, strings, ints,
+// string maps, slices, or nested egress rule structs), so two configs with the
+// same field values always produce the same key regardless of construction order.
 func substrateRuntimeCacheKey(cfg config.V1SubstrateConfig) (string, error) {
 	b, err := json.Marshal(cfg)
 	if err != nil {
@@ -551,6 +551,16 @@ func (r *SubstrateRuntime) SetDigestResolverForTest(resolver *substrate.DigestRe
 
 func (r *SubstrateRuntime) Name() string { return "substrate" }
 
+// APIEndpoint returns the normalized ateapi Control endpoint this runtime
+// targets, used by the broker to distinguish multiple Substrate clusters in
+// auxiliaryRuntimeIdentity, launch recovery, and template GC scheduling.
+func (r *SubstrateRuntime) APIEndpoint() string {
+	if r == nil {
+		return ""
+	}
+	return normalizeSubstrateAPIEndpoint(r.cfg.APIEndpoint)
+}
+
 // PerProfileInstances implements PerProfileInstancesRuntime. Every substrate
 // profile shares the runtime type "substrate", but each instance is bound to
 // its own profile's V1SubstrateConfig (for example its own egress_allow), so
@@ -604,9 +614,12 @@ var _ BrokerReadableHomeRuntime = (*SubstrateRuntime)(nil)
 // runtime.
 func (r *SubstrateRuntime) ExecUser() string { return "scion" }
 
-// Run implements the 9 steps of substrate-runtime.md §4. Any failure after
-// CreateActor triggers best-effort cleanup (delete the actor and its
-// egress policy) before returning.
+// Run implements the 9 steps of substrate-runtime.md §4. On synchronous
+// creates, any failure after CreateActor triggers best-effort UID-preconditioned
+// cleanup (egress policy before actor); on async launches (OnResourceCreated
+// set), Run leaves post-create cleanup to the broker's CleanupLaunch
+// (DeleteResource) except for a 409 bootstrap hijack, which is deleted
+// immediately as a precaution.
 // errEmptyPerAgentSubstrate is returned by SubstrateRuntime.Run for an
 // empty-per-agent agent (design #2703).
 var errEmptyPerAgentSubstrate = errors.New("substrate: \"Empty directory per agent\" (empty-per-agent) workspaces are not supported on the substrate runtime, " +
@@ -715,7 +728,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	if err != nil {
 		return "", err
 	}
-	releaseTemplate := acquireSubstrateTemplateUse(atespace, templateName, r.nowNow())
+	releaseTemplate := acquireSubstrateTemplateUse(r.APIEndpoint(), atespace, templateName, r.nowNow())
 	defer func() { releaseTemplate(r.nowNow()) }()
 	if err := ensureActorTemplate(ctx, r.client, atespace, templateName, tmpl, templateReadyTimeout(r.cfg), r.nowNow, r.sleepWithCtx, hooks); err != nil {
 		var cpErr *templateCheckpointError
@@ -770,12 +783,11 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	// (hooks.active() && actorUID != ""), the broker's CleanupLaunch
 	// (DeleteResource) owns deleting the reported handle after the Hub confirms
 	// the launch outcome (RunConfig.OnResourceCreated).
-	statePersisted := false
 	cleanup := func() {
 		if hooks.active() && actorUID != "" {
 			return
 		}
-		r.cleanupFailedActor(atespace, actorName, actorUID, statePersisted)
+		r.cleanupFailedActor(atespace, actorName, actorUID)
 	}
 
 	// Step 5: egress policy. (r.cfg was already validated at the top of
@@ -851,7 +863,6 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	// actor and the Secret.
 	nextState := r.buildActorState(id, actorUID, controlToken, cfg, false)
 	if r.stateStore != nil {
-		statePersisted = true
 		if _, err := r.savePersistedState(ctx, nextState); err != nil {
 			cleanup()
 			return "", redactBootstrapError(cfg, nonce, controlToken, err)
@@ -873,7 +884,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 			// errBootstrapHijacked's doc comment for the threat model.
 			runtimeLog().Error("substrate: bootstrap hijack detected, deleting actor as a precaution",
 				"atespace", atespace, "actor", actorName)
-			r.cleanupFailedActor(atespace, actorName, actorUID, statePersisted)
+			r.cleanupFailedActor(atespace, actorName, actorUID)
 			return "", fmt.Errorf("substrate: actor %s was bootstrapped by another caller before this broker's request reached it; deleted as a precaution", id)
 		}
 		if errors.Is(err, errBootstrapUnauthorized) && kidMissingFromTemplate {
@@ -1118,31 +1129,100 @@ func (r *SubstrateRuntime) buildActorState(id, actorUID, controlToken string, cf
 	}
 }
 
+// errSubstrateActorUIDChanged signals that the actor at atespace/actorName
+// disappeared or was replaced by a different UID before cleanup mutated its
+// egress policy or deleted it.
+var errSubstrateActorUIDChanged = errors.New("substrate: actor UID changed before cleanup")
+
+// deleteActorEgressPolicyForUID deletes the actor's "default" EgressPolicy
+// only while atespace/actorName still belongs to actorUID. When actorUID is
+// non-empty and the policy UID is not cached locally (e.g. after a broker
+// restart during boot launch recovery, or after an ambiguous
+// CreateActorEgressPolicy error), it looks up the policy via
+// GetActorEgressPolicy (returning nil on NotFound) and re-verifies GetActor
+// still returns actorUID before deleting with that policy's UID precondition,
+// so a replacement actor's policy is never removed.
+func (r *SubstrateRuntime) deleteActorEgressPolicyForUID(ctx context.Context, atespace, actorName, actorUID string) error {
+	actorRef := &ateapipb.ObjectRef{Atespace: atespace, Name: actorName}
+	epUID := r.recordedEgressPolicyUID(actorUID)
+	if actorUID != "" && epUID == "" {
+		ep, err := r.client.GetActorEgressPolicy(ctx, &ateapipb.GetActorEgressPolicyRequest{
+			Actor: actorRef,
+			Name:  substrateEgressPolicyName,
+		})
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return nil
+			}
+			return err
+		}
+		epUID = ep.GetMetadata().GetUid()
+		// Re-verify actor ownership after reading the policy so a policy
+		// belonging to a concurrently created replacement actor is never
+		// deleted using its freshly read UID.
+		actor, gerr := r.client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: actorRef})
+		if gerr != nil {
+			if status.Code(gerr) == codes.NotFound {
+				return errSubstrateActorUIDChanged
+			}
+			return gerr
+		}
+		if actor.GetMetadata().GetUid() != actorUID {
+			return errSubstrateActorUIDChanged
+		}
+	}
+
+	if _, err := r.client.DeleteActorEgressPolicy(ctx, &ateapipb.DeleteActorEgressPolicyRequest{
+		Actor:   actorRef,
+		Name:    substrateEgressPolicyName,
+		Options: deleteOptionsForUID(epUID),
+	}); err != nil && status.Code(err) != codes.NotFound && status.Code(err) != codes.FailedPrecondition {
+		return err
+	}
+	return nil
+}
+
 // cleanupFailedActor deletes an actor created by this Run and its egress
 // policy (and any persisted state Secret) using a bounded fresh context (ctx
-// may already be cancelled/expired).
-func (r *SubstrateRuntime) cleanupFailedActor(atespace, actorName, actorUID string, statePersisted bool) {
+// may already be cancelled/expired). Guarded by actorUID so a concurrently
+// replaced actor, its egress policy, its router tunnels, and its control token
+// are never touched.
+func (r *SubstrateRuntime) cleanupFailedActor(atespace, actorName, actorUID string) {
+	if r == nil || r.client == nil {
+		return
+	}
+	id := atespace + "/" + actorName
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	id := atespace + "/" + actorName
-	_, _ = r.client.DeleteActorEgressPolicy(cleanupCtx, &ateapipb.DeleteActorEgressPolicyRequest{
-		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-		Name:    substrateEgressPolicyName,
-		Options: deleteOptionsForUID(r.recordedEgressPolicyUID(actorUID)),
-	})
-	_, _ = r.client.DeleteActor(cleanupCtx, &ateapipb.DeleteActorRequest{
+
+	if actorUID != "" {
+		actor, gerr := r.client.GetActor(cleanupCtx, &ateapipb.GetActorRequest{
+			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		})
+		if gerr == nil && actor.GetMetadata().GetUid() != actorUID {
+			r.forgetActorRecordByUID(actorUID)
+			return
+		}
+		if status.Code(gerr) == codes.NotFound {
+			r.forgetActorStateIfUID(id, actorUID)
+			return
+		}
+	}
+
+	if err := r.deleteActorEgressPolicyForUID(cleanupCtx, atespace, actorName, actorUID); errors.Is(err, errSubstrateActorUIDChanged) {
+		r.forgetActorRecordByUID(actorUID)
+		return
+	}
+
+	_, delErr := r.client.DeleteActor(cleanupCtx, &ateapipb.DeleteActorRequest{
 		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 		Options: deleteOptionsForUID(actorUID),
 	})
-	if statePersisted {
-		if _, _, derr := r.deletePersistedState(cleanupCtx, id, substrateDeleteOptions{ActorUID: actorUID}); derr != nil {
-			runtimeLog().Warn("substrate: cleanup failed to delete persisted actor state secret",
-				"actor", id, "error", derr)
-		}
-		r.stateCache.deleteLocalState(id, actorUID)
-	} else {
+	if status.Code(delErr) == codes.FailedPrecondition {
 		r.forgetActorRecordByUID(actorUID)
+		return
 	}
+	r.forgetActorStateIfUID(id, actorUID)
 	r.dropRouterActor(atespace, actorName)
 }
 

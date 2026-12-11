@@ -315,6 +315,9 @@ func (r *SubstrateRuntime) ListedObjectHandle(o api.AgentInfo) api.ResourceHandl
 // ResourceAbsent checks an Agent Substrate actor by atespace, name, and
 // server-assigned UID.
 func (r *SubstrateRuntime) ResourceAbsent(ctx context.Context, h api.ResourceHandle) (bool, error) {
+	if r == nil || r.client == nil {
+		return false, fmt.Errorf("presence check: substrate runtime control client is not initialized")
+	}
 	if h.Kind != api.ResourceKindSubstrateActor {
 		return false, fmt.Errorf("presence check: unsupported resource kind %q for the substrate runtime", h.Kind)
 	}

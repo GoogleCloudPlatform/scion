@@ -1607,6 +1607,7 @@ func TestValidate_TemplateGCSettings(t *testing.T) {
 	for _, okCfg := range []*config.V1SubstrateConfig{
 		{},
 		{TemplateGCInterval: "0s", TemplateGCTTL: "0s", TemplateGCMaxCount: 0},
+		{TemplateGCInterval: "1m", TemplateGCTTL: "1m", TemplateGCMaxCount: 1},
 		{TemplateGCInterval: "15m", TemplateGCTTL: "24h", TemplateGCMaxCount: 5},
 		{TemplateGCInterval: "1h30m", TemplateGCTTL: "48h", TemplateGCMaxCount: 1},
 	} {
@@ -1622,6 +1623,10 @@ func TestValidate_TemplateGCSettings(t *testing.T) {
 	}{
 		{"invalid interval", &config.V1SubstrateConfig{TemplateGCInterval: "not-a-duration"}, "template_gc_interval"},
 		{"negative interval", &config.V1SubstrateConfig{TemplateGCInterval: "-5m"}, "template_gc_interval"},
+		{"sub-minute interval 1ns", &config.V1SubstrateConfig{TemplateGCInterval: "1ns"}, "template_gc_interval"},
+		{"sub-minute interval 1ms", &config.V1SubstrateConfig{TemplateGCInterval: "1ms"}, "template_gc_interval"},
+		{"sub-minute interval 30s", &config.V1SubstrateConfig{TemplateGCInterval: "30s"}, "template_gc_interval"},
+		{"sub-minute interval 59s", &config.V1SubstrateConfig{TemplateGCInterval: "59s"}, "template_gc_interval"},
 		{"invalid ttl", &config.V1SubstrateConfig{TemplateGCTTL: "tomorrow"}, "template_gc_ttl"},
 		{"negative ttl", &config.V1SubstrateConfig{TemplateGCTTL: "-1h"}, "template_gc_ttl"},
 		{"negative max_count", &config.V1SubstrateConfig{TemplateGCMaxCount: -1}, "template_gc_max_count"},

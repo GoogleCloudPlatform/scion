@@ -17,7 +17,6 @@ package runtimebroker
 import (
 	"context"
 	"log/slog"
-	"reflect"
 	"sync"
 	"time"
 
@@ -96,27 +95,33 @@ func (sw *templateGCSweeper) collectors() []gcCollectorEntry {
 		return nil
 	}
 	var out []gcCollectorEntry
-	seen := map[any]bool{}
+	seenKey := map[string]bool{}
 	for _, rt := range sw.runtimes() {
 		if rt == nil {
 			continue
-		}
-		if reflect.TypeOf(rt).Comparable() {
-			if seen[rt] {
-				continue
-			}
-			seen[rt] = true
 		}
 		gc, ok := rt.(scionrt.TemplateGarbageCollector)
 		if !ok {
 			continue
 		}
+		// Deduplicate and key by stable target identity (auxiliaryRuntimeIdentity,
+		// which includes api_endpoint for SubstrateRuntime) rather than pointer
+		// identity. Multiple Substrate profiles targeting the same cluster share
+		// one sweep schedule (so alternating profiles never reset nextDue or
+		// double-sweep the same cluster), while distinct clusters sweep
+		// independently. sweptRuntimes lists the default runtime first, so its
+		// GC policy takes precedence over auxiliary profiles on the same cluster.
+		key := auxiliaryRuntimeIdentity(rt)
+		if seenKey[key] {
+			continue
+		}
+		seenKey[key] = true
 		interval := gc.TemplateGCInterval()
 		if interval <= 0 {
 			continue
 		}
 		out = append(out, gcCollectorEntry{
-			key:      runtimeInstanceKey(rt),
+			key:      key,
 			rt:       rt,
 			gc:       gc,
 			interval: interval,

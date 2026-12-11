@@ -111,6 +111,15 @@ func TestSubstrateRun_AsyncHooks_ColdBuildOrderAndHandles(t *testing.T) {
 			t.Errorf("progressSteps = %v, missing %q", progressSteps, step)
 		}
 	}
+	var templateProgressCount int
+	for _, s := range progressSteps {
+		if s == api.LaunchStepActorTemplate {
+			templateProgressCount++
+		}
+	}
+	if templateProgressCount != 1 {
+		t.Errorf("actor_template progress count = %d, want exactly 1 (steps=%v)", templateProgressCount, progressSteps)
+	}
 
 	// Verify exact causal ordering: checkpoint:actor_template before
 	// CreateActorTemplate, and checkpoint:actor_create before CreateActor,
@@ -424,6 +433,104 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("waitRunning failure after ResumeActor re-suspends waking actor", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		cfg := testSubstrateRunConfig()
+		atespace := substrateAtespaceName(cfg.ProjectID)
+		rt.recordAgentState(atespace+"/"+cfg.Name, "suspended-uid-2", "tok-resume", cfg)
+
+		actorState := ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+		fc.getActor = func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			return &ateapipb.Actor{
+				Metadata: &ateapipb.ResourceMetadata{
+					Atespace: req.GetActor().GetAtespace(),
+					Name:     req.GetActor().GetName(),
+					Uid:      "suspended-uid-2",
+				},
+				Status: &ateapipb.ActorStatus{State: actorState},
+			}, nil
+		}
+		fc.resumeActor = func(*ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error) {
+			actorState = ateapipb.ActorState_ACTOR_STATE_RESUMING
+			return &ateapipb.ResumeActorResponse{
+				Actor: &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: actorState}},
+			}, nil
+		}
+		var suspendCalls int
+		fc.suspendActor = func(*ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error) {
+			suspendCalls++
+			actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+			return &ateapipb.SuspendActorResponse{}, nil
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		rt.sleepCtx = func(c context.Context, _ time.Duration) error {
+			cancel()
+			return c.Err()
+		}
+
+		cfg.Resume = true
+		if _, err := rt.Run(ctx, cfg); err == nil {
+			t.Fatal("Run(Resume=true) = nil, want cancellation error during waitRunning")
+		}
+		if suspendCalls != 1 || actorState != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+			t.Errorf("after waitRunning cancel: suspendCalls=%d state=%s, want 1 and SUSPENDED", suspendCalls, actorState)
+		}
+	})
+
+	t.Run("resuspendAfterFailedResume skips replacement actor with different UID", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, fa, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		fa.healthzState = "init-failed"
+		cfg := testSubstrateRunConfig()
+		atespace := substrateAtespaceName(cfg.ProjectID)
+		rt.recordAgentState(atespace+"/"+cfg.Name, "suspended-uid-old", "tok-resume", cfg)
+
+		var getCalls int
+		fc.getActor = func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			getCalls++
+			uid := "suspended-uid-old"
+			st := ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+			if getCalls > 1 {
+				// Simulate a replacement actor taking over the same name
+				// before best-effort re-suspend runs.
+				uid = "replacement-uid-new"
+				st = ateapipb.ActorState_ACTOR_STATE_RUNNING
+			}
+			return &ateapipb.Actor{
+				Metadata: &ateapipb.ResourceMetadata{
+					Atespace: req.GetActor().GetAtespace(),
+					Name:     req.GetActor().GetName(),
+					Uid:      uid,
+				},
+				Status: &ateapipb.ActorStatus{State: st},
+			}, nil
+		}
+		fc.resumeActor = func(*ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error) {
+			return &ateapipb.ResumeActorResponse{
+				Actor: &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING}},
+			}, nil
+		}
+		var suspendCalls int
+		fc.suspendActor = func(*ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error) {
+			suspendCalls++
+			return &ateapipb.SuspendActorResponse{}, nil
+		}
+
+		cfg.Resume = true
+		if _, err := rt.Run(context.Background(), cfg); err == nil {
+			t.Fatal("Run(Resume=true) = nil, want unhealthy healthz error")
+		}
+		if suspendCalls != 0 {
+			t.Errorf("suspendCalls = %d, want 0 when actor was replaced by a different UID", suspendCalls)
+		}
+	})
 }
 
 func TestSubstrateDeleteResource(t *testing.T) {
@@ -566,10 +673,93 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid handles and transient errors fail explicitly", func(t *testing.T) {
+	t.Run("boot recovery fetches policy UID and re-verifies actor UID", func(t *testing.T) {
 		rec := &callRecorder{}
 		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
 		defer closeServer()
+
+		// Intentionally do NOT seed substrateActorEgressUIDs (cold cache after restart).
+		const atespace, actorName, actorUID, epUID = "scion-proj1", "my-agent", "uid-boot", "ep-uid-boot"
+		var gotEPUID, gotActorUID string
+		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: actorName, Uid: actorUID}}, nil
+		}
+		fc.getActorEgressPolicy = func(*ateapipb.GetActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			return &ateapipb.EgressPolicy{Metadata: &ateapipb.ResourceMetadata{Name: substrateEgressPolicyName, Uid: epUID}}, nil
+		}
+		fc.deleteActorEgressPolicy = func(req *ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			gotEPUID = req.GetOptions().GetUid()
+			return &ateapipb.EgressPolicy{}, nil
+		}
+		fc.deleteActor = func(req *ateapipb.DeleteActorRequest) (*ateapipb.Actor, error) {
+			gotActorUID = req.GetOptions().GetUid()
+			return &ateapipb.Actor{}, nil
+		}
+
+		err := rt.DeleteResource(context.Background(), api.ResourceHandle{
+			Kind: api.ResourceKindSubstrateActor, Namespace: atespace, Name: actorName, UID: actorUID,
+		})
+		if err != nil {
+			t.Fatalf("DeleteResource(boot recovery) error = %v", err)
+		}
+		if gotEPUID != epUID || gotActorUID != actorUID {
+			t.Errorf("delete preconditions = (ep=%q, actor=%q), want (%q, %q)", gotEPUID, gotActorUID, epUID, actorUID)
+		}
+		calls := rec.list()
+		if slices.Index(calls, "GetActorEgressPolicy") < 0 ||
+			slices.Index(calls, "GetActorEgressPolicy") >= slices.Index(calls, "DeleteActorEgressPolicy") {
+			t.Errorf("expected GetActorEgressPolicy before DeleteActorEgressPolicy: %v", calls)
+		}
+	})
+
+	t.Run("boot recovery aborts egress delete if actor replaced before re-verify", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		const atespace, actorName = "scion-proj1", "my-agent"
+		rt.recordAgentState(atespace+"/"+actorName, "uid-new", "tok-new", testSubstrateRunConfig())
+
+		var getActorCalls int
+		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			getActorCalls++
+			if getActorCalls == 1 {
+				return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: actorName, Uid: "uid-old"}}, nil
+			}
+			// Replacement actor created before GetActor re-verification.
+			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: actorName, Uid: "uid-new"}}, nil
+		}
+		fc.getActorEgressPolicy = func(*ateapipb.GetActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			return &ateapipb.EgressPolicy{Metadata: &ateapipb.ResourceMetadata{Name: substrateEgressPolicyName, Uid: "ep-uid-new"}}, nil
+		}
+
+		err := rt.DeleteResource(context.Background(), api.ResourceHandle{
+			Kind: api.ResourceKindSubstrateActor, Namespace: atespace, Name: actorName, UID: "uid-old",
+		})
+		if err != nil {
+			t.Fatalf("DeleteResource(raced replacement) = %v, want nil", err)
+		}
+		if slices.Contains(rec.list(), "DeleteActorEgressPolicy") || slices.Contains(rec.list(), "DeleteActor") {
+			t.Fatalf("must not delete replacement actor or policy when UID changed before re-verify: %v", rec.list())
+		}
+		substrateAgentStateMu.Lock()
+		tok := substrateControlTokens[atespace+"/"+actorName]
+		substrateAgentStateMu.Unlock()
+		if tok != "tok-new" {
+			t.Errorf("replacement control token = %q, want tok-new", tok)
+		}
+	})
+
+	t.Run("invalid handles, nil client, and transient errors fail explicitly", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		if err := (&SubstrateRuntime{}).DeleteResource(context.Background(), api.ResourceHandle{
+			Kind: api.ResourceKindSubstrateActor, Namespace: "scion-p", Name: "a", UID: "u1",
+		}); err == nil {
+			t.Error("DeleteResource on nil-client runtime = nil, want error")
+		}
 
 		for _, h := range []api.ResourceHandle{
 			{Kind: api.ResourceKindPod, Namespace: "scion-p", Name: "a", UID: "u1"},
@@ -640,10 +830,13 @@ func TestSubstrateResourceAbsent(t *testing.T) {
 		}
 	})
 
-	t.Run("transient and invalid errors propagate", func(t *testing.T) {
+	t.Run("transient, nil-client, and invalid errors propagate", func(t *testing.T) {
 		rec := &callRecorder{}
 		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
 		defer closeServer()
+		if _, err := (&SubstrateRuntime{}).ResourceAbsent(context.Background(), h); err == nil {
+			t.Fatal("expected error for nil-client runtime")
+		}
 		if _, err := rt.ResourceAbsent(context.Background(), api.ResourceHandle{Kind: api.ResourceKindPod, Namespace: "ns", Name: "p", UID: "u"}); err == nil {
 			t.Fatal("expected error for wrong kind")
 		}
@@ -664,18 +857,19 @@ func TestSubstrateResourceAbsent(t *testing.T) {
 func TestAcquireSubstrateTemplateUse_ConcurrentSafety(t *testing.T) {
 	resetSubstrateAgentStateForTest(t)
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	const endpoint = "api.cluster-a:443"
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			rel := acquireSubstrateTemplateUse("scion-proj", "scion-aaaa1111bbbb", now.Add(time.Duration(i)*time.Second))
+			rel := acquireSubstrateTemplateUse(endpoint, "scion-proj", "scion-aaaa1111bbbb", now.Add(time.Duration(i)*time.Second))
 			rel(now.Add(time.Duration(i+1) * time.Second))
 			rel(now.Add(time.Duration(i+2) * time.Second)) // idempotent second release
 		}(i)
 	}
 	wg.Wait()
-	if isSubstrateTemplateInFlight("scion-proj/scion-aaaa1111bbbb") {
+	if isSubstrateTemplateInFlight(substrateTemplateUsageKey(endpoint, "scion-proj", "scion-aaaa1111bbbb")) {
 		t.Fatal("template still marked in-flight after all releases completed")
 	}
 }

@@ -393,8 +393,6 @@ func launchStepMessage(step string) string {
 		return "starting the agent"
 	case api.LaunchStepActorTemplate:
 		return "preparing the actor template"
-	case api.LaunchStepActorCreate:
-		return "creating the actor"
 	default:
 		return ""
 	}

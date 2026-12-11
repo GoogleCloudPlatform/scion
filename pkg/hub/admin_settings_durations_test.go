@@ -224,6 +224,24 @@ func TestPutServerConfigDB_NestedDurationSettingsValidated(t *testing.T) {
 			},
 		},
 		{
+			name: "runtime template_gc_interval", section: "runtimes",
+			path:  []string{"rt-b", "substrate", "template_gc_interval"},
+			field: "runtimes.rt-b.substrate.template_gc_interval",
+			body: func(v string) string {
+				return `{"runtimes": {"rt-a": {"type": "substrate", "substrate": {"template_gc_interval": "1h"}},` +
+					` "rt-b": {"type": "substrate", "substrate": {"template_gc_interval": ` + v + `}}}}`
+			},
+		},
+		{
+			name: "runtime template_gc_ttl", section: "runtimes",
+			path:  []string{"rt-b", "substrate", "template_gc_ttl"},
+			field: "runtimes.rt-b.substrate.template_gc_ttl",
+			body: func(v string) string {
+				return `{"runtimes": {"rt-a": {"type": "substrate", "substrate": {"template_gc_ttl": "24h"}},` +
+					` "rt-b": {"type": "substrate", "substrate": {"template_gc_ttl": ` + v + `}}}}`
+			},
+		},
+		{
 			name: "harness provisioner timeout", section: "harness_configs",
 			path:  []string{"hc-b", "provisioner", "timeout"},
 			field: "harness_configs.hc-b.provisioner.timeout",
@@ -242,6 +260,17 @@ func TestPutServerConfigDB_NestedDurationSettingsValidated(t *testing.T) {
 			}
 			if got := storedNestedKey(t, fakeStore, tc.section, tc.path...); got != "45m" {
 				t.Fatalf("stored %s = %q, want 45m", tc.field, got)
+			}
+			if strings.Contains(tc.name, "template_gc_") {
+				if rr := putStartClaimConfigDB(t, srv, ops, tc.body(`"0s"`)); rr.Code != http.StatusOK {
+					t.Fatalf("zero disable value: %d %s", rr.Code, rr.Body.String())
+				}
+				if got := storedNestedKey(t, fakeStore, tc.section, tc.path...); got != "0s" {
+					t.Fatalf("stored %s = %q, want 0s", tc.field, got)
+				}
+				if rr := putStartClaimConfigDB(t, srv, ops, tc.body(`"45m"`)); rr.Code != http.StatusOK {
+					t.Fatalf("restore valid value: %d %s", rr.Code, rr.Body.String())
+				}
 			}
 
 			for _, bad := range []string{`"abc"`, `"30"`, `"1hour"`, `"-5m"`, `" 5m"`, `"   "`} {

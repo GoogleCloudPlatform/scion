@@ -23,7 +23,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
+	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 )
 
 type fakeTemplateGCRuntime struct {
@@ -157,11 +162,12 @@ func TestTemplateGCSweeper_DiscoversLateRegisteredAuxiliaryRuntime(t *testing.T)
 
 func TestTemplateGCSweeper_ErrorDoesNotStopSubsequentSweepsAndRunStopsOnCancel(t *testing.T) {
 	swept := make(chan int64, 4)
-	gcRT := &fakeTemplateGCRuntime{
+	var gcRT *fakeTemplateGCRuntime
+	gcRT = &fakeTemplateGCRuntime{
 		name:     "substrate",
 		interval: 15 * time.Millisecond,
 		onSweep: func(ctx context.Context) (scionrt.TemplateGCResult, error) {
-			n := int64(len(swept) + 1)
+			n := gcRT.calls.Load()
 			select {
 			case swept <- n:
 			default:
@@ -183,13 +189,17 @@ func TestTemplateGCSweeper_ErrorDoesNotStopSubsequentSweepsAndRunStopsOnCancel(t
 		close(done)
 	}()
 
-	// Wait for at least 2 sweeps (first returns an error, second succeeds).
-	for i := 0; i < 2; i++ {
+	// Wait for at least 2 sweeps: call 1 returns an error, call 2 succeeds.
+	for want := int64(1); want <= 2; want++ {
 		select {
-		case <-swept:
+		case got := <-swept:
+			if got != want {
+				cancel()
+				t.Fatalf("sweep #%d received call number %d, want %d", want, got, want)
+			}
 		case <-time.After(3 * time.Second):
 			cancel()
-			t.Fatalf("timed out waiting for sweep #%d (total calls=%d)", i+1, gcRT.calls.Load())
+			t.Fatalf("timed out waiting for sweep #%d (total calls=%d)", want, gcRT.calls.Load())
 		}
 	}
 
@@ -198,5 +208,101 @@ func TestTemplateGCSweeper_ErrorDoesNotStopSubsequentSweepsAndRunStopsOnCancel(t
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("templateGCSweeper.run did not exit promptly on context cancellation")
+	}
+}
+
+type countingGCControlClient struct {
+	ateapipb.ControlClient
+	listTemplatesCalls atomic.Int64
+}
+
+func (c *countingGCControlClient) ListActorTemplates(context.Context, *ateapipb.ListActorTemplatesRequest, ...grpc.CallOption) (*ateapipb.ListActorTemplatesResponse, error) {
+	c.listTemplatesCalls.Add(1)
+	return &ateapipb.ListActorTemplatesResponse{}, nil
+}
+
+func (c *countingGCControlClient) ListActors(context.Context, *ateapipb.ListActorsRequest, ...grpc.CallOption) (*ateapipb.ListActorsResponse, error) {
+	return &ateapipb.ListActorsResponse{}, nil
+}
+
+func (c *countingGCControlClient) ListTags(context.Context, *ateapipb.ListTagsRequest, ...grpc.CallOption) (*ateapipb.ListTagsResponse, error) {
+	return &ateapipb.ListTagsResponse{}, nil
+}
+
+func TestTemplateGCSweeper_MultiProfileSameClusterAndMultiCluster(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	clusterAClient := &countingGCControlClient{}
+	clusterBClient := &countingGCControlClient{}
+
+	// Two distinct *SubstrateRuntime instances targeting the SAME cluster
+	// (e.g. two operator profiles with different egress_allow) plus a third
+	// targeting a distinct cluster.
+	rtAProfile1 := scionrt.NewSubstrateRuntimeForTest(clusterAClient, substrate.NewRouterClient("https://router-a.invalid"), nil, config.V1SubstrateConfig{
+		APIEndpoint:        "api.cluster-a:443",
+		TemplateGCInterval: "10m",
+		TemplateGCTTL:      "24h",
+	})
+	rtAProfile2 := scionrt.NewSubstrateRuntimeForTest(clusterAClient, substrate.NewRouterClient("https://router-a.invalid"), nil, config.V1SubstrateConfig{
+		APIEndpoint:        "API.CLUSTER-A:443",
+		EgressAllow:        []string{"example.com"},
+		TemplateGCInterval: "10m",
+		TemplateGCTTL:      "24h",
+	})
+	rtB := scionrt.NewSubstrateRuntimeForTest(clusterBClient, substrate.NewRouterClient("https://router-b.invalid"), nil, config.V1SubstrateConfig{
+		APIEndpoint:        "api.cluster-b:443",
+		TemplateGCInterval: "15m",
+		TemplateGCTTL:      "24h",
+	})
+
+	var mu sync.Mutex
+	active := []scionrt.Runtime{rtAProfile1, rtAProfile2, rtB}
+	sw := newTemplateGCSweeper(func() []scionrt.Runtime {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]scionrt.Runtime(nil), active...)
+	}, slog.Default())
+	sw.now = func() time.Time { return now }
+	sw.discoveryPoll = time.Hour
+
+	// Prime at t=0: Cluster A due at +10m, Cluster B due at +15m.
+	if wait := sw.scheduleNextWait(now); wait != 10*time.Minute {
+		t.Fatalf("initial wait = %s, want 10m", wait)
+	}
+
+	// Simulate auxiliary runtime rotation at +5m (only Profile 2 visible for Cluster A):
+	// nextDue MUST NOT reset when the concrete *SubstrateRuntime pointer rotates.
+	now = now.Add(5 * time.Minute)
+	mu.Lock()
+	active = []scionrt.Runtime{rtAProfile2, rtB}
+	mu.Unlock()
+	sw.sweepDue(context.Background())
+	if clusterAClient.listTemplatesCalls.Load() != 0 || clusterBClient.listTemplatesCalls.Load() != 0 {
+		t.Fatalf("unexpected early sweep at +5m: A=%d B=%d", clusterAClient.listTemplatesCalls.Load(), clusterBClient.listTemplatesCalls.Load())
+	}
+
+	// At +10m (with BOTH Cluster A profiles back in the list), Cluster A must
+	// sweep exactly ONCE (deduplicated, not starved and not double-swept),
+	// while Cluster B is not due until +15m.
+	now = now.Add(5 * time.Minute)
+	mu.Lock()
+	active = []scionrt.Runtime{rtAProfile1, rtAProfile2, rtB}
+	mu.Unlock()
+	sw.sweepDue(context.Background())
+	if got := clusterAClient.listTemplatesCalls.Load(); got != 1 {
+		t.Fatalf("Cluster A sweeps at +10m = %d, want 1", got)
+	}
+	if got := clusterBClient.listTemplatesCalls.Load(); got != 0 {
+		t.Fatalf("Cluster B sweeps at +10m = %d, want 0", got)
+	}
+
+	// At +15m, Cluster B sweeps independently on its own schedule.
+	now = now.Add(5 * time.Minute)
+	sw.sweepDue(context.Background())
+	if got := clusterAClient.listTemplatesCalls.Load(); got != 1 {
+		t.Fatalf("Cluster A sweeps at +15m = %d, want 1", got)
+	}
+	if got := clusterBClient.listTemplatesCalls.Load(); got != 1 {
+		t.Fatalf("Cluster B sweeps at +15m = %d, want 1", got)
 	}
 }

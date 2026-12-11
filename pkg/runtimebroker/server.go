@@ -2481,7 +2481,8 @@ func (s *Server) applyLateAuxResult(ctx context.Context, c auxProfileCandidate, 
 // that both (a) varies between two profiles of the same type on one broker
 // process and (b) is actually consumed by the runtime, so it genuinely
 // distinguishes one reachable target from another: Kubernetes (context,
-// namespace). Every other type keeps the bare type-name identity today:
+// namespace) and Substrate (api_endpoint). Every other type keeps the bare
+// type-name identity today:
 //
 //   - Docker/Podman: Host is assigned onto DockerRuntime/PodmanRuntime from
 //     settings, but neither runtime reads it back (no -H/--host flag, no
@@ -2510,6 +2511,11 @@ func auxiliaryRuntimeIdentity(rt scionrt.Runtime) string {
 			ctx = r.Client.CurrentContext
 		}
 		return fmt.Sprintf("%s|context=%s|namespace=%s", rt.Name(), ctx, r.DefaultNamespace)
+	case *scionrt.SubstrateRuntime:
+		if ep := r.APIEndpoint(); ep != "" {
+			return fmt.Sprintf("%s|api=%s", rt.Name(), ep)
+		}
+		return rt.Name()
 	default:
 		return rt.Name()
 	}

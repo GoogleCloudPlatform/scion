@@ -93,7 +93,7 @@ func TestSubstrateTemplateGC_TTLEvictionAndIdleRefresh(t *testing.T) {
 
 		// Simulate recent Run usage of refreshed 1 hour ago: TTL must measure
 		// idle time from lastUsed, not CreateTime alone.
-		rel := acquireSubstrateTemplateUse("scion-p1", "scion-refresh00002", now.Add(-1*time.Hour))
+		rel := acquireSubstrateTemplateUse(rt.APIEndpoint(), "scion-p1", "scion-refresh00002", now.Add(-1*time.Hour))
 		rel(now.Add(-1 * time.Hour))
 
 		fc.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
@@ -280,7 +280,7 @@ func TestSubstrateTemplateGC_SkipsInFlightAndBuilding_EvictsFailed(t *testing.T)
 	}, now)
 
 	tInFlight := gcReadyTemplate("scion-p1", "scion-inflight", "u-if", now.Add(-48*time.Hour))
-	rel := acquireSubstrateTemplateUse("scion-p1", "scion-inflight", now.Add(-48*time.Hour))
+	rel := acquireSubstrateTemplateUse(rt.APIEndpoint(), "scion-p1", "scion-inflight", now.Add(-48*time.Hour))
 	defer rel(now)
 
 	tBuilding := &ateapipb.ActorTemplate{
@@ -489,4 +489,140 @@ func TestSubstrateTemplateName_UnaffectedByGCSettings(t *testing.T) {
 	if got1, got2 := substrateTemplateName(img, base, nil), substrateTemplateName(img, withGC, nil); got1 != got2 {
 		t.Errorf("template name changed when GC settings changed: %q vs %q", got1, got2)
 	}
+}
+
+func TestSubstrateTemplateGC_MultiClusterIsolation(t *testing.T) {
+	resetSubstrateAgentStateForTest(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-48 * time.Hour)
+
+	recA, recB := &callRecorder{}, &callRecorder{}
+	fcA, fcB := newFakeControlClient(recA), newFakeControlClient(recB)
+	var deletedA, deletedB []*ateapipb.DeleteActorTemplateRequest
+	fcA.deleteActorTemplate = func(req *ateapipb.DeleteActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
+		deletedA = append(deletedA, req)
+		return &ateapipb.ActorTemplate{}, nil
+	}
+	fcB.deleteActorTemplate = func(req *ateapipb.DeleteActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
+		deletedB = append(deletedB, req)
+		return &ateapipb.ActorTemplate{}, nil
+	}
+
+	rtA := NewSubstrateRuntimeForTest(fcA, substrate.NewRouterClient("https://router-a.invalid"), nil, config.V1SubstrateConfig{
+		APIEndpoint:   "api.cluster-a:443",
+		TemplateGCTTL: "24h",
+	})
+	rtB := NewSubstrateRuntimeForTest(fcB, substrate.NewRouterClient("https://router-b.invalid"), nil, config.V1SubstrateConfig{
+		APIEndpoint:   "api.cluster-b:443",
+		TemplateGCTTL: "24h",
+	})
+	rtA.now = func() time.Time { return now }
+	rtB.now = func() time.Time { return now }
+
+	// Same atespace/template name exists on both clusters; record recent use +
+	// in-flight pin on Cluster A only.
+	relA := acquireSubstrateTemplateUse(rtA.APIEndpoint(), "scion-p1", "scion-shared", now.Add(-1*time.Hour))
+	fcA.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+		return &ateapipb.ListActorTemplatesResponse{
+			ActorTemplates: []*ateapipb.ActorTemplate{gcReadyTemplate("scion-p1", "scion-shared", "uid-a", old)},
+		}, nil
+	}
+	fcB.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+		return &ateapipb.ListActorTemplatesResponse{
+			ActorTemplates: []*ateapipb.ActorTemplate{gcReadyTemplate("scion-p1", "scion-shared", "uid-b", old)},
+		}, nil
+	}
+
+	// Sweeping Cluster B must NOT be blocked by Cluster A's in-flight pin, and
+	// must NOT prune Cluster A's lastUsed entry.
+	resB, err := rtB.CollectUnusedTemplates(context.Background())
+	if err != nil {
+		t.Fatalf("Cluster B CollectUnusedTemplates() error = %v", err)
+	}
+	if resB.Deleted != 1 || len(deletedB) != 1 || deletedB[0].GetOptions().GetUid() != "uid-b" {
+		t.Fatalf("Cluster B sweep = (%+v, deleted=%d), want 1 deletion of uid-b", resB, len(deletedB))
+	}
+
+	// Release Cluster A's in-flight pin (keeping its 1h-old lastUsed timestamp):
+	// Cluster A's template must still be protected as fresh because Cluster B's
+	// sweep did not prune Cluster A's usage state.
+	relA(now.Add(-1 * time.Hour))
+	resA, err := rtA.CollectUnusedTemplates(context.Background())
+	if err != nil {
+		t.Fatalf("Cluster A CollectUnusedTemplates() error = %v", err)
+	}
+	if resA.Deleted != 0 || resA.SkippedFresh != 1 || len(deletedA) != 0 {
+		t.Fatalf("Cluster A sweep = (%+v, deleted=%d), want Deleted=0 SkippedFresh=1", resA, len(deletedA))
+	}
+}
+
+func TestSubstrateTemplateGC_EvictsStuckUnreadyImmediatelyAndSkipsEmptyUID(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("stuck unready evicted before TTL and ahead of healthy templates under LRU-only", func(t *testing.T) {
+		rt, fc, deleted := newTemplateGCHarness(t, config.V1SubstrateConfig{
+			TemplateGCTTL:        "0s", // LRU-only mode
+			TemplateGCMaxCount:   2,
+			TemplateReadyTimeout: "10m",
+		}, now)
+
+		healthyOld1 := gcReadyTemplate("scion-p1", "scion-warm1", "u-w1", now.Add(-5*time.Hour))
+		healthyOld2 := gcReadyTemplate("scion-p1", "scion-warm2", "u-w2", now.Add(-4*time.Hour))
+		stuckUnready := &ateapipb.ActorTemplate{
+			Metadata: &ateapipb.ResourceMetadata{
+				Atespace:   "scion-p1",
+				Name:       "scion-stuck",
+				Uid:        "u-stuck",
+				CreateTime: timestamppb.New(now.Add(-15 * time.Minute)), // past 10m ready timeout, newer than warm1/warm2
+			},
+			Status: &ateapipb.ActorTemplateStatus{},
+		}
+
+		fc.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+			return &ateapipb.ListActorTemplatesResponse{
+				ActorTemplates: []*ateapipb.ActorTemplate{healthyOld1, healthyOld2, stuckUnready},
+			}, nil
+		}
+
+		res, err := rt.CollectUnusedTemplates(context.Background())
+		if err != nil {
+			t.Fatalf("CollectUnusedTemplates() error = %v", err)
+		}
+		if got := deletedTemplateKeys(*deleted); !slices.Equal(got, []string{"scion-p1/scion-stuck"}) {
+			t.Errorf("deleted = %v, want ONLY [scion-p1/scion-stuck] so both healthy warm templates stay", got)
+		}
+		if res.Deleted != 1 || res.SkippedFresh != 2 {
+			t.Errorf("result = %+v, want Deleted=1 SkippedFresh=2", res)
+		}
+	})
+
+	t.Run("empty metadata UID is skipped fail-closed", func(t *testing.T) {
+		rt, fc, deleted := newTemplateGCHarness(t, config.V1SubstrateConfig{TemplateGCTTL: "1h"}, now)
+		noUID := gcReadyTemplate("scion-p1", "scion-nouid", "", now.Add(-48*time.Hour))
+		fc.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+			return &ateapipb.ListActorTemplatesResponse{ActorTemplates: []*ateapipb.ActorTemplate{noUID}}, nil
+		}
+		res, err := rt.CollectUnusedTemplates(context.Background())
+		if err != nil {
+			t.Fatalf("CollectUnusedTemplates() error = %v", err)
+		}
+		if len(*deleted) != 0 || res.Deleted != 0 || res.SkippedActive != 1 {
+			t.Fatalf("empty-UID template result = (%+v, deleted=%d), want Deleted=0 SkippedActive=1", res, len(*deleted))
+		}
+	})
+
+	t.Run("interval floor and nil client guard", func(t *testing.T) {
+		if _, err := (&SubstrateRuntime{}).CollectUnusedTemplates(context.Background()); err == nil {
+			t.Error("CollectUnusedTemplates on nil-client runtime = nil, want error")
+		}
+		if got := (&SubstrateRuntime{cfg: config.V1SubstrateConfig{TemplateGCInterval: "30s"}}).TemplateGCInterval(); got != substrate.MinTemplateGCInterval {
+			t.Errorf("TemplateGCInterval(30s) = %s, want floor %s", got, substrate.MinTemplateGCInterval)
+		}
+		if got := (&SubstrateRuntime{cfg: config.V1SubstrateConfig{TemplateGCInterval: "0s"}}).TemplateGCInterval(); got != 0 {
+			t.Errorf("TemplateGCInterval(0s) = %s, want 0", got)
+		}
+		if got := (&SubstrateRuntime{}).TemplateGCInterval(); got != defaultTemplateGCInterval {
+			t.Errorf("TemplateGCInterval(default) = %s, want %s", got, defaultTemplateGCInterval)
+		}
+	})
 }
