@@ -31,33 +31,40 @@
 # for exactly what it restricts.
 
 # Router ingress restriction (.design/kubernetes/substrate-runtime.md §5.2):
-# layers network-level namespace isolation on top of Substrate v1.0.0's
-# mandatory SPIFFE mTLS (`ATE_INGRESS_ALLOWED_SPIFFE_IDS`) on the router's TLS
-# listeners, restricting router ingress to broker-namespace callers on TLS
-# ports only.
+# layers optional L3/L4 namespace isolation on top of Substrate v1.0.0's
+# mandatory SPIFFE mTLS (`--ingress-allowed-spiffe-ids` on the `atenet-router`
+# Deployment, configured at install time via `ate-setup`'s
+# `--ingress-allowed-spiffe-ids` flag / `ATE_INGRESS_ALLOWED_SPIFFE_IDS` var).
 #
-# In Substrate v1.0.0, all router traffic is TLS/mTLS:
-#   - its Service exposes 443->8443 (https, for actor control port 80) and
-#     8444 (connect-tls, for non-80 TCP/HTTP ports);
-#   - plaintext ports (80->8080, 8081) are NOT permitted by this policy;
-#   - readiness/liveness probes hit port 9090 on the router container itself
-#     (kubelet-originated; exempt from NetworkPolicy on GKE, by design, on
-#     both enforcement backends — Calico and Dataplane V2 — but verify on
-#     your cluster; see ../README.md's "Kubelet health-check probes are
-#     exempt" note);
-#   - metrics scraping is a separate concern: atenet-router-monitoring.yaml
-#     is a Google Managed Prometheus PodMonitoring scraping the *envoy*
-#     container's admin port (9901) directly by pod IP, not through this
-#     Service — GMP's collector traffic path varies by cluster config, so if
-#     metrics disappear after applying this policy, that's the first place
-#     to look (see ../README.md);
-#   - ateapi and atelet are never *clients* of the router's inbound ports in
-#     the upstream manifests (the router calls them, egress from the
-#     router's perspective, not ingress) — nothing here should need to name
-#     them.
-# The upstream install ships no NetworkPolicy for atenet-router at all
-# (confirmed: no NetworkPolicy in manifests/ate-install/), so this is
-# additive, not a replacement of something existing.
+# IMPORTANT — interaction with `ate-setup`'s built-in NetworkPolicies:
+# Standard `ate-setup` installs `manifests/ate-install/ate-system-networkpolicies.yaml`
+# in `${ATE_SYSTEM_NAMESPACE}`, which creates:
+#   - `default-deny-ingress` (baseline deny for all pods in `ate-system`);
+#   - `NetworkPolicy/atenet-router`, which admits ingress on named ports `https`
+#     (8443) and `connect-tls` (8444) from ALL namespaces (no `from:` selector);
+#   - `NetworkPolicy/ate-system-observability`, which admits metrics/health
+#     ports (`envoy-metrics` 9902, `health`, etc.; Envoy admin 9901 is
+#     loopback-only in Substrate v1.0.0+).
+#
+# Because Kubernetes NetworkPolicies selecting the same pods are OR'd (additive
+# union), applying `atenet-router-restrict-ingress` alongside `ate-setup`'s
+# built-in `NetworkPolicy/atenet-router` does NOT narrow TCP ingress on ports
+# 8443/8444:
+#   - On a standard `ate-setup` cluster, actual access control on
+#     `atenet-router` is enforced by SPIFFE mTLS (`--ingress-allowed-spiffe-ids`),
+#     not by this NetworkPolicy; see ../README.md verification step (a).
+#   - To enforce L3/L4 namespace isolation on a dedicated broker-only cluster,
+#     delete `ate-setup`'s built-in `NetworkPolicy/atenet-router` after applying
+#     this file (`kubectl delete networkpolicy atenet-router -n "${ATE_SYSTEM_NAMESPACE}"`).
+#     Note that deleting `NetworkPolicy/atenet-router` will block other router
+#     clients outside `${BROKER_NAMESPACE}` (such as `ate-system/atenet-client`
+#     for `kubectl ate proxy actor`), and re-running `ate-setup` will recreate
+#     `NetworkPolicy/atenet-router`.
+#   - On custom clusters installed without `ate-setup`'s open
+#     `NetworkPolicy/atenet-router`, this policy permits TLS ports 8443 (443->8443)
+#     and 8444 (`connect-tls`) from `${BROKER_NAMESPACE}` only (plaintext ports
+#     are never admitted; kubelet health probes on GKE are exempt by design;
+#     ateapi and atelet never dial the router's inbound ports).
 #
 # Rollback: kubectl delete networkpolicy atenet-router-restrict-ingress -n "${ATE_SYSTEM_NAMESPACE}"
 apiVersion: networking.k8s.io/v1
@@ -83,11 +90,12 @@ spec:
           port: 8443
         - protocol: TCP
           port: 8444
-    # kubelet's own readiness/liveness probes (port 9090) and Google Managed
-    # Prometheus scraping (envoy admin, port 9901) are NOT namespace-scoped
-    # traffic in the same way — see the comment block above and ../README.md's
-    # "Known limitations" before assuming this policy is complete on your
-    # cluster.
+    # Kubelet health probes are exempt from NetworkPolicy on GKE, and
+    # `ate-setup` installs `NetworkPolicy/ate-system-observability` covering
+    # metrics/health ports (`envoy-metrics` 9902, `health`, etc.; Envoy admin
+    # 9901 is loopback-only). On custom clusters without
+    # `ate-system-observability`, see ../README.md's "Known limitations" before
+    # assuming metrics scraping is covered.
 ---
 # Worker-namespace default-deny ingress baseline.
 #

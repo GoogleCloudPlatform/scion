@@ -57,14 +57,18 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
   (§5), shipped in the agent image as the template's entrypoint.
 - **Why an in-cluster broker, not a remote one:** Substrate v1.0.0 enforces
   authorization on both `ateapi` (OpenFGA `AccessPolicy` + namespace label
-  `ate.dev/api-access: "true"`) and `atenet-router` (SPIFFE mTLS
-  `ATE_INGRESS_ALLOWED_SPIFFE_IDS`). Running the broker in-cluster gives it
+  `ate.dev/api-access: "true"`) and `atenet-router` (SPIFFE mTLS via
+  `--ingress-allowed-spiffe-ids` on the `atenet-router` Deployment, populated
+  at install time from `ate-setup`'s `ATE_INGRESS_ALLOWED_SPIFFE_IDS` /
+  `--ingress-allowed-spiffe-ids`). Running the broker in-cluster gives it
   direct Kubernetes `TokenRequest`, projected `PodCertificate`, and projected
   `ClusterTrustBundle` identity alongside internal service DNS without exposing
-  `ateapi` or `atenet-router` outside the cluster. Layering
-  `cluster/networkpolicy.yaml` restricts router ingress to the broker
-  namespace on TLS ports `8443`/`8444` only as defense in depth alongside the
-  bootstrap-nonce fallback (§5.2).
+  `ateapi` or `atenet-router` outside the cluster. Standard `ate-setup`
+  installs `NetworkPolicy/atenet-router` allowing `https` (`8443`) and
+  `connect-tls` (`8444`) from all namespaces, so SPIFFE mTLS is the primary
+  access boundary on `atenet-router`; `cluster/networkpolicy.yaml`'s
+  `atenet-router-restrict-ingress` provides additional L3/L4 namespace
+  isolation only when `NetworkPolicy/atenet-router` is absent or removed (§5.2).
 - **ateapi client:** `go.ate.dev/substrate/api/ateapi/v1` (`v1.0.0`, Go
   package `ateapi`, service `substrate.ateapi.v1.Control`), vendored under
   `third_party/ateapipb/` (imported as alias `ateapipb`) with its license and
@@ -206,7 +210,7 @@ same image/resources/sandbox share one template.
   if missing, then polls `GetActorTemplate` until the golden snapshot is
   ready (bounded by `template_ready_timeout`, default 10 minutes) before
   `Run` proceeds to `CreateActor`. A cold template build can take on the
-  order of a minute; see `deploy/substrate/README.md` ("warm the template
+  order of a minute; see `deploy/substrate/OPERATIONS.md` ("warm the template
   before first use") for why this matters for the hub's dispatch timeout.
 
 ## 4. Runtime lifecycle
@@ -231,8 +235,10 @@ same image/resources/sandbox share one template.
 
 **`Run(cfg)` steps:**
 
-1. Compute `atespace = "scion-" + first 12 chars of cfg.ProjectID`
-   (sanitised to a valid Kubernetes short name) and `actor = cfg.Name`
+1. Compute `atespace = "scion-" + first 32 lowercase hex chars of sha256(cfg.ProjectID)`
+   (`substrateAtespaceName` in `pkg/runtime/substrate_runtime.go`, 128-bit
+   digest, 38 chars total — always a valid Kubernetes short name, avoiding
+   prefix-truncation and sanitization collisions) and `actor = cfg.Name`
    (already DNS-safe). `CreateAtespace` if missing, treating `AlreadyExists`
    as success.
 2. Verify `cfg.Image` is digest-pinned (§3), build `start_cmd`
@@ -340,10 +346,12 @@ Two options exist:
   `Authorization: Bearer` header is rejected with `401` before the verifier
   is consulted — `bearerToken`), but the single-shot "first bootstrap wins"
   check (§5.1, `409` on a second attempt) is the actual guard. This is
-  acceptable only together with a NetworkPolicy
-  restricting router ingress to the broker namespace
-  (`deploy/substrate/README.md`) — the race window is otherwise any in-cluster
-  caller able to reach the router before the broker's own bootstrap call.
+  acceptable only together with `atenet-router`'s mandatory SPIFFE mTLS
+  allowlist (`--ingress-allowed-spiffe-ids`) and worker-side NetworkPolicies
+  (plus optional router NetworkPolicy narrowing when `ate-setup`'s built-in
+  `NetworkPolicy/atenet-router` is removed; see `deploy/substrate/README.md`) —
+  the race window is otherwise any in-cluster caller able to reach the router
+  before the broker's own bootstrap call.
   **A `409` from `/bootstrap` is treated as a compromise:** the broker
   deletes the actor and fails `Run` with a clear error.
 
@@ -1018,14 +1026,14 @@ every runtime — not a substrate-specific mechanism:
   under `runtime_scope`) instead; none present leaves the ordinary idempotent
   404/202 unchanged; the
   probe itself erroring is an explicit failure, never treated as either
-  outcome. See `deploy/substrate/README.md`, "After a broker restart", for
+  outcome. See `deploy/substrate/OPERATIONS.md`, "After a broker restart", for
   the operator-facing behavior and cleanup steps, including the fail-closed
-  consequences this accepts (a same-prefix atespace collision across two
-  projects — reachable on purpose, since project IDs are client-supplied at
-  creation, not just a theoretical accident; every absent-slug delete in an
-  affected project returning 409 until its record-less actors are cleaned
-  up; and a narrow `CreateActor`-to-record-write window that can spuriously
-  409 an unrelated request in the same project).
+  consequences this accepts (atespace names now use a 32-char SHA-256 hash of
+  `ProjectID`, closing the earlier 12-char prefix-collision case; the remaining
+  trade-offs are every absent-slug delete in an affected project returning 409
+  until its record-less actors are cleaned up, and a narrow
+  `CreateActor`-to-record-write window that can spuriously 409 an unrelated
+  request in the same project).
 - **Stop has a second failure mode delete does not: `projectScopedTarget`
   collapses any `LookupContainerID` error (not just a genuine miss) into
   the same `""` a not-found produces**, so a transient listing failure could
@@ -1081,13 +1089,13 @@ every runtime — not a substrate-specific mechanism:
   returns to a live state.
   **It is one of two documented exceptions to the invariant stated above**
   (the other is a second substrate profile on a different ateapi endpoint,
-  not probed until its first `Run`; see `deploy/substrate/README.md`): a
+  not probed until its first `Run`; see `deploy/substrate/OPERATIONS.md`): a
   pre-restart actor that was already `DELETING` when the broker restarted
   (e.g. a pre-restart `Stop` that never finished) is excluded too, so a
   delete of its slug returns the ordinary idempotent `404` and the hub drops
   its record while the actor may still be sitting in the cluster, stuck.
   This is an accepted trade-off, not an oversight — see
-  `deploy/substrate/README.md`, consequence (d), including the operator
+  `deploy/substrate/OPERATIONS.md`, consequence (d), including the operator
   commands to find and clear one.
 - **The broker's local-file deletion fallback (`findAgentInHubManagedProjects`,
   called from `findAgentProjectDir`) is itself project-scoped**: it only
@@ -1106,7 +1114,7 @@ every runtime — not a substrate-specific mechanism:
   broker's own dispatch context is never cancelled by a hub-side timeout
   (generic, not substrate-specific — `pkg/runtimebroker/controlchannel.go`).
   **Operator mitigation:** warm the template before first use — see
-  `deploy/substrate/README.md`.
+  `deploy/substrate/OPERATIONS.md`.
 - **PID-1 exit is not observed by Substrate.** A post-bootstrap init failure
   leaves a `RUNNING` actor holding a worker; `healthz` reports
   `init-failed`, but the hub only shows an error if the direct status report
@@ -1133,7 +1141,7 @@ every runtime — not a substrate-specific mechanism:
   pre-restart `Stop` that never finished) is not counted either — its
   delete returns the ordinary idempotent 404 and the hub drops its record
   while the actor may still exist, stuck in the cluster (§9,
-  `deploy/substrate/README.md` consequence (d)). A process-local record of
+  `deploy/substrate/OPERATIONS.md` consequence (d)). A process-local record of
   this process's own delete requests could not distinguish this case from a
   genuinely pre-restart actor either, since the reason the deletion never
   finished is below scion.
@@ -1204,7 +1212,7 @@ every runtime — not a substrate-specific mechanism:
   surviving broker restarts (§4's `List` row, §9, §10). This is what would
   let `List`, and therefore delete/stop, resolve a pre-restart actor by slug
   again instead of requiring the operator cleanup in
-  `deploy/substrate/README.md`.
+  `deploy/substrate/OPERATIONS.md`.
 - Control-token persistence: mint the token into a Kubernetes `Secret` at
   the same point it is cached in memory today (`Run`, §4 step 8), keyed the
   same way, and reload it at broker startup. This cannot help an actor

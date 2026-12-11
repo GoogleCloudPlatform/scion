@@ -19,7 +19,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -222,6 +224,203 @@ func TestDeploySubstrateBrokerYAML_TLSWiringAndRBAC(t *testing.T) {
 	assert.True(t, foundNS)
 	assert.True(t, foundCTBRole)
 	assert.True(t, foundDeployment)
+}
+
+func assertOctalDefaultMode0444(t *testing.T, volName string, node yaml.Node) {
+	t.Helper()
+	// Kubernetes parses manifests as YAML 1.1 where a leading zero makes 0444
+	// octal (decimal 292). Bare 444 is decimal 444 (octal 0674, group-writable),
+	// and YAML 1.2's 0o444 is parsed by Kubernetes YAML 1.1 as a string and
+	// rejected at admission. Checking both the YAML AST scalar literal and the
+	// decoded integer enforces exact YAML 1.1 octal without depending on raw
+	// file text or comments.
+	require.Equal(t, yaml.ScalarNode, node.Kind, "%s volume must set an explicit defaultMode scalar", volName)
+	assert.Equal(t, "!!int", node.Tag, "%s defaultMode must be an unquoted YAML integer", volName)
+	assert.Equal(t, "0444", node.Value, "%s defaultMode must use leading-zero YAML 1.1 octal literal 0444 (decimal 292)", volName)
+	var parsed int
+	require.NoError(t, node.Decode(&parsed), "%s defaultMode must decode as int", volName)
+	assert.Equal(t, 0o444, parsed, "%s defaultMode must decode to octal 0444 (decimal 292)", volName)
+}
+
+func yamlMappingHasKey(node yaml.Node, key string) bool {
+	if node.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDeploySubstrateBrokerYAML_NonRootSecurityContextAndSecretPermissions
+// pins the non-root hub-gke pod/container securityContext and Secret/ConfigMap
+// volume permissions in deploy/substrate/broker.yaml (issue #7095), aligning
+// with deploy/helm/scion-hub/templates/deployment.yaml and
+// scionfs.PolicyPrivateState directory ownership checks.
+func TestDeploySubstrateBrokerYAML_NonRootSecurityContextAndSecretPermissions(t *testing.T) {
+	expanded := loadExpandedSubstrateManifest(t, "deploy", "substrate", "broker.yaml")
+
+	var foundDeployment bool
+	dec := yaml.NewDecoder(bytes.NewReader(expanded))
+	for {
+		var doc struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Name string `yaml:"name"`
+			} `yaml:"metadata"`
+			Spec struct {
+				Template struct {
+					Spec struct {
+						SecurityContext *struct {
+							RunAsNonRoot   *bool  `yaml:"runAsNonRoot"`
+							RunAsUser      *int64 `yaml:"runAsUser"`
+							RunAsGroup     *int64 `yaml:"runAsGroup"`
+							FSGroup        *int64 `yaml:"fsGroup"`
+							SeccompProfile *struct {
+								Type string `yaml:"type"`
+							} `yaml:"seccompProfile"`
+						} `yaml:"securityContext"`
+						Containers []struct {
+							Name            string `yaml:"name"`
+							SecurityContext *struct {
+								RunAsNonRoot             *bool  `yaml:"runAsNonRoot"`
+								RunAsUser                *int64 `yaml:"runAsUser"`
+								RunAsGroup               *int64 `yaml:"runAsGroup"`
+								AllowPrivilegeEscalation *bool  `yaml:"allowPrivilegeEscalation"`
+								Capabilities             *struct {
+									Drop []string `yaml:"drop"`
+								} `yaml:"capabilities"`
+								SeccompProfile *struct {
+									Type string `yaml:"type"`
+								} `yaml:"seccompProfile"`
+							} `yaml:"securityContext"`
+							Env []struct {
+								Name  string `yaml:"name"`
+								Value string `yaml:"value"`
+							} `yaml:"env"`
+							VolumeMounts []struct {
+								Name      string `yaml:"name"`
+								MountPath string `yaml:"mountPath"`
+								SubPath   string `yaml:"subPath"`
+								ReadOnly  bool   `yaml:"readOnly"`
+							} `yaml:"volumeMounts"`
+						} `yaml:"containers"`
+						Volumes []yaml.Node `yaml:"volumes"`
+					} `yaml:"spec"`
+				} `yaml:"template"`
+			} `yaml:"spec"`
+		}
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			break
+		} else {
+			require.NoError(t, err)
+		}
+		if doc.Kind != "Deployment" || doc.Metadata.Name != "scion-substrate-broker" {
+			continue
+		}
+		foundDeployment = true
+		podSpec := doc.Spec.Template.Spec
+
+		require.NotNil(t, podSpec.SecurityContext, "pod securityContext must be set")
+		require.NotNil(t, podSpec.SecurityContext.RunAsNonRoot)
+		assert.True(t, *podSpec.SecurityContext.RunAsNonRoot, "pod securityContext must enforce runAsNonRoot: true")
+		require.NotNil(t, podSpec.SecurityContext.RunAsUser)
+		assert.Equal(t, int64(1000), *podSpec.SecurityContext.RunAsUser, "pod runAsUser must match hub-gke UID 1000")
+		require.NotNil(t, podSpec.SecurityContext.RunAsGroup)
+		assert.Equal(t, int64(1000), *podSpec.SecurityContext.RunAsGroup, "pod runAsGroup must match hub-gke GID 1000")
+		assert.Nil(t, podSpec.SecurityContext.FSGroup, "pod securityContext must not set fsGroup")
+		require.NotNil(t, podSpec.SecurityContext.SeccompProfile)
+		assert.Equal(t, "RuntimeDefault", podSpec.SecurityContext.SeccompProfile.Type)
+
+		require.Len(t, podSpec.Containers, 1)
+		c := podSpec.Containers[0]
+		require.NotNil(t, c.SecurityContext, "container securityContext must be set")
+		require.NotNil(t, c.SecurityContext.RunAsNonRoot)
+		assert.True(t, *c.SecurityContext.RunAsNonRoot)
+		require.NotNil(t, c.SecurityContext.RunAsUser)
+		assert.Equal(t, int64(1000), *c.SecurityContext.RunAsUser)
+		require.NotNil(t, c.SecurityContext.RunAsGroup)
+		assert.Equal(t, int64(1000), *c.SecurityContext.RunAsGroup)
+		require.NotNil(t, c.SecurityContext.AllowPrivilegeEscalation)
+		assert.False(t, *c.SecurityContext.AllowPrivilegeEscalation)
+		require.NotNil(t, c.SecurityContext.Capabilities)
+		assert.Equal(t, []string{"ALL"}, c.SecurityContext.Capabilities.Drop)
+		require.NotNil(t, c.SecurityContext.SeccompProfile)
+		assert.Equal(t, "RuntimeDefault", c.SecurityContext.SeccompProfile.Type)
+
+		var homeEnv string
+		for _, e := range c.Env {
+			if e.Name == "HOME" {
+				homeEnv = e.Value
+			}
+		}
+		assert.Equal(t, "/home/scion", homeEnv, "broker container must set HOME=/home/scion matching hub-gke")
+
+		// Do not mount an emptyDir over /home/scion/.scion or any ancestor
+		// directory (root-owned emptyDir or kubelet-created intermediate dirs
+		// fail scionfs.PolicyPrivateState ownership checks). Checking the raw
+		// YAML mapping key also catches bare `emptyDir:` (YAML null).
+		emptyDirNames := make(map[string]bool)
+		var foundCredsVol, foundSettingsVol bool
+		for _, vNode := range podSpec.Volumes {
+			var v struct {
+				Name      string `yaml:"name"`
+				ConfigMap *struct {
+					Name        string    `yaml:"name"`
+					DefaultMode yaml.Node `yaml:"defaultMode"`
+				} `yaml:"configMap"`
+				Secret *struct {
+					SecretName  string    `yaml:"secretName"`
+					DefaultMode yaml.Node `yaml:"defaultMode"`
+				} `yaml:"secret"`
+			}
+			require.NoError(t, vNode.Decode(&v))
+			if yamlMappingHasKey(vNode, "emptyDir") {
+				emptyDirNames[v.Name] = true
+			}
+			if v.Name == "hub-credentials" {
+				foundCredsVol = true
+				require.NotNil(t, v.Secret)
+				assertOctalDefaultMode0444(t, "hub-credentials", v.Secret.DefaultMode)
+			}
+			if v.Name == "settings" {
+				foundSettingsVol = true
+				require.NotNil(t, v.ConfigMap)
+				assertOctalDefaultMode0444(t, "settings", v.ConfigMap.DefaultMode)
+			}
+		}
+		assert.True(t, foundCredsVol, "Deployment must declare hub-credentials Secret volume")
+		assert.True(t, foundSettingsVol, "Deployment must declare settings ConfigMap volume")
+
+		var foundCredsMount, foundSettingsMount bool
+		for _, vm := range c.VolumeMounts {
+			cleanMount := path.Clean(vm.MountPath)
+			if emptyDirNames[vm.Name] {
+				switch cleanMount {
+				case "/", "/home", "/home/scion", "/home/scion/.scion":
+					t.Errorf("emptyDir volume %q must not shadow %q (breaks scionfs.PolicyPrivateState ownership checks on /home/scion/.scion)", vm.Name, cleanMount)
+				}
+			}
+			if vm.Name == "hub-credentials" {
+				foundCredsMount = true
+				assert.True(t, vm.ReadOnly)
+				assert.NotEmpty(t, vm.SubPath)
+				assert.True(t, strings.HasPrefix(cleanMount, "/home/scion/.scion/hub-credentials/"),
+					"hub-credentials must mount under /home/scion/.scion/hub-credentials/, got %q", cleanMount)
+			}
+			if vm.Name == "settings" {
+				foundSettingsMount = true
+				assert.True(t, vm.ReadOnly)
+				assert.Equal(t, "settings.yaml", vm.SubPath)
+				assert.Equal(t, "/home/scion/.scion/settings.yaml", cleanMount)
+			}
+		}
+		assert.True(t, foundCredsMount, "Deployment must mount hub-credentials")
+		assert.True(t, foundSettingsMount, "Deployment must mount settings")
+	}
+	assert.True(t, foundDeployment, "scion-substrate-broker Deployment not found in broker.yaml")
 }
 
 func TestDeploySubstrateSettingsExampleYAML_ValidatesAndLoads(t *testing.T) {

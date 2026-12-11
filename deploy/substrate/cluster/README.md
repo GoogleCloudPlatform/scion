@@ -11,7 +11,7 @@ own tooling (see "Install order" below).
 | File | What it is | When to apply |
 |---|---|---|
 | `workerpool.yaml` | A `WorkerPool` (Substrate CRD `ate.dev/v1`) dedicated to scion actors, referencing a `SandboxConfig` via `spec.sandboxClasses[].configRef`, sized for a Claude Code-class workload, tolerating the gVisor node taint. | After Substrate is installed (the CRD and `SandboxConfig` must already exist), before the broker's first `scion start`. |
-| `networkpolicy.yaml` | Three `NetworkPolicy` objects: the router ingress restriction (TLS ports `8443` and `8444` only — a cluster/`ate-system` prerequisite, not broker-specific — see `../broker.yaml`), and a default-deny ingress baseline each for the worker namespace and the broker namespace. See "NetworkPolicy objects" below. | After NetworkPolicy enforcement is enabled on the cluster (below), alongside the broker deploy. |
+| `networkpolicy.yaml` | Three `NetworkPolicy` objects: the optional router ingress restriction (TLS ports `8443` and `8444` from `${BROKER_NAMESPACE}` — see "NetworkPolicy objects" below for how it interacts with `ate-setup`'s built-in `NetworkPolicy/atenet-router`), and a default-deny ingress baseline each for the worker namespace and the broker namespace. | After NetworkPolicy enforcement is enabled on the cluster (below), alongside the broker deploy. |
 
 ## Cluster requirements (not manifests — cluster/project setup)
 
@@ -213,12 +213,22 @@ anything in this file. All three objects below are restrictions layered on
 top of that controller-generated baseline, not replacements for it.
 
 - **`atenet-router-restrict-ingress`** (`${ATE_SYSTEM_NAMESPACE}`) —
-  restricts `atenet-router` ingress to the broker namespace
+  permits `atenet-router` ingress from the broker namespace
   (`${BROKER_NAMESPACE}`) on TLS ports `8443` and `8444` only (plaintext
-  ports `8080`/`8081` are closed), layering network isolation on top of
-  Substrate v1.0.0's mandatory SPIFFE mTLS. It lives here, rather than in
-  `../broker.yaml`, because it's a cluster/`ate-system` prerequisite rather
-  than a broker-specific resource. Rollback: `kubectl delete networkpolicy atenet-router-restrict-ingress -n "${ATE_SYSTEM_NAMESPACE}"`.
+  ports are never admitted). Standard `ate-setup` installs its own
+  `NetworkPolicy/atenet-router` in `${ATE_SYSTEM_NAMESPACE}` admitting `https`
+  (`8443`) and `connect-tls` (`8444`) from **all** namespaces; because
+  Kubernetes NetworkPolicies targeting the same pods are OR'd, applying
+  `atenet-router-restrict-ingress` alongside `ate-setup`'s built-in policy
+  does **not** narrow TCP access on `8443`/`8444` — actual access control on
+  standard `ate-setup` clusters comes from Substrate v1.0.0's mandatory SPIFFE
+  mTLS (`--ingress-allowed-spiffe-ids`). If you want L3/L4 namespace isolation
+  in addition to SPIFFE mTLS on a dedicated broker-only cluster, delete
+  `NetworkPolicy/atenet-router` after applying this file (noting that doing so
+  blocks other clients such as `ate-system/atenet-client` for `kubectl ate
+  proxy actor`, and that re-running `ate-setup` recreates it). It lives here,
+  rather than in `../broker.yaml`, because it's a cluster/`ate-system`
+  resource rather than a broker-specific one. Rollback: `kubectl delete networkpolicy atenet-router-restrict-ingress -n "${ATE_SYSTEM_NAMESPACE}"`.
   Note: a `kubectl apply --prune` workflow scoped to `../broker.yaml` alone
   would delete this object, since `../broker.yaml` does not contain it —
   apply (and prune) `networkpolicy.yaml` and `../broker.yaml` together, or

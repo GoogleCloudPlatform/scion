@@ -48,8 +48,11 @@ authorization:
   `AccessPolicy` permissions, and limits network ingress to namespaces labeled
   `ate.dev/api-access: "true"`.
 - `atenet-router` requires TLS 1.3 mTLS on ports `443` (mapped to `8443`) and
-  `8444` (`CONNECT`), and verifies client certificates against
-  `ATE_INGRESS_ALLOWED_SPIFFE_IDS`.
+  `8444` (`CONNECT`), and verifies client certificates against the SPIFFE IDs
+  passed to the `atenet-router` Deployment's `--ingress-allowed-spiffe-ids` CLI
+  flag (populated at install time by `ate-setup`'s
+  `--ingress-allowed-spiffe-ids` flag / `ATE_INGRESS_ALLOWED_SPIFFE_IDS`
+  variable).
 
 The broker runs in-cluster so it sits directly inside the cluster network beside
 `api.${ATE_SYSTEM_NAMESPACE}.svc` and `atenet-router.${ATE_SYSTEM_NAMESPACE}.svc`
@@ -143,7 +146,7 @@ every manifest.
 | Placeholder | Meaning |
 |---|---|
 | `BROKER_NAMESPACE` | Namespace the broker Deployment and its RBAC live in. Labeled `ate.dev/api-access: "true"` by `broker.yaml`, pinned by `cluster/networkpolicy.yaml`, and embedded in the broker's SPIFFE ID and OpenFGA `AccessPolicy` bindings (see below). |
-| `BROKER_IMAGE` | Branch-built image containing the `scion` binary (see "Building the broker image") |
+| `BROKER_IMAGE` | Non-root `hub-gke` image (`--target hub-gke`, UID/GID `1000:1000`, or a published `scion-hub-gke` image) containing the `scion` binary (see "Building the broker image") |
 | `ATE_SYSTEM_NAMESPACE` | Namespace hosting `ateapi` and `atenet-router` (upstream default: `ate-system`) |
 | `SUBSTRATE_WORKER_NAMESPACE` | Namespace the actor **worker pods** run in. Not read by anything `broker.yaml` applies (agent logs are not currently supported on the substrate runtime — see "Known limitations" below); used by `cluster/workerpool.yaml`, `cluster/networkpolicy.yaml`, and the verification commands below |
 | `HUB_ENDPOINT` | The scion hub's URL |
@@ -157,22 +160,24 @@ every manifest.
 `ClusterTrustBundle` `list` fallback when `ca_file` and `cluster_trust_bundle`
 are unset — rather than a static `CLUSTER_TRUST_BUNDLE_NAME` placeholder.)
 
-**`BROKER_NAMESPACE` is baked into the router NetworkPolicy and router SPIFFE
-allowlist at apply time, not read live.** The router `NetworkPolicy`'s
-`namespaceSelector` matches on `${BROKER_NAMESPACE}`'s resolved value, and
-`atenet-router`'s `ATE_INGRESS_ALLOWED_SPIFFE_IDS` plus the OpenFGA
-`AccessPolicy` name `scion-substrate-broker` in `${BROKER_NAMESPACE}`. If you
-later rename the broker's namespace, or redeploy the broker into a different
-one, re-render `cluster/networkpolicy.yaml`, update
-`ATE_INGRESS_ALLOWED_SPIFFE_IDS` and the `AccessPolicy` bindings, and re-apply.
-The symptom otherwise is exec/bootstrap or API calls failing with
-TLS/permission/timeout errors even though the broker pod itself looks healthy.
+**`BROKER_NAMESPACE` is baked into the router NetworkPolicy, router SPIFFE
+allowlist, and `AccessPolicy` at apply time, not read live.** The optional
+router `NetworkPolicy`'s `namespaceSelector` matches on `${BROKER_NAMESPACE}`'s
+resolved value, and `atenet-router`'s `--ingress-allowed-spiffe-ids` flag plus
+the OpenFGA `AccessPolicy` name `scion-substrate-broker` in
+`${BROKER_NAMESPACE}`. If you later rename the broker's namespace, or redeploy
+the broker into a different one, re-render `cluster/networkpolicy.yaml`, update
+`atenet-router`'s `--ingress-allowed-spiffe-ids` flag (and your `ate-setup`
+`ATE_INGRESS_ALLOWED_SPIFFE_IDS` / `--ingress-allowed-spiffe-ids` config so
+re-runs keep it) plus the `AccessPolicy` bindings, and re-apply. The symptom
+otherwise is exec/bootstrap or API calls failing with TLS/permission/timeout
+errors even though the broker pod itself looks healthy.
 
 **`egress_allow` entries are validated, and rejected entries block the
 broker from starting an agent.** An actor's own egress policy must never let
-it reach the router or other in-cluster services — that would defeat the
-NetworkPolicy above, which is what keeps the bootstrap-nonce
-fallback safe (see "Known limitations" below). `pkg/config.V1SubstrateConfig.Validate`
+it reach the router or other in-cluster services — that would undermine the
+router SPIFFE mTLS and NetworkPolicy boundaries above that keep the
+bootstrap-nonce fallback safe (see "Known limitations" below). `pkg/config.V1SubstrateConfig.Validate`
 takes an allowlist-first approach: it accepts *only* public FQDNs
 (optionally wildcarded as `*.example.com`), and rejects everything else,
 including any IP/CIDR, catch-alls (`all`, `*`, `0.0.0.0/0`), non-ICANN or
@@ -270,13 +275,19 @@ creation"), so `broker_token` is deliberately absent from `broker.yaml`.
 
 ## Building the broker image
 
-The broker is the same `scion` binary the Hub uses (see the repo-root
-`Dockerfile`, whose default target already builds `/usr/local/bin/scion`
-from `./cmd/scion/` with `ENTRYPOINT ["/usr/local/bin/scion"]`). Build and
-push an image from this repo:
+The broker is the same `scion` binary the Hub uses, built from the repo-root
+`Dockerfile`'s non-root **`hub-gke`** stage (`--target hub-gke`, stage 4:
+`USER 1000:1000`, `ENV HOME=/home/scion`, `/home/scion/.scion` pre-created and
+owned by `1000:1000` with mode `0755`, inheriting
+`ENTRYPOINT ["/usr/local/bin/scion"]`). `broker.yaml` sets
+`runAsNonRoot: true`, `runAsUser: 1000`, and `runAsGroup: 1000`, so the
+default (no `--target`) `Dockerfile` stage — which runs as root — is refused
+at pod admission. Build and push the `hub-gke` target from this repo (or use a
+published `scion-hub-gke` image built by `image-build/cloudbuild-hub-gke.yaml`):
 
 ```sh
 docker build -f Dockerfile \
+  --target hub-gke \
   --build-arg GIT_COMMIT="$(git rev-parse HEAD)" \
   --build-arg VERSION="$(git describe --tags --exact-match 2>/dev/null || true)" \
   -t "${BROKER_IMAGE}" .
@@ -290,6 +301,11 @@ the broker reports version `unknown` and the Hub flags it with
 
 Nothing broker-specific is baked into the image — `broker.yaml`'s `args`
 select broker-only mode (`--enable-runtime-broker` without `--enable-hub`).
+The `hub-gke` stage's pre-created `1000:1000` (`0755`) `/home/scion/.scion`
+directory is also what satisfies `scionfs.PolicyPrivateState` ownership and
+permission checks when the broker writes local state (`project-configs/`,
+`projects/`, `cache/`, launch markers) without mounting an `emptyDir` over
+`/home/scion/.scion`.
 
 ## Secret creation (out-of-band, never in this manifest)
 
@@ -317,9 +333,13 @@ ConfigMap.
      --from-file="${HUB_CONNECTION_NAME}.json=${HOME}/.scion/hub-credentials/${HUB_CONNECTION_NAME}.json"
    ```
 
-   `broker.yaml` mounts this Secret read-only (`defaultMode: 0400`) at
-   `/home/scion/.scion/hub-credentials/${HUB_CONNECTION_NAME}.json` inside
-   the broker container.
+   `broker.yaml` mounts this Secret read-only (`defaultMode: 0444`, decimal 292)
+   at `/home/scion/.scion/hub-credentials/${HUB_CONNECTION_NAME}.json` inside
+   the broker container. Kubelet projects Secret files owned by `root:root`
+   regardless of `runAsUser`, so `0444` allows the non-root `hub-gke` process
+   (`UID 1000`) to read the credentials without setting a pod-level `fsGroup`
+   (matching `deploy/helm/scion-hub/templates/deployment.yaml` and preserving
+   `scionfs.PolicyPrivateState` directory checks).
 
 3. Rotation: re-run `register --force` on the registering machine, then
    `kubectl create secret ... --dry-run=client -o yaml | kubectl apply -f -`
@@ -329,7 +349,7 @@ ConfigMap.
 ## Substrate authorization and router allowlist
 
 Substrate v1.0.0 requires explicit authorization on both `ateapi` (OpenFGA
-`AccessPolicy`) and `atenet-router` (`ATE_INGRESS_ALLOWED_SPIFFE_IDS`):
+`AccessPolicy`) and `atenet-router` (`--ingress-allowed-spiffe-ids` CLI flag):
 
 ### `ateapi` OpenFGA `AccessPolicy`
 
@@ -356,16 +376,47 @@ overwriting existing members.)
 
 ### `atenet-router` SPIFFE mTLS allowlist
 
-`atenet-router` only accepts mTLS connections from SPIFFE identities listed
-in `ATE_INGRESS_ALLOWED_SPIFFE_IDS`. Add the broker's SPIFFE ID to the router
-Deployment/configuration in `${ATE_SYSTEM_NAMESPACE}` (comma-separated if other
-clients are present):
+`atenet-router` only accepts mTLS connections from SPIFFE identities passed to
+the `atenet-router` container via its `--ingress-allowed-spiffe-ids` CLI flag
+(repeated or comma-separated). The broker's SPIFFE ID is:
 
 ```text
 spiffe://cluster.local/ns/${BROKER_NAMESPACE}/sa/scion-substrate-broker
 ```
 
-Updating `ATE_INGRESS_ALLOWED_SPIFFE_IDS` rolls the `atenet-router` pod.
+- **At install time (`ate-setup`):** `ATE_INGRESS_ALLOWED_SPIFFE_IDS` is an
+  `ate-setup` install-time variable (fallback for `ate-setup`'s
+  `--ingress-allowed-spiffe-ids` flag / `ingressAllowedSPIFFEIDs` config key).
+  Include the broker's SPIFFE ID alongside any other clients (such as
+  `spiffe://cluster.local/ns/${ATE_SYSTEM_NAMESPACE}/sa/atenet-client`) when
+  running `ate-setup`:
+
+  ```sh
+  export ATE_INGRESS_ALLOWED_SPIFFE_IDS="spiffe://cluster.local/ns/${ATE_SYSTEM_NAMESPACE}/sa/atenet-client,spiffe://cluster.local/ns/${BROKER_NAMESPACE}/sa/scion-substrate-broker"
+  ```
+
+- **On an already-deployed cluster:** do **not** set
+  `ATE_INGRESS_ALLOWED_SPIFFE_IDS` as a container environment variable on
+  `Deployment/atenet-router` — the `atenet-router` binary ignores that env var
+  and reads `--ingress-allowed-spiffe-ids` CLI flags from its `args` instead.
+  Inspect the current `args` and append (or update) the flag on the
+  `atenet-router` container:
+
+  ```sh
+  # Confirm container 0 is atenet-router and inspect its existing args:
+  kubectl -n "${ATE_SYSTEM_NAMESPACE}" get deploy atenet-router \
+    -o jsonpath='{range .spec.template.spec.containers[*]}{.name}: {.args}{"\n"}{end}'
+
+  # Append the broker's SPIFFE ID as a repeated --ingress-allowed-spiffe-ids flag
+  # (assuming container 0 is atenet-router; verify with the command above or edit
+  # with `kubectl -n "${ATE_SYSTEM_NAMESPACE}" edit deploy atenet-router`):
+  kubectl -n "${ATE_SYSTEM_NAMESPACE}" patch deploy atenet-router --type=json \
+    -p="[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/args/-\",\"value\":\"--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/${BROKER_NAMESPACE}/sa/scion-substrate-broker\"}]"
+  ```
+
+  Updating `--ingress-allowed-spiffe-ids` rolls the `atenet-router` pod. Also
+  update your `ate-setup` config / `ATE_INGRESS_ALLOWED_SPIFFE_IDS` value so a
+  later `ate-setup` re-run does not overwrite the patched Deployment args.
 
 ## Apply order
 
@@ -408,7 +459,8 @@ kubectl apply -f /tmp/broker.rendered.yaml
 kubectl create secret generic scion-substrate-broker-hub-credentials ...
 
 # 5. Grant ateapi AccessPolicy permissions and add the broker SPIFFE ID to
-#    atenet-router's ATE_INGRESS_ALLOWED_SPIFFE_IDS (see "Substrate
+#    atenet-router's --ingress-allowed-spiffe-ids CLI flag (or ate-setup's
+#    ATE_INGRESS_ALLOWED_SPIFFE_IDS at install time — see "Substrate
 #    authorization and router allowlist" above).
 ```
 
@@ -561,27 +613,45 @@ kubectl -n "${BROKER_NAMESPACE}" logs deploy/scion-substrate-broker | grep -i "s
 kubectl -n "${BROKER_NAMESPACE}" logs deploy/scion-substrate-broker | grep -i "docker ps failed"
 # Expect: no output.
 
-# ---- Router NetworkPolicy: verify this on the cluster, not just that it
-# applied. In v1.0.0, networkpolicy.yaml only permits TLS ports 8443 (443->8443)
-# and 8444 from BROKER_NAMESPACE, and atenet-router requires mTLS. ----
+# ---- Router ingress enforcement: verify on the cluster, not just that
+# manifests applied. Check whether ate-setup's built-in NetworkPolicy/atenet-router
+# is present (it permits ports https/8443 and connect-tls/8444 from all
+# namespaces; because NetworkPolicies on the same pods are OR'd, applying
+# cluster/networkpolicy.yaml alongside it does NOT narrow TCP access on
+# 8443/8444 — actual enforcement comes from SPIFFE mTLS via
+# --ingress-allowed-spiffe-ids). ----
+kubectl -n "${ATE_SYSTEM_NAMESPACE}" get networkpolicy atenet-router \
+  atenet-router-restrict-ingress --ignore-not-found
 
-# (a) From a throwaway pod OUTSIDE the broker namespace: must be refused by NetworkPolicy.
+# (a) From a throwaway pod OUTSIDE the broker namespace:
 kubectl run netpol-probe --rm -it --restart=Never \
   --namespace default \
   --image=curlimages/curl -- \
   curl -skS --max-time 5 "https://atenet-router.${ATE_SYSTEM_NAMESPACE}.svc/scion/v1/healthz"
-# Expect: a timeout/connection error (dropped by the NetworkPolicy) — reaching
-# the TLS handshake means the policy did NOT block the request.
+# Expect:
+# - On a standard `ate-setup` cluster (where `NetworkPolicy/atenet-router` is
+#   present): reaches :8443 TCP and FAILS at mTLS client-certificate
+#   verification (TLS handshake/certificate alert, or connection reset/broken
+#   pipe under TLS 1.3 — never an HTTP 200/404), confirming
+#   `--ingress-allowed-spiffe-ids` / mTLS enforcement is active. (Probing
+#   plaintext `http://atenet-router.${ATE_SYSTEM_NAMESPACE}.svc/...` fails/times
+#   out because plaintext ports are closed.)
+# - If you explicitly removed `ate-setup`'s `NetworkPolicy/atenet-router` so
+#   `atenet-router-restrict-ingress` is the sole ingress policy on 8443/8444:
+#   fails with a TCP connect timeout (dropped at the NetworkPolicy layer
+#   before the TLS handshake).
 
 # (b) From a throwaway pod INSIDE the broker namespace: reaches :8443 TLS,
 #     fails at mTLS client-cert verification (no PodCertificate on the throwaway
-#     pod) rather than timing out; plaintext :80 times out because 8080 is closed.
+#     pod) rather than timing out; plaintext :80 fails/times out because
+#     plaintext ports are closed.
 kubectl run netpol-probe --rm -it --restart=Never \
   --namespace "${BROKER_NAMESPACE}" \
   --image=curlimages/curl -- \
   curl -skS --max-time 5 "https://atenet-router.${ATE_SYSTEM_NAMESPACE}.svc/scion/v1/healthz"
-# Expect: TLS handshake/certificate alert (TCP permitted by NetworkPolicy;
-# enforced by router mTLS), NOT a TCP connect timeout.
+# Expect: TLS handshake/certificate alert or connection reset/broken pipe
+# (TCP permitted; enforced by router mTLS), NOT a TCP connect timeout or HTTP
+# response.
 
 # ---- Worker-namespace NetworkPolicy: this manifest does NOT create one —
 # Substrate's own atecontroller auto-creates a per-WorkerPool NetworkPolicy
@@ -652,33 +722,45 @@ Once the broker is `Ready` and registered (verification commands above):
 
 ## Known limitations
 
-- **`scion stop` destroys the agent on substrate.** There is no suspend
-  primitive, so `Stop` is `Delete`: the actor, its workspace, and its worker
-  slot are all gone, not paused. A later `scion start` provisions a
-  brand-new actor from the template, not a resumed one — any uncommitted
-  work in the stopped actor's workspace is lost. Push before stopping.
+- **`scion stop` destroys the agent on substrate; native checkpoint suspend is
+  gated behind `hub.native_suspend`.** An explicit `Stop` calls `Delete`, so
+  the actor, its workspace, and its worker slot are destroyed — a later
+  `scion start` provisions a fresh actor from the template and any uncommitted
+  work is lost. To checkpoint an agent without losing RAM or `/workspace`
+  state, enable the server-only `hub.native_suspend` experiment on the Hub
+  (off by default; added in `#5887`, `pkg/runtime/substrate_suspend.go`). When
+  `hub.native_suspend` is enabled, suspend and idle/stalled auto-suspend call
+  `SuspendActor` (`SNAPSHOT_FIDELITY_MEMORY` + durable `/workspace`), release
+  the worker slot, and keep the actor resumable in place (reconciling
+  `EgressPolicy` and refreshing hub tokens on resume; boot-time edits such as
+  `image`, `resources`, `env`, `secrets`, or `limits` made while suspended
+  still require a full `stop` and `start`). While `hub.native_suspend` is off,
+  suspend dispatches `/stop` and destroys the actor.
 - **Bootstrap auth is a fallback, not an identity-derived nonce.**
-  While `atenet-router` now enforces TLS 1.3 mTLS
-  (`ATE_INGRESS_ALLOWED_SPIFFE_IDS`) on the broker→router hop,
-  `sciontool substrate-serve` still defaults to accepting any bearer
-  token, relying on a single-shot "first bootstrap wins" check plus multiple
-  NetworkPolicies from *different owners*: the router policy (restricting
-  `atenet-router` ingress to the broker namespace on TLS ports `8443`/`8444`),
-  the worker policy Substrate itself generates per `WorkerPool` (restricting
+  While `atenet-router` enforces TLS 1.3 mTLS via
+  `--ingress-allowed-spiffe-ids` (configured at install time via `ate-setup`'s
+  `ATE_INGRESS_ALLOWED_SPIFFE_IDS` / `--ingress-allowed-spiffe-ids`) on the
+  broker→router hop, `sciontool substrate-serve` still defaults to accepting
+  any bearer token, relying on a single-shot "first bootstrap wins" check plus
+  router SPIFFE mTLS and NetworkPolicies from *different owners*: `ate-setup`'s
+  built-in `NetworkPolicy/atenet-router` (which admits `8443`/`8444` from all
+  namespaces, leaving SPIFFE mTLS as the primary router access boundary unless
+  the operator deletes `NetworkPolicy/atenet-router` and relies on
+  `atenet-router-restrict-ingress` from `cluster/networkpolicy.yaml`), the
+  worker policy Substrate itself generates per `WorkerPool` (restricting
   worker-pod ingress to `atenet-router` pods within `ATE_SYSTEM_NAMESPACE`),
   and the default-deny ingress baseline this deployment adds for the worker
-  namespace. All three live in `cluster/networkpolicy.yaml` and
-  `cluster/README.md` (see "Files" below), not in this file. NetworkPolicy
-  objects targeting the same pods are OR'd
+  namespace (`cluster/networkpolicy.yaml`). NetworkPolicy objects targeting
+  the same pods are OR'd
   together: a **hand-written ALLOW policy** here would only *widen* access
   beyond what Substrate's tighter, purpose-built policy grants, which is why
   this folder doesn't hand-write one. A **default-deny with no rules** is
   different — it adds no allow to that union, so it cannot widen anything;
   it only closes ingress for pods the controller-generated policy doesn't
   already cover, which is why that one *is* shipped (`cluster/networkpolicy.yaml`).
-  None of these alone is sufficient — verifying the router policy without
-  also confirming the worker-side ones (verification steps (c)–(f) above)
-  is not a complete check.
+  None of these alone is sufficient — verifying router mTLS/NetworkPolicy
+  without also confirming the worker-side ones (verification steps (c)–(f)
+  above) is not a complete check.
 - **NetworkPolicy enforcement requires an enforcing CNI, and nothing warns
   if it's missing.** A GKE cluster created without Dataplane V2 or the
   Calico add-on silently accepts NetworkPolicy objects and enforces none of
@@ -688,11 +770,13 @@ Once the broker is `Ready` and registered (verification commands above):
   nor a worker pod's readiness probe need an explicit allow rule for this
   reason — a documented Kubernetes/GKE networking property, not something
   specific to this manifest.
-- **Metrics/monitoring scraping is not accounted for.** The router
-  NetworkPolicy only opens its client-facing TLS ports (`8443`, `8444`) to the
-  broker namespace; it does not add an allow for a metrics scraper reaching an
-  admin/metrics port directly. If router metrics go missing after applying this
-  policy, that's the first thing to check.
+- **Metrics/monitoring scraping on custom installs.** On standard `ate-setup`
+  clusters, `ate-setup` ships `NetworkPolicy/ate-system-observability` in
+  `${ATE_SYSTEM_NAMESPACE}` admitting `envoy-metrics` (`9902`) and health
+  ports (Envoy admin `9901` is loopback-only in Substrate v1.0.0+). On custom
+  clusters without `ate-system-observability`, `atenet-router-restrict-ingress`
+  only opens TLS ports `8443`/`8444` to `${BROKER_NAMESPACE}` and does not add
+  an allow rule for metrics scrapers.
 - **The precise worker-pod-to-router allow rule is Substrate's
   responsibility, not this folder's.** This deployment adds a default-deny
   ingress floor for the worker namespace (`cluster/networkpolicy.yaml`), but

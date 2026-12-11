@@ -267,28 +267,48 @@ spec:
         app: scion-substrate-broker
     spec:
       serviceAccountName: scion-substrate-broker
-      # subPath ConfigMap/Secret mounts below only replace the individual
-      # files they name (settings, hub-credentials); substrate-tls mounts a
-      # full directory without subPath so kubelet propagates PodCertificate
-      # and ClusterTrustBundle rotations automatically. fsGroup ensures the
-      # broker can read mounted files and write under $HOME/.scion (state,
-      # logs).
+      # Non-root pod securityContext matching the repo-root Dockerfile's
+      # `--target hub-gke` stage (USER 1000:1000, pre-created /home/scion/.scion
+      # owned by 1000:1000 mode 0755). Deliberately omits `fsGroup`: like
+      # deploy/helm/scion-hub/templates/deployment.yaml, Secret readability uses
+      # `defaultMode: 0444` below rather than `0440` + `fsGroup`, because
+      # `fsGroup` is pod-wide (offering no boundary against sidecars) and causes
+      # kubelet to apply recursive ownership/setgid/group-write changes to
+      # writable volumes, which trips `scionfs.PolicyPrivateState`'s ownership
+      # and non-group/world-writable checks (`RequireOwnedByCurrentUser`,
+      # `RejectGroupWorldWritable`) on `$HOME/.scion`.
+      #
+      # Also deliberately omits an `emptyDir` over `/home/scion/.scion`: kubelet
+      # creates an emptyDir root owned by uid 0 (mode 0777, or 2775/2777 with
+      # fsGroup), which `scionfs.PolicyPrivateState` refuses when the broker
+      # creates `~/.scion/project-configs/...`, `~/.scion/projects/...`, or
+      # launch markers. Instead, the `hub-gke` image pre-creates
+      # `/home/scion/.scion` as `1000:1000` (`0755`), and the `subPath` mounts
+      # below place only the read-only `settings.yaml` and `hub-credentials`
+      # files inside it while preserving `/home/scion/.scion`'s `1000:1000`
+      # ownership and `0755` mode. `substrate-tls` mounts a full directory
+      # without `subPath` so kubelet propagates `PodCertificate` and
+      # `ClusterTrustBundle` rotations automatically.
       securityContext:
-        fsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: scion-substrate-broker
           image: ${BROKER_IMAGE}
-          # runAsNonRoot/runAsUser are deliberately NOT set here: the
-          # branch-built broker image (the repo-root Dockerfile's default
-          # target) has no USER directive, so it runs as root by design,
-          # and runAsNonRoot: true against a root-only image would just
-          # CrashLoopBackOff the container rather than harden it. Set
-          # these two once the broker image gains a non-root USER. The
-          # rest of this securityContext holds regardless of that: the broker process
-          # itself never needs privilege escalation, Linux capabilities
-          # beyond the default set, or a syscall filter looser than the
-          # container runtime's own default.
+          # Repeated at the container level alongside the pod securityContext
+          # (matching deploy/helm/scion-hub/templates/deployment.yaml) so a
+          # pod-level edit cannot silently return the broker container to root.
+          # Build BROKER_IMAGE with `--target hub-gke` (repo-root Dockerfile
+          # stage 4, USER 1000:1000) or use a published `scion-hub-gke` image;
+          # the default Dockerfile target runs as root and is refused by
+          # `runAsNonRoot: true`.
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
             allowPrivilegeEscalation: false
             capabilities:
               drop:
@@ -355,10 +375,22 @@ spec:
         - name: settings
           configMap:
             name: scion-substrate-broker-settings
+            # Octal 0444 (decimal 292, leading zero required in Kubernetes YAML 1.1) so
+            # the read-only ConfigMap file is readable by non-root uid 1000.
+            defaultMode: 0444
         - name: hub-credentials
           secret:
             secretName: scion-substrate-broker-hub-credentials
-            defaultMode: 0400
+            # Octal 0444 (decimal 292, leading zero required in Kubernetes YAML 1.1;
+            # stripping the leading zero makes it decimal 444 == octal 0674,
+            # group-writable), matching
+            # deploy/helm/scion-hub/templates/deployment.yaml. Kubelet projects
+            # Secret files owned by root:root regardless of runAsUser, so 0400
+            # denies read access to non-root uid 1000 (`hub-gke`). 0440 +
+            # pod-level fsGroup is deliberately avoided because fsGroup is
+            # pod-wide and applies group-write bits to writable volumes that
+            # fail scionfs.PolicyPrivateState checks.
+            defaultMode: 0444
         - name: substrate-tls
           projected:
             sources:
@@ -373,11 +405,12 @@ spec:
                   keyType: ECDSAP256
                   credentialBundlePath: credential-bundle.pem
 ---
-# The router ingress NetworkPolicy (atenet-router-restrict-ingress) lives in
-# deploy/substrate/cluster/networkpolicy.yaml, alongside the worker-namespace
-# default-deny baseline it's paired with — both are cluster-level
-# prerequisites, not broker-specific, and cluster/ is where every other
-# cluster-level manifest in this folder lives. See cluster/networkpolicy.yaml
-# and cluster/README.md for what it does, why, and the
-# ${ATE_SYSTEM_NAMESPACE}/${BROKER_NAMESPACE} placeholders it needs resolved
-# (the same values this file uses).
+# Cluster-level NetworkPolicies (worker-namespace and broker-namespace
+# default-deny baselines, plus the optional atenet-router-restrict-ingress
+# policy) live in deploy/substrate/cluster/networkpolicy.yaml — all are
+# cluster-level prerequisites, not broker-specific, and cluster/ is where every
+# other cluster-level manifest in this folder lives. See
+# cluster/networkpolicy.yaml and cluster/README.md for how they interact with
+# ate-setup's built-in NetworkPolicy/atenet-router and for the
+# ${ATE_SYSTEM_NAMESPACE}/${BROKER_NAMESPACE}/${SUBSTRATE_WORKER_NAMESPACE}
+# placeholders they need resolved (the same values this file uses).
