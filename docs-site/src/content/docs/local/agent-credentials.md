@@ -124,7 +124,7 @@ The per-harness login and capture details:
 | **Claude** | `claude setup-token` | `CLAUDE_AUTH` (file `~/.claude/.credentials.json`); `CLAUDE_CODE_OAUTH_TOKEN` (extracted from the terminal scrollback after `setup-token`) |
 | **Gemini** | native Gemini auth (e.g. OAuth login) | `GEMINI_OAUTH_CREDS` (file `~/.gemini/oauth_creds.json`) |
 | **Codex** | `codex login --device-auth` | `CODEX_AUTH` (file `~/.codex/auth.json`) |
-| **OpenCode** | `opencode auth login` | `OPENCODE_AUTH` (file `~/.local/share/opencode/auth.json`) |
+| **OpenCode** | `opencode auth login --standalone` | `OPENCODE_AUTH` (exported via `opencode auth export --standalone`, staged at `~/.local/share/opencode/auth.json` and imported via `opencode auth import --standalone`) |
 | **Copilot** | `copilot login` | `COPILOT_CONFIG` (file `~/.copilot/config.json`) |
 | **Hermes** | `hermes setup` | *(none — Hermes is API-key only; provide the key up front)* |
 | **Pi** | `pi`, then `/login` | `PI_AUTH` (file `~/.pi/agent/auth.json`) |
@@ -298,7 +298,7 @@ path in your home directory; see [Host credential files on a workstation](#host-
 | **Gemini** | `~/.gemini/oauth_creds.json` | `GEMINI_OAUTH_CREDS` |
 | **Claude** | `~/.claude/.credentials.json` | `CLAUDE_AUTH` |
 | **Codex** | `~/.codex/auth.json` | `CODEX_AUTH` |
-| **OpenCode** | `~/.local/share/opencode/auth.json` | `OPENCODE_AUTH` |
+| **OpenCode** | `~/.local/share/opencode/auth.json` (imported via `opencode auth import --standalone`; export from OpenCode 2.x with `opencode auth export --standalone`) | `OPENCODE_AUTH` |
 | **Copilot** | `~/.copilot/config.json` | `COPILOT_CONFIG` |
 | **Antigravity** | `~/.gemini/antigravity-cli/antigravity-oauth-token` | `AGY_TOKEN` |
 
