@@ -76,12 +76,12 @@ Known limitation: substrate-serve logs SIGTERM but does not forward
 it to the harness and does not exit. Full eviction handling — suspending the
 actor within the worker's 30-minute grace period instead of just surviving
 the signal — is future work (see .design docs: substrate-runtime.md §11).`,
-	Run: func(cmd *cobra.Command, args []string) {
-		os.Exit(runSubstrateServeWithFlags(substrateServeAddr, cmd.Flags().Changed("allow-first-bootstrap-wins")))
-	},
 }
 
 func init() {
+	substrateServeCmd.Run = func(cmd *cobra.Command, args []string) {
+		os.Exit(runSubstrateServe(substrateServeAddr))
+	}
 	rootCmd.AddCommand(substrateServeCmd)
 	substrateServeCmd.Flags().StringVar(&substrateServeAddr, "addr", ":80",
 		"Address to listen on (the router targets :80 by default; overridable for tests)")
@@ -624,10 +624,6 @@ func newSubstrateHTTPServer(addr string, handler http.Handler) *http.Server {
 }
 
 func runSubstrateServe(addr string) int {
-	return runSubstrateServeWithFlags(addr, false)
-}
-
-func runSubstrateServeWithFlags(addr string, allowFirstWinsSet bool) int {
 	// substrate-serve is PID 1 inside the actor: reap reparented zombies the
 	// same way `sciontool init` does. RunInit (invoked after bootstrap)
 	// starts its own reaper too; a second startReaper call is harmless
@@ -676,7 +672,7 @@ func runSubstrateServeWithFlags(addr string, allowFirstWinsSet bool) int {
 		JWKS:              substrateServeBootstrapJWTJWKS,
 		ActorMetadataDir:  substrateServeActorMetadataDir,
 		AllowFirstWins:    substrateServeAllowFirstWins,
-		AllowFirstWinsSet: allowFirstWinsSet,
+		AllowFirstWinsSet: substrateServeCmd.Flags().Changed("allow-first-bootstrap-wins"),
 	}, os.Getenv)
 	if err != nil {
 		log.Error("substrate-serve: bootstrap verifier configuration failed: %v", err)
