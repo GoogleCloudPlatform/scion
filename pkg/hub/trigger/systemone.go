@@ -17,9 +17,12 @@ package trigger
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
@@ -42,6 +45,31 @@ const (
 	SystemOneMaxEventSubjectBytes = 256
 	SystemOneMaxAttributesBytes   = 8192
 	SystemOneMaxEventPayloadBytes = 24576
+
+	// Chat-scoped System One content environment ("trigger_chat") v1 field names
+	// and bounds, mirroring the rulefacts ScopeTriggerChat CEL paths verbatim
+	// (ptone/scion#11605). Untrusted display names (event.actor.attributes.name,
+	// conversation name) are intentionally omitted.
+	SystemOneFieldMessageBody      = "event.message.body"
+	SystemOneFieldMessageKind      = "event.message.kind"
+	SystemOneFieldMessageType      = "event.message.type"
+	SystemOneFieldConversationID   = "event.message.context.conversation.id"
+	SystemOneFieldConversationKind = "event.message.context.conversation.kind"
+	SystemOneFieldActorKind        = "event.actor.kind"
+	SystemOneFieldActorID          = "event.actor.id"
+	SystemOneFieldActorSlug        = "event.actor.slug"
+	SystemOneFieldMentions         = "event.message.context.mentions"
+
+	SystemOneMaxMessageBodyBytes      = rulefacts.MaxBodyBytes // 16 KiB
+	SystemOneMaxMessageKindBytes      = 32
+	SystemOneMaxMessageTypeBytes      = 32
+	SystemOneMaxConversationIDBytes   = 64
+	SystemOneMaxConversationKindBytes = 32
+	SystemOneMaxActorKindBytes        = 32
+	SystemOneMaxActorIDBytes          = 64
+	SystemOneMaxActorSlugBytes        = 128
+	SystemOneMaxMentionsBytes         = 2048
+
 	ErrFireAgentSystemOneNotAllow = "agent not allowed to evaluate system_one rules"
 	AuditReasonAgentNotAllowed    = "agent_not_allowed"
 )
@@ -97,6 +125,91 @@ func SystemOneContentEnv() spec.ContentEnvironment {
 	}
 }
 
+// SystemOneChatContentEnv returns the v1 System One ContentEnvironment for
+// chat-sourced triggers ("trigger_chat", owned by consumer "trigger"). It is a
+// superset of SystemOneContentEnv() adding curated, bounded chat facts whose
+// names mirror the rulefacts ScopeTriggerChat CEL paths verbatim
+// (ptone/scion#11605).
+func SystemOneChatContentEnv() spec.ContentEnvironment {
+	base := SystemOneContentEnv()
+	chatFields := []spec.FieldDecl{
+		{
+			Name:     SystemOneFieldMessageBody,
+			Kind:     spec.FieldKindText,
+			MaxBytes: SystemOneMaxMessageBodyBytes,
+			Trust:    spec.TrustUntrusted,
+		},
+		{
+			Name:     SystemOneFieldMessageKind,
+			Kind:     spec.FieldKindText,
+			MaxBytes: SystemOneMaxMessageKindBytes,
+			Trust:    spec.TrustTrusted,
+		},
+		{
+			Name:     SystemOneFieldMessageType,
+			Kind:     spec.FieldKindText,
+			MaxBytes: SystemOneMaxMessageTypeBytes,
+			Trust:    spec.TrustTrusted,
+		},
+		{
+			Name:     SystemOneFieldConversationID,
+			Kind:     spec.FieldKindText,
+			MaxBytes: SystemOneMaxConversationIDBytes,
+			Trust:    spec.TrustTrusted,
+		},
+		{
+			Name:     SystemOneFieldConversationKind,
+			Kind:     spec.FieldKindText,
+			MaxBytes: SystemOneMaxConversationKindBytes,
+			Trust:    spec.TrustTrusted,
+		},
+		{
+			Name:     SystemOneFieldActorKind,
+			Kind:     spec.FieldKindText,
+			MaxBytes: SystemOneMaxActorKindBytes,
+			Trust:    spec.TrustTrusted,
+		},
+		{
+			Name:     SystemOneFieldActorID,
+			Kind:     spec.FieldKindText,
+			MaxBytes: SystemOneMaxActorIDBytes,
+			Trust:    spec.TrustTrusted,
+		},
+		{
+			Name:     SystemOneFieldActorSlug,
+			Kind:     spec.FieldKindText,
+			MaxBytes: SystemOneMaxActorSlugBytes,
+			Trust:    spec.TrustTrusted,
+		},
+		{
+			Name:     SystemOneFieldMentions,
+			Kind:     spec.FieldKindJSON,
+			MaxBytes: SystemOneMaxMentionsBytes,
+			Trust:    spec.TrustTrusted,
+		},
+	}
+	fields := make([]spec.FieldDecl, 0, len(base.Fields)+len(chatFields))
+	fields = append(fields, base.Fields...)
+	fields = append(fields, chatFields...)
+	return spec.ContentEnvironment{
+		Name:          triggerrule.ChatEnvironmentName,
+		Version:       SystemOneEnvVersion,
+		Fields:        fields,
+		MaxTotalBytes: SystemOneEnvMaxTotalBytes,
+	}
+}
+
+// SystemOneContentEnvFor returns the System One ContentEnvironment for
+// sourceKind using triggerrule.EnvironmentNameForSourceKind as the single
+// source-kind predicate: SystemOneChatContentEnv() for chat triggers and
+// SystemOneContentEnv() for all other sources.
+func SystemOneContentEnvFor(sourceKind string) spec.ContentEnvironment {
+	if triggerrule.EnvironmentNameForSourceKind(sourceKind) == triggerrule.ChatEnvironmentName {
+		return SystemOneChatContentEnv()
+	}
+	return SystemOneContentEnv()
+}
+
 // BuildSystemOneInput constructs the bounded, once-per-event systemone.Input
 // from ev exposing ONLY the v1 trigger content environment fields. The runtime
 // selects only fields declared in each compiled element's inputs (and applies
@@ -144,7 +257,170 @@ func BuildSystemOneInput(ev hubfire.FireEvent) systemone.Input {
 			})
 		}
 	}
+	if triggerrule.EnvironmentNameForSourceKind(ev.SourceKind) == triggerrule.ChatEnvironmentName {
+		fields = appendChatSystemOneFields(fields, ev)
+	}
 	return systemone.Input{Fields: fields}
+}
+
+type systemOneChatMentions struct {
+	AgentIDs []string `json:"agent_ids"`
+	UserIDs  []string `json:"user_ids"`
+}
+
+func appendChatSystemOneFields(fields []provider.InputField, ev hubfire.FireEvent) []provider.InputField {
+	if len(bytes.TrimSpace(ev.FactsJSON)) == 0 {
+		slog.Warn("trigger: chat facts snapshot missing for system_one input; omitting chat fields",
+			"event_id", ev.ID,
+		)
+		return fields
+	}
+	maxFacts := ev.MaxFactsBytes
+	if maxFacts <= 0 {
+		maxFacts = store.MaxTriggerEventFactsBytes
+	}
+	objs, err := rulefacts.UnmarshalTriggerChatSnapshot(ev.FactsJSON, maxFacts)
+	if err != nil {
+		reason := "snapshot_invalid"
+		if errors.Is(err, rulefacts.ErrTriggerChatSnapshotTooLarge) {
+			reason = "snapshot_too_large"
+		}
+		slog.Warn("trigger: chat facts snapshot rejected for system_one input; omitting chat fields",
+			"event_id", ev.ID,
+			"reason", reason,
+			"bytes", len(ev.FactsJSON),
+			"max_bytes", maxFacts,
+		)
+		return fields
+	}
+
+	if msgObj := objs["message"]; msgObj != nil {
+		if body, ok := objectStringField(msgObj, "body"); ok {
+			fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldMessageBody, spec.FieldKindText, body, SystemOneMaxMessageBodyBytes, spec.TrustUntrusted)
+		}
+		if kind, ok := objectStringField(msgObj, "kind"); ok {
+			fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldMessageKind, spec.FieldKindText, kind, SystemOneMaxMessageKindBytes, spec.TrustTrusted)
+		}
+		if msgType, ok := objectStringField(msgObj, "type"); ok {
+			fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldMessageType, spec.FieldKindText, msgType, SystemOneMaxMessageTypeBytes, spec.TrustTrusted)
+		}
+		if ctxObj := objectSubObject(msgObj, "context"); ctxObj != nil {
+			if convObj := objectSubObject(ctxObj, "conversation"); convObj != nil {
+				if convID, ok := objectStringField(convObj, "id"); ok {
+					fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldConversationID, spec.FieldKindText, convID, SystemOneMaxConversationIDBytes, spec.TrustTrusted)
+				}
+				if convKind, ok := objectStringField(convObj, "kind"); ok {
+					fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldConversationKind, spec.FieldKindText, convKind, SystemOneMaxConversationKindBytes, spec.TrustTrusted)
+				}
+			}
+			if mentionsObj := objectSubObject(ctxObj, "mentions"); mentionsObj != nil {
+				agentIDs, _ := objectStringSliceField(mentionsObj, "agent_ids")
+				userIDs, _ := objectStringSliceField(mentionsObj, "user_ids")
+				if agentIDs == nil {
+					agentIDs = []string{}
+				}
+				if userIDs == nil {
+					userIDs = []string{}
+				}
+				if b, mErr := json.Marshal(systemOneChatMentions{
+					AgentIDs: agentIDs,
+					UserIDs:  userIDs,
+				}); mErr == nil {
+					fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldMentions, spec.FieldKindJSON, string(b), SystemOneMaxMentionsBytes, spec.TrustTrusted)
+				}
+			}
+		}
+	}
+
+	if actorObj := objs["actor"]; actorObj != nil {
+		if kind, ok := objectStringField(actorObj, "kind"); ok {
+			fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldActorKind, spec.FieldKindText, kind, SystemOneMaxActorKindBytes, spec.TrustTrusted)
+		}
+		if id, ok := objectStringField(actorObj, "id"); ok {
+			fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldActorID, spec.FieldKindText, id, SystemOneMaxActorIDBytes, spec.TrustTrusted)
+		}
+		if slug, ok := objectStringField(actorObj, "slug"); ok {
+			fields = appendBoundedChatField(fields, ev.ID, SystemOneFieldActorSlug, spec.FieldKindText, slug, SystemOneMaxActorSlugBytes, spec.TrustTrusted)
+		}
+	}
+
+	return fields
+}
+
+func appendBoundedChatField(
+	fields []provider.InputField,
+	eventID string,
+	name string,
+	kind spec.FieldKind,
+	value string,
+	maxBytes int,
+	trust spec.TrustLabel,
+) []provider.InputField {
+	if len(value) > maxBytes {
+		slog.Warn("trigger: chat system_one input field exceeds max_bytes; omitting field",
+			"event_id", eventID,
+			"field", name,
+			"bytes", len(value),
+			"max_bytes", maxBytes,
+		)
+		return fields
+	}
+	return append(fields, provider.InputField{
+		Name:  name,
+		Kind:  kind,
+		Value: value,
+		Trust: trust,
+	})
+}
+
+func objectStringField(obj *rulefacts.Object, name string) (string, bool) {
+	if obj == nil {
+		return "", false
+	}
+	v, ok := obj.Get(name)
+	if !ok {
+		return "", false
+	}
+	s, ok := v.(string)
+	return s, ok
+}
+
+func objectSubObject(obj *rulefacts.Object, name string) *rulefacts.Object {
+	if obj == nil {
+		return nil
+	}
+	v, ok := obj.Get(name)
+	if !ok {
+		return nil
+	}
+	sub, _ := v.(*rulefacts.Object)
+	return sub
+}
+
+func objectStringSliceField(obj *rulefacts.Object, name string) ([]string, bool) {
+	if obj == nil {
+		return nil, false
+	}
+	v, ok := obj.Get(name)
+	if !ok {
+		return nil, false
+	}
+	switch xs := v.(type) {
+	case []string:
+		return xs, true
+	case []any:
+		out := make([]string, 0, len(xs))
+		for _, elem := range xs {
+			s, ok := elem.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }
 
 func canonicalizeJSONBytes(raw []byte) (string, bool) {

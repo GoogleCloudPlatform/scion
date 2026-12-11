@@ -174,12 +174,22 @@ type triggerMatchRuleKey struct {
 type TriggerMatchValidationOpts struct {
 	DefaultTypes          bool
 	ExplicitScalarDialect bool
-	// AllowStoredAdmissionSkip is true on PATCH only (never create or resume;
-	// mixed-rule-arrays-design.md §11.3, ptone/scion#9916). When true, elements
-	// matching StoredRules under the caller's identity rule carry through
-	// without re-admission (still running shape, size, and control-char checks).
+	// SourceKind identifies the trigger's source kind (e.g. "chat", "webhook")
+	// so non-CEL rules compile against the matching content environment
+	// ("trigger_chat" for chat triggers, "trigger" otherwise).
+	SourceKind string
+	// AllowStoredAdmissionSkip is true on same-kind PATCH only (never create,
+	// resume, or cross-kind PATCH; mixed-rule-arrays-design.md §11.3,
+	// ptone/scion#9916). When true, elements matching StoredRules under the
+	// caller's identity rule carry through without re-admission (still running
+	// shape, size, and control-char checks).
 	AllowStoredAdmissionSkip bool
-	StoredRules              []triggerrule.Rule
+	// StoredRules holds the trigger's previously persisted match rules on every
+	// PATCH (both same-kind and cross-kind; nil on create and resume). It
+	// drives D2 agent system_one prefix enforcement independently of
+	// AllowStoredAdmissionSkip, and supplies the baseline for unchanged-element
+	// matching when AllowStoredAdmissionSkip is true.
+	StoredRules []triggerrule.Rule
 }
 
 // ValidateTriggerMatchForm validates and compacts an opaque Match.Form JSON
@@ -222,6 +232,10 @@ func ValidateTriggerMatchForm(raw json.RawMessage) (string, error) {
 // backstop or an engine-level post-return check in ruleengine.Evaluate.
 
 func (svc Service) CompileTriggerMatchRule(ctx context.Context, dialect, expr string) error {
+	return svc.CompileTriggerMatchRuleForSource(ctx, "", dialect, expr)
+}
+
+func (svc Service) CompileTriggerMatchRuleForSource(ctx context.Context, sourceKind, dialect, expr string) error {
 	if svc.d == nil {
 		return ErrTriggerRuleEngineNotInitialized
 	}
@@ -229,7 +243,7 @@ func (svc Service) CompileTriggerMatchRule(ctx context.Context, dialect, expr st
 		return trRules.CompileMatch(ctx, triggerrule.Rule{
 			Dialect: dialect,
 			Expr:    expr,
-		})
+		}, triggerrule.WithCompileSourceKind(sourceKind))
 	}
 	if rules := svc.d.RuleEngine(); rules != nil {
 		d := strings.TrimSpace(dialect)
@@ -280,7 +294,7 @@ func (svc Service) LintStoredTriggerRules(ctx context.Context, tr store.Trigger)
 	rules, err := TriggerMatchRules(tr)
 	if err == nil {
 		for i, elem := range rules {
-			warns, lErr := trRules.LintMatch(ctx, elem)
+			warns, lErr := trRules.LintMatch(ctx, elem, triggerrule.WithCompileSourceKind(tr.SourceKind))
 			if lErr != nil {
 				continue
 			}
@@ -300,7 +314,7 @@ func (svc Service) LintStoredTriggerRules(ctx context.Context, tr store.Trigger)
 		warns, lErr := trRules.LintSubject(ctx, triggerrule.Rule{
 			Dialect: tr.SubjectDialect,
 			Expr:    tr.SubjectRule,
-		})
+		}, triggerrule.WithCompileSourceKind(tr.SourceKind))
 		if lErr == nil {
 			for _, w := range warns {
 				out = append(out, TriggerLintWarning{
@@ -810,7 +824,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 					WriteTriggerMatchElementErrors(w, []TriggerElementFailure{*authzFailure})
 					return nil, nil, false
 				}
-				if err := svc.CompileTriggerMatchRule(compileCtx, scalarDialect, ""); err != nil {
+				if err := svc.CompileTriggerMatchRuleForSource(compileCtx, opts.SourceKind, scalarDialect, ""); err != nil {
 					var unsup *ruleengine.UnsupportedDialectError
 					if errors.As(err, &unsup) {
 						WriteTriggerMatchElementErrors(w, []TriggerElementFailure{makeUnsupportedDialectFailure(1, unsup)})
@@ -840,22 +854,23 @@ func (svc Service) WriteAndValidateTriggerMatch(
 	// identity (with full D1 re-admission on every new/changed S1 element).
 	// Evaluated lazily only when storedRules actually contain a system_one
 	// element so CEL-only and flag-off paths make zero permission lookups.
+	hasStoredRules := len(opts.StoredRules) > 0
 	enforceAgentPrefix := isAgent
-	if isAgent && opts.AllowStoredAdmissionSkip && lastStoredSystemOneIndex(opts.StoredRules) >= 0 {
+	if isAgent && hasStoredRules && lastStoredSystemOneIndex(opts.StoredRules) >= 0 {
 		if svc.d.AgentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
 			enforceAgentPrefix = false
 		}
 	}
 
 	if len(rawRules) == 0 {
-		if enforceAgentPrefix && opts.AllowStoredAdmissionSkip {
+		if enforceAgentPrefix && hasStoredRules {
 			if removedFailures := validateAgentSystemOnePrefix(nil, opts.StoredRules, nil); len(removedFailures) > 0 {
 				WriteTriggerMatchElementErrors(w, removedFailures)
 				return nil, nil, false
 			}
 		}
 		// Verify the trigger rule engine is initialized and consumer "trigger" is admitted.
-		if err := svc.CompileTriggerMatchRule(compileCtx, ruleengine.DialectCEL, ""); err != nil {
+		if err := svc.CompileTriggerMatchRuleForSource(compileCtx, opts.SourceKind, ruleengine.DialectCEL, ""); err != nil {
 			WriteTriggerRuleError(w, "match", err)
 			return nil, nil, false
 		}
@@ -966,7 +981,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 		// Unchanged stored elements on PATCH skip UnsupportedDialectError admission
 		// failures while still running empty/size checks below.
 		admissionSkipped := false
-		if err := svc.CompileTriggerMatchRule(compileCtx, d, ""); err != nil {
+		if err := svc.CompileTriggerMatchRuleForSource(compileCtx, opts.SourceKind, d, ""); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				apierr.WriteErrorFromErr(w, err, "")
 				return nil, nil, false
@@ -1023,7 +1038,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 			continue
 		}
 
-		if err := svc.CompileTriggerMatchRule(compileCtx, d, elem.Expr); err != nil {
+		if err := svc.CompileTriggerMatchRuleForSource(compileCtx, opts.SourceKind, d, elem.Expr); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				apierr.WriteErrorFromErr(w, err, "")
 				return nil, nil, false
@@ -1078,7 +1093,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 		}
 	}
 
-	if enforceAgentPrefix && opts.AllowStoredAdmissionSkip {
+	if enforceAgentPrefix && hasStoredRules {
 		failures = append(failures, validateAgentSystemOnePrefix(normalized, opts.StoredRules, agentFailedElems)...)
 	}
 
@@ -1245,6 +1260,7 @@ func (svc Service) ValidateTriggerMatchSubmissionOnly(
 	w http.ResponseWriter,
 	ctx context.Context,
 	spec *TriggerMatchSpec,
+	sourceKind string,
 	defaultTypes bool,
 ) (int, bool) {
 	var types []string
@@ -1375,8 +1391,7 @@ func (svc Service) ValidateTriggerMatchSubmissionOnly(
 			// no DialectFor/instance lookup, no authority, no D1 allowlist, no D2 check, no provider I/O.
 			env, err := systemonespec.ParseEnvelope([]byte(elem.Expr))
 			if err == nil {
-				// Hard-codes the static "trigger" env; ptone/scion#11605 P2 widens this to envFor(sourceKind).
-				err = systemonespec.ValidateInputs(env.Inputs, trigger.SystemOneContentEnv())
+				err = systemonespec.ValidateInputs(env.Inputs, trigger.SystemOneContentEnvFor(sourceKind))
 			}
 			if err != nil {
 				var soCE *systemonespec.CompileError
