@@ -59,6 +59,12 @@ runtimes:
             - header: x-api-key
               credential_uri: ate-secret://k8s.io/default/scion-creds/anthropic/api-key
               placeholder_env: ANTHROPIC_API_KEY
+        - hostnames: ["generativelanguage.googleapis.com"]
+          protocol: https
+          replace_headers:
+            - header: x-goog-api-key
+              credential_uri: ate-secret://k8s.io/default/scion-creds/gemini/api-key
+              placeholder_env: GEMINI_API_KEY
   substrate-plain:
     type: substrate
     substrate:
@@ -242,6 +248,103 @@ harness_configs:
 		}
 		if !slices.Contains(keys, "ANTHROPIC_API_KEY") {
 			t.Errorf("required keys (profile=substrate-invalid) = %v, want ANTHROPIC_API_KEY (invalid egress_rules must not satisfy preflight)", keys)
+		}
+	})
+
+	t.Run("ForceRuntime substrate fails closed on unresolvable explicit profile when multiple substrate profiles exist", func(t *testing.T) {
+		origForce := srv.config.ForceRuntime
+		srv.config.ForceRuntime = "substrate"
+		t.Cleanup(func() { srv.config.ForceRuntime = origForce })
+
+		_, _, err := srv.resolveRuntimePreflightForOpts(api.StartOptions{
+			Name:        "claude-forced-typo",
+			ProjectPath: projectDir,
+			Profile:     "substrate-typo",
+		})
+		if err == nil {
+			t.Fatalf("resolveRuntimePreflightForOpts(profile=substrate-typo, ForceRuntime=substrate) = nil error, want fail-closed profile error")
+		}
+	})
+
+	t.Run("antigravity AGY_TOKEN file secret is not hijacked to api-key by GEMINI_API_KEY placeholder", func(t *testing.T) {
+		agyDir := filepath.Join(projectDir, "harness-configs", "antigravity")
+		if err := os.MkdirAll(agyDir, 0o755); err != nil {
+			t.Fatalf("mkdir agyDir: %v", err)
+		}
+		agyConfig := `harness: antigravity
+image: test-image
+user: scion
+auth:
+  default_type: oauth-token
+  types:
+    oauth-token:
+      required_files:
+        - name: AGY_TOKEN
+          type: file
+          target_suffix: "/.gemini/antigravity-cli/antigravity-oauth-token"
+    api-key:
+      required_env:
+        - any_of: ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+        - any_of: ["API_KEY_ORG_ID"]
+  autodetect:
+    env:
+      GEMINI_API_KEY: api-key
+      GOOGLE_API_KEY: api-key
+      AGY_TOKEN: oauth-token
+`
+		if err := os.WriteFile(filepath.Join(agyDir, "config.yaml"), []byte(agyConfig), 0o644); err != nil {
+			t.Fatalf("write agy config.yaml: %v", err)
+		}
+		// Add antigravity harness_config to project settings so preflight resolves it.
+		projSettings := `
+schema_version: "1"
+harness_configs:
+  claude:
+    harness: claude
+  antigravity:
+    harness: antigravity
+`
+		if err := os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte(projSettings), 0o644); err != nil {
+			t.Fatalf("update project settings.yaml: %v", err)
+		}
+
+		req := CreateAgentRequest{
+			Name:        "agy-oauth",
+			ProjectPath: projectDir,
+			ResolvedSecrets: []api.ResolvedSecret{
+				{
+					Name:   "AGY_TOKEN",
+					Type:   "file",
+					Target: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+					Value:  `{"token":"real"}`,
+				},
+			},
+			Config: &CreateAgentConfig{Template: "antigravity", Profile: "substrate", HarnessConfig: "antigravity"},
+		}
+		keys, _, _, _, err := srv.extractRequiredEnvKeysChecked(req, "")
+		if err != nil {
+			t.Fatalf("extractRequiredEnvKeysChecked(antigravity): %v", err)
+		}
+		if slices.Contains(keys, "API_KEY_ORG_ID") || slices.Contains(keys, "GEMINI_API_KEY") || slices.Contains(keys, "GOOGLE_API_KEY") {
+			t.Errorf("antigravity required keys = %v, AGY_TOKEN oauth-token must not be hijacked to api-key", keys)
+		}
+		// Conversely, when AGY_TOKEN is NOT passed, GEMINI_API_KEY placeholder
+		// selects api-key (so API_KEY_ORG_ID is required while GEMINI_API_KEY
+		// and AGY_TOKEN are not).
+		reqZero := CreateAgentRequest{
+			Name:        "agy-zero-secret",
+			ProjectPath: projectDir,
+			Config:      &CreateAgentConfig{Template: "antigravity", Profile: "substrate", HarnessConfig: "antigravity"},
+		}
+		zeroKeys, _, _, _, err := srv.extractRequiredEnvKeysChecked(reqZero, "")
+		if err != nil {
+			t.Fatalf("extractRequiredEnvKeysChecked(antigravity zero-secret): %v", err)
+		}
+		if !slices.Contains(zeroKeys, "API_KEY_ORG_ID") {
+			t.Errorf("antigravity zero-secret required keys = %v, want API_KEY_ORG_ID proving api-key was selected", zeroKeys)
+		}
+		if slices.Contains(zeroKeys, "AGY_TOKEN") || slices.Contains(zeroKeys, "GEMINI_API_KEY") {
+			t.Errorf("antigravity zero-secret required keys = %v, GEMINI_API_KEY placeholder should satisfy api-key without prompting for AGY_TOKEN or GEMINI_API_KEY", zeroKeys)
 		}
 	})
 }

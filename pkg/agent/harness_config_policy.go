@@ -1143,6 +1143,9 @@ func recordSecrets(agentDir, agentHome, agentID string, u recordUpdate) (bool, e
 		if name == secretsIdentityFile {
 			continue
 		}
+		if _, excluded := u.Exclude[name]; excluded {
+			continue
+		}
 		if _, seen := newSet[name]; seen {
 			continue
 		}

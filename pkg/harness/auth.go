@@ -619,6 +619,127 @@ func AutoDetectAuthType(authMeta *config.HarnessAuthMetadata, fileSecretNames, e
 	return DetectAuthTypeFromGCPIdentityFromConfig(authMeta, gcpSAAssigned)
 }
 
+// SatisfiedAuthType returns the deterministic name of a declared auth type in
+// authMeta whose RequiredEnv groups and RequiredFiles are all satisfied by the
+// provided credential sets, or "" when no declared auth type is fully
+// satisfied. authMeta.DefaultType is checked first; remaining types are checked
+// in sorted order.
+//
+// An auth type with neither RequiredEnv nor RequiredFiles is never treated as
+// satisfied. A RequiredFiles entry is satisfied when its Name is in
+// presentFileNames, its Field is in presentFileFields, a path in fileTargets
+// matches its TargetSuffix (or, for GoogleAppCredentials, ends in
+// "/application_default_credentials.json"), any of its AlternativeEnvKeys is in
+// presentEnv, or gcpSAAssigned is true and SkippedWhenGCPServiceAccountAssigned
+// is set.
+func SatisfiedAuthType(
+	authMeta *config.HarnessAuthMetadata,
+	presentEnv map[string]struct{},
+	presentFileNames map[string]struct{},
+	presentFileFields map[string]struct{},
+	fileTargets []string,
+	gcpSAAssigned bool,
+) string {
+	if authMeta == nil || len(authMeta.Types) == 0 {
+		return ""
+	}
+	order := make([]string, 0, len(authMeta.Types))
+	if authMeta.DefaultType != "" {
+		if _, ok := authMeta.Types[authMeta.DefaultType]; ok {
+			order = append(order, authMeta.DefaultType)
+		}
+	}
+	rest := make([]string, 0, len(authMeta.Types))
+	for name := range authMeta.Types {
+		if name == authMeta.DefaultType {
+			continue
+		}
+		rest = append(rest, name)
+	}
+	sort.Strings(rest)
+	order = append(order, rest...)
+
+	for _, name := range order {
+		if authTypeSatisfied(authMeta.Types[name], presentEnv, presentFileNames, presentFileFields, fileTargets, gcpSAAssigned) {
+			return name
+		}
+	}
+	return ""
+}
+
+func authTypeSatisfied(
+	t config.HarnessAuthTypeMetadata,
+	presentEnv map[string]struct{},
+	presentFileNames map[string]struct{},
+	presentFileFields map[string]struct{},
+	fileTargets []string,
+	gcpSAAssigned bool,
+) bool {
+	if len(t.RequiredEnv) == 0 && len(t.RequiredFiles) == 0 {
+		return false
+	}
+	for _, group := range t.RequiredEnv {
+		ok := false
+		for _, k := range group.AnyOf {
+			if _, present := presentEnv[k]; present {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	for _, rf := range t.RequiredFiles {
+		if !requiredFileSatisfied(rf, presentEnv, presentFileNames, presentFileFields, fileTargets, gcpSAAssigned) {
+			return false
+		}
+	}
+	return true
+}
+
+func requiredFileSatisfied(
+	rf config.HarnessAuthFileRequirement,
+	presentEnv map[string]struct{},
+	presentFileNames map[string]struct{},
+	presentFileFields map[string]struct{},
+	fileTargets []string,
+	gcpSAAssigned bool,
+) bool {
+	if gcpSAAssigned && rf.SkippedWhenGCPServiceAccountAssigned {
+		return true
+	}
+	if rf.Name != "" {
+		if _, ok := presentFileNames[rf.Name]; ok {
+			return true
+		}
+	}
+	if rf.Field != "" {
+		if _, ok := presentFileFields[rf.Field]; ok {
+			return true
+		}
+	}
+	suffix := strings.TrimRight(rf.TargetSuffix, "/")
+	if suffix != "" && !strings.HasPrefix(suffix, "/") {
+		suffix = "/" + suffix
+	}
+	for _, target := range fileTargets {
+		cp := strings.TrimRight(target, "/")
+		if suffix != "" && strings.HasSuffix(cp, suffix) {
+			return true
+		}
+		if rf.Field == googleAppCredentialsField && strings.HasSuffix(cp, "/application_default_credentials.json") {
+			return true
+		}
+	}
+	for _, k := range rf.AlternativeEnvKeys {
+		if _, ok := presentEnv[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveAutodetectLeg returns the auth type one autodetect table resolves
 // for the present keys, or "" when no present key maps to any type. Unlike
 // pickAutodetectCandidate it returns defaultType (the harness default_type,

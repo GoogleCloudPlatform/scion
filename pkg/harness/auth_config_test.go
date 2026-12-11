@@ -634,3 +634,107 @@ func keySet(keys []string) map[string]struct{} {
 	}
 	return out
 }
+
+func TestSatisfiedAuthType(t *testing.T) {
+	claudeMeta := loadAuthMetaFromHarness(t, "claude")
+	codexMeta := loadAuthMetaFromHarness(t, "codex")
+	agyMeta := loadAuthMetaFromHarness(t, "antigravity")
+
+	cases := []struct {
+		name          string
+		meta          *config.HarnessAuthMetadata
+		env           []string
+		fileNames     []string
+		fileFields    []string
+		fileTargets   []string
+		gcpSAAssigned bool
+		want          string
+	}{
+		{
+			name: "nil meta",
+			meta: nil,
+			env:  []string{"ANTHROPIC_API_KEY"},
+			want: "",
+		},
+		{
+			name:        "antigravity AGY_TOKEN file name satisfies oauth-token",
+			meta:        agyMeta,
+			fileNames:   []string{"AGY_TOKEN"},
+			fileTargets: []string{"~/.gemini/antigravity-cli/antigravity-oauth-token"},
+			want:        "oauth-token",
+		},
+		{
+			name:        "antigravity target suffix alone satisfies oauth-token",
+			meta:        agyMeta,
+			fileTargets: []string{"/home/scion/.gemini/antigravity-cli/antigravity-oauth-token"},
+			want:        "oauth-token",
+		},
+		{
+			name:       "codex ignores ambient workstation ADC and GCP project/region",
+			meta:       codexMeta,
+			env:        []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"},
+			fileFields: []string{"GoogleAppCredentials"},
+			want:       "",
+		},
+		{
+			name:       "claude incomplete vertex-ai (ADC + region, no project) not satisfied",
+			meta:       claudeMeta,
+			env:        []string{"GOOGLE_CLOUD_REGION"},
+			fileFields: []string{"GoogleAppCredentials"},
+			want:       "",
+		},
+		{
+			name:       "claude complete vertex-ai (ADC + project + region) satisfied",
+			meta:       claudeMeta,
+			env:        []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"},
+			fileFields: []string{"GoogleAppCredentials"},
+			want:       "vertex-ai",
+		},
+		{
+			name:          "claude vertex-ai with GCP SA skips gcloud-adc requirement",
+			meta:          claudeMeta,
+			env:           []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"},
+			gcpSAAssigned: true,
+			want:          "vertex-ai",
+		},
+		{
+			name:        "claude vertex-ai satisfied via ADC target path",
+			meta:        claudeMeta,
+			env:         []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"},
+			fileTargets: []string{"~/.config/gcloud/application_default_credentials.json"},
+			want:        "vertex-ai",
+		},
+		{
+			name: "claude default type wins when both api-key and oauth-token satisfied",
+			meta: claudeMeta,
+			env:  []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"},
+			want: "api-key",
+		},
+		{
+			name: "empty auth type never treated as satisfied",
+			meta: &config.HarnessAuthMetadata{
+				DefaultType: "empty",
+				Types: map[string]config.HarnessAuthTypeMetadata{
+					"empty": {},
+				},
+			},
+			want: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SatisfiedAuthType(
+				tc.meta,
+				keySet(tc.env),
+				keySet(tc.fileNames),
+				keySet(tc.fileFields),
+				tc.fileTargets,
+				tc.gcpSAAssigned,
+			)
+			if got != tc.want {
+				t.Errorf("SatisfiedAuthType() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

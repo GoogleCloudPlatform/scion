@@ -7604,9 +7604,15 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 		// is safe to call with nil authMeta (returns "").
 		if authType == "" {
 			fileSecretNames := make(map[string]struct{})
+			var fileSecretTargets []string
 			for _, sec := range req.ResolvedSecrets {
 				if sec.Type == "file" {
-					fileSecretNames[sec.Name] = struct{}{}
+					if sec.Name != "" {
+						fileSecretNames[sec.Name] = struct{}{}
+					}
+					if sec.Target != "" {
+						fileSecretTargets = append(fileSecretTargets, sec.Target)
+					}
 				}
 			}
 			// withSettings (requestEnv layered with the resolved settings
@@ -7649,6 +7655,13 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 			// file credential (ptone/scion#4559).
 			if detected := harness.AutoDetectAuthType(authMeta, fileSecretNames, resolvedEnvKeys, gcpSAAssigned); detected != "" {
 				authType = detected
+			} else if satisfied := harness.SatisfiedAuthType(authMeta, resolvedEnvKeys, fileSecretNames, nil, fileSecretTargets, gcpSAAssigned); satisfied != "" {
+				// A caller-supplied declared credential (for example a file
+				// secret listed in required_files but not autodetect.files,
+				// such as antigravity's AGY_TOKEN) already satisfies a real
+				// auth type; keep it instead of letting runtime egress
+				// placeholders hijack auth selection.
+				authType = satisfied
 			} else if len(egressPlaceholders) > 0 {
 				// Only consult runtime-injected egress placeholders when no
 				// real caller credential selected an auth type, matching
@@ -8359,12 +8372,22 @@ func (s *Server) resolveRuntimePreflightForOpts(opts api.StartOptions) (string, 
 		// Mirror resolveForcedManagerForOpts for per-profile runtimes (such as
 		// substrate): when an explicit profile names a valid config of the
 		// forced runtime type, use that profile's own placeholder env map
-		// rather than the default instance's.
+		// rather than the default instance's. When multiple profiles exist for
+		// the forced runtime and the explicit profile cannot be resolved, fail
+		// closed before hydration or env-gather just like
+		// resolveForcedManagerForOpts.
 		if opts.Profile != "" && canonicalRuntimeTypeName(s.config.ForceRuntime) == "substrate" {
 			projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
 			if vs, _, err := s.loadRuntimeSettings(projectDir); err == nil && vs != nil {
-				if rtCfg, runtimeType, rerr := vs.ResolveRuntime(opts.Profile); rerr == nil &&
-					canonicalRuntimeTypeName(runtimeType) == canonicalRuntimeTypeName(s.config.ForceRuntime) {
+				rtCfg, runtimeType, rerr := vs.ResolveRuntime(opts.Profile)
+				if rerr != nil {
+					if countProfilesForRuntimeType(vs, s.config.ForceRuntime) > 1 {
+						if perr := s.lenientProfileError(opts, profileCreate, projectDir, vs, rerr); perr != nil {
+							return defRT.Name(), nil, perr
+						}
+						return defRT.Name(), nil, fmt.Errorf("%w: agent %q: %w", errProfileUnresolved, opts.Name, rerr)
+					}
+				} else if canonicalRuntimeTypeName(runtimeType) == canonicalRuntimeTypeName(s.config.ForceRuntime) {
 					return runtimeType, substratePlaceholders(vs, opts.Profile, rtCfg), nil
 				}
 			}

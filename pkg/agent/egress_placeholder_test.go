@@ -83,7 +83,7 @@ func TestEgressPlaceholderAuth_RawSecretReplacedBeforeApplyAuthSettings(t *testi
 
 	auth := harness.GatherAuthWithEnv(authEnvOverlay, false, authMeta)
 	autoDetectAuthSelectedType(&auth, authMeta, &opts)
-	applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders)
+	applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
 
 	resolved, err := cs.ResolveAuth(auth)
 	if err != nil {
@@ -148,7 +148,7 @@ func TestEgressPlaceholderAuth_ZeroSecretSatisfiesCheckStagedAuth(t *testing.T) 
 				auth.SelectedType = opts.HarnessAuth
 			}
 			autoDetectAuthSelectedType(&auth, authMeta, &opts)
-			applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders)
+			applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
 
 			if auth.SelectedType != "api-key" {
 				t.Fatalf("auth.SelectedType = %q, want %q", auth.SelectedType, "api-key")
@@ -206,7 +206,7 @@ func TestEgressPlaceholderAuth_DoesNotHijackVertexAIOrOAuth(t *testing.T) {
 		auth := harness.GatherAuthWithEnv(authEnvOverlay, false, authMeta)
 		harness.OverlayFileSecrets(&auth, opts.ResolvedSecrets, authMeta)
 		autoDetectAuthSelectedType(&auth, authMeta, &opts)
-		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders)
+		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
 
 		if auth.SelectedType != "vertex-ai" {
 			t.Fatalf("auth.SelectedType = %q, want vertex-ai", auth.SelectedType)
@@ -249,7 +249,7 @@ func TestEgressPlaceholderAuth_DoesNotHijackVertexAIOrOAuth(t *testing.T) {
 		auth := harness.GatherAuthWithEnv(authEnvOverlay, false, authMeta)
 		auth.SelectedType = opts.HarnessAuth
 		autoDetectAuthSelectedType(&auth, authMeta, &opts)
-		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders)
+		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
 
 		if _, exists := auth.EnvVars["ANTHROPIC_API_KEY"]; exists {
 			t.Errorf("auth.EnvVars unexpectedly kept ANTHROPIC_API_KEY for explicit vertex-ai")
@@ -278,7 +278,7 @@ func TestEgressPlaceholderAuth_DoesNotHijackVertexAIOrOAuth(t *testing.T) {
 
 		auth := harness.GatherAuthWithEnv(authEnvOverlay, false, authMeta)
 		autoDetectAuthSelectedType(&auth, authMeta, &opts)
-		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders)
+		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
 
 		if auth.SelectedType != "oauth-token" {
 			t.Fatalf("auth.SelectedType = %q, want oauth-token", auth.SelectedType)
@@ -317,7 +317,7 @@ func TestEgressPlaceholderAuth_LocalModeHostEnvScrubbed(t *testing.T) {
 		t.Fatalf("test setup: expected GatherAuthWithEnv to read host ANTHROPIC_API_KEY, got %q", auth.EnvVars["ANTHROPIC_API_KEY"])
 	}
 
-	applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders)
+	applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
 	if auth.EnvVars["ANTHROPIC_API_KEY"] != substrate.DefaultEgressPlaceholderValue {
 		t.Fatalf("auth.EnvVars[ANTHROPIC_API_KEY] = %q, want %q", auth.EnvVars["ANTHROPIC_API_KEY"], substrate.DefaultEgressPlaceholderValue)
 	}
@@ -414,5 +414,257 @@ func TestEgressPlaceholderAuth_ExactRevisionRestartExcludesRecordedSecret(t *tes
 	}
 	if _, err := os.Stat(filepath.Join(agentDir, config.HarnessSecretsRecordDirName, "ANTHROPIC_API_KEY")); !os.IsNotExist(err) {
 		t.Errorf("stale raw ANTHROPIC_API_KEY should be purged from harness-secrets record (stat err=%v)", err)
+	}
+
+	// Even when the active placeholder is staged in restartHome and listed in
+	// u.Names, recordSecrets must never persist the placeholder string into
+	// agentDir/harness-secrets/.
+	if err := os.WriteFile(filepath.Join(restartHome, ".scion", "harness", "secrets", "ANTHROPIC_API_KEY"), []byte(substrate.DefaultEgressPlaceholderValue), 0o600); err != nil {
+		t.Fatalf("write active placeholder: %v", err)
+	}
+	if _, err := recordSecrets(agentDir, restartHome, "agent-restart", recordUpdate{
+		Names:          []string{"ANTHROPIC_API_KEY", "gcloud-adc"},
+		Current:        id,
+		FreshSatisfied: true,
+		Exclude:        placeholders,
+	}); err != nil {
+		t.Fatalf("recordSecrets with excluded active placeholder: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(agentDir, config.HarnessSecretsRecordDirName, "ANTHROPIC_API_KEY")); !os.IsNotExist(err) {
+		t.Errorf("placeholder ANTHROPIC_API_KEY should not be persisted into harness-secrets record (stat err=%v)", err)
+	}
+}
+
+// TestEgressPlaceholderAuth_AntigravityFileSecretNotHijacked proves that
+// antigravity's declared file secret AGY_TOKEN (which is in required_files
+// without an autodetect.files entry) is not hijacked to api-key by a shared
+// Substrate profile configuring placeholder_env: GEMINI_API_KEY.
+func TestEgressPlaceholderAuth_AntigravityFileSecretNotHijacked(t *testing.T) {
+	_, authMeta := embeddedContainerScriptHarness(t, "antigravity")
+	opts := api.StartOptions{
+		Name:       "agent-agy",
+		BrokerMode: true,
+		ResolvedSecrets: []api.ResolvedSecret{
+			{
+				Name:   "AGY_TOKEN",
+				Type:   "file",
+				Target: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+				Value:  `{"token":"real"}`,
+			},
+		},
+	}
+	placeholders := map[string]string{
+		"GEMINI_API_KEY": substrate.DefaultEgressPlaceholderValue,
+	}
+
+	authEnvOverlay := buildAuthEnvOverlay(opts.Env, opts.ResolvedSecrets)
+	sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, placeholders)
+
+	auth := harness.GatherAuthWithEnv(authEnvOverlay, false, authMeta)
+	harness.OverlayFileSecrets(&auth, opts.ResolvedSecrets, authMeta)
+	autoDetectAuthSelectedType(&auth, authMeta, &opts)
+	applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
+
+	if auth.SelectedType == "api-key" {
+		t.Errorf("auth.SelectedType = %q, must not hijack AGY_TOKEN oauth-token to api-key", auth.SelectedType)
+	}
+	if v, exists := auth.EnvVars["GEMINI_API_KEY"]; exists {
+		t.Errorf("auth.EnvVars[GEMINI_API_KEY] = %q, want omitted when AGY_TOKEN file secret is present", v)
+	}
+	if v, exists := opts.Env["GEMINI_API_KEY"]; exists {
+		t.Errorf("opts.Env[GEMINI_API_KEY] = %q, want omitted when AGY_TOKEN file secret is present", v)
+	}
+}
+
+// TestEgressPlaceholderAuth_LocalModeAmbientGCPWorkstation proves that ambient
+// workstation ADC/GCP env vars on a developer machine do not block zero-secret
+// local mode for non-Vertex harnesses (codex) or incomplete vertex-ai setups
+// (claude without GOOGLE_CLOUD_PROJECT), while still respecting a complete
+// local vertex-ai setup (ADC + project + region).
+func TestEgressPlaceholderAuth_LocalModeAmbientGCPWorkstation(t *testing.T) {
+	fakeHome := t.TempDir()
+	adcDir := filepath.Join(fakeHome, ".config", "gcloud")
+	if err := os.MkdirAll(adcDir, 0o700); err != nil {
+		t.Fatalf("mkdir gcloud: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(adcDir, "application_default_credentials.json"), []byte(`{"type":"authorized_user"}`), 0o600); err != nil {
+		t.Fatalf("write adc: %v", err)
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+
+	t.Run("codex injects OPENAI_API_KEY despite ambient workstation ADC and GCP project", func(t *testing.T) {
+		t.Setenv("GOOGLE_CLOUD_PROJECT", "workstation-gcp-proj")
+		t.Setenv("GOOGLE_CLOUD_REGION", "us-central1")
+		t.Setenv("OPENAI_API_KEY", "")
+		t.Setenv("CODEX_API_KEY", "")
+
+		cs, authMeta := embeddedContainerScriptHarness(t, "codex")
+		agentHome := t.TempDir()
+		opts := api.StartOptions{Name: "codex-local", BrokerMode: false}
+		placeholders := map[string]string{
+			"OPENAI_API_KEY":    substrate.DefaultEgressPlaceholderValue,
+			"ANTHROPIC_API_KEY": substrate.DefaultEgressPlaceholderValue,
+		}
+
+		authEnvOverlay := buildAuthEnvOverlay(opts.Env, opts.ResolvedSecrets)
+		sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, placeholders)
+		auth := harness.GatherAuthWithEnv(authEnvOverlay, true, authMeta)
+		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
+
+		if auth.EnvVars["OPENAI_API_KEY"] != substrate.DefaultEgressPlaceholderValue {
+			t.Fatalf("auth.EnvVars[OPENAI_API_KEY] = %q, want placeholder", auth.EnvVars["OPENAI_API_KEY"])
+		}
+		if _, exists := auth.EnvVars["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("codex auth.EnvVars unexpectedly contains unrelated ANTHROPIC_API_KEY")
+		}
+		resolved, err := cs.ResolveAuth(auth)
+		if err != nil {
+			t.Fatalf("ResolveAuth: %v", err)
+		}
+		if err := cs.ApplyAuthSettings(agentHome, resolved); err != nil {
+			t.Fatalf("ApplyAuthSettings: %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(agentHome, ".scion", "harness", "secrets", "OPENAI_API_KEY"))
+		if err != nil {
+			t.Fatalf("expected staged OPENAI_API_KEY secret: %v", err)
+		}
+		if string(data) != substrate.DefaultEgressPlaceholderValue {
+			t.Errorf("staged OPENAI_API_KEY = %q, want placeholder", string(data))
+		}
+	})
+
+	t.Run("claude injects ANTHROPIC_API_KEY when workstation has ADC and region but no project", func(t *testing.T) {
+		t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+		t.Setenv("GCP_PROJECT", "")
+		t.Setenv("ANTHROPIC_VERTEX_PROJECT_ID", "")
+		t.Setenv("GOOGLE_CLOUD_REGION", "us-central1")
+		t.Setenv("ANTHROPIC_API_KEY", "")
+		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+
+		cs, authMeta := embeddedContainerScriptHarness(t, "claude")
+		agentHome := t.TempDir()
+		opts := api.StartOptions{Name: "claude-local-incomplete-vertex", BrokerMode: false}
+		placeholders := map[string]string{
+			"ANTHROPIC_API_KEY": substrate.DefaultEgressPlaceholderValue,
+		}
+
+		authEnvOverlay := buildAuthEnvOverlay(opts.Env, opts.ResolvedSecrets)
+		sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, placeholders)
+		auth := harness.GatherAuthWithEnv(authEnvOverlay, true, authMeta)
+		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
+
+		if auth.EnvVars["ANTHROPIC_API_KEY"] != substrate.DefaultEgressPlaceholderValue {
+			t.Fatalf("auth.EnvVars[ANTHROPIC_API_KEY] = %q, want placeholder", auth.EnvVars["ANTHROPIC_API_KEY"])
+		}
+		resolved, err := cs.ResolveAuth(auth)
+		if err != nil {
+			t.Fatalf("ResolveAuth: %v", err)
+		}
+		if err := cs.ApplyAuthSettings(agentHome, resolved); err != nil {
+			t.Fatalf("ApplyAuthSettings: %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(agentHome, ".scion", "harness", "secrets", "ANTHROPIC_API_KEY"))
+		if err != nil {
+			t.Fatalf("expected staged ANTHROPIC_API_KEY secret: %v", err)
+		}
+		if string(data) != substrate.DefaultEgressPlaceholderValue {
+			t.Errorf("staged ANTHROPIC_API_KEY = %q, want placeholder", string(data))
+		}
+	})
+
+	t.Run("claude preserves complete local vertex-ai setup without injecting ANTHROPIC_API_KEY", func(t *testing.T) {
+		t.Setenv("GOOGLE_CLOUD_PROJECT", "workstation-gcp-proj")
+		t.Setenv("GOOGLE_CLOUD_REGION", "us-central1")
+		t.Setenv("ANTHROPIC_API_KEY", "")
+		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+
+		_, authMeta := embeddedContainerScriptHarness(t, "claude")
+		opts := api.StartOptions{Name: "claude-local-complete-vertex", BrokerMode: false}
+		placeholders := map[string]string{
+			"ANTHROPIC_API_KEY": substrate.DefaultEgressPlaceholderValue,
+		}
+
+		authEnvOverlay := buildAuthEnvOverlay(opts.Env, opts.ResolvedSecrets)
+		sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, placeholders)
+		auth := harness.GatherAuthWithEnv(authEnvOverlay, true, authMeta)
+		applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, nil)
+
+		if v, exists := auth.EnvVars["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("auth.EnvVars[ANTHROPIC_API_KEY] = %q, want omitted when local vertex-ai is complete", v)
+		}
+	})
+}
+
+// TestEgressPlaceholderAuth_RestartPreservesRecordedNonPlaceholderCredentials
+// proves that restarting an agent with recorded non-placeholder credentials
+// (such as CLAUDE_CODE_OAUTH_TOKEN) on a shared Substrate profile configuring
+// placeholder_env: ANTHROPIC_API_KEY neither hijacks auth nor deletes the
+// recorded credential from agentDir/harness-secrets/.
+func TestEgressPlaceholderAuth_RestartPreservesRecordedNonPlaceholderCredentials(t *testing.T) {
+	cs, authMeta := embeddedContainerScriptHarness(t, "claude")
+	agentDir := t.TempDir()
+	agentHome := t.TempDir()
+	id := &harnessConfigIdentity{Name: "claude", Source: "global", Revision: "rev-1"}
+
+	secretsDir := filepath.Join(agentHome, ".scion", "harness", "secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatalf("mkdir secrets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(secretsDir, "CLAUDE_CODE_OAUTH_TOKEN"), []byte("oauth-real-tok"), 0o600); err != nil {
+		t.Fatalf("write oauth secret: %v", err)
+	}
+	if _, err := recordSecrets(agentDir, agentHome, "agent-oauth-restart", recordUpdate{
+		Names:          []string{"CLAUDE_CODE_OAUTH_TOKEN"},
+		Current:        id,
+		FreshSatisfied: true,
+	}); err != nil {
+		t.Fatalf("seed recordSecrets: %v", err)
+	}
+
+	restartHome := t.TempDir()
+	placeholders := map[string]string{
+		"ANTHROPIC_API_KEY": substrate.DefaultEgressPlaceholderValue,
+	}
+	restored, err := restoreSecretsRecordExcluding(agentDir, restartHome, "agent-oauth-restart", id, cs.RestorableSecretName, placeholders)
+	if err != nil {
+		t.Fatalf("restoreSecretsRecordExcluding: %v", err)
+	}
+	cs.SetRecordedSecrets(restored)
+
+	opts := api.StartOptions{Name: "agent-oauth-restart", BrokerMode: false}
+	authEnvOverlay := buildAuthEnvOverlay(opts.Env, opts.ResolvedSecrets)
+	sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, placeholders)
+	auth := api.AuthConfig{}
+	applyEgressPlaceholderAuth(&auth, authMeta, &opts, placeholders, restored)
+
+	if v, exists := auth.EnvVars["ANTHROPIC_API_KEY"]; exists {
+		t.Fatalf("auth.EnvVars[ANTHROPIC_API_KEY] = %q, want omitted when CLAUDE_CODE_OAUTH_TOKEN was restored", v)
+	}
+	resolved, err := cs.ResolveAuth(auth)
+	if err != nil {
+		t.Fatalf("ResolveAuth: %v", err)
+	}
+	if err := cs.ApplyAuthSettings(restartHome, resolved); err != nil {
+		t.Fatalf("ApplyAuthSettings: %v", err)
+	}
+	if cs.FreshResolutionSatisfiedAuth() {
+		t.Errorf("FreshResolutionSatisfiedAuth() = true, want false so recorded CLAUDE_CODE_OAUTH_TOKEN is preserved")
+	}
+	if _, err := recordSecrets(agentDir, restartHome, "agent-oauth-restart", recordUpdate{
+		Names:          cs.StagedSecretNames(),
+		Current:        id,
+		FreshSatisfied: cs.FreshResolutionSatisfiedAuth(),
+		Allow:          cs.RestorableSecretName,
+		Exclude:        placeholders,
+	}); err != nil {
+		t.Fatalf("recordSecrets: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(agentDir, config.HarnessSecretsRecordDirName, "CLAUDE_CODE_OAUTH_TOKEN"))
+	if err != nil {
+		t.Fatalf("recorded CLAUDE_CODE_OAUTH_TOKEN should survive restart: %v", err)
+	}
+	if string(data) != "oauth-real-tok" {
+		t.Errorf("recorded CLAUDE_CODE_OAUTH_TOKEN = %q, want oauth-real-tok", string(data))
 	}
 }

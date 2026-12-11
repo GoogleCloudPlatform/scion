@@ -556,4 +556,115 @@ func TestBuildBootstrapForSubstrate_CodexAuthFileAndSuppressedSecretFiles(t *tes
 			t.Errorf("auth-file env[CODEX_API_KEY] = %q, want suppressed", v)
 		}
 	})
+
+	t.Run("antigravity AGY_TOKEN file secret suppresses GEMINI_API_KEY placeholder", func(t *testing.T) {
+		agyData, err := fs.ReadFile(harnessesEmbed.FS, "antigravity/config.yaml")
+		if err != nil {
+			t.Fatalf("read antigravity/config.yaml: %v", err)
+		}
+		var agyEntry config.HarnessConfigEntry
+		if err := yaml.Unmarshal(agyData, &agyEntry); err != nil {
+			t.Fatalf("parse antigravity/config.yaml: %v", err)
+		}
+		agyCS, err := harness.NewContainerScriptHarness(t.TempDir(), agyEntry)
+		if err != nil {
+			t.Fatalf("NewContainerScriptHarness(antigravity): %v", err)
+		}
+		agySC := config.V1SubstrateConfig{
+			EgressTrustBundles: []string{substrate.EgressMITMTrustBundle, substrate.SystemRootsTrustBundle},
+			EgressRules: []config.V1SubstrateEgressRule{
+				{
+					Hostnames: []string{"generativelanguage.googleapis.com"},
+					Protocol:  substrate.EgressProtocolHTTPS,
+					ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+						{
+							Header:         "x-goog-api-key",
+							CredentialURI:  "ate-secret://k8s.io/default/creds/gemini/api-key",
+							PlaceholderEnv: "GEMINI_API_KEY",
+						},
+					},
+				},
+			},
+		}
+		env := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			Harness:      agyCS,
+			ResolvedSecrets: []api.ResolvedSecret{
+				{
+					Name:   "AGY_TOKEN",
+					Type:   "file",
+					Target: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+					Value:  `{"token":"real"}`,
+				},
+			},
+		}, agySC)
+		if v, exists := env["GEMINI_API_KEY"]; exists {
+			t.Errorf("env[GEMINI_API_KEY] = %q, want suppressed when AGY_TOKEN file secret is present", v)
+		}
+	})
+
+	t.Run("claude gcloud-adc in ResolvedAuth.Files and staged env_secret_files suppress ANTHROPIC_API_KEY", func(t *testing.T) {
+		claudeData, err := fs.ReadFile(harnessesEmbed.FS, "claude/config.yaml")
+		if err != nil {
+			t.Fatalf("read claude/config.yaml: %v", err)
+		}
+		var claudeEntry config.HarnessConfigEntry
+		if err := yaml.Unmarshal(claudeData, &claudeEntry); err != nil {
+			t.Fatalf("parse claude/config.yaml: %v", err)
+		}
+		claudeCS, err := harness.NewContainerScriptHarness(t.TempDir(), claudeEntry)
+		if err != nil {
+			t.Fatalf("NewContainerScriptHarness(claude): %v", err)
+		}
+		claudeSC := config.V1SubstrateConfig{
+			EgressTrustBundles: []string{substrate.EgressMITMTrustBundle, substrate.SystemRootsTrustBundle},
+			EgressRules: []config.V1SubstrateEgressRule{
+				{
+					Hostnames: []string{"api.anthropic.com"},
+					Protocol:  substrate.EgressProtocolHTTPS,
+					ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+						{
+							Header:         "x-api-key",
+							CredentialURI:  "ate-secret://k8s.io/default/creds/anthropic/api-key",
+							PlaceholderEnv: "ANTHROPIC_API_KEY",
+						},
+					},
+				},
+			},
+		}
+
+		// Case 1: gcloud-adc left in ResolvedAuth.Files (empty TargetSuffix in config.yaml).
+		envADC := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			Harness:      claudeCS,
+			ResolvedAuth: &api.ResolvedAuth{
+				Method: "container-script",
+				Files: []api.FileMapping{
+					{SourcePath: "/tmp/adc.json", ContainerPath: "~/.config/gcloud/application_default_credentials.json"},
+				},
+			},
+		}, claudeSC)
+		if v, exists := envADC["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want suppressed when gcloud-adc is in ResolvedAuth.Files", v)
+		}
+
+		// Case 2: recorded CLAUDE_CODE_OAUTH_TOKEN staged in auth-candidates.json env_secret_files.
+		homeDir := t.TempDir()
+		inputsDir := filepath.Join(homeDir, ".scion", "harness", "inputs")
+		if err := os.MkdirAll(inputsDir, 0o700); err != nil {
+			t.Fatalf("mkdir inputs: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(inputsDir, "auth-candidates.json"),
+			[]byte(`{"env_secret_files":{"CLAUDE_CODE_OAUTH_TOKEN":"$HOME/.scion/harness/secrets/CLAUDE_CODE_OAUTH_TOKEN"}}`), 0o600); err != nil {
+			t.Fatalf("write auth-candidates.json: %v", err)
+		}
+		envOAuth := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			HomeDir:      homeDir,
+			Harness:      claudeCS,
+		}, claudeSC)
+		if v, exists := envOAuth["ANTHROPIC_API_KEY"]; exists {
+			t.Errorf("env[ANTHROPIC_API_KEY] = %q, want suppressed when CLAUDE_CODE_OAUTH_TOKEN is in env_secret_files", v)
+		}
+	})
 }

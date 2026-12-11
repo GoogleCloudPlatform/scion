@@ -1399,6 +1399,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	// control plane's own resolution; recorded secrets are restored only for
 	// the harness-config revision that staged them.
 	var hcIdentity *harnessConfigIdentity
+	var restoredSecrets []string
 	if !resolveFailed {
 		hcIdentity = currentHarnessConfigIdentity(harnessConfigName, resolvedHCDir, opts.HarnessConfigID)
 	} else if len(opts.RerenderKeys) > 0 {
@@ -1491,6 +1492,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 				return nil, fmt.Errorf("restage harness secrets: %w", err)
 			}
 			cs.SetRecordedSecrets(restored)
+			restoredSecrets = restored
 		}
 		// Restage the capture-auth assets a non-container-script harness
 		// keeps in the bundle when permitted by the context's harness-config
@@ -1628,7 +1630,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		// Supply runtime-configured egress credential placeholders for the
 		// selected auth method (or zero-secret api-key auto-detect) without
 		// overriding real non-API-key credentials such as vertex-ai or oauth.
-		applyEgressPlaceholderAuth(&auth, authMeta, &opts, egressPlaceholders)
+		applyEgressPlaceholderAuth(&auth, authMeta, &opts, egressPlaceholders, restoredSecrets)
 		util.Debugf("auth: after overlay — selectedType=%q", auth.SelectedType)
 		resolved, err := h.ResolveAuth(auth)
 		if err != nil {
@@ -5583,7 +5585,7 @@ func sanitizeEgressPlaceholderSecrets(opts *api.StartOptions, authEnvOverlay map
 // approval, Codex auth.json, Gemini selectedType) without hijacking explicit
 // or auto-detected non-API-key auth modes (such as vertex-ai, oauth-token, or
 // auth-file) on a shared Substrate profile.
-func applyEgressPlaceholderAuth(auth *api.AuthConfig, authMeta *config.HarnessAuthMetadata, opts *api.StartOptions, placeholders map[string]string) {
+func applyEgressPlaceholderAuth(auth *api.AuthConfig, authMeta *config.HarnessAuthMetadata, opts *api.StartOptions, placeholders map[string]string, restoredSecrets []string) {
 	if len(placeholders) == 0 || auth == nil {
 		return
 	}
@@ -5645,19 +5647,24 @@ func applyEgressPlaceholderAuth(auth *api.AuthConfig, authMeta *config.HarnessAu
 	}
 
 	// No auth type was explicitly selected or auto-detected from real caller
-	// credentials. Only inject auth-candidate placeholders when no local auth
-	// material is already gathered (e.g., workstation ADC/OAuth/Vertex vars).
-	hasLocalAuth := auth.GoogleAppCredentials != "" ||
-		auth.GoogleCloudProject != "" ||
-		len(auth.Files) > 0 ||
-		len(auth.EnvVars) > 0
-	if hasLocalAuth {
+	// credentials. Only skip placeholder injection when existing credentials
+	// (including local workstation auth, declared file secrets such as
+	// AGY_TOKEN, or non-placeholder recorded secrets restored on restart)
+	// already satisfy a real auth type for this harness. This avoids letting
+	// ambient GCP workstation ADC/region vars block zero-secret local mode on
+	// non-Vertex or incomplete-Vertex setups, while still protecting complete
+	// vertex-ai, oauth-token, and auth-file credentials.
+	if hasSatisfiedExistingAuth(auth, authMeta, opts, restoredSecrets) {
 		return
 	}
 
 	injected := false
 	for k, placeholder := range placeholders {
-		if !isAuthEnvKey(k, configKeys) {
+		if authMeta != nil {
+			if _, declared := configKeys[k]; !declared {
+				continue
+			}
+		} else if !isAuthEnvKey(k, configKeys) {
 			continue
 		}
 		if auth.EnvVars == nil {
@@ -5673,6 +5680,69 @@ func applyEgressPlaceholderAuth(auth *api.AuthConfig, authMeta *config.HarnessAu
 	if injected {
 		autoDetectAuthSelectedType(auth, authMeta, opts)
 	}
+}
+
+func hasSatisfiedExistingAuth(auth *api.AuthConfig, authMeta *config.HarnessAuthMetadata, opts *api.StartOptions, restoredSecrets []string) bool {
+	if authMeta == nil {
+		return len(auth.Files) > 0 ||
+			len(auth.EnvVars) > 0 ||
+			len(restoredSecrets) > 0 ||
+			(auth.GoogleCloudProject != "" && auth.GoogleCloudRegion != "")
+	}
+
+	presentEnv := make(map[string]struct{}, len(auth.EnvVars)+len(restoredSecrets)+3)
+	for k, v := range auth.EnvVars {
+		if v != "" {
+			presentEnv[k] = struct{}{}
+		}
+	}
+	if auth.GoogleCloudProject != "" {
+		presentEnv["GOOGLE_CLOUD_PROJECT"] = struct{}{}
+	}
+	if auth.GoogleCloudRegion != "" {
+		presentEnv["GOOGLE_CLOUD_REGION"] = struct{}{}
+		presentEnv["GOOGLE_CLOUD_LOCATION"] = struct{}{}
+	}
+
+	presentFileNames := make(map[string]struct{}, len(restoredSecrets))
+	presentFileFields := make(map[string]struct{}, len(auth.Files)+1)
+	var fileTargets []string
+	for field, path := range auth.Files {
+		if path != "" {
+			presentFileFields[field] = struct{}{}
+			fileTargets = append(fileTargets, path)
+		}
+	}
+	if auth.GoogleAppCredentials != "" {
+		presentFileFields["GoogleAppCredentials"] = struct{}{}
+		fileTargets = append(fileTargets, auth.GoogleAppCredentials)
+	}
+	if opts != nil {
+		for _, sec := range opts.ResolvedSecrets {
+			if sec.Type == "file" {
+				if sec.Name != "" {
+					presentFileNames[sec.Name] = struct{}{}
+				}
+				if sec.Target != "" {
+					fileTargets = append(fileTargets, sec.Target)
+				}
+			}
+		}
+	}
+	for _, name := range restoredSecrets {
+		if name != "" {
+			presentEnv[name] = struct{}{}
+			presentFileNames[name] = struct{}{}
+		}
+	}
+
+	gcpMode := auth.GCPMetadataMode
+	if gcpMode == "" && opts != nil {
+		gcpMode = opts.Env["SCION_METADATA_MODE"]
+	}
+	gcpSAAssigned := gcpMode == "assign" || gcpMode == "passthrough"
+
+	return harness.SatisfiedAuthType(authMeta, presentEnv, presentFileNames, presentFileFields, fileTargets, gcpSAAssigned) != ""
 }
 
 // filterResolvedSecretsForResolvedAuth drops auth-candidate secrets that are

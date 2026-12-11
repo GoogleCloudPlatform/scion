@@ -393,10 +393,10 @@ func authTypeUsesEnvKey(authMeta *config.HarnessAuthMetadata, authType, key stri
 	return authMeta.Autodetect.Env[key] == authType
 }
 
-// hasCompetingHarnessAuth reports whether pre-placeholder env or staged file
+// hasCompetingHarnessAuth reports whether pre-placeholder env or staged
 // credentials (ResolvedAuth.Files, file-type ResolvedSecrets, or
 // auth-candidates.json / .scion/harness/secrets/ under cfg.HomeDir) already
-// satisfy an auth type different from key's own auth type.
+// select or satisfy an auth type different from key's own auth type.
 func hasCompetingHarnessAuth(key string, cfg RunConfig, authMeta *config.HarnessAuthMetadata, prePlaceholderEnv map[string]string) bool {
 	presentEnv := make(map[string]struct{}, len(prePlaceholderEnv))
 	for k, v := range prePlaceholderEnv {
@@ -404,8 +404,16 @@ func hasCompetingHarnessAuth(key string, cfg RunConfig, authMeta *config.Harness
 			presentEnv[k] = struct{}{}
 		}
 	}
-	presentFiles := collectPresentAuthFileSecrets(cfg, authMeta)
+	stagedEnv, presentFiles, fileTargets := collectPresentAuthCredentials(cfg, authMeta)
+	for k := range stagedEnv {
+		if k != key {
+			presentEnv[k] = struct{}{}
+		}
+	}
 	if detected := harness.AutoDetectAuthType(authMeta, presentFiles, presentEnv, false); detected != "" && !authTypeUsesEnvKey(authMeta, detected, key) {
+		return true
+	}
+	if satisfied := harness.SatisfiedAuthType(authMeta, presentEnv, presentFiles, nil, fileTargets, false); satisfied != "" && !authTypeUsesEnvKey(authMeta, satisfied, key) {
 		return true
 	}
 	if key == "ANTHROPIC_API_KEY" {
@@ -433,7 +441,7 @@ func hasCompetingFallbackAuth(key string, cfg RunConfig, prePlaceholderEnv map[s
 	if cfg.ResolvedAuth != nil {
 		resolvedFiles = cfg.ResolvedAuth.Files
 	}
-	stagedFiles := collectPresentAuthFileSecrets(cfg, nil)
+	stagedEnv, stagedFiles, _ := collectPresentAuthCredentials(cfg, nil)
 	hasStagedOrMapped := func(secretName, targetSuffix string) bool {
 		if _, ok := stagedFiles[secretName]; ok {
 			return true
@@ -459,6 +467,9 @@ func hasCompetingFallbackAuth(key string, cfg RunConfig, prePlaceholderEnv map[s
 		if prePlaceholderEnv["CLAUDE_CODE_OAUTH_TOKEN"] != "" {
 			return true
 		}
+		if _, ok := stagedEnv["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
+			return true
+		}
 		if hasStagedOrMapped("CLAUDE_AUTH", "/.claude/.credentials.json") {
 			return true
 		}
@@ -480,54 +491,90 @@ func hasCompetingFallbackAuth(key string, cfg RunConfig, prePlaceholderEnv map[s
 	return false
 }
 
-// collectPresentAuthFileSecrets gathers the names of file-type auth credentials
-// present across cfg.ResolvedAuth.Files, cfg.ResolvedSecrets (Type=="file"),
-// and cfg.HomeDir's staged auth-candidates.json (file_secret_files) or
+// collectPresentAuthCredentials gathers staged auth env-secret names,
+// file-secret names, and file target paths across cfg.ResolvedAuth.Files,
+// cfg.ResolvedSecrets (Type=="file"), and cfg.HomeDir's staged
+// auth-candidates.json (env_secret_files / file_secret_files) or
 // .scion/harness/secrets/ directory. ApplyAuthSettings strips staged required
-// files from ResolvedAuth.Files before Run, so inspecting HomeDir catches
-// local-mode auth-file credentials (e.g. CLAUDE_AUTH, CODEX_AUTH,
-// GEMINI_OAUTH_CREDS, gcloud-adc).
-func collectPresentAuthFileSecrets(cfg RunConfig, authMeta *config.HarnessAuthMetadata) map[string]struct{} {
-	out := make(map[string]struct{})
+// files from ResolvedAuth.Files before Run (while leaving GoogleAppCredentials
+// / gcloud-adc in ResolvedAuth.Files), so inspecting all three sources catches
+// every competing credential (e.g. CLAUDE_AUTH, CODEX_AUTH, GEMINI_OAUTH_CREDS,
+// AGY_TOKEN, gcloud-adc, and recorded env secrets such as
+// CLAUDE_CODE_OAUTH_TOKEN).
+func collectPresentAuthCredentials(cfg RunConfig, authMeta *config.HarnessAuthMetadata) (stagedEnv map[string]struct{}, fileNames map[string]struct{}, fileTargets []string) {
+	stagedEnv = make(map[string]struct{})
+	fileNames = make(map[string]struct{})
 	for _, s := range cfg.ResolvedSecrets {
-		if s.Type == "file" && s.Name != "" {
-			out[s.Name] = struct{}{}
+		if s.Type == "file" {
+			if s.Name != "" {
+				fileNames[s.Name] = struct{}{}
+			}
+			if s.Target != "" {
+				fileTargets = append(fileTargets, s.Target)
+			}
 		}
 	}
-	if cfg.ResolvedAuth != nil && authMeta != nil {
+	if cfg.ResolvedAuth != nil {
 		for _, f := range cfg.ResolvedAuth.Files {
+			cp := strings.TrimRight(f.ContainerPath, "/")
+			if cp != "" {
+				fileTargets = append(fileTargets, cp)
+			}
+			if authMeta == nil {
+				continue
+			}
 			for _, authType := range authMeta.Types {
 				for _, rf := range authType.RequiredFiles {
-					if rf.Name != "" && rf.TargetSuffix != "" && strings.HasSuffix(f.ContainerPath, rf.TargetSuffix) {
-						out[rf.Name] = struct{}{}
+					if rf.Name == "" {
+						continue
+					}
+					suffix := strings.TrimRight(rf.TargetSuffix, "/")
+					if suffix != "" && !strings.HasPrefix(suffix, "/") {
+						suffix = "/" + suffix
+					}
+					if suffix != "" && strings.HasSuffix(cp, suffix) {
+						fileNames[rf.Name] = struct{}{}
+					} else if rf.Field == "GoogleAppCredentials" && strings.HasSuffix(cp, "/application_default_credentials.json") {
+						fileNames[rf.Name] = struct{}{}
 					}
 				}
 			}
 		}
 	}
 	if cfg.HomeDir == "" {
-		return out
+		return stagedEnv, fileNames, fileTargets
 	}
 	candPath := filepath.Join(cfg.HomeDir, ".scion", "harness", "inputs", "auth-candidates.json")
 	if data, err := os.ReadFile(candPath); err == nil {
 		var cand struct {
+			EnvSecretFiles  map[string]string `json:"env_secret_files"`
 			FileSecretFiles map[string]string `json:"file_secret_files"`
 		}
 		if json.Unmarshal(data, &cand) == nil {
+			for name := range cand.EnvSecretFiles {
+				stagedEnv[name] = struct{}{}
+			}
 			for name := range cand.FileSecretFiles {
-				out[name] = struct{}{}
+				fileNames[name] = struct{}{}
 			}
 		}
+	}
+	var declaredEnv map[string]struct{}
+	if authMeta != nil {
+		declaredEnv = harness.DeclaredAuthEnvKeys(authMeta)
 	}
 	secretsDir := filepath.Join(cfg.HomeDir, ".scion", "harness", "secrets")
 	if entries, err := os.ReadDir(secretsDir); err == nil {
 		for _, e := range entries {
 			if e.Type().IsRegular() {
-				out[e.Name()] = struct{}{}
+				fileNames[e.Name()] = struct{}{}
+				if _, isEnv := declaredEnv[e.Name()]; isEnv {
+					stagedEnv[e.Name()] = struct{}{}
+				}
 			}
 		}
 	}
-	return out
+	return stagedEnv, fileNames, fileTargets
 }
 
 // substrateSecretCandidates returns every value from cfg that must never
