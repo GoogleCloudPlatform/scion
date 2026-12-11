@@ -64,6 +64,9 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 		otherID    = "agent-uuid-other"
 	)
 	base := time.Now().UTC().Add(-5 * time.Minute)
+	recentDeliveredAt := time.Now().UTC().Add(-5 * time.Minute)
+	staleDeliveredAt := time.Now().UTC().Add(-35 * time.Minute)
+	verifiedFalse := false
 	fixtures := []store.Message{
 		{
 			ID:             "msg-caller-pending",
@@ -146,6 +149,60 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			CreatedAt:      base.Add(1 * time.Minute),
 		},
 		{
+			ID:             "msg-caller-busy-recent",
+			ConversationID: convID,
+			Sender:         "user:alice@example.com",
+			Recipient:      "agent:" + callerSlug,
+			RecipientID:    callerID,
+			Msg:            "CALLER_BUSY_RECENT_BODY",
+			DispatchState:  store.MessageDispatchDelivered,
+			DeliveryStatus: store.DeliveryStatusDelivered,
+			DeliveredAt:    &recentDeliveredAt,
+			DeliveryOutcome: &store.DeliveryOutcome{
+				Outcome:  "delivered",
+				Verified: &verifiedFalse,
+				Verify:   "busy",
+				Attempts: 1,
+			},
+			CreatedAt: base.Add(50 * time.Second),
+		},
+		{
+			ID:             "msg-caller-busy-stale",
+			ConversationID: convID,
+			Sender:         "user:alice@example.com",
+			Recipient:      "agent:" + callerSlug,
+			RecipientID:    callerID,
+			Msg:            "CALLER_BUSY_STALE_BODY",
+			DispatchState:  store.MessageDispatchDelivered,
+			DeliveryStatus: store.DeliveryStatusDelivered,
+			DeliveredAt:    &staleDeliveredAt,
+			DeliveryOutcome: &store.DeliveryOutcome{
+				Outcome:  "delivered",
+				Verified: &verifiedFalse,
+				Verify:   "busy",
+				Attempts: 1,
+			},
+			CreatedAt: base.Add(40 * time.Second),
+		},
+		{
+			ID:             "msg-other-busy-recent",
+			ConversationID: convID,
+			Sender:         "user:alice@example.com",
+			Recipient:      "agent:worker-b",
+			RecipientID:    otherID,
+			Msg:            "OTHER_BUSY_RECENT_BODY",
+			DispatchState:  store.MessageDispatchDelivered,
+			DeliveryStatus: store.DeliveryStatusDelivered,
+			DeliveredAt:    &recentDeliveredAt,
+			DeliveryOutcome: &store.DeliveryOutcome{
+				Outcome:  "delivered",
+				Verified: &verifiedFalse,
+				Verify:   "busy",
+				Attempts: 1,
+			},
+			CreatedAt: base.Add(30 * time.Second),
+		},
+		{
 			ID:             "msg-other-accepted",
 			ConversationID: convID,
 			Sender:         "user:alice@example.com",
@@ -181,11 +238,16 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 	assertTableAnnotations := func(t *testing.T, out string) {
 		t.Helper()
 		const wantNote = "(pending delivery to agent:worker-a)"
+		const wantBusyNote = "(delivered while busy to agent:worker-a; may still be queued in harness input)"
 		assert.Equal(t, 3, strings.Count(out, wantNote),
 			"expected annotation on exactly the 3 in-flight rows addressed to caller (pending, dispatched, awaiting_session); output:\n%s", out)
+		assert.Equal(t, 1, strings.Count(out, wantBusyNote),
+			"expected busy-delivery annotation on exactly the 1 recent verify:busy row addressed to caller; output:\n%s", out)
 		assert.NotContains(t, out, "(pending delivery to agent:worker-b)",
 			"other recipient's accepted row must not be annotated; output:\n%s", out)
-		// Verify delivered, deferred, and other-recipient rows do not have a pending notice right after them.
+		assert.NotContains(t, out, "(delivered while busy to agent:worker-b",
+			"other recipient's busy row must not be annotated; output:\n%s", out)
+		// Verify delivered, deferred, stale-busy, and other-recipient rows do not have an unexpected notice right after them.
 		lines := strings.Split(out, "\n")
 		for i, line := range lines {
 			if strings.Contains(line, "CALLER_DEFERRED_BODY") && i+1 < len(lines) {
@@ -203,6 +265,20 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			if strings.Contains(line, "CALLER_DELIVERED_BODY") && i+1 < len(lines) {
 				assert.NotContains(t, lines[i+1], "pending delivery",
 					"delivered row must not be followed by pending delivery notice")
+				assert.NotContains(t, lines[i+1], "delivered while busy",
+					"ordinary delivered row must not be followed by busy delivery notice")
+			}
+			if strings.Contains(line, "CALLER_BUSY_RECENT_BODY") && i+1 < len(lines) {
+				assert.Contains(t, lines[i+1], wantBusyNote,
+					"recent verify:busy row addressed to caller must be followed by busy delivery notice")
+			}
+			if strings.Contains(line, "CALLER_BUSY_STALE_BODY") && i+1 < len(lines) {
+				assert.NotContains(t, lines[i+1], "delivered while busy",
+					"stale (>30m) verify:busy row must not be followed by busy delivery notice")
+			}
+			if strings.Contains(line, "OTHER_BUSY_RECENT_BODY") && i+1 < len(lines) {
+				assert.NotContains(t, lines[i+1], "delivered while busy",
+					"other recipient's verify:busy row must not be followed by busy delivery notice")
 			}
 			if strings.Contains(line, "OTHER_ACCEPTED_BODY") && i+1 < len(lines) {
 				assert.NotContains(t, lines[i+1], "pending delivery",
@@ -214,15 +290,23 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 	assertFullAnnotations := func(t *testing.T, out string) {
 		t.Helper()
 		const wantNote = "(pending delivery to agent:worker-a)"
+		const wantBusyNote = "(delivered while busy to agent:worker-a; may still be queued in harness input)"
 		assert.Equal(t, 3, strings.Count(out, wantNote),
 			"expected annotation on exactly the 3 in-flight rows addressed to caller in --full mode; output:\n%s", out)
+		assert.Equal(t, 1, strings.Count(out, wantBusyNote),
+			"expected busy-delivery annotation on exactly the 1 recent verify:busy row addressed to caller in --full mode; output:\n%s", out)
 		assert.NotContains(t, out, "(pending delivery to agent:worker-b)")
+		assert.NotContains(t, out, "(delivered while busy to agent:worker-b")
 		for _, line := range strings.Split(out, "\n") {
 			if strings.Contains(line, "msg-caller-pending") || strings.Contains(line, "msg-caller-accepted") || strings.Contains(line, "msg-caller-held-derived") {
 				assert.Contains(t, line, wantNote)
 			}
-			if strings.Contains(line, "msg-caller-deferred") || strings.Contains(line, "msg-caller-decision-confirm") || strings.Contains(line, "msg-caller-decision-confirm-na") || strings.Contains(line, "msg-caller-delivered") || strings.Contains(line, "msg-other-accepted") {
+			if strings.Contains(line, "msg-caller-busy-recent") {
+				assert.Contains(t, line, wantBusyNote)
+			}
+			if strings.Contains(line, "msg-caller-deferred") || strings.Contains(line, "msg-caller-decision-confirm") || strings.Contains(line, "msg-caller-decision-confirm-na") || strings.Contains(line, "msg-caller-delivered") || strings.Contains(line, "msg-caller-busy-stale") || strings.Contains(line, "msg-other-busy-recent") || strings.Contains(line, "msg-other-accepted") {
 				assert.NotContains(t, line, "pending delivery")
+				assert.NotContains(t, line, "delivered while busy")
 			}
 		}
 	}
@@ -231,7 +315,7 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 		t.Helper()
 		var parsed messageListJSONOutput
 		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
-		require.Len(t, parsed.Items, 8)
+		require.Len(t, parsed.Items, 11)
 		byID := map[string]store.Message{}
 		for _, item := range parsed.Items {
 			byID[item.ID] = item
@@ -311,4 +395,32 @@ func TestConversationCaller_MatchesRecipient(t *testing.T) {
 		"empty RecipientID falls back to agent:<slug>")
 	assert.False(t, (conversationCaller{}).matchesRecipient(&store.Message{RecipientID: "id-1", Recipient: "agent:worker-a"}),
 		"non-agent caller matches nothing")
+}
+
+func TestBusyQueuedDeliveryNotice_Boundary(t *testing.T) {
+	caller := conversationCaller{agentID: "id-1", agentSlug: "worker-a"}
+	now := time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
+	atBoundary := now.Add(-busyDeliveryNoticeWindow)
+	pastBoundary := now.Add(-busyDeliveryNoticeWindow - time.Second)
+	verifiedFalse := false
+
+	mk := func(deliveredAt *time.Time, verify string) *store.Message {
+		return &store.Message{
+			RecipientID:   "id-1",
+			Recipient:     "agent:worker-a",
+			DispatchState: store.MessageDispatchDelivered,
+			DeliveredAt:   deliveredAt,
+			DeliveryOutcome: &store.DeliveryOutcome{
+				Outcome:  "delivered",
+				Verified: &verifiedFalse,
+				Verify:   verify,
+			},
+		}
+	}
+
+	assert.Equal(t, "(delivered while busy to agent:worker-a; may still be queued in harness input)",
+		busyQueuedDeliveryNotice(mk(&atBoundary, "busy"), caller, now))
+	assert.Empty(t, busyQueuedDeliveryNotice(mk(&pastBoundary, "busy"), caller, now))
+	assert.Empty(t, busyQueuedDeliveryNotice(mk(nil, "busy"), caller, now))
+	assert.Empty(t, busyQueuedDeliveryNotice(mk(&atBoundary, "hook:model-start"), caller, now))
 }

@@ -388,7 +388,11 @@ repeat rather than acting on it again. Pass `--full` or `--json` to
 for deduplication, since the default table omits IDs. In text output, rows
 addressed to you that are still in flight are marked
 `(pending delivery to <recipient>)`; expect those messages to arrive in your
-session, and do not act on them twice. In a group conversation, or a direct
+session, and do not act on them twice. Rows addressed to you that were pasted
+while your harness was busy within the last 30 minutes are marked
+`(delivered while busy to <recipient>; may still be queued in harness input)`;
+the harness may still drain that envelope into your next turn, so deduplicate
+by `message_id` and do not act on it twice. In a group conversation, or a direct
 conversation where you were @mentioned, a message that @mentions you is listed
 once, as the original post, without this note; if your mention copy then
 arrives, it repeats that post under a different `message_id`, so do not act on
