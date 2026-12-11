@@ -144,18 +144,73 @@ func TestTriggerMaxEventAge_CLIRoundTrip(t *testing.T) {
 	assert.NotNil(t, triggerCreateCmd.Flags().Lookup("max-event-age"))
 	assert.NotNil(t, triggerUpdateCmd.Flags().Lookup("max-event-age"))
 
-	// Create with --max-event-age 2h -> maxEventAgeSeconds: 7200.
+	// Create with --max-event-age 2h via buildCreateTriggerRequestWithAllFlags -> maxEventAgeSeconds: 7200.
+	origName := triggerName
+	origWebhook := triggerWebhookRef
+	origGitHub := triggerGitHubSource
+	origChat := triggerChatRef
+	origMatchTypes := triggerMatchTypes
+	origWhere := triggerWhereRules
+	origWhereFile := triggerWhereFile
+	origAction := triggerAction
+	origDispatch := triggerDispatch
+	origSubject := triggerSubjectExpr
+	origOnSubject := triggerOnSubject
+	origCoalesce := triggerCoalesceWindow
+	origMaxFires := triggerMaxFiresPerMinute
+	origMaxConcurrent := triggerMaxConcurrent
 	origMaxEventAge := triggerMaxEventAge
-	t.Cleanup(func() { triggerMaxEventAge = origMaxEventAge })
-	triggerMaxEventAge = "2h"
+	origNotifyUser := triggerNotifyUser
+	origNotifyAgent := triggerNotifyAgent
+	origNotifyOn := triggerNotifyOn
+	t.Cleanup(func() {
+		triggerName = origName
+		triggerWebhookRef = origWebhook
+		triggerGitHubSource = origGitHub
+		triggerChatRef = origChat
+		triggerMatchTypes = origMatchTypes
+		triggerWhereRules = origWhere
+		triggerWhereFile = origWhereFile
+		triggerAction = origAction
+		triggerDispatch = origDispatch
+		triggerSubjectExpr = origSubject
+		triggerOnSubject = origOnSubject
+		triggerCoalesceWindow = origCoalesce
+		triggerMaxFiresPerMinute = origMaxFires
+		triggerMaxConcurrent = origMaxConcurrent
+		triggerMaxEventAge = origMaxEventAge
+		triggerNotifyUser = origNotifyUser
+		triggerNotifyAgent = origNotifyAgent
+		triggerNotifyOn = origNotifyOn
+	})
 
-	req := &hubclient.CreateTriggerRequest{
-		Name:   "stale-guard",
-		Source: hubclient.TriggerSourceSpec{Kind: "webhook", ID: epID},
+	triggerName = "stale-guard"
+	triggerWebhookRef = epID
+	triggerGitHubSource = false
+	triggerChatRef = ""
+	triggerMatchTypes = []string{"webhook.received"}
+	triggerWhereRules = nil
+	triggerWhereFile = ""
+	triggerAction = "dispatch_agent"
+	triggerDispatch = dispatchAgentFlagValues{
+		template: "developer",
+		task:     "run",
 	}
-	secs, err := parseTriggerMaxEventAge(triggerMaxEventAge)
+	triggerSubjectExpr = ""
+	triggerOnSubject = ""
+	triggerCoalesceWindow = ""
+	triggerMaxFiresPerMinute = 0
+	triggerMaxConcurrent = 0
+	triggerMaxEventAge = "2h"
+	triggerNotifyUser = true
+	triggerNotifyAgent = ""
+	triggerNotifyOn = nil
+
+	req, _, err := buildCreateTriggerRequestWithAllFlags(false, true, false, false, false)
 	require.NoError(t, err)
-	req.MaxEventAgeSeconds = &secs
+	require.NotNil(t, req.MaxEventAgeSeconds)
+	assert.Equal(t, 7200, *req.MaxEventAgeSeconds)
+
 	created, err := client.Triggers(projID).Create(context.Background(), req)
 	require.NoError(t, err)
 	assert.Equal(t, 7200, created.MaxEventAgeSeconds)
@@ -174,9 +229,9 @@ func TestTriggerMaxEventAge_CLIRoundTrip(t *testing.T) {
 	})
 	assert.Equal(t, float64(1800), gotPatchBody["maxEventAgeSeconds"])
 
-	// Get displays Max Event Age.
+	// Get displays Max Age aligned with neighboring detail labels.
 	getOut := captureStdout(t, func() {
 		require.NoError(t, runTriggerGet(triggerGetCmd, []string{trigID}))
 	})
-	assert.Contains(t, getOut, "Max Event Age: 30m0s")
+	assert.Contains(t, getOut, "  Max Age:     30m0s\n")
 }

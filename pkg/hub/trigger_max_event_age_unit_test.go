@@ -30,14 +30,29 @@ func TestTriggerEventTooOld_Table(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 
 	cases := []struct {
-		name        string
-		trOverride  int
-		refOverride int
-		receivedAge time.Duration
-		occurredAge time.Duration
-		wantMaxAge  time.Duration
-		wantTooOld  bool
+		name           string
+		trOverride     int
+		refOverride    int
+		nilEvent       bool
+		zeroReceivedAt bool
+		receivedAge    time.Duration
+		occurredAge    time.Duration
+		wantMaxAge     time.Duration
+		wantTooOld     bool
 	}{
+		{
+			name:       "nil_event_not_too_old",
+			nilEvent:   true,
+			wantMaxAge: firepayload.ScheduledExecMaxWindow,
+			wantTooOld: false,
+		},
+		{
+			name:           "zero_received_at_not_too_old",
+			zeroReceivedAt: true,
+			occurredAge:    5 * time.Hour,
+			wantMaxAge:     firepayload.ScheduledExecMaxWindow,
+			wantTooOld:     false,
+		},
 		{
 			name:        "default_under_bound",
 			receivedAge: firepayload.ScheduledExecMaxWindow - time.Second,
@@ -124,14 +139,18 @@ func TestTriggerEventTooOld_Table(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ev := &hubfire.FireEvent{
-				ReceivedAt: now.Add(-tc.receivedAge),
-			}
-			if tc.occurredAge != 0 {
-				ev.OccurredAt = now.Add(-tc.occurredAge)
-			}
-			if tc.refOverride != 0 {
-				ev.Trigger = &hubfire.FireTriggerRef{MaxEventAgeSeconds: tc.refOverride}
+			var ev *hubfire.FireEvent
+			if !tc.nilEvent {
+				ev = &hubfire.FireEvent{}
+				if !tc.zeroReceivedAt {
+					ev.ReceivedAt = now.Add(-tc.receivedAge)
+				}
+				if tc.occurredAge != 0 {
+					ev.OccurredAt = now.Add(-tc.occurredAge)
+				}
+				if tc.refOverride != 0 {
+					ev.Trigger = &hubfire.FireTriggerRef{MaxEventAgeSeconds: tc.refOverride}
+				}
 			}
 			gotMax, gotTooOld := triggerEventTooOld(tc.trOverride, ev, now)
 			assert.Equal(t, tc.wantMaxAge, gotMax)
