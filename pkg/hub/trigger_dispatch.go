@@ -191,7 +191,7 @@ func (c serverTriggerCore) PreFireRefusal(ctx context.Context, tr *store.Trigger
 	if !trigger.ActionSubjectToPreFireGuards(act) {
 		return "", "", false
 	}
-	if act.Type == store.TriggerActionDispatchAgent {
+	if trigger.ActionIsDispatchClass(act) {
 		now := time.Now().UTC()
 		if maxAge, tooOld := triggerEventTooOld(tr.MaxEventAgeSeconds, ev, now); tooOld {
 			ageSec := int64(now.Sub(ev.ReceivedAt) / time.Second)
