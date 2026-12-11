@@ -70,6 +70,13 @@ func (f *fakeSecretBackend) Set(_ context.Context, in *secret.SetSecretInput) (b
 	return !existed, &secret.SecretMeta{Name: in.Name}, nil
 }
 
+func (f *fakeSecretBackend) SetIfNotExists(ctx context.Context, in *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	if _, existed := f.values[in.Name]; existed {
+		return false, &secret.SecretMeta{Name: in.Name}, nil
+	}
+	return f.Set(ctx, in)
+}
+
 func (f *fakeSecretBackend) Delete(context.Context, string, string, string) error { return nil }
 
 func (f *fakeSecretBackend) List(context.Context, secret.Filter) ([]secret.SecretMeta, error) {

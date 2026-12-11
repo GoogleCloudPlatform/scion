@@ -71,10 +71,10 @@ func (s *sqlStore) CreateLink(ctx context.Context, g *Grant, maxLinks int, now t
 		return ErrTooManyLinks
 	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact_grant
-		(id, artifact_id, subject_kind, subject_ref, permission, expires_at, created_by_ref, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+		(id, artifact_id, subject_kind, subject_ref, permission, expires_at, created_by_ref, created_at, encrypted_token)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		g.ID, g.ArtifactID, g.SubjectKind, g.SubjectRef, g.Permission, s.nullTimeArg(g.ExpiresAt),
-		nullString(g.CreatedByRef), s.timeArg(g.CreatedAt)); err != nil {
+		nullString(g.CreatedByRef), s.timeArg(g.CreatedAt), nullString(g.encryptedToken)); err != nil {
 		return fmt.Errorf("artifacts: insert link: %w", err)
 	}
 	// The event names the link by its id and expiry: never the token, which
@@ -184,4 +184,100 @@ func (s *sqlStore) RevokeLink(ctx context.Context, artifactID, linkID string, ac
 		return err
 	}
 	return commit(tx)
+}
+
+// RevealLink implements Store.
+func (s *sqlStore) RevealLink(ctx context.Context, artifactID, linkID string, now time.Time, actor *Actor, allow func(*Grant) bool, decrypt func(*Grant, string) (string, error)) (*Grant, string, error) {
+	if !actor.valid() {
+		return nil, "", errNoActor
+	}
+	if allow == nil || decrypt == nil {
+		return nil, "", errors.New("artifacts: RevealLink requires allow and decrypt callbacks")
+	}
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("artifacts: begin reveal link: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.lockLiveArtifact(ctx, tx, artifactID); err != nil {
+		return nil, "", err
+	}
+	if err := s.refuseAttachmentTx(ctx, tx, artifactID); err != nil {
+		return nil, "", err
+	}
+	if err := s.checkExpect(ctx, tx, artifactID, actor); err != nil {
+		return nil, "", err
+	}
+
+	var aExpires dbTime
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT expires_at FROM artifact WHERE id = ? AND deleted_at IS NULL`), artifactID).Scan(&aExpires); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, "", ErrNotFound
+		}
+		return nil, "", fmt.Errorf("artifacts: read artifact expiry: %w", err)
+	}
+	if exp := aExpires.ptr(); exp != nil && !now.Before(*exp) {
+		return nil, "", ErrNotFound
+	}
+
+	var (
+		g                  Grant
+		gExpires, gCreated dbTime
+		by, encToken       sql.NullString
+	)
+	err = tx.QueryRowContext(ctx, s.rebind(`SELECT
+		id, artifact_id, subject_kind, subject_ref, permission, expires_at, created_by_ref, created_at, encrypted_token
+		FROM artifact_grant
+		WHERE id = ? AND artifact_id = ? AND subject_kind = ? AND permission = ?
+		AND (created_by_ref IS NULL OR created_by_ref NOT IN (?, ?))`),
+		linkID, artifactID, SubjectLink, GrantRead, SponsorReviewCreator, BoundedReviewCreator).Scan(
+		&g.ID, &g.ArtifactID, &g.SubjectKind, &g.SubjectRef, &g.Permission, &gExpires, &by, &gCreated, &encToken)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("artifacts: read link: %w", err)
+	}
+	g.ExpiresAt = gExpires.ptr()
+	g.CreatedByRef = by.String
+	g.CreatedAt = gCreated.Time
+	g.HasEncryptedToken = encToken.Valid && encToken.String != ""
+
+	if g.ExpiresAt == nil {
+		return nil, "", ErrNotFound
+	}
+	if !now.Before(*g.ExpiresAt) {
+		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_grant
+			WHERE id = ? AND artifact_id = ? AND subject_kind = ? AND expires_at <= ?`),
+			linkID, artifactID, SubjectLink, s.timeArg(now)); err != nil {
+			return nil, "", fmt.Errorf("artifacts: delete expired link: %w", err)
+		}
+		if err := commit(tx); err != nil {
+			return nil, "", err
+		}
+		return nil, "", ErrNotFound
+	}
+
+	if !allow(&g) {
+		return nil, "", ErrNotLinkCreator
+	}
+	if !g.HasEncryptedToken {
+		return nil, "", ErrLinkNotRetrievable
+	}
+
+	token, err := decrypt(&g, encToken.String)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if err := s.insertEvent(ctx, tx, artifactID, EventLinkRevealed, actor, now, map[string]any{
+		"linkId": g.ID,
+	}); err != nil {
+		return nil, "", err
+	}
+	if err := commit(tx); err != nil {
+		return nil, "", err
+	}
+	return &g, token, nil
 }

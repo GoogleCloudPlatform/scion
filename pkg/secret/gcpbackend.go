@@ -466,6 +466,95 @@ func (b *GCPBackend) Set(ctx context.Context, input *SetSecretInput) (bool, *Sec
 	return created, meta, err
 }
 
+// SetIfNotExists atomically creates a secret container and initial version in
+// GCP Secret Manager and inserts the Hub metadata row only when neither exists.
+// If the secret already exists in the Hub store or GCP Secret Manager (including
+// on a concurrent AlreadyExists race), it leaves the existing secret untouched
+// without adding a new Secret Manager version and returns (false, meta, nil).
+func (b *GCPBackend) SetIfNotExists(ctx context.Context, input *SetSecretInput) (bool, *SecretMeta, error) {
+	release, err := b.acquireSecretLock(ctx, input.Name, input.Scope, input.ScopeID)
+	if err != nil {
+		return false, nil, err
+	}
+	defer release()
+
+	existing, err := b.store.GetSecret(ctx, input.Name, input.Scope, input.ScopeID)
+	if err == nil {
+		return false, fromStoreSecretMeta(existing), nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return false, nil, err
+	}
+
+	smName := b.gcpSecretName(input.Name, input.Scope, input.ScopeID)
+	fullName := fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
+
+	_, err = b.smClient.GetSecret(ctx, &smpb.GetSecretRequest{
+		Name: fullName,
+	})
+	if err == nil {
+		return false, nil, nil
+	}
+	if status.Code(err) != codes.NotFound {
+		if permErr := b.wrapGCPError(err, "check secret"); permErr != nil {
+			return false, nil, permErr
+		}
+		return false, nil, fmt.Errorf("failed to check GCP SM secret: %w", err)
+	}
+
+	target := input.Target
+	if target == "" {
+		target = input.Name
+	}
+
+	_, err = b.smClient.CreateSecret(ctx, &smpb.CreateSecretRequest{
+		Parent:   fmt.Sprintf("projects/%s", b.projectID),
+		SecretId: smName,
+		Secret: &smpb.Secret{
+			Replication: b.buildReplication(),
+			Labels:      buildLabels(input, target, b.resolveHubName()),
+		},
+	})
+	if err != nil {
+		if status.Code(err) == codes.AlreadyExists {
+			return false, nil, nil
+		}
+		if permErr := b.wrapGCPError(err, "create secret"); permErr != nil {
+			return false, nil, permErr
+		}
+		return false, nil, fmt.Errorf("failed to create GCP SM secret: %w", err)
+	}
+
+	sv, err := b.smClient.AddSecretVersion(ctx, &smpb.AddSecretVersionRequest{
+		Parent: fullName,
+		Payload: &smpb.SecretPayload{
+			Data: []byte(input.Value),
+		},
+	})
+	if err != nil {
+		if permErr := b.wrapGCPError(err, "add secret version"); permErr != nil {
+			return false, nil, permErr
+		}
+		return false, nil, fmt.Errorf("failed to add GCP SM secret version: %w", err)
+	}
+
+	sec := toStoreSecret(input)
+	sec.EncryptedValue = ""
+	sec.SecretRef = "gcpsm:" + fullName
+	if err := b.store.CreateSecret(ctx, sec); err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			return false, nil, nil
+		}
+		return false, nil, fmt.Errorf("failed to store secret metadata: %w", err)
+	}
+
+	meta := fromStoreSecretMeta(sec)
+	if sv != nil {
+		meta.BackendVersion = sv.GetName()
+	}
+	return true, meta, nil
+}
+
 // ErrSecretVerify reports that a value written to Secret Manager could not
 // be confirmed by reading it back: the read-back failed or returned a
 // different value. Errors wrapping it name the secret key and scope only.

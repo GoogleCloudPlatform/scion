@@ -87,6 +87,7 @@ var migrations = []migration{
 	{name: migrationReviewDrafts, sqlite: sqliteReviewDrafts, postgres: postgresReviewDrafts},
 	{name: migrationReviewRequests, sqlite: sqliteReviewRequests, postgres: postgresReviewRequests},
 	{name: migrationSourceAttachmentIndex, sqlite: sqliteSourceAttachmentIndex, postgres: postgresSourceAttachmentIndex},
+	{name: migrationLinkEncryptedToken, sqlite: sqliteLinkEncryptedToken, postgres: postgresLinkEncryptedToken},
 }
 
 const ledgerSQLite = `CREATE TABLE IF NOT EXISTS artifact_migrations (
@@ -1132,7 +1133,7 @@ func (s *sqlStore) ListGrantsFor(ctx context.Context, artifactIDs []string) (map
 }
 
 func (s *sqlStore) queryGrants(ctx context.Context, where string, args ...any) (map[string][]Grant, error) {
-	rows, err := s.db.QueryContext(ctx, s.rebind("SELECT "+grantColumns+" FROM artifact_grant WHERE "+where+
+	rows, err := s.db.QueryContext(ctx, s.rebind("SELECT "+grantColumns+", (encrypted_token IS NOT NULL) FROM artifact_grant WHERE "+where+
 		" ORDER BY artifact_id, created_at, id"), args...)
 	if err != nil {
 		return nil, fmt.Errorf("artifacts: list grants: %w", err)
@@ -1146,7 +1147,7 @@ func (s *sqlStore) queryGrants(ctx context.Context, where string, args ...any) (
 			by               sql.NullString
 		)
 		if err := rows.Scan(&g.ID, &g.ArtifactID, &g.SubjectKind, &g.SubjectRef, &g.Permission,
-			&expires, &by, &created); err != nil {
+			&expires, &by, &created, &g.HasEncryptedToken); err != nil {
 			return nil, fmt.Errorf("artifacts: scan grant: %w", err)
 		}
 		g.ExpiresAt = expires.ptr()

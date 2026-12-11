@@ -306,6 +306,9 @@ func (m *mockGitTokenSecretBackend) Get(_ context.Context, name, scope, scopeID 
 func (m *mockGitTokenSecretBackend) Set(_ context.Context, _ *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
 	return false, nil, nil
 }
+func (m *mockGitTokenSecretBackend) SetIfNotExists(_ context.Context, _ *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	return false, nil, nil
+}
 
 func (m *mockGitTokenSecretBackend) Delete(_ context.Context, _, _, _ string) error {
 	return nil
@@ -531,6 +534,9 @@ func (m *mockSecretBackend) Get(ctx context.Context, name, scope, scopeID string
 	return nil, nil
 }
 func (m *mockSecretBackend) Set(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	return false, nil, nil
+}
+func (m *mockSecretBackend) SetIfNotExists(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
 	return false, nil, nil
 }
 func (m *mockSecretBackend) Delete(ctx context.Context, name, scope, scopeID string) error {

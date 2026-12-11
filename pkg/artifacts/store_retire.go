@@ -45,6 +45,8 @@ const (
 	EventGrantCreated     = "grant_created"
 	EventGrantChanged     = "grant_changed"
 	EventLinkCreated      = "link_created"
+	EventLinkRevealed     = "link_revealed"
+	EventLinkExtended     = "link_extended"
 	EventOwnerTransferred = "owner_transferred"
 	// Review request lifecycle events (ptone/scion#9296).
 	EventReviewRequestCreated   = "review_request.created"

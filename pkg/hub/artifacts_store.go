@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/linkcipher"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -224,11 +225,12 @@ func (s *Server) artifactBackend() artifacts.Backend {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return artifacts.Backend{
-		Store:        s.artifactStore,
-		Blobs:        s.storage,
-		HubID:        s.hubID,
-		ViewKeys:     s.artifactViewKeys.viewKeys(),
-		Initializing: s.artifactStoreState == artifactStoreInitializing,
+		Store:           s.artifactStore,
+		Blobs:           s.storage,
+		HubID:           s.hubID,
+		ViewKeys:        s.artifactViewKeys.viewKeys(),
+		LinkTokenCipher: s.artifactLinkCipher,
+		Initializing:    s.artifactStoreState == artifactStoreInitializing,
 	}
 }
 
@@ -478,6 +480,55 @@ func (s *Server) initArtifactViewKey(ctx context.Context) error {
 	s.artifactViewKeys = fixedCapabilityKeys(key)
 	s.mu.Unlock()
 	return nil
+}
+
+// SecretKeyArtifactLinkTokenKEK is the hub-internal secret key name of the
+// dedicated Key Encryption Key (KEK) used to envelope-encrypt share-link
+// capability tokens. It is never derived from SharedSigningSecret, SigningRing,
+// or ValueCipher.
+const SecretKeyArtifactLinkTokenKEK = "artifact_link_token_kek"
+
+// initArtifactLinkTokenCipher loads or atomically creates the dedicated KEK
+// used to envelope-encrypt share-link tokens and installs the resulting
+// LinkTokenCipher on s. It is a package-level function to keep (*Server)
+// method count unchanged.
+func initArtifactLinkTokenCipher(ctx context.Context, s *Server) error {
+	switch b := s.secretBackend.(type) {
+	case nil:
+		if s.config.RequireStableSigningKey {
+			return fmt.Errorf("artifact link token KEK: no secret backend configured")
+		}
+		return nil
+	case *secret.LocalBackend:
+		if b.Cipher() == nil || !b.Cipher().Enabled() {
+			if s.config.RequireStableSigningKey {
+				return fmt.Errorf("artifact link token KEK: local secret backend encryption is disabled")
+			}
+			slog.Warn("artifact share-link re-copy disabled: local secret backend encryption is disabled")
+			return nil
+		}
+		c, err := linkcipher.LoadOrCreateKEK(ctx, b, s.hubID, SecretKeyArtifactLinkTokenKEK)
+		if err != nil {
+			if s.config.RequireStableSigningKey {
+				return fmt.Errorf("artifact link token KEK: %w", err)
+			}
+			slog.Error("artifact share-link re-copy disabled: failed to load or create KEK", "error", err)
+			return nil
+		}
+		s.mu.Lock()
+		s.artifactLinkCipher = c
+		s.mu.Unlock()
+		return nil
+	default: // *secret.GCPBackend and any future external SecretBackend
+		c, err := linkcipher.LoadOrCreateKEK(ctx, b, s.hubID, SecretKeyArtifactLinkTokenKEK)
+		if err != nil {
+			return fmt.Errorf("artifact link token KEK: %w", err)
+		}
+		s.mu.Lock()
+		s.artifactLinkCipher = c
+		s.mu.Unlock()
+		return nil
+	}
 }
 
 // shareLinkClientKey is the client a share-link read is charged to: the

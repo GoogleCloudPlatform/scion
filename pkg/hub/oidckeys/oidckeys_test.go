@@ -80,6 +80,17 @@ func (m *oidcMockSecretBackend) Set(_ context.Context, input *secret.SetSecretIn
 	return !existed, &secret.SecretMeta{}, nil
 }
 
+func (m *oidcMockSecretBackend) SetIfNotExists(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	if m.setErr != nil {
+		return false, nil, m.setErr
+	}
+	key := m.secretKey(input.Name, input.Scope, input.ScopeID)
+	if _, existed := m.secrets[key]; existed {
+		return false, &secret.SecretMeta{}, nil
+	}
+	return m.Set(ctx, input)
+}
+
 func (m *oidcMockSecretBackend) Delete(_ context.Context, name, scope, scopeID string) error {
 	delete(m.secrets, m.secretKey(name, scope, scopeID))
 	return nil

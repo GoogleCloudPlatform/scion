@@ -475,3 +475,24 @@ const postgresSourceAttachmentIndex = `
 CREATE INDEX IF NOT EXISTS idx_artifact_version_source_attachment
     ON artifact_version (source_attachment_id) WHERE source_attachment_id IS NOT NULL;
 `
+
+// migrationLinkEncryptedToken adds nullable encrypted_token storage for
+// re-copyable share links and a partial index on link expiry for bounded
+// reaping. Purely additive: no DowngradeFloor bump.
+const migrationLinkEncryptedToken = "0018_link_encrypted_token"
+
+const sqliteLinkEncryptedToken = `
+ALTER TABLE artifact_grant ADD COLUMN encrypted_token TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_artifact_grant_link_expiry
+    ON artifact_grant (expires_at)
+    WHERE subject_kind = 'link' AND expires_at IS NOT NULL;
+`
+
+const postgresLinkEncryptedToken = `
+ALTER TABLE artifact_grant ADD COLUMN IF NOT EXISTS encrypted_token TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_artifact_grant_link_expiry
+    ON artifact_grant (expires_at)
+    WHERE subject_kind = 'link' AND expires_at IS NOT NULL;
+`

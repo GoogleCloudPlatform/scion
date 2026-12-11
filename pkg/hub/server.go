@@ -2522,6 +2522,7 @@ type Server struct {
 	// one fixed legacy key otherwise (capability_keys.go).
 	downloadKeys           capabilityKeys
 	artifactViewKeys       capabilityKeys
+	artifactLinkCipher     artifacts.LinkTokenCipher
 	attachmentDeliveryKeys capabilityKeys
 	// portViewKeys sign page view capabilities (port_view.go): a
 	// signing-ring purpose of its own in keyring mode, one fixed key of its
@@ -4259,6 +4260,11 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 
 	// Initialize the artifact view capability key (pkg/artifacts RouteView).
 	if err := srv.initArtifactViewKey(ctx); err != nil {
+		return nil, err
+	}
+
+	// Initialize the dedicated artifact share-link token KEK cipher.
+	if err := initArtifactLinkTokenCipher(ctx, srv); err != nil {
 		return nil, err
 	}
 

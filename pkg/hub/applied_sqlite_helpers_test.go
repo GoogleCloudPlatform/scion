@@ -172,6 +172,9 @@ func (b *cleanupTestSecretBackend) Get(ctx context.Context, name, scope, scopeID
 func (b *cleanupTestSecretBackend) Set(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
 	return false, nil, nil
 }
+func (b *cleanupTestSecretBackend) SetIfNotExists(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	return false, nil, nil
+}
 func (b *cleanupTestSecretBackend) Delete(ctx context.Context, name, scope, scopeID string) error {
 	return nil
 }

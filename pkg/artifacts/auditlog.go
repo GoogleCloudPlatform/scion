@@ -87,7 +87,12 @@ const (
 	logActionGrantChanged     = "grant_changed"
 	logActionGrantRemoved     = EventGrantRemoved
 	logActionLinkCreated      = "link_created"
+	logActionLinkRevealed     = EventLinkRevealed
+	logActionLinkExtended     = EventLinkExtended
 	logActionLinkRevoked      = EventLinkRevoked
+	logActionLinkReveal       = "link_reveal"
+	logActionLinkExtend       = "link_extend"
+	logActionLinkReapPass     = "link_reap"
 	logActionMoved            = EventMoved
 	logActionExpirySet        = EventExpirySet
 	logActionExpiryCleared    = EventExpiryCleared
@@ -175,6 +180,7 @@ const (
 	logReasonRateLimited        = "rate_limited"
 	logReasonUnavailable        = "unavailable"
 	logReasonMovedOutOfProject  = "moved_out_of_project"
+	logReasonNotLinkCreator     = "not_link_creator"
 )
 
 // Log authorities: why the actor was allowed. They are the artifact_event
@@ -368,6 +374,8 @@ func routeTemplate(r *http.Request) string {
 		return base + "/links"
 	case sub[0] == "links" && len(sub) == 2:
 		return base + "/links/{linkId}"
+	case sub[0] == "links" && len(sub) == 3 && (sub[2] == "reveal" || sub[2] == "extend"):
+		return base + "/links/{linkId}/" + sub[2]
 	case sub[0] == reviewSessionsSegment && len(sub) == 2:
 		return base + "/" + reviewSessionsSegment + "/{sid}"
 	case sub[0] == reviewDraftSegment && len(sub) == 1:

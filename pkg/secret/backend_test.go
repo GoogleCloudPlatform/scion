@@ -946,6 +946,7 @@ var getCallerPattern = regexp.MustCompile(`\b(?:secretBackend|sb|Backend)\.Get\(
 var hubInternalGetCallers = map[string]int{
 	filepath.Join("pkg", "hub", "server.go"):                       2, // hub signing keys (current + legacy)
 	filepath.Join("pkg", "hub", "oidckeys", "oidckeys.go"):         1, // OIDC signing key material
+	filepath.Join("pkg", "hub", "internal", "linkcipher", "kek.go"): 2, // dedicated artifact share-link KEK (initial load + conflict re-read)
 	filepath.Join("pkg", "hub", "handlers_chat_secrets.go"):        1, // hub-scoped chat integration secret
 	filepath.Join("pkg", "hub", "handlers_github_app.go"):          1, // hub-scoped GitHub App credential
 	filepath.Join("pkg", "hub", "handlers_jira.go"):                1, // hub-scoped Jira webhook secret rotation
