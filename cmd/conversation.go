@@ -1282,9 +1282,47 @@ func isPendingDeliveryState(dispatchState string) bool {
 	}
 }
 
+const busyDeliveryNoticeWindow = 30 * time.Minute
+
+func deliveryNoticeRecipient(msg *store.Message, caller conversationCaller) string {
+	if msg.Recipient != "" {
+		return msg.Recipient
+	}
+	switch {
+	case caller.agentSlug != "":
+		return "agent:" + caller.agentSlug
+	case caller.agentName != "":
+		return "agent:" + caller.agentName
+	default:
+		return msg.RecipientID
+	}
+}
+
+// busyQueuedDeliveryNotice returns an advisory annotation when msg was
+// delivered to caller while the harness was busy (verify == "busy") within
+// busyDeliveryNoticeWindow. Because verify: "busy" is terminal and the Hub
+// receives no signal when the harness later drains its TUI input buffer, the
+// recency bound prevents stale warnings on older messages.
+func busyQueuedDeliveryNotice(msg *store.Message, caller conversationCaller, now time.Time) string {
+	if !caller.matchesRecipient(msg) {
+		return ""
+	}
+	if msg.DispatchState != store.MessageDispatchDelivered {
+		return ""
+	}
+	if msg.DeliveryOutcome == nil || msg.DeliveryOutcome.Verify != "busy" {
+		return ""
+	}
+	if msg.DeliveredAt == nil || now.Sub(*msg.DeliveredAt) > busyDeliveryNoticeWindow {
+		return ""
+	}
+	return fmt.Sprintf("(delivered while busy to %s; may still be queued in harness input)", deliveryNoticeRecipient(msg, caller))
+}
+
 // pendingDeliveryNotice returns "(pending delivery to <recipient>)" when msg
 // is addressed to caller and its dispatchState is in flight (pending,
-// dispatched, delivering, or awaiting_session; ptone/scion#10323, D7-A).
+// dispatched, delivering, or awaiting_session; ptone/scion#10323, D7-A), or an
+// advisory busy-queued notice when msg was recently delivered while busy.
 // Deferred rows are never annotated because they are never dispatched.
 // Returns "" otherwise.
 func pendingDeliveryNotice(msg *store.Message, caller conversationCaller) string {
@@ -1292,7 +1330,7 @@ func pendingDeliveryNotice(msg *store.Message, caller conversationCaller) string
 		return ""
 	}
 	if !isPendingDeliveryState(msg.DispatchState) {
-		return ""
+		return busyQueuedDeliveryNotice(msg, caller, time.Now().UTC())
 	}
 	// Legacy comment-free decision confirmations written before
 	// store.MessageDispatchNotApplicable (ptone/scion#10525) were stored with
@@ -1303,18 +1341,7 @@ func pendingDeliveryNotice(msg *store.Message, caller conversationCaller) string
 	if msg.Type == messages.TypeDecisionResponse && msg.DispatchState == store.MessageDispatchDispatched && msg.DispatchedAt == nil {
 		return ""
 	}
-	recipient := msg.Recipient
-	if recipient == "" {
-		switch {
-		case caller.agentSlug != "":
-			recipient = "agent:" + caller.agentSlug
-		case caller.agentName != "":
-			recipient = "agent:" + caller.agentName
-		default:
-			recipient = msg.RecipientID
-		}
-	}
-	return fmt.Sprintf("(pending delivery to %s)", recipient)
+	return fmt.Sprintf("(pending delivery to %s)", deliveryNoticeRecipient(msg, caller))
 }
 
 // conversationListName is the NAME column of conversation list

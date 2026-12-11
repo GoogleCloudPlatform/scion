@@ -515,13 +515,16 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 
 	promptFile := filepath.Join(agentDir, "prompt.md")
 	promptFileContent := ""
+	promptFileMissing := false
 	agentDirHandle, openErr := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
 	if openErr != nil {
 		return nil, fmt.Errorf("failed to open agent dir %s: %w", agentDir, openErr)
 	}
 	if content, err := agentDirHandle.ReadFile("prompt.md"); err == nil {
 		promptFileContent = strings.TrimSpace(string(content))
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	} else if errors.Is(err, fs.ErrNotExist) {
+		promptFileMissing = true
+	} else {
 		_ = agentDirHandle.Close()
 		return nil, fmt.Errorf("failed to read prompt file %s: %w", promptFile, err)
 	}
@@ -529,19 +532,39 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	task := opts.Task
 	priorStatusNotice := false
 
-	if task == "" && !opts.Resume {
-		if isPriorStatusCompleted(opts.PriorStatus) {
-			task = formatPriorCompletionNotice(opts.PriorStatus)
-			priorStatusNotice = true
-		} else {
-			task = promptFileContent
-		}
-	} else if task != "" {
+	if task != "" && !opts.TaskIsFallback {
 		// Explicit prompt always wins — write/overwrite prompt.md
 		if writeErr := agentDirHandle.WriteFileAtomic("prompt.md", []byte(task), 0644); writeErr != nil {
 			_ = agentDirHandle.Close()
 			return nil, fmt.Errorf("failed to write prompt file %s: %w", promptFile, writeErr)
 		}
+	} else if !opts.Resume {
+		fallbackBrief := promptFileContent
+		if task != "" && opts.TaskIsFallback {
+			fallbackBrief = strings.TrimSpace(task)
+			// Seed prompt.md only when absent (e.g. ephemeral homes); never
+			// overwrite an existing prompt.md or persist a wrapped notice.
+			if promptFileMissing {
+				if writeErr := agentDirHandle.WriteFileAtomic("prompt.md", []byte(task), 0644); writeErr != nil {
+					_ = agentDirHandle.Close()
+					return nil, fmt.Errorf("failed to write prompt file %s: %w", promptFile, writeErr)
+				}
+			}
+		}
+		switch {
+		case isPriorStatusCompleted(opts.PriorStatus):
+			task = formatPriorCompletionNotice(opts.PriorStatus)
+			priorStatusNotice = true
+		case opts.PriorStatus != nil:
+			task = formatPriorRestartNotice(opts.PriorStatus, fallbackBrief)
+			priorStatusNotice = true
+		default:
+			if task == "" {
+				task = fallbackBrief
+			}
+		}
+	} else if opts.TaskIsFallback {
+		task = ""
 	}
 	_ = agentDirHandle.Close()
 
@@ -3090,6 +3113,19 @@ authDone:
 			task = standalone
 			priorStatusNotice = true
 		}
+	} else if !opts.Resume && priorStatusNotice && task != "" && opts.WakeForMessage && opts.OnDeferredResume != nil {
+		deferredWake = formatPriorRestartWakeNotice(opts.PriorStatus)
+		deferredStandalone = task
+		task = ""
+		hasDeferredResume = true
+		if opts.OnDeferredResumePrepare != nil {
+			opts.OnDeferredResumePrepare(deferredWake, deferredStandalone, h.ReadySpec())
+		}
+		defer func() {
+			if !deferredArmed {
+				cancelDeferredResume()
+			}
+		}()
 	}
 
 	// Write the full task to the agent home, and pass a short pointer to
@@ -5138,6 +5174,56 @@ func formatPriorCompletionNotice(prior *api.PriorStatus) string {
 	}
 	b.WriteString(". Wait for new instructions; do not restart the original task unless instructed.")
 	return b.String()
+}
+
+// formatPriorRestartNotice builds the notice passed to a freshly started or
+// restarted harness (Resume == false) when the agent previously ran with a
+// non-completed activity. It preserves the original start brief as reference
+// context without replaying it verbatim as a fresh instruction.
+func formatPriorRestartNotice(prior *api.PriorStatus, fallbackBrief string) string {
+	var b strings.Builder
+	b.WriteString("Restarted in a fresh harness session (last reported status: ")
+	activity := ""
+	if prior != nil {
+		activity = strings.TrimSpace(prior.Activity)
+	}
+	if activity == "" {
+		activity = "unknown"
+	}
+	b.WriteString(activity)
+	if prior != nil {
+		if !prior.At.IsZero() {
+			b.WriteString(" at ")
+			b.WriteString(prior.At.UTC().Format(time.RFC3339))
+		}
+		if summary := strings.TrimSpace(prior.Summary); summary != "" {
+			b.WriteString(", summary: ")
+			b.WriteString(strconv.Quote(summary))
+		}
+	}
+	b.WriteString(").\n")
+	brief := strings.TrimSpace(fallbackBrief)
+	if brief != "" {
+		b.WriteString("Do not re-execute already-completed steps from your original brief below; check your workspace, scratchpad, and recent messages first.\n\nOriginal start brief (reference only):\n")
+		b.WriteString(brief)
+	} else {
+		b.WriteString("Check your workspace, scratchpad, and recent messages before taking action.")
+	}
+	return b.String()
+}
+
+// formatPriorRestartWakeNotice builds the compact wake suffix appended when a
+// non-resume restart with prior status defers its standalone notice behind
+// queued messages.
+func formatPriorRestartWakeNotice(prior *api.PriorStatus) string {
+	activity := ""
+	if prior != nil {
+		activity = strings.TrimSpace(prior.Activity)
+	}
+	if activity == "" {
+		activity = "unknown"
+	}
+	return fmt.Sprintf("Restarted in a fresh session (last reported status: %s). Check workspace/messages as needed.", activity)
 }
 
 // harnessUsesTaskFlag reports whether h or cfg declares a task_flag (the

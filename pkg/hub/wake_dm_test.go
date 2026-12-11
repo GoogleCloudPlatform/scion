@@ -916,3 +916,146 @@ func TestHandleAgentMessage_HumanWake_ClientDisconnectDuringWake_StillDelivers(t
 	require.Len(t, msgs, 1, "human message must still be dispatched after wake completes despite client disconnect")
 	assert.Equal(t, "human message during slow wake", msgs[0].Message)
 }
+
+// TestStartAgentCore_ManualResumeAndRestartWithDeliveryHold_SetsWakeForMessage
+// verifies that:
+//   - manual resume (StartClaimUser, Resume: true, Task: "") with a held message
+//     dispatches WakeForMessage=true with WakeReadyHoldTTL > 0;
+//   - manual resume with no held messages leaves WakeForMessage=false;
+//   - manual resume with an explicit Task leaves WakeForMessage=false even when
+//     held messages exist;
+//   - Conduit runtimes (cloudrun / cloudrun-instances) align WakeReadyHoldTTL
+//     to messageHoldTTL (10m) while non-Conduit runtimes keep messageReadyHoldTTL (5m);
+//   - non-resume start/restart (Resume: false, Task: "") with prior activity and
+//     held messages sets WakeForMessage=true so queued messages arrive ahead of
+//     the restart notice.
+func TestStartAgentCore_ManualResumeAndRestartWithDeliveryHold_SetsWakeForMessage(t *testing.T) {
+	ctx := context.Background()
+
+	queueSuspendedMessage := func(t *testing.T, srv *Server, s store.Store, ag *store.Agent) {
+		t.Helper()
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+			Phase:         string(state.PhaseSuspended),
+			SuspendReason: string(state.SuspendReasonUser),
+		}))
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/message", map[string]any{
+			"message": "queued while suspended",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		hasHold, err := s.HasAgentDeliveryHold(ctx, ag.ID)
+		require.NoError(t, err)
+		require.True(t, hasHold, "expected delivery hold marker after queueing suspended message")
+	}
+
+	t.Run("manual resume with held message sets WakeForMessage and default 5m TTL on non-Conduit runtime", func(t *testing.T) {
+		srv, s, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+		disp := &wakeOptionsRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+
+		queueSuspendedMessage(t, srv, s, target)
+		fresh, err := s.GetAgent(ctx, target.ID)
+		require.NoError(t, err)
+		fresh.Runtime = "docker"
+
+		require.NoError(t, srv.startAgentCore(ctx, fresh, StartOpts{
+			Kind:   store.StartClaimUser,
+			Resume: true,
+		}))
+
+		disp.optMu.Lock()
+		defer disp.optMu.Unlock()
+		require.Len(t, disp.optCalls, 1)
+		assert.True(t, disp.optCalls[0].WakeForMessage)
+		assert.Equal(t, defaultMessageReadyHoldTTL, disp.optCalls[0].WakeReadyHoldTTL)
+		assert.Equal(t, 0, disp.plainCalls)
+	})
+
+	t.Run("manual resume with no held message leaves WakeForMessage false", func(t *testing.T) {
+		srv, _, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+		disp := &wakeOptionsRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+
+		require.NoError(t, srv.startAgentCore(ctx, target, StartOpts{
+			Kind:   store.StartClaimUser,
+			Resume: true,
+		}))
+
+		disp.optMu.Lock()
+		defer disp.optMu.Unlock()
+		assert.Empty(t, disp.optCalls)
+		assert.Equal(t, 1, disp.plainCalls)
+	})
+
+	t.Run("manual resume with explicit task leaves WakeForMessage false even with held message", func(t *testing.T) {
+		srv, s, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+		disp := &wakeOptionsRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+
+		queueSuspendedMessage(t, srv, s, target)
+		fresh, err := s.GetAgent(ctx, target.ID)
+		require.NoError(t, err)
+
+		require.NoError(t, srv.startAgentCore(ctx, fresh, StartOpts{
+			Kind:   store.StartClaimUser,
+			Resume: true,
+			Task:   "explicit override task",
+		}))
+
+		disp.optMu.Lock()
+		defer disp.optMu.Unlock()
+		assert.Empty(t, disp.optCalls)
+		assert.Equal(t, 1, disp.plainCalls)
+	})
+
+	t.Run("Conduit runtime aligns WakeReadyHoldTTL to 10m messageHoldTTL", func(t *testing.T) {
+		for _, rt := range []string{"cloudrun", "cloudrun-instances"} {
+			t.Run(rt, func(t *testing.T) {
+				srv, s, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+				disp := &wakeOptionsRecordingDispatcher{}
+				srv.SetDispatcher(disp)
+
+				queueSuspendedMessage(t, srv, s, target)
+				fresh, err := s.GetAgent(ctx, target.ID)
+				require.NoError(t, err)
+				fresh.Runtime = rt
+
+				require.NoError(t, srv.startAgentCore(ctx, fresh, StartOpts{
+					Kind:   store.StartClaimUser,
+					Resume: true,
+				}))
+
+				disp.optMu.Lock()
+				defer disp.optMu.Unlock()
+				require.Len(t, disp.optCalls, 1)
+				assert.True(t, disp.optCalls[0].WakeForMessage)
+				assert.Equal(t, messageHoldTTL, disp.optCalls[0].WakeReadyHoldTTL)
+			})
+		}
+	})
+
+	t.Run("non-resume start with prior status and held message sets WakeForMessage", func(t *testing.T) {
+		srv, s, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+		disp := &wakeOptionsRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+
+		queueSuspendedMessage(t, srv, s, target)
+		require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseStopped),
+			Activity: string(state.ActivityIdle),
+		}))
+		fresh, err := s.GetAgent(ctx, target.ID)
+		require.NoError(t, err)
+		fresh.Activity = string(state.ActivityIdle)
+
+		require.NoError(t, srv.startAgentCore(ctx, fresh, StartOpts{
+			Kind:   store.StartClaimUser,
+			Resume: false,
+		}))
+
+		disp.optMu.Lock()
+		defer disp.optMu.Unlock()
+		require.Len(t, disp.optCalls, 1)
+		assert.True(t, disp.optCalls[0].WakeForMessage)
+		assert.Equal(t, defaultMessageReadyHoldTTL, disp.optCalls[0].WakeReadyHoldTTL)
+	})
+}
