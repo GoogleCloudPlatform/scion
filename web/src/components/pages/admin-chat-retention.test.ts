@@ -351,12 +351,14 @@ describe('scion-admin-chat-retention', () => {
   });
 
   it('renders nothing and calls no API with the web flag off', async () => {
+    setFeatureFlag(CHAT_RETENTION_FLAG, false);
     const el = await mount();
     expect(q(el, '.chat-retention')).toBeNull();
     expect(apiFetch).not.toHaveBeenCalled();
   });
 
   it('loads when the flag turns on after mount', async () => {
+    setFeatureFlag(CHAT_RETENTION_FLAG, false);
     const el = await mount();
     setFeatureFlag(CHAT_RETENTION_FLAG, true);
     await settle();

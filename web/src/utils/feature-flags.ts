@@ -49,11 +49,14 @@ declare global {
 const DEFAULT_ON_FLAGS = new Set([
   'federation.project_visitors',
   'hub.agent_edit_held',
+  'hub.artifact_archive',
   'hub.artifacts',
   'hub.artifacts_open_review_check',
   'hub.artifacts_review_drafts',
   'hub.attachment_artifacts',
+  'hub.chat_retention',
   'hub.code_span_mentions',
+  'hub.decision_retention',
   'hub.effective_permissions',
   'hub.flat_runtime_brokers',
   'hub.user_delete_force_cascade',
@@ -362,7 +365,7 @@ export function chatReactionsEnabled(): boolean {
  * Admin > Server Config and the history divider at the top of a thread
  * whose older messages the retention policy removed. Presentation only: the
  * hub checks the experiment in the settings API, the sweep and the history
- * marker. Default OFF.
+ * marker. Default ON.
  */
 export const CHAT_RETENTION_FLAG = 'hub.chat_retention';
 
@@ -449,7 +452,7 @@ export function decisionsEnabled(): boolean {
  * Decision retention (hub.decision_retention, ptone/scion#8984): the Decision
  * retention panel in Admin > Server Config and the retention notice on Made
  * views. Presentation only: the hub checks the experiment on the settings API,
- * maintenance operations, and background sweep. Default OFF.
+ * maintenance operations, and background sweep. Default ON.
  */
 export const DECISION_RETENTION_FLAG = 'hub.decision_retention';
 

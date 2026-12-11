@@ -185,8 +185,9 @@ func TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded(t *testing.T)
 
 	// The archive route answers 404 to everyone while hub.artifact_archive
 	// is off, the owner's session included.
+	setArtifactArchiveForTest(t, srv, false)
 	check("archive, experiment off", session, http.MethodGet, base+"/versions/1/archive", nil, http.StatusNotFound)
-	enableArtifactArchiveForTest(t, srv)
+	setArtifactArchiveForTest(t, srv, true)
 
 	// Version reads, the archive and the view mint need artifact:read
 	// only, and are refused exactly like a file read.
@@ -203,22 +204,22 @@ func TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded(t *testing.T)
 	}
 }
 
-// enableArtifactArchiveForTest turns hub.artifact_archive on for srv,
+// setArtifactArchiveForTest sets hub.artifact_archive to on for srv,
 // keeping every other default of its current registry (hub.artifacts
 // included, after enableArtifactsForTest).
-func enableArtifactArchiveForTest(t *testing.T, srv *Server) {
+func setArtifactArchiveForTest(t *testing.T, srv *Server, on bool) {
 	t.Helper()
 	var active []experiments.Experiment
 	for _, e := range srv.experimentRegistry().All() {
 		if e.Name == experiments.ArtifactArchive {
-			e.Default = true
+			e.Default = on
 		}
 		active = append(active, e)
 	}
 	reg, err := experiments.NewRegistry(active, nil)
 	require.NoError(t, err)
 	srv.experiments = reg
-	require.True(t, srv.experimentEnabled(experiments.ArtifactArchive))
+	require.Equal(t, on, srv.experimentEnabled(experiments.ArtifactArchive))
 	require.True(t, srv.experimentEnabled(experiments.Artifacts))
 }
 
@@ -256,13 +257,14 @@ func TestArtifactArchiveRoute(t *testing.T) {
 	}
 
 	// Off: 404, as for a missing route, and no archive field.
+	setArtifactArchiveForTest(t, srv, false)
 	off := userArtifactRequest(t, srv, owner, http.MethodGet, archive, nil)
 	assert.Equal(t, http.StatusNotFound, off.Code, off.Body.String())
 	assert.Equal(t, userArtifactRequest(t, srv, owner, http.MethodGet, "/api/v1/artifacts/00000000-0000-4000-8000-000000000000", nil).Body.String(),
 		off.Body.String(), "the experiment-off answer is the not-found answer")
 	assert.Nil(t, versionResponse().Archive)
 
-	enableArtifactArchiveForTest(t, srv)
+	setArtifactArchiveForTest(t, srv, true)
 	resp := versionResponse()
 	require.NotNil(t, resp.Archive)
 	assert.True(t, resp.Archive.Available)

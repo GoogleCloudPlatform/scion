@@ -99,7 +99,11 @@ func TestDecisionRetentionJob_InactiveWhenOffDisabledOrNoWindow(t *testing.T) {
 	handler := srv.decisionRetentionHandler()
 
 	// 1. Experiment OFF, settings enabled + 30d -> nothing purged.
-	_, err := ops.Update(ctx, opsettings.DecisionRetentionSectionName,
+	_, err := ops.Update(ctx, "experiments",
+		json.RawMessage(fmt.Sprintf(`{"overrides":{%q:false}}`, experiments.DecisionRetention)),
+		"test", ops.SectionRevision("experiments"), "managed")
+	require.NoError(t, err)
+	_, err = ops.Update(ctx, opsettings.DecisionRetentionSectionName,
 		json.RawMessage(`{"enabled":true,"retention_days":30}`), "test", 0, "managed")
 	require.NoError(t, err)
 	handler(ctx)
