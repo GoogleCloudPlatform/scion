@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -281,5 +282,188 @@ func TestTriggerValidate_ChatSystemOneEnv(t *testing.T) {
 			},
 		})
 		require.Equal(t, http.StatusAccepted, rec.Code, "body=%s", rec.Body.String())
+	})
+}
+
+// TestTriggerDirectPatch_ChatSystemOneSourceKindChange pins direct-PATCH
+// (UpdateTriggerCore) re-admission behaviour across source.kind changes for
+// stored System One rules (ptone/scion#11605 F2):
+//   - chat→webhook with unchanged stored chat S1 rule (both req.Match == nil
+//     and types-only req.Match): 400 with kind-aware declared-field error;
+//   - chat→chat metadata-only and same-kind PATCH: skips re-admission even
+//     when the stored rule's dialect is currently ungranted;
+//   - webhook→chat with unchanged generic S1 rule: 200 OK.
+func TestTriggerDirectPatch_ChatSystemOneSourceKindChange(t *testing.T) {
+	chatBodyS1Bound := `{"inputs":["event.message.body"],"spec":{"version":1,"binding":{"instance":"hub-judge"},"questions":[{"id":"q1","type":"binary","instructions":"Is this a trivia question?"}],"output":{"question":"q1"}}}`
+	genericPayloadS1Bound := `{"inputs":["event.payload"],"spec":{"version":1,"binding":{"instance":"hub-judge"},"questions":[{"id":"q1","type":"binary","instructions":"Is this payload relevant?"}],"output":{"question":"q1"}}}`
+
+	setExperiments := func(t *testing.T, f *triggersTestFixture, systemOneEnabled bool) {
+		t.Helper()
+		cur := f.srv.experimentRegistry()
+		active := make([]experiments.Experiment, 0, len(cur.All()))
+		for _, e := range cur.All() {
+			switch e.Name {
+			case experiments.Triggers, experiments.ChatTriggers:
+				e.Default = true
+			case experiments.SystemOne:
+				e.Default = systemOneEnabled
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, cur.Retired())
+		require.NoError(t, err)
+		f.srv.setExperimentRegistry(reg)
+	}
+
+	setupFixture := func(t *testing.T, systemOneEnabled bool) (*triggersTestFixture, string) {
+		t.Helper()
+		f := setupTriggersTestFixture(t)
+		f.srv.SetTriggerSimulateRateWindow(-1)
+		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
+		setExperiments(t, f, systemOneEnabled)
+
+		now := time.Now().UTC()
+		inst := &store.SystemOneInstance{
+			ID:        uuid.NewString(),
+			Name:      "hub-judge",
+			Adapter:   "typesafe",
+			Model:     "jev-v1",
+			Endpoint:  "https://judge.example.com",
+			Auth:      store.SystemOneInstanceAuth{Kind: "api_key"},
+			Enabled:   true,
+			Revision:  1,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		require.NoError(t, f.store.CreateSystemOneInstance(t.Context(), inst))
+		_, _, err := f.store.SetProjectSystemOneInstances(t.Context(), f.projectID, []string{"hub-judge"})
+		require.NoError(t, err)
+
+		epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "direct-patch-ep"})
+		require.Equal(t, http.StatusCreated, epRec.Code, "body=%s", epRec.Body.String())
+		var ep WebhookEndpointCreatedResponse
+		require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+		return f, ep.ID
+	}
+
+	seedTrigger := func(t *testing.T, f *triggersTestFixture, name, sourceKind, sourceID string, matchTypes []string, s1Expr string) string {
+		t.Helper()
+		id := uuid.NewString()
+		tr := &store.Trigger{
+			ID:         id,
+			ProjectID:  f.projectID,
+			Name:       name,
+			SourceKind: sourceKind,
+			SourceID:   sourceID,
+			MatchTypes: matchTypes,
+			MatchRules: []store.TriggerMatchRule{
+				{Dialect: "system_one", Expr: s1Expr},
+			},
+			Actions: []store.TriggerAction{{
+				Type:    store.TriggerActionMessage,
+				Payload: `{"agentId":"` + f.targetAgent.ID + `","message":"triggered"}`,
+			}},
+			Status:    store.TriggerStatusActive,
+			CreatedBy: f.owner.ID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+				InitiatorPrincipalID:    f.owner.ID,
+				InitiatorCredentialKind: "api",
+				AuthorizationRevision:   1,
+			},
+		}
+		require.NoError(t, f.store.CreateTrigger(t.Context(), tr))
+		return id
+	}
+
+	t.Run("chat_to_webhook_no_match_change_rejected", func(t *testing.T) {
+		f, epID := setupFixture(t, true)
+		trID := seedTrigger(t, f, "dp-chat-to-wh-nomatch", store.TriggerSourceKindChat, "", []string{"chat.message.text"}, chatBodyS1Bound)
+
+		rec := f.doTrigger(t, f.ownerAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindWebhook,
+				ID:   epID,
+			},
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "event.message.body")
+		assert.Contains(t, rec.Body.String(), `content environment \"trigger\"`)
+	})
+
+	t.Run("chat_to_webhook_types_only_change_rejected", func(t *testing.T) {
+		f, epID := setupFixture(t, true)
+		trID := seedTrigger(t, f, "dp-chat-to-wh-types", store.TriggerSourceKindChat, "", []string{"chat.message.text"}, chatBodyS1Bound)
+
+		whTypes := []string{"webhook.received"}
+		rec := f.doTrigger(t, f.ownerAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindWebhook,
+				ID:   epID,
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &whTypes,
+			},
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "event.message.body")
+		assert.Contains(t, rec.Body.String(), `content environment \"trigger\"`)
+	})
+
+	t.Run("chat_to_chat_metadata_only_and_same_kind_skips_readmission", func(t *testing.T) {
+		// Disable hub.system_one so re-admitting the stored system_one element
+		// would fail with UnsupportedDialectError unless AllowStoredAdmissionSkip is true.
+		f, _ := setupFixture(t, false)
+		trID := seedTrigger(t, f, "dp-chat-keep-skip", store.TriggerSourceKindChat, "", []string{"chat.message.text"}, chatBodyS1Bound)
+
+		// Metadata-only PATCH succeeds without re-admitting stored rules.
+		desc := "updated description"
+		recMeta := f.doTrigger(t, f.ownerAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Description: &desc,
+		})
+		require.Equal(t, http.StatusOK, recMeta.Code, "body=%s", recMeta.Body.String())
+
+		// Same-kind chat→chat PATCH with match.types-only change (req.Match != nil site).
+		newTypes := []string{"chat.message.text", "chat.message.file"}
+		recTypes := f.doTrigger(t, f.ownerAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   "",
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &newTypes,
+			},
+		})
+		require.Equal(t, http.StatusOK, recTypes.Code, "body=%s", recTypes.Body.String())
+
+		// Same-kind chat→chat PATCH with req.Match == nil (changesFutureDispatch site).
+		recSource := f.doTrigger(t, f.ownerAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   "",
+			},
+		})
+		require.Equal(t, http.StatusOK, recSource.Code, "body=%s", recSource.Body.String())
+	})
+
+	t.Run("webhook_to_chat_generic_rules_accepted", func(t *testing.T) {
+		f, epID := setupFixture(t, true)
+		trID := seedTrigger(t, f, "dp-wh-to-chat-generic", store.TriggerSourceKindWebhook, epID, []string{"webhook.received"}, genericPayloadS1Bound)
+
+		chatTypes := []string{"chat.message.text"}
+		rec := f.doTrigger(t, f.ownerAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   "",
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &chatTypes,
+			},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+		var updated TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+		assert.Equal(t, store.TriggerSourceKindChat, updated.Source.Kind)
 	})
 }

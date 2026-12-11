@@ -1716,7 +1716,7 @@ func (svc Service) UpdateTriggerCore(
 		matchTypes, matchRules, ok := svc.WriteAndValidateTriggerMatch(w, ctx, projectID, &merged, TriggerMatchValidationOpts{
 			ExplicitScalarDialect:    explicitMatchDialect,
 			SourceKind:               tr.SourceKind,
-			AllowStoredAdmissionSkip: true,
+			AllowStoredAdmissionSkip: tr.SourceKind == oldSourceKind,
 			StoredRules:              existingRules,
 		})
 		if !ok {
@@ -1904,7 +1904,7 @@ func (svc Service) UpdateTriggerCore(
 				Rules: triggerRulesToSpecs(existingRules),
 			}, TriggerMatchValidationOpts{
 				SourceKind:               tr.SourceKind,
-				AllowStoredAdmissionSkip: true,
+				AllowStoredAdmissionSkip: tr.SourceKind == oldSourceKind,
 				StoredRules:              existingRules,
 			}); !ok {
 				return nil, false
