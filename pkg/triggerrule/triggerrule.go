@@ -42,9 +42,13 @@ import (
 
 // Trigger rule consumer and environment identifiers.
 const (
-	ConsumerName       = "trigger"
-	EnvironmentName    = "trigger"
-	EnvironmentVersion = 3
+	ConsumerName        = "trigger"
+	EnvironmentName     = "trigger"
+	ChatEnvironmentName = "trigger_chat"
+	EnvironmentVersion  = 3
+	// SourceKindChat matches store.TriggerSourceKindChat without importing pkg/store
+	// so pkg/triggerrule remains a leaf package (see TestLeafImports).
+	SourceKindChat = "chat"
 )
 
 // EventObjectTypeName is the declared CEL object type name for the top-level
@@ -528,25 +532,66 @@ func NewDefault() (*Rules, error) {
 	return New(re)
 }
 
-func matchEnvRef() ruleengine.EnvironmentRef {
-	return ruleengine.EnvironmentRef{
-		Consumer:     ConsumerName,
-		Name:         EnvironmentName,
-		MaxRuleBytes: MaxMatchRuleBytes,
+// CompileOption configures authoring-time compile and lint calls on *Rules.
+type CompileOption func(*compileConfig)
+
+type compileConfig struct {
+	sourceKind string
+}
+
+// WithCompileSourceKind selects the content environment for sourceKind when
+// compiling non-CEL trigger rules (for example System One elements on chat
+// triggers compile against ChatEnvironmentName "trigger_chat"). CEL rules
+// always compile against EnvironmentName ("trigger").
+func WithCompileSourceKind(sourceKind string) CompileOption {
+	return func(c *compileConfig) {
+		c.sourceKind = sourceKind
 	}
 }
 
-func subjectEnvRef() ruleengine.EnvironmentRef {
+func applyCompileOpts(opts []CompileOption) compileConfig {
+	var cfg compileConfig
+	for _, o := range opts {
+		if o != nil {
+			o(&cfg)
+		}
+	}
+	return cfg
+}
+
+// EnvironmentNameForSourceKind returns the System One content environment name
+// for a trigger with sourceKind: ChatEnvironmentName ("trigger_chat") for chat
+// triggers, and EnvironmentName ("trigger") otherwise.
+func EnvironmentNameForSourceKind(sourceKind string) string {
+	if strings.TrimSpace(sourceKind) == SourceKindChat {
+		return ChatEnvironmentName
+	}
+	return EnvironmentName
+}
+
+func envRefFor(dialect, sourceKind string, maxRuleBytes int) ruleengine.EnvironmentRef {
+	envName := EnvironmentName
+	if dialect != ruleengine.DialectCEL {
+		envName = EnvironmentNameForSourceKind(sourceKind)
+	}
 	return ruleengine.EnvironmentRef{
 		Consumer:     ConsumerName,
-		Name:         EnvironmentName,
-		MaxRuleBytes: MaxSubjectRuleBytes,
+		Name:         envName,
+		MaxRuleBytes: maxRuleBytes,
 	}
+}
+
+func matchEnvRefFor(dialect, sourceKind string) ruleengine.EnvironmentRef {
+	return envRefFor(dialect, sourceKind, MaxMatchRuleBytes)
+}
+
+func subjectEnvRefFor(dialect, sourceKind string) ruleengine.EnvironmentRef {
+	return envRefFor(dialect, sourceKind, MaxSubjectRuleBytes)
 }
 
 // CompileMatch validates rule for the trigger match slot (<= 4096 bytes, bool).
 // An empty Expr with a supported dialect is valid (unconditional match).
-func (r *Rules) CompileMatch(ctx context.Context, rule Rule) error {
+func (r *Rules) CompileMatch(ctx context.Context, rule Rule, opts ...CompileOption) error {
 	dialect := rule.normalizedDialect()
 	if _, err := r.engine.DialectFor(ConsumerName, dialect); err != nil {
 		return err
@@ -554,7 +599,8 @@ func (r *Rules) CompileMatch(ctx context.Context, rule Rule) error {
 	if rule.Expr == "" {
 		return nil
 	}
-	_, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindFilter, matchEnvRef())
+	cfg := applyCompileOpts(opts)
+	_, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindFilter, matchEnvRefFor(dialect, cfg.sourceKind))
 	if err != nil && dialect == ruleengine.DialectCEL {
 		return rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
 	}
@@ -564,7 +610,7 @@ func (r *Rules) CompileMatch(ctx context.Context, rule Rule) error {
 // CompileSubject validates rule for the trigger subject slot (<= 1024 bytes, string).
 // An empty Expr with a supported dialect is valid (Subject returns ("", nil) and
 // DeriveSubject substitutes the fallback event.subject).
-func (r *Rules) CompileSubject(ctx context.Context, rule Rule) error {
+func (r *Rules) CompileSubject(ctx context.Context, rule Rule, opts ...CompileOption) error {
 	dialect := rule.normalizedDialect()
 	if _, err := r.engine.DialectFor(ConsumerName, dialect); err != nil {
 		return err
@@ -572,7 +618,8 @@ func (r *Rules) CompileSubject(ctx context.Context, rule Rule) error {
 	if rule.Expr == "" {
 		return nil
 	}
-	_, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindSubject, subjectEnvRef())
+	cfg := applyCompileOpts(opts)
+	_, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindSubject, subjectEnvRefFor(dialect, cfg.sourceKind))
 	if err != nil && dialect == ruleengine.DialectCEL {
 		return rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
 	}
@@ -583,7 +630,7 @@ func (r *Rules) CompileSubject(ctx context.Context, rule Rule) error {
 // declared object types, ptone/scion#10022) against a match rule. It returns
 // compile errors only if the rule itself fails to compile; advisory findings
 // are returned in the warnings slice and never as an error.
-func (r *Rules) LintMatch(ctx context.Context, rule Rule) ([]celengine.LintWarning, error) {
+func (r *Rules) LintMatch(ctx context.Context, rule Rule, opts ...CompileOption) ([]celengine.LintWarning, error) {
 	dialect := rule.normalizedDialect()
 	if _, err := r.engine.DialectFor(ConsumerName, dialect); err != nil {
 		return nil, err
@@ -591,7 +638,8 @@ func (r *Rules) LintMatch(ctx context.Context, rule Rule) ([]celengine.LintWarni
 	if rule.Expr == "" || dialect != ruleengine.DialectCEL {
 		return nil, nil
 	}
-	compiled, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindFilter, matchEnvRef())
+	cfg := applyCompileOpts(opts)
+	compiled, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindFilter, matchEnvRefFor(dialect, cfg.sourceKind))
 	if err != nil {
 		return nil, rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
 	}
@@ -604,7 +652,7 @@ func (r *Rules) LintMatch(ctx context.Context, rule Rule) ([]celengine.LintWarni
 
 // LintSubject runs non-blocking advisory lint checks against a subject rule.
 // Advisory findings are returned in the warnings slice and never as an error.
-func (r *Rules) LintSubject(ctx context.Context, rule Rule) ([]celengine.LintWarning, error) {
+func (r *Rules) LintSubject(ctx context.Context, rule Rule, opts ...CompileOption) ([]celengine.LintWarning, error) {
 	dialect := rule.normalizedDialect()
 	if _, err := r.engine.DialectFor(ConsumerName, dialect); err != nil {
 		return nil, err
@@ -612,7 +660,8 @@ func (r *Rules) LintSubject(ctx context.Context, rule Rule) ([]celengine.LintWar
 	if rule.Expr == "" || dialect != ruleengine.DialectCEL {
 		return nil, nil
 	}
-	compiled, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindSubject, subjectEnvRef())
+	cfg := applyCompileOpts(opts)
+	compiled, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindSubject, subjectEnvRefFor(dialect, cfg.sourceKind))
 	if err != nil {
 		return nil, rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
 	}
@@ -623,12 +672,14 @@ func (r *Rules) LintSubject(ctx context.Context, rule Rule) ([]celengine.LintWar
 	return prog.LintDynOnDeclaredObject(), nil
 }
 
-// Invalidate removes cached compiled programs for scope in dialect.
+// Invalidate removes cached compiled programs for scope in dialect across both
+// the generic trigger environment and the chat-scoped trigger environment.
 func (r *Rules) Invalidate(dialect string, scope celengine.CacheScope) {
 	if scope.Consumer == "" {
 		scope.Consumer = ConsumerName
 	}
 	r.engine.Invalidate(dialect, EnvironmentName, scope)
+	r.engine.Invalidate(dialect, ChatEnvironmentName, scope)
 }
 
 // IsRegisteredDialect reports whether dialect is registered on the underlying
@@ -644,10 +695,11 @@ func (r *Rules) IsRegisteredDialect(dialect string) bool {
 // Activation holds the pre-parsed typed event object so multiple candidate
 // trigger rules share one JSON parse per event (§6.3, F5; R4-1 env v3).
 type Activation struct {
-	eventID   string
-	projectID string
-	eventObj  *rulefacts.Object
-	trigMap   map[string]any
+	eventID    string
+	projectID  string
+	sourceKind string
+	eventObj   *rulefacts.Object
+	trigMap    map[string]any
 }
 
 // NewEventActivation parses ev.Payload once (when non-empty valid JSON) and
@@ -715,9 +767,10 @@ func NewEventActivation(ev hubfire.FireEvent) (Activation, error) {
 		tr = *ev.Trigger
 	}
 	return Activation{
-		eventID:   ev.ID,
-		projectID: ev.ProjectID,
-		eventObj:  rulefacts.NewObject(EventObjectTypeName, eventFields),
+		eventID:    ev.ID,
+		projectID:  ev.ProjectID,
+		sourceKind: ev.SourceKind,
+		eventObj:   rulefacts.NewObject(EventObjectTypeName, eventFields),
 	}.WithTrigger(tr), nil
 }
 
@@ -736,9 +789,10 @@ func NewActivation(ev hubfire.FireEvent, tr hubfire.FireTriggerRef) (Activation,
 // object while binding trigger.{id, name, project_id} to tr.
 func (a Activation) WithTrigger(tr hubfire.FireTriggerRef) Activation {
 	return Activation{
-		eventID:   a.eventID,
-		projectID: a.projectID,
-		eventObj:  a.eventObj,
+		eventID:    a.eventID,
+		projectID:  a.projectID,
+		sourceKind: a.sourceKind,
+		eventObj:   a.eventObj,
 		trigMap: map[string]any{
 			"id":         tr.ID,
 			"name":       tr.Name,
@@ -815,8 +869,25 @@ type evalConfig struct {
 	payload         any
 	evalCompileCtx  func(context.Context) context.Context
 	errorProvenance func(error) map[string]any
+	sourceKind      string
 	dryRun          bool
 	now             func() time.Time
+}
+
+// WithEvalSourceKind overrides the source kind used to select the content
+// environment for non-CEL rules during evaluation (defaulting to the
+// Activation's event source kind when unset).
+func WithEvalSourceKind(sourceKind string) EvalOption {
+	return func(c *evalConfig) {
+		c.sourceKind = sourceKind
+	}
+}
+
+func effectiveSourceKind(cfg evalConfig, act Activation) string {
+	if strings.TrimSpace(cfg.sourceKind) != "" {
+		return cfg.sourceKind
+	}
+	return act.sourceKind
 }
 
 // WithNow injects a clock for rule evaluation and budget accounting. When nil,
@@ -977,7 +1048,7 @@ func (r *Rules) Match(ctx context.Context, scope celengine.CacheScope, rule Rule
 	}
 	scope = normalizeTriggerScope(scope, act.projectID)
 
-	compiled, err := r.cachedCompileWithBudget(ctx, dialect, scope, rule.Expr, ruleengine.KindFilter, matchEnvRef(), cfg)
+	compiled, err := r.cachedCompileWithBudget(ctx, dialect, scope, rule.Expr, ruleengine.KindFilter, matchEnvRefFor(dialect, effectiveSourceKind(cfg, act)), cfg)
 	if err != nil {
 		return false, err
 	}
@@ -1215,7 +1286,7 @@ func (r *Rules) MatchAllWithTrace(
 			if cfg.evalCompileCtx != nil {
 				compileCtx = cfg.evalCompileCtx(ctx)
 			}
-			compiled, cErr := r.cachedCompileWithBudget(compileCtx, rawDialect, scope, elem.Expr, ruleengine.KindFilter, matchEnvRef(), cfg)
+			compiled, cErr := r.cachedCompileWithBudget(compileCtx, rawDialect, scope, elem.Expr, ruleengine.KindFilter, matchEnvRefFor(rawDialect, effectiveSourceKind(cfg, act)), cfg)
 			if cErr != nil {
 				defect = &prefixDefect{index: through, dialect: dialect, err: cErr}
 				break
@@ -1236,7 +1307,7 @@ func (r *Rules) MatchAllWithTrace(
 				Expr:          elem.Expr,
 				Scope:         scope,
 				Kind:          ruleengine.KindFilter,
-				EnvRef:        matchEnvRef(),
+				EnvRef:        matchEnvRefFor(rawDialect, effectiveSourceKind(cfg, act)),
 				EnvVersion:    EnvironmentVersion,
 				CompileBudget: cfg.compileTracker,
 				OnCompileMiss: onMiss,
@@ -1593,7 +1664,7 @@ func (r *Rules) Subject(ctx context.Context, scope celengine.CacheScope, rule Ru
 	}
 	scope = normalizeTriggerScope(scope, act.projectID)
 
-	compiled, err := r.cachedCompileWithBudget(ctx, dialect, scope, rule.Expr, ruleengine.KindSubject, subjectEnvRef(), cfg)
+	compiled, err := r.cachedCompileWithBudget(ctx, dialect, scope, rule.Expr, ruleengine.KindSubject, subjectEnvRefFor(dialect, effectiveSourceKind(cfg, act)), cfg)
 	if err != nil {
 		return "", err
 	}

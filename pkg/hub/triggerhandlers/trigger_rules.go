@@ -174,6 +174,10 @@ type triggerMatchRuleKey struct {
 type TriggerMatchValidationOpts struct {
 	DefaultTypes          bool
 	ExplicitScalarDialect bool
+	// SourceKind identifies the trigger's source kind (e.g. "chat", "webhook")
+	// so non-CEL rules compile against the matching content environment
+	// ("trigger_chat" for chat triggers, "trigger" otherwise).
+	SourceKind string
 	// AllowStoredAdmissionSkip is true on PATCH only (never create or resume;
 	// mixed-rule-arrays-design.md §11.3, ptone/scion#9916). When true, elements
 	// matching StoredRules under the caller's identity rule carry through
@@ -222,6 +226,10 @@ func ValidateTriggerMatchForm(raw json.RawMessage) (string, error) {
 // backstop or an engine-level post-return check in ruleengine.Evaluate.
 
 func (svc Service) CompileTriggerMatchRule(ctx context.Context, dialect, expr string) error {
+	return svc.CompileTriggerMatchRuleForSource(ctx, "", dialect, expr)
+}
+
+func (svc Service) CompileTriggerMatchRuleForSource(ctx context.Context, sourceKind, dialect, expr string) error {
 	if svc.d == nil {
 		return ErrTriggerRuleEngineNotInitialized
 	}
@@ -229,7 +237,7 @@ func (svc Service) CompileTriggerMatchRule(ctx context.Context, dialect, expr st
 		return trRules.CompileMatch(ctx, triggerrule.Rule{
 			Dialect: dialect,
 			Expr:    expr,
-		})
+		}, triggerrule.WithCompileSourceKind(sourceKind))
 	}
 	if rules := svc.d.RuleEngine(); rules != nil {
 		d := strings.TrimSpace(dialect)
@@ -280,7 +288,7 @@ func (svc Service) LintStoredTriggerRules(ctx context.Context, tr store.Trigger)
 	rules, err := TriggerMatchRules(tr)
 	if err == nil {
 		for i, elem := range rules {
-			warns, lErr := trRules.LintMatch(ctx, elem)
+			warns, lErr := trRules.LintMatch(ctx, elem, triggerrule.WithCompileSourceKind(tr.SourceKind))
 			if lErr != nil {
 				continue
 			}
@@ -300,7 +308,7 @@ func (svc Service) LintStoredTriggerRules(ctx context.Context, tr store.Trigger)
 		warns, lErr := trRules.LintSubject(ctx, triggerrule.Rule{
 			Dialect: tr.SubjectDialect,
 			Expr:    tr.SubjectRule,
-		})
+		}, triggerrule.WithCompileSourceKind(tr.SourceKind))
 		if lErr == nil {
 			for _, w := range warns {
 				out = append(out, TriggerLintWarning{
@@ -810,7 +818,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 					WriteTriggerMatchElementErrors(w, []TriggerElementFailure{*authzFailure})
 					return nil, nil, false
 				}
-				if err := svc.CompileTriggerMatchRule(compileCtx, scalarDialect, ""); err != nil {
+				if err := svc.CompileTriggerMatchRuleForSource(compileCtx, opts.SourceKind, scalarDialect, ""); err != nil {
 					var unsup *ruleengine.UnsupportedDialectError
 					if errors.As(err, &unsup) {
 						WriteTriggerMatchElementErrors(w, []TriggerElementFailure{makeUnsupportedDialectFailure(1, unsup)})
@@ -855,7 +863,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 			}
 		}
 		// Verify the trigger rule engine is initialized and consumer "trigger" is admitted.
-		if err := svc.CompileTriggerMatchRule(compileCtx, ruleengine.DialectCEL, ""); err != nil {
+		if err := svc.CompileTriggerMatchRuleForSource(compileCtx, opts.SourceKind, ruleengine.DialectCEL, ""); err != nil {
 			WriteTriggerRuleError(w, "match", err)
 			return nil, nil, false
 		}
@@ -966,7 +974,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 		// Unchanged stored elements on PATCH skip UnsupportedDialectError admission
 		// failures while still running empty/size checks below.
 		admissionSkipped := false
-		if err := svc.CompileTriggerMatchRule(compileCtx, d, ""); err != nil {
+		if err := svc.CompileTriggerMatchRuleForSource(compileCtx, opts.SourceKind, d, ""); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				apierr.WriteErrorFromErr(w, err, "")
 				return nil, nil, false
@@ -1023,7 +1031,7 @@ func (svc Service) WriteAndValidateTriggerMatch(
 			continue
 		}
 
-		if err := svc.CompileTriggerMatchRule(compileCtx, d, elem.Expr); err != nil {
+		if err := svc.CompileTriggerMatchRuleForSource(compileCtx, opts.SourceKind, d, elem.Expr); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				apierr.WriteErrorFromErr(w, err, "")
 				return nil, nil, false

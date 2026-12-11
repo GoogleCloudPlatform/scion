@@ -1145,6 +1145,7 @@ func (svc Service) CreateTriggerCore(
 	matchTypes, matchRules, ok := svc.WriteAndValidateTriggerMatch(w, ctx, projectID, req.Match, TriggerMatchValidationOpts{
 		DefaultTypes:          defaultTypes,
 		ExplicitScalarDialect: explicitMatchDialect,
+		SourceKind:            sourceKind,
 	})
 	if !ok {
 		return nil, false
@@ -1714,6 +1715,7 @@ func (svc Service) UpdateTriggerCore(
 		}
 		matchTypes, matchRules, ok := svc.WriteAndValidateTriggerMatch(w, ctx, projectID, &merged, TriggerMatchValidationOpts{
 			ExplicitScalarDialect:    explicitMatchDialect,
+			SourceKind:               tr.SourceKind,
 			AllowStoredAdmissionSkip: true,
 			StoredRules:              existingRules,
 		})
@@ -1901,6 +1903,7 @@ func (svc Service) UpdateTriggerCore(
 				Types: tr.MatchTypes,
 				Rules: triggerRulesToSpecs(existingRules),
 			}, TriggerMatchValidationOpts{
+				SourceKind:               tr.SourceKind,
 				AllowStoredAdmissionSkip: true,
 				StoredRules:              existingRules,
 			}); !ok {
@@ -2405,7 +2408,9 @@ func (svc Service) ResumeTriggerCore(
 	if _, _, ok := svc.WriteAndValidateTriggerMatch(w, ctx, projectID, &TriggerMatchSpec{
 		Types: tr.MatchTypes,
 		Rules: triggerRulesToSpecs(existingRules),
-	}, TriggerMatchValidationOpts{}); !ok {
+	}, TriggerMatchValidationOpts{
+		SourceKind: tr.SourceKind,
+	}); !ok {
 		return nil, false
 	}
 	if _, _, _, _, ok := svc.WriteAndValidateTriggerSubject(w, ctx, &TriggerSubjectSpec{

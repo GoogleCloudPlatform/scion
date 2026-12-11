@@ -60,6 +60,13 @@ func (s *Server) registerTriggerRules() error {
 	); err != nil {
 		return fmt.Errorf("register trigger system_one content environment: %w", err)
 	}
+	if err := systemone.RegisterConsumerEnvironment(
+		s.rules,
+		triggerrule.ConsumerName,
+		trigger.SystemOneChatContentEnv(),
+	); err != nil {
+		return fmt.Errorf("register trigger chat system_one content environment: %w", err)
+	}
 	trRules, err := triggerrule.New(s.rules)
 	if err != nil {
 		return fmt.Errorf("create trigger rules wrapper: %w", err)

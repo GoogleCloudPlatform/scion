@@ -799,6 +799,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 				triggerrule.WithCompileBudget(compileTracker),
 				triggerrule.WithCompileMissObserver(onCompileMiss),
 				triggerrule.WithNow(deps.RuleNow),
+				triggerrule.WithEvalSourceKind(tr.SourceKind),
 			}
 			if isDryRun {
 				evalOpts = append(evalOpts, triggerrule.WithDryRun())
