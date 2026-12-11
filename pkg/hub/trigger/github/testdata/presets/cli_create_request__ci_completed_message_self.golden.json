@@ -1,0 +1,56 @@
+{
+  "name": "ci-octo-org-octo-repo-42",
+  "source": {
+    "kind": "github",
+    "id": ""
+  },
+  "match": {
+    "types": [
+      "github.check_suite"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.subject == 'github:octo-org/octo-repo#42' \u0026\u0026 event.attributes.is_pull_request == 'true' \u0026\u0026 event.attributes.conclusion in ['success', 'failure', 'cancelled', 'timed_out'] \u0026\u0026 has(event.attributes.app_slug) \u0026\u0026 event.attributes.app_slug in ['github-actions']"
+      }
+    ],
+    "form": {
+      "preset": "github.ci_completed",
+      "version": 1,
+      "fields": {
+        "apps_any": [
+          "github-actions"
+        ],
+        "coalesce_window": "2m0s",
+        "conclusions": [
+          "success",
+          "failure",
+          "cancelled",
+          "timed_out"
+        ],
+        "max_event_age": "1h0m0s",
+        "max_event_age_seconds": 3600,
+        "pr": "octo-org/octo-repo#42",
+        "subject_mode": "reuse"
+      }
+    }
+  },
+  "action": {
+    "type": "message",
+    "agentId": "00000000-0000-4000-8000-000000000042",
+    "message": "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url}",
+    "wake": true,
+    "offline": "start",
+    "queueTtlSeconds": 21600,
+    "untrustedVars": [
+      "event.attributes.conclusion",
+      "event.subject",
+      "event.attributes.app_slug",
+      "event.attributes.html_url"
+    ]
+  },
+  "subject": {
+    "mode": "reuse",
+    "coalesce_window": "2m0s"
+  }
+}

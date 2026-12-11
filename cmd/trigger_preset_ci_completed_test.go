@@ -1,0 +1,257 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cmd
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestTriggerPresetWideningReasons_CICompleted(t *testing.T) {
+	t.Run("defaults produce no widening reasons", func(t *testing.T) {
+		compiled := &hubclient.CompiledTriggerPreset{
+			Form: hubclient.CompiledTriggerForm{
+				Preset:  "github.ci_completed",
+				Version: 1,
+				Fields: map[string]any{
+					"pr":          "octo-org/octo-repo#42",
+					"apps_any":    []string{"github-actions"},
+					"conclusions": []string{"success", "failure", "cancelled", "timed_out"},
+				},
+			},
+		}
+		reasons := triggerPresetWideningReasons(compiled, hubclient.TriggerActionSpec{Type: "message"})
+		assert.Empty(t, reasons)
+	})
+
+	t.Run("extra app in apps_any produces widening reason", func(t *testing.T) {
+		compiled := &hubclient.CompiledTriggerPreset{
+			Form: hubclient.CompiledTriggerForm{
+				Preset:  "github.ci_completed",
+				Version: 1,
+				Fields: map[string]any{
+					"pr":          "octo-org/octo-repo#42",
+					"apps_any":    []any{"github-actions", "circleci", "buildkite"},
+					"conclusions": []any{"success", "failure"},
+				},
+			},
+		}
+		reasons := triggerPresetWideningReasons(compiled, hubclient.TriggerActionSpec{Type: "message"})
+		require.Len(t, reasons, 1)
+		assert.Equal(t, "apps_any includes circleci, buildkite beyond github-actions", reasons[0])
+	})
+
+	t.Run("extra conclusion outside default four produces widening reason", func(t *testing.T) {
+		compiled := &hubclient.CompiledTriggerPreset{
+			Form: hubclient.CompiledTriggerForm{
+				Preset:  "github.ci_completed",
+				Version: 1,
+				Fields: map[string]any{
+					"pr":          "octo-org/octo-repo#42",
+					"apps_any":    []any{"github-actions"},
+					"conclusions": []any{"success", "neutral", "skipped"},
+				},
+			},
+		}
+		reasons := triggerPresetWideningReasons(compiled, hubclient.TriggerActionSpec{Type: "message"})
+		require.Len(t, reasons, 1)
+		assert.Equal(t, "conclusions includes neutral, skipped beyond success, failure, cancelled, timed_out", reasons[0])
+	})
+
+	t.Run("strict refuses widened apps_any and conclusions", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_AGENT_ID", "00000000-0000-4000-8000-000000000042")
+
+		schema := hubclient.TriggerPreset{
+			ID:     "github.ci_completed",
+			Source: "github",
+			Fields: []hubclient.TriggerPresetField{
+				{Name: "pr", Type: "string", Required: true},
+				{Name: "apps_any", Type: "list"},
+				{Name: "conclusions", Type: "list"},
+			},
+		}
+		compiledResp := hubclient.CompiledTriggerPreset{
+			Match: hubclient.CompiledTriggerMatch{
+				Types: []string{"github.check_suite"},
+				Rules: []hubclient.CompiledTriggerRule{{Dialect: "cel", Expr: "event.attributes.is_pull_request == 'true'"}},
+			},
+			Subject: hubclient.CompiledTriggerSubject{Mode: "reuse", CoalesceWindow: "2m0s"},
+			Form: hubclient.CompiledTriggerForm{
+				Preset:  "github.ci_completed",
+				Version: 1,
+				Fields: map[string]any{
+					"pr":          "octo-org/octo-repo#42",
+					"apps_any":    []string{"github-actions", "circleci"},
+					"conclusions": []string{"success", "neutral"},
+				},
+			},
+		}
+
+		var createCalled bool
+		withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+				_ = json.NewEncoder(w).Encode([]hubclient.TriggerPreset{schema})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+				_ = json.NewEncoder(w).Encode(compiledResp)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+				createCalled = true
+				w.WriteHeader(http.StatusCreated)
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		triggerPresetApplyPR = "octo-org/octo-repo#42"
+		triggerPresetApplyMessageSelf = true
+		triggerPresetApplyStrict = true
+
+		var runErr error
+		stderr := captureStderr(t, func() {
+			_ = captureStdout(t, func() {
+				runErr = runTriggerPresetApply(triggerPresetApplyCmd, []string{"github.ci_completed"})
+			})
+		})
+		require.Error(t, runErr)
+		assert.EqualError(t, runErr, "preset apply refused by --strict")
+		assert.Contains(t, stderr, "apps_any includes circleci beyond github-actions")
+		assert.Contains(t, stderr, "conclusions includes neutral beyond success, failure, cancelled, timed_out")
+		assert.False(t, createCalled)
+	})
+}
+
+func TestTriggerPresetApply_MessageSelfDefaultName(t *testing.T) {
+	t.Run("owner and repo with dots and uppercase are lowercased and slugified", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		triggerPresetApplyMessageSelf = true
+		got := resolveTriggerPresetApplyName("Google.Cloud_Org/My.Repo--Name#10930")
+		assert.Equal(t, "ci-google-cloud-org-my-repo-name-10930", got)
+		_, err := triggerhandlers.ValidateTriggerResourceName(got, maxPresetTriggerNameLen)
+		assert.NoError(t, err)
+	})
+
+	t.Run("200-char repo name is capped at 128 preserving -<n> suffix", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		triggerPresetApplyMessageSelf = true
+		longRepo := strings.Repeat("r", 200)
+		got := resolveTriggerPresetApplyName("octo-org/" + longRepo + "#98765")
+		assert.LessOrEqual(t, len(got), maxPresetTriggerNameLen)
+		assert.True(t, strings.HasPrefix(got, "ci-octo-org-"), "got=%s", got)
+		assert.True(t, strings.HasSuffix(got, "-98765"), "got=%s", got)
+		_, err := triggerhandlers.ValidateTriggerResourceName(got, maxPresetTriggerNameLen)
+		assert.NoError(t, err)
+	})
+
+	t.Run("explicit --name wins over default", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		triggerPresetApplyMessageSelf = true
+		triggerPresetApplyName = "my-custom-ci-trigger"
+		got := resolveTriggerPresetApplyName("octo-org/octo-repo#42")
+		assert.Equal(t, "my-custom-ci-trigger", got)
+	})
+}
+
+func TestTriggerPresetApply_MessageSelfAndPRSugar(t *testing.T) {
+	t.Run("message-self outside agent context is a usage error", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_AGENT_ID", "")
+		triggerPresetApplyPR = "octo-org/octo-repo#42"
+		triggerPresetApplyMessageSelf = true
+		_, _, err := validateTriggerPresetApplyAction(nil, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--message-self requires an agent context")
+	})
+
+	t.Run("message-self conflicts with --agent, --dispatch, and --comment", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			setup   func()
+			wantSub string
+		}{
+			{
+				name: "with --agent",
+				setup: func() {
+					triggerPresetApplyAgent = "other"
+				},
+				wantSub: "--message-self cannot be used with --agent",
+			},
+			{
+				name: "with --dispatch",
+				setup: func() {
+					triggerPresetApplyDispatch = true
+				},
+				wantSub: "--message-self cannot be used with --action dispatch-agent",
+			},
+			{
+				name: "with --action dispatch-agent",
+				setup: func() {
+					triggerPresetApplyAction = "dispatch-agent"
+				},
+				wantSub: "--message-self cannot be used with --action dispatch-agent",
+			},
+			{
+				name: "with --comment",
+				setup: func() {
+					triggerPresetApplyComment = "hi"
+				},
+				wantSub: "--message-self cannot be used with --action github.comment",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				resetTriggerPresetFlags(t)
+				t.Setenv("SCION_AGENT_ID", "00000000-0000-4000-8000-000000000042")
+				triggerPresetApplyPR = "octo-org/octo-repo#42"
+				triggerPresetApplyMessageSelf = true
+				tc.setup()
+				_, _, err := validateTriggerPresetApplyAction(nil, false)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantSub)
+			})
+		}
+	})
+
+	t.Run("pr sugar and message-self wire up agentId, wake, offline=start, queueTTL, and untrustedVars", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		const selfID = "00000000-0000-4000-8000-000000000042"
+		t.Setenv("SCION_AGENT_ID", selfID)
+		triggerPresetApplyPR = "octo-org/octo-repo#42"
+		triggerPresetApplyMessageSelf = true
+
+		action, _, err := validateTriggerPresetApplyAction(nil, false)
+		require.NoError(t, err)
+		assert.Equal(t, "message", action.Type)
+		assert.Equal(t, selfID, action.AgentID)
+		assert.True(t, action.Wake)
+		assert.Equal(t, "start", action.Offline)
+		assert.Equal(t, defaultCIMessageSelfQueueTTL, action.QueueTTLSeconds)
+		assert.Equal(t, defaultCIMessageSelfBody, action.Message)
+		assert.ElementsMatch(t, []string{
+			"event.attributes.conclusion",
+			"event.subject",
+			"event.attributes.app_slug",
+			"event.attributes.html_url",
+		}, action.UntrustedVars)
+	})
+}
