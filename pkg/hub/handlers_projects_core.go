@@ -4078,7 +4078,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
-	resp := ProjectWithCapabilities{Project: *project, CloudLogging: s.logQueryService != nil}
+	resp := ProjectWithCapabilities{Project: *project, CloudLogging: s.logQuery() != nil}
 	if identity := GetIdentityFromContext(ctx); identity != nil {
 		resp.Cap = s.authzService.ComputeCapabilities(ctx, identity, projectResource(project))
 		if user, ok := identity.(UserIdentity); ok && resp.Cap != nil {

@@ -931,6 +931,14 @@ const AccessConstraints = "hub.access_constraints"
 // messages and watch. The listener binds only when server.mcp.enabled is set.
 const MCPServer = "hub.mcp_server"
 
+// LokiLogBackend gates reading logs from Grafana Loki
+// (GoogleCloudPlatform/scion#7070). With SCION_LOG_QUERY_BACKEND=loki the
+// hub builds a Loki query service at startup; while this experiment is off
+// the hub's log endpoints (agent cloud logs, diagnostics logs and their
+// streams) answer 501 as if no log backend were configured. It does not
+// affect Cloud Logging or log export.
+const LokiLogBackend = "hub.loki_log_backend"
+
 // compiled is the production experiment list. It is reachable only through
 // Default(); there is no package-level Lookup/All, so hub code cannot bypass
 // the Registry instance it was given (ptone/scion#2217).
@@ -2039,6 +2047,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#11442",
 		Owner:       "auth",
 		ReviewBy:    "2027-03-09",
+	},
+	{
+		Name:        LokiLogBackend,
+		Title:       "Loki log backend",
+		Description: "Serves the agent log viewer and Admin Diagnostics from Grafana Loki when the hub is started with SCION_LOG_QUERY_BACKEND=loki and SCION_LOKI_URL. While off, those log endpoints answer 501 as if no log backend were configured. Message logs are not read from Loki yet: their endpoints answer 501 on a Loki backend.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#7070",
+		Owner:       "telemetry",
+		ReviewBy:    "2027-06-30",
 	},
 }
 

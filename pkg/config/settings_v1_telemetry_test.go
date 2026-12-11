@@ -289,6 +289,11 @@ func TestVersionedEnvKeyMapper_Telemetry(t *testing.T) {
 		{"SCION_OTEL_CA_FILE", "telemetry.cloud.tls.ca_file"},
 		{"SCION_OTEL_CERT_FILE", "telemetry.cloud.tls.cert_file"},
 		{"SCION_OTEL_KEY_FILE", "telemetry.cloud.tls.key_file"},
+		// The log-only destination maps to telemetry.cloud.logs.*.
+		{"SCION_OTEL_LOG_ENDPOINT", "telemetry.cloud.logs.endpoint"},
+		{"SCION_OTEL_LOG_PROTOCOL", "telemetry.cloud.logs.protocol"},
+		{"SCION_OTEL_LOG_HEADERS", "telemetry.cloud.logs.headers"},
+		{"SCION_OTEL_LOG_INSECURE", "telemetry.cloud.logs.insecure"},
 	}
 
 	for _, tt := range tests {

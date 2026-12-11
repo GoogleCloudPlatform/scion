@@ -3290,6 +3290,42 @@
           "description": "Enable direct Cloud Logging output. When set, the server writes structured logs to Cloud Logging. The SCION_CLOUD_LOGGING env var takes precedence over this setting.",
           "x-env-var": "SCION_CLOUD_LOGGING",
           "x-since": "1"
+        },
+        "logs": { "$ref": "#/$defs/telemetryLogs" }
+      },
+      "additionalProperties": false
+    },
+    "telemetryLogs": {
+      "type": "object",
+      "description": "Log-only OTLP destination for the agents' logs, such as Grafana Loki. It takes the logs in place of the cloud destination, which keeps the traces and metrics. None of the cloud destination's headers or TLS settings apply to it.",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "Log destination: host:port for gRPC, or a URL for OTLP/HTTP (for Loki, http://loki:3100/otlp; /v1/logs is appended).",
+          "x-env-var": "SCION_OTEL_LOG_ENDPOINT",
+          "x-since": "1"
+        },
+        "protocol": {
+          "type": "string",
+          "enum": ["grpc", "http"],
+          "default": "grpc",
+          "description": "OTLP transport protocol of the log destination. Loki accepts only http.",
+          "x-env-var": "SCION_OTEL_LOG_PROTOCOL",
+          "x-since": "1"
+        },
+        "headers": {
+          "type": "object",
+          "description": "Headers sent to the log destination (for Loki, X-Scope-OrgID names the tenant).",
+          "additionalProperties": { "type": "string" },
+          "x-env-var": "SCION_OTEL_LOG_HEADERS",
+          "x-since": "1"
+        },
+        "insecure": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use plaintext transport to the log destination.",
+          "x-env-var": "SCION_OTEL_LOG_INSECURE",
+          "x-since": "1"
         }
       },
       "additionalProperties": false

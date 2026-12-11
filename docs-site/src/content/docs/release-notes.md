@@ -17,6 +17,16 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Grafana Loki as a log backend (experimental)
+
+Scion's logs can go to [Grafana Loki](https://grafana.com/oss/loki/) instead of Google Cloud Logging, and the Web UI can read them back:
+
+- **Server export:** the hub and broker log bridge can send OTLP over HTTP to a log-only destination: `SCION_OTEL_LOG_ENDPOINT` (for example `http://loki:3100/otlp`), `SCION_OTEL_LOG_PROTOCOL=http` and `SCION_OTEL_LOG_HEADERS`. The shared `SCION_OTEL_ENDPOINT` stays with Hub metrics. The server log, the message log and the artifact log all go through it; records carry the component as `service.name`, `scion` as `service.namespace`, the log as `log_name` and a `hub` attribute.
+- **Agent export:** the new `telemetry.cloud.logs` setting (`endpoint`, `protocol`, `headers`, `insecure`) gives agents a log-only destination, which takes their logs in place of the cloud destination; traces and metrics keep `telemetry.cloud`. The agent's records carry `log_name: scion-agents`, the hub name and the agent identity, and the pipeline drops harness attributes that would pass for them.
+- **Reading (experiment `hub.loki_log_backend`, server layer, alpha, off by default):** start the hub with `SCION_LOG_QUERY_BACKEND=loki` and `SCION_LOKI_URL` (optionally `SCION_LOKI_TENANT_ID`, `SCION_LOKI_USERNAME` and `SCION_LOKI_PASSWORD`). The agent **Logs** viewer, **Admin → Monitoring → Diagnostics** and the message views, including the project **Messages** section, then read from Loki.
+
+See [Observability — Grafana Loki](/scion/hosted/single-node/observability/#grafana-loki).
+
 ## Experiments promoted to default-ON (batch 1/5)
 
 Twenty low-risk experiments are now enabled by default. Administrators can still turn any of them off in **Admin → Experiments** (or via `PUT /api/v1/admin/experiments`). No database schema migration or `DowngradeFloor` bump is required.

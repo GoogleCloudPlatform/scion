@@ -53,7 +53,9 @@ type AgentWithCapabilities struct {
 	Messageability      interface{}                      `json:"_messageability,omitempty"`
 	ResolvedHarness     string                           `json:"resolvedHarness,omitempty"`
 	HarnessCapabilities *api.HarnessAdvancedCapabilities `json:"harnessCapabilities,omitempty"`
-	CloudLogging        bool                             `json:"cloudLogging,omitempty"`
+	// CloudLogging reports that a log query backend serves the agent's
+	// cloud logs: Cloud Logging, or Grafana Loki while its experiment is on.
+	CloudLogging bool `json:"cloudLogging,omitempty"`
 	// HarnessVendor is the vendor of the agent's harness (harness.Vendor):
 	// the model vendor for a single-vendor harness, the harness name for a
 	// multi-vendor one, and omitted for a custom or unresolved harness.
@@ -210,8 +212,10 @@ func (a *AgentWithCapabilities) UnmarshalJSON(data []byte) error {
 // ProjectWithCapabilities wraps a store.Project with capability annotations.
 type ProjectWithCapabilities struct {
 	store.Project
-	Cap          *Capabilities `json:"_capabilities,omitempty"`
-	CloudLogging bool          `json:"cloudLogging,omitempty"`
+	Cap *Capabilities `json:"_capabilities,omitempty"`
+	// CloudLogging reports that the project's message logs can be read,
+	// which only the Cloud Logging backend serves.
+	CloudLogging bool `json:"cloudLogging,omitempty"`
 }
 
 // MarshalJSON implements custom marshaling to avoid shadowing of fields by the embedded store.Project.

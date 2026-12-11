@@ -65,8 +65,8 @@ func TestHandleAgentCloudLogs_NotConfigured(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if resp.Error.Message != "Cloud Logging is not configured" {
-		t.Errorf("message = %q, want %q", resp.Error.Message, "Cloud Logging is not configured")
+	if resp.Error.Message != errMsgNoLogBackend {
+		t.Errorf("message = %q, want %q", resp.Error.Message, errMsgNoLogBackend)
 	}
 	if resp.Error.Code != "not_implemented" {
 		t.Errorf("code = %q, want %q", resp.Error.Code, "not_implemented")
@@ -169,8 +169,8 @@ func TestHandleAgentMessageLogs_NotConfigured(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if resp.Error.Message != "Cloud Logging is not configured" {
-		t.Errorf("message = %q, want %q", resp.Error.Message, "Cloud Logging is not configured")
+	if resp.Error.Message != errMsgNoLogBackend {
+		t.Errorf("message = %q, want %q", resp.Error.Message, errMsgNoLogBackend)
 	}
 }
 

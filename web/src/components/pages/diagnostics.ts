@@ -18,7 +18,8 @@
  * Diagnostics page component.
  *
  * Provides a system-wide admin view for unified log streaming from all
- * Scion components (hub, broker, agent, messages) via Cloud Logging.
+ * Scion components (hub, broker, agent, messages) via Cloud Logging, or (hub and
+ * broker) via Grafana Loki.
  * Includes a status banner and the unified log viewer.
  */
 
@@ -46,6 +47,8 @@ export class ScionPageDiagnostics extends LitElement {
   @state() private cloudLoggingAvailable = false;
   @state() private cloudLoggingChecked = false;
   @state() private gcpProjectId = '';
+  /** Log backend the hub reads from: "cloud_logging" or "loki". */
+  @state() private logBackend = '';
   @state() private currentSeverity = 'INFO';
 
   static override styles = css`
@@ -245,9 +248,10 @@ export class ScionPageDiagnostics extends LitElement {
     try {
       const res = await apiFetch('/api/v1/admin/diagnostics/logs?tail=1');
       if (res.ok) {
-        const data = (await res.json()) as { gcpProjectId?: string };
+        const data = (await res.json()) as { gcpProjectId?: string; logBackend?: string };
         this.cloudLoggingAvailable = true;
         this.gcpProjectId = data.gcpProjectId || '';
+        this.logBackend = data.logBackend || '';
       } else if (res.status === 501) {
         this.cloudLoggingAvailable = false;
       } else {
@@ -338,7 +342,7 @@ export class ScionPageDiagnostics extends LitElement {
             : nothing}
           <span class="status-separator">|</span>
           <span class="status-item">
-            Cloud Logging:
+            ${this.logBackend === 'loki' ? 'Loki' : 'Cloud Logging'}:
             <span class="status-dot ${cloudStatus}"></span>
             ${cloudLabel}
           </span>
@@ -381,17 +385,29 @@ export class ScionPageDiagnostics extends LitElement {
       <div class="degradation-panel">
         <h3>
           <sl-icon name="exclamation-triangle"></sl-icon>
-          Cloud Logging is not configured
+          No log backend is configured
         </h3>
         <p>
-          The diagnostics log viewer requires Google Cloud Logging to aggregate logs from hub,
-          broker, and agent components.
+          The diagnostics log viewer reads the logs of hub, broker, and agent components from a log
+          backend: Google Cloud Logging or Grafana Loki.
         </p>
-        <p>To enable:</p>
+        <p>To enable Google Cloud Logging:</p>
         <ol>
           <li>Set <code>SCION_CLOUD_LOGGING=true</code></li>
           <li>Configure <code>SCION_GCP_PROJECT_ID</code> or <code>GOOGLE_CLOUD_PROJECT</code></li>
           <li>Ensure the service account has <code>roles/logging.viewer</code></li>
+        </ol>
+        <p>To enable Grafana Loki (hub and broker logs):</p>
+        <ol>
+          <li>
+            Export logs with <code>SCION_OTEL_LOG_ENDPOINT</code> (Loki's <code>/otlp</code> URL)
+            and <code>SCION_OTEL_LOG_PROTOCOL=http</code>
+          </li>
+          <li>
+            Start the hub with <code>SCION_LOG_QUERY_BACKEND=loki</code> and
+            <code>SCION_LOKI_URL</code>
+          </li>
+          <li>Enable the <code>hub.loki_log_backend</code> experiment</li>
         </ol>
         <p class="degradation-note">
           Individual agent logs are still available on each agent's detail page via the broker log

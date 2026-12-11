@@ -595,6 +595,9 @@ type ServerConfig struct {
 	// (logging.ResolveProjectID). Tests set it so that constructing a server
 	// never creates real Cloud Logging clients from ambient env.
 	DisableCloudLogQuery bool
+	// LogQuery selects the log query backend: Cloud Logging (the default)
+	// or Grafana Loki. See LogQueryConfig.
+	LogQuery LogQueryConfig
 	// GCPMintCapPerProject is the maximum number of minted service accounts allowed per project.
 	// Zero means unlimited (default).
 	GCPMintCapPerProject int
@@ -2911,7 +2914,7 @@ type Server struct {
 	githubAppKeyOverrideWarned    atomic.Bool
 	githubAppScheduleMu           sync.Mutex
 
-	logQueryService         logQuerier                                                      // Cloud Logging query service (nil = disabled)
+	logQueryService         logQuerier                                                      // log query service, Cloud Logging or Loki (nil = disabled); read through logQuery()
 	metricsDashboard        *MetricsDashboardService                                        // Cloud Monitoring metrics dashboard (nil = disabled); guarded by mu
 	metricsDashboardFactory func(context.Context, string) (*MetricsDashboardService, error) // nil = NewMetricsDashboardService; overridden in tests
 
@@ -4897,16 +4900,11 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		srv.authConfig.ProxyUserProvisioner = MakeProxyUserProvisioner(srv)
 	}
 
-	// Initialize Cloud Logging query service (optional, gated on GCP project
-	// ID and on cfg.DisableCloudLogQuery)
-	if projectID := cloudLogQueryProjectID(cfg); projectID != "" {
-		logQuerySvc, err := NewLogQueryService(ctx, projectID)
-		if err != nil {
-			slog.Warn("Failed to initialize Cloud Logging query service", "error", err)
-		} else {
-			srv.logQueryService = logQuerySvc
-			slog.Info("Cloud Logging query service initialized", "project", projectID)
-		}
+	// Initialize the log query service (optional): Cloud Logging, gated on
+	// a GCP project ID and on cfg.DisableCloudLogQuery, or Grafana Loki
+	// (cfg.LogQuery), which serves only while its experiment is on.
+	if logQuerySvc := newLogQueryService(ctx, cfg); logQuerySvc != nil {
+		srv.logQueryService = logQuerySvc
 	}
 
 	// Initialize metrics dashboard service (optional, gated on telemetry project ID)

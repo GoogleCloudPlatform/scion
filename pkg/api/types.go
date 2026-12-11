@@ -507,6 +507,18 @@ type TelemetryCloudConfig struct {
 	Provider     string            `json:"provider,omitempty" yaml:"provider,omitempty"`
 	GCPProjectID *string           `json:"gcp_project_id,omitempty" yaml:"gcp_project_id,omitempty"`
 	CloudLogging *bool             `json:"cloud_logging,omitempty" yaml:"cloud_logging,omitempty"`
+	// Logs is a log-only OTLP destination for the agents' logs, which takes
+	// the logs in place of the destination above.
+	Logs *TelemetryLogs `json:"logs,omitempty" yaml:"logs,omitempty"`
+}
+
+// TelemetryLogs is a log-only OTLP destination for the agents' logs, such as
+// Grafana Loki.
+type TelemetryLogs struct {
+	Endpoint string            `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	Protocol string            `json:"protocol,omitempty" yaml:"protocol,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty" yaml:"headers,omitempty"`
+	Insecure *bool             `json:"insecure,omitempty" yaml:"insecure,omitempty"`
 }
 
 // TelemetryTLS holds TLS settings for OTLP export.

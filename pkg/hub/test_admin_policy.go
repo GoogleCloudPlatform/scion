@@ -270,6 +270,11 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"telemetry.cloud.tls.ca_file":                      testAdminPolicyDeny,
 	"telemetry.cloud.tls.cert_file":                    testAdminPolicyDeny,
 	"telemetry.cloud.tls.key_file":                     testAdminPolicyDeny,
+	"telemetry.cloud.logs":                             testAdminPolicyDeny,
+	"telemetry.cloud.logs.endpoint":                    testAdminPolicyDeny,
+	"telemetry.cloud.logs.protocol":                    testAdminPolicyDeny,
+	"telemetry.cloud.logs.headers":                     testAdminPolicyDeny,
+	"telemetry.cloud.logs.insecure":                    testAdminPolicyDeny,
 	"server.hub.observability.metrics_enabled":         testAdminPolicyDeny,
 	"server.hub.observability.tracing_enabled":         testAdminPolicyDeny,
 	"server.hub.uploads.max_attachment_size":           testAdminPolicyDeny,
@@ -538,6 +543,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ChatReactions:          testAdminPolicyDeny,
 	experiments.WorkspaceMigration:     testAdminPolicyDeny,
 	experiments.UATSecretReadSelector:  testAdminPolicyDeny,
+	experiments.LokiLogBackend:         testAdminPolicyDeny,
 }
 
 // testAdminPolicyInputs are the vocabularies the classification must cover.

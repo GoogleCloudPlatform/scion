@@ -1383,7 +1383,7 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 
 	// Initialize OTel logging
 	ctx := context.Background()
-	logProvider, logCleanup, otelErr := logging.InitOTelLogging(ctx, logging.OTelConfig{})
+	logProvider, logCleanup, otelErr := logging.InitOTelLogging(ctx, logging.OTelConfig{ServiceName: component})
 	if otelErr != nil {
 		log.Printf("Warning: failed to initialize OTel logging: %v", otelErr)
 	}
@@ -1459,11 +1459,12 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 
 	// Initialize message logger
 	msgLogCfg := logging.MessageLoggerConfig{
-		Component: component,
-		HubName:   hubName,
-		HubID:     hubID,
-		UseGCP:    useGCP,
-		Level:     logging.ResolveLogLeveler(enableDebug),
+		Component:    component,
+		HubName:      hubName,
+		HubID:        hubID,
+		UseGCP:       useGCP,
+		Level:        logging.ResolveLogLeveler(enableDebug),
+		OTelProvider: logProvider,
 	}
 	if ch, ok := cloudHandler.(*logging.ResilientCloudHandler); ok && ch != nil {
 		msgLogCfg.CloudClient = ch.Client()
@@ -1482,11 +1483,12 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 	// no artifacts).
 	if enableHub {
 		artLogCfg := logging.ArtifactLoggerConfig{
-			Component: component,
-			HubName:   hubName,
-			HubID:     hubID,
-			UseGCP:    useGCP,
-			Level:     logging.ResolveLogLeveler(enableDebug),
+			Component:    component,
+			HubName:      hubName,
+			HubID:        hubID,
+			UseGCP:       useGCP,
+			Level:        logging.ResolveLogLeveler(enableDebug),
+			OTelProvider: logProvider,
 		}
 		if ch, ok := cloudHandler.(*logging.ResilientCloudHandler); ok && ch != nil {
 			artLogCfg.CloudClient = ch.Client()
@@ -3503,6 +3505,9 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		GCPIAMCheckMode:         cfg.Hub.GCPIAMCheckMode,
 		GCPIAMDenyUnknownPolicy: cfg.Hub.GCPIAMDenyUnknownPolicy,
 		GCPProjectID:            cfg.Hub.GCPProjectID,
+		// Log query backend (Cloud Logging by default, or Loki), read
+		// from SCION_LOG_QUERY_BACKEND and SCION_LOKI_* at startup.
+		LogQuery: logQueryConfigFromEnv(os.Getenv),
 		// Startup value for a hub without OperationalSettings; with them,
 		// ApplySnapshot replaces it from the endpoints section.
 		MonitoringDashboardURL: config.MonitoringDashboardURLOrEmpty(cfg.Hub.MonitoringDashboardURL),

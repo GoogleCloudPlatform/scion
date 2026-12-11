@@ -14,7 +14,11 @@
 
 package logging
 
-import "sync/atomic"
+import (
+	"context"
+	"log/slog"
+	"sync/atomic"
+)
 
 // appliedHubName is the hub name the hub applied from its operational
 // settings, or nil when none has been set. Log handlers are built during
@@ -39,11 +43,63 @@ func SetHubName(name string) {
 // set to startup, the name the handler was built with. No label is set when
 // both are empty.
 func addHubLabel(labels map[string]string, startup string) {
-	name := startup
+	if name := currentHubName(startup); name != "" {
+		labels[AttrHub] = name
+	}
+}
+
+// currentHubName returns the applied hub name, or when none is set the
+// startup name a handler was built with.
+func currentHubName(startup string) string {
 	if p := appliedHubName.Load(); p != nil {
-		name = *p
+		return *p
 	}
-	if name != "" {
-		labels["hub"] = name
+	return startup
+}
+
+// hubAttrHandler adds a top-level "hub" attribute to every record, with the
+// value addHubLabel gives the Cloud Logging "hub" label, so an OTel backend
+// can scope a query to one hub (Grafana Loki stores it as structured
+// metadata). The name is read per record, so SetHubName applies to loggers
+// built before it ran.
+type hubAttrHandler struct {
+	inner   slog.Handler
+	startup string
+}
+
+// withHubAttr wraps h with hubAttrHandler. It returns h unchanged when h is
+// nil.
+func withHubAttr(h slog.Handler, startup string) slog.Handler {
+	if h == nil {
+		return nil
 	}
+	return &hubAttrHandler{inner: h, startup: startup}
+}
+
+func (h *hubAttrHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.inner.Enabled(ctx, level)
+}
+
+func (h *hubAttrHandler) Handle(ctx context.Context, r slog.Record) error {
+	if name := currentHubName(h.startup); name != "" {
+		r = r.Clone()
+		r.AddAttrs(slog.String(AttrHub, name))
+	}
+	return h.inner.Handle(ctx, r)
+}
+
+func (h *hubAttrHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &hubAttrHandler{inner: h.inner.WithAttrs(attrs), startup: h.startup}
+}
+
+// WithGroup attaches the hub attribute before opening the group, so it
+// stays top-level instead of nesting under the group. The name is fixed at
+// this call: a later SetHubName does not reach records of the grouped
+// handler. slog groups are rare on the server's loggers.
+func (h *hubAttrHandler) WithGroup(name string) slog.Handler {
+	inner := h.inner
+	if hub := currentHubName(h.startup); hub != "" {
+		inner = inner.WithAttrs([]slog.Attr{slog.String(AttrHub, hub)})
+	}
+	return inner.WithGroup(name)
 }

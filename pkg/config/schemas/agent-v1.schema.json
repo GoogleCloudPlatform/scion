@@ -422,6 +422,17 @@
               "default": false,
               "description": "Enable direct Cloud Logging output."
             },
+            "logs": {
+              "type": "object",
+              "description": "Log-only OTLP destination for the agent's logs, such as Grafana Loki.",
+              "properties": {
+                "endpoint": { "type": "string" },
+                "protocol": { "type": "string", "enum": ["grpc", "http"] },
+                "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+                "insecure": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            },
             "tls": {
               "type": "object",
               "properties": {
