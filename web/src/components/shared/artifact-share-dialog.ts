@@ -1218,6 +1218,11 @@ export class ScionArtifactShareDialog extends LitElement {
             : soon
               ? html`<span class="muted">(${formatRelative(l.expiresAt)})</span>`
               : nothing}
+          ${preChangeNotice
+            ? html`<div class="link-notice muted">
+                Created before re-copy was available — create a new link to share.
+              </div>`
+            : nothing}
         </td>
         <td class="action">
           <div class="link-actions">
@@ -1332,17 +1337,6 @@ export class ScionArtifactShareDialog extends LitElement {
                     ${formatInstant(maxAllowedIso)}${clampedByArtifact ? ' (artifact expiry)' : ''}
                   </span>
                 </div>
-              </td>
-            </tr>
-          `
-        : nothing}
-      ${preChangeNotice
-        ? html`
-            <tr class="link-detail-row">
-              <td colspan="4">
-                <span class="link-notice muted">
-                  Created before re-copy was available — create a new link to share.
-                </span>
               </td>
             </tr>
           `

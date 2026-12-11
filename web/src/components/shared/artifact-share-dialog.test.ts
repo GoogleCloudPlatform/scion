@@ -2060,6 +2060,10 @@ describe('share dialog, manage mode (Manage access, ptone/scion#7107)', () => {
       mockServer({ links: [preChange, nonCreator] });
       const el = await mount();
 
+      // Each active link renders as a single <tr> by default (including non-retrievable links).
+      expect(
+        el.shadowRoot!.querySelectorAll('section[aria-labelledby="links-heading"] tbody tr')
+      ).toHaveLength(2);
       expect($(el, '.link-reveal-btn')).toBeNull();
       expect($(el, '.link-copy-btn')).toBeNull();
       // Only the pre-change link has canExtend: true.
