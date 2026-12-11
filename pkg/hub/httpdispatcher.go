@@ -4647,6 +4647,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	// (ptone/scion#8900): the broker will present a completion notice instead
 	// of replaying the original task prompt. A wake-with-message or explicit
 	// task still passes that task through.
+	explicitTask := task
 	priorCompleted := priorStatus != nil && strings.EqualFold(strings.TrimSpace(priorStatus.Activity), string(state.ActivityCompleted))
 	taskIsFallback := false
 	if task == "" && !resume && !priorCompleted && agent.AppliedConfig != nil {
@@ -4909,7 +4910,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		// The owning node mints and records its own run ID.
 		d.revertRun(ctx, agent, runID, previousRunID)
 		args := &StartDispatchArgs{
-			Task:             task,
+			Task:             explicitTask,
 			Resume:           resume,
 			PriorStatus:      priorStatus,
 			WakeForMessage:   opts.WakeForMessage,

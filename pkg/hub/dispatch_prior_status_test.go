@@ -18,6 +18,7 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -476,4 +477,71 @@ func TestExecDispatchStart_PreservesWakeForMessageAcrossDeferredHandoff(t *testi
 	assert.True(t, client.lastStartExtras.WakeForMessage)
 	assert.Equal(t, int(defaultMessageReadyHoldTTL/time.Second), client.lastStartExtras.WakeReadyHoldSeconds,
 		"owner execDispatchStart must default WakeReadyHoldSeconds when requester omits WakeReadyHoldTTL")
+}
+
+// TestDispatchAgentStart_DeferredHandoffPreservesFallbackTaskSemantics verifies
+// that when a requester node defers a non-resume start with no explicit task
+// (ErrLifecycleDeferred), it writes an empty Task in StartDispatchArgs rather
+// than the AppliedConfig.Task fallback, so the owning hub node resolves the
+// fallback and sets StartExtras.TaskIsFallback=true. An explicit user task is
+// forwarded verbatim and keeps TaskIsFallback=false on the owner.
+func TestDispatchAgentStart_DeferredHandoffPreservesFallbackTaskSemantics(t *testing.T) {
+	ctx := context.Background()
+	ts := time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
+
+	runCase := func(t *testing.T, inputTask string, wantArgsTask string, wantBrokerTask string, wantFallback bool) {
+		t.Helper()
+		ownerDisp, ownerClient, ag := autoExposeDispatchFixture(t)
+		ownerSrv, _ := testServerOnMigratedStore(t, ownerDisp.store)
+		ownerSrv.SetDispatcher(ownerDisp)
+
+		ownerID := tid("deferred-fallback-owner")
+		createTestUserWithProjectRole(t, ownerDisp.store, ownerID, "deferred-fallback-owner@example.com", ag.ProjectID, store.ProjectRoleMember)
+		ag.ID = tid("deferred-fallback-agent")
+		ag.OwnerID = ownerID
+		ag.Phase = string(state.PhaseStopped)
+		ag.Activity = string(state.ActivityIdle)
+		ag.TaskSummary = "waiting for follow-up"
+		ag.LastActivityEvent = ts
+		ag.AppliedConfig = &store.AgentAppliedConfig{
+			Task:         "original brief task",
+			CreateInputs: &store.AgentCreateInputs{},
+		}
+		require.NoError(t, ownerDisp.store.CreateAgent(ctx, ag))
+
+		bus := NewChannelEventPublisher()
+		t.Cleanup(bus.Close)
+		requester := NewHTTPAgentDispatcherWithClient(ownerDisp.store, &mockRuntimeBrokerClient{returnErr: ErrLifecycleDeferred}, false, slog.Default())
+		requester.SetCrossNodeDeps(bus, NoopCommandBus{})
+
+		// Cancel requester context shortly after the deferred dispatch row is
+		// written so we can inspect StartDispatchArgs and replay it on owner.
+		reqCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		_ = requester.DispatchAgentStart(reqCtx, ag, inputTask, false)
+
+		claimed, err := ownerDisp.store.ListPendingDispatch(ctx, ag.RuntimeBrokerID)
+		require.NoError(t, err)
+		require.Len(t, claimed, 1, "requester must persist one deferred start dispatch row")
+		require.Equal(t, "start", claimed[0].Op)
+
+		args, err := UnmarshalStartArgs(claimed[0].Args)
+		require.NoError(t, err)
+		assert.Equal(t, wantArgsTask, args.Task)
+		require.NotNil(t, args.PriorStatus)
+		assert.Equal(t, string(state.ActivityIdle), args.PriorStatus.Activity)
+
+		_, err = ownerSrv.execDispatchStart(ctx, claimed[0])
+		require.NoError(t, err)
+		assert.Equal(t, wantBrokerTask, ownerClient.lastTask)
+		assert.Equal(t, wantFallback, ownerClient.lastStartExtras.TaskIsFallback)
+	}
+
+	t.Run("taskless start preserves empty StartDispatchArgs.Task and sets TaskIsFallback on owner", func(t *testing.T) {
+		runCase(t, "", "", "original brief task", true)
+	})
+
+	t.Run("explicit task forwards StartDispatchArgs.Task and leaves TaskIsFallback false on owner", func(t *testing.T) {
+		runCase(t, "explicit user task", "explicit user task", "explicit user task", false)
+	})
 }
