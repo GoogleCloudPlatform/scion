@@ -414,6 +414,71 @@ func TestNormalize_MalformedInputs(t *testing.T) {
 				"sender": {"login": "u"}
 			}`,
 		},
+		{
+			name:  "check_suite missing check_suite object",
+			event: EventCheckSuite,
+			payload: `{
+				"action": "completed",
+				"installation": {"id": 1},
+				"repository": {"full_name": "o/r"},
+				"sender": {"login": "github-actions[bot]", "type": "Bot"}
+			}`,
+		},
+		{
+			name:  "check_suite missing head_sha",
+			event: EventCheckSuite,
+			payload: `{
+				"action": "completed",
+				"check_suite": {"head_branch": "main", "conclusion": "success"},
+				"installation": {"id": 1},
+				"repository": {"full_name": "o/r"},
+				"sender": {"login": "github-actions[bot]", "type": "Bot"}
+			}`,
+		},
+		{
+			name:  "check_suite non-string head_branch",
+			event: EventCheckSuite,
+			payload: `{
+				"action": "completed",
+				"check_suite": {"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "head_branch": 123},
+				"installation": {"id": 1},
+				"repository": {"full_name": "o/r"},
+				"sender": {"login": "github-actions[bot]", "type": "Bot"}
+			}`,
+		},
+		{
+			name:  "check_suite non-array pull_requests",
+			event: EventCheckSuite,
+			payload: `{
+				"action": "completed",
+				"check_suite": {"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "pull_requests": {}},
+				"installation": {"id": 1},
+				"repository": {"full_name": "o/r"},
+				"sender": {"login": "github-actions[bot]", "type": "Bot"}
+			}`,
+		},
+		{
+			name:  "check_suite invalid pull_request number type",
+			event: EventCheckSuite,
+			payload: `{
+				"action": "completed",
+				"check_suite": {"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "pull_requests": [{"number": "42"}]},
+				"installation": {"id": 1},
+				"repository": {"full_name": "o/r"},
+				"sender": {"login": "github-actions[bot]", "type": "Bot"}
+			}`,
+		},
+		{
+			name:  "check_suite invalid updated_at timestamp",
+			event: EventCheckSuite,
+			payload: `{
+				"action": "completed",
+				"check_suite": {"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "updated_at": "not-a-timestamp"},
+				"installation": {"id": 1},
+				"repository": {"full_name": "o/r"},
+				"sender": {"login": "github-actions[bot]", "type": "Bot"}
+			}`,
+		},
 	}
 
 	for _, tc := range cases {

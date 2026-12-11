@@ -29,6 +29,7 @@ var keptPrimaryKeys = []string{
 	"issue",
 	"comment",
 	"review",
+	"check_suite",
 	"label",
 	"assignee",
 	"requested_reviewer",
@@ -202,6 +203,13 @@ func projectDecodedPayload(root map[string]any, eventName string, maxBytes int) 
 					val = reducePRBranchRepos(prMap)
 				}
 			}
+			if key == "check_suite" {
+				if csMap, isMap := val.(map[string]any); isMap {
+					var cut bool
+					val, cut = reduceCheckSuiteHeadCommit(csMap)
+					reducedTruncated = reducedTruncated || cut
+				}
+			}
 			proj[key] = sanitizeValue(val)
 		}
 		if repoMap, ok := root["repository"].(map[string]any); ok {
@@ -264,6 +272,28 @@ func reducePRBranchRepos(rawPR map[string]any) map[string]any {
 		return rawPR
 	}
 	return prCopy
+}
+
+// reduceCheckSuiteHeadCommit returns a shallow copy of rawCS with head_commit
+// reduced via reducePushCommit (stripping author/committer email and bounding
+// commit fields) without mutating rawCS.
+func reduceCheckSuiteHeadCommit(rawCS map[string]any) (map[string]any, bool) {
+	rawHead, exists := rawCS["head_commit"]
+	if !exists || rawHead == nil {
+		return rawCS, false
+	}
+	csCopy := make(map[string]any, len(rawCS))
+	for k, v := range rawCS {
+		csCopy[k] = v
+	}
+	headMap, ok := rawHead.(map[string]any)
+	if !ok {
+		delete(csCopy, "head_commit")
+		return csCopy, true
+	}
+	reduced, cut := reducePushCommit(headMap)
+	csCopy["head_commit"] = reduced
+	return csCopy, cut
 }
 
 func reduceRepository(repo map[string]any) map[string]any {

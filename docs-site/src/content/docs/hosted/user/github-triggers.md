@@ -17,7 +17,7 @@ GitHub App webhooks require a publicly reachable Hub, so GitHub triggers apply t
 
 ## Event types
 
-The GitHub trigger normalizer handles six webhook event families. Every family except `push` carries a GitHub `action` field and produces the canonical event type `github.<family>.<action>` (with `<action>` lowercased).
+The GitHub trigger normalizer handles seven webhook event families. Action-bearing families except `check_suite` carry a GitHub `action` field and produce the canonical event type `github.<family>.<action>` (with `<action>` lowercased); `push` has no `action` and produces `github.push`; `check_suite` normalizes `completed` deliveries only and produces `github.check_suite`.
 
 | GitHub webhook (`X-GitHub-Event`) | Canonical `event.type` | Default `event.subject` | Common actions |
 | :--- | :--- | :--- | :--- |
@@ -27,10 +27,12 @@ The GitHub trigger normalizer handles six webhook event families. Every family e
 | `pull_request_review` | `github.pull_request_review.<action>` | `github:<owner>/<repo>#<number>` | `submitted`, `edited`, `dismissed` |
 | `pull_request_review_comment` | `github.pull_request_review_comment.<action>` | `github:<owner>/<repo>#<number>` | `created`, `edited`, `deleted` |
 | `push` | `github.push` | `github:<owner>/<repo>@<ref>` | *(none — see note below)* |
+| `check_suite` | `github.check_suite` | `github:<owner>/<repo>#<number>` (or `github:<owner>/<repo>@<head_branch>`, falling back to `@<head_sha>` when `head_branch` is empty or null, when `pull_requests` is empty) | `completed` *(other actions ignored — see note below)* |
 
 - **`push` has no `action`:** GitHub `push` webhooks do not include an `action` field, so the canonical event type is always `github.push`. When `github:<owner>/<repo>@<ref>` exceeds 256 bytes or contains non-printable Unicode runes, the ref is escaped, truncated on a UTF-8 rune boundary, and suffixed with `~<first 32 hex chars of sha256(raw ref)>`.
-- **Unlisted actions:** Any unlisted action identifier (`[a-zA-Z0-9_-]`, up to 64 bytes) within the five action-bearing families is still normalized with its common and primary-object attributes.
-- **Unsupported event families:** Deliveries outside the six families above (such as `ping`, `installation`, `installation_repositories`, and `check_run`) are not normalized into trigger events.
+- **`check_suite` App setup and `completed`-only handling:** In your GitHub App settings, subscribe to **Check suites** and grant permission **Checks: read**. Only `action: "completed"` deliveries are normalized into `github.check_suite` (`requested` and `rerequested` are ignored). When `pull_requests` is empty (for example fork PRs or branch-only runs), `is_pull_request` is `"false"` and the subject falls back to `github:<owner>/<repo>@<head_branch>` (or `github:<owner>/<repo>@<head_sha>` when `head_branch` is null or empty, such as detached HEAD or tag runs) using the same length and hashing bounds as `push`.
+- **Unlisted actions:** Any unlisted action identifier (`[a-zA-Z0-9_-]`, up to 64 bytes) within the five action-bearing families above is still normalized with its common and primary-object attributes.
+- **Unsupported event families:** Deliveries outside the seven families above (such as `ping`, `installation`, `installation_repositories`, and `check_run`) are not normalized into trigger events.
 
 ## Attributes and lists
 
@@ -44,12 +46,12 @@ Normalized events expose string-valued `event.attributes` and string-array `even
 
 ### Common attributes
 
-Present on all six event families (unless noted as conditional):
+Present on all seven event families (unless noted as conditional):
 
 | Attribute | Value / format | Notes |
 | :--- | :--- | :--- |
 | `provider` | `"github"` | Always `"github"`. |
-| `event` | GitHub event family | One of the six `X-GitHub-Event` names above. |
+| `event` | GitHub event family | One of the seven `X-GitHub-Event` names above. |
 | `action` | Lowercase action string | Present on all families except `push`. |
 | `repo` | `<owner>/<repo>` | Repository full name (`repository.full_name`). |
 | `repo_owner` | Login string | Repository owner login. |
@@ -129,6 +131,20 @@ Populated only on the five creation actions (see [GitHub command grammar](#githu
 | `commit_count` | Number of entries in the webhook's `commits` array (see [Push rules and caps](#push-rules-and-caps)). |
 | `head_message` | `head_commit.message`, truncated to 512 bytes, when present. |
 
+### Check suite attributes
+
+| Attribute | Value / notes |
+| :--- | :--- |
+| `conclusion` | Lowercased `check_suite.conclusion` (for example `"success"`, `"failure"`, `"timed_out"`, `"cancelled"`, `"neutral"`, `"skipped"`, `"action_required"`, `"stale"`), when present. |
+| `status` | Lowercased `check_suite.status` (for example `"completed"`), when present. |
+| `head_sha` | Commit SHA (`check_suite.head_sha`). |
+| `head_branch` | Branch name (`check_suite.head_branch`), when non-empty. Non-printable runes and backslashes are escaped (`head_branch_escaped = "true"`). |
+| `app_slug` | GitHub App slug (`check_suite.app.slug`), when present. |
+| `is_pull_request` | `"true"` when `check_suite.pull_requests` contains at least one positive PR number; `"false"` otherwise (for example fork PRs or branch-only runs). |
+| `number` | First positive PR number from `check_suite.pull_requests`, when `is_pull_request` is `"true"`. |
+| `html_url` | Check suite HTML URL (`check_suite.html_url`), when present. |
+| `created_at`, `updated_at` | UTC RFC3339 timestamps, when present. |
+
 ### Freshness, enrichment, and truncation flags
 
 | Attribute | Value / notes |
@@ -147,6 +163,7 @@ Populated only on the five creation actions (see [GitHub command grammar](#githu
 | `requested_reviewers` | `pull_request`, `pull_request_review`, `pull_request_review_comment` (and enriched PR `issue_comment`) | Requested reviewer logins (`requested_reviewers[].login`). |
 | `requested_teams` | `pull_request`, `pull_request_review`, `pull_request_review_comment` (and enriched PR `issue_comment` when present) | Requested team slugs (`requested_teams[].slug`). |
 | `commits` | `push` | Commit SHAs from `commits[:20]` (oldest 20 commits). |
+| `pull_request_numbers` | `check_suite` | Positive PR numbers from `check_suite.pull_requests` as decimal strings (empty on fork PRs or branch-only runs). |
 | `enriched` | Enriched PR `issue_comment` | Attribute and list keys populated by PR enrichment. |
 
 ## GitHub command grammar

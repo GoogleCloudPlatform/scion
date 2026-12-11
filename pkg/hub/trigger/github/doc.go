@@ -21,7 +21,7 @@
 //
 // # Supported Event Families
 //
-// Normalize handles the six Stage 3 content event families (§5.1):
+// Normalize handles the seven Stage 3 content event families (§5.1):
 //   - pull_request (opened, synchronize, reopened, closed, ready_for_review,
 //     converted_to_draft, edited, labeled, unlabeled, assigned, unassigned,
 //     review_requested, review_request_removed, plus any unlisted action with
@@ -44,6 +44,14 @@
 //     non-printable Unicode runes and backslashes in attrs["ref"] are escaped
 //     injectively as \u{xxxx} / \\ with protected attrs["ref_escaped"] = "true",
 //     never collapsed, while whitespace and ASCII controls are rejected)
+//   - check_suite (completed only; requested/rerequested return
+//     Result{Handled: false}; produces github.check_suite with subject
+//     github:<owner>/<repo>#<number> when pull_requests[] is non-empty, else
+//     github:<owner>/<repo>@<head_branch> (falling back to
+//     github:<owner>/<repo>@<head_sha> when head_branch is null or empty)
+//     with the same length/hash bounds as push; non-printable Unicode runes
+//     and backslashes in attrs["head_branch"] are escaped injectively as
+//     \u{xxxx} / \\ with protected attrs["head_branch_escaped"] = "true")
 //
 // Event families outside this table (including ping, installation,
 // installation_repositories, and check_run) return Result{Handled: false} with

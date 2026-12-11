@@ -809,3 +809,71 @@ func TestPresetCatalog(t *testing.T) {
 		t.Errorf("SuggestedAction.Type = %q, want %q", suggested.Type, triggithub.ActionKindDispatchAgent)
 	}
 }
+
+func TestSeam_CheckSuiteVerifyNormalizeAndCeilingSkip(t *testing.T) {
+	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+	v := &triggithub.WireVerifier{
+		ExpectedAppID: 12345,
+		Now:           func() time.Time { return now },
+	}
+	secret := "top-secret"
+	body := []byte(`{
+		"action": "completed",
+		"check_suite": {
+			"head_branch": "feat/ci",
+			"head_sha": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+			"status": "completed",
+			"conclusion": "success",
+			"pull_requests": [{"number": 42}],
+			"app": {"slug": "github-actions"},
+			"updated_at": "2026-11-21T11:55:00Z"
+		},
+		"installation": {"id": 987654},
+		"repository": {"full_name": "octo-org/octo-repo"},
+		"sender": {"id": 41898282, "login": "github-actions[bot]", "type": "Bot"}
+	}`)
+	deliveryID := "11111111-2222-4333-8444-555555555555"
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
+	req.Header.Set("X-Hub-Signature-256", signTestWebhook(body, secret))
+	req.Header.Set("X-GitHub-Event", triggithub.EventCheckSuite)
+	req.Header.Set("X-GitHub-Delivery", deliveryID)
+	req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "12345")
+
+	secrets := source.SecretFunc(func(context.Context) (string, error) { return secret, nil })
+	d, err := v.Verify(req, body, secrets)
+	if err != nil {
+		t.Fatalf("Verify check_suite failed: %v", err)
+	}
+	if d.Unsupported {
+		t.Fatalf("expected check_suite to be supported, got Unsupported=true")
+	}
+
+	norm := &triggithub.EventNormalizer{}
+	ev, err := norm.Normalize(context.Background(), d, body, source.Target{})
+	if err != nil {
+		t.Fatalf("Normalize check_suite failed: %v", err)
+	}
+	if !ev.Handled || ev.Type != "github.check_suite" || ev.Subject != "github:octo-org/octo-repo#42" {
+		t.Fatalf("unexpected normalized event: %+v", ev)
+	}
+
+	// requested action yields Handled=false without error.
+	reqBody := []byte(`{"action":"requested","check_suite":{"head_sha":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"},"installation":{"id":987654},"repository":{"full_name":"octo-org/octo-repo"},"sender":{"login":"github-actions[bot]","type":"Bot"}}`)
+	evIgnored, err := norm.Normalize(context.Background(), d, reqBody, source.Target{})
+	if err != nil {
+		t.Fatalf("Normalize check_suite requested failed: %v", err)
+	}
+	if evIgnored.Handled {
+		t.Fatalf("expected requested check_suite to be Handled=false")
+	}
+
+	// Oversize escaped head_branch maps ErrAttributesCeilingExceeded -> source.ErrSkip{Reason: "attributes_ceiling"}.
+	ceilingBody := []byte(`{"action":"completed","check_suite":{"head_branch":"` + strings.Repeat(`\u200b`, 900) + `","head_sha":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2","updated_at":"2026-11-21T11:55:00Z"},"installation":{"id":987654},"repository":{"full_name":"octo-org/octo-repo"},"sender":{"login":"github-actions[bot]","type":"Bot"}}`)
+	_, err = norm.Normalize(context.Background(), d, ceilingBody, source.Target{})
+	var skipErr source.ErrSkip
+	if !errors.As(err, &skipErr) || skipErr.Reason != "attributes_ceiling" {
+		t.Fatalf("expected source.ErrSkip{Reason: attributes_ceiling}, got %v", err)
+	}
+}

@@ -97,12 +97,23 @@ var section51Matrix = map[string][]string{
 	EventPush: {
 		"",
 	},
+	EventCheckSuite: {
+		"",
+	},
 }
 
 func renderGoldenSnapshot(t *testing.T, res Result) []byte {
 	t.Helper()
-	projObj, err := decodeJSONObject(res.Payload)
-	require.NoError(t, err)
+	var projObj map[string]any
+	if len(res.Payload) > 0 {
+		var err error
+		projObj, err = decodeJSONObject(res.Payload)
+		require.NoError(t, err)
+	}
+	occurredAt := ""
+	if !res.OccurredAt.IsZero() {
+		occurredAt = res.OccurredAt.UTC().Format(time.RFC3339)
+	}
 
 	snap := goldenSnapshot{
 		Handled:          res.Handled,
@@ -111,7 +122,7 @@ func renderGoldenSnapshot(t *testing.T, res Result) []byte {
 		DeliveryID:       res.DeliveryID,
 		Type:             res.Type,
 		Subject:          res.Subject,
-		OccurredAt:       res.OccurredAt.UTC().Format(time.RFC3339),
+		OccurredAt:       occurredAt,
 		InstallationID:   res.InstallationID,
 		RepoFullName:     res.RepoFullName,
 		SenderLogin:      res.SenderLogin,
@@ -163,22 +174,27 @@ func TestNormalize_GoldenFixturesAndSection51Coverage(t *testing.T) {
 
 			res, err := Normalize(eventName, deliveryID, raw, opts)
 			require.NoError(t, err)
-			require.True(t, res.Handled)
 
 			// Determinism: a second normalisation is byte-identical.
 			res2, err := Normalize(eventName, deliveryID, raw, opts)
 			require.NoError(t, err)
 			assert.Equal(t, string(res.Payload), string(res2.Payload))
 
-			// Universal §16 item 2 invariants across all object-bearing events.
-			if eventName != EventPush {
-				assert.NotEmpty(t, res.Attributes["author_association"], "author_association must be present on every object-bearing event")
+			if strings.HasSuffix(base, "_ignored") {
+				require.False(t, res.Handled)
+			} else {
+				require.True(t, res.Handled)
+
+				// Universal §16 item 2 invariants across all object-bearing events.
+				if eventName != EventPush && eventName != EventCheckSuite {
+					assert.NotEmpty(t, res.Attributes["author_association"], "author_association must be present on every object-bearing event")
+				}
+				assert.False(t, res.OccurredAt.IsZero())
+				assert.NotEqual(t, fixedReceivedAt, res.OccurredAt, "OccurredAt must come from the object timestamp, not fallback ReceivedAt")
+				assert.LessOrEqual(t, res.PayloadBytes, DefaultMaxPayloadBytes)
+				_, hasBranch := res.Attributes["branch"]
+				assert.False(t, hasBranch, "branch attribute must never be emitted")
 			}
-			assert.False(t, res.OccurredAt.IsZero())
-			assert.NotEqual(t, fixedReceivedAt, res.OccurredAt, "OccurredAt must come from the object timestamp, not fallback ReceivedAt")
-			assert.LessOrEqual(t, res.PayloadBytes, DefaultMaxPayloadBytes)
-			_, hasBranch := res.Attributes["branch"]
-			assert.False(t, hasBranch, "branch attribute must never be emitted")
 
 			got := renderGoldenSnapshot(t, res)
 			got2 := renderGoldenSnapshot(t, res2)
@@ -192,7 +208,9 @@ func TestNormalize_GoldenFixturesAndSection51Coverage(t *testing.T) {
 			require.NoError(t, err, "missing golden file %s; run with -update", goldenPath)
 			assert.Equal(t, string(want), string(got))
 
-			coveredTypes[res.Type] = true
+			if res.Handled {
+				coveredTypes[res.Type] = true
+			}
 		})
 	}
 
