@@ -93,10 +93,10 @@ func TestDispatchExperimentNames_CoverPlatformSkillGates(t *testing.T) {
 }
 
 // web.decisions, hub.artifacts, hub.message_policies, hub.agent_secrets,
-// hub.triggers and hub.github_triggers are dispatched (for the scion-messaging,
-// scion-cli-operations, scion-artifacts and scion-triggers skill gates).
-// hub.artifacts is on by default (ptone/scion#9486); the others remain off by
-// default so a fresh hub only dispatches approved default-on experiments.
+// hub.triggers, hub.github_triggers, and hub.system_one are dispatched (for the
+// scion-messaging, scion-cli-operations, scion-artifacts and scion-triggers
+// skill gates). Default-on experiments are explicitly allowlisted below so a
+// fresh hub only dispatches approved default-on experiments.
 func TestSkillGateExperiments_Dispatched(t *testing.T) {
 	for _, id := range []string{
 		experiments.Decisions,
@@ -115,7 +115,7 @@ func TestSkillGateExperiments_Dispatched(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s is not registered", id)
 		}
-		wantDefault := id == experiments.Artifacts || id == experiments.Decisions
+		wantDefault := id == experiments.Artifacts || id == experiments.Decisions || id == experiments.AgentSecrets || id == experiments.SystemOne
 		if exp.Default != wantDefault {
 			t.Errorf("%s Default = %v, want %v", id, exp.Default, wantDefault)
 		}

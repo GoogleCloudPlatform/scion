@@ -50,6 +50,7 @@ func newMPChainP1Fixture(t *testing.T, policiesOn, _ bool) *mpChainP1Fixture {
 	t.Helper()
 	srv, s := testServer(t)
 	setServerExperimentDefault(t, srv, experiments.MessagePolicies, policiesOn)
+	setServerExperimentDefault(t, srv, experiments.SystemOne, false)
 
 	ctx := context.Background()
 	db := openTestMemorySQLite(t, "sqlite")

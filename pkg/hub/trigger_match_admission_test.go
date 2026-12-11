@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -69,6 +70,7 @@ func seedStoredTriggerWithRules(t *testing.T, f *triggersTestFixture, epID, name
 
 func runPatchSkipsAdmissionForUnchangedElements(t *testing.T, f *triggersTestFixture) {
 	t.Helper()
+	setServerExperimentDefault(t, f.srv, experiments.SystemOne, false)
 	ctx := context.Background()
 
 	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "j16c-ep-" + api.NewUUID()[:8]})
@@ -771,6 +773,7 @@ func TestTriggersAuthoring_GrantedSystemOneZeroCompileCallsOnUnchangedPatch(t *t
 
 func TestTriggersAuthoring_PatchUnchangedNonAdmitted_PerPrincipalMatrix(t *testing.T) {
 	f := setupTriggersTestFixture(t)
+	setServerExperimentDefault(t, f.srv, experiments.SystemOne, false)
 
 	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "j16c-matrix-ep"})
 	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())

@@ -642,6 +642,7 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 	// (E1, agent_dm, copy, shadow).
 	t.Run("three_judgment_steps_s1_off_dialect_disabled", func(t *testing.T) {
 		f := newMPChainP2Fixture(t, true, true)
+		setServerExperimentDefault(t, f.srv, experiments.SystemOne, false)
 		threeJChain := &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
 			Steps: []store.MessagePolicyStep{

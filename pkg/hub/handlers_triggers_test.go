@@ -356,8 +356,11 @@ func TestTriggersAuthoring_Stage1b1ValidationRefusals(t *testing.T) {
 			wantMsg: "unsupported action type",
 		},
 		{
-			name:    "exec action refused when exec experiments disabled",
-			mutate:  func(r *CreateTriggerRequest) { r.Action.Type = "exec" },
+			name: "exec action refused when exec experiments disabled",
+			mutate: func(r *CreateTriggerRequest) {
+				setExperimentDefaultForTest(t, f.srv, experiments.ExecSchedules, false)
+				r.Action.Type = "exec"
+			},
 			wantMsg: "exec triggers require hub.exec_schedules and hub.conduit",
 		},
 	}
@@ -2179,6 +2182,7 @@ func TestListTriggers_ScopeCapabilities(t *testing.T) {
 
 func TestTriggersAuthoring_UnsupportedDialectReturns400Never500(t *testing.T) {
 	f := setupTriggersTestFixture(t)
+	setExperimentDefaultForTest(t, f.srv, experiments.SystemOne, false)
 	ctx := context.Background()
 
 	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "dialect-ep"})
@@ -2310,6 +2314,7 @@ func TestTriggersAuthoring_MatchRulesCompileAllFailingElementsAndCaps(t *testing
 
 	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "compile-all-ep"})
 	require.Equal(t, http.StatusCreated, epRec.Code)
+	setExperimentDefaultForTest(t, f.srv, experiments.SystemOne, false)
 	var ep WebhookEndpointCreatedResponse
 	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
 
@@ -2468,13 +2473,14 @@ func TestTriggerDialects_ReasonsAndClosedShape(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Default hub configuration: cel is granted/admitted; system_one is granted
-	//    to consumer "trigger" (T2) with hub.system_one OFF by default -> experiment_off.
+	//    to consumer "trigger" (T2) with hub.system_one ON by default and empty
+	//    project allowlist -> no_usable_instance.
 	rec := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	caps := assertClosedTriggerDialectShape(t, rec.Body.Bytes())
 	assert.Equal(t, []TriggerDialectCapability{
 		{Dialect: ruleengine.DialectCEL, Admitted: true},
-		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonExperimentOff},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonNoUsableInstance},
 	}, caps)
 
 	// 1b. Ungranted dialect on consumer "trigger" -> not_granted.
@@ -2601,7 +2607,7 @@ func TestTriggerDialects_OmitsUnpublishedRegisteredDialects(t *testing.T) {
 	require.Contains(t, f.srv.rules.Dialects(), syntheticDialect)
 	require.Contains(t, f.srv.rules.Dialects(), unpublishedDialect)
 
-	// Default hub state: both unpublished dialects are omitted; published set reports cel admitted, system_one experiment_off (T2).
+	// Default hub state: both unpublished dialects are omitted; published set reports cel admitted, system_one no_usable_instance (T2, hub.system_one ON by default with empty allowlist).
 	rec := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), syntheticDialect)
@@ -2609,7 +2615,7 @@ func TestTriggerDialects_OmitsUnpublishedRegisteredDialects(t *testing.T) {
 	caps := assertClosedTriggerDialectShape(t, rec.Body.Bytes())
 	assert.Equal(t, []TriggerDialectCapability{
 		{Dialect: ruleengine.DialectCEL, Admitted: true},
-		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonExperimentOff},
+		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonNoUsableInstance},
 	}, caps)
 
 	// Admitted system_one state: both unpublished dialects remain omitted; cel and system_one are both admitted.

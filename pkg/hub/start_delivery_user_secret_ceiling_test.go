@@ -1511,6 +1511,7 @@ func TestStartDelivery_ViewerRootRuntimeParityAndNegatives(t *testing.T) {
 
 				// With AgentSecrets off: empty-scope list returns only user rows
 				// and audits project refusal with membership_required.
+				setServerExperimentDefault(t, f.Server, experiments.AgentSecrets, false)
 				assertMultiScopeList(t, "/api/v1/agents/"+child+"/secrets", false)
 
 				// With AgentSecrets on: empty-scope and scope=all lists return only
@@ -1530,6 +1531,7 @@ func TestStartDelivery_ViewerRootRuntimeParityAndNegatives(t *testing.T) {
 		seedAgentSecret(t, f, child)
 
 		// With AgentSecrets disabled:
+		setServerExperimentDefault(t, f.Server, experiments.AgentSecrets, false)
 		// GET ?scope=project -> 403
 		assertDenied403(t, doRequestWithAgentToken(t, f.Server, http.MethodGet,
 			"/api/v1/agents/"+child+"/secrets/"+projSecretKey+"?scope=project", nil, childTok),
