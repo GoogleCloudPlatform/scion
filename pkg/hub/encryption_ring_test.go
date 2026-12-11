@@ -296,6 +296,17 @@ func (b *externalBackend) Set(_ context.Context, in *secret.SetSecretInput) (boo
 	return true, &secret.SecretMeta{Name: in.Name, Scope: in.Scope, ScopeID: in.ScopeID}, nil
 }
 
+func (b *externalBackend) SetIfNotExists(_ context.Context, in *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	if b.values == nil {
+		b.values = map[string]string{}
+	}
+	if _, exists := b.values[in.Name]; exists {
+		return false, &secret.SecretMeta{Name: in.Name, Scope: in.Scope, ScopeID: in.ScopeID}, nil
+	}
+	b.values[in.Name] = in.Value
+	return true, &secret.SecretMeta{Name: in.Name, Scope: in.Scope, ScopeID: in.ScopeID, SecretType: in.SecretType}, nil
+}
+
 func (b *externalBackend) Delete(context.Context, string, string, string) error { return nil }
 
 // Acceptance: a pre-existing unreadable backup is reported even when the

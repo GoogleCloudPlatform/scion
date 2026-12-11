@@ -810,6 +810,14 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 			path:   func(f *standingCoverageFixture) string { return "/api/v1/artifacts/" + f.artifactID + "/links" },
 			body:   func(*standingCoverageFixture) any { return map[string]any{} },
 		},
+		"POST /api/v1/artifacts/{id}/links/{linkId}/reveal": {
+			reason: "users only (agentAdminForbiddenMessage); refuses agent tokens even on agent-owned artifact",
+			method: http.MethodPost,
+			path: func(f *standingCoverageFixture) string {
+				return "/api/v1/artifacts/" + f.artifactID + "/links/00000000-0000-4000-8000-000000000001/reveal"
+			},
+			body: func(*standingCoverageFixture) any { return map[string]any{} },
+		},
 		"GET /api/v1/users/me/templates/{id}/download": {
 			reason: "user-scoped template download; refuses agent tokens",
 			method: http.MethodGet,

@@ -249,8 +249,8 @@ func (s *sqlStore) RevealLink(ctx context.Context, artifactID, linkID string, no
 	}
 	if !now.Before(*g.ExpiresAt) {
 		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_grant
-			WHERE id = ? AND artifact_id = ? AND subject_kind = ? AND expires_at <= ?`),
-			linkID, artifactID, SubjectLink, s.timeArg(now)); err != nil {
+			WHERE id = ? AND artifact_id = ? AND subject_kind = ?`),
+			linkID, artifactID, SubjectLink); err != nil {
 			return nil, "", fmt.Errorf("artifacts: delete expired link: %w", err)
 		}
 		if err := commit(tx); err != nil {
@@ -345,8 +345,8 @@ func (s *sqlStore) ExtendLink(ctx context.Context, artifactID, linkID string, ne
 	}
 	if !now.Before(*g.ExpiresAt) {
 		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_grant
-			WHERE id = ? AND artifact_id = ? AND subject_kind = ? AND expires_at <= ?`),
-			linkID, artifactID, SubjectLink, s.timeArg(now)); err != nil {
+			WHERE id = ? AND artifact_id = ? AND subject_kind = ?`),
+			linkID, artifactID, SubjectLink); err != nil {
 			return nil, time.Time{}, false, fmt.Errorf("artifacts: delete expired link: %w", err)
 		}
 		if err := commit(tx); err != nil {
@@ -376,9 +376,8 @@ func (s *sqlStore) ExtendLink(ctx context.Context, artifactID, linkID string, ne
 	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_grant
 		SET expires_at = ?
 		WHERE id = ? AND artifact_id = ? AND subject_kind = ? AND permission = ?
-		AND (created_by_ref IS NULL OR created_by_ref NOT IN (?, ?))
-		AND expires_at > ?`),
-		s.timeArg(targetExp), linkID, artifactID, SubjectLink, GrantRead, SponsorReviewCreator, BoundedReviewCreator, s.timeArg(now))
+		AND (created_by_ref IS NULL OR created_by_ref NOT IN (?, ?))`),
+		s.timeArg(targetExp), linkID, artifactID, SubjectLink, GrantRead, SponsorReviewCreator, BoundedReviewCreator)
 	if err != nil {
 		return nil, time.Time{}, false, fmt.Errorf("artifacts: extend link: %w", err)
 	}

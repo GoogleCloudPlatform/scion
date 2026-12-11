@@ -851,6 +851,7 @@ var tiaSecretKeyClasses = map[string]string{
 	"SecretKeyAgentSigningKey":       "agent_token",
 	"SecretKeyDownloadSigningKey":    "download_url",
 	"SecretKeyArtifactViewKey":       "artifact_view_url",
+	"SecretKeyArtifactLinkTokenKEK":  "exempt: dedicated KEK for envelope-encrypting artifact share-link tokens at rest; signs no credential",
 	"SecretKeyAttachmentDeliveryKey": "attachment_delivery",
 	"SecretKeyPortViewKey":           "port_view_url",
 	"SecretKeyListCursorKey":         "list_cursor",
