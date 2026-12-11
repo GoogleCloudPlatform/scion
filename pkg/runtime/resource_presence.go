@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
+	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 )
 
 // Exact presence of launch-created objects, for a flat Runtime Broker
@@ -76,6 +77,8 @@ var (
 	_ ResourceAbsenceChecker = (*DockerRuntime)(nil)
 	_ ResourceAbsenceChecker = (*PodmanRuntime)(nil)
 	_ ResourceAbsenceChecker = (*CloudRunRuntime)(nil)
+	_ ResourceAbsenceChecker = (*SubstrateRuntime)(nil)
+	_ ListedObjectHandler    = (*SubstrateRuntime)(nil)
 	_ OwnedResourceLister    = (*KubernetesRuntime)(nil)
 	_ ListedObjectHandler    = (*CloudRunRuntime)(nil)
 )
@@ -291,4 +294,42 @@ func (r *CloudRunRuntime) ResourceAbsent(ctx context.Context, h api.ResourceHand
 func (r *CloudRunRuntime) ListedObjectHandle(o api.AgentInfo) api.ResourceHandle {
 	return api.ResourceHandle{Kind: api.ResourceKindCloudRunInstance, Namespace: r.parent(),
 		Name: cloudRunShortInstanceID(o.ContainerID), UID: o.Labels[r.storedLabelKey(api.LabelRunID)]}
+}
+
+// ListedObjectHandle is the handle Run recorded for the listed Substrate actor
+// o: kind substrate_actor in its atespace, named by the actor name, and
+// identified by its server-assigned UID.
+func (r *SubstrateRuntime) ListedObjectHandle(o api.AgentInfo) api.ResourceHandle {
+	atespace, actorName, err := splitSubstrateID(o.ContainerID)
+	if err != nil {
+		return api.ResourceHandle{Kind: api.ResourceKindSubstrateActor, UID: o.SubstrateActorUID}
+	}
+	return api.ResourceHandle{
+		Kind:      api.ResourceKindSubstrateActor,
+		Namespace: atespace,
+		Name:      actorName,
+		UID:       o.SubstrateActorUID,
+	}
+}
+
+// ResourceAbsent checks an Agent Substrate actor by atespace, name, and
+// server-assigned UID.
+func (r *SubstrateRuntime) ResourceAbsent(ctx context.Context, h api.ResourceHandle) (bool, error) {
+	if h.Kind != api.ResourceKindSubstrateActor {
+		return false, fmt.Errorf("presence check: unsupported resource kind %q for the substrate runtime", h.Kind)
+	}
+	if h.UID == "" || h.Namespace == "" || h.Name == "" {
+		return false, fmt.Errorf("presence check of %s %s/%s: atespace, name and UID are required", h.Kind, h.Namespace, h.Name)
+	}
+	actor, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
+		Actor: &ateapipb.ObjectRef{Atespace: h.Namespace, Name: h.Name},
+	})
+	switch {
+	case err == nil:
+		return actor.GetMetadata().GetUid() != h.UID, nil
+	case status.Code(err) == codes.NotFound:
+		return true, nil
+	default:
+		return false, fmt.Errorf("presence check of %s %s/%s: %w", h.Kind, h.Namespace, h.Name, err)
+	}
 }

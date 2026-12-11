@@ -720,6 +720,11 @@ type Server struct {
 	// the background durationBackstopSweeper (ptone/scion#9372).
 	durationBackstopSweepOnce   sync.Once
 	durationBackstopSweepCancel context.CancelFunc
+	// templateGCSweepOnce and templateGCSweepCancel run and stop the
+	// background templateGCSweeper for runtimes implementing
+	// runtime.TemplateGarbageCollector (e.g. Substrate ActorTemplate GC).
+	templateGCSweepOnce   sync.Once
+	templateGCSweepCancel context.CancelFunc
 	// shareHealth is the project storage share's visibility on a shared
 	// Layout, re-checked by startShareHealthLoop (share_health.go).
 	shareHealth shareHealthState
@@ -1863,6 +1868,11 @@ func (s *Server) startServices(ctx context.Context, withListener bool) error {
 	// deadlines (durationBackstopSweeper, ptone/scion#9372).
 	s.startDurationBackstopSweep(ctx)
 
+	// Periodically garbage-collect unused backend templates (such as
+	// Substrate ActorTemplates) on runtimes implementing
+	// runtime.TemplateGarbageCollector.
+	s.startTemplateGCSweep(ctx)
+
 	// Purge agent homes a home reset moved aside that an interrupted purge
 	// left behind (background, once per process; ptone/scion#7757).
 	go func() {
@@ -2026,12 +2036,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.RLock()
 	sweepCancel := s.controlPathSweepCancel
 	backstopCancel := s.durationBackstopSweepCancel
+	templateGCCancel := s.templateGCSweepCancel
 	s.mu.RUnlock()
 	if sweepCancel != nil {
 		sweepCancel()
 	}
 	if backstopCancel != nil {
 		backstopCancel()
+	}
+	if templateGCCancel != nil {
+		templateGCCancel()
 	}
 	s.stopSharedDirsMigrationHook()
 	s.stopShareHealthLoop()

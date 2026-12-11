@@ -72,6 +72,8 @@ func TestSectionNestedDurationsAreSectionKeys(t *testing.T) {
 		{"telemetry", "telemetry.hub.report_interval"},
 		{"runtimes", "runtimes.*.substrate.template_ready_timeout"},
 		{"runtimes", "runtimes.*.substrate.image_digest_cache_ttl"},
+		{"runtimes", "runtimes.*.substrate.template_gc_interval"},
+		{"runtimes", "runtimes.*.substrate.template_gc_ttl"},
 		{"harness_configs", "harness_configs.*.provisioner.timeout"},
 		{"harness_configs", "harness_configs.*.ready.settle"},
 		{"harness_configs", "harness_configs.*.ready.timeout"},

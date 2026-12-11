@@ -118,6 +118,9 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
 | `image_digest_allowed_registries` | Optional allowlist of public registry authorities (exact `host[:port]` or single-level `*.domain[:port]`) permitted for tag-to-digest resolution. When empty, any validated public registry hostname is permitted. |
 | `image_digest_cache_ttl` | In-memory TTL for resolved tag-to-digest mappings (Go duration string; defaults to `5m`, `"0s"` disables caching, max `24h`). |
 | `state_namespace` | Optional Kubernetes namespace (DNS-1123 label) where the broker persists per-actor state Secrets (`scion.dev/substrate-actor-state`, labeled `scion.dev/substrate-state=actor`) storing `substrateAgentRecords`, `substrateControlTokens`, and bounded `substrateExecSecrets`. Defaults to the broker pod's own namespace (`/var/run/secrets/kubernetes.io/serviceaccount/namespace`) when running in-cluster. |
+| `template_gc_interval` | How often the broker sweeps unused Scion-managed ActorTemplates. Go duration string; defaults to `1h`; `"0s"` disables background template GC. |
+| `template_gc_ttl` | Minimum idle age (since creation, update, or last observed use) before an unreferenced Scion-managed ActorTemplate is eligible for TTL eviction. Go duration string; defaults to `24h`; `"0s"` disables TTL eviction. |
+| `template_gc_max_count` | Optional per-atespace cap on Scion-managed ActorTemplates; when positive and an atespace exceeds this count after TTL eviction, the oldest unreferenced templates are evicted (LRU). `0` disables count-based eviction. |
 
 **Selection is explicit only.** `pkg/runtime/factory.go`'s `substrate` case
 is reachable only when a profile names it; there is no auto-detect branch
@@ -255,24 +258,52 @@ same image/resources/sandbox share one template.
   template whose containers all declare a probe has its golden snapshot taken
   once the probe answers, rather than after a fixed warm-up delay.)
 - **Creating a template boots a golden actor and snapshots it.**
-  `ensureActorTemplate` calls `GetActorTemplate`, and `CreateActorTemplate`
-  if missing, then polls `GetActorTemplate` until the golden snapshot is
-  ready (bounded by `template_ready_timeout`, default 10 minutes) before
-  `Run` proceeds to `CreateActor`. A cold template build can take on the
-  order of a minute; see `deploy/substrate/OPERATIONS.md` ("warm the template
-  before first use") for why this matters for the hub's dispatch timeout.
+  `ensureActorTemplate` calls `GetActorTemplate`, checkpoints
+  `actor_template` and emits `actor_template` launch progress before
+  `CreateActorTemplate` if missing, then polls `GetActorTemplate` until the
+  golden snapshot is ready (bounded by `template_ready_timeout`, default 10
+  minutes, honoring `ctx` cancellation) before `Run` proceeds to
+  `CreateActor`. A cold template build can take on the order of a minute;
+  with async launch (§4) the create request returns immediately while the
+  golden builds in the background, and pre-warming remains optional for lower
+  first-create latency (see `deploy/substrate/OPERATIONS.md`).
+- **Periodic ActorTemplate garbage collection.** `SubstrateRuntime` implements
+  `runtime.TemplateGarbageCollector` (`pkg/runtime/substrate_template_gc.go`),
+  driven by the broker's background `templateGCSweeper`
+  (`pkg/runtimebroker/template_gc_sweep.go`, scheduled one full
+  `template_gc_interval` after startup/discovery, never at `t=0`). Each sweep
+  lists all `ActorTemplate`s, `Actor`s, and `Tag`s across the cluster
+  (fail-closed: if any list RPC fails, nothing is deleted), scopes strictly to
+  Scion-managed templates (`scion-` atespace and `scion-` template name), and
+  never deletes a template referenced by any actor in any state (running,
+  suspended, suspending, resuming, crashed, reverting, deleting), any actor
+  snapshot (`ActorStatus.Snapshots[].ActorTemplateUid`), any actor's
+  `SourceTag`, any external non-golden `Tag` (failing closed per atespace if a
+  non-golden tag has no template UID), an in-flight `Run` pin, or an
+  in-progress golden build younger than `template_ready_timeout`. A template's
+  own `golden_tag` is excluded from external tag checks because
+  `DeleteActorTemplate` deletes it atomically with the template. Remaining
+  templates are evicted if their golden snapshot failed, if idle age reaches
+  `template_gc_ttl`, or if per-atespace count exceeds `template_gc_max_count`
+  (LRU by idle age), using `DeleteOptions{Uid}` preconditions.
 
 ## 4. Runtime lifecycle
 
-`SubstrateRuntime` implements `runtime.Runtime` and the optional
-`runtime.Suspender` capability (`pkg/runtime/suspender.go`,
-`pkg/runtime/substrate_suspend.go`):
+`SubstrateRuntime` implements `runtime.Runtime` alongside the optional
+`runtime.Suspender` (`pkg/runtime/suspender.go`, `pkg/runtime/substrate_suspend.go`),
+`runtime.ResourceAbsenceChecker`, `runtime.ListedObjectHandler`
+(`pkg/runtime/resource_presence.go`), `agent.UIDPreconditionDeleter`
+(`DeleteResource` in `pkg/runtime/launch_resources.go`), and
+`runtime.TemplateGarbageCollector` (`pkg/runtime/substrate_template_gc.go`)
+capabilities:
 
 | Method | Behaviour |
 |---|---|
 | `Name()` | Always `"substrate"` (§2). |
 | `Run(cfg)` | Steps below (or in-place `runResume` when `cfg.Resume` is true and the actor exists). |
 | `Delete(ref)` | See §9. |
+| `DeleteResource(h)` / `ResourceAbsent(h)` / `ListedObjectHandle(o)` | Implements UID-preconditioned async-launch cleanup and ownership reconciliation for `api.ResourceKindSubstrateActor` handles (`Namespace: atespace`, `Name: actorName`, `UID: ResourceMetadata.uid`). `DeleteResource` verifies `GetActor`'s UID matches `h.UID` before deleting the actor's `default` `EgressPolicy` first (passing its cached policy UID precondition when known) and then `DeleteActor` with `DeleteOptions{Uid: h.UID}`, returning `nil` on `NotFound` or `FailedPrecondition` without touching a replacement actor's state. |
+| `TemplateGCInterval()` / `CollectUnusedTemplates(ctx)` | Implements `runtime.TemplateGarbageCollector` (§3). |
 | `Stop(ref)` | Same as `Delete`: an explicit stop deletes the actor rather than faking a stopped container. Checkpointing without discarding state goes through `Suspender.Suspend` (`POST /api/v1/agents/{id}/suspend` on the broker when `hub.native_suspend` is enabled). |
 | `SuspendSupported()` / `Suspend(ref)` / `Resume(ref)` | Implements `runtime.Suspender`: `SuspendSupported()` returns `true`. `Suspend` calls `SuspendActor` with `DURABILITY_MODE_SYNCHRONOUS` (checkpointing `SNAPSHOT_FIDELITY_MEMORY` + durable `/workspace`), polls `GetActor` through `ACTOR_STATE_SUSPENDING` until `ACTOR_STATE_SUSPENDED`, and drops pooled router `CONNECT` tunnels via `DropActor` while keeping the actor, its egress policy, and its in-memory control token/record (already-`SUSPENDED` is idempotent; `NotFound` wraps `ErrSuspendTargetGone` so the broker answers with the stop envelope). `Resume` checks `GetActor`, enforces `ref.RunID` (`ErrRunMismatch`), wraps `NotFound` or non-resumable state in `ErrNotSuspended`, waits for any in-flight `SUSPENDING` to settle, calls `ResumeActor`, polls until `ACTOR_STATE_RUNNING`, drops pooled router tunnels, and polls `/scion/v1/healthz` (`awaiting-bootstrap` returns `errSubstrateMemoryNotRestored` so callers re-start through `Run` with `cfg.Resume`). |
 | `List(labelFilter)` | `ListActors` across all atespaces (paginated via `ListOptions{PageSize: 1000, PageToken}`), keeping only actors in a `scion-`-prefixed atespace (`substrateAtespacePrefix`) — `List` has no project context to scope the call. When a durable state store is configured (default in production), `List` refreshes from the shared Kubernetes Secret store (`scion.dev/substrate-state=actor`, generation-checked against concurrent local writes/deletes and failing closed if the store errors) so pre-restart actors and actors started on other broker replicas are resolved cleanly. `ACTOR_STATE_SUSPENDED` maps to `Phase: "suspended"` (`state.PhaseSuspended`), so `pkg/agent`'s `Start` pre-clean keeps natively suspended entries on `Resume` (even if the broker pod restarted and lost its ephemeral local agent directory). Substrate actors carry no labels of their own, so `AgentInfo` for a **record-having** actor (one with a local or persisted record keyed by actor UID) reports the real agent slug as `Name`/`"scion.name"`. A **record-less** actor (no local or persisted record — e.g. created before persistence shipped or whose state Secret was deleted) is reported under its raw Substrate actor name (`scion-<uuid>`, or legacy `<project>--<agent>`) instead, deliberately: it is never resolvable by a caller-supplied slug or project filter at all, so it can appear in an unfiltered listing without ever being actioned by the wrong caller (§9, §10). When a `"scion.name"` filter has no project-scoping key alongside it and more than one record-having actor shares that slug, `List` excludes all of them rather than guessing (§9). |
@@ -301,18 +332,26 @@ same image/resources/sandbox share one template.
    treating `AlreadyExists`
    as success.
 3. Ensure the content-addressed ActorTemplate exists and its golden snapshot
-   is ready (§3).
-4. Mint a unique UUID-based actor name (`scion-<uuidv4>`, never reusing the
-   agent slug or a prior deleted actor name so `atenet-egress`'s per-actor
-   `EgressPolicy` cache keyed by `(atespace, actor_name)` cannot bleed across
-   deletions — `agent-substrate/substrate#3267`/`#4022`), then call
-   `CreateActor(atespace/actor, template)`. A live duplicate recorded actor or
-   an `AlreadyExists` collision surfaces as `agent.ErrContainerNameInUse`.
-5. `CreateActorEgressPolicy` (§7).
-6. `ResumeActor`; if the response does not already report `ACTOR_STATE_RUNNING`,
-   poll `GetActor` until `RUNNING` (bounded).
-7. Poll `GET /scion/v1/healthz` via the router until `awaiting-bootstrap`
-   (bounded backoff).
+   is ready (§3), pinning it in-flight until `CreateActor` finishes so a
+   concurrent template GC sweep cannot evict it. On a cold build, checkpoint
+   `actor_template` and report `actor_template` progress before
+   `CreateActorTemplate`.
+4. Checkpoint `actor_create`, mint a unique UUID-based actor name
+   (`scion-<uuidv4>`, never reusing the agent slug or a prior deleted actor name
+   so `atenet-egress`'s per-actor `EgressPolicy` cache keyed by `(atespace,
+   actor_name)` cannot bleed across deletions —
+   `agent-substrate/substrate#3267`/`#4022`), call `CreateActor(atespace/actor,
+   template)`, and report `ResourceHandle{Kind: substrate_actor, Namespace:
+   atespace, Name: actorName, UID: actorUID}` to `OnResourceCreated` /
+   `ObserveResourceCreated`. A live duplicate recorded actor or an
+   `AlreadyExists` collision surfaces as `agent.ErrContainerNameInUse`.
+5. `CreateActorEgressPolicy` (§7), recording the egress policy UID for
+   UID-preconditioned cleanup.
+6. Report `container_start` progress, call `ResumeActor`; if the response does
+   not already report `ACTOR_STATE_RUNNING`, poll `GetActor` until `RUNNING`
+   (bounded).
+7. Report `startup_gate` progress, poll `GET /scion/v1/healthz` via the router
+   until `awaiting-bootstrap` (bounded backoff).
 8. `POST /scion/v1/bootstrap`: env — see §5.3; `files` (§5.4) and `start_cmd`
    assembled pre-flight in step 1. Generate a random 32-byte hex
    `control_token`, persist the atomic per-actor Kubernetes `Secret`
@@ -363,8 +402,18 @@ formerly non-running actor was woken and a subsequent resume step fails):
   on non-hijack failure, or deleting the actor and Secret if another
   bootstrapper wins a 409 race).
 
-**Cleanup on failure:** if any step after `CreateActor` fails, `Run` deletes
-the actor and the egress policy (best effort) before returning the error.
+**Cleanup on failure:** on synchronous creates, if any step after `CreateActor`
+fails, `Run` deletes the egress policy and actor (best effort, UID-preconditioned)
+before returning the error. On async launches (`OnResourceCreated` set), `Run`
+records the `substrate_actor` handle immediately after `CreateActor` and leaves
+cleanup on post-create failure, cancellation, or timeout to the broker's
+`CleanupLaunch` (`DeleteResource`, gated on Hub confirmation so a completed or
+superseded launch is never torn down); the sole exception is a `409` bootstrap
+hijack (§5.2), which still deletes the compromised actor immediately with its
+UID precondition. In-place resume (`runResume`) checkpoints `launching` before
+mutating egress policy or resuming and does not register the pre-existing actor
+with `OnResourceCreated`, so a failed resume re-suspends rather than destroying
+the actor and its `/workspace`.
 
 **Error hygiene:** see §6.
 
@@ -1338,14 +1387,16 @@ every runtime — not a substrate-specific mechanism:
 
 ## 10. Known limitations
 
-- **A create that outlives the hub's dispatch timeout leaks a running,
-  unbootstrapped actor** (holding a worker indefinitely). The hub's
-  control-channel `RequestTimeout` is hard-coded at 180s (120s before
-  ptone/scion#6829; `brokerRequestTimeout` in `pkg/hub`); a cold template build (§3) can exceed it. The
-  broker's own dispatch context is never cancelled by a hub-side timeout
-  (generic, not substrate-specific — `pkg/runtimebroker/controlchannel.go`).
-  **Operator mitigation:** warm the template before first use — see
-  `deploy/substrate/OPERATIONS.md`.
+- **Synchronous-only creates that outlive the hub's 180s dispatch timeout can
+  still race rollback cleanup.** Under default async launch
+  (`hub.async_agent_launch` / `hub.async_agent_start`, enabled by default),
+  `SubstrateRuntime` accepts creates/starts asynchronously (`launchPending:
+  true`), checkpoints before `CreateActorTemplate` and `CreateActor`, reports
+  `actor_template` / `container_start` / `startup_gate` progress, and cleans up
+  aborted or timed-out launches via UID-preconditioned `DeleteResource` — so a
+  cold golden build no longer blocks `POST /api/v1/agents` or orphans actors.
+  For callers that explicitly force synchronous create, pre-warming the
+  template (`deploy/substrate/OPERATIONS.md`) remains recommended.
 - **PID-1 exit is not observed by Substrate.** A post-bootstrap init failure
   leaves a `RUNNING` actor holding a worker; `healthz` reports
   `init-failed`, but the hub only shows an error if the direct status report
@@ -1441,11 +1492,6 @@ every runtime — not a substrate-specific mechanism:
 - Automatic detection of Substrate egress WebSocket capability (removing the
   need for the manual `websocket_egress: true` operator opt-in once Substrate
   v1.0.x is no longer supported).
-- Template GC (actor state persistence — `substrateAgentRecords`,
-  `substrateControlTokens`, and bounded `substrateExecSecrets` — is now
-  implemented via per-actor Kubernetes Secrets in
-  `pkg/runtime/substrate_state_store.go`; actors created before persistence
-  shipped still require the manual cleanup in `deploy/substrate/OPERATIONS.md`).
 - Confirm actor deletion (poll until `DELETING` clears, or report a stuck
   state) instead of the current fire-and-forget `Delete` (§9).
 - Doctor integration for the substrate profile (API reachability, auth,

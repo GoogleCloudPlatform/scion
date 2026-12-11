@@ -119,3 +119,10 @@ func TestCleanupLaunch_EmptyHandlesIsNoOp(t *testing.T) {
 		t.Fatalf("expected no deletes, got %v", rt.deletes)
 	}
 }
+
+func TestCleanupLaunch_SubstrateRuntimeImplementsUIDPreconditionDeleter(t *testing.T) {
+	var rt runtime.Runtime = &runtime.SubstrateRuntime{}
+	if _, ok := rt.(UIDPreconditionDeleter); !ok {
+		t.Fatalf("*runtime.SubstrateRuntime must implement agent.UIDPreconditionDeleter")
+	}
+}

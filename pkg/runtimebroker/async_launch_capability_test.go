@@ -43,6 +43,12 @@ func newTestSubstrateRuntime() *runtime.SubstrateRuntime {
 	return runtime.NewSubstrateRuntimeForTest(nil, nil, nil, config.V1SubstrateConfig{})
 }
 
+type asyncUnsupportedRuntime struct {
+	*runtime.MockRuntime
+}
+
+func (*asyncUnsupportedRuntime) AsyncLaunchUnsupported() bool { return true }
+
 func asyncCreateBody(name, launchID string) map[string]any {
 	return map[string]any{
 		"name": name, "asyncLaunch": true, "launchId": launchID,
@@ -51,14 +57,14 @@ func asyncCreateBody(name, launchID string) map[string]any {
 }
 
 // TestAsyncCreate_RuntimeWithoutAsyncSupportStaysSynchronous: an otherwise
-// eligible async create whose resolved runtime does not call the async
-// launch hooks (substrate) takes the synchronous path and logs why.
+// eligible async create whose resolved runtime opts out via
+// AsyncLaunchUnsupportedRuntime takes the synchronous path and logs why.
 func TestAsyncCreate_RuntimeWithoutAsyncSupportStaysSynchronous(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		rt   runtime.Runtime
 	}{
-		{"substrate", newTestSubstrateRuntime()},
+		{"unsupported", &asyncUnsupportedRuntime{MockRuntime: &runtime.MockRuntime{NameFunc: func() string { return "unsupported" }}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &runtimeAsyncManager{asyncManager: newAsyncManager(), rt: tc.rt}
@@ -122,8 +128,8 @@ func TestAsyncCreate_RuntimeWithoutCapabilityMethodStillAsync(t *testing.T) {
 }
 
 // TestAsyncCreate_CloudRunRuntimesReturnLaunchPending: an eligible async
-// create on the cloudrun and cloudrun-sandbox runtimes, which call the
-// async launch hooks, is accepted as a pending launch with no synchronous
+// create on the cloudrun, cloudrun-sandbox, and substrate runtimes, which call
+// the async launch hooks, is accepted as a pending launch with no synchronous
 // fallback, and the launch runs to a succeeded report. Start does not
 // block, so a synchronous fallback completes and fails the LaunchPending
 // assertion instead of hanging.
@@ -134,6 +140,7 @@ func TestAsyncCreate_CloudRunRuntimesReturnLaunchPending(t *testing.T) {
 	}{
 		{"cloudrun", &runtime.CloudRunRuntime{}},
 		{"cloudrun-sandbox", &runtime.CloudRunSandboxRuntime{}},
+		{"substrate", newTestSubstrateRuntime()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &runtimeAsyncManager{asyncManager: newAsyncManager(), rt: tc.rt}
@@ -170,10 +177,15 @@ func TestAsyncCreate_CloudRunRuntimesReturnLaunchPending(t *testing.T) {
 // TestManagerSupportsAsyncLaunch covers the lookup on the real
 // agent.AgentManager the broker builds for each runtime.
 func TestManagerSupportsAsyncLaunch(t *testing.T) {
+	unsupportedMgr := agent.NewManager(&asyncUnsupportedRuntime{MockRuntime: &runtime.MockRuntime{NameFunc: func() string { return "unsupported" }}})
+	t.Cleanup(unsupportedMgr.Close)
+	if managerSupportsAsyncLaunch(unsupportedMgr) {
+		t.Error("unsupported-backed manager: got async support, want none")
+	}
 	subMgr := agent.NewManager(newTestSubstrateRuntime())
 	t.Cleanup(subMgr.Close)
-	if managerSupportsAsyncLaunch(subMgr) {
-		t.Error("substrate-backed manager: got async support, want none")
+	if !managerSupportsAsyncLaunch(subMgr) {
+		t.Error("substrate-backed manager: got no async support, want support")
 	}
 	cloudRunMgr := agent.NewManager(&runtime.CloudRunRuntime{})
 	t.Cleanup(cloudRunMgr.Close)

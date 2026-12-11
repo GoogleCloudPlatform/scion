@@ -22,6 +22,9 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
+	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -191,4 +194,78 @@ func (r *AppleContainerRuntime) DeleteResource(ctx context.Context, h api.Resour
 		return errNoUID(h)
 	}
 	return r.Delete(ctx, RunRef{ID: h.UID})
+}
+
+// DeleteResource removes an Agent Substrate actor an async launch created,
+// guarded by its server-assigned actor UID (h.Kind is
+// api.ResourceKindSubstrateActor, h.Namespace is the atespace, h.Name is the
+// actor name, and h.UID is ResourceMetadata.uid). An actor that is already
+// gone, or whose UID no longer matches (a newer launch recreated the actor
+// name), is left untouched and returns nil. Otherwise the actor's "default"
+// egress policy is deleted before the actor itself (substrate-runtime.md §9),
+// passing DeleteOptions.Uid so a concurrent replace cannot lose its new actor.
+func (r *SubstrateRuntime) DeleteResource(ctx context.Context, h api.ResourceHandle) error {
+	if h.Kind != api.ResourceKindSubstrateActor {
+		return fmt.Errorf("substrate: unsupported resource kind %q", h.Kind)
+	}
+	if h.UID == "" {
+		return errNoUID(h)
+	}
+	if h.Namespace == "" || h.Name == "" {
+		return fmt.Errorf("substrate: resource %s %s/%s requires atespace and actor name", h.Kind, h.Namespace, h.Name)
+	}
+	atespace, actorName := h.Namespace, h.Name
+	id := atespace + "/" + actorName
+
+	actor, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
+		Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+	})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			r.forgetActorStateIfUID(id, h.UID)
+			r.dropRouterActor(atespace, actorName)
+			return nil
+		}
+		return fmt.Errorf("substrate: launch cleanup get actor %s: %w", id, err)
+	}
+	if gotUID := actor.GetMetadata().GetUid(); gotUID != h.UID {
+		runtimeLog().Info("Launch cleanup skipped a substrate actor recreated by another launch",
+			"atespace", atespace, "actor", actorName, "uid", h.UID, "current_uid", gotUID)
+		r.forgetActorRecordByUID(h.UID)
+		return nil
+	}
+
+	// Delete the egress policy first while this actor UID still holds the name
+	// (substrate-runtime.md §9). Use the cached egress policy UID precondition
+	// when available so a concurrent replace cannot have its new policy deleted.
+	if _, err := r.client.DeleteActorEgressPolicy(ctx, &ateapipb.DeleteActorEgressPolicyRequest{
+		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		Name:    substrateEgressPolicyName,
+		Options: deleteOptionsForUID(r.recordedEgressPolicyUID(h.UID)),
+	}); err != nil && status.Code(err) != codes.NotFound && status.Code(err) != codes.FailedPrecondition {
+		return fmt.Errorf("substrate: launch cleanup delete egress policy for %s: %w", id, err)
+	}
+
+	if _, err := r.client.DeleteActor(ctx, &ateapipb.DeleteActorRequest{
+		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		Options: deleteOptionsForUID(h.UID),
+	}); err != nil {
+		switch status.Code(err) {
+		case codes.NotFound:
+			// Already deleted concurrently.
+		case codes.FailedPrecondition:
+			// The UID precondition failed: another launch replaced the actor
+			// between GetActor and DeleteActor; leave the replacement intact.
+			runtimeLog().Info("Launch cleanup skipped a substrate actor whose UID changed before delete",
+				"atespace", atespace, "actor", actorName, "uid", h.UID)
+			r.forgetActorRecordByUID(h.UID)
+			return nil
+		default:
+			return fmt.Errorf("substrate: launch cleanup delete actor %s: %w", id, err)
+		}
+	}
+
+	r.forgetActorStateIfUID(id, h.UID)
+	r.dropRouterActor(atespace, actorName)
+	return nil
 }

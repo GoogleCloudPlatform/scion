@@ -39,6 +39,8 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchStepWorkspaceProvision, "workspace_provision"},
 		{LaunchStepInstanceStart, "instance_start"},
 		{LaunchStepInstanceCreate, "instance_create"},
+		{LaunchStepActorTemplate, "actor_template"},
+		{LaunchStepActorCreate, "actor_create"},
 
 		{LaunchCodeLaunchTimeout, "launch_timeout"},
 		{LaunchCodeBrokerLost, "broker_lost"},

@@ -784,6 +784,9 @@
               "description": "Per-host TLS protocol overrides (https vs tls_passthrough) and optional atenet-egress credential injection rules (ate-secret:// or actor_jwt)."
             },
             "template_ready_timeout": { "type": "string", "description": "Go duration string bounding how long Run waits for a new ActorTemplate's golden snapshot. Defaults to 10m." },
+            "template_gc_interval": { "type": "string", "description": "Go duration string controlling how often the broker sweeps unused Scion-managed ActorTemplates. Defaults to 1h; set to \"0s\" to disable periodic template GC." },
+            "template_gc_ttl": { "type": "string", "description": "Go duration string controlling how long an unreferenced Scion-managed ActorTemplate must remain idle before GC deletes it. Defaults to 24h; set to \"0s\" to disable TTL eviction." },
+            "template_gc_max_count": { "type": "integer", "minimum": 0, "description": "Maximum number of Scion-managed ActorTemplates retained per atespace under LRU eviction (referenced templates are never evicted). 0 disables count-based LRU eviction." },
             "router_ca_file": { "type": "string", "description": "PEM CA bundle verifying the atenet-router serving certificate. Defaults to the ateapi trust source." },
             "router_client_cert_file": { "type": "string", "description": "PEM credential bundle presented to atenet-router for mTLS. Defaults to \"/run/podidentity.podcert.ate.dev/credential-bundle.pem\"." },
             "router_server_name": { "type": "string", "description": "TLS server name verified on atenet-router. Defaults to router_endpoint's host." },

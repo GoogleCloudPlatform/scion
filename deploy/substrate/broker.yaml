@@ -261,6 +261,10 @@ data:
           # `scion-substrate-broker-state` Role and RoleBinding in that target
           # namespace (and remove them from ${BROKER_NAMESPACE}).
           # state_namespace: ${BROKER_NAMESPACE}
+          # Optional ActorTemplate GC overrides (defaults: interval=1h, ttl=24h, max_count=0):
+          # template_gc_interval: 1h
+          # template_gc_ttl: 24h
+          # template_gc_max_count: 0
     profiles:
       substrate:
         runtime: substrate-prod

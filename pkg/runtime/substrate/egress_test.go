@@ -1602,3 +1602,35 @@ func TestValidateEgressRules_LimitsAndCoalescing(t *testing.T) {
 		}
 	})
 }
+
+func TestValidate_TemplateGCSettings(t *testing.T) {
+	for _, okCfg := range []*config.V1SubstrateConfig{
+		{},
+		{TemplateGCInterval: "0s", TemplateGCTTL: "0s", TemplateGCMaxCount: 0},
+		{TemplateGCInterval: "15m", TemplateGCTTL: "24h", TemplateGCMaxCount: 5},
+		{TemplateGCInterval: "1h30m", TemplateGCTTL: "48h", TemplateGCMaxCount: 1},
+	} {
+		if err := Validate(okCfg); err != nil {
+			t.Errorf("Validate(%+v) = %v, want nil", okCfg, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		cfg     *config.V1SubstrateConfig
+		wantSub string
+	}{
+		{"invalid interval", &config.V1SubstrateConfig{TemplateGCInterval: "not-a-duration"}, "template_gc_interval"},
+		{"negative interval", &config.V1SubstrateConfig{TemplateGCInterval: "-5m"}, "template_gc_interval"},
+		{"invalid ttl", &config.V1SubstrateConfig{TemplateGCTTL: "tomorrow"}, "template_gc_ttl"},
+		{"negative ttl", &config.V1SubstrateConfig{TemplateGCTTL: "-1h"}, "template_gc_ttl"},
+		{"negative max_count", &config.V1SubstrateConfig{TemplateGCMaxCount: -1}, "template_gc_max_count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Validate(tc.cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("Validate(%+v) = %v, want error naming %q", tc.cfg, err, tc.wantSub)
+			}
+		})
+	}
+}

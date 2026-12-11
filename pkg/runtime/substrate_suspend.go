@@ -340,7 +340,7 @@ var errSubstrateResumeHijackedDeleted = errors.New("substrate: actor deleted aft
 // the actor and returns its ID with no CreateActor. If a valid resume fails
 // after waking a non-running actor, a best-effort SuspendActor re-suspends it
 // so no running microVM is stranded on a worker pod.
-func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespace, actorName string, existing *ateapipb.Actor) (string, error) {
+func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespace, actorName string, existing *ateapipb.Actor, hooks launchHooks) (string, error) {
 	id := atespace + "/" + actorName
 	state := existing.GetStatus().GetState()
 	if !substrateResumable(state) {
@@ -366,10 +366,21 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 	if err != nil {
 		return "", r.redact(cfg, err)
 	}
+
+	// Checkpoint before mutating egress policy or waking the suspended actor:
+	// an aborted/superseded async start must leave the existing actor untouched.
+	// Deliberately do NOT call hooks.created here — the actor pre-existed this
+	// start and holds the user's checkpointed memory and durable /workspace, so
+	// a failed resume re-suspends it rather than deleting it.
+	if err := hooks.checkpoint(ctx, CheckpointStepLaunching); err != nil {
+		return "", err
+	}
+
 	if err := r.ensureActorEgressPolicy(ctx, id, policy); err != nil {
 		return "", r.redact(cfg, err)
 	}
 
+	hooks.progress(api.LaunchStepContainerStart)
 	if err := r.resumeActor(ctx, atespace, actorName, state); err != nil {
 		return "", r.redact(cfg, err)
 	}
@@ -379,6 +390,7 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 		}
 	}
 
+	hooks.progress(api.LaunchStepStartupGate)
 	hz, err := r.waitForAnyHealthz(ctx, atespace, actorName)
 	if err != nil {
 		resuspend()

@@ -199,6 +199,15 @@ func Validate(s *config.V1SubstrateConfig) error {
 	if err := ValidateStateNamespace(s.StateNamespace); err != nil {
 		return fmt.Errorf("%sstate_namespace: %w", prefix, err)
 	}
+	if err := validateNonNegativeDuration(s.TemplateGCInterval); err != nil {
+		return fmt.Errorf("%stemplate_gc_interval: %w", prefix, err)
+	}
+	if err := validateNonNegativeDuration(s.TemplateGCTTL); err != nil {
+		return fmt.Errorf("%stemplate_gc_ttl: %w", prefix, err)
+	}
+	if s.TemplateGCMaxCount < 0 {
+		return fmt.Errorf("%stemplate_gc_max_count: must be non-negative (got %d)", prefix, s.TemplateGCMaxCount)
+	}
 	return nil
 }
 
@@ -224,6 +233,22 @@ func ValidateStateNamespace(ns string) error {
 			continue
 		}
 		return fmt.Errorf("state_namespace %q must be a valid Kubernetes DNS-1123 label (lowercase alphanumeric and '-', starting and ending with an alphanumeric character)", ns)
+	}
+	return nil
+}
+
+// validateNonNegativeDuration accepts "" (use default) or any Go duration
+// string that parses to >= 0 ("0s" disables the corresponding policy).
+func validateNonNegativeDuration(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: %w", raw, err)
+	}
+	if d < 0 {
+		return fmt.Errorf("duration %q must be non-negative", raw)
 	}
 	return nil
 }
