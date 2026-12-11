@@ -1195,9 +1195,7 @@ describe('scion-profile-nav — Inbox navigation & child routes (ptone/scion#929
     flags.resetServerFlagStateForTests();
     flags.setFeatureFlag(flags.INBOX_DASHBOARD_FLAG, options.inboxEnabled);
     flags.setFeatureFlag(flags.DECISIONS_FLAG, options.decisionsEnabled ?? true);
-    if (options.agentSecretsEnabled) {
-      flags.setFeatureFlag(flags.AGENT_SECRETS_FLAG, true);
-    }
+    flags.setFeatureFlag(flags.AGENT_SECRETS_FLAG, options.agentSecretsEnabled ?? false);
     if (options.commandRequestsEnabled) {
       flags.setFeatureFlag(flags.COMMAND_REQUESTS_FLAG, true);
     }

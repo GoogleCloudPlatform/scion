@@ -182,7 +182,7 @@ export function buildFixture() {
           'hub.access_constraints': false,
           'hub.admin_managed_brokers': false,
           'hub.agent_edit_held': false,
-          'hub.agent_secrets': false,
+          'hub.agent_secrets': true,
           'hub.artifact_archive': false,
           // Pinned off for the frozen perf-budget fixture so the project page
           // mounts <scion-file-browser> and matches perfBudgetWebRequests and

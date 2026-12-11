@@ -90,6 +90,7 @@ describe('inbox-tabs registry and visibility (ptone/scion#9291)', () => {
 
   it('shows Overview | Agent Executions when hub.command_requests is on, and all four when Decisions and Agent Secrets are also available (AC-14)', () => {
     setFeatureFlag(INBOX_DASHBOARD_FLAG, true);
+    setFeatureFlag(AGENT_SECRETS_FLAG, false);
     setFeatureFlag(COMMAND_REQUESTS_FLAG, true);
 
     const host = document.createElement('div');
@@ -146,6 +147,7 @@ describe('inbox-tabs registry and visibility (ptone/scion#9291)', () => {
 
   it('omits the tab strip when fewer than two tabs are visible, and renders both once Decisions is available', () => {
     setFeatureFlag(INBOX_DASHBOARD_FLAG, true);
+    setFeatureFlag(AGENT_SECRETS_FLAG, false);
     setFeatureFlag(DECISIONS_FLAG, true);
 
     const host = document.createElement('div');
@@ -190,6 +192,7 @@ describe('inbox-tabs registry and visibility (ptone/scion#9291)', () => {
 
   it('on <scion-page-profile-inbox>, omits strip on 404 hub and renders Overview (active) | Decisions on 200 hub', async () => {
     setFeatureFlag(INBOX_DASHBOARD_FLAG, true);
+    setFeatureFlag(AGENT_SECRETS_FLAG, false);
     setFeatureFlag(DECISIONS_FLAG, true);
 
     let decisionsStatus = 404;

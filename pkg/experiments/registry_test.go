@@ -1141,7 +1141,7 @@ func TestCustomDefaultUserRoleExperimentRegistered(t *testing.T) {
 }
 
 // TestAgentSecretsExperimentRegistered pins hub.agent_secrets
-// (ptone/scion#8742): server+web layers, alpha, default off, owned by auth.
+// (ptone/scion#8742): server+web layers, alpha, default on, owned by auth.
 func TestAgentSecretsExperimentRegistered(t *testing.T) {
 	e, ok := Default().Lookup(AgentSecrets)
 	if !ok {
@@ -1150,8 +1150,8 @@ func TestAgentSecretsExperimentRegistered(t *testing.T) {
 	if AgentSecrets != "hub.agent_secrets" {
 		t.Fatalf("frozen name changed: %q", AgentSecrets)
 	}
-	if e.Default {
-		t.Fatal("hub.agent_secrets must default to off")
+	if !e.Default {
+		t.Fatal("hub.agent_secrets must default to on")
 	}
 	if !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
 		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)

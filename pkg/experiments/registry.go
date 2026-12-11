@@ -1082,7 +1082,7 @@ var compiled = []Experiment{
 		Name:        AgentSecrets,
 		Title:       "Agent-scoped secrets",
 		Description: "Allows storing secrets bound to a single agent in the secret backend, readable only by that agent's token and delivered at start with highest scope precedence. Server layer: while off, agent scope is rejected on every route and skipped by launch delivery. Web layer: hides agent-secret management and request UI while off.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#8742",
