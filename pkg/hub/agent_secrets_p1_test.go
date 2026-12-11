@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -58,17 +59,22 @@ func (l *recordingSecretAuditLogger) LogMaterialSelectionEvent(_ context.Context
 	return nil
 }
 
-func enableAgentSecretsExperimentForTest(t *testing.T, srv *Server, s store.Store) {
+func setAgentSecretsExperimentForTest(t *testing.T, srv *Server, s store.Store, enabled bool) {
 	t.Helper()
 	ctx := context.Background()
-	raw := json.RawMessage(`{"overrides":{"hub.agent_secrets":true}}`)
+	raw := json.RawMessage(fmt.Sprintf(`{"overrides":{"hub.agent_secrets":%t}}`, enabled))
 	_, err := s.UpsertHubSetting(ctx, "experiments", raw, "test", -1, "managed")
 	require.NoError(t, err)
 	ops := NewOperationalSettings(s, emptyKoanf(), emptyKoanf())
 	_, err = ops.Refresh(ctx)
 	require.NoError(t, err)
 	srv.SetOperationalSettings(ops)
-	require.True(t, srv.experimentEnabled(experiments.AgentSecrets))
+	require.Equal(t, enabled, srv.experimentEnabled(experiments.AgentSecrets))
+}
+
+func enableAgentSecretsExperimentForTest(t *testing.T, srv *Server, s store.Store) {
+	t.Helper()
+	setAgentSecretsExperimentForTest(t, srv, s, true)
 }
 
 func setupAgentSecretsTestFixture(t *testing.T, enableExperiment bool) (*Server, store.Store, *store.User, *store.User, *store.Project, *store.Agent, *store.Agent) {
@@ -79,9 +85,7 @@ func setupAgentSecretsTestFixture(t *testing.T, enableExperiment bool) (*Server,
 	}
 	ctx := context.Background()
 
-	if enableExperiment {
-		enableAgentSecretsExperimentForTest(t, srv, s)
-	}
+	setAgentSecretsExperimentForTest(t, srv, s, enableExperiment)
 
 	owner := &store.User{
 		ID:          api.NewUUID(),

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -423,6 +424,7 @@ func TestAgentPutSecret_MethodNotAllowed_POST(t *testing.T) {
 
 func TestAgentPutSecret_MethodNotAllowed_DELETE(t *testing.T) {
 	srv, _, agentID, _, agentToken := setupAgentSecretGetTest(t)
+	setServerExperimentDefault(t, srv, experiments.AgentSecrets, false)
 
 	rec := doRequestWithAgentToken(t, srv, http.MethodDelete,
 		"/api/v1/agents/"+agentID+"/secrets/MY_KEY", nil, agentToken)

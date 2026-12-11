@@ -404,6 +404,8 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 
 	// 3. Judgment step -> 400 unsupported_dialect when System One is disabled across create, PATCH, /test.
 	t.Run("judgment_unsupported_dialect_when_system_one_off", func(t *testing.T) {
+		setServerExperimentDefault(t, f.srv, experiments.SystemOne, false)
+		t.Cleanup(func() { setServerExperimentDefault(t, f.srv, experiments.SystemOne, true) })
 		jSteps := []store.MessagePolicyStep{
 			{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
 			celSteps[1],

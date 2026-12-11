@@ -166,7 +166,7 @@ func TestBrokerAgentDeliver_Authorization(t *testing.T) {
 	c, _ := f.startDeliverAgent(t, 0, "")
 	id := f.msg(t, store.MessageDispatchDispatched)
 
-	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: true})
+	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: true, experiments.ConduitDeliver: false})
 	code, _ := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d0", id))
 	assert.Equal(t, http.StatusNotFound, code, "experiment off")
 	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: false, experiments.ConduitDeliver: true})
