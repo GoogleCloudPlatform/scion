@@ -442,7 +442,7 @@ func TestConduitExperimentRegistered(t *testing.T) {
 }
 
 // TestConduitDeliverExperimentRegistered pins the hub.conduit_deliver entry:
-// a server-only alpha experiment, off by default, that names its dependency
+// a server-only alpha experiment, on by default, that names its dependency
 // on hub.conduit.
 func TestConduitDeliverExperimentRegistered(t *testing.T) {
 	e, ok := Default().Lookup(ConduitDeliver)
@@ -452,8 +452,8 @@ func TestConduitDeliverExperimentRegistered(t *testing.T) {
 	if ConduitDeliver != "hub.conduit_deliver" {
 		t.Fatalf("frozen name changed: %q", ConduitDeliver)
 	}
-	if e.Default {
-		t.Fatal("hub.conduit_deliver must default to off")
+	if !e.Default {
+		t.Fatal("hub.conduit_deliver must default to on")
 	}
 	if e.Stage != StageAlpha {
 		t.Fatalf("must be alpha, got %q", e.Stage)

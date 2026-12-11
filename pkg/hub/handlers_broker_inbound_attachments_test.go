@@ -659,7 +659,7 @@ func TestBrokerInbound_AttachmentDispatchFailureMarksMessage(t *testing.T) {
 // only after dispatch succeeds, so a failed dispatch writes no message row.
 func TestBrokerInbound_NoAttachmentDispatchFailureWritesNoMessage(t *testing.T) {
 	f := newSendFixture(t)
-	require.False(t, f.srv.conduitDeliverEnabled(), "precondition: hub.conduit_deliver defaults off")
+	require.False(t, f.srv.conduitDeliverEnabled(), "precondition: conduit delivery disabled (no conduit router in fixture)")
 	sender := "user:" + f.ua.Email
 	f.disp.returnErr = errors.New("broker refused the dispatch")
 

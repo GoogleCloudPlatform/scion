@@ -53,7 +53,7 @@ func TestDispatchExperiments_ConduitDeliver(t *testing.T) {
 	assert.True(t, has(), "both on")
 	assert.True(t, slices.Contains(f.srv.dispatchExperiments(), conduitExperiment))
 
-	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: true})
+	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: true, experiments.ConduitDeliver: false})
 	assert.False(t, has(), "conduit_deliver off")
 
 	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: false, experiments.ConduitDeliver: true})
