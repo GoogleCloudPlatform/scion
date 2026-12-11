@@ -19,8 +19,6 @@ package hub
 // by hack/pkgmove, so existing references in package hub keep compiling.
 
 import (
-	"net/http"
-
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -36,9 +34,7 @@ type (
 
 const (
 	githubTriggerSettingsAuditMutation         = triggerhandlers.GithubTriggerSettingsAuditMutation
-	maxTriggerMatchFormBytes                   = triggerhandlers.MaxTriggerMatchFormBytes
 	neutralEventContentType                    = triggerhandlers.NeutralEventContentType
-	triggerAutoPauseMaxAttempts                = triggerhandlers.TriggerAutoPauseMaxAttempts
 	triggerCategoryAgentSystemOnePrefixChanged = triggerhandlers.TriggerCategoryAgentSystemOnePrefixChanged
 	triggerCategorySystemOneAuthority          = triggerhandlers.TriggerCategorySystemOneAuthority
 	triggerDialectSystemOne                    = triggerhandlers.TriggerDialectSystemOne
@@ -56,30 +52,10 @@ func buildTriggerEventDetailResponse(p0 store.TriggerEvent) triggerhandlers.Trig
 	return triggerhandlers.BuildTriggerEventDetailResponse(p0)
 }
 
-func buildTriggerEventSummaryResponse(p0 store.TriggerEvent) triggerhandlers.TriggerEventSummaryResponse {
-	return triggerhandlers.BuildTriggerEventSummaryResponse(p0)
-}
-
-func buildTriggerFireResponse(p0 store.TriggerFire) triggerhandlers.TriggerFireResponse {
-	return triggerhandlers.BuildTriggerFireResponse(p0)
-}
-
 func githubTriggerResource(p0 *store.Project) authzkernel.Resource {
 	return triggerhandlers.GithubTriggerResource(p0)
 }
 
 func triggerSourceLimitMessage(p0 triggerhandlers.Deps, p1 string) string {
 	return triggerhandlers.TriggerSourceLimitMessage(p0, p1)
-}
-
-func validateUnmatchedCommandText(p0 string) error {
-	return triggerhandlers.ValidateUnmatchedCommandText(p0)
-}
-
-func writeCorruptTriggerMatchRulesError(p0 http.ResponseWriter) {
-	triggerhandlers.WriteCorruptTriggerMatchRulesError(p0)
-}
-
-func writeTriggerRuleError(p0 http.ResponseWriter, p1 string, p2 error) {
-	triggerhandlers.WriteTriggerRuleError(p0, p1, p2)
 }
