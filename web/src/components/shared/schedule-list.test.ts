@@ -1090,6 +1090,7 @@ describe('scion-schedule-list exec authoring, detail history, and PATCH (ptone/s
 
   it('gates the exec option in the create modal on hub.exec_schedules', async () => {
     const { setFeatureFlag } = await import('../../utils/feature-flags.js');
+    setFeatureFlag('hub.exec_schedules', false);
     const el = await mount([]);
     const root = el.shadowRoot as ShadowRoot;
 

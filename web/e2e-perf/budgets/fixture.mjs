@@ -201,7 +201,7 @@ export function buildFixture() {
           'hub.decision_retention': false,
           'hub.effective_permissions': false,
           'hub.exec_containers': false,
-          'hub.exec_schedules': false,
+          'hub.exec_schedules': true,
           'hub.flat_runtime_brokers': true,
           'hub.github_extra_repos': false,
           'hub.github_triggers': false,

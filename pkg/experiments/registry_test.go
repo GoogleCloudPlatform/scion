@@ -851,8 +851,8 @@ func TestExecSchedulesExperimentRegistered(t *testing.T) {
 	if ExecSchedules != "hub.exec_schedules" {
 		t.Fatalf("frozen name changed: %q", ExecSchedules)
 	}
-	if e.Default {
-		t.Fatal("hub.exec_schedules must default to off")
+	if !e.Default {
+		t.Fatal("hub.exec_schedules must default to on")
 	}
 	if e.Stage != StageAlpha {
 		t.Fatalf("must be alpha, got %q", e.Stage)

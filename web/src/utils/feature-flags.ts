@@ -58,6 +58,7 @@ const DEFAULT_ON_FLAGS = new Set([
   'hub.code_span_mentions',
   'hub.decision_retention',
   'hub.effective_permissions',
+  'hub.exec_schedules',
   'hub.flat_runtime_brokers',
   'hub.user_delete_force_cascade',
   'hub.view_as_member',
@@ -485,7 +486,7 @@ export function execContainersEnabled(): boolean {
  * offers the `exec` event type in the recurring schedule and one-shot
  * scheduled event create dialogs. Presentation only: the hub checks
  * `hub.exec_schedules` (and conduit exec control) on create, PATCH, and
- * resume. Default OFF.
+ * resume. Default ON.
  */
 export const EXEC_SCHEDULES_FLAG = 'hub.exec_schedules';
 
