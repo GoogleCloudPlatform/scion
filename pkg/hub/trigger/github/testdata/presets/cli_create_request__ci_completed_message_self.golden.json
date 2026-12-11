@@ -38,9 +38,9 @@
   "action": {
     "type": "message",
     "agentId": "00000000-0000-4000-8000-000000000042",
-    "message": "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url}",
+    "message": "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url?}",
     "wake": true,
-    "offline": "start",
+    "offline": "queue",
     "queueTtlSeconds": 21600,
     "untrustedVars": [
       "event.attributes.conclusion",

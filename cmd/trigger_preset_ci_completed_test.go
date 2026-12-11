@@ -232,7 +232,7 @@ func TestTriggerPresetApply_MessageSelfAndPRSugar(t *testing.T) {
 		}
 	})
 
-	t.Run("pr sugar and message-self wire up agentId, wake, offline=start, queueTTL, and untrustedVars", func(t *testing.T) {
+	t.Run("pr sugar and message-self wire up agentId, wake, offline=queue, queueTTL, and untrustedVars", func(t *testing.T) {
 		resetTriggerPresetFlags(t)
 		const selfID = "00000000-0000-4000-8000-000000000042"
 		t.Setenv("SCION_AGENT_ID", selfID)
@@ -244,9 +244,10 @@ func TestTriggerPresetApply_MessageSelfAndPRSugar(t *testing.T) {
 		assert.Equal(t, "message", action.Type)
 		assert.Equal(t, selfID, action.AgentID)
 		assert.True(t, action.Wake)
-		assert.Equal(t, "start", action.Offline)
+		assert.Equal(t, "queue", action.Offline)
 		assert.Equal(t, defaultCIMessageSelfQueueTTL, action.QueueTTLSeconds)
 		assert.Equal(t, defaultCIMessageSelfBody, action.Message)
+		assert.Contains(t, action.Message, "${event.attributes.html_url?}")
 		assert.ElementsMatch(t, []string{
 			"event.attributes.conclusion",
 			"event.subject",

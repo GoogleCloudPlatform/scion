@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	defaultCIMessageSelfBody     = "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url}"
+	defaultCIMessageSelfBody     = "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url?}"
 	defaultCIMessageSelfQueueTTL = 21600
 	maxPresetTriggerNameLen      = 128
 )
@@ -552,7 +552,7 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 				Interrupt:       triggerPresetApplyInterrupt,
 				Wake:            true,
 				Plain:           triggerPresetApplyPlain,
-				Offline:         "start",
+				Offline:         "queue",
 				QueueTTLSeconds: defaultCIMessageSelfQueueTTL,
 			}
 			if tmpl, parseErr := triggertemplate.Parse(msg, triggertemplate.SlotMessage); parseErr == nil {
@@ -956,38 +956,11 @@ func wideningListValues(raw any, defaults map[string]struct{}, upper bool) []str
 }
 
 func wideningAuthorAssociations(raw any) []string {
-	var vals []string
-	switch typed := raw.(type) {
-	case []string:
-		vals = typed
-	case []any:
-		vals = make([]string, 0, len(typed))
-		for _, elem := range typed {
-			if s, ok := elem.(string); ok {
-				vals = append(vals, s)
-			}
-		}
-	default:
-		return nil
-	}
-	var extra []string
-	seen := make(map[string]struct{}, len(vals))
-	for _, v := range vals {
-		norm := strings.ToUpper(strings.TrimSpace(v))
-		if norm == "" {
-			continue
-		}
-		switch norm {
-		case "OWNER", "MEMBER", "COLLABORATOR":
-			continue
-		}
-		if _, dup := seen[norm]; dup {
-			continue
-		}
-		seen[norm] = struct{}{}
-		extra = append(extra, norm)
-	}
-	return extra
+	return wideningListValues(raw, map[string]struct{}{
+		"OWNER":        {},
+		"MEMBER":       {},
+		"COLLABORATOR": {},
+	}, true)
 }
 
 func formatTriggerPresetWideningWarning(reasons []string) string {
@@ -1007,7 +980,7 @@ func init() {
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyPR, "pr", "", "Pull request target in <owner>/<repo>#<n> form (shorthand for --field pr=...)")
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyAction, "action", "message", `Action kind ("message", "dispatch-agent", or "github.comment")`)
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyAgent, "agent", "", "Target agent name or ID (required for --action message unless --dry-run or --message-self)")
-	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyMessageSelf, "message-self", false, "Send a waking message to the current agent (SCION_AGENT_ID) with offline=start and 6h queue TTL; defaults --name to ci-<owner>-<repo>-<n> when --pr is set (use --name to subscribe twice to the same PR)")
+	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyMessageSelf, "message-self", false, "Send a waking message to the current agent (SCION_AGENT_ID) with offline=queue and 6h queue TTL (wakes if suspended; queues up to 6h if stopped); defaults --name to ci-<owner>-<repo>-<n> when --pr is set (use --name to subscribe twice to the same PR)")
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyMessage, "message", "", "Message delivered to the target agent (required for --action message unless --dry-run or --message-self)")
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyInterrupt, "interrupt", false, "Interrupt the target agent")
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyWake, "wake", false, "Resume the target agent if suspended when the trigger fires")
