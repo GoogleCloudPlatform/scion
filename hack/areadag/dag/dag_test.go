@@ -28,6 +28,7 @@ leaf        internal/hubdeps   authz/authzkernel   # trailing comment
 area        authz/authzkernel
 area        maintenance
 testsupport internal/hubtestutil
+testonly    attache2e
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +39,7 @@ testsupport internal/hubtestutil
 		{Kind: Area, Rel: "authz/authzkernel", Areas: []string{}, Line: 5},
 		{Kind: Area, Rel: "maintenance", Areas: []string{}, Line: 6},
 		{Kind: TestSupport, Rel: "internal/hubtestutil", Areas: []string{}, Line: 7},
+		{Kind: TestOnly, Rel: "attache2e", Areas: []string{}, Line: 8},
 	}
 	if !reflect.DeepEqual(d.Entries, want) {
 		t.Fatalf("entries:\n got %+v\nwant %+v", d.Entries, want)
@@ -45,11 +47,11 @@ testsupport internal/hubtestutil
 	if got := d.Rels(Area, TestSupport); !reflect.DeepEqual(got, []string{"authz/authzkernel", "internal/hubtestutil", "maintenance"}) {
 		t.Errorf("Rels(area, testsupport) = %q", got)
 	}
-	if got := d.Rels(); len(got) != 5 {
-		t.Errorf("Rels() = %q, want all 5", got)
+	if got := d.Rels(); len(got) != 6 {
+		t.Errorf("Rels() = %q, want all 6", got)
 	}
-	if d.Count(Leaf) != 2 || d.Count(Area) != 2 || d.Count(TestSupport) != 1 {
-		t.Errorf("counts leaf %d area %d testsupport %d", d.Count(Leaf), d.Count(Area), d.Count(TestSupport))
+	if d.Count(Leaf) != 2 || d.Count(Area) != 2 || d.Count(TestSupport) != 1 || d.Count(TestOnly) != 1 {
+		t.Errorf("counts leaf %d area %d testsupport %d testonly %d", d.Count(Leaf), d.Count(Area), d.Count(TestSupport), d.Count(TestOnly))
 	}
 	if e, ok := d.Lookup("maintenance"); !ok || e.Kind != Area {
 		t.Errorf("Lookup(maintenance) = %+v, %v", e, ok)
@@ -86,6 +88,8 @@ func TestParseRejects(t *testing.T) {
 		{"lists undeclared", "area a b\n", "a lists b, which is not declared"},
 		{"lists leaf", "area a b\nleaf b\n", "a lists b, which is a leaf"},
 		{"lists testsupport", "area a b\ntestsupport b\n", "a lists b, which is a testsupport"},
+		{"lists testonly", "area a b\ntestonly b\n", "a lists b, which is a testonly"},
+		{"testonly lists area", "testonly t a\narea a\n", "testonly t cannot list area dependencies"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse(strings.NewReader(tc.in))

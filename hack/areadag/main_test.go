@@ -42,7 +42,7 @@ func runFixture(t *testing.T, name string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-var okLine = regexp.MustCompile(`^areadag: OK: ([1-9][0-9]*) module packages \(([1-9][0-9]*) from go list, (\d+) tag-only directories parsed\), ([1-9][0-9]*) pkg/hub packages, ([1-9][0-9]*) declared \(\d+ leaf, \d+ area, ([1-9][0-9]*) testsupport\), ([1-9][0-9]*) alias files, ([1-9][0-9]*) pkg/hub edges checked, ([1-9][0-9]*) package main closures checked\n$`)
+var okLine = regexp.MustCompile(`^areadag: OK: ([1-9][0-9]*) module packages \(([1-9][0-9]*) from go list, (\d+) tag-only directories parsed\), ([1-9][0-9]*) pkg/hub packages, ([1-9][0-9]*) declared \(\d+ leaf, \d+ area, ([1-9][0-9]*) testsupport, \d+ testonly\), ([1-9][0-9]*) alias files, ([1-9][0-9]*) pkg/hub edges checked, ([1-9][0-9]*) package main closures checked\n$`)
 
 // TestPassingFixtures: each fixture is clean, and the OK line reports a
 // nonzero count for every input, so a pass is never vacuous.
@@ -83,8 +83,14 @@ func TestFailingFixtures(t *testing.T) {
 			"leaf l lists area b, but b imports l in non-test code",
 		}},
 		{"areahub", []string{"area a imports pkg/hub in test code (no declared package may import pkg/hub)"}},
-		{"undeclaredimport", []string{"area a imports undeclared pkg/hub/feature in non-test code"}},
-		{"aliasundeclared", []string{"alias file pkg/hub/zz_alias_c_test.go imports pkg/hub/c, which dag.txt does not declare"}},
+		{"undeclaredimport", []string{
+			"area a imports undeclared pkg/hub/feature in non-test code",
+			"undeclared pkg/hub/feature: every pkg/hub subpackage must be declared in hack/areadag/dag.txt (as leaf, area, testsupport, or testonly)",
+		}},
+		{"aliasundeclared", []string{
+			"alias file pkg/hub/zz_alias_c_test.go imports pkg/hub/c, which dag.txt does not declare",
+			"undeclared pkg/hub/c: every pkg/hub subpackage must be declared in hack/areadag/dag.txt (as leaf, area, testsupport, or testonly)",
+		}},
 		{"prodimport", []string{"example.com/m/pkg/x imports testsupport ts in non-test code (x.go)"}},
 		{"prodimporttagged", []string{"example.com/m/pkg/x imports testsupport ts in non-test code (x_integration.go)"}},
 		// The head of a testsupport chain is still testsupport: production may not import it.
@@ -103,7 +109,10 @@ func TestFailingFixtures(t *testing.T) {
 			"example.com/m/pkg/hub/feature imports testsupport ts in non-test code (feature.go)",
 		}},
 		// Everything at or under a testsupport path is testsupport.
-		{"tssubpkg", []string{"example.com/m/pkg/x imports testsupport ts/fakes in non-test code (x.go)"}},
+		{"tssubpkg", []string{
+			"example.com/m/pkg/x imports testsupport ts/fakes in non-test code (x.go)",
+			"undeclared pkg/hub/ts/fakes: every pkg/hub subpackage must be declared in hack/areadag/dag.txt (as leaf, area, testsupport, or testonly)",
+		}},
 		// Rule 6 through walked packages: a tag-only package main (its directory
 		// mixes package names) reaches ts through a tag-only library.
 		{"walkedmain", []string{
@@ -352,15 +361,108 @@ func TestMalformedList(t *testing.T) {
 	}
 }
 
+// TestRule8AndTestOnly verifies Rule 8 (subpackage completeness) and all
+// testonly invariants (clean doc.go + *_test.go importing pkg/hub passes;
+// undeclared pkg/hub/* fails; non-test imports or AST declarations in testonly
+// fail; importing a testonly package from test or non-test code fails).
+func TestRule8AndTestOnly(t *testing.T) {
+	appendFile := func(t *testing.T, p, extra string) {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, append(b, []byte(extra)...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("undeclared subpackage fails Rule 8", func(t *testing.T) {
+		dir := copyFixture(t, "ok")
+		writeFile(t, filepath.Join(dir, "pkg", "hub", "newpkg", "newpkg.go"), "package newpkg\n")
+		code, stdout, stderr := runDir(dir)
+		want := "undeclared pkg/hub/newpkg: every pkg/hub subpackage must be declared in hack/areadag/dag.txt (as leaf, area, testsupport, or testonly)"
+		if code != 1 || !strings.Contains(stdout, want) {
+			t.Fatalf("exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+		}
+	})
+
+	t.Run("clean testonly with doc.go and test importing pkg/hub passes", func(t *testing.T) {
+		dir := copyFixture(t, "ok")
+		writeFile(t, filepath.Join(dir, "pkg", "hub", "e2esuite", "doc.go"), "// Package e2esuite holds e2e tests.\npackage e2esuite\n")
+		writeFile(t, filepath.Join(dir, "pkg", "hub", "e2esuite", "suite_test.go"), "package e2esuite\n\nimport _ \"example.com/m/pkg/hub\"\n")
+		appendFile(t, filepath.Join(dir, "dag.txt"), "testonly    e2esuite\n")
+		code, stdout, stderr := runDir(dir)
+		if code != 0 {
+			t.Fatalf("exit %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+	})
+
+	t.Run("testonly with non-test import fails", func(t *testing.T) {
+		dir := copyFixture(t, "ok")
+		writeFile(t, filepath.Join(dir, "pkg", "hub", "badimp", "bad.go"), "package badimp\n\nimport _ \"strings\"\n")
+		appendFile(t, filepath.Join(dir, "dag.txt"), "testonly    badimp\n")
+		code, stdout, stderr := runDir(dir)
+		want := "testonly badimp has non-test imports (strings)"
+		if code != 1 || !strings.Contains(stdout, want) {
+			t.Fatalf("exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+		}
+	})
+
+	t.Run("testonly with non-test declaration fails", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			src  string
+		}{
+			{"func", "package baddecl\n\nfunc Helper() {}\n"},
+			{"type", "package baddecl\n\ntype Helper struct{}\n"},
+			{"var", "package baddecl\n\nvar Helper = 1\n"},
+			{"const", "package baddecl\n\nconst Helper = 1\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := copyFixture(t, "ok")
+				writeFile(t, filepath.Join(dir, "pkg", "hub", "baddecl", "prod.go"), tc.src)
+				appendFile(t, filepath.Join(dir, "dag.txt"), "testonly    baddecl\n")
+				code, stdout, stderr := runDir(dir)
+				want := "testonly baddecl has non-test declarations (prod.go)"
+				if code != 1 || !strings.Contains(stdout, want) {
+					t.Fatalf("exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+				}
+			})
+		}
+	})
+
+	t.Run("importing testonly in non-test code fails", func(t *testing.T) {
+		dir := copyFixture(t, "ok")
+		writeFile(t, filepath.Join(dir, "pkg", "caller", "caller.go"), "package caller\n\nimport _ \"example.com/m/pkg/hub/feature\"\n")
+		code, stdout, stderr := runDir(dir)
+		want := "example.com/m/pkg/caller imports testonly feature in non-test code"
+		if code != 1 || !strings.Contains(stdout, want) {
+			t.Fatalf("exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+		}
+	})
+
+	t.Run("importing testonly in test code fails", func(t *testing.T) {
+		dir := copyFixture(t, "ok")
+		writeFile(t, filepath.Join(dir, "pkg", "caller", "caller_test.go"), "package caller\n\nimport _ \"example.com/m/pkg/hub/feature\"\n")
+		code, stdout, stderr := runDir(dir)
+		want := "example.com/m/pkg/caller imports testonly feature in test code"
+		if code != 1 || !strings.Contains(stdout, want) {
+			t.Fatalf("exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+		}
+	})
+}
+
 // TestRepoDag checks the real hack/areadag/dag.txt without running go: it
-// parses, it declares at least one leaf, area and testsupport package, and
-// every declared package is a directory under pkg/hub holding Go files.
+// parses, it declares at least one leaf, area, testsupport and testonly
+// package, and every declared package is a directory under pkg/hub holding Go
+// files.
 func TestRepoDag(t *testing.T) {
 	d, err := dag.ReadFile("dag.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []dag.Kind{dag.Leaf, dag.Area, dag.TestSupport} {
+	for _, k := range []dag.Kind{dag.Leaf, dag.Area, dag.TestSupport, dag.TestOnly} {
 		if d.Count(k) == 0 {
 			t.Errorf("dag.txt declares no %s", k)
 		}
