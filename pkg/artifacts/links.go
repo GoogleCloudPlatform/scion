@@ -63,6 +63,9 @@ const (
 	DefaultLinkTTL = 7 * 24 * time.Hour
 	// DefaultLinkMaxTTL is the longest lifetime a link may be given.
 	DefaultLinkMaxTTL = 30 * 24 * time.Hour
+	// HardMaxLinkExtendTTL is the server-enforced hard cap on link extension
+	// from the moment of extension (30 days / 720 hours).
+	HardMaxLinkExtendTTL = 30 * 24 * time.Hour
 
 	// MaxLinksPerArtifact caps the unexpired links of one artifact.
 	MaxLinksPerArtifact = 50
@@ -134,6 +137,23 @@ type LinkListResponse struct {
 	// MaxTTLHours is the longest lifetime, in hours, a link can be created
 	// with; a longer ttlHours is refused with ttl_too_long.
 	MaxTTLHours int64 `json:"maxTtlHours"`
+	// MaxExtendTTLHours is the maximum extension lifetime from now, in hours:
+	// min(MaxTTLHours, 720).
+	MaxExtendTTLHours int64 `json:"maxExtendTtlHours"`
+}
+
+// ExtendLinkRequest is the JSON body of POST /{id}/links/{linkId}/extend.
+type ExtendLinkRequest struct {
+	// TTLHours is the desired new lifetime in hours from server now.
+	TTLHours int `json:"ttlHours"`
+}
+
+// ExtendLinkResponse answers POST /{id}/links/{linkId}/extend. It never
+// returns the token or URL.
+type ExtendLinkResponse struct {
+	Link                    LinkInfo  `json:"link"`
+	PreviousExpiresAt       time.Time `json:"previousExpiresAt"`
+	ClampedToArtifactExpiry bool      `json:"clampedToArtifactExpiry,omitempty"`
 }
 
 // newLinkToken returns a fresh link token: linkTokenBytes from
@@ -571,10 +591,12 @@ func (s *Service) handleListLinks(w http.ResponseWriter, r *http.Request, id str
 	}
 	now := s.now()
 	def, maxTTL := b.currentLimits(r.Context()).linkLifetimes()
+	maxExtendTTL := min(maxTTL, HardMaxLinkExtendTTL)
 	out := LinkListResponse{
-		Links:           []LinkInfo{},
-		DefaultTTLHours: int64(def / time.Hour),
-		MaxTTLHours:     int64(maxTTL / time.Hour),
+		Links:             []LinkInfo{},
+		DefaultTTLHours:   int64(def / time.Hour),
+		MaxTTLHours:       int64(maxTTL / time.Hour),
+		MaxExtendTTLHours: int64(maxExtendTTL / time.Hour),
 	}
 	cipherConfigured := b.linkTokenCipher != nil
 	for i := range grants {
@@ -682,6 +704,120 @@ func (s *Service) handleRevealLink(w http.ResponseWriter, r *http.Request, id, l
 		URL:      rel,
 		ShareURL: shareURL(b.currentLimits(r.Context()), rel),
 	})
+}
+
+// decodeExtendLinkRequest reads the required JSON body of POST .../extend.
+func decodeExtendLinkRequest(w http.ResponseWriter, r *http.Request) (*ExtendLinkRequest, bool) {
+	if r.Body == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "ttlHours must be positive")
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxLinkRequestBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "could not read the request body")
+		return nil, false
+	}
+	if len(body) > maxLinkRequestBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "the request body is too large")
+		return nil, false
+	}
+	var req ExtendLinkRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.More() {
+		writeError(w, http.StatusBadRequest, "bad_request", "the body must be a JSON object such as {\"ttlHours\": 168}")
+		return nil, false
+	}
+	return &req, true
+}
+
+// handleExtendLink implements POST /{id}/links/{linkId}/extend.
+func (s *Service) handleExtendLink(w http.ResponseWriter, r *http.Request, id, linkID string) {
+	w.Header().Set("Cache-Control", "private, no-store")
+
+	if !canonicalID(linkID) {
+		writeNotFound(w)
+		return
+	}
+	b, a, actor, ok := s.adminArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	if !s.chargePrincipal(w, LimitLinkExtend, actor.Kind, actor.Ref) {
+		return
+	}
+	req, ok := decodeExtendLinkRequest(w, r)
+	if !ok {
+		return
+	}
+	if req.TTLHours <= 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "ttlHours must be positive")
+		return
+	}
+	_, maxTTL := b.currentLimits(r.Context()).linkLifetimes()
+	maxExtendTTL := min(maxTTL, HardMaxLinkExtendTTL)
+	maxExtendHours := int64(maxExtendTTL / time.Hour)
+	if int64(req.TTLHours) > maxExtendHours {
+		writeError(w, http.StatusBadRequest, "ttl_too_long",
+			"ttlHours exceeds the maximum link extension lifetime of "+strconv.FormatInt(maxExtendHours, 10)+" hours")
+		return
+	}
+	now := s.now().UTC().Truncate(time.Microsecond)
+	newExp := now.Add(time.Duration(req.TTLHours) * time.Hour)
+
+	g, prevExp, clamped, err := b.store.ExtendLink(r.Context(), a.ID, linkID, newExp, now, actor,
+		func(grant *Grant) bool {
+			return canManageLinkSecret(actor, grant)
+		},
+	)
+	switch {
+	case errors.Is(err, ErrAttachmentNotShareable):
+		writeAttachmentNotShareable(w)
+		return
+	case errors.Is(err, ErrNotFound):
+		s.logStewardPrecondition(r, logActionLinkExtend, a, err)
+		writeNotFound(w)
+		return
+	case errors.Is(err, ErrNotLinkCreator):
+		s.logRefusal(r, logActionLinkExtend, logReasonNotLinkCreator, a)
+		writeError(w, http.StatusForbidden, "forbidden", "only the user who created this share link may reveal or extend it")
+		return
+	case errors.Is(err, ErrLinkAtArtifactExpiry):
+		writeError(w, http.StatusConflict, "link_at_artifact_expiry", "this link already lasts until the artifact expires")
+		return
+	case errors.Is(err, ErrCannotShortenLink):
+		writeError(w, http.StatusBadRequest, "cannot_shorten_link", "the requested expiry is not later than the link's current expiry")
+		return
+	case err != nil:
+		slog.ErrorContext(r.Context(), "artifacts: extend link failed", "artifact_id", a.ID)
+		writeError(w, http.StatusInternalServerError, "internal", "could not extend the link")
+		return
+	}
+	s.logLink(r, a, logActionLinkExtended, actor)
+	writeJSON(w, http.StatusOK, ExtendLinkResponse{
+		Link:                    linkInfoFor(g, actor, b.linkTokenCipher != nil),
+		PreviousExpiresAt:       prevExp,
+		ClampedToArtifactExpiry: clamped,
+	})
+}
+
+// ReapExpiredLinks deletes up to limit expired share-link rows (and their
+// encrypted tokens) and writes a count-only decision log entry when any rows
+// were removed.
+func ReapExpiredLinks(ctx context.Context, st Store, now time.Time, limit int, log *slog.Logger) (int, error) {
+	n, err := st.ReapExpiredLinks(ctx, now, limit)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 && log != nil {
+		writeDecision(ctx, log, slog.LevelInfo, "", ActorKindSystem, AuthorityRetention, logEntry{
+			action:    logActionLinkReapPass,
+			outcome:   logOutcomeAllowed,
+			authority: AuthorityRetention,
+			count:     n,
+		})
+	}
+	return n, nil
 }
 
 // handleRevokeLink implements DELETE /{id}/links/{linkId}.

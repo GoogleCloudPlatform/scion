@@ -346,6 +346,11 @@ func (s *Server) reapArtifactVersions(ctx context.Context) {
 		slog.InfoContext(ctx, "artifacts: reaped review requests",
 			"checked", res.Checked, "expired", res.Expired, "purged", res.Purged)
 	}
+	if n, err := artifacts.ReapExpiredLinks(ctx, st, now, artifactReapBatch, s.artifactLog()); err != nil {
+		slog.WarnContext(ctx, "artifacts: reaping expired share links failed", "error", err)
+	} else if n > 0 {
+		slog.InfoContext(ctx, "artifacts: reaped expired share links", "count", n)
+	}
 	s.backfillArtifactSponsors(ctx, st)
 	s.reconcileArtifactOwners(ctx, st, now)
 	s.retireArtifactAttachments(ctx, st, now)

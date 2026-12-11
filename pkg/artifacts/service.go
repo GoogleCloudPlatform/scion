@@ -646,6 +646,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleRevealLink(w, r, id, segs[2])
+	case len(segs) == 4 && segs[1] == "links" && segs[3] == "extend":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleExtendLink(w, r, id, segs[2])
 	case len(segs) == 3 && segs[1] == reviewSessionsSegment:
 		if r.Method != http.MethodPut && r.Method != http.MethodDelete {
 			writeMethodNotAllowed(w, http.MethodPut, http.MethodDelete)

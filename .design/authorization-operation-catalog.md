@@ -131,6 +131,8 @@
 - [artifact.link.list](#artifactlinklist) — List an artifact's unexpired share links (ids, creator, expiry; never the tokens)
 - [artifact.link.create](#artifactlinkcreate) — Create a share link: an unguessable token, shown once, that lets anyone holding it read the artifact's current version without signing in until it expires (at most the hub's maximum lifetime, never past the artifact's own expiry) or is revoked
 - [artifact.link.revoke](#artifactlinkrevoke) — Revoke one share link of an artifact
+- [artifact.link.reveal](#artifactlinkreveal) — Explicitly reveal and decrypt the capability URL of one active share link created by the caller
+- [artifact.link.extend](#artifactlinkextend) — Extend the expiry of one active share link (capped at 30 days from now and clamped to the artifact's expiry)
 - [artifact.delete](#artifactdelete) — Delete an artifact with its grants and share links (its files are removed after the hub's grace period); allowed for its managers (the owner or an admin grantee), on an artifact owned by an agent for its stewards (an owner of its home project, or the agent's delegating user who reads there), and, as custodian, for an admin of its home project (project.manage there), each a user whose credential permits artifact.manage in the home project
 - [artifact.version.create](#artifactversioncreate) — Start a pending version of an artifact from a manifest; a review grantee may start review versions only
 - [artifact.review.session.write](#artifactreviewsessionwrite) — Record or end the caller's own review session of an artifact (the heartbeat of a review tab, ptone/scion#6849); 404 while the hub.artifacts_open_review_check experiment is off; any caller who may start a review version passes (the write check of artifact.version.create); rate limited per principal after authorization; the row is always the caller's own; a DELETE that deletes the caller's session row writes a review_session_ended decision-log entry; the Hub keeps the row until the reaper deletes it, at least an hour after its last beat, so this includes a session that no longer counts as open; a DELETE when no such row exists writes none (both answer 204)
@@ -5647,6 +5649,104 @@
 
 - `pkg/hub:TestArtifactsShareLinkOnRoutes`
 - `pkg/artifacts:TestLinkListAndRevoke`
+
+---
+
+## artifact.link.reveal
+
+**Domain:** artifact
+
+**Description:** Explicitly reveal and decrypt the capability URL of one active share link created by the caller
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/artifacts/{id}/links/{linkId}/reveal` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.manage`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `read-secret`
+
+### Governance
+
+- **Kind:** domain_specific
+- Requires artifact manager/steward authority (adminAuthorityWith) and link-secret authorization (canManageLinkSecret, creator-only by default)
+- **Callback:** `pkg/artifacts.(*Service).adminAuthorityWith + canManageLinkSecret`
+
+### Audit
+
+- **Event Type:** `artifact_event (link_revealed)`
+- **Context Fields:** artifact_id, actor_kind, actor_ref, authority
+- **After Fields:** linkId
+- **Atomic:** Yes
+
+**Denial Codes:** `not_found`, `forbidden`
+
+### Tests
+
+- `pkg/artifacts:TestLinkReveal_AuthzCreatorOnlyAgentAndNonReader`
+- `pkg/hub:TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`
+
+---
+
+## artifact.link.extend
+
+**Domain:** artifact
+
+**Description:** Extend the expiry of one active share link (capped at 30 days from now and clamped to the artifact's expiry)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/artifacts/{id}/links/{linkId}/extend` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.manage`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `grant-authority`
+
+### Delegation
+
+- **Kind:** `non_amplification`
+- Extends read-only current-version access already held by the link creator, capped at 30 days from extension and clamped to artifact expiry
+
+### Governance
+
+- **Kind:** domain_specific
+- Requires artifact manager/steward authority (adminAuthorityWith) and link-secret authorization (canManageLinkSecret, creator-only by default)
+- **Callback:** `pkg/artifacts.(*Service).adminAuthorityWith + canManageLinkSecret`
+
+### Audit
+
+- **Event Type:** `artifact_event (link_extended)`
+- **Context Fields:** artifact_id, actor_kind, actor_ref, authority
+- **Before Fields:** previousExpiresAt
+- **After Fields:** linkId, expiresAt
+- **Atomic:** Yes
+
+**Denial Codes:** `not_found`, `forbidden`
+
+### Tests
+
+- `pkg/artifacts:TestLinkExtend_CapClampAndAuthz`
+- `pkg/hub:TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`
 
 ---
 

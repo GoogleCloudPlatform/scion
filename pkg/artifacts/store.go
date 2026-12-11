@@ -586,6 +586,19 @@ type Store interface {
 	// atomically records EventLinkRevealed before committing.
 	RevealLink(ctx context.Context, artifactID, linkID string, now time.Time, actor *Actor, allow func(*Grant) bool, decrypt func(*Grant, string) (string, error)) (*Grant, string, error)
 
+	// ExtendLink extends an active share link's expiry to newExpiresAt (clamped
+	// to the locked artifact's own expires_at) under the artifact's lock. If
+	// the link is expired at now, ExtendLink deletes the expired row, commits
+	// cleanup, and returns ErrNotFound. It refuses non-extending updates with
+	// ErrLinkAtArtifactExpiry (when clamped to artifact expiry) or
+	// ErrCannotShortenLink, and atomically records EventLinkExtended before
+	// committing.
+	ExtendLink(ctx context.Context, artifactID, linkID string, newExpiresAt, now time.Time, actor *Actor, allow func(*Grant) bool) (updated *Grant, previousExpiresAt time.Time, clamped bool, err error)
+
+	// ReapExpiredLinks deletes up to limit expired share-link rows (and their
+	// encrypted tokens) whose expires_at <= now.
+	ReapExpiredLinks(ctx context.Context, now time.Time, limit int) (int, error)
+
 	// PutGrant adds the principal or scope grant g to its artifact, or,
 	// when the artifact already has a grant for the same subject, sets
 	// that grant's permission to g's (g.ID and g.CreatedAt then take the
