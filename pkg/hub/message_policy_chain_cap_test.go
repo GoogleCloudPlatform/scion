@@ -179,6 +179,7 @@ func TestMessagePolicyChainAuthoring_ExperimentOff(t *testing.T) {
 // chain_authoring is purely additive (existing fields remain byte-identical).
 func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 	f := newMPCapFixture(t, true, true)
+	setServerExperimentDefault(t, f.srv, experiments.SystemOne, false)
 	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
 
 	fixedTime := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)

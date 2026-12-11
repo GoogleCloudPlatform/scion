@@ -163,7 +163,7 @@ func dispatchExperimentsServer(t *testing.T, raw string) *Server {
 // Create, start and restart dispatches carry the experiment only while it is
 // enabled, and an admin toggle applies to the next dispatch.
 func TestDispatch_Experiments_OnWire(t *testing.T) {
-	srv := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false}}`)
+	srv := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false,"hub.agent_secrets":false,"hub.system_one":false}}`)
 	d := srv.CreateAuthenticatedDispatcher()
 	if d.dispatchExperimentsProvider == nil {
 		t.Fatal("CreateAuthenticatedDispatcher did not install the dispatch experiments provider")
@@ -198,12 +198,12 @@ func TestDispatch_Experiments_OnWire(t *testing.T) {
 	// dispatch experiments (ptone/scion#9486).
 	fresh := dispatchExperimentsServer(t, "")
 	d = fresh.CreateAuthenticatedDispatcher()
-	wantFresh := []string{experiments.K8sNFSHome, experiments.AgentPlugins, experiments.BrokerLayoutRepair, experiments.Decisions, experiments.Artifacts, experiments.CodeSpanMentions}
+	wantFresh := []string{experiments.K8sNFSHome, experiments.AgentPlugins, experiments.BrokerLayoutRepair, experiments.Decisions, experiments.Artifacts, experiments.CodeSpanMentions, experiments.AgentSecrets, experiments.SystemOne}
 	if got := d.dispatchExperiments(); !slices.Equal(got, wantFresh) {
 		t.Errorf("fresh hub defaults: want %v, got %v", wantFresh, got)
 	}
 
-	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":false,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false}}`)
+	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":false,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false,"hub.agent_secrets":false,"hub.system_one":false}}`)
 	d = off.CreateAuthenticatedDispatcher()
 	if got := d.dispatchExperiments(); got != nil {
 		t.Errorf("all off: want no experiments, got %v", got)

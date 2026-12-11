@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -57,16 +58,14 @@ func setupP4AgentSecretsFixture(t *testing.T, enableExperiment bool) (*Server, s
 	}
 	ctx := context.Background()
 
-	if enableExperiment {
-		raw := json.RawMessage(`{"overrides":{"hub.agent_secrets":true}}`)
-		_, err := s.UpsertHubSetting(ctx, "experiments", raw, "test", -1, "managed")
-		require.NoError(t, err)
-		ops := NewOperationalSettings(s, emptyKoanf(), emptyKoanf())
-		_, err = ops.Refresh(ctx)
-		require.NoError(t, err)
-		srv.SetOperationalSettings(ops)
-		require.True(t, srv.experimentEnabled(experiments.AgentSecrets))
-	}
+	raw := json.RawMessage(fmt.Sprintf(`{"overrides":{"hub.agent_secrets":%t}}`, enableExperiment))
+	_, err := s.UpsertHubSetting(ctx, "experiments", raw, "test", -1, "managed")
+	require.NoError(t, err)
+	ops := NewOperationalSettings(s, emptyKoanf(), emptyKoanf())
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	require.Equal(t, enableExperiment, srv.experimentEnabled(experiments.AgentSecrets))
 
 	owner := &store.User{
 		ID:          api.NewUUID(),

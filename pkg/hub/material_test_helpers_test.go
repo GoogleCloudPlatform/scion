@@ -301,12 +301,17 @@ func (c *callCountingStore) GetDelegationEdgesForDelegate(ctx context.Context, d
 // "no value access before authorization" runtime-subset regression.
 type countingSecretBackend struct {
 	secret.SecretBackend
-	getMetaCalls int
-	getCalls     int
+	getMetaCalls   int
+	getMetaByScope map[string]int
+	getCalls       int
 }
 
 func (c *countingSecretBackend) GetMeta(ctx context.Context, name, scope, scopeID string) (*secret.SecretMeta, error) {
 	c.getMetaCalls++
+	if c.getMetaByScope == nil {
+		c.getMetaByScope = make(map[string]int)
+	}
+	c.getMetaByScope[scope]++
 	return c.SecretBackend.GetMeta(ctx, name, scope, scopeID)
 }
 
