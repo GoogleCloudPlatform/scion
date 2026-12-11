@@ -147,6 +147,10 @@ type TelegramBrokerV2 struct {
 	// refused sender do not repeat the hub call on every message.
 	agentListRefusals   map[agentListRefusalKey]agentListRefusalEntry
 	agentListRefusalsMu sync.Mutex
+
+	// dmLastTarget maps a Telegram user ID to the agent they last talked to
+	// in their DM with the bot (see dm_routing.go).
+	dmLastTarget sync.Map
 }
 
 // configGen is one successful configuration. Handlers hold the generation
@@ -560,6 +564,8 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		agentCacheTTL: agentCacheTTL,
 	}
 
+	b.clearDMTargets("")
+
 	b.api = api
 	b.store = store
 	b.botInfo = bot
@@ -663,7 +669,10 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
-	b.gen.registration.onLinkChange = b.clearAgentListRefusals
+	b.gen.registration.onLinkChange = func(telegramUserID string) {
+		b.clearAgentListRefusals(telegramUserID)
+		b.clearDMTargets(telegramUserID)
+	}
 
 	// Handle v1 migration: import chat routes as group links.
 	if routesJSON, ok := config["v1_chat_routes"]; ok && routesJSON != "" {
@@ -1163,6 +1172,22 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		}
 	}
 
+	// dmChats are the chats found through the recipient's link; after a
+	// successful send to a private one, the agent becomes the user's DM target.
+	var dmChats []int64
+	var dmSlug string
+	rememberSent := func(chatID int64) {
+		if chatID <= 0 {
+			return
+		}
+		for _, c := range dmChats {
+			if c == chatID {
+				b.rememberDMTarget(strconv.FormatInt(chatID, 10), projectID, dmSlug)
+				return
+			}
+		}
+	}
+
 	// Priority 1: Direct chat ID from metadata.
 	if len(chatIDs) == 0 && msg != nil && msg.Metadata != nil {
 		if chatIDStr, ok := msg.Metadata["telegram_chat_id"]; ok {
@@ -1186,6 +1211,10 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 			// was logged by resolveRecipientChats.
 			return nil
 		}
+		// Private chats (positive IDs) resolved here are remembered as the
+		// user's DM target once a message has been sent to them.
+		dmChats = append(dmChats, chatIDs...)
+		dmSlug = ccSlug
 	}
 
 	// Priority 3: Broadcast to all GroupLinks for the project. Never broadcast
@@ -1241,7 +1270,13 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 
 	// Handle InputNeeded messages with inline keyboards.
 	if msg != nil && msg.Type == messages.TypeInputNeeded {
-		return b.publishInputNeeded(ctx, api, sq, store, chatIDs, msg, agentSlug, projectID)
+		err := b.publishInputNeeded(ctx, api, sq, store, chatIDs, msg, agentSlug, projectID)
+		if err == nil {
+			for _, c := range chatIDs {
+				rememberSent(c)
+			}
+		}
+		return err
 	}
 
 	// Determine thread ID for Telegram forum topics.
@@ -1269,7 +1304,13 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 				b.log.Error("Skipping attachment that could not be resolved",
 					"attach_path", attachPath, "project_id", projectID, "error", err)
 			} else {
-				return b.publishAttachment(ctx, api, chatIDs, msg, agentSlug, resolved, threadOpts...)
+				err := b.publishAttachment(ctx, api, chatIDs, msg, agentSlug, resolved, threadOpts...)
+				if err == nil {
+					for _, c := range chatIDs {
+						rememberSent(c)
+					}
+				}
+				return err
 			}
 		}
 	}
@@ -1365,7 +1406,9 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 			b.log.Error("Failed to send Telegram message",
 				"chat_id", chatID, "error", err)
 			errs = append(errs, err)
+			continue
 		}
+		rememberSent(chatID)
 	}
 	return errors.Join(errs...)
 }
@@ -1487,11 +1530,7 @@ func (b *TelegramBrokerV2) resolveRecipientChats(ctx context.Context, store Stor
 		if perr != nil {
 			return nil, false
 		}
-		rememberDMTarget(mapping.TelegramUserID, projectID, agentSlug)
 		return []int64{dm}, false
-	}
-	if cc.LastChatID > 0 {
-		rememberDMTarget(mapping.TelegramUserID, projectID, agentSlug)
 	}
 
 	return []int64{cc.LastChatID}, false
@@ -1770,7 +1809,7 @@ func (b *TelegramBrokerV2) publishInputNeededDM(ctx context.Context, api *Telegr
 		return err
 	}
 
-	rememberDMTarget(mapping.TelegramUserID, projectID, agentSlug)
+	b.rememberDMTarget(mapping.TelegramUserID, projectID, agentSlug)
 	pending := &PendingAskUser{
 		RequestID: requestID,
 		MessageID: sent.MessageID,

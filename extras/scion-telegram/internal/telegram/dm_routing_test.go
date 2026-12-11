@@ -16,6 +16,10 @@ package telegram
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -34,7 +38,7 @@ type dmDelivery struct {
 // recorder for what the broker delivers to the Hub.
 func dmTestBroker(t *testing.T) (*TelegramBrokerV2, *fakeTGServerV2, *fakeHubClient, func() []dmDelivery) {
 	t.Helper()
-	dmLastTarget.Delete("456")
+
 	b, tgSrv, hub, principal := newDMScopeBroker(t)
 	hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-1", Slug: "alpha"}}}
 	hub.agents["proj-1"] = []AgentInfo{{ID: "a-1", Slug: "coder"}}
@@ -149,7 +153,167 @@ func TestV2_Publish_AgentMessageToRememberedDMTarget(t *testing.T) {
 	sent := tgSrv.getSentMessages()
 	require.Len(t, sent, 1)
 	assert.Equal(t, int64(456), sent[0].ChatID)
-	got, ok := dmLastTarget.Load("456")
+	got, ok := b.dmLastTarget.Load("456")
 	require.True(t, ok, "a reply in the DM is routed to the agent that wrote last")
 	assert.Equal(t, dmTarget{"proj-1", "coder"}, got)
+}
+
+func TestV2_DirectMessage_UnknownCommandIsNotRoutedToLastAgent(t *testing.T) {
+	b, tgSrv, _, delivered := dmTestBroker(t)
+	b.rememberDMTarget("456", "proj-1", "coder")
+
+	b.handleIncomingMessageV2(b.gen, dmText("/frobnicate now"))
+
+	assert.Empty(t, delivered())
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Contains(t, sent[0].Text, "Unknown command")
+	assert.NotContains(t, sent[0].Text, "/new")
+}
+
+func TestV2_DirectMessage_LinkChangeForgetsLastTarget(t *testing.T) {
+	b, _, _, _ := dmTestBroker(t)
+	b.rememberDMTarget("456", "proj-1", "coder")
+	b.rememberDMTarget("789", "proj-1", "coder")
+
+	b.gen.registration.onLinkChange("456")
+
+	_, ok := b.dmLastTarget.Load("456")
+	assert.False(t, ok, "re-link or unregister drops the remembered target")
+	_, ok = b.dmLastTarget.Load("789")
+	assert.True(t, ok, "other users keep theirs")
+}
+
+func TestV2_DirectMessage_LastTargetIsPerBroker(t *testing.T) {
+	b1, _, _, _ := dmTestBroker(t)
+	b2, _, _, _ := dmTestBroker(t)
+	b1.rememberDMTarget("456", "proj-1", "coder")
+
+	_, ok := b2.dmLastTarget.Load("456")
+	assert.False(t, ok)
+}
+
+func TestV2_DirectMessage_ConfigureForgetsLastTarget(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	b := NewV2(slog.Default())
+	defer b.Close()
+	cfg := map[string]string{
+		"bot_token":    "test-token",
+		"api_base_url": tgSrv.srv.URL,
+		"hub_url":      "http://hub.test",
+		"broker_id":    "broker-test",
+		"db_path":      filepath.Join(t.TempDir(), "test.db"),
+	}
+	require.NoError(t, b.Configure(cfg))
+	b.rememberDMTarget("456", "proj-1", "coder")
+
+	require.NoError(t, b.Configure(cfg))
+
+	_, ok := b.dmLastTarget.Load("456")
+	assert.False(t, ok)
+}
+
+func TestV2_FindAgentProject_NilHubClient(t *testing.T) {
+	b, _, _, _ := dmTestBroker(t)
+	_, _, err := b.findAgentProject(context.Background(), nil, "user:alice@example.com", "", "coder")
+	assert.ErrorIs(t, err, errHubNotConfigured)
+}
+
+func TestV2_FindAgentProject_SkipsForbiddenProjectOnlyWithoutProjectRef(t *testing.T) {
+	b, _, hub, _ := dmTestBroker(t)
+	principal := "user:alice@example.com"
+	hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-0", Slug: "zero"}, {ID: "proj-1", Slug: "alpha"}}}
+	hub.listAgentsErrByProject = map[string]error{"proj-0": &HubError{Op: "list agents", StatusCode: http.StatusForbidden, Code: "forbidden"}}
+	ctx := context.Background()
+
+	id, _, err := b.findAgentProject(ctx, hub, principal, "", "coder")
+	require.NoError(t, err)
+	assert.Equal(t, "proj-1", id)
+
+	_, _, err = b.findAgentProject(ctx, hub, principal, "zero", "coder")
+	assert.Error(t, err, "an explicit project that refuses is an error")
+
+	hub.listAgentsErrByProject["proj-0"] = &HubError{Op: "list agents", StatusCode: http.StatusForbidden, Code: "forbidden", Message: "on-behalf-of principal is gone"}
+	_, _, err = b.findAgentProject(ctx, hub, principal, "", "coder")
+	assert.Error(t, err, "a stale link is an error")
+
+	hub.listAgentsErrByProject["proj-0"] = &HubError{Op: "list agents", StatusCode: http.StatusInternalServerError, Code: "internal_error"}
+	_, _, err = b.findAgentProject(ctx, hub, principal, "", "coder")
+	assert.Error(t, err, "other failures are errors")
+}
+
+func TestV2_Publish_FailedDMSendDoesNotRememberTarget(t *testing.T) {
+	b, tgSrv, _, _ := dmTestBroker(t)
+	tgSrv.mu.Lock()
+	tgSrv.failSendMessage = true
+	tgSrv.mu.Unlock()
+
+	_ = b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", agentReplyFor("user:alice@example.com"))
+
+	_, ok := b.dmLastTarget.Load("456")
+	assert.False(t, ok)
+}
+
+func TestV2_Publish_DeniedRecipientDoesNotRememberTarget(t *testing.T) {
+	b, _, hub, _ := dmTestBroker(t)
+	principal := "user:alice@example.com"
+	hub.userProjects = map[string][]ProjectOption{principal: {}}
+
+	require.NoError(t, b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", agentReplyFor("user:alice@example.com")))
+
+	_, ok := b.dmLastTarget.Load("456")
+	assert.False(t, ok)
+}
+
+func TestV2_DirectMessage_FailedDeliveryDoesNotRememberTarget(t *testing.T) {
+	b, tgSrv, _, _ := dmTestBroker(t)
+	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer hubSrv.Close()
+	b.mu.Lock()
+	b.InboundHandler = nil
+	b.hubURL = hubSrv.URL
+	b.httpClient = hubSrv.Client()
+	b.mu.Unlock()
+
+	b.handleIncomingMessageV2(b.gen, dmText("@coder hi"))
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Contains(t, sent[0].Text, "not delivered")
+	_, ok := b.dmLastTarget.Load("456")
+	assert.False(t, ok)
+	cc, err := b.store.GetConversationContext(context.Background(), "456", "proj-1", "coder")
+	require.NoError(t, err)
+	assert.Nil(t, cc)
+}
+
+func TestV2_DirectMessage_AgentNameParsing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text     string
+		wantMsg  string
+		wantHelp bool
+	}{
+		"newline separator": {"@coder\nplease", "please", false},
+		"colon":             {"@coder: hi", "hi", false},
+		"comma":             {"@coder, hi", "hi", false},
+		"tab":               {"@coder\thi", "hi", false},
+		"empty project":     {"@/coder hi", "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, tgSrv, _, delivered := dmTestBroker(t)
+			b.handleIncomingMessageV2(b.gen, dmText(tc.text))
+			if tc.wantHelp {
+				assert.Empty(t, delivered())
+				sent := tgSrv.getSentMessages()
+				require.Len(t, sent, 1)
+				assert.Contains(t, sent[0].Text, "@agent")
+				return
+			}
+			got := delivered()
+			require.Len(t, got, 1)
+			assert.Equal(t, tc.wantMsg, got[0].msg.Msg)
+		})
+	}
 }

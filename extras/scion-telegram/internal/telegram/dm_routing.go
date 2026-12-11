@@ -23,37 +23,48 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 )
 
-const dmHelpText = "Reply to an agent's message, or start with @agent (or @project/agent), to write to an agent.\n" +
-	"/new <project> <name> [template=<t>] <task> creates an agent. /help lists commands."
+const dmHelpText = "Reply to an agent's message, or start with @agent (or @project/agent), to write to an agent. /help lists commands."
 
 // dmTarget is the agent a user last talked to in their DM with the bot.
 type dmTarget struct{ projectID, agentSlug string }
 
-// dmLastTarget maps a Telegram user ID to their last dmTarget. In memory
-// only: after a restart the user replies to a message or names the agent.
-var dmLastTarget sync.Map
-
-func rememberDMTarget(telegramUserID, projectID, agentSlug string) {
+// rememberDMTarget records the agent a user last talked to in their DM.
+// dmLastTarget is in memory only: after a restart the user replies to a
+// message or names the agent.
+func (b *TelegramBrokerV2) rememberDMTarget(telegramUserID, projectID, agentSlug string) {
 	if telegramUserID != "" && projectID != "" && agentSlug != "" {
-		dmLastTarget.Store(telegramUserID, dmTarget{projectID, agentSlug})
+		b.dmLastTarget.Store(telegramUserID, dmTarget{projectID, agentSlug})
 	}
+}
+
+// clearDMTargets forgets the DM target of a user, or of every user when
+// telegramUserID is empty.
+func (b *TelegramBrokerV2) clearDMTargets(telegramUserID string) {
+	if telegramUserID != "" {
+		b.dmLastTarget.Delete(telegramUserID)
+		return
+	}
+	b.dmLastTarget.Range(func(k, _ any) bool {
+		b.dmLastTarget.Delete(k)
+		return true
+	})
 }
 
 // rememberDMConversation records the user's DM as the chat for agent
 // messages to them and as their current DM target.
-func rememberDMConversation(ctx context.Context, store Store, telegramUserID, projectID, agentSlug string) error {
+func (b *TelegramBrokerV2) rememberDMConversation(ctx context.Context, store Store, telegramUserID, projectID, agentSlug string) error {
 	chatID, err := strconv.ParseInt(telegramUserID, 10, 64)
 	if err != nil {
 		return err
 	}
-	rememberDMTarget(telegramUserID, projectID, agentSlug)
+	b.rememberDMTarget(telegramUserID, projectID, agentSlug)
 	return store.SaveConversationContext(ctx, &ConversationContext{
 		TelegramUserID: telegramUserID,
 		ProjectID:      projectID,
@@ -67,6 +78,9 @@ func rememberDMConversation(ctx context.Context, store Store, telegramUserID, pr
 // read, that has an agent named slug. projectRef (slug, name or ID) narrows
 // the search. ambiguous is true when several projects match.
 func (b *TelegramBrokerV2) findAgentProject(ctx context.Context, hubClient HubClient, principal, projectRef, slug string) (projectID string, ambiguous bool, err error) {
+	if hubClient == nil {
+		return "", false, errHubNotConfigured
+	}
 	projects, err := hubClient.ListProjectsForUser(ctx, principal)
 	if err != nil {
 		return "", false, err
@@ -77,6 +91,10 @@ func (b *TelegramBrokerV2) findAgentProject(ctx context.Context, hubClient HubCl
 		}
 		agents, err := hubClient.ListAgents(ctx, p.ID, principal)
 		if err != nil {
+			if projectRef == "" && isForbiddenHubError(err) && !isStaleLinkError(err) {
+				b.log.Debug("Skipping project the hub refuses to list agents for", "project_id", p.ID, "error", err)
+				continue
+			}
 			return "", false, err
 		}
 		for _, a := range agents {
@@ -119,12 +137,28 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 	userID := strconv.FormatInt(tgMsg.From.ID, 10)
 	text := strings.TrimSpace(tgMsg.Text)
 
+	if strings.HasPrefix(text, "/") {
+		say("Unknown command. " + dmHelpText)
+		return
+	}
+
 	var projectRef, slug, projectID string
 	switch {
 	case strings.HasPrefix(text, "@"):
-		name, rest, _ := strings.Cut(text[1:], " ")
+		name, rest := text[1:], ""
+		if i := strings.IndexFunc(name, unicode.IsSpace); i >= 0 {
+			name, rest = name[:i], name[i:]
+		}
 		text = strings.TrimSpace(rest)
+		// Same trailing punctuation rule as @mentions in group chats.
+		name = strings.TrimRightFunc(name, func(r rune) bool {
+			return unicode.IsPunct(r) && r != '_' && r != '-'
+		})
 		if p, s, ok := strings.Cut(name, "/"); ok {
+			if p == "" {
+				say(dmHelpText)
+				return
+			}
 			projectRef, slug = p, s
 		} else {
 			slug = name
@@ -132,7 +166,7 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 	case b.isReplyToBot(tgMsg):
 		slug = extractAgentFromBotMessage(tgMsg.ReplyToMessage.Text)
 	default:
-		if t, ok := dmLastTarget.Load(userID); ok {
+		if t, ok := b.dmLastTarget.Load(userID); ok {
 			projectID, slug = t.(dmTarget).projectID, t.(dmTarget).agentSlug
 		}
 	}
@@ -157,10 +191,6 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 			say("No agent named " + slug + " in your projects.")
 			return
 		}
-	}
-
-	if err := rememberDMConversation(ctx, g.store, userID, projectID, slug); err != nil {
-		b.log.Warn("Failed to save DM conversation context", "error", err)
 	}
 
 	hubSenderID := userID
@@ -189,5 +219,9 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 			deliveryErr = "HTTP " + strconv.Itoa(status)
 		}
 		say("Message to " + slug + " was not delivered: " + deliveryErr)
+		return
+	}
+	if err := b.rememberDMConversation(ctx, g.store, userID, projectID, slug); err != nil {
+		b.log.Warn("Failed to save DM conversation context", "error", err)
 	}
 }

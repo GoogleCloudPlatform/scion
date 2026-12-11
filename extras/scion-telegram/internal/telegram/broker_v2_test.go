@@ -50,6 +50,8 @@ type fakeHubClient struct {
 	userProjects map[string][]ProjectOption
 	// listAgentsErr, when set, is returned by ListAgents.
 	listAgentsErr error
+	// listAgentsErrByProject, when set, is returned by ListAgents for that project.
+	listAgentsErrByProject map[string]error
 	// listUserProjectsErr, when set, is returned by ListProjectsForUser.
 	listUserProjectsErr error
 	// listUserProjectsGate, when set, is waited on by ListProjectsForUser
@@ -117,6 +119,9 @@ func (f *fakeHubClient) ListAgents(_ context.Context, projectID, onBehalfOf stri
 	if f.listAgentsErr != nil {
 		return nil, f.listAgentsErr
 	}
+	if err := f.listAgentsErrByProject[projectID]; err != nil {
+		return nil, err
+	}
 	return f.agents[projectID], nil
 }
 
@@ -163,6 +168,8 @@ type fakeTGServerV2 struct {
 	chatMemberDelay       time.Duration
 	chatMemberInFlight    int
 	chatMemberMaxInFlight int
+	// failSendMessage makes sendMessage fail with a server error.
+	failSendMessage bool
 	// failSetWebhook makes setWebhook fail with a Telegram error.
 	failSetWebhook bool
 	// failDeleteWebhook makes deleteWebhook fail with a Telegram error.
@@ -215,6 +222,11 @@ func newFakeTGServerV2(t *testing.T) *fakeTGServerV2 {
 				return
 			}
 			f.mu.Lock()
+			if f.failSendMessage {
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			f.sentMessages = append(f.sentMessages, req)
 			msgID := f.nextSendMessageID
 			f.nextSendMessageID++
