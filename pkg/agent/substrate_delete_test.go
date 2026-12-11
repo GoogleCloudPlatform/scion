@@ -602,7 +602,9 @@ func TestSubstrateAgentManagerDeleteTarget_RunScopedDoubleCallWhileDeleting(t *t
 	actorServer := newFakeSubstrateActorServer()
 	defer actorServer.Close()
 
-	rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{})
+	rt := scionruntime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.URL), nil, config.V1SubstrateConfig{
+		BootstrapAuth: config.SubstrateBootstrapAuthFirstWins,
+	})
 	id, err := rt.Run(context.Background(), scionruntime.RunConfig{
 		Name:         "projA--dev",
 		Project:      "projA",

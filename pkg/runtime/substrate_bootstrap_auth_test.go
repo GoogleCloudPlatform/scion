@@ -204,7 +204,8 @@ func TestSubstrateBootstrapAuth_EndToEndRealControlServer(t *testing.T) {
 	cfg := testSubstrateRunConfig()
 	atespace := substrateAtespaceName(cfg.ProjectID)
 	metadataDir := realBootstrapTempDir(t)
-	writeTestActorMetadataFiles(t, metadataDir, atespace, cfg.Name, fakeActorUID)
+	actorName := "scion-11111111-1111-4111-8111-111111111111"
+	writeTestActorMetadataFiles(t, metadataDir, atespace, actorName, fakeActorUID)
 
 	verifier, err := sciontoolsubstrate.NewActorJWTNonceVerifier(sciontoolsubstrate.ActorJWTVerifierConfig{
 		Issuer:           auth.issuer,
@@ -253,7 +254,7 @@ func TestSubstrateBootstrapAuth_EndToEndRealControlServer(t *testing.T) {
 		t.Fatalf("forged bootstrap status = %d, want 401", code)
 	}
 	// 2. Validly signed token for wrong audience rejected with 401.
-	wrongAudTok, err := auth.mint(atespace, cfg.Name, fakeActorUID, []string{"wrong-audience"}, 300)
+	wrongAudTok, err := auth.mint(atespace, actorName, fakeActorUID, []string{"wrong-audience"}, 300)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +262,7 @@ func TestSubstrateBootstrapAuth_EndToEndRealControlServer(t *testing.T) {
 		t.Fatalf("wrong-audience bootstrap status = %d, want 401", code)
 	}
 	// 3. Validly signed token for wrong actor UID rejected with 401.
-	wrongUIDTok, err := auth.mint(atespace, cfg.Name, "different-uid", []string{substrateenv.BootstrapJWTAudienceDefault}, 300)
+	wrongUIDTok, err := auth.mint(atespace, actorName, "different-uid", []string{substrateenv.BootstrapJWTAudienceDefault}, 300)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,13 +296,14 @@ func TestSubstrateBootstrapAuth_EndToEndRealControlServer(t *testing.T) {
 		SnapshotStorage: "gs://bucket/prefix/",
 	})
 	rt.SetActorJWKSProviderForTest(auth.provider)
+	rt.newActorName = func() string { return actorName }
 
 	id, err := rt.Run(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("Run() with real ActorJWTNonceVerifier failed: %v", err)
 	}
-	if id != atespace+"/"+cfg.Name {
-		t.Errorf("Run() id = %q, want %q", id, atespace+"/"+cfg.Name)
+	if id != atespace+"/"+actorName {
+		t.Errorf("Run() id = %q, want %q", id, atespace+"/"+actorName)
 	}
 	if createdTmpl == nil {
 		t.Fatal("CreateActorTemplate was not called")
@@ -548,6 +550,20 @@ func TestSubstrateBootstrapAuth_KeyRotationRefreshesCachedJWKS(t *testing.T) {
 		activeSrvMu.Unlock()
 		return origCreate(req)
 	}
+	// Simulate atelet projecting live /run/ate/actor/{atespace,name,uid} for
+	// each newly minted UUID actor on CreateActor.
+	origCreateActor := fc.createActor
+	fc.createActor = func(req *ateapipb.CreateActorRequest) (*ateapipb.Actor, error) {
+		actor, cerr := origCreateActor(req)
+		if cerr == nil {
+			writeTestActorMetadataFiles(t, metadataDir,
+				actor.GetMetadata().GetAtespace(),
+				actor.GetMetadata().GetName(),
+				actor.GetMetadata().GetUid(),
+			)
+		}
+		return actor, cerr
+	}
 	// ate-api signs with rotated kid-v2 while broker cache still holds only kid-v1.
 	fc.mintActorJwt = func(req *ateapipb.MintActorJwtRequest) (*ateapipb.MintActorJwtResponse, error) {
 		tok, merr := auth2.mint(req.GetActor().GetAtespace(), req.GetActor().GetName(), fakeActorUID, req.GetAudiences(), req.GetExpirationSeconds())
@@ -575,7 +591,6 @@ func TestSubstrateBootstrapAuth_KeyRotationRefreshesCachedJWKS(t *testing.T) {
 	// Second Run builds a new template carrying the rotated JWKS and succeeds.
 	cfg2 := testSubstrateRunConfig()
 	cfg2.Name = "test-agent-2"
-	writeTestActorMetadataFiles(t, metadataDir, atespace, cfg2.Name, fakeActorUID)
 	if _, err := rt.Run(context.Background(), cfg2); err != nil {
 		t.Fatalf("second Run() after JWKS refresh err: %v", err)
 	}
@@ -603,9 +618,7 @@ func TestSubstrateBootstrapAuth_KeyRotationRefreshFailureReportedHonestly(t *tes
 	}
 
 	cfg := testSubstrateRunConfig()
-	atespace := substrateAtespaceName(cfg.ProjectID)
 	metadataDir := realBootstrapTempDir(t)
-	writeTestActorMetadataFiles(t, metadataDir, atespace, cfg.Name, fakeActorUID)
 
 	v, err := sciontoolsubstrate.NewActorJWTNonceVerifier(sciontoolsubstrate.ActorJWTVerifierConfig{
 		Issuer:           auth1.issuer,
@@ -625,6 +638,18 @@ func TestSubstrateBootstrapAuth_KeyRotationRefreshFailureReportedHonestly(t *tes
 
 	rec := &callRecorder{}
 	fc := newFakeControlClient(rec)
+	origCreateActor := fc.createActor
+	fc.createActor = func(req *ateapipb.CreateActorRequest) (*ateapipb.Actor, error) {
+		actor, cerr := origCreateActor(req)
+		if cerr == nil {
+			writeTestActorMetadataFiles(t, metadataDir,
+				actor.GetMetadata().GetAtespace(),
+				actor.GetMetadata().GetName(),
+				actor.GetMetadata().GetUid(),
+			)
+		}
+		return actor, cerr
+	}
 	fc.mintActorJwt = func(req *ateapipb.MintActorJwtRequest) (*ateapipb.MintActorJwtResponse, error) {
 		tok, merr := auth2.mint(req.GetActor().GetAtespace(), req.GetActor().GetName(), fakeActorUID, req.GetAudiences(), req.GetExpirationSeconds())
 		if merr != nil {
@@ -662,9 +687,7 @@ func TestSubstrateBootstrapAuth_VolumeOnlyResume401GivesActionableHint(t *testin
 	}
 
 	cfg := testSubstrateRunConfig()
-	atespace := substrateAtespaceName(cfg.ProjectID)
 	metadataDir := realBootstrapTempDir(t)
-	writeTestActorMetadataFiles(t, metadataDir, atespace, cfg.Name, fakeActorUID)
 
 	makeOldServer := func() *httptest.Server {
 		v, err := sciontoolsubstrate.NewActorJWTNonceVerifier(sciontoolsubstrate.ActorJWTVerifierConfig{
@@ -716,6 +739,15 @@ func TestSubstrateBootstrapAuth_VolumeOnlyResume401GivesActionableHint(t *testin
 
 	w := newWireRecorder()
 	actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
+	w.replies["CreateActor"] = func(req proto.Message) (proto.Message, error) {
+		in := req.(*ateapipb.CreateActorRequest).GetActor()
+		atespace := in.GetMetadata().GetAtespace()
+		name := in.GetMetadata().GetName()
+		writeTestActorMetadataFiles(t, metadataDir, atespace, name, fakeActorUID)
+		return &ateapipb.Actor{
+			Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: name, Uid: fakeActorUID},
+		}, nil
+	}
 	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
 		ref := req.(*ateapipb.GetActorRequest).GetActor()
 		return &ateapipb.Actor{
@@ -773,9 +805,7 @@ func TestSubstrateBootstrapAuth_VolumeOnlyResumeMintsFreshActorJWT(t *testing.T)
 	auth := testSharedActorJWTAuthority(t)
 
 	cfg := testSubstrateRunConfig()
-	atespace := substrateAtespaceName(cfg.ProjectID)
 	metadataDir := realBootstrapTempDir(t)
-	writeTestActorMetadataFiles(t, metadataDir, atespace, cfg.Name, fakeActorUID)
 
 	makeControlServer := func() (*sciontoolsubstrate.Server, *httptest.Server) {
 		v, err := sciontoolsubstrate.NewActorJWTNonceVerifier(sciontoolsubstrate.ActorJWTVerifierConfig{
@@ -833,6 +863,15 @@ func TestSubstrateBootstrapAuth_VolumeOnlyResumeMintsFreshActorJWT(t *testing.T)
 
 	w := newWireRecorder()
 	var actorState = ateapipb.ActorState_ACTOR_STATE_RUNNING
+	w.replies["CreateActor"] = func(req proto.Message) (proto.Message, error) {
+		in := req.(*ateapipb.CreateActorRequest).GetActor()
+		atespace := in.GetMetadata().GetAtespace()
+		name := in.GetMetadata().GetName()
+		writeTestActorMetadataFiles(t, metadataDir, atespace, name, fakeActorUID)
+		return &ateapipb.Actor{
+			Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: name, Uid: fakeActorUID},
+		}, nil
+	}
 	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
 		ref := req.(*ateapipb.GetActorRequest).GetActor()
 		return &ateapipb.Actor{
