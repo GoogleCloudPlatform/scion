@@ -688,6 +688,26 @@ jobs:
           fi
           exit "$rc"
 
+      - name: Check pkg/hub Growth Guard
+        run: |
+          set +e
+          ./hack/check-hub-growth.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=pkg/hub growth guard NOT checked::check-hub-growth --self-test failed (exit $rc) — the guard itself is broken or could not run, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-hub-growth.sh
+          rc=$?
+          set -e
+          if [ "$rc" -eq 1 ]; then
+            echo "::error title=pkg/hub growth guard::Top-level pkg/hub gained a new production file or (*Server) method, a deps_*.go forwarder exceeded 15 lines, a zz_alias_*.go declared a *Server method, or hack/hub-toplevel-baseline.txt is stale. Author new features in pkg/hub/<area> (registered in hack/areadag/dag.txt) or run ./hack/check-hub-growth.sh --update after extractions. Details are in the step log."
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error title=pkg/hub growth guard NOT checked::check-hub-growth could not run (exit $rc) — nothing was analysed."
+          fi
+          exit "$rc"
+
       - name: Check Harness Coverage in Cloud Build Configs
         run: |
           # Invoked directly rather than via a Makefile target, for the same
