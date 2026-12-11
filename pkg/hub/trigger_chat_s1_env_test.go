@@ -30,7 +30,8 @@ import (
 )
 
 func TestRegisterTriggerRules_RegistersTriggerChatSystemOneEnv(t *testing.T) {
-	eng, cel := newHubRuleEngine()
+	eng, cel, err := newRuleEngine()
+	require.NoError(t, err)
 	srv := &Server{
 		config: ServerConfig{
 			StartupServerSettings: &config.V1ServerConfig{
