@@ -228,10 +228,12 @@ scion trigger preset apply github.command \
   --field command=review --field on=pull_request \
   --dispatch --template reviewer --strict
 
-# Subscribe the current agent to CI completion on a PR (wake + offline=start, 6h queue TTL)
+# Subscribe the current agent to CI completion on a PR (wakes if suspended; queues up to 6h if stopped)
 scion trigger preset apply github.ci_completed \
   --pr octo-org/octo-repo#42 --message-self
 ```
+
+When using `github.ci_completed` with `--message-self`, the PR agent is woken if suspended; a stopped agent is not restarted — the message waits up to 6h in the offline queue. Because the default `--message-self` delivery uses `offline: "queue"` (not dispatch-class), the Hub GitHub App identity prerequisite and the `max_event_age` (default `1h`) staleness bound apply only to dispatch-class actions (`--action dispatch-agent`, `github.comment`, or hand-authored `offline: "start"`).
 
 ### `--strict` widening check
 
