@@ -356,7 +356,7 @@ answers with a `400`:
 | Claude Code (2.1.325) | `StopFailure`, with the provider's message | Yes, also for a `401` (`authentication_failed: ...`) |
 | Antigravity (1.5.9) | `Stop` with `error` | Yes |
 | grok-build (1.0.77) | `StopFailure` with `errorDetails` | Yes |
-| OpenCode (1.19.5) | `session.idle` with the bridge's error | Yes; the reason has the error name and status, not the provider's message |
+| OpenCode (2.5.0) | `session.execution.failed` with the bridge's structured `error` | Yes; the reason has the error type and status, not the provider's message |
 | Pi | `agent_end` with `error` from the bridge | Yes (bridge test payloads) |
 | Codex (0.169.0) | None: a failed turn fires no `Stop` and no notify | No; the agent stays `thinking`, and never `completed` |
 | Gemini CLI (0.68.0) | None: `AfterAgent` fires without an error | No; the agent shows `working` |

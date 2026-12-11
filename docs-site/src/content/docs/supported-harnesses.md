@@ -112,26 +112,27 @@ When the level is unset or blank, the variable is not set, so Claude Code keeps 
 
 ## 3. OpenCode (`opencode`)
 
-The OpenCode TUI.
+The OpenCode 2.x CLI/TUI (`@opencode/cli` `2.5.0`, launched via `opencode --standalone`).
 
 ### Authentication
-OpenCode supports two authentication methods (auto-detected in this order):
+OpenCode supports three authentication methods (auto-detected in this order):
 - **API Key** (`api-key`): Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in your environment (Anthropic preferred).
-- **Auth File** (`auth-file`): Uses `~/.local/share/opencode/auth.json` if available. Scion copies this file from your host when the agent is created.
+- **Auth File** (`auth-file`): Provide the `OPENCODE_AUTH` file secret (staged to `~/.local/share/opencode/auth.json`). At agent start, the provisioner imports the JSON export array into OpenCode 2.x's SQLite credential store via `opencode auth import --standalone` and removes the temporary file. Capture credentials from OpenCode 2.x with `opencode auth export --standalone` (or run `capture_auth.py` after `opencode auth login --standalone`).
+- **Vertex AI** (`vertex-ai`): Set `GOOGLE_VERTEX_PROJECT` (or `GOOGLE_CLOUD_PROJECT`) and a location (`GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_REGION`, or `VERTEX_LOCATION`). When no model is configured, the provisioner defaults `model` to `google-vertex/gemini-2.5-pro` (and `agents.title.model` to `google-vertex/gemini-2.5-flash`).
 
 ### Configuration
-- **Config File**: `~/.config/opencode/opencode.json`, in the current opencode schema. The provisioner merges `model`, MCP servers (under `mcp`) and, for Vertex AI, `google-vertex/...` default models plus `disabled_providers: ["github-copilot"]` into this file. An explicit `SCION_MODEL` wins over the Vertex default, and the Vertex default never replaces a `model` already in the file. A file that is not plain JSON (for example one with comments) is left unchanged, with a warning.
-- **Size aliases**: the bundled `model_aliases` are not yet in opencode's `provider/model` form, so the provisioner skips them with a warning and leaves `model` unchanged (ptone/scion#3065).
+- **Config File**: `~/.config/opencode/opencode.json` (plus `~/.config/opencode/cli.json`, seeded if absent with the default CLI/TUI theme). The provisioner sets `"update": "disable"`, merges `model`, MCP servers (under `mcp.servers`), and, for Vertex AI, `google-vertex/gemini-2.5-pro` / `google-vertex/gemini-2.5-flash` defaults into `opencode.json`, and rewrites retired 1.x provider prefixes (such as `google-vertex-anthropic`) to their 2.x equivalents (`google-vertex`). An explicit `SCION_MODEL` wins over the Vertex default, and the Vertex default never replaces a `model` already in the file. A file that is not plain JSON (for example one with comments) is left unchanged, with a warning.
+- **Size aliases**: The bundled `model_aliases` map `small`, `medium`, `large`, and `extra-large` to `anthropic/...` `provider/model` IDs. When authenticating with `vertex-ai`, `OPENAI_API_KEY`, or a non-Anthropic `auth-file`, override `model_aliases` in your harness-config or pass a concrete `provider/model` ID (such as `google-vertex/gemini-2.5-pro`).
 - **`opencode.jsonc`**: opencode loads `opencode.jsonc` after `opencode.json`, so its keys (including `model`) override the file the provisioner writes.
 - **Environment**: Respects standard OpenCode environment variables.
 - **Model Resolution**: Supports model selection via the `SCION_MODEL` environment variable. The provisioning script resolves it with `scion_harness.resolve_model`, which maps a size alias through the harness-config's `model_aliases` to configure the underlying model.
-- **Catalog Pre-fetch**: The provisioner automatically pre-fetches the `models.dev` catalog to ensure fresh model data is available before startup.
+- **Catalog Pre-fetch**: The provisioner automatically pre-fetches the `models.opencode.ai` catalog into `~/.cache/opencode/models.json` and exports `OPENCODE_MODELS_PATH` so OpenCode 2.x uses fresh model data on startup.
 
 ### Hooks
-OpenCode communicates lifecycle events to the Scion Hub via a **hook bridge plugin**. The hook bridge translates OpenCode events into standard Scion lifecycle signals using the `opencode` hook dialect, enabling status reporting, activity tracking, and notification dispatch.
+OpenCode communicates lifecycle events to the Scion Hub via a **hook bridge plugin**. The hook bridge translates OpenCode 2.x bus events (`session.execution.*`, `session.step.*`, `permission.*`) and tool hooks into standard Scion lifecycle signals using the `opencode` hook dialect, enabling status reporting, activity tracking, and notification dispatch.
 
 ### Known Limitations
-- **Auth File Copy**: The `auth.json` file is copied only when the agent is **created**. If you update your host credentials, you may need to manually update the file in the agent or recreate the agent.
+- **OpenCode 1.x `auth.json` incompatibility**: OpenCode 2.x stores credentials in SQLite and imports `OPENCODE_AUTH` via `opencode auth import --standalone`. Existing OpenCode 1.x `auth.json` secrets must be re-captured from OpenCode 2.x using `opencode auth export --standalone`.
 
 ---
 

@@ -1948,12 +1948,12 @@ Manages notifications and notification subscriptions (aliases: `notification`, `
 
 Manage one-shot scheduled events and recurring cron schedules on the Hub for the active project (requires Hub mode; available in both human and agent mode). See [Scheduling](/scion/hosted/user/scheduling/) for event types, time zones, exec prerequisites, and authority rules.
 
-- `scion schedule create [-- <argv...>]`: Schedule a one-shot event. Requires timing (`--in <duration>` or `--at <ISO-8601>`) and `--agent <name>`.
+- `scion schedule create [-- <argv...>]`: Schedule a one-shot event. Requires timing (`--in <duration>` or `--at <ISO-8601>`) and `--agent <name>` (when run inside an agent, `--agent` defaults to the calling agent). Text output prints a `cancel with: scion schedule cancel <id>` hint.
     - Flags:
         - `--name <name>`: Optional label for the scheduled event (shown in `list` and `get`, and accepted by `cancel <name>` when unique among visible pending events).
         - `--in <duration>`, `--at <ISO-8601>`: Relative delay (for example `30m`, `1h`) or absolute fire timestamp (mutually exclusive; one required).
         - `--type <message|exec>`: Event type (default: `message`; `exec` requires the `hub.conduit` and `hub.exec_schedules` experiments on the Hub).
-        - `--agent <name>` (required): Target agent name.
+        - `--agent <name>`: Target agent name (required outside an agent; defaults to the calling agent in agent mode).
         - `--message <text>`: Message body (`message` events only; required for `message`, rejected with `--type exec`).
         - `--interrupt`: Interrupt the target agent (`message` events only; rejected with `--type exec`).
         - `--wake`: Resume the target agent if it is suspended when a `message` event fires (`message` events only; requires permission to start it; stopped agents are not resumed; rejected with `--type exec`).
@@ -1966,8 +1966,9 @@ Manage one-shot scheduled events and recurring cron schedules on the Hub for the
         - `--cron "<min> <hour> <dom> <mon> <dow>"` (required): Standard 5-field cron expression (zone prefixes `CRON_TZ=` and `TZ=` are rejected).
         - `--time-zone <IANA-zone>`: IANA time zone in which `--cron` is evaluated (for example `America/Los_Angeles`; defaults to `UTC` when omitted; displayed next-run times follow `--tz` / display zone).
         - `--type <message|exec>`, `--agent <name>`, `--message <text>`, `--interrupt`, `--wake`, `--timeout <duration>`, `--capture-output <none|json|tail>`, `-- <argv...>`: Same event parameters and validation rules as `create`.
-- `scion schedule list`: List recurring schedules and one-shot events in the project. When caller-scoped (`scope: "caller"` or authenticated with an agent token), the Hub returns only schedules and events whose recorded authority is that agent, and text mode prints `Note: showing only schedules and events held by this agent (other project schedules are hidden).` on stdout. When either section is truncated, a notice is written to stderr in both table and `--format json` modes, and `--format json` includes `truncated` on each returned section (`events` / `schedules`).
+- `scion schedule list`: List recurring schedules and one-shot events in the project. The one-shot events table shows `ID`, `NAME`, `TYPE`, `TARGET` (target agent name/ID or template), `STATUS`, `FIRE AT`, `CREATED`, and `MESSAGE` (a truncated excerpt of the message, task, or exec command, or `<redacted>`). When caller-scoped (`scope: "caller"` or authenticated with an agent token), the Hub returns only schedules and events whose recorded authority is that agent, and text mode prints `Note: showing only schedules and events held by this agent (other project schedules are hidden).` on stdout. When either section is truncated, a notice is written to stderr in both table and `--format json` modes, and `--format json` includes `truncated` on each returned section (`events` / `schedules`).
     - Flags:
+        - `--agent <name>`: Filter one-shot events and recurring schedules by target agent name (or slug) or ID.
         - `--show <all|events|recurring>`: Filter by resource type (default: `all`).
         - `--status <status>`: Filter by status (`pending`, `firing`, `fired`, `skipped`, `cancelled`, `expired`, `failed`, `active`, `paused`).
         - `--type <message|dispatch_agent|exec>`: Filter one-shot scheduled events by event type.
