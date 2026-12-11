@@ -187,6 +187,10 @@ export class ScionChatDecisions extends LitElement {
   @property()
   intro = '';
 
+  /** Hide the Dismiss action (for synthetic non-dismissable prompts such as rule proposals). */
+  @property({ type: Boolean })
+  hideDismiss = false;
+
   /** Injectable clock for deterministic dismissal-age tests. */
   clockNow: () => number = () => Date.now();
 
@@ -1677,6 +1681,7 @@ export class ScionChatDecisions extends LitElement {
   }
 
   private openDismissDialog(): void {
+    if (this.hideDismiss) return;
     if (!this.actionState.openDismissDialog()) return;
 
     const first = this.views[0];
@@ -1775,7 +1780,7 @@ export class ScionChatDecisions extends LitElement {
       }
       if (res.status === 403 && views[0]) {
         this.actionState.closeDismissDialogState();
-        this.applyDenied(views[0], res.code, res.reason);
+        this.applyDenied(views[0], res.code, res.reason, false, res.message);
         return;
       }
       showToast(res.message, 'danger');
@@ -1794,8 +1799,10 @@ export class ScionChatDecisions extends LitElement {
 
   private renderCardMenu(views: readonly DecisionView[]): TemplateResult | typeof nothing {
     if (!views.some((d) => this.rowWaitsOnViewer(d))) return nothing;
+    const showDismiss = !this.hideDismiss;
     const remMin = this.actionState.dismissRemainingMin;
     const linkUrl = this.copyLinkUrl;
+    if (!showDismiss && !linkUrl) return nothing;
     return html`<span class="menu">
       <sl-dropdown class="card-menu" placement="bottom-end" hoist data-card-menu>
         <sl-icon-button
@@ -1805,28 +1812,30 @@ export class ScionChatDecisions extends LitElement {
           data-card-menu-trigger
         ></sl-icon-button>
         <sl-menu>
-          ${remMin > 0
-            ? html`<sl-menu-item value="dismiss" disabled data-dismiss-menu-item>
-                <sl-icon slot="prefix" name="x-circle" aria-hidden="true"></sl-icon>
-                <sl-tooltip
-                  hoist
-                  data-dismiss-tooltip
-                  content=${`Dismiss available in ${remMin} min`}
+          ${showDismiss
+            ? remMin > 0
+              ? html`<sl-menu-item value="dismiss" disabled data-dismiss-menu-item>
+                  <sl-icon slot="prefix" name="x-circle" aria-hidden="true"></sl-icon>
+                  <sl-tooltip
+                    hoist
+                    data-dismiss-tooltip
+                    content=${`Dismiss available in ${remMin} min`}
+                  >
+                    <span class="menu-item-stack">
+                      <span>Dismiss…</span>
+                      <span class="menu-sub">Available in ${remMin} min</span>
+                    </span>
+                  </sl-tooltip>
+                </sl-menu-item>`
+              : html`<sl-menu-item
+                  value="dismiss"
+                  data-dismiss-menu-item
+                  @click=${(): void => this.openDismissDialog()}
                 >
-                  <span class="menu-item-stack">
-                    <span>Dismiss…</span>
-                    <span class="menu-sub">Available in ${remMin} min</span>
-                  </span>
-                </sl-tooltip>
-              </sl-menu-item>`
-            : html`<sl-menu-item
-                value="dismiss"
-                data-dismiss-menu-item
-                @click=${(): void => this.openDismissDialog()}
-              >
-                <sl-icon slot="prefix" name="x-circle" aria-hidden="true"></sl-icon>
-                Dismiss…
-              </sl-menu-item>`}
+                  <sl-icon slot="prefix" name="x-circle" aria-hidden="true"></sl-icon>
+                  Dismiss…
+                </sl-menu-item>`
+            : nothing}
           ${linkUrl
             ? html`<sl-menu-item
                 value="copy-link"
@@ -2270,7 +2279,7 @@ export class ScionChatDecisions extends LitElement {
         this.otherOpen = false;
         this.commentOpen = false;
         this.commentError = '';
-        this.applyDenied(d, res.code, res.reason);
+        this.applyDenied(d, res.code, res.reason, false, res.message);
         return;
       }
       showToast(res.message, 'danger');
@@ -2289,9 +2298,10 @@ export class ScionChatDecisions extends LitElement {
     d: DecisionView,
     code: string,
     reason: string | undefined,
-    hadComment = false
+    hadComment = false,
+    message?: string
   ): void {
-    const answerability = answerabilityFromDenial(code, reason, d.askerAgentName);
+    const answerability = answerabilityFromDenial(code, reason, d.askerAgentName, message);
     this.denied = answerability;
     const note = hadComment ? ' Your comment was not sent.' : '';
     showToast(`${blockedText(answerability)}${note}`, 'warning');
@@ -3555,7 +3565,7 @@ export class ScionChatDecisions extends LitElement {
         this.commentOpen = false;
         this.commentDraft = '';
         this.commentError = '';
-        this.applyDenied(actionable[0], res.code, res.reason, hadComment);
+        this.applyDenied(actionable[0], res.code, res.reason, hadComment, res.message);
         return;
       }
       showToast(res.message, 'danger');

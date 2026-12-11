@@ -726,3 +726,116 @@ describe('Made answer comment rendering', () => {
     expect(text(root.querySelector('[data-detail-comment]'))).toBe(hostile);
   });
 });
+
+describe('renderPromptCard rule-proposal cards (ptone/scion#11608)', () => {
+  function prompt(over: Partial<ProjectDecisionPromptView> = {}): ProjectDecisionPromptView {
+    return {
+      promptMessageId: 'msg-rp-1',
+      promptAvailable: true,
+      chatKey: 'rule-proposals:proj-1',
+      conversationLabel: 'Rule proposals',
+      conversationAvailable: false,
+      askerAgentId: 'agent-1',
+      askerAgentName: 'trigger-bot',
+      createdAt: '2026-12-01T12:00:00Z',
+      answerMode: 'single',
+      waitingOnYou: true,
+      canAnswer: true,
+      decisions: [
+        {
+          rowId: 'rp-row-1',
+          messageId: 'msg-rp-1',
+          key: 'rule-proposal',
+          ref: 'rule-proposal',
+          version: 1,
+          status: 'pending',
+          askerAgentId: 'agent-1',
+          askerAgentName: 'trigger-bot',
+          question: 'Approve create proposal for trigger?',
+          choices: [
+            { id: 'approve', label: 'Approve' },
+            { id: 'reject', label: 'Reject' },
+          ],
+        },
+      ],
+      ...over,
+    };
+  }
+
+  it('renders intro as plain text when present and does not interpret HTML', () => {
+    const htmlLookingIntro =
+      'Proposal digest: sha256:abc\n<img src=x onerror="window.__xss=1"><script>alert(1)</script><b>bold</b>';
+    const root = mountTemplate(
+      renderPromptCard(prompt({ intro: htmlLookingIntro }), {
+        currentUserId: 'u-me',
+        defaultProjectId: 'proj-1',
+        onAnswered: vi.fn(),
+        onJump: vi.fn(),
+      })
+    );
+    const introEl = root.querySelector('[data-prompt-intro]');
+    expect(introEl).not.toBeNull();
+    expect(introEl!.textContent).toBe(htmlLookingIntro);
+    expect(introEl!.querySelector('img')).toBeNull();
+    expect(introEl!.querySelector('script')).toBeNull();
+    expect(introEl!.querySelector('b')).toBeNull();
+  });
+
+  it('renders unchanged with no intro element when intro is absent', () => {
+    const root = mountTemplate(
+      renderPromptCard(prompt(), {
+        currentUserId: 'u-me',
+        defaultProjectId: 'proj-1',
+        onAnswered: vi.fn(),
+        onJump: vi.fn(),
+      })
+    );
+    expect(root.querySelector('[data-prompt-intro]')).toBeNull();
+  });
+
+  it('hides Dismiss and bulk-select checkbox on rule-proposal cards while keeping both on normal cards', async () => {
+    await import('./chat/chat-decisions.js');
+
+    const rpRoot = mountTemplate(
+      renderPromptCard(prompt({ chatKey: 'rule-proposals:proj-1' }), {
+        currentUserId: 'u-me',
+        defaultProjectId: 'proj-1',
+        onToggleSelect: vi.fn(),
+        onAnswered: vi.fn(),
+        onJump: vi.fn(),
+      })
+    );
+    expect(rpRoot.querySelector('[data-select-prompt]')).toBeNull();
+    const rpCard = rpRoot.querySelector('scion-chat-decisions') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    expect(rpCard).not.toBeNull();
+    await rpCard.updateComplete;
+    expect(rpCard.shadowRoot!.querySelector('[data-dismiss-menu-item]')).toBeNull();
+
+    const normalRoot = mountTemplate(
+      renderPromptCard(
+        prompt({
+          promptMessageId: 'msg-norm-1',
+          chatKey: 'topic-1',
+          conversationLabel: '#general',
+          conversationAvailable: true,
+        }),
+        {
+          currentUserId: 'u-me',
+          defaultProjectId: 'proj-1',
+          onToggleSelect: vi.fn(),
+          onAnswered: vi.fn(),
+          onJump: vi.fn(),
+        }
+      )
+    );
+    expect(normalRoot.querySelector('[data-select-prompt]')).not.toBeNull();
+    const normalCard = normalRoot.querySelector('scion-chat-decisions') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    expect(normalCard).not.toBeNull();
+    await normalCard.updateComplete;
+    expect(normalCard.shadowRoot!.querySelector('[data-dismiss-menu-item]')).not.toBeNull();
+  });
+});

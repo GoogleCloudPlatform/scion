@@ -200,6 +200,7 @@ import {
   dateBoundToIso,
   isEditableTarget,
   isOnlyTooRecentDismissError,
+  isRuleProposalChatKey,
   promptHasWaitingOnOthers,
   promptWaitingOnViewerRows,
   runWithConcurrencyLimit,
@@ -1943,6 +1944,7 @@ export class DecisionsPageController implements ReactiveController {
   }
 
   promptCanDismiss = (prompt: ProjectDecisionPromptView): boolean =>
+    !isRuleProposalChatKey(prompt.chatKey) &&
     promptWaitingOnViewerRows(prompt, this.currentUserId).length > 0;
 
   isPromptSelectable = (prompt: ProjectDecisionPromptView): boolean =>

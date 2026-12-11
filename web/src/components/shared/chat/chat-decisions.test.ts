@@ -3012,3 +3012,101 @@ describe('scion-chat-decisions comment-only 403 refusal (ptone/scion#9994)', () 
     expect(root(el).querySelector('.card-foot sl-button.submit')).toBeNull();
   });
 });
+
+describe('rule-proposal decision cards (ptone/scion#11608)', () => {
+  function proposalView(over: Partial<DecisionView> = {}): DecisionView {
+    return {
+      ...noDefault(),
+      rowId: 'rp-row-1',
+      messageId: 'rp-msg-1',
+      key: 'rule-proposal',
+      ref: 'rule-proposal',
+      askerAgentId: 'agent-1',
+      askerAgentName: 'trigger-bot',
+      question: 'Approve update proposal for trigger?',
+      choices: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+      ...over,
+    };
+  }
+
+  it('403 with a server message shows that message and disables the card', async () => {
+    const serverMsg = 'Approving this proposal requires trigger.update permission';
+    const el = await mount([proposalView()]);
+    apiFetch.mockResolvedValueOnce(res(403, { error: { code: 'forbidden', message: serverMsg } }));
+
+    button(el, 'approve').click();
+    await settle(el);
+
+    expect(el.answerBlocked).toBe(true);
+    expect(button(el, 'approve').hasAttribute('disabled')).toBe(true);
+    expect(button(el, 'reject').hasAttribute('disabled')).toBe(true);
+    const reasonEl = root(el).querySelector('.reason');
+    expect(reasonEl?.textContent?.replace(/\s+/g, ' ').trim()).toBe(serverMsg);
+    expect(showToast).toHaveBeenCalledWith(serverMsg, 'warning');
+  });
+
+  it('200 with decision closes the card', async () => {
+    const el = await mount([proposalView()]);
+    const answeredEvents: DecisionAnsweredDetail[] = [];
+    el.addEventListener('decision-answered', (e) =>
+      answeredEvents.push((e as CustomEvent<DecisionAnsweredDetail>).detail)
+    );
+    const closed = proposalView({
+      status: 'withdrawn',
+      withdrawn: {
+        at: '2026-12-10T12:00:00Z',
+        reason: 'proposal approved',
+        byName: 'trigger-bot',
+      },
+    });
+    apiFetch.mockResolvedValueOnce(res(200, { decision: closed, responseMessageId: '' }));
+
+    button(el, 'approve').click();
+    await settle(el);
+
+    expect(root(el).querySelector('.row')?.getAttribute('data-status')).toBe('withdrawn');
+    expect(button(el, 'approve').hasAttribute('disabled')).toBe(true);
+    expect(button(el, 'reject').hasAttribute('disabled')).toBe(true);
+    expect(answeredEvents).toHaveLength(1);
+    expect(answeredEvents[0]!.decisions[0]!.status).toBe('withdrawn');
+  });
+
+  it('409 with details.decision closes the card and shows a toast', async () => {
+    const el = await mount([proposalView()]);
+    const answeredEvents: DecisionAnsweredDetail[] = [];
+    el.addEventListener('decision-answered', (e) =>
+      answeredEvents.push((e as CustomEvent<DecisionAnsweredDetail>).detail)
+    );
+    const closed = proposalView({
+      status: 'withdrawn',
+      withdrawn: {
+        at: '2026-12-10T12:00:00Z',
+        reason: 'proposal stale',
+        byName: 'trigger-bot',
+      },
+    });
+    const staleMsg = 'target trigger changed since proposal was created; proposal marked stale';
+    apiFetch.mockResolvedValueOnce(
+      res(409, {
+        error: {
+          code: 'proposal_stale',
+          message: staleMsg,
+          details: { decision: closed },
+        },
+      })
+    );
+
+    button(el, 'approve').click();
+    await settle(el);
+
+    expect(root(el).querySelector('.row')?.getAttribute('data-status')).toBe('withdrawn');
+    expect(button(el, 'approve').hasAttribute('disabled')).toBe(true);
+    expect(button(el, 'reject').hasAttribute('disabled')).toBe(true);
+    expect(answeredEvents).toHaveLength(1);
+    expect(answeredEvents[0]!.decisions[0]!.status).toBe('withdrawn');
+    expect(showToast).toHaveBeenCalledWith(staleMsg, 'warning');
+  });
+});

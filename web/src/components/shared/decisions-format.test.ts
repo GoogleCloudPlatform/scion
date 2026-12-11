@@ -24,6 +24,7 @@ import {
   collectWaitingOnOthersItems,
   conversationHref,
   countActionableInPrompt,
+  isRuleProposalChatKey,
   promptHasWaitingOnOthers,
   replyHrefForEntry,
   surfaceDisplay,
@@ -227,5 +228,15 @@ describe('conversationHref and replyHrefForEntry for DM and group entries', () =
     );
     expect(replyHrefForEntry(makeLogEntry(), undefined)).toBeNull();
     expect(replyHrefForEntry(makeLogEntry({ conversationAvailable: false }), 'p-1')).toBeNull();
+  });
+});
+
+describe('isRuleProposalChatKey', () => {
+  it('requires the rule-proposals: prefix with a non-empty suffix', () => {
+    expect(isRuleProposalChatKey('rule-proposals:proj-1')).toBe(true);
+    expect(isRuleProposalChatKey('rule-proposals:')).toBe(false);
+    expect(isRuleProposalChatKey('')).toBe(false);
+    expect(isRuleProposalChatKey(undefined)).toBe(false);
+    expect(isRuleProposalChatKey('topic-1')).toBe(false);
   });
 });

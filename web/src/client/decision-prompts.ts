@@ -327,7 +327,11 @@ export async function answerDecision(
     ok: false,
     status: res.status,
     code: typeof err?.code === 'string' ? err.code : '',
-    message: apiErrorMessageFromBody(body) ?? `Failed to record the answer (${res.status}).`,
+    message:
+      apiErrorMessageFromBody(body) ??
+      (res.status === 403
+        ? GENERIC_ANSWER_DENIED_REASON
+        : `Failed to record the answer (${res.status}).`),
     ...(isDecisionView(details.decision) ? { decision: details.decision } : {}),
     ...(isDecisionView(details.replacedBy) ? { replacedBy: details.replacedBy } : {}),
     ...(typeof details.reason === 'string' ? { reason: details.reason } : {}),
@@ -435,7 +439,11 @@ export async function answerDecisionSet(
     ok: false,
     status: res.status,
     code: typeof err?.code === 'string' ? err.code : '',
-    message: apiErrorMessageFromBody(body) ?? `Failed to record the answers (${res.status}).`,
+    message:
+      apiErrorMessageFromBody(body) ??
+      (res.status === 403
+        ? GENERIC_ANSWER_DENIED_REASON
+        : `Failed to record the answers (${res.status}).`),
     ...(decisions ? { decisions } : {}),
     ...(reasons ? { reasons } : {}),
     ...(typeof details.reason === 'string' ? { reason: details.reason } : {}),
@@ -507,16 +515,19 @@ export function deniedAnswerability(
 /**
  * The answerability a 403 from an answer endpoint means (design §4.5 step
  * 3, authoritative): message_denied names the asker's rule, chat_post_denied
- * is a read-only thread, any other 403 a generic refusal.
+ * is a read-only thread, any other 403 preserves the server-provided message
+ * (falling back to a generic refusal when absent).
  */
 export function answerabilityFromDenial(
   code: string,
   reason: string | undefined,
-  askerName: string
+  askerName: string,
+  message?: string
 ): AskerAnswerability {
   if (code === 'message_denied') return deniedAnswerability(reason, askerName);
   if (code === 'chat_post_denied') return readOnlyAnswerability();
-  return { state: 'blocked', reason: GENERIC_ANSWER_DENIED_REASON };
+  const trimmed = message?.trim();
+  return { state: 'blocked', reason: trimmed || GENERIC_ANSWER_DENIED_REASON };
 }
 
 /** Whether a serialized `deletedAt` is set (the hub may send Go's zero time). */
@@ -755,7 +766,11 @@ export async function dismissDecisionPrompt(
     ok: false,
     status: res.status,
     code: typeof err?.code === 'string' ? err.code : '',
-    message: apiErrorMessageFromBody(body) ?? `Failed to dismiss decisions (${res.status}).`,
+    message:
+      apiErrorMessageFromBody(body) ??
+      (res.status === 403
+        ? GENERIC_ANSWER_DENIED_REASON
+        : `Failed to dismiss decisions (${res.status}).`),
     ...(typeof details.availableAt === 'string' ? { availableAt: details.availableAt } : {}),
     ...(decisions ? { decisions } : {}),
     ...(reasons ? { reasons } : {}),

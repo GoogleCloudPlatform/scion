@@ -101,6 +101,7 @@ export interface ProjectDecisionPromptView {
   canAnswer: boolean;
   disabledReason?: string;
   waitingReasons?: Record<string, ProjectDecisionWaitingReason>;
+  intro?: string;
   artifacts?: MessageArtifactRef[];
   artifactsUnavailable?: boolean;
   decisions: DecisionView[];

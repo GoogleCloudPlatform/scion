@@ -48,6 +48,7 @@ import {
   conversationDisplayLabel,
   conversationHref,
   formatDecisionLogWhen,
+  isRuleProposalChatKey,
   promptAnswerability,
   promptWaitingOnViewerRows,
   replyHrefForEntry,
@@ -317,6 +318,20 @@ export const decisionsPageSharedStyles: CSSResult = css`
     display: inline-flex;
     gap: 0.4rem;
     align-items: center;
+  }
+
+  .pcard-intro {
+    margin: 0 0.75rem 0.5rem;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--scion-border, #e2e8f0);
+    border-radius: var(--scion-radius, 0.5rem);
+    background: var(--scion-bg-subtle, #f8fafc);
+    color: var(--scion-text, #1e293b);
+    font: 0.8125rem/1.45 var(--scion-font-mono, monospace);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 18rem;
+    overflow-y: auto;
   }
 
   .pcard scion-chat-decisions {
@@ -1039,6 +1054,8 @@ export function renderPromptCard(
     onArtifactOpen?: ((e: CustomEvent<DecisionArtifactOpenDetail>) => void) | undefined;
   }
 ): TemplateResult {
+  const isRuleProposal = isRuleProposalChatKey(p.chatKey);
+  const introText = typeof p.intro === 'string' && p.intro.trim() ? p.intro : '';
   const projectId = opts.defaultProjectId || p.project?.id || '';
   const whereLabel = conversationDisplayLabel(p.chatKey, p.conversationLabel);
   const convHref = conversationHref(p.chatKey, p.conversationAvailable, projectId);
@@ -1103,7 +1120,7 @@ export function renderPromptCard(
       @decision-jump=${(e: CustomEvent<{ messageId?: string }>): void => opts.onJump(p, e)}
     >
       <div class="pcard-head">
-        ${opts.onToggleSelect ? renderSelectCheckbox() : nothing}
+        ${opts.onToggleSelect && !isRuleProposal ? renderSelectCheckbox() : nothing}
         ${opts.projectBadgeName
           ? html`<sl-badge variant="neutral" data-card-project>${opts.projectBadgeName}</sl-badge>`
           : nothing}
@@ -1124,7 +1141,7 @@ export function renderPromptCard(
         <span class="muted" title=${formatInstantWithZone(p.createdAt)}
           >· ${formatRelative(p.createdAt, { style: 'short' })}</span
         >
-        ${canDismissAnyRow && remainingMin > 0 && availMs > 0
+        ${!isRuleProposal && canDismissAnyRow && remainingMin > 0 && availMs > 0
           ? html`<span class="muted" data-dismiss-available-at
               >${`· dismiss available at ${formatInstant(new Date(availMs).toISOString(), 'time')}`}</span
             >`
@@ -1142,6 +1159,7 @@ export function renderPromptCard(
               : nothing}
         </span>
       </div>
+      ${introText ? html`<pre class="pcard-intro" data-prompt-intro>${introText}</pre>` : nothing}
       <scion-chat-decisions
         .messageId=${p.promptMessageId}
         .decisions=${p.decisions}
@@ -1155,6 +1173,8 @@ export function renderPromptCard(
         .askerGone=${Boolean(opts.askerGone)}
         .artifactRefs=${p.artifacts ?? []}
         .artifactsUnavailable=${Boolean(p.artifactsUnavailable)}
+        .intro=${introText}
+        .hideDismiss=${isRuleProposal}
         surface="decisions_page"
         @decision-artifact-open=${(e: CustomEvent<DecisionArtifactOpenDetail>): void =>
           opts.onArtifactOpen?.(e)}

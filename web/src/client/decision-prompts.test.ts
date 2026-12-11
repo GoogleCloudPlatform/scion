@@ -27,10 +27,12 @@ vi.mock('./api.js', async (orig) => ({
 
 const {
   DISMISS_MIN_AGE_MS,
+  GENERIC_ANSWER_DENIED_REASON,
   OTHER_CHOICE_ID,
   actionableReason,
   answerDecision,
   answerDecisionSet,
+  answerabilityFromDenial,
   applyDecisionHistoryMaps,
   carryDecisionFields,
   dismissAvailableAtMs,
@@ -1082,6 +1084,95 @@ describe('answerDecisionSet other_text (ptone/scion#8153)', () => {
         { decision_row_id: 'r1', choice_id: '$other', other_text: 'europe-west4' },
         { decision_row_id: 'r2', choice_id: '1' },
       ],
+    });
+  });
+});
+
+describe('rule-proposal decision answer responses and 403 messages (ptone/scion#11608)', () => {
+  function jsonRes(status: number, body: unknown): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  it('preserves server message on 403 in answerabilityFromDenial and falls back when absent', () => {
+    const serverMsg = 'Approving this proposal requires trigger.update permission';
+    expect(answerabilityFromDenial('forbidden', undefined, 'trigger-agent', serverMsg)).toEqual({
+      state: 'blocked',
+      reason: serverMsg,
+    });
+    expect(answerabilityFromDenial('forbidden', undefined, 'trigger-agent')).toEqual({
+      state: 'blocked',
+      reason: GENERIC_ANSWER_DENIED_REASON,
+    });
+  });
+
+  it('returns the closed decision on 200 with a withdrawn rule-proposal decision', async () => {
+    const closed = view({
+      rowId: 'rp-1',
+      status: 'withdrawn',
+      withdrawn: {
+        at: '2026-12-10T12:00:00Z',
+        reason: 'proposal approved',
+        byName: 'trigger-bot',
+      },
+    });
+    apiFetch.mockResolvedValueOnce(jsonRes(200, { decision: closed, responseMessageId: '' }));
+    const out = await answerDecision('rp-1', 'approve', 'idem-rp-200', 'decisions_page');
+    expect(out).toEqual({ ok: true, decision: closed, responseMessageId: '' });
+  });
+
+  it('extracts details.decision and message on 409 proposal_stale', async () => {
+    const closed = view({
+      rowId: 'rp-2',
+      status: 'withdrawn',
+      withdrawn: {
+        at: '2026-12-10T12:00:00Z',
+        reason: 'proposal stale',
+        byName: 'trigger-bot',
+      },
+    });
+    apiFetch.mockResolvedValueOnce(
+      jsonRes(409, {
+        error: {
+          code: 'proposal_stale',
+          message: 'target trigger changed since proposal was created; proposal marked stale',
+          details: { decision: closed },
+        },
+      })
+    );
+    const out = await answerDecision('rp-2', 'approve', 'idem-rp-409', 'decisions_page');
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.status).toBe(409);
+    expect(out.code).toBe('proposal_stale');
+    expect(out.message).toBe(
+      'target trigger changed since proposal was created; proposal marked stale'
+    );
+    expect(out.decision).toEqual(closed);
+  });
+
+  it('preserves the server message on 403 forbidden and uses generic refusal when empty', async () => {
+    const serverMsg = 'Approving this proposal requires trigger.update permission';
+    apiFetch.mockResolvedValueOnce(
+      jsonRes(403, { error: { code: 'forbidden', message: serverMsg } })
+    );
+    const withMsg = await answerDecision('rp-3', 'approve', 'idem-rp-403', 'decisions_page');
+    expect(withMsg).toEqual({
+      ok: false,
+      status: 403,
+      code: 'forbidden',
+      message: serverMsg,
+    });
+
+    apiFetch.mockResolvedValueOnce(jsonRes(403, { error: { code: 'forbidden' } }));
+    const withoutMsg = await answerDecision('rp-3', 'approve', 'idem-rp-403b', 'decisions_page');
+    expect(withoutMsg).toEqual({
+      ok: false,
+      status: 403,
+      code: 'forbidden',
+      message: GENERIC_ANSWER_DENIED_REASON,
     });
   });
 });
