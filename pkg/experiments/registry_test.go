@@ -904,7 +904,7 @@ func TestCommandRequestsExperimentRegistered(t *testing.T) {
 }
 
 // TestSystemOneExperimentRegistered pins hub.system_one (ptone/scion#8044):
-// server+web layers and ships off by default.
+// server+web layers and ships on by default.
 func TestSystemOneExperimentRegistered(t *testing.T) {
 	e, ok := Default().Lookup(SystemOne)
 	if !ok {
@@ -913,8 +913,8 @@ func TestSystemOneExperimentRegistered(t *testing.T) {
 	if SystemOne != "hub.system_one" {
 		t.Fatalf("frozen name changed: %q", SystemOne)
 	}
-	if e.Default {
-		t.Fatal("hub.system_one must default to off")
+	if !e.Default {
+		t.Fatal("hub.system_one must default to on")
 	}
 	if !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
 		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)

@@ -211,7 +211,7 @@ export function buildFixture() {
           'hub.large_uploads': false,
           'hub.message_policies': false,
           'hub.scim_provisioning': false,
-          'hub.system_one': false,
+          'hub.system_one': true,
           'hub.triggers': false,
           'hub.user_delete_force_cascade': true,
           'hub.view_as_member': false,

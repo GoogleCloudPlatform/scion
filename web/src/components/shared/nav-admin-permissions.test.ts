@@ -167,7 +167,13 @@ describe('sidebar Admin sub-groups, Directory, and Management', () => {
       {
         id: 'configuration',
         title: 'Configuration',
-        links: ['/admin/server-config', '/admin/branding', '/admin/integrations', '/admin/quotas'],
+        links: [
+          '/admin/server-config',
+          '/admin/branding',
+          '/admin/integrations',
+          '/admin/system-one',
+          '/admin/quotas',
+        ],
       },
       {
         id: 'operations',
@@ -188,7 +194,6 @@ describe('sidebar Admin sub-groups, Directory, and Management', () => {
     expect(links).not.toContain('/admin/diagnostics');
     expect(links).not.toContain('/admin/skill-registries');
     expect(links).not.toContain('/admin/access-boundaries');
-    expect(links).not.toContain('/admin/system-one');
   });
 
   it('includes Access Constraints and shortened System One label when flags are enabled', async () => {

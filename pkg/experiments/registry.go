@@ -1703,7 +1703,7 @@ var compiled = []Experiment{
 		Name:        SystemOne,
 		Title:       "System One message guardrails",
 		Description: "Enables Hub-scoped System One provider instance administration and probing (/api/v1/admin/system-one/instances[/{name}[/probe|/projects]], /api/v1/admin/system-one/adapters, /api/v1/projects/{id}/system-one/instances[/{name}], GET /api/v1/projects/{id}/system-one/available-instances when hub.message_policies is also on, admin web UI, and scion admin system-one instance create|list|delete|probe), with runtime probe evaluations bounded by server.hub.system_one.max_eval_time. While off, the System One admin and project routes answer 404, the admin web page is hidden, and stored provider instances are kept.",
-		Default:     false,
+		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#8044",

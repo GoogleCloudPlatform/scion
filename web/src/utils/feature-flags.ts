@@ -60,6 +60,7 @@ const DEFAULT_ON_FLAGS = new Set([
   'hub.effective_permissions',
   'hub.exec_schedules',
   'hub.flat_runtime_brokers',
+  'hub.system_one',
   'hub.user_delete_force_cascade',
   'hub.view_as_member',
   'lifecycle.idle_suspend',
@@ -682,7 +683,7 @@ export const SSE_HIDDEN_TAB_CLOSE_FLAG = 'web.sse_hidden_tab_close';
  * System One provider administration (hub.system_one, ptone/scion#8044 / #8779):
  * gates the System One Providers admin navigation entry and page. Presentation
  * only: the hub enforces the experiment (404 when off) and admin permissions on
- * every /api/v1/admin/system-one/* route. Default OFF.
+ * every /api/v1/admin/system-one/* route. Default ON.
  */
 export const SYSTEM_ONE_FLAG = 'hub.system_one';
 
