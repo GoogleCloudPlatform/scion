@@ -50,12 +50,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
-	_ "github.com/GoogleCloudPlatform/scion/pkg/systemone/provider/jevwire"
-	systemoneruntime "github.com/GoogleCloudPlatform/scion/pkg/systemone/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,21 +105,19 @@ func newTestDeps(t testing.TB, opts ...hubtest.Option) *fakeDeps {
 	registerTriggerTestSourceKinds(t)
 
 	env := hubtest.New(t, opts...)
+	re, trRules := newTestTriggerRuleEngine(t)
 
 	d := &fakeDeps{
 		env:         env,
 		experiments: map[string]bool{},
+		ruleEngine:  re,
+		trigRules:   trRules,
 		presetKinds: []string{store.TriggerSourceKindGitHub, store.TriggerSourceKindJira},
 		presetCatalogs: map[string]source.Presets{
 			store.TriggerSourceKindGitHub: &triggithub.PresetCatalog{},
 			store.TriggerSourceKindJira:   &trigjira.PresetCatalog{},
 		},
 	}
-	re, trRules := newTestTriggerRuleEngine(t, d.Store, func() bool {
-		return d.ExperimentEnabled(experiments.SystemOne)
-	})
-	d.ruleEngine = re
-	d.trigRules = trRules
 	if env.Store != nil {
 		seedTriggerTestRoles(t, env.Store)
 		d.authz = authztest.RealDecider(env.Store, slog.Default())
@@ -150,85 +144,12 @@ func registerTriggerTestSourceKinds(t testing.TB) {
 	})
 }
 
-type testSystemOneStoreAdapter struct {
-	storeFn func() store.Store
-}
-
-func (a testSystemOneStoreAdapter) AllowedInstances(ctx context.Context, projectID string) ([]string, error) {
-	st := a.storeFn()
-	if st == nil {
-		return nil, errors.New("system_one: project store not configured")
-	}
-	allowed, err := st.GetProjectSystemOneInstances(ctx, projectID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return allowed, nil
-}
-
-func (a testSystemOneStoreAdapter) GetInstance(ctx context.Context, name string) (systemoneruntime.Instance, bool, error) {
-	st := a.storeFn()
-	if st == nil {
-		return systemoneruntime.Instance{}, false, errors.New("system_one: instance store not configured")
-	}
-	inst, err := st.GetSystemOneInstanceByName(ctx, name)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return systemoneruntime.Instance{}, false, nil
-		}
-		return systemoneruntime.Instance{}, false, err
-	}
-	return systemoneruntime.Instance{
-		Name:     inst.Name,
-		Adapter:  inst.Adapter,
-		Model:    inst.Model,
-		Endpoint: inst.Endpoint,
-		Enabled:  inst.Enabled,
-	}, true, nil
-}
-
-func (a testSystemOneStoreAdapter) ListInstances(ctx context.Context) ([]systemoneruntime.Instance, error) {
-	st := a.storeFn()
-	if st == nil {
-		return nil, errors.New("system_one: instance store not configured")
-	}
-	rows, err := st.ListSystemOneInstances(ctx, store.SystemOneInstanceFilter{}, store.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]systemoneruntime.Instance, 0, len(rows.Items))
-	for i := range rows.Items {
-		out = append(out, systemoneruntime.Instance{
-			Name:     rows.Items[i].Name,
-			Adapter:  rows.Items[i].Adapter,
-			Model:    rows.Items[i].Model,
-			Endpoint: rows.Items[i].Endpoint,
-			Enabled:  rows.Items[i].Enabled,
-		})
-	}
-	return out, nil
-}
-
-func newTestTriggerRuleEngine(t testing.TB, storeFn func() store.Store, systemOneEnabled func() bool) (*ruleengine.Engine, *triggerrule.Rules) {
+func newTestTriggerRuleEngine(t testing.TB) (*ruleengine.Engine, *triggerrule.Rules) {
 	t.Helper()
 	re := ruleengine.NewEngine()
 	cd, err := ruleengine.NewCELDialect()
 	require.NoError(t, err)
 	require.NoError(t, re.Register(cd))
-	if systemOneEnabled != nil {
-		adapter := testSystemOneStoreAdapter{storeFn: storeFn}
-		rt := systemoneruntime.New(systemoneruntime.Config{
-			Instances:        adapter,
-			ProjectAllowlist: adapter,
-		})
-		require.NoError(t, re.Register(systemone.NewDialect(systemone.DialectConfig{
-			RuntimeFunc: func() *systemoneruntime.Runtime { return rt },
-			Enabled:     systemOneEnabled,
-		})))
-	}
 	celEng, err := celengine.New(
 		triggerrule.Env(),
 		triggerrule.Stage1Limits(),
@@ -236,18 +157,10 @@ func newTestTriggerRuleEngine(t testing.TB, storeFn func() store.Store, systemOn
 	)
 	require.NoError(t, err)
 	require.NoError(t, cd.RegisterEnvironment(celEng))
-	grants := []ruleengine.DialectGrant{ruleengine.Grant(ruleengine.DialectCEL)}
-	if systemOneEnabled != nil {
-		grants = append(grants, ruleengine.GrantIO(systemone.DialectName))
-	}
-	require.NoError(t, re.AllowConsumerDialects(triggerrule.ConsumerName, grants...))
-	if systemOneEnabled != nil {
-		require.NoError(t, systemone.RegisterConsumerEnvironment(
-			re,
-			triggerrule.ConsumerName,
-			trigger.SystemOneContentEnv(),
-		))
-	}
+	require.NoError(t, re.AllowConsumerDialects(
+		triggerrule.ConsumerName,
+		ruleengine.Grant(ruleengine.DialectCEL),
+	))
 	trRules, err := triggerrule.New(re)
 	require.NoError(t, err)
 	return re, trRules
@@ -573,11 +486,6 @@ func (d *fakeDeps) authorizeTriggerRowInternal(w http.ResponseWriter, r *http.Re
 	}
 	switch identity.Type() {
 	case "agent":
-		ag, ok := identity.(principal.AgentIdentity)
-		if !ok || ag.ProjectID() != projectID {
-			apierr.Forbidden(w)
-			return false
-		}
 		if tr == nil || action == authzkernel.ActionCreate {
 			return true
 		}
@@ -617,10 +525,6 @@ func (d *fakeDeps) TriggerAccessDecision(ctx context.Context, projectID string, 
 	}
 	switch identity.Type() {
 	case "agent":
-		ag, ok := identity.(principal.AgentIdentity)
-		if !ok || ag.ProjectID() != projectID {
-			return false
-		}
 		if tr == nil || action == authzkernel.ActionCreate {
 			return true
 		}
@@ -1089,62 +993,10 @@ func (d *fakeDeps) AuthorizeTriggerMessageAuthoring(
 		apierr.BadRequest(w, "message action spec is required")
 		return "", false, "", false
 	}
-	identity := d.Callers().Identity(r.Context())
-	if principal.IsNilIdentity(identity) {
-		apierr.Unauthorized(w)
-		return "", false, "", false
-	}
-	st := d.Store()
-	if st == nil {
-		apierr.InternalError(w)
-		return "", false, "", false
-	}
-	var target *store.Agent
-	var err error
-	if spec.AgentID != "" {
-		target, err = st.GetAgent(r.Context(), spec.AgentID)
-	} else if spec.AgentName != "" {
-		target, err = st.GetAgentBySlug(r.Context(), projectID, spec.AgentName)
-	} else {
-		apierr.ValidationError(w, "action.agentId or action.agentName is required for message actions", nil)
-		return "", false, "", false
-	}
-	if err != nil || target == nil || target.ProjectID != projectID {
-		apierr.NotFound(w, "Agent")
-		return "", false, "", false
-	}
-	switch id := identity.(type) {
-	case principal.UserIdentity:
-		agentRes := authzkernel.Resource{
-			Type:       "agent",
-			ID:         target.ID,
-			OwnerID:    target.OwnerID,
-			ParentType: "project",
-			ParentID:   projectID,
-		}
-		if !d.decideUser(r.Context(), id, agentRes, authzkernel.ActionMessage, "agent.message").Allowed {
-			apierr.Forbidden(w)
-			return "", false, "", false
-		}
-	case principal.AgentIdentity:
-		if id.ProjectID() != projectID {
-			apierr.Forbidden(w)
-			return "", false, "", false
-		}
-	default:
-		apierr.Forbidden(w)
-		return "", false, "", false
-	}
 	payload := firepayload.MessageEventPayload{
-		AgentID:         target.ID,
-		AgentName:       target.Slug,
-		Message:         spec.Message,
-		Interrupt:       spec.Interrupt,
-		Plain:           spec.Plain,
-		Wake:            spec.Wake,
-		Offline:         spec.Offline,
-		QueueTTLSeconds: spec.QueueTTLSeconds,
-		Template:        spec.Template,
+		AgentID:   spec.AgentID,
+		AgentName: spec.AgentName,
+		Message:   spec.Message,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -1736,34 +1588,4 @@ func decodeRevisionConflictDetails(t testing.TB, body []byte) (code string, curr
 		}
 	}
 	return env.Error.Code, 0, false
-}
-
-func assertClosedTriggerDialectShape(t testing.TB, raw []byte) []TriggerDialectCapability {
-	t.Helper()
-	var rawItems []map[string]any
-	require.NoError(t, json.Unmarshal(raw, &rawItems), "response must be a JSON array of objects: %s", string(raw))
-	allowedReasons := map[string]bool{
-		TriggerDialectReasonNotGranted:       true,
-		TriggerDialectReasonExperimentOff:    true,
-		TriggerDialectReasonNoUsableInstance: true,
-	}
-	for i, item := range rawItems {
-		for k := range item {
-			assert.Contains(t, []string{"dialect", "admitted", "reason"}, k, "unexpected key %q on element %d", k, i)
-		}
-		admitted, ok := item["admitted"].(bool)
-		require.True(t, ok, "element %d admitted must be bool", i)
-		dialect, ok := item["dialect"].(string)
-		require.True(t, ok && dialect != "", "element %d dialect must be non-empty string", i)
-		if admitted {
-			_, hasReason := item["reason"]
-			assert.False(t, hasReason, "admitted element %d (%s) must omit reason", i, dialect)
-		} else {
-			reason, ok := item["reason"].(string)
-			require.True(t, ok && allowedReasons[reason], "non-admitted element %d (%s) has invalid reason %v", i, dialect, item["reason"])
-		}
-	}
-	var caps []TriggerDialectCapability
-	require.NoError(t, json.Unmarshal(raw, &caps))
-	return caps
 }
