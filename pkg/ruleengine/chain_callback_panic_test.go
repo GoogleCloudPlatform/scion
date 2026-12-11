@@ -74,6 +74,8 @@ func TestChainRunNext_ConsumerCallbackPanic(t *testing.T) {
 
 	cases := []struct {
 		name         string
+		performsIO   bool
+		wantDomain   ChainDomainName
 		wantCallback string
 		secret       string
 		enricher     func(secret string) Enricher
@@ -82,6 +84,7 @@ func TestChainRunNext_ConsumerCallbackPanic(t *testing.T) {
 	}{
 		{
 			name:         "enricher_panics",
+			wantDomain:   DomainInline,
 			wantCallback: "enricher",
 			secret:       secretBase + "ENRICHER",
 			enricher: func(secret string) Enricher {
@@ -91,7 +94,20 @@ func TestChainRunNext_ConsumerCallbackPanic(t *testing.T) {
 			},
 		},
 		{
+			name:         "enricher_panics_io_domain",
+			performsIO:   true,
+			wantDomain:   DomainIO,
+			wantCallback: "enricher",
+			secret:       secretBase + "ENRICHER_IO",
+			enricher: func(secret string) Enricher {
+				return panicFuncEnricher{fn: func(int, JudgmentView) (map[string]any, error) {
+					panic(secret)
+				}}
+			},
+		},
+		{
 			name:         "policy_panics_after_inline_eval",
+			wantDomain:   DomainInline,
 			wantCallback: "policy",
 			secret:       secretBase + "POLICY_INLINE",
 			policy: func(secret string) StepPolicy {
@@ -102,6 +118,7 @@ func TestChainRunNext_ConsumerCallbackPanic(t *testing.T) {
 		},
 		{
 			name:         "policy_panics_on_enricher_error",
+			wantDomain:   DomainInline,
 			wantCallback: "policy",
 			secret:       secretBase + "POLICY_ENRICHER_ERR",
 			enricher: func(string) Enricher {
@@ -117,6 +134,7 @@ func TestChainRunNext_ConsumerCallbackPanic(t *testing.T) {
 		},
 		{
 			name:         "policy_panics_on_dialect_readmission_error",
+			wantDomain:   DomainInline,
 			wantCallback: "policy",
 			secret:       secretBase + "POLICY_READMISSION",
 			policy: func(secret string) StepPolicy {
@@ -138,7 +156,7 @@ func TestChainRunNext_ConsumerCallbackPanic(t *testing.T) {
 			d := &panicTestDialect{
 				name: dialectName,
 				caps: Capabilities{
-					PerformsIO:  false,
+					PerformsIO:  tc.performsIO,
 					ResultKinds: []Kind{KindFilter},
 				},
 			}
@@ -201,6 +219,7 @@ func TestChainRunNext_ConsumerCallbackPanic(t *testing.T) {
 			assert.Equal(t, 0, out.Index)
 			assert.Equal(t, StepClassFailed, out.Class)
 			assert.Equal(t, celengine.ReasonRuntime, out.Reason)
+			assert.Equal(t, tc.wantDomain, out.Domain)
 			assert.NotContains(t, out.Reason, tc.secret)
 			assert.NotContains(t, out.RawTrace, tc.secret)
 
@@ -235,6 +254,7 @@ func TestChainRunNext_ConsumerCallbackPanic(t *testing.T) {
 				require.Len(t, res.Steps, 1)
 				assert.Equal(t, StepClassFailed, res.Steps[0].Class)
 				assert.Equal(t, celengine.ReasonRuntime, res.Steps[0].Reason)
+				assert.Equal(t, tc.wantDomain, res.Steps[0].Domain)
 				assert.Equal(t, StepClassFailed, res.Deciding.Class)
 				assert.Equal(t, celengine.ReasonRuntime, res.Deciding.Reason)
 				assert.Equal(t, []int{1}, res.Unexecuted)
