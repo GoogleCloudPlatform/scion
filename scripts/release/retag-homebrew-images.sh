@@ -74,7 +74,21 @@ INSPECT_ERROR_MARKERS='executable file not found|command not found|credential|un
 TRANSIENT_ERROR_MARKERS='timeout|timed out|deadline exceeded|toomanyrequests|too many requests|rate limit|429 |status:? 429|HTTP 429|status:? 5[0-9][0-9]|HTTP 5[0-9][0-9]|Internal Server Error|Service Unavailable|Bad Gateway|Gateway Timeout|connection (refused|reset)|network is unreachable|no such host|dial tcp|tls handshake|unexpected EOF'
 
 usage() {
-  sed -n 's/^# \{0,1\}//; 19,31p' < "$0" >&2
+  cat >&2 <<'EOF'
+Usage:
+  retag-homebrew-images.sh [OPTIONS] TAG
+
+  TAG                    Stable or rc release tag (vX.Y.Z or vX.Y.Z-rc.N).
+  --registry REGISTRY    Registry prefix (default: ghcr.io/homebrew-scion).
+  --repo-root DIR        Repository root on TAG (default: git top-level or $PWD).
+  --remote NAME          Also query NAME via `git ls-remote --tags` so shallow
+                         single-tag checkouts find sibling tags without
+                         modifying local refs.
+  --github-output FILE   Write `retagged=true|false` and `source_tag=<tag>`.
+  --step-summary FILE    Append a summary line when retagging succeeds.
+  --dry-run              Inspect source images and print planned commands only.
+  -h, --help             Show this help message.
+EOF
   exit 2
 }
 
@@ -401,8 +415,9 @@ inspect_digest() {
       return 2
     fi
 
-    # Explicit registry not-found with no error markers.
-    if grep -qiE 'manifest[ _]unknown|:[[:space:]]*not[ _]found$|\bnot[ _]found\b' <<<"$masked_err"; then
+    # Explicit registry not-found with no error markers (POSIX ERE, matching
+    # image-build/scripts/build-images.sh).
+    if grep -qiE 'manifest[ _]unknown|:[[:space:]]*not[ _]found$' <<<"$masked_err"; then
       return 1
     fi
 
@@ -559,7 +574,11 @@ for img in "${IMAGES[@]}"; do
   i=$((i + 1))
 done
 
-write_outputs "true" "$SELECTED_SOURCE_TAG"
-if [ "$DRY_RUN" != "true" ] && [ -n "$STEP_SUMMARY_FILE" ]; then
-  echo "Retagged ${#IMAGES[@]} ${REGISTRY} images for ${TAG} from ${SELECTED_SOURCE_TAG}" >> "$STEP_SUMMARY_FILE"
+if [ "$DRY_RUN" = "true" ]; then
+  write_outputs "false" "$SELECTED_SOURCE_TAG"
+else
+  write_outputs "true" "$SELECTED_SOURCE_TAG"
+  if [ -n "$STEP_SUMMARY_FILE" ]; then
+    echo "Retagged ${#IMAGES[@]} ${REGISTRY} images for ${TAG} from ${SELECTED_SOURCE_TAG}" >> "$STEP_SUMMARY_FILE"
+  fi
 fi
