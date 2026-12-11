@@ -5435,6 +5435,9 @@ func (s *Server) validateChannelRegistered(w http.ResponseWriter, channel string
 // in conversation convID, or "" when there is none, it is "web", or no spoke
 // is registered for it. Errors are logged and treated as "no channel".
 func dmLastUserChannel(ctx context.Context, log *slog.Logger, st store.Store, bp *MessageBrokerProxy, convID, userID string) string {
+	if log == nil {
+		log = slog.Default()
+	}
 	if st == nil || bp == nil || convID == "" || userID == "" {
 		return ""
 	}
