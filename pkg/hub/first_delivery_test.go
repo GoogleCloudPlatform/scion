@@ -118,6 +118,7 @@ func TestFirstDeliveryPreamble_ExecuteAgentDM(t *testing.T) {
 	otherTarget.ID = api.NewUUID()
 	otherTarget.Slug = "other-target-agent"
 	otherTarget.Name = "Other Target Agent"
+	otherTarget.LastDeliveryAt = nil
 	require.NoError(t, s.CreateAgent(ctx, &otherTarget))
 	res3, dmErr := srv.ExecuteAgentDM(ctx, deliveryDMInput(sender, &otherTarget, "hello other"))
 	require.Nil(t, dmErr)

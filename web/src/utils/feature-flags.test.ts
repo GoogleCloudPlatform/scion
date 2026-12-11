@@ -527,9 +527,12 @@ describe('k8sWorkloadIdentitySetupEnabled (hub.k8s_workload_identity_setup)', ()
 });
 
 describe('idleSuspendEnabled (lifecycle.idle_suspend)', () => {
-  it('defaults to false and follows server/explicit flags', async () => {
+  it('defaults to true and follows server/explicit flags', async () => {
     const { IDLE_SUSPEND_FLAG, idleSuspendEnabled } = await import('./feature-flags.js');
     expect(IDLE_SUSPEND_FLAG).toBe('lifecycle.idle_suspend');
+    expect(idleSuspendEnabled()).toBe(true);
+
+    setServerFlags({ 'lifecycle.idle_suspend': false });
     expect(idleSuspendEnabled()).toBe(false);
 
     setServerFlags({ 'lifecycle.idle_suspend': true });

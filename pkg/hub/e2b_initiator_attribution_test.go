@@ -352,6 +352,7 @@ func TestExecuteSchedule_RecurrenceCopiesInitiatorAttribution(t *testing.T) {
 			require.NoError(t, s.CreateSchedule(ctx, sched))
 
 			srv.executeSchedule(ctx, *sched, time.Now())
+			srv.scheduledDetachedFires.wg.Wait()
 
 			result, err := s.ListScheduledEvents(ctx, store.ScheduledEventFilter{ScheduleID: sched.ID}, store.ListOptions{})
 			require.NoError(t, err)

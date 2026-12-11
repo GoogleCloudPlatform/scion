@@ -71,6 +71,7 @@ func TestScheduleTimeZone_Evaluator(t *testing.T) {
 	row, err := s.GetSchedule(ctx, created.ID)
 	require.NoError(t, err)
 	srv.executeSchedule(ctx, *row, time.Now().UTC())
+	srv.scheduledDetachedFires.wg.Wait()
 	got, err := s.GetSchedule(ctx, created.ID)
 	require.NoError(t, err)
 	assertLocalRun(t, got.NextRunAt, "Europe/Berlin", 8, 20)

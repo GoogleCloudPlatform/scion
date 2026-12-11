@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/msgaction"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -109,6 +110,14 @@ func TestDispatchActionResponse_RepeatableAndOptional(t *testing.T) {
 	ctx := context.Background()
 	disp := &recordingActionDispatcher{}
 	srv := &Server{
+		store: &hubstorefakes.HookStore{
+			OnHasAgentDeliveryHold: func(context.Context, string) (bool, error) {
+				return false, nil
+			},
+			OnMarkAgentDelivery: func(_ context.Context, id string) (*store.Agent, bool, error) {
+				return &store.Agent{ID: id, Slug: "worker-1", Phase: "running"}, false, nil
+			},
+		},
 		dispatcher: disp,
 		messageLog: slog.Default(),
 	}

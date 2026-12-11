@@ -226,6 +226,7 @@ func TestScheduleUserAuthorityPause_ResumeReRecordsToResumer(t *testing.T) {
 	assert.Equal(t, dave.ID, got.CreatedBy, "CreatedBy stays history")
 
 	srv.executeSchedule(ctx, *got, time.Now().UTC())
+	srv.scheduledDetachedFires.wg.Wait()
 	got = mustGetSchedule(t, s, sc.ID)
 	assert.Equal(t, store.ScheduleStatusActive, got.Status, "the resumed schedule is not paused again")
 	assert.Empty(t, got.StatusReason)
@@ -275,6 +276,7 @@ func TestScheduleUserAuthorityPause_Backstop(t *testing.T) {
 			require.NoError(t, s.CreateSchedule(ctx, sc))
 
 			srv.executeSchedule(ctx, *mustGetSchedule(t, s, sc.ID), time.Now().UTC())
+			srv.scheduledDetachedFires.wg.Wait()
 
 			got := mustGetSchedule(t, s, sc.ID)
 			if tc.gone {

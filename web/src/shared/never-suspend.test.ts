@@ -65,7 +65,6 @@ describe('never-suspend helpers', () => {
   });
 
   it('isNeverSuspendActive is false when experiment is off even for flagged agents', () => {
-    expect(isNeverSuspendActive({ suspendPolicy: 'never' })).toBe(false);
     setFeatureFlag(NEVER_SUSPEND_FLAG, false);
     expect(isNeverSuspendActive({ suspendPolicy: 'never' })).toBe(false);
   });
@@ -106,6 +105,7 @@ describe('never-suspend helpers', () => {
 
   it('resolveSuspendAction confirms flagged agents when experiment is on and skips dialog otherwise', async () => {
     // Experiment off + flagged -> plain suspend, no dialog
+    setFeatureFlag(NEVER_SUSPEND_FLAG, false);
     expect(await resolveSuspendAction({ name: 'lead', suspendPolicy: 'never' })).toBe('suspend');
     expect(confirmMock).not.toHaveBeenCalled();
 
@@ -141,6 +141,7 @@ describe('never-suspend helpers', () => {
   });
 
   it('neverSuspendBadge renders nothing when inactive and a quiet text pill without icon when active', () => {
+    setFeatureFlag(NEVER_SUSPEND_FLAG, false);
     expect(neverSuspendBadge({ suspendPolicy: 'never' })).toBe(nothing);
 
     setFeatureFlag(NEVER_SUSPEND_FLAG, true);

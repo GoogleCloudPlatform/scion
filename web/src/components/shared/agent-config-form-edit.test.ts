@@ -130,14 +130,10 @@ describe('the two groupings partition the field table', () => {
       it(`${phase}, by ${grouping}: every field is in exactly one section`, async () => {
         const el = await mount(phase, { grouping });
         const rendered = el.fields.map((f) => f.key);
-        // Every non-experiment-gated field of the table renders in edit mode
-        // (the identity picker is given), so the partition covers them all.
-        // suspendPolicy is gated on lifecycle.never_suspend (off by default).
-        expect(rendered.sort()).toEqual(
-          mod.AGENT_CONFIG_FIELDS.filter((f) => f.key !== 'suspendPolicy')
-            .map((f) => f.key)
-            .sort()
-        );
+        // Every field of the table renders in edit mode by default
+        // (the identity picker is given and lifecycle.never_suspend is on by default),
+        // so the partition covers them all.
+        expect(rendered.sort()).toEqual(mod.AGENT_CONFIG_FIELDS.map((f) => f.key).sort());
 
         const all = Array.from(sectionKeys(el).values()).flat();
         expect(all.sort()).toEqual([...rendered].sort());
