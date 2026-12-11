@@ -396,14 +396,28 @@ func (s *Service) handleView(w http.ResponseWriter, r *http.Request, segs []stri
 		writeNotFound(w)
 		return
 	}
+	if f.MediaType == mediaTypeMarkdown && r.URL.Query().Get("raw") != "1" && !wantsDownload(r) && f.Size <= maxMarkdownRenderBytes {
+		s.serveMarkdownView(w, r, b, segs[0], v, f)
+		return
+	}
+	s.serveRawView(w, r, b, segs[0], f)
+}
+
+// serveRawView streams the stored file bytes under viewCSP.
+func (s *Service) serveRawView(w http.ResponseWriter, r *http.Request, b backend, capability string, f *File) {
+	ctx := r.Context()
 	h := w.Header()
 	h.Set("Content-Type", responseContentType(f.MediaType))
 	h.Set("Content-Length", strconv.FormatInt(f.Size, 10))
-	h.Set("Content-Security-Policy", viewCSP(b.viewSourceHost(ctx), segs[0]))
+	h.Set("Content-Security-Policy", viewCSP(b.viewSourceHost(ctx), capability))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "private, no-store")
-	h.Set("Content-Disposition", "inline")
+	if wantsDownload(r) {
+		h.Set("Content-Disposition", contentDispositionFor(f.MediaType, f.Path, true))
+	} else {
+		h.Set("Content-Disposition", "inline")
+	}
 	if r.Method == http.MethodHead {
 		w.WriteHeader(http.StatusOK)
 		return

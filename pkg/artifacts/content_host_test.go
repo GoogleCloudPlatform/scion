@@ -123,14 +123,22 @@ func (f *fixture) openSharedLink(lo, host, token string, hdr map[string]string) 
 	return view
 }
 
-// cspSource returns the script-src source of a view CSP.
+// cspSource returns the configured view host source of a view CSP:
+// script-src on viewCSP, or img-src on markdownViewCSP ("'none'" when no
+// host source is permitted).
 func cspSource(t *testing.T, csp string) string {
 	t.Helper()
-	m := regexp.MustCompile(`script-src (\S+) 'unsafe-inline'`).FindStringSubmatch(csp)
-	if m == nil {
-		t.Fatalf("CSP %q has no script-src", csp)
+	if m := regexp.MustCompile(`script-src (\S+) 'unsafe-inline'`).FindStringSubmatch(csp); m != nil {
+		return m[1]
 	}
-	return m[1]
+	if m := regexp.MustCompile(`img-src (\S+) data:;`).FindStringSubmatch(csp); m != nil {
+		return m[1]
+	}
+	if strings.Contains(csp, "img-src data:;") {
+		return "'none'"
+	}
+	t.Fatalf("CSP %q has no view host source", csp)
+	return ""
 }
 
 // TestContentHostMatch: a request is a content-host request iff its
@@ -291,7 +299,7 @@ func TestContentHostGuardConfinesTheService(t *testing.T) {
 		}
 	}
 	view := f.openSharedLink(testContentURL, testContentHost, token, nil)
-	if view.Body.String() != "# shared" {
+	if !strings.Contains(view.Body.String(), `<h1 id="shared">shared</h1>`) {
 		t.Errorf("view body %q", view.Body.String())
 	}
 }
@@ -366,8 +374,10 @@ func TestContentHostCredentialsChangeNothing(t *testing.T) {
 	if !strings.Contains(bare.Header().Get("Content-Security-Policy"), wantExp) {
 		t.Fatalf("CSP %q did not use frozen clock expiry %s", bare.Header().Get("Content-Security-Policy"), wantExp)
 	}
-	if response(bare) != response(withCreds) {
-		t.Errorf("credentials changed the response:\n%s\nvs\n%s", response(bare), response(withCreds))
+	bareNorm := strings.ReplaceAll(response(bare), extractCSPNonce(t, bare.Header().Get("Content-Security-Policy")), "<NONCE>")
+	withCredsNorm := strings.ReplaceAll(response(withCreds), extractCSPNonce(t, withCreds.Header().Get("Content-Security-Policy")), "<NONCE>")
+	if bareNorm != withCredsNorm {
+		t.Errorf("credentials changed the response:\n%s\nvs\n%s", bareNorm, withCredsNorm)
 	}
 }
 

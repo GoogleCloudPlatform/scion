@@ -125,6 +125,11 @@ type Service struct {
 	archiveSlots *archiveSlots
 	archiveNow   func() time.Time
 
+	// mdRenderOnce lazily initializes mdRenderSem, which bounds concurrent
+	// server-side Markdown renders on RouteView (markdown_view.go).
+	mdRenderOnce sync.Once
+	mdRenderSem  chan struct{}
+
 	// nowFn overrides time.Now in tests; nil means time.Now.
 	nowFn func() time.Time
 

@@ -190,15 +190,31 @@ func TestLinkMintAndShare(t *testing.T) {
 		}
 	}
 	view := f.shared(loc, "")
-	if view.Code != http.StatusOK || view.Body.String() != "# shared" {
+	if view.Code != http.StatusOK || !strings.Contains(view.Body.String(), `<h1 id="shared">shared</h1>`) {
 		t.Fatalf("view: %d %q", view.Code, view.Body.String())
 	}
+	if got := view.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("view Content-Type = %q, want text/html; charset=utf-8", got)
+	}
 	capability := strings.Split(strings.TrimPrefix(loc, RouteView), "/")[0]
-	if got, want := view.Header().Get("Content-Security-Policy"), viewCSP("example.com", capability); got != want {
-		t.Errorf("CSP = %q, want the view policy %q", got, want)
+	csp := view.Header().Get("Content-Security-Policy")
+	nonce := extractCSPNonce(t, csp)
+	if want := markdownViewCSP("example.com", capability, nonce); csp != want {
+		t.Errorf("CSP = %q, want %q", csp, want)
 	}
 	if view.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Errorf("view Referrer-Policy %q", view.Header().Get("Referrer-Policy"))
+	}
+	// ?raw=1 serves raw Markdown bytes under viewCSP.
+	rawView := f.shared(loc+"?raw=1", "")
+	if rawView.Code != http.StatusOK || rawView.Body.String() != "# shared" {
+		t.Fatalf("raw view: %d %q", rawView.Code, rawView.Body.String())
+	}
+	if got := rawView.Header().Get("Content-Type"); got != "text/markdown; charset=utf-8" {
+		t.Errorf("raw view Content-Type = %q, want text/markdown; charset=utf-8", got)
+	}
+	if got, want := rawView.Header().Get("Content-Security-Policy"), viewCSP("example.com", capability); got != want {
+		t.Errorf("raw view CSP = %q, want %q", got, want)
 	}
 	// HEAD answers the same way.
 	head := httptest.NewRequest(http.MethodHead, RouteShared+token, nil)
