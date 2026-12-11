@@ -760,3 +760,37 @@ func TestSubstrateTemplateGC_LastUsedCapEvictsOldestPreservingInFlight(t *testin
 		t.Error("newly inserted entry missing after cap eviction")
 	}
 }
+
+func TestSubstrateTemplateGC_EmptyUIDTemplateGoldenTagDoesNotSuppressOtherUIDProtection(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-48 * time.Hour)
+	rt, fc, deleted := newTemplateGCHarness(t, config.V1SubstrateConfig{TemplateGCTTL: "1h"}, now)
+
+	// Malformed template with empty UID naming a golden tag that actually
+	// points to realTemplate's UID: must NOT suppress realTemplate's protection.
+	malformed := gcReadyTemplate("scion-p1", "scion-malformed", "", old)
+	malformed.Status.GoldenSnapshotStatus.GoldenTag = &ateapipb.ObjectRef{Atespace: "scion-p1", Name: "shared-tag"}
+	realTmpl := gcReadyTemplate("scion-p1", "scion-real", "uid-real", old)
+
+	fc.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+		return &ateapipb.ListActorTemplatesResponse{
+			ActorTemplates: []*ateapipb.ActorTemplate{malformed, realTmpl},
+		}, nil
+	}
+	fc.listTags = func(*ateapipb.ListTagsRequest) (*ateapipb.ListTagsResponse, error) {
+		return &ateapipb.ListTagsResponse{
+			Tags: []*ateapipb.Tag{{
+				Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p1", Name: "shared-tag"},
+				Status:   &ateapipb.TagStatus{ActorTemplateUid: "uid-real"},
+			}},
+		}, nil
+	}
+
+	res, err := rt.CollectUnusedTemplates(context.Background())
+	if err != nil {
+		t.Fatalf("CollectUnusedTemplates() error = %v", err)
+	}
+	if len(*deleted) != 0 || res.Deleted != 0 || res.SkippedReferenced != 1 || res.SkippedActive != 1 {
+		t.Fatalf("result = (%+v, deleted=%d), want Deleted=0 SkippedReferenced=1 SkippedActive=1", res, len(*deleted))
+	}
+}

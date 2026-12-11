@@ -2536,8 +2536,9 @@ func canonicalRuntimeTypeName(runtimeType string) string {
 }
 
 // defaultRuntimeMatchesProfile reports whether a profile's settings-declared
-// runtime type (and, for Kubernetes, target cluster/namespace) is the same as
-// the broker's own default runtime — WITHOUT fully resolving the profile
+// runtime type (and, for Kubernetes, target cluster/namespace; for Substrate,
+// normalized api_endpoint) is the same as the broker's own default runtime —
+// WITHOUT fully resolving the profile
 // (runtime.GetRuntime, which for Kubernetes also calls Client.Verify(), a
 // live API round trip). This lets resolveManagerForOpts return the shared
 // manager for the common case (a start on the broker's own default) at the

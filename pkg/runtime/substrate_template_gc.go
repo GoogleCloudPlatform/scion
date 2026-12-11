@@ -296,15 +296,12 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 			owner := goldenOwner{refKey: refKey, uid: uid}
 			goldenActorOwners[selfKey] = owner
 			goldenTagOwners[selfKey] = owner
-		}
-		if gt := tmpl.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag(); gt != nil && gt.GetName() != "" {
-			gtAtespace := gt.GetAtespace()
-			if gtAtespace == "" {
-				gtAtespace = atespace
-			}
-			goldenTagOwners[substrateTemplateRefKey(gtAtespace, gt.GetName())] = goldenOwner{
-				refKey: refKey,
-				uid:    uid,
+			if gt := tmpl.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag(); gt != nil && gt.GetName() != "" {
+				gtAtespace := gt.GetAtespace()
+				if gtAtespace == "" {
+					gtAtespace = atespace
+				}
+				goldenTagOwners[substrateTemplateRefKey(gtAtespace, gt.GetName())] = owner
 			}
 		}
 	}
@@ -379,8 +376,8 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 		snapUID := tag.GetStatus().GetSnapshot().GetActorTemplateUid()
 
 		if owner, isGolden := goldenTagOwners[tagKey]; isGolden {
-			uidMatchesOwner := (tagUID == "" || owner.uid == "" || tagUID == owner.uid) &&
-				(snapUID == "" || owner.uid == "" || snapUID == owner.uid)
+			uidMatchesOwner := (tagUID == "" || (owner.uid != "" && tagUID == owner.uid)) &&
+				(snapUID == "" || (owner.uid != "" && snapUID == owner.uid))
 			if uidMatchesOwner {
 				continue
 			}

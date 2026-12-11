@@ -1135,10 +1135,19 @@ func (r *SubstrateRuntime) buildActorState(id, actorUID, controlToken string, cf
 	}
 }
 
-// errSubstrateActorUIDChanged signals that the actor at atespace/actorName
-// disappeared or was replaced by a different UID before cleanup mutated its
-// egress policy or deleted it.
+// errSubstrateActorUIDChanged signals that atespace/actorName was replaced by
+// a different actor UID before cleanup mutated its egress policy or deleted it.
 var errSubstrateActorUIDChanged = errors.New("substrate: actor UID changed before cleanup")
+
+// errSubstrateActorNotFound signals that atespace/actorName disappeared
+// (NotFound) before cleanup finished removing its egress policy.
+var errSubstrateActorNotFound = errors.New("substrate: actor disappeared before cleanup")
+
+// maxActorDeleteLeaseRetries caps DeleteActor retries on transient same-UID
+// codes.Aborted / codes.FailedPrecondition lease contention (Substrate v1's
+// ResumeActor holds a 30s PostgreSQL actor lease; 15 * 2s covers the full
+// lease TTL while keeping tests with no-op sleepCtx bounded).
+const maxActorDeleteLeaseRetries = 15
 
 // deleteActorEgressPolicyForUID deletes the actor's "default" EgressPolicy
 // only while atespace/actorName still belongs to actorUID. When actorUID is
@@ -1147,72 +1156,140 @@ var errSubstrateActorUIDChanged = errors.New("substrate: actor UID changed befor
 // CreateActorEgressPolicy error), it looks up the policy via
 // GetActorEgressPolicy (returning nil on NotFound) and re-verifies GetActor
 // still returns actorUID before deleting with that policy's UID precondition,
-// so a replacement actor's policy is never removed.
+// so a replacement actor's policy is never removed. If a cached policy UID is
+// stale on the same verified actorUID (codes.Aborted / FailedPrecondition),
+// the cache entry is cleared and the cold-cache lookup+delete runs once in the
+// same call.
 func (r *SubstrateRuntime) deleteActorEgressPolicyForUID(ctx context.Context, atespace, actorName, actorUID string) error {
 	actorRef := &ateapipb.ObjectRef{Atespace: atespace, Name: actorName}
-	epUID := r.recordedEgressPolicyUID(actorUID)
-	if actorUID != "" && epUID == "" {
-		ep, err := r.client.GetActorEgressPolicy(ctx, &ateapipb.GetActorEgressPolicyRequest{
-			Actor: actorRef,
-			Name:  substrateEgressPolicyName,
-		})
-		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return nil
+	for attempt := 0; attempt < 2; attempt++ {
+		epUID := r.recordedEgressPolicyUID(actorUID)
+		fromCache := actorUID != "" && epUID != ""
+		if actorUID != "" && epUID == "" {
+			ep, err := r.client.GetActorEgressPolicy(ctx, &ateapipb.GetActorEgressPolicyRequest{
+				Actor: actorRef,
+				Name:  substrateEgressPolicyName,
+			})
+			if err != nil {
+				if status.Code(err) == codes.NotFound {
+					return nil
+				}
+				return err
 			}
-			return err
-		}
-		epUID = ep.GetMetadata().GetUid()
-		// Re-verify actor ownership after reading the policy so a policy
-		// belonging to a concurrently created replacement actor is never
-		// deleted using its freshly read UID.
-		actor, gerr := r.client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: actorRef})
-		if gerr != nil {
-			if status.Code(gerr) == codes.NotFound {
-				return errSubstrateActorUIDChanged
-			}
-			return gerr
-		}
-		if actor.GetMetadata().GetUid() != actorUID {
-			return errSubstrateActorUIDChanged
-		}
-	}
-
-	if _, err := r.client.DeleteActorEgressPolicy(ctx, &ateapipb.DeleteActorEgressPolicyRequest{
-		Actor:   actorRef,
-		Name:    substrateEgressPolicyName,
-		Options: deleteOptionsForUID(epUID),
-	}); err != nil {
-		switch status.Code(err) {
-		case codes.NotFound:
-			return nil
-		case codes.Aborted, codes.FailedPrecondition:
-			// Substrate v1 returns codes.Aborted on EgressPolicy UID conflict
-			// and codes.FailedPrecondition when the parent Actor is missing.
-			// Re-verify GetActor when actorUID is known so a replaced or gone
-			// actor returns errSubstrateActorUIDChanged; if the same actor
-			// still exists, drop any stale cached policy UID so a retry
-			// fetches the current UID via GetActorEgressPolicy.
-			if actorUID == "" {
-				return nil
-			}
+			epUID = ep.GetMetadata().GetUid()
+			// Re-verify actor ownership after reading the policy so a policy
+			// belonging to a concurrently created replacement actor is never
+			// deleted using its freshly read UID.
 			actor, gerr := r.client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: actorRef})
 			if gerr != nil {
 				if status.Code(gerr) == codes.NotFound {
-					return errSubstrateActorUIDChanged
+					return errSubstrateActorNotFound
 				}
 				return gerr
 			}
 			if actor.GetMetadata().GetUid() != actorUID {
 				return errSubstrateActorUIDChanged
 			}
-			r.clearActorEgressUID(actorUID)
-			return err
-		default:
+		}
+
+		_, err := r.client.DeleteActorEgressPolicy(ctx, &ateapipb.DeleteActorEgressPolicyRequest{
+			Actor:   actorRef,
+			Name:    substrateEgressPolicyName,
+			Options: deleteOptionsForUID(epUID),
+		})
+		if err == nil || status.Code(err) == codes.NotFound {
+			return nil
+		}
+		if code := status.Code(err); code == codes.Aborted || code == codes.FailedPrecondition {
+			// Substrate v1 returns codes.Aborted on EgressPolicy UID conflict
+			// and codes.FailedPrecondition when the parent Actor is missing.
+			// Re-verify GetActor when actorUID is known so a gone or replaced
+			// actor maps to the matching sentinel; if the same actor still
+			// exists and the UID came from our local cache, clear the stale
+			// entry and retry once via GetActorEgressPolicy.
+			if actorUID == "" {
+				return nil
+			}
+			actor, gerr := r.client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: actorRef})
+			if gerr != nil {
+				if status.Code(gerr) == codes.NotFound {
+					return errSubstrateActorNotFound
+				}
+				return gerr
+			}
+			if actor.GetMetadata().GetUid() != actorUID {
+				return errSubstrateActorUIDChanged
+			}
+			if fromCache {
+				r.clearActorEgressUID(actorUID)
+				continue
+			}
 			return err
 		}
+		return err
 	}
-	return nil
+	return fmt.Errorf("substrate: delete egress policy for %s/%s exhausted retries", atespace, actorName)
+}
+
+// deleteActorWithLeaseRetry deletes atespace/actorName guarded by actorUID,
+// retrying transient same-UID codes.Aborted / codes.FailedPrecondition lease
+// contention until the delete succeeds, the actor is confirmed gone or
+// replaced, ctx ends, or maxActorDeleteLeaseRetries elapses. Local state and
+// router tunnels are cleaned up only for actorUID (never touching a
+// replacement actor's token or tunnels).
+func (r *SubstrateRuntime) deleteActorWithLeaseRetry(ctx context.Context, atespace, actorName, actorUID string) error {
+	id := atespace + "/" + actorName
+	actorRef := &ateapipb.ObjectRef{Atespace: atespace, Name: actorName}
+
+	for attempt := 0; ; attempt++ {
+		_, err := r.client.DeleteActor(ctx, &ateapipb.DeleteActorRequest{
+			Actor:   actorRef,
+			Options: deleteOptionsForUID(actorUID),
+		})
+		if err == nil || status.Code(err) == codes.NotFound {
+			r.forgetActorStateIfUID(id, actorUID)
+			r.dropRouterActor(atespace, actorName)
+			return nil
+		}
+		if code := status.Code(err); code == codes.Aborted || code == codes.FailedPrecondition {
+			if actorUID == "" {
+				if code == codes.Aborted && attempt < maxActorDeleteLeaseRetries {
+					if serr := r.sleepWithCtx(ctx, actorRunningPollInterval); serr == nil {
+						continue
+					}
+				}
+				return err
+			}
+			// Substrate v1 returns codes.Aborted both on UID mismatch and on
+			// transient actor-lease contention (e.g. an aborted launch's own
+			// ResumeActor still releasing its lease). Re-check GetActor so we
+			// only treat cleanup as complete when the actor is actually gone
+			// or now belongs to a different UID — never silently leak a live
+			// actor on transient lease contention.
+			cur, gerr := r.client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: actorRef})
+			if gerr != nil {
+				if status.Code(gerr) == codes.NotFound {
+					r.forgetActorStateIfUID(id, actorUID)
+					r.dropRouterActor(atespace, actorName)
+					return nil
+				}
+				return fmt.Errorf("delete actor %s: %w (re-verify get failed: %v)", id, err, gerr)
+			}
+			if gotUID := cur.GetMetadata().GetUid(); gotUID != actorUID {
+				runtimeLog().Info("Launch cleanup skipped a substrate actor whose UID changed before delete",
+					"atespace", atespace, "actor", actorName, "uid", actorUID, "current_uid", gotUID)
+				r.forgetActorStateIfUID(id, actorUID)
+				return nil
+			}
+			if attempt < maxActorDeleteLeaseRetries {
+				if serr := r.sleepWithCtx(ctx, actorRunningPollInterval); serr == nil {
+					continue
+				}
+			}
+			return err
+		}
+		return err
+	}
 }
 
 // cleanupFailedActor deletes an actor created by this Run and its egress
@@ -1233,7 +1310,7 @@ func (r *SubstrateRuntime) cleanupFailedActor(atespace, actorName, actorUID stri
 			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 		})
 		if gerr == nil && actor.GetMetadata().GetUid() != actorUID {
-			r.forgetActorRecordByUID(actorUID)
+			r.forgetActorStateIfUID(id, actorUID)
 			return
 		}
 		if status.Code(gerr) == codes.NotFound {
@@ -1243,36 +1320,26 @@ func (r *SubstrateRuntime) cleanupFailedActor(atespace, actorName, actorUID stri
 		}
 	}
 
-	if err := r.deleteActorEgressPolicyForUID(cleanupCtx, atespace, actorName, actorUID); errors.Is(err, errSubstrateActorUIDChanged) {
-		r.forgetActorRecordByUID(actorUID)
-		return
-	}
-
-	_, delErr := r.client.DeleteActor(cleanupCtx, &ateapipb.DeleteActorRequest{
-		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-		Options: deleteOptionsForUID(actorUID),
-	})
-	if code := status.Code(delErr); code == codes.Aborted || code == codes.FailedPrecondition {
-		if actorUID != "" {
-			cur, gerr := r.client.GetActor(cleanupCtx, &ateapipb.GetActorRequest{
-				Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-			})
-			if gerr == nil && cur.GetMetadata().GetUid() != actorUID {
-				r.forgetActorRecordByUID(actorUID)
-				return
-			}
-			if gerr != nil && status.Code(gerr) != codes.NotFound {
-				// Identity could not be re-verified; do not drop router
-				// tunnels that might belong to a replacement actor.
-				r.forgetActorRecordByUID(actorUID)
-				return
-			}
-		} else {
+	if err := r.deleteActorEgressPolicyForUID(cleanupCtx, atespace, actorName, actorUID); err != nil {
+		switch {
+		case errors.Is(err, errSubstrateActorNotFound):
+			r.forgetActorStateIfUID(id, actorUID)
+			r.dropRouterActor(atespace, actorName)
 			return
+		case errors.Is(err, errSubstrateActorUIDChanged):
+			r.forgetActorStateIfUID(id, actorUID)
+			return
+		default:
+			runtimeLog().Warn("substrate: best-effort egress policy cleanup for failed actor did not complete",
+				"atespace", atespace, "actor", actorName, "uid", actorUID, "error", err)
 		}
 	}
-	r.forgetActorStateIfUID(id, actorUID)
-	r.dropRouterActor(atespace, actorName)
+
+	if err := r.deleteActorWithLeaseRetry(cleanupCtx, atespace, actorName, actorUID); err != nil {
+		runtimeLog().Warn("substrate: best-effort delete of failed actor did not complete",
+			"atespace", atespace, "actor", actorName, "uid", actorUID, "error", err)
+		r.forgetActorStateIfUID(id, actorUID)
+	}
 }
 
 func (r *SubstrateRuntime) clearActorEgressUID(actorUID string) {
@@ -1304,21 +1371,9 @@ func (r *SubstrateRuntime) recordedEgressPolicyUID(actorUID string) string {
 	return uid
 }
 
-// forgetActorRecordByUID removes only the UID-keyed in-memory records for uid,
-// never touching id-keyed state that may belong to a newer actor of the same name.
-func (r *SubstrateRuntime) forgetActorRecordByUID(uid string) {
-	if uid == "" {
-		return
-	}
-	r.stateCache.withLock(func(v *substrateStateView) {
-		delete(v.agentRecords, uid)
-		delete(v.actorEgressUIDs, uid)
-	})
-}
-
 // forgetActorStateIfUID drops the UID-keyed records for uid and also drops the
-// id-keyed control token, exec secrets, and persisted state if they belong to
-// uid (or have no recorded owner UID). A newer actor that already replaced id
+// id-keyed control token, exec secrets, and persisted state when uid is empty
+// or matches the recorded owner UID. A newer actor that already replaced id
 // keeps its state.
 func (r *SubstrateRuntime) forgetActorStateIfUID(id, uid string) {
 	if r.stateStore != nil {
@@ -1329,7 +1384,24 @@ func (r *SubstrateRuntime) forgetActorStateIfUID(id, uid string) {
 				"actor", id, "uid", uid, "error", derr)
 		}
 	}
-	r.stateCache.deleteLocalState(id, uid)
+	r.stateCache.withLock(func(v *substrateStateView) {
+		if uid != "" {
+			delete(v.agentRecords, uid)
+			delete(v.actorEgressUIDs, uid)
+		}
+		if uid == "" || v.actorIDToUID[id] == uid {
+			delete(v.controlTokens, id)
+			delete(v.execSecrets, id)
+			delete(v.actorIDToUID, id)
+			delete(v.storeKeyByID, id)
+			*v.gen++
+			g := *v.gen
+			delete(v.entryGen, id)
+			if *v.inFlightReads > 0 {
+				v.deletedGen[id] = g
+			}
+		}
+	})
 }
 
 // substrateRecordLabels returns a cloned copy of the labels recorded for a

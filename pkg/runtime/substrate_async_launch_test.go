@@ -736,7 +736,35 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		}
 	})
 
-	t.Run("DeleteActor Aborted with same UID returns error for lease-contention retry", func(t *testing.T) {
+	t.Run("DeleteActor Aborted with same UID retries transient lease contention and succeeds", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		recordActorEgressUID("uid-live", "ep-live")
+		rt.recordAgentState("scion-p/a", "uid-live", "tok-live", testSubstrateRunConfig())
+		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: "uid-live"}}, nil
+		}
+		var deleteCalls int
+		fc.deleteActor = func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error) {
+			deleteCalls++
+			if deleteCalls < 3 {
+				return nil, status.Error(codes.Aborted, "another operation holds actor lease")
+			}
+			return &ateapipb.Actor{}, nil
+		}
+		if err := rt.DeleteResource(context.Background(), api.ResourceHandle{
+			Kind: api.ResourceKindSubstrateActor, Namespace: "scion-p", Name: "a", UID: "uid-live",
+		}); err != nil {
+			t.Fatalf("DeleteResource(transient Aborted) error = %v, want nil after retry", err)
+		}
+		if deleteCalls != 3 {
+			t.Errorf("deleteCalls = %d, want 3 (2 Aborted retries + 1 success)", deleteCalls)
+		}
+	})
+
+	t.Run("DeleteActor persistent Aborted with same UID returns error after retry cap", func(t *testing.T) {
 		rec := &callRecorder{}
 		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
 		defer closeServer()
@@ -745,18 +773,23 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: "uid-live"}}, nil
 		}
+		var deleteCalls int
 		fc.deleteActor = func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error) {
+			deleteCalls++
 			return nil, status.Error(codes.Aborted, "another operation holds actor lease")
 		}
 		err := rt.DeleteResource(context.Background(), api.ResourceHandle{
 			Kind: api.ResourceKindSubstrateActor, Namespace: "scion-p", Name: "a", UID: "uid-live",
 		})
 		if err == nil {
-			t.Fatal("DeleteResource(Aborted with same UID) = nil, want error so CleanupLaunch retries after lease clears")
+			t.Fatal("DeleteResource(persistent Aborted with same UID) = nil, want error for boot recovery")
+		}
+		if deleteCalls != maxActorDeleteLeaseRetries+1 {
+			t.Errorf("deleteCalls = %d, want %d", deleteCalls, maxActorDeleteLeaseRetries+1)
 		}
 	})
 
-	t.Run("DeleteActorEgressPolicy Aborted on same actor clears stale cached UID and returns error", func(t *testing.T) {
+	t.Run("DeleteActorEgressPolicy Aborted on stale cache recovers via GetActorEgressPolicy in-call", func(t *testing.T) {
 		rec := &callRecorder{}
 		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
 		defer closeServer()
@@ -765,17 +798,115 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: "uid-live"}}, nil
 		}
+		fc.getActorEgressPolicy = func(*ateapipb.GetActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			return &ateapipb.EgressPolicy{Metadata: &ateapipb.ResourceMetadata{Name: substrateEgressPolicyName, Uid: "ep-fresh"}}, nil
+		}
+		var seenEPUIDs []string
+		fc.deleteActorEgressPolicy = func(req *ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			uid := req.GetOptions().GetUid()
+			seenEPUIDs = append(seenEPUIDs, uid)
+			if uid == "ep-stale" {
+				return nil, status.Error(codes.Aborted, "policy uid mismatch")
+			}
+			return &ateapipb.EgressPolicy{}, nil
+		}
+		if err := rt.DeleteResource(context.Background(), api.ResourceHandle{
+			Kind: api.ResourceKindSubstrateActor, Namespace: "scion-p", Name: "a", UID: "uid-live",
+		}); err != nil {
+			t.Fatalf("DeleteResource(stale cached egress UID) = %v, want nil after cold-cache retry", err)
+		}
+		if !slices.Equal(seenEPUIDs, []string{"ep-stale", "ep-fresh"}) {
+			t.Errorf("DeleteActorEgressPolicy UIDs = %v, want [ep-stale ep-fresh]", seenEPUIDs)
+		}
+	})
+
+	t.Run("DeleteActorEgressPolicy persistent Aborted after cold-cache lookup returns error", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		recordActorEgressUID("uid-live", "ep-stale")
+		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: "uid-live"}}, nil
+		}
+		fc.getActorEgressPolicy = func(*ateapipb.GetActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			return &ateapipb.EgressPolicy{Metadata: &ateapipb.ResourceMetadata{Name: substrateEgressPolicyName, Uid: "ep-fresh"}}, nil
+		}
 		fc.deleteActorEgressPolicy = func(*ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
 			return nil, status.Error(codes.Aborted, "policy uid mismatch")
 		}
-		err := rt.DeleteResource(context.Background(), api.ResourceHandle{
+		if err := rt.DeleteResource(context.Background(), api.ResourceHandle{
 			Kind: api.ResourceKindSubstrateActor, Namespace: "scion-p", Name: "a", UID: "uid-live",
-		})
-		if err == nil {
-			t.Fatal("DeleteResource(egress Aborted on same actor) = nil, want error for retry")
+		}); err == nil {
+			t.Fatal("DeleteResource(persistent egress Aborted) = nil, want error for retry")
 		}
 		if got := recordedEgressPolicyUID("uid-live"); got != "" {
-			t.Errorf("stale cached policy UID = %q, want cleared for next retry", got)
+			t.Errorf("stale cached policy UID = %q, want cleared", got)
+		}
+	})
+
+	t.Run("actor disappearing during egress cleanup clears local control token", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		const atespace, actorName, actorUID = "scion-p", "a", "uid-gone"
+		rt.recordAgentState(atespace+"/"+actorName, actorUID, "tok-gone", testSubstrateRunConfig())
+		var getCalls int
+		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			getCalls++
+			if getCalls == 1 {
+				return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: actorName, Uid: actorUID}}, nil
+			}
+			return nil, status.Error(codes.NotFound, "deleted concurrently")
+		}
+		fc.getActorEgressPolicy = func(*ateapipb.GetActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			return &ateapipb.EgressPolicy{Metadata: &ateapipb.ResourceMetadata{Name: substrateEgressPolicyName, Uid: "ep-1"}}, nil
+		}
+		if err := rt.DeleteResource(context.Background(), api.ResourceHandle{
+			Kind: api.ResourceKindSubstrateActor, Namespace: atespace, Name: actorName, UID: actorUID,
+		}); err != nil {
+			t.Fatalf("DeleteResource(NotFound during egress re-verify) = %v, want nil", err)
+		}
+		substrateAgentStateMu.Lock()
+		_, hasTok := substrateControlTokens[atespace+"/"+actorName]
+		_, hasRec := substrateAgentRecords[actorUID]
+		substrateAgentStateMu.Unlock()
+		if hasTok || hasRec {
+			t.Errorf("expected local token and record cleared on NotFound: hasTok=%v hasRec=%v", hasTok, hasRec)
+		}
+	})
+
+	t.Run("cleanupFailedActor retries transient same-UID Aborted until DeleteActor succeeds", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		const atespace, actorName, actorUID = "scion-p", "a", "uid-sync"
+		rt.recordAgentState(atespace+"/"+actorName, actorUID, "tok-sync", testSubstrateRunConfig())
+		recordActorEgressUID(actorUID, "ep-sync")
+		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: actorName, Uid: actorUID}}, nil
+		}
+		var deleteCalls int
+		fc.deleteActor = func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error) {
+			deleteCalls++
+			if deleteCalls < 3 {
+				return nil, status.Error(codes.Aborted, "lease held by ResumeActor")
+			}
+			return &ateapipb.Actor{}, nil
+		}
+
+		rt.cleanupFailedActor(atespace, actorName, actorUID)
+		if deleteCalls != 3 {
+			t.Errorf("cleanupFailedActor deleteCalls = %d, want 3", deleteCalls)
+		}
+		substrateAgentStateMu.Lock()
+		_, hasTok := substrateControlTokens[atespace+"/"+actorName]
+		_, hasRec := substrateAgentRecords[actorUID]
+		substrateAgentStateMu.Unlock()
+		if hasTok || hasRec {
+			t.Errorf("expected local state cleared after cleanupFailedActor retry: hasTok=%v hasRec=%v", hasTok, hasRec)
 		}
 	})
 
