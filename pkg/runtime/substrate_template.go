@@ -570,7 +570,7 @@ func ensureActorTemplate(
 		if _, delErr := client.DeleteActorTemplate(ctx, &ateapipb.DeleteActorTemplateRequest{
 			ActorTemplate: &ateapipb.ObjectRef{Atespace: atespace, Name: templateName},
 			Options:       deleteOptionsForUID(existing.GetMetadata().GetUid()),
-		}); delErr != nil && status.Code(delErr) != codes.NotFound && status.Code(delErr) != codes.FailedPrecondition {
+		}); delErr != nil && status.Code(delErr) != codes.NotFound && status.Code(delErr) != codes.Aborted && status.Code(delErr) != codes.FailedPrecondition {
 			runtimeLog().Warn("substrate: failed to clean up a failed golden-snapshot template",
 				"atespace", atespace, "template", templateName, "error", delErr)
 		}

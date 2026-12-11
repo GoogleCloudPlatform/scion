@@ -183,6 +183,7 @@ func TestAuxiliaryRuntimeIdentity_InClusterContextIsOpaque(t *testing.T) {
 func TestAuxiliaryRuntimeIdentity_SubstrateEndpoint(t *testing.T) {
 	a1 := runtime.NewSubstrateRuntimeForTest(nil, nil, nil, config.V1SubstrateConfig{APIEndpoint: "api.cluster-a:443"})
 	a2 := runtime.NewSubstrateRuntimeForTest(nil, nil, nil, config.V1SubstrateConfig{APIEndpoint: "  API.CLUSTER-A:443  "})
+	a3 := runtime.NewSubstrateRuntimeForTest(nil, nil, nil, config.V1SubstrateConfig{APIEndpoint: "dns:///api.cluster-a:443"})
 	b := runtime.NewSubstrateRuntimeForTest(nil, nil, nil, config.V1SubstrateConfig{APIEndpoint: "api.cluster-b:443"})
 	empty := runtime.NewSubstrateRuntimeForTest(nil, nil, nil, config.V1SubstrateConfig{})
 
@@ -191,6 +192,9 @@ func TestAuxiliaryRuntimeIdentity_SubstrateEndpoint(t *testing.T) {
 	}
 	if auxiliaryRuntimeIdentity(a1) != auxiliaryRuntimeIdentity(a2) {
 		t.Fatalf("expected normalized endpoints to match: %q vs %q", auxiliaryRuntimeIdentity(a1), auxiliaryRuntimeIdentity(a2))
+	}
+	if auxiliaryRuntimeIdentity(a1) != auxiliaryRuntimeIdentity(a3) {
+		t.Fatalf("expected dns:/// prefix to normalize to bare endpoint: %q vs %q", auxiliaryRuntimeIdentity(a1), auxiliaryRuntimeIdentity(a3))
 	}
 	if auxiliaryRuntimeIdentity(a1) == auxiliaryRuntimeIdentity(b) {
 		t.Fatal("expected different Substrate endpoints to produce different identities")

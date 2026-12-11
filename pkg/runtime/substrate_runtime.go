@@ -561,6 +561,12 @@ func (r *SubstrateRuntime) APIEndpoint() string {
 	return normalizeSubstrateAPIEndpoint(r.cfg.APIEndpoint)
 }
 
+// MatchesAPIEndpoint reports whether endpoint normalizes to the same ateapi
+// Control endpoint this runtime targets.
+func (r *SubstrateRuntime) MatchesAPIEndpoint(endpoint string) bool {
+	return r.APIEndpoint() == normalizeSubstrateAPIEndpoint(endpoint)
+}
+
 // PerProfileInstances implements PerProfileInstancesRuntime. Every substrate
 // profile shares the runtime type "substrate", but each instance is bound to
 // its own profile's V1SubstrateConfig (for example its own egress_allow), so
@@ -1176,8 +1182,35 @@ func (r *SubstrateRuntime) deleteActorEgressPolicyForUID(ctx context.Context, at
 		Actor:   actorRef,
 		Name:    substrateEgressPolicyName,
 		Options: deleteOptionsForUID(epUID),
-	}); err != nil && status.Code(err) != codes.NotFound && status.Code(err) != codes.FailedPrecondition {
-		return err
+	}); err != nil {
+		switch status.Code(err) {
+		case codes.NotFound:
+			return nil
+		case codes.Aborted, codes.FailedPrecondition:
+			// Substrate v1 returns codes.Aborted on EgressPolicy UID conflict
+			// and codes.FailedPrecondition when the parent Actor is missing.
+			// Re-verify GetActor when actorUID is known so a replaced or gone
+			// actor returns errSubstrateActorUIDChanged; if the same actor
+			// still exists, drop any stale cached policy UID so a retry
+			// fetches the current UID via GetActorEgressPolicy.
+			if actorUID == "" {
+				return nil
+			}
+			actor, gerr := r.client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: actorRef})
+			if gerr != nil {
+				if status.Code(gerr) == codes.NotFound {
+					return errSubstrateActorUIDChanged
+				}
+				return gerr
+			}
+			if actor.GetMetadata().GetUid() != actorUID {
+				return errSubstrateActorUIDChanged
+			}
+			r.clearActorEgressUID(actorUID)
+			return err
+		default:
+			return err
+		}
 	}
 	return nil
 }
@@ -1205,6 +1238,7 @@ func (r *SubstrateRuntime) cleanupFailedActor(atespace, actorName, actorUID stri
 		}
 		if status.Code(gerr) == codes.NotFound {
 			r.forgetActorStateIfUID(id, actorUID)
+			r.dropRouterActor(atespace, actorName)
 			return
 		}
 	}
@@ -1218,12 +1252,36 @@ func (r *SubstrateRuntime) cleanupFailedActor(atespace, actorName, actorUID stri
 		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 		Options: deleteOptionsForUID(actorUID),
 	})
-	if status.Code(delErr) == codes.FailedPrecondition {
-		r.forgetActorRecordByUID(actorUID)
-		return
+	if code := status.Code(delErr); code == codes.Aborted || code == codes.FailedPrecondition {
+		if actorUID != "" {
+			cur, gerr := r.client.GetActor(cleanupCtx, &ateapipb.GetActorRequest{
+				Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+			})
+			if gerr == nil && cur.GetMetadata().GetUid() != actorUID {
+				r.forgetActorRecordByUID(actorUID)
+				return
+			}
+			if gerr != nil && status.Code(gerr) != codes.NotFound {
+				// Identity could not be re-verified; do not drop router
+				// tunnels that might belong to a replacement actor.
+				r.forgetActorRecordByUID(actorUID)
+				return
+			}
+		} else {
+			return
+		}
 	}
 	r.forgetActorStateIfUID(id, actorUID)
 	r.dropRouterActor(atespace, actorName)
+}
+
+func (r *SubstrateRuntime) clearActorEgressUID(actorUID string) {
+	if actorUID == "" {
+		return
+	}
+	r.stateCache.withLock(func(v *substrateStateView) {
+		delete(v.actorEgressUIDs, actorUID)
+	})
 }
 
 func (r *SubstrateRuntime) recordActorEgressUID(actorUID, epUID string) {

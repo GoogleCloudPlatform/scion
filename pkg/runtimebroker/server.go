@@ -2560,9 +2560,16 @@ func runtimeMatchesProfile(def scionrt.Runtime, runtimeType string, rtConfig con
 		return false
 	}
 
+	if defaultSub, isDefaultSub := def.(*scionrt.SubstrateRuntime); isDefaultSub {
+		if rtConfig.Substrate == nil {
+			return defaultSub.APIEndpoint() == ""
+		}
+		return defaultSub.MatchesAPIEndpoint(rtConfig.Substrate.APIEndpoint)
+	}
+
 	defaultK8s, isDefaultK8s := def.(*scionrt.KubernetesRuntime)
 	if !isDefaultK8s {
-		// Every non-Kubernetes type uses the bare type-name identity
+		// Every remaining runtime type uses the bare type-name identity
 		// (see auxiliaryRuntimeIdentity): a type match is an identity match,
 		// so there is nothing further to resolve.
 		return true

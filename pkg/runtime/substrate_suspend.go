@@ -500,38 +500,69 @@ func (r *SubstrateRuntime) resuspendAfterFailedResume(atespace, actorName, actor
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	actor, gerr := r.client.GetActor(cleanupCtx, &ateapipb.GetActorRequest{
-		Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-	})
-	if gerr != nil {
-		if isGRPCNotFound(gerr) {
+
+	for {
+		actor, gerr := r.client.GetActor(cleanupCtx, &ateapipb.GetActorRequest{
+			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		})
+		if gerr != nil {
+			if isGRPCNotFound(gerr) {
+				r.dropRouterActor(atespace, actorName)
+				return
+			}
+			runtimeLog().Warn("substrate: skipping best-effort re-suspend after failed resume because actor identity could not be verified",
+				"atespace", atespace, "actor", actorName, "error", gerr)
+			return
+		}
+		if actorUID != "" && actor.GetMetadata().GetUid() != actorUID {
+			runtimeLog().Info("substrate: skipping best-effort re-suspend because actor was replaced by another launch",
+				"atespace", atespace, "actor", actorName, "uid", actorUID, "current_uid", actor.GetMetadata().GetUid())
+			return
+		}
+		switch actor.GetStatus().GetState() {
+		case ateapipb.ActorState_ACTOR_STATE_SUSPENDED,
+			ateapipb.ActorState_ACTOR_STATE_SUSPENDING,
+			ateapipb.ActorState_ACTOR_STATE_DELETING,
+			ateapipb.ActorState_ACTOR_STATE_CRASHED,
+			ateapipb.ActorState_ACTOR_STATE_REVERTING:
+			r.dropRouterActor(atespace, actorName)
+			return
+		case ateapipb.ActorState_ACTOR_STATE_RESUMING:
+			// Substrate v1 rejects SuspendActor with FailedPrecondition while
+			// the actor is still RESUMING; wait for it to settle into RUNNING
+			// (or a terminal/suspended state) under cleanupCtx.
+			if err := r.sleepWithCtx(cleanupCtx, actorRunningPollInterval); err != nil {
+				runtimeLog().Warn("substrate: best-effort re-suspend timed out waiting for actor to leave RESUMING",
+					"atespace", atespace, "actor", actorName, "error", err)
+				return
+			}
+			continue
+		}
+
+		_, serr := r.client.SuspendActor(cleanupCtx, &ateapipb.SuspendActorRequest{
+			Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+			Options: &ateapipb.SuspendOptions{Mode: ateapipb.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
+		})
+		if serr == nil || isGRPCNotFound(serr) {
 			r.dropRouterActor(atespace, actorName)
 			return
 		}
-		runtimeLog().Warn("substrate: skipping best-effort re-suspend after failed resume because actor identity could not be verified",
-			"atespace", atespace, "actor", actorName, "error", gerr)
-		return
-	}
-	if actorUID != "" && actor.GetMetadata().GetUid() != actorUID {
-		runtimeLog().Info("substrate: skipping best-effort re-suspend because actor was replaced by another launch",
-			"atespace", atespace, "actor", actorName, "uid", actorUID, "current_uid", actor.GetMetadata().GetUid())
-		return
-	}
-	switch actor.GetStatus().GetState() {
-	case ateapipb.ActorState_ACTOR_STATE_SUSPENDED,
-		ateapipb.ActorState_ACTOR_STATE_SUSPENDING,
-		ateapipb.ActorState_ACTOR_STATE_DELETING:
+		if status.Code(serr) == codes.Aborted || status.Code(serr) == codes.FailedPrecondition {
+			// Transient actor-lease contention while ResumeActor releases its
+			// lease, or a concurrent state transition — re-verify GetActor and
+			// retry until cleanupCtx expires.
+			if err := r.sleepWithCtx(cleanupCtx, actorRunningPollInterval); err != nil {
+				runtimeLog().Warn("substrate: best-effort re-suspend did not complete before timeout",
+					"atespace", atespace, "actor", actorName, "error", serr)
+				return
+			}
+			continue
+		}
+		runtimeLog().Warn("substrate: best-effort re-suspend after failed resume did not complete",
+			"atespace", atespace, "actor", actorName, "error", serr)
 		r.dropRouterActor(atespace, actorName)
 		return
 	}
-	if _, serr := r.client.SuspendActor(cleanupCtx, &ateapipb.SuspendActorRequest{
-		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-		Options: &ateapipb.SuspendOptions{Mode: ateapipb.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
-	}); serr != nil && !isGRPCNotFound(serr) {
-		runtimeLog().Warn("substrate: best-effort re-suspend after failed resume did not complete",
-			"atespace", atespace, "actor", actorName, "error", serr)
-	}
-	r.dropRouterActor(atespace, actorName)
 }
 
 // rebootstrapResumedActor bootstraps an existing actor whose memory snapshot

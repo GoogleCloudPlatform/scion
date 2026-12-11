@@ -16,6 +16,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -418,6 +419,7 @@ func TestSubstrateTemplateGC_PaginationAndDeleteErrorHandling(t *testing.T) {
 			return &ateapipb.ListActorTemplatesResponse{
 				ActorTemplates: []*ateapipb.ActorTemplate{
 					gcReadyTemplate("scion-p1", "scion-p1-notfound", "u-nf", old),
+					gcReadyTemplate("scion-p1", "scion-p1-aborted", "u-abort", old),
 					gcReadyTemplate("scion-p1", "scion-p1-err", "u-err", old),
 					gcReadyTemplate("scion-p1", "scion-p1-keep-actor", "u-keep-a", old),
 					gcReadyTemplate("scion-p1", "scion-p1-keep-tag", "u-keep-t", old),
@@ -456,6 +458,8 @@ func TestSubstrateTemplateGC_PaginationAndDeleteErrorHandling(t *testing.T) {
 			return &ateapipb.ActorTemplate{}, nil
 		case "scion-p1-precond":
 			return nil, status.Error(codes.FailedPrecondition, "in use")
+		case "scion-p1-aborted":
+			return nil, status.Error(codes.Aborted, "uid conflict or reconciler lease")
 		case "scion-p1-notfound":
 			return nil, status.Error(codes.NotFound, "already gone")
 		case "scion-p1-err":
@@ -470,8 +474,8 @@ func TestSubstrateTemplateGC_PaginationAndDeleteErrorHandling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectUnusedTemplates() error = %v", err)
 	}
-	if res.Scanned != 6 || res.Deleted != 1 || res.SkippedReferenced != 3 || res.Failed != 1 {
-		t.Fatalf("result = %+v, want Scanned=6 Deleted=1 SkippedReferenced=3 Failed=1", res)
+	if res.Scanned != 7 || res.Deleted != 1 || res.SkippedReferenced != 4 || res.Failed != 1 {
+		t.Fatalf("result = %+v, want Scanned=7 Deleted=1 SkippedReferenced=4 Failed=1", res)
 	}
 }
 
@@ -625,4 +629,134 @@ func TestSubstrateTemplateGC_EvictsStuckUnreadyImmediatelyAndSkipsEmptyUID(t *te
 			t.Errorf("TemplateGCInterval(default) = %s, want %s", got, defaultTemplateGCInterval)
 		}
 	})
+}
+
+func TestSubstrateTemplateGC_SubstrateV1GoldenActorAndIncompleteTag(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	rt, fc, deleted := newTemplateGCHarness(t, config.V1SubstrateConfig{
+		TemplateGCTTL:        "24h",
+		TemplateReadyTimeout: "10m",
+	}, now)
+
+	// Real Substrate v1 layout: each template's golden actor and golden tag
+	// live in tmpl.Metadata.Atespace named tmpl.Metadata.Uid.
+	tFailed := &ateapipb.ActorTemplate{
+		Metadata: &ateapipb.ResourceMetadata{
+			Atespace:   "scion-p1",
+			Name:       "scion-failed-v1",
+			Uid:        "tmpl-uid-failed",
+			CreateTime: timestamppb.New(now.Add(-2 * time.Minute)),
+		},
+		Status: &ateapipb.ActorTemplateStatus{
+			GoldenSnapshotStatus: &ateapipb.GoldenSnapshotStatus{ErrorMessage: "wakeup probe failed"},
+		},
+	}
+	tStuck := &ateapipb.ActorTemplate{
+		Metadata: &ateapipb.ResourceMetadata{
+			Atespace:   "scion-p1",
+			Name:       "scion-stuck-v1",
+			Uid:        "tmpl-uid-stuck",
+			CreateTime: timestamppb.New(now.Add(-15 * time.Minute)), // past 10m ready timeout
+		},
+		Status: &ateapipb.ActorTemplateStatus{},
+	}
+	tFreshBuild := &ateapipb.ActorTemplate{
+		Metadata: &ateapipb.ResourceMetadata{
+			Atespace:   "scion-p1",
+			Name:       "scion-building-v1",
+			Uid:        "tmpl-uid-building",
+			CreateTime: timestamppb.New(now.Add(-2 * time.Minute)), // within 10m ready timeout
+		},
+		Status: &ateapipb.ActorTemplateStatus{},
+	}
+	tHealthy := gcReadyTemplate("scion-p1", "scion-warm-v1", "tmpl-uid-warm", now.Add(-1*time.Hour))
+
+	fc.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+		return &ateapipb.ListActorTemplatesResponse{
+			ActorTemplates: []*ateapipb.ActorTemplate{tFailed, tStuck, tFreshBuild, tHealthy},
+		}, nil
+	}
+	fc.listActors = func(*ateapipb.ListActorsRequest) (*ateapipb.ListActorsResponse, error) {
+		return &ateapipb.ListActorsResponse{
+			Actors: []*ateapipb.Actor{
+				// Crashed golden actor retained by Substrate v1 until DeleteActorTemplate.
+				{
+					Metadata:      &ateapipb.ResourceMetadata{Atespace: "scion-p1", Name: "tmpl-uid-failed", Uid: "ga-1"},
+					ActorTemplate: &ateapipb.ObjectRef{Atespace: "scion-p1", Name: "scion-failed-v1"},
+					Status:        &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_CRASHED},
+				},
+				// Stuck golden actor past template_ready_timeout.
+				{
+					Metadata:      &ateapipb.ResourceMetadata{Atespace: "scion-p1", Name: "tmpl-uid-stuck", Uid: "ga-2"},
+					ActorTemplate: &ateapipb.ObjectRef{Atespace: "scion-p1", Name: "scion-stuck-v1"},
+					Status:        &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING},
+				},
+				// Fresh in-progress golden actor (protected by readyTimeout).
+				{
+					Metadata:      &ateapipb.ResourceMetadata{Atespace: "scion-p1", Name: "tmpl-uid-building", Uid: "ga-3"},
+					ActorTemplate: &ateapipb.ObjectRef{Atespace: "scion-p1", Name: "scion-building-v1"},
+					Status:        &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING},
+				},
+			},
+		}, nil
+	}
+	fc.listTags = func(*ateapipb.ListTagsRequest) (*ateapipb.ListTagsResponse, error) {
+		return &ateapipb.ListTagsResponse{
+			Tags: []*ateapipb.Tag{
+				// Incomplete golden tag created before GoldenSnapshotStatus.GoldenTag is populated:
+				// must be recognized as owned by tmpl-uid-stuck (neither marking it referenced
+				// nor tripping atespaceHasUnknownTag for scion-p1).
+				{
+					Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p1", Name: "tmpl-uid-stuck"},
+					Status:   &ateapipb.TagStatus{},
+				},
+			},
+		}, nil
+	}
+
+	res, err := rt.CollectUnusedTemplates(context.Background())
+	if err != nil {
+		t.Fatalf("CollectUnusedTemplates() error = %v", err)
+	}
+	want := []string{"scion-p1/scion-failed-v1", "scion-p1/scion-stuck-v1"}
+	if got := deletedTemplateKeys(*deleted); !slices.Equal(got, want) {
+		t.Errorf("deleted = %v, want %v", got, want)
+	}
+	if res.Scanned != 4 || res.Deleted != 2 || res.SkippedActive != 1 || res.SkippedFresh != 1 || res.SkippedReferenced != 0 {
+		t.Errorf("result = %+v, want Scanned=4 Deleted=2 SkippedActive=1 SkippedFresh=1 SkippedReferenced=0", res)
+	}
+}
+
+func TestSubstrateTemplateGC_LastUsedCapEvictsOldestPreservingInFlight(t *testing.T) {
+	resetSubstrateAgentStateForTest(t)
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// Pin entry 0 (the very oldest timestamp) as in-flight; it must NOT be evicted.
+	relInFlight := acquireSubstrateTemplateUse("api.cap:443", "scion-p", "scion-inflight-0", base)
+	defer relInFlight(base)
+
+	// Fill up to maxSubstrateTemplateLastUsed with older non-in-flight entries,
+	// where entry 1 is the oldest evictable key.
+	for i := 1; i < maxSubstrateTemplateLastUsed; i++ {
+		key := substrateTemplateUsageKey("api.cap:443", "scion-p", fmt.Sprintf("scion-t-%04d", i))
+		touchSubstrateTemplateLastUsed(key, base.Add(time.Duration(i)*time.Second))
+	}
+	// Inserting one more key must evict entry 1 while keeping entry 0 (in-flight).
+	extraKey := substrateTemplateUsageKey("api.cap:443", "scion-p", "scion-extra")
+	touchSubstrateTemplateLastUsed(extraKey, base.Add(time.Duration(maxSubstrateTemplateLastUsed+1)*time.Second))
+
+	substrateTemplateUsageMu.Lock()
+	defer substrateTemplateUsageMu.Unlock()
+	if len(substrateTemplateLastUsed) != maxSubstrateTemplateLastUsed {
+		t.Fatalf("len(substrateTemplateLastUsed) = %d, want %d", len(substrateTemplateLastUsed), maxSubstrateTemplateLastUsed)
+	}
+	if _, ok := substrateTemplateLastUsed[substrateTemplateUsageKey("api.cap:443", "scion-p", "scion-inflight-0")]; !ok {
+		t.Error("in-flight oldest entry was unexpectedly evicted")
+	}
+	if _, ok := substrateTemplateLastUsed[substrateTemplateUsageKey("api.cap:443", "scion-p", "scion-t-0001")]; ok {
+		t.Error("oldest non-in-flight entry scion-t-0001 should have been evicted")
+	}
+	if _, ok := substrateTemplateLastUsed[extraKey]; !ok {
+		t.Error("newly inserted entry missing after cap eviction")
+	}
 }

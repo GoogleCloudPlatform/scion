@@ -434,7 +434,7 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("waitRunning failure after ResumeActor re-suspends waking actor", func(t *testing.T) {
+	t.Run("waitRunning failure after ResumeActor waits out RESUMING and Aborted lease before suspending", func(t *testing.T) {
 		rec := &callRecorder{}
 		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
 		defer closeServer()
@@ -444,7 +444,17 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 		rt.recordAgentState(atespace+"/"+cfg.Name, "suspended-uid-2", "tok-resume", cfg)
 
 		actorState := ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+		var getCallsAfterResume int
 		fc.getActor = func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			if actorState == ateapipb.ActorState_ACTOR_STATE_RESUMING {
+				getCallsAfterResume++
+				// First GetActor inside waitRunning + first poll inside
+				// resuspendAfterFailedResume observe RESUMING; subsequent poll
+				// observes RUNNING (matching Substrate v1 settling).
+				if getCallsAfterResume >= 3 {
+					actorState = ateapipb.ActorState_ACTOR_STATE_RUNNING
+				}
+			}
 			return &ateapipb.Actor{
 				Metadata: &ateapipb.ResourceMetadata{
 					Atespace: req.GetActor().GetAtespace(),
@@ -463,6 +473,16 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 		var suspendCalls int
 		fc.suspendActor = func(*ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error) {
 			suspendCalls++
+			// Enforce real Substrate v1 precondition: SuspendActor rejects
+			// RESUMING with FailedPrecondition and returns Aborted on transient
+			// ResumeActor lease contention.
+			if actorState != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+				t.Errorf("SuspendActor called while state=%s, want ACTOR_STATE_RUNNING", actorState)
+				return nil, status.Error(codes.FailedPrecondition, "actor is resuming")
+			}
+			if suspendCalls == 1 {
+				return nil, status.Error(codes.Aborted, "another operation holds actor lease")
+			}
 			actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
 			return &ateapipb.SuspendActorResponse{}, nil
 		}
@@ -477,8 +497,8 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 		if _, err := rt.Run(ctx, cfg); err == nil {
 			t.Fatal("Run(Resume=true) = nil, want cancellation error during waitRunning")
 		}
-		if suspendCalls != 1 || actorState != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
-			t.Errorf("after waitRunning cancel: suspendCalls=%d state=%s, want 1 and SUSPENDED", suspendCalls, actorState)
+		if suspendCalls != 2 || actorState != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+			t.Errorf("after waitRunning cancel: suspendCalls=%d state=%s, want 2 (1 Aborted retry + 1 success) and SUSPENDED", suspendCalls, actorState)
 		}
 	})
 
@@ -625,7 +645,7 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		}
 	})
 
-	t.Run("NotFound and FailedPrecondition return nil safely", func(t *testing.T) {
+	t.Run("NotFound, Aborted, and FailedPrecondition UID conflicts return nil safely", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			wire func(fc *fakeControlClient)
@@ -639,13 +659,56 @@ func TestSubstrateDeleteResource(t *testing.T) {
 				},
 			},
 			{
-				name: "DeleteActor FailedPrecondition",
+				name: "DeleteActor Aborted on UID replacement",
 				wire: func(fc *fakeControlClient) {
+					var getCalls int
+					recordActorEgressUID("uid-old", "ep-old")
 					fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
-						return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: "uid-old"}}, nil
+						getCalls++
+						uid := "uid-old"
+						if getCalls > 1 {
+							uid = "uid-new"
+						}
+						return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: uid}}, nil
+					}
+					fc.deleteActor = func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error) {
+						return nil, status.Error(codes.Aborted, "actor uid conflict")
+					}
+				},
+			},
+			{
+				name: "DeleteActor FailedPrecondition on UID replacement",
+				wire: func(fc *fakeControlClient) {
+					var getCalls int
+					recordActorEgressUID("uid-old", "ep-old")
+					fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+						getCalls++
+						uid := "uid-old"
+						if getCalls > 1 {
+							uid = "uid-new"
+						}
+						return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: uid}}, nil
 					}
 					fc.deleteActor = func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error) {
 						return nil, status.Error(codes.FailedPrecondition, "uid changed")
+					}
+				},
+			},
+			{
+				name: "DeleteActorEgressPolicy Aborted on replaced actor",
+				wire: func(fc *fakeControlClient) {
+					var getCalls int
+					recordActorEgressUID("uid-old", "ep-old")
+					fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+						getCalls++
+						uid := "uid-old"
+						if getCalls > 1 {
+							uid = "uid-new"
+						}
+						return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: uid}}, nil
+					}
+					fc.deleteActorEgressPolicy = func(*ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+						return nil, status.Error(codes.Aborted, "egress policy uid conflict")
 					}
 				},
 			},
@@ -670,6 +733,49 @@ func TestSubstrateDeleteResource(t *testing.T) {
 					t.Errorf("newer actor control token = %q, want tok-new", tok)
 				}
 			})
+		}
+	})
+
+	t.Run("DeleteActor Aborted with same UID returns error for lease-contention retry", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		recordActorEgressUID("uid-live", "ep-live")
+		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: "uid-live"}}, nil
+		}
+		fc.deleteActor = func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error) {
+			return nil, status.Error(codes.Aborted, "another operation holds actor lease")
+		}
+		err := rt.DeleteResource(context.Background(), api.ResourceHandle{
+			Kind: api.ResourceKindSubstrateActor, Namespace: "scion-p", Name: "a", UID: "uid-live",
+		})
+		if err == nil {
+			t.Fatal("DeleteResource(Aborted with same UID) = nil, want error so CleanupLaunch retries after lease clears")
+		}
+	})
+
+	t.Run("DeleteActorEgressPolicy Aborted on same actor clears stale cached UID and returns error", func(t *testing.T) {
+		rec := &callRecorder{}
+		rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+		defer closeServer()
+
+		recordActorEgressUID("uid-live", "ep-stale")
+		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: "uid-live"}}, nil
+		}
+		fc.deleteActorEgressPolicy = func(*ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			return nil, status.Error(codes.Aborted, "policy uid mismatch")
+		}
+		err := rt.DeleteResource(context.Background(), api.ResourceHandle{
+			Kind: api.ResourceKindSubstrateActor, Namespace: "scion-p", Name: "a", UID: "uid-live",
+		})
+		if err == nil {
+			t.Fatal("DeleteResource(egress Aborted on same actor) = nil, want error for retry")
+		}
+		if got := recordedEgressPolicyUID("uid-live"); got != "" {
+			t.Errorf("stale cached policy UID = %q, want cleared for next retry", got)
 		}
 	})
 

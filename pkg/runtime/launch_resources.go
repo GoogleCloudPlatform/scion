@@ -260,13 +260,31 @@ func (r *SubstrateRuntime) DeleteResource(ctx context.Context, h api.ResourceHan
 		switch status.Code(err) {
 		case codes.NotFound:
 			// Already deleted concurrently.
-		case codes.FailedPrecondition:
-			// The UID precondition failed: another launch replaced the actor
-			// between GetActor and DeleteActor; leave the replacement intact.
-			runtimeLog().Info("Launch cleanup skipped a substrate actor whose UID changed before delete",
-				"atespace", atespace, "actor", actorName, "uid", h.UID)
-			r.forgetActorRecordByUID(h.UID)
-			return nil
+		case codes.Aborted, codes.FailedPrecondition:
+			// Substrate v1 returns codes.Aborted both on UID mismatch and on
+			// transient actor-lease contention (e.g. an aborted launch's own
+			// ResumeActor still releasing its lease). Re-check GetActor so we
+			// only treat cleanup as complete when the actor is actually gone
+			// or now belongs to a different UID — never silently leak a live
+			// actor on transient lease contention.
+			cur, gerr := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
+				Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+			})
+			if gerr != nil {
+				if status.Code(gerr) == codes.NotFound {
+					r.forgetActorStateIfUID(id, h.UID)
+					r.dropRouterActor(atespace, actorName)
+					return nil
+				}
+				return fmt.Errorf("substrate: launch cleanup delete actor %s: %w (re-verify get failed: %v)", id, err, gerr)
+			}
+			if gotUID := cur.GetMetadata().GetUid(); gotUID != h.UID {
+				runtimeLog().Info("Launch cleanup skipped a substrate actor whose UID changed before delete",
+					"atespace", atespace, "actor", actorName, "uid", h.UID, "current_uid", gotUID)
+				r.forgetActorRecordByUID(h.UID)
+				return nil
+			}
+			return fmt.Errorf("substrate: launch cleanup delete actor %s: %w", id, err)
 		default:
 			return fmt.Errorf("substrate: launch cleanup delete actor %s: %w", id, err)
 		}

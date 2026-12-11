@@ -63,7 +63,9 @@ var (
 )
 
 func normalizeSubstrateAPIEndpoint(endpoint string) string {
-	return strings.ToLower(strings.TrimSpace(endpoint))
+	ep := strings.ToLower(strings.TrimSpace(endpoint))
+	ep = strings.TrimPrefix(ep, "dns:///")
+	return strings.TrimSpace(ep)
 }
 
 func substrateTemplateRefKey(atespace, name string) string {
@@ -267,22 +269,33 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 	readyTimeout := templateReadyTimeout(r.cfg)
 	apiEndpoint := r.APIEndpoint()
 
-	// Map each template's own golden tag ("<atespace>/<tagName>") to the
-	// owning template's ref key and UID so we do not mistake a template's own
-	// golden tag for an external tag reference (DeleteActorTemplate removes
-	// the template together with its golden tag).
+	// Map each template's own golden tag and golden actor to the owning
+	// template's ref key and UID so we do not mistake a template's own golden
+	// tag or golden actor for an external reference (DeleteActorTemplate
+	// removes the template together with its golden actor and golden tag).
+	// In Substrate v1, both the golden actor and golden tag live in
+	// tmpl.Metadata.Atespace named tmpl.Metadata.Uid (even when the golden
+	// build failed or has not yet populated GoldenSnapshotStatus.GoldenTag).
 	type goldenOwner struct {
 		refKey string
 		uid    string
 	}
 	goldenTagOwners := make(map[string]goldenOwner)
+	goldenActorOwners := make(map[string]goldenOwner)
 	presentUsageKeys := make(map[string]bool)
 	for _, tmpl := range templates {
 		atespace := tmpl.GetMetadata().GetAtespace()
 		name := tmpl.GetMetadata().GetName()
+		uid := tmpl.GetMetadata().GetUid()
 		refKey := substrateTemplateRefKey(atespace, name)
 		if isScionManagedTemplate(atespace, name) {
 			presentUsageKeys[substrateTemplateUsageKey(apiEndpoint, atespace, name)] = true
+		}
+		if uid != "" {
+			selfKey := substrateTemplateRefKey(atespace, uid)
+			owner := goldenOwner{refKey: refKey, uid: uid}
+			goldenActorOwners[selfKey] = owner
+			goldenTagOwners[selfKey] = owner
 		}
 		if gt := tmpl.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag(); gt != nil && gt.GetName() != "" {
 			gtAtespace := gt.GetAtespace()
@@ -291,7 +304,7 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 			}
 			goldenTagOwners[substrateTemplateRefKey(gtAtespace, gt.GetName())] = goldenOwner{
 				refKey: refKey,
-				uid:    tmpl.GetMetadata().GetUid(),
+				uid:    uid,
 			}
 		}
 	}
@@ -299,18 +312,41 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 	referencedByRef := make(map[string]bool)
 	referencedByUID := make(map[string]bool)
 
-	// Every actor in any state (running, resuming, suspended, suspending,
-	// crashed, reverting, deleting) protects its ActorTemplate, any template
-	// referenced by its snapshots, and any template whose golden tag it was
-	// seeded from.
+	// Every non-golden actor in any state (running, resuming, suspended,
+	// suspending, crashed, reverting, deleting) protects its ActorTemplate,
+	// any template referenced by its snapshots, and any template whose golden
+	// tag it was seeded from.
 	for _, actor := range actors {
 		actorAtespace := actor.GetMetadata().GetAtespace()
+		actorName := actor.GetMetadata().GetName()
+		actorKey := substrateTemplateRefKey(actorAtespace, actorName)
+
+		var actorTmplRefKey string
 		if ref := actor.GetActorTemplate(); ref != nil && ref.GetName() != "" {
 			refAtespace := ref.GetAtespace()
 			if refAtespace == "" {
 				refAtespace = actorAtespace
 			}
-			referencedByRef[substrateTemplateRefKey(refAtespace, ref.GetName())] = true
+			actorTmplRefKey = substrateTemplateRefKey(refAtespace, ref.GetName())
+		}
+
+		// Do not let a template's own golden actor ({tmpl.Atespace, tmpl.UID})
+		// count as an external reference to that same template: Substrate v1
+		// retains a crashed golden actor until DeleteActorTemplate removes it,
+		// and a stuck-unready build's golden actor likewise sits in the same
+		// atespace. Fresh in-progress golden builds (< readyTimeout) remain
+		// protected below by the !templateIsReady guard.
+		if owner, isGolden := goldenActorOwners[actorKey]; isGolden && actorTmplRefKey == owner.refKey && actor.GetSourceTag() == nil {
+			for _, snap := range actor.GetStatus().GetSnapshots() {
+				if uid := snap.GetActorTemplateUid(); uid != "" && uid != owner.uid {
+					referencedByUID[uid] = true
+				}
+			}
+			continue
+		}
+
+		if actorTmplRefKey != "" {
+			referencedByRef[actorTmplRefKey] = true
 		}
 		for _, snap := range actor.GetStatus().GetSnapshots() {
 			if uid := snap.GetActorTemplateUid(); uid != "" {
@@ -522,9 +558,11 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 				deleteSubstrateTemplateLastUsed(c.usageKey)
 				delete(presentUsageKeys, c.usageKey)
 				continue
-			case codes.FailedPrecondition:
-				// Concurrently referenced or replaced (e.g. another broker
-				// replica created an actor on this template).
+			case codes.Aborted, codes.FailedPrecondition:
+				// Substrate v1 returns codes.Aborted on UID mismatch (template
+				// concurrently replaced) or template-reconciler lease
+				// contention; FailedPrecondition is handled identically for
+				// defensive compatibility.
 				touchSubstrateTemplateLastUsed(c.usageKey, now)
 				res.SkippedReferenced++
 				continue

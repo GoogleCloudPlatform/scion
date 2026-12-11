@@ -306,3 +306,36 @@ func TestTemplateGCSweeper_MultiProfileSameClusterAndMultiCluster(t *testing.T) 
 		t.Fatalf("Cluster B sweeps at +15m = %d, want 1", got)
 	}
 }
+
+func TestTemplateGCSweeper_DisabledDefaultSuppressesAuxiliaryOnSameCluster(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	clusterClient := &countingGCControlClient{}
+
+	// Default runtime explicitly disables GC (0s) while an auxiliary profile
+	// targeting the same cluster leaves GC enabled. sweptRuntimes places the
+	// default runtime first, so GC must stay disabled for that cluster.
+	defaultDisabled := scionrt.NewSubstrateRuntimeForTest(clusterClient, substrate.NewRouterClient("https://router.invalid"), nil, config.V1SubstrateConfig{
+		APIEndpoint:        "api.cluster-a:443",
+		TemplateGCInterval: "0s",
+	})
+	auxEnabled := scionrt.NewSubstrateRuntimeForTest(clusterClient, substrate.NewRouterClient("https://router.invalid"), nil, config.V1SubstrateConfig{
+		APIEndpoint:        "dns:///api.cluster-a:443",
+		TemplateGCInterval: "10m",
+		TemplateGCTTL:      "24h",
+	})
+
+	sw := newTemplateGCSweeper(func() []scionrt.Runtime {
+		return []scionrt.Runtime{defaultDisabled, auxEnabled}
+	}, slog.Default())
+	sw.now = func() time.Time { return now }
+	sw.discoveryPoll = time.Hour
+
+	if wait := sw.scheduleNextWait(now); wait != time.Hour {
+		t.Fatalf("wait with default GC disabled = %s, want discoveryPoll (1h)", wait)
+	}
+	now = now.Add(30 * time.Minute)
+	sw.sweepDue(context.Background())
+	if got := clusterClient.listTemplatesCalls.Load(); got != 0 {
+		t.Fatalf("sweeps with disabled default runtime = %d, want 0", got)
+	}
+}
