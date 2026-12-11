@@ -89,12 +89,18 @@ func TestArtifactsShareLinkOnRoutes(t *testing.T) {
 	require.True(t, strings.HasPrefix(loc, artifacts.RouteView), loc)
 	view := anonymous(srv, http.MethodGet, loc)
 	require.Equal(t, http.StatusOK, view.Code, view.Body.String())
-	assert.Equal(t, "# Shared report\n", view.Body.String())
+	assert.Equal(t, "text/html; charset=utf-8", view.Header().Get("Content-Type"))
+	assert.Contains(t, view.Body.String(), `<h1 id="shared-report">Shared report</h1>`)
 	csp := view.Header().Get("Content-Security-Policy")
 	assert.Contains(t, csp, "sandbox allow-scripts;")
 	assert.NotContains(t, csp, "allow-same-origin")
 	assert.Contains(t, csp, "default-src 'none'")
 	assert.Contains(t, csp, "connect-src 'none'")
+	assert.Contains(t, csp, "script-src 'nonce-")
+
+	rawView := anonymous(srv, http.MethodGet, loc+"?raw=1")
+	require.Equal(t, http.StatusOK, rawView.Code, rawView.Body.String())
+	assert.Equal(t, "# Shared report\n", rawView.Body.String())
 
 	// An unknown token answers like a revoked one, below.
 	unknown := anonymous(srv, http.MethodGet, artifacts.RouteShared+strings.Repeat("A", 43))
