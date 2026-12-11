@@ -57,6 +57,19 @@
 // installation_repositories, and check_run) return Result{Handled: false} with
 // a nil error.
 //
+// # Server-Side Presets
+//
+// Presets registers seven GitHub trigger rule presets (§9.2):
+//   - github.command
+//   - github.pr_opened
+//   - github.pr_updated
+//   - github.issue_opened
+//   - github.label_added
+//   - github.review_submitted
+//   - github.ci_completed (matches github.check_suite on a required PR subject
+//     with is_pull_request == "true", conclusions, apps_any allowlist, burst
+//     coalescing, and max_event_age_seconds form metadata)
+//
 // # Command Grammar and Bot Senders
 //
 // App-mention slash commands (@<slug> /<command> [args]) are parsed out of prose

@@ -226,6 +226,7 @@ func TestPresets_RegistryAndSchemaCompleteness(t *testing.T) {
 		PresetIssueOpened,
 		PresetLabelAdded,
 		PresetReviewSubmitted,
+		PresetCICompleted,
 	}
 	gotIDs := make([]string, len(all))
 	for i, p := range all {
@@ -549,6 +550,32 @@ func presetGoldenCases() []presetGoldenCase {
 					"allowed_associations": []string{"OWNER", "MEMBER"},
 					"include_forks":        true,
 					"allow_bots":           true,
+				},
+			},
+			expectBranch: false,
+		},
+
+		// 7. github.ci_completed — defaults & widened conclusions / custom app
+		{
+			name: "ci_completed__default",
+			req: CompilePresetRequest{
+				Preset: PresetCICompleted,
+				Fields: map[string]any{
+					"pr": "octo-org/octo-repo#42",
+				},
+			},
+			expectBranch: false,
+		},
+		{
+			name: "ci_completed__widened_conclusions_custom_app",
+			req: CompilePresetRequest{
+				Preset: PresetCICompleted,
+				Fields: map[string]any{
+					"pr":              "octo-org/octo-repo#42",
+					"conclusions":     []string{"success", "failure", "neutral", "skipped"},
+					"apps_any":        []string{"github-actions", "circleci"},
+					"coalesce_window": "0s",
+					"max_event_age":   "2h",
 				},
 			},
 			expectBranch: false,
@@ -1203,6 +1230,7 @@ func TestPresets_OmitAgentRoleForReducedInstallationDefault(t *testing.T) {
 		PresetIssueOpened:     {},
 		PresetLabelAdded:      {"label": "triage"},
 		PresetReviewSubmitted: {},
+		PresetCICompleted:     {"pr": "octo-org/octo-repo#42"},
 	}
 	for _, p := range Presets("github") {
 		fields, ok := samples[p.ID]
@@ -1236,7 +1264,7 @@ func TestCompilePreset_SubjectMode(t *testing.T) {
 			assert.Equal(t, []string{SubjectModeNew, SubjectModeSkip, SubjectModeReuse}, found.Enum, "preset %q", p.ID)
 			assert.False(t, found.Required, "preset %q", p.ID)
 			wantDefault := SubjectModeNew
-			if p.ID == PresetPRUpdated {
+			if p.ID == PresetPRUpdated || p.ID == PresetCICompleted {
 				wantDefault = SubjectModeReuse
 			}
 			assert.Equal(t, wantDefault, found.Default, "preset %q", p.ID)
@@ -1275,6 +1303,7 @@ func TestCompilePreset_SubjectMode(t *testing.T) {
 			PresetIssueOpened:     {},
 			PresetLabelAdded:      {"label": "triage"},
 			PresetReviewSubmitted: {},
+			PresetCICompleted:     {"pr": "octo-org/octo-repo#42"},
 		}
 		for _, p := range Presets(SourceKind) {
 			for _, mode := range []string{SubjectModeNew, SubjectModeSkip, SubjectModeReuse} {

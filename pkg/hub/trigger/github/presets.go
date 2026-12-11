@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -34,6 +35,7 @@ const (
 	PresetIssueOpened     = "github.issue_opened"
 	PresetLabelAdded      = "github.label_added"
 	PresetReviewSubmitted = "github.review_submitted"
+	PresetCICompleted     = "github.ci_completed"
 )
 
 // Preset field types (§9.2).
@@ -62,7 +64,12 @@ const (
 
 	DefaultBaseBranchSentinel = "default"
 	DefaultCoalesceWindow     = "30s"
+	DefaultCICoalesceWindow   = "2m"
 	MaxCoalesceWindow         = 10 * time.Minute
+
+	DefaultCIMaxEventAge = "1h"
+	MinCIMaxEventAge     = 60 * time.Second
+	MaxCIMaxEventAge     = 24 * time.Hour
 
 	// MaxCompiledRuleBytes mirrors triggerrule.MaxMatchRuleBytes (Stage 1 match
 	// expression byte cap; pinned equal by TestMaxCompiledRuleBytes_MatchesTriggerRule)
@@ -71,6 +78,8 @@ const (
 
 	maxPresetFieldKeyBytes      = 64
 	maxPresetListItems          = 32
+	maxPresetAppsAnyItems       = 16
+	maxPresetAppSlugBytes       = 64
 	maxPresetLabelBytes         = 100
 	maxPresetBranchBytes        = 200
 	maxPresetUnknownFieldErrors = 10
@@ -114,6 +123,29 @@ var (
 	}
 
 	defaultReviewSubmittedStates = []string{"changes_requested"}
+
+	// checkSuiteConclusionEnumValues lists the normalised (lowercased) GitHub
+	// check_suite.conclusion values.
+	checkSuiteConclusionEnumValues = []string{
+		"success",
+		"failure",
+		"cancelled",
+		"timed_out",
+		"action_required",
+		"neutral",
+		"skipped",
+		"stale",
+		"startup_failure",
+	}
+
+	defaultCheckSuiteConclusions = []string{
+		"success",
+		"failure",
+		"cancelled",
+		"timed_out",
+	}
+
+	defaultCICompletedAppsAny = []string{"github-actions"}
 
 	defaultActionKinds = []string{
 		ActionKindDispatchAgent,
@@ -541,6 +573,52 @@ var presetRegistry = []Preset{
 		},
 		ActionKinds: defaultActionKinds,
 	},
+	{
+		ID:          PresetCICompleted,
+		Source:      SourceKind,
+		Version:     PresetVersion,
+		Title:       "CI check suite completed",
+		Description: "Fires when a GitHub check_suite completes on a pull request, with burst coalescing and app allowlisting. Requires a configured GitHub App identity on the Hub for wake/start delivery." + presetTemplatePlaceholderNote,
+		Fields: []PresetField{
+			{
+				Name:     "pr",
+				Type:     FieldTypeString,
+				Required: true,
+				Help:     "Target pull request in <owner>/<repo>#<number> format.",
+			},
+			{
+				Name:     "conclusions",
+				Type:     FieldTypeList,
+				Enum:     checkSuiteConclusionEnumValues,
+				Default:  defaultCheckSuiteConclusions,
+				Required: false,
+				Help:     "Check suite conclusions to match (default: success, failure, cancelled, timed_out).",
+			},
+			{
+				Name:     "apps_any",
+				Type:     FieldTypeList,
+				Default:  defaultCICompletedAppsAny,
+				Required: false,
+				Help:     "Allowlisted GitHub App slugs (^[a-z0-9-]+$, non-empty, max 16; default: [\"github-actions\"]).",
+			},
+			{
+				Name:     "coalesce_window",
+				Type:     FieldTypeDuration,
+				Default:  DefaultCICoalesceWindow,
+				Required: false,
+				Help:     "Burst coalescing window per PR subject (whole-second Go duration, 0s to 10m; default 2m).",
+			},
+			{
+				Name:     "max_event_age",
+				Type:     FieldTypeDuration,
+				Default:  DefaultCIMaxEventAge,
+				Required: false,
+				Help:     "Maximum event age for starting an offline agent (whole-second Go duration, 60s to 24h; default 1h; stale backlog is skipped).",
+			},
+			subjectModePresetField(SubjectModeReuse),
+		},
+		ActionKinds: defaultActionKinds,
+	},
 }
 
 // Presets returns all registered trigger presets matching source (or all
@@ -632,6 +710,11 @@ func CompilePreset(req CompilePresetRequest) (*CompiledPreset, error) {
 		var unknownKeys []string
 		for k := range req.Fields {
 			if _, exists := knownFields[k]; !exists {
+				// Allow round-tripping stored Match.Form for github.ci_completed,
+				// which emits derived max_event_age_seconds alongside max_event_age.
+				if schema.ID == PresetCICompleted && k == "max_event_age_seconds" {
+					continue
+				}
 				unknownKeys = append(unknownKeys, k)
 			}
 		}
@@ -676,6 +759,8 @@ func CompilePreset(req CompilePresetRequest) (*CompiledPreset, error) {
 		compiled = compileLabelAddedPreset(reader)
 	case PresetReviewSubmitted:
 		compiled = compileReviewSubmittedPreset(reader)
+	case PresetCICompleted:
+		compiled = compileCICompletedPreset(reader)
 	}
 
 	if len(fieldErrs) > 0 {
@@ -1223,6 +1308,83 @@ func compileReviewSubmittedPreset(r *presetFieldReader) *CompiledPreset {
 	}
 }
 
+func compileCICompletedPreset(r *presetFieldReader) *CompiledPreset {
+	prRef := r.readPRRef("pr")
+	conclusions := r.readEnumList("conclusions", true)
+	appsAny := r.readAppSlugs("apps_any")
+	windowStr, windowDur := r.readCoalesceWindow("coalesce_window")
+	maxAgeStr, maxAgeDur := r.readCIMaxEventAge("max_event_age")
+	subjectMode := r.readEnum("subject_mode")
+	if r.hasErrors() {
+		return nil
+	}
+
+	types := []string{
+		SourceKind + "." + EventCheckSuite,
+	}
+
+	subjectLiteral := SourceKind + ":" + prRef
+	clauses := []string{
+		"event.subject == " + celQuoteString(subjectLiteral),
+		"event.attributes.is_pull_request == 'true'",
+		celInListExpr("event.attributes.conclusion", conclusions),
+		"has(event.attributes.app_slug) && " + celInListExpr("event.attributes.app_slug", appsAny),
+	}
+
+	expr := strings.Join(clauses, " && ")
+	if !r.checkCompiledRuleLength("apps_any", expr) {
+		return nil
+	}
+
+	var task strings.Builder
+	task.WriteString("Inspect CI completion (${event.attributes.conclusion}) on pull request ${event.attributes.repo}#${event.attributes.number} at commit `${event.attributes.head_sha}` from app `${event.attributes.app_slug}`.\n")
+	task.WriteString("Check suite URL: ${event.attributes.html_url?}\n")
+	task.WriteString(agentReplyGuidanceLine)
+
+	sa := buildSuggestedAction(suggestedActionParams{
+		agentName: "pr-${event.attributes.number}-ci",
+		template:  DefaultSuggestedTemplate,
+		task:      task.String(),
+		labels: map[string]string{
+			"issue": "${event.attributes.repo}#${event.attributes.number}",
+		},
+		reuseMessage: "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url?}",
+		ackBody:      "Started **${result.agent_name}** for ${event.subject} (${event.attributes.conclusion}) — [open agent](${result.agent_url}).",
+	})
+
+	subj := CompiledSubject{
+		Mode: subjectMode,
+	}
+	if windowDur > 0 {
+		subj.CoalesceWindow = windowStr
+	}
+
+	return &CompiledPreset{
+		Match: CompiledMatch{
+			Types: types,
+			Rules: []CompiledRule{{
+				Dialect: DialectCEL,
+				Expr:    expr,
+			}},
+		},
+		Subject: subj,
+		Form: CompiledForm{
+			Preset:  PresetCICompleted,
+			Version: PresetVersion,
+			Fields: map[string]any{
+				"pr":                    prRef,
+				"conclusions":           conclusions,
+				"apps_any":              appsAny,
+				"coalesce_window":       windowStr,
+				"max_event_age":         maxAgeStr,
+				"max_event_age_seconds": int(maxAgeDur / time.Second),
+				"subject_mode":          subjectMode,
+			},
+		},
+		SuggestedAction: sa,
+	}
+}
+
 const agentReplyGuidanceLine = "Use `gh` (authenticated as the GitHub App installation) to post results on the PR/issue, mention @${event.attributes.sender} when answering, and never include an `@<app> /<command>` slash-command mention in comments."
 
 func buildPRFilterExpr(baseBranches []string, includeDrafts, includeForks bool, assocs []string, allowBots bool) string {
@@ -1671,6 +1833,138 @@ func (r *presetFieldReader) readLabelsList(name string) []string {
 		}
 	}
 	return dedup
+}
+
+func (r *presetFieldReader) readPRRef(name string) string {
+	val, ok := r.rawOrDefault(name)
+	if !ok {
+		r.addError(name, "required", "pr is required in <owner>/<repo>#<number> format")
+		return ""
+	}
+	s, isStr := val.(string)
+	if !isStr {
+		r.addError(name, "invalid_type", "pr must be a string in <owner>/<repo>#<number> format")
+		return ""
+	}
+	if s == "" {
+		r.addError(name, "required", "pr is required in <owner>/<repo>#<number> format")
+		return ""
+	}
+	if err := validateGitHubPRRef(s); err != nil {
+		r.addError(name, "invalid_value", err.Error())
+		return ""
+	}
+	return s
+}
+
+func (r *presetFieldReader) readAppSlugs(name string) []string {
+	items, ok := r.readStringSlice(name)
+	if !ok {
+		return nil
+	}
+	if len(items) == 0 {
+		r.addError(name, "required", "at least one GitHub App slug is required")
+		return nil
+	}
+	if len(items) > maxPresetAppsAnyItems {
+		r.addError(name, "too_many_items", fmt.Sprintf("list exceeds maximum of %d items", maxPresetAppsAnyItems))
+		return nil
+	}
+	dedup := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if !isValidAppSlug(item) {
+			r.addError(name, "invalid_slug", "each app slug must match ^[a-z0-9-]+$ (up to 64 bytes)")
+			return nil
+		}
+		if !seen[item] {
+			seen[item] = true
+			dedup = append(dedup, item)
+		}
+	}
+	return dedup
+}
+
+func (r *presetFieldReader) readCIMaxEventAge(name string) (string, time.Duration) {
+	val, ok := r.rawOrDefault(name)
+	if !ok {
+		return "1h0m0s", time.Hour
+	}
+	s, isStr := val.(string)
+	if !isStr {
+		r.addError(name, "invalid_type", "max_event_age must be a duration string (for example 1h)")
+		return "", 0
+	}
+	if s == "" || hasDisallowedTextRunes(s) {
+		r.addError(name, "invalid_value", "max_event_age must be a whole-second Go duration between 60s and 24h")
+		return "", 0
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < MinCIMaxEventAge || d > MaxCIMaxEventAge || d%time.Second != 0 {
+		r.addError(name, "invalid_value", "max_event_age must be a whole-second Go duration between 60s and 24h")
+		return "", 0
+	}
+	return d.String(), d
+}
+
+func validateGitHubPRRef(s string) error {
+	if strings.TrimSpace(s) != s || hasDisallowedTextRunes(s) {
+		return errors.New("pr must be in <owner>/<repo>#<number> format without whitespace or control characters")
+	}
+	hashIdx := strings.IndexByte(s, '#')
+	if hashIdx <= 0 || hashIdx == len(s)-1 || strings.IndexByte(s[hashIdx+1:], '#') >= 0 {
+		return errors.New("pr must be in <owner>/<repo>#<number> format")
+	}
+	repoPart := s[:hashIdx]
+	numPart := s[hashIdx+1:]
+	if len(repoPart) > maxRepoFullNameBytes {
+		return fmt.Errorf("repository full name exceeds maximum length of %d bytes", maxRepoFullNameBytes)
+	}
+	slashIdx := strings.IndexByte(repoPart, '/')
+	if slashIdx <= 0 || slashIdx == len(repoPart)-1 || strings.IndexByte(repoPart[slashIdx+1:], '/') >= 0 {
+		return errors.New("pr must be in <owner>/<repo>#<number> format")
+	}
+	owner := repoPart[:slashIdx]
+	repo := repoPart[slashIdx+1:]
+	if !isValidGitHubPathSegment(owner) || !isValidGitHubPathSegment(repo) {
+		return errors.New("pr owner and repo must contain only ASCII letters, digits, '.', '_' or '-'")
+	}
+	for i := 0; i < len(numPart); i++ {
+		if numPart[i] < '0' || numPart[i] > '9' {
+			return errors.New("pr number must be a positive decimal integer")
+		}
+	}
+	n, err := strconv.ParseInt(numPart, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != numPart {
+		return errors.New("pr number must be a positive decimal integer")
+	}
+	return nil
+}
+
+func isValidGitHubPathSegment(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !isASCIIAlnum(c) && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidAppSlug(s string) bool {
+	if len(s) == 0 || len(s) > maxPresetAppSlugBytes {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func isValidPresetCommand(s string) bool {

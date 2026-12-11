@@ -1,0 +1,89 @@
+{
+  "match": {
+    "types": [
+      "github.check_suite"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.subject == 'github:octo-org/octo-repo#42' && event.attributes.is_pull_request == 'true' && event.attributes.conclusion in ['success', 'failure', 'cancelled', 'timed_out'] && has(event.attributes.app_slug) && event.attributes.app_slug in ['github-actions']"
+      }
+    ]
+  },
+  "subject": {
+    "mode": "reuse",
+    "coalesce_window": "2m0s"
+  },
+  "form": {
+    "preset": "github.ci_completed",
+    "version": 1,
+    "fields": {
+      "apps_any": [
+        "github-actions"
+      ],
+      "coalesce_window": "2m0s",
+      "conclusions": [
+        "success",
+        "failure",
+        "cancelled",
+        "timed_out"
+      ],
+      "max_event_age": "1h0m0s",
+      "max_event_age_seconds": 3600,
+      "pr": "octo-org/octo-repo#42",
+      "subject_mode": "reuse"
+    }
+  },
+  "suggested_action": {
+    "type": "dispatch_agent",
+    "agentName": "pr-${event.attributes.number}-ci",
+    "template": "default",
+    "task": "Inspect CI completion (${event.attributes.conclusion}) on pull request ${event.attributes.repo}#${event.attributes.number} at commit `${event.attributes.head_sha}` from app `${event.attributes.app_slug}`.\nCheck suite URL: ${event.attributes.html_url?}\nUse `gh` (authenticated as the GitHub App installation) to post results on the PR/issue, mention @${event.attributes.sender} when answering, and never include an `@<app> /<command>` slash-command mention in comments.",
+    "labels": {
+      "issue": "${event.attributes.repo}#${event.attributes.number}"
+    },
+    "ephemeral": false,
+    "githubToken": "installation",
+    "reuseMessage": "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url?}",
+    "ackComment": {
+      "body": "Started **${result.agent_name}** for ${event.subject} (${event.attributes.conclusion}) — [open agent](${result.agent_url})."
+    },
+    "untrustedVars": [
+      "event.attributes.conclusion",
+      "event.attributes.repo",
+      "event.attributes.number",
+      "event.attributes.head_sha",
+      "event.attributes.app_slug",
+      "event.attributes.html_url",
+      "event.attributes.sender",
+      "event.subject"
+    ]
+  },
+  "suggested_actions": [
+    {
+      "type": "dispatch_agent",
+      "agentName": "pr-${event.attributes.number}-ci",
+      "template": "default",
+      "task": "Inspect CI completion (${event.attributes.conclusion}) on pull request ${event.attributes.repo}#${event.attributes.number} at commit `${event.attributes.head_sha}` from app `${event.attributes.app_slug}`.\nCheck suite URL: ${event.attributes.html_url?}\nUse `gh` (authenticated as the GitHub App installation) to post results on the PR/issue, mention @${event.attributes.sender} when answering, and never include an `@<app> /<command>` slash-command mention in comments.",
+      "labels": {
+        "issue": "${event.attributes.repo}#${event.attributes.number}"
+      },
+      "ephemeral": false,
+      "githubToken": "installation",
+      "reuseMessage": "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url?}",
+      "ackComment": {
+        "body": "Started **${result.agent_name}** for ${event.subject} (${event.attributes.conclusion}) — [open agent](${result.agent_url})."
+      },
+      "untrustedVars": [
+        "event.attributes.conclusion",
+        "event.attributes.repo",
+        "event.attributes.number",
+        "event.attributes.head_sha",
+        "event.attributes.app_slug",
+        "event.attributes.html_url",
+        "event.attributes.sender",
+        "event.subject"
+      ]
+    }
+  ]
+}
