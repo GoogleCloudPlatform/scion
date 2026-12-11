@@ -149,7 +149,8 @@ var requestPathSites = []requestPathSite{
 	{"handlers_chat_v2.go", "Server.handleChatAttachmentByID", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"handlers_chat_v2.go", "Server.handleChatConversationRoutes", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"handlers_chat_v2.go", "Server.handleChatSpaceRoutes", "URL.Path", 1, "routing: extracts ids and sub-routes"},
-	{"handlers_mcp_auth.go", "resolveMCPAuthServerConfig", "URL(bare)", 3, "not a request URL: MCPServerConfig.URL field (hashed/compared, never logged)"},
+	// pkgmove:ref-ok requestPathSites keys on filepath.Base; requestPathScanDirs scans pkg/hub/mcpclientauth via hack/area-dirs.txt.
+	{"attempts.go", "ResolveServerConfig", "URL(bare)", 3, "not a request URL: MCPServerConfig.URL field (hashed/compared, never logged)"},
 	{"handlers_chat_v2.go", "Server.handleChatTopicRoutes", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	// pkgmove:ref-ok requestPathSites keys on filepath.Base; requestPathScanDirs scans pkg/hub/gcp via hack/area-dirs.txt.
 	{"handlers_gcp_identity_scoped.go", "Service.HandleGCPServiceAccountByID", "URL.Path", 1, "routing: extracts ids and sub-routes"},
