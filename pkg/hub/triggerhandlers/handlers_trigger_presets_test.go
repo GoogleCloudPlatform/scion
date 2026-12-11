@@ -83,13 +83,13 @@ func TestTriggerPresets_Routes(t *testing.T) {
 	rr = doAsMember(http.MethodGet, "/api/v1/trigger-presets/compile", nil)
 	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
 
-	// 4. GET /api/v1/trigger-presets?source=github returns the six preset schemas
+	// 4. GET /api/v1/trigger-presets?source=github returns the seven preset schemas
 	// with field options annotations on the five annotated fields only (M5 §3.1).
 	rr = doAsMember(http.MethodGet, "/api/v1/trigger-presets?source=github", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	var schemas []hubclient.TriggerPreset
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &schemas))
-	require.Len(t, schemas, 6)
+	require.Len(t, schemas, 7)
 	assert.Equal(t, "github.command", schemas[0].ID)
 	wantOptions := map[string]string{
 		"github.command.command":          "github.commands_in_use",
@@ -215,7 +215,7 @@ func TestTriggerPresets_Routes(t *testing.T) {
 
 	listed, err := hc.TriggerPresets().List(ctx, "github")
 	require.NoError(t, err)
-	require.Len(t, listed, 6)
+	require.Len(t, listed, 7)
 
 	compOut, err := hc.TriggerPresets().Compile(ctx, &hubclient.CompileTriggerPresetRequest{
 		Preset: "github.pr_updated",
