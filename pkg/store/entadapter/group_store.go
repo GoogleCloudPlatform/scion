@@ -1691,7 +1691,10 @@ func liveGroupMembership() predicate.GroupMembership {
 	)
 }
 
-// DeleteGroupMembershipsForUser removes every group membership of userID.
+// DeleteGroupMembershipsForUser removes every group membership of userID and
+// releases the max_members_per_group reservations those memberships held
+// (releaseMemberGroupReservationsTx), in one transaction: the caller's when
+// called inside WithTx, otherwise its own (runInEntTx).
 //
 // On PostgreSQL it first locks the groups the user owns FOR NO KEY UPDATE,
 // in ascending group-ID order, so a user delete takes its locks in the same
@@ -1708,12 +1711,102 @@ func (s *GroupStore) DeleteGroupMembershipsForUser(ctx context.Context, userID s
 	if err != nil {
 		return 0, err
 	}
-	if err := lockOwnedGroupIDs(ctx, s.client, uid); err != nil {
-		return 0, fmt.Errorf("lock owned groups: %w", mapError(err))
+	var n int
+	if err := runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		if err := lockOwnedGroupIDs(ctx, c, uid); err != nil {
+			return fmt.Errorf("lock owned groups: %w", mapError(err))
+		}
+		// Every membership, expired ones included: an expired membership
+		// still holds its reservation until it is deleted.
+		memberships, err := c.GroupMembership.Query().
+			Where(groupmembership.UserIDEQ(uid)).
+			All(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		deleted, err := c.GroupMembership.Delete().
+			Where(groupmembership.UserIDEQ(uid)).
+			Exec(ctx)
+		if err != nil {
+			return err
+		}
+		if err := releaseMemberGroupReservationsTx(ctx, c, memberships); err != nil {
+			return fmt.Errorf("releasing group member reservations: %w", mapError(err))
+		}
+		n = deleted
+		return nil
+	}); err != nil {
+		return 0, err
 	}
-	return s.client.GroupMembership.Delete().
-		Where(groupmembership.UserIDEQ(uid)).
-		Exec(ctx)
+	return n, nil
+}
+
+// releaseMemberGroupReservationsTx releases the active max_members_per_group
+// reservation held by each of the given memberships: scope_type "group",
+// scope_id the membership's group, resource_id
+// "<groupID>:<user|agent>:<memberID>" (groupMembershipQuotaID in pkg/hub),
+// released_at NULL. Nothing else is touched: no other scope type, no other
+// group's scope, no other member's key.
+//
+// The keys are built from the rows' canonical UUIDs (uuid.UUID.String(),
+// lower case), and resource_id is compared lower-cased: the hub builds the
+// key from the member ID as the request spelled it, and the store accepts
+// an upper-case UUID there, so a reservation key can carry an upper-case
+// member ID while its membership row holds the canonical one.
+//
+// Callers run it in the transaction that deletes those memberships, after
+// the delete, so a deleted user or agent does not keep counting toward its
+// groups' member limit. Releasing after the membership delete keeps
+// DeleteGroup's lock order (membership rows, then reservation rows) on
+// PostgreSQL, and the groups are visited in ascending ID order so two
+// concurrent releases lock reservation rows in the same order.
+//
+// One UPDATE per group. Its resource_id list has one key per member of that
+// group among the given memberships; a group holds at most one membership
+// per user or agent, so the list is no longer than the caller's member batch
+// (one user, or at most groupMembershipDeleteBatchSize agents), well under
+// the bind-parameter limits of SQLite and PostgreSQL.
+func releaseMemberGroupReservationsTx(ctx context.Context, c *ent.Client, memberships []*ent.GroupMembership) error {
+	byGroup := make(map[string][]any)
+	for _, m := range memberships {
+		var memberType, memberID string
+		switch {
+		case m.UserID != nil:
+			memberType, memberID = store.GroupMemberTypeUser, m.UserID.String()
+		case m.AgentID != nil:
+			memberType, memberID = store.GroupMemberTypeAgent, m.AgentID.String()
+		default:
+			continue
+		}
+		groupID := m.GroupID.String()
+		byGroup[groupID] = append(byGroup[groupID], groupID+":"+memberType+":"+memberID)
+	}
+	if len(byGroup) == 0 {
+		return nil
+	}
+	groupIDs := make([]string, 0, len(byGroup))
+	for groupID := range byGroup {
+		groupIDs = append(groupIDs, groupID)
+	}
+	sort.Strings(groupIDs)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, groupID := range groupIDs {
+		keys := byGroup[groupID]
+		if _, err := c.UsageReservation.Update().
+			Where(
+				usagereservation.ScopeTypeEQ(usagereservation.ScopeTypeGroup),
+				usagereservation.ScopeIDEQ(groupID),
+				usagereservation.ReleasedAtIsNil(),
+				func(s *entsql.Selector) {
+					s.Where(entsql.In(entsql.Lower(s.C(usagereservation.FieldResourceID)), keys...))
+				},
+			).
+			SetReleasedAt(now).
+			Save(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lockOwnedGroupIDs locks the groups owned by userID FOR NO KEY UPDATE, in
@@ -1745,7 +1838,14 @@ func lockOwnedGroupIDs(ctx context.Context, client *ent.Client, userID uuid.UUID
 const groupMembershipDeleteBatchSize = 500
 
 // DeleteGroupMembershipsForAgents removes every group membership of the
-// given agents. An empty ids slice is a no-op.
+// given agents and releases the max_members_per_group reservations those
+// memberships held (releaseMemberGroupReservationsTx), in one transaction:
+// the caller's when called inside WithTx, otherwise its own (runInEntTx).
+// An empty ids slice is a no-op.
+//
+// It takes no lock of its own: on PostgreSQL the callers (DeleteAgent,
+// DeleteProject, PurgeDeletedAgents, finalize-hard) lock the agent rows, in
+// ascending ID order, before any membership row.
 func (s *GroupStore) DeleteGroupMembershipsForAgents(ctx context.Context, ids []string) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -1759,14 +1859,30 @@ func (s *GroupStore) DeleteGroupMembershipsForAgents(ctx context.Context, ids []
 		uids = append(uids, uid)
 	}
 	var total int
-	for _, batch := range chunkUUIDs(uids, groupMembershipDeleteBatchSize) {
-		n, err := s.client.GroupMembership.Delete().
-			Where(groupmembership.AgentIDIn(batch...)).
-			Exec(ctx)
-		if err != nil {
-			return total, err
+	if err := runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		for _, batch := range chunkUUIDs(uids, groupMembershipDeleteBatchSize) {
+			// Every membership, expired ones included: an expired
+			// membership still holds its reservation until it is deleted.
+			memberships, err := c.GroupMembership.Query().
+				Where(groupmembership.AgentIDIn(batch...)).
+				All(ctx)
+			if err != nil {
+				return mapError(err)
+			}
+			n, err := c.GroupMembership.Delete().
+				Where(groupmembership.AgentIDIn(batch...)).
+				Exec(ctx)
+			if err != nil {
+				return err
+			}
+			total += n
+			if err := releaseMemberGroupReservationsTx(ctx, c, memberships); err != nil {
+				return fmt.Errorf("releasing group member reservations: %w", mapError(err))
+			}
 		}
-		total += n
+		return nil
+	}); err != nil {
+		return 0, err
 	}
 	return total, nil
 }
