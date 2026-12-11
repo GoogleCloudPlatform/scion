@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -143,6 +144,142 @@ func TestTriggerValidate_ChatSystemOneEnv(t *testing.T) {
 			},
 		})
 		// Submission validation passes (202 Accepted proposal), not 400 invalid_rule.
+		require.Equal(t, http.StatusAccepted, rec.Code, "body=%s", rec.Body.String())
+	})
+
+	genericPayloadS1 := `{"inputs":["event.payload"],"spec":{"version":1,"questions":[{"id":"q1","type":"binary","instructions":"Is this payload relevant?"}],"output":{"question":"q1"}}}`
+
+	seedChatS1Trigger := func(t *testing.T, f *triggersTestFixture, name string) string {
+		t.Helper()
+		cur := f.srv.experimentRegistry()
+		active := make([]experiments.Experiment, 0, len(cur.All()))
+		for _, e := range cur.All() {
+			switch e.Name {
+			case experiments.Triggers, experiments.ChatTriggers, experiments.RuleProposals, experiments.SystemOne:
+				e.Default = true
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, cur.Retired())
+		require.NoError(t, err)
+		f.srv.setExperimentRegistry(reg)
+
+		id := uuid.NewString()
+		tr := &store.Trigger{
+			ID:         id,
+			ProjectID:  f.projectID,
+			Name:       name,
+			SourceKind: store.TriggerSourceKindChat,
+			SourceID:   "conv-seeded-chat",
+			MatchTypes: []string{"chat.message.text"},
+			MatchRules: []store.TriggerMatchRule{
+				{Dialect: "system_one", Expr: chatBodyS1},
+			},
+			Actions: []store.TriggerAction{{
+				Type:    store.TriggerActionMessage,
+				Payload: `{"agentId":"` + f.agentA.ID + `","message":"triggered"}`,
+			}},
+			Status:    store.TriggerStatusActive,
+			CreatedBy: f.agentA.ID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+				InitiatorPrincipalID:    f.agentA.ID,
+				InitiatorCredentialKind: "agent_jwt",
+				AuthorizationRevision:   1,
+			},
+		}
+		require.NoError(t, f.store.CreateTrigger(t.Context(), tr))
+		return id
+	}
+
+	t.Run("patch_proposal_chat_to_chat_keeps_chat_s1_rule_accepted", func(t *testing.T) {
+		f := setupTriggersTestFixture(t)
+		f.srv.SetTriggerSimulateRateWindow(-1)
+		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
+		trID := seedChatS1Trigger(t, f, "tr-chat-keep")
+
+		// Source stays chat, match omitted.
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   "conv-seeded-chat-2",
+			},
+		})
+		require.Equal(t, http.StatusAccepted, rec.Code, "body=%s", rec.Body.String())
+
+		// Source stays chat, only match.types updated while keeping stored chat S1 rule.
+		newTypes := []string{"chat.message.text", "chat.message.file"}
+		recTypes := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindChat,
+				ID:   "conv-seeded-chat-2",
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &newTypes,
+			},
+		})
+		require.Equal(t, http.StatusAccepted, recTypes.Code, "body=%s", recTypes.Body.String())
+	})
+
+	t.Run("patch_proposal_chat_to_webhook_no_match_change_rejected", func(t *testing.T) {
+		f := setupTriggersTestFixture(t)
+		f.srv.SetTriggerSimulateRateWindow(-1)
+		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
+		trID := seedChatS1Trigger(t, f, "tr-chat-to-wh-nomatch")
+
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindWebhook,
+				ID:   "ep-webhook-target",
+			},
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "event.message.body")
+		assert.Contains(t, rec.Body.String(), `content environment \"trigger\"`)
+	})
+
+	t.Run("patch_proposal_chat_to_webhook_types_only_change_rejected", func(t *testing.T) {
+		f := setupTriggersTestFixture(t)
+		f.srv.SetTriggerSimulateRateWindow(-1)
+		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
+		trID := seedChatS1Trigger(t, f, "tr-chat-to-wh-types")
+
+		whTypes := []string{"webhook.received"}
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindWebhook,
+				ID:   "ep-webhook-target",
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &whTypes,
+			},
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "event.message.body")
+		assert.Contains(t, rec.Body.String(), `content environment \"trigger\"`)
+	})
+
+	t.Run("patch_proposal_chat_to_webhook_replacing_rules_with_generic_accepted", func(t *testing.T) {
+		f := setupTriggersTestFixture(t)
+		f.srv.SetTriggerSimulateRateWindow(-1)
+		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
+		trID := seedChatS1Trigger(t, f, "tr-chat-to-wh-replace")
+
+		whTypes := []string{"webhook.received"}
+		genericRules := []triggerhandlers.TriggerMatchRuleSpec{
+			{Dialect: "system_one", Expr: genericPayloadS1},
+		}
+		rec := f.doTrigger(t, f.agentAAuth, trID, http.MethodPatch, triggerhandlers.UpdateTriggerRequest{
+			Source: &triggerhandlers.TriggerSourceSpec{
+				Kind: store.TriggerSourceKindWebhook,
+				ID:   "ep-webhook-target",
+			},
+			Match: &triggerhandlers.TriggerMatchPatchSpec{
+				Types: &whTypes,
+				Rules: &genericRules,
+			},
+		})
 		require.Equal(t, http.StatusAccepted, rec.Code, "body=%s", rec.Body.String())
 	})
 }

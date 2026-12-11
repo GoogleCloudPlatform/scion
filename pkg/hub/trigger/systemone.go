@@ -257,7 +257,7 @@ func BuildSystemOneInput(ev hubfire.FireEvent) systemone.Input {
 			})
 		}
 	}
-	if ev.SourceKind == store.TriggerSourceKindChat {
+	if triggerrule.EnvironmentNameForSourceKind(ev.SourceKind) == triggerrule.ChatEnvironmentName {
 		fields = appendChatSystemOneFields(fields, ev)
 	}
 	return systemone.Input{Fields: fields}

@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -620,6 +621,17 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 	return ok
 }
 
+func proposalTriggerRulesToSpecs(rules []triggerrule.Rule) []TriggerMatchRuleSpec {
+	out := make([]TriggerMatchRuleSpec, len(rules))
+	for i, r := range rules {
+		out[i] = TriggerMatchRuleSpec{
+			Dialect: r.Dialect,
+			Expr:    r.Expr,
+		}
+	}
+	return out
+}
+
 func validateTriggerActionSpecsSubmissionOnly(w http.ResponseWriter, specs []TriggerActionSpec) bool {
 	for _, spec := range specs {
 		actionType := strings.TrimSpace(spec.Type)
@@ -772,6 +784,13 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 		case req.Match.Expr != nil || strings.TrimSpace(patchDialect) != "":
 			merged.Dialect = patchDialect
 			merged.Expr = patchExpr
+		default:
+			existingRules, err := triggerMatchRules(*tr)
+			if err != nil {
+				triggerhandlers.WriteCorruptTriggerMatchRulesError(w)
+				return false
+			}
+			merged.Rules = proposalTriggerRulesToSpecs(existingRules)
 		}
 		if !s.validateTriggerMatchSubmissionOnly(w, ctx, &merged, effectiveSourceKind, false) {
 			return false
@@ -781,6 +800,18 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 				ValidationError(w, err.Error(), nil)
 				return false
 			}
+		}
+	} else if req.Source != nil && strings.TrimSpace(effectiveSourceKind) != strings.TrimSpace(tr.SourceKind) {
+		existingRules, err := triggerMatchRules(*tr)
+		if err != nil {
+			triggerhandlers.WriteCorruptTriggerMatchRulesError(w)
+			return false
+		}
+		if !s.validateTriggerMatchSubmissionOnly(w, ctx, &TriggerMatchSpec{
+			Types: tr.MatchTypes,
+			Rules: proposalTriggerRulesToSpecs(existingRules),
+		}, effectiveSourceKind, false) {
+			return false
 		}
 	}
 	if req.Subject != nil {
