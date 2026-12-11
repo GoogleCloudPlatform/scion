@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -655,7 +656,43 @@ func buildTriggerCreateRequestFromPreset(
 			CoalesceWindow: compiled.Subject.CoalesceWindow,
 		}
 	}
+	if secs, ok := presetFormPositiveInt(compiled.Form.Fields, "max_event_age_seconds"); ok {
+		req.MaxEventAgeSeconds = &secs
+	}
 	return req, nil
+}
+
+// presetFormPositiveInt extracts a positive whole-number integer from a
+// compiled preset form field (handling both JSON-decoded float64/json.Number
+// and in-memory int/int64 values). Returns (0, false) when absent, non-numeric,
+// fractional, or non-positive.
+func presetFormPositiveInt(fields map[string]any, key string) (int, bool) {
+	if len(fields) == 0 {
+		return 0, false
+	}
+	raw, exists := fields[key]
+	if !exists || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case int:
+		if v > 0 {
+			return v, true
+		}
+	case int64:
+		if v > 0 && v <= math.MaxInt32 {
+			return int(v), true
+		}
+	case float64:
+		if v > 0 && v <= math.MaxInt32 && math.Trunc(v) == v {
+			return int(v), true
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 && n <= math.MaxInt32 {
+			return int(n), true
+		}
+	}
+	return 0, false
 }
 
 func runTriggerPresetApply(cmd *cobra.Command, args []string) error {

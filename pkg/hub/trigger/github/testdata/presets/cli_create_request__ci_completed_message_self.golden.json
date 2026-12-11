@@ -52,5 +52,6 @@
   "subject": {
     "mode": "reuse",
     "coalesce_window": "2m0s"
-  }
+  },
+  "maxEventAgeSeconds": 3600
 }

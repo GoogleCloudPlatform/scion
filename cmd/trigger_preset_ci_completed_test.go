@@ -256,3 +256,51 @@ func TestTriggerPresetApply_MessageSelfAndPRSugar(t *testing.T) {
 		}, action.UntrustedVars)
 	})
 }
+
+func TestBuildTriggerCreateRequestFromPreset_MaxEventAgeSeconds(t *testing.T) {
+	baseCompiled := func(fields map[string]any) *hubclient.CompiledTriggerPreset {
+		return &hubclient.CompiledTriggerPreset{
+			Match: hubclient.CompiledTriggerMatch{
+				Types: []string{"github.check_suite"},
+				Rules: []hubclient.CompiledTriggerRule{{Dialect: "cel", Expr: "event.attributes.is_pull_request == 'true'"}},
+			},
+			Subject: hubclient.CompiledTriggerSubject{Mode: "reuse", CoalesceWindow: "2m0s"},
+			Form: hubclient.CompiledTriggerForm{
+				Preset:  "github.ci_completed",
+				Version: 1,
+				Fields:  fields,
+			},
+		}
+	}
+	action := hubclient.TriggerActionSpec{Type: "message", AgentID: "00000000-0000-4000-8000-000000000042", Message: "hi"}
+
+	t.Run("default 3600 from JSON float64 sets MaxEventAgeSeconds", func(t *testing.T) {
+		req, err := buildTriggerCreateRequestFromPreset("ci-default", "", "github", baseCompiled(map[string]any{
+			"pr":                    "octo-org/octo-repo#42",
+			"max_event_age":         "1h0m0s",
+			"max_event_age_seconds": float64(3600),
+		}), action)
+		require.NoError(t, err)
+		require.NotNil(t, req.MaxEventAgeSeconds)
+		assert.Equal(t, 3600, *req.MaxEventAgeSeconds)
+	})
+
+	t.Run("non-default 7200 from int sets MaxEventAgeSeconds", func(t *testing.T) {
+		req, err := buildTriggerCreateRequestFromPreset("ci-custom", "", "github", baseCompiled(map[string]any{
+			"pr":                    "octo-org/octo-repo#42",
+			"max_event_age":         "2h0m0s",
+			"max_event_age_seconds": 7200,
+		}), action)
+		require.NoError(t, err)
+		require.NotNil(t, req.MaxEventAgeSeconds)
+		assert.Equal(t, 7200, *req.MaxEventAgeSeconds)
+	})
+
+	t.Run("absent max_event_age_seconds leaves MaxEventAgeSeconds nil", func(t *testing.T) {
+		req, err := buildTriggerCreateRequestFromPreset("other-preset", "", "github", baseCompiled(map[string]any{
+			"pr": "octo-org/octo-repo#42",
+		}), action)
+		require.NoError(t, err)
+		assert.Nil(t, req.MaxEventAgeSeconds)
+	})
+}

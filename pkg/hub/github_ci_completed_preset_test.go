@@ -462,6 +462,7 @@ func TestGitHubCheckSuite_CICompletedCLIMessageSelfHTTPCreateAndSuspendedWake(t 
 	require.Len(t, stored.Actions, 1)
 	assert.Equal(t, store.TriggerActionMessage, stored.Actions[0].Type)
 	assert.Equal(t, 120, stored.CoalesceWindowSeconds)
+	assert.Equal(t, 3600, stored.MaxEventAgeSeconds)
 
 	var storedPayload MessageEventPayload
 	require.NoError(t, json.Unmarshal([]byte(stored.Actions[0].Payload), &storedPayload))
@@ -571,4 +572,225 @@ func TestGitHubCheckSuite_CICompletedCLIMessageSelfHTTPCreateAndSuspendedWake(t 
 	require.Len(t, msgCalls, 1, "woken owner agent must receive the rendered message")
 	assert.Equal(t, agent.ID, msgCalls[0].AgentID)
 	assert.Equal(t, "CI success for github:octo-org/octo-repo#42 (github-actions)", strings.TrimSpace(msgCalls[0].Message))
+}
+
+// TestGitHubCheckSuite_CICompletedMaxEventAgeRoundTrip verifies that compiling
+// github.ci_completed and creating a trigger via HTTP carries
+// maxEventAgeSeconds=3600 for the default form and round-trips a non-default
+// value (7200 / 2h) through POST create, GET read, and store persistence.
+func TestGitHubCheckSuite_CICompletedMaxEventAgeRoundTrip(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	baseNow := time.Now().UTC().Truncate(time.Second)
+
+	ghAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(ghAPI.Close)
+
+	const (
+		appID  int64 = 4242
+		instID int64 = 987654
+	)
+
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig.APIBaseURL = ghAPI.URL
+	srv.config.GitHubAppConfig.AppID = appID
+	srv.config.GitHubAppConfig.AppSlug = "octo-app"
+	srv.config.GitHubAppConfig.WebhookSecret = "whsec_ci_age_test"
+	srv.config.GitHubAppConfig.WebhooksEnabled = true
+	srv.mu.Unlock()
+
+	setCheckSuiteTestExperiments(t, srv, true, true)
+
+	owner := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "ci-age-owner@example.com",
+		DisplayName: "CI Age Owner",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+		Created:     baseNow,
+	}
+	require.NoError(t, s.CreateUser(ctx, owner))
+	superAdminRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: superAdminRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      owner.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.SystemReconcileCreatedBy,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: instID,
+		AccountLogin:   "octo-org",
+		AccountType:    "Organization",
+		AppID:          appID,
+		Status:         store.GitHubInstallationStatusActive,
+		Repositories:   []string{"octo-org/octo-repo"},
+	}))
+
+	instCopy := instID
+	gitRemote := ghAPI.URL + "/octo-org/octo-repo.git"
+	bindingRaw, err := json.Marshal(githubInstallationBinding{
+		InstallationID: instID,
+		Remote:         util.NormalizeGitRemote(gitRemote),
+		BoundBy:        owner.ID,
+		BoundAt:        baseNow,
+	})
+	require.NoError(t, err)
+
+	proj := &store.Project{
+		ID:                   uuid.NewString(),
+		Name:                 "ci-age-proj",
+		Slug:                 "ci-age-proj",
+		GitRemote:            gitRemote,
+		GitHubInstallationID: &instCopy,
+		Annotations: map[string]string{
+			githubInstallationBindingAnnotation: string(bindingRaw),
+		},
+		CreatedBy: owner.ID,
+		Created:   baseNow,
+		Updated:   baseNow,
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, proj.ID, owner.ID))
+	srv.invalidateGitHubAssociation(proj.ID)
+
+	agent := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "ci-age-agent",
+		Name:      "ci-age-agent",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		CreatedBy: owner.ID,
+		OwnerID:   owner.ID,
+		Ancestry:  []string{owner.ID},
+		Created:   baseNow,
+		Updated:   baseNow,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+
+	cases := []struct {
+		name           string
+		triggerName    string
+		compileFields  map[string]any
+		wantAgeSeconds int
+	}{
+		{
+			name:        "default_form_3600",
+			triggerName: "ci-age-default",
+			compileFields: map[string]any{
+				"pr": "octo-org/octo-repo#42",
+			},
+			wantAgeSeconds: 3600,
+		},
+		{
+			name:        "non_default_7200",
+			triggerName: "ci-age-7200",
+			compileFields: map[string]any{
+				"pr":            "octo-org/octo-repo#42",
+				"max_event_age": "2h",
+			},
+			wantAgeSeconds: 7200,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			compileBody, err := json.Marshal(map[string]any{
+				"preset":     triggithub.PresetCICompleted,
+				"fields":     tc.compileFields,
+				"project_id": proj.ID,
+			})
+			require.NoError(t, err)
+
+			compileReq := httptest.NewRequest(http.MethodPost, "/api/v1/trigger-presets/compile", bytes.NewReader(compileBody))
+			compileReq.Header.Set("Content-Type", "application/json")
+			compileReq.Header.Set("Authorization", "Bearer "+testDevToken)
+			compileRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(compileRec, compileReq)
+			require.Equal(t, http.StatusOK, compileRec.Code, compileRec.Body.String())
+
+			var compiled struct {
+				Match struct {
+					Types []string         `json:"types"`
+					Rules []map[string]any `json:"rules"`
+				} `json:"match"`
+				Subject map[string]any `json:"subject"`
+				Form    struct {
+					Preset  string         `json:"preset"`
+					Version int            `json:"version"`
+					Fields  map[string]any `json:"fields"`
+				} `json:"form"`
+			}
+			require.NoError(t, json.Unmarshal(compileRec.Body.Bytes(), &compiled))
+			rawAge, ok := compiled.Form.Fields["max_event_age_seconds"].(float64)
+			require.True(t, ok, "compiled form must carry numeric max_event_age_seconds")
+			assert.Equal(t, tc.wantAgeSeconds, int(rawAge))
+
+			createBody, err := json.Marshal(map[string]any{
+				"name": tc.triggerName,
+				"source": map[string]any{
+					"kind": "github",
+					"id":   "",
+				},
+				"match": map[string]any{
+					"types": compiled.Match.Types,
+					"rules": compiled.Match.Rules,
+					"form":  compiled.Form,
+				},
+				"subject":            compiled.Subject,
+				"maxEventAgeSeconds": int(rawAge),
+				"action": map[string]any{
+					"type":            "message",
+					"agentId":         agent.ID,
+					"message":         "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url?}",
+					"wake":            true,
+					"offline":         "queue",
+					"queueTtlSeconds": 21600,
+					"untrustedVars": []string{
+						"event.attributes.conclusion",
+						"event.subject",
+						"event.attributes.app_slug",
+						"event.attributes.html_url",
+					},
+				},
+			})
+			require.NoError(t, err)
+
+			createReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", bytes.NewReader(createBody))
+			createReq.Header.Set("Content-Type", "application/json")
+			createReq.Header.Set("Authorization", "Bearer "+testDevToken)
+			createRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(createRec, createReq)
+			require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+
+			var createdResp struct {
+				ID                 string `json:"id"`
+				MaxEventAgeSeconds int    `json:"maxEventAgeSeconds"`
+			}
+			require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &createdResp))
+			assert.Equal(t, tc.wantAgeSeconds, createdResp.MaxEventAgeSeconds)
+
+			getReq := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+proj.ID+"/triggers/"+createdResp.ID, nil)
+			getReq.Header.Set("Authorization", "Bearer "+testDevToken)
+			getRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(getRec, getReq)
+			require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+
+			var fetchedResp struct {
+				ID                 string `json:"id"`
+				MaxEventAgeSeconds int    `json:"maxEventAgeSeconds"`
+			}
+			require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &fetchedResp))
+			assert.Equal(t, tc.wantAgeSeconds, fetchedResp.MaxEventAgeSeconds)
+
+			stored, err := s.GetTrigger(ctx, createdResp.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantAgeSeconds, stored.MaxEventAgeSeconds)
+		})
+	}
 }
