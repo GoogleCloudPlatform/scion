@@ -335,8 +335,13 @@ func TestSubstrateAsyncCreate_AbortAfterCreateActorCleansUpEgressAndActor(t *tes
 	fc.mu.Lock()
 	delReq := fc.deleteActorCalls[0]
 	fc.mu.Unlock()
-	if delReq.GetOptions().GetUid() != "uid-abort-agent" {
-		t.Errorf("DeleteActor UID precondition = %q, want %q", delReq.GetOptions().GetUid(), "uid-abort-agent")
+	actorName := delReq.GetActor().GetName()
+	if !strings.HasPrefix(actorName, "scion-") {
+		t.Errorf("DeleteActor actor name = %q, want scion-<uuid> prefix", actorName)
+	}
+	wantUID := "uid-" + actorName
+	if delReq.GetOptions().GetUid() != wantUID {
+		t.Errorf("DeleteActor UID precondition = %q, want %q", delReq.GetOptions().GetUid(), wantUID)
 	}
 	if len(fc.egressDeletes()) == 0 {
 		t.Error("expected DeleteActorEgressPolicy to be called during CleanupLaunch")

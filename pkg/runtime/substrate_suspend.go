@@ -615,7 +615,7 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 		if errors.Is(err, errBootstrapHijacked) {
 			runtimeLog().Error("substrate: bootstrap hijack detected during resume, deleting actor as a precaution",
 				"atespace", atespace, "actor", actorName)
-			r.cleanupFailedActor(atespace, actorName, actorUID)
+			r.cleanupFailedActorLocked(atespace, actorName, actorUID)
 			return fmt.Errorf("substrate: actor %s was bootstrapped by another caller before this broker's request reached it; deleted as a precaution (%w)", id, errSubstrateResumeHijackedDeleted)
 		}
 		var pathErr *bootstrapPathRejectedError

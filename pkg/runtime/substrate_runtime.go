@@ -1296,7 +1296,9 @@ func (r *SubstrateRuntime) deleteActorWithLeaseRetry(ctx context.Context, atespa
 // policy (and any persisted state Secret) using a bounded fresh context (ctx
 // may already be cancelled/expired). Guarded by actorUID so a concurrently
 // replaced actor, its egress policy, its router tunnels, and its control token
-// are never touched.
+// are never touched. Acquires the per-actor lock; callers that already hold
+// lockSubstrateActor (e.g. rebootstrapResumedActor inside runResume) call
+// cleanupFailedActorLocked.
 func (r *SubstrateRuntime) cleanupFailedActor(atespace, actorName, actorUID string) {
 	if r == nil || r.client == nil {
 		return
@@ -1305,6 +1307,30 @@ func (r *SubstrateRuntime) cleanupFailedActor(atespace, actorName, actorUID stri
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	unlock, lerr := lockSubstrateActor(cleanupCtx, id)
+	if lerr != nil {
+		runtimeLog().Warn("substrate: best-effort cleanup of failed actor could not acquire actor lock",
+			"atespace", atespace, "actor", actorName, "uid", actorUID, "error", lerr)
+		r.forgetActorStateIfUID(id, actorUID)
+		return
+	}
+	defer unlock()
+	r.cleanupFailedActorWithContext(cleanupCtx, atespace, actorName, actorUID)
+}
+
+// cleanupFailedActorLocked runs cleanupFailedActor for callers that already
+// hold lockSubstrateActor for atespace/actorName.
+func (r *SubstrateRuntime) cleanupFailedActorLocked(atespace, actorName, actorUID string) {
+	if r == nil || r.client == nil {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r.cleanupFailedActorWithContext(cleanupCtx, atespace, actorName, actorUID)
+}
+
+func (r *SubstrateRuntime) cleanupFailedActorWithContext(cleanupCtx context.Context, atespace, actorName, actorUID string) {
+	id := atespace + "/" + actorName
 	if actorUID != "" {
 		actor, gerr := r.client.GetActor(cleanupCtx, &ateapipb.GetActorRequest{
 			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},

@@ -91,10 +91,17 @@ func TestSubstrateRun_AsyncHooks_ColdBuildOrderAndHandles(t *testing.T) {
 	}
 
 	wantAtespace := substrateAtespaceName(cfg.ProjectID)
+	gotAtespace, gotActorName, err := splitSubstrateID(id)
+	if err != nil {
+		t.Fatalf("splitSubstrateID(%q) error = %v", id, err)
+	}
+	if gotAtespace != wantAtespace {
+		t.Fatalf("returned atespace = %q, want %q", gotAtespace, wantAtespace)
+	}
 	wantHandle := api.ResourceHandle{
 		Kind:      api.ResourceKindSubstrateActor,
 		Namespace: wantAtespace,
-		Name:      cfg.Name,
+		Name:      gotActorName,
 		UID:       fakeActorUID,
 	}
 	if !slices.Equal(checkpoints, []string{CheckpointStepActorTemplate, CheckpointStepActorCreate}) {
@@ -140,7 +147,7 @@ func TestSubstrateRun_AsyncHooks_ColdBuildOrderAndHandles(t *testing.T) {
 	fc.listActors = func(*ateapipb.ListActorsRequest) (*ateapipb.ListActorsResponse, error) {
 		return &ateapipb.ListActorsResponse{
 			Actors: []*ateapipb.Actor{{
-				Metadata: &ateapipb.ResourceMetadata{Atespace: wantAtespace, Name: cfg.Name, Uid: fakeActorUID},
+				Metadata: &ateapipb.ResourceMetadata{Atespace: wantAtespace, Name: gotActorName, Uid: fakeActorUID},
 				Status:   &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING},
 			}},
 		}, nil

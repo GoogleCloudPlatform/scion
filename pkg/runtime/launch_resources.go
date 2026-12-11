@@ -221,6 +221,12 @@ func (r *SubstrateRuntime) DeleteResource(ctx context.Context, h api.ResourceHan
 	atespace, actorName := h.Namespace, h.Name
 	id := atespace + "/" + actorName
 
+	unlock, lerr := lockSubstrateActor(ctx, id)
+	if lerr != nil {
+		return fmt.Errorf("substrate: launch cleanup wait for actor %s lock: %w", id, lerr)
+	}
+	defer unlock()
+
 	actor, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
 		Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 	})
