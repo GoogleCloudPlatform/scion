@@ -336,7 +336,8 @@ func TestArtifactsShareLinkAfterProjectDeletion(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, shared.Code, shared.Body.String())
 	view := anonymous(srv, http.MethodGet, shared.Header().Get("Location"))
 	require.Equal(t, http.StatusOK, view.Code, view.Body.String())
-	assert.Equal(t, "# Kept\n", view.Body.String())
+	assert.Equal(t, "text/html; charset=utf-8", view.Header().Get("Content-Type"))
+	assert.Contains(t, view.Body.String(), `<h1 id="kept">Kept</h1>`)
 
 	// The owner still sees and manages the links and the expiry.
 	rec = userArtifactRequest(t, srv, owner, http.MethodGet, links, nil)
