@@ -124,6 +124,12 @@ type SubstrateRuntime struct {
 	// Defaults to newSubstrateActorName; overridable in tests to inject
 	// deterministic names (e.g. exercising CreateActor AlreadyExists).
 	newActorName func() string
+
+	// digestResolver resolves registry-qualified image tags to immutable
+	// sha256 digests when cfg.ImageDigestResolution is "" or "resolve".
+	// Nil in NewSubstrateRuntimeForTest unless injected via
+	// SetDigestResolverForTest so unit tests never contact external registries.
+	digestResolver *substrate.DigestResolver
 }
 
 // substrateAgentStateMu guards substrateControlTokens, substrateAgentRecords,
@@ -425,6 +431,10 @@ func newSubstrateRuntimeFromConfig(sc config.V1SubstrateConfig) (*SubstrateRunti
 			return nil, err
 		}
 	}
+	var digestResolver *substrate.DigestResolver
+	if sc.ImageDigestResolution != substrate.ImageDigestResolutionStrict {
+		digestResolver = substrate.NewDigestResolver(sc)
+	}
 
 	return &SubstrateRuntime{
 		cfg:    sc,
@@ -441,6 +451,7 @@ func newSubstrateRuntimeFromConfig(sc config.V1SubstrateConfig) (*SubstrateRunti
 		sleep:          time.Sleep,
 		sleepCtx:       sleepWithContext,
 		healthzTimeout: defaultHealthzTimeout,
+		digestResolver: digestResolver,
 	}, nil
 }
 
@@ -468,6 +479,14 @@ func NewSubstrateRuntimeForTest(client ateapipb.ControlClient, router *substrate
 		sleepCtx:       func(context.Context, time.Duration) error { return nil },
 		healthzTimeout: defaultHealthzTimeout,
 	}
+}
+
+// SetDigestResolverForTest attaches a DigestResolver to a test
+// SubstrateRuntime so tests in pkg/runtime and pkg/runtimebroker can exercise
+// tag-to-digest resolution against fake/httptest registries without real
+// network calls.
+func (r *SubstrateRuntime) SetDigestResolverForTest(resolver *substrate.DigestResolver) {
+	r.digestResolver = resolver
 }
 
 func (r *SubstrateRuntime) Name() string { return "substrate" }
@@ -576,6 +595,29 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 		// No existing actor to resume; fall through to fresh start below.
 	}
 
+	// Pre-flight validation before reserving or touching the control plane
+	// (atespace, template, or actor): validate resource limits, ensure/resolve
+	// the digest-pinned image reference, and assemble start_cmd + bootstrap
+	// files so deterministic client/config rejections fail fast with typed 4xx
+	// errors and zero control-plane side effects.
+	if _, err := substrateTemplateLimits(cfg.Resources); err != nil {
+		return "", err
+	}
+	resolvedImage, err := r.resolveImageDigest(ctx, cfg.Image)
+	if err != nil {
+		return "", err
+	}
+	cfg.Image = resolvedImage
+
+	startCmd, err := buildSubstrateStartCmd(cfg)
+	if err != nil {
+		return "", r.redact(cfg, err)
+	}
+	files, err := buildBootstrapFiles(cfg)
+	if err != nil {
+		return "", r.redact(cfg, err)
+	}
+
 	// Reserve this agent identity against concurrent fresh starts and refuse
 	// to create a second actor if this broker still holds a live recorded
 	// actor for the same agent in this project (for example when
@@ -587,27 +629,8 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	}
 	defer releaseCreate()
 
-	// Step 1: atespace.
+	// Step 2: atespace.
 	if err := r.ensureAtespace(ctx, atespace); err != nil {
-		return "", r.redact(cfg, err)
-	}
-
-	// Step 2: image must be digest-pinned. Tag resolution is not currently supported.
-	if !isDigestPinned(cfg.Image) {
-		return "", fmt.Errorf("substrate: image %q is not pinned by digest (@sha256:...); set a digest image in the agent's template or pass --image (tag resolution is not currently supported)", cfg.Image)
-	}
-
-	// Build the start command and assemble the bootstrap file payload
-	// pre-flight (substrate-runtime.md §4, §5.4) so deterministic local
-	// configuration errors (missing harness, missing HomeDir, unreadable auth
-	// file, or payload over maxBootstrapFilesTotalBytes) fail before building
-	// a golden template or creating an actor.
-	startCmd, err := buildSubstrateStartCmd(cfg)
-	if err != nil {
-		return "", r.redact(cfg, err)
-	}
-	files, err := buildBootstrapFiles(cfg)
-	if err != nil {
 		return "", r.redact(cfg, err)
 	}
 
@@ -844,6 +867,12 @@ func (r *SubstrateRuntime) recordAgentStateInternal(id, actorUID, controlToken s
 		substrateExecSecrets[id] = nextSecrets
 	}
 	if actorUID != "" {
+		recordedImage := cfg.Image
+		if !substrate.IsValidDigestPinnedImage(recordedImage) {
+			if prev := substrateAgentRecords[actorUID]; prev != nil && substrate.IsValidDigestPinnedImage(prev.Image) {
+				recordedImage = prev.Image
+			}
+		}
 		substrateAgentRecords[actorUID] = &substrateAgentRecord{
 			Atespace:      atespace,
 			ActorName:     actorName,
@@ -857,7 +886,7 @@ func (r *SubstrateRuntime) recordAgentStateInternal(id, actorUID, controlToken s
 			Project:       cfg.Project,
 			ProjectID:     cfg.ProjectID,
 			ProjectPath:   projectPath,
-			Image:         cfg.Image,
+			Image:         recordedImage,
 		}
 	}
 	substrateAgentStateMu.Unlock()
@@ -2164,10 +2193,45 @@ func substrateExecSecretsFor(id string) (map[string]string, bool) {
 	return secrets, ok
 }
 
-// isDigestPinned reports whether image is pinned by digest
-// ([registry/]repository[:tag]@sha256:...), per substrate-runtime.md §3.
+// resolveImageDigest enforces Substrate's digest-pinning requirement
+// (substrate-runtime.md §3): an already digest-pinned image passes through
+// without contacting any registry; an unpinned registry-qualified image is
+// resolved to an immutable @sha256:<64 hex> digest via r.digestResolver when
+// image_digest_resolution is "" or "resolve"; strict mode, bare images without
+// a registry host, malformed digests, disallowed registries, and resolution
+// failures return a typed LaunchFailure wrapping *ImageDigestError.
+func (r *SubstrateRuntime) resolveImageDigest(ctx context.Context, rawImage string) (string, error) {
+	ref, err := substrate.ParseImageReference(rawImage)
+	if err != nil {
+		return "", newSubstrateImageDigestError(rawImage, err)
+	}
+	if ref.Pinned {
+		return ref.Raw, nil
+	}
+	if r.cfg.ImageDigestResolution == substrate.ImageDigestResolutionStrict {
+		return "", newUnpinnedImageDigestError(rawImage, "tag-to-digest resolution is disabled (image_digest_resolution=strict)")
+	}
+	if ref.Bare {
+		return "", newBareImageDigestError(rawImage)
+	}
+	if r.digestResolver == nil {
+		return "", newUnpinnedImageDigestError(rawImage, "tag-to-digest resolver is not configured")
+	}
+	pinned, digest, err := r.digestResolver.Resolve(ctx, rawImage)
+	if err != nil {
+		return "", newSubstrateImageDigestError(rawImage, err)
+	}
+	runtimeLog().Info("substrate: resolved image tag to digest",
+		"image", config.RedactImageRegistry(rawImage),
+		"digest", digest)
+	return pinned, nil
+}
+
+// isDigestPinned reports whether image is pinned by a valid sha256 digest
+// ([registry/]repository[:tag]@sha256:<64 lowercase hex chars>), per
+// substrate-runtime.md §3.
 func isDigestPinned(image string) bool {
-	return strings.Contains(image, "@sha256:")
+	return substrate.IsValidDigestPinnedImage(image)
 }
 
 // substrateAtespaceNameHashLen is the number of hex characters of the full

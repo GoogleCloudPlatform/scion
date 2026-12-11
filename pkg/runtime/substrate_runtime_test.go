@@ -687,15 +687,296 @@ func TestSubstrateRun_NonDigestImageError(t *testing.T) {
 	if !strings.Contains(err.Error(), "digest") {
 		t.Errorf("error = %v, want it to mention the digest requirement", err)
 	}
+	var imgErr *ImageDigestError
+	if !errors.As(err, &imgErr) {
+		t.Fatalf("error = %T (%v), want *ImageDigestError", err, err)
+	}
+	if imgErr.HTTPStatus != http.StatusUnprocessableEntity {
+		t.Errorf("HTTPStatus = %d, want %d", imgErr.HTTPStatus, http.StatusUnprocessableEntity)
+	}
+	var lf *LaunchFailure
+	if !errors.As(err, &lf) || lf.Code != api.LaunchCodeImageDigestRequired {
+		t.Fatalf("LaunchFailure = %+v, want code %q", lf, api.LaunchCodeImageDigestRequired)
+	}
 
-	// Must fail before touching the control plane at all (step 2 precedes
-	// CreateAtespace's caller-visible effect... actually atespace is step 1;
-	// the image check is step 2, so CreateAtespace WILL have been called).
-	// What must NOT happen is anything past the image check.
-	for _, c := range rec.list() {
-		if c == "CreateActor" || c == "CreateActorTemplate" {
-			t.Errorf("Run() called %s before failing the digest check", c)
+	// Pre-flight digest validation must fail before touching the control plane
+	// at all (no CreateAtespace, CreateActorTemplate, or CreateActor).
+	if len(rec.list()) != 0 {
+		t.Errorf("Run() made control-plane calls %v before failing the digest check, want none", rec.list())
+	}
+}
+
+func TestSubstrateRun_TagToDigestResolution(t *testing.T) {
+	wantDigest := "sha256:" + strings.Repeat("c", 64)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && r.URL.Path == "/v2/proj/repo/scion-agent/manifests/v2" {
+			w.Header().Set("Docker-Content-Digest", wantDigest)
+			w.WriteHeader(http.StatusOK)
+			return
 		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+	regHost := strings.TrimPrefix(ts.URL, "https://")
+
+	rec := &callRecorder{}
+	rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
+	defer closeServer()
+	rt.SetDigestResolverForTest(substrate.NewDigestResolverWithOptions(substrate.DigestResolverOptions{
+		HTTPClient:             ts.Client(),
+		AllowUnsafeHostForTest: true,
+	}))
+
+	var createdTmpl *ateapipb.ActorTemplate
+	origCreateTmpl := fc.createActorTemplate
+	fc.createActorTemplate = func(req *ateapipb.CreateActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
+		createdTmpl = req.GetActorTemplate()
+		return origCreateTmpl(req)
+	}
+
+	cfg := testSubstrateRunConfig()
+	cfg.Image = regHost + "/proj/repo/scion-agent:v2"
+
+	id, err := rt.Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if id == "" {
+		t.Fatal("Run() returned empty actor ID")
+	}
+
+	wantPinned := regHost + "/proj/repo/scion-agent@" + wantDigest
+	if createdTmpl == nil || len(createdTmpl.GetContainers()) == 0 {
+		t.Fatalf("expected CreateActorTemplate with container spec, got %+v", createdTmpl)
+	}
+	if got := createdTmpl.GetContainers()[0].GetImage(); got != wantPinned {
+		t.Errorf("ActorTemplate image = %q, want %q", got, wantPinned)
+	}
+	wantTmplName := substrateTemplateName(wantPinned, rt.cfg, cfg.Resources)
+	if got := createdTmpl.GetMetadata().GetName(); got != wantTmplName {
+		t.Errorf("ActorTemplate name = %q, want %q (hashed from pinned digest)", got, wantTmplName)
+	}
+	substrateAgentStateMu.Lock()
+	storedRec := substrateAgentRecords[fakeActorUID]
+	substrateAgentStateMu.Unlock()
+	if storedRec == nil || storedRec.Image != wantPinned {
+		t.Errorf("recorded agent state = %+v, want pinned image %q", storedRec, wantPinned)
+	}
+}
+
+func TestSubstrateRun_TagResolutionErrorClassification(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		strict     bool
+		allow      []string
+		imageFn    func(host string) string
+		wantStatus int
+		wantReason string
+	}{
+		{
+			name:       "strict mode rejects tagged image without network",
+			strict:     true,
+			imageFn:    func(host string) string { return host + "/proj/img:v1" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantReason: string(substrate.DigestErrUnpinned),
+		},
+		{
+			name:       "bare image rejected as 422",
+			imageFn:    func(string) string { return "scion-gemini-cli:latest" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantReason: string(substrate.DigestErrBareImage),
+		},
+		{
+			name:       "disallowed registry rejected as 422",
+			allow:      []string{"us-docker.pkg.dev"},
+			imageFn:    func(string) string { return "ghcr.io/org/img:v1" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantReason: string(substrate.DigestErrRegistryDisallowed),
+		},
+		{
+			name:       "registry 404 rejected as 422 TagNotFound",
+			status:     http.StatusNotFound,
+			imageFn:    func(host string) string { return host + "/proj/img:missing" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantReason: string(substrate.DigestErrNotFound),
+		},
+		{
+			name:       "registry 403 rejected as 422 RegistryAuthFailed",
+			status:     http.StatusForbidden,
+			imageFn:    func(host string) string { return host + "/proj/img:private" },
+			wantStatus: http.StatusUnprocessableEntity,
+			wantReason: string(substrate.DigestErrUnauthorized),
+		},
+		{
+			name:       "registry 503 mapped to 502 RegistryUnavailable",
+			status:     http.StatusServiceUnavailable,
+			imageFn:    func(host string) string { return host + "/proj/img:flaky" },
+			wantStatus: http.StatusBadGateway,
+			wantReason: string(substrate.DigestErrRegistryUnavailable),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				code := tc.status
+				if code == 0 {
+					code = http.StatusOK
+				}
+				w.WriteHeader(code)
+			}))
+			defer ts.Close()
+			regHost := strings.TrimPrefix(ts.URL, "https://")
+
+			rec := &callRecorder{}
+			rt, _, _, closeServer := newTestSubstrateHarness(t, rec)
+			defer closeServer()
+			if tc.strict {
+				rt.cfg.ImageDigestResolution = substrate.ImageDigestResolutionStrict
+				rt.SetDigestResolverForTest(nil)
+			} else {
+				rt.SetDigestResolverForTest(substrate.NewDigestResolverWithOptions(substrate.DigestResolverOptions{
+					HTTPClient:             ts.Client(),
+					AllowedRegistries:      tc.allow,
+					AllowUnsafeHostForTest: true,
+				}))
+			}
+
+			cfg := testSubstrateRunConfig()
+			cfg.Image = tc.imageFn(regHost)
+
+			_, err := rt.Run(context.Background(), cfg)
+			if err == nil {
+				t.Fatal("Run() expected error, got nil")
+			}
+			var imgErr *ImageDigestError
+			if !errors.As(err, &imgErr) {
+				t.Fatalf("err = %T (%v), want *ImageDigestError", err, err)
+			}
+			if imgErr.HTTPStatus != tc.wantStatus || imgErr.Reason != tc.wantReason {
+				t.Errorf("ImageDigestError = (status=%d, reason=%q), want (%d, %q); msg=%q",
+					imgErr.HTTPStatus, imgErr.Reason, tc.wantStatus, tc.wantReason, imgErr.PublicMessage())
+			}
+			var lf *LaunchFailure
+			if !errors.As(err, &lf) || lf.Code != api.LaunchCodeImageDigestRequired || lf.Reason != tc.wantReason {
+				t.Errorf("LaunchFailure = %+v, want code=%q reason=%q", lf, api.LaunchCodeImageDigestRequired, tc.wantReason)
+			}
+			if len(rec.list()) != 0 {
+				t.Errorf("expected zero control-plane calls on pre-flight failure, got %v", rec.list())
+			}
+		})
+	}
+}
+
+func TestSubstrateRun_ResumeExistingActorSkipsDigestResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		healthzState string
+	}{
+		{name: "memory restored (healthzRunning)", healthzState: healthzRunning},
+		{name: "cold resumed re-bootstrap (healthzAwaitingBootstrap)", healthzState: healthzAwaitingBootstrap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &callRecorder{}
+			rt, fc, fa, closeServer := newTestSubstrateHarness(t, rec)
+			defer closeServer()
+			fa.healthzState = tc.healthzState
+
+			// Existing suspended actor is already created in Substrate; resuming it
+			// must NOT fail digest validation or probe the registry, and must
+			// preserve the actor's previously recorded pinned digest on both
+			// memory-restored and cold-resumed paths.
+			var stateMu sync.Mutex
+			actorState := ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+			fc.resumeActor = func(*ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error) {
+				stateMu.Lock()
+				actorState = ateapipb.ActorState_ACTOR_STATE_RUNNING
+				stateMu.Unlock()
+				return &ateapipb.ResumeActorResponse{
+					Actor: &ateapipb.Actor{
+						Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING},
+					},
+				}, nil
+			}
+			fc.getActor = func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
+				stateMu.Lock()
+				st := actorState
+				stateMu.Unlock()
+				return &ateapipb.Actor{
+					Metadata: &ateapipb.ResourceMetadata{
+						Atespace: req.GetActor().GetAtespace(),
+						Name:     req.GetActor().GetName(),
+						Uid:      fakeActorUID,
+					},
+					Status: &ateapipb.ActorStatus{
+						State: st,
+						WorkerAssignment: &ateapipb.WorkerAssignment{
+							WorkerPod:       "worker-pod-1",
+							WorkerNamespace: "ate-workers",
+						},
+					},
+				}, nil
+			}
+
+			// Pre-populate the in-memory actor record and control token from the
+			// actor's original Run so runResume can authenticate and reconcile it.
+			cfg := testSubstrateRunConfig()
+			atespace := substrateAtespaceName(cfg.ProjectID)
+			actorID := atespace + "/" + cfg.Name
+			substrateAgentStateMu.Lock()
+			substrateControlTokens[actorID] = "test-control-token"
+			substrateAgentRecords[fakeActorUID] = &substrateAgentRecord{
+				Labels:    map[string]string{"scion.agent_id": "agent-1"},
+				ProjectID: cfg.ProjectID,
+				Image:     cfg.Image,
+			}
+			substrateAgentStateMu.Unlock()
+
+			cfg.Resume = true
+			pinnedOriginal := cfg.Image
+			cfg.Image = "scion-gemini-cli:latest" // bare unpinned image
+
+			id, err := rt.Run(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("Run(Resume=true) error = %v", err)
+			}
+			if id == "" {
+				t.Fatal("Run(Resume=true) returned empty actor ID")
+			}
+			substrateAgentStateMu.Lock()
+			recAfter := substrateAgentRecords[fakeActorUID]
+			substrateAgentStateMu.Unlock()
+			if recAfter == nil || recAfter.Image != pinnedOriginal {
+				t.Errorf("recorded image after resume = %+v, want preserved pinned digest %q", recAfter, pinnedOriginal)
+			}
+		})
+	}
+}
+
+func TestSubstrateRun_InvalidResourceLimitsReturnsTypedErrorBeforeControlPlane(t *testing.T) {
+	rec := &callRecorder{}
+	rt, _, _, closeServer := newTestSubstrateHarness(t, rec)
+	defer closeServer()
+
+	cfg := testSubstrateRunConfig()
+	cfg.Resources = &api.ResourceSpec{
+		Limits: api.ResourceList{CPU: "not-a-cpu"},
+	}
+
+	_, err := rt.Run(context.Background(), cfg)
+	if err == nil {
+		t.Fatal("Run() expected error for invalid resources.limits.cpu, got nil")
+	}
+	var rlErr *ResourceLimitsError
+	if !errors.As(err, &rlErr) {
+		t.Fatalf("err = %T (%v), want *ResourceLimitsError", err, err)
+	}
+	if !strings.Contains(rlErr.PublicMessage(), "resources.limits.cpu") {
+		t.Errorf("PublicMessage = %q, want it to name resources.limits.cpu", rlErr.PublicMessage())
+	}
+	if len(rec.list()) != 0 {
+		t.Errorf("Run() made control-plane calls %v before rejecting invalid resources, want none", rec.list())
 	}
 }
 

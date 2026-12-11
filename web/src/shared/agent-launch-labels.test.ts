@@ -116,6 +116,9 @@ describe('launch labels', () => {
     );
     expect(launchStepLabel('awaiting_capacity')).toBe('waiting for node capacity');
     expect(launchCodeLabel('image_pull_failed')).toBe('the agent image could not be pulled');
+    expect(launchCodeLabel('image_digest_required')).toBe(
+      'the runtime requires an agent image pinned by sha256 digest'
+    );
     expect(launchCodeLabel('runtime_unavailable')).toBe(
       'the container runtime is not running or could not be reached; start the container runtime and retry'
     );

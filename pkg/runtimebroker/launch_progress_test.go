@@ -660,6 +660,8 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		{api.LaunchCodeImagePullFailed, api.LaunchStepImagePull, "", "the agent image could not be pulled"},
 		{api.LaunchCodeInvalidImage, api.LaunchStepContainerCreate, "InvalidImageName", "the agent image reference is not valid (InvalidImageName)"},
 		{api.LaunchCodeInvalidImage, api.LaunchStepImagePull, "", "the agent image reference is not valid"},
+		{api.LaunchCodeImageDigestRequired, api.LaunchStepLaunching, "UnpinnedImage", "the runtime requires an agent image pinned by sha256 digest (UnpinnedImage)"},
+		{api.LaunchCodeImageDigestRequired, api.LaunchStepLaunching, "", "the runtime requires an agent image pinned by sha256 digest"},
 		{api.LaunchCodeRuntimeUnavailable, api.LaunchStepLaunching, "", "the container runtime is not running or could not be reached; start the container runtime and retry"},
 		{api.LaunchCodeRuntimeUnavailable, api.LaunchStepImagePull, "", "the container runtime is not running or could not be reached; start the container runtime and retry"},
 		{api.LaunchCodeImageLacksNetnsSetup, api.LaunchStepContainerStart, "", "the agent image does not support runtime-managed metadata interception required by this broker; update the agent image to match the broker, or set the metadata mode to passthrough"},

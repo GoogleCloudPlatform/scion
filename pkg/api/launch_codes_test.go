@@ -62,6 +62,7 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchCodeGitSSHUnsupportedByRuntime, "git_ssh_unsupported_by_runtime"},
 		{LaunchCodeImagePullFailed, "image_pull_failed"},
 		{LaunchCodeInvalidImage, "invalid_image"},
+		{LaunchCodeImageDigestRequired, "image_digest_required"},
 		{LaunchCodeRuntimeUnavailable, "runtime_unavailable"},
 		{LaunchCodeImageLacksNetnsSetup, "image_lacks_netns_setup"},
 		{LaunchCodeFirewallRequiresMetadataInterception, "firewall_requires_metadata_interception"},

@@ -686,7 +686,21 @@
               "enum": ["", "actor_jwt", "first_bootstrap_wins"],
               "description": "Bootstrap authentication mode for POST /scion/v1/bootstrap. Defaults to \"actor_jwt\" (cryptographic verification via ateapi MintActorJwt, OIDC JWKS, and atelet-projected actor metadata). Set \"first_bootstrap_wins\" only as an explicit fallback on clusters where the broker does not hold ateapi's egress_gateway role."
             },
-            "actor_jwt_issuer": { "type": "string", "description": "OIDC issuer URL (https://<host>[:<port>]) used to discover public JWKS keys for MintActorJwt bootstrap verification. Defaults to https://idp.<namespace>.svc inferred from api_endpoint." }
+            "actor_jwt_issuer": { "type": "string", "description": "OIDC issuer URL (https://<host>[:<port>]) used to discover public JWKS keys for MintActorJwt bootstrap verification. Defaults to https://idp.<namespace>.svc inferred from api_endpoint." },
+            "image_digest_resolution": {
+              "type": "string",
+              "enum": ["", "resolve", "strict"],
+              "description": "Controls how Substrate handles image references not already pinned by sha256 digest (@sha256:...). Empty (default) or \"resolve\" resolves registry-qualified tags via OCI Distribution v2; \"strict\" refuses unpinned images without querying any registry."
+            },
+            "image_digest_allowed_registries": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Optional allowlist of public registry hostnames (exact host[:port] or single-label wildcard such as \"*.pkg.dev\" or \"*.gcr.io\") eligible for automatic tag-to-digest resolution. Empty allows any validated public registry hostname."
+            },
+            "image_digest_cache_ttl": {
+              "type": "string",
+              "description": "Go duration string bounding how long tag-to-digest resolutions are cached in memory (e.g. \"5m\"). Empty defaults to 5m; \"0s\" disables caching."
+            }
           },
           "additionalProperties": false
         },

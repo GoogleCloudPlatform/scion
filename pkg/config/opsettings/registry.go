@@ -377,10 +377,13 @@ func init() {
 			// the entire map as JSONB. Prefix-only KoanfPath ("runtimes") means
 			// OwningSection walks up from any nested key (e.g. "runtimes.docker.type")
 			// and hits this entry.
-			Name:            "runtimes",
-			KoanfPaths:      []string{"runtimes"},
-			New:             func() any { m := make(RuntimesSettings); return &m },
-			NestedDurations: []string{"runtimes.*.substrate.template_ready_timeout"},
+			Name:       "runtimes",
+			KoanfPaths: []string{"runtimes"},
+			New:        func() any { m := make(RuntimesSettings); return &m },
+			NestedDurations: []string{
+				"runtimes.*.substrate.template_ready_timeout",
+				"runtimes.*.substrate.image_digest_cache_ttl",
+			},
 		},
 		{
 			// profiles is a map-of-objects section, same pattern as runtimes.
