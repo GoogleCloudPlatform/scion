@@ -27,10 +27,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,6 +114,10 @@ func TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded(t *testing.T)
 	// allowed requests are chosen to change nothing the later rows need
 	// (PATCH {} and POST grants {} are refused as malformed after the
 	// authorization check).
+	revealAllowed := http.StatusConflict
+	if link.Link.Retrievable {
+		revealAllowed = http.StatusOK
+	}
 	manageRoutes := []struct {
 		method, path string
 		body         []byte
@@ -122,6 +128,8 @@ func TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded(t *testing.T)
 		{http.MethodPost, base + "/grants", []byte(`{}`), http.StatusBadRequest},
 		{http.MethodGet, base + "/links", nil, http.StatusOK},
 		{http.MethodPost, base + "/links", []byte(`{"ttlHours":1}`), http.StatusCreated},
+		{http.MethodPost, base + "/links/" + link.Link.ID + "/reveal", nil, revealAllowed},
+		{http.MethodPost, base + "/links/" + link.Link.ID + "/extend", []byte(`{"ttlHours":24}`), http.StatusOK},
 		{http.MethodDelete, base + "/grants/" + grant.Grant.ID, nil, http.StatusNoContent},
 		{http.MethodDelete, base + "/links/" + link.Link.ID, nil, http.StatusNoContent},
 		{http.MethodDelete, "/api/v1/artifacts/" + doomed, nil, http.StatusNoContent},
@@ -318,4 +326,84 @@ func TestArtifactArchiveRoute(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, archiveRead.Code)
 	assert.Equal(t, fileRead.Code, archiveRead.Code, "the link token is refused on the archive route as on a file read")
 	assert.NotEqual(t, "application/zip", archiveRead.Header().Get("Content-Type"))
+}
+
+func TestInitArtifactLinkTokenCipher_BootstrapAndFailClosed(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("RequireStableSigningKey fails when secretBackend is nil", func(t *testing.T) {
+		srv := &Server{
+			hubID:  "hub-nil",
+			config: ServerConfig{RequireStableSigningKey: true},
+		}
+		err := initArtifactLinkTokenCipher(ctx, srv)
+		require.Error(t, err)
+		assert.Nil(t, srv.artifactLinkCipher)
+	})
+
+	t.Run("LocalBackend disabled cipher fails when RequireStableSigningKey else stays nil", func(t *testing.T) {
+		s := createTestStore(t)
+		disabledBackend := secret.NewLocalBackend(s, "hub-disabled", "")
+
+		srvStrict := &Server{
+			hubID:         "hub-disabled",
+			secretBackend: disabledBackend,
+			config:        ServerConfig{RequireStableSigningKey: true},
+		}
+		require.Error(t, initArtifactLinkTokenCipher(ctx, srvStrict))
+		assert.Nil(t, srvStrict.artifactLinkCipher)
+
+		srvDev := &Server{
+			hubID:         "hub-disabled",
+			secretBackend: disabledBackend,
+			config:        ServerConfig{RequireStableSigningKey: false},
+		}
+		require.NoError(t, initArtifactLinkTokenCipher(ctx, srvDev))
+		assert.Nil(t, srvDev.artifactLinkCipher)
+	})
+
+	t.Run("two replicas converge on one KEK", func(t *testing.T) {
+		s := createTestStore(t)
+		sb := secret.NewLocalBackend(s, "hub-conv", "test-shared-secret-for-kek-encryption")
+		srvA := &Server{hubID: "hub-conv", secretBackend: sb, config: ServerConfig{RequireStableSigningKey: true}}
+		srvB := &Server{hubID: "hub-conv", secretBackend: sb, config: ServerConfig{RequireStableSigningKey: true}}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var errA, errB error
+		wg.Add(2)
+		go func() { defer wg.Done(); <-start; errA = initArtifactLinkTokenCipher(ctx, srvA) }()
+		go func() { defer wg.Done(); <-start; errB = initArtifactLinkTokenCipher(ctx, srvB) }()
+		close(start)
+		wg.Wait()
+
+		require.NoError(t, errA)
+		require.NoError(t, errB)
+		require.NotNil(t, srvA.artifactLinkCipher)
+		require.NotNil(t, srvB.artifactLinkCipher)
+
+		env, err := srvA.artifactLinkCipher.Seal("art-1", "link-1", "cross-replica-token")
+		require.NoError(t, err)
+		got, err := srvB.artifactLinkCipher.Open("art-1", "link-1", env)
+		require.NoError(t, err)
+		assert.Equal(t, "cross-replica-token", got)
+	})
+
+	t.Run("non-internal secret collision fails closed", func(t *testing.T) {
+		s := createTestStore(t)
+		sb := secret.NewLocalBackend(s, "hub-coll", "test-shared-secret-for-kek-encryption")
+		_, _, err := sb.Set(ctx, &secret.SetSecretInput{
+			Name:       SecretKeyArtifactLinkTokenKEK,
+			Scope:      store.ScopeHub,
+			ScopeID:    "hub-coll",
+			Value:      `{"version":1,"active":"k1","keys":{"k1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}`,
+			SecretType: store.SecretTypeEnvironment,
+		})
+		require.NoError(t, err)
+
+		srv := &Server{hubID: "hub-coll", secretBackend: sb, config: ServerConfig{RequireStableSigningKey: true}}
+		err = initArtifactLinkTokenCipher(ctx, srv)
+		require.Error(t, err)
+		assert.Nil(t, srv.artifactLinkCipher)
+	})
 }

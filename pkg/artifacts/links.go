@@ -63,6 +63,9 @@ const (
 	DefaultLinkTTL = 7 * 24 * time.Hour
 	// DefaultLinkMaxTTL is the longest lifetime a link may be given.
 	DefaultLinkMaxTTL = 30 * 24 * time.Hour
+	// HardMaxLinkExtendTTL is the server-enforced hard cap on link extension
+	// from the moment of extension (30 days / 720 hours).
+	HardMaxLinkExtendTTL = 30 * 24 * time.Hour
 
 	// MaxLinksPerArtifact caps the unexpired links of one artifact.
 	MaxLinksPerArtifact = 50
@@ -90,6 +93,24 @@ type LinkInfo struct {
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	CreatedBy string    `json:"createdBy,omitempty"`
+	// Retrievable is true when the hub holds an encrypted token for this link
+	// and has an active link-token cipher (false for pre-change hash-only links).
+	Retrievable bool `json:"retrievable"`
+	// CanReveal and CanExtend are advisory UI flags reflecting whether the
+	// caller satisfies the link-secret policy for this link. The reveal and
+	// extend routes enforce authorization independently on every call.
+	CanReveal bool `json:"canReveal"`
+	CanExtend bool `json:"canExtend"`
+}
+
+// RevealLinkResponse answers POST /{id}/links/{linkId}/reveal.
+type RevealLinkResponse struct {
+	Link LinkInfo `json:"link"`
+	// URL is the hub-relative path of the link.
+	URL string `json:"url"`
+	// ShareURL is the absolute link on the hub's content host, present
+	// only when server.hub.content_url is set and valid.
+	ShareURL string `json:"shareUrl,omitempty"`
 }
 
 // CreateLinkResponse answers POST /{id}/links. URL and ShareURL are the
@@ -116,6 +137,23 @@ type LinkListResponse struct {
 	// MaxTTLHours is the longest lifetime, in hours, a link can be created
 	// with; a longer ttlHours is refused with ttl_too_long.
 	MaxTTLHours int64 `json:"maxTtlHours"`
+	// MaxExtendTTLHours is the maximum extension lifetime from now, in hours:
+	// min(MaxTTLHours, 720).
+	MaxExtendTTLHours int64 `json:"maxExtendTtlHours"`
+}
+
+// ExtendLinkRequest is the JSON body of POST /{id}/links/{linkId}/extend.
+type ExtendLinkRequest struct {
+	// TTLHours is the desired new lifetime in hours from server now.
+	TTLHours int `json:"ttlHours"`
+}
+
+// ExtendLinkResponse answers POST /{id}/links/{linkId}/extend. It never
+// returns the token or URL.
+type ExtendLinkResponse struct {
+	Link                    LinkInfo  `json:"link"`
+	PreviousExpiresAt       time.Time `json:"previousExpiresAt"`
+	ClampedToArtifactExpiry bool      `json:"clampedToArtifactExpiry,omitempty"`
 }
 
 // newLinkToken returns a fresh link token: linkTokenBytes from
@@ -149,10 +187,38 @@ func LinkTokenHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func linkInfo(g *Grant) LinkInfo {
-	info := LinkInfo{ID: g.ID, CreatedAt: g.CreatedAt, CreatedBy: g.CreatedByRef}
+// canManageLinkSecret reports whether actor (who already holds adminArtifact
+// authority on the artifact) may reveal or extend link g.
+//
+// Default policy (creator-only): only the user who created the link may
+// reveal its token or extend its lifetime. If product policy expands this
+// to all link managers, this single predicate is the only gate to change.
+func canManageLinkSecret(actor *Actor, g *Grant) bool {
+	return actor != nil && actor.Kind == PrincipalKindUser &&
+		g != nil && g.CreatedByRef != "" &&
+		g.CreatedByRef == PrincipalRef(actor.Kind, actor.Ref)
+}
+
+// isReservedLinkCreator reports whether createdByRef names a reserved system
+// creator that must be excluded from user share-link management (parity with
+// ResolveLink and LinkActive).
+func isReservedLinkCreator(createdByRef string) bool {
+	return createdByRef == SponsorReviewCreator || createdByRef == BoundedReviewCreator
+}
+
+func linkInfoFor(g *Grant, actor *Actor, cipherConfigured bool) LinkInfo {
+	info := LinkInfo{
+		ID:          g.ID,
+		CreatedAt:   g.CreatedAt,
+		CreatedBy:   g.CreatedByRef,
+		Retrievable: g.HasEncryptedToken && cipherConfigured,
+	}
 	if g.ExpiresAt != nil {
 		info.ExpiresAt = *g.ExpiresAt
+	}
+	if canManageLinkSecret(actor, g) {
+		info.CanReveal = info.Retrievable
+		info.CanExtend = true
 	}
 	return info
 }
@@ -427,7 +493,7 @@ func (s *Service) handleCreateLink(w http.ResponseWriter, r *http.Request, id st
 		}
 		ttl = time.Duration(req.TTLHours) * time.Hour
 	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := s.now().UTC().Truncate(time.Microsecond)
 	exp := now.Add(ttl)
 	clamped := false
 	if a.ExpiresAt != nil && a.ExpiresAt.Before(exp) {
@@ -439,11 +505,25 @@ func (s *Service) handleCreateLink(w http.ResponseWriter, r *http.Request, id st
 		writeError(w, http.StatusInternalServerError, "internal", "could not create the link")
 		return
 	}
-	g := &Grant{
-		ID: uuid.NewString(), ArtifactID: a.ID, SubjectKind: SubjectLink, SubjectRef: LinkTokenHash(token),
-		Permission: GrantRead, ExpiresAt: &exp, CreatedByRef: PrincipalRef(actor.Kind, actor.Ref), CreatedAt: now,
+	linkID := uuid.NewString()
+	var encToken string
+	if b.linkTokenCipher != nil {
+		encToken, err = b.linkTokenCipher.Seal(a.ID, linkID, token)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "artifacts: seal link token failed", "artifact_id", a.ID)
+			writeError(w, http.StatusInternalServerError, "internal", "could not create the link")
+			return
+		}
 	}
-	switch err := b.store.CreateLink(r.Context(), g, MaxLinksPerArtifact, now, actor); {
+	g := &Grant{
+		ID: linkID, ArtifactID: a.ID, SubjectKind: SubjectLink, SubjectRef: LinkTokenHash(token),
+		Permission: GrantRead, ExpiresAt: &exp, CreatedByRef: PrincipalRef(actor.Kind, actor.Ref), CreatedAt: now,
+		HasEncryptedToken: encToken != "",
+		encryptedToken:    encToken,
+	}
+	err = b.store.CreateLink(r.Context(), g, MaxLinksPerArtifact, now, actor)
+	g.encryptedToken = ""
+	switch {
 	case errors.Is(err, ErrAttachmentNotShareable):
 		writeAttachmentNotShareable(w)
 		return
@@ -461,10 +541,12 @@ func (s *Service) handleCreateLink(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	s.logLink(r, a, logActionLinkCreated, actor)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	rel := RouteShared + token
 	writeJSON(w, http.StatusCreated, CreateLinkResponse{
-		Link: linkInfo(g), URL: rel, ShareURL: shareURL(b.currentLimits(r.Context()), rel),
+		Link: linkInfoFor(g, actor, b.linkTokenCipher != nil), URL: rel, ShareURL: shareURL(b.currentLimits(r.Context()), rel),
 		ClampedToArtifactExpiry: clamped,
 	})
 }
@@ -497,7 +579,7 @@ func decodeLinkRequest(w http.ResponseWriter, r *http.Request) (*CreateLinkReque
 // handleListLinks implements GET /{id}/links: the unexpired links, oldest
 // first, and the link lifetimes POST /{id}/links applies.
 func (s *Service) handleListLinks(w http.ResponseWriter, r *http.Request, id string) {
-	b, a, _, ok := s.adminArtifact(w, r, id)
+	b, a, actor, ok := s.adminArtifact(w, r, id)
 	if !ok {
 		return
 	}
@@ -507,22 +589,235 @@ func (s *Service) handleListLinks(w http.ResponseWriter, r *http.Request, id str
 		writeError(w, http.StatusInternalServerError, "internal", "could not read the artifact's links")
 		return
 	}
-	now := time.Now()
+	now := s.now()
 	def, maxTTL := b.currentLimits(r.Context()).linkLifetimes()
+	maxExtendTTL := min(maxTTL, HardMaxLinkExtendTTL)
 	out := LinkListResponse{
-		Links:           []LinkInfo{},
-		DefaultTTLHours: int64(def / time.Hour),
-		MaxTTLHours:     int64(maxTTL / time.Hour),
+		Links:             []LinkInfo{},
+		DefaultTTLHours:   int64(def / time.Hour),
+		MaxTTLHours:       int64(maxTTL / time.Hour),
+		MaxExtendTTLHours: int64(maxExtendTTL / time.Hour),
 	}
+	cipherConfigured := b.linkTokenCipher != nil
 	for i := range grants {
 		g := &grants[i]
-		if g.SubjectKind != SubjectLink || g.ExpiresAt == nil || !now.Before(*g.ExpiresAt) {
+		if g.SubjectKind != SubjectLink || g.Permission != GrantRead || isReservedLinkCreator(g.CreatedByRef) || g.ExpiresAt == nil || !now.Before(*g.ExpiresAt) {
 			continue
 		}
-		out.Links = append(out.Links, linkInfo(g))
+		out.Links = append(out.Links, linkInfoFor(g, actor, cipherConfigured))
 	}
 	sort.SliceStable(out.Links, func(i, j int) bool { return out.Links[i].CreatedAt.Before(out.Links[j].CreatedAt) })
 	writeJSON(w, http.StatusOK, out)
+}
+
+// decodeEmptyLinkRequest accepts an empty body or empty JSON object {} up to
+// maxLinkRequestBytes.
+func decodeEmptyLinkRequest(w http.ResponseWriter, r *http.Request) bool {
+	if r.Body == nil {
+		return true
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxLinkRequestBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "could not read the request body")
+		return false
+	}
+	if len(body) > maxLinkRequestBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "the request body is too large")
+		return false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return true
+	}
+	var empty struct{}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&empty); err != nil || dec.More() {
+		writeError(w, http.StatusBadRequest, "bad_request", "reveal accepts no request fields")
+		return false
+	}
+	return true
+}
+
+// handleRevealLink implements POST /{id}/links/{linkId}/reveal.
+func (s *Service) handleRevealLink(w http.ResponseWriter, r *http.Request, id, linkID string) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	if !canonicalID(linkID) {
+		writeNotFound(w)
+		return
+	}
+	b, a, actor, ok := s.adminArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	if !s.chargePrincipal(w, LimitLinkReveal, actor.Kind, actor.Ref) {
+		return
+	}
+	if !decodeEmptyLinkRequest(w, r) {
+		return
+	}
+	now := s.now().UTC().Truncate(time.Microsecond)
+	g, token, err := b.store.RevealLink(r.Context(), a.ID, linkID, now, actor,
+		func(grant *Grant) bool {
+			return canManageLinkSecret(actor, grant)
+		},
+		func(grant *Grant, encToken string) (string, error) {
+			if b.linkTokenCipher == nil {
+				return "", ErrLinkNotRetrievable
+			}
+			plain, openErr := b.linkTokenCipher.Open(a.ID, grant.ID, encToken)
+			if openErr != nil {
+				return "", openErr
+			}
+			if subtle.ConstantTimeCompare([]byte(LinkTokenHash(plain)), []byte(grant.SubjectRef)) != 1 {
+				return "", ErrInvalidLinkEnvelope
+			}
+			return plain, nil
+		},
+	)
+	switch {
+	case errors.Is(err, ErrAttachmentNotShareable):
+		writeAttachmentNotShareable(w)
+		return
+	case errors.Is(err, ErrNotFound):
+		s.logStewardPrecondition(r, logActionLinkReveal, a, err)
+		writeNotFound(w)
+		return
+	case errors.Is(err, ErrNotLinkCreator):
+		s.logRefusal(r, logActionLinkReveal, logReasonNotLinkCreator, a)
+		writeError(w, http.StatusForbidden, "forbidden", "only the user who created this share link may reveal or extend it")
+		return
+	case errors.Is(err, ErrLinkNotRetrievable):
+		writeError(w, http.StatusConflict, "link_not_retrievable", "this share link was created before re-copy was available and cannot be revealed")
+		return
+	case err != nil:
+		slog.ErrorContext(r.Context(), "artifacts: reveal link failed", "artifact_id", a.ID)
+		writeError(w, http.StatusInternalServerError, "internal", "could not reveal the link")
+		return
+	}
+	s.logLink(r, a, logActionLinkRevealed, actor)
+	rel := RouteShared + token
+	writeJSON(w, http.StatusOK, RevealLinkResponse{
+		Link:     linkInfoFor(g, actor, b.linkTokenCipher != nil),
+		URL:      rel,
+		ShareURL: shareURL(b.currentLimits(r.Context()), rel),
+	})
+}
+
+// decodeExtendLinkRequest reads the required JSON body of POST .../extend.
+func decodeExtendLinkRequest(w http.ResponseWriter, r *http.Request) (*ExtendLinkRequest, bool) {
+	if r.Body == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "ttlHours must be positive")
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxLinkRequestBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "could not read the request body")
+		return nil, false
+	}
+	if len(body) > maxLinkRequestBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "the request body is too large")
+		return nil, false
+	}
+	var req ExtendLinkRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.More() {
+		writeError(w, http.StatusBadRequest, "bad_request", "the body must be a JSON object such as {\"ttlHours\": 168}")
+		return nil, false
+	}
+	return &req, true
+}
+
+// handleExtendLink implements POST /{id}/links/{linkId}/extend.
+func (s *Service) handleExtendLink(w http.ResponseWriter, r *http.Request, id, linkID string) {
+	w.Header().Set("Cache-Control", "private, no-store")
+
+	if !canonicalID(linkID) {
+		writeNotFound(w)
+		return
+	}
+	b, a, actor, ok := s.adminArtifact(w, r, id)
+	if !ok {
+		return
+	}
+	if !s.chargePrincipal(w, LimitLinkExtend, actor.Kind, actor.Ref) {
+		return
+	}
+	req, ok := decodeExtendLinkRequest(w, r)
+	if !ok {
+		return
+	}
+	if req.TTLHours <= 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "ttlHours must be positive")
+		return
+	}
+	_, maxTTL := b.currentLimits(r.Context()).linkLifetimes()
+	maxExtendTTL := min(maxTTL, HardMaxLinkExtendTTL)
+	maxExtendHours := int64(maxExtendTTL / time.Hour)
+	if int64(req.TTLHours) > maxExtendHours {
+		writeError(w, http.StatusBadRequest, "ttl_too_long",
+			"ttlHours exceeds the maximum link extension lifetime of "+strconv.FormatInt(maxExtendHours, 10)+" hours")
+		return
+	}
+	now := s.now().UTC().Truncate(time.Microsecond)
+	newExp := now.Add(time.Duration(req.TTLHours) * time.Hour)
+
+	g, prevExp, clamped, err := b.store.ExtendLink(r.Context(), a.ID, linkID, newExp, now, actor,
+		func(grant *Grant) bool {
+			return canManageLinkSecret(actor, grant)
+		},
+	)
+	switch {
+	case errors.Is(err, ErrAttachmentNotShareable):
+		writeAttachmentNotShareable(w)
+		return
+	case errors.Is(err, ErrNotFound):
+		s.logStewardPrecondition(r, logActionLinkExtend, a, err)
+		writeNotFound(w)
+		return
+	case errors.Is(err, ErrNotLinkCreator):
+		s.logRefusal(r, logActionLinkExtend, logReasonNotLinkCreator, a)
+		writeError(w, http.StatusForbidden, "forbidden", "only the user who created this share link may reveal or extend it")
+		return
+	case errors.Is(err, ErrLinkAtArtifactExpiry):
+		writeError(w, http.StatusConflict, "link_at_artifact_expiry", "this link already lasts until the artifact expires")
+		return
+	case errors.Is(err, ErrCannotShortenLink):
+		writeError(w, http.StatusBadRequest, "cannot_shorten_link", "the requested expiry is not later than the link's current expiry")
+		return
+	case err != nil:
+		slog.ErrorContext(r.Context(), "artifacts: extend link failed", "artifact_id", a.ID)
+		writeError(w, http.StatusInternalServerError, "internal", "could not extend the link")
+		return
+	}
+	s.logLink(r, a, logActionLinkExtended, actor)
+	writeJSON(w, http.StatusOK, ExtendLinkResponse{
+		Link:                    linkInfoFor(g, actor, b.linkTokenCipher != nil),
+		PreviousExpiresAt:       prevExp,
+		ClampedToArtifactExpiry: clamped,
+	})
+}
+
+// ReapExpiredLinks deletes up to limit expired share-link rows (and their
+// encrypted tokens) and writes a count-only decision log entry when any rows
+// were removed.
+func ReapExpiredLinks(ctx context.Context, st Store, now time.Time, limit int, log *slog.Logger) (int, error) {
+	n, err := st.ReapExpiredLinks(ctx, now, limit)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 && log != nil {
+		writeDecision(ctx, log, slog.LevelInfo, "", ActorKindSystem, AuthorityRetention, logEntry{
+			action:    logActionLinkReapPass,
+			outcome:   logOutcomeAllowed,
+			authority: AuthorityRetention,
+			count:     n,
+		})
+	}
+	return n, nil
 }
 
 // handleRevokeLink implements DELETE /{id}/links/{linkId}.

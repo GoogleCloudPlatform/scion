@@ -851,6 +851,7 @@ var tiaSecretKeyClasses = map[string]string{
 	"SecretKeyAgentSigningKey":       "agent_token",
 	"SecretKeyDownloadSigningKey":    "download_url",
 	"SecretKeyArtifactViewKey":       "artifact_view_url",
+	"SecretKeyArtifactLinkTokenKEK":  "exempt: dedicated KEK for envelope-encrypting artifact share-link tokens at rest; signs no credential",
 	"SecretKeyAttachmentDeliveryKey": "attachment_delivery",
 	"SecretKeyPortViewKey":           "port_view_url",
 	"SecretKeyListCursorKey":         "list_cursor",
@@ -941,6 +942,10 @@ var tiaKeyMaterialSites = map[string]string{
 	"git_ssh_key.go:generateProjectSSHKey:crypto/ed25519.GenerateKey":                               "exempt: generates a project-scoped Git SSH keypair stored in the project secret backend; signs no hub credential",
 	"trigger/signature.go:computeScionV1MAC:crypto/hmac.New":                                        "exempt: computes/verifies inbound webhook scion_v1 HMAC-SHA256 with per-endpoint secret; signs no hub credential",
 	"trigger/verifier_stripe_v1.go:computeStripeV1MAC:crypto/hmac.New":                              "exempt: computes/verifies inbound webhook stripe_v1 HMAC-SHA256 with per-endpoint secret; signs no hub credential",
+	"internal/linkcipher/cipher.go:aesGCMSeal:crypto/aes.NewCipher":                                 "exempt: envelope encryption at rest for artifact share-link tokens under a dedicated KEK; signs no hub credential",
+	"internal/linkcipher/cipher.go:aesGCMSeal:crypto/cipher.NewGCM":                                 "exempt: envelope encryption at rest for artifact share-link tokens under a dedicated KEK; signs no hub credential",
+	"internal/linkcipher/cipher.go:aesGCMOpen:crypto/aes.NewCipher":                                 "exempt: envelope decryption at rest for artifact share-link tokens under a dedicated KEK; signs no hub credential",
+	"internal/linkcipher/cipher.go:aesGCMOpen:crypto/cipher.NewGCM":                                 "exempt: envelope decryption at rest for artifact share-link tokens under a dedicated KEK; signs no hub credential",
 }
 
 // Every signing-key source in pkg/hub (all subpackages) is classified:

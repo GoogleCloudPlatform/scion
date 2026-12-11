@@ -38,6 +38,7 @@ leaf        internal/gcpclient
 leaf        internal/googleid       # imports internal/upstreamtext
 leaf        internal/hubdeps        # imports internal/principal
 leaf        internal/keymaterial
+leaf        internal/linkcipher
 leaf        internal/portview
 leaf        internal/principal      # imports permissions
 leaf        internal/schedcron

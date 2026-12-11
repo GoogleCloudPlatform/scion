@@ -1407,6 +1407,8 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/artifacts/{id}/grants/{grantId}":               {"id": f.artifact},
 		"/api/v1/artifacts/{id}/links":                          {"id": f.artifact},
 		"/api/v1/artifacts/{id}/links/{linkId}":                 {"id": f.artifact},
+		"/api/v1/artifacts/{id}/links/{linkId}/reveal":          {"id": f.artifact},
+		"/api/v1/artifacts/{id}/links/{linkId}/extend":          {"id": f.artifact},
 		"/api/v1/artifacts/{id}/versions":                       {"id": f.artifact},
 		"/api/v1/artifacts/{id}/versions/{seq}":                 {"id": f.artifact, "seq": "1"},
 		"/api/v1/artifacts/{id}/versions/{seq}/finalize":        {"id": f.artifact, "seq": "1"},

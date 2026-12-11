@@ -172,6 +172,28 @@ function mockServer(init: Partial<Server> = {}): Server {
         }
         return answer();
       }
+      if (url.startsWith(`${BASE}/links/`) && url.endsWith('/reveal') && method === 'POST') {
+        const lid = url.slice(`${BASE}/links/`.length, -'/reveal'.length);
+        const found = s.links.find((l) => l.id === lid) ?? link(lid, 7);
+        return json({
+          link: found,
+          url: `/api/v1/artifacts/shared/REVEALED-${lid}`,
+          ...(s.shareUrl ? { shareUrl: s.shareUrl } : {}),
+        });
+      }
+      if (url.startsWith(`${BASE}/links/`) && url.endsWith('/extend') && method === 'POST') {
+        const lid = url.slice(`${BASE}/links/`.length, -'/extend'.length);
+        const found = s.links.find((l) => l.id === lid) ?? link(lid, 7);
+        const ttlHours = (body as { ttlHours: number }).ttlHours;
+        const nextExp = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
+        const updated: ShareLink = { ...found, expiresAt: nextExp };
+        s.links = s.links.map((l) => (l.id === lid ? updated : l));
+        return json({
+          link: updated,
+          previousExpiresAt: found.expiresAt,
+          clampedToArtifactExpiry: s.clamped,
+        });
+      }
       if (url.startsWith(`${BASE}/links/`) && method === 'DELETE') {
         return Promise.resolve(new Response(null, { status: 204 }));
       }
@@ -1947,6 +1969,135 @@ describe('share dialog, manage mode (Manage access, ptone/scion#7107)', () => {
       const statusText = $(el, '.review-offer-status')!.textContent!;
       expect(statusText).toContain('Reminder recorded for Alex Reviewer (notification skipped)');
       expect(statusText).not.toContain('Reminder sent');
+    });
+  });
+
+  describe('re-copyable and extendable share links (ptone/scion#11642)', () => {
+    it('reveals and hides a retrievable link and clears revealed URLs on close', async () => {
+      const retrievable: ShareLink = {
+        ...link('l-recopy', 5),
+        retrievable: true,
+        canReveal: true,
+        canExtend: true,
+      };
+      const s = mockServer({ links: [retrievable] });
+      const el = await mount();
+
+      const showBtn = $(el, '.link-reveal-btn') as HTMLElement | null;
+      expect(showBtn).not.toBeNull();
+      expect($(el, '.revealed-link-input')).toBeNull();
+
+      showBtn!.click();
+      await settle(el);
+
+      const revealCalls = s.calls.filter((c) => c.url.endsWith('/links/l-recopy/reveal'));
+      expect(revealCalls).toHaveLength(1);
+      const input = $(el, '.revealed-link-input') as HTMLInputElement | null;
+      expect(input).not.toBeNull();
+      expect(input!.value).toContain('/api/v1/artifacts/shared/REVEALED-l-recopy');
+
+      // Clicking Hide clears the revealed URL.
+      ($(el, '.link-reveal-btn') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.revealed-link-input')).toBeNull();
+
+      // Re-reveal and close programmatically: revealed URL must be cleared immediately
+      // from memory and hidden DOM before reopening.
+      ($(el, '.link-reveal-btn') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.revealed-link-input')).not.toBeNull();
+
+      el.open = false;
+      await settle(el);
+      expect($(el, '.revealed-link-input')).toBeNull();
+    });
+
+    it('clears revealed URLs immediately on artifact switch while open and on disconnect', async () => {
+      const retrievable: ShareLink = {
+        ...link('l-switch', 5),
+        retrievable: true,
+        canReveal: true,
+        canExtend: true,
+      };
+      mockServer({ links: [retrievable] });
+      const el = await mount();
+
+      ($(el, '.link-reveal-btn') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.revealed-link-input')).not.toBeNull();
+
+      // Switch artifact while open -> revealed URL is cleared immediately.
+      el.artifact = artifact({ id: '00000000-0000-4000-8000-000000000002' });
+      await settle(el);
+      expect($(el, '.revealed-link-input')).toBeNull();
+
+      // Switch back, reveal again, and disconnect -> revealed URL is cleared immediately.
+      el.artifact = artifact({ id: ID });
+      await settle(el);
+      ($(el, '.link-reveal-btn') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.revealed-link-input')).not.toBeNull();
+
+      el.remove();
+      await settle(el);
+      expect($(el, '.revealed-link-input')).toBeNull();
+    });
+
+    it('renders plain non-retrievable notice for pre-change links and hides actions for non-creators', async () => {
+      const preChange: ShareLink = {
+        ...link('l-legacy', 5),
+        retrievable: false,
+        canReveal: false,
+        canExtend: true,
+      };
+      const nonCreator: ShareLink = {
+        ...link('l-other', 5),
+        createdBy: 'user:other-user',
+        retrievable: true,
+        canReveal: false,
+        canExtend: false,
+      };
+      mockServer({ links: [preChange, nonCreator] });
+      const el = await mount();
+
+      // Each active link renders as a single <tr> by default (including non-retrievable links).
+      expect(
+        el.shadowRoot!.querySelectorAll('section[aria-labelledby="links-heading"] tbody tr')
+      ).toHaveLength(2);
+      expect($(el, '.link-reveal-btn')).toBeNull();
+      expect($(el, '.link-copy-btn')).toBeNull();
+      // Only the pre-change link has canExtend: true.
+      expect(el.shadowRoot!.querySelectorAll('.link-extend-btn')).toHaveLength(1);
+      expect($(el, '.link-notice')?.textContent).toContain('Created before re-copy was available');
+    });
+
+    it('extends an active link via inline picker and updates expiry in place', async () => {
+      const active: ShareLink = {
+        ...link('l-ext', 2),
+        retrievable: true,
+        canReveal: true,
+        canExtend: true,
+      };
+      const s = mockServer({
+        links: [active],
+        clamped: true,
+      });
+      const el = await mount();
+
+      ($(el, '.link-extend-btn') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.link-extend-max')?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
+        'Up to '
+      );
+
+      ($(el, '.extend-confirm-btn') as HTMLElement).click();
+      await settle(el);
+
+      const extCalls = s.calls.filter((c) => c.url.endsWith('/links/l-ext/extend'));
+      expect(extCalls).toHaveLength(1);
+      expect(extCalls[0].method).toBe('POST');
+      expect($(el, '.extend-confirm-btn')).toBeNull();
+      expect($(el, 'sl-alert.clamped')?.textContent).toContain('artifact expiry');
     });
   });
 });

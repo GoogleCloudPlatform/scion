@@ -59,10 +59,12 @@ import {
   createReviewRequests,
   deleteGrant,
   expiryImpact,
+  extendLink,
   listGrants,
   listLinks,
   patchArtifact,
   putGrant,
+  revealLink,
   reviewRequestRefusalText,
   revokeLink,
   createdLinkUrl,
@@ -206,11 +208,19 @@ export class ScionArtifactShareDialog extends LitElement {
   @state() private crossProjectSharing = false;
   /** The link lifetimes offered: the hub's, once GET /links answers. */
   @state() private lifetimes = linkLifetimeChoices();
+  @state() private maxExtendTtlHours = 30 * 24;
   @state() private ttlHours = this.lifetimes.selected;
   @state() private creating = false;
   @state() private created: CreateLinkResponse | null = null;
   @state() private copied = false;
   @state() private busyId = '';
+  @state() private revealedUrls = new Map<string, string>();
+  @state() private revealingId = '';
+  @state() private copiedLinkId = '';
+  @state() private extendingId = '';
+  @state() private extendHours = 7 * 24;
+  @state() private extendBusyId = '';
+  @state() private extendNotice: string | null = null;
   @state() private query = '';
   @state() private suggestions: ShareSubject[] = [];
   @state() private subject: ShareSubject | null = null;
@@ -233,6 +243,8 @@ export class ScionArtifactShareDialog extends LitElement {
    * answers after the dialog closed or reopened is never shown.
    */
   private createGen = 0;
+  /** Bumped whenever revealed share-link URLs are forgotten so stale in-flight reveals are discarded. */
+  private revealGen = 0;
   /** Bumped whenever the review-request offer is cleared or replaced. */
   private reviewOfferGen = 0;
 
@@ -302,6 +314,44 @@ export class ScionArtifactShareDialog extends LitElement {
     }
     td.action {
       text-align: right;
+      white-space: nowrap;
+    }
+    .link-actions {
+      display: inline-flex;
+      gap: 0.35rem;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+    tr.link-detail-row td {
+      padding-top: 0.25rem;
+      padding-bottom: 0.6rem;
+      background: var(--scion-bg-subtle, #f8fafc);
+    }
+    .link-reveal-box {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .link-reveal-box sl-input {
+      flex: 1;
+    }
+    .link-reveal-box sl-input::part(input) {
+      font-family: var(--scion-font-mono, monospace);
+      font-size: 0.75rem;
+    }
+    .link-extend-box {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .link-extend-max {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted, #64748b);
+    }
+    .link-notice {
+      font-size: 0.75rem;
     }
     .muted {
       color: var(--scion-text-muted, #64748b);
@@ -422,11 +472,19 @@ export class ScionArtifactShareDialog extends LitElement {
     super.disconnectedCallback();
     if (this.searchTimer) clearTimeout(this.searchTimer);
     this.forgetCreated();
+    this.forgetRevealed();
     this.forgetReviewOffer();
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
-    if (!this.reviewOffer || changed.has('open')) return;
+    if (changed.has('open')) return;
+    if (changed.has('artifact')) {
+      const prev = changed.get('artifact') as Artifact | null | undefined;
+      if (prev?.id !== this.artifact?.id) {
+        this.forgetRevealed();
+      }
+    }
+    if (!this.reviewOffer) return;
     if (changed.has('canRequestReview') && !this.canRequestReview) {
       this.forgetReviewOffer();
     } else if (changed.has('artifact')) {
@@ -448,9 +506,10 @@ export class ScionArtifactShareDialog extends LitElement {
       if (!needsAccessData(this.states)) return;
       void this.load();
     } else {
-      // A created link is shown once: forget it as soon as the dialog
-      // closes, so it stays neither in memory nor in the hidden dialog.
+      // A created or revealed link stays neither in memory nor in the hidden
+      // dialog once it closes.
       this.forgetCreated();
+      this.forgetRevealed();
       this.forgetReviewOffer();
     }
   }
@@ -497,6 +556,16 @@ export class ScionArtifactShareDialog extends LitElement {
     this.copied = false;
   }
 
+  private forgetRevealed(): void {
+    this.revealGen++;
+    this.revealedUrls = new Map();
+    this.revealingId = '';
+    this.copiedLinkId = '';
+    this.extendingId = '';
+    this.extendBusyId = '';
+    this.extendNotice = null;
+  }
+
   private forgetReviewOffer(): void {
     this.reviewOfferGen++;
     this.reviewOffer = null;
@@ -506,8 +575,10 @@ export class ScionArtifactShareDialog extends LitElement {
   private reset(): void {
     this.error = null;
     this.forgetCreated();
+    this.forgetRevealed();
     this.forgetReviewOffer();
     this.lifetimes = linkLifetimeChoices();
+    this.maxExtendTtlHours = 30 * 24;
     this.ttlHours = this.lifetimes.selected;
     this.query = '';
     this.suggestions = [];
@@ -538,6 +609,7 @@ export class ScionArtifactShareDialog extends LitElement {
       if (gen !== this.loadGen) return;
       this.links = links.links;
       this.lifetimes = linkLifetimeChoices(links.defaultTtlHours, links.maxTtlHours);
+      this.maxExtendTtlHours = Math.min(links.maxExtendTtlHours ?? 30 * 24, 30 * 24);
       this.ttlHours = this.lifetimes.selected;
       this.grants = grants.grants;
       this.crossProjectSharing = grants.crossProjectSharing;
@@ -586,6 +658,7 @@ export class ScionArtifactShareDialog extends LitElement {
 
   private close(): void {
     this.forgetCreated();
+    this.forgetRevealed();
     this.forgetReviewOffer();
     this.dispatchEvent(new CustomEvent('artifact-share-closed', { bubbles: true, composed: true }));
   }
@@ -636,10 +709,96 @@ export class ScionArtifactShareDialog extends LitElement {
       await revokeLink(a.id, link.id);
       this.links = this.links.filter((l) => l.id !== link.id);
       if (this.created?.link.id === link.id) this.created = null;
+      if (this.revealedUrls.has(link.id)) {
+        const next = new Map(this.revealedUrls);
+        next.delete(link.id);
+        this.revealedUrls = next;
+      }
+      if (this.extendingId === link.id) this.extendingId = '';
     } catch (err) {
       this.fail(err, 'Could not revoke the link');
     } finally {
       this.busyId = '';
+    }
+  }
+
+  private async toggleRevealLink(link: ShareLink): Promise<void> {
+    const a = this.artifact;
+    if (!a || this.revealingId) return;
+    if (this.revealedUrls.has(link.id)) {
+      const next = new Map(this.revealedUrls);
+      next.delete(link.id);
+      this.revealedUrls = next;
+      return;
+    }
+    this.revealingId = link.id;
+    this.error = null;
+    const gen = this.revealGen;
+    try {
+      const resp = await revealLink(a.id, link.id);
+      if (gen !== this.revealGen || !this.open || this.artifact?.id !== a.id) return;
+      const url = createdLinkUrl(resp, window.location.origin);
+      this.revealedUrls = new Map(this.revealedUrls).set(link.id, url);
+    } catch (err) {
+      if (gen === this.revealGen) this.fail(err, 'Could not reveal the link');
+    } finally {
+      if (gen === this.revealGen) this.revealingId = '';
+    }
+  }
+
+  private async copyExistingLink(link: ShareLink): Promise<void> {
+    const a = this.artifact;
+    if (!a || this.revealingId) return;
+    this.revealingId = link.id;
+    this.error = null;
+    const gen = this.revealGen;
+    try {
+      const resp = await revealLink(a.id, link.id);
+      if (gen !== this.revealGen || !this.open || this.artifact?.id !== a.id) return;
+      const url = createdLinkUrl(resp, window.location.origin);
+      if (await copyToClipboard(url)) {
+        this.copiedLinkId = link.id;
+      } else {
+        this.revealedUrls = new Map(this.revealedUrls).set(link.id, url);
+        this.error = 'Could not copy. Select the link and copy it yourself.';
+      }
+    } catch (err) {
+      if (gen === this.revealGen) this.fail(err, 'Could not copy the link');
+    } finally {
+      if (gen === this.revealGen) this.revealingId = '';
+    }
+  }
+
+  private openExtend(link: ShareLink): void {
+    if (this.extendingId === link.id) {
+      this.extendingId = '';
+      return;
+    }
+    const choices = linkLifetimeChoices(this.lifetimes.selected, this.maxExtendTtlHours);
+    this.extendHours = choices.selected;
+    this.extendingId = link.id;
+    this.extendNotice = null;
+    this.error = null;
+  }
+
+  private async confirmExtend(link: ShareLink): Promise<void> {
+    const a = this.artifact;
+    if (!a || this.extendBusyId) return;
+    this.extendBusyId = link.id;
+    this.error = null;
+    this.extendNotice = null;
+    try {
+      const resp = await extendLink(a.id, link.id, this.extendHours);
+      if (!this.open || this.artifact?.id !== a.id) return;
+      this.links = this.links.map((l) => (l.id === link.id ? resp.link : l));
+      this.extendingId = '';
+      if (resp.clampedToArtifactExpiry) {
+        this.extendNotice = `Link extended to ${formatInstant(resp.link.expiresAt)} (artifact expiry).`;
+      }
+    } catch (err) {
+      this.fail(err, 'Could not extend the link');
+    } finally {
+      this.extendBusyId = '';
     }
   }
 
@@ -901,6 +1060,12 @@ export class ScionArtifactShareDialog extends LitElement {
         </h3>
         ${manage ? this.renderLinkSummary() : nothing} ${hint}
         ${st === 'edit' ? this.renderCreateRow() : nothing}
+        ${this.extendNotice
+          ? html`<sl-alert class="clamped" variant="primary" open>
+              <sl-icon slot="icon" name="clock"></sl-icon>
+              ${this.extendNotice}
+            </sl-alert>`
+          : nothing}
         ${this.links.length === 0
           ? html`<p class="empty">No active links.</p>`
           : html`
@@ -1007,10 +1172,14 @@ export class ScionArtifactShareDialog extends LitElement {
           </sl-button>
         </div>
         <div class="once">
-          <sl-icon name="exclamation-triangle"></sl-icon>
-          ${c.clampedToArtifactExpiry
-            ? 'Copy it now: the link is shown only once.'
-            : `Copy it now: the link is shown only once. Anyone with it can view this artifact until ${until} or until you revoke it.`}
+          <sl-icon name=${c.link.retrievable ? 'info-circle' : 'exclamation-triangle'}></sl-icon>
+          ${c.link.retrievable
+            ? c.clampedToArtifactExpiry
+              ? 'Anyone with it can view this artifact until you revoke it. You can copy or extend this link below while it is active.'
+              : `Anyone with it can view this artifact until ${until} or until you revoke it. You can copy or extend this link below while it is active.`
+            : c.clampedToArtifactExpiry
+              ? 'Copy it now: the link is shown only once.'
+              : `Copy it now: the link is shown only once. Anyone with it can view this artifact until ${until} or until you revoke it.`}
         </div>
       </sl-alert>
       ${c.clampedToArtifactExpiry
@@ -1027,6 +1196,17 @@ export class ScionArtifactShareDialog extends LitElement {
     const end = new Date(l.expiresAt).getTime();
     const soon = end - Date.now() < SOON_MS;
     const atArtifactExpiry = !!a.expiresAt && new Date(a.expiresAt).getTime() === end;
+    const revealedUrl = this.revealedUrls.get(l.id);
+    const showExtend = this.extendingId === l.id;
+    const preChangeNotice = l.retrievable === false;
+    const canReveal = Boolean(l.retrievable && l.canReveal);
+    const canExtend = Boolean(l.canExtend && !atArtifactExpiry);
+    const extendChoices = linkLifetimeChoices(this.lifetimes.selected, this.maxExtendTtlHours);
+    const maxExtendMs = Date.now() + this.maxExtendTtlHours * 3600 * 1000;
+    const artExpiryMs = a.expiresAt ? new Date(a.expiresAt).getTime() : Number.POSITIVE_INFINITY;
+    const clampedByArtifact = artExpiryMs < maxExtendMs;
+    const maxAllowedIso = new Date(Math.min(maxExtendMs, artExpiryMs)).toISOString();
+
     return html`
       <tr>
         <td>${kind ? this.label(kind, ref) : html`<span class="muted">—</span>`}</td>
@@ -1038,21 +1218,129 @@ export class ScionArtifactShareDialog extends LitElement {
             : soon
               ? html`<span class="muted">(${formatRelative(l.expiresAt)})</span>`
               : nothing}
+          ${preChangeNotice
+            ? html`<div class="link-notice muted">
+                Created before re-copy was available — create a new link to share.
+              </div>`
+            : nothing}
         </td>
         <td class="action">
-          <sl-button
-            size="small"
-            variant="danger"
-            outline
-            ?loading=${this.busyId === l.id}
-            ?disabled=${!!this.busyId && this.busyId !== l.id}
-            @click=${(): void => void this.revoke(l)}
-          >
-            <sl-icon slot="prefix" name="trash"></sl-icon>
-            Revoke
-          </sl-button>
+          <div class="link-actions">
+            ${canReveal
+              ? html`
+                  <sl-button
+                    class="link-copy-btn"
+                    size="small"
+                    ?loading=${this.revealingId === l.id}
+                    ?disabled=${!!this.revealingId && this.revealingId !== l.id}
+                    @click=${(): void => void this.copyExistingLink(l)}
+                  >
+                    <sl-icon slot="prefix" name="clipboard"></sl-icon>
+                    ${this.copiedLinkId === l.id ? 'Copied' : 'Copy'}
+                  </sl-button>
+                  <sl-button
+                    class="link-reveal-btn"
+                    size="small"
+                    ?loading=${this.revealingId === l.id}
+                    ?disabled=${!!this.revealingId && this.revealingId !== l.id}
+                    @click=${(): void => void this.toggleRevealLink(l)}
+                  >
+                    <sl-icon slot="prefix" name=${revealedUrl ? 'eye-slash' : 'eye'}></sl-icon>
+                    ${revealedUrl ? 'Hide' : 'Show'}
+                  </sl-button>
+                `
+              : nothing}
+            ${canExtend
+              ? html`
+                  <sl-button
+                    class="link-extend-btn"
+                    size="small"
+                    ?disabled=${!!this.extendBusyId}
+                    @click=${(): void => this.openExtend(l)}
+                  >
+                    <sl-icon slot="prefix" name="clock-history"></sl-icon>
+                    Extend
+                  </sl-button>
+                `
+              : nothing}
+            <sl-button
+              size="small"
+              variant="danger"
+              outline
+              ?loading=${this.busyId === l.id}
+              ?disabled=${!!this.busyId && this.busyId !== l.id}
+              @click=${(): void => void this.revoke(l)}
+            >
+              <sl-icon slot="prefix" name="trash"></sl-icon>
+              Revoke
+            </sl-button>
+          </div>
         </td>
       </tr>
+      ${revealedUrl
+        ? html`
+            <tr class="link-detail-row">
+              <td colspan="4">
+                <div class="link-reveal-box">
+                  <sl-input
+                    class="revealed-link-input"
+                    size="small"
+                    readonly
+                    label="Share link"
+                    .value=${revealedUrl}
+                    @focus=${(e: Event): void => (e.target as HTMLInputElement).select?.()}
+                  ></sl-input>
+                </div>
+              </td>
+            </tr>
+          `
+        : nothing}
+      ${showExtend
+        ? html`
+            <tr class="link-detail-row">
+              <td colspan="4">
+                <div class="link-extend-box">
+                  <sl-select
+                    class="extend-ttl-select"
+                    size="small"
+                    label="Extend lifetime"
+                    .value=${live(String(this.extendHours))}
+                    @sl-change=${(e: Event): void => {
+                      this.extendHours = Number((e.target as HTMLInputElement).value);
+                    }}
+                  >
+                    ${extendChoices.options.map(
+                      (opt) => html`<sl-option value=${String(opt.hours)}>${opt.label}</sl-option>`
+                    )}
+                  </sl-select>
+                  <sl-button
+                    class="extend-confirm-btn"
+                    size="small"
+                    variant="primary"
+                    ?loading=${this.extendBusyId === l.id}
+                    @click=${(): void => void this.confirmExtend(l)}
+                  >
+                    Confirm
+                  </sl-button>
+                  <sl-button
+                    class="extend-cancel-btn"
+                    size="small"
+                    ?disabled=${this.extendBusyId === l.id}
+                    @click=${(): void => {
+                      this.extendingId = '';
+                    }}
+                  >
+                    Cancel
+                  </sl-button>
+                  <span class="link-extend-max">
+                    Up to
+                    ${formatInstant(maxAllowedIso)}${clampedByArtifact ? ' (artifact expiry)' : ''}
+                  </span>
+                </div>
+              </td>
+            </tr>
+          `
+        : nothing}
     `;
   }
 

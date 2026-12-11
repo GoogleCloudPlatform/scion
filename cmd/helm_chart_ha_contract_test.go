@@ -47,6 +47,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	_ "modernc.org/sqlite"
 )
 
@@ -624,6 +625,7 @@ func TestHelmChartSigningKeyContract(t *testing.T) {
 				HubID:                   "chart-contract-hub",
 				RequireStableSigningKey: tc.requireStable,
 				SharedSigningSecret:     tc.sharedSecret,
+				SecretBackend:           secret.NewLocalBackend(s, "chart-contract-hub", tc.sharedSecret),
 			}, s)
 			if tc.wantErr {
 				if err == nil {

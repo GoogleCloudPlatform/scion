@@ -57,6 +57,13 @@ func (m *migrationSecretBackend) Set(_ context.Context, in *secret.SetSecretInpu
 	return true, nil, nil
 }
 
+func (m *migrationSecretBackend) SetIfNotExists(ctx context.Context, in *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	if _, ok := m.values[in.Name]; ok {
+		return false, &secret.SecretMeta{Name: in.Name}, nil
+	}
+	return m.Set(ctx, in)
+}
+
 func (m *migrationSecretBackend) Delete(context.Context, string, string, string) error { return nil }
 
 func (m *migrationSecretBackend) List(context.Context, secret.Filter) ([]secret.SecretMeta, error) {

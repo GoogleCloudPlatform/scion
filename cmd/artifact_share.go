@@ -39,7 +39,8 @@ var artifactShareCmd = &cobra.Command{
 	Short: "Create, list or revoke an artifact's share links",
 	Long: `Create a share link for an artifact and print it. Anyone holding the
 link can open the artifact's current version in a browser without signing
-in, until the link expires or is revoked. The link is shown only once.
+in, until the link expires or is revoked. Active links can also be re-copied
+or extended by their creator in the web UI.
 
 Only the artifact's owner, or a user it granted admin, can share it. On
 an artifact owned by an agent, the user who delegated to the agent (while

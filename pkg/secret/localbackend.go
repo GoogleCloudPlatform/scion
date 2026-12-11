@@ -149,6 +149,31 @@ func (b *LocalBackend) Set(ctx context.Context, input *SetSecretInput) (bool, *S
 	return created, fromStoreSecretMeta(stored), nil
 }
 
+// SetIfNotExists atomically inserts a new encrypted secret only when no record
+// with the same (Name, Scope, ScopeID) exists. On a unique-key conflict it
+// leaves the existing record untouched and returns (false, nil, nil).
+func (b *LocalBackend) SetIfNotExists(ctx context.Context, input *SetSecretInput) (bool, *SecretMeta, error) {
+	s := toStoreSecret(input)
+
+	encrypted, err := b.cipher.Encrypt(s.EncryptedValue)
+	if err != nil {
+		return false, nil, fmt.Errorf("encrypting secret value: %w", err)
+	}
+	s.EncryptedValue = encrypted
+
+	if err := b.store.CreateSecret(ctx, s); err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			return false, nil, nil
+		}
+		return false, nil, err
+	}
+	stored, err := b.store.GetSecret(ctx, input.Name, input.Scope, input.ScopeID)
+	if err != nil {
+		return true, nil, err
+	}
+	return true, fromStoreSecretMeta(stored), nil
+}
+
 func (b *LocalBackend) UpdateMeta(ctx context.Context, input *UpdateMetaInput) (*SecretMeta, error) {
 	meta := &store.SecretMetaUpdate{
 		Description:   input.Description,

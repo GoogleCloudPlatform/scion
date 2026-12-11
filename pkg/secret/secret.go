@@ -267,6 +267,13 @@ type SecretBackend interface {
 	// Set creates or updates a secret. Returns whether a new secret was created.
 	Set(ctx context.Context, input *SetSecretInput) (created bool, meta *SecretMeta, err error)
 
+	// SetIfNotExists atomically creates a secret only when no secret with the
+	// same (Name, Scope, ScopeID) exists. If a secret already exists, it leaves
+	// the existing secret untouched (never adding a new Secret Manager version
+	// or overwriting the store row) and returns (false, meta, nil) (meta may be
+	// nil when an external secret container exists without a local metadata row).
+	SetIfNotExists(ctx context.Context, input *SetSecretInput) (created bool, meta *SecretMeta, err error)
+
 	// Delete removes a secret.
 	Delete(ctx context.Context, name, scope, scopeID string) error
 

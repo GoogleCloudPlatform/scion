@@ -283,17 +283,36 @@ func TestWrongKey_NoOverwrite_SigningBackup(t *testing.T) {
 type externalBackend struct {
 	secret.SecretBackend
 	values map[string]string
+	types  map[string]string
 }
 
 func (b *externalBackend) Get(_ context.Context, name, scope, scopeID string) (*secret.SecretWithValue, error) {
 	if v, ok := b.values[name]; ok {
-		return &secret.SecretWithValue{SecretMeta: secret.SecretMeta{Name: name, Scope: scope, ScopeID: scopeID}, Value: v}, nil
+		return &secret.SecretWithValue{SecretMeta: secret.SecretMeta{Name: name, Scope: scope, ScopeID: scopeID, SecretType: b.types[name]}, Value: v}, nil
 	}
 	return nil, store.ErrNotFound
 }
 
 func (b *externalBackend) Set(_ context.Context, in *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
-	return true, &secret.SecretMeta{Name: in.Name, Scope: in.Scope, ScopeID: in.ScopeID}, nil
+	if b.types != nil && in.SecretType != "" {
+		b.types[in.Name] = in.SecretType
+	}
+	return true, &secret.SecretMeta{Name: in.Name, Scope: in.Scope, ScopeID: in.ScopeID, SecretType: in.SecretType}, nil
+}
+
+func (b *externalBackend) SetIfNotExists(_ context.Context, in *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	if b.values == nil {
+		b.values = map[string]string{}
+	}
+	if b.types == nil {
+		b.types = map[string]string{}
+	}
+	if _, exists := b.values[in.Name]; exists {
+		return false, &secret.SecretMeta{Name: in.Name, Scope: in.Scope, ScopeID: in.ScopeID, SecretType: b.types[in.Name]}, nil
+	}
+	b.values[in.Name] = in.Value
+	b.types[in.Name] = in.SecretType
+	return true, &secret.SecretMeta{Name: in.Name, Scope: in.Scope, ScopeID: in.ScopeID, SecretType: in.SecretType}, nil
 }
 
 func (b *externalBackend) Delete(context.Context, string, string, string) error { return nil }

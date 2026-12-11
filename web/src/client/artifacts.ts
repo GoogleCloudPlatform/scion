@@ -1534,13 +1534,35 @@ export function artifactOriginOf(path: string): ArtifactOrigin {
 // pkg/artifacts/grants.go)
 // ---------------------------------------------------------------------------
 
-/** A share link. The hub never returns its token after creation. */
+/** A share link. Tokens are never included in list responses; use revealLink when retrievable. */
 export interface ShareLink {
   id: string;
   createdAt: string;
   expiresAt: string;
   /** "user:<id>" of the user who created it. */
   createdBy?: string;
+  /** True when the hub holds an encrypted token for this link and can reveal it. */
+  retrievable?: boolean;
+  /** Advisory flag: caller satisfies the link-secret policy to reveal this link. */
+  canReveal?: boolean;
+  /** Advisory flag: caller satisfies the link-secret policy to extend this link. */
+  canExtend?: boolean;
+}
+
+/** POST /api/v1/artifacts/{id}/links/{linkId}/reveal. */
+export interface RevealLinkResponse {
+  link: ShareLink;
+  /** Hub-relative path of the link. */
+  url: string;
+  /** Absolute link on the hub's content host, when configured. */
+  shareUrl?: string;
+}
+
+/** POST /api/v1/artifacts/{id}/links/{linkId}/extend. */
+export interface ExtendLinkResponse {
+  link: ShareLink;
+  previousExpiresAt: string;
+  clampedToArtifactExpiry?: boolean;
 }
 
 /** POST /api/v1/artifacts/{id}/links. */
@@ -1679,6 +1701,8 @@ export interface ShareLinkList {
   defaultTtlHours?: number;
   /** Longest lifetime, in hours, the hub accepts; absent from older hubs. */
   maxTtlHours?: number;
+  /** Maximum extension lifetime from now, in hours (min(maxTtlHours, 720)). */
+  maxExtendTtlHours?: number;
 }
 
 /** Lists an artifact's unexpired share links, with the hub's link lifetimes. */
@@ -1704,6 +1728,30 @@ export async function revokeLink(id: string, linkId: string): Promise<void> {
     method: 'DELETE',
   });
   if (!res.ok) throw new Error(await extractApiError(res, `HTTP ${res.status}`));
+}
+
+/** Explicitly reveals and decrypts the capability URL of an active retrievable share link. */
+export async function revealLink(id: string, linkId: string): Promise<RevealLinkResponse> {
+  return okJSON(
+    await apiFetch(`${artifactPath(id)}/links/${encodeURIComponent(linkId)}/reveal`, {
+      method: 'POST',
+    })
+  );
+}
+
+/** Extends an active share link's expiry to ttlHours from now (clamped server-side). */
+export async function extendLink(
+  id: string,
+  linkId: string,
+  ttlHours: number
+): Promise<ExtendLinkResponse> {
+  return okJSON(
+    await apiFetch(`${artifactPath(id)}/links/${encodeURIComponent(linkId)}/extend`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttlHours }),
+    })
+  );
 }
 
 /**

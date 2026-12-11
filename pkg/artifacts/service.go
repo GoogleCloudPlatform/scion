@@ -71,13 +71,14 @@ type Guard func(pattern string, handler http.Handler) http.Handler
 type Service struct {
 	host Host
 
-	mu       sync.RWMutex
-	store    Store
-	blobs    storage.Storage
-	hubID    string
-	viewKeys ViewKeys
-	limits   func(context.Context) Limits
-	provider func() Backend
+	mu              sync.RWMutex
+	store           Store
+	blobs           storage.Storage
+	hubID           string
+	viewKeys        ViewKeys
+	linkTokenCipher LinkTokenCipher
+	limits          func(context.Context) Limits
+	provider        func() Backend
 	// reviewNotifier is told about each finalized review version.
 	reviewNotifier func(context.Context, ReviewNotice)
 	// reviewDeliveryNotifier, when set, replaces reviewNotifier and returns
@@ -152,6 +153,9 @@ type Backend struct {
 	// ViewKeys sign and check view capabilities (see RouteView). Without
 	// them (the zero ViewKeys), HTML entries cannot be viewed.
 	ViewKeys ViewKeys
+	// LinkTokenCipher seals and opens share-link tokens for re-copy. When nil,
+	// newly created links are hash-only and reveal returns 409.
+	LinkTokenCipher LinkTokenCipher
 	// Initializing is true while the host is still initializing the artifact
 	// store at startup. When Store is nil and Initializing is true, HTTP
 	// routes answer 503 with a starting-up message and a Retry-After header
@@ -409,6 +413,14 @@ func (s *Service) notifyLimiterFor() *rateLimiter {
 	return s.notifyLimiter
 }
 
+// SetLinkTokenCipher sets the envelope cipher used to seal and reveal
+// share-link tokens when no backend provider is installed.
+func (s *Service) SetLinkTokenCipher(c LinkTokenCipher) {
+	s.mu.Lock()
+	s.linkTokenCipher = c
+	s.mu.Unlock()
+}
+
 // SetLimits sets the function that yields the current limits. It is called
 // on every write, so limits follow the host's settings without a restart.
 func (s *Service) SetLimits(fn func(context.Context) Limits) {
@@ -419,22 +431,23 @@ func (s *Service) SetLimits(fn func(context.Context) Limits) {
 
 // backend is a consistent snapshot of the service's configuration.
 type backend struct {
-	store        Store
-	blobs        storage.Storage
-	hubID        string
-	viewKeys     ViewKeys
-	limits       func(context.Context) Limits
-	initializing bool
+	store           Store
+	blobs           storage.Storage
+	hubID           string
+	viewKeys        ViewKeys
+	linkTokenCipher LinkTokenCipher
+	limits          func(context.Context) Limits
+	initializing    bool
 }
 
 func (s *Service) backend() (backend, bool) {
 	s.mu.RLock()
-	b := backend{store: s.store, blobs: s.blobs, hubID: s.hubID, viewKeys: s.viewKeys, limits: s.limits}
+	b := backend{store: s.store, blobs: s.blobs, hubID: s.hubID, viewKeys: s.viewKeys, linkTokenCipher: s.linkTokenCipher, limits: s.limits}
 	provider := s.provider
 	s.mu.RUnlock()
 	if provider != nil {
 		p := provider()
-		b.store, b.blobs, b.hubID, b.viewKeys, b.initializing = p.Store, p.Blobs, p.HubID, p.ViewKeys, p.Initializing
+		b.store, b.blobs, b.hubID, b.viewKeys, b.linkTokenCipher, b.initializing = p.Store, p.Blobs, p.HubID, p.ViewKeys, p.LinkTokenCipher, p.Initializing
 	}
 	return b, b.store != nil && b.blobs != nil && b.hubID != ""
 }
@@ -627,6 +640,18 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleRevokeLink(w, r, id, segs[2])
+	case len(segs) == 4 && segs[1] == "links" && segs[3] == "reveal":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleRevealLink(w, r, id, segs[2])
+	case len(segs) == 4 && segs[1] == "links" && segs[3] == "extend":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleExtendLink(w, r, id, segs[2])
 	case len(segs) == 3 && segs[1] == reviewSessionsSegment:
 		if r.Method != http.MethodPut && r.Method != http.MethodDelete {
 			writeMethodNotAllowed(w, http.MethodPut, http.MethodDelete)

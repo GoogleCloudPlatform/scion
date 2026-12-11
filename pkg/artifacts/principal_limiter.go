@@ -52,6 +52,12 @@ const (
 	// LimitReviewRequestDismiss covers POST /api/v1/artifacts/{id}/review-request/dismiss
 	// (ptone/scion#9296): 30/h per user, 600/h global.
 	LimitReviewRequestDismiss LimitFamily = "review_request_dismiss"
+	// LimitLinkReveal covers POST /api/v1/artifacts/{id}/links/{linkId}/reveal:
+	// 30/h per user (burst 10), 600/h global.
+	LimitLinkReveal LimitFamily = "link_reveal"
+	// LimitLinkExtend covers POST /api/v1/artifacts/{id}/links/{linkId}/extend:
+	// 30/h per user (burst 10), 600/h global.
+	LimitLinkExtend LimitFamily = "link_extend"
 )
 
 // familyLimit is one family's rates: a principal's sustained rate and
@@ -81,6 +87,8 @@ var principalFamilyLimits = map[LimitFamily]familyLimit{
 	LimitReviewRequest:        {perPeriod: 30, burst: 30, globalPerPeriod: 600, period: time.Hour},
 	LimitReviewRequestAgent:   {perPeriod: 10, burst: 10, globalPerPeriod: 600, period: time.Hour},
 	LimitReviewRequestDismiss: {perPeriod: 30, burst: 30, globalPerPeriod: 600, period: time.Hour},
+	LimitLinkReveal:           {perPeriod: 30, burst: 10, globalPerPeriod: 600, period: time.Hour},
+	LimitLinkExtend:           {perPeriod: 30, burst: 10, globalPerPeriod: 600, period: time.Hour},
 }
 
 // principalMaxClients caps the principals one family tracks at once. As

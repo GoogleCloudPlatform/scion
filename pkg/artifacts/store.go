@@ -300,6 +300,13 @@ type Grant struct {
 	ExpiresAt    *time.Time
 	CreatedByRef string
 	CreatedAt    time.Time
+	// HasEncryptedToken reports whether a link grant has a non-null
+	// encrypted_token stored. List/query paths scan only (encrypted_token IS NOT NULL)
+	// and never load ciphertext into Grant.
+	HasEncryptedToken bool
+	// encryptedToken is populated transiently only on CreateLink writes and
+	// never by any query path.
+	encryptedToken string
 }
 
 // PublishExpiry carries an explicit publish-time expiry change to commit in
@@ -569,6 +576,28 @@ type Store interface {
 	// artifactID and records a link_revoked event by actor in the same
 	// transaction. It returns ErrNotFound when no such link grant exists.
 	RevokeLink(ctx context.Context, artifactID, linkID string, actor *Actor) error
+
+	// RevealLink loads an active share link grant and its encrypted token under
+	// the artifact's lock. If the link is expired at now, RevealLink deletes the
+	// expired row (purging its ciphertext), commits cleanup, and returns
+	// ErrNotFound. Otherwise it checks allow(g) (returning ErrNotLinkCreator if
+	// false), checks that encrypted_token is present (returning
+	// ErrLinkNotRetrievable if empty), invokes decrypt(g, encryptedToken), and
+	// atomically records EventLinkRevealed before committing.
+	RevealLink(ctx context.Context, artifactID, linkID string, now time.Time, actor *Actor, allow func(*Grant) bool, decrypt func(*Grant, string) (string, error)) (*Grant, string, error)
+
+	// ExtendLink extends an active share link's expiry to newExpiresAt (clamped
+	// to the locked artifact's own expires_at) under the artifact's lock. If
+	// the link is expired at now, ExtendLink deletes the expired row, commits
+	// cleanup, and returns ErrNotFound. It refuses non-extending updates with
+	// ErrLinkAtArtifactExpiry (when clamped to artifact expiry) or
+	// ErrCannotShortenLink, and atomically records EventLinkExtended before
+	// committing.
+	ExtendLink(ctx context.Context, artifactID, linkID string, newExpiresAt, now time.Time, actor *Actor, allow func(*Grant) bool) (updated *Grant, previousExpiresAt time.Time, clamped bool, err error)
+
+	// ReapExpiredLinks deletes up to limit expired share-link rows (and their
+	// encrypted tokens) whose expires_at <= now.
+	ReapExpiredLinks(ctx context.Context, now time.Time, limit int) (int, error)
 
 	// PutGrant adds the principal or scope grant g to its artifact, or,
 	// when the artifact already has a grant for the same subject, sets
