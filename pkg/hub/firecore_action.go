@@ -91,11 +91,9 @@ func triggerMaxEventAge(maxEventAgeSeconds int) time.Duration {
 // triggerEventTooOld reports whether ev.ReceivedAt is older than the trigger's
 // effective maximum event age at now. Clock is ev.ReceivedAt only (hub-assigned
 // at ingress; never OccurredAt or provider attributes).
-func triggerEventTooOld(tr *store.Trigger, ev *hubfire.FireEvent, now time.Time) (maxAge time.Duration, tooOld bool) {
-	override := 0
-	if tr != nil && tr.MaxEventAgeSeconds > 0 {
-		override = tr.MaxEventAgeSeconds
-	} else if ev != nil && ev.Trigger != nil && ev.Trigger.MaxEventAgeSeconds > 0 {
+func triggerEventTooOld(maxEventAgeSeconds int, ev *hubfire.FireEvent, now time.Time) (maxAge time.Duration, tooOld bool) {
+	override := maxEventAgeSeconds
+	if override <= 0 && ev != nil && ev.Trigger != nil && ev.Trigger.MaxEventAgeSeconds > 0 {
 		override = ev.Trigger.MaxEventAgeSeconds
 	}
 	maxAge = triggerMaxEventAge(override)

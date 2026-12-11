@@ -193,7 +193,7 @@ func (c serverTriggerCore) PreFireRefusal(ctx context.Context, tr *store.Trigger
 	}
 	if act.Type == store.TriggerActionDispatchAgent {
 		now := time.Now().UTC()
-		if maxAge, tooOld := triggerEventTooOld(tr, ev, now); tooOld {
+		if maxAge, tooOld := triggerEventTooOld(tr.MaxEventAgeSeconds, ev, now); tooOld {
 			ageSec := int64(now.Sub(ev.ReceivedAt) / time.Second)
 			maxAgeSec := int64(maxAge / time.Second)
 			reason := trigger.FormatEventTooOldError(ageSec, maxAgeSec)

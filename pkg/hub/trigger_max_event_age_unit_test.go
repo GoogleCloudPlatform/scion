@@ -21,7 +21,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -125,10 +124,6 @@ func TestTriggerEventTooOld_Table(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var tr *store.Trigger
-			if tc.trOverride != 0 {
-				tr = &store.Trigger{MaxEventAgeSeconds: tc.trOverride}
-			}
 			ev := &hubfire.FireEvent{
 				ReceivedAt: now.Add(-tc.receivedAge),
 			}
@@ -138,7 +133,7 @@ func TestTriggerEventTooOld_Table(t *testing.T) {
 			if tc.refOverride != 0 {
 				ev.Trigger = &hubfire.FireTriggerRef{MaxEventAgeSeconds: tc.refOverride}
 			}
-			gotMax, gotTooOld := triggerEventTooOld(tr, ev, now)
+			gotMax, gotTooOld := triggerEventTooOld(tc.trOverride, ev, now)
 			assert.Equal(t, tc.wantMaxAge, gotMax)
 			assert.Equal(t, tc.wantTooOld, gotTooOld)
 		})

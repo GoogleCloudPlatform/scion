@@ -208,7 +208,7 @@ func (a *execAction) Preauthorize(ctx context.Context, req hubfire.FireRequest) 
 		}
 		if isFirstFireAdmission(req) {
 			now := time.Now().UTC()
-			if maxAge, tooOld := triggerEventTooOld(nil, req.Event, now); tooOld {
+			if maxAge, tooOld := triggerEventTooOld(0, req.Event, now); tooOld {
 				ageSec := int64(now.Sub(req.Event.ReceivedAt) / time.Second)
 				maxAgeSec := int64(maxAge / time.Second)
 				reason := trigger.FormatEventTooOldError(ageSec, maxAgeSec)
