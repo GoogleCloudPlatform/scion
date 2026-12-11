@@ -797,6 +797,14 @@ const RuleProposals = "hub.rule_proposals"
 // downgrading any Hub replica.
 const TriggerFireReclaim = "hub.trigger_fire_reclaim"
 
+// TriggersTargetAgentRead gates read-only trigger visibility (get and history)
+// for an agent that is the target of a stored message action on a trigger in
+// its own project, even when another principal holds the trigger (for example
+// after rule-proposal approval) (ptone/scion#11609). Server-layer only, default
+// off, and requires hub.triggers. While off, agent callers can only read
+// triggers they hold.
+const TriggersTargetAgentRead = "hub.triggers_target_agent_read"
+
 // MessagePolicies gates project-scoped message admission policies
 // (ptone/scion#8047): /api/v1/projects/{id}/message-policies[/{policyId}[/test|/decisions]],
 // scion message-policy create|update|list|get|delete|test|decisions, and the outbound
@@ -1809,6 +1817,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#10607",
+		Owner:       "triggers",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        TriggersTargetAgentRead,
+		Title:       "Target-agent read access to triggers",
+		Description: "Allows an agent in the same project that is the stored AgentID target of a trigger's message action to call get and history on that trigger read-only, even when another principal holds the trigger (for example after rule-proposal approval). Server-layer only, default off, and requires hub.triggers. Mutations, list, render, simulate, and events remain unchanged. While off, agent callers can only read triggers they hold.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#11609",
 		Owner:       "triggers",
 		ReviewBy:    "2027-06-30",
 	},

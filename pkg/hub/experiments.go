@@ -230,6 +230,7 @@ var dispatchExperimentNames = []string{
 	experiments.RuleProposals,
 	experiments.SystemOne,
 	experiments.ChatTriggers,
+	experiments.TriggersTargetAgentRead,
 	experiments.MessageDeliveryStatus,
 }
 
