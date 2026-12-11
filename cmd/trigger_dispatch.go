@@ -1187,7 +1187,7 @@ func init() {
 	f.StringVar(&triggerUpdateCoalesceWindow, "coalesce", "", "Updated coalescing window duration (0 or 0s clears, max 10m, e.g. 30s)")
 	f.IntVar(&triggerUpdateMaxFiresPerMinute, "max-per-minute", 0, "Updated maximum fires per minute (0 = unlimited; max 600)")
 	f.IntVar(&triggerUpdateMaxConcurrent, "max-concurrent", 0, "Updated maximum concurrent live agents for dispatch-agent triggers (0 = default 5; max 50)")
-	f.StringVar(&triggerUpdateMaxEventAge, "max-event-age", "", "Updated maximum event age for exec and dispatch-agent fires as a Go duration (0 for default 10m, or 60s..24h)")
+	f.StringVar(&triggerUpdateMaxEventAge, "max-event-age", "", `Updated maximum event age as a Go duration (0 for default 10m, or 60s..24h): exec/dispatch_agent fires older than the bound are skipped; a message fire is delivered regardless of age unless it would start an offline agent (offline:"start"), which is bounded the same way`)
 	f.BoolVar(&triggerUpdateNotifyUser, "notify-user", true, "Notify the trigger creator on failure (use --notify-user=false to disable)")
 	f.StringVar(&triggerUpdateNotifyAgent, "notify-agent", "", "Updated agent ID or name to message on failure (empty clears)")
 	f.StringSliceVar(&triggerUpdateNotifyOn, "notify-on", nil, "Updated comma-separated outcomes to notify on (failed,refused,expired[,skipped])")

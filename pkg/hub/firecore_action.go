@@ -91,6 +91,15 @@ func triggerMaxEventAge(maxEventAgeSeconds int) time.Duration {
 // triggerEventTooOld reports whether ev.ReceivedAt is older than the trigger's
 // effective maximum event age at now. Clock is ev.ReceivedAt only (hub-assigned
 // at ingress; never OccurredAt or provider attributes).
+//
+// Invariant: trigger-routed fire events always carry a non-zero hub-stamped
+// ReceivedAt copied from the stored TriggerEvent (triggerevent.received_at is
+// NOT NULL in pkg/ent/schema/triggerevent.go, CreateTriggerEvent stamps
+// time.Now().UTC() when zero in pkg/store/entadapter/trigger_store.go, and
+// Dispatcher.HandleItem populates ev.ReceivedAt via FireEventFromStored and the
+// per-fire FireEvent in pkg/hub/trigger/dispatcher.go). A nil event or zero
+// ReceivedAt returns tooOld=false so synthetic non-trigger callers without a
+// stored event are not falsely skipped.
 func triggerEventTooOld(maxEventAgeSeconds int, ev *hubfire.FireEvent, now time.Time) (maxAge time.Duration, tooOld bool) {
 	override := maxEventAgeSeconds
 	if override <= 0 && ev != nil && ev.Trigger != nil && ev.Trigger.MaxEventAgeSeconds > 0 {
@@ -538,9 +547,13 @@ func (s *Server) previewFireAction(ctx context.Context, req hubfire.FireRequest)
 			}
 		}
 		if refusal != nil {
+			authority := "refused"
+			if refusal.Skip {
+				authority = "skipped"
+			}
 			return fireActionPreviewResult{
 				Validate:  "ok",
-				Authority: "refused",
+				Authority: authority,
 				Note:      refusal.Reason,
 			}
 		}
@@ -571,9 +584,13 @@ func (s *Server) previewFireAction(ctx context.Context, req hubfire.FireRequest)
 		}
 	}
 	if refusal != nil {
+		authority := "refused"
+		if refusal.Skip {
+			authority = "skipped"
+		}
 		return fireActionPreviewResult{
 			Validate:  "ok",
-			Authority: "refused",
+			Authority: authority,
 			Note:      refusal.Reason,
 		}
 	}

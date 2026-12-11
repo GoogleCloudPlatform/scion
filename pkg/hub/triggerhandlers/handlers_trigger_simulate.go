@@ -475,6 +475,7 @@ func (p DryRunActionPreviewer) PreviewAction(
 		ActionIndex:             actionIdx,
 		MaxFiresPerMinute:       tr.MaxFiresPerMinute,
 		MaxConcurrentDispatches: tr.MaxConcurrentDispatches,
+		MaxEventAgeSeconds:      tr.MaxEventAgeSeconds,
 	}
 	req := hubfire.FireRequest{
 		ProjectID: tr.ProjectID,

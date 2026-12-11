@@ -185,13 +185,21 @@ func (c serverTriggerCore) NotifyFireOutcome(ctx context.Context, tr *store.Trig
 }
 
 func (c serverTriggerCore) PreFireRefusal(ctx context.Context, tr *store.Trigger, act store.TriggerAction, ev *hubfire.FireEvent) (string, string, bool) {
+	return c.preFireRefusal(ctx, tr, act, ev, true)
+}
+
+func (c serverTriggerCore) preFireRefusal(ctx context.Context, tr *store.Trigger, act store.TriggerAction, ev *hubfire.FireEvent, firstAdmission bool) (string, string, bool) {
 	if c.srv == nil || tr == nil || ev == nil {
 		return "", "", false
 	}
 	if !trigger.ActionSubjectToPreFireGuards(act) {
 		return "", "", false
 	}
-	if trigger.ActionIsDispatchClass(act) {
+	// Dispatch-class minus the message form: message fires with offline:"start"
+	// are delivered regardless of age when the target is online, and bounded at
+	// the real start point in messageAction.authorizeOfflineStart via
+	// dispatchAgentAction.Preauthorize.
+	if firstAdmission && trigger.ActionIsDispatchClass(act) && act.Type != store.TriggerActionMessage {
 		now := time.Now().UTC()
 		if maxAge, tooOld := triggerEventTooOld(tr.MaxEventAgeSeconds, ev, now); tooOld {
 			ageSec := int64(now.Sub(ev.ReceivedAt) / time.Second)
@@ -635,8 +643,8 @@ func (c serverTriggerCore) Experiment(name string) bool {
 	return c.srv.experimentEnabled(name)
 }
 
-func (s *Server) preFireRefusal(ctx context.Context, triggerID string, act store.TriggerAction, ev *hubfire.FireEvent) (string, string, bool) {
-	return (serverTriggerCore{srv: s}).PreFireRefusal(ctx, &store.Trigger{ID: triggerID}, act, ev)
+func (s *Server) preFireRefusal(ctx context.Context, triggerID string, act store.TriggerAction, ev *hubfire.FireEvent, firstAdmission bool) (string, string, bool) {
+	return (serverTriggerCore{srv: s}).preFireRefusal(ctx, &store.Trigger{ID: triggerID}, act, ev, firstAdmission)
 }
 
 func (c serverTriggerCore) OnEventEvaluated(ctx context.Context, ev *store.TriggerEvent, outcome trigger.EventEvaluationOutcome, attempts int) {

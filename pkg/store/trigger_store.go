@@ -68,8 +68,9 @@ const (
 	MaxTriggerConcurrentDispatches        = 50
 	MaxLiveTriggerAgentsPerProject        = 25
 	// MinTriggerEventAgeSeconds and MaxTriggerEventAgeSeconds bound the
-	// per-trigger maximum event age override for exec and dispatch_agent fires
-	// (0 = default window; explicit overrides must be in [60s, 24h]).
+	// per-trigger maximum event age override for exec, dispatch_agent, and
+	// offline-start message fires (0 = default window; explicit overrides must
+	// be in [60s, 24h]).
 	MinTriggerEventAgeSeconds = 60
 	MaxTriggerEventAgeSeconds = 86400
 )
