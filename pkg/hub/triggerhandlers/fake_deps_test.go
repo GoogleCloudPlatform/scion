@@ -166,6 +166,15 @@ func newTestTriggerRuleEngine(t testing.TB) (*ruleengine.Engine, *triggerrule.Ru
 	return re, trRules
 }
 
+func newBareTestRuleEngine(t testing.TB) *ruleengine.Engine {
+	t.Helper()
+	re := ruleengine.NewEngine()
+	cd, err := ruleengine.NewCELDialect()
+	require.NoError(t, err)
+	require.NoError(t, re.Register(cd))
+	return re
+}
+
 func (d *fakeDeps) Store() store.Store {
 	if d == nil {
 		return nil
@@ -1373,6 +1382,7 @@ type triggersTestFixture struct {
 	otherProjID  string
 	owner        *store.User
 	ownerAuth    *principal.AuthenticatedUser
+	admin        *store.User
 	adminAuth    *principal.AuthenticatedUser
 	memberAuth   *principal.AuthenticatedUser
 	viewerAuth   *principal.AuthenticatedUser
@@ -1439,6 +1449,7 @@ func setupTriggersTestFixture(t *testing.T, opts ...hubtest.Option) *triggersTes
 		otherProjID: otherProjID,
 		owner:       owner,
 		ownerAuth:   ownerAuth,
+		admin:       admin,
 		adminAuth:   adminAuth,
 		memberAuth:  memberAuth,
 		viewerAuth:  viewerAuth,
@@ -1515,6 +1526,23 @@ func (f *triggersTestFixture) doTriggerEvents(t testing.TB, auth principal.Ident
 	return doTriggerReq(t, f.deps, f.svc, auth, method, target, body)
 }
 
+func (f *triggersTestFixture) doTriggerWithHeaders(t testing.TB, auth principal.Identity, subPath, method string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	target := "/api/v1/projects/" + f.projectID + "/triggers"
+	if subPath != "" {
+		if strings.HasPrefix(subPath, "?") {
+			target += subPath
+		} else {
+			target += "/" + subPath
+		}
+	}
+	req := f.deps.env.Request(method, target, body, auth)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return hubtest.Serve(t, newTriggerTestHandler(f.deps, f.svc), req)
+}
+
 func (f *triggersTestFixture) doTriggerFires(t testing.TB, auth principal.Identity, subPath, method string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	target := "/api/v1/projects/" + f.projectID + "/trigger-fires"
@@ -1526,4 +1554,38 @@ func (f *triggersTestFixture) doTriggerFires(t testing.TB, auth principal.Identi
 		}
 	}
 	return doTriggerReq(t, f.deps, f.svc, auth, method, target, body)
+}
+
+type triggerRuleErrorBody struct {
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details"`
+}
+
+func decodeTriggerRuleError(t testing.TB, rec *httptest.ResponseRecorder) triggerRuleErrorBody {
+	t.Helper()
+	var env struct {
+		Error triggerRuleErrorBody `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env), "body=%s", rec.Body.String())
+	return env.Error
+}
+
+func decodeRevisionConflictDetails(t testing.TB, body []byte) (code string, currentRevision int64, hasCurrent bool) {
+	t.Helper()
+	var env struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(body, &env), "body=%s", string(body))
+	if env.Error.Details != nil {
+		if raw, ok := env.Error.Details["currentRevision"]; ok {
+			if f, ok := raw.(float64); ok {
+				return env.Error.Code, int64(f), true
+			}
+		}
+	}
+	return env.Error.Code, 0, false
 }

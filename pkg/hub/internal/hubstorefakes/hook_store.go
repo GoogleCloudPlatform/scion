@@ -261,6 +261,12 @@ type HookStore struct {
 	OnUpdateScheduleAfterRun                           func(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error
 	OnUpdateScheduleStatus                             func(ctx context.Context, id string, status string, reason string) error
 	OnUpdateScheduledEventStatus                       func(ctx context.Context, id string, status string, firedAt *time.Time, errMsg string) error
+	OnLockTriggerQuota                                 func(ctx context.Context, projectID string) error
+	OnCountWebhookEndpoints                            func(ctx context.Context, projectID string) (int, error)
+	OnCountTriggers                                    func(ctx context.Context, filter store.TriggerFilter) (int, error)
+	OnGetWebhookEndpoint                               func(ctx context.Context, id string) (*store.WebhookEndpoint, error)
+	OnDeleteWebhookEndpoint                            func(ctx context.Context, projectID, id string) ([]string, []string, error)
+	OnCreateTrigger                                    func(ctx context.Context, trigger *store.Trigger) error
 }
 
 func (h *HookStore) AddGroupMember(ctx context.Context, member *store.GroupMember) error {
@@ -1821,4 +1827,46 @@ func (h *HookStore) UpdateScheduledEventStatus(ctx context.Context, id string, s
 		return h.OnUpdateScheduledEventStatus(ctx, id, status, firedAt, errMsg)
 	}
 	return h.Store.UpdateScheduledEventStatus(ctx, id, status, firedAt, errMsg)
+}
+
+func (h *HookStore) LockTriggerQuota(ctx context.Context, projectID string) error {
+	if h.OnLockTriggerQuota != nil && h.Fault.Active() {
+		return h.OnLockTriggerQuota(ctx, projectID)
+	}
+	return h.Store.LockTriggerQuota(ctx, projectID)
+}
+
+func (h *HookStore) CountWebhookEndpoints(ctx context.Context, projectID string) (int, error) {
+	if h.OnCountWebhookEndpoints != nil && h.Fault.Active() {
+		return h.OnCountWebhookEndpoints(ctx, projectID)
+	}
+	return h.Store.CountWebhookEndpoints(ctx, projectID)
+}
+
+func (h *HookStore) CountTriggers(ctx context.Context, filter store.TriggerFilter) (int, error) {
+	if h.OnCountTriggers != nil && h.Fault.Active() {
+		return h.OnCountTriggers(ctx, filter)
+	}
+	return h.Store.CountTriggers(ctx, filter)
+}
+
+func (h *HookStore) GetWebhookEndpoint(ctx context.Context, id string) (*store.WebhookEndpoint, error) {
+	if h.OnGetWebhookEndpoint != nil && h.Fault.Active() {
+		return h.OnGetWebhookEndpoint(ctx, id)
+	}
+	return h.Store.GetWebhookEndpoint(ctx, id)
+}
+
+func (h *HookStore) DeleteWebhookEndpoint(ctx context.Context, projectID, id string) ([]string, []string, error) {
+	if h.OnDeleteWebhookEndpoint != nil && h.Fault.Active() {
+		return h.OnDeleteWebhookEndpoint(ctx, projectID, id)
+	}
+	return h.Store.DeleteWebhookEndpoint(ctx, projectID, id)
+}
+
+func (h *HookStore) CreateTrigger(ctx context.Context, trigger *store.Trigger) error {
+	if h.OnCreateTrigger != nil && h.Fault.Active() {
+		return h.OnCreateTrigger(ctx, trigger)
+	}
+	return h.Store.CreateTrigger(ctx, trigger)
 }
