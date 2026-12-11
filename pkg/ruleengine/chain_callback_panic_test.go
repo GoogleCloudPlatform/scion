@@ -337,3 +337,139 @@ func TestChainRunNext_ConsumerCallbackPanic_PayloadTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestChainRunResume_ConsumerCallbackPanic(t *testing.T) {
+	const (
+		consumer    = "callback-panic-resume-consumer"
+		dialectName = "callback_panic_io"
+		secret      = "PANIC_SECRET_PAYLOAD_9886_RESUME_POLICY"
+	)
+
+	logs := captureCallbackPanicLogs(t)
+
+	d := &panicTestDialect{
+		name: dialectName,
+		caps: Capabilities{
+			PerformsIO:  true,
+			ResultKinds: []Kind{KindFilter},
+		},
+	}
+	eng := newRecoverTestEngine(t, consumer, d)
+	c0, err := eng.Compile(context.Background(), dialectName, "step0", KindFilter, EnvironmentRef{Consumer: consumer})
+	require.NoError(t, err)
+	c1, err := eng.Compile(context.Background(), dialectName, "step1", KindFilter, EnvironmentRef{Consumer: consumer})
+	require.NoError(t, err)
+
+	dom := ChainDomains{
+		Inline: Domain{Ctx: context.Background()},
+		IO:     Domain{Ctx: context.Background()},
+	}
+	run, err := eng.NewChainRun(
+		dom,
+		Chain{Elements: []ChainElement{
+			{Index: 0, Dialect: dialectName, Kind: KindFilter, Compiled: c0},
+			{Index: 1, Dialect: dialectName, Kind: KindFilter, Compiled: c1},
+		}},
+		Input{},
+		ChainLimits{},
+		func(StepOutcome) Control {
+			panic(secret)
+		},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+
+	out, pending, done, nextErr := run.Next()
+	require.NoError(t, nextErr)
+	require.Nil(t, out)
+	require.NotNil(t, pending)
+	require.False(t, done)
+
+	require.NoError(t, eng.EvaluatePending(pending))
+
+	var (
+		ctrl      Control
+		resumeErr error
+		panicked  any
+	)
+	func() {
+		defer func() {
+			panicked = recover()
+		}()
+		ctrl, resumeErr = run.Resume()
+	}()
+	require.Nil(t, panicked, "ChainRun.Resume must not propagate consumer callback panic")
+	require.NoError(t, resumeErr)
+	assert.True(t, ctrl.Stop)
+
+	// Run must be done afterwards and follow-up calls must not block.
+	mustFinishWithin(t, "Next() after Resume panic", 2*time.Second, func() {
+		out2, p2, done2, err2 := run.Next()
+		assert.NoError(t, err2)
+		assert.Nil(t, out2)
+		assert.Nil(t, p2)
+		assert.True(t, done2)
+	})
+	mustFinishWithin(t, "second Resume()", 2*time.Second, func() {
+		_, resErr := run.Resume()
+		assert.Error(t, resErr)
+	})
+	mustFinishWithin(t, "Judgments()", 2*time.Second, func() {
+		jv := run.Judgments()
+		assert.Empty(t, jv.Steps())
+	})
+	mustFinishWithin(t, "Result()", 2*time.Second, func() {
+		res, trace := run.Result()
+		assert.True(t, res.Stopped)
+		assert.Equal(t, 1, res.Through)
+		require.Len(t, res.Steps, 1)
+
+		step := res.Steps[0]
+		assert.Equal(t, 0, step.Index)
+		assert.Equal(t, StepClassFailed, step.Class)
+		assert.Equal(t, celengine.ReasonRuntime, step.Reason)
+		assert.Equal(t, DomainIO, step.Domain)
+		assert.NotContains(t, step.Reason, secret)
+		assert.NotContains(t, step.RawTrace, secret)
+
+		var fErr *FailedError
+		require.ErrorAs(t, step.Err, &fErr)
+		assert.Equal(t, celengine.ReasonRuntime, fErr.Reason)
+		require.Error(t, fErr.Cause)
+		assert.Equal(t, "ruleengine: consumer callback panicked", fErr.Cause.Error())
+		assert.NotContains(t, step.Err.Error(), secret)
+		assert.NotContains(t, fErr.Cause.Error(), secret)
+
+		assert.Equal(t, StepClassFailed, res.Deciding.Class)
+		assert.Equal(t, celengine.ReasonRuntime, res.Deciding.Reason)
+		assert.Equal(t, []int{1}, res.Unexecuted)
+
+		encoded, encErr := EncodeChainTrace(trace, map[string]Capabilities{dialectName: d.caps}, 4096)
+		require.NoError(t, encErr)
+		assert.NotContains(t, string(encoded), secret)
+	})
+
+	// Content-free server-side error log emitted once with identifiers only.
+	allLogs := logs.String()
+	assert.NotContains(t, allLogs, secret, "logs must never contain panic payload")
+	assert.NotContains(t, allLogs, "goroutine ", "logs must never contain stack trace")
+
+	records := logs.Records(t)
+	var matched []map[string]any
+	for _, rec := range records {
+		if msg, _ := rec["msg"].(string); msg == "ruleengine: consumer callback panic recovered" {
+			matched = append(matched, rec)
+		}
+	}
+	require.Len(t, matched, 1, "expected exactly one callback panic log record; got:\n%s", allLogs)
+	assert.Equal(t, "ERROR", matched[0]["level"])
+	assert.Equal(t, "policy", matched[0]["callback"])
+	assert.Equal(t, float64(0), matched[0]["step"])
+	assert.Equal(t, dialectName, matched[0]["dialect"])
+	assert.Equal(t, "string", matched[0]["panic_type"])
+	_, hasPanic := matched[0]["panic"]
+	assert.False(t, hasPanic)
+	_, hasStack := matched[0]["stack"]
+	assert.False(t, hasStack)
+}

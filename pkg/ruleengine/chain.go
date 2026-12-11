@@ -1560,6 +1560,7 @@ func (r *ChainRun) Resume() (Control, error) {
 		return Control{}, errors.New("ruleengine: no completed pending step to resume")
 	}
 
+	spec := r.elements[r.nextPos]
 	out := r.pendingOutcome
 	detail := r.pendingDetail
 	copier := r.pendingCopier
@@ -1568,7 +1569,15 @@ func (r *ChainRun) Resume() (Control, error) {
 	r.pendingDetail = nil
 	r.pendingCopier = nil
 
-	ctrl := r.policy(cloneStepOutcomeWithJudgment(out, detail, copier))
+	ctrl, panicked := r.callPolicy(spec, cloneStepOutcomeWithJudgment(out, detail, copier))
+	if panicked {
+		domName := out.Domain
+		if domName == "" {
+			domName = DomainIO
+		}
+		r.recordCallbackPanicLocked(spec, domName, out.Elapsed)
+		return Control{Stop: true}, nil
+	}
 	if out.Class == StepClassBudget || out.Class == StepClassCanceled || out.Reason == ReasonInvalidCompletion {
 		ctrl.Stop = true
 	}
