@@ -15,7 +15,9 @@
 package playback
 
 import (
+	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/extras/agent-viz/internal/logparser"
@@ -93,33 +95,31 @@ func TestPlaybackSpeed(t *testing.T) {
 		},
 	}
 
-	engine, err := NewEngine(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-
-	// Set high speed
-	engine.SetSpeed(100)
-
-	// Play and collect events
-	engine.Play()
-
-	// Should receive events quickly at 100x
-	timeout := time.After(2 * time.Second)
-	received := 0
-	for received < 2 {
-		select {
-		case <-engine.Events():
-			received++
-		case <-timeout:
-			t.Fatalf("timed out waiting for events, received %d", received)
+	synctest.Test(t, func(t *testing.T) {
+		engine, err := NewEngine(result)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		defer engine.Close()
 
-	if received != 2 {
-		t.Errorf("expected 2 events, got %d", received)
-	}
+		// The events are one second apart. At 100× the virtual delay is 10 ms.
+		engine.SetSpeed(100)
+		start := time.Now()
+		engine.Play()
+		for _, want := range result.Events {
+			select {
+			case got := <-engine.Events():
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("got %v, want %v", got, want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("playback stalled")
+			}
+		}
+		if elapsed := time.Since(start); elapsed != 10*time.Millisecond {
+			t.Fatalf("1s at 100x took %v, want 10ms", elapsed)
+		}
+	})
 }
 
 func TestEngineFilters(t *testing.T) {
@@ -150,38 +150,40 @@ func TestEngineFilters(t *testing.T) {
 		},
 	}
 
-	engine, err := NewEngine(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-
-	// Filter to only agent a1
-	engine.SetAgentFilter([]string{"a1"})
-	engine.SetSpeed(100)
-	engine.Play()
-
-	timeout := time.After(2 * time.Second)
-	received := 0
-	for {
-		select {
-		case evt := <-engine.Events():
-			received++
-			// Messages don't have an agentID extracted by the filter, so they pass through
-			if evt.Type == "agent_state" {
-				data := evt.Data.(logparser.AgentStateEvent)
-				if data.AgentID == "a2" {
-					t.Error("should not receive events for filtered agent a2")
-				}
-			}
-		case <-timeout:
-			goto done
+	synctest.Test(t, func(t *testing.T) {
+		engine, err := NewEngine(result)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-done:
-	if received == 0 {
-		t.Error("expected at least some events")
-	}
+		defer engine.Close()
+
+		// Agent a1 and the unscoped message should pass. Agent a2 should be filtered.
+		engine.SetAgentFilter([]string{"a1"})
+		engine.SetSpeed(100)
+		engine.Play()
+		timeout := time.After(2 * time.Second)
+		var received []logparser.PlaybackEvent
+		for {
+			select {
+			case event := <-engine.Events():
+				received = append(received, event)
+			case status := <-engine.Status():
+				if status.Playing || status.Position != len(result.Events) {
+					continue
+				}
+				// The stopped status follows the last send. Drain any buffered events.
+				for len(engine.Events()) > 0 {
+					received = append(received, <-engine.Events())
+				}
+				if want := result.Events[:2]; !reflect.DeepEqual(received, want) {
+					t.Fatalf("got %v, want %v", received, want)
+				}
+				return
+			case <-timeout:
+				t.Fatal("playback did not finish")
+			}
+		}
+	})
 }
 
 func TestSeek(t *testing.T) {
