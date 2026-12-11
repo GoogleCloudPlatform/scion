@@ -698,7 +698,13 @@ func (r *ChainRun) Next() (*StepOutcome, *PendingStep, bool, error) {
 			Domain:  domName,
 			Err:     err,
 		}
-		ctrl := r.policy(cloneStepOutcome(out))
+		ctrl, panicked := r.callPolicy(spec, cloneStepOutcome(out))
+		if panicked {
+			out = r.recordCallbackPanicLocked(spec, domName, 0)
+			r.mu.Unlock()
+			cp := cloneStepOutcome(out)
+			return &cp, nil, true, nil
+		}
 		r.recordStepLocked(out, ctrl, nil, nil)
 		r.nextPos++
 		done := ctrl.Stop || r.nextPos >= len(r.elements)
@@ -712,7 +718,13 @@ func (r *ChainRun) Next() (*StepOutcome, *PendingStep, bool, error) {
 	caps := dial.Declares()
 
 	// Build step input = immutable base ⊎ validated Enricher.Additions(step, view).
-	stepInput, stepAdditions, enrichErr := r.resolveStepInputLocked(spec.elem.Index)
+	stepInput, stepAdditions, enrichPanicked, enrichErr := r.resolveStepInputLocked(spec)
+	if enrichPanicked {
+		out := r.recordCallbackPanicLocked(spec, domName, 0)
+		r.mu.Unlock()
+		cp := cloneStepOutcome(out)
+		return &cp, nil, true, nil
+	}
 	if enrichErr != nil {
 		out := StepOutcome{
 			Index:   spec.elem.Index,
@@ -723,7 +735,13 @@ func (r *ChainRun) Next() (*StepOutcome, *PendingStep, bool, error) {
 			Domain:  domName,
 			Err:     enrichErr,
 		}
-		ctrl := r.policy(cloneStepOutcome(out))
+		ctrl, panicked := r.callPolicy(spec, cloneStepOutcome(out))
+		if panicked {
+			out = r.recordCallbackPanicLocked(spec, domName, 0)
+			r.mu.Unlock()
+			cp := cloneStepOutcome(out)
+			return &cp, nil, true, nil
+		}
 		r.recordStepLocked(out, ctrl, nil, nil)
 		r.nextPos++
 		done := ctrl.Stop || r.nextPos >= len(r.elements)
@@ -775,7 +793,13 @@ func (r *ChainRun) Next() (*StepOutcome, *PendingStep, bool, error) {
 		r.mu.Unlock()
 		return nil, nil, true, nil
 	}
-	ctrl := r.policy(cloneStepOutcomeWithJudgment(out, detail, caps.CopyDetail))
+	ctrl, panicked := r.callPolicy(spec, cloneStepOutcomeWithJudgment(out, detail, caps.CopyDetail))
+	if panicked {
+		out = r.recordCallbackPanicLocked(spec, domName, out.Elapsed)
+		r.mu.Unlock()
+		cp := cloneStepOutcome(out)
+		return &cp, nil, true, nil
+	}
 	// Engine-owned terminality (§3.2): budget and canceled always end the run.
 	if out.Class == StepClassBudget || out.Class == StepClassCanceled {
 		ctrl.Stop = true
@@ -1060,6 +1084,7 @@ func (e *Engine) compileAndEvaluateSource(
 var (
 	errSourceCompileBudgetExhausted = errors.New("ruleengine: compile budget exhausted")
 	errDialectPanic                 = errors.New("dialect panic")
+	errConsumerCallbackPanic        = errors.New("ruleengine: consumer callback panicked")
 )
 
 type sourceCompileError struct {
@@ -1535,6 +1560,7 @@ func (r *ChainRun) Resume() (Control, error) {
 		return Control{}, errors.New("ruleengine: no completed pending step to resume")
 	}
 
+	spec := r.elements[r.nextPos]
 	out := r.pendingOutcome
 	detail := r.pendingDetail
 	copier := r.pendingCopier
@@ -1543,7 +1569,15 @@ func (r *ChainRun) Resume() (Control, error) {
 	r.pendingDetail = nil
 	r.pendingCopier = nil
 
-	ctrl := r.policy(cloneStepOutcomeWithJudgment(out, detail, copier))
+	ctrl, panicked := r.callPolicy(spec, cloneStepOutcomeWithJudgment(out, detail, copier))
+	if panicked {
+		domName := out.Domain
+		if domName == "" {
+			domName = DomainIO
+		}
+		r.recordCallbackPanicLocked(spec, domName, out.Elapsed)
+		return Control{Stop: true}, nil
+	}
 	if out.Class == StepClassBudget || out.Class == StepClassCanceled || out.Reason == ReasonInvalidCompletion {
 		ctrl.Stop = true
 	}
@@ -1886,7 +1920,55 @@ func copyJudgmentDetail(detail any, copier func(any) any) any {
 	return copier(detail)
 }
 
-func (r *ChainRun) resolveStepInputLocked(stepIndex int) (Input, map[string]any, error) {
+func (r *ChainRun) callPolicy(spec chainElemSpec, out StepOutcome) (ctrl Control, panicked bool) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			panicked = true
+			slog.Error("ruleengine: consumer callback panic recovered",
+				"callback", "policy",
+				"step", spec.elem.Index,
+				"dialect", spec.dialect,
+				"panic_type", fmt.Sprintf("%T", rec),
+			)
+		}
+	}()
+	return r.policy(out), false
+}
+
+func (r *ChainRun) callEnricher(spec chainElemSpec, view JudgmentView) (additions map[string]any, err error, panicked bool) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			panicked = true
+			slog.Error("ruleengine: consumer callback panic recovered",
+				"callback", "enricher",
+				"step", spec.elem.Index,
+				"dialect", spec.dialect,
+				"panic_type", fmt.Sprintf("%T", rec),
+			)
+		}
+	}()
+	additions, err = r.enricher.Additions(spec.elem.Index, view)
+	return additions, err, false
+}
+
+func (r *ChainRun) recordCallbackPanicLocked(spec chainElemSpec, domName ChainDomainName, elapsed time.Duration) StepOutcome {
+	out := StepOutcome{
+		Index:   spec.elem.Index,
+		Dialect: spec.dialect,
+		Kind:    spec.elem.Kind,
+		Class:   StepClassFailed,
+		Reason:  celengine.ReasonRuntime,
+		Elapsed: elapsed,
+		Domain:  domName,
+		Err:     &FailedError{Reason: celengine.ReasonRuntime, Cause: errConsumerCallbackPanic},
+	}
+	r.recordStepLocked(out, Control{Stop: true}, nil, nil)
+	r.nextPos++
+	r.state = chainStateDone
+	return out
+}
+
+func (r *ChainRun) resolveStepInputLocked(spec chainElemSpec) (Input, map[string]any, bool, error) {
 	// O-5: base Activation was defensively copied once at construction and is
 	// shared read-only across steps; only allocate a fresh top-level map when
 	// the Enricher supplies additions.
@@ -1895,20 +1977,23 @@ func (r *ChainRun) resolveStepInputLocked(stepIndex int) (Input, map[string]any,
 			Activation:       r.base.Activation,
 			Payload:          r.base.Payload,
 			AdmittedInputKey: r.base.AdmittedInputKey,
-		}, nil, nil
+		}, nil, false, nil
 	}
 
-	view := r.buildJudgmentViewLocked(stepIndex)
-	additions, err := r.enricher.Additions(stepIndex, view)
+	view := r.buildJudgmentViewLocked(spec.elem.Index)
+	additions, err, panicked := r.callEnricher(spec, view)
+	if panicked {
+		return Input{}, nil, true, nil
+	}
 	if err != nil {
-		return Input{}, nil, fmt.Errorf("ruleengine: enricher error: %w", err)
+		return Input{}, nil, false, fmt.Errorf("ruleengine: enricher error: %w", err)
 	}
 	if len(additions) == 0 {
 		return Input{
 			Activation:       r.base.Activation,
 			Payload:          r.base.Payload,
 			AdmittedInputKey: r.base.AdmittedInputKey,
-		}, nil, nil
+		}, nil, false, nil
 	}
 
 	act := make(map[string]any, len(r.base.Activation)+len(additions))
@@ -1919,11 +2004,11 @@ func (r *ChainRun) resolveStepInputLocked(stepIndex int) (Input, map[string]any,
 	for k, v := range additions {
 		if k == "chain" {
 			if _, exists := r.base.Activation["chain"]; exists {
-				return Input{}, nil, errors.New("ruleengine: enricher collides with base key \"chain\"")
+				return Input{}, nil, false, errors.New("ruleengine: enricher collides with base key \"chain\"")
 			}
 			m, ok := v.(map[string]any)
 			if !ok {
-				return Input{}, nil, fmt.Errorf("ruleengine: enricher \"chain\" value must be map[string]any, got %T", v)
+				return Input{}, nil, false, fmt.Errorf("ruleengine: enricher \"chain\" value must be map[string]any, got %T", v)
 			}
 			if chainNS == nil {
 				chainNS = make(map[string]any, len(m))
@@ -1931,7 +2016,7 @@ func (r *ChainRun) resolveStepInputLocked(stepIndex int) (Input, map[string]any,
 			for ck, cv := range m {
 				cp, err := deepCopyActivationValue(cv)
 				if err != nil {
-					return Input{}, nil, fmt.Errorf("ruleengine: enricher \"chain.%s\" must be JSON-shaped: %w", ck, err)
+					return Input{}, nil, false, fmt.Errorf("ruleengine: enricher \"chain.%s\" must be JSON-shaped: %w", ck, err)
 				}
 				chainNS[ck] = cp
 			}
@@ -1939,34 +2024,34 @@ func (r *ChainRun) resolveStepInputLocked(stepIndex int) (Input, map[string]any,
 		}
 		if sub, isChainPrefixed := strings.CutPrefix(k, "chain."); isChainPrefixed {
 			if sub == "" {
-				return Input{}, nil, errors.New("ruleengine: empty key under chain namespace")
+				return Input{}, nil, false, errors.New("ruleengine: empty key under chain namespace")
 			}
 			if _, exists := r.base.Activation["chain"]; exists {
-				return Input{}, nil, errors.New("ruleengine: enricher collides with base key \"chain\"")
+				return Input{}, nil, false, errors.New("ruleengine: enricher collides with base key \"chain\"")
 			}
 			if chainNS == nil {
 				chainNS = make(map[string]any)
 			}
 			cp, err := deepCopyActivationValue(v)
 			if err != nil {
-				return Input{}, nil, fmt.Errorf("ruleengine: enricher %q must be JSON-shaped: %w", k, err)
+				return Input{}, nil, false, fmt.Errorf("ruleengine: enricher %q must be JSON-shaped: %w", k, err)
 			}
 			chainNS[sub] = cp
 			continue
 		}
 		if _, isReserved := r.reserved[k]; isReserved {
 			if _, exists := r.base.Activation[k]; exists {
-				return Input{}, nil, fmt.Errorf("ruleengine: enricher collides with base key %q", k)
+				return Input{}, nil, false, fmt.Errorf("ruleengine: enricher collides with base key %q", k)
 			}
 			if err := validateReservedAdditionType(k, v); err != nil {
-				return Input{}, nil, err
+				return Input{}, nil, false, err
 			}
 			copied := deepCopyValue(v)
 			act[k] = copied
 			resolvedAdditions[k] = copied
 			continue
 		}
-		return Input{}, nil, fmt.Errorf("ruleengine: enricher key %q is outside chain.* and not a declared reserved name", k)
+		return Input{}, nil, false, fmt.Errorf("ruleengine: enricher key %q is outside chain.* and not a declared reserved name", k)
 	}
 	if chainNS != nil {
 		act["chain"] = chainNS
@@ -1976,7 +2061,7 @@ func (r *ChainRun) resolveStepInputLocked(stepIndex int) (Input, map[string]any,
 		Activation:       act,
 		Payload:          r.base.Payload,
 		AdmittedInputKey: r.base.AdmittedInputKey,
-	}, resolvedAdditions, nil
+	}, resolvedAdditions, false, nil
 }
 
 // validateReservedAdditionType enforces Amendment A1 §5 D4 type conformance on
