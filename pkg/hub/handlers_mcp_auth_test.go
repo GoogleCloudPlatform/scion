@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpclientauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -800,7 +801,7 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed a DB row whose Start receipt was never applied (ContainerID is still provisional "run:...").
-	resolvedSrv, cfgErr := resolveMCPAuthServerConfig(env.agent, "auth-probe")
+	resolvedSrv, cfgErr := mcpclientauth.ResolveServerConfig(env.agent, "auth-probe")
 	require.Nil(t, cfgErr)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	row, created, err := env.store.CreateMCPAuthAttempt(ctx, &store.MCPAuthAttempt{
@@ -811,7 +812,7 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 		ServerName:      "auth-probe",
 		Mode:            mcpauth.ModeLogin,
 		BrokerID:        env.broker.ID,
-		ContainerID:     agentPlacementToken(env.agent),
+		ContainerID:     mcpclientauth.AgentPlacementToken(env.agent),
 		AgentGeneration: env.agent.Generation,
 		ConfigSHA256:    resolvedSrv.ConfigSHA256,
 		RequestID:       uuid.NewString(),
@@ -823,10 +824,10 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, created)
-	require.True(t, isProvisionalPlacementToken(row.ContainerID))
+	require.True(t, mcpclientauth.IsProvisionalPlacementToken(row.ContainerID))
 
 	// Broker already started the live session pinned to the real Docker container ID.
-	startBinding := env.srv.buildMCPAuthBinding(env.agent, row, resolvedSrv.ServerURL)
+	startBinding := env.srv.mcpClientAuthArea().BuildBinding(env.agent, row, resolvedSrv.ServerURL)
 	require.Empty(t, startBinding.ContainerID)
 	_, err = env.brokerClient.StartMCPAuthAttempt(ctx, env.broker.ID, env.broker.Endpoint, env.agent.Slug, mcpauth.BrokerStartRequest{
 		Binding:  startBinding,
@@ -844,7 +845,7 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 
 	reloaded, err := env.store.GetMCPAuthAttempt(ctx, row.ID)
 	require.NoError(t, err)
-	assert.False(t, isProvisionalPlacementToken(reloaded.ContainerID), "real container ID must be persisted after reconcile")
+	assert.False(t, mcpclientauth.IsProvisionalPlacementToken(reloaded.ContainerID), "real container ID must be persisted after reconcile")
 
 	// Also verify direct Cancel on a row that STILL has a provisional ContainerID reaches the broker.
 	row2, _, err := env.store.CreateMCPAuthAttempt(ctx, &store.MCPAuthAttempt{
@@ -855,7 +856,7 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 		ServerName:      "auth-probe",
 		Mode:            mcpauth.ModeLogin,
 		BrokerID:        env.broker.ID,
-		ContainerID:     agentPlacementToken(env.agent),
+		ContainerID:     mcpclientauth.AgentPlacementToken(env.agent),
 		AgentGeneration: env.agent.Generation,
 		ConfigSHA256:    resolvedSrv.ConfigSHA256,
 		RequestID:       uuid.NewString(),
@@ -866,7 +867,7 @@ func TestMCPAuth_ProvisionalPlacementTokenRecoveryOnGetAndCancel(t *testing.T) {
 		ExpiresAt:       now.Add(mcpauth.AttemptTTL),
 	})
 	require.NoError(t, err)
-	startBinding2 := env.srv.buildMCPAuthBinding(env.agent, row2, resolvedSrv.ServerURL)
+	startBinding2 := env.srv.mcpClientAuthArea().BuildBinding(env.agent, row2, resolvedSrv.ServerURL)
 	_, err = env.brokerClient.StartMCPAuthAttempt(ctx, env.broker.ID, env.broker.Endpoint, env.agent.Slug, mcpauth.BrokerStartRequest{
 		Binding:  startBinding2,
 		Mode:     mcpauth.ModeLogin,
@@ -998,7 +999,7 @@ func TestMCPAuth_PermissionRevocationAndAgentDeletionTerminateActiveAttempt(t *t
 	deletedRBs, err := env2.store.DeleteRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, env2.creator.ID)
 	require.NoError(t, err)
 	require.Greater(t, deletedRBs, 0)
-	env2.srv.expireMCPAuthAttemptsOnce(ctx)
+	env2.srv.mcpClientAuthArea().ExpireAttemptsOnce(ctx)
 
 	row2, err = env2.store.GetMCPAuthAttempt(ctx, att2.ID)
 	require.NoError(t, err)
@@ -1018,7 +1019,7 @@ func TestMCPAuth_PermissionRevocationAndAgentDeletionTerminateActiveAttempt(t *t
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &att3))
 
 	require.NoError(t, env3.store.DeleteAgent(ctx, env3.agent.ID))
-	env3.srv.expireMCPAuthAttemptsOnce(ctx)
+	env3.srv.mcpClientAuthArea().ExpireAttemptsOnce(ctx)
 
 	row3, err := env3.store.GetMCPAuthAttempt(ctx, att3.ID)
 	require.NoError(t, err)
@@ -1045,7 +1046,7 @@ func TestMCPAuth_SweepLeavesValidMemberAttemptUntouched(t *testing.T) {
 	// with only project access must survive the invalidation sweep untouched.
 	beforeAwaiting, err := env.store.GetMCPAuthAttempt(ctx, attempt.ID)
 	require.NoError(t, err)
-	env.srv.expireMCPAuthAttemptsOnce(ctx)
+	env.srv.mcpClientAuthArea().ExpireAttemptsOnce(ctx)
 
 	afterAwaiting, err := env.store.GetMCPAuthAttempt(ctx, attempt.ID)
 	require.NoError(t, err)
@@ -1067,7 +1068,7 @@ func TestMCPAuth_SweepLeavesValidMemberAttemptUntouched(t *testing.T) {
 
 	beforeAuthorized, err := env.store.GetMCPAuthAttempt(ctx, attempt.ID)
 	require.NoError(t, err)
-	env.srv.expireMCPAuthAttemptsOnce(ctx)
+	env.srv.mcpClientAuthArea().ExpireAttemptsOnce(ctx)
 
 	afterAuthorized, err := env.store.GetMCPAuthAttempt(ctx, attempt.ID)
 	require.NoError(t, err)
@@ -1143,7 +1144,7 @@ func TestMCPAuth_CancelVsReadyRaceAndLateReadyAfterDeadline(t *testing.T) {
 	row1, err := env.store.GetMCPAuthAttempt(ctx, att1.ID)
 	require.NoError(t, err)
 	now := time.Now().UTC()
-	after := env.srv.applyBrokerReceipt(ctx, row1, &mcpauth.BrokerAttemptReceipt{
+	after := env.srv.mcpClientAuthArea().ApplyBrokerReceipt(ctx, row1, &mcpauth.BrokerAttemptReceipt{
 		AttemptID:    row1.ID,
 		ProcessNonce: row1.ProcessNonce,
 		ContainerID:  row1.ContainerID,
@@ -1186,7 +1187,7 @@ func TestMCPAuth_CancelVsReadyRaceAndLateReadyAfterDeadline(t *testing.T) {
 	assert.Equal(t, mcpauth.StateReady, cancelResp.State, "committed ready must not be rewritten to cancelled")
 
 	// 3. Late ready receipt after deadline -> transitions to expired, never ready.
-	resolvedSrv, _ := resolveMCPAuthServerConfig(env.agent, "auth-probe")
+	resolvedSrv, _ := mcpclientauth.ResolveServerConfig(env.agent, "auth-probe")
 	past := time.Now().UTC().Truncate(time.Microsecond).Add(-10 * time.Minute)
 	expiredRow, _, err := env.store.CreateMCPAuthAttempt(ctx, &store.MCPAuthAttempt{
 		ID:              uuid.NewString(),
@@ -1207,7 +1208,7 @@ func TestMCPAuth_CancelVsReadyRaceAndLateReadyAfterDeadline(t *testing.T) {
 		ExpiresAt:       past.Add(time.Minute),
 	})
 	require.NoError(t, err)
-	lateRes := env.srv.applyBrokerReceipt(ctx, expiredRow, &mcpauth.BrokerAttemptReceipt{
+	lateRes := env.srv.mcpClientAuthArea().ApplyBrokerReceipt(ctx, expiredRow, &mcpauth.BrokerAttemptReceipt{
 		AttemptID:    expiredRow.ID,
 		ProcessNonce: expiredRow.ProcessNonce,
 		ContainerID:  expiredRow.ContainerID,
@@ -1243,7 +1244,7 @@ func TestMCPAuth_BrokerRestartStaleReceiptConfigChangeAndScopeNormalization(t *t
 	row, err := env.store.GetMCPAuthAttempt(ctx, att.ID)
 	require.NoError(t, err)
 	// Wrong nonce -> ignored.
-	unchanged := env.srv.applyBrokerReceipt(ctx, row, &mcpauth.BrokerAttemptReceipt{
+	unchanged := env.srv.mcpClientAuthArea().ApplyBrokerReceipt(ctx, row, &mcpauth.BrokerAttemptReceipt{
 		AttemptID:    row.ID,
 		ProcessNonce: uuid.NewString(),
 		ContainerID:  row.ContainerID,
@@ -1252,7 +1253,7 @@ func TestMCPAuth_BrokerRestartStaleReceiptConfigChangeAndScopeNormalization(t *t
 	})
 	assert.Equal(t, mcpauth.StateAwaitingAuthorization, unchanged.State)
 	// Stale seq (<= current) -> ignored.
-	unchanged = env.srv.applyBrokerReceipt(ctx, row, &mcpauth.BrokerAttemptReceipt{
+	unchanged = env.srv.mcpClientAuthArea().ApplyBrokerReceipt(ctx, row, &mcpauth.BrokerAttemptReceipt{
 		AttemptID:    row.ID,
 		ProcessNonce: row.ProcessNonce,
 		ContainerID:  row.ContainerID,
@@ -1430,7 +1431,7 @@ func TestMCPAuth_DisableExperimentCancelsActiveAndPreservesReady(t *testing.T) {
 	require.True(t, hasLinkBefore, "active attempt should have an in-memory broker authorization link")
 
 	// While hub.mcp_client_auth is enabled, sweep leaves the valid active attempt untouched.
-	env.srv.expireMCPAuthAttemptsOnce(ctx)
+	env.srv.mcpClientAuthArea().ExpireAttemptsOnce(ctx)
 	stillActive, err := env.store.GetMCPAuthAttempt(ctx, activeAtt.ID)
 	require.NoError(t, err)
 	assert.Equal(t, mcpauth.StateAwaitingAuthorization, stillActive.State)
@@ -1446,7 +1447,7 @@ func TestMCPAuth_DisableExperimentCancelsActiveAndPreservesReady(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 
 	// 4. Sweep cancels the active attempt via CAS, calls broker cancel, and clears broker link.
-	env.srv.expireMCPAuthAttemptsOnce(ctx)
+	env.srv.mcpClientAuthArea().ExpireAttemptsOnce(ctx)
 
 	cancelledRow, err := env.store.GetMCPAuthAttempt(ctx, activeAtt.ID)
 	require.NoError(t, err)
@@ -1471,7 +1472,7 @@ func TestMCPAuth_DisableExperimentCancelsActiveAndPreservesReady(t *testing.T) {
 	assert.Equal(t, 0, env.brokerClient.cancelCalled[readyAtt.ID])
 
 	// 6. CAS race guard: a stale pre-ready snapshot cannot overwrite terminal ready.
-	raced, ok := env.srv.cancelSingleAttempt(ctx, stalePreReady, time.Now().UTC())
+	raced, ok := env.srv.mcpClientAuthArea().CancelSingleAttempt(ctx, stalePreReady, time.Now().UTC())
 	assert.False(t, ok, "stale CAS cancel must not succeed against terminal ready")
 	assert.Equal(t, mcpauth.StateReady, raced.State)
 	assert.Equal(t, readyBefore.Version, raced.Version)
@@ -1766,7 +1767,7 @@ func TestMCPAuth_GraceExpiryBeforeLateStartFailsAndCleansUpBroker(t *testing.T) 
 func TestMCPAuth_UnacknowledgedStartPastGraceWindowFailsSessionLost(t *testing.T) {
 	ctx := context.Background()
 	env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
-	resolvedSrv, cfgErr := resolveMCPAuthServerConfig(env.agent, "auth-probe")
+	resolvedSrv, cfgErr := mcpclientauth.ResolveServerConfig(env.agent, "auth-probe")
 	require.Nil(t, cfgErr)
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -1787,7 +1788,7 @@ func TestMCPAuth_UnacknowledgedStartPastGraceWindowFailsSessionLost(t *testing.T
 				ServerName:      "auth-probe",
 				Mode:            tc.mode,
 				BrokerID:        env.broker.ID,
-				ContainerID:     agentPlacementToken(env.agent),
+				ContainerID:     mcpclientauth.AgentPlacementToken(env.agent),
 				AgentGeneration: env.agent.Generation,
 				ConfigSHA256:    resolvedSrv.ConfigSHA256,
 				RequestID:       uuid.NewString(),
@@ -1795,7 +1796,7 @@ func TestMCPAuth_UnacknowledgedStartPastGraceWindowFailsSessionLost(t *testing.T
 				State:           tc.initialState,
 				BrokerEventSeq:  0,
 				CallbackPort:    mcpauth.DefaultCallbackPort,
-				CreatedAt:       now.Add(-mcpAuthStartGraceWindow - time.Second),
+				CreatedAt:       now.Add(-mcpclientauth.DefaultStartGraceWindow - time.Second),
 				ExpiresAt:       now.Add(mcpauth.AttemptTTL),
 			})
 			require.NoError(t, err)
@@ -1844,4 +1845,75 @@ func TestMCPAuth_UnacknowledgedStartPastGraceWindowFailsSessionLost(t *testing.T
 		assert.Equal(t, mcpauth.StateReady, att.State)
 		assert.Equal(t, 0, env2.brokerClient.cancelCalled[att.ID], "legitimate synchronous ready check must not trigger broker cancel")
 	})
+}
+
+func TestMCPAuth_ConcreteBrokerClientsAndHybridRouting(t *testing.T) {
+	ctx := context.Background()
+
+	var keysClientCalls, ordinaryClientCalls int
+	brokerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(mcpauth.BrokerAttemptReceipt{
+			AttemptID: "att-1",
+			State:     mcpauth.StateAwaitingAuthorization,
+			EventSeq:  1,
+		})
+	}))
+	defer brokerSrv.Close()
+
+	ordinaryClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			ordinaryClientCalls++
+			return nil, errors.New("ordinary client must not be used for MCP auth")
+		}),
+	}
+	keysClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			keysClientCalls++
+			assert.Nil(t, req.GetBody, "keysClient request must disable GetBody")
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+
+	httpClient := &HTTPRuntimeBrokerClient{
+		transport: &brokerHTTPTransport{
+			client:     ordinaryClient,
+			keysClient: keysClient,
+		},
+	}
+	rec, err := httpClient.GetMCPAuthAttempt(ctx, "broker-1", brokerSrv.URL, "agent-slug", "att-1", mcpauth.BrokerBinding{ProjectID: "p-1"})
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateAwaitingAuthorization, rec.State)
+	assert.Equal(t, 1, keysClientCalls)
+	assert.Equal(t, 0, ordinaryClientCalls)
+
+	authClient := &AuthenticatedBrokerClient{
+		transport: &brokerHTTPTransport{
+			client:     ordinaryClient,
+			keysClient: keysClient,
+		},
+	}
+	rec, err = authClient.GetMCPAuthAttempt(ctx, "broker-1", brokerSrv.URL, "agent-slug", "att-1", mcpauth.BrokerBinding{ProjectID: "p-1"})
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateAwaitingAuthorization, rec.State)
+	assert.Equal(t, 2, keysClientCalls)
+	assert.Equal(t, 0, ordinaryClientCalls)
+
+	// ControlChannelBrokerClient fails cleanly when broker is not connected.
+	mgr := NewControlChannelManager(ControlChannelConfig{}, nil)
+	ctrlClient := NewControlChannelBrokerClient(mgr, nil, false)
+	_, err = ctrlClient.GetMCPAuthAttempt(ctx, "broker-offline", "", "agent-slug", "att-1", mcpauth.BrokerBinding{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not connected via control channel")
+
+	// HybridBrokerClient: HTTP route uses httpClient; absent route returns no-immediate-route error.
+	hybrid := NewHybridBrokerClient(mgr, httpClient, nil, false)
+	rec, err = hybrid.GetMCPAuthAttempt(ctx, "broker-http", brokerSrv.URL, "agent-slug", "att-1", mcpauth.BrokerBinding{ProjectID: "p-1"})
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateAwaitingAuthorization, rec.State)
+	assert.Equal(t, 3, keysClientCalls)
+
+	_, err = hybrid.GetMCPAuthAttempt(ctx, "broker-none", "", "agent-slug", "att-1", mcpauth.BrokerBinding{ProjectID: "p-1"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no immediate route to broker broker-none")
 }
