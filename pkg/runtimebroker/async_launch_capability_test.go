@@ -49,6 +49,10 @@ type asyncUnsupportedRuntime struct {
 
 func (*asyncUnsupportedRuntime) AsyncLaunchUnsupported() bool { return true }
 
+func newTestAsyncUnsupportedRuntime() runtime.Runtime {
+	return &asyncUnsupportedRuntime{MockRuntime: &runtime.MockRuntime{NameFunc: func() string { return "unsupported" }}}
+}
+
 func asyncCreateBody(name, launchID string) map[string]any {
 	return map[string]any{
 		"name": name, "asyncLaunch": true, "launchId": launchID,
@@ -64,7 +68,7 @@ func TestAsyncCreate_RuntimeWithoutAsyncSupportStaysSynchronous(t *testing.T) {
 		name string
 		rt   runtime.Runtime
 	}{
-		{"unsupported", &asyncUnsupportedRuntime{MockRuntime: &runtime.MockRuntime{NameFunc: func() string { return "unsupported" }}}},
+		{"unsupported", newTestAsyncUnsupportedRuntime()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &runtimeAsyncManager{asyncManager: newAsyncManager(), rt: tc.rt}
@@ -177,7 +181,7 @@ func TestAsyncCreate_CloudRunRuntimesReturnLaunchPending(t *testing.T) {
 // TestManagerSupportsAsyncLaunch covers the lookup on the real
 // agent.AgentManager the broker builds for each runtime.
 func TestManagerSupportsAsyncLaunch(t *testing.T) {
-	unsupportedMgr := agent.NewManager(&asyncUnsupportedRuntime{MockRuntime: &runtime.MockRuntime{NameFunc: func() string { return "unsupported" }}})
+	unsupportedMgr := agent.NewManager(newTestAsyncUnsupportedRuntime())
 	t.Cleanup(unsupportedMgr.Close)
 	if managerSupportsAsyncLaunch(unsupportedMgr) {
 		t.Error("unsupported-backed manager: got async support, want none")
