@@ -177,6 +177,7 @@ var compressBypassedUntagged = map[string]string{
 	"POST /api/v1/agents/{id}/workspace/sync-to/finalize":             "signed-URL path",
 	"GET /api/v1/artifacts/{id}/links":                                "signed-URL path",
 	"DELETE /api/v1/artifacts/{id}/links/{linkId}":                    "signed-URL path",
+	"POST /api/v1/artifacts/{id}/links/{linkId}/extend":               "signed-URL path",
 	"GET /api/v1/skills/{id}/resolve":                                 "signed-URL path",
 	"GET /api/v1/skills/{id}/versions":                                "signed-URL path",
 	"GET /api/v1/skills/{id}/versions/{vid}":                          "signed-URL path",
