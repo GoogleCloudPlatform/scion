@@ -630,18 +630,20 @@ func substrateServeBootstrapInitRunner(runInit func(argv []string, opts InitRunO
 // bootstrap wrongly returning 200 under that regression drive the real
 // RunInit for real, in-process, where no test assertion could see it.
 func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) int, opts ...substrate.Option) *substrate.Server {
-	return newSubstrateServeServerWithAddr(fmt.Sprintf(":%d", defaultSubstrateServePort), runInit, opts...)
-}
-
-func newSubstrateServeServerWithAddr(addr string, runInit func(argv []string, opts InitRunOptions) int, opts ...substrate.Option) *substrate.Server {
-	controlPort := parseSubstrateServePort(addr)
 	serverOpts := []substrate.Option{
 		substrate.WithPrivilegeDropChecker(substrateServePrivilegeDropChecker),
 		substrate.WithRootfsFixup(substrateServeRootfsFixup),
-		substrate.WithBootstrapInitRunner(substrateServeBootstrapInitRunner(runInit, controlPort)),
+		substrate.WithBootstrapInitRunner(substrateServeBootstrapInitRunner(runInit, defaultSubstrateServePort)),
 	}
 	serverOpts = append(serverOpts, opts...)
 	return substrate.NewServer(serverOpts...)
+}
+
+func newSubstrateServeServerWithAddr(addr string, runInit func(argv []string, opts InitRunOptions) int, opts ...substrate.Option) *substrate.Server {
+	addrOpts := append([]substrate.Option{
+		substrate.WithBootstrapInitRunner(substrateServeBootstrapInitRunner(runInit, parseSubstrateServePort(addr))),
+	}, opts...)
+	return newSubstrateServeServer(runInit, addrOpts...)
 }
 
 // newSubstrateHTTPServer builds the *http.Server substrate-serve listens

@@ -288,7 +288,7 @@ func TestStreamPTYHandler_BridgePTYStream_CleanAndDrop(t *testing.T) {
 		go func() { done <- p.bridgePTYStream(stream) }()
 
 		stream.finishDrop(errors.New("session ended"))
-		<-done
+		require.Error(t, <-done)
 
 		prober := &attachEndProber{
 			lookup:      &fixedAgentLookup{result: &AgentLookupResult{ContainerID: "scion-p1/actor-1", RuntimeName: "substrate", Runtime: rt}},

@@ -1039,11 +1039,13 @@ func (s *LocalPTYSession) bridgePTYStream(stream runtime.PTYStream) error {
 	defer func() { _ = stream.Close() }()
 
 	streamErrCh := make(chan error, 1)
+	streamDone := make(chan struct{})
 	wsErrCh := make(chan error, 1)
 	wsDone := make(chan struct{})
 
 	// Read from runtime PTY stream, send to WebSocket.
 	go func() {
+		defer close(streamDone)
 		buf := make([]byte, ptyMaxDataSize)
 		for {
 			n, readErr := stream.Read(buf)
@@ -1126,7 +1128,7 @@ func (s *LocalPTYSession) bridgePTYStream(stream runtime.PTYStream) error {
 	case err = <-wsErrCh:
 		s.cancel()
 		_ = stream.Close()
-		<-streamErrCh
+		<-streamDone
 		<-wsDone
 		s.cleanExit = stream.CleanExit()
 	case <-s.ctx.Done():
@@ -1138,7 +1140,7 @@ func (s *LocalPTYSession) bridgePTYStream(stream runtime.PTYStream) error {
 		} else {
 			<-wsDone
 		}
-		<-streamErrCh
+		<-streamDone
 		s.cleanExit = stream.CleanExit()
 	}
 	return err
@@ -1722,11 +1724,14 @@ func (h *StreamPTYHandler) bridgePTYStream(stream runtime.PTYStream) error {
 	defer func() { _ = stream.Close() }()
 
 	streamErrCh := make(chan error, 1)
+	streamDone := make(chan struct{})
 	inErrCh := make(chan error, 1)
+	inDone := make(chan struct{})
 	resizeDone := make(chan struct{})
 
 	// Read from runtime PTY stream, send to control channel.
 	go func() {
+		defer close(streamDone)
 		buf := make([]byte, ptyMaxDataSize)
 		for {
 			n, readErr := stream.Read(buf)
@@ -1745,6 +1750,7 @@ func (h *StreamPTYHandler) bridgePTYStream(stream runtime.PTYStream) error {
 
 	// Read from control channel, write to runtime PTY stream.
 	go func() {
+		defer close(inDone)
 		streamWriteClosed := false
 		for {
 			select {
@@ -1791,20 +1797,20 @@ func (h *StreamPTYHandler) bridgePTYStream(stream runtime.PTYStream) error {
 		h.cancel()
 		_ = stream.Close()
 		<-resizeDone
-		<-inErrCh
+		<-inDone
 	case err = <-inErrCh:
 		h.cancel()
 		_ = stream.Close()
 		<-resizeDone
-		<-streamErrCh
+		<-streamDone
 		h.cleanExit = stream.CleanExit()
 	case <-h.ctx.Done():
 		err = h.ctx.Err()
 		h.cancel()
 		_ = stream.Close()
 		<-resizeDone
-		<-streamErrCh
-		<-inErrCh
+		<-streamDone
+		<-inDone
 		h.cleanExit = stream.CleanExit()
 	}
 	return err

@@ -402,24 +402,12 @@ func runningResultFromPhase(phase string) runningResult {
 // waitForTmuxSession (factored out so both the readiness poll and the
 // post-exit probe share one implementation).
 func tmuxHasSession(ctx context.Context, runtimeCmd, containerID, namespace, execUser string, k8sConfig *rest.Config, k8sClientset kubernetes.Interface) probeResult {
-	return tmuxHasSessionWithRuntime(ctx, nil, runtimeCmd, containerID, namespace, execUser, k8sConfig, k8sClientset)
-}
-
-// tmuxHasSessionWithRuntime is tmuxHasSession with the matched runtime.Runtime
-// instance, allowing runtimes that implement PTYDialerRuntime (such as
-// Substrate) to probe via rt.Exec rather than spawning a host CLI binary.
-func tmuxHasSessionWithRuntime(ctx context.Context, rt runtime.Runtime, runtimeCmd, containerID, namespace, execUser string, k8sConfig *rest.Config, k8sClientset kubernetes.Interface) probeResult {
 	execUser = sanitizeExecUser(execUser)
 	isK8s := runtimeCmd == "kubernetes" || runtimeCmd == "k8s"
 	isCloudRunSandbox := runtimeCmd == "cloudrun-sandbox"
 
 	if ctx.Err() != nil {
 		return probeUnknown
-	}
-
-	if _, isDialer := rt.(runtime.PTYDialerRuntime); isDialer {
-		_, checkErr := rt.Exec(ctx, containerID, []string{"tmux", "has-session", "-t", "scion"})
-		return classifyProbeErr(ctx, checkErr)
 	}
 
 	var checkErr error
@@ -439,6 +427,22 @@ func tmuxHasSessionWithRuntime(ctx context.Context, rt runtime.Runtime, runtimeC
 	}
 
 	return classifyProbeErr(ctx, checkErr)
+}
+
+// tmuxHasSessionWithRuntime is tmuxHasSession with the matched runtime.Runtime
+// instance, allowing runtimes that implement PTYDialerRuntime (such as
+// Substrate) to probe via rt.Exec rather than spawning a host CLI binary.
+func tmuxHasSessionWithRuntime(ctx context.Context, rt runtime.Runtime, runtimeCmd, containerID, namespace, execUser string, k8sConfig *rest.Config, k8sClientset kubernetes.Interface) probeResult {
+	if ctx.Err() != nil {
+		return probeUnknown
+	}
+
+	if _, isDialer := rt.(runtime.PTYDialerRuntime); isDialer {
+		_, checkErr := rt.Exec(ctx, containerID, []string{"tmux", "has-session", "-t", "scion"})
+		return classifyProbeErr(ctx, checkErr)
+	}
+
+	return tmuxHasSession(ctx, runtimeCmd, containerID, namespace, execUser, k8sConfig, k8sClientset)
 }
 
 // classifyProbeErr turns a has-session exec result into a probeResult. A nil

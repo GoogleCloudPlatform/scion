@@ -146,8 +146,8 @@ func (s *Server) servePTY(w http.ResponseWriter, r *http.Request, execUser, sess
 	defer func() { _ = proc.Close() }()
 
 	ptyReadDone := make(chan struct{})
-	wsWriteErr := make(chan error, 1)
-	wsReadDone := make(chan error, 1)
+	wsWriteErr := make(chan struct{}, 1)
+	wsReadDone := make(chan struct{}, 1)
 	ptyGoroutineDone := make(chan struct{})
 	wsGoroutineDone := make(chan struct{})
 
@@ -159,7 +159,7 @@ func (s *Server) servePTY(w http.ResponseWriter, r *http.Request, execUser, sess
 			n, readErr := proc.Read(buf)
 			if n > 0 {
 				if err := writeJSON(wsprotocol.NewPTYDataMessage(buf[:n])); err != nil {
-					wsWriteErr <- err
+					wsWriteErr <- struct{}{}
 					return
 				}
 			}
@@ -177,7 +177,7 @@ func (s *Server) servePTY(w http.ResponseWriter, r *http.Request, execUser, sess
 		for {
 			_, data, readErr := conn.ReadMessage()
 			if readErr != nil {
-				wsReadDone <- readErr
+				wsReadDone <- struct{}{}
 				return
 			}
 			env, parseErr := wsprotocol.ParseEnvelope(data)

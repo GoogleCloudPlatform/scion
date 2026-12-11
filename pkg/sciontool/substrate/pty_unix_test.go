@@ -141,7 +141,7 @@ func TestHandlePTY_InteractiveRoundTripResizeAndCleanClose(t *testing.T) {
 	}
 	t.Cleanup(func() { execCandidateEnv = origCand })
 
-	srv := NewServer(WithInitRunner(func([]string, bool) int { return 0 }))
+	srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithInitRunner(func([]string, bool) int { return 0 }))
 	bootstrapForPTYTest(t, srv, "pty-secret-token")
 
 	ts := httptest.NewServer(srv.Handler())
@@ -225,7 +225,7 @@ func TestHandlePTY_NonZeroExitReportsSessionGone(t *testing.T) {
 	})
 	t.Cleanup(restoreResolve)
 
-	srv := NewServer(WithInitRunner(func([]string, bool) int { return 0 }))
+	srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithInitRunner(func([]string, bool) int { return 0 }))
 	bootstrapForPTYTest(t, srv, "pty-secret-token")
 
 	ts := httptest.NewServer(srv.Handler())
@@ -268,7 +268,7 @@ func TestHandlePTY_AbruptDisconnectReapsChild(t *testing.T) {
 	})
 	t.Cleanup(restoreResolve)
 
-	srv := NewServer(WithInitRunner(func([]string, bool) int { return 0 }))
+	srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithInitRunner(func([]string, bool) int { return 0 }))
 	bootstrapForPTYTest(t, srv, "pty-reap-token")
 
 	ts := httptest.NewServer(srv.Handler())
@@ -311,7 +311,7 @@ func TestHandlePTY_ConcurrentInputResizeAndTrailingWriteRace(t *testing.T) {
 	})
 	t.Cleanup(restoreResolve)
 
-	srv := NewServer(WithInitRunner(func([]string, bool) int { return 0 }))
+	srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithInitRunner(func([]string, bool) int { return 0 }))
 	bootstrapForPTYTest(t, srv, "pty-race-token")
 
 	ts := httptest.NewServer(srv.Handler())

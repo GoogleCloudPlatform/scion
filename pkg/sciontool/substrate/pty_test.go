@@ -44,7 +44,7 @@ func bootstrapForPTYTest(t *testing.T, srv *Server, controlToken string) {
 }
 
 func TestHandlePTY_MethodAndAuth(t *testing.T) {
-	srv := NewServer(WithInitRunner(func([]string, bool) int { return 0 }))
+	srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithInitRunner(func([]string, bool) int { return 0 }))
 	h := srv.Handler()
 
 	// Wrong HTTP method.
@@ -86,7 +86,7 @@ func TestHandlePTY_MethodAndAuth(t *testing.T) {
 }
 
 func TestHandlePTY_ParamValidation(t *testing.T) {
-	srv := NewServer(WithInitRunner(func([]string, bool) int { return 0 }))
+	srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithInitRunner(func([]string, bool) int { return 0 }))
 	bootstrapForPTYTest(t, srv, "control-secret-token")
 	h := srv.Handler()
 
@@ -138,7 +138,7 @@ func TestHandleBootstrap_ForwardsEnablePortForwarding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gotCh := make(chan BootstrapInitOptions, 1)
-			srv := NewServer(WithBootstrapInitRunner(func(argv []string, opts BootstrapInitOptions) int {
+			srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithBootstrapInitRunner(func(argv []string, opts BootstrapInitOptions) int {
 				gotCh <- opts
 				return 0
 			}))
