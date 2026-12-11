@@ -84,8 +84,14 @@ type BootstrapRequest struct {
 	// form from the same helper.
 	StartCmd string `json:"start_cmd"`
 	// ControlToken is the bearer token required on all later
-	// /scion/v1/exec and /scion/v1/logs calls.
+	// /scion/v1/exec, /scion/v1/logs, and /scion/v1/pty calls.
 	ControlToken string `json:"control_token"`
+	// EnablePortForwarding tells substrate-serve's in-process init to enable
+	// outbound Conduit / port-forward WebSocket sessions and auto-expose.
+	// Supplied directly by the operator-configured runtime broker (never from
+	// tenant-writable Env) and defaults to false so Substrate v1.0.x clusters
+	// without WebSocket egress keep port forwarding disabled.
+	EnablePortForwarding bool `json:"enable_port_forwarding,omitempty"`
 }
 
 // ExecRequest is the body of POST /scion/v1/exec.

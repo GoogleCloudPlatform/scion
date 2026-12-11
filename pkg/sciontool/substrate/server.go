@@ -99,6 +99,18 @@ const (
 // the init logic required by substrate-runtime.md §5.1.
 type InitRunner func(argv []string, forwardTermSignal bool) int
 
+// BootstrapInitOptions carries per-bootstrap options from POST /scion/v1/bootstrap
+// into the in-process init runner.
+type BootstrapInitOptions struct {
+	ForwardTermSignal    bool
+	EnablePortForwarding bool
+}
+
+// BootstrapInitRunner is InitRunner with per-bootstrap options (such as
+// EnablePortForwarding). When configured via WithBootstrapInitRunner, it takes
+// precedence over WithInitRunner.
+type BootstrapInitRunner func(argv []string, opts BootstrapInitOptions) int
+
 // PrivilegeDropChecker is InitRunner's synchronous companion: when the
 // privilege drop that setupHostUser is about to attempt cannot succeed,
 // Run() must return an error and the broker must delete the actor, not just
@@ -140,11 +152,12 @@ type RootfsFixup func()
 
 // Server implements the `sciontool substrate-serve` control server
 // (substrate-runtime.md §5.1): healthz, one-shot bootstrap, authenticated
-// exec, and authenticated logs. /pty, /rehydrate and /tunnel/open are not
-// currently supported.
+// exec, authenticated logs, and interactive PTY attach (/scion/v1/pty).
+// /rehydrate and /tunnel/open are not currently supported.
 type Server struct {
 	nonceVerifier      NonceVerifier
 	runInit            InitRunner
+	runBootstrapInit   BootstrapInitRunner
 	privilegeDropCheck PrivilegeDropChecker
 	rootfsFixup        RootfsFixup
 
@@ -187,6 +200,13 @@ func WithNonceVerifier(v NonceVerifier) Option {
 // bootstrap requests; tests that only exercise auth/state may omit it.
 func WithInitRunner(r InitRunner) Option {
 	return func(s *Server) { s.runInit = r }
+}
+
+// WithBootstrapInitRunner sets the options-aware function used to run the init
+// path after a successful bootstrap. When set, it takes precedence over
+// WithInitRunner and receives per-bootstrap fields such as EnablePortForwarding.
+func WithBootstrapInitRunner(r BootstrapInitRunner) Option {
+	return func(s *Server) { s.runBootstrapInit = r }
 }
 
 // WithPrivilegeDropChecker sets the synchronous precondition handleBootstrap
@@ -253,6 +273,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/scion/v1/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("/scion/v1/exec", s.handleExec)
 	mux.HandleFunc("/scion/v1/logs", s.handleLogs)
+	mux.HandleFunc("/scion/v1/pty", s.handlePTY)
 	return mux
 }
 
@@ -461,13 +482,22 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.runInit != nil {
+	if s.runBootstrapInit != nil || s.runInit != nil {
 		childArgs := []string{"sh", "-c", req.StartCmd}
+		enablePortForwarding := req.EnablePortForwarding
 		go func() {
 			// forwardTermSignal=false: substrate-serve is PID 1 and owns
 			// SIGTERM itself (log, don't forward — see
 			// cmd/substrate_serve.go and InitRunOptions.ForwardTermSignal).
-			exitCode := s.runInit(childArgs, false)
+			var exitCode int
+			if s.runBootstrapInit != nil {
+				exitCode = s.runBootstrapInit(childArgs, BootstrapInitOptions{
+					ForwardTermSignal:    false,
+					EnablePortForwarding: enablePortForwarding,
+				})
+			} else {
+				exitCode = s.runInit(childArgs, false)
+			}
 			log.Info("substrate-serve: in-process init exited with code %d", exitCode)
 			// The control server deliberately stays up regardless of
 			// exitCode — Substrate does not observe PID 1 exiting as a

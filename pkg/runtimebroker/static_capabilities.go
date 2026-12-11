@@ -123,21 +123,19 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 //   - kubernetes: the client-go SPDY exec bridged to the WebSocket
 //     (runK8sExec);
 //   - cloudrun-sandbox: the sandbox binary's exec under a local PTY
-//     (startCloudRunSandboxExec).
+//     (startCloudRunSandboxExec);
+//   - substrate: the control server's /scion/v1/pty WebSocket bridged
+//     through SubstrateRuntime.DialPTY (runPTYDialer).
 //
 // Everything else reports false, including a nil rt, a degraded
-// *ErrorRuntime placeholder, cloudrun (its instances are reached through
-// the Cloud Run exec connector, which the PTY path does not use) and
-// substrate (no attach primitive: the direct-connect
-// handler refuses it with a 501 before the WebSocket upgrade, and the
-// control-channel handler closes the stream before starting an exec
-// session). The type check is on the runtime implementation itself, so
-// profile aliases (k8s, remote, local) resolve to the same answer as the
-// runtime they construct.
+// *ErrorRuntime placeholder, and cloudrun (its instances are reached through
+// the Cloud Run exec connector, which the PTY path does not use). The type
+// check is on the runtime implementation itself, so profile aliases (k8s,
+// remote, local) resolve to the same answer as the runtime they construct.
 func webPTYSupported(rt scionrt.Runtime) bool {
 	switch rt.(type) {
 	case *scionrt.DockerRuntime, *scionrt.PodmanRuntime, *scionrt.AppleContainerRuntime,
-		*scionrt.KubernetesRuntime, *scionrt.CloudRunSandboxRuntime:
+		*scionrt.KubernetesRuntime, *scionrt.CloudRunSandboxRuntime, *scionrt.SubstrateRuntime:
 		// None of these opts out of attach today; the check keeps the
 		// answer right in case a listed runtime later does.
 		return scionrt.HasAttachSupport(rt)

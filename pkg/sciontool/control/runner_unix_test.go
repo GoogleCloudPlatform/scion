@@ -22,6 +22,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 )
 
 func TestNewLocalRunner_PrivilegeDropMatrix(t *testing.T) {
@@ -91,5 +93,36 @@ func TestNewLocalRunner_PrivilegeDropMatrix(t *testing.T) {
 				t.Fatalf("NewLocalRunner(%d, %d, unenforced) as root unexpected err = %v", tt.uid, tt.gid, err)
 			}
 		})
+	}
+}
+
+func TestRunnerEnv_ScrubsPathWhenPrivilegeDropRequired(t *testing.T) {
+	t.Setenv("PATH", "/tmp/attacker:/usr/bin")
+	t.Setenv("LANG", "C.UTF-8")
+	t.Setenv("SCION_SECRET", "do-not-leak")
+
+	env := runnerEnv("scion", true)
+	var gotPath, gotLang, gotHome string
+	for _, kv := range env {
+		switch {
+		case strings.HasPrefix(kv, "PATH="):
+			gotPath = strings.TrimPrefix(kv, "PATH=")
+		case strings.HasPrefix(kv, "LANG="):
+			gotLang = strings.TrimPrefix(kv, "LANG=")
+		case strings.HasPrefix(kv, "HOME="):
+			gotHome = strings.TrimPrefix(kv, "HOME=")
+		case strings.HasPrefix(kv, "SCION_SECRET="):
+			t.Errorf("credential leaked into runnerEnv: %s", kv)
+		}
+	}
+	wantPath := strings.Join(rootexec.SearchPath, ":")
+	if gotPath != wantPath {
+		t.Errorf("PATH = %q, want %q", gotPath, wantPath)
+	}
+	if gotLang != "C.UTF-8" {
+		t.Errorf("LANG = %q, want C.UTF-8", gotLang)
+	}
+	if gotHome != "/home/scion" {
+		t.Errorf("HOME = %q, want /home/scion", gotHome)
 	}
 }

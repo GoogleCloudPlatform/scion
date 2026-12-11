@@ -6,15 +6,12 @@ package runtime
 
 import "testing"
 
-// The substrate runtime has no exec/attach/TTY primitive and
-// must opt out. This method is the sole source of the substrate refusal on
-// every path (broker pre-upgrade gate, control-channel gate, /info,
-// heartbeat, registration) — no caller may gate on an agentRuntime string
-// literal instead; flipping it to true would silently re-enable a
-// post-upgrade failure for substrate agents.
-func TestHasAttachSupport_SubstrateRuntimeOptsOut(t *testing.T) {
-	if HasAttachSupport(&SubstrateRuntime{}) {
-		t.Error("HasAttachSupport(&SubstrateRuntime{}) = true, want false: substrate has no attach primitive")
+// The substrate runtime supports interactive attach via /scion/v1/pty
+// (SubstrateRuntime.DialPTY) and, when websocket_egress is enabled with
+// hub.conduit, via Conduit PTY streams.
+func TestHasAttachSupport_SubstrateRuntimeSupported(t *testing.T) {
+	if !HasAttachSupport(&SubstrateRuntime{}) {
+		t.Error("HasAttachSupport(&SubstrateRuntime{}) = false, want true: substrate supports PTY attach via /scion/v1/pty")
 	}
 }
 

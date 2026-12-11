@@ -23,10 +23,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/procreap"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 )
 
@@ -55,8 +57,16 @@ func NewLocalRunner(uid, gid int, username string, requirePrivilegeDrop bool) tm
 		if len(argv) == 0 {
 			return "", errors.New("control: empty argv")
 		}
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Env = runnerEnv(username)
+		cmdPath := argv[0]
+		if requirePrivilegeDrop && !strings.Contains(cmdPath, "/") {
+			resolved, err := rootexec.Resolve(cmdPath)
+			if err != nil {
+				return "", errors.New("control: delivery command could not run")
+			}
+			cmdPath = resolved
+		}
+		cmd := exec.CommandContext(ctx, cmdPath, argv[1:]...)
+		cmd.Env = runnerEnv(username, requirePrivilegeDrop)
 		cmd.Dir = "/"
 		if stdin != nil {
 			cmd.Stdin = stdin
@@ -79,9 +89,12 @@ func NewLocalRunner(uid, gid int, username string, requirePrivilegeDrop bool) tm
 	})
 }
 
-func runnerEnv(username string) []string {
+func runnerEnv(username string, scrubPath bool) []string {
 	var env []string
 	for _, k := range runnerPassEnv {
+		if scrubPath && k == "PATH" {
+			continue
+		}
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
@@ -90,6 +103,9 @@ func runnerEnv(username string) []string {
 		env = append(env, "HOME=/home/"+username, "USER="+username, "LOGNAME="+username)
 	} else if home, ok := os.LookupEnv("HOME"); ok {
 		env = append(env, "HOME="+home)
+	}
+	if scrubPath {
+		return rootexec.Env(env...)
 	}
 	return env
 }

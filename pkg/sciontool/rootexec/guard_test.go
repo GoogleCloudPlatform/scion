@@ -189,6 +189,16 @@ var execSiteAllowlist = map[execSite]string{
 		Call: `execCommandContext(runCtx, shPath, "-c", cmdString)`,
 	}: "shPath comes from execResolve (rootexec.Resolve) a few lines above",
 
+	// startSubstratePTY's tmuxPath is assigned in servePTY from
+	// execResolve("tmux") (production: rootexec.Resolve) before invoking
+	// startSubstratePTY, never a bare name — this guard's static check
+	// cannot follow the resolved value across the function boundary.
+	{
+		File: "pkg/sciontool/substrate/pty_unix.go",
+		Func: "startSubstratePTY",
+		Call: `exec.Command(tmuxPath, "attach-session", "-t", session)`,
+	}: "tmuxPath comes from execResolve (rootexec.Resolve) in servePTY before calling startSubstratePTY",
+
 	// trajectory/normalize_exec_unix.go's buildCommand: e.selfExe defaults to
 	// rootexec.SelfExe() ("/proc/self/exe") and is validated as an absolute
 	// path in NewSandboxExecutor; the child runs with dropped workload

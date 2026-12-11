@@ -700,7 +700,8 @@
             "image_digest_cache_ttl": {
               "type": "string",
               "description": "Go duration string bounding how long tag-to-digest resolutions are cached in memory (e.g. \"5m\"). Empty defaults to 5m; \"0s\" disables caching."
-            }
+            },
+            "websocket_egress": { "type": "boolean", "description": "Set to true when the cluster's Agent Substrate version supports outbound WebSocket upgrades through atenet-egress (v1.1.0-rc.2+). Enables Conduit agent sessions, port-forward tunnels, and auto-expose inside Substrate actors. Defaults to false for safe behavior on Substrate v1.0.x." }
           },
           "additionalProperties": false
         },

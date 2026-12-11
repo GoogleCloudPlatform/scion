@@ -278,6 +278,28 @@ nothing backing the `ClusterTrustBundle` name, the actor fails to start
 entirely. Leaving `egress_trust_bundle` empty (the default) is
 byte-identical to not having this feature at all.
 
+### `websocket_egress`: opt in to Conduit & outbound tunnels on Substrate v1.1.0-rc.2+
+
+By default (`websocket_egress: false`), `sciontool substrate-serve` keeps
+outbound Conduit sessions, port-forward tunnels, and auto-expose disabled so
+actors running on Substrate v1.0.x (where `atenet-egress` rejects WebSocket
+upgrades with HTTP 403) do not spin retrying an unreachable tunnel.
+
+On clusters running **Agent Substrate v1.1.0-rc.2 or newer** (which carries
+WebSocket over HTTP/1.1 through `atenet-egress`), set
+`runtimes.<name>.substrate.websocket_egress: true` in operator settings to
+enable Conduit agent sessions (TCP port forwarding, Conduit PTY/SSH, and
+control RPCs), legacy port-forward tunnel fallback, and auto-expose inside
+actors. Like every other field under `runtimes.<name>.substrate`, this setting
+is operator-only and cannot be overridden by project or repository settings.
+`substrate-serve`'s own control port (`80` by default) is automatically denied
+for Conduit TCP/SSH forwarding, legacy port-forwarding, and auto-expose.
+
+Interactive terminal attach (`scion attach` and the Hub Web PTY) works via
+`GET /scion/v1/pty` over `atenet-router` regardless of `websocket_egress` (and
+also via Conduit PTY when `websocket_egress: true` and `hub.conduit` are
+enabled).
+
 ### `server.broker.broker_id` in the ConfigMap
 
 `HUB_BROKER_ID` fills `server.broker.broker_id` (`pkg/config/settings_v1.go`

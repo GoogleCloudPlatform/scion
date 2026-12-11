@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // TargetActorHeader is the header Substrate's inbound atenet-router uses to
@@ -303,6 +305,133 @@ func (c *RouterClient) doOnce(ctx context.Context, atespace, actor string, port 
 	// The tunnel succeeded and the request reached the actor; never replay
 	// inner responses (including an actor-returned 503).
 	return resp, false, nil
+}
+
+// DialWebSocket opens a WebSocket connection to path on port of the actor
+// identified by atespace/actor through the router, with the same TLS and 503
+// retry semantics as Do:
+//   - port 80 (ControlServerPort) upgrades over Endpoint (https -> wss when TLS
+//     is enabled, refusing plaintext) with TargetActorHeader; router-originated
+//     503 responses are retried with routerRetryBackoff.
+//   - any other port upgrades inside a fresh CONNECT tunnel to ConnectEndpoint;
+//     a 503 refusal on the outer CONNECT is retried with routerRetryBackoff.
+//
+// On a non-retryable HTTP refusal from the router or actor, DialWebSocket
+// returns the *http.Response alongside the dial error; the caller is
+// responsible for closing resp.Body when resp != nil.
+func (c *RouterClient) DialWebSocket(ctx context.Context, atespace, actor string, port int, path string, hdr http.Header) (*websocket.Conn, *http.Response, error) {
+	for attempt := 0; ; attempt++ {
+		conn, resp, retryable, err := c.dialWebSocketOnce(ctx, atespace, actor, port, path, hdr)
+		if err == nil {
+			return conn, resp, nil
+		}
+		if !retryable || attempt >= len(routerRetryBackoff) {
+			return nil, resp, err
+		}
+		if resp != nil && resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+		}
+		sleep := c.sleep
+		if sleep == nil {
+			sleep = sleepContext
+		}
+		if serr := sleep(ctx, routerRetryBackoff[attempt]); serr != nil {
+			return nil, nil, serr
+		}
+	}
+}
+
+func (c *RouterClient) dialWebSocketOnce(ctx context.Context, atespace, actor string, port int, path string, hdr http.Header) (*websocket.Conn, *http.Response, bool, error) {
+	reqHdr := make(http.Header, len(hdr)+1)
+	copyHeaders(reqHdr, hdr)
+
+	if port == ControlServerPort || port == 0 {
+		wsBase, err := routerWebSocketBaseURL(c.Endpoint, c.TLS != nil)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		reqHdr.Set(TargetActorHeader, atespace+"/"+actor)
+		dialer := &websocket.Dialer{
+			Proxy:            nil,
+			HandshakeTimeout: connectDialTimeout,
+			ReadBufferSize:   4096,
+			WriteBufferSize:  4096,
+		}
+		if c.TLS != nil {
+			tlsSource := c.TLS
+			dialer.NetDialTLSContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
+				return dialTLS(dctx, tlsSource, network, addr)
+			}
+			dialer.NetDialContext = func(context.Context, string, string) (net.Conn, error) {
+				return nil, errPlaintextDialRefused
+			}
+		} else if c.HTTPClient != nil {
+			if tr, ok := c.HTTPClient.Transport.(*http.Transport); ok && tr != nil {
+				dialer.NetDialContext = tr.DialContext
+				dialer.NetDialTLSContext = tr.DialTLSContext
+				dialer.TLSClientConfig = tr.TLSClientConfig
+			}
+		}
+		conn, resp, err := dialer.DialContext(ctx, wsBase+path, reqHdr)
+		if err != nil {
+			retryable := resp != nil && resp.StatusCode == http.StatusServiceUnavailable
+			return nil, resp, retryable, err
+		}
+		return conn, resp, false, nil
+	}
+
+	if c.ConnectEndpoint == "" {
+		return nil, nil, false, fmt.Errorf("substrate: router connect endpoint is not configured (needed for actor port %d)", port)
+	}
+	authority := net.JoinHostPort(actor, strconv.Itoa(port))
+	dialer := &websocket.Dialer{
+		Proxy:            nil,
+		HandshakeTimeout: connectDialTimeout,
+		ReadBufferSize:   4096,
+		WriteBufferSize:  4096,
+		NetDialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			return c.dialConnect(dctx, atespace, actor, port)
+		},
+	}
+	conn, resp, err := dialer.DialContext(ctx, "ws://"+authority+path, reqHdr)
+	if err != nil {
+		var refused *connectRefusedError
+		if errors.As(err, &refused) {
+			refusedResp := &http.Response{
+				Status:     refused.status,
+				StatusCode: refused.code,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(refused.body)),
+			}
+			return nil, refusedResp, refused.code == http.StatusServiceUnavailable, err
+		}
+		return nil, resp, false, err
+	}
+	return conn, resp, false, nil
+}
+
+func routerWebSocketBaseURL(endpoint string, tlsEnabled bool) (string, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(endpoint), "/"))
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("substrate: invalid router_endpoint %q", endpoint)
+	}
+	if tlsEnabled {
+		if !strings.EqualFold(u.Scheme, "https") {
+			return "", fmt.Errorf("substrate: router_endpoint %q must use https:// when TLS is enabled", endpoint)
+		}
+		u.Scheme = "wss"
+		return u.String(), nil
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		u.Scheme = "wss"
+	case "http", "ws":
+		u.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("substrate: unsupported router_endpoint scheme %q", u.Scheme)
+	}
+	return u.String(), nil
 }
 
 // DropActor closes and forgets every pooled CONNECT tunnel to

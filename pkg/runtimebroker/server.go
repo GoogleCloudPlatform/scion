@@ -3111,7 +3111,7 @@ func (s *Server) LookupAgent(ctx context.Context, slug, projectID string) (*Agen
 		// need to know the container's actual state right now — like
 		// classifyAttachEnd's stopped check — need the runtime's own
 		// unmerged phase instead.
-		Phase:   rawRuntimePhase(ctx, resolvedRuntime, slug, containerID),
+		Phase:   rawRuntimePhase(ctx, resolvedRuntime, slug, projectID, containerID),
 		Runtime: resolvedRuntime,
 	}
 
@@ -3138,34 +3138,48 @@ func (s *Server) LookupAgent(ctx context.Context, slug, projectID string) (*Agen
 // from that merged view). It never errors: a failed list call, a nil
 // runtime, or a containerID that no longer appears in the listing all return
 // "", which runningResultFromPhase (pty_classifier.go) already treats as
-// unknown rather than guessing running or stopped. The name-only filter
-// (matching LookupContainerID/LookupAgent's own backward-compat fallback
-// filter) is intentionally broader than scopedNameFilter's project-scoped
-// one — this runs after LookupAgent has already uniquely resolved
-// containerID by whichever filter matched (the primary, auxiliary, or
-// backward-compat fallback path), so matching back by containerID rather
-// than re-deriving which filter won is both simpler and exact.
-func rawRuntimePhase(ctx context.Context, rt scionrt.Runtime, slug, containerID string) string {
+// unknown rather than guessing running or stopped.
+//
+// When projectID is non-empty, the project-scoped filter (scopedNameFilter) is
+// tried first before falling back to the broader name-only filter: runtimes
+// that hide ambiguous unscoped slugs across projects (such as SubstrateRuntime,
+// which omits all actors sharing a slug when no project scope is supplied)
+// return empty on a name-only query even though containerID was uniquely
+// resolved under projectID. Falling back to the name-only filter when the
+// scoped list does not contain containerID preserves backward compatibility
+// for legacy containers that carry no project label.
+func rawRuntimePhase(ctx context.Context, rt scionrt.Runtime, slug, projectID, containerID string) string {
 	if rt == nil || containerID == "" {
 		return ""
+	}
+	matchContainer := func(agents []api.AgentInfo) (string, bool) {
+		for _, a := range agents {
+			id := a.Labels["scion.container.id"]
+			if id == "" {
+				id = a.ContainerID
+			}
+			if id == "" {
+				id = a.ID
+			}
+			if id == containerID {
+				return a.Phase, true
+			}
+		}
+		return "", false
+	}
+	if projectID != "" {
+		if agents, err := rt.List(ctx, scopedNameFilter(slug, projectID)); err == nil {
+			if phase, ok := matchContainer(agents); ok {
+				return phase
+			}
+		}
 	}
 	agents, err := rt.List(ctx, map[string]string{"scion.name": slug})
 	if err != nil {
 		return ""
 	}
-	for _, a := range agents {
-		id := a.Labels["scion.container.id"]
-		if id == "" {
-			id = a.ContainerID
-		}
-		if id == "" {
-			id = a.ID
-		}
-		if id == containerID {
-			return a.Phase
-		}
-	}
-	return ""
+	phase, _ := matchContainer(agents)
+	return phase
 }
 
 // scopedNameFilter builds the Runtime.List label filter for a slug lookup,

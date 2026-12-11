@@ -6,6 +6,7 @@ package commands
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -70,8 +71,10 @@ listens on the port the inbound router targets by default (:80) and serves:
   POST /scion/v1/exec       authenticated exec, used for message delivery
                             and other broker-side operations
   GET  /scion/v1/logs       authenticated bounded tail of /home/scion/agent.log
+  GET  /scion/v1/pty        authenticated WebSocket PTY attach to the
+                            "scion" tmux session
 
-/pty, /rehydrate and /tunnel/open are not currently supported.
+/rehydrate and /tunnel/open are not currently supported.
 
 Known limitation: substrate-serve logs SIGTERM but does not forward
 it to the harness and does not exit. Full eviction handling — suspending the
@@ -108,16 +111,35 @@ func init() {
 // not the state gitCloneWorkspace and the pre-start-hook ownership fixup
 // leave it in.
 func substrateServeInitOptions(forwardTermSignal bool) InitRunOptions {
+	return substrateServeInitOptionsForBootstrap(substrate.BootstrapInitOptions{
+		ForwardTermSignal:    forwardTermSignal,
+		EnablePortForwarding: false,
+	}, defaultSubstrateServePort)
+}
+
+const defaultSubstrateServePort = 80
+
+func substrateServeInitOptionsForBootstrap(bopts substrate.BootstrapInitOptions, controlPort int) InitRunOptions {
+	var extraDenied []int
+	if controlPort > 0 {
+		extraDenied = []int{controlPort}
+	}
 	return InitRunOptions{
-		DisableTermSignalForwarding: !forwardTermSignal,
+		DisableTermSignalForwarding: !bopts.ForwardTermSignal,
 		// RequirePrivilegeDrop: true — substrate always starts the actor as
 		// UID 0, so a failed/skipped privilege drop can only mean "still
 		// root," never a legitimate rootless outcome (see
 		// InitRunOptions.RequirePrivilegeDrop).
 		RequirePrivilegeDrop: true,
-		// DisablePortForwarding: true — Substrate's egress is HTTP(S)-only
-		// and default-deny (see InitRunOptions.DisablePortForwarding).
-		DisablePortForwarding: true,
+		// DisablePortForwarding defaults to true for Substrate v1.0.x clusters
+		// whose atenet-egress does not forward WebSocket upgrades; cleared when
+		// the operator-configured broker explicitly sets EnablePortForwarding
+		// in BootstrapRequest (Substrate v1.1.0-rc.2+).
+		DisablePortForwarding: !bopts.EnablePortForwarding,
+		// ExtraDeniedPorts prevents Conduit TCP/SSH forwarding, legacy
+		// port-forward tunnels, and auto-expose from ever targeting
+		// substrate-serve's own control server port on loopback.
+		ExtraDeniedPorts: extraDenied,
 		// DisableReExec: true — RunInit runs embedded in substrate-serve's
 		// PID 1, which receives its secrets in-process (bootstrap body plus
 		// os.Setenv), never through its own execve environment; re-execing
@@ -126,6 +148,25 @@ func substrateServeInitOptions(forwardTermSignal bool) InitRunOptions {
 		DisableReExec:     true,
 		ResolveWorkingDir: substrateResolveHarnessWorkingDir,
 	}
+}
+
+// parseSubstrateServePort extracts the TCP listening port from addr (e.g. ":80"
+// -> 80). Returns 0 when addr uses an ephemeral port (":0") or cannot be parsed.
+func parseSubstrateServePort(addr string) int {
+	_, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || portStr == "" {
+		return 0
+	}
+	if p, err := strconv.Atoi(portStr); err == nil {
+		if p > 0 && p <= 65535 {
+			return p
+		}
+		return 0
+	}
+	if p, err := net.LookupPort("tcp", portStr); err == nil && p > 0 && p <= 65535 {
+		return p
+	}
+	return 0
 }
 
 // substrateResolveHarnessWorkingDir is the InitRunOptions.ResolveWorkingDir
@@ -567,6 +608,12 @@ func resolveSubstrateBootstrapVerifier(opts substrateBootstrapAuthOptions, geten
 	return substrate.DenyAllNonceVerifier{}, nil
 }
 
+func substrateServeBootstrapInitRunner(runInit func(argv []string, opts InitRunOptions) int, controlPort int) substrate.BootstrapInitRunner {
+	return func(argv []string, opts substrate.BootstrapInitOptions) int {
+		return runInit(argv, substrateServeInitOptionsForBootstrap(opts, controlPort))
+	}
+}
+
 // newSubstrateServeServer builds the *substrate.Server substrate-serve
 // mounts, wiring both the init runner and the privilege-drop precondition
 // (see PrivilegeDropChecker's doc comment). Extracted so a test can drive
@@ -583,10 +630,15 @@ func resolveSubstrateBootstrapVerifier(opts substrateBootstrapAuthOptions, geten
 // bootstrap wrongly returning 200 under that regression drive the real
 // RunInit for real, in-process, where no test assertion could see it.
 func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) int, opts ...substrate.Option) *substrate.Server {
+	return newSubstrateServeServerWithAddr(fmt.Sprintf(":%d", defaultSubstrateServePort), runInit, opts...)
+}
+
+func newSubstrateServeServerWithAddr(addr string, runInit func(argv []string, opts InitRunOptions) int, opts ...substrate.Option) *substrate.Server {
+	controlPort := parseSubstrateServePort(addr)
 	serverOpts := []substrate.Option{
 		substrate.WithPrivilegeDropChecker(substrateServePrivilegeDropChecker),
 		substrate.WithRootfsFixup(substrateServeRootfsFixup),
-		substrate.WithInitRunner(substrateServeInitRunner(runInit)),
+		substrate.WithBootstrapInitRunner(substrateServeBootstrapInitRunner(runInit, controlPort)),
 	}
 	serverOpts = append(serverOpts, opts...)
 	return substrate.NewServer(serverOpts...)
@@ -689,8 +741,15 @@ func runSubstrateServe(addr string) int {
 	_ = os.Unsetenv(substrateenv.EnvBootstrapJWTJWKS)
 	_ = os.Unsetenv(substrateenv.EnvBootstrapAllowFirstWins)
 
-	srv := newSubstrateServeServer(RunInit, substrate.WithNonceVerifier(verifier))
-	httpServer := newSubstrateHTTPServer(addr, srv.Handler())
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Error("substrate-serve: Listen(%q) failed: %v", addr, err)
+		return 1
+	}
+	boundAddr := ln.Addr().String()
+
+	srv := newSubstrateServeServerWithAddr(boundAddr, RunInit, substrate.WithNonceVerifier(verifier))
+	httpServer := newSubstrateHTTPServer(boundAddr, srv.Handler())
 
 	// substrate-runtime.md §5.6: log SIGTERM and keep running. Do not forward
 	// it to the harness and do not exit — an evicting worker sends SIGTERM
@@ -717,9 +776,9 @@ func runSubstrateServe(addr string) int {
 		}
 	}()
 
-	log.Info("substrate-serve listening on %s", addr)
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Error("substrate-serve: ListenAndServe failed: %v", err)
+	log.Info("substrate-serve listening on %s", boundAddr)
+	if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
+		log.Error("substrate-serve: Serve failed: %v", err)
 		return 1
 	}
 	return 0

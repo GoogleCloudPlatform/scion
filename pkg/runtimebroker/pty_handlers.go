@@ -505,6 +505,52 @@ func queryTmuxActiveWindowK8s(ctx context.Context, config *rest.Config, clientse
 	return strings.TrimSpace(buf.String())
 }
 
+// queryTmuxActiveWindowWithRuntime queries the active tmux window name using
+// rt.Exec for runtimes implementing PTYDialerRuntime (e.g. Substrate).
+func queryTmuxActiveWindowWithRuntime(ctx context.Context, rt runtime.Runtime, containerID string) string {
+	if rt == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	out, err := rt.Exec(ctx, containerID, []string{"tmux", "display-message", "-t", "scion", "-p", "#{window_name}"})
+	if err != nil {
+		slog.Debug("Failed to query tmux active window via runtime exec", "containerID", containerID, "error", err)
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// waitForTmuxSessionWithRuntime is waitForTmuxSession with the matched runtime
+// instance, polling via rt.Exec for runtimes implementing PTYDialerRuntime.
+func waitForTmuxSessionWithRuntime(ctx context.Context, rt runtime.Runtime, runtimeCmd, containerID, namespace, execUser string, k8sConfig *rest.Config, k8sClientset kubernetes.Interface) error {
+	if _, isDialer := rt.(runtime.PTYDialerRuntime); isDialer {
+		ctx, cancel := context.WithTimeout(ctx, tmuxSessionWaitTimeout)
+		defer cancel()
+
+		if tmuxHasSessionWithRuntime(ctx, rt, runtimeCmd, containerID, namespace, execUser, nil, nil) == probeAlive {
+			return nil
+		}
+
+		ticker := time.NewTicker(tmuxSessionPollInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("timed out waiting for tmux session in '%s' to become ready", containerID)
+			case <-ticker.C:
+				if tmuxHasSessionWithRuntime(ctx, rt, runtimeCmd, containerID, namespace, execUser, nil, nil) == probeAlive {
+					return nil
+				}
+				slog.Debug("Waiting for tmux session", "containerID", containerID, "runtime", runtimeCmd)
+			}
+		}
+	}
+	return waitForTmuxSession(ctx, runtimeCmd, containerID, namespace, execUser, k8sConfig, k8sClientset)
+}
+
 // waitForTmuxSession polls the container until the tmux session "scion" is
 // available. After starting a container, sciontool init needs time to set up
 // the user, run pre-start hooks, and launch the tmux session. Without this
@@ -702,8 +748,8 @@ func (s *Server) handleAgentAttach(w http.ResponseWriter, r *http.Request) {
 	// same runtime-authoritative Phase signal classifyAttachEnd's
 	// containerRunningState uses; an unknown or running phase falls through
 	// to the normal attach path unchanged.
-	if runningResultFromPhase(result.Phase) == runningNo {
-		slog.Info("Attach: container is stopped, ending the attach without waiting for tmux", "agent_id", agentID, "containerID", containerID)
+	if runningResultFromPhase(result.Phase) == runningNo || isDialerBlockedPhase(result.Runtime, result.Phase) {
+		slog.Info("Attach: container is not running, ending the attach without waiting for tmux", "agent_id", agentID, "containerID", containerID, "phase", result.Phase)
 		writePTYCloseFrame(conn, wsprotocol.ClosePTYSessionGone, wsprotocol.CloseReasonAgentStopped)
 		return
 	}
@@ -712,6 +758,7 @@ func (s *Server) handleAgentAttach(w http.ResponseWriter, r *http.Request) {
 
 	// Start PTY session
 	session := newLocalPTYSession(ctx, agentID, containerID, runtimeCmd, result.ExecUser, result.Namespace, conn, cols, rows, result.K8sConfig, result.K8sClientset)
+	session.rt = result.Runtime
 	if err := session.Run(); err != nil && err != io.EOF {
 		slog.Error("Attach session error", "agent_id", agentID, "error", err)
 	}
@@ -729,6 +776,7 @@ func (s *Server) handleAgentAttach(w http.ResponseWriter, r *http.Request) {
 		execUser:     result.ExecUser,
 		k8sConfig:    result.K8sConfig,
 		k8sClientset: result.K8sClientset,
+		rt:           result.Runtime,
 	}
 	code, reason := classifyAttachEnd(ctx, session.startErr, session.cleanExit, prober)
 	session.sendCloseFrame(code, reason)
@@ -777,6 +825,9 @@ type LocalPTYSession struct {
 	// K8s Go client for direct API exec
 	k8sConfig    *rest.Config
 	k8sClientset kubernetes.Interface
+	// rt is the matched runtime instance (used by PTYDialerRuntime such as
+	// Substrate to dial /scion/v1/pty and probe tmux via rt.Exec).
+	rt runtime.Runtime
 
 	// startErr and cleanExit mirror StreamPTYHandler's fields (see there):
 	// classifyAttachEnd inputs, populated by Run(). Not yet read here — a
@@ -825,6 +876,10 @@ func (s *LocalPTYSession) Run() error {
 	if err := wsprotocol.StartKeepalive(s.ctx, s.conn, &s.writeMu, directAttachKeepaliveConfig); err != nil {
 		s.startErr = err
 		return err
+	}
+
+	if dialer, ok := s.rt.(runtime.PTYDialerRuntime); ok {
+		return s.runPTYDialer(dialer)
 	}
 
 	isK8s := (s.runtimeCmd == "kubernetes" || s.runtimeCmd == "k8s") && s.k8sConfig != nil && s.k8sClientset != nil
@@ -951,6 +1006,141 @@ func (s *LocalPTYSession) Run() error {
 	// PTY close happens in deferred gracefulShutdownExec.
 	// readFromPTY unblocks when gracefulShutdownExec closes PTY.
 	// Both goroutines send to errCh (capacity 2) — no leak.
+	return err
+}
+
+// runPTYDialer attaches to a runtime that dials its own interactive PTY
+// stream (such as Substrate via /scion/v1/pty over atenet-router), bridging it
+// directly to the direct-attach WebSocket connection.
+func (s *LocalPTYSession) runPTYDialer(dialer runtime.PTYDialerRuntime) error {
+	defer s.cancel()
+	if err := waitForTmuxSessionWithRuntime(s.ctx, s.rt, s.runtimeCmd, s.containerID, s.namespace, s.execUser, nil, nil); err != nil {
+		s.startErr = err
+		return err
+	}
+
+	if wn := queryTmuxActiveWindowWithRuntime(s.ctx, s.rt, s.containerID); wn != "" {
+		msg := wsprotocol.NewPTYDataMessage(activeWindowOSC(wn))
+		_ = s.writeToWebSocket(msg)
+	}
+
+	stream, err := dialer.DialPTY(s.ctx, s.containerID, s.cols, s.rows)
+	if err != nil {
+		s.startErr = err
+		return fmt.Errorf("failed to dial runtime PTY: %w", err)
+	}
+	return s.bridgePTYStream(stream)
+}
+
+// bridgePTYStream pumps a dialed runtime.PTYStream between the direct-attach
+// WebSocket and the remote runtime. Split out from runPTYDialer so unit tests
+// can drive it directly with a fake PTYStream.
+func (s *LocalPTYSession) bridgePTYStream(stream runtime.PTYStream) error {
+	defer func() { _ = stream.Close() }()
+
+	streamErrCh := make(chan error, 1)
+	wsErrCh := make(chan error, 1)
+	wsDone := make(chan struct{})
+
+	// Read from runtime PTY stream, send to WebSocket.
+	go func() {
+		buf := make([]byte, ptyMaxDataSize)
+		for {
+			n, readErr := stream.Read(buf)
+			if n > 0 {
+				msg := wsprotocol.NewPTYDataMessage(buf[:n])
+				if sendErr := s.writeToWebSocket(msg); sendErr != nil {
+					streamErrCh <- sendErr
+					return
+				}
+			}
+			if readErr != nil {
+				streamErrCh <- readErr
+				return
+			}
+		}
+	}()
+
+	// Read from WebSocket, write to runtime PTY stream (and handle resize).
+	go func() {
+		defer close(wsDone)
+		streamWriteClosed := false
+		for {
+			select {
+			case <-s.ctx.Done():
+				wsErrCh <- s.ctx.Err()
+				return
+			default:
+			}
+
+			_, data, readErr := s.conn.ReadMessage()
+			if readErr != nil {
+				wsErrCh <- readErr
+				return
+			}
+
+			env, parseErr := wsprotocol.ParseEnvelope(data)
+			if parseErr != nil {
+				continue
+			}
+
+			switch env.Type {
+			case wsprotocol.TypeData:
+				var msg wsprotocol.PTYDataMessage
+				if err := json.Unmarshal(data, &msg); err != nil {
+					continue
+				}
+				if len(msg.Data) > 0 && !streamWriteClosed {
+					if _, writeErr := stream.Write(msg.Data); writeErr != nil {
+						// Remote PTY may have just exited cleanly; stop writing
+						// without prematurely closing stream so streamErrCh can
+						// drain trailing output and record stream.CleanExit().
+						streamWriteClosed = true
+					}
+				}
+			case wsprotocol.TypeResize:
+				var msg wsprotocol.PTYResizeMessage
+				if err := json.Unmarshal(data, &msg); err != nil {
+					continue
+				}
+				if !streamWriteClosed {
+					if err := stream.Resize(msg.Cols, msg.Rows); err != nil {
+						slog.Debug("Runtime PTY resize failed", "agent_id", s.agentID, "error", err)
+					}
+				}
+			}
+		}
+	}()
+
+	var err error
+	select {
+	case err = <-streamErrCh:
+		s.cleanExit = stream.CleanExit()
+		s.cancel()
+		_ = stream.Close()
+		if s.conn != nil {
+			pokeReadDeadlineFn(s.conn, wsDone)
+		} else {
+			<-wsDone
+		}
+	case err = <-wsErrCh:
+		s.cancel()
+		_ = stream.Close()
+		<-streamErrCh
+		<-wsDone
+		s.cleanExit = stream.CleanExit()
+	case <-s.ctx.Done():
+		err = s.ctx.Err()
+		s.cancel()
+		_ = stream.Close()
+		if s.conn != nil {
+			pokeReadDeadlineFn(s.conn, wsDone)
+		} else {
+			<-wsDone
+		}
+		<-streamErrCh
+		s.cleanExit = stream.CleanExit()
+	}
 	return err
 }
 
@@ -1255,6 +1445,7 @@ func (s *LocalPTYSession) readFromWebSocket() error {
 func (s *LocalPTYSession) writeToWebSocket(v interface{}) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	_ = s.conn.SetWriteDeadline(time.Now().Add(directAttachKeepaliveConfig.WriteWait))
 	return s.conn.WriteJSON(v)
 }
 
@@ -1342,6 +1533,9 @@ type StreamPTYHandler struct {
 	// K8s Go client for direct API exec (avoids needing kubectl binary)
 	k8sConfig    *rest.Config
 	k8sClientset kubernetes.Interface
+	// rt is the matched runtime instance (used by PTYDialerRuntime such as
+	// Substrate to dial /scion/v1/pty and probe tmux via rt.Exec).
+	rt runtime.Runtime
 
 	// startErr and cleanExit are classifyAttachEnd's inputs, populated by
 	// Run(). startErr is set when the tmux exec never started (e.g.
@@ -1384,6 +1578,10 @@ func NewStreamPTYHandler(client *ControlChannelClient, handler *StreamHandler, c
 
 // Run starts the PTY stream handler.
 func (h *StreamPTYHandler) Run() error {
+	if dialer, ok := h.rt.(runtime.PTYDialerRuntime); ok {
+		return h.runPTYDialer(dialer)
+	}
+
 	runtimeCmd := h.runtimeCmd
 	if runtimeCmd == "" {
 		runtimeCmd = "docker"
@@ -1491,6 +1689,123 @@ func (h *StreamPTYHandler) Run() error {
 	// *os.File, Go's poll.FD tracks closed state).
 	if h.ptyMaster != nil {
 		_ = h.ptyMaster.Close()
+	}
+	return err
+}
+
+// runPTYDialer attaches to a runtime that dials its own interactive PTY
+// stream (such as Substrate via /scion/v1/pty over atenet-router), bridging it
+// directly to the control channel stream.
+func (h *StreamPTYHandler) runPTYDialer(dialer runtime.PTYDialerRuntime) error {
+	defer h.cancel()
+	if err := waitForTmuxSessionWithRuntime(h.ctx, h.rt, h.runtimeCmd, h.containerID, h.namespace, h.execUser, nil, nil); err != nil {
+		h.startErr = err
+		return err
+	}
+
+	if wn := queryTmuxActiveWindowWithRuntime(h.ctx, h.rt, h.containerID); wn != "" {
+		_ = h.client.SendStreamData(h.handler.streamID, activeWindowOSC(wn))
+	}
+
+	stream, err := dialer.DialPTY(h.ctx, h.containerID, h.cols, h.rows)
+	if err != nil {
+		h.startErr = err
+		return fmt.Errorf("failed to dial runtime PTY: %w", err)
+	}
+	return h.bridgePTYStream(stream)
+}
+
+// bridgePTYStream pumps a dialed runtime.PTYStream between the control channel
+// and the remote runtime. Split out from runPTYDialer so unit tests can drive
+// it directly with a fake PTYStream.
+func (h *StreamPTYHandler) bridgePTYStream(stream runtime.PTYStream) error {
+	defer func() { _ = stream.Close() }()
+
+	streamErrCh := make(chan error, 1)
+	inErrCh := make(chan error, 1)
+	resizeDone := make(chan struct{})
+
+	// Read from runtime PTY stream, send to control channel.
+	go func() {
+		buf := make([]byte, ptyMaxDataSize)
+		for {
+			n, readErr := stream.Read(buf)
+			if n > 0 {
+				if sendErr := h.client.SendStreamData(h.handler.streamID, buf[:n]); sendErr != nil {
+					streamErrCh <- sendErr
+					return
+				}
+			}
+			if readErr != nil {
+				streamErrCh <- readErr
+				return
+			}
+		}
+	}()
+
+	// Read from control channel, write to runtime PTY stream.
+	go func() {
+		streamWriteClosed := false
+		for {
+			select {
+			case <-h.ctx.Done():
+				inErrCh <- h.ctx.Err()
+				return
+			case <-h.handler.closeCh:
+				inErrCh <- io.EOF
+				return
+			case data := <-h.handler.dataCh:
+				if len(data) > 0 && !streamWriteClosed {
+					if _, writeErr := stream.Write(data); writeErr != nil {
+						// Remote PTY may have just exited cleanly; stop writing
+						// without prematurely closing stream so streamErrCh can
+						// drain trailing output and record stream.CleanExit().
+						streamWriteClosed = true
+					}
+				}
+			}
+		}
+	}()
+
+	// Relay resize events to the runtime PTY stream.
+	go func() {
+		defer close(resizeDone)
+		for {
+			select {
+			case <-h.ctx.Done():
+				return
+			case <-h.handler.closeCh:
+				return
+			case size := <-h.handler.resizeCh:
+				if err := stream.Resize(size[0], size[1]); err != nil {
+					slog.Debug("Runtime PTY resize failed", "slug", h.slug, "error", err)
+				}
+			}
+		}
+	}()
+
+	var err error
+	select {
+	case err = <-streamErrCh:
+		h.cleanExit = stream.CleanExit()
+		h.cancel()
+		_ = stream.Close()
+		<-resizeDone
+		<-inErrCh
+	case err = <-inErrCh:
+		h.cancel()
+		_ = stream.Close()
+		<-resizeDone
+		<-streamErrCh
+		h.cleanExit = stream.CleanExit()
+	case <-h.ctx.Done():
+		err = h.ctx.Err()
+		h.cancel()
+		_ = stream.Close()
+		<-resizeDone
+		<-streamErrCh
+		<-inErrCh
+		h.cleanExit = stream.CleanExit()
 	}
 	return err
 }
@@ -1830,8 +2145,9 @@ func (h *StreamPTYHandler) Close() {
 // reports the close over the control channel — unless the Hub already
 // initiated the close (handler.closed), in which case the peer is already
 // gone, so no probe runs and nothing is sent.
-func (c *ControlChannelClient) handlePTYStreamWithAgent(handler *StreamHandler, cols, rows int, containerID, runtimeCmd, execUser, namespace string, k8sConfig *rest.Config, k8sClientset kubernetes.Interface) {
+func (c *ControlChannelClient) handlePTYStreamWithAgent(handler *StreamHandler, cols, rows int, containerID, runtimeCmd, execUser, namespace string, k8sConfig *rest.Config, k8sClientset kubernetes.Interface, rt runtime.Runtime) {
 	ptyHandler := NewStreamPTYHandler(c, handler, containerID, runtimeCmd, execUser, namespace, cols, rows, k8sConfig, k8sClientset)
+	ptyHandler.rt = rt
 	if err := ptyHandler.Run(); err != nil && err != io.EOF {
 		slog.Error("PTY stream error", "slug", handler.slug, "error", err)
 	}
@@ -1853,6 +2169,7 @@ func (c *ControlChannelClient) handlePTYStreamWithAgent(handler *StreamHandler, 
 		execUser:     execUser,
 		k8sConfig:    k8sConfig,
 		k8sClientset: k8sClientset,
+		rt:           rt,
 	}
 	// Use the control channel's own ctx, not context.Background(): if the
 	// broker is shutting down or the control channel is already gone, the
