@@ -32,7 +32,11 @@ import (
 
 func validateTriggerSystemOneEnvelope(t *testing.T, label string, raw []byte) {
 	t.Helper()
-	s1Env := trigger.SystemOneContentEnv()
+	validateTriggerSystemOneEnvelopeInEnv(t, label, raw, trigger.SystemOneContentEnv())
+}
+
+func validateTriggerSystemOneEnvelopeInEnv(t *testing.T, label string, raw []byte, s1Env systemonespec.ContentEnvironment) {
+	t.Helper()
 	env, err := systemonespec.ParseEnvelope(raw)
 	if err != nil {
 		t.Fatalf("%s: ParseEnvelope failed: %v", label, err)
@@ -94,9 +98,9 @@ func TestScionTriggersSkill_ExamplesValidateAgainstHubValidators(t *testing.T) {
 
 	// 2. Validate every --where '...' example in SKILL.md (both CEL and system_one).
 	whereRe := regexp.MustCompile(`--where '([^']+)'`)
-	whereMatches := whereRe.FindAllStringSubmatch(content, -1)
-	if len(whereMatches) < 2 {
-		t.Fatalf("expected at least 2 --where examples (CEL + system_one) in scion-triggers/SKILL.md, found %d", len(whereMatches))
+	whereIndices := whereRe.FindAllStringSubmatchIndex(content, -1)
+	if len(whereIndices) < 2 {
+		t.Fatalf("expected at least 2 --where examples (CEL + system_one) in scion-triggers/SKILL.md, found %d", len(whereIndices))
 	}
 	rules, err := triggerrule.NewDefault()
 	if err != nil {
@@ -104,11 +108,20 @@ func TestScionTriggersSkill_ExamplesValidateAgainstHubValidators(t *testing.T) {
 	}
 	ctx := context.Background()
 	celCount, s1Count := 0, 0
-	for i, m := range whereMatches {
-		arg := m[1]
+	for i, loc := range whereIndices {
+		arg := content[loc[2]:loc[3]]
 		if strings.HasPrefix(arg, "system_one:") {
 			s1Count++
-			validateTriggerSystemOneEnvelope(t, "SKILL.md --where system_one #"+string(rune('1'+i)), []byte(strings.TrimPrefix(arg, "system_one:")))
+			// Select the chat content environment when the enclosing bash command uses --chat.
+			blockStart := strings.LastIndex(content[:loc[0]], "```")
+			if blockStart < 0 {
+				blockStart = 0
+			}
+			s1Env := trigger.SystemOneContentEnv()
+			if strings.Contains(content[blockStart:loc[0]], "--chat ") {
+				s1Env = trigger.SystemOneChatContentEnv()
+			}
+			validateTriggerSystemOneEnvelopeInEnv(t, "SKILL.md --where system_one #"+string(rune('1'+i)), []byte(strings.TrimPrefix(arg, "system_one:")), s1Env)
 			continue
 		}
 		celCount++
@@ -121,11 +134,17 @@ func TestScionTriggersSkill_ExamplesValidateAgainstHubValidators(t *testing.T) {
 		t.Fatalf("expected both CEL (%d) and system_one (%d) --where examples in scion-triggers/SKILL.md", celCount, s1Count)
 	}
 
-	// 3. Validate the chat.content_router preset example shown in SKILL.md.
+	// 3. Validate the chat.content_router preset example shown in SKILL.md by
+	// extracting its --field pattern='...' directly from SKILL.md.
+	routerPatternRe := regexp.MustCompile(`chat\.content_router[\s\S]*?--field pattern='([^']+)'`)
+	routerMatch := routerPatternRe.FindStringSubmatch(content)
+	if len(routerMatch) < 2 {
+		t.Fatal("could not find chat.content_router --field pattern='...' example in scion-triggers/SKILL.md")
+	}
 	compiledPreset, err := chat.CompilePreset(chat.CompilePresetRequest{
 		Preset: chat.PresetContentRouter,
 		Fields: map[string]any{
-			"pattern":         `(?i)deploy\s+prod`,
+			"pattern":         routerMatch[1],
 			"conversation_id": "11111111-1111-4111-8111-111111111111",
 		},
 	})
@@ -138,11 +157,16 @@ func TestScionTriggersSkill_ExamplesValidateAgainstHubValidators(t *testing.T) {
 		}
 	}
 
-	// 4. Verify documented System One field names match trigger.SystemOneContentEnv() verbatim.
-	s1Env := trigger.SystemOneContentEnv()
-	for _, f := range s1Env.Fields {
-		if !strings.Contains(content, "`"+f.Name+"`") {
-			t.Errorf("scion-triggers/SKILL.md does not document System One content env field %q", f.Name)
+	// 4. Verify documented System One field names match both trigger.SystemOneContentEnv()
+	// and trigger.SystemOneChatContentEnv() verbatim.
+	for _, s1Env := range []systemonespec.ContentEnvironment{
+		trigger.SystemOneContentEnv(),
+		trigger.SystemOneChatContentEnv(),
+	} {
+		for _, f := range s1Env.Fields {
+			if !strings.Contains(content, "`"+f.Name+"`") {
+				t.Errorf("scion-triggers/SKILL.md does not document System One content env %q field %q", s1Env.Name, f.Name)
+			}
 		}
 	}
 

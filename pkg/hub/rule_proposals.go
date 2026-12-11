@@ -613,9 +613,10 @@ func (s *Server) validateTriggerMatchSubmissionOnly(
 	w http.ResponseWriter,
 	ctx context.Context,
 	spec *TriggerMatchSpec,
+	sourceKind string,
 	defaultTypes bool,
 ) bool {
-	_, ok := s.triggerSvc().ValidateTriggerMatchSubmissionOnly(w, ctx, spec, defaultTypes)
+	_, ok := s.triggerSvc().ValidateTriggerMatchSubmissionOnly(w, ctx, spec, sourceKind, defaultTypes)
 	return ok
 }
 
@@ -681,7 +682,7 @@ func (s *Server) validateTriggerCreateProposalSubmission(w http.ResponseWriter, 
 		BadRequest(w, "source.id is required")
 		return false
 	}
-	if !s.validateTriggerMatchSubmissionOnly(w, ctx, req.Match, sourceKind == store.TriggerSourceKindWebhook) {
+	if !s.validateTriggerMatchSubmissionOnly(w, ctx, req.Match, sourceKind, sourceKind == store.TriggerSourceKindWebhook) {
 		return false
 	}
 	if req.Match != nil && len(req.Match.Form) > 0 {
@@ -731,6 +732,7 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 			return false
 		}
 	}
+	effectiveSourceKind := tr.SourceKind
 	if req.Source != nil {
 		sourceKind := strings.TrimSpace(req.Source.Kind)
 		sourcePolicy, ok := trigger.LookupSourceKind(sourceKind)
@@ -742,6 +744,7 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 			BadRequest(w, "source.id is required")
 			return false
 		}
+		effectiveSourceKind = sourceKind
 	}
 	if req.Match != nil {
 		var patchDialect, patchExpr string
@@ -770,7 +773,7 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 			merged.Dialect = patchDialect
 			merged.Expr = patchExpr
 		}
-		if !s.validateTriggerMatchSubmissionOnly(w, ctx, &merged, false) {
+		if !s.validateTriggerMatchSubmissionOnly(w, ctx, &merged, effectiveSourceKind, false) {
 			return false
 		}
 		if req.Match.Form.Set {

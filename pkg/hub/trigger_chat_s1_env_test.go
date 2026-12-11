@@ -88,3 +88,8 @@ func TestRegisterTriggerRules_RegistersTriggerChatSystemOneEnv(t *testing.T) {
 	require.ErrorAs(t, webhookErr, &soCE)
 	assert.Equal(t, spec.CategoryInput, soCE.Category)
 }
+
+func TestTriggerRuleSourceKindChatMatchesStore(t *testing.T) {
+	assert.Equal(t, store.TriggerSourceKindChat, triggerrule.SourceKindChat,
+		"leaf constant triggerrule.SourceKindChat must stay identical to store.TriggerSourceKindChat")
+}

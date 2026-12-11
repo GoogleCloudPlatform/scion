@@ -89,7 +89,7 @@ func (svc Service) ValidateTriggerMatch(w http.ResponseWriter, r *http.Request, 
 	}
 
 	defaultTypes := sourceKind == "" || sourceKind == store.TriggerSourceKindWebhook
-	ruleCount, ok := svc.ValidateTriggerMatchSubmissionOnly(w, r.Context(), req.Match, defaultTypes)
+	ruleCount, ok := svc.ValidateTriggerMatchSubmissionOnly(w, r.Context(), req.Match, sourceKind, defaultTypes)
 	if !ok {
 		return
 	}

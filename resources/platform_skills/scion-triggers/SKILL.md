@@ -252,24 +252,31 @@ When `hub.system_one` is enabled and the project has allow-listed at least one S
     - `"choice"`: closed-world selection with `options` (2–64 `{id, description, abstain?}` entries, at most one `abstain: true`) and non-empty `spec.output.match` listing the matching option IDs. Must not declare `criteria`.
     - `"score"` is rejected in v1.
 
-### CEL vs System One namespace split
+### CEL vs System One content environments
 
-CEL predicates and `system_one:` rules do **not** share the same field schema, especially on `--chat` triggers:
+CEL predicates and `system_one:` rules share one vocabulary on `--chat` triggers, while non-chat sources use the generic `trigger` environment:
 
 - **CEL** evaluates against trigger environment v3 (`trigger_chat` scope on `--chat` triggers): `event.message.*`, `event.actor.*`, `event.target.*`, `event.source.*`, `event.attributes`, `event.lists`, `event.payload`.
-- **System One** sees **only** the generic `trigger` content environment v1 (32 KiB total cap):
+- **System One on non-chat triggers** (`webhook`, `github`, etc.) sees the generic `trigger` content environment v1 (32 KiB total cap):
   - `event.type` (`text`, 128 B)
   - `event.source_kind` (`text`, 32 B)
   - `event.subject` (`text`, 256 B)
   - `event.attributes` (`json`, 8192 B — contains `remote_ip`/sender metadata; sent to the external model provider if selected)
   - `event.payload` (`json`, 24576 B) — narrow with optional `payload_paths` (up to 8 dotted paths)
+- **System One on `--chat` triggers** sees the chat-scoped `trigger_chat` content environment v1 (32 KiB total cap; superset of `trigger`), mirroring the CEL names verbatim:
+  - `event.message.body` (`text`, 16384 B, untrusted)
+  - `event.message.kind` (`text`, 32 B), `event.message.type` (`text`, 32 B)
+  - `event.message.context.conversation.id` (`text`, 64 B), `event.message.context.conversation.kind` (`text`, 32 B)
+  - `event.actor.kind` (`text`, 32 B), `event.actor.id` (`text`, 64 B), `event.actor.slug` (`text`, 128 B)
+  - `event.message.context.mentions` (`json`, 2048 B — `{"agent_ids":[...],"user_ids":[...]}` IDs only)
+  - All five generic `trigger` fields (including `event.payload` + `payload_paths`) remain available on `--chat` triggers. On non-chat triggers, naming a chat-only field such as `event.message.body` fails validation.
 
-For `--chat` triggers, `event.message.body` is **not** declared in the `trigger` System One environment. The chat message text lives at `body` inside `event.payload`, so pass `"inputs": ["event.payload"], "payload_paths": ["body"]` and put a cheap CEL guard before the `system_one:` rule:
+Put a cheap CEL guard before the `system_one:` rule so the model only runs on matching messages:
 
 ```bash
 scion trigger create --name triage-chat --chat <conversation-id> \
   --where 'event.message.kind == "text" && event.actor.kind == "user"' \
-  --where 'system_one:{"inputs":["event.payload"],"payload_paths":["body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug or outage?"}],"output":{"question":"needs_triage"}}}' \
+  --where 'system_one:{"inputs":["event.message.body"],"spec":{"version":1,"questions":[{"id":"needs_triage","type":"binary","instructions":"Is this message reporting a production bug or outage?"}],"output":{"question":"needs_triage"}}}' \
   --action message --agent "$(scion whoami)" \
   --message 'Triage chat message in ${event.subject}' --wake
 ```

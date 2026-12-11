@@ -1253,6 +1253,7 @@ func (svc Service) ValidateTriggerMatchSubmissionOnly(
 	w http.ResponseWriter,
 	ctx context.Context,
 	spec *TriggerMatchSpec,
+	sourceKind string,
 	defaultTypes bool,
 ) (int, bool) {
 	var types []string
@@ -1383,8 +1384,7 @@ func (svc Service) ValidateTriggerMatchSubmissionOnly(
 			// no DialectFor/instance lookup, no authority, no D1 allowlist, no D2 check, no provider I/O.
 			env, err := systemonespec.ParseEnvelope([]byte(elem.Expr))
 			if err == nil {
-				// Hard-codes the static "trigger" env; ptone/scion#11605 P2 widens this to envFor(sourceKind).
-				err = systemonespec.ValidateInputs(env.Inputs, trigger.SystemOneContentEnv())
+				err = systemonespec.ValidateInputs(env.Inputs, trigger.SystemOneContentEnvFor(sourceKind))
 			}
 			if err != nil {
 				var soCE *systemonespec.CompileError

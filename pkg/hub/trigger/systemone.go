@@ -200,10 +200,11 @@ func SystemOneChatContentEnv() spec.ContentEnvironment {
 }
 
 // SystemOneContentEnvFor returns the System One ContentEnvironment for
-// sourceKind: SystemOneChatContentEnv() for chat triggers and
+// sourceKind using triggerrule.EnvironmentNameForSourceKind as the single
+// source-kind predicate: SystemOneChatContentEnv() for chat triggers and
 // SystemOneContentEnv() for all other sources.
 func SystemOneContentEnvFor(sourceKind string) spec.ContentEnvironment {
-	if strings.TrimSpace(sourceKind) == store.TriggerSourceKindChat {
+	if triggerrule.EnvironmentNameForSourceKind(sourceKind) == triggerrule.ChatEnvironmentName {
 		return SystemOneChatContentEnv()
 	}
 	return SystemOneContentEnv()
