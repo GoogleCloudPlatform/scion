@@ -69,10 +69,11 @@
 //     module requires no nested module under its own path (true today: the
 //     nested modules under extras/ and cr-ci/ are not required by the main
 //     module).
-//
-// Undeclared pkg/hub subpackages are not checked under rules 1-3 (feature
-// packages carry no DAG obligation); they are still subject to rules 4 and 6,
-// and importing one from a declared package violates rule 1.
+//  8. Every pkg/hub subpackage in the module (listed by go list or walked)
+//     must be declared in hack/areadag/dag.txt (as leaf, area, testsupport, or
+//     testonly). A testonly package must have zero non-test imports and zero
+//     non-test AST declarations, may not be imported by any package in the
+//     module, and its _test.go files are exempt from rules 1-2.
 //
 // The run fails as unusable (exit 2), not clean, when a declared package does
 // not exist, when a testsupport package is a package main (a walked directory
@@ -100,6 +101,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
@@ -274,12 +276,37 @@ func check(dagFile, listFile, root, hub string) ([]string, string, error) {
 		}
 	}
 
+	isTestOnly := func(path string) (string, bool) {
+		rel, ok := strings.CutPrefix(path, hub+"/")
+		if !ok {
+			return "", false
+		}
+		e, ok := d.Lookup(rel)
+		if !ok || e.Kind != dag.TestOnly {
+			return "", false
+		}
+		return rel, true
+	}
+
 	var violations []string
 	edges := 0
 
-	// Rules 1-3: declared packages.
+	// Rules 1-3: declared packages (plus testonly non-test purity).
 	for _, e := range d.Entries {
 		pi := all[hub+"/"+e.Rel]
+		if e.Kind == dag.TestOnly {
+			if len(pi.nonTest) > 0 {
+				violations = append(violations, fmt.Sprintf("testonly %s has non-test imports (%s); testonly packages may not have non-test imports or declarations", e.Rel, strings.Join(sortedKeys(pi.nonTest), ", ")))
+			}
+			decls, err := nonTestDeclFiles(pi.dir, pi.srcFiles)
+			if err != nil {
+				return nil, "", err
+			}
+			if len(decls) > 0 {
+				violations = append(violations, fmt.Sprintf("testonly %s has non-test declarations (%s); testonly packages may only contain package comments and _test.go files", e.Rel, strings.Join(decls, ", ")))
+			}
+			continue
+		}
 		listed := map[string]bool{}
 		for _, a := range e.Areas {
 			listed[a] = true
@@ -305,6 +332,10 @@ func check(dagFile, listFile, root, hub string) ([]string, string, error) {
 					// a production import is reported once, under rule 4.
 					continue
 				}
+				if _, ok := isTestOnly(imp); ok {
+					// Reported once under the module-wide testonly unimportability check.
+					continue
+				}
 				rel := strings.TrimPrefix(imp, hub+"/")
 				t, ok := d.Lookup(rel)
 				switch {
@@ -321,6 +352,25 @@ func check(dagFile, listFile, root, hub string) ([]string, string, error) {
 					if imp == hub || strings.HasPrefix(imp, hub+"/") {
 						violations = append(violations, fmt.Sprintf("leaf %s lists area %s, but %s imports %s in non-test code (an area a leaf may import must import no pkg/hub package)", e.Rel, a, a, strings.TrimPrefix(imp, hub+"/")))
 					}
+				}
+			}
+		}
+	}
+
+	// testonly unimportability: no package in the module may import a testonly
+	// package (in non-test or test code).
+	for _, path := range sortedKeys(all) {
+		pi := all[path]
+		for _, side := range []struct {
+			name string
+			imps map[string]bool
+		}{{"non-test", pi.nonTest}, {"test", pi.test}} {
+			for _, imp := range sortedKeys(side.imps) {
+				if imp == pi.path {
+					continue
+				}
+				if rel, ok := isTestOnly(imp); ok {
+					violations = append(violations, fmt.Sprintf("%s imports testonly %s in %s code (no package may import a testonly package)", path, rel, side.name))
 				}
 			}
 		}
@@ -400,6 +450,17 @@ func check(dagFile, listFile, root, hub string) ([]string, string, error) {
 		}
 	}
 
+	// Rule 8: every pkg/hub subpackage in the module must be declared in dag.txt.
+	for _, path := range sortedKeys(all) {
+		rel, ok := strings.CutPrefix(path, hub+"/")
+		if !ok {
+			continue
+		}
+		if _, declared := d.Lookup(rel); !declared {
+			violations = append(violations, fmt.Sprintf("undeclared pkg/hub/%s: every pkg/hub subpackage must be declared in hack/areadag/dag.txt (as leaf, area, testsupport, or testonly)", rel))
+		}
+	}
+
 	if edges == 0 {
 		return nil, "", errors.New("no pkg/hub import edges examined, so nothing was checked")
 	}
@@ -407,8 +468,8 @@ func check(dagFile, listFile, root, hub string) ([]string, string, error) {
 		return nil, "", errors.New("no package main in the module, so the binary closure rule would check nothing")
 	}
 	sort.Strings(violations)
-	summary := fmt.Sprintf("%d module packages (%d from go list, %d tag-only directories parsed), %d pkg/hub packages, %d declared (%d leaf, %d area, %d testsupport), %d alias files, %d pkg/hub edges checked, %d package main closures checked",
-		len(all), len(pkgs), len(walked), nHub, len(d.Entries), d.Count(dag.Leaf), d.Count(dag.Area), d.Count(dag.TestSupport), len(aliases), edges, mains)
+	summary := fmt.Sprintf("%d module packages (%d from go list, %d tag-only directories parsed), %d pkg/hub packages, %d declared (%d leaf, %d area, %d testsupport, %d testonly), %d alias files, %d pkg/hub edges checked, %d package main closures checked",
+		len(all), len(pkgs), len(walked), nHub, len(d.Entries), d.Count(dag.Leaf), d.Count(dag.Area), d.Count(dag.TestSupport), d.Count(dag.TestOnly), len(aliases), edges, mains)
 	return violations, summary, nil
 }
 
@@ -605,6 +666,31 @@ func collect(p listPkg, listFile string) (*pkgInfo, error) {
 	}
 	pi.name = name // go list's Name is authoritative for a listed package
 	return pi, nil
+}
+
+// nonTestDeclFiles returns the names of files among names (in dir) that contain
+// any non-import AST declaration (func, type, var, const).
+func nonTestDeclFiles(dir string, names []string) ([]string, error) {
+	var out []string
+	for _, name := range names {
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		hasDecl := false
+		for _, decl := range f.Decls {
+			if gd, ok := decl.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
+				continue
+			}
+			hasDecl = true
+			break
+		}
+		if hasDecl {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // parseImports parses only the package clause and import block of a Go file.

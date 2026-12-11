@@ -682,9 +682,29 @@ jobs:
           rc=$?
           set -e
           if [ "$rc" -eq 1 ]; then
-            echo "::error title=pkg/hub package DAG::A declared pkg/hub package imports outside its hack/areadag/dag.txt line, a production file imports a testsupport package, or a pkg/hub alias file imports an undeclared package. Fix the import, or declare a deliberate new edge in hack/areadag/dag.txt. Details are in the step log."
+            echo "::error title=pkg/hub package DAG::A declared pkg/hub package imports outside its hack/areadag/dag.txt line, a production file imports a testsupport package, a pkg/hub alias file imports an undeclared package, a testonly package violates purity/unimportability, or a pkg/hub subpackage is undeclared in hack/areadag/dag.txt. Fix the import, or declare a deliberate new edge or subpackage in hack/areadag/dag.txt. Details are in the step log."
           elif [ "$rc" -ne 0 ]; then
             echo "::error title=pkg/hub package DAG NOT checked::check-areadag could not run (exit $rc) — nothing was analysed."
+          fi
+          exit "$rc"
+
+      - name: Check pkg/hub Growth Guard
+        run: |
+          set +e
+          ./hack/check-hub-growth.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=pkg/hub growth guard NOT checked::check-hub-growth --self-test failed (exit $rc) — the guard itself is broken or could not run, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-hub-growth.sh
+          rc=$?
+          set -e
+          if [ "$rc" -eq 1 ]; then
+            echo "::error title=pkg/hub growth guard::Top-level pkg/hub gained a new production file or (*Server) method, a deps_*.go forwarder exceeded 15 lines, a zz_alias_*.go declared a *Server method, or hack/hub-toplevel-baseline.txt is stale. Author new features in pkg/hub/<area> (registered in hack/areadag/dag.txt) or run ./hack/check-hub-growth.sh --update after extractions. Details are in the step log."
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error title=pkg/hub growth guard NOT checked::check-hub-growth could not run (exit $rc) — nothing was analysed."
           fi
           exit "$rc"
 

@@ -31,6 +31,9 @@
 //	area         may import leaves, and only the areas listed on its line;
 //	testsupport  non-test code that only _test.go files may import (C2); may
 //	             import leaves, other testsupport packages, and the listed areas.
+//	testonly     standalone test-only package (no non-test imports or
+//	             declarations); unimportable by any package; its _test.go files
+//	             may import pkg/hub and cannot list area dependencies.
 //
 // package is the directory relative to pkg/hub (for example internal/principal).
 // The optional trailing columns name the declared areas the package may import
@@ -56,6 +59,7 @@ const (
 	Leaf        Kind = "leaf"
 	Area        Kind = "area"
 	TestSupport Kind = "testsupport"
+	TestOnly    Kind = "testonly"
 )
 
 // Entry is one declaration line.
@@ -155,9 +159,12 @@ func Parse(r io.Reader) (*Dag, error) {
 		}
 		e := Entry{Kind: Kind(fields[0]), Rel: fields[1], Areas: fields[2:], Line: n}
 		switch e.Kind {
-		case Leaf, Area, TestSupport:
+		case Leaf, Area, TestSupport, TestOnly:
 		default:
-			return nil, fmt.Errorf("line %d: unknown kind %q (want leaf, area or testsupport)", n, fields[0])
+			return nil, fmt.Errorf("line %d: unknown kind %q (want leaf, area, testsupport or testonly)", n, fields[0])
+		}
+		if e.Kind == TestOnly && len(e.Areas) > 0 {
+			return nil, fmt.Errorf("line %d: testonly %s cannot list area dependencies", n, e.Rel)
 		}
 		for _, rel := range append([]string{e.Rel}, e.Areas...) {
 			if err := checkRel(rel); err != nil {

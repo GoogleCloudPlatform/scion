@@ -9,11 +9,14 @@
 #              pkg/hub.
 # testsupport  non-test code imported only by _test.go files, anywhere in the
 #              module.
+# testonly     standalone test-only package (no non-test imports or
+#              declarations); unimportable by any package; its _test.go files
+#              may import pkg/hub.
 #
-# Leaves are always allowed, so a line lists areas only. A package move adds
-# its new package here in the same PR (its zz_alias_*.go file in pkg/hub must
-# import only declared packages). Undeclared pkg/hub subpackages are not
-# checked, but a declared package may not import one.
+# Leaves are always allowed, so a line lists areas only. Every pkg/hub
+# subpackage must be declared here (enforced by Rule 8 in hack/areadag). A
+# package move adds its new package here in the same PR (its zz_alias_*.go file
+# in pkg/hub must import only declared packages).
 
 leaf        apierr                  # imports internal/principal
 leaf        auditevent
@@ -73,6 +76,7 @@ testsupport internal/hubtest
 testsupport internal/hubtestutil
 testsupport trigger/source/sourcetest
 
-# Intentionally undeclared standalone test-only subpackages (no production
-# library code imported by pkg/hub): attache2e, proxye2e (tests import
-# pkg/hub), tzcontract, uploadha.
+testonly    attache2e
+testonly    proxye2e
+testonly    tzcontract
+testonly    uploadha
