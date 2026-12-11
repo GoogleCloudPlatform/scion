@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -381,6 +382,34 @@ type substrateActorIdentityClaims struct {
 	Node      string `json:"node"`
 }
 
+// disallowedJWTHeaderNames are JOSE protected header parameters that must never
+// appear on MintActorJwt bootstrap tokens. Inspected on the raw compact
+// protected header JSON so go-jose sanitization differences (jwk -> JSONWebKey,
+// x5c -> unexported certificates, dropped null values, empty x5c: []) cannot
+// hide any disallowed parameter.
+var disallowedJWTHeaderNames = []string{"crit", "b64", "jwk", "jku", "x5u", "x5c"}
+
+func rejectDisallowedJWTProtectedHeaders(token string) error {
+	protectedSeg, _, ok := strings.Cut(token, ".")
+	if !ok {
+		return errors.New("malformed or unsupported JWT")
+	}
+	rawProtected, err := base64.RawURLEncoding.DecodeString(protectedSeg)
+	if err != nil {
+		return errors.New("malformed or unsupported JWT")
+	}
+	var rawHdr map[string]json.RawMessage
+	if err := json.Unmarshal(rawProtected, &rawHdr); err != nil {
+		return errors.New("malformed or unsupported JWT")
+	}
+	for _, name := range disallowedJWTHeaderNames {
+		if _, present := rawHdr[name]; present {
+			return fmt.Errorf("unexpected JWT %s header", name)
+		}
+	}
+	return nil
+}
+
 // Verify cryptographically verifies token and validates all issuer, audience,
 // timestamp, kind, and live actor-identity claims. Returned errors never
 // include the raw token string.
@@ -399,12 +428,12 @@ func (v *ActorJWTNonceVerifier) Verify(token string) error {
 	if len(parsed.Headers) != 1 {
 		return fmt.Errorf("unexpected JWS header count %d", len(parsed.Headers))
 	}
-	hdr := parsed.Headers[0]
-	if _, hasCrit := hdr.ExtraHeaders[jose.HeaderKey("crit")]; hasCrit {
-		return errors.New("unexpected JWT crit header")
+	if err := rejectDisallowedJWTProtectedHeaders(token); err != nil {
+		return err
 	}
-	if _, hasB64 := hdr.ExtraHeaders[jose.HeaderKey("b64")]; hasB64 {
-		return errors.New("unexpected JWT b64 header")
+	hdr := parsed.Headers[0]
+	if hdr.JSONWebKey != nil {
+		return errors.New("unexpected JWT jwk header")
 	}
 	if typRaw, hasTyp := hdr.ExtraHeaders[jose.HeaderType]; hasTyp {
 		typ, ok := typRaw.(string)

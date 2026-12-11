@@ -21,8 +21,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -595,5 +599,101 @@ func TestDenyAllNonceVerifier(t *testing.T) {
 		if d.VerifyNonce(tok) {
 			t.Errorf("DenyAllNonceVerifier.VerifyNonce(%q) = true, want false", tok)
 		}
+	}
+}
+
+// signRawHeaderES256JWT signs payload with a real ES256 signature over an
+// arbitrary protected header JSON map, allowing tests to verify that tokens
+// with otherwise-valid signatures and claims are rejected solely because of
+// disallowed JOSE header parameters.
+func signRawHeaderES256JWT(t *testing.T, key *ecdsa.PrivateKey, hdr map[string]any, payload map[string]any) string {
+	t.Helper()
+	rawHdr, err := json.Marshal(hdr)
+	if err != nil {
+		t.Fatalf("marshal header: %v", err)
+	}
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(rawHdr) + "." + base64.RawURLEncoding.EncodeToString(rawPayload)
+	digest := sha256.Sum256([]byte(signingInput))
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatalf("ecdsa.Sign: %v", err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestActorJWTNonceVerifier_RejectsDisallowedProtectedHeaders(t *testing.T) {
+	f := newTestActorJWTFixture(t)
+	v := f.newVerifier(t)
+
+	// Positive control: signRawHeaderES256JWT produces a valid token accepted by Verify.
+	cleanTok := signRawHeaderES256JWT(t, f.ecKey, map[string]any{
+		"alg": "ES256",
+		"typ": "JWT",
+		"kid": f.ecKID,
+	}, f.validPayload())
+	if err := v.Verify(cleanTok); err != nil {
+		t.Fatalf("control Verify(cleanTok) unexpected error: %v", err)
+	}
+
+	// Self-signed DER cert so go-jose ParseSigned accepts x5c and reaches our header check.
+	certTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test-actor-jwt"},
+		NotBefore:    f.now.Add(-time.Hour),
+		NotAfter:     f.now.Add(time.Hour),
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, certTmpl, certTmpl, &f.ecKey.PublicKey, f.ecKey)
+	if err != nil {
+		t.Fatalf("x509.CreateCertificate: %v", err)
+	}
+	embeddedPubJWK := jose.JSONWebKey{Key: &f.ecKey.PublicKey, KeyID: f.ecKID, Algorithm: string(jose.ES256), Use: "sig"}
+
+	cases := []struct {
+		name    string
+		extra   map[string]any
+		wantErr string
+	}{
+		{name: "jwk embedded public key", extra: map[string]any{"jwk": embeddedPubJWK}, wantErr: "unexpected JWT jwk header"},
+		{name: "jwk null", extra: map[string]any{"jwk": nil}, wantErr: "unexpected JWT jwk header"},
+		{name: "jku URL", extra: map[string]any{"jku": "https://attacker.example/jwks.json"}, wantErr: "unexpected JWT jku header"},
+		{name: "jku null", extra: map[string]any{"jku": nil}, wantErr: "unexpected JWT jku header"},
+		{name: "x5u URL", extra: map[string]any{"x5u": "https://attacker.example/cert.pem"}, wantErr: "unexpected JWT x5u header"},
+		{name: "x5u null", extra: map[string]any{"x5u": nil}, wantErr: "unexpected JWT x5u header"},
+		{name: "x5c valid DER cert", extra: map[string]any{"x5c": []string{base64.StdEncoding.EncodeToString(certDER)}}, wantErr: "unexpected JWT x5c header"},
+		{name: "x5c empty array", extra: map[string]any{"x5c": []string{}}, wantErr: "unexpected JWT x5c header"},
+		{name: "x5c null", extra: map[string]any{"x5c": nil}, wantErr: "unexpected JWT x5c header"},
+		{name: "crit non-empty b64", extra: map[string]any{"crit": []string{"b64"}, "b64": true}, wantErr: "unexpected JWT crit header"},
+		{name: "crit empty array", extra: map[string]any{"crit": []string{}}, wantErr: "unexpected JWT crit header"},
+		{name: "crit null", extra: map[string]any{"crit": nil}, wantErr: "unexpected JWT crit header"},
+		{name: "b64 true", extra: map[string]any{"b64": true}, wantErr: "unexpected JWT b64 header"},
+		{name: "b64 null", extra: map[string]any{"b64": nil}, wantErr: "unexpected JWT b64 header"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hdr := map[string]any{
+				"alg": "ES256",
+				"typ": "JWT",
+				"kid": f.ecKID,
+			}
+			for k, val := range tc.extra {
+				hdr[k] = val
+			}
+			tok := signRawHeaderES256JWT(t, f.ecKey, hdr, f.validPayload())
+			err := v.Verify(tok)
+			if err == nil {
+				t.Fatalf("Verify(%s) = nil, want error containing %q", tc.name, tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Verify(%s) err = %v, want substring %q", tc.name, err, tc.wantErr)
+			}
+		})
 	}
 }
