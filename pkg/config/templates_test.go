@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
 
 func TestCreateTemplate(t *testing.T) {
@@ -1962,6 +1963,80 @@ func TestFriendlyTemplateName(t *testing.T) {
 			result := FriendlyTemplateName(tt.input)
 			if result != tt.expected {
 				t.Errorf("FriendlyTemplateName(%q) = %q, want %q", tt.input, result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestIsTemplateHashName(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "simple name", in: "claude"},
+		{name: "hyphenated name", in: "my-template"},
+		{name: "bare digest", in: digest, want: true},
+		{name: "uppercase digest", in: strings.ToUpper(digest), want: true},
+		{name: "prefixed digest", in: "sha256:" + digest, want: true},
+		{name: "case-insensitive ASCII prefix", in: "SHA256:" + digest, want: true},
+		{name: "Unicode long s is not an ASCII prefix", in: "ſha256:" + digest},
+		{name: "invalid digest character", in: strings.Repeat("a", 63) + "g"},
+		{name: "wrong length", in: digest[:63]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := isTemplateHashName(tt.in)
+			if got != tt.want {
+				t.Fatalf("isTemplateHashName(%q) = %v, want %v", tt.in, got, tt.want)
+			}
+			if wantRegex := templateHashPattern.MatchString(tt.in); got != wantRegex {
+				t.Fatalf("isTemplateHashName(%q) = %v, regex says %v", tt.in, got, wantRegex)
+			}
+		})
+	}
+}
+
+func FuzzIsTemplateHashName(f *testing.F) {
+	digest := strings.Repeat("0f", 32)
+	for _, seed := range []string{
+		"",
+		"claude",
+		digest,
+		"sha256:" + digest,
+		"SHA256:" + strings.ToUpper(digest),
+		"ſha256:" + digest,
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if got, want := isTemplateHashName(s), templateHashPattern.MatchString(s); got != want {
+			t.Fatalf("isTemplateHashName(%q) = %v, regex says %v", s, got, want)
+		}
+	})
+}
+
+func BenchmarkIsTemplateHashName(b *testing.B) {
+	digest := strings.Repeat("0f", 32)
+	for name, input := range map[string]string{
+		"simple-name": "my-template",
+		"bare-hash":   digest,
+		"prefixed":    "sha256:" + digest,
+	} {
+		b.Run(name, func(b *testing.B) {
+			for method, check := range map[string]func(string) bool{
+				"optimized": isTemplateHashName,
+				"previous": func(s string) bool {
+					return transfer.IsContentHash(s) || templateHashPattern.MatchString(s)
+				},
+			} {
+				b.Run(method, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						_ = check(input)
+					}
+				})
 			}
 		})
 	}
