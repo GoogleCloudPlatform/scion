@@ -16,6 +16,7 @@ package runtime
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
@@ -27,48 +28,32 @@ import (
 )
 
 func TestKubernetesRuntime_Run_Annotations(t *testing.T) {
-	clientset := k8sfake.NewClientset()
-	scheme := k8sruntime.NewScheme()
-	fc := fake.NewSimpleDynamicClient(scheme)
-	client := k8s.NewTestClient(fc, clientset)
-	r := NewKubernetesRuntime(client)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
-	config := RunConfig{
-		Name:         "test-agent",
-		UnixUsername: "testuser",
-		HomeDir:      "/home/localuser",
-		Workspace:    "/path/to/workspace",
-		Labels: map[string]string{
-			"scion.name": "test-agent",
-		},
-	}
+	rt, clientset, _ := newTestK8sRuntime()
+	config := hookTestConfig("test-agent")
+	config.UnixUsername = "testuser"
+	config.Workspace = t.TempDir()
+	config.HomeDir = t.TempDir()
 
-	// Simulate logic in Run()
-	if config.Workspace != "" {
-		if config.Annotations == nil {
-			config.Annotations = make(map[string]string)
+	pod, _ := runUntilPodCreated(t, rt, clientset, config)
+	// Run persists resolved paths for subsequent syncs.
+	for key, path := range map[string]string{
+		"scion.workspace": config.Workspace,
+		"scion.homedir":   config.HomeDir,
+	} {
+		want, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		config.Annotations["scion.workspace"] = config.Workspace
-	}
-
-	if config.HomeDir != "" {
-		if config.Annotations == nil {
-			config.Annotations = make(map[string]string)
+		if got := pod.Annotations[key]; got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
 		}
-		config.Annotations["scion.homedir"] = config.HomeDir
-		config.Annotations["scion.username"] = config.UnixUsername
 	}
-
-	pod, _ := r.buildPod("default", config)
-
-	if pod.Annotations["scion.workspace"] != "/path/to/workspace" {
-		t.Errorf("expected workspace annotation /path/to/workspace, got %s", pod.Annotations["scion.workspace"])
-	}
-	if pod.Annotations["scion.homedir"] != "/home/localuser" {
-		t.Errorf("expected homedir annotation /home/localuser, got %s", pod.Annotations["scion.homedir"])
-	}
-	if pod.Annotations["scion.username"] != "testuser" {
-		t.Errorf("expected username annotation testuser, got %s", pod.Annotations["scion.username"])
+	if got := pod.Annotations["scion.username"]; got != config.UnixUsername {
+		t.Errorf("scion.username = %q, want %q", got, config.UnixUsername)
 	}
 }
 

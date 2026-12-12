@@ -4550,6 +4550,20 @@ func (r *KubernetesRuntime) GetLogs(ctx context.Context, id string) (string, err
 	return string(data), nil
 }
 
+// k8sAttachCommand switches to the pod's configured user when needed.
+// Kubernetes exec has no --user flag. ExecAsUserCmd also handles images
+// that already run as that user, where su would prompt for a password.
+func k8sAttachCommand(annotations map[string]string) ([]string, error) {
+	username := annotations["scion.username"]
+	if username == "" {
+		username = "scion"
+	}
+	if !ValidExecUserName.MatchString(username) {
+		return nil, fmt.Errorf("invalid username in pod annotation: %q", username)
+	}
+	return ExecAsUserCmd(username, "tmux attach -t scion"), nil
+}
+
 func (r *KubernetesRuntime) Attach(ctx context.Context, id string) error {
 	var namespace string
 	podName := id
@@ -4596,23 +4610,10 @@ func (r *KubernetesRuntime) Attach(ctx context.Context, id string) error {
 		Namespace(namespace).
 		SubResource("exec")
 
-	// Determine the container username so we attach as the correct user
-	// (K8s exec has no --user flag; we use su to switch from root).
-	username := "scion"
-	if u, ok := agent.Annotations["scion.username"]; ok && u != "" {
-		username = u
+	execCmd, err := k8sAttachCommand(agent.Annotations)
+	if err != nil {
+		return err
 	}
-
-	// Validate username to prevent shell injection via pod annotations.
-	if !ValidExecUserName.MatchString(username) {
-		return fmt.Errorf("invalid username in pod annotation: %q", username)
-	}
-
-	// Wrap the exec command with the whoami-skip-su helper so it works
-	// on both root-entrypoint images (where su is needed) and non-root
-	// entrypoint images (where su would prompt for a password). See
-	// ExecAsUserCmd godoc for the underlying PAM rationale.
-	execCmd := ExecAsUserCmd(username, "tmux attach -t scion")
 
 	option := &corev1.PodExecOptions{
 		Container: agentContainerName,
