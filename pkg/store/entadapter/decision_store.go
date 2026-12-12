@@ -1763,6 +1763,67 @@ func effectiveAnswerLabelContainsFold(q string) predicate.Decision {
 	}
 }
 
+// CountAgentDecisionsByAgentIDs implements store.DecisionStore.
+func (c *CompositeStore) CountAgentDecisionsByAgentIDs(ctx context.Context, agentIDs []string) (map[string]store.AgentDecisionCounts, error) {
+	if len(agentIDs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[uuid.UUID]struct{}, len(agentIDs))
+	uuids := make([]uuid.UUID, 0, len(agentIDs))
+	for _, raw := range agentIDs {
+		u, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		uuids = append(uuids, u)
+	}
+	if len(uuids) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]store.AgentDecisionCounts)
+	for start := 0; start < len(uuids); start += projectDecisionAgentsChunkSize {
+		end := start + projectDecisionAgentsChunkSize
+		if end > len(uuids) {
+			end = len(uuids)
+		}
+		var rows []struct {
+			AskerAgentID uuid.UUID       `json:"asker_agent_id"`
+			Status       decision.Status `json:"status"`
+			Count        int             `json:"count"`
+		}
+		err := c.client.Decision.Query().
+			Where(
+				decision.AskerAgentIDIn(uuids[start:end]...),
+				decision.StatusIn(decision.StatusPending, decision.StatusDecided),
+			).
+			GroupBy(decision.FieldAskerAgentID, decision.FieldStatus).
+			Aggregate(ent.Count()).
+			Scan(ctx, &rows)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		for _, r := range rows {
+			if r.Count <= 0 {
+				continue
+			}
+			id := r.AskerAgentID.String()
+			counts := out[id]
+			switch r.Status {
+			case decision.StatusPending:
+				counts.Open += r.Count
+			case decision.StatusDecided:
+				counts.Answered += r.Count
+			}
+			out[id] = counts
+		}
+	}
+	return out, nil
+}
+
 // GetAgentDecisionVersions implements store.DecisionStore.
 func (c *CompositeStore) GetAgentDecisionVersions(ctx context.Context, agentID, key string) ([]*store.Decision, error) {
 	agentUUID, err := parseGetID(agentID)

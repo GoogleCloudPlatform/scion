@@ -1351,6 +1351,82 @@ func TestListAgentDecisions(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrInvalidInput)
 }
 
+func TestCountAgentDecisionsByAgentIDs(t *testing.T) {
+	f := newDecisionFixture(t)
+	ctx := context.Background()
+
+	// Empty and malformed inputs return nil without error.
+	got, err := f.cs.CountAgentDecisionsByAgentIDs(ctx, nil)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+
+	got, err = f.cs.CountAgentDecisionsByAgentIDs(ctx, []string{"not-a-uuid"})
+	require.NoError(t, err)
+	assert.Nil(t, got)
+
+	// Agent 1 (f.agentID): 2 pending + 1 decided + 1 replaced (excluded).
+	p1 := f.create(t, false, yesNo("D1", "q1"), yesNo("D2", "q2"))
+	_, _, err = f.cs.RecordAnswer(ctx, f.answer(p1.Decisions[1].RowID, "2", "user-1", ""))
+	require.NoError(t, err)
+	// Replace D1 with v2 (pending) and add D3 (pending).
+	_ = f.create(t, true, yesNo("D1", "q1 v2"), yesNo("D3", "q3"))
+
+	// Agent 2: only answered (1 decided).
+	answeredAgent := uuid.NewString()
+	in2 := f.prompt("", false, yesNo("A1", "answered?"))
+	in2.AskerAgentID = answeredAgent
+	in2.Message.SenderID = answeredAgent
+	in2.Message.AgentID = answeredAgent
+	res2, err := f.cs.CreateDecisionPrompt(ctx, in2)
+	require.NoError(t, err)
+	_, _, err = f.cs.RecordAnswer(ctx, f.answer(res2.Decisions[0].RowID, "1", "user-1", ""))
+	require.NoError(t, err)
+
+	// Agent 3: only withdrawn (must be omitted).
+	withdrawnAgent := uuid.NewString()
+	in3 := f.prompt("", false, yesNo("W1", "withdrawn?"))
+	in3.AskerAgentID = withdrawnAgent
+	in3.Message.SenderID = withdrawnAgent
+	in3.Message.AgentID = withdrawnAgent
+	_, err = f.cs.CreateDecisionPrompt(ctx, in3)
+	require.NoError(t, err)
+	_, err = f.cs.WithdrawDecisions(ctx, &store.WithdrawDecisionsInput{
+		AskerAgentID: withdrawnAgent,
+		Keys:         []string{"W1"},
+	})
+	require.NoError(t, err)
+
+	// Agent 4: only dismissed (must be omitted).
+	dismissedAgent := uuid.NewString()
+	in4 := f.prompt("", false, yesNo("X1", "dismissed?"))
+	in4.AskerAgentID = dismissedAgent
+	in4.Message.SenderID = dismissedAgent
+	in4.Message.AgentID = dismissedAgent
+	_, err = f.cs.CreateDecisionPrompt(ctx, in4)
+	require.NoError(t, err)
+	_, err = f.cs.DismissDecisions(ctx, f.dismissInput(in4.Message.ID, "user-1", "", func() time.Time { return time.Now().Add(time.Hour) }))
+	require.NoError(t, err)
+
+	// Agent 5: never asked any decision (must be omitted).
+	idleAgent := uuid.NewString()
+
+	// Include duplicate IDs and a malformed ID alongside valid IDs.
+	counts, err := f.cs.CountAgentDecisionsByAgentIDs(ctx, []string{
+		f.agentID,
+		f.agentID,
+		answeredAgent,
+		withdrawnAgent,
+		dismissedAgent,
+		idleAgent,
+		"bad-id",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]store.AgentDecisionCounts{
+		f.agentID:     {Open: 2, Answered: 1},
+		answeredAgent: {Open: 0, Answered: 1},
+	}, counts)
+}
+
 func TestListAgentDecisions_Search(t *testing.T) {
 	f := newDecisionFixture(t)
 	ctx := context.Background()

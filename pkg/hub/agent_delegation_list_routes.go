@@ -105,7 +105,10 @@ func (s *Server) listProjectAgentsDelegated(w http.ResponseWriter, r *http.Reque
 	if c != nil {
 		c.MarkComplete()
 	}
-	s.writeAgentList(ctx, w, view, agentListIncludes{capabilities: agentListIncludesCapabilities(query)}, ListAgentsResponse{
+	s.writeAgentList(ctx, w, view, agentListIncludes{
+		capabilities: agentListIncludesCapabilities(query),
+		decisions:    agentListIncludesDecisions(query),
+	}, ListAgentsResponse{
 		Agents:                agents,
 		NextCursor:            result.NextCursor,
 		TotalCount:            result.TotalCount,

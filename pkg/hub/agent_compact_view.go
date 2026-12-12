@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -38,11 +40,17 @@ const (
 // (ptone/scion#8227).
 const agentListIncludeCapabilities = "capabilities"
 
+// agentListIncludeDecisions is the include= value that adds each item's
+// aggregate pending-question (decision) state to a full-view agent list
+// (ptone/scion#11695).
+const agentListIncludeDecisions = "decisions"
+
 // agentListIncludes selects optional per-item enrichments on full-view agent
 // list responses.
 type agentListIncludes struct {
 	authority    bool
 	capabilities bool
+	decisions    bool
 }
 
 func agentListQueryIncludes(query url.Values, token string) bool {
@@ -60,10 +68,15 @@ func agentListIncludesCapabilities(query url.Values) bool {
 	return agentListQueryIncludes(query, agentListIncludeCapabilities)
 }
 
+func agentListIncludesDecisions(query url.Values) bool {
+	return agentListQueryIncludes(query, agentListIncludeDecisions)
+}
+
 func parseAgentListIncludes(query url.Values) agentListIncludes {
 	return agentListIncludes{
 		authority:    agentListIncludesAuthority(query),
 		capabilities: agentListIncludesCapabilities(query),
+		decisions:    agentListIncludesDecisions(query),
 	}
 }
 
@@ -235,6 +248,51 @@ func (s *Server) setAgentListLastReincarnatedAt(ctx context.Context, agents []Ag
 	}
 }
 
+// setAgentListDecisions populates each agent's aggregate decision-prompt state
+// (open vs answered) with a single batched store query. It is a no-op when
+// web.decisions is disabled. Errors are logged at warn level unless the request
+// context has already ended, and never fail the list response.
+func setAgentListDecisions(ctx context.Context, s *Server, agents []AgentWithCapabilities) {
+	if s == nil || s.store == nil || len(agents) == 0 || ctx.Err() != nil {
+		return
+	}
+	if !s.experimentEnabled(experiments.Decisions) {
+		return
+	}
+	ids := make([]string, 0, len(agents))
+	for i := range agents {
+		if agents[i].ID != "" {
+			ids = append(ids, agents[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	byAgent, err := s.store.CountAgentDecisionsByAgentIDs(ctx, ids)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			slog.WarnContext(ctx, "agent list: counting agent decisions failed; omitting decisions",
+				"error", err)
+		}
+		return
+	}
+	for i := range agents {
+		counts, ok := byAgent[agents[i].ID]
+		if !ok || (counts.Open == 0 && counts.Answered == 0) {
+			continue
+		}
+		state := api.AgentDecisionStateAnswered
+		if counts.Open > 0 {
+			state = api.AgentDecisionStateOpen
+		}
+		agents[i].Decisions = &api.AgentDecisionSummary{
+			State:         state,
+			OpenCount:     counts.Open,
+			AnsweredCount: counts.Answered,
+		}
+	}
+}
+
 // writeAgentList writes a fully built agent list response in the requested
 // view. It is the last step of every agent list response on both
 // endpoints: everything that decides membership, order, cursors, counts,
@@ -254,6 +312,9 @@ func (s *Server) writeAgentList(ctx context.Context, w http.ResponseWriter, view
 		}
 		if inc.authority {
 			s.setAgentListAuthority(ctx, resp.Agents)
+		}
+		if inc.decisions {
+			setAgentListDecisions(ctx, s, resp.Agents)
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return

@@ -219,6 +219,10 @@ type ListAgentsOptions struct {
 	// resolvedHarness and harnessCapabilities (include=capabilities).
 	IncludeCapabilities bool
 
+	// IncludeDecisions asks the Hub to include each agent's aggregate
+	// pending-question (decision) state (include=decisions).
+	IncludeDecisions bool
+
 	Page apiclient.PageOptions
 }
 
@@ -551,6 +555,9 @@ func (s *agentService) List(ctx context.Context, opts *ListAgentsOptions) (*List
 		}
 		if opts.IncludeCapabilities {
 			includes = append(includes, "capabilities")
+		}
+		if opts.IncludeDecisions {
+			includes = append(includes, "decisions")
 		}
 		if len(includes) > 0 {
 			query.Set("include", strings.Join(includes, ","))
