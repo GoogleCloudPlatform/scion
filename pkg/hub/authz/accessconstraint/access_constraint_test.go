@@ -1385,27 +1385,6 @@ func TestConstraint_LockoutSurvival_OneAdminUnaffected(t *testing.T) {
 // Blast-radius preview: ConstraintPreview type tests
 // ---------------------------------------------------------------------------
 
-func TestConstraintPreview_Truncated(t *testing.T) {
-	// Verify the Truncated field exists and works as expected.
-	preview := ConstraintPreview{
-		ConstraintID:   "c1",
-		ConstraintName: "test",
-		AffectedPrincipals: []AffectedPrincipal{
-			{
-				PrincipalType: "all",
-				PrincipalID:   "*",
-				DisplayName:   "All principals",
-			},
-		},
-		RestrictedPermissions: []string{"agent.create"},
-		Truncated:             true,
-	}
-
-	if !preview.Truncated {
-		t.Fatal("expected Truncated to be true")
-	}
-}
-
 func TestAffectedPrincipal_PermissionDelta(t *testing.T) {
 	// Verify the AffectedPrincipal fields compute correctly.
 	ap := AffectedPrincipal{

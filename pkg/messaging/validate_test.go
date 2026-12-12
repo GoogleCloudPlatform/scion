@@ -481,19 +481,6 @@ func TestValidateCrossProjectAddressees_CheckIsLoadBearing(t *testing.T) {
 
 // ---------- ValidateAttributed (DEF-41 — function correctness) ----------
 
-// TestValidateAttributed_RejectsEmptyConversationID proves that
-// ValidateAttributed rejects an empty ConversationID.
-//
-// This tests the function body, not production reachability. While B10
-// holds, every production call site guards ValidateAttributed behind
-// `if convResult != nil`, and every non-nil convResult carries a
-// uuid.UUID ConversationID that is never empty. The check is therefore
-// structural pre-placement: it cannot fire today, and it becomes
-// load-bearing at Tranche G when derivation failure becomes fatal and
-// the nil guard is removed.
-//
-// See the commit message for the proof-by-enumeration that no
-// production path can deliver "" to ValidateAttributed under B10.
 func TestValidateAttributed_RejectsEmptyConversationID(t *testing.T) {
 	err := ValidateAttributed("")
 	if err == nil {
@@ -510,20 +497,6 @@ func TestValidateAttributed_AcceptsNonEmptyConversationID(t *testing.T) {
 	err := ValidateAttributed("conv-12345")
 	if err != nil {
 		t.Fatalf("ValidateAttributed should accept a non-empty conversation_id, got: %v", err)
-	}
-}
-
-// TestValidateAttributed_CheckIsLoadBearing proves that the ValidateAttributed
-// check is load-bearing per Rule 10. If the function body were replaced with
-// `return nil`, this test would fail because an empty ConversationID would
-// incorrectly pass. The function is correctly implemented; it is the
-// production call sites that are currently inert (see above).
-func TestValidateAttributed_CheckIsLoadBearing(t *testing.T) {
-	err := ValidateAttributed("")
-	// If the check is removed, err would be nil and this assertion would fail.
-	if err == nil {
-		t.Fatal("RULE 10 VIOLATION: ValidateAttributed check was removed or " +
-			"bypassed — an empty conversation_id after attribution must be rejected")
 	}
 }
 

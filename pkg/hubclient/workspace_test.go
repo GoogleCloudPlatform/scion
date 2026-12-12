@@ -48,21 +48,21 @@ func TestWorkspaceSyncFrom(t *testing.T) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(SyncFromResponse{
-			Manifest: &transfer.Manifest{
-				Version:     "1.0",
-				ContentHash: "sha256:abc123",
-				Files: []transfer.FileInfo{
-					{Path: "src/main.go", Size: 1024, Hash: "sha256:def456"},
-					{Path: "README.md", Size: 256, Hash: "sha256:789abc"},
-				},
+		_, _ = w.Write([]byte(`{
+			"manifest": {
+				"version": "1.0",
+				"contentHash": "sha256:abc123",
+				"files": [
+					{"path":"src/main.go","size":1024,"hash":"sha256:def456"},
+					{"path":"README.md","size":256,"hash":"sha256:789abc"}
+				]
 			},
-			DownloadURLs: []transfer.DownloadURLInfo{
-				{Path: "src/main.go", URL: "https://storage.example.com/main.go", Size: 1024, Hash: "sha256:def456"},
-				{Path: "README.md", URL: "https://storage.example.com/readme.md", Size: 256, Hash: "sha256:789abc"},
-			},
-			Expires: time.Now().Add(15 * time.Minute),
-		})
+			"downloadUrls": [
+				{"path":"src/main.go","url":"https://storage.example.com/main.go?token=abc","size":1024,"hash":"sha256:def456"},
+				{"path":"README.md","url":"https://storage.example.com/readme.md","size":256,"hash":"sha256:789abc"}
+			],
+			"expires": "2030-01-02T03:04:05Z"
+		}`))
 	}))
 	defer server.Close()
 
@@ -80,10 +80,16 @@ func TestWorkspaceSyncFrom(t *testing.T) {
 		t.Errorf("expected 2 files in manifest, got %d", len(resp.Manifest.Files))
 	}
 	if len(resp.DownloadURLs) != 2 {
-		t.Errorf("expected 2 download URLs, got %d", len(resp.DownloadURLs))
+		t.Fatalf("expected 2 download URLs, got %d", len(resp.DownloadURLs))
 	}
-	if resp.DownloadURLs[0].Path != "src/main.go" {
-		t.Errorf("expected first file path 'src/main.go', got %q", resp.DownloadURLs[0].Path)
+	want := transfer.DownloadURLInfo{
+		Path: "src/main.go",
+		URL:  "https://storage.example.com/main.go?token=abc",
+		Size: 1024,
+		Hash: "sha256:def456",
+	}
+	if got := resp.DownloadURLs[0]; got != want {
+		t.Errorf("first download = %+v, want %+v", got, want)
 	}
 }
 
@@ -107,14 +113,20 @@ func TestWorkspaceSyncTo(t *testing.T) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(SyncToResponse{
-			UploadURLs: []transfer.UploadURLInfo{
-				{Path: "src/main.go", URL: "https://storage.example.com/upload/main.go", Method: "PUT"},
-				{Path: "src/lib.go", URL: "https://storage.example.com/upload/lib.go", Method: "PUT"},
-			},
-			ExistingFiles: []string{"README.md"}, // Already exists, skip upload
-			Expires:       time.Now().Add(15 * time.Minute),
-		})
+		_, _ = w.Write([]byte(`{
+			"uploadUrls": [
+				{
+					"path": "src/main.go",
+					"url": "https://storage.example.com/upload/main.go?token=xyz",
+					"method": "PUT",
+					"headers": {"Content-Type": "application/octet-stream"},
+					"expires": "2030-01-02T03:04:05Z"
+				},
+				{"path":"src/lib.go","url":"https://storage.example.com/upload/lib.go","method":"PUT"}
+			],
+			"existingFiles": ["README.md"],
+			"expires": "2030-01-02T03:04:05Z"
+		}`))
 	}))
 	defer server.Close()
 
@@ -130,10 +142,20 @@ func TestWorkspaceSyncTo(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(resp.UploadURLs) != 2 {
-		t.Errorf("expected 2 upload URLs, got %d", len(resp.UploadURLs))
+		t.Fatalf("expected 2 upload URLs, got %d", len(resp.UploadURLs))
+	}
+	upload := resp.UploadURLs[0]
+	if upload.Path != "src/main.go" || upload.URL != "https://storage.example.com/upload/main.go?token=xyz" {
+		t.Errorf("unexpected first upload path or URL: %+v", upload)
+	}
+	if upload.Method != http.MethodPut || upload.Headers["Content-Type"] != "application/octet-stream" {
+		t.Errorf("expected PUT with application/octet-stream, got %q with %v", upload.Method, upload.Headers)
+	}
+	if upload.Expires.IsZero() || !upload.Expires.Equal(resp.Expires) {
+		t.Errorf("first upload expires at %v, want response expiry %v", upload.Expires, resp.Expires)
 	}
 	if len(resp.ExistingFiles) != 1 {
-		t.Errorf("expected 1 existing file, got %d", len(resp.ExistingFiles))
+		t.Fatalf("expected 1 existing file, got %d", len(resp.ExistingFiles))
 	}
 	if resp.ExistingFiles[0] != "README.md" {
 		t.Errorf("expected existing file 'README.md', got %q", resp.ExistingFiles[0])
@@ -157,18 +179,17 @@ func TestWorkspaceSyncToFinalize(t *testing.T) {
 		}
 		if req.Manifest == nil {
 			t.Error("expected non-nil manifest in request")
-		}
-		if len(req.Manifest.Files) != 2 {
+		} else if len(req.Manifest.Files) != 2 {
 			t.Errorf("expected 2 files in manifest, got %d", len(req.Manifest.Files))
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(SyncToFinalizeResponse{
-			Applied:          true,
-			ContentHash:      "sha256:finalhash",
-			FilesApplied:     2,
-			BytesTransferred: 1536,
-		})
+		_, _ = w.Write([]byte(`{
+			"applied": true,
+			"contentHash": "sha256:finalhash",
+			"filesApplied": 2,
+			"bytesTransferred": 1536
+		}`))
 	}))
 	defer server.Close()
 
