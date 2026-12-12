@@ -930,19 +930,21 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	// A dry-run move reports the same GCP identity refusal as start and
-	// as an in-place reincarnate, so every dry-run variant agrees. Evaluate
-	// against dst's placement so flat Cloud Run target rules apply to dst.
+	// as an in-place reincarnate, so every dry-run variant agrees. Keep runAs
+	// on the source broker here so source-bound host service accounts reach
+	// evaluateMoveEligibility (where Check 0, Check 7 authz, and HostSARecord
+	// run in verdict order).
 	runAs := *agent
 	runAs.AppliedConfig = fresh
-	runAs.RuntimeBrokerID = dst.ID
-	if dst.IsFlat() {
-		runAs.PinnedRuntimeBrokerID = dst.ID
-		runAs.PinnedRuntimeTargetID = dst.RuntimeTarget.ID
-		runAs.PinnedRuntimeTargetType = dst.RuntimeTarget.Type
-	}
 	if s.gcpIdentityStartRefusal(ctx, w, &runAs, "reincarnate") {
 		return
 	}
+	dstPlacement := store.PinnedPlacement{RuntimeBrokerID: dst.ID}
+	if dst.IsFlat() {
+		dstPlacement.RuntimeTargetID = dst.RuntimeTarget.ID
+		dstPlacement.RuntimeTargetType = dst.RuntimeTarget.Type
+	}
+	runAs = *withPlacement(&runAs, dstPlacement)
 
 	imgCtx := planImageContext{
 		Registry:   resolveRegistry(fresh.Profile),
@@ -974,6 +976,19 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 		}
 		writeMoveRefusal(w, ref, v)
 		return
+	}
+	// Flat Cloud Run instances do not support per-agent GCP identities (agents
+	// run only as the instance's configured service_account). Evaluated after
+	// move eligibility so Check 0, Check 7 authz, and HostSARecord verdicts
+	// retain precedence.
+	if flatCloudRunBroker(dst) && fresh.GCPIdentity != nil {
+		mode := fresh.GCPIdentity.MetadataMode
+		if mode == store.GCPMetadataModeAssign || (mode == store.GCPMetadataModePassthrough && !fresh.GCPIdentity.RequireLocalRuntime) {
+			ValidationError(w, fmt.Sprintf(
+				"agent %q: flat Cloud Run Runtime Broker %s does not support per-agent GCP identities (mode %q)",
+				agent.Slug, brokerDisplayName(dst), mode), nil)
+			return
+		}
 	}
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, ReincarnateAgentResponse{

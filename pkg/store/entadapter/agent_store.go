@@ -3142,7 +3142,11 @@ func (s *AgentStore) FailSoftDeletedAgentReincarnation(ctx context.Context, agen
 			}
 			if moveRestore.RestorePin {
 				if moveRestore.PinnedPlacement.RuntimeTargetID != "" {
-					update.SetPinnedRuntimeBrokerID(moveRestore.PinnedPlacement.RuntimeBrokerID).
+					pinnedBrokerID := moveRestore.PinnedPlacement.RuntimeBrokerID
+					if pinnedBrokerID == "" {
+						pinnedBrokerID = moveRestore.RuntimeBrokerID
+					}
+					update.SetPinnedRuntimeBrokerID(pinnedBrokerID).
 						SetPinnedRuntimeTargetID(moveRestore.PinnedPlacement.RuntimeTargetID).
 						SetPinnedRuntimeTargetType(moveRestore.PinnedPlacement.RuntimeTargetType)
 				} else {

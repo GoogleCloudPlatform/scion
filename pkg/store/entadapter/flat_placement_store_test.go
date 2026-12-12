@@ -898,6 +898,31 @@ func TestFailSoftDeletedAgentReincarnation_MoveRestorePin(t *testing.T) {
 		assert.True(t, got.PinValid())
 		assert.Equal(t, dstFlat.RuntimeTarget.ID, got.PinnedRuntimeTargetID)
 	})
+
+	t.Run("flat restore falls back to RuntimeBrokerID when PinnedPlacement.RuntimeBrokerID is empty", func(t *testing.T) {
+		a := fs.createPinnedAgent(t, "soft-del-fallback-broker", dstFlat)
+		uid, err := parseUUID(a.ID)
+		require.NoError(t, err)
+		_, err = fs.client.Agent.UpdateOneID(uid).SetDeletedAt(now).Save(ctx)
+		require.NoError(t, err)
+
+		_, err = fs.agents.FailSoftDeletedAgentReincarnation(ctx, a.ID, a.StateVersion, nil, now, &store.MoveRestore{
+			RuntimeBrokerID: srcFlat.ID,
+			RestorePin:      true,
+			PinnedPlacement: store.PinnedPlacement{
+				RuntimeTargetID:   srcFlat.RuntimeTarget.ID,
+				RuntimeTargetType: srcFlat.RuntimeTarget.Type,
+			},
+		})
+		require.NoError(t, err)
+
+		got, err := fs.agents.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, srcFlat.ID, got.RuntimeBrokerID)
+		assert.Equal(t, srcFlat.ID, got.PinnedRuntimeBrokerID)
+		assert.Equal(t, srcFlat.RuntimeTarget.ID, got.PinnedRuntimeTargetID)
+		assert.True(t, got.PinValid())
+	})
 }
 
 func TestAgentReincarnation_SourcePinnedFieldsRoundTrip(t *testing.T) {

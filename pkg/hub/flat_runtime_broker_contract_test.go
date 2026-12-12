@@ -1257,6 +1257,199 @@ func TestFlatReincarnate_FlatToFlatExportMoveEndToEnd(t *testing.T) {
 	assert.Equal(t, src.ID, f.client.lastBrokerID)
 }
 
+// TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck
+// verifies that:
+//  1. A source-bound broker host service account record reaches
+//     evaluateMoveEligibility instead of failing pre-verdict with 400
+//     validation_error, preserving Check 0 (runtime_target), Check 7 authz
+//     (broker policy / dispatch), and Check 7 HostSARecord (409 conflict with
+//     MoveVerdict).
+//  2. Moving an agent with a per-agent GCP identity onto a flat Cloud Run
+//     target is refused after move eligibility on both dry-run and live
+//     requests with 400 validation_error, without shadowing Check 0 experiment
+//     gating.
+func TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck(t *testing.T) {
+	ctx := context.Background()
+	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+	enforceSAAssign(f.srv, store.NewFakeCallerPermissionChecker())
+	f.project.GitRemote = "https://example.com/flat-host-sa.git"
+	require.NoError(t, f.s.UpdateProject(ctx, f.project))
+
+	src := &store.RuntimeBroker{
+		ID:               tid("flat-hsa-src-" + t.Name()),
+		Name:             "flat-hsa-src",
+		Slug:             "flat-hsa-src",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-hsa-src.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-hsa-src-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s Src"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, src))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: src.ID, BrokerName: src.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	dst := &store.RuntimeBroker{
+		ID:               tid("flat-hsa-dst-" + t.Name()),
+		Name:             "flat-hsa-dst",
+		Slug:             "flat-hsa-dst",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-hsa-dst.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-hsa-dst-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s Dst"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, dst))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: dst.ID, BrokerName: dst.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	hostSA := &store.GCPServiceAccount{
+		ID:                 tid("flat-hsa-rec-" + t.Name()),
+		Scope:              store.ScopeHub,
+		ScopeID:            src.ID,
+		Email:              "broker-host@hsa-project.iam.gserviceaccount.com",
+		ProjectID:          "hsa-project",
+		Verified:           true,
+		VerifiedAt:         time.Now(),
+		VerificationStatus: store.GCPVerificationVerified,
+		CreatedBy:          hostSATranslationCreator,
+		CreatedAt:          time.Now(),
+	}
+	require.NoError(t, f.s.CreateGCPServiceAccount(ctx, hostSA))
+
+	agentWithHostSA := f.unpinnedAgentOnWith(t, "flat-hsa-agent", src.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.PinnedRuntimeBrokerID = src.ID
+		ag.PinnedRuntimeTargetID = src.RuntimeTarget.ID
+		ag.PinnedRuntimeTargetType = src.RuntimeTarget.Type
+		ag.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+			MetadataMode:        store.GCPMetadataModeAssign,
+			ServiceAccountID:    hostSA.ID,
+			ServiceAccountEmail: hostSA.Email,
+			ProjectID:           hostSA.ProjectID,
+		}
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, agentWithHostSA.ID, api.WorkspacePlacementExport))
+
+	// 1. Flat -> flat move with src-bound host SA fails at Check 7 (access / HostSARecord) with 409 + MoveVerdict.
+	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithHostSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		TargetBroker: dst.ID,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	code, _, verdict := decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeConflict, code)
+	assertVerdictFailedAt(t, verdict, moveCheckAccess)
+
+	// 2. Flat -> legacy move with src-bound host SA fails at Check 0 (runtime_target) with 409 runtime_target_move_unsupported.
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithHostSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		TargetBroker: f.legacy.ID,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	code, _, verdict = decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeRuntimeTargetMoveUnsupported, code)
+	assertVerdictFailedAt(t, verdict, moveCheckRuntimeTarget)
+
+	// 3. Unauthorized target (broker policy admin_managed_only for a project member) fails at Check 7 with 403 before HostSARecord.
+	dstAdminOnly := &store.RuntimeBroker{
+		ID:               tid("flat-hsa-admin-dst-" + t.Name()),
+		Name:             "flat-hsa-admin-dst",
+		Slug:             "flat-hsa-admin-dst",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-hsa-admin-dst.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-hsa-admin-dst-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s Admin"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, dstAdminOnly))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: dstAdminOnly.ID, BrokerName: dstAdminOnly.Name, Status: store.BrokerStatusOnline,
+	}))
+	member := flatMemberUser(t, f.s, f.project.ID, "flat-hsa-member-"+tidSlugSafe(t.Name()))
+	agentWithHostSA.OwnerID = member.ID
+	require.NoError(t, f.s.UpdateAgent(ctx, agentWithHostSA))
+	rec = doRequestAsUser(t, f.srv, member, http.MethodPost, "/api/v1/agents/"+agentWithHostSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		TargetBroker: dstAdminOnly.ID,
+	})
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	code, _, verdict = decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeForbidden, code)
+	assertVerdictFailedAt(t, verdict, moveCheckAccess)
+
+	// 4. Flat Cloud Run target refuses per-agent GCP identity after move eligibility (and does not shadow Check 0 experiment gate).
+	dstCR := &store.RuntimeBroker{
+		ID:               tid("flat-cr-dst-" + t.Name()),
+		Name:             "flat-cr-dst",
+		Slug:             "flat-cr-dst",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-cr-dst.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true, AgentMoveRecreate: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-cr-dst-target-" + t.Name()), Type: "cloudrun", DisplayName: "Flat Cloud Run"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, dstCR))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: dstCR.ID, BrokerName: dstCR.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	projSA := &store.GCPServiceAccount{
+		ID:                 tid("flat-proj-sa-" + t.Name()),
+		Scope:              store.ScopeProject,
+		ScopeID:            f.project.ID,
+		Email:              "agent-sa@cr-project.iam.gserviceaccount.com",
+		ProjectID:          "cr-project",
+		Verified:           true,
+		VerifiedAt:         time.Now(),
+		VerificationStatus: store.GCPVerificationVerified,
+		CreatedAt:          time.Now(),
+	}
+	require.NoError(t, f.s.CreateGCPServiceAccount(ctx, projSA))
+
+	agentWithAssignSA := f.unpinnedAgentOnWith(t, "flat-cr-assign-agent", src.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.PinnedRuntimeBrokerID = src.ID
+		ag.PinnedRuntimeTargetID = src.RuntimeTarget.ID
+		ag.PinnedRuntimeTargetType = src.RuntimeTarget.Type
+		ag.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+			MetadataMode:        store.GCPMetadataModeAssign,
+			ServiceAccountID:    projSA.ID,
+			ServiceAccountEmail: projSA.Email,
+			ProjectID:           projSA.ProjectID,
+		}
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, agentWithAssignSA.ID, api.WorkspacePlacementExport))
+
+	// With hub.flat_cloudrun_target off, Check 0 fails with 412 experiment_disabled.
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithAssignSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		ForceMove:    true,
+		TargetBroker: dstCR.ID,
+	})
+	require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
+	code, _, verdict = decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeExperimentDisabled, code)
+	assertVerdictFailedAt(t, verdict, moveCheckRuntimeTarget)
+
+	// With hub.flat_cloudrun_target enabled, both dry-run and live moves refuse per-agent GCP identity with 400 validation_error.
+	setFlatExperiments(t, f.srv, true, true)
+	for _, dryRun := range []bool{true, false} {
+		rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithAssignSA.ID+"/reincarnate", ReincarnateAgentRequest{
+			DryRun:       dryRun,
+			ForceMove:    true,
+			TargetBroker: dstCR.ID,
+		})
+		requireAPIError(t, rec, http.StatusBadRequest, ErrCodeValidationError)
+		assert.Contains(t, decodeFlatAPIError(t, rec).Message, "flat Cloud Run Runtime Broker")
+		assert.Contains(t, decodeFlatAPIError(t, rec).Message, "does not support per-agent GCP identities")
+	}
+}
+
 func TestFlatReincarnate_ProfileNotRederived(t *testing.T) {
 	ctx := context.Background()
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
