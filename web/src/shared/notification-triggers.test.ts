@@ -55,13 +55,12 @@ describe('triggerLabel', () => {
     expect(triggerLabel('toString')).toBe('toString');
   });
 
-  it('keeps the API trigger values unchanged and matches the hub and CLI defaults', () => {
-    // IDLE is a default in the hub (newNotifySubscription) and the CLI
-    // (defaultTriggers in cmd/notifications.go) since ptone/scion#7826.
-    // SUSPENDED is a default in the hub (newNotifySubscription) since ptone/scion#8304.
+  it('keeps the API trigger values unchanged and matches the hub actionable defaults', () => {
+    // Routine lifecycle triggers (IDLE, SUSPENDED, RESUMED) are opt-in rather
+    // than enabled by default (ptone/scion#10832), while remaining selectable
+    // in ALL_TRIGGERS.
     expect(DEFAULT_TRIGGERS).toEqual([
       'COMPLETED',
-      'IDLE',
       'WAITING_FOR_INPUT',
       'LIMITS_EXCEEDED',
       'STALLED',
@@ -70,8 +69,11 @@ describe('triggerLabel', () => {
       'QUOTA_EXHAUSTED',
       'DEGENERATE_OUTPUT',
       'HALTED',
-      'SUSPENDED',
     ]);
+    expect(DEFAULT_TRIGGERS).not.toContain('IDLE');
+    expect(DEFAULT_TRIGGERS).not.toContain('SUSPENDED');
+    expect(ALL_TRIGGERS).toContain('IDLE');
+    expect(ALL_TRIGGERS).toContain('SUSPENDED');
     expect(AGENT_CREATE_TRIGGERS).toEqual(DEFAULT_TRIGGERS);
   });
 });
@@ -79,7 +81,7 @@ describe('triggerLabel', () => {
 describe('defaultTriggersHint', () => {
   it('lists the default triggers by display label', () => {
     expect(defaultTriggersHint()).toBe(
-      'You will be notified when this agent reaches: Completed, Idle, Waiting on Parent, Limits Exceeded, Stalled, Error, Harness Error, Quota Exhausted, Degenerate Output, Halted, or Suspended.'
+      'You will be notified when this agent reaches: Completed, Waiting on Parent, Limits Exceeded, Stalled, Error, Harness Error, Quota Exhausted, Degenerate Output, or Halted.'
     );
   });
 

@@ -27,7 +27,6 @@
  */
 export const DEFAULT_TRIGGERS: readonly string[] = [
   'COMPLETED',
-  'IDLE',
   'WAITING_FOR_INPUT',
   'LIMITS_EXCEEDED',
   'STALLED',
@@ -36,7 +35,6 @@ export const DEFAULT_TRIGGERS: readonly string[] = [
   'QUOTA_EXHAUSTED',
   'DEGENERATE_OUTPUT',
   'HALTED',
-  'SUSPENDED',
 ];
 
 /** Every trigger a subscription can select. */

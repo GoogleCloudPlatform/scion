@@ -632,53 +632,79 @@ func TestFormatStallAge(t *testing.T) {
 }
 
 // TestNewNotifySubscription_DefaultTriggersIncludeHarnessError pins the
-// triggers an agent created with notify on gets: HARNESS_ERROR is a
-// separate trigger from ERROR, which stays phase-only, and SUSPENDED and
-// STOPPED are included so creators are notified when a child agent is
-// suspended or stopped.
+// triggers an agent created with notify on gets: actionable notices (including
+// HARNESS_ERROR, QUOTA_EXHAUSTED, DEGENERATE_OUTPUT, HALTED, and STOPPED) stay
+// enabled while routine lifecycle transitions (IDLE, SUSPENDED, RESUMED) are
+// opt-in.
 func TestNewNotifySubscription_DefaultTriggersIncludeHarnessError(t *testing.T) {
 	sub := newNotifySubscription("p1", store.SubscriberTypeAgent, "parent", "test")
 	require.NotNil(t, sub)
-	assert.Equal(t, []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED", "STALLED", "ERROR", "HARNESS_ERROR", "QUOTA_EXHAUSTED", "DEGENERATE_OUTPUT", "HALTED", "SUSPENDED", "STOPPED", "RESUMED"}, sub.TriggerActivities)
+	assert.Equal(t, []string{"COMPLETED", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED", "STALLED", "ERROR", "HARNESS_ERROR", "QUOTA_EXHAUSTED", "DEGENERATE_OUTPUT", "HALTED", "STOPPED"}, sub.TriggerActivities)
 	assert.True(t, sub.MatchesActivity("harness_error"))
 	assert.True(t, sub.MatchesActivity("quota_exhausted"))
 	assert.True(t, sub.MatchesActivity("degenerate_output"))
-	assert.True(t, sub.MatchesActivity("suspended"))
 	assert.True(t, sub.MatchesActivity("stopped"))
-	assert.True(t, sub.MatchesActivity("resumed"))
+	assert.False(t, sub.MatchesActivity("idle"))
+	assert.False(t, sub.MatchesActivity("suspended"))
+	assert.False(t, sub.MatchesActivity("resumed"))
 }
 
 // TestNotificationDispatcher_CreatorSubscriptionReceivesSuspended verifies that
-// a creator's default auto-subscription receives a SUSPENDED notification when
-// the watched agent enters PhaseSuspended, while retaining all existing triggers.
+// a creator's default auto-subscription does NOT receive routine SUSPENDED
+// notifications, while an explicit SUSPENDED subscription still receives them.
 func TestNotificationDispatcher_CreatorSubscriptionReceivesSuspended(t *testing.T) {
-	env := setupNotificationTest(t)
-	ctx := context.Background()
+	t.Run("default subscription skips SUSPENDED", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
 
-	defaultSub := newNotifySubscription(env.project.ID, store.SubscriberTypeAgent, env.subscriber.Slug, "test")
-	require.NotNil(t, defaultSub)
-	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, defaultSub.TriggerActivities))
+		defaultSub := newNotifySubscription(env.project.ID, store.SubscriberTypeAgent, env.subscriber.Slug, "test")
+		require.NotNil(t, defaultSub)
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, defaultSub.TriggerActivities))
 
-	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
-		Phase:    string(state.PhaseSuspended),
-		Activity: string(state.ActivityIdle),
-	}))
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseSuspended),
+			Activity: string(state.ActivityIdle),
+		}))
 
-	env.nd.Start()
-	defer env.nd.Stop()
+		env.nd.Start()
+		defer env.nd.Stop()
 
-	env.publishStatusWithPhase(string(state.PhaseSuspended), string(state.ActivityIdle))
+		env.publishStatusWithPhase(string(state.PhaseSuspended), string(state.ActivityIdle))
+		time.Sleep(150 * time.Millisecond)
 
-	require.Eventually(t, func() bool {
-		return len(env.dispatcher.getCalls()) == 1
-	}, 2*time.Second, 50*time.Millisecond)
-	assert.Equal(t, env.subscriber.ID, env.dispatcher.getCalls()[0].Agent.ID)
-	assert.Contains(t, env.dispatcher.getCalls()[0].Message, "SUSPENDED")
+		assert.Empty(t, env.dispatcher.getCalls(), "default subscription must not deliver SUSPENDED")
+		notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		assert.Empty(t, notifs)
+	})
 
-	notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
-	require.NoError(t, err)
-	require.Len(t, notifs, 1)
-	assert.Equal(t, "SUSPENDED", notifs[0].Status)
+	t.Run("explicit SUSPENDED subscription receives SUSPENDED", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"SUSPENDED"}))
+
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseSuspended),
+			Activity: string(state.ActivityIdle),
+		}))
+
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		env.publishStatusWithPhase(string(state.PhaseSuspended), string(state.ActivityIdle))
+
+		require.Eventually(t, func() bool {
+			return len(env.dispatcher.getCalls()) == 1
+		}, 2*time.Second, 50*time.Millisecond)
+		assert.Equal(t, env.subscriber.ID, env.dispatcher.getCalls()[0].Agent.ID)
+		assert.Contains(t, env.dispatcher.getCalls()[0].Message, "SUSPENDED")
+
+		notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		require.Len(t, notifs, 1)
+		assert.Equal(t, "SUSPENDED", notifs[0].Status)
+	})
 }
 
 // TestNotificationDispatcher_CreatorSubscriptionReceivesStopped verifies that

@@ -467,7 +467,7 @@ func TestRunNotificationsList_AgentHubContext_HubNotEnabledInSettings(t *testing
 }
 
 func TestDefaultTriggers(t *testing.T) {
-	expected := []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED"}
+	expected := []string{"COMPLETED", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED"}
 	if len(defaultTriggers) != len(expected) {
 		t.Fatalf("defaultTriggers length = %d, want %d", len(defaultTriggers), len(expected))
 	}
@@ -476,6 +476,54 @@ func TestDefaultTriggers(t *testing.T) {
 			t.Errorf("defaultTriggers[%d] = %q, want %q", i, defaultTriggers[i], v)
 		}
 	}
+	for _, routine := range []string{"IDLE", "SUSPENDED", "RESUMED"} {
+		for _, got := range defaultTriggers {
+			if got == routine {
+				t.Errorf("defaultTriggers must not include routine trigger %q", routine)
+			}
+		}
+	}
+}
+
+func TestNotificationsSubscribe_ExplicitRoutineTriggersAccepted(t *testing.T) {
+	var gotTriggers []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/notifications/subscriptions" {
+			var req hubclient.CreateSubscriptionRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("failed to decode request: %v", err)
+			}
+			gotTriggers = req.TriggerActivities
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(hubclient.Subscription{
+				ID:                "sub-routine",
+				Scope:             req.Scope,
+				ProjectID:         req.ProjectID,
+				SubscriberType:    store.SubscriberTypeUser,
+				SubscriberID:      "user-1",
+				TriggerActivities: req.TriggerActivities,
+				CreatedAt:         time.Now(),
+				CreatedBy:         "user-1",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	client, err := hubclient.New(server.URL)
+	require.NoError(t, err)
+
+	explicit := splitCommaList([]string{"IDLE,SUSPENDED,RESUMED"})
+	sub, err := client.Subscriptions().Create(context.Background(), &hubclient.CreateSubscriptionRequest{
+		Scope:             store.SubscriptionScopeProject,
+		ProjectID:         "project-1",
+		TriggerActivities: explicit,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"IDLE", "SUSPENDED", "RESUMED"}, gotTriggers)
+	assert.Equal(t, []string{"IDLE", "SUSPENDED", "RESUMED"}, sub.TriggerActivities)
 }
 
 func TestNotificationsArgsValidators(t *testing.T) {
