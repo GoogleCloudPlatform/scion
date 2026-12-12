@@ -387,6 +387,12 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	if opts.TemplateName != "" {
 		ctx = api.ContextWithTemplateName(ctx, opts.TemplateName)
 	}
+	if opts.TemplateContentHash != "" {
+		ctx = api.ContextWithTemplateContentHash(ctx, opts.TemplateContentHash)
+	}
+	if opts.HarnessConfigContentHash != "" {
+		ctx = api.ContextWithHarnessConfigContentHash(ctx, opts.HarnessConfigContentHash)
+	}
 	if opts.HostedMode {
 		ctx = api.ContextWithHostedMode(ctx)
 	}
@@ -3596,7 +3602,7 @@ authDone:
 	if copiedHome {
 		preRunPhase = string(state.PhaseStarting)
 	}
-	if updateErr := UpdateAgentConfig(opts.Name, opts.ProjectPath, preRunPhase, m.Runtime.Name(), profileName); updateErr != nil {
+	if updateErr := updateAgentInfoBeforeRun(opts.Name, opts.ProjectPath, preRunPhase, m.Runtime.Name(), profileName, effectiveModel, opts.TemplateContentHash, opts.HarnessConfigContentHash); updateErr != nil {
 		slog.Warn("Start: failed to record the agent phase before the runtime launch; list may show a stale phase",
 			"agent", opts.Name, "phase", preRunPhase, "error", updateErr)
 	}
@@ -3752,12 +3758,18 @@ authDone:
 			a.HarnessConfig = harnessConfigName
 			a.HarnessConfigRevision = harnessConfigRevision
 			a.HarnessConfigSource = harnessConfigSource
+			if opts.HarnessConfigContentHash != "" {
+				a.HarnessConfigContentHash = opts.HarnessConfigContentHash
+			}
 			// The effective configuration the hub records (WP1 slice 3).
 			a.Harness = launchedHarness
 			a.Model = effectiveModel
 			a.ConfigResolved = true
 			if th := startedTemplateHash(provenance, finalScionCfg); th != "" {
 				a.TemplateHash = th
+			}
+			if opts.TemplateContentHash != "" {
+				a.TemplateContentHash = opts.TemplateContentHash
 			}
 			a.EffectiveMaxTurns, a.EffectiveMaxModelCalls, a.EffectiveMaxDuration = effectiveLimitsFromConfig(finalScionCfg)
 			a.EffectiveRunDeadline = runDeadlineStr
@@ -3783,32 +3795,34 @@ authDone:
 	}
 	effMaxTurns, effMaxModelCalls, effMaxDuration := effectiveLimitsFromConfig(finalScionCfg)
 	return &api.AgentInfo{
-		ID:                     id,
-		RunID:                  runID,
-		Name:                   opts.Name,
-		Phase:                  successPhase,
-		Detached:               detached,
-		Warnings:               warnings,
-		HubOnlyEnvWarnings:     hubOnlyEnvWarnings,
-		RelayedWarnings:        relayedWarnings,
-		StartNotice:            startNotice,
-		HarnessConfig:          harnessConfigName,
-		HarnessConfigRevision:  harnessConfigRevision,
-		HarnessConfigSource:    harnessConfigSource,
-		Harness:                launchedHarness,
-		Model:                  effectiveModel,
-		TemplateHash:           startedTemplateHash(provenance, finalScionCfg),
-		ConfigResolved:         true,
-		EffectiveMaxTurns:      effMaxTurns,
-		EffectiveMaxModelCalls: effMaxModelCalls,
-		EffectiveMaxDuration:   effMaxDuration,
-		EffectiveRunDeadline:   runDeadlineStr,
-		LimitsClampedBy:        append([]string(nil), clampedLimits...),
-		KubernetesIdentity:     resolvedK8sIdentity.Clone(),
-		HarnessAuth:            opts.HarnessAuth,
-		Profile:                profileName,
-		WorkspacePlacement:     workspacePlacement,
-		RuntimeState:           fallbackRuntimeState,
+		ID:                       id,
+		RunID:                    runID,
+		Name:                     opts.Name,
+		Phase:                    successPhase,
+		Detached:                 detached,
+		Warnings:                 warnings,
+		HubOnlyEnvWarnings:       hubOnlyEnvWarnings,
+		RelayedWarnings:          relayedWarnings,
+		StartNotice:              startNotice,
+		HarnessConfig:            harnessConfigName,
+		HarnessConfigContentHash: opts.HarnessConfigContentHash,
+		HarnessConfigRevision:    harnessConfigRevision,
+		HarnessConfigSource:      harnessConfigSource,
+		Harness:                  launchedHarness,
+		Model:                    effectiveModel,
+		TemplateHash:             startedTemplateHash(provenance, finalScionCfg),
+		TemplateContentHash:      opts.TemplateContentHash,
+		ConfigResolved:           true,
+		EffectiveMaxTurns:        effMaxTurns,
+		EffectiveMaxModelCalls:   effMaxModelCalls,
+		EffectiveMaxDuration:     effMaxDuration,
+		EffectiveRunDeadline:     runDeadlineStr,
+		LimitsClampedBy:          append([]string(nil), clampedLimits...),
+		KubernetesIdentity:       resolvedK8sIdentity.Clone(),
+		HarnessAuth:              opts.HarnessAuth,
+		Profile:                  profileName,
+		WorkspacePlacement:       workspacePlacement,
+		RuntimeState:             fallbackRuntimeState,
 	}, nil
 }
 

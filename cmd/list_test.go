@@ -457,6 +457,46 @@ func TestHubAgentToAgentInfo_HarnessConfigFallbackToAppliedConfig(t *testing.T) 
 	}
 }
 
+func TestHubAgentToAgentInfo_ModelAndHubContentHashes(t *testing.T) {
+	a := hubclient.Agent{
+		ID:       "agent-3",
+		Slug:     "worker-3",
+		Name:     "worker-3",
+		Template: "developer",
+		AppliedConfig: &hubclient.AgentConfig{
+			Model:             "claude-opus-4-6",
+			TemplateHash:      "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+			HarnessConfigHash: "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+			HarnessConfig:     "claude",
+		},
+	}
+	info := hubAgentToAgentInfo(a)
+	assert.Equal(t, "claude-opus-4-6", info.Model)
+	assert.Equal(t, "sha256:1111111111111111111111111111111111111111111111111111111111111111", info.TemplateContentHash)
+	assert.Equal(t, "sha256:2222222222222222222222222222222222222222222222222222222222222222", info.HarnessConfigContentHash)
+	// Broker cache-dir hash and local revision stay untouched.
+	assert.Empty(t, info.TemplateHash)
+	assert.Empty(t, info.HarnessConfigRevision)
+
+	// Verify JSON serialization via displayAgents emits the exact keys.
+	prev := outputFormat
+	outputFormat = "json"
+	t.Cleanup(func() { outputFormat = prev })
+
+	var err error
+	out := captureStdout(t, func() { err = displayAgents([]api.AgentInfo{info}, false) })
+	require.NoError(t, err)
+
+	var raw []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &raw), out)
+	require.Len(t, raw, 1)
+	assert.Equal(t, "claude-opus-4-6", raw[0]["model"])
+	assert.Equal(t, "sha256:1111111111111111111111111111111111111111111111111111111111111111", raw[0]["templateContentHash"])
+	assert.Equal(t, "sha256:2222222222222222222222222222222222222222222222222222222222222222", raw[0]["harnessConfigContentHash"])
+	_, hasCacheHash := raw[0]["templateHash"]
+	assert.False(t, hasCacheHash, "templateHash (broker cache key) must remain omitted when unset")
+}
+
 func TestExitReasonPhaseLabel(t *testing.T) {
 	assert.Equal(t, "halted (preempted)", exitReasonPhaseLabel("halted", "preempted"))
 	assert.Equal(t, "halted (out of memory)", exitReasonPhaseLabel("halted", "oom_killed"))
