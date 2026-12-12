@@ -210,6 +210,8 @@ export interface ReviewRequestInfo {
 /** Response of GET /api/v1/artifacts/{id}/review-requests. */
 export interface ListReviewRequestsResponse {
   requests: ReviewRequestInfo[];
+  /** "all" for callers who can publish; "self" for other readable callers. */
+  scope?: 'all' | 'self';
 }
 
 /** Response of POST /api/v1/artifacts/{id}/review-requests/{rid}/withdraw. */

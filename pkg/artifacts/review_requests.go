@@ -168,9 +168,20 @@ type DismissReviewRequestResponse struct {
 	AuthorNotified bool              `json:"authorNotified"`
 }
 
+// ReviewRequestsScopeAll and ReviewRequestsScopeSelf describe the caller's
+// visibility in ListReviewRequestsResponse.Scope.
+const (
+	ReviewRequestsScopeAll  = "all"
+	ReviewRequestsScopeSelf = "self"
+)
+
 // ListReviewRequestsResponse is the JSON response of GET /api/v1/artifacts/{id}/review-requests.
 type ListReviewRequestsResponse struct {
 	Requests []ReviewRequestInfo `json:"requests"`
+	// Scope is "all" for callers who can publish (every open request and
+	// recent closed ones) or "self" for other readable callers (only
+	// requests addressed to themselves).
+	Scope string `json:"scope,omitempty"`
 }
 
 // WithdrawReviewRequestResponse is the JSON response of POST /api/v1/artifacts/{id}/review-requests/{rid}/withdraw.
@@ -850,7 +861,14 @@ func (s *Service) handleListReviewRequests(w http.ResponseWriter, r *http.Reques
 		infos = append(infos, info)
 	}
 
-	writeJSON(w, http.StatusOK, ListReviewRequestsResponse{Requests: infos})
+	scope := ReviewRequestsScopeSelf
+	if isPublisher {
+		scope = ReviewRequestsScopeAll
+	}
+	writeJSON(w, http.StatusOK, ListReviewRequestsResponse{
+		Requests: infos,
+		Scope:    scope,
+	})
 }
 
 // handleWithdrawReviewRequest serves POST /api/v1/artifacts/{id}/review-requests/{rid}/withdraw.

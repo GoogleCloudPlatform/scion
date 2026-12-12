@@ -435,6 +435,9 @@ type ArtifactReviewRequest struct {
 // ArtifactListReviewRequestsResponse mirrors GET /api/v1/artifacts/{id}/review-requests.
 type ArtifactListReviewRequestsResponse struct {
 	Requests []ArtifactReviewRequest `json:"requests"`
+	// Scope is "all" for callers who can publish or "self" for other
+	// readable callers who see only requests addressed to themselves.
+	Scope string `json:"scope,omitempty"`
 }
 
 // ArtifactWithdrawReviewRequestResponse mirrors POST /api/v1/artifacts/{id}/review-requests/{rid}/withdraw.

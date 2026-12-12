@@ -17,6 +17,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -306,6 +307,71 @@ func TestListArtifactReviewRequestsCLI(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestListArtifactReviewRequestsCLIEmptyOutput(t *testing.T) {
+	const artID = "5f1c2d3e-1111-2222-3333-444455556666"
+	const ref = "scion://artifact/" + artID
+
+	cases := []struct {
+		name  string
+		scope string
+		want  string
+	}{
+		{
+			name:  "publisher",
+			scope: artifacts.ReviewRequestsScopeAll,
+			want:  ref + " has no review requests\n",
+		},
+		{
+			name:  "non-publisher",
+			scope: artifacts.ReviewRequestsScopeSelf,
+			want:  ref + " has no review requests visible to you (only requests addressed to you are shown)\n",
+		},
+		{
+			name:  "unset scope",
+			scope: "",
+			want:  ref + " has no review requests\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubReviewRequestArtifactService{
+				listReqResp: &hubclient.ArtifactListReviewRequestsResponse{
+					Scope: tc.scope,
+				},
+			}
+			var out bytes.Buffer
+			if err := listArtifactReviewRequests(context.Background(), svc, &out, ref, false); err != nil {
+				t.Fatalf("listArtifactReviewRequests: %v", err)
+			}
+			if got := out.String(); got != tc.want {
+				t.Errorf("output = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// JSON output preserves empty requests array and scope.
+	svc := &stubReviewRequestArtifactService{
+		listReqResp: &hubclient.ArtifactListReviewRequestsResponse{
+			Scope: artifacts.ReviewRequestsScopeSelf,
+		},
+	}
+	var out bytes.Buffer
+	if err := listArtifactReviewRequests(context.Background(), svc, &out, ref, true); err != nil {
+		t.Fatalf("listArtifactReviewRequests json: %v", err)
+	}
+	var gotResp hubclient.ArtifactListReviewRequestsResponse
+	if err := json.Unmarshal(out.Bytes(), &gotResp); err != nil {
+		t.Fatalf("unmarshal json output: %v\n%s", err, out.String())
+	}
+	if gotResp.Requests == nil || len(gotResp.Requests) != 0 {
+		t.Errorf("json requests = %#v, want non-nil empty slice", gotResp.Requests)
+	}
+	if gotResp.Scope != artifacts.ReviewRequestsScopeSelf {
+		t.Errorf("json scope = %q, want %q", gotResp.Scope, artifacts.ReviewRequestsScopeSelf)
 	}
 }
 

@@ -907,6 +907,9 @@ func TestListReviewRequestsPublisherAndSelfView(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &pubList); err != nil {
 		t.Fatalf("decode pubList: %v", err)
 	}
+	if pubList.Scope != ReviewRequestsScopeAll {
+		t.Errorf("pubList.Scope = %q, want %q", pubList.Scope, ReviewRequestsScopeAll)
+	}
 	if len(pubList.Requests) != 2 {
 		t.Fatalf("pubList len = %d, want 2", len(pubList.Requests))
 	}
@@ -940,11 +943,32 @@ func TestListReviewRequestsPublisherAndSelfView(t *testing.T) {
 	}
 	var selfList ListReviewRequestsResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &selfList)
+	if selfList.Scope != ReviewRequestsScopeSelf {
+		t.Errorf("selfList.Scope = %q, want %q", selfList.Scope, ReviewRequestsScopeSelf)
+	}
 	if len(selfList.Requests) != 1 || selfList.Requests[0].Reviewer.Ref != "bob" {
 		t.Fatalf("selfList = %+v, want only bob", selfList.Requests)
 	}
 	if selfList.Requests[0].ReviewerCanReview != nil || selfList.Requests[0].InDraft {
 		t.Errorf("self view must omit reviewerCanReview and inDraft: %+v", selfList.Requests[0])
+	}
+
+	// Self-only view for a readable non-publisher with no requests addressed to them (Eve):
+	// returns empty requests with scope="self".
+	h.allow(principal{PrincipalKindUser, "eve", ""}, "proj-1", PermissionRead)
+	rec = doJSON(svc, http.MethodGet, "/api/v1/artifacts/"+artID+"/review-requests", "user", "eve", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET review-requests (eve self empty) = %d %s", rec.Code, rec.Body.String())
+	}
+	var eveList ListReviewRequestsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &eveList); err != nil {
+		t.Fatalf("decode eveList: %v", err)
+	}
+	if eveList.Scope != ReviewRequestsScopeSelf {
+		t.Errorf("eveList.Scope = %q, want %q", eveList.Scope, ReviewRequestsScopeSelf)
+	}
+	if len(eveList.Requests) != 0 {
+		t.Errorf("eveList len = %d, want 0", len(eveList.Requests))
 	}
 }
 
