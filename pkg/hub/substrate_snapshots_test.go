@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -551,9 +552,9 @@ func TestSubstrateSnapshots_BrokerToHubConflictMasking(t *testing.T) {
 					ContainerStatus: "running",
 					Runtime:         "substrate",
 					Labels: map[string]string{
-						"scion.name":       "dev-mask",
-						api.LabelProjectID: project.ID,
-						api.LabelRunID:     "run-mask-1",
+						"scion.name":               "dev-mask",
+						projectkeys.LabelProjectID: project.ID,
+						api.LabelRunID:             "run-mask-1",
 					},
 				}}, nil
 			},
@@ -563,7 +564,7 @@ func TestSubstrateSnapshots_BrokerToHubConflictMasking(t *testing.T) {
 	}
 
 	brokerCfg := runtimebroker.DefaultServerConfig()
-	brokerCfg.Auth.Enabled = false
+	brokerCfg.BrokerAuthEnabled = false
 	brokerSrv := runtimebroker.New(brokerCfg, agent.NewManager(rt), rt, config.RuntimeBuildRecord{})
 	brokerHTTP := httptest.NewServer(brokerSrv.Handler())
 	defer brokerHTTP.Close()
@@ -590,7 +591,6 @@ func TestSubstrateSnapshots_BrokerToHubConflictMasking(t *testing.T) {
 		ProjectID:       project.ID,
 		RuntimeBrokerID: brokerID,
 		Phase:           string(state.PhaseRunning),
-		Status:          string(state.PhaseRunning),
 	}
 	require.NoError(t, s.CreateAgent(ctx, ag))
 	_, err := s.SetAgentRunID(ctx, ag.ID, "run-mask-1", nil)
