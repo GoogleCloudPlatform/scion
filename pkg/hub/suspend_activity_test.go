@@ -547,4 +547,66 @@ func TestSuspend_SelfVsUserReason(t *testing.T) {
 		evt, _ := waitAgentStatusEvent(t, ch, child.ID)
 		assert.Equal(t, string(state.SuspendReasonUser), evt.SuspendReason)
 	})
+
+	t.Run("agent_self_suspend_retains_pre_stop_message", func(t *testing.T) {
+		srv, s, _, _ := engineTestServer(t)
+		srv.SetDispatcher(&selfSuspendShutdownDispatcher{store: s})
+		agent := createSuspendActivityTestAgent(t, s, "self-susp-msg", string(state.ActivityIdle), "")
+
+		const preStopMsg = "Waiting for deployment window"
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityIdle),
+			Message:  preStopMsg,
+		}))
+
+		token, err := srv.GenerateAgentToken(agent.ID, agent.ProjectID, nil, AgentRoleFull, nil)
+		require.NoError(t, err)
+
+		ch, unsub := srv.events.Subscribe("project.>.agent.status")
+		defer unsub()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/suspend", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp agentLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, string(state.PhaseSuspended), resp.Agent.Phase)
+		assert.Equal(t, string(state.SuspendReasonSelf), resp.Agent.SuspendReason)
+		assert.Equal(t, preStopMsg, resp.Agent.Message)
+
+		stored := mustGetAgent(t, s, agent.ID)
+		assert.Equal(t, string(state.PhaseSuspended), stored.Phase)
+		assert.Equal(t, string(state.SuspendReasonSelf), stored.SuspendReason)
+		assert.Equal(t, preStopMsg, stored.Message)
+
+		evt, _ := waitAgentStatusEvent(t, ch, agent.ID)
+		assert.Equal(t, string(state.PhaseSuspended), evt.Phase)
+		assert.Equal(t, string(state.SuspendReasonSelf), evt.SuspendReason)
+		require.NotNil(t, evt.Detail)
+		assert.Equal(t, preStopMsg, evt.Detail.Message)
+	})
+}
+
+type selfSuspendShutdownDispatcher struct {
+	engineStubDispatcher
+	store store.Store
+}
+
+func (d *selfSuspendShutdownDispatcher) DispatchAgentStop(ctx context.Context, agent *store.Agent) error {
+	if err := d.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:   string(state.PhaseStopping),
+		Message: "Agent shutting down",
+	}); err != nil {
+		return err
+	}
+	return d.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseStopped),
+		Message:    "Agent stopped",
+		ExitReason: string(state.ExitReasonSignaled),
+	})
 }
