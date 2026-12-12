@@ -25,6 +25,7 @@ import { APP_FRAME_CLASS } from '../components/shared/app-frame.js';
 import {
   installViewportFrame,
   isPlausibleViewportHeight,
+  isStandaloneMode,
   isViewportDebugEnabled,
   KEYBOARD_MIN_INSET_PX,
   MIN_PLAUSIBLE_VIEWPORT_HEIGHT_PX,
@@ -973,5 +974,20 @@ describe('installViewportFrame: opt-in viewport diagnostic', () => {
 
     win.location = { search: '?viewportDebug=0' };
     expect(isViewportDebugEnabled(win as unknown as Window)).toBe(false);
+  });
+
+  it('isStandaloneMode detects display-mode: standalone and iOS navigator.standalone', () => {
+    expect(isStandaloneMode(win as unknown as Window)).toBe(false);
+
+    win.matchMedia = (query: string) => ({
+      matches: query === STANDALONE_DISPLAY_QUERY,
+    });
+    expect(isStandaloneMode(win as unknown as Window)).toBe(true);
+
+    win.matchMedia = () => ({ matches: false });
+    expect(isStandaloneMode(win as unknown as Window)).toBe(false);
+
+    win.navigator = { standalone: true };
+    expect(isStandaloneMode(win as unknown as Window)).toBe(true);
   });
 });

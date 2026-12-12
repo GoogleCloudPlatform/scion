@@ -855,5 +855,51 @@ describe('scion-chat-file-preview artifact target', () => {
         expect(buttons(el)).toEqual(['Close']);
       }
     );
+
+    it('in standalone mode, opens HTML and raw file views in-app with Back to Scion instead of target="_blank"', async () => {
+      const origMatchMedia = window.matchMedia;
+      window.matchMedia = vi.fn((query: string) => ({
+        matches: query === '(display-mode: standalone)',
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+      try {
+        apiFetchMock.mockImplementation((path: string, options?: RequestInit) =>
+          Promise.resolve(
+            path.endsWith('/view') && options?.method === 'POST'
+              ? json({ url: VIEW_URL, expiresAt: '2099-01-01T00:00:00Z' })
+              : json(htmlMeta(3))
+          )
+        );
+        const el = await openFile('index.html', 3);
+
+        const openViewBtn = el.shadowRoot!.querySelector('.standalone-open-view') as HTMLElement;
+        expect(openViewBtn).not.toBeNull();
+        expect(openViewBtn.hasAttribute('href')).toBe(false);
+        expect(openViewBtn.hasAttribute('target')).toBe(false);
+
+        openViewBtn.click();
+
+        const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+        await vi.waitFor(() => {
+          expect(viewer.shadowRoot).not.toBeNull();
+          expect(viewer.shadowRoot!.querySelector('.untrusted iframe')).not.toBeNull();
+        });
+        expect(viewer.shadowRoot!.querySelector('.back-to-scion-btn')?.textContent).toContain(
+          'Back to Scion'
+        );
+        expect(viewer.shadowRoot!.querySelector('.untrusted iframe')?.getAttribute('src')).toBe(
+          VIEW_URL
+        );
+
+        (viewer.shadowRoot!.querySelector('.back-to-scion-btn') as HTMLElement).click();
+        await vi.waitFor(() => {
+          expect(viewer.shadowRoot?.querySelector('.standalone-shell')).toBeNull();
+        });
+      } finally {
+        window.matchMedia = origMatchMedia;
+      }
+    });
   });
 });

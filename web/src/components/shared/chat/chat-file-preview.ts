@@ -75,6 +75,8 @@ import { principalLabel, principalName, projectName } from '../../../client/prin
 import '../code-editor.js';
 import '../markdown-preview.js';
 import '../artifact-markdown-frame.js';
+import { isStandaloneMode, STANDALONE_DISPLAY_QUERY } from '../../../client/viewport.js';
+import type { StandaloneArtifactViewTarget } from '../artifact-standalone-view.js';
 import { renderUntrustedViewFrame, untrustedViewFrameStyles } from '../untrusted-view-frame.js';
 import { copyToClipboard, showCopyFailedToast } from '../../../utils/clipboard.js';
 
@@ -179,6 +181,8 @@ interface ArtifactInfo {
    */
   fileMode?: {
     rawUrl: string;
+    streamUrl: string;
+    mediaType: string;
     downloadUrl: string;
     downloadName: string;
     inline: boolean;
@@ -376,6 +380,20 @@ export class ScionChatFilePreview extends LitElement {
   /** Whether a Reload view request is currently in flight. */
   @state() private reloadingView = false;
 
+  /** Whether the app is running as an installed standalone PWA (ptone/scion#11723). */
+  @state() private standaloneMode = false;
+
+  /** Full-screen in-app artifact view active in standalone mode. */
+  @state() private standaloneView: StandaloneArtifactViewTarget | null = null;
+
+  private standaloneOpenGen = 0;
+
+  private standaloneQuery: MediaQueryList | null = null;
+
+  private onStandaloneChange = (): void => {
+    this.standaloneMode = isStandaloneMode();
+  };
+
   /** Bumped on every target change; a response is applied only if it still matches. */
   private generation = 0;
 
@@ -395,6 +413,11 @@ export class ScionChatFilePreview extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.standaloneMode = isStandaloneMode();
+    if (typeof window.matchMedia === 'function') {
+      this.standaloneQuery = window.matchMedia(STANDALONE_DISPLAY_QUERY);
+      this.standaloneQuery.addEventListener?.('change', this.onStandaloneChange);
+    }
     if (this.reloadOnConnect) {
       this.requestUpdate();
     } else if (this.loadState.status === 'ready' && this.loadState.artifact?.htmlView) {
@@ -411,6 +434,8 @@ export class ScionChatFilePreview extends LitElement {
       this.reloadOnConnect = false;
       this.showSource = false;
       this.copied = false;
+      this.standaloneOpenGen++;
+      this.standaloneView = null;
       // `copied` is already reset above, so a timer still pending from the
       // previous target no longer has anything of its own to reset — clear
       // it anyway so it doesn't linger as a scheduled callback for a target
@@ -421,6 +446,8 @@ export class ScionChatFilePreview extends LitElement {
   }
 
   override disconnectedCallback(): void {
+    this.standaloneQuery?.removeEventListener?.('change', this.onStandaloneChange);
+    this.standaloneQuery = null;
     super.disconnectedCallback();
     // Revoking/aborting leaves nothing usable to show, so drop the state and
     // reload it if this instance is ever reconnected.
@@ -834,6 +861,8 @@ export class ScionChatFilePreview extends LitElement {
           ? {
               fileMode: {
                 rawUrl: artifactFileUrl(data.artifact.id, version.seq, entry.path),
+                streamUrl: artifactFileUrl(data.artifact.id, version.seq, entry.path, true),
+                mediaType: entry.mediaType,
                 downloadUrl: artifactDownloadUrl(data.artifact.id, version.seq, entry.path),
                 downloadName: baseName(entry.path),
                 inline: isInlineType(entry.mediaType),
@@ -1400,6 +1429,11 @@ export class ScionChatFilePreview extends LitElement {
         class="file-preview-dialog"
         open
         label=${label}
+        @sl-request-close=${(e: Event) => {
+          if (e.target === e.currentTarget && this.standaloneView) {
+            e.preventDefault();
+          }
+        }}
         @sl-after-hide=${(e: Event) => {
           if (e.target === e.currentTarget) this.close();
         }}
@@ -1425,25 +1459,68 @@ export class ScionChatFilePreview extends LitElement {
                       ${info.htmlView
                         ? this.viewExpired
                           ? nothing
-                          : html`<sl-button
-                              size="small"
-                              href=${info.htmlView.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                              Open in new tab
-                            </sl-button>`
+                          : this.standaloneMode
+                            ? html`<sl-button
+                                size="small"
+                                class="standalone-open-view"
+                                @click=${(): void => {
+                                  if (!info.htmlView) return;
+                                  const owner = principalLabel(
+                                    info.ownerKind,
+                                    info.ownerRef,
+                                    this.artifactNames.owner,
+                                    this.currentUserId
+                                  );
+                                  void this.openStandaloneTarget({
+                                    kind: 'html',
+                                    title: info.title,
+                                    path: info.entry,
+                                    url: info.htmlView.url,
+                                    owner,
+                                  });
+                                }}
+                              >
+                                <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                                Open in full view
+                              </sl-button>`
+                            : html`<sl-button
+                                size="small"
+                                href=${info.htmlView.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                                Open in new tab
+                              </sl-button>`
                         : info.fileMode.inline
-                          ? html`<sl-button
-                              size="small"
-                              href=${info.fileMode.rawUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                              Open raw
-                            </sl-button>`
+                          ? this.standaloneMode
+                            ? html`<sl-button
+                                size="small"
+                                class="standalone-open-raw"
+                                @click=${(): void => {
+                                  if (!info.fileMode) return;
+                                  void this.openStandaloneTarget({
+                                    kind: 'raw',
+                                    title: info.title,
+                                    path: info.entry,
+                                    rawUrl: info.fileMode.rawUrl,
+                                    streamUrl: info.fileMode.streamUrl,
+                                    mediaType: info.fileMode.mediaType,
+                                  });
+                                }}
+                              >
+                                <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                                Open raw
+                              </sl-button>`
+                            : html`<sl-button
+                                size="small"
+                                href=${info.fileMode.rawUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                                Open raw
+                              </sl-button>`
                           : nothing}
                       <sl-button
                         size="small"
@@ -1475,7 +1552,26 @@ export class ScionChatFilePreview extends LitElement {
               `}
         </div>
       </sl-dialog>
+      <scion-artifact-standalone-view
+        .target=${this.standaloneView}
+        @standalone-view-close=${(): void => {
+          this.standaloneOpenGen++;
+          this.standaloneView = null;
+        }}
+      ></scion-artifact-standalone-view>
     `;
+  }
+
+  private async openStandaloneTarget(target: StandaloneArtifactViewTarget): Promise<void> {
+    const gen = this.generation;
+    const openGen = ++this.standaloneOpenGen;
+    try {
+      await import('../artifact-standalone-view.js');
+    } catch {
+      return;
+    }
+    if (gen !== this.generation || openGen !== this.standaloneOpenGen) return;
+    this.standaloneView = target;
   }
 
   static override styles = [
