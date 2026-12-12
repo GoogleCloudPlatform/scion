@@ -652,47 +652,17 @@ func TestDecisions_RegisteredDefaultOn(t *testing.T) {
 	}
 }
 
-// TestAsyncAgentLaunchExperimentRegistered pins hub.async_agent_launch: it
-// changes what the hub sends to brokers, so it is server-layer only (the
-// web form opts in unconditionally), and it ships on (ptone/scion#6640).
-func TestAsyncAgentLaunchExperimentRegistered(t *testing.T) {
-	e, ok := Default().Lookup(AsyncAgentLaunch)
-	if !ok {
-		t.Fatalf("%s is not registered", AsyncAgentLaunch)
-	}
-	if AsyncAgentLaunch != "hub.async_agent_launch" {
-		t.Fatalf("frozen name changed: %q", AsyncAgentLaunch)
-	}
-	if !e.Default {
-		t.Fatal("async agent launch must default to on")
-	}
-	if !e.HasLayer(LayerServer) || e.HasLayer(LayerWeb) {
-		t.Fatalf("must be a server-layer (only) experiment, got %v", e.Layers)
-	}
-	if e.Issue != "ptone/scion#4991" || e.Stage != StageAlpha {
-		t.Fatalf("unexpected registration: %+v", e)
-	}
-}
-
-// TestAsyncAgentStartExperimentRegistered pins hub.async_agent_start
-// (ptone/scion#4669): it gates hub behaviour only, so it is server-layer
-// only, and it ships on (ptone/scion#7250).
-func TestAsyncAgentStartExperimentRegistered(t *testing.T) {
-	e, ok := Default().Lookup(AsyncAgentStart)
-	if !ok {
-		t.Fatalf("%s is not registered", AsyncAgentStart)
-	}
-	if AsyncAgentStart != "hub.async_agent_start" {
-		t.Fatalf("frozen name changed: %q", AsyncAgentStart)
-	}
-	if !e.Default {
-		t.Fatal("async agent start must default to on")
-	}
-	if !e.HasLayer(LayerServer) || e.HasLayer(LayerWeb) {
-		t.Fatalf("must be a server-layer (only) experiment, got %v", e.Layers)
-	}
-	if e.Issue != "ptone/scion#4669" || e.Stage != StageAlpha || e.Owner != "async-start" {
-		t.Fatalf("unexpected registration: %+v", e)
+// TestAsyncAgentExperimentsGraduatedRetired pins that hub.async_agent_launch
+// and hub.async_agent_start are retired after graduation (ptone/scion#11436).
+func TestAsyncAgentExperimentsGraduatedRetired(t *testing.T) {
+	reg := Default()
+	for _, retired := range []string{"hub.async_agent_launch", "hub.async_agent_start"} {
+		if _, ok := reg.Lookup(retired); ok {
+			t.Errorf("graduated experiment %q still active in Default()", retired)
+		}
+		if !reg.IsRetired(retired) {
+			t.Errorf("graduated experiment %q missing from Default().IsRetired", retired)
+		}
 	}
 }
 

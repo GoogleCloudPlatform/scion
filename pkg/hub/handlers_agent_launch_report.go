@@ -410,8 +410,7 @@ func (s *Server) settleLaunchedRun(ctx context.Context, row *store.Agent, info *
 //     credential. This differs on purpose from a synchronous restart of a
 //     stopped agent, which can revoke through DispatchAgentStart.
 //
-// Start and restart launches exist once asynchronous start is on
-// (hub.async_agent_start).
+// Start and restart launches are used for asynchronous agent starts.
 func launchFailureRevokeReason(a *store.Agent) string {
 	switch a.LaunchKind {
 	case store.LaunchKindStart:

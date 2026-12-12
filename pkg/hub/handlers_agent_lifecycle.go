@@ -1003,8 +1003,8 @@ func (s *Server) claimStalledSuspend(ctx context.Context, agent *store.Agent, co
 // best-effort resume of the interrupted harness session instead of a fresh
 // one. See resumeInPlaceDecision for the equivalent semantics on the
 // create-agent resume path. AcceptAsyncLaunch opts in to an asynchronous
-// start (ptone/scion#4669): when the hub.async_agent_start experiment and
-// its other rules allow, the hub answers as soon as the broker accepts the
+// start (ptone/scion#4669): when every live hub instance supports async start
+// and the broker supports it, the hub answers as soon as the broker accepts the
 // start, with the agent in phase starting and an active launch. The
 // "restart" action reads the same body for AcceptAsyncLaunch only.
 type AgentLifecycleStartRequest struct {

@@ -211,8 +211,8 @@ func TestAsyncStartDispatch_NotLaunchedOutcomes(t *testing.T) {
 
 // TestAsyncStartDispatch_Ineligible pins the dispatcher's own rules: no
 // asynchronous launch is begun or asked for without opts.Async, with
-// hub.async_agent_launch off, with a launch timeout the broker would answer
-// synchronously (20 s or less), for a broker whose capabilities lack
+// async launch disabled in settings, with a launch timeout the broker would
+// answer synchronously (20 s or less), for a broker whose capabilities lack
 // AsyncStart, or when the row is not in a phase a start launch may begin
 // on (sent synchronously, D-b). The agent ID is sent on every start.
 func TestAsyncStartDispatch_Ineligible(t *testing.T) {
@@ -225,7 +225,7 @@ func TestAsyncStartDispatch_Ineligible(t *testing.T) {
 		toStarting bool
 	}{
 		{"no async option", StartDispatchOptions{}, asyncOn, nil, true},
-		{"launch experiment off", async, AsyncLaunchSettings{Enabled: false, Timeout: 5 * time.Minute}, nil, true},
+		{"async launch disabled", async, AsyncLaunchSettings{Enabled: false, Timeout: 5 * time.Minute}, nil, true},
 		{"timeout 20s", async, AsyncLaunchSettings{Enabled: true, Timeout: 20 * time.Second}, nil, true},
 		{"broker lacks AsyncStart", async, asyncOn, &store.BrokerCapabilities{AsyncLaunch: true}, true},
 		{"row not starting", async, asyncOn, nil, false},
@@ -612,15 +612,14 @@ func seedAsyncStartGate(srv *Server, value bool) {
 }
 
 // TestStartBackgroundServices_RefreshesAsyncStartGate pins the wiring of
-// ptone/scion#7250: with the experiment on, StartBackgroundServices starts
-// the gate's refresh loop, which reads the registry without any start
-// asking for it, and CleanupBackgroundResources joins the loop.
+// ptone/scion#7250: StartBackgroundServices starts the gate's refresh loop,
+// which reads the registry without any start asking for it, and
+// CleanupBackgroundResources joins the loop.
 func TestStartBackgroundServices_RefreshesAsyncStartGate(t *testing.T) {
 	s, err := newTestStore(t, ":memory:")
 	require.NoError(t, err)
 	srv, err := newTestHubServer(t, DefaultServerConfig(), s)
 	require.NoError(t, err)
-	setAsyncStartExperiment(t, srv, true)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -653,14 +652,13 @@ func TestStartBackgroundServices_RefreshesAsyncStartGate(t *testing.T) {
 }
 
 // newAsyncStartFixture is newClaimFixture (start claims on) with an
-// asyncHubDispatcher, the experiment on, the hub-node check passing and
-// the fixture broker as the project's default.
+// asyncHubDispatcher, the hub-node check passing and the fixture broker as
+// the project's default.
 func newAsyncStartFixture(t *testing.T) (*reconcileFixture, *asyncHubDispatcher) {
 	t.Helper()
 	f, cd, _ := newClaimFixture(t)
 	d := &asyncHubDispatcher{claimTestDispatcher: cd, s: f.s, accept: true}
 	f.srv.SetDispatcher(d)
-	setAsyncStartExperiment(t, f.srv, true)
 	seedAsyncStartGate(f.srv, true)
 	ctx := context.Background()
 	p, err := f.s.GetProject(ctx, f.projectID)
@@ -727,10 +725,10 @@ func TestAsyncStart_LifecycleStartAccepted(t *testing.T) {
 }
 
 // TestAsyncStart_SynchronousWhenIneligible pins design D-AC5/D-AC9 at the
-// hub: with the experiment off, without the opt-in, while a live hub node
-// lacks async_start_v1, or for a start of a running agent, the start is
-// sent synchronously and completes as before. An old broker (an Async
-// start answered synchronously) is a synchronous success too.
+// hub: without the opt-in, while a live hub node lacks async_start_v1, or for
+// a start of a running agent, the start is sent synchronously and completes as
+// before. An old broker (an Async start answered synchronously) is a
+// synchronous success too.
 func TestAsyncStart_SynchronousWhenIneligible(t *testing.T) {
 	optIn := map[string]bool{"acceptAsyncLaunch": true}
 	cases := []struct {
@@ -740,7 +738,6 @@ func TestAsyncStart_SynchronousWhenIneligible(t *testing.T) {
 		setup     func(f *reconcileFixture, d *asyncHubDispatcher)
 		wantAsync bool // an Async option reached the dispatcher (answered synchronously)
 	}{
-		{"experiment off", state.PhaseStopped, optIn, func(f *reconcileFixture, _ *asyncHubDispatcher) { setAsyncStartExperiment(t, f.srv, false) }, false},
 		{"no opt-in", state.PhaseStopped, nil, nil, false},
 		{"hub node lacks async_start_v1", state.PhaseStopped, optIn, func(f *reconcileFixture, _ *asyncHubDispatcher) { seedAsyncStartGate(f.srv, false) }, false},
 		{"running agent", state.PhaseRunning, optIn, nil, false},
@@ -1476,7 +1473,6 @@ func TestAsyncStart_CrossNode(t *testing.T) {
 			ownerDisp, bus := newCrossNodeLandingServer(t, srv, s)
 			requester := srv.GetDispatcher().(*HTTPAgentDispatcher)
 			requester.SetAsyncLaunchSettingsProvider(func() AsyncLaunchSettings { return asyncOn })
-			setAsyncStartExperiment(t, srv, true)
 			seedAsyncStartGate(srv, true)
 
 			agent := setupBrokerAgentInPhase(t, s, fmt.Sprintf("xn-async-%v", ownerAsync), state.PhaseStopped)

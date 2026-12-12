@@ -90,22 +90,17 @@ type startSiteCase struct {
 	name string
 	// setup returns the server, store, the agent's broker and agent ID, and
 	// run, which performs the start and reports whether it succeeded.
-	setup func(t *testing.T, disp *hookedStartDispatcher, async bool) (srv *Server, s store.Store, broker *store.RuntimeBroker, agentID string, run func() bool)
-	// affectedByAsync is true for the sites that sit in the create handler.
-	affectedByAsync bool
+	setup func(t *testing.T, disp *hookedStartDispatcher) (srv *Server, s store.Store, broker *store.RuntimeBroker, agentID string, run func() bool)
 }
 
 // directStartSite is a site driven against an agent created in the store:
 // the HTTP start and restart actions and the DM wake.
 func directStartSite(name string, phase state.Phase, run func(t *testing.T, srv *Server, a *store.Agent) bool) startSiteCase {
-	return startSiteCase{name: name, setup: func(t *testing.T, disp *hookedStartDispatcher, async bool) (*Server, store.Store, *store.RuntimeBroker, string, func() bool) {
+	return startSiteCase{name: name, setup: func(t *testing.T, disp *hookedStartDispatcher) (*Server, store.Store, *store.RuntimeBroker, string, func() bool) {
 		srv, s := testServer(t)
-		if async {
-			newAsyncLaunchToggle(t, srv).set(true)
-		}
 		srv.SetDispatcher(disp)
 		setBrokerAgentCeiling(t, s, 3)
-		sfx := fmt.Sprintf("sd-%s-%v", name, async)
+		sfx := fmt.Sprintf("sd-%s", name)
 		broker, project := newQuotaTestBrokerAndProject(t, s, sfx)
 		a := newQuotaTestAgent(t, s, broker, project, sfx, phase)
 		return srv, s, broker, a.ID, func() bool { return run(t, srv, a) }
@@ -116,11 +111,8 @@ func directStartSite(name string, phase state.Phase, run func(t *testing.T, srv 
 // an agent created over HTTP, moved to phase by action ("suspend" or
 // "stop"), then created again with resume.
 func createExistingStartSite(name, action string) startSiteCase {
-	return startSiteCase{name: name, affectedByAsync: true, setup: func(t *testing.T, disp *hookedStartDispatcher, async bool) (*Server, store.Store, *store.RuntimeBroker, string, func() bool) {
+	return startSiteCase{name: name, setup: func(t *testing.T, disp *hookedStartDispatcher) (*Server, store.Store, *store.RuntimeBroker, string, func() bool) {
 		srv, s, project := setupCreateAgentServer(t, disp)
-		if async {
-			newAsyncLaunchToggle(t, srv).set(true)
-		}
 		srv.SetDispatcher(disp)
 		setBrokerAgentCeiling(t, s, 3)
 		ctx := context.Background()
@@ -164,17 +156,10 @@ func startSiteCases() []startSiteCase {
 	}
 }
 
-// forEachStartSite runs f for every site, and for the create sites with
-// async agent launch both off and on.
-func forEachStartSite(t *testing.T, f func(t *testing.T, site startSiteCase, async bool)) {
+// forEachStartSite runs f for every site.
+func forEachStartSite(t *testing.T, f func(t *testing.T, site startSiteCase)) {
 	for _, site := range startSiteCases() {
-		asyncModes := []bool{false}
-		if site.affectedByAsync {
-			asyncModes = []bool{false, true}
-		}
-		for _, async := range asyncModes {
-			t.Run(fmt.Sprintf("%s/async=%v", site.name, async), func(t *testing.T) { f(t, site, async) })
-		}
+		t.Run(site.name, func(t *testing.T) { f(t, site) })
 	}
 }
 
@@ -191,9 +176,9 @@ func markReady(t *testing.T, s store.Store, agentID string) {
 // starting. The dispatcher still gets the pre-dispatch phase in memory,
 // which its revoke-on-failure decision reads.
 func TestStartDispatch_ReconcileMidDispatchKeepsReservation(t *testing.T) {
-	forEachStartSite(t, func(t *testing.T, site startSiteCase, async bool) {
+	forEachStartSite(t, func(t *testing.T, site startSiteCase) {
 		disp := &hookedStartDispatcher{}
-		srv, s, broker, agentID, run := site.setup(t, disp, async)
+		srv, s, broker, agentID, run := site.setup(t, disp)
 		ctx := context.Background()
 		before, err := s.GetAgent(ctx, agentID)
 		require.NoError(t, err)
@@ -224,14 +209,14 @@ func TestStartDispatch_ReconcileMidDispatchKeepsReservation(t *testing.T) {
 // the start created, once: the other agent's reservation on the broker is
 // untouched, and the broker count drops back to it.
 func TestStartDispatch_FailedDispatchRestoresPhaseAndReleases(t *testing.T) {
-	forEachStartSite(t, func(t *testing.T, site startSiteCase, async bool) {
+	forEachStartSite(t, func(t *testing.T, site startSiteCase) {
 		disp := &hookedStartDispatcher{failStart: true}
 		if site.name != "restart" {
 			// Non-restart sites assert definite-failure rollback (unknown
 			// outcomes keep the reservation under ptone/scion#2028 F3).
 			disp.startErr = fmt.Errorf("simulated broker start refusal: %w", errStartRequestNotSent)
 		}
-		srv, s, broker, agentID, run := site.setup(t, disp, async)
+		srv, s, broker, agentID, run := site.setup(t, disp)
 		ctx := context.Background()
 		_ = srv
 		before, err := s.GetAgent(ctx, agentID)
@@ -530,9 +515,9 @@ func TestHeartbeatPhaseGuarded(t *testing.T) {
 // reason; the start's final write clears them, and the stalled marker,
 // however the row reads by then.
 func TestStartDispatch_FinalWriteClearsTerminalRemnants(t *testing.T) {
-	forEachStartSite(t, func(t *testing.T, site startSiteCase, async bool) {
+	forEachStartSite(t, func(t *testing.T, site startSiteCase) {
 		disp := &hookedStartDispatcher{}
-		srv, s, broker, agentID, run := site.setup(t, disp, async)
+		srv, s, broker, agentID, run := site.setup(t, disp)
 		ctx := context.Background()
 		require.NoError(t, s.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
 			Message: "Agent stopped",

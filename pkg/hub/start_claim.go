@@ -456,10 +456,10 @@ type StartOpts struct {
 	NewGeneration bool
 	// AcceptAsyncLaunch is the request's opt-in to an asynchronous start
 	// (ptone/scion#4669). The start is sent asynchronously only when, in
-	// addition, the hub.async_agent_start experiment is on, every live hub
-	// instance advertises async_start_v1 (asyncStartAllowed), the agent was
-	// at rest (the dispatch wrote starting) or this is a restart's start
-	// leg, and the dispatcher's own rules hold (asyncStartEligible).
+	// addition, every live hub instance advertises async_start_v1
+	// (asyncStartAllowed), the agent was at rest (the dispatch wrote starting)
+	// or this is a restart's start leg, and the dispatcher's own rules hold
+	// (asyncStartEligible).
 	AcceptAsyncLaunch bool
 	// OnLaunchAccepted, when set, is called once a broker accepted the
 	// start as an asynchronous launch, while the claim is held, in place of
@@ -1029,9 +1029,7 @@ func (s *Server) settleFailedProvisionedStart(ctx context.Context, agentID strin
 // current RunIntentAt, so a second call could revert a newer start's intent.
 // It is the shared call site for every start-launch failure end (the
 // ptone/scion#5368 follow-up, a failure applied after running_observed,
-// reuses it). Start launches exist only while hub.async_agent_start is on;
-// one begun before the experiment was turned off still settles here when it
-// ends.
+// reuses it).
 func (s *Server) settleFailedStartLaunch(ctx context.Context, a *store.Agent) bool {
 	if !isProvisionedStartLaunchEnd(a) || a.RunIntentAt == nil {
 		return false

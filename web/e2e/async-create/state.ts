@@ -17,9 +17,7 @@
  * target the journey runs against.
  *
  * Local target (default): global setup starts a throwaway member-level test
- * hub with the co-located runtime broker and the hub.async_agent_launch
- * experiment on (startHub's experiments option sets it through the admin
- * experiments API and reads it back), and writes this suite's state to a
+ * hub with the co-located runtime broker, and writes this suite's state to a
  * private file named by E2E_AC_STATE_FILE.
  *
  * Remote target: E2E_TARGET_URL names an existing non-IAP hub. Global

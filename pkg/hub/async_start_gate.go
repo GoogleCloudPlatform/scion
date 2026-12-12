@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 )
 
 // The all-live-hubs check for asynchronous start (ptone/scion#4669).
@@ -33,11 +32,10 @@ import (
 // launch report, claim settlement and the self-report guard), so a start is
 // sent asynchronously only while every live hub instance advertises
 // api.HubInstanceFeatureAsyncStartV1 in its registry row. The answer is
-// cached and a start never waits for a registry read. While the
-// hub.async_agent_start experiment is on, a background loop
+// cached and a start never waits for a registry read. A background loop
 // (startAsyncStartGateRefresher) re-reads the registry every
 // asyncStartGateRefreshInterval, so the answer stays fresh however rarely
-// starts arrive (ptone/scion#7250); while it is off, the loop reads nothing.
+// starts arrive (ptone/scion#7250).
 // A start also triggers one background refresh when the answer is missing
 // or older than asyncStartGateTTL (for a server without the loop, and
 // before its first tick). An answer older than asyncStartGateMaxAge is not
@@ -45,17 +43,15 @@ import (
 // start then runs synchronously. Stale and stopped rows are ignored: a node
 // whose registry writes fail stops blocking after hubInstanceStaleAfter.
 // The check fails safe: on any doubt (a read error, a panic, a node without
-// the feature) the start runs synchronously. It does not replace the
-// rollback rule (turn the experiment off, then wait launch_timeout plus 15
-// seconds before downgrading any node).
+// the feature) the start runs synchronously.
 
 const (
 	// asyncStartGateTTL is how long a computed answer is used before a
 	// start triggers a refresh.
 	asyncStartGateTTL = 30 * time.Second
 	// asyncStartGateMaxAge is the oldest answer a start may use. The
-	// refresh loop keeps the answer well below it while the experiment
-	// is on; it is reached only when refreshes fail to land.
+	// refresh loop keeps the answer well below it; it is reached only when
+	// refreshes fail to land.
 	asyncStartGateMaxAge = 2 * asyncStartGateTTL
 	// asyncStartGateRefreshTimeout bounds one registry read.
 	asyncStartGateRefreshTimeout = 5 * time.Second
@@ -114,13 +110,9 @@ type asyncStartGate struct {
 var asyncStartGateNow = time.Now
 
 // asyncStartAllowed reports whether a start may be sent asynchronously as
-// far as the hub nodes are concerned: the hub.async_agent_start experiment
-// is on and every live hub instance advertises async_start_v1. The
-// registry is consulted only when the experiment is on.
+// far as the hub nodes are concerned: every live hub instance advertises
+// async_start_v1.
 func (s *Server) asyncStartAllowed() bool {
-	if !s.experimentEnabled(experiments.AsyncAgentStart) {
-		return false
-	}
 	return s.allLiveHubsHaveAsyncStart()
 }
 
@@ -338,13 +330,8 @@ func (s *Server) startAsyncStartGateRefresherEvery(ctx context.Context, interval
 	return done
 }
 
-// asyncStartGateRefreshTick refreshes the answer when the experiment is on
-// and no refresh is running. While the experiment is off it does nothing
-// beyond the in-memory experiment check: no lock and no registry read.
+// asyncStartGateRefreshTick refreshes the answer when no refresh is running.
 func (s *Server) asyncStartGateRefreshTick(ctx context.Context) {
-	if !s.experimentEnabled(experiments.AsyncAgentStart) {
-		return
-	}
 	g := &s.asyncStartGate
 	g.mu.Lock()
 	if g.inFlight {

@@ -544,7 +544,7 @@ test('experiments sets the overrides without a restart and reads them back', asy
     build: false,
     binary,
     stateFile,
-    experiments: ['hub.async_agent_launch'],
+    experiments: ['hub.message_delivery_status'],
   });
 
   const starts = invocations().filter((c) => c.argv[1] === 'start');
@@ -554,7 +554,7 @@ test('experiments sets the overrides without a restart and reads them back', asy
   expect(requests.map((r) => r.method)).toEqual(['GET', 'PUT', 'GET']);
   for (const r of requests) expect(r.auth).toBe(`Bearer ${state.devToken}`);
   expect(JSON.parse(requests[1].body)).toEqual({
-    overrides: { 'hub.async_agent_launch': true },
+    overrides: { 'hub.message_delivery_status': true },
     expected_revision: 7,
   });
 });
@@ -563,7 +563,7 @@ for (const [name, envKey, message] of [
   [
     'an experiment that is not enabled after the PUT',
     'HARNESS_SELFTEST_EXPERIMENTS_OFF',
-    'startHub: experiments not enabled after setting them on: hub.async_agent_launch',
+    'startHub: experiments not enabled after setting them on: hub.message_delivery_status',
   ],
   [
     'a failed experiments PUT',
@@ -581,7 +581,7 @@ for (const [name, envKey, message] of [
           build: false,
           binary,
           stateFile,
-          experiments: ['hub.async_agent_launch'],
+          experiments: ['hub.message_delivery_status'],
         })
       ).rejects.toThrow(message);
     } finally {

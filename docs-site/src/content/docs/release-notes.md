@@ -17,6 +17,12 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Experiments graduated: `hub.async_agent_launch` and `hub.async_agent_start`
+
+Asynchronous agent create (`hub.async_agent_launch`) and asynchronous agent start (`hub.async_agent_start`, both previously default-ON) have graduated to permanent behavior and are no longer experiment toggles. Opt-in creates, starts, resumes, and restarts always use the asynchronous launch path on Runtime Brokers that support it (while synchronous fallbacks remain active for non-opt-in requests, `ProvisionOnly`/`Reprovision`, short `launch_timeout`, older brokers, and rolling multi-node upgrades where a live Hub replica lacks `async_start_v1`).
+
+- **Admin toggles removed:** Administrators can no longer disable asynchronous create or start from **Admin → Operations Settings → Experiments** or `PUT /api/v1/admin/experiments`. Any Hub that previously stored an explicit `false` override now uses the permanent behavior; stored overrides for the retired names are ignored on read and pruned on the next admin experiment write. No database schema migration or `DowngradeFloor` bump is required.
+
 ## Experiment graduated: `web.sse_hidden_tab_close`
 
 Hidden-tab live-update stream close (`web.sse_hidden_tab_close`, previously default-ON) has graduated to permanent behavior and is no longer an experiment toggle. Browser tabs hidden for 60 seconds always close their `/events` streams (page, agent feed, and terminal metadata) and reopen and resync when shown again; attached terminal WebSockets stay open.
