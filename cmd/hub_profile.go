@@ -331,9 +331,18 @@ var hubProfileAddCmd = &cobra.Command{
 	Short: "Add a target-hub profile",
 	Long: `Add a target-hub profile. Every field is non-secret.
 
---transport iap sends an ID token for --uat-sa (the target's IAP service
-account) with --iap-audience in Proxy-Authorization. --transport none sends
-no transport credential.
+--transport iap sends an IAP transport token in Proxy-Authorization. Three
+modes are supported:
+  - Cloud Run Direct IAP (signjwt): pass --sa <sa-email> (defaults audience
+    to the normalized endpoint URL, or override with --iap-audience; set
+    --iap-method signjwt to force). Uses IAM Credentials signJwt.
+  - Load Balancer / custom OAuth IAP (idtoken): pass --sa <sa-email> (or
+    --uat-sa <sa-email>) with --iap-audience <oauth-client-id> (auto-inferred,
+    or set --iap-method idtoken). Uses IAM Credentials generateIdToken.
+  - Credential helper: pass --token-cmd "<cmd> [args...]" (executed directly
+    without a shell; stdout is trimmed and cached in memory).
+
+--transport none sends no transport credential.
 
 --issuer-sa is the target's issuer service account; issuer ID tokens are
 minted as this account for the target's issuer audience (read from the
@@ -347,10 +356,9 @@ account (<T>-admin-issuer), which the admin delegations pin. It is required
 with an admin delegation and must differ from --issuer-sa; admin issuer ID
 tokens are minted as this account.
 
-Tokens are minted in-process from the agent's assigned service account (the
-metadata server in "assign" mode) through IAM Credentials generateIdToken,
-so the assigned account needs roles/iam.serviceAccountOpenIdTokenCreator on
-both target accounts.
+Tokens are minted in memory using Application Default Credentials on a
+workstation, or the agent's assigned service account (metadata server in
+"assign" mode), and are never written to disk.
 
 A profile whose endpoint names this agent's own hub (SCION_HUB_ENDPOINT or
 SCION_HUB_URL) is refused, and every profile is refused while either of
@@ -390,7 +398,10 @@ target hub until they expire).`,
 var (
 	hubProfileAddEndpoint    string
 	hubProfileAddTransport   string
+	hubProfileAddIAPMethod   string
 	hubProfileAddIAPAudience string
+	hubProfileAddSA          string
+	hubProfileAddTokenCmd    string
 	hubProfileAddIssuerSA    string
 	hubProfileAddAdminSA     string
 	hubProfileAddUATSA       string
@@ -416,7 +427,10 @@ func init() {
 	f := hubProfileAddCmd.Flags()
 	f.StringVar(&hubProfileAddEndpoint, "endpoint", "", "Target hub URL (https)")
 	f.StringVar(&hubProfileAddTransport, "transport", hubprofile.TransportIAP, `Transport credential: "iap" or "none"`)
-	f.StringVar(&hubProfileAddIAPAudience, "iap-audience", "", "IAP OAuth client id (transport iap)")
+	f.StringVar(&hubProfileAddIAPMethod, "iap-method", "", `IAP token method: "signjwt" (Cloud Run Direct IAP) or "idtoken" (Load Balancer / custom OAuth IAP); auto-inferred when omitted`)
+	f.StringVar(&hubProfileAddIAPAudience, "iap-audience", "", "IAP audience: OAuth client id (idtoken) or explicit service URL override (signjwt)")
+	f.StringVar(&hubProfileAddSA, "sa", "", "IAP transport service account email (transport iap; works with signjwt or idtoken)")
+	f.StringVar(&hubProfileAddTokenCmd, "token-cmd", "", "Credential helper command (executed directly without a shell) returning the IAP transport token on stdout")
 	f.StringVar(&hubProfileAddIssuerSA, "issuer-sa", "", "The target's issuer service account email")
 	f.StringVar(&hubProfileAddAdminSA, "admin-issuer-sa", "", "The target's admin issuer service account email (with an admin delegation)")
 	f.StringVar(&hubProfileAddUATSA, "uat-sa", "", "The target's IAP service account email (transport iap)")
@@ -443,10 +457,17 @@ func runHubProfileAdd(cmd *cobra.Command, args []string) error {
 		return asUsageError(err)
 	}
 	p := &hubprofile.Profile{
-		Name: args[0], Endpoint: hubProfileAddEndpoint, Transport: hubProfileAddTransport,
-		IAPAudience: hubProfileAddIAPAudience, IssuerServiceAccount: hubProfileAddIssuerSA,
+		Name:                      args[0],
+		Endpoint:                  hubProfileAddEndpoint,
+		Transport:                 hubProfileAddTransport,
+		IAPMethod:                 hubProfileAddIAPMethod,
+		IAPAudience:               hubProfileAddIAPAudience,
+		ServiceAccount:            hubProfileAddSA,
+		TransportCommand:          hubProfileAddTokenCmd,
+		IssuerServiceAccount:      hubProfileAddIssuerSA,
 		AdminIssuerServiceAccount: hubProfileAddAdminSA,
-		UATServiceAccount:         hubProfileAddUATSA, IssuerDelegations: delegations,
+		UATServiceAccount:         hubProfileAddUATSA,
+		IssuerDelegations:         delegations,
 	}
 	if err := p.Validate(); err != nil {
 		return asUsageError(err)
@@ -531,8 +552,15 @@ func runHubProfileShow(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintf(out, "Endpoint:           %s\n", p.Endpoint)
 	_, _ = fmt.Fprintf(out, "Transport:          %s\n", p.Transport)
 	if p.Transport == hubprofile.TransportIAP {
-		_, _ = fmt.Fprintf(out, "IAP audience:       %s\n", p.IAPAudience)
-		_, _ = fmt.Fprintf(out, "IAP account:        %s\n", p.UATServiceAccount)
+		if p.TransportCommand != "" {
+			_, _ = fmt.Fprintf(out, "Token command:      %s\n", p.TransportCommand)
+		} else {
+			if method, err := p.EffectiveIAPMethod(); err == nil && method != "" {
+				_, _ = fmt.Fprintf(out, "IAP method:         %s\n", method)
+			}
+			_, _ = fmt.Fprintf(out, "IAP audience:       %s\n", p.EffectiveIAPAudience())
+			_, _ = fmt.Fprintf(out, "IAP account:        %s\n", p.EffectiveIAPServiceAccount())
+		}
 	}
 	_, _ = fmt.Fprintf(out, "Issuer account:     %s\n", valueOrNone(p.IssuerServiceAccount))
 	_, _ = fmt.Fprintf(out, "Member delegation:  %s\n", valueOrNone(p.MemberDelegation()))

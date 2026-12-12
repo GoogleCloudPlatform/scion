@@ -47,8 +47,10 @@ func clearEffectiveTransportTestEnv(t *testing.T) {
 		"SCION_AGENT_ID", "SCION_LAUNCH_ID", "SCION_HOST_UID", "SCION_CLI_MODE",
 		hubprofile.EnvHubProfile, "SCION_HUB_ENDPOINT", "SCION_HUB_URL",
 		transportauth.EnvTransportMode, transportauth.EnvTransportToken,
-		transportauth.EnvTransportTokenFile, transportauth.EnvTransportAudience,
-		transportauth.EnvHubOIDCAudience, transportauth.EnvMetadataMode,
+		transportauth.EnvTransportTokenFile, transportauth.EnvTransportTokenCmd,
+		transportauth.EnvTransportSA, transportauth.EnvTransportIAPMethod,
+		transportauth.EnvTransportAudience, transportauth.EnvHubOIDCAudience,
+		transportauth.EnvMetadataMode,
 	} {
 		t.Setenv(v, "")
 	}

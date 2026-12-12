@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -331,6 +332,8 @@ func (s *IAMIDTokenSource) TargetServiceAccount() string { return s.targetSA }
 // Audience returns the audience tokens are minted for.
 func (s *IAMIDTokenSource) Audience() string { return s.audience }
 
+func (s *IAMIDTokenSource) failClosed() bool { return true }
+
 // IDTokenClaims are the non-secret claims of a Google ID token, decoded
 // locally without verifying the signature (for display and local
 // consistency checks only; the receiving server verifies).
@@ -369,8 +372,8 @@ func DecodeIDTokenClaims(token string) (IDTokenClaims, error) {
 		Sub   string          `json:"sub"`
 		Email string          `json:"email"`
 		Aud   json.RawMessage `json:"aud"`
-		Exp   int64           `json:"exp"`
-		Iat   int64           `json:"iat"`
+		Exp   json.RawMessage `json:"exp"`
+		Iat   json.RawMessage `json:"iat"`
 	}
 	if err := json.Unmarshal(payload, &raw); err != nil {
 		return IDTokenClaims{}, errors.New("token payload is not JSON")
@@ -384,13 +387,30 @@ func DecodeIDTokenClaims(token string) (IDTokenClaims, error) {
 			_ = json.Unmarshal(raw.Aud, &c.Audiences)
 		}
 	}
-	if raw.Exp > 0 {
-		c.Expiry = time.Unix(raw.Exp, 0)
+	if sec, ok, err := parseNumericDate(raw.Exp); err == nil && ok && sec > 0 {
+		c.Expiry = time.Unix(sec, 0)
 	}
-	if raw.Iat > 0 {
-		c.IssuedAt = time.Unix(raw.Iat, 0)
+	if sec, ok, err := parseNumericDate(raw.Iat); err == nil && ok && sec > 0 {
+		c.IssuedAt = time.Unix(sec, 0)
 	}
 	return c, nil
+}
+
+// parseNumericDate parses an RFC 7519 NumericDate JSON value (integer or
+// floating-point seconds since the Unix epoch).
+func parseNumericDate(raw json.RawMessage) (int64, bool, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, false, nil
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return 0, true, errors.New("numeric date is not a number")
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, true, errors.New("numeric date is not finite")
+	}
+	return int64(math.Floor(f)), true, nil
 }
 
 // iamErrorStatus extracts the Google API error status and message (never

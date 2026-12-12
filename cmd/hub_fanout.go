@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
@@ -94,10 +95,27 @@ var fanOutADCSource = adcsource.New
 // ADC is present but unsupported (such as authorized_user).
 func fanOutTransport(endpoint string) (transportauth.TokenSource, transportauth.HeaderMode, error) {
 	t := hubTransportSettings(endpoint)
-	if t == nil || t.Audience == "" {
+	if t == nil {
 		return nil, transportauth.HeaderAuthorization, nil
 	}
 	mode := transportauth.ModeFromString(t.Mode)
+	if rawCmd := strings.TrimSpace(t.TokenCommand); rawCmd != "" {
+		src, err := transportauth.NewCommandSource(rawCmd)
+		if err != nil {
+			return nil, transportauth.HeaderAuthorization, err
+		}
+		return src, mode, nil
+	}
+	if sa := strings.TrimSpace(t.ServiceAccount); sa != "" {
+		src, err := transportauth.NewIAMTransportSource(t.Mode, sa, t.IAPMethod, t.Audience, endpoint, nil)
+		if err != nil {
+			return nil, transportauth.HeaderAuthorization, err
+		}
+		return src, mode, nil
+	}
+	if t.Audience == "" {
+		return nil, transportauth.HeaderAuthorization, nil
+	}
 	src, err := fanOutADCSource(t.Audience)
 	if err != nil {
 		return nil, transportauth.HeaderAuthorization, transportauth.WrapADCError(err)

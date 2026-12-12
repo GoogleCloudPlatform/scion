@@ -166,16 +166,26 @@ func evaluateWire(p *Profile, expectedBearer string, wire wireFacts, t *StatusTr
 		if wire.transport == "" {
 			return append(out, StatusCheck{Name: "transport principal", OK: false, Detail: "no transport token on the request"})
 		}
+		if strings.TrimSpace(p.TransportCommand) != "" {
+			if c, err := transportauth.DecodeIDTokenClaims(wire.transport); err == nil {
+				t.PrincipalEmail = c.Email
+				t.Audience = strings.Join(c.Audiences, ",")
+			}
+			out = append(out, StatusCheck{Name: "transport principal", OK: true, Detail: "the transport token was produced by the profile's credential helper"})
+			return out
+		}
 		c, err := transportauth.DecodeIDTokenClaims(wire.transport)
 		if err != nil {
 			return append(out, StatusCheck{Name: "transport principal", OK: false, Detail: err.Error()})
 		}
 		t.PrincipalEmail = c.Email
 		t.Audience = strings.Join(c.Audiences, ",")
-		ok := strings.EqualFold(c.Email, p.UATServiceAccount) && c.HasAudience(p.IAPAudience) && len(c.Audiences) == 1
+		wantSA := p.EffectiveIAPServiceAccount()
+		wantAud := p.EffectiveIAPAudience()
+		ok := strings.EqualFold(c.Email, wantSA) && c.HasAudience(wantAud) && len(c.Audiences) == 1
 		d := "the transport principal is the profile's IAP service account"
 		if !ok {
-			d = fmt.Sprintf("the transport principal is %q for audience %q, not the profile's %q for %q", c.Email, t.Audience, p.UATServiceAccount, p.IAPAudience)
+			d = fmt.Sprintf("the transport principal is %q for audience %q, not the profile's %q for %q", c.Email, t.Audience, wantSA, wantAud)
 		}
 		out = append(out, StatusCheck{Name: "transport principal", OK: ok, Detail: d})
 	default:

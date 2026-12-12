@@ -101,8 +101,22 @@ type Profile struct {
 	Endpoint string `yaml:"endpoint" json:"endpoint"`
 	// Transport is "iap" or "none".
 	Transport string `yaml:"transport" json:"transport"`
-	// IAPAudience is the IAP OAuth client id (transport iap only).
+	// IAPMethod selects how IAP transport tokens are minted: "signjwt"
+	// (Cloud Run Direct IAP via IAM signJwt) or "idtoken" (Load Balancer /
+	// custom OAuth IAP via IAM generateIdToken). Empty infers from
+	// IAPAudience (or defaults to "signjwt" when ServiceAccount is set
+	// without an explicit audience).
+	IAPMethod string `yaml:"iapMethod,omitempty" json:"iapMethod,omitempty"`
+	// IAPAudience is the IAP audience: the OAuth client id for idtoken, or
+	// an explicit service URL override for signjwt (defaults to Endpoint).
 	IAPAudience string `yaml:"iapAudience,omitempty" json:"iapAudience,omitempty"`
+	// ServiceAccount is the IAP transport service account email (--sa).
+	// UATServiceAccount (--uat-sa) remains supported for test-identity
+	// profiles.
+	ServiceAccount string `yaml:"serviceAccount,omitempty" json:"serviceAccount,omitempty"`
+	// TransportCommand is an optional credential helper command executed
+	// directly (without a shell) whose stdout yields the IAP transport token.
+	TransportCommand string `yaml:"transportCommand,omitempty" json:"transportCommand,omitempty"`
 	// IssuerServiceAccount is the target's issuer service account email.
 	// Issuer ID tokens are minted as this account.
 	IssuerServiceAccount string `yaml:"issuerServiceAccount,omitempty" json:"issuerServiceAccount,omitempty"`
@@ -119,6 +133,40 @@ type Profile struct {
 	IssuerDelegations map[string]string `yaml:"issuerDelegations,omitempty" json:"issuerDelegations,omitempty"`
 }
 
+// EffectiveIAPServiceAccount returns the service account used for IAP
+// transport tokens (ServiceAccount, else UATServiceAccount).
+func (p *Profile) EffectiveIAPServiceAccount() string {
+	if p.ServiceAccount != "" {
+		return p.ServiceAccount
+	}
+	return p.UATServiceAccount
+}
+
+// EffectiveIAPMethod returns the resolved IAP minting method ("signjwt" or
+// "idtoken"), or "" when the profile does not use SA-backed IAP.
+func (p *Profile) EffectiveIAPMethod() (string, error) {
+	if p.Transport != TransportIAP || strings.TrimSpace(p.TransportCommand) != "" {
+		return "", nil
+	}
+	return transportauth.ResolveIAPMethod(TransportIAP, p.IAPMethod, p.IAPAudience)
+}
+
+// EffectiveIAPAudience returns the IAP audience for SA-backed IAP: IAPAudience
+// when set, else the normalized Endpoint when using signjwt.
+func (p *Profile) EffectiveIAPAudience() string {
+	if aud := strings.TrimSpace(p.IAPAudience); aud != "" {
+		return aud
+	}
+	method, err := p.EffectiveIAPMethod()
+	if err == nil && method == transportauth.IAPMethodSignJWT {
+		if norm, nerr := NormalizeEndpoint(p.Endpoint); nerr == nil {
+			return norm
+		}
+		return transportauth.DefaultSignJWTAudience(p.Endpoint)
+	}
+	return ""
+}
+
 // Validate checks every field. It never contacts the target.
 func (p *Profile) Validate() error {
 	if err := ValidateName("profile name", p.Name); err != nil {
@@ -129,20 +177,47 @@ func (p *Profile) Validate() error {
 	}
 	switch p.Transport {
 	case TransportIAP:
-		if strings.TrimSpace(p.IAPAudience) == "" {
-			return errors.New("transport iap needs an IAP audience (--iap-audience)")
-		}
-		if p.UATServiceAccount == "" {
-			return errors.New("transport iap needs the target's IAP service account (--uat-sa)")
+		if strings.TrimSpace(p.TransportCommand) != "" {
+			if _, err := transportauth.ParseCommandArgs(p.TransportCommand); err != nil {
+				return fmt.Errorf("invalid --token-cmd: %w", err)
+			}
+			if p.ServiceAccount != "" || p.UATServiceAccount != "" || p.IAPMethod != "" || strings.TrimSpace(p.IAPAudience) != "" {
+				return errors.New("--token-cmd cannot be combined with --sa, --uat-sa, --iap-method, or --iap-audience")
+			}
+		} else {
+			if p.ServiceAccount != "" && p.UATServiceAccount != "" && !strings.EqualFold(p.ServiceAccount, p.UATServiceAccount) {
+				return errors.New("cannot set both --sa and --uat-sa to different service accounts")
+			}
+			sa := p.EffectiveIAPServiceAccount()
+			if sa == "" {
+				return errors.New("transport iap needs an IAP service account (--sa or --uat-sa) or a credential helper (--token-cmd)")
+			}
+			method, err := p.EffectiveIAPMethod()
+			if err != nil {
+				return err
+			}
+			// Preserve legacy --uat-sa behavior: when only --uat-sa is given
+			// without an explicit --iap-method, an explicit --iap-audience is required.
+			if p.IAPMethod == "" && p.ServiceAccount == "" && p.UATServiceAccount != "" && strings.TrimSpace(p.IAPAudience) == "" {
+				return errors.New("transport iap needs an IAP audience (--iap-audience)")
+			}
+			if method == transportauth.IAPMethodIDToken && strings.TrimSpace(p.IAPAudience) == "" {
+				return errors.New("transport iap with idtoken needs an IAP audience (--iap-audience)")
+			}
 		}
 	case TransportNone:
-		if p.IAPAudience != "" || p.UATServiceAccount != "" {
-			return errors.New("an IAP audience or IAP service account needs transport iap")
+		if p.IAPAudience != "" || p.UATServiceAccount != "" || p.ServiceAccount != "" || p.IAPMethod != "" || p.TransportCommand != "" {
+			return errors.New("an IAP audience, IAP service account, IAP method, or token command needs transport iap")
 		}
 	default:
 		return fmt.Errorf("invalid transport %q: must be %q or %q", p.Transport, TransportIAP, TransportNone)
 	}
-	for _, sa := range []struct{ flag, v string }{{"--issuer-sa", p.IssuerServiceAccount}, {"--admin-issuer-sa", p.AdminIssuerServiceAccount}, {"--uat-sa", p.UATServiceAccount}} {
+	for _, sa := range []struct{ flag, v string }{
+		{"--issuer-sa", p.IssuerServiceAccount},
+		{"--admin-issuer-sa", p.AdminIssuerServiceAccount},
+		{"--uat-sa", p.UATServiceAccount},
+		{"--sa", p.ServiceAccount},
+	} {
 		if sa.v != "" && !validServiceAccountEmail(sa.v) {
 			return fmt.Errorf("invalid %s %q: must be a service account email", sa.flag, sa.v)
 		}

@@ -1015,11 +1015,14 @@ IAP's Google sign-in, but the `scion` CLI cannot, so `scion hub auth login`
 against the proxy URL stops with an error saying the hub appears to be behind
 IAP. To use the CLI from your workstation, give it two credentials:
 
-- **Transport (outer):** a Google OIDC ID token that IAP accepts, sent as
-  `Proxy-Authorization`. IAP accepts an ID token for a service account whose
-  audience is the project's IAP OAuth client ID. A user account's own ID
-  token does not have that audience, so you mint the token by impersonating a
-  service account.
+- **Transport (outer):** a service-account JWT or Google OIDC ID token that IAP
+  accepts, sent in `Proxy-Authorization`. For Cloud Run Direct IAP (`--iap` on
+  the proxy service), `scion` can mint and auto-refresh a signed service-account
+  JWT directly in memory via IAM Credentials `signJwt` using Application Default
+  Credentials (ADC) — with zero tokens written to disk. For Load Balancer or
+  custom OAuth IAP, `scion` can mint an OIDC ID token in memory via IAM
+  Credentials `generateIdToken` with the project's IAP OAuth client ID as
+  audience.
 - **Hub identity (inner):** a [user access token](https://googlecloudplatform.github.io/scion/hosted/user/personal-access-tokens/)
   (UAT) in `SCION_HUB_TOKEN`. The Hub identifies you by the UAT, not by the
   service account IAP sees. Create it in the web UI, which you reach through
@@ -1045,8 +1048,16 @@ gcloud iap web add-iam-policy-binding \
   --member="serviceAccount:${SA_EMAIL}" \
   --role=roles/iap.httpsResourceAccessor
 
-# 3. Let each CLI user mint ID tokens for the service account.
-#    (roles/iam.serviceAccountTokenCreator also works, but grants more.)
+# 3a. For Cloud Run Direct IAP (signJwt, recommended — no OAuth client ID needed):
+#     grant iam.serviceAccounts.signJwt (included in roles/iam.serviceAccountTokenCreator,
+#     or a custom role with only iam.serviceAccounts.signJwt).
+gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+  --project="$PROJECT_ID" \
+  --member=user:you@example.com \
+  --role=roles/iam.serviceAccountTokenCreator
+
+# 3b. For Load Balancer / custom OAuth IAP (generateIdToken):
+#     roles/iam.serviceAccountOpenIdTokenCreator is sufficient.
 gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
   --project="$PROJECT_ID" \
   --member=user:you@example.com \
@@ -1056,11 +1067,41 @@ gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
 `roles/iap.httpsResourceAccessor` is the IAM ID of the **IAP-secured Web App
 User** role. Your own user account needs it too, for the browser.
 
-**Find the audience.** The token's audience is the project's IAP OAuth client
-ID, not the proxy URL and not the `auth.proxy.iap.audience` value in
-`settings.yaml` (that one is the audience of the assertion IAP sends to the
-Hub). `scripts/single-node-vm/hybrid-tier.sh` (`hybrid_discover_iap_client_id`)
-looks it up the same way for agent transport tokens:
+**Recommended — in-memory Cloud Run Direct IAP (`signJwt`, zero disk tokens):**
+
+Ensure ADC is configured (`gcloud auth application-default login`, a service
+account key, or Workload Identity), then either export environment variables or
+save the hub entry once with `scion hub add`:
+
+```bash
+# Option A: environment variables (aud defaults to SCION_HUB_ENDPOINT;
+# set SCION_TRANSPORT_AUDIENCE to override or SCION_TRANSPORT_IAP_METHOD=signjwt).
+export SCION_HUB_ENDPOINT=https://scion-hub-my-hub-iap-proxy-HASH-REGION.a.run.app
+export SCION_HUB_TOKEN=scion_pat_...   # your user access token
+export SCION_TRANSPORT_MODE=iap
+export SCION_TRANSPORT_SA="$SA_EMAIL"
+
+scion list --project my-project
+
+# Option B: persist non-secret transport settings in ~/.scion/context.yaml
+scion hub add my-hub https://scion-hub-my-hub-iap-proxy-HASH-REGION.a.run.app \
+  --use \
+  --transport iap \
+  --transport-sa "$SA_EMAIL"
+```
+
+The CLI mints a 1-hour JWT in memory (`iss`, `sub`, and `email` set to
+`$SA_EMAIL`, `aud` set to the Cloud Run service URL) via IAM Credentials
+`signJwt` and refreshes it automatically 5 minutes before expiry. No transport
+token is ever written to disk.
+
+**Load Balancer / custom OAuth IAP (`generateIdToken`):**
+
+When IAP uses a custom OAuth client ID, look up `CLIENT_ID` (the project's IAP
+OAuth client ID, not the proxy URL and not `auth.proxy.iap.audience` in
+`settings.yaml`). `scripts/single-node-vm/hybrid-tier.sh`
+(`hybrid_discover_iap_client_id`) looks it up the same way for agent transport
+tokens:
 
 ```bash
 CLIENT_ID="$(gcloud iap settings get --project="$PROJECT_ID" \
@@ -1071,7 +1112,38 @@ If this prints nothing, the project's IAP settings have no OAuth client
 configured. See [Cross-org IAP: custom OAuth client required](agent-runbook-single-node-vm.md#cross-org-iap-custom-oauth-client-required)
 in the runbook.
 
-**Each session (on your workstation):**
+Pass `CLIENT_ID` as the audience (`scion` auto-infers `generateIdToken` when
+the audience is an OAuth client ID, or set `SCION_TRANSPORT_IAP_METHOD=idtoken`):
+
+```bash
+export SCION_HUB_ENDPOINT=https://scion-hub-my-hub-iap-proxy-HASH-REGION.a.run.app
+export SCION_HUB_TOKEN=scion_pat_...
+export SCION_TRANSPORT_MODE=iap
+export SCION_TRANSPORT_SA="$SA_EMAIL"
+export SCION_TRANSPORT_AUDIENCE="$CLIENT_ID"
+
+scion list --project my-project
+```
+
+**Pluggable credential helper (`SCION_TRANSPORT_TOKEN_CMD`):**
+
+To delegate transport token minting to an external binary (executed directly
+without a shell, bounded by a 15-second timeout, trimmed from stdout, and
+cached in memory by JWT `exp` or a 5-minute TTL for opaque tokens):
+
+```bash
+export SCION_TRANSPORT_MODE=iap
+export SCION_TRANSPORT_TOKEN_CMD="gcloud auth print-identity-token --impersonate-service-account=${SA_EMAIL} --audiences=${CLIENT_ID} --include-email"
+export SCION_HUB_TOKEN=scion_pat_...
+export SCION_HUB_ENDPOINT=https://scion-hub-my-hub-iap-proxy-HASH-REGION.a.run.app
+```
+
+You can also store the command on a hub entry (`scion hub add ... --token-cmd "..."`)
+or target-hub profile (`scion hub profile add ... --token-cmd "..."`).
+
+**Manual token file / static token fallback (legacy):**
+
+If you prefer to mint a token out of band (for example, in CI without ADC):
 
 ```bash
 mkdir -p ~/.scion
@@ -1093,10 +1165,9 @@ scion list --project my-project
 
 - `--include-email` is required: IAP checks the email claim of a service
   account's ID token.
-- The ID token expires after about an hour. Re-run the `gcloud` command to
-  refresh the file; the CLI re-reads it when it changes. Setting
-  `SCION_TRANSPORT_TOKEN` to the token value instead of using a file also
-  works, until it expires.
+- `SCION_TRANSPORT_TOKEN` and `SCION_TRANSPORT_TOKEN_FILE` take precedence over
+  `SCION_TRANSPORT_TOKEN_CMD`, `SCION_TRANSPORT_SA`, and saved hub transport
+  settings.
 - A stored interactive login takes precedence over `SCION_HUB_TOKEN`; see
   the user access token page.
 - If IAP rejects the token, the CLI reports that IAP did not accept the

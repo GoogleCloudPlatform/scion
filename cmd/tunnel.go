@@ -378,7 +378,7 @@ func tunnelClientConfig(endpoint string, stderr io.Writer) (tunnelclient.Config,
 	if err := checkUserHubTransport(endpoint); err != nil {
 		return tunnelclient.Config{}, nil, tunnelclient.Errorf(tunnelclient.ExitError, "%v", err)
 	}
-	src, mode, err := tunnelTransportSource(hubTransportSettings(endpoint))
+	src, mode, err := tunnelTransportSource(hubTransportSettingsWithEndpoint(endpoint))
 	if err != nil {
 		return tunnelclient.Config{}, nil, tunnelclient.Errorf(tunnelclient.ExitError, "resolving transport auth: %v", err)
 	}

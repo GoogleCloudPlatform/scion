@@ -21,13 +21,65 @@ package adcsource
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 	"google.golang.org/api/idtoken"
 )
+
+const (
+	cloudPlatformScope    = "https://www.googleapis.com/auth/cloud-platform"
+	defaultADCHTTPTimeout = 15 * time.Second
+)
+
+func init() {
+	if transportauth.DefaultAccessTokenProvider == nil {
+		transportauth.DefaultAccessTokenProvider = NewAccessTokenProvider
+	}
+}
+
+// defaultAccessTokenSourceFunc is overridable for testing.
+var defaultAccessTokenSourceFunc = google.DefaultTokenSource
+
+// ADCAccessTokenProvider implements transportauth.AccessTokenProvider using
+// Application Default Credentials (cloud-platform scope). Unlike
+// idtoken.NewTokenSource, this works with plain user ADC ('gcloud auth
+// application-default login'), service account keys, impersonated ADC, and
+// GCE/GKE workload identity.
+type ADCAccessTokenProvider struct {
+	mu sync.Mutex
+	ts oauth2.TokenSource
+}
+
+// NewAccessTokenProvider creates an AccessTokenProvider backed by Application
+// Default Credentials for calling the IAM Credentials API (signJwt /
+// generateIdToken).
+func NewAccessTokenProvider() (transportauth.AccessTokenProvider, error) {
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: defaultADCHTTPTimeout})
+	ts, err := defaultAccessTokenSourceFunc(ctx, cloudPlatformScope)
+	if err != nil {
+		return nil, fmt.Errorf("ADC access token not available: %w", err)
+	}
+	return &ADCAccessTokenProvider{ts: ts}, nil
+}
+
+// AccessToken returns a valid OAuth2 access token from ADC. Thread-safe.
+func (p *ADCAccessTokenProvider) AccessToken() (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	tok, err := p.ts.Token()
+	if err != nil {
+		return "", fmt.Errorf("ADC access token fetch: %w", err)
+	}
+	if tok.AccessToken == "" {
+		return "", fmt.Errorf("ADC access token source returned an empty access token")
+	}
+	return tok.AccessToken, nil
+}
 
 // ADCSource implements transportauth.TokenSource using Application Default
 // Credentials via google.golang.org/api/idtoken. Supported ADC types are

@@ -471,12 +471,17 @@ func (c *CLIContext) ImportGlobalHub(endpoint string, transport *HubTransportCon
 }
 
 // setTransportIfUnset copies transport onto h when h has no transport and
-// transport sets a mode or an audience.
+// transport sets at least one field. TransportCommand is never imported from
+// legacy settings.yaml (defense-in-depth).
 func setTransportIfUnset(h *HubEntry, transport *HubTransportConfig) {
-	if h == nil || h.Transport != nil || transport == nil || (transport.Mode == "" && transport.Audience == "") {
+	if h == nil || h.Transport != nil || transport == nil {
 		return
 	}
 	t := *transport
+	t.TransportCommand = ""
+	if !t.HasConfig() {
+		return
+	}
 	h.Transport = &t
 }
 
