@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/stretchr/testify/assert"
@@ -695,6 +696,39 @@ func TestAgentService_List_IncludeCapabilitiesComposesWithAuthority(t *testing.T
 		_, err = svc.List(context.Background(), &ListAgentsOptions{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{""}, gotInclude)
+	}
+}
+
+func TestAgentService_List_IncludeDecisions(t *testing.T) {
+	var gotInclude []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotInclude = append(gotInclude, r.URL.Query().Get("include"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"agents":[{"id":"a1","slug":"a1","decisions":{"state":"open","openCount":2,"answeredCount":1}},{"id":"a2","slug":"a2","decisions":{"state":"answered","openCount":0,"answeredCount":1}},{"id":"a3","slug":"a3"}]}`))
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	require.NoError(t, err)
+
+	for _, svc := range []AgentService{client.Agents(), client.ProjectAgents("project-1")} {
+		gotInclude = nil
+		resp, err := svc.List(context.Background(), &ListAgentsOptions{IncludeDecisions: true})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"decisions"}, gotInclude)
+		require.Len(t, resp.Agents, 3)
+		assert.Equal(t, &api.AgentDecisionSummary{State: api.AgentDecisionStateOpen, OpenCount: 2, AnsweredCount: 1}, resp.Agents[0].Decisions)
+		assert.Equal(t, &api.AgentDecisionSummary{State: api.AgentDecisionStateAnswered, OpenCount: 0, AnsweredCount: 1}, resp.Agents[1].Decisions)
+		assert.Nil(t, resp.Agents[2].Decisions)
+
+		gotInclude = nil
+		_, err = svc.List(context.Background(), &ListAgentsOptions{
+			IncludeAuthority:    true,
+			IncludeCapabilities: true,
+			IncludeDecisions:    true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"authority,capabilities,decisions"}, gotInclude)
 	}
 }
 

@@ -764,6 +764,25 @@ type FileMapping struct {
 	ContainerPath string // target path in container (~ = home placeholder)
 }
 
+// AgentDecisionState constants describe an agent's aggregate decision-prompt
+// state: whether it has any open (pending) decision waiting for a human, or
+// only answered (decided) decisions.
+const (
+	AgentDecisionStateOpen     = "open"
+	AgentDecisionStateAnswered = "answered"
+)
+
+// AgentDecisionSummary summarizes an agent's active decision-prompt state:
+// open (pending) vs answered (decided) decisions.
+type AgentDecisionSummary struct {
+	// State is AgentDecisionStateOpen ("open") when OpenCount > 0, or
+	// AgentDecisionStateAnswered ("answered") when OpenCount == 0 and
+	// AnsweredCount > 0.
+	State         string `json:"state"`
+	OpenCount     int    `json:"openCount"`
+	AnsweredCount int    `json:"answeredCount"`
+}
+
 // AgentInfo contains metadata about a scion agent.
 // It supports both local/solo mode and hosted/distributed mode.
 type AgentInfo struct {
@@ -864,6 +883,11 @@ type AgentInfo struct {
 	// Authority is the agent's authority state as the Hub computed it.
 	// Set only for agents listed through a Hub that was asked for it.
 	Authority *AgentAuthority `json:"authority,omitempty"`
+	// Decisions summarizes the agent's active pending-question (decision) state
+	// ("open" when any pending decision exists, "answered" when only decided
+	// decisions exist). Nil when the agent has no open or answered decisions,
+	// when web.decisions is off, or from Hubs that predate the field.
+	Decisions *AgentDecisionSummary `json:"decisions,omitempty"`
 	// ResolvedHarness is the underlying harness type the Hub resolved for
 	// the agent (for example "claude" or "generic"). Set for agents listed
 	// through a Hub that was asked for capabilities (scion list --format json).

@@ -130,6 +130,7 @@ func listAgentsViaHub(hubCtx *HubContext) error {
 		Labels:              parsedLabels,
 		IncludeAuthority:    cliShowsAgentAuthority(resolveMode()),
 		IncludeCapabilities: isJSONOutput(),
+		IncludeDecisions:    true,
 	}
 	if listCount > 0 {
 		opts.Page.Limit = listCount
@@ -710,6 +711,7 @@ func hubAgentToAgentInfo(a hubclient.Agent) api.AgentInfo {
 		SuspendReason:       a.SuspendReason,
 		SuspendPolicy:       a.SuspendPolicy,
 		Authority:           a.Authority,
+		Decisions:           a.Decisions,
 		ResolvedHarness:     a.ResolvedHarness,
 		HarnessCapabilities: a.HarnessCapabilities,
 		Launch:              a.Launch,
@@ -985,7 +987,7 @@ func displayAgents(agents []api.AgentInfo, all bool) error {
 	}
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "NAME\tTEMPLATE\tHARNESS-CFG\tRUNTIME\tPROJECT\tBROKER\tPHASE\tCONTAINER\tLAST ACTIVITY\tLABELS")
+	_, _ = fmt.Fprintln(w, "NAME\tTEMPLATE\tHARNESS-CFG\tRUNTIME\tPROJECT\tBROKER\tPHASE\tCONTAINER\tLAST ACTIVITY\tDECISIONS\tLABELS")
 	for _, a := range agents {
 		phase := a.Phase
 		if phase == "" {
@@ -1024,8 +1026,9 @@ func displayAgents(agents []api.AgentInfo, all bool) error {
 		if broker == "" {
 			broker = a.RuntimeBrokerID
 		}
+		decisionsCol := formatAgentDecisions(a.Decisions)
 		labelsCol := formatListLabels(a.Labels)
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, a.Template, harnessConfig, a.Runtime, a.Project, broker, phase, containerStatus, lastActivity, labelsCol)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, a.Template, harnessConfig, a.Runtime, a.Project, broker, phase, containerStatus, lastActivity, decisionsCol, labelsCol)
 	}
 	_ = w.Flush()
 	if hint := provisionedOnlyListHint(agents, all); hint != "" {
@@ -1034,6 +1037,28 @@ func displayAgents(agents []api.AgentInfo, all bool) error {
 		fmt.Fprintln(os.Stderr, hint)
 	}
 	return nil
+}
+
+// formatAgentDecisions formats an agent's aggregate decision-prompt state for
+// the DECISIONS column of scion list ("-", "1 open", "2 answered",
+// "1 open, 2 answered"). Any unexpected state string from the Hub is
+// sanitized via safeText.
+func formatAgentDecisions(d *api.AgentDecisionSummary) string {
+	if d == nil {
+		return "-"
+	}
+	switch {
+	case d.OpenCount > 0 && d.AnsweredCount > 0:
+		return fmt.Sprintf("%d open, %d answered", d.OpenCount, d.AnsweredCount)
+	case d.OpenCount > 0:
+		return fmt.Sprintf("%d open", d.OpenCount)
+	case d.AnsweredCount > 0:
+		return fmt.Sprintf("%d answered", d.AnsweredCount)
+	case d.State != "":
+		return safeText(d.State)
+	default:
+		return "-"
+	}
 }
 
 // listLabelsMaxRunes caps the LABELS column width in scion list table output.

@@ -883,6 +883,13 @@ type DismissDecisionsResult struct {
 	Replayed         bool // idempotency replay: nothing new stored
 }
 
+// AgentDecisionCounts holds the counts of active open (pending) and answered
+// (decided) decision rows for one asking agent.
+type AgentDecisionCounts struct {
+	Open     int
+	Answered int
+}
+
 // DecisionStore persists decision prompt decisions and their answers.
 type DecisionStore interface {
 	// CreateDecisionPrompt stores a decision prompt in one transaction: it
@@ -964,6 +971,13 @@ type DecisionStore interface {
 	// cursor pagination (default limit 50, max 200). Answers are loaded on
 	// every returned row.
 	ListAgentDecisions(ctx context.Context, agentID string, state DecisionListState, query string, cursor string, limit int) (items []*Decision, nextCursor string, err error)
+
+	// CountAgentDecisionsByAgentIDs returns, keyed by asker agent ID, the
+	// counts of pending (Open) and decided (Answered) decision rows for the
+	// given agent IDs. Agents with zero pending and zero decided rows (and
+	// malformed IDs) are omitted. Empty agentIDs returns (nil, nil) without
+	// querying.
+	CountAgentDecisionsByAgentIDs(ctx context.Context, agentIDs []string) (map[string]AgentDecisionCounts, error)
 
 	// GetAgentDecisionVersions returns all versions of key belonging to
 	// agentID (asker_agent_id = agentID, key_norm = DecisionKeyNorm(key)),

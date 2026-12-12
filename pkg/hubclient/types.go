@@ -108,6 +108,13 @@ type Agent struct {
 	// it.
 	Authority *api.AgentAuthority `json:"authority,omitempty"`
 
+	// Decisions summarizes the agent's active pending-question (decision) state
+	// ("open" or "answered"): set on full-view listed agents when
+	// ListAgentsOptions.IncludeDecisions is set and web.decisions is enabled.
+	// Nil when the agent has no open or answered decisions or from Hubs that
+	// predate it.
+	Decisions *api.AgentDecisionSummary `json:"decisions,omitempty"`
+
 	// WithheldScopes lists ceiling-optional role scopes that the agent's role
 	// grants but its delegation chain ceiling currently withholds from minted
 	// tokens. Read-only, set on a single-agent Get only when non-empty.

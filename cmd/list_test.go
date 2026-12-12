@@ -3136,14 +3136,14 @@ func TestListAgentsViaHub_JSONIncludesHarnessCapabilities(t *testing.T) {
 	_, hasCaps := olderRaw["harnessCapabilities"]
 	assert.False(t, hasResolved, "omitted when Hub omits resolvedHarness")
 	assert.False(t, hasCaps, "omitted when Hub omits harnessCapabilities")
-	assert.Equal(t, []string{"authority,capabilities"}, gotIncludes, "JSON output requests include=capabilities alongside authority")
+	assert.Equal(t, []string{"authority,capabilities,decisions"}, gotIncludes, "JSON output requests include=capabilities alongside authority and decisions")
 
 	gotIncludes = nil
 	outputFormat = ""
 	_, _ = captureStdoutStderr(t, func() {
 		require.NoError(t, listAgentsViaHub(hubCtx))
 	})
-	assert.Equal(t, []string{"authority"}, gotIncludes, "text table output does not request include=capabilities")
+	assert.Equal(t, []string{"authority,decisions"}, gotIncludes, "text table output does not request include=capabilities")
 }
 
 // TestListAgentsViaHub_ProvenanceJSONAndTable verifies that scion list JSON
@@ -3264,4 +3264,97 @@ func TestListAgentsViaHub_ProvenanceJSONAndTable(t *testing.T) {
 	assert.Contains(t, lines[0], "HARNESS-CFG")
 	assert.Contains(t, lines[1], "reincarnated-dev")
 	assert.NotContains(t, tableOut, "@sha256:", "table should not be broken by full digest strings")
+}
+
+func TestFormatAgentDecisions(t *testing.T) {
+	tests := []struct {
+		name string
+		in   *api.AgentDecisionSummary
+		want string
+	}{
+		{"nil", nil, "-"},
+		{"empty zero counts", &api.AgentDecisionSummary{}, "-"},
+		{"open only", &api.AgentDecisionSummary{State: api.AgentDecisionStateOpen, OpenCount: 1}, "1 open"},
+		{"multiple open", &api.AgentDecisionSummary{State: api.AgentDecisionStateOpen, OpenCount: 3}, "3 open"},
+		{"answered only", &api.AgentDecisionSummary{State: api.AgentDecisionStateAnswered, AnsweredCount: 2}, "2 answered"},
+		{"open and answered", &api.AgentDecisionSummary{State: api.AgentDecisionStateOpen, OpenCount: 1, AnsweredCount: 2}, "1 open, 2 answered"},
+		{"state fallback sanitized", &api.AgentDecisionSummary{State: "open\x1b[31m\nfoo"}, "open\ufffd[31m\ufffdfoo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, formatAgentDecisions(tt.in))
+		})
+	}
+}
+
+func TestListAgentsViaHub_DecisionStateTableAndJSON(t *testing.T) {
+	var seenInclude string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/agents" {
+			seenInclude = r.URL.Query().Get("include")
+			_, _ = w.Write([]byte(`{"agents":[
+				{"id":"a1","slug":"asker-open","template":"dev","harnessConfig":"claude","runtime":"docker","project":"proj","runtimeBrokerName":"b1","phase":"running","activity":"waiting_for_input","containerStatus":"Up","decisions":{"state":"open","openCount":2,"answeredCount":1}},
+				{"id":"a2","slug":"asker-answered","template":"dev","harnessConfig":"claude","runtime":"docker","project":"proj","runtimeBrokerName":"b1","phase":"running","activity":"waiting_for_input","containerStatus":"Up","decisions":{"state":"answered","openCount":0,"answeredCount":1}},
+				{"id":"a3","slug":"no-decisions","template":"dev","harnessConfig":"claude","runtime":"docker","project":"proj","runtimeBrokerName":"b1","phase":"running","activity":"thinking","containerStatus":"Up"}
+			]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	client, err := hubclient.New(server.URL)
+	require.NoError(t, err)
+	hubCtx := &HubContext{Client: client, Endpoint: server.URL}
+
+	oldListAll, oldOutputFormat := listAll, outputFormat
+	listAll = true
+	defer func() {
+		listAll = oldListAll
+		outputFormat = oldOutputFormat
+	}()
+
+	// Table output shows DECISIONS column distinguishing open vs answered vs none.
+	outputFormat = ""
+	tableOut, _ := captureStdoutStderr(t, func() {
+		require.NoError(t, listAgentsViaHub(hubCtx))
+	})
+	assert.Contains(t, seenInclude, "decisions")
+	lines := strings.Split(strings.TrimSpace(tableOut), "\n")
+	require.Len(t, lines, 4, tableOut)
+	assert.Contains(t, lines[0], "DECISIONS")
+	assert.Contains(t, lines[1], "asker-open")
+	assert.Contains(t, lines[1], "2 open, 1 answered")
+	assert.Contains(t, lines[2], "asker-answered")
+	assert.Contains(t, lines[2], "1 answered")
+	assert.Contains(t, lines[3], "no-decisions")
+	assert.NotContains(t, lines[3], "open")
+	assert.NotContains(t, lines[3], "answered")
+
+	// JSON output includes decisions object when present and omits it when absent.
+	outputFormat = "json"
+	jsonOut, _ := captureStdoutStderr(t, func() {
+		require.NoError(t, listAgentsViaHub(hubCtx))
+	})
+	var items []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &items), jsonOut)
+	require.Len(t, items, 3)
+
+	byName := map[string]map[string]any{}
+	for _, item := range items {
+		name, _ := item["name"].(string)
+		byName[name] = item
+	}
+	assert.Equal(t, map[string]any{
+		"state":         "open",
+		"openCount":     float64(2),
+		"answeredCount": float64(1),
+	}, byName["asker-open"]["decisions"])
+	assert.Equal(t, map[string]any{
+		"state":         "answered",
+		"openCount":     float64(0),
+		"answeredCount": float64(1),
+	}, byName["asker-answered"]["decisions"])
+	assert.NotContains(t, byName["no-decisions"], "decisions")
 }
