@@ -137,7 +137,7 @@ scion system-one evaluate --spec spec.json --input input.json --kind judgment_bo
 | `75` | Refused: rate limited (HTTP 429; `Retry-After` printed). |
 | `1` | Client or transport error. |
 
-Exit `1` with a 5xx/transport error is transient — retry once with a short backoff; `403` and `4xx` refusals are not.
+Exit `1` with a 5xx/transport error is transient — retry once with a short backoff; `4xx` refusals other than `429` are not.
 
 **Check `metrics.margin.value` and `metrics.p_top.value`, not just `class`.** Uncertainty thresholds and tie behavior are instance-dependent: on an ambiguous 50/50 prompt, one instance may return `class: "uncertain"` (`reason: "tie"`, exit `2`) while another returns `class: "success"` (exit `0`) with a near-zero margin (for example `margin.value: 0.05`). Treat low-margin `success` results as ambiguous in your own logic. `metrics.norm_entropy` complements `margin`/`p_top` (`1` = maximally uncertain). `notes` (e.g. `model_unreported`) is informational provider metadata, not a degraded result.
 
@@ -294,7 +294,7 @@ Read the selected option ID from `outcome.string` (or `answers.severity.choice`)
 | 404 | `5` | `not_found` | `"Endpoint not found"` means the Hub lacks `hub.system_one` or `hub.system_one_evaluate` — stop and ask a Hub admin. `"Project not found"` means `--project` did not match a visible project (verify against `scion whoami`; cross-project agent tokens also receive `404`). |
 | 429 | `75` | `rate_limited` | Back off for the printed `Retry-After` interval and reduce call rate (`30/min` per caller, `60/min` per project, `1` concurrent standalone eval per Hub replica). |
 
-Exit `1` with a 5xx/transport error is transient — retry once with a short backoff; `403` and `4xx` refusals are not.
+Exit `1` with a 5xx/transport error is transient — retry once with a short backoff; `4xx` refusals other than `429` are not.
 
 ## 8. Standalone evaluation vs triggers
 
