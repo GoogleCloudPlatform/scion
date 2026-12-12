@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -42,24 +41,6 @@ import (
 
 // Automatic review access for the delegating user (ptone/scion#7134):
 // artifactHost.SponsorReviewGrant and sponsorReadsHomeThroughRole.
-
-// enableSponsorReviewForTest turns hub.artifact_sponsor_review_grant on (on
-// top of whatever registry the server has, hub.artifacts included when
-// enableArtifactsForTest ran first).
-func enableSponsorReviewForTest(t *testing.T, srv *Server) {
-	t.Helper()
-	var active []experiments.Experiment
-	for _, e := range experiments.Default().All() {
-		if e.Name == experiments.Artifacts || e.Name == experiments.ArtifactSponsorReviewGrant {
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.experiments = reg
-	require.True(t, srv.experimentEnabled(experiments.ArtifactSponsorReviewGrant))
-}
 
 // requireRoleError asserts that err is the role refusal for scope, naming
 // the scope and artifact.read only.
@@ -71,17 +52,14 @@ func requireRoleError(t *testing.T, err error, scope string, msgAndArgs ...any) 
 	assert.Equal(t, artifacts.PermissionRead, roleErr.Permission, msgAndArgs...)
 }
 
-// TestArtifactHostSponsorReviewGrant: the policy answers off while the
-// experiment is off; with it on, a grant only for an active user who reads
-// the asked scope through a role. The caller's own rights never carry over.
+// TestArtifactHostSponsorReviewGrant: the policy grants only for an active
+// user who reads the asked scope through a role. The caller's own rights
+// never carry over.
 func TestArtifactHostSponsorReviewGrant(t *testing.T) {
 	f := newReviewGrantFixture(t)
 	host := newArtifactHost(f.srv)
 	ctx := contextWithIdentity(context.Background(), f.user(f.admin))
 
-	require.ErrorIs(t, host.SponsorReviewGrant(ctx, f.home, f.delegator), artifacts.ErrSponsorReviewOff)
-
-	enableSponsorReviewForTest(t, f.srv)
 	inactive := tid("sr-inactive")
 	createDCUser(t, f.s, inactive, "sr-inactive@test.com", f.home, store.ProjectRoleMember)
 	u, err := f.s.GetUser(context.Background(), inactive)
@@ -110,7 +88,6 @@ func TestArtifactHostSponsorReviewGrant(t *testing.T) {
 // only.
 func TestArtifactHostSponsorReviewHomeScopeOnly(t *testing.T) {
 	f := newReviewGrantFixture(t)
-	enableSponsorReviewForTest(t, f.srv)
 	host := newArtifactHost(f.srv)
 	ctx := context.Background()
 
@@ -248,11 +225,10 @@ func sponsorReviewManifest(t *testing.T, kind string, body []byte) []byte {
 	return b
 }
 
-// TestArtifactSponsorReviewGrantOnHub: with the experiment on, an agent's
-// publish gives its delegating user a review grant with its event, so the
-// user starts a review version with no manual grant and is refused an
-// ordinary one (review_only); a steward's removal is final. With the
-// experiment off, the publish adds nothing.
+// TestArtifactSponsorReviewGrantOnHub: an agent's publish gives its
+// delegating user a review grant with its event, so the user starts a
+// review version with no manual grant and is refused an ordinary one
+// (review_only); a steward's removal is final.
 func TestArtifactSponsorReviewGrantOnHub(t *testing.T) {
 	f := newReviewGrantFixture(t)
 	st, _ := enableArtifactsForTest(t, f.srv)
@@ -279,13 +255,9 @@ func TestArtifactSponsorReviewGrantOnHub(t *testing.T) {
 		return nil
 	}
 
-	off := publish("off.md")
-	assert.Nil(t, sponsorGrant(off), "experiment off: no grant")
-
-	enableSponsorReviewForTest(t, f.srv)
 	id := publish("on.md")
 	g := sponsorGrant(id)
-	require.NotNil(t, g, "experiment on: the automatic grant")
+	require.NotNil(t, g, "automatic sponsor review grant")
 	assert.Equal(t, artifacts.GrantReview, g.Permission)
 	assert.Equal(t, artifacts.SponsorReviewCreator, g.CreatedByRef)
 	evs, err := st.ListEvents(ctx, id)
@@ -350,7 +322,6 @@ func TestArtifactHostSponsorHomeMustExist(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok, "missing home project")
 
-	enableSponsorReviewForTest(t, f.srv)
 	requireRoleError(t, host.SponsorReviewGrant(ctx, missing, DevUserID), missing)
 	assert.NoError(t, host.SponsorReviewGrant(ctx, f.home, DevUserID))
 }
@@ -452,7 +423,6 @@ func (s *principalBindingFaultStore) firedCount() int {
 func TestArtifactSponsorReviewAutomaticFormOnHub(t *testing.T) {
 	f := newReviewGrantFixture(t)
 	st, blobs := enableArtifactsForTest(t, f.srv)
-	enableSponsorReviewForTest(t, f.srv)
 	ctx := context.Background()
 	agent := artifactTestAgent(f.agent.ID, f.home, ScopeProjectArtifactRead, ScopeProjectArtifactWrite)
 	createDCUser(t, f.s, f.delegator, "rg-delegator@test.com", f.other, store.ProjectRoleMember)
@@ -601,7 +571,6 @@ func TestArtifactHostSponsorHomeDeletedBindingRemains(t *testing.T) {
 	ok, err = host.server.sponsorReadsHomeThroughRole(ctx, f.delegator, gone)
 	require.NoError(t, err)
 	assert.False(t, ok, "deleted home project")
-	enableSponsorReviewForTest(t, f.srv)
 	requireRoleError(t, host.SponsorReviewGrant(ctx, gone, f.delegator), gone)
 	assert.NoError(t, host.SponsorReviewGrant(ctx, f.home, f.delegator), "control: live home")
 }

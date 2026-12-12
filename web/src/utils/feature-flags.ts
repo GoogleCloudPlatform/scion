@@ -51,7 +51,6 @@ const DEFAULT_ON_FLAGS = new Set([
   'hub.agent_edit_held',
   'hub.agent_secrets',
   'hub.artifact_archive',
-  'hub.artifacts',
   'hub.artifacts_open_review_check',
   'hub.artifacts_review_drafts',
   'hub.attachment_artifacts',
@@ -290,12 +289,6 @@ export const AGENT_SECRETS_FLAG = 'hub.agent_secrets';
 export function agentSecretsEnabled(): boolean {
   return isFeatureEnabled(AGENT_SECRETS_FLAG);
 }
-
-/**
- * Feature flag that gates every artifact surface in the web UI.
- * Default ON.
- */
-export const ARTIFACTS_FLAG = 'hub.artifacts';
 
 /**
  * Open review check (ptone/scion#6849): Review mode on the artifact page

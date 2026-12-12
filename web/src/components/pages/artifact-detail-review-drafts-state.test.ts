@@ -18,7 +18,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import './artifact-detail.js';
 import type { ScionPageArtifactDetail } from './artifact-detail.js';
-import { ARTIFACTS_FLAG } from '../../client/artifacts.js';
 import type { ArtifactResponse } from '../../client/artifacts.js';
 import {
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
@@ -123,7 +122,6 @@ describe('artifact-detail: review drafts state (P2c)', () => {
 
   it('shows neutral Review in draft header badge when reviewState.myDraft is set and gate is on', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     mockDetail(
@@ -150,7 +148,6 @@ describe('artifact-detail: review drafts state (P2c)', () => {
 
   it('hides Review in draft and publisher draft count when drafts gate is off', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: false,
     };
     mockDetail(
@@ -177,7 +174,6 @@ describe('artifact-detail: review drafts state (P2c)', () => {
 
   it('shows publisher-side draftsInProgress count for publishers only', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     mockDetail(
@@ -207,7 +203,6 @@ describe('artifact-detail: review drafts state (P2c)', () => {
 
   it('hides draftsInProgress count for non-publishers', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     mockDetail(

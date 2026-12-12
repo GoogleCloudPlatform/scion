@@ -48,7 +48,6 @@ import {
 } from '../../client/inbox-summary-loader.js';
 import {
   ACCESS_CONSTRAINTS_FLAG,
-  ARTIFACTS_FLAG,
   DECISIONS_FLAG,
   decisionsEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -127,7 +126,6 @@ const NAV_SECTIONS: NavSection[] = [
         path: '/artifacts',
         label: 'Artifacts',
         icon: 'file-earmark-richtext',
-        flag: ARTIFACTS_FLAG,
       },
       {
         path: '/settings',

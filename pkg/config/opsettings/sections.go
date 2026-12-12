@@ -324,9 +324,8 @@ type FederationSettings struct {
 // compiled default (see the ArtifactsDefault* constants). Read it through
 // Resolve, never field by field, so every reader gets the same validation.
 type ArtifactsSettings struct {
-	// Enabled is the hub's switch for the artifact service, on top of the
-	// hub.artifacts experiment. Default true, so enabling the experiment is
-	// enough.
+	// Enabled is the hub's operational switch for the artifact service.
+	// Default true.
 	Enabled *bool `json:"enabled,omitempty"`
 	// MaxFileBytes caps the size of one file in an artifact version.
 	MaxFileBytes *int64 `json:"max_file_bytes,omitempty"`

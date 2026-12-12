@@ -481,25 +481,17 @@ func TestConduitDeliverExperimentRegistered(t *testing.T) {
 	}
 }
 
-// TestArtifactsExperiment_Registered pins the hub.artifacts entry: it gates
-// both the web surfaces and the hub routes, so it needs both layers, and it
-// ships on.
-func TestArtifactsExperiment_Registered(t *testing.T) {
-	exp, ok := Default().Lookup(Artifacts)
-	if !ok {
-		t.Fatalf("%s is not registered", Artifacts)
-	}
-	if exp.Name != "hub.artifacts" {
-		t.Errorf("Name = %q, want hub.artifacts", exp.Name)
-	}
-	if !exp.Default {
-		t.Error("Default = false, want true")
-	}
-	if !exp.HasLayer(LayerWeb) || !exp.HasLayer(LayerServer) {
-		t.Errorf("Layers = %v, want LayerWeb and LayerServer", exp.Layers)
-	}
-	if exp.Stage != StageAlpha {
-		t.Errorf("Stage = %q, want %q", exp.Stage, StageAlpha)
+// TestArtifactsExperiments_Retired pins that hub.artifacts and
+// hub.artifact_sponsor_review_grant have graduated and are retired.
+func TestArtifactsExperiments_Retired(t *testing.T) {
+	reg := Default()
+	for _, name := range []string{"hub.artifacts", "hub.artifact_sponsor_review_grant"} {
+		if _, ok := reg.Lookup(name); ok {
+			t.Errorf("%s should no longer be in active registry", name)
+		}
+		if !reg.IsRetired(name) {
+			t.Errorf("%s should be in retired registry", name)
+		}
 	}
 }
 

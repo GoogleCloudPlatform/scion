@@ -17,12 +17,12 @@
 /**
  * Tests for the attachment chip menu on <scion-chat-message> and attachment
  * footer actions on <scion-chat-file-preview> (ptone/scion#4598, #4599):
- * experiment gating (hub.attachment_artifacts + hub.artifacts), publish rights,
+ * experiment gating (hub.attachment_artifacts), publish rights,
  * Copy reference (scion://attachment/<id>), and Save as artifact… dispatch.
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACTS_FLAG, ATTACHMENT_ARTIFACTS_FLAG } from '../../../client/artifacts.js';
+import { ATTACHMENT_ARTIFACTS_FLAG } from '../../../client/artifacts.js';
 import { resetServerFlagStateForTests, setFeatureFlag } from '../../../utils/feature-flags.js';
 import type { AttachmentRefInfo, ScionChatMessage } from './chat-message.js';
 import type { ScionChatFilePreview } from './chat-file-preview.js';
@@ -105,25 +105,12 @@ describe('scion-chat-message attachment chip menu (#4598, #4599)', () => {
 
   it('hides the attachment menu when hub.attachment_artifacts is off', async () => {
     setFeatureFlag(ATTACHMENT_ARTIFACTS_FLAG, false);
-    setFeatureFlag(ARTIFACTS_FLAG, true);
     const el = await mountMessage();
     expect(el.shadowRoot?.querySelector('.attachment-menu')).toBeNull();
   });
 
-  it('shows Copy reference and Download, but hides Save as artifact… when hub.artifacts is off', async () => {
+  it('shows Save as artifact… enabled when attachment_artifacts is on and caller has publish rights', async () => {
     setFeatureFlag(ATTACHMENT_ARTIFACTS_FLAG, true);
-    setFeatureFlag(ARTIFACTS_FLAG, false);
-    const el = await mountMessage();
-    const menu = el.shadowRoot?.querySelector('.attachment-menu');
-    expect(menu).not.toBeNull();
-    expect(menu?.querySelector('.attachment-save-artifact-item')).toBeNull();
-    expect(menu?.querySelector('.attachment-copy-ref-item')).not.toBeNull();
-    expect(menu?.querySelector('.attachment-download-item')).not.toBeNull();
-  });
-
-  it('shows Save as artifact… enabled when both experiments are on and caller has publish rights', async () => {
-    setFeatureFlag(ATTACHMENT_ARTIFACTS_FLAG, true);
-    setFeatureFlag(ARTIFACTS_FLAG, true);
     const el = await mountMessage({ canPublishArtifacts: true });
     const item = el.shadowRoot?.querySelector('.attachment-save-artifact-item');
     expect(item).not.toBeNull();
@@ -143,7 +130,6 @@ describe('scion-chat-message attachment chip menu (#4598, #4599)', () => {
 
   it('disables Save as artifact… and ignores selection when caller lacks publish rights', async () => {
     setFeatureFlag(ATTACHMENT_ARTIFACTS_FLAG, true);
-    setFeatureFlag(ARTIFACTS_FLAG, true);
     const el = await mountMessage({ canPublishArtifacts: false });
     const item = el.shadowRoot?.querySelector('.attachment-save-artifact-item');
     expect(item).not.toBeNull();
@@ -215,7 +201,6 @@ describe('scion-chat-file-preview attachment actions (#4598, #4599)', () => {
 
   it('omits Save as artifact… by default when allowSaveAsArtifact is not opted in', async () => {
     setFeatureFlag(ATTACHMENT_ARTIFACTS_FLAG, true);
-    setFeatureFlag(ARTIFACTS_FLAG, true);
 
     const el = document.createElement('scion-chat-file-preview') as ScionChatFilePreview;
     el.target = { kind: 'attachment', ...FILE };
@@ -226,9 +211,8 @@ describe('scion-chat-file-preview attachment actions (#4598, #4599)', () => {
     expect(el.shadowRoot?.querySelector('.save-as-artifact-btn')).toBeNull();
   });
 
-  it('gates Save as artifact… on allowSaveAsArtifact, both flags, and publish rights in preview footer', async () => {
+  it('gates Save as artifact… on allowSaveAsArtifact and publish rights in preview footer', async () => {
     setFeatureFlag(ATTACHMENT_ARTIFACTS_FLAG, true);
-    setFeatureFlag(ARTIFACTS_FLAG, false);
 
     const el = document.createElement('scion-chat-file-preview') as ScionChatFilePreview;
     el.target = { kind: 'attachment', ...FILE };
@@ -238,12 +222,6 @@ describe('scion-chat-file-preview attachment actions (#4598, #4599)', () => {
     await el.updateComplete;
 
     expect(el.shadowRoot?.querySelector('.copy-attachment-ref-btn')).not.toBeNull();
-    expect(el.shadowRoot?.querySelector('.save-as-artifact-btn')).toBeNull();
-
-    setFeatureFlag(ARTIFACTS_FLAG, true);
-    el.requestUpdate();
-    await el.updateComplete;
-
     const btn = el.shadowRoot?.querySelector('.save-as-artifact-btn');
     expect(btn).not.toBeNull();
     expect(btn?.hasAttribute('disabled')).toBe(true);

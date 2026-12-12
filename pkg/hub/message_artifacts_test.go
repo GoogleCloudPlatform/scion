@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -100,8 +99,7 @@ func TestAdmitMessageArtifacts(t *testing.T) {
 	assert.Equal(t, []artifacts.RefView{{Ref: artifacts.FormatRef(own, 0), ID: own}}, views)
 
 	// Feature off: nothing admitted, and the warning says the feature is off.
-	setServerExperimentDefault(t, srv, experiments.Artifacts, false)
-	require.False(t, srv.experimentEnabled(experiments.Artifacts))
+	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	out, admitted, warning = srv.admitMessageArtifacts(ctx, map[string]string{artifacts.MessageMetadataKey: refsValue(artifacts.MessageRef{ArtifactID: own})}, artifactRecipient{})
 	assert.Empty(t, admitted)
 	assert.Equal(t, artifactRefsDisabled(1), warning)
@@ -290,7 +288,7 @@ func TestMessageArtifacts_ViewsAreReadCheckedPerViewer(t *testing.T) {
 	}
 
 	// Feature off: no views at all.
-	setServerExperimentDefault(t, srv, experiments.Artifacts, false)
+	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	views, unavailable = srv.messageArtifactViews(ownerCtx, []string{"msg-1"})
 	assert.Nil(t, views)
 	assert.False(t, unavailable)

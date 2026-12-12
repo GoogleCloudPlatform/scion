@@ -54,10 +54,10 @@ func BenchmarkUserMeInboxSummary_50Projects(b *testing.B) {
 	b.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	srv.SetHubID("bench-hub-id")
 
-	// Enable web.inbox_dashboard, web.decisions, and hub.artifacts.
+	// Enable web.inbox_dashboard and web.decisions.
 	var active []experiments.Experiment
 	for _, e := range experiments.Default().All() {
-		if e.Name == experiments.InboxDashboard || e.Name == experiments.Decisions || e.Name == experiments.Artifacts {
+		if e.Name == experiments.InboxDashboard || e.Name == experiments.Decisions {
 			e.Default = true
 		}
 		active = append(active, e)

@@ -20,7 +20,6 @@ import './artifacts.js';
 import type { ScionPageArtifacts } from './artifacts.js';
 import '../shared/artifact-list.js';
 import type { ScionArtifactList } from '../shared/artifact-list.js';
-import { ARTIFACTS_FLAG } from '../../client/artifacts.js';
 import type { ArtifactListItem } from '../../client/artifacts.js';
 import {
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
@@ -101,7 +100,6 @@ describe('artifacts list & project artifact-list: review drafts (P2c)', () => {
 
   it('renders neutral Review in draft badge and My drafts chip when drafts gate is on', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     const urls = mockList([makeItem('a1', { reviewInDraft: true }), makeItem('a2')]);
@@ -131,7 +129,6 @@ describe('artifacts list & project artifact-list: review drafts (P2c)', () => {
 
   it('hides My drafts chip and ignores drafts=1 hydration when drafts gate is off', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: false,
     };
     window.history.replaceState(null, '', '/artifacts?drafts=1');
@@ -151,7 +148,6 @@ describe('artifacts list & project artifact-list: review drafts (P2c)', () => {
 
   it('hydrates drafts=1 link into is:draft on global list when drafts gate is on', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     window.history.replaceState(null, '', '/artifacts?drafts=1');
@@ -169,7 +165,6 @@ describe('artifacts list & project artifact-list: review drafts (P2c)', () => {
 
   it('renders Review in draft badge, My drafts chip, and hydrates drafts=1 on project artifact-list', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
     window.history.replaceState(null, '', `/projects/${PROJECT_ID}?tab=artifacts&drafts=1`);

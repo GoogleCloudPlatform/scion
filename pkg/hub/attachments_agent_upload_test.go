@@ -116,7 +116,7 @@ func requireNoUploads(t *testing.T, st artifacts.Store, kind, ref string) {
 func TestAgentUpload_ExperimentOff_Distinct404(t *testing.T) {
 	f := newRefFixture(t)
 	enableAttachmentArtifacts(t, f)
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	rec := f.agentUpload(t, f.aa, "report.txt", "agent bytes")
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), codeAttachmentArtifactsUnavailable)
@@ -244,7 +244,7 @@ func TestAttachmentProbe_AnswersPerCredential(t *testing.T) {
 	require.Equal(t, "artifact", probeAnswer(t, f.agentRequest(t, f.aa, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))))
 	requireNoUploads(t, st, artifacts.PrincipalKindAgent, f.aa.ID)
 
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	require.Equal(t, "legacy", probeAnswer(t, doRequestAsUser(t, f.srv, f.ua, http.MethodGet, chatAttachmentsPath, nil)))
 	require.Equal(t, "legacy", probeAnswer(t, f.agentRequest(t, f.aa, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))))
 }
@@ -513,7 +513,7 @@ func TestAttachmentProbe_MaxFileBytes(t *testing.T) {
 	t.Run("experiment off reports uploads limit for all callers", func(t *testing.T) {
 		const uploadsLimit = int64(12 << 20)
 		f.srv.config.Uploads.MaxAttachmentSize = uploadsLimit
-		setAttachmentExperiments(t, f.srv, false, false)
+		setAttachmentExperiments(t, f.srv, false)
 
 		gotUser := probeResponse(t, doRequestAsUser(t, f.srv, f.ua, http.MethodGet, chatAttachmentsPath, nil))
 		require.Equal(t, "legacy", gotUser.Uploads)

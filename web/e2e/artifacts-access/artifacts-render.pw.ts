@@ -76,7 +76,6 @@ import {
 } from '@playwright/test';
 
 import {
-  EXPERIMENT,
   NOT_REACHED,
   createJourney,
   isShown,
@@ -1511,21 +1510,12 @@ test.describe.serial('artifact page view and render (R2)', () => {
 });
 
 async function runMain(browser: Browser): Promise<void> {
-  // ---- experiment: on for the run (enabled here only if it was off) ------
+  // ---- artifacts service probe -------------------------------------------
   const experiment: Record<string, unknown> = {};
   j.state.evidence.experiment = experiment;
-  if (j.adminToken()) {
-    const before = await j.readExperiment();
-    experiment.before = before;
-    if (before.enabled !== true) {
-      experiment.afterEnable = await j.setExperiment(true);
-      r2.experimentSetByRun = true;
-    }
-  }
   const probe = await j.api('owner', 'GET', '/api/v1/artifacts?mine=1');
   experiment.listStatus = probe.status;
-  experiment.setByRun = r2.experimentSetByRun;
-  expect(probe.status, `${EXPERIMENT} must be on for R2`).toBe(200);
+  expect(probe.status, 'artifacts service must be enabled for R2').toBe(200);
 
   // ---- R2-01: the owner publishes the HTML bundle v1 (smoke) -------------
   r2.step = 'R2-01';
@@ -4274,21 +4264,6 @@ async function runCleanup(testInfo: {
     }
   } catch (err) {
     residue.push(`cleanup error (final reads): ${firstLine(err)}`);
-  }
-
-  // The experiment override, only if this run set it.
-  if (j.state.target && j.adminToken() && r2.experimentSetByRun) {
-    try {
-      const after = await j.setExperiment(null);
-      cleanup.experimentReset = after;
-      const experiment = j.state.evidence.experiment as Record<string, unknown> | undefined;
-      if (experiment) experiment.afterReset = after;
-      if (after.override !== null) residue.push(`${EXPERIMENT} override still set`);
-    } catch (err) {
-      residue.push(`cleanup error (experiment reset): ${firstLine(err)}`);
-    }
-  } else {
-    cleanup.experimentReset = 'not set by this run';
   }
 
   Object.assign(cleanup, await j.deleteIdentities(residue, states));

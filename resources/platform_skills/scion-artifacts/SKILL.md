@@ -1,7 +1,6 @@
 ---
 name: scion-artifacts
 description: Use when publishing a document, report, folder or small HTML site for others to read or review, adding a version, reviewing an artifact with CriticMarkup, fetching or listing artifacts, or sending a scion://artifact reference in a message. Covers scion artifact publish, get, versions, comments, list and view, scion message --artifact, and what agents cannot do.
-experiment: hub.artifacts
 ---
 
 # Scion Artifacts
@@ -154,8 +153,8 @@ scion artifact publish plan.md --review scion://artifact/<id> --note "Two questi
 
 ### Review drafts (web UI, experimental)
 
-When the `hub.artifacts_review_drafts` experiment is on (alpha, on by default;
-requires `hub.artifacts`), human reviewers in the web UI can save in-progress
+When the `hub.artifacts_review_drafts` experiment is on (alpha, on by default),
+human reviewers in the web UI can save in-progress
 reviews as private Hub drafts (**Save Draft** / **Submit Review**, ~30-second
 autosave, private `Draft` badge and **Resume draft**, and a move-to-current
 flow when a newer version is published).
@@ -271,6 +270,6 @@ expected, not an old CLI.
     token without it gets `404` for every artifact. Usually the user or agent
     that created you does not hold the artifact scopes, so they were left out
     of your token. Report it as for `missing_scope`.
-  - If its `Experiments:` line lacks `hub.artifacts`, artifacts are off on this
-    Hub. Attach files with `--attach` or point to a path under `/scion-volumes/`
-    instead.
+  - If `scion artifact` still returns `route not found`, artifacts are disabled
+    on this Hub (`artifacts.enabled: false`). Attach files with `--attach` or
+    point to a path under `/scion-volumes/` instead.

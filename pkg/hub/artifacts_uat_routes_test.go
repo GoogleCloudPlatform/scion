@@ -213,8 +213,7 @@ func TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded(t *testing.T)
 }
 
 // setArtifactArchiveForTest sets hub.artifact_archive to on for srv,
-// keeping every other default of its current registry (hub.artifacts
-// included, after enableArtifactsForTest).
+// keeping every other default of its current registry.
 func setArtifactArchiveForTest(t *testing.T, srv *Server, on bool) {
 	t.Helper()
 	var active []experiments.Experiment
@@ -228,7 +227,6 @@ func setArtifactArchiveForTest(t *testing.T, srv *Server, on bool) {
 	require.NoError(t, err)
 	srv.experiments = reg
 	require.Equal(t, on, srv.experimentEnabled(experiments.ArtifactArchive))
-	require.True(t, srv.experimentEnabled(experiments.Artifacts))
 }
 
 // TestArtifactArchiveRoute: through the real hub, the archive route of

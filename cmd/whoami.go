@@ -76,7 +76,7 @@ type WhoamiResult struct {
 	// GET /api/v1/experiments (only with --full; absent when the hub could
 	// not be asked, an empty list when none is on). That endpoint reports
 	// the experiments with a web layer, which include server-checked ones
-	// such as hub.artifacts. SCION_HUB_EXPERIMENTS, by contrast, lists only
+	// such as web.decisions. SCION_HUB_EXPERIMENTS, by contrast, lists only
 	// the experiments dispatched to the agent, fixed at start
 	// (ptone/scion#4573).
 	Experiments *[]string `json:"experiments,omitempty"`

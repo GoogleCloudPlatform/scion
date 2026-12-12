@@ -68,7 +68,7 @@ describe('artifacts list page URL filter hydration', () => {
   });
 
   async function mount(): Promise<ScionPageArtifacts> {
-    window.__SCION_FEATURES__ = { 'hub.artifacts': true };
+    window.__SCION_FEATURES__ = {};
     const el = document.createElement('scion-page-artifacts') as ScionPageArtifacts;
     el.pageData = {
       path: '/artifacts',

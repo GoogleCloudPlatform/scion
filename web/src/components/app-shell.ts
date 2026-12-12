@@ -39,10 +39,8 @@ import { stateManager } from '../client/state.js';
 import { enterAppFrame, exitAppFrame } from './shared/app-frame.js';
 import {
   agentSecretsEnabled,
-  ARTIFACTS_FLAG,
   commandRequestsEnabled,
   decisionsEnabled,
-  isFeatureEnabled,
   messagePoliciesEnabled,
   triggersEnabled,
 } from '../utils/feature-flags.js';
@@ -523,10 +521,10 @@ export class ScionApp extends LitElement {
     if (path.match(/^\/projects\/[^/]+\/metrics$/)) {
       return 'Project Metrics';
     }
-    if (path.match(/^\/projects\/[^/]+\/artifacts\/[^/]+$/) && isFeatureEnabled(ARTIFACTS_FLAG)) {
+    if (path.match(/^\/projects\/[^/]+\/artifacts\/[^/]+$/)) {
       return 'Artifact';
     }
-    if (path === '/artifacts' && isFeatureEnabled(ARTIFACTS_FLAG)) {
+    if (path === '/artifacts') {
       return 'Artifacts';
     }
     if (path.match(/^\/projects\/[^/]+\/templates\/[^/]+$/)) {

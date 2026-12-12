@@ -19,7 +19,7 @@
  *
  * Local target: starts a throwaway member-level test hub (test identities
  * on, no test-login). R1-A needs no runtime broker, no container runtime
- * and no credentials. hub.artifacts is left at its default (off): the
+ * and no credentials. The spec toggles `web.artifact_manage_access` as needed.
  * spec checks the experiment-off rows first and then enables it through
  * the admin experiments API.
  */

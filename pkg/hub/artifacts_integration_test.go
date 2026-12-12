@@ -35,7 +35,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -167,11 +166,11 @@ func TestArtifactsAgentScopes(t *testing.T) {
 	_ = rc.Close()
 }
 
-// TestArtifactsExperimentOffAnswers404 checks that every artifact route is
-// 404 while hub.artifacts is off (P1 acceptance), with the service fully
-// configured: turning the experiment off hides every route, including for a
+// TestArtifactsDisabledAnswers404 checks that every artifact route is
+// 404 while artifacts.enabled is false, with the service fully
+// configured: turning artifacts off hides every route, including for a
 // caller who could otherwise read.
-func TestArtifactsExperimentOffAnswers404(t *testing.T) {
+func TestArtifactsDisabledAnswers404(t *testing.T) {
 	srv, s := testServer(t)
 	enableArtifactsForTest(t, srv)
 	p1 := artifactProject(t, s, "off-p1")
@@ -187,7 +186,7 @@ func TestArtifactsExperimentOffAnswers404(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	setServerExperimentDefault(t, srv, experiments.Artifacts, false)
+	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	for _, rq := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/artifacts/" + pub.Artifact.ID},
 		{http.MethodGet, "/api/v1/artifacts/" + pub.Artifact.ID + "/files/a.txt"},
@@ -842,18 +841,11 @@ func TestArtifactsHTMLViewOnRoutes(t *testing.T) {
 	srv.Handler().ServeHTTP(post, httptest.NewRequest(http.MethodPost, view.URL, nil))
 	assert.Equal(t, http.StatusUnauthorized, post.Code, "only reads pass without credentials")
 
-	// The view route answers 404 when the artifacts settings section is
-	// disabled, and when the experiment is off.
+	// The view route answers 404 when the artifacts settings section is disabled.
 	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	off := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(off, httptest.NewRequest(http.MethodGet, view.URL, nil))
 	assert.Equal(t, http.StatusNotFound, off.Code, "settings off")
-	srv.SetOperationalSettings(artifactsOps(t, ""))
-	setServerExperimentDefault(t, srv, experiments.Artifacts, false)
-	require.False(t, srv.experimentEnabled(experiments.Artifacts))
-	off = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(off, httptest.NewRequest(http.MethodGet, view.URL, nil))
-	assert.Equal(t, http.StatusNotFound, off.Code, "experiment off")
 }
 
 // TestArtifactsPublishExpiresIn exercises publish-time retention (--expires-in)

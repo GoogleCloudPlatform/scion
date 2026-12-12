@@ -36,7 +36,7 @@ import (
 // names none.
 const (
 	gateTestOn  = "web.decisions"
-	gateTestOff = "hub.artifacts"
+	gateTestOff = "hub.triggers"
 )
 
 func onlyOn(ids ...string) func(string) bool {

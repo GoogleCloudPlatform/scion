@@ -278,7 +278,7 @@ func TestAgentSend_UnknownIDSameAnswer(t *testing.T) {
 func TestAgentSend_ExperimentOffRefusesIDs(t *testing.T) {
 	f := newSendFixture(t)
 	id := f.upload(t, f.sender, "x.txt", "x")
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	requireUnknownIDAnswer(t, f, id)
 	f.requireUnbound(t, id)
 }

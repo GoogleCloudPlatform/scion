@@ -39,8 +39,6 @@ import {
 } from './journey-lib.js';
 import { isRemoteTarget, stateFile, type JourneyTarget } from './state.js';
 
-export const EXPERIMENT = 'hub.artifacts';
-
 /** Reason a seeded row keeps when nothing reached it. */
 export const NOT_REACHED = 'not reached';
 
@@ -305,31 +303,6 @@ export function createJourney<K extends string>(opts: JourneyOptions<K>) {
       ...(data !== undefined ? { body: JSON.stringify(data) } : {}),
     });
     return { status: res.status, body: parseJson(await res.text()) };
-  }
-
-  async function readExperiment(): Promise<ExperimentState> {
-    const res = await adminRequest('GET', '/api/v1/admin/experiments');
-    if (res.status !== 200) throw new Error(`GET /api/v1/admin/experiments answered ${res.status}`);
-    const body = res.body as {
-      revision: number;
-      experiments: Array<{ name: string; enabled: boolean; override: boolean | null }>;
-    };
-    const entry = body.experiments.find((e) => e.name === EXPERIMENT);
-    return {
-      revision: body.revision,
-      enabled: entry ? entry.enabled : null,
-      override: entry ? entry.override : null,
-    };
-  }
-
-  async function setExperiment(value: boolean | null): Promise<ExperimentState> {
-    const before = await readExperiment();
-    const res = await adminRequest('PUT', '/api/v1/admin/experiments', {
-      overrides: { [EXPERIMENT]: value },
-      expected_revision: before.revision,
-    });
-    if (res.status !== 200) throw new Error(`PUT /api/v1/admin/experiments answered ${res.status}`);
-    return readExperiment();
   }
 
   function rowRecord(id: string): RowRecord {
@@ -637,8 +610,6 @@ export function createJourney<K extends string>(opts: JourneyOptions<K>) {
     api,
     adminToken,
     adminRequest,
-    readExperiment,
-    setExperiment,
     rowRecord,
     seedRows,
     notRun,

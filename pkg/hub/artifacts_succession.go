@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -175,7 +174,7 @@ var _ artifacts.OwnerSuccessorResolver = (*artifactHost)(nil)
 // (ptone/scion#9846). It serves as the reconciler backstop for soft-deleted
 // agents whose post-delete tail step did not run or did not finish.
 func (h *artifactHost) ResolveOwnerSuccessor(ctx context.Context, agentID string) (artifacts.Succession, bool, error) {
-	if h == nil || h.server == nil || !h.server.artifactsEnabled() || !h.server.experimentEnabled(experiments.Artifacts) {
+	if h == nil || h.server == nil || !h.server.artifactsEnabled() {
 		return artifacts.Succession{}, false, nil
 	}
 	if h.server.store == nil {

@@ -15,7 +15,7 @@
  */
 
 /**
- * Publish dialog for artifacts (experiment hub.artifacts).
+ * Publish dialog for artifacts.
  *
  * Uploads a file or a folder through the two-step publish API, either as a
  * new artifact homed in a project or as a new version of an artifact.

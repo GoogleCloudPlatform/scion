@@ -23,9 +23,9 @@
 // later standalone deployment can answer the same three questions over a wire
 // protocol without changing this package.
 //
-// The hub mounts the service under /api/v1/artifacts. While the hub.artifacts
-// experiment is off, the hub answers 404 for every route before the service
-// sees the request.
+// The hub mounts the service under /api/v1/artifacts. While artifacts are
+// disabled in operational settings (artifacts.enabled=false), the hub answers
+// 404 for every route before the service sees the request.
 //
 // Experiment gating: server-side experiments inside this package are gated
 // through the optional FeatureGate extension on Host, checked at request time

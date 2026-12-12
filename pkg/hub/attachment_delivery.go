@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -576,7 +575,7 @@ func (s *Server) noteMessageAttachments(ctx context.Context, items []store.Messa
 			}
 		}
 	}
-	if len(attIDs) > 0 && s.experimentEnabled(experiments.Artifacts) {
+	if len(attIDs) > 0 && s.artifactsConfig().Enabled {
 		published := svc.PublishedFromAttachments(ctx, attIDs)
 		if len(published) > 0 {
 			for i := range items {

@@ -26,7 +26,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/linkcipher"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -91,14 +90,10 @@ func (s *Server) SetArtifactStore(st artifacts.Store) {
 	s.mu.Unlock()
 }
 
-// artifactsEnabled reports whether any artifact-store-backed feature is
-// enabled on this server (hub.artifacts or hub.attachment_artifacts, with the
-// artifacts operational settings section enabled).
+// artifactsEnabled reports whether the artifact service is enabled on this
+// server (the artifacts operational settings section is enabled).
 func (s *Server) artifactsEnabled() bool {
-	if !s.artifactsConfig().Enabled {
-		return false
-	}
-	return s.experimentEnabled(experiments.Artifacts) || s.experimentEnabled(experiments.AttachmentArtifacts)
+	return s.artifactsConfig().Enabled
 }
 
 // artifactStoreNotReadyReason returns the /readyz reason when this server
@@ -432,7 +427,7 @@ func (s *Server) succeedAgentArtifacts(ctx context.Context, child *store.Agent, 
 	if s == nil || child == nil || child.ID == "" || child.ProjectID == "" {
 		return
 	}
-	if !s.artifactsEnabled() || !s.experimentEnabled(experiments.Artifacts) {
+	if !s.artifactsEnabled() {
 		return
 	}
 	st := s.ArtifactStore()

@@ -114,7 +114,6 @@ describe('scion-chat-thread artifact references', () => {
   beforeEach(() => {
     apiFetch.mockReset();
     showToastMock.mockReset();
-    window.__SCION_FEATURES__ = { 'hub.artifacts': true };
   });
   afterEach(() => {
     document.body.innerHTML = '';
@@ -519,15 +518,5 @@ describe('scion-chat-thread artifact references', () => {
     internals.applyArtifactRefsAvailability(['m1'], undefined);
     await el.updateComplete;
     expect(refsNotice(el)).toBeNull();
-  });
-
-  it('does not refresh when the artifacts experiment is off', async () => {
-    window.__SCION_FEATURES__ = { 'hub.artifacts': false };
-    apiFetch.mockResolvedValue(history({ items: [] }));
-    await mount();
-    apiFetch.mockClear();
-    live('m8', 'here', [`scion://artifact/${A}`]);
-    await new Promise((r) => setTimeout(r, 200));
-    expect(historyCalls()).toEqual([]);
   });
 });

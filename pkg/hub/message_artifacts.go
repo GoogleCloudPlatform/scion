@@ -22,7 +22,6 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -174,10 +173,10 @@ func artifactRefsDisabled(dropped int) string {
 }
 
 // artifactRefsActive reports whether messages may carry artifact references
-// on this hub: the hub.artifacts experiment is on, the artifacts settings
-// section is enabled and an artifact store is installed.
+// on this hub: the artifacts settings section is enabled and an artifact
+// store is installed.
 func (s *Server) artifactRefsActive() bool {
-	return s.experimentEnabled(experiments.Artifacts) && s.artifactsConfig().Enabled && s.ArtifactStore() != nil
+	return s.artifactsConfig().Enabled && s.ArtifactStore() != nil
 }
 
 // resolveArtifactRefs resolves refs for the caller of ctx with the artifact

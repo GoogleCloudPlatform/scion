@@ -19,10 +19,10 @@
  *    running through the shipped harnesses' no-auth fallback.
  * 2. Starts a throwaway member-level test hub (class test, --test-mode
  *    member, marked database, pinned hub id, private HOME) with the
- *    co-located runtime broker and the hub.artifacts experiment on
+ *    co-located runtime broker and the web.artifact_manage_access experiment on
  *    (startHub sets it through the admin experiments API and reads it back).
  * 3. With the hub's own issuer credential (the dev token, before the
- *    restart): reads hub.artifacts back for the record, then issues the
+ *    restart): reads web.artifact_manage_access back for the record, then issues the
  *    five member test identities and mints each one's single-use web-login
  *    code into a 0600 file in the private state dir.
  *    This is the recorded deviation: a local issuer, no workload
@@ -56,7 +56,6 @@ import {
   type StatusRecord,
 } from './state.js';
 
-const EXPERIMENT = 'hub.artifacts';
 const MANAGE_ACCESS_EXPERIMENT = 'web.artifact_manage_access';
 
 /** Placeholder registry when none is given; nothing is pulled from it. */
@@ -189,19 +188,14 @@ async function setUp(suiteStateFile: string): Promise<void> {
       SCION_IMAGE_REGISTRY: imageRegistry,
     },
     // Set explicitly, whatever the registry default, and read back by
-    // startHub: the artifact service and the Manage access dialog
-    // (ptone/scion#7237).
-    experiments: [EXPERIMENT, MANAGE_ACCESS_EXPERIMENT],
+    // startHub: the Manage access dialog (ptone/scion#7237).
+    experiments: [MANAGE_ACCESS_EXPERIMENT],
   });
   if (!hub.hubId) throw new Error('startHub returned no hub id (testIdentities is required)');
   // The only copy of the issuer credential this suite keeps; it lives in
   // this function's memory and is dropped with it.
   const devToken = hub.devToken;
 
-  const experimentAfterEnable = await readExperiment(hub.baseURL, devToken, EXPERIMENT);
-  if (experimentAfterEnable.enabled !== true) {
-    throw new Error(`${EXPERIMENT} is not on after enabling it`);
-  }
   const manageAccessAfterEnable = await readExperiment(
     hub.baseURL,
     devToken,
@@ -269,7 +263,6 @@ async function setUp(suiteStateFile: string): Promise<void> {
     harnessConfig,
     agentImage,
     pinnedAgentImage: process.env.E2E_AGENT_IMAGE || null,
-    experimentAfterEnable,
     manageAccessAfterEnable,
     identities,
     p2,

@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -63,23 +62,10 @@ func addRecordedArtifactEdge(t *testing.T, s store.Store, delegatorID, agentID, 
 	require.NoError(t, s.CreateDelegationEdge(context.Background(), edge))
 }
 
-// enableArtifactsForTest turns the artifact service on for srv: the
-// hub.artifacts experiment (through a registry where it defaults on, so no
-// operational settings are needed), an artifact store on its own SQLite
-// file, and local blob storage. It returns the store and the storage.
+// enableArtifactsForTest installs an artifact store on its own SQLite file
+// and local blob storage on srv. It returns the store and the storage.
 func enableArtifactsForTest(t *testing.T, srv *Server) (artifacts.Store, *storage.LocalStorage) {
 	t.Helper()
-	var active []experiments.Experiment
-	for _, e := range experiments.Default().All() {
-		if e.Name == experiments.Artifacts {
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.experiments = reg
-	require.True(t, srv.experimentEnabled(experiments.Artifacts))
 
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "artifacts.db")+"?_pragma=busy_timeout(5000)")
 	require.NoError(t, err)

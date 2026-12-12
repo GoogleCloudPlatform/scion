@@ -81,7 +81,7 @@ func TestUserMeInboxSummary_AuthAndValidation(t *testing.T) {
 	f := newChatFixture(t)
 	setServerExperimentDefault(t, f.srv, experiments.Decisions, false)
 	setInboxDashboardExperiment(t, f.srv, true)
-	setServerExperimentDefault(t, f.srv, experiments.Artifacts, false)
+	f.srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	ctx := context.Background()
 
 	memberUser, err := f.s.GetUser(ctx, f.member)

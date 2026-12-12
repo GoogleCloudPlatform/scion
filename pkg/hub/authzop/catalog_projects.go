@@ -1918,10 +1918,10 @@ var projectOperations = []OperationSpec{
 	},
 
 	// =====================================================================
-	// Domain: artifact — artifact service (pkg/artifacts, hub.artifacts
-	// experiment). The service authorizes through the hub's artifacts.Host
-	// adapter (artifacts_host.go) against the artifact's home project, plus
-	// its own artifact_grant rows for reads.
+	// Domain: artifact — artifact service (pkg/artifacts). The service
+	// authorizes through the hub's artifacts.Host adapter (artifacts_host.go)
+	// against the artifact's home project, plus its own artifact_grant rows
+	// for reads.
 	// =====================================================================
 	{
 		ID:          "artifact.read",

@@ -15,9 +15,8 @@
  */
 
 /**
- * The Delete artifact confirmation (experiment hub.artifacts;
- * ptone/scion#4535, approved mock state S7), for a caller the hub reports
- * canRetire for. It says what the delete ends: with countsAvailable (a
+ * The Delete artifact confirmation (ptone/scion#4535, approved mock state S7),
+ * for a caller the hub reports canRetire for. It says what the delete ends: with countsAvailable (a
  * caller who may list the artifact's links and grants, canShare) it loads
  * them and counts the share links that stop working and the grants
  * removed; otherwise those lines are left out. Delete sends DELETE

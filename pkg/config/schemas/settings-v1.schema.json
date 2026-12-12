@@ -1734,7 +1734,7 @@
         },
         "experiments": {
           "type": "object",
-          "description": "Initial hub-wide experiment overrides seeded into the Hub database at startup (keyed by experiment name, e.g. 'hub.artifacts': true). Applied only when no admin-managed overrides exist in the database; persisted admin overrides always win. Can also be seeded via SCION_SEED_SERVER_HUB_EXPERIMENTS (comma-separated name=bool pairs, which take precedence over this map).",
+          "description": "Initial hub-wide experiment overrides seeded into the Hub database at startup (keyed by experiment name, e.g. 'web.decisions': true). Applied only when no admin-managed overrides exist in the database; persisted admin overrides always win. Can also be seeded via SCION_SEED_SERVER_HUB_EXPERIMENTS (comma-separated name=bool pairs, which take precedence over this map).",
           "additionalProperties": false,
           "patternProperties": {
             "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$": {

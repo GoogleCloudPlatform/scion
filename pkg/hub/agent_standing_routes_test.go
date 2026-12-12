@@ -1054,7 +1054,6 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 			if e.Name == experiments.AgentDelegation ||
 				e.Name == experiments.JiraIntegration ||
 				e.Name == experiments.Triggers ||
-				e.Name == experiments.Artifacts ||
 				e.Name == experiments.FederationProjectVisitors ||
 				e.Name == experiments.CommandRequests ||
 				e.Name == experiments.TokenomicsTrajectoryCapture ||

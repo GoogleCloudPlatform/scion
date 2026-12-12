@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -161,10 +160,10 @@ func TestArtifactsListMine(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, agentList(tok1), "agent with a narrowed chain")
 
-	// No mine: 400. Experiment off: 404 like every artifact route.
+	// No mine: 400. Settings disabled: 404 like every artifact route.
 	rec := userArtifactRequest(t, srv, user, http.MethodGet, "/api/v1/artifacts", nil)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	setServerExperimentDefault(t, srv, experiments.Artifacts, false)
+	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	rec = userArtifactRequest(t, srv, user, http.MethodGet, artifactListPath, nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }

@@ -20,7 +20,6 @@ import './artifacts.js';
 import type { ScionPageArtifacts } from './artifacts.js';
 import '../shared/artifact-list.js';
 import type { ScionArtifactList } from '../shared/artifact-list.js';
-import { ARTIFACTS_FLAG } from '../../client/artifacts.js';
 import type { ArtifactListItem } from '../../client/artifacts.js';
 import {
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
@@ -108,7 +107,6 @@ describe('artifacts list & project artifact-list: review requests (P1)', () => {
     reviewRequestsOn: boolean;
   }): Promise<ScionPageArtifacts> {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_REQUESTS_FLAG]: opts.reviewRequestsOn,
     };
     window.history.replaceState(null, '', `/artifacts${opts.search ?? ''}`);
@@ -168,7 +166,6 @@ describe('artifacts list & project artifact-list: review requests (P1)', () => {
   it('renders "Review requested" badge and Requested of me chip in project artifact-list', async () => {
     const urls = mockList([makeItem('a1', { reviewRequested: true })]);
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_REQUESTS_FLAG]: true,
     };
     window.history.replaceState(null, '', `/projects/${PROJECT_ID}?requested=1`);
@@ -198,7 +195,6 @@ describe('artifacts list & project artifact-list: review requests (P1)', () => {
       draftsOn: boolean
     ): Promise<string[]> => {
       window.__SCION_FEATURES__ = {
-        [ARTIFACTS_FLAG]: true,
         [ARTIFACTS_REVIEW_REQUESTS_FLAG]: requestsOn,
         [ARTIFACTS_REVIEW_DRAFTS_FLAG]: draftsOn,
       };
