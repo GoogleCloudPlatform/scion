@@ -58,9 +58,139 @@ func TestNormalizeSkillURI(t *testing.T) {
 			wantErr: "expected gh://owner/repo/skill-name",
 		},
 		{
-			name:    "gh shorthand too many segments",
-			input:   "gh://org/repo/skills/my-skill",
-			wantErr: "expected gh://owner/repo/skill-name",
+			name:  "gh shorthand explicit skills subpath canonicalized",
+			input: "gh://org/repo/skills/my-skill",
+			want:  "gh://org/repo/my-skill",
+		},
+		{
+			name:  "gh shorthand explicit skills subpath with ref and token canonicalized",
+			input: "gh://org/repo/skills/my-skill@main?token=SKILLS_TOKEN",
+			want:  "gh://org/repo/my-skill@main?token=SKILLS_TOKEN",
+		},
+		{
+			name:  "gh shorthand uppercase Skills subpath preserved",
+			input: "gh://org/repo/Skills/my-skill@main",
+			want:  "gh://org/repo/Skills/my-skill@main",
+		},
+		{
+			name:  "gh shorthand nested skills subpath preserved",
+			input: "gh://org/repo/skills/nested/my-skill@main",
+			want:  "gh://org/repo/skills/nested/my-skill@main",
+		},
+		{
+			name:  "gh shorthand dot-prefixed subpath with sha",
+			input: "gh://org/repo/.claude/skills/triage@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+			want:  "gh://org/repo/.claude/skills/triage@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+		},
+		{
+			name:  "gh shorthand dot-prefixed subpath with slashed ref",
+			input: "gh://org/repo/.claude/skills/triage@release/v1.2",
+			want:  "gh://org/repo/.claude/skills/triage@release/v1.2",
+		},
+		{
+			name:  "gh shorthand dot-prefixed subpath with ref and token",
+			input: "gh://org/repo/.agents/skills/triage@v1.0.0?token=PARTNER_TOKEN",
+			want:  "gh://org/repo/.agents/skills/triage@v1.0.0?token=PARTNER_TOKEN",
+		},
+		{
+			name:  "gh shorthand deep multi-segment subpath",
+			input: "gh://org/repo/a/b/c/my-skill@main",
+			want:  "gh://org/repo/a/b/c/my-skill@main",
+		},
+		{
+			name:    "gh shorthand double slash rejected",
+			input:   "gh://org/repo//my-skill",
+			wantErr: "empty path component",
+		},
+		{
+			name:    "gh shorthand empty subpath segment rejected",
+			input:   "gh://org/repo/.claude//skills/triage",
+			wantErr: "empty path component",
+		},
+		{
+			name:    "gh shorthand trailing slash rejected",
+			input:   "gh://org/repo/.claude/skills/triage/",
+			wantErr: "empty path component",
+		},
+		{
+			name:    "gh shorthand dotdot in subpath rejected",
+			input:   "gh://org/repo/.claude/../secret",
+			wantErr: "invalid path segment",
+		},
+		{
+			name:    "gh shorthand single dot in subpath rejected",
+			input:   "gh://org/repo/./skills/triage",
+			wantErr: "invalid path segment",
+		},
+		{
+			name:    "gh shorthand backslash in subpath rejected",
+			input:   "gh://org/repo/.claude\\skills/triage",
+			wantErr: "invalid path segment",
+		},
+		{
+			name:    "gh shorthand at-sign in path segment rejected",
+			input:   "gh://org/repo/a@b/skills/triage@main",
+			wantErr: "invalid path segment",
+		},
+		{
+			name:    "gh shorthand multiple at-signs rejected",
+			input:   "gh://org/repo/foo@bar@baz",
+			wantErr: "invalid skill name",
+		},
+		{
+			name:    "gh shorthand colon in path segment rejected",
+			input:   "gh://org/repo/.claude:bad/skills/triage",
+			wantErr: "invalid path segment",
+		},
+		{
+			name:    "gh shorthand colon in skill name rejected",
+			input:   "gh://org/repo/bad:skill",
+			wantErr: "invalid skill name",
+		},
+		{
+			name:    "gh shorthand leading space in segment rejected",
+			input:   "gh://org/repo/ .claude/skills/triage",
+			wantErr: "invalid path segment",
+		},
+		{
+			name:    "gh shorthand trailing space in intermediate segment rejected",
+			input:   "gh://org/repo/.claude /skills/triage",
+			wantErr: "invalid path segment",
+		},
+		{
+			name:    "gh shorthand segment exceeding 255 bytes rejected",
+			input:   "gh://org/repo/" + strings.Repeat("a", 256),
+			wantErr: "exceeds maximum length",
+		},
+		{
+			name:    "gh shorthand path exceeding max depth rejected",
+			input:   "gh://org/repo/" + strings.Repeat("a/", 16) + "skill",
+			wantErr: "exceeds maximum depth",
+		},
+		{
+			name:    "gh shorthand path exceeding 1024 bytes rejected",
+			input:   "gh://org/repo/" + strings.Repeat(strings.Repeat("a", 200)+"/", 5) + strings.Repeat("b", 30),
+			wantErr: "exceeds maximum length",
+		},
+		{
+			name:    "gh shorthand null byte in subpath rejected",
+			input:   "gh://org/repo/.claude/skills/triage\x00",
+			wantErr: "invalid skill name",
+		},
+		{
+			name:    "gh shorthand control char in subpath rejected",
+			input:   "gh://org/repo/.claude\x1f/skills/triage",
+			wantErr: "invalid path segment",
+		},
+		{
+			name:    "gh shorthand colon in ref rejected",
+			input:   "gh://org/repo/.claude/skills/triage@main:bad",
+			wantErr: "invalid ref",
+		},
+		{
+			name:    "gh shorthand fragment in ref rejected",
+			input:   "gh://org/repo/.claude/skills/triage@main#frag",
+			wantErr: "invalid ref",
 		},
 		{
 			name:    "gh shorthand empty skill name",

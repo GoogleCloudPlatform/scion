@@ -8,11 +8,12 @@ Three forms are accepted:
 
 ```
 skill://<registry>/<scope>/<name>@<version>                   # skill bank (Hub registry)
-gh://<owner>/<repo>/<name>[@<ref>][?token=<SECRET>]            # GitHub: resolves <repo>/skills/<name> ONLY
+gh://<owner>/<repo>/<name>[@<ref>][?token=<SECRET>]            # GitHub: resolves <repo>/skills/<name>
+gh://<owner>/<repo>/<path>/<name>[@<ref>][?token=<SECRET>]     # GitHub: explicit path (e.g. .claude/skills/<name>)
 https://github.com/<owner>/<repo>/tree/<ref>/<path>[?token=<SECRET>]   # GitHub: any directory holding a SKILL.md
 ```
 
-- `gh://` addresses only a top-level `skills/<name>` directory. For a monorepo or plugin layout (for example `cursor/plugins` with `pstack/skills/<name>`), use the full `https://github.com/.../tree/<ref>/<path>` form. A `tree/<ref>/skills/<name>` URL is normalized to `gh://`, and a `blob/.../SKILL.md` URL is accepted too.
+- `gh://` with a single segment after `<owner>/<repo>` resolves to `<repo>/skills/<name>`. With two or more path segments, `gh://` resolves to that explicit path (for example `gh://owner/repo/.claude/skills/triage@<sha>` or `gh://cursor/plugins/pstack/skills/unslop@<sha>`). Full `https://github.com/.../tree/<ref>/<path>` URLs also work for any path; a `tree/<ref>/skills/<name>` URL is normalized to `gh://`, and a `blob/.../SKILL.md` URL is accepted too.
 - Pin `<ref>` to a **commit SHA** for anything you did not write. The team then does not change when upstream does, and resolution caches better.
 - `?token=<SECRET_NAME>` names a secret holding a GitHub token, for private repos. The secret is resolved on the broker by the local resolver, not by the Hub. Without `?token=`, the Hub's GitHub App installation for the project is used, and that is often enough for repos in the same org.
 

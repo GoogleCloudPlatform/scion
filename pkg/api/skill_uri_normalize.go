@@ -41,7 +41,8 @@ const supportedSkillInputs = "supported inputs: gh://owner/repo/skill, skill://n
 // Supported input → canonical output:
 //
 //	gh://owner/repo/skill[@ref][?token=SECRET_NAME]
-//	  → gh://owner/repo/skill[@ref][?token=SECRET_NAME]   (validated, returned as-is)
+//	gh://owner/repo/path/to/skill[@ref][?token=SECRET_NAME]
+//	  → validated, returned as-is (2-segment gh://owner/repo/skills/<name> collapses to gh://owner/repo/<name>)
 //
 //	https://github.com/owner/repo/tree/ref/skills/skill-name[?token=SECRET_NAME]
 //	  → gh://owner/repo/skill-name@ref[?token=SECRET_NAME]   (shorthand)
@@ -122,8 +123,20 @@ func normalizeSkillURI(input string, multiProvider bool) (string, error) {
 	}
 }
 
-// normalizeGHShorthand validates a gh:// URI and returns it unchanged if valid.
-// The grammar is: gh://owner/repo/skill-name[@ref][?token=SECRET_NAME]
+const (
+	maxGHSkillSegmentBytes = 255
+	maxGHSkillPathDepth    = 16
+	maxGHSkillPathBytes    = 1024
+)
+
+// normalizeGHShorthand validates a gh:// URI and returns its canonical form.
+// The grammar is:
+//   - gh://owner/repo/skill-name[@ref][?token=SECRET_NAME]        (resolves skills/<skill-name>)
+//   - gh://owner/repo/path/to/skill[@ref][?token=SECRET_NAME]     (resolves <path/to/skill>)
+//
+// A 2-segment path starting with lowercase "skills/" (gh://owner/repo/skills/<name>)
+// collapses to the compact gh://owner/repo/<name> shorthand so both spellings share
+// one canonical URI for deduplication and uniqueness.
 // This mirrors parseGHShorthand in pkg/agent/github_uri.go.
 func normalizeGHShorthand(uri string) (string, error) {
 	// Error texts quote the URI without its query: whatever the caller put
@@ -149,20 +162,20 @@ func normalizeGHShorthand(uri string) (string, error) {
 		tokenSuffix = "?" + query
 	}
 
-	// Extract @ref (split at last @, which must be after the skill-name segment).
+	// Extract @ref (split at last @; '@' is rejected in path segments below so at most one '@' may appear before '?').
 	var refSuffix string
 	if idx := strings.LastIndex(rest, "@"); idx >= 0 {
 		ref := rest[idx+1:]
 		rest = rest[:idx]
-		if ref == "" || ref == "." || ref == ".." {
+		if !validSCMRef(ref) {
 			return "", fmt.Errorf("invalid gh:// URI %q: invalid ref %q", shown, ref)
 		}
 		refSuffix = "@" + ref
 	}
 
-	// Expect exactly owner/repo/skill-name (3 slash-separated segments).
+	// Expect owner/repo followed by a 1-segment skill name or multi-segment path.
 	parts := strings.Split(rest, "/")
-	if len(parts) != 3 {
+	if len(parts) < 3 {
 		return "", fmt.Errorf("invalid gh:// URI %q: expected gh://owner/repo/skill-name[@ref][?token=SECRET_NAME]", shown)
 	}
 	for _, p := range parts {
@@ -176,8 +189,32 @@ func normalizeGHShorthand(uri string) (string, error) {
 	if !scm.ValidSegment(parts[1]) {
 		return "", fmt.Errorf("invalid gh:// URI %q: invalid repo %q (must match [a-zA-Z0-9._-]+)", shown, parts[1])
 	}
-	if parts[2] == "." || strings.Contains(parts[2], "..") || strings.ContainsAny(parts[2], "?#&=") {
-		return "", fmt.Errorf("invalid gh:// URI %q: invalid skill name %q", shown, parts[2])
+	pathParts := parts[2:]
+	if len(pathParts) > maxGHSkillPathDepth {
+		return "", fmt.Errorf("invalid gh:// URI %q: skill path exceeds maximum depth of %d segments", shown, maxGHSkillPathDepth)
+	}
+	joinedPath := strings.Join(pathParts, "/")
+	if len(joinedPath) > maxGHSkillPathBytes {
+		return "", fmt.Errorf("invalid gh:// URI %q: skill path exceeds maximum length of %d bytes", shown, maxGHSkillPathBytes)
+	}
+	for i, p := range pathParts {
+		label := "path segment"
+		if i == len(pathParts)-1 {
+			label = "skill name"
+		}
+		if len(p) > maxGHSkillSegmentBytes {
+			return "", fmt.Errorf("invalid gh:// URI %q: %s exceeds maximum length of %d bytes", shown, label, maxGHSkillSegmentBytes)
+		}
+		if strings.TrimSpace(p) != p {
+			return "", fmt.Errorf("invalid gh:// URI %q: invalid %s %q", shown, label, p)
+		}
+		if p == "." || strings.Contains(p, "..") || strings.ContainsAny(p, "@:?#&=\\") || hasASCIIControlChar(p) {
+			return "", fmt.Errorf("invalid gh:// URI %q: invalid %s %q", shown, label, p)
+		}
+	}
+
+	if len(pathParts) == 2 && pathParts[0] == "skills" {
+		rest = parts[0] + "/" + parts[1] + "/" + pathParts[1]
 	}
 
 	return "gh://" + rest + refSuffix + tokenSuffix, nil
@@ -441,7 +478,7 @@ func validSCMRef(ref string) bool {
 	if strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") {
 		return false
 	}
-	if strings.ContainsAny(ref, ":?#\\\x00 \t\r\n") {
+	if strings.ContainsAny(ref, "@:?#\\\x00 \t\r\n") || hasASCIIControlChar(ref) {
 		return false
 	}
 	for _, seg := range strings.Split(ref, "/") {
@@ -450,6 +487,15 @@ func validSCMRef(ref string) bool {
 		}
 	}
 	return true
+}
+
+func hasASCIIControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeSCMWebURL(entry scm.HostEntry, uri string) (string, error) {
