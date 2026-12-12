@@ -46,6 +46,11 @@ func TestClearAmbientScionEnv(t *testing.T) {
 		"SCION_TEST_POSTGRES_DSN":            "sentinel-dsn",
 		"SCION_TZ_CHILD":                     "sentinel-tz",
 		"SCION_PERF_BUDGET_WRITE_WEB_SCHEMA": "sentinel-perf",
+		"SCION_HUB_TEST_MEM_GUARD_CHILD":     "1",
+		"SCION_HUB_TEST_MEM_CAP_BYTES":       "1048576",
+		"SCION_HUB_TEST_MEM_GUARD_INTERVAL":  "50ms",
+		"SCION_HUB_TEST_LEAK_REPORT":         "1",
+		"SCION_HUB_TEST_LEAK_GUARD_OFF":      "1",
 	}
 
 	for _, k := range cleared {
@@ -94,6 +99,8 @@ func TestRunTestMain_ClearsAmbientScionEnv(t *testing.T) {
 		"SCION_TEST_POSTGRES_DSN":            "sentinel-dsn",
 		"SCION_TZ_CHILD":                     "sentinel-tz",
 		"SCION_PERF_BUDGET_WRITE_WEB_SCHEMA": "sentinel-perf",
+		"SCION_HUB_TEST_MEM_GUARD_CHILD":     "1",
+		"SCION_HUB_TEST_CUSTOM_CONTROL":      "sentinel-hub-test",
 	}
 
 	if os.Getenv(runTestMainSubprocessEnv) == "1" {

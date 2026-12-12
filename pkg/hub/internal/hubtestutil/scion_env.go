@@ -41,19 +41,28 @@ var AmbientScionEnvKeys = []string{
 // settings env layers stripped by pkg/config/main_test.go (SCION_SERVER_*,
 // SCION_SEED_*) as well as SCION_HUB_* container/client env vars, while
 // leaving deliberate test opt-in variables (such as SCION_TEST_POSTGRES_URL,
-// SCION_TEST_POSTGRES_DSN, SCION_TZ_CHILD, and SCION_PERF_BUDGET*) untouched.
+// SCION_TEST_POSTGRES_DSN, SCION_TZ_CHILD, SCION_PERF_BUDGET*, and
+// SCION_HUB_TEST_* harness controls) untouched.
 var AmbientScionEnvPrefixes = []string{
 	"SCION_SERVER_",
 	"SCION_SEED_",
 	"SCION_HUB_",
 }
 
+// AmbientScionEnvExemptPrefixes lists prefixes that are preserved even when
+// they match an entry in AmbientScionEnvPrefixes (for example SCION_HUB_TEST_*
+// memory-guard and leak-guard harness controls).
+var AmbientScionEnvExemptPrefixes = []string{
+	"SCION_HUB_TEST_",
+}
+
 // ClearAmbientScionEnv unsets ambient SCION_* environment variables (the
 // explicit keys in AmbientScionEnvKeys and any variable matching a prefix in
-// AmbientScionEnvPrefixes) for the whole test binary so tests running inside
-// an agent container do not inherit live container or hub configuration.
-// Deliberate test opt-in variables (such as SCION_TEST_POSTGRES_URL,
-// SCION_TEST_POSTGRES_DSN, SCION_TZ_CHILD, and SCION_PERF_BUDGET*) are left
+// AmbientScionEnvPrefixes, except those matching AmbientScionEnvExemptPrefixes)
+// for the whole test binary so tests running inside an agent container do not
+// inherit live container or hub configuration. Deliberate test opt-in variables
+// (such as SCION_TEST_POSTGRES_URL, SCION_TEST_POSTGRES_DSN, SCION_TZ_CHILD,
+// SCION_PERF_BUDGET*, and SCION_HUB_TEST_* harness controls) are left
 // untouched. Call it once from TestMain, before m.Run(): unlike t.Setenv in a
 // shared helper it cannot panic for parallel tests. Tests that need any
 // cleared variable set it themselves with t.Setenv.
@@ -66,14 +75,23 @@ func ClearAmbientScionEnv() {
 	}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		for _, prefix := range AmbientScionEnvPrefixes {
-			if strings.HasPrefix(name, prefix) {
-				if err := os.Unsetenv(name); err != nil {
-					fmt.Fprintf(os.Stderr, "ClearAmbientScionEnv: unsetting %s: %v\n", name, err)
-					os.Exit(1)
-				}
-				break
+		if hasAnyPrefix(name, AmbientScionEnvExemptPrefixes) {
+			continue
+		}
+		if hasAnyPrefix(name, AmbientScionEnvPrefixes) {
+			if err := os.Unsetenv(name); err != nil {
+				fmt.Fprintf(os.Stderr, "ClearAmbientScionEnv: unsetting %s: %v\n", name, err)
+				os.Exit(1)
 			}
 		}
 	}
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
 }
