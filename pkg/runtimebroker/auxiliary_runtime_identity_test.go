@@ -203,3 +203,55 @@ func TestAuxiliaryRuntimeIdentity_SubstrateEndpoint(t *testing.T) {
 		t.Fatalf("identity(empty endpoint) = %q, want %q", got, want)
 	}
 }
+
+func TestAuxiliaryRuntimeIdentity_AllowedAndListAllNamespaces(t *testing.T) {
+	restricted := fakeKubernetesRuntime("cluster-a", "ns-a")
+	permissive := fakeKubernetesRuntime("cluster-a", "ns-a")
+	permissive.AllowedNamespaces = []string{"team-b", "team-a", "team-a", " "}
+	permissiveSame := fakeKubernetesRuntime("cluster-a", "ns-a")
+	permissiveSame.AllowedNamespaces = []string{"team-a", "team-b"}
+	listAll := fakeKubernetesRuntime("cluster-a", "ns-a")
+	listAll.ListAllNamespaces = true
+
+	if auxiliaryRuntimeIdentity(restricted) == auxiliaryRuntimeIdentity(permissive) {
+		t.Errorf("restricted and permissive runtimes must not collide: both got %q", auxiliaryRuntimeIdentity(restricted))
+	}
+	if auxiliaryRuntimeIdentity(restricted) == auxiliaryRuntimeIdentity(listAll) {
+		t.Errorf("ListAllNamespaces=false and true must not collide: both got %q", auxiliaryRuntimeIdentity(restricted))
+	}
+	if got, want := auxiliaryRuntimeIdentity(permissive), auxiliaryRuntimeIdentity(permissiveSame); got != want {
+		t.Errorf("canonical AllowedNamespaces should produce identical identities: %q vs %q", got, want)
+	}
+}
+
+func TestRuntimeMatchesProfile_AllowedAndListAllNamespaces(t *testing.T) {
+	permissiveDefault := fakeKubernetesRuntime("cluster-a", "ns-a")
+	permissiveDefault.AllowedNamespaces = []string{"team-a", "team-b"}
+
+	if runtimeMatchesProfile(permissiveDefault, "kubernetes", config.V1RuntimeConfig{
+		Type:      "kubernetes",
+		Context:   "cluster-a",
+		Namespace: "ns-a",
+	}) {
+		t.Error("restricted profile must not match permissive default runtime with AllowedNamespaces")
+	}
+
+	if !runtimeMatchesProfile(permissiveDefault, "kubernetes", config.V1RuntimeConfig{
+		Type:              "kubernetes",
+		Context:           "cluster-a",
+		Namespace:         "ns-a",
+		AllowedNamespaces: []string{"team-b", "team-a", "team-a"},
+	}) {
+		t.Error("profile with canonically identical AllowedNamespaces should match default runtime")
+	}
+
+	if runtimeMatchesProfile(permissiveDefault, "kubernetes", config.V1RuntimeConfig{
+		Type:              "kubernetes",
+		Context:           "cluster-a",
+		Namespace:         "ns-a",
+		AllowedNamespaces: []string{"team-a", "team-b"},
+		ListAllNamespaces: true,
+	}) {
+		t.Error("profile with differing ListAllNamespaces must not match default runtime")
+	}
+}

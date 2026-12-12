@@ -62,8 +62,9 @@ func TestKubernetesRuntime_ResolveKubernetesIdentity(t *testing.T) {
 			},
 		})
 		rt := &KubernetesRuntime{
-			Client:           &k8s.Client{Clientset: cs},
-			DefaultNamespace: "fallback-ns",
+			Client:            &k8s.Client{Clientset: cs},
+			DefaultNamespace:  "fallback-ns",
+			AllowedNamespaces: []string{"custom-ns"},
 		}
 		got := rt.ResolveKubernetesIdentity(context.Background(), RunConfig{
 			Labels: map[string]string{"scion.namespace": "custom-ns"},

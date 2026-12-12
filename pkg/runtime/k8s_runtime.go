@@ -66,9 +66,10 @@ import (
 type KubernetesRuntime struct {
 	Client            *k8s.Client
 	DefaultNamespace  string
-	GKEMode           bool // Enables GKE-specific features (SecretProviderClass CSI, GCS FUSE)
-	GKEAutoDetected   bool // True when GKE was auto-detected (enables Autopilot tolerance only)
-	ListAllNamespaces bool // When true, List() queries all namespaces for scion pods
+	GKEMode           bool     // Enables GKE-specific features (SecretProviderClass CSI, GCS FUSE)
+	GKEAutoDetected   bool     // True when GKE was auto-detected (enables Autopilot tolerance only)
+	ListAllNamespaces bool     // When true, List() queries all namespaces for scion pods
+	AllowedNamespaces []string // Opt-in additional namespaces permitted for per-agent/label namespace overrides
 
 	// execReadyClock supplies the time source and sleep function used by
 	// waitForExecReady's backoff loop. It defaults to real time via
@@ -277,20 +278,45 @@ func (r *KubernetesRuntime) ExecUser() string {
 	return "scion"
 }
 
-// resolveNamespace determines the namespace for a pod by looking up the
-// scion.namespace annotation on the pod itself. Falls back to DefaultNamespace
-// if the pod is not found or has no annotation.
-func (r *KubernetesRuntime) resolveNamespace(ctx context.Context, podName string) string {
-	// Try to find the pod in the default namespace first
-	pod, err := r.Client.Clientset.CoreV1().Pods(r.DefaultNamespace).Get(ctx, podName, metav1.GetOptions{})
-	if err == nil {
-		if ns, ok := pod.Annotations["scion.namespace"]; ok && ns != "" {
-			return ns
+// resolveNamespace determines the authoritative namespace for a pod across
+// managedNamespaces() (DefaultNamespace plus any AllowedNamespaces), or across
+// all namespaces when ListAllNamespaces is enabled. It returns pod.Namespace
+// directly (never trusting pod annotations) and fails closed if the same bare
+// pod name matches pods in more than one namespace. Falls back to
+// effectiveDefaultNamespace() when no matching pod is found.
+func (r *KubernetesRuntime) resolveNamespace(ctx context.Context, podName string) (string, error) {
+	defaultNS := r.effectiveDefaultNamespace()
+	var matches []string
+	seen := make(map[string]struct{})
+	recordMatch := func(ns string) {
+		if ns == "" {
+			return
 		}
-		return r.DefaultNamespace
+		if _, dup := seen[ns]; dup {
+			return
+		}
+		seen[ns] = struct{}{}
+		matches = append(matches, ns)
 	}
 
-	// If ListAllNamespaces is enabled, search across all namespaces
+	for _, ns := range r.managedNamespaces() {
+		pod, err := r.Client.Clientset.CoreV1().Pods(ns).Get(ctx, podName, metav1.GetOptions{})
+		if err == nil {
+			podNS := pod.Namespace
+			if podNS == "" {
+				podNS = ns
+			}
+			recordMatch(podNS)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return "", fmt.Errorf("ambiguous pod name %q found in multiple namespaces (%s); specify namespace/pod", podName, strings.Join(matches, ", "))
+	}
+
+	// If ListAllNamespaces is enabled, search across all namespaces.
 	if r.ListAllNamespaces {
 		pods, err := r.Client.Clientset.CoreV1().Pods("").List(ctx, metav1.ListOptions{
 			LabelSelector: fmt.Sprintf("scion.name=%s", podName),
@@ -298,13 +324,44 @@ func (r *KubernetesRuntime) resolveNamespace(ctx context.Context, podName string
 		if err == nil {
 			for _, p := range pods.Items {
 				if p.Name == podName {
-					return p.Namespace
+					recordMatch(p.Namespace)
 				}
+			}
+			if len(matches) == 1 {
+				return matches[0], nil
+			}
+			if len(matches) > 1 {
+				return "", fmt.Errorf("ambiguous pod name %q found in multiple namespaces (%s); specify namespace/pod", podName, strings.Join(matches, ", "))
 			}
 		}
 	}
 
-	return r.DefaultNamespace
+	return defaultNS, nil
+}
+
+// resolveTargetNamespaceAndPod parses an agent/pod operation ID ("pod" or
+// "namespace/pod") and enforces namespace syntax and allowlist checks before
+// any Kubernetes API call.
+func (r *KubernetesRuntime) resolveTargetNamespaceAndPod(ctx context.Context, id string) (namespace, podName string, err error) {
+	if strings.Contains(id, "/") {
+		ns, name, _ := strings.Cut(id, "/")
+		ns = strings.TrimSpace(ns)
+		if errs := k8svalidation.IsDNS1123Label(ns); len(errs) > 0 {
+			return "", "", fmt.Errorf("invalid kubernetes namespace %q: %s", ns, strings.Join(errs, "; "))
+		}
+		if !r.isExplicitOperationNamespaceAllowed(ns) {
+			return "", "", fmt.Errorf(
+				"kubernetes namespace %q is not allowed: runtime default namespace is %q; configure runtimes.<name>.allowed_namespaces to permit cross-namespace operations",
+				ns, r.effectiveDefaultNamespace(),
+			)
+		}
+		return ns, name, nil
+	}
+	ns, err := r.resolveNamespace(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	return ns, id, nil
 }
 
 // parseResourceSafe parses a Kubernetes resource quantity string, returning a
@@ -622,8 +679,11 @@ func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName 
 	if msg, refuse := k8sSharedRepoShapeRefusal(config); refuse {
 		return "", errors.New(msg)
 	}
+	namespace, err := r.resolveRunNamespace(config)
+	if err != nil {
+		return "", err
+	}
 	fmt.Printf("Starting agent '%s' on Kubernetes...\n", config.Name)
-	namespace := r.runNamespace(config.Labels)
 
 	if config.Name == "" {
 		config.Name = fmt.Sprintf("scion-%d", time.Now().UnixNano())
@@ -1797,10 +1857,7 @@ func (r *KubernetesRuntime) cleanupAgentResourcesSelected(ctx context.Context, a
 	if err != nil {
 		return fmt.Errorf("invalid agent selector: %w", err)
 	}
-	namespace := r.DefaultNamespace
-	if r.ListAllNamespaces {
-		namespace = ""
-	}
+	namespaces := r.listNamespaces()
 
 	// removable reports whether an object may be removed (see the rules
 	// above). A non-nil error means the pod lookup failed and the object
@@ -1869,69 +1926,71 @@ func (r *KubernetesRuntime) cleanupAgentResourcesSelected(ctx context.Context, a
 	}
 
 	var errs []error
-	secrets, err := r.Client.Clientset.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to list agent Secrets: %w", err))
-	} else {
-		for i := range secrets.Items {
-			s := &secrets.Items[i]
-			ok, err := removable("Secret", s)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("failed to check pod for Secret %s/%s: %w", s.Namespace, s.Name, err))
-				continue
-			}
-			if !ok {
-				continue
-			}
-			err = r.Client.Clientset.CoreV1().Secrets(s.Namespace).Delete(ctx, s.Name, metav1.DeleteOptions{
-				Preconditions: k8sUIDPrecondition(s.UID),
-			})
-			if k8serrors.IsConflict(err) {
-				runtimeLog().Info("Left a per-agent object recreated under the same name since it was listed",
-					"kind", "Secret", "name", s.Name, "agent", agentName, "namespace", s.Namespace, "run_id", runID)
-				continue
-			}
-			if err != nil && !k8serrors.IsNotFound(err) {
-				errs = append(errs, fmt.Errorf("failed to delete Secret %s/%s: %w", s.Namespace, s.Name, err))
-				continue
-			}
-			runtimeLog().Info("Removed per-agent object left after its pod was deleted",
-				"kind", "Secret", "name", s.Name, "agent", agentName, "namespace", s.Namespace)
-		}
-	}
-
-	// Run only creates a SecretProviderClass in GKE mode (see
-	// cleanupAgentSecrets), and the CRD may not be installed otherwise.
-	if r.GKEMode {
-		spcs, err := r.Client.ListSecretProviderClasses(ctx, namespace, selector.String())
+	for _, namespace := range namespaces {
+		secrets, err := r.Client.Clientset.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to list agent SecretProviderClasses: %w", err))
+			errs = append(errs, fmt.Errorf("failed to list agent Secrets: %w", err))
 		} else {
-			for i := range spcs.Items {
-				spc := &spcs.Items[i]
-				ns, name := spc.GetNamespace(), spc.GetName()
-				ok, err := removable("SecretProviderClass", spc)
+			for i := range secrets.Items {
+				s := &secrets.Items[i]
+				ok, err := removable("Secret", s)
 				if err != nil {
-					errs = append(errs, fmt.Errorf("failed to check pod for SecretProviderClass %s/%s: %w", ns, name, err))
+					errs = append(errs, fmt.Errorf("failed to check pod for Secret %s/%s: %w", s.Namespace, s.Name, err))
 					continue
 				}
 				if !ok {
 					continue
 				}
-				err = r.Client.Dynamic().Resource(k8s.SecretProviderClassGVR).Namespace(ns).Delete(ctx, name, metav1.DeleteOptions{
-					Preconditions: k8sUIDPrecondition(spc.GetUID()),
+				err = r.Client.Clientset.CoreV1().Secrets(s.Namespace).Delete(ctx, s.Name, metav1.DeleteOptions{
+					Preconditions: k8sUIDPrecondition(s.UID),
 				})
 				if k8serrors.IsConflict(err) {
 					runtimeLog().Info("Left a per-agent object recreated under the same name since it was listed",
-						"kind", "SecretProviderClass", "name", name, "agent", agentName, "namespace", ns, "run_id", runID)
+						"kind", "Secret", "name", s.Name, "agent", agentName, "namespace", s.Namespace, "run_id", runID)
 					continue
 				}
 				if err != nil && !k8serrors.IsNotFound(err) {
-					errs = append(errs, fmt.Errorf("failed to delete SecretProviderClass %s/%s: %w", ns, name, err))
+					errs = append(errs, fmt.Errorf("failed to delete Secret %s/%s: %w", s.Namespace, s.Name, err))
 					continue
 				}
 				runtimeLog().Info("Removed per-agent object left after its pod was deleted",
-					"kind", "SecretProviderClass", "name", name, "agent", agentName, "namespace", ns)
+					"kind", "Secret", "name", s.Name, "agent", agentName, "namespace", s.Namespace)
+			}
+		}
+
+		// Run only creates a SecretProviderClass in GKE mode (see
+		// cleanupAgentSecrets), and the CRD may not be installed otherwise.
+		if r.GKEMode {
+			spcs, err := r.Client.ListSecretProviderClasses(ctx, namespace, selector.String())
+			if err != nil {
+				errs = append(errs, fmt.Errorf("failed to list agent SecretProviderClasses: %w", err))
+			} else {
+				for i := range spcs.Items {
+					spc := &spcs.Items[i]
+					ns, name := spc.GetNamespace(), spc.GetName()
+					ok, err := removable("SecretProviderClass", spc)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("failed to check pod for SecretProviderClass %s/%s: %w", ns, name, err))
+						continue
+					}
+					if !ok {
+						continue
+					}
+					err = r.Client.Dynamic().Resource(k8s.SecretProviderClassGVR).Namespace(ns).Delete(ctx, name, metav1.DeleteOptions{
+						Preconditions: k8sUIDPrecondition(spc.GetUID()),
+					})
+					if k8serrors.IsConflict(err) {
+						runtimeLog().Info("Left a per-agent object recreated under the same name since it was listed",
+							"kind", "SecretProviderClass", "name", name, "agent", agentName, "namespace", ns, "run_id", runID)
+						continue
+					}
+					if err != nil && !k8serrors.IsNotFound(err) {
+						errs = append(errs, fmt.Errorf("failed to delete SecretProviderClass %s/%s: %w", ns, name, err))
+						continue
+					}
+					runtimeLog().Info("Removed per-agent object left after its pod was deleted",
+						"kind", "SecretProviderClass", "name", name, "agent", agentName, "namespace", ns)
+				}
 			}
 		}
 	}
@@ -2068,17 +2127,127 @@ func sharedDirPVCName(projectName, dirName string) string {
 	return projectRWXClaimName(projectName, "shared", dirName)
 }
 
-// runNamespace returns the namespace Run places an agent with labels in:
-// the scion.namespace label, else the namespace label, else
-// DefaultNamespace.
-func (r *KubernetesRuntime) runNamespace(labels map[string]string) string {
-	if ns, ok := labels["scion.namespace"]; ok {
+// effectiveDefaultNamespace returns the trimmed DefaultNamespace, falling back
+// to "default" when empty or whitespace-only so an uninitialized or blank
+// DefaultNamespace never silently broadens API calls to metav1.NamespaceAll.
+func (r *KubernetesRuntime) effectiveDefaultNamespace() string {
+	if ns := strings.TrimSpace(r.DefaultNamespace); ns != "" {
 		return ns
 	}
-	if ns, ok := labels["namespace"]; ok {
-		return ns
+	return "default"
+}
+
+// runNamespace resolves the target namespace for config and reports its
+// override source ("" when DefaultNamespace is used). Precedence:
+//  1. config.Labels["scion.namespace"]
+//  2. config.Labels["namespace"]
+//  3. config.Kubernetes.Namespace
+//  4. r.effectiveDefaultNamespace()
+//
+// Surrounding whitespace is trimmed; empty or whitespace-only values fall
+// through to the next source.
+func (r *KubernetesRuntime) runNamespace(config RunConfig) (namespace, source string) {
+	if ns := strings.TrimSpace(config.Labels["scion.namespace"]); ns != "" {
+		return ns, `label "scion.namespace"`
 	}
-	return r.DefaultNamespace
+	if ns := strings.TrimSpace(config.Labels["namespace"]); ns != "" {
+		return ns, `label "namespace"`
+	}
+	if config.Kubernetes != nil {
+		if ns := strings.TrimSpace(config.Kubernetes.Namespace); ns != "" {
+			return ns, "kubernetes.namespace"
+		}
+	}
+	return r.effectiveDefaultNamespace(), ""
+}
+
+// isNamespaceAllowed reports whether ns is permitted as a placement target on
+// this runtime: effectiveDefaultNamespace() is always permitted, and any other
+// namespace requires an explicit entry in AllowedNamespaces. ListAllNamespaces
+// controls read visibility only and never grants cross-namespace write
+// permission.
+func (r *KubernetesRuntime) isNamespaceAllowed(ns string) bool {
+	if ns == r.effectiveDefaultNamespace() {
+		return true
+	}
+	for _, allowed := range r.AllowedNamespaces {
+		if strings.TrimSpace(allowed) == ns {
+			return true
+		}
+	}
+	return false
+}
+
+// isExplicitOperationNamespaceAllowed reports whether an explicit "ns/pod"
+// operation (Delete, GetLogs, Exec, Attach, GetWorkspacePath) may target ns:
+// permitted when ns is in DefaultNamespace/AllowedNamespaces, or when
+// ListAllNamespaces is enabled (which legitimately lists pods in other
+// namespaces for stop/delete/logs/exec).
+func (r *KubernetesRuntime) isExplicitOperationNamespaceAllowed(ns string) bool {
+	return r.isNamespaceAllowed(ns) || r.ListAllNamespaces
+}
+
+// resolveRunNamespace resolves and validates the target namespace for Run,
+// LegacySharedDirClaimWarnings, and ResolveKubernetesIdentity. The resolved
+// namespace must be a valid Kubernetes DNS-1123 label, GCP identity mode
+// "block" pods stay pinned to effectiveDefaultNamespace(), and any override
+// differing from effectiveDefaultNamespace() must be explicitly permitted by
+// AllowedNamespaces (fail closed).
+func (r *KubernetesRuntime) resolveRunNamespace(config RunConfig) (string, error) {
+	ns, source := r.runNamespace(config)
+	if errs := k8svalidation.IsDNS1123Label(ns); len(errs) > 0 {
+		if source == "" {
+			source = "runtimes.<name>.namespace"
+		}
+		return "", fmt.Errorf("invalid kubernetes namespace %q (from %s): %s", ns, source, strings.Join(errs, "; "))
+	}
+	defaultNS := r.effectiveDefaultNamespace()
+	if config.KubernetesBlockIdentity && source != "" && ns != defaultNS {
+		return "", fmt.Errorf(
+			"kubernetes namespace %q (from %s) is not allowed for GCP identity mode \"block\": pods must run in the runtime default namespace %q",
+			ns, source, defaultNS,
+		)
+	}
+	if source != "" && !r.isNamespaceAllowed(ns) {
+		return "", fmt.Errorf(
+			"kubernetes namespace %q (from %s) is not allowed: runtime default namespace is %q; configure runtimes.<name>.allowed_namespaces to permit cross-namespace placement",
+			ns, source, defaultNS,
+		)
+	}
+	return ns, nil
+}
+
+// managedNamespaces returns the deduplicated, ordered list of non-empty
+// namespaces managed by this runtime: effectiveDefaultNamespace() followed by
+// any non-empty entries in AllowedNamespaces. It never returns [""].
+func (r *KubernetesRuntime) managedNamespaces() []string {
+	seen := make(map[string]struct{}, 1+len(r.AllowedNamespaces))
+	out := make([]string, 0, 1+len(r.AllowedNamespaces))
+	add := func(ns string) {
+		ns = strings.TrimSpace(ns)
+		if ns == "" {
+			return
+		}
+		if _, dup := seen[ns]; dup {
+			return
+		}
+		seen[ns] = struct{}{}
+		out = append(out, ns)
+	}
+	add(r.effectiveDefaultNamespace())
+	for _, ns := range r.AllowedNamespaces {
+		add(ns)
+	}
+	return out
+}
+
+// listNamespaces returns the namespace arguments to pass to Kubernetes List
+// calls: [""] when ListAllNamespaces is enabled, otherwise managedNamespaces().
+func (r *KubernetesRuntime) listNamespaces() []string {
+	if r.ListAllNamespaces {
+		return []string{""}
+	}
+	return r.managedNamespaces()
 }
 
 // defaultSharedDirSize is the default PVC size when not specified in settings.
@@ -4120,16 +4289,9 @@ func (r *KubernetesRuntime) Stop(ctx context.Context, ref RunRef) error {
 // run ID the pod and per-agent objects are removed by name, as before run
 // IDs existed.
 func (r *KubernetesRuntime) Delete(ctx context.Context, ref RunRef) error {
-	id := ref.ID
-	var namespace string
-
-	// Support namespace/pod format
-	if strings.Contains(id, "/") {
-		parts := strings.SplitN(id, "/", 2)
-		namespace = parts[0]
-		id = parts[1]
-	} else {
-		namespace = r.resolveNamespace(ctx, id)
+	namespace, id, err := r.resolveTargetNamespaceAndPod(ctx, ref.ID)
+	if err != nil {
+		return err
 	}
 
 	if ref.RunID != "" {
@@ -4161,7 +4323,7 @@ func (r *KubernetesRuntime) Delete(ctx context.Context, ref RunRef) error {
 		// reach: remove that run's, with UID preconditions.
 		r.deletePodRunObjects(ctx, namespace, id, pod.Labels[api.LabelRunID], "Removing a per-run object of the deleted pod's run")
 	}
-	err := pods.Delete(ctx, id, opts)
+	err = pods.Delete(ctx, id, opts)
 	if err != nil && !k8serrors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete pod: %w", err)
 	}
@@ -4352,11 +4514,7 @@ func k8sDisruptionPhase(pod *corev1.Pod) state.Phase {
 }
 
 func (r *KubernetesRuntime) List(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
-	namespace := r.DefaultNamespace
-	// When ListAllNamespaces is enabled, query across all namespaces
-	if r.ListAllNamespaces {
-		namespace = ""
-	}
+	namespaces := r.listNamespaces()
 
 	var selector string
 	if len(labelFilter) > 0 {
@@ -4373,18 +4531,25 @@ func (r *KubernetesRuntime) List(ctx context.Context, labelFilter map[string]str
 	// Taken before listing: pods a concurrent Run() tracks after this point
 	// are not treated as vanished by this List() (k8s_pod_tombstones.go).
 	trackSnap := r.podTrack.snapshot()
-	pods, err := r.Client.Clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: selector,
-	})
-	if err != nil {
-		return nil, err
+	var allPods []corev1.Pod
+	for _, namespace := range namespaces {
+		pods, err := r.Client.Clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
+			LabelSelector: selector,
+		})
+		if err != nil {
+			if namespace != "" {
+				return nil, fmt.Errorf("listing pods in namespace %q: %w", namespace, err)
+			}
+			return nil, err
+		}
+		allPods = append(allPods, pods.Items...)
 	}
 
 	var agents []api.AgentInfo
 	// reportedPods marks the pods this List() reports terminal or with a
 	// disruption reason; they never get a tombstone once gone.
 	reportedPods := make(map[types.UID]bool)
-	for _, p := range pods.Items {
+	for _, p := range allPods {
 		// We already filtered by selector, but we still double check if scion.name is present
 		// just in case the selector logic changes or is broader.
 		if _, ok := p.Labels["scion.name"]; !ok {
@@ -4515,7 +4680,7 @@ func (r *KubernetesRuntime) List(ctx context.Context, labelFilter map[string]str
 	// Pods removed by a preemption or eviction since the last List(),
 	// before any List() saw them terminal, are reported as tombstones to
 	// the heartbeat (see k8s_pod_tombstones.go).
-	agents = append(agents, r.reconcilePodTombstones(ctx, trackSnap, namespace, labelFilter, pods.Items, reportedPods)...)
+	agents = append(agents, r.reconcilePodTombstones(ctx, trackSnap, namespaces, labelFilter, allPods, reportedPods)...)
 	return agents, nil
 }
 
@@ -4524,15 +4689,9 @@ func (r *KubernetesRuntime) List(ctx context.Context, labelFilter map[string]str
 const k8sTerminatedReasonOOMKilled = "OOMKilled"
 
 func (r *KubernetesRuntime) GetLogs(ctx context.Context, id string) (string, error) {
-	var namespace string
-	podName := id
-
-	if strings.Contains(id, "/") {
-		parts := strings.SplitN(id, "/", 2)
-		namespace = parts[0]
-		podName = parts[1]
-	} else {
-		namespace = r.resolveNamespace(ctx, podName)
+	namespace, podName, err := r.resolveTargetNamespaceAndPod(ctx, id)
+	if err != nil {
+		return "", err
 	}
 
 	req := r.Client.Clientset.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{Container: agentContainerName})
@@ -4567,35 +4726,67 @@ func k8sAttachCommand(annotations map[string]string) ([]string, error) {
 func (r *KubernetesRuntime) Attach(ctx context.Context, id string) error {
 	var namespace string
 	podName := id
+	explicitNamespace := false
 
 	if strings.Contains(id, "/") {
-		parts := strings.SplitN(id, "/", 2)
-		namespace = parts[0]
-	} else {
-		namespace = r.resolveNamespace(ctx, podName)
+		ns, name, _ := strings.Cut(id, "/")
+		ns = strings.TrimSpace(ns)
+		if errs := k8svalidation.IsDNS1123Label(ns); len(errs) > 0 {
+			return fmt.Errorf("invalid kubernetes namespace %q: %s", ns, strings.Join(errs, "; "))
+		}
+		if !r.isExplicitOperationNamespaceAllowed(ns) {
+			return fmt.Errorf(
+				"kubernetes namespace %q is not allowed: runtime default namespace is %q; configure runtimes.<name>.allowed_namespaces to permit cross-namespace operations",
+				ns, r.effectiveDefaultNamespace(),
+			)
+		}
+		namespace = ns
+		podName = name
+		explicitNamespace = true
 	}
 
-	// Find pod first to check status
-	agents, err := r.List(ctx, map[string]string{"scion.name": id})
+	// Find pod first to check status (and authoritative namespace when bare id).
+	agents, err := r.List(ctx, map[string]string{"scion.name": podName})
 	if err != nil {
 		return fmt.Errorf("failed to list pods: %w", err)
 	}
 
-	var agent *api.AgentInfo
+	var matched []api.AgentInfo
 	for _, a := range agents {
-		if a.ContainerID == id || a.Name == id {
-			agent = &a
-			break
+		if explicitNamespace && a.Kubernetes != nil && a.Kubernetes.Namespace != "" && a.Kubernetes.Namespace != namespace {
+			continue
+		}
+		if a.ContainerID == podName || a.Name == podName {
+			matched = append(matched, a)
 		}
 	}
 
-	if agent == nil {
+	if len(matched) == 0 {
 		return fmt.Errorf("agent '%s' pod not found, it may have been deleted", id)
 	}
+	if len(matched) > 1 && !explicitNamespace {
+		var namespaces []string
+		for _, a := range matched {
+			ns := r.effectiveDefaultNamespace()
+			if a.Kubernetes != nil && a.Kubernetes.Namespace != "" {
+				ns = a.Kubernetes.Namespace
+			}
+			namespaces = append(namespaces, ns)
+		}
+		return fmt.Errorf("ambiguous agent %q found in multiple namespaces (%s); specify namespace/pod", id, strings.Join(namespaces, ", "))
+	}
+	agent := &matched[0]
 
 	// Use the actual pod name (ContainerID) which may include a project prefix
-	// (e.g., "sciontest--hello" instead of just "hello")
+	// (e.g., "sciontest--hello" instead of just "hello") and its listed namespace.
 	podName = agent.ContainerID
+	if !explicitNamespace {
+		if agent.Kubernetes != nil && agent.Kubernetes.Namespace != "" {
+			namespace = agent.Kubernetes.Namespace
+		} else {
+			namespace = r.effectiveDefaultNamespace()
+		}
+	}
 
 	// For Kubernetes, we want to ensure it is in Running phase
 	if agent.Phase != string(state.PhaseRunning) {
@@ -4802,15 +4993,9 @@ func wrapExecStreamError(ctx context.Context, err error, stderr string) error {
 // ExecWithStdin. stdin may be nil, in which case the exec has no stdin
 // stream attached (the historical Exec behaviour).
 func (r *KubernetesRuntime) execWithOptionalStdin(ctx context.Context, id string, cmd []string, stdin io.Reader) (string, error) {
-	var namespace string
-	podName := id
-
-	if strings.Contains(id, "/") {
-		parts := strings.SplitN(id, "/", 2)
-		namespace = parts[0]
-		podName = parts[1]
-	} else {
-		namespace = r.resolveNamespace(ctx, podName)
+	namespace, podName, err := r.resolveTargetNamespaceAndPod(ctx, id)
+	if err != nil {
+		return "", err
 	}
 
 	req := r.Client.Clientset.CoreV1().RESTClient().Post().
@@ -4988,18 +5173,12 @@ func (r *KubernetesRuntime) execInPodWithStdin(ctx context.Context, namespace, p
 // GetWorkspacePath returns the local workspace path for a Kubernetes pod.
 // For K8s, this returns the workspace path stored in annotations when the pod was created.
 func (r *KubernetesRuntime) GetWorkspacePath(ctx context.Context, id string) (string, error) {
-	var namespace string
-
-	// Parse namespace from id if present (format: namespace/podname)
-	if strings.Contains(id, "/") {
-		parts := strings.SplitN(id, "/", 2)
-		namespace = parts[0]
-		id = parts[1]
-	} else {
-		namespace = r.resolveNamespace(ctx, id)
+	namespace, podName, err := r.resolveTargetNamespaceAndPod(ctx, id)
+	if err != nil {
+		return "", err
 	}
 
-	pod, err := r.Client.Clientset.CoreV1().Pods(namespace).Get(ctx, id, metav1.GetOptions{})
+	pod, err := r.Client.Clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to get pod: %w", err)
 	}
@@ -5009,7 +5188,7 @@ func (r *KubernetesRuntime) GetWorkspacePath(ctx context.Context, id string) (st
 		return workspace, nil
 	}
 
-	return "", fmt.Errorf("no workspace path found for pod %s", id)
+	return "", fmt.Errorf("no workspace path found for pod %s", podName)
 }
 
 // sharedDirClaimSubPath returns the claim and subPath shared dir name is

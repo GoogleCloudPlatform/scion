@@ -864,14 +864,23 @@ func compileSchemas() {
 			"additionalProperties": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"type":                        map[string]interface{}{"type": "string"},
-					"host":                        map[string]interface{}{"type": "string"},
-					"context":                     map[string]interface{}{"type": "string"},
-					"namespace":                   map[string]interface{}{"type": "string", "maxLength": 63, "pattern": dns1123LabelOrEmptyPattern},
-					"env":                         map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
-					"sync":                        map[string]interface{}{"type": "string"},
-					"gke":                         map[string]interface{}{"type": "boolean"},
-					"list_all_namespaces":         map[string]interface{}{"type": "boolean"},
+					"type":                map[string]interface{}{"type": "string"},
+					"host":                map[string]interface{}{"type": "string"},
+					"context":             map[string]interface{}{"type": "string"},
+					"namespace":           map[string]interface{}{"type": "string", "maxLength": 63, "pattern": dns1123LabelOrEmptyPattern},
+					"env":                 map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
+					"sync":                map[string]interface{}{"type": "string"},
+					"gke":                 map[string]interface{}{"type": "boolean"},
+					"list_all_namespaces": map[string]interface{}{"type": "boolean"},
+					"allowed_namespaces": map[string]interface{}{
+						"type": "array",
+						"items": map[string]interface{}{
+							"type":      "string",
+							"minLength": 1,
+							"maxLength": 63,
+							"pattern":   `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`,
+						},
+					},
 					"priority_class_name":         map[string]interface{}{"type": "string"}, // name rule: config.RuntimeSaveChecks
 					"cloudrun":                    map[string]interface{}{"type": "object"},
 					"shared_dir_storage_class":    map[string]interface{}{"type": "string"},

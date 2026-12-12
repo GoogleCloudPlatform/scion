@@ -305,13 +305,28 @@ func listScopeMatches(listNamespace string, labelFilter map[string]string, names
 	return true
 }
 
+// listNamespacesMatch reports whether a pod with namespace and labels is
+// within the scope of a List() across listNamespaces (empty or containing ""
+// for all namespaces) with labelFilter.
+func listNamespacesMatch(listNamespaces []string, labelFilter map[string]string, namespace string, labels map[string]string) bool {
+	if len(listNamespaces) == 0 {
+		return listScopeMatches("", labelFilter, namespace, labels)
+	}
+	for _, listNS := range listNamespaces {
+		if listScopeMatches(listNS, labelFilter, namespace, labels) {
+			return true
+		}
+	}
+	return false
+}
+
 // reconcilePodTombstones updates the tracker with the pods one List() over
-// listNamespace and labelFilter returned (reported marks the pods it
+// listNamespaces and labelFilter returned (reported marks the pods it
 // reported terminal or with a disruption reason; snap is the sequence
 // snapshot taken before the pods were listed). Only when ctx carries
 // WithVanishedPodReports does it also find vanished pods, look up their
 // Events and return the tombstone entries to report in addition to them.
-func (r *KubernetesRuntime) reconcilePodTombstones(ctx context.Context, snap uint64, listNamespace string, labelFilter map[string]string, pods []corev1.Pod, reported map[types.UID]bool) []api.AgentInfo {
+func (r *KubernetesRuntime) reconcilePodTombstones(ctx context.Context, snap uint64, listNamespaces []string, labelFilter map[string]string, pods []corev1.Pod, reported map[types.UID]bool) []api.AgentInfo {
 	t := &r.podTrack
 	requested := vanishedPodReportsRequested(ctx)
 
@@ -332,7 +347,7 @@ func (r *KubernetesRuntime) reconcilePodTombstones(ctx context.Context, snap uin
 	for uid, p := range t.pods {
 		// A pod tracked after the snapshot (created by a concurrent
 		// start) cannot be in this listing; it has not vanished.
-		if listed[uid] || p.seenSeq > snap || !listScopeMatches(listNamespace, labelFilter, p.namespace, p.labels) {
+		if listed[uid] || p.seenSeq > snap || !listNamespacesMatch(listNamespaces, labelFilter, p.namespace, p.labels) {
 			continue
 		}
 		delete(t.pods, uid)
@@ -414,7 +429,7 @@ func (r *KubernetesRuntime) reconcilePodTombstones(ctx context.Context, snap uin
 
 	var out []api.AgentInfo
 	for key, ts := range t.tombstones {
-		if t.hasPodFor(key) || !listScopeMatches(listNamespace, labelFilter, ts.namespace, ts.labels) {
+		if t.hasPodFor(key) || !listNamespacesMatch(listNamespaces, labelFilter, ts.namespace, ts.labels) {
 			continue
 		}
 		out = append(out, ts.info)

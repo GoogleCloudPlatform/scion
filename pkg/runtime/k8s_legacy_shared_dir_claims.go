@@ -43,7 +43,10 @@ func (r *KubernetesRuntime) LegacySharedDirClaimWarnings(ctx context.Context, co
 	if projectName == "" {
 		return nil, nil
 	}
-	namespace := r.runNamespace(config.Labels)
+	namespace, err := r.resolveRunNamespace(config)
+	if err != nil {
+		return nil, err
+	}
 	var warnings []string
 	for _, sd := range config.SharedDirs {
 		name := sharedDirPVCName(projectName, sd.Name)

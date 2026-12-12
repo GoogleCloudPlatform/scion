@@ -29,6 +29,9 @@ runtimes:
     namespace: scion-agents        # target namespace (default: "default")
     gke: false                     # enable GKE-specific features
     list_all_namespaces: false     # list agents across all namespaces
+    # allowed_namespaces:          # operator-only opt-in extra namespaces for per-agent overrides (optional)
+    #   - team-a
+    #   - team-b
     priority_class_name: scion-agent-priority  # default PriorityClass for agent pods (optional)
     # node_selector:               # operator-owned pod nodeSelector (optional)
     #   scion.dev/pool: agents
@@ -67,7 +70,9 @@ Per-agent Kubernetes settings, in the `kubernetes:` block of an agent's inline c
 
 ```yaml
 kubernetes:
-  namespace: custom-namespace          # override runtime namespace
+  namespace: custom-namespace          # override runtime namespace (must match the
+                                        # runtime default or be listed in
+                                        # runtimes.<name>.allowed_namespaces)
   context: alternate-context           # override runtime context
   serviceAccountName: agent-sa         # Workload Identity / IRSA — see the
                                         # GCP Identity Mode "assign" section
@@ -1179,8 +1184,8 @@ Tar sync includes retry with exponential backoff (1s, 2s, 4s — up to 3 retries
 | Feature | Status |
 |---|---|
 | Default namespace | Supported |
-| Per-agent namespace | Supported (via config or labels) |
-| Multi-namespace listing | Supported (`list_all_namespaces: true`) |
+| Per-agent namespace | Supported (via `kubernetes.namespace` or `scion.namespace`/`namespace` labels; cross-namespace overrides require `runtimes.<name>.allowed_namespaces`) |
+| Multi-namespace listing | Supported (`list_all_namespaces: true` across all namespaces, or scoped to `namespace` + `allowed_namespaces`) |
 | Namespace/pod ID format | Supported (`namespace/podname` for all operations) |
 | Namespace annotation | Supported (`scion.namespace` persisted on pod) |
 
@@ -1265,6 +1270,12 @@ subjects:
 GCP identity mode `assign` can also list ServiceAccounts to discover mappings; see [Granting discovery access](#gcp-identity-mode-assign-workload-identity-mapping). `scion doctor` checks the pod, pods/exec and secret permissions in the runtime's namespace, and its remediation points to this section. Its namespace check works with this namespaced Role: when the Namespace object itself is not readable, it verifies access within the namespace instead.
 
 ### Additional for Multi-Namespace
+
+Per-agent `kubernetes.namespace` overrides (from the agent's inline config or create request; a template's `kubernetes:` block is ignored with a warning) and `scion.namespace` / `namespace` labels resolve in precedence order: `scion.namespace` label, `namespace` label, `kubernetes.namespace`, then the runtime's default `namespace`. Non-empty namespace values must be valid DNS-1123 labels.
+
+To prevent cross-namespace privilege or Workload Identity escalation on a shared Runtime Broker, any override that differs from the runtime's default namespace is **refused by default** unless the target namespace is explicitly listed in `runtimes.<name>.allowed_namespaces` in the broker's operator/global settings (`allowed_namespaces` in a project's `.scion/settings.yaml` is ignored). `list_all_namespaces: true` controls read visibility only and does not grant cross-namespace placement permission. In both GCP identity mode `assign` and GCP identity mode `block`, pods stay pinned to the operator's runtime entry namespace and cross-namespace `kubernetes.namespace` overrides are refused so neither the mapped Workload Identity binding nor the zero-privilege block ServiceAccount can be redirected to another namespace.
+
+When `allowed_namespaces` is configured (even with `list_all_namespaces: false`), the Runtime Broker lists pods, resolves bare pod names for lifecycle operations (`stop`, `delete`, `logs`, `exec`, `attach`), runs `scion doctor` namespace and RBAC checks, and cleans up per-agent Secrets across both its default namespace and each listed namespace. If a bare pod name matches pods in more than one managed namespace, lifecycle lookup fails closed until the caller specifies `namespace/pod`. Bind the namespaced `Role` above in every namespace listed in `allowed_namespaces` — no cluster-wide `ClusterRole` is required unless `list_all_namespaces: true` is also enabled. Note that project-delete shared-directory PVC cleanup only releases per-directory claims in the runtime's default namespace; remove claims created in `allowed_namespaces` manually or use the shared NFS backend.
 
 With `list_all_namespaces: true`, the Runtime Broker lists agent pods and Secrets (and, in GKE mode, SecretProviderClasses) in all namespaces, so it needs `list` on them across the cluster, in addition to the permissions above in each namespace agents run in. The [Helm chart](/scion/hosted/ha/helm/) grants this when `runtime.listAllNamespaces` is `true`.
 

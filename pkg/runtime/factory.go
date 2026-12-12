@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -230,6 +231,13 @@ func selectRuntime(projectPath string, profileName string) runtimeSelection {
 
 	if runtimeType == "remote" {
 		runtimeType = "kubernetes"
+	}
+
+	// AllowedNamespaces is operator-only: never trust a project-merged value.
+	// Populate it strictly from the broker's global settings (with Hub DB
+	// overlay, if installed) for the resolved runtime entry.
+	if runtimeType == "kubernetes" || runtimeType == "k8s" {
+		rtConfig.AllowedNamespaces = resolveOperatorAllowedNamespaces(entryName)
 	}
 
 	util.Debugf("GetRuntime: final runtime type: %s", runtimeType)
@@ -452,6 +460,24 @@ func resolveKubernetesHomeStorageBackend() string {
 	return ""
 }
 
+// resolveOperatorAllowedNamespaces returns runtimes.<entryName>.allowed_namespaces
+// strictly from the broker's global settings (including any Hub DB overlay),
+// never from a project's .scion/settings.yaml.
+func resolveOperatorAllowedNamespaces(entryName string) []string {
+	if entryName == "" {
+		return nil
+	}
+	gvs, _, err := config.LoadGlobalSettingsWithOverlay()
+	if err != nil || gvs == nil {
+		return nil
+	}
+	rt, ok := gvs.Runtimes[entryName]
+	if !ok || len(rt.AllowedNamespaces) == 0 {
+		return nil
+	}
+	return slices.Clone(rt.AllowedNamespaces)
+}
+
 // applyKubernetesRuntimeConfig applies rtConfig's Kubernetes-specific fields
 // to rt: the namespace override, GKE mode (explicit or auto-detected),
 // cross-namespace listing, and the runtime-level default PriorityClassName
@@ -470,6 +496,9 @@ func applyKubernetesRuntimeConfig(rt *KubernetesRuntime, rtConfig config.V1Runti
 		util.Debugf("GetRuntime: auto-detected GKE cluster, enabling Autopilot scheduling tolerance")
 	}
 	rt.ListAllNamespaces = rtConfig.ListAllNamespaces
+	if len(rtConfig.AllowedNamespaces) > 0 {
+		rt.AllowedNamespaces = slices.Clone(rtConfig.AllowedNamespaces)
+	}
 	rt.PriorityClassName = rtConfig.PriorityClassName
 }
 

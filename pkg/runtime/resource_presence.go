@@ -155,45 +155,49 @@ func (r *KubernetesRuntime) ListOwnedResources(ctx context.Context, runtimeBroke
 	if err != nil {
 		return nil, fmt.Errorf("invalid owner selector: %w", err)
 	}
-	namespace := r.DefaultNamespace
-	if r.ListAllNamespaces {
-		namespace = ""
-	}
 	var out []OwnedResource
-	opts := metav1.ListOptions{LabelSelector: selector.String(), Limit: ownedListPageSize}
-	for {
-		page, err := r.Client.Clientset.CoreV1().Secrets(namespace).List(ctx, opts)
-		if err != nil {
-			return nil, fmt.Errorf("list owned Secrets: %w", err)
-		}
-		for _, s := range page.Items {
-			out = append(out, OwnedResource{
-				Handle: api.ResourceHandle{Kind: api.ResourceKindSecret, Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)},
-				Labels: s.Labels,
-			})
-		}
-		if page.Continue == "" {
-			break
-		}
-		opts.Continue = page.Continue
-	}
-	if r.GKEMode {
-		opts = metav1.ListOptions{LabelSelector: selector.String(), Limit: ownedListPageSize}
+	for _, namespace := range r.listNamespaces() {
+		opts := metav1.ListOptions{LabelSelector: selector.String(), Limit: ownedListPageSize}
 		for {
-			page, err := r.Client.Dynamic().Resource(k8s.SecretProviderClassGVR).Namespace(namespace).List(ctx, opts)
+			page, err := r.Client.Clientset.CoreV1().Secrets(namespace).List(ctx, opts)
 			if err != nil {
-				return nil, fmt.Errorf("list owned SecretProviderClasses: %w", err)
+				if namespace != "" {
+					return nil, fmt.Errorf("list owned Secrets in namespace %q: %w", namespace, err)
+				}
+				return nil, fmt.Errorf("list owned Secrets: %w", err)
 			}
-			for _, o := range page.Items {
+			for _, s := range page.Items {
 				out = append(out, OwnedResource{
-					Handle: api.ResourceHandle{Kind: api.ResourceKindSecretProviderClass, Namespace: o.GetNamespace(), Name: o.GetName(), UID: string(o.GetUID())},
-					Labels: o.GetLabels(),
+					Handle: api.ResourceHandle{Kind: api.ResourceKindSecret, Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)},
+					Labels: s.Labels,
 				})
 			}
-			if page.GetContinue() == "" {
+			if page.Continue == "" {
 				break
 			}
-			opts.Continue = page.GetContinue()
+			opts.Continue = page.Continue
+		}
+		if r.GKEMode {
+			opts = metav1.ListOptions{LabelSelector: selector.String(), Limit: ownedListPageSize}
+			for {
+				page, err := r.Client.Dynamic().Resource(k8s.SecretProviderClassGVR).Namespace(namespace).List(ctx, opts)
+				if err != nil {
+					if namespace != "" {
+						return nil, fmt.Errorf("list owned SecretProviderClasses in namespace %q: %w", namespace, err)
+					}
+					return nil, fmt.Errorf("list owned SecretProviderClasses: %w", err)
+				}
+				for _, o := range page.Items {
+					out = append(out, OwnedResource{
+						Handle: api.ResourceHandle{Kind: api.ResourceKindSecretProviderClass, Namespace: o.GetNamespace(), Name: o.GetName(), UID: string(o.GetUID())},
+						Labels: o.GetLabels(),
+					})
+				}
+				if page.GetContinue() == "" {
+					break
+				}
+				opts.Continue = page.GetContinue()
+			}
 		}
 	}
 	return out, nil

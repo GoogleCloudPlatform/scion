@@ -797,3 +797,50 @@ func TestConversionKey_ValidAndDistinct(t *testing.T) {
 		t.Errorf("a key-safe scope keeps its readable key, got %q", got)
 	}
 }
+
+func TestConvert_AllowedNamespaces(t *testing.T) {
+	t.Run("kubernetes allowed_namespaces produces blocking flat_target_scope_violation", func(t *testing.T) {
+		vs := &VersionedSettings{
+			Runtimes: map[string]V1RuntimeConfig{
+				"k8s": {Type: "kubernetes", Namespace: "scion-agents", AllowedNamespaces: []string{"team-a"}},
+			},
+			Profiles: map[string]V1ProfileConfig{
+				"multi": {Runtime: "k8s"},
+			},
+		}
+		got := ConvertProfilesToInstances(ProfileConversionInput{Settings: vs})
+		if len(got.ProfileMap) != 0 {
+			t.Fatalf("expected profile to be blocked, got profile_map=%v", got.ProfileMap)
+		}
+		found := false
+		for _, f := range got.Findings {
+			if f.Path == "runtimes.k8s.allowed_namespaces" && f.Code == ConversionFlatTargetScopeViolation && f.Severity == ConversionSeverityBlocking {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected blocking flat_target_scope_violation on runtimes.k8s.allowed_namespaces, got %+v", got.Findings)
+		}
+	})
+
+	t.Run("docker allowed_namespaces reports field_not_valid_for_target_type", func(t *testing.T) {
+		vs := &VersionedSettings{
+			Runtimes: map[string]V1RuntimeConfig{
+				"local": {Type: "docker", AllowedNamespaces: []string{"team-a"}},
+			},
+			Profiles: map[string]V1ProfileConfig{
+				"dev": {Runtime: "local"},
+			},
+		}
+		got := ConvertProfilesToInstances(ProfileConversionInput{Settings: vs})
+		found := false
+		for _, f := range got.Findings {
+			if f.Path == "runtimes.local.allowed_namespaces" && f.Code == ConversionFieldNotValidForTargetType {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected field_not_valid_for_target_type on runtimes.local.allowed_namespaces, got %+v", got.Findings)
+		}
+	})
+}

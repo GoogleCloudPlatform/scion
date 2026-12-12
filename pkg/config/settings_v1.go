@@ -3791,6 +3791,12 @@ type V1RuntimeConfig struct {
 	Sync              string            `json:"sync,omitempty" yaml:"sync,omitempty" koanf:"sync"`
 	GKE               bool              `json:"gke,omitempty" yaml:"gke,omitempty" koanf:"gke"`
 	ListAllNamespaces bool              `json:"list_all_namespaces,omitempty" yaml:"list_all_namespaces,omitempty" koanf:"list_all_namespaces"`
+	// AllowedNamespaces is the Kubernetes-runtime-only opt-in allowlist of
+	// additional namespaces (DNS-1123 labels) that per-agent kubernetes.namespace
+	// overrides or scion.namespace/namespace labels may target. The runtime's
+	// own effective default namespace is always allowed; any other namespace is
+	// rejected (fail closed) unless listed here.
+	AllowedNamespaces []string `json:"allowed_namespaces,omitempty" yaml:"allowed_namespaces,omitempty" koanf:"allowed_namespaces"`
 	// PriorityClassName is the Kubernetes-runtime-only default
 	// spec.priorityClassName for agent pods using this runtime entry. Must
 	// name a PriorityClass that already exists on the cluster — Scion does
