@@ -1314,13 +1314,13 @@ describe('scion-trigger-where-editor', () => {
 
   it('builds the System One instance settings link from the single route constant with URL encoding (#10187)', () => {
     expect(PROJECT_SYSTEM_ONE_INSTANCES_SETTINGS_ROUTE).toBe(
-      '/projects/{projectId}/settings?tab=system-one-instances'
+      '/projects/{projectId}/integrations/system'
     );
     expect(buildProjectSystemOneInstancesSettingsPath('proj-1')).toBe(
-      '/projects/proj-1/settings?tab=system-one-instances'
+      '/projects/proj-1/integrations/system'
     );
     expect(buildProjectSystemOneInstancesSettingsPath('org/proj?a=1')).toBe(
-      '/projects/org%2Fproj%3Fa%3D1/settings?tab=system-one-instances'
+      '/projects/org%2Fproj%3Fa%3D1/integrations/system'
     );
     expect(buildProjectSystemOneInstancesSettingsPath('')).toBeNull();
     expect(buildProjectSystemOneInstancesSettingsPath('   ')).toBeNull();
@@ -1390,9 +1390,7 @@ describe('scion-trigger-where-editor', () => {
       'a[data-where-system-one-settings-link]'
     ) as HTMLAnchorElement;
     expect(link).toBeTruthy();
-    expect(link.getAttribute('href')).toBe(
-      '/projects/proj-admin/settings?tab=system-one-instances'
-    );
+    expect(link.getAttribute('href')).toBe('/projects/proj-admin/integrations/system');
 
     // 2. Switching to a new project immediately resets the probe BEFORE the new response resolves
     //    and shows closed neutral copy (no link, no ask-admin) while pending (kills M3 & M8).
@@ -1529,9 +1527,7 @@ describe('scion-trigger-where-editor', () => {
     const emptyLink = emptyAdminRem?.querySelector(
       'a[data-where-system-one-settings-link]'
     ) as HTMLAnchorElement;
-    expect(emptyLink.getAttribute('href')).toBe(
-      '/projects/proj-empty-admin/settings?tab=system-one-instances'
-    );
+    expect(emptyLink.getAttribute('href')).toBe('/projects/proj-empty-admin/integrations/system');
 
     // 2. Zero-usable state ({total: 2, usable: 0}) with manage permission -> count hint + link + CLI.
     const picker = el.shadowRoot?.querySelector(
@@ -1547,7 +1543,7 @@ describe('scion-trigger-where-editor', () => {
     const zeroUsableRem = el.shadowRoot?.querySelector('[data-where-system-one-remediation="0"]');
     expect(
       zeroUsableRem?.querySelector('a[data-where-system-one-settings-link]')?.getAttribute('href')
-    ).toBe('/projects/proj-empty-admin/settings?tab=system-one-instances');
+    ).toBe('/projects/proj-empty-admin/integrations/system');
     expect(zeroUsableRem?.textContent).toContain(SYSTEM_ONE_ADD_INSTANCE_CLI);
 
     // 3. When usable > 0, remediation disappears.

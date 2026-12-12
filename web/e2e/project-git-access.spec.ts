@@ -136,11 +136,11 @@ test.describe('Project Git access card (P7c)', () => {
         await maybeScreenshot(page, '06-project-create-ssh-hint.png');
       }
 
-      // 2. Project Settings -> Git access (empty state)
+      // 2. Project Integrations -> Git & SCM (empty state)
       await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
         origin: env.baseURL,
       });
-      await page.goto(`/projects/${projectId}/settings`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`/projects/${projectId}/integrations/scm`, { waitUntil: 'domcontentloaded' });
       const card = page.getByTestId('project-git-access-card');
       await expect(card).toBeVisible();
       await expect(card.getByTestId('git-access-ssh-empty')).toBeVisible();
@@ -268,28 +268,15 @@ test.describe('Project Git access card (P7c)', () => {
       });
       try {
         const viewerPage = await viewerContext.newPage();
-        await viewerPage.goto(`/projects/${projectId}/settings`, {
+        await viewerPage.goto(`/projects/${projectId}/integrations/scm`, {
           waitUntil: 'domcontentloaded',
         });
-        const viewerCard = viewerPage.getByTestId('project-git-access-card');
-        await expect(viewerCard).toBeVisible();
-        await expect(viewerCard.getByTestId('ssh-public-key')).toContainText('ssh-ed25519 ');
-        await expect(viewerCard.getByTestId('copy-public-key-btn')).toBeVisible();
-        await expect(viewerCard.getByTestId('known-hosts-source-badge')).toContainText(
-          'Pinned (scanned)'
-        );
-        await expect(viewerCard.getByTestId('git-access-readonly-note')).toBeVisible();
+        const permCard = viewerPage.getByTestId('integrations-permission-required');
+        await expect(permCard).toBeVisible();
+        await expect(viewerPage.getByTestId('project-git-access-card')).toHaveCount(0);
 
-        // No mutating controls for non-admin
-        await expect(viewerCard.getByTestId('rotate-ssh-key-btn')).toHaveCount(0);
-        await expect(viewerCard.getByTestId('remove-ssh-key-btn')).toHaveCount(0);
-        await expect(viewerCard.getByTestId('scan-host-key-btn')).toHaveCount(0);
-        await expect(viewerCard.getByTestId('paste-known-hosts-btn')).toHaveCount(0);
-        await expect(viewerCard.getByTestId('clear-known-hosts-btn')).toHaveCount(0);
-
-        await viewerCard.scrollIntoViewIfNeeded();
         if (test.info().project.name === 'desktop-chromium') {
-          await maybeScreenshot(viewerPage, '05-non-admin-readonly.png');
+          await maybeScreenshot(viewerPage, '05-non-admin-permission-required.png');
         }
       } finally {
         await viewerContext.close();

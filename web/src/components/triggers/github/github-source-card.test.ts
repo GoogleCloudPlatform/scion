@@ -186,7 +186,7 @@ describe('scion-github-source-card (M5.4)', () => {
       '[data-testid="github-source-card-manage-link"]'
     ) as HTMLAnchorElement;
     expect(manageLink).toBeTruthy();
-    expect(manageLink.getAttribute('href')).toBe('/projects/proj-1/github');
+    expect(manageLink.getAttribute('href')).toBe('/projects/proj-1/integrations/github');
     expect(manageLink.textContent).toContain('Manage on GitHub page');
   });
 

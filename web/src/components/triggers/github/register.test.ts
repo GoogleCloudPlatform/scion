@@ -160,15 +160,15 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(tabs[0].requiresConnection).toBe(true);
 
     expect(getRegisteredSourceCards().map((c) => c.sourceKind)).toEqual(['github']);
-    expect(getCreateRedirectUrl('github', 'proj-1')).toBe('/projects/proj-1/github');
+    expect(getCreateRedirectUrl('github', 'proj-1')).toBe('/projects/proj-1/integrations/github');
     expect(getCreateRedirectUrl('github', 'proj-1', 'github.command')).toBe(
-      '/projects/proj-1/github?add=github.command'
+      '/projects/proj-1/integrations/github?add=github.command'
     );
     expect(getCreateRedirectUrl('github', 'proj-1', 'github.pr_opened')).toBe(
-      '/projects/proj-1/github?add=github.pr_opened'
+      '/projects/proj-1/integrations/github?add=github.pr_opened'
     );
     expect(getCreateRedirectUrl('github', 'proj-1', 'unknown.preset')).toBe(
-      '/projects/proj-1/github'
+      '/projects/proj-1/integrations/github'
     );
   });
 
@@ -229,7 +229,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     };
 
     expect(getManagedRuleLink(formManagedRule)).toEqual({
-      href: '/projects/proj-1/github',
+      href: '/projects/proj-1/integrations/github',
       label: 'Edit on GitHub page',
       badge: 'Managed on GitHub page',
       detach: {
@@ -240,7 +240,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     // CLI-created event-preset rules (github.pr_opened) are now editable on the GitHub page (M5.3a)
     // and therefore managed on the Triggers page.
     expect(getManagedRuleLink(cliEventPresetRule)).toEqual({
-      href: '/projects/proj-1/github',
+      href: '/projects/proj-1/integrations/github',
       label: 'Edit on GitHub page',
       badge: 'Managed on GitHub page',
       detach: {
@@ -344,7 +344,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     const editLink = listEl.shadowRoot?.querySelector(
       '[data-managed-rule-link="tr-gh-form"]'
     ) as HTMLAnchorElement;
-    expect(editLink.getAttribute('href')).toBe('/projects/proj-1/github');
+    expect(editLink.getAttribute('href')).toBe('/projects/proj-1/integrations/github');
     expect(editLink.textContent?.trim()).toBe('Edit on GitHub page');
     expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-gh-form"]')).toBeNull();
 
@@ -395,7 +395,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(notice?.textContent).toContain('GitHub automations are configured on the GitHub page.');
     expect(
       listEl.shadowRoot?.querySelector('[data-create-redirect-link]')?.getAttribute('href')
-    ).toBe('/projects/proj-1/github');
+    ).toBe('/projects/proj-1/integrations/github');
 
     // Deep link ?new=1&source=github&preset=github.command rewrites current entry to ?tab=rules,
     // redirects to /projects/proj-1/github?add=github.command, and skips Triggers page loads.
@@ -418,7 +418,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       pageEl.projectId = 'proj-1';
       document.body.appendChild(pageEl);
       await vi.waitFor(() => {
-        expect(navTargets).toEqual(['/projects/proj-1/github?add=github.command']);
+        expect(navTargets).toEqual(['/projects/proj-1/integrations/github?add=github.command']);
       });
       await pageEl.updateComplete;
 

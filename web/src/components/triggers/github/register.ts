@@ -181,7 +181,7 @@ export function registerGitHubExtensions(): void {
     manage: (rule) => {
       if (!rule.projectId || !isGitHubPageManagedTrigger(rule)) return null;
       return {
-        href: `/projects/${encodeURIComponent(rule.projectId)}/github`,
+        href: `/projects/${encodeURIComponent(rule.projectId)}/integrations/github`,
         label: 'Edit on GitHub page',
         badge: 'Managed on GitHub page',
         detach: {
@@ -194,7 +194,7 @@ export function registerGitHubExtensions(): void {
     createRedirect: (projectId, presetId) => {
       if (!projectId) return null;
       if (getGitHubPageAvailable(projectId) === false) return null;
-      const base = `/projects/${encodeURIComponent(projectId)}/github`;
+      const base = `/projects/${encodeURIComponent(projectId)}/integrations/github`;
       return presetId ? `${base}?add=${encodeURIComponent(presetId)}` : base;
     },
   });

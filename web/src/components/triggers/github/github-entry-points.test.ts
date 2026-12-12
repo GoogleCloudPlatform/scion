@@ -156,7 +156,7 @@ describe('scion-github-entry-points', () => {
     const link = el.shadowRoot?.querySelector(
       '[data-testid="github-entry-point-manage-link"]'
     ) as HTMLAnchorElement | null;
-    expect(link?.getAttribute('href')).toBe('/projects/proj-1/github');
+    expect(link?.getAttribute('href')).toBe('/projects/proj-1/integrations/github');
     expect(link?.getAttribute('aria-label')).toBe('Manage GitHub App');
     const arrow = link?.querySelector('span[aria-hidden="true"]');
     expect(arrow?.textContent).toBe('→');

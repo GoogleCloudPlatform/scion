@@ -280,7 +280,7 @@ export class ScionGithubSourceCard extends LitElement {
       info.remote?.owner && info.remote?.repo ? `${info.remote.owner}/${info.remote.repo}` : '';
     const readiness = info.triggers_readiness ?? null;
     const counts = countGitHubAutomations(this.triggers);
-    const githubPageHref = `/projects/${encodeURIComponent(this.projectId)}/github`;
+    const githubPageHref = `/projects/${encodeURIComponent(this.projectId)}/integrations/github`;
 
     return html`
       <div class="card" data-testid="github-source-card">
