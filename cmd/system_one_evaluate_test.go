@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -626,6 +627,18 @@ func TestSystemOneHelp_PointsToSkillAndBounded(t *testing.T) {
 	helpText := evalOut.String()
 	assert.Contains(t, helpText, "scion-system-one")
 	assert.Contains(t, helpText, "scion help global-flags")
+	assert.Contains(t, helpText, "send {} and read the validator path")
+	const embeddedSpec = `{"version":1,"questions":[{"id":"ok","type":"binary","instructions":"Is this ready?"}],"output":{"question":"ok"}}`
+	assert.Contains(t, helpText, embeddedSpec)
+	assert.True(t, json.Valid([]byte(embeddedSpec)), "embedded help spec must be valid JSON")
+	evalEnv := spec.EvaluateContentEnv()
+	_, compileErr := spec.Compile([]byte(embeddedSpec), spec.CompileOptions{
+		Kind:        spec.KindJudgmentBool,
+		Environment: &evalEnv,
+		Inputs:      []string{spec.EvaluateFieldText},
+	})
+	require.NoError(t, compileErr, "embedded help spec must compile against evaluate@v1")
 	lines := strings.Count(helpText, "\n")
 	assert.Less(t, lines, 60, "scion system-one evaluate --help must stay under 60 lines (got %d)", lines)
+	t.Logf("scion system-one evaluate --help line count: %d", lines)
 }

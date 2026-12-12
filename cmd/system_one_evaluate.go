@@ -119,14 +119,15 @@ Exit codes:
   1   Client or transport error
 
 Examples:
+  # Evaluate the smallest bare binary spec via stdin (tip: send {} and read the validator path)
+  printf '%s' '{"version":1,"questions":[{"id":"ok","type":"binary","instructions":"Is this ready?"}],"output":{"question":"ok"}}' \
+    | scion system-one evaluate --spec - --kind judgment_bool --text "Ship this PR?" --json
+
   # Evaluate a rule envelope against a JSON input file
   scion system-one evaluate --spec rule.json --input input.json --json
 
-  # Evaluate a bare spec against text from stdin
-  echo "Ship this PR?" | scion system-one evaluate --spec spec.json --text -
-
   # Override instance and timeout
-  scion system-one evaluate --spec rule.json --text "hello" --instance gemini-flash --timeout 3s`,
+  scion system-one evaluate --spec spec.json --text - --instance gemini-flash --timeout 3s < msg.txt`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSystemOneEvaluate(cmd, opts)
