@@ -753,7 +753,7 @@ func TestDeleteBlobOutcomes(t *testing.T) {
 // timeout (5s in the hub's DSN), so a slow delete in the sweep's
 // transaction cannot make other writers time out.
 func TestGCDeleteTimeoutDefault(t *testing.T) {
-	if gcDeleteTimeout != 4*time.Second || gcDeleteTimeout >= 5*time.Second {
+	if gcDeleteTimeout != 4*time.Second {
 		t.Errorf("gcDeleteTimeout = %v, want 4s (below the 5s busy timeout)", gcDeleteTimeout)
 	}
 }

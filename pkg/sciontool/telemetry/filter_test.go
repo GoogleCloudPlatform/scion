@@ -5,6 +5,7 @@ Copyright 2025 The Scion Authors.
 package telemetry
 
 import (
+	"slices"
 	"testing"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -474,46 +475,12 @@ func getStringValue(kv *commonpb.KeyValue) string {
 }
 
 func TestRedactor_DefaultFields(t *testing.T) {
-	// Test that default fields are configured correctly
-	if len(DefaultRedactFields) == 0 {
-		t.Error("DefaultRedactFields should not be empty")
-	}
-	if len(DefaultHashFields) == 0 {
-		t.Error("DefaultHashFields should not be empty")
-	}
-
-	// Check expected defaults
-	foundPrompt := false
-	for _, f := range DefaultRedactFields {
-		if f == "prompt" {
-			foundPrompt = true
-			break
-		}
-	}
-	if !foundPrompt {
-		t.Error("DefaultRedactFields should contain 'prompt'")
-	}
-	for _, field := range []string{"log.body", "span.status.message"} {
-		found := false
-		for _, configured := range DefaultRedactFields {
-			if configured == field {
-				found = true
-				break
-			}
-		}
-		if !found {
+	for _, field := range []string{"prompt", "log.body", "span.status.message"} {
+		if !slices.Contains(DefaultRedactFields, field) {
 			t.Errorf("DefaultRedactFields should contain %q", field)
 		}
 	}
-
-	foundSessionID := false
-	for _, f := range DefaultHashFields {
-		if f == "session_id" {
-			foundSessionID = true
-			break
-		}
-	}
-	if !foundSessionID {
+	if !slices.Contains(DefaultHashFields, "session_id") {
 		t.Error("DefaultHashFields should contain 'session_id'")
 	}
 }

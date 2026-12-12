@@ -240,30 +240,25 @@ quotas:
 	assert.Empty(t, errors, "a valid quotas.enforce_broker_quotas should produce no errors, got: %v", errors)
 }
 
-func TestValidateSettings_QuotasInvalidType(t *testing.T) {
-	data := []byte(`
-schema_version: "1"
-quotas:
-  enforce_broker_quotas: "yes"
-`)
-	errors, err := ValidateSettings(data, "1")
-	require.NoError(t, err)
-	assert.NotEmpty(t, errors, "a non-boolean enforce_broker_quotas should produce a validation error")
-}
-
-func TestValidateSettings_QuotasUnknownField(t *testing.T) {
-	data := []byte(`
-schema_version: "1"
-quotas:
-  unknown_field: true
-`)
-	errors, err := ValidateSettings(data, "1")
-	require.NoError(t, err)
-	assert.NotEmpty(t, errors, "an unknown field under quotas should produce a validation error")
+func TestValidateSettings_InvalidQuotas(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, wantPath string
+	}{
+		{"invalid type", `enforce_broker_quotas: "yes"`, "quotas/enforce_broker_quotas"},
+		{"unknown field", "unknown_field: true", "quotas"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte("schema_version: \"1\"\nquotas:\n  " + tc.field + "\n")
+			errors, err := ValidateSettings(data, "1")
+			require.NoError(t, err)
+			require.Len(t, errors, 1)
+			assert.Equal(t, tc.wantPath, errors[0].Path)
+		})
+	}
 }
 
 // TestValidateSettings_AgentSecrets, TestValidateSettings_AgentSecretsInvalidType and
-// TestValidateSettings_AgentSecretsUnknownField mirror the three Quotas tests above
+// TestValidateSettings_AgentSecretsUnknownField mirror the three Quotas cases above
 // (round-1 review Rec1, ptone/scion#2291): the hand-written opsettings schema for
 // agent_secrets is covered by opsettings_test.go's TestValidateValidDoc/InvalidDoc, but the
 // separate settings-v1.schema.json entry — the one scion config validate and a saved
