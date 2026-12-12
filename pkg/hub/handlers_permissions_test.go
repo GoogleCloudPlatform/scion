@@ -873,11 +873,28 @@ func TestGroupListWithGroupTypeFilter(t *testing.T) {
 }
 
 func TestGroupDeleteProjectAgentsRejected(t *testing.T) {
-	// This test requires the Ent-backed store to persist GroupType.
-	// The legacy SQLite store has no group_type column, so GroupType
-	// always defaults to "explicit" on read. This test validates the
-	// handler logic which is exercised via the entadapter tests.
-	t.Skip("requires Ent-backed store (GroupType not persisted in legacy SQLite)")
+	srv, s := testServer(t)
+	projectID := tid("managed-group-project")
+	createTestProject(t, s, projectID)
+	group := &store.Group{
+		ID:        tid("managed-agents"),
+		Name:      "Project agents",
+		Slug:      "managed-agents",
+		ProjectID: projectID,
+		GroupType: store.GroupTypeProjectAgents,
+		OwnerID:   DevUserID,
+	}
+	if err := s.CreateGroup(t.Context(), group); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/groups/"+group.ID, nil)
+	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("system-managed")) {
+		t.Fatalf("expected system-managed group rejection, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, err := s.GetGroup(t.Context(), group.ID); err != nil || got == nil {
+		t.Errorf("expected managed group to survive the rejected deletion, got group=%v, err=%v", got, err)
+	}
 }
 
 // ============================================================================
@@ -1232,75 +1249,30 @@ func TestGroupRemoveMemberAuthz_OwnerAllowed(t *testing.T) {
 // Policy Endpoint Tests
 // ============================================================================
 
-func TestPolicyList(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
+func TestRetiredPolicyEndpoints(t *testing.T) {
 	srv, _ := testServer(t)
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/policies", nil)
-	if rec.Code != http.StatusGone {
-		t.Errorf("expected status 410 Gone, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
+	const policies = "/api/v1/policies"
+	policy := policies + "/" + tid("retired-policy")
+	bindings := policy + "/bindings"
 
-func TestPolicyCreate(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
-	srv, _ := testServer(t)
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/policies", nil)
-	if rec.Code != http.StatusGone {
-		t.Errorf("expected status 410 Gone, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPolicyGet(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
-	srv, _ := testServer(t)
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/policies/"+tid("policy_get123"), nil)
-	if rec.Code != http.StatusGone {
-		t.Errorf("expected status 410 Gone, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPolicyUpdate(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
-	srv, _ := testServer(t)
-	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/policies/"+tid("policy_upd123"), nil)
-	if rec.Code != http.StatusGone {
-		t.Errorf("expected status 410 Gone, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPolicyDelete(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
-	srv, _ := testServer(t)
-	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/policies/"+tid("policy_del123"), nil)
-	if rec.Code != http.StatusGone {
-		t.Errorf("expected status 410 Gone, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPolicyBindingsAdd(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
-	srv, _ := testServer(t)
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/policies/"+tid("policy_bind123")+"/bindings", nil)
-	if rec.Code != http.StatusGone {
-		t.Errorf("expected status 410 Gone, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPolicyBindingsList(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
-	srv, _ := testServer(t)
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/policies/"+tid("policy_blst123")+"/bindings", nil)
-	if rec.Code != http.StatusGone {
-		t.Errorf("expected status 410 Gone, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPolicyBindingRemove(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
-	srv, _ := testServer(t)
-	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/policies/"+tid("policy_brem123")+"/bindings/user/"+tid("user_remove"), nil)
-	if rec.Code != http.StatusGone {
-		t.Errorf("expected status 410 Gone, got %d: %s", rec.Code, rec.Body.String())
+	for _, tc := range []struct {
+		name, method, path string
+	}{
+		{"list", http.MethodGet, policies},
+		{"create", http.MethodPost, policies},
+		{"get", http.MethodGet, policy},
+		{"update", http.MethodPatch, policy},
+		{"delete", http.MethodDelete, policy},
+		{"add binding", http.MethodPost, bindings},
+		{"list bindings", http.MethodGet, bindings},
+		{"remove binding", http.MethodDelete, bindings + "/user/" + tid("user_remove")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequest(t, srv, tc.method, tc.path, nil)
+			if rec.Code != http.StatusGone {
+				t.Errorf("%s %s returned %d, want 410 Gone: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 

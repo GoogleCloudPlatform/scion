@@ -109,8 +109,8 @@ func assertNoMessagesFor(t *testing.T, s store.Store, recipientID string) {
 // saw exactly 1 row and silently picked the newest; the new code uses UUID
 // or exact email.  A bare display name is now ADDR_MALFORMED.
 //
-// This test also satisfies AC-A3's precondition: the "ambiguous" scenario
-// must be refused.  See TestDEF126_AC_A3_MutationGate for the mutation half.
+// AC-A3 mutation check. Restoring the LIMIT 1 display-name lookup must
+// compile and fail this test if it accepts the ambiguous name.
 // ---------------------------------------------------------------------------
 func TestDEF126_AC_A1_BareNameRefused_NeitherUserReceivesMessage(t *testing.T) {
 	srv, s, projectID, _, agentID := def126Setup(t)
@@ -193,32 +193,6 @@ func TestDEF126_AgentToUserSend_StampsDispatchStateDispatched(t *testing.T) {
 	require.Equal(t, store.MessageDispatchDispatched, result.Items[0].DispatchState,
 		"an unset DispatchState defaults to \"pending\" and is never transitioned, "+
 			"so the sweep would eventually delete this message")
-}
-
-// ---------------------------------------------------------------------------
-// AC-A3: Mutation gate — reverting the guard to len(result.Items) == 1
-// must turn AC-A1 red (and the mutation must compile).
-//
-// This is proven by AC-A1 itself: the old code used ListUsers with
-// Search + LIMIT 1, which matched by display-name substring. The new code
-// never calls ListUsers at all; it classifies the token as UUID or email
-// and rejects anything else as ADDR_MALFORMED. Reverting to the old
-// len(Items)==1 code would:
-//  1. Compile (the ListUsers API is unchanged).
-//  2. Accept "user:Preston" when exactly one row is returned (the
-//     LIMIT 1 truncation bug).
-//  3. Cause AC-A1 to fail because the test asserts a 400 ADDR_MALFORMED
-//     response that the old code would not produce.
-//
-// The mutation test is performed by the CI runner — see the test script
-// that reverts the guard and verifies the red output.
-// ---------------------------------------------------------------------------
-func TestDEF126_AC_A3_MutationGate_Documented(t *testing.T) {
-	// This test exists to document the mutation gate contract.
-	// The actual mutation verification is done externally by the CI script
-	// that reverts the guard and confirms AC-A1 goes red.
-	// This test intentionally does NOT weaken the gate.
-	t.Log("AC-A3: mutation gate documented — see CI verification script")
 }
 
 // ---------------------------------------------------------------------------

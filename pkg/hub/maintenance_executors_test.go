@@ -51,13 +51,6 @@ func TestSecretMigrationExecutor_NoGCPBackend(t *testing.T) {
 	}
 }
 
-func TestSecretMigrationExecutor_NoSecrets(t *testing.T) {
-	// This test verifies the executor handles zero secrets gracefully.
-	// We can't easily mock a GCPBackend without a real GCP client,
-	// but we can test the local-backend error path above.
-	// A full integration test would require GCP SM mock infrastructure.
-}
-
 func TestRebuildServerExecutor_BuildsThenInstallsThroughSudoInstall(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("rebuild-server only runs on linux")

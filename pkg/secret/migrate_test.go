@@ -262,6 +262,22 @@ func assertNoLeak(t *testing.T, report MigrationReport, err error, log string, s
 	}
 }
 
+func TestMigrateLocalToGCP_NoSecrets(t *testing.T) {
+	f := newMigrationFixture(t)
+	t.Cleanup(func() { _ = f.st.Close() })
+	report, _, err := f.run(t, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Migrated != 0 || report.Repaired != 0 || report.Verified != 0 ||
+		report.Gone != 0 || report.incomplete() != 0 || len(report.DecodeFailedIDs) != 0 || report.DryRun {
+		t.Errorf("expected a completed migration with no work, got %+v", report)
+	}
+	if added, disabled := f.addCount(), f.sm.disableCount(); added != 0 || disabled != 0 {
+		t.Errorf("empty migration attempted to add %d and disable %d secret versions", added, disabled)
+	}
+}
+
 func TestMigrateLocalToGCP_WritesDecodedValue(t *testing.T) {
 	f := newMigrationFixture(t)
 	const plain = "plain-api-key-value-1"

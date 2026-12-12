@@ -211,6 +211,13 @@ initial `@agent` delivery does not make replies work automatically.
 | Broker plugin ingress | `handlers_broker_inbound.go` | Resolves sender as a user and calls message authorization. A plugin's text must not mint a trusted local-agent identity. |
 | Scheduled messages | `authorize_scheduled_message.go`, scheduler handlers | Target project must currently match the event project; definitive authorization runs again at fire time. |
 | Native chat | `handlers_chat_v2.go` | User-specific handlers, topic project access, mentions, and separate DM-key history logic. |
+| Non-HTTP callbacks | Runtime Broker wake, interrupt and state notifications | Preserve and verify the originating identity when a callback crosses a project boundary. |
+
+At this revision, direct sends, set fan-out, mentions, broadcast, broker
+plugin ingress and native chat checked access before writing. Scheduled
+messages checked twice, at creation and delivery. The Phase 0 review also
+called for delivery-time checks on queued broker messages and callbacks
+so that a policy change could take effect before a retry.
 
 Message Broker callback authentication must be carried explicitly if a delivery
 is checked again after queuing. Reconstructing authority from a message's sender
