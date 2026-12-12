@@ -1032,6 +1032,7 @@ describe('injected-skills-panel — multi-provider URI normalization (mirrors P5
   let normalizeSkillURIClient: typeof import('./injected-skills-panel.js').normalizeSkillURIClient;
   let NESTED_GITLAB_GROUP_HINT: string;
   let skillUriProvider: typeof import('./injected-skills-panel.js').skillUriProvider;
+  let splitMiddleTruncatedUri: typeof import('./injected-skills-panel.js').splitMiddleTruncatedUri;
 
   const SHA = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 
@@ -1040,6 +1041,7 @@ describe('injected-skills-panel — multi-provider URI normalization (mirrors P5
     normalizeSkillURIClient = mod.normalizeSkillURIClient;
     NESTED_GITLAB_GROUP_HINT = mod.NESTED_GITLAB_GROUP_HINT;
     skillUriProvider = mod.skillUriProvider;
+    splitMiddleTruncatedUri = mod.splitMiddleTruncatedUri;
   });
 
   afterEach(cleanup);
@@ -1454,6 +1456,64 @@ describe('injected-skills-panel — multi-provider URI normalization (mirrors P5
     expect(skillUriProvider('skill://scion/global/my-skill')).toBeNull();
     expect(skillUriProvider('scion-platform://git-operations')).toBeNull();
     expect(skillUriProvider('bare-skill')).toBeNull();
+  });
+
+  it('normalizes gh:// explicit subpaths, slashed refs, uppercase scheme, and skills/<name> collapse', () => {
+    expect(normalizeSkillURIClient(`gh://acme/repo/.claude/skills/triage@${SHA}`, false)).toEqual({
+      canonical: `gh://acme/repo/.claude/skills/triage@${SHA}`,
+      transformed: false,
+    });
+    expect(
+      normalizeSkillURIClient('gh://acme/repo/.claude/skills/triage@release/v1.2', false)
+    ).toEqual({
+      canonical: 'gh://acme/repo/.claude/skills/triage@release/v1.2',
+      transformed: false,
+    });
+    expect(normalizeSkillURIClient('GH://acme/repo/.claude/skills/triage@main', false)).toEqual({
+      canonical: 'gh://acme/repo/.claude/skills/triage@main',
+      transformed: true,
+    });
+    expect(normalizeSkillURIClient('gh://acme/repo/skills/triage@main?token=TOK', false)).toEqual({
+      canonical: 'gh://acme/repo/triage@main?token=TOK',
+      transformed: true,
+    });
+    expect(normalizeSkillURIClient('gh://acme/repo/Skills/triage@main', false)).toEqual({
+      canonical: 'gh://acme/repo/Skills/triage@main',
+      transformed: false,
+    });
+
+    for (const invalid of [
+      'gh://acme/repo/a@b/skills/triage@main',
+      'gh://acme/repo/foo@bar@baz',
+      'gh://acme/repo/.claude:bad/skills/triage',
+      'gh://acme/repo/.claude\\skills/triage',
+      'gh://acme/repo/ .claude/skills/triage',
+      'gh://acme/repo/.claude/skills/triage/',
+      'gh://acme/repo//triage',
+      'gh://acme/repo/.claude/../secret',
+      'gh://acme/repo/' + 'a/'.repeat(16) + 'triage',
+      'gh://acme/repo/triage@' + 'é'.repeat(128),
+    ]) {
+      expect(() => normalizeSkillURIClient(invalid, false), invalid).toThrow();
+    }
+  });
+
+  it('keeps skill name and slashed @ref visible in splitMiddleTruncatedUri', () => {
+    expect(splitMiddleTruncatedUri('gh://owner/repo/.claude/skills/triage@release/v1.2')).toEqual({
+      prefix: 'gh://owner/repo/.claude/skills/',
+      name: 'triage@release/v1.2',
+    });
+    expect(
+      splitMiddleTruncatedUri('gh://owner/repo/.claude/skills/triage@release/v1.2?token=TOK')
+    ).toEqual({
+      prefix: 'gh://owner/repo/.claude/skills/',
+      name: 'triage@release/v1.2?token=TOK',
+    });
+    expect(splitMiddleTruncatedUri('gh://owner/repo/my-skill@main')).toEqual({
+      prefix: 'gh://owner/repo/',
+      name: 'my-skill@main',
+    });
+    expect(splitMiddleTruncatedUri('bare-skill')).toBeNull();
   });
 });
 

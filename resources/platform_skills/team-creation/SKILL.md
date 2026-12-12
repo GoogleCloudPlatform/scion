@@ -161,7 +161,8 @@ In addition to local `skills/` directories, templates can declare skill dependen
 
 ```
 skill://<registry>/<scope>/<name>@<version>                          # skill bank (Hub registry)
-gh://<owner>/<repo>/<name>[@<ref>]                                    # GitHub, <repo>/skills/<name> only
+gh://<owner>/<repo>/<name>[@<ref>]                                    # GitHub, <repo>/skills/<name>
+gh://<owner>/<repo>/<path>/<name>[@<ref>]                             # GitHub, explicit path (e.g. .claude/skills/<name>)
 https://github.com/<owner>/<repo>/tree/<ref>/<path>                   # GitHub, any path (monorepos, plugins)
 ```
 
@@ -268,7 +269,7 @@ If a role needs specialized domain knowledge or tool-usage patterns that would b
 - [ ] Template directory names are kebab-case
 - [ ] The workflow matches the user's intent
 - [ ] No CLI usage instructions are duplicated in templates
-- [ ] For skills referenced by URI: verify the URI format is correct (`skill://registry/scope/name@version`, `gh://owner/repo/name@ref`, or a full `https://github.com/.../tree/<sha>/<path>` for monorepo paths)
+- [ ] For skills referenced by URI: verify the URI format is correct (`skill://registry/scope/name@version`, `gh://owner/repo/name@ref`, `gh://owner/repo/path/to/name@ref`, or a full `https://github.com/.../tree/<sha>/<path>`)
 - [ ] No skill name is declared both locally and by URI
 - [ ] No `system-prompt.md` unless replacing the harness prompt is intended
 - [ ] Skill scripts are invoked through an interpreter (`bash`, `bun`, `python`), not `./script`

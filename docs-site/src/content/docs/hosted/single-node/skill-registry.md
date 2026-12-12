@@ -25,12 +25,12 @@ By default a skill reference resolves against the local Hub. Federation lets the
 | Source | URI form | Notes |
 | :--- | :--- | :--- |
 | Another Scion Hub / external registry | `skill://<registry-name>/…` | Configured via `scion skills registries`. |
-| GitHub repository | `gh://<owner>/<repo>/<path>[@<ref>][?token=<SECRET>]` | Sourced directly from GitHub. Supports private repos and browser URLs. |
+| GitHub repository | `gh://<owner>/<repo>/<name-or-path>[@<ref>][?token=<SECRET>]` | Sourced directly from GitHub (`skills/<name>` for a single segment, or explicit subpath when multi-segment). Supports private repos and browser URLs. |
 | GCP Vertex AI | `gcp-skill://<alias>/<skillId>@<version>` | Resolves the alias to a registry endpoint. |
 
 ### GitHub source (`gh://`)
 
-Skills can be sourced directly from a GitHub repository path. The resolver lists the skill directory with one GitHub git trees API call and caches its resolutions locally. Requests are retried with exponential backoff, and individual files are capped at 10 MB. For what a resolved `gh://` skill contains (subdirectories, executable files, symlinks and submodules), see [GitHub skill URIs](/scion/local/skills/#github-skill-uris-gh).
+Skills can be sourced directly from a GitHub repository path. A single segment after `<owner>/<repo>` resolves to `skills/<name>`; multi-segment paths (such as `gh://owner/repo/.claude/skills/triage@<sha>`) resolve to that explicit directory path in the repository. The resolver lists the skill directory with one GitHub git trees API call and caches its resolutions locally. Requests are retried with exponential backoff, and individual files are capped at 10 MB. For what a resolved `gh://` skill contains (subdirectories, executable files, symlinks and submodules), see [GitHub skill URIs](/scion/local/skills/#github-skill-uris-gh).
 
 #### Authentication & reliability
 
