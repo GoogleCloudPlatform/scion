@@ -1535,8 +1535,9 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 	// Fan out DM messages to user.<id>.chat.dm for both participants so the
 	// v2 frontend (which subscribes to user.<self>.chat.>) receives real-time
 	// DM updates. The wave-1 user.<id>.message subject above is kept for
-	// backward compat. Wave-2 §4.4.
-	if msg.Channel == "web" && (convKind == "direct" || strings.HasPrefix(chatKey, "dm:")) {
+	// backward compat. Wave-2 §4.4. Any channel: a DM answered on another
+	// spoke (e.g. telegram) must still show in the web DM view.
+	if convKind == "direct" || strings.HasPrefix(chatKey, "dm:") {
 		if strings.HasPrefix(chatKey, "dm:") {
 			// Publish to both participants extracted from the DM key.
 			dmParts := strings.Split(chatKey, ":")

@@ -898,6 +898,16 @@ func (s *Server) resolveOutboundRouting(
 				// misrouting (live bug: native DM routed to discord because
 				// affinity said "discord" for an unrelated context).
 
+				// A native DM that the user last wrote to from another registered
+				// channel (e.g. Telegram) is answered on that channel. This does
+				// not reintroduce DEF-168: the channel is read from the user's
+				// last message in this same conversation, never from the
+				// per-(user, project, agent) affinity row, which may come from
+				// an unrelated context.
+				if channel == "" && convResult.Surface == "native" && strings.HasPrefix(recipient, "user:") {
+					channel = dmLastUserChannel(ctx, s.messageLog, s.store, s.GetMessageBrokerProxy(), convResult.ConversationID, recipientID)
+				}
+
 				// Fall back to surface → channel mapping.
 				if channel == "" {
 					derivedCh, derivErr := messaging.SurfaceToChannel(convResult.Surface)
@@ -5419,6 +5429,37 @@ func (s *Server) validateChannelRegistered(w http.ResponseWriter, channel string
 		ValidationError(w, fmt.Sprintf("channel %q is not registered; available channels: %s", channel, strings.Join(available, ", ")), nil)
 	}
 	return false
+}
+
+// dmLastUserChannel returns the channel of the newest message sent by userID
+// in conversation convID, or "" when there is none, it is "web", or no spoke
+// is registered for it. Errors are logged and treated as "no channel".
+func dmLastUserChannel(ctx context.Context, log *slog.Logger, st store.Store, bp *MessageBrokerProxy, convID, userID string) string {
+	if log == nil {
+		log = slog.Default()
+	}
+	if st == nil || bp == nil || convID == "" || userID == "" {
+		return ""
+	}
+	res, err := st.ListMessages(ctx, store.MessageFilter{ConversationID: convID, SenderID: userID},
+		store.ListOptions{Limit: 1, SkipTotalCount: true})
+	if err != nil {
+		log.Error("Failed to look up last user channel in DM", "conversation_id", convID, "error", err)
+		return ""
+	}
+	if res == nil || len(res.Items) == 0 {
+		return ""
+	}
+	last := res.Items[0].Channel
+	if last == "" || last == "web" {
+		return ""
+	}
+	for _, ch := range bp.ListChannels() {
+		if ch.RoutingKey() == last {
+			return last
+		}
+	}
+	return ""
 }
 
 // logAgentMessageRefused logs a 4xx validation or authorization refusal of a
