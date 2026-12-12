@@ -109,6 +109,25 @@ func NewGCP(t testing.TB, clk *Clock) *GCP {
 			_, _ = w.Write([]byte(`{"error":{"status":"PERMISSION_DENIED","message":"denied"}}`))
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, ":signJwt") {
+			sa := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/projects/-/serviceAccounts/"), ":signJwt")
+			var reqBody struct {
+				Payload string `json:"payload"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			var claims map[string]any
+			_ = json.Unmarshal([]byte(reqBody.Payload), &claims)
+			g.mu.Lock()
+			if o, ok := g.EmailOverride[sa]; ok {
+				claims["email"] = o
+			}
+			claims["n"] = len(g.minted) + 1
+			tok := JWT(claims)
+			g.minted = append(g.minted, tok)
+			g.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]string{"keyId": "k1", "signedJwt": tok})
+			return
+		}
 		sa := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/projects/-/serviceAccounts/"), ":generateIdToken")
 		var body struct {
 			Audience string `json:"audience"`

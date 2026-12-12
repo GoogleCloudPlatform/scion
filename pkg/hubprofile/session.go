@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
+	_ "github.com/GoogleCloudPlatform/scion/pkg/transportauth/cmdsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -88,6 +89,14 @@ type Deps struct {
 	Debugf func(format string, args ...any)
 }
 
+// isAgentExecution reports whether getenv indicates an agent container/CLI
+// execution where workstation ADC fallback must never be used.
+func isAgentExecution(getenv func(string) string) bool {
+	return getenv("SCION_CLI_MODE") == "agent" ||
+		getenv("SCION_HOST_UID") != "" ||
+		getenv("SCION_AGENT_ID") != ""
+}
+
 func (d *Deps) fill() {
 	if d.Getenv == nil {
 		d.Getenv = os.Getenv
@@ -97,6 +106,9 @@ func (d *Deps) fill() {
 	}
 	if d.AccessTokens == nil {
 		d.AccessTokens = func(getenv func(string) string) (transportauth.AccessTokenProvider, error) {
+			if getenv(transportauth.EnvMetadataMode) == "" && !isAgentExecution(getenv) && transportauth.DefaultAccessTokenProvider != nil {
+				return transportauth.DefaultAccessTokenProvider()
+			}
 			base, err := transportauth.AssignModeMetadataBaseURL(getenv)
 			if err != nil {
 				return nil, err
@@ -137,7 +149,7 @@ type Session struct {
 	access     transportauth.AccessTokenProvider
 	accessErr  error
 
-	transport *transportauth.IAMIDTokenSource // nil for transport none
+	transport transportauth.TokenSource // nil for transport none
 
 	issuerMu       sync.Mutex
 	issuerAudience string
@@ -195,7 +207,7 @@ func Open(opts Options, deps Deps) (*Session, error) {
 	s.opts.Profile.Endpoint = endpoint
 
 	if p.Transport == TransportIAP {
-		src, err := transportauth.NewIAMIDTokenSource(p.UATServiceAccount, p.IAPAudience, lazyAccess{s}, s.iamOpts()...)
+		src, err := s.buildTransportSource()
 		if err != nil {
 			return nil, err
 		}
@@ -225,6 +237,31 @@ func (s *Session) iamOpts() []transportauth.IAMIDTokenSourceOption {
 		opts = append(opts, transportauth.WithIAMCredentialsURL(s.deps.IAMCredentialsURL))
 	}
 	return opts
+}
+
+func (s *Session) signJWTOpts() []transportauth.IAMSignJWTOption {
+	opts := []transportauth.IAMSignJWTOption{transportauth.WithSignJWTClock(s.deps.Now)}
+	if s.deps.IAMCredentialsURL != "" {
+		opts = append(opts, transportauth.WithSignJWTIAMCredentialsURL(s.deps.IAMCredentialsURL))
+	}
+	return opts
+}
+
+func (s *Session) buildTransportSource() (transportauth.TokenSource, error) {
+	p := s.opts.Profile
+	if strings.TrimSpace(p.TransportCommand) != "" {
+		return transportauth.NewCommandSource(p.TransportCommand, transportauth.WithCommandClock(s.deps.Now))
+	}
+	sa := p.EffectiveIAPServiceAccount()
+	aud := p.EffectiveIAPAudience()
+	method, err := p.EffectiveIAPMethod()
+	if err != nil {
+		return nil, err
+	}
+	if method == transportauth.IAPMethodSignJWT {
+		return transportauth.NewIAMSignJWTSource(sa, aud, lazyAccess{s}, s.signJWTOpts()...)
+	}
+	return transportauth.NewIAMIDTokenSource(sa, aud, lazyAccess{s}, s.iamOpts()...)
 }
 
 // lazyAccess resolves the access token provider on first use, so a session
@@ -377,7 +414,7 @@ func (s *Session) IssuerAudience(ctx context.Context) (string, error) {
 	if !strings.HasPrefix(st.TestIssuerAudience, IssuerAudiencePrefix) || len(st.TestIssuerAudience) == len(IssuerAudiencePrefix) || hasControlOrSpace(st.TestIssuerAudience) {
 		return "", fmt.Errorf("the target hub's issuer audience is not of the form %s<hub id>; refusing to mint an issuer token for it", IssuerAudiencePrefix)
 	}
-	if st.TestIssuerAudience == s.opts.Profile.IAPAudience {
+	if iapAud := s.opts.Profile.EffectiveIAPAudience(); iapAud != "" && st.TestIssuerAudience == iapAud {
 		return "", errors.New("the target hub's issuer audience equals the profile's IAP audience; refusing to mint an issuer token for it")
 	}
 	s.issuerAudience = st.TestIssuerAudience
@@ -653,7 +690,11 @@ func (t *profileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if t.s.transport != nil && t.s.isTarget(req.URL) {
 		tok, err := t.s.transport.Token()
 		if err != nil {
-			return nil, fmt.Errorf("IAP transport token for %s: %w", t.s.opts.Profile.UATServiceAccount, err)
+			label := t.s.opts.Profile.EffectiveIAPServiceAccount()
+			if label == "" {
+				label = "credential helper"
+			}
+			return nil, fmt.Errorf("IAP transport token for %s: %w", label, err)
 		}
 		clone.Header.Set("Proxy-Authorization", "Bearer "+tok)
 	}
