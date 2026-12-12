@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -275,6 +276,123 @@ func TestSystemOneEvaluateCLI_RefusalExitCodesAndJSON(t *testing.T) {
 			[]string{"--spec", specFile, "--text", "hello"}, "")
 		require.Error(t, err)
 		assert.Equal(t, 1, exitCodeFor(err))
+	})
+}
+
+func TestSystemOneEvaluateCLI_JSONErrorRequestID(t *testing.T) {
+	specFile := writeTempEvalFile(t, "rule.json", testEvalEnvelopeJSON)
+
+	cases := []struct {
+		name         string
+		status       int
+		retryAfter   string
+		body         string
+		requestID    string
+		wantExitCode int
+	}{
+		{
+			name:         "400_bad_request",
+			status:       http.StatusBadRequest,
+			body:         `{"error":{"code":"invalid_rule","message":"bad spec","details":{"path":"spec.version"}}}`,
+			requestID:    "req-400-abc",
+			wantExitCode: 4,
+		},
+		{
+			name:         "403_evaluation_not_enabled",
+			status:       http.StatusForbidden,
+			body:         `{"error":{"code":"evaluation_not_enabled","message":"not enabled"}}`,
+			requestID:    "req-403-def",
+			wantExitCode: 5,
+		},
+		{
+			name:         "404_not_found",
+			status:       http.StatusNotFound,
+			body:         `{"error":{"code":"not_found","message":"Endpoint not found"}}`,
+			requestID:    "req-404-ghi",
+			wantExitCode: 5,
+		},
+		{
+			name:         "429_rate_limited",
+			status:       http.StatusTooManyRequests,
+			retryAfter:   "7",
+			body:         `{"error":{"code":"rate_limited","message":"too many requests"}}`,
+			requestID:    "req-429-jkl",
+			wantExitCode: 75,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"_with_header", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Request-ID", tc.requestID)
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			stdout, stderr, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+				[]string{"--spec", specFile, "--text", "hello", "--json"}, "")
+
+			require.Error(t, err)
+			assert.Equal(t, tc.wantExitCode, exitCodeFor(err))
+			assert.True(t, isReportedInJSON(err))
+			if tc.retryAfter != "" {
+				assert.Contains(t, stderr, "Retry-After: "+tc.retryAfter)
+			}
+
+			var decoded map[string]map[string]any
+			require.NoError(t, json.Unmarshal([]byte(stdout), &decoded))
+			assert.Equal(t, tc.requestID, decoded["error"]["request_id"])
+			assert.NotContains(t, stdout, `"requestId"`)
+		})
+
+		t.Run(tc.name+"_without_header", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			stdout, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+				[]string{"--spec", specFile, "--text", "hello", "--json"}, "")
+
+			require.Error(t, err)
+			assert.Equal(t, tc.wantExitCode, exitCodeFor(err))
+			assert.Equal(t, tc.body+"\n", stdout, "without X-Request-ID, raw body must be preserved verbatim")
+		})
+	}
+
+	t.Run("non_json_fallback_with_header", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("X-Request-ID", "req-502-fallback")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, "upstream gateway failed")
+		}))
+		defer srv.Close()
+
+		stdout, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+			[]string{"--spec", specFile, "--text", "hello", "--json"}, "")
+
+		require.Error(t, err)
+		assert.Equal(t, 1, exitCodeFor(err))
+		assert.True(t, isReportedInJSON(err))
+
+		var decoded map[string]map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &decoded))
+		assert.Equal(t, "internal_error", decoded["error"]["code"])
+		assert.Equal(t, "upstream gateway failed", decoded["error"]["message"])
+		assert.Equal(t, "req-502-fallback", decoded["error"]["request_id"])
+		_, hasCamel := decoded["error"]["requestId"]
+		assert.False(t, hasCamel)
 	})
 }
 
@@ -626,6 +744,18 @@ func TestSystemOneHelp_PointsToSkillAndBounded(t *testing.T) {
 	helpText := evalOut.String()
 	assert.Contains(t, helpText, "scion-system-one")
 	assert.Contains(t, helpText, "scion help global-flags")
+	assert.Contains(t, helpText, "send {} and read the validator path")
+	const embeddedSpec = `{"version":1,"questions":[{"id":"ok","type":"binary","instructions":"Is this ready?"}],"output":{"question":"ok"}}`
+	assert.Contains(t, helpText, embeddedSpec)
+	assert.True(t, json.Valid([]byte(embeddedSpec)), "embedded help spec must be valid JSON")
+	evalEnv := spec.EvaluateContentEnv()
+	_, compileErr := spec.Compile([]byte(embeddedSpec), spec.CompileOptions{
+		Kind:        spec.KindJudgmentBool,
+		Environment: &evalEnv,
+		Inputs:      []string{spec.EvaluateFieldText},
+	})
+	require.NoError(t, compileErr, "embedded help spec must compile against evaluate@v1")
 	lines := strings.Count(helpText, "\n")
 	assert.Less(t, lines, 60, "scion system-one evaluate --help must stay under 60 lines (got %d)", lines)
+	t.Logf("scion system-one evaluate --help line count: %d", lines)
 }

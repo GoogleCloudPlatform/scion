@@ -15,11 +15,14 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 )
 
 // isJSONOutput returns true if the output format is set to JSON (via --format json or --json).
@@ -57,6 +60,156 @@ func writeJSONTo(out io.Writer, v any) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+type apiErrorJSONEnvelope struct {
+	Error apiErrorJSONBody `json:"error"`
+}
+
+type apiErrorJSONBody struct {
+	Code      string                 `json:"code"`
+	Message   string                 `json:"message"`
+	Details   map[string]interface{} `json:"details,omitempty"`
+	RequestID string                 `json:"request_id,omitempty"`
+}
+
+// writeAPIErrorJSON writes a Hub API error as a JSON envelope to out.
+//
+// When rawBody is valid JSON, its bytes are preserved without altering or
+// reordering existing fields; if rawBody is a JSON object with an "error"
+// object that lacks a "request_id" field and apiErr carries a non-empty
+// RequestID (for example from X-Request-ID), "request_id" is appended inside
+// "error". When rawBody is empty or not valid JSON, a fallback
+// {"error":{"code","message","details"?,"request_id"?}} envelope is written.
+func writeAPIErrorJSON(out io.Writer, rawBody []byte, apiErr *apiclient.APIError) error {
+	requestID := ""
+	if apiErr != nil {
+		requestID = apiErr.RequestID
+	}
+	if body, ok := injectRequestIDIntoErrorJSON(rawBody, requestID); ok {
+		if _, err := out.Write(body); err != nil {
+			return err
+		}
+		_, err := out.Write([]byte("\n"))
+		return err
+	}
+
+	var envelope apiErrorJSONEnvelope
+	if apiErr != nil {
+		envelope.Error.Code = apiErr.Code
+		envelope.Error.Message = apiErr.Message
+		envelope.Error.Details = apiErr.Details
+		envelope.Error.RequestID = apiErr.RequestID
+	}
+	return writeJSONTo(out, envelope)
+}
+
+// injectRequestIDIntoErrorJSON preserves rawBody when it is valid JSON,
+// appending "request_id" inside the top-level "error" object only when
+// requestID is non-empty and "error.request_id" is absent.
+func injectRequestIDIntoErrorJSON(rawBody []byte, requestID string) ([]byte, bool) {
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return nil, false
+	}
+	if requestID == "" {
+		return trimmed, true
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return trimmed, true
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return trimmed, true
+	}
+
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return trimmed, true
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return trimmed, true
+		}
+		if key != "error" {
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return trimmed, true
+			}
+			continue
+		}
+
+		valTok, err := dec.Token()
+		if err != nil {
+			return trimmed, true
+		}
+		if delim, ok := valTok.(json.Delim); !ok || delim != '{' {
+			return trimmed, true
+		}
+
+		hasFields := false
+		hasRequestID := false
+		for dec.More() {
+			nestedKeyTok, err := dec.Token()
+			if err != nil {
+				return trimmed, true
+			}
+			nestedKey, ok := nestedKeyTok.(string)
+			if !ok {
+				return trimmed, true
+			}
+			hasFields = true
+			if nestedKey == "request_id" {
+				hasRequestID = true
+			}
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return trimmed, true
+			}
+		}
+
+		closeTok, err := dec.Token()
+		if err != nil {
+			return trimmed, true
+		}
+		if delim, ok := closeTok.(json.Delim); !ok || delim != '}' {
+			return trimmed, true
+		}
+		if hasRequestID {
+			return trimmed, true
+		}
+
+		closeIdx := int(dec.InputOffset()) - 1
+		if closeIdx < 0 || closeIdx >= len(trimmed) || trimmed[closeIdx] != '}' {
+			return trimmed, true
+		}
+		insertPos := closeIdx
+		for insertPos > 0 && (trimmed[insertPos-1] == ' ' || trimmed[insertPos-1] == '\t' || trimmed[insertPos-1] == '\n' || trimmed[insertPos-1] == '\r') {
+			insertPos--
+		}
+
+		encodedID, err := json.Marshal(requestID)
+		if err != nil {
+			return trimmed, true
+		}
+
+		var out bytes.Buffer
+		out.Grow(len(trimmed) + len(encodedID) + len(`,"request_id":`))
+		out.Write(trimmed[:insertPos])
+		if hasFields {
+			out.WriteByte(',')
+		}
+		out.WriteString(`"request_id":`)
+		out.Write(encodedID)
+		out.Write(trimmed[insertPos:])
+		return out.Bytes(), true
+	}
+
+	return trimmed, true
 }
 
 // outputNDJSON writes v to out as a single compact JSON line (NDJSON)

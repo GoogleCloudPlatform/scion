@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -383,7 +384,7 @@ func resolveProjectSettingKey(key string) (projectSettingField, []string, error)
 		}
 		return f, parts[1:], nil
 	}
-	msg := fmt.Sprintf("%q is not a project setting", key)
+	msg := fmt.Sprintf("%q is not a project setting (unknown to this CLI version %s; a newer Hub may support it)", key, version.Short())
 	if s := suggestProjectSetting(head); s != "" {
 		msg += "; did you mean " + s + "?"
 	}

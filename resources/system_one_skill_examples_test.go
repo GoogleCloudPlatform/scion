@@ -108,12 +108,10 @@ func TestScionSystemOneSkill_SpecExamplesCompile(t *testing.T) {
 		if err := json.Unmarshal([]byte(blk), &top); err != nil {
 			t.Fatalf("SKILL.md json block #%d is not a JSON object: %v", i+1, err)
 		}
-		_, hasSpec := top["spec"]
-		_, hasDialect := top["dialect"]
-		_, hasVersion := top["version"]
-		_, hasQuestions := top["questions"]
-		if !hasSpec && !hasDialect && !hasVersion && !hasQuestions {
-			// Captured response or error JSON block.
+		_, hasClass := top["class"]
+		_, hasError := top["error"]
+		if hasClass || hasError {
+			// Captured evaluation response or error JSON block.
 			continue
 		}
 
