@@ -41,6 +41,7 @@ func eval(t *testing.T, p string) string {
 // TestDetectRepoRoot_ExplicitWorkspaceSkipsGitDetection is the regression guard:
 // an explicit --workspace inside a git repo must return "" (plain mount), not the
 // repo root — otherwise the whole repo, including sibling dirs, leaks in.
+// The same explicit flag is supplied on resume after workspace recovery.
 func TestDetectRepoRoot_ExplicitWorkspaceSkipsGitDetection(t *testing.T) {
 	root := t.TempDir()
 	setupGitRepo(t, root)
@@ -57,29 +58,6 @@ func TestDetectRepoRoot_ExplicitWorkspaceSkipsGitDetection(t *testing.T) {
 	// Explicit workspace = the repo root itself -> still plain-mounted, "".
 	if got := mustDetectRepoRoot(t, true, root, root); got != "" {
 		t.Fatalf("explicit workspace at repo root: got repoRoot %q, want \"\"", got)
-	}
-}
-
-// TestDetectRepoRoot_ExplicitWorkspaceResume covers resume/restart: opts.Workspace
-// is empty but the persisted ExplicitWorkspace flag re-derives explicit=true, so
-// the recovered explicit path must stay plain-mounted rather than widening to the
-// enclosing repo — for both a subdir and the repo root itself.
-func TestDetectRepoRoot_ExplicitWorkspaceResume(t *testing.T) {
-	root := t.TempDir()
-	setupGitRepo(t, root)
-	subA := filepath.Join(root, "subA")
-	if err := os.MkdirAll(subA, 0755); err != nil {
-		t.Fatalf("mkdir subA: %v", err)
-	}
-
-	// Explicit subdir recovered as effectiveWorkspace on resume -> "".
-	if got := mustDetectRepoRoot(t, true, subA, root); got != "" {
-		t.Fatalf("resume explicit subdir workspace: got repoRoot %q, want \"\"", got)
-	}
-
-	// Explicit repo root recovered as effectiveWorkspace on resume -> "".
-	if got := mustDetectRepoRoot(t, true, root, root); got != "" {
-		t.Fatalf("resume explicit repo-root workspace: got repoRoot %q, want \"\"", got)
 	}
 }
 

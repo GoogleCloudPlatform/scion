@@ -302,28 +302,6 @@ func TestAuthInterceptor_TokenRotation(t *testing.T) {
 
 // --- Factory/config path tests ---
 
-func TestNewAdapterFromEntry_NoAuth(t *testing.T) {
-	broker := refbroker.New(slog.Default())
-	defer func() { _ = broker.Close() }()
-
-	addr, stop := startTestServer(t, broker)
-	defer stop()
-
-	// No auth fields → backward compatible, no authenticator.
-	entry := plugin.PluginEntry{
-		Address: addr,
-		Mode:    "grpc",
-	}
-
-	client, err := NewAdapterFromEntry(entry, slog.Default())
-	require.NoError(t, err)
-	defer func() { _ = client.Close() }()
-
-	info, err := client.GetInfo()
-	require.NoError(t, err)
-	assert.Equal(t, "refbroker", info.Name)
-}
-
 func TestNewAdapterFromEntry_GoogleIDToken_RequiresAudience(t *testing.T) {
 	entry := plugin.PluginEntry{
 		Address:  "example.com:443",

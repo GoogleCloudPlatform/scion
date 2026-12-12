@@ -375,7 +375,7 @@ func TestListRoleBindingsForPrincipals_EmptyInput(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// (c) Invalid scope/principal combinations.
+// (c, h) Invalid scope/principal combinations and role scope compatibility.
 // ---------------------------------------------------------------------------
 
 func TestCreateRoleBinding_ProjectScopedWithSystemRole_Rejected(t *testing.T) {
@@ -840,43 +840,6 @@ func TestCreateRoleBinding_ProjectOwner_DirectUser_Succeeds(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, store.RoleBindingPrincipalUser, rb.PrincipalType)
-}
-
-// ---------------------------------------------------------------------------
-// (h) Scope compatibility validation.
-// ---------------------------------------------------------------------------
-
-func TestCreateRoleBinding_ScopeMismatch_SystemRoleProjectScope(t *testing.T) {
-	env := newRoleTestEnv(t)
-	ctx := context.Background()
-
-	// hub-member is system-scoped, cannot be bound at project scope.
-	_, err := env.roleStore.CreateRoleBinding(ctx, &store.RoleBinding{
-		RoleDefinitionID: env.systemRoleDef.ID,
-		PrincipalType:    store.RoleBindingPrincipalUser,
-		PrincipalID:      env.userID,
-		ScopeType:        store.RoleScopeProject,
-		ScopeID:          env.projectID,
-		CreatedBy:        "test",
-	})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, store.ErrScopeMismatch))
-}
-
-func TestCreateRoleBinding_ScopeMismatch_ProjectRoleSystemScope(t *testing.T) {
-	env := newRoleTestEnv(t)
-	ctx := context.Background()
-
-	// project-member is project-scoped, cannot be bound at system scope.
-	_, err := env.roleStore.CreateRoleBinding(ctx, &store.RoleBinding{
-		RoleDefinitionID: env.projectRoleDef.ID,
-		PrincipalType:    store.RoleBindingPrincipalUser,
-		PrincipalID:      env.userID,
-		ScopeType:        store.RoleScopeSystem,
-		CreatedBy:        "test",
-	})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, store.ErrScopeMismatch))
 }
 
 // ---------------------------------------------------------------------------

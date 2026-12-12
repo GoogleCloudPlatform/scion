@@ -292,8 +292,8 @@ func TestBuildStoreBrokerProfiles_DockerDefaultKeepsAllProfiles(t *testing.T) {
 	for _, p := range profiles {
 		types[p.Type] = true
 	}
-	assert.True(t, types["docker"])
-	assert.True(t, types["kubernetes"])
+	assert.True(t, types["docker"], "docker profile should be present")
+	assert.True(t, types["kubernetes"], "kubernetes profile should be present")
 }
 
 func TestBuildStoreBrokerProfiles_EmptyAfterFilterFallsBackToDefault(t *testing.T) {
@@ -309,25 +309,6 @@ func TestBuildStoreBrokerProfiles_EmptyAfterFilterFallsBackToDefault(t *testing.
 	assert.Equal(t, "default", profiles[0].Name)
 	assert.Equal(t, "cloudrun", profiles[0].Type)
 	assert.True(t, profiles[0].Available)
-}
-
-func TestBuildStoreBrokerProfiles_StarterHubKeepsDockerProfiles(t *testing.T) {
-	settings := &config.Settings{
-		Profiles: map[string]config.ProfileConfig{
-			"local":  {Runtime: "docker"},
-			"remote": {Runtime: "kubernetes"},
-		},
-	}
-
-	profiles := buildStoreBrokerProfiles(settings, nil, "docker", nil)
-
-	assert.Len(t, profiles, 2, "starter hub (docker default) should keep docker profiles")
-	types := map[string]bool{}
-	for _, p := range profiles {
-		types[p.Type] = true
-	}
-	assert.True(t, types["docker"], "docker profile should be present")
-	assert.True(t, types["kubernetes"], "kubernetes profile should be present")
 }
 
 func TestRegisterGlobalProjectAndBroker_CloudRunSuppressesDockerProfile(t *testing.T) {

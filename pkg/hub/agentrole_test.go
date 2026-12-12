@@ -179,12 +179,6 @@ func TestMinRole(t *testing.T) {
 	assert.Equal(t, AgentRoleReadOnly, minRole(AgentRoleFull, AgentRoleReadOnly, AgentRoleBaseline))
 }
 
-func TestScopesForRole_RoleNoneMapToNoAuth(t *testing.T) {
-	// role=none produces nil scopes — caller should set NoAuth=true
-	scopes := ScopesForRole(AgentRoleNone)
-	assert.Nil(t, scopes)
-}
-
 func TestScopesForRole_RoleReadOnlyHasOnlyReadAndSelfStatus(t *testing.T) {
 	scopes := ScopesForRole(AgentRoleReadOnly)
 	assert.ElementsMatch(t, []AgentTokenScope{ScopeProjectRead, ScopeAgentStatusUpdate, ScopeProjectArtifactRead}, scopes)

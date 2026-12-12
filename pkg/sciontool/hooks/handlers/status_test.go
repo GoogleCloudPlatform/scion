@@ -213,7 +213,7 @@ func TestStatusHandler_StickyCompletedNotClearedByToolStart(t *testing.T) {
 	err := h.UpdateActivity(state.ActivityCompleted, "")
 	require.NoError(t, err)
 
-	// Tool-start should NOT clear completed
+	// Wrap-up tools may run after task_completed without clearing it.
 	err = h.Handle(&hooks.Event{
 		Name: hooks.EventToolStart,
 		Data: hooks.EventData{ToolName: "Bash"},
@@ -261,26 +261,6 @@ func TestStatusHandler_Handle_ClearsWaitingOnActivity(t *testing.T) {
 			assert.NotEqual(t, "waiting_for_input", info.Activity, "waiting_for_input should be cleared")
 		})
 	}
-}
-
-func TestStatusHandler_Handle_DoesNotClearCompletedOnToolStart(t *testing.T) {
-	tmpDir := t.TempDir()
-	statusPath := filepath.Join(tmpDir, "agent-info.json")
-	h := &StatusHandler{StatusPath: statusPath}
-
-	// Pre-set activity to completed
-	err := h.UpdateActivity(state.ActivityCompleted, "")
-	require.NoError(t, err)
-
-	// Handle a tool-start event — tools may fire after task_completed as wrap-up
-	err = h.Handle(&hooks.Event{
-		Name: hooks.EventToolStart,
-		Data: hooks.EventData{ToolName: "Bash"},
-	})
-	require.NoError(t, err)
-
-	info := readAgentInfo(t, statusPath)
-	assert.Equal(t, "completed", info.Activity, "completed should not be cleared by tool-start")
 }
 
 func TestStatusHandler_Handle_DoesNotClearCompletedOnAgentEnd(t *testing.T) {
