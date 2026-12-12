@@ -47,6 +47,7 @@ const (
 	substrateBootstrapPath = "/scion/v1/bootstrap"
 	substrateExecPath      = "/scion/v1/exec"
 	substrateLogsPath      = "/scion/v1/logs"
+	substratePTYPath       = "/scion/v1/pty"
 )
 
 // Per-request deadlines for router calls. RouterClient itself carries no
@@ -97,10 +98,11 @@ type bootstrapFile struct {
 
 // bootstrapRequest is the POST /scion/v1/bootstrap body (substrate-runtime.md §5.3).
 type bootstrapRequest struct {
-	Env          map[string]string `json:"env"`
-	Files        []bootstrapFile   `json:"files"`
-	StartCmd     string            `json:"start_cmd"`
-	ControlToken string            `json:"control_token"`
+	Env                  map[string]string `json:"env"`
+	Files                []bootstrapFile   `json:"files"`
+	StartCmd             string            `json:"start_cmd"`
+	ControlToken         string            `json:"control_token"`
+	EnablePortForwarding bool              `json:"enable_port_forwarding,omitempty"`
 }
 
 // healthzResponse is the GET /scion/v1/healthz body.
@@ -212,10 +214,10 @@ func buildBootstrapEnv(cfg RunConfig) map[string]string {
 		setEnv(telemetryGCPCredentialsEnvVar, credPath, false)
 	}
 
-	// SCION_RUNTIME=substrate lets sciontool disable autoexpose/port-forward
-	// (blocked by Substrate's default-deny, no-WebSocket-egress posture —
-	// substrate-runtime.md §1) so it does not spin retrying a tunnel that can
-	// never connect.
+	// SCION_RUNTIME=substrate identifies the runtime inside the actor.
+	// Port forwarding and Conduit sessions are controlled separately via
+	// bootstrapRequest.EnablePortForwarding (gated on operator-only
+	// V1SubstrateConfig.WebSocketEgress) rather than via workload-visible env.
 	setEnv("SCION_RUNTIME", "substrate", false)
 
 	// SCION_HOST_UID/GID: every other runtime sets these (buildCommonRunArgs,

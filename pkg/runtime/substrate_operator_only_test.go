@@ -197,6 +197,26 @@ var operatorOnlyRows = []struct {
 		wantRefused: true,
 	},
 	{
+		name: "websocket_egress-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"websocket_egress": true}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if !sc.WebSocketEgress {
+				t.Fatal("effective websocket_egress = false, want true")
+			}
+		},
+		wantRefused: true,
+	},
+	{
 		name: "router_connect_endpoint-only override",
 		projectSettings: `{
 			"schema_version": "1",

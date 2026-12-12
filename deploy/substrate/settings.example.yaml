@@ -101,6 +101,11 @@ runtimes:
       # "egress_trust_bundle: only needed under sdsmint". Leave unset on a
       # plain-gateway install; setting it there breaks every actor.
       # egress_trust_bundle: egress-mitm.ate.dev
+      # Enable outbound WebSocket egress for actors (Conduit agent sessions,
+      # port forwarding, and auto-expose). Requires Agent Substrate v1.1.0-rc.2+
+      # (WebSocket over HTTP/1.1 in atenet-egress); leave false (default) on
+      # Substrate v1.0.x clusters.
+      # websocket_egress: true
       template_ready_timeout: 10m
 
 profiles:

@@ -137,6 +137,11 @@ type InitRunOptions struct {
 	// caller whose network path can't route that traffic sets this to true.
 	DisablePortForwarding bool
 
+	// ExtraDeniedPorts lists additional loopback ports that must never be
+	// forwarded over Conduit TCP/SSH or legacy port-forward tunnels, nor
+	// auto-exposed (for example substrate-serve's own control server port).
+	ExtraDeniedPorts []int
+
 	// DisableConduit keeps the legacy port-forward tunnel even when the hub
 	// advertises conduit (hub.conduit in SCION_HUB_EXPERIMENTS). The zero
 	// value dials the conduit endpoint when, and only when, the hub
@@ -1541,9 +1546,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// host key report attempted (bounded), before the harness starts.
 	var conduitSSH *sshd.Config
 	if hubClient != nil && hubClient.IsConfigured() && !opts.DisablePortForwarding {
-		conduitSSH = prepareConduitSSH(hubClient, !opts.DisableConduit,
+		conduitSSH = prepareConduitSSHWithDeniedPorts(hubClient, !opts.DisableConduit,
 			conduitPTYUser(targetUID, targetGID, rootless, opts.RequirePrivilegeDrop),
-			sshSessionEnv(config), os.Getenv)
+			sshSessionEnv(config), os.Getenv, opts.ExtraDeniedPorts)
 	}
 
 	// since_init_ms (not elapsed_ms, unlike the other sciontool init: lines
@@ -1778,16 +1783,23 @@ func RunInit(args []string, opts InitRunOptions) int {
 				if execOpts != nil {
 					execOpts.OnLiveWork = func(fn func() *liveness.LiveWork) { execLiveWork.Store(&fn) }
 				}
-				go newPortForwarding(hubClient, opts.DisableConduit, ptyUser, conduitSSH,
-					conduitDeliverOptions(os.Getenv, exec.LookPath, childArgs, ptyUser, agentHome),
+				deliverLookPath := exec.LookPath
+				if opts.RequirePrivilegeDrop {
+					deliverLookPath = rootexec.Resolve
+				}
+				go newPortForwardingWithDeniedPorts(hubClient, opts.DisableConduit, ptyUser, conduitSSH,
+					conduitDeliverOptions(os.Getenv, deliverLookPath, childArgs, ptyUser, agentHome),
 					execOpts,
-					os.Getenv).run(ctx)
+					os.Getenv, opts.ExtraDeniedPorts).run(ctx)
 
 				// Auto-expose: detect and register listening ports (skipped in shell
 				// execution containers: the Hub refuses port exposure and capped
 				// shell tokens lack RegisterPort scope).
 				if !shellIsolation {
 					if autoExposeCfg := autoexpose.ConfigFromEnv(); autoExposeCfg.Enabled && hubClient != nil {
+						if len(opts.ExtraDeniedPorts) > 0 {
+							autoExposeCfg.DeniedPorts = mergeDeniedPorts(autoExposeCfg.DeniedPorts, opts.ExtraDeniedPorts)
+						}
 						reconciler := autoexpose.NewReconciler(hubClient, autoExposeCfg)
 						reconciler.SetMessageClient(&hubMessageAdapter{client: hubClient})
 						go reconciler.Run(ctx)

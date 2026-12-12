@@ -272,9 +272,9 @@ var substrateRuntimeBuilder = newSubstrateRuntimeFromConfig
 
 // substrateRuntimeCacheKey returns a canonical, deterministic string key for
 // cfg. encoding/json sorts map keys and has no other source of
-// nondeterminism for this struct (all fields are strings, a string map, or
-// a string slice), so two configs with the same field values always produce
-// the same key regardless of construction order.
+// nondeterminism for this struct (all fields are booleans, strings, a string
+// map, or a string slice), so two configs with the same field values always
+// produce the same key regardless of construction order.
 func substrateRuntimeCacheKey(cfg config.V1SubstrateConfig) (string, error) {
 	b, err := json.Marshal(cfg)
 	if err != nil {
@@ -500,16 +500,11 @@ func (r *SubstrateRuntime) PerProfileInstances() bool { return true }
 
 var _ PerProfileInstancesRuntime = (*SubstrateRuntime)(nil)
 
-// SupportsAttach implements AttachCapableRuntime. Substrate has no
-// exec/attach/TTY primitive to dial: its broker-side PTY path
-// would only reject the stream after a caller's WebSocket upgrade already
-// succeeded, so callers report this up front instead of after the fact —
-// the broker's direct-connect and control-channel PTY handlers ask
-// HasAttachSupport on the live instance they already resolved
-// (pkg/runtimebroker), and the Hub reads the same answer secondhand from
-// the broker's stored metadata to choose the PTY path (and answers the
-// CLI's attach preflight with it), not from a compiled runtime-type table.
-func (r *SubstrateRuntime) SupportsAttach() bool { return false }
+// SupportsAttach implements AttachCapableRuntime. Substrate supports
+// interactive PTY attach through the broker's DialPTY path (WebSocket to
+// /scion/v1/pty on sciontool substrate-serve via atenet-router) and, when
+// websocket_egress is enabled with hub.conduit, through Conduit PTY streams.
+func (r *SubstrateRuntime) SupportsAttach() bool { return true }
 
 var _ AttachCapableRuntime = (*SubstrateRuntime)(nil)
 
@@ -765,10 +760,11 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 		}
 	}
 	if err := postBootstrap(ctx, r.router, atespace, actorName, nonce, bootstrapRequest{
-		Env:          env,
-		Files:        files,
-		StartCmd:     startCmd,
-		ControlToken: controlToken,
+		Env:                  env,
+		Files:                files,
+		StartCmd:             startCmd,
+		ControlToken:         controlToken,
+		EnablePortForwarding: r.cfg.WebSocketEgress,
 	}, redactBootstrapSecrets(cfg, nonce, controlToken)); err != nil {
 		if errors.Is(err, errBootstrapHijacked) {
 			// Treat as a compromise indicator, not a retry: delete the
@@ -2085,12 +2081,11 @@ func (r *SubstrateRuntime) ExecWithStdin(ctx context.Context, id string, cmd []s
 	return res.Stdout, nil
 }
 
-// Attach is not currently supported (substrate-runtime.md §4).
-// The broker's PTY switch (pty_handlers.go) returns a clean error before
-// reaching this method; it exists to satisfy the Runtime interface and as
-// a defensive fallback.
+// Attach is only used for local non-brokered CLI attach; interactive attach on
+// Substrate runs through the Hub/broker WebSocket PTY bridge via DialPTY
+// (/scion/v1/pty over atenet-router) or Conduit PTY.
 func (r *SubstrateRuntime) Attach(ctx context.Context, id string) error {
-	return fmt.Errorf("substrate: attach not currently supported on substrate")
+	return fmt.Errorf("substrate: direct local attach is not supported; attach through the Hub or runtime broker PTY endpoint")
 }
 
 // GetWorkspacePath is not supported: there is no host filesystem backing an
@@ -2222,6 +2217,8 @@ func (r *SubstrateRuntime) redactExecErr(id string, err error) error {
 		return &redactedExecError{msg: msg, cause: context.Canceled}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &redactedExecError{msg: msg, cause: context.DeadlineExceeded}
+	case errors.Is(err, ErrPTYUnsupported):
+		return &redactedExecError{msg: msg, cause: ErrPTYUnsupported}
 	default:
 		return errors.New(msg)
 	}
@@ -2229,9 +2226,9 @@ func (r *SubstrateRuntime) redactExecErr(id string, err error) error {
 
 // redactedExecError is a redacted error message that unwraps only to a safe
 // redacted or sentinel cause (such as a redacted *CommandExitError,
-// context.Canceled, or context.DeadlineExceeded), never to the original
-// unredacted error chain, so errors.As / errors.Is keep working after
-// redactExecErr.
+// context.Canceled, context.DeadlineExceeded, or ErrPTYUnsupported), never to
+// the original unredacted error chain, so errors.As / errors.Is keep working
+// after redactExecErr.
 type redactedExecError struct {
 	msg   string
 	cause error

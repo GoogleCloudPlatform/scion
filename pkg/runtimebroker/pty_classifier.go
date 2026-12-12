@@ -131,7 +131,12 @@ func classifyAttachEnd(ctx context.Context, startErr error, cleanExit bool, prob
 			switch prober.containerRunningState(ctx) {
 			case runningNo:
 				return wsprotocol.ClosePTYSessionGone, wsprotocol.CloseReasonAgentStopped
-			default: // runningYes, runningUnknown
+			case runningYes:
+				if errors.Is(startErr, runtime.ErrPTYUnsupported) {
+					return wsprotocol.ClosePTYAttachUnsupported, wsprotocol.CloseReasonAttachUnsupported
+				}
+				return wsprotocol.ClosePTYUpstreamUnavailable, wsprotocol.CloseReasonSessionNotReady
+			default: // runningUnknown
 				return wsprotocol.ClosePTYUpstreamUnavailable, wsprotocol.CloseReasonSessionNotReady
 			}
 		}
@@ -262,12 +267,30 @@ type attachEndProber struct {
 
 	k8sConfig    *rest.Config
 	k8sClientset kubernetes.Interface
+	rt           runtime.Runtime
 }
 
 func (p *attachEndProber) probeHasSession(ctx context.Context) probeResult {
 	ctx, cancel := context.WithTimeout(ctx, attachProbeTimeout)
 	defer cancel()
-	return tmuxHasSession(ctx, p.runtimeCmd, p.containerID, p.namespace, p.execUser, p.k8sConfig, p.k8sClientset)
+	// For a PTYDialerRuntime (Substrate), avoid sending an inbound router
+	// probe if the actor is stopped, suspended, or actively stopping/suspending:
+	// an inbound request through atenet-router auto-resumes a SUSPENDED actor
+	// behind the Hub's back or races an in-flight suspend.
+	if _, isDialer := p.rt.(runtime.PTYDialerRuntime); isDialer && p.lookup != nil {
+		result, err := p.lookup.LookupAgent(ctx, p.slug, p.projectID)
+		switch {
+		case err != nil && errors.Is(err, ErrAgentListUnavailable):
+			return probeUnknown
+		case err != nil:
+			return probeAbsent
+		case result == nil:
+			return probeUnknown
+		case runningResultFromPhase(result.Phase) == runningNo || isDialerBlockedPhase(p.rt, result.Phase):
+			return probeAbsent
+		}
+	}
+	return tmuxHasSessionWithRuntime(ctx, p.rt, p.runtimeCmd, p.containerID, p.namespace, p.execUser, p.k8sConfig, p.k8sClientset)
 }
 
 func (p *attachEndProber) lookupStillResolves(ctx context.Context) lookupResult {
@@ -329,7 +352,27 @@ func (p *attachEndProber) containerRunningState(ctx context.Context) runningResu
 		// "running" or "stopped" from it either.
 		return runningUnknown
 	}
+	if isDialerBlockedPhase(p.rt, result.Phase) {
+		return runningNo
+	}
 	return runningResultFromPhase(result.Phase)
+}
+
+// isDialerBlockedPhase reports whether probing or attaching via a
+// PTYDialerRuntime (such as Substrate's atenet-router) must be refused because
+// the actor is suspended or actively stopping/suspending. Inbound traffic
+// through atenet-router auto-resumes a SUSPENDED actor behind the Hub's back
+// or races an in-flight suspend.
+func isDialerBlockedPhase(rt runtime.Runtime, phase string) bool {
+	if _, ok := rt.(runtime.PTYDialerRuntime); !ok {
+		return false
+	}
+	switch state.Phase(phase) {
+	case state.PhaseSuspended, state.PhaseStopping:
+		return true
+	default:
+		return false
+	}
 }
 
 // runningResultFromPhase maps a raw, unmerged runtime.List-derived lifecycle
@@ -386,15 +429,32 @@ func tmuxHasSession(ctx context.Context, runtimeCmd, containerID, namespace, exe
 	return classifyProbeErr(ctx, checkErr)
 }
 
+// tmuxHasSessionWithRuntime is tmuxHasSession with the matched runtime.Runtime
+// instance, allowing runtimes that implement PTYDialerRuntime (such as
+// Substrate) to probe via rt.Exec rather than spawning a host CLI binary.
+func tmuxHasSessionWithRuntime(ctx context.Context, rt runtime.Runtime, runtimeCmd, containerID, namespace, execUser string, k8sConfig *rest.Config, k8sClientset kubernetes.Interface) probeResult {
+	if ctx.Err() != nil {
+		return probeUnknown
+	}
+
+	if _, isDialer := rt.(runtime.PTYDialerRuntime); isDialer {
+		_, checkErr := rt.Exec(ctx, containerID, []string{"tmux", "has-session", "-t", "scion"})
+		return classifyProbeErr(ctx, checkErr)
+	}
+
+	return tmuxHasSession(ctx, runtimeCmd, containerID, namespace, execUser, k8sConfig, k8sClientset)
+}
+
 // classifyProbeErr turns a has-session exec result into a probeResult. A nil
 // error means the session exists. A process that ran and exited non-zero
 // (the common case: tmux itself reporting "can't find session") means the
-// session is absent — this covers both a plain os/exec.ExitError (docker,
-// podman, cloudrun-sandbox exec) and the k8s client-go equivalent
-// (k8s.io/client-go/util/exec.ExitError, returned by remotecommand). Any
-// other failure — the probe's own context deadline, or the exec never
-// starting at all (runtime unreachable) — is unknown, so the caller retries
-// instead of guessing the session is gone.
+// session is absent — this covers a plain os/exec.ExitError (docker, podman,
+// cloudrun-sandbox exec), the k8s client-go equivalent
+// (k8s.io/client-go/util/exec.ExitError, returned by remotecommand), and
+// *runtime.CommandExitError (returned by SubstrateRuntime.Exec). Any other
+// failure — the probe's own context deadline, or the exec never starting at
+// all (runtime unreachable) — is unknown, so the caller retries instead of
+// guessing the session is gone.
 func classifyProbeErr(ctx context.Context, err error) probeResult {
 	if err == nil {
 		return probeAlive
@@ -408,6 +468,10 @@ func classifyProbeErr(ctx context.Context, err error) probeResult {
 	}
 	var k8sExitErr k8sexecutil.ExitError
 	if errors.As(err, &k8sExitErr) {
+		return probeAbsent
+	}
+	var rtExitErr *runtime.CommandExitError
+	if errors.As(err, &rtExitErr) {
 		return probeAbsent
 	}
 	return probeUnknown

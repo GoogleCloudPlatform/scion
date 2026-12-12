@@ -19,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,6 +88,10 @@ func (p portForwarding) run(ctx context.Context) {
 // registers the deliver-message control route (conduitDeliverOptions);
 // execOpts, when not nil, registers the exec routes (conduitExecOptions).
 func newPortForwarding(c *hub.Client, disableConduit bool, ptyUser conduit.PTYUser, ssh *sshd.Config, deliver *control.DeliverOptions, execOpts *control.ExecOptions, getenv func(string) string) portForwarding {
+	return newPortForwardingWithDeniedPorts(c, disableConduit, ptyUser, ssh, deliver, execOpts, getenv, nil)
+}
+
+func newPortForwardingWithDeniedPorts(c *hub.Client, disableConduit bool, ptyUser conduit.PTYUser, ssh *sshd.Config, deliver *control.DeliverOptions, execOpts *control.ExecOptions, getenv func(string) string, extraDeniedPorts []int) portForwarding {
 	return portForwarding{
 		getenv:         getenv,
 		disableConduit: disableConduit,
@@ -105,7 +110,7 @@ func newPortForwarding(c *hub.Client, disableConduit bool, ptyUser conduit.PTYUs
 				HTTPClient:            c.HTTPClient(),
 				PTYUser:               ptyUser,
 				SSH:                   ssh,
-				Policy:                conduitPolicy(getenv),
+				Policy:                conduitPolicyWithExtraDenied(getenv, extraDeniedPorts),
 				// After a 4401 the reconnect waits for the refresh loop's
 				// next result instead of refreshing itself, so refreshes
 				// stay single-flight; the redial then presents the token
@@ -127,7 +132,7 @@ func newPortForwarding(c *hub.Client, disableConduit bool, ptyUser conduit.PTYUs
 		},
 		legacy: func(ctx context.Context) {
 			log.Info("Started port-forward tunnel manager")
-			scionportforward.NewManager(c).Run(ctx)
+			scionportforward.NewManager(c).SetDeniedPorts(extraDeniedPorts).Run(ctx)
 		},
 	}
 }
@@ -303,10 +308,14 @@ var conduitSSHFirstReportWait = 5 * time.Second
 // continues in the background (reportSSHHostKey). The first host key
 // reported for a run is kept; a repeat of the same key succeeds.
 func prepareConduitSSH(r sshHostKeyReporter, enabled bool, ptyUser conduit.PTYUser, env func() ([]string, error), getenv func(string) string) *sshd.Config {
+	return prepareConduitSSHWithDeniedPorts(r, enabled, ptyUser, env, getenv, nil)
+}
+
+func prepareConduitSSHWithDeniedPorts(r sshHostKeyReporter, enabled bool, ptyUser conduit.PTYUser, env func() ([]string, error), getenv func(string) string, extraDeniedPorts []int) *sshd.Config {
 	if !enabled || !conduit.HubServesConduit(getenv) {
 		return nil
 	}
-	policy := conduitPolicy(getenv)
+	policy := conduitPolicyWithExtraDenied(getenv, extraDeniedPorts)
 	if policy.DisableSSH {
 		log.Info("Conduit: SSH server disabled by the hub's conduit policy")
 		return nil
@@ -374,4 +383,32 @@ func conduitPolicy(getenv func(string) string) core.Policy {
 		log.Error("Conduit: %v; refusing ssh and every port", err)
 	}
 	return p
+}
+
+// conduitPolicyWithExtraDenied reads core.EnvPolicy and adds any caller-supplied
+// denied ports (such as substrate-serve's control server port) without mutating
+// the parsed slice.
+func conduitPolicyWithExtraDenied(getenv func(string) string, extraDeniedPorts []int) core.Policy {
+	p := conduitPolicy(getenv)
+	if len(extraDeniedPorts) > 0 {
+		p.DenyPorts = mergeDeniedPorts(p.DenyPorts, extraDeniedPorts)
+	}
+	return p
+}
+
+// mergeDeniedPorts returns a new slice containing every positive port from base
+// followed by any positive port from extra not already present.
+func mergeDeniedPorts(base, extra []int) []int {
+	out := make([]int, 0, len(base)+len(extra))
+	for _, p := range base {
+		if p > 0 && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	for _, p := range extra {
+		if p > 0 && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }

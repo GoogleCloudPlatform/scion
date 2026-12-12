@@ -171,6 +171,40 @@ func HasAttachSupport(rt Runtime) bool {
 	return !ok || ac.SupportsAttach()
 }
 
+// PTYStream is an interactive terminal stream dialed directly by a
+// PTYDialerRuntime (for example Substrate's /scion/v1/pty WebSocket over
+// atenet-router) instead of via a host container CLI or Kubernetes SPDY.
+type PTYStream interface {
+	// Read returns raw terminal output bytes from the remote PTY. When the
+	// remote session ends cleanly (e.g. tmux detached cleanly with close
+	// code 1000), Read returns io.EOF and CleanExit() returns true.
+	Read(p []byte) (int, error)
+	// Write sends raw terminal input bytes to the remote PTY.
+	Write(p []byte) (int, error)
+	// Resize sends a terminal window size change to the remote PTY.
+	Resize(cols, rows int) error
+	// CleanExit reports whether the remote PTY process exited cleanly (0)
+	// rather than ending via transport drop or non-zero exit. Only meaningful
+	// after Read returns an error / io.EOF.
+	CleanExit() bool
+	// Close tears down the stream and unblocks any pending Read or Write.
+	Close() error
+}
+
+// ErrPTYUnsupported is returned by PTYDialerRuntime.DialPTY when the actor's
+// control server does not expose the interactive PTY endpoint (for example an
+// older actor image returning HTTP 404 on /scion/v1/pty). runtimebroker checks
+// this via errors.Is after confirming the actor is still running and maps it to
+// terminal close code 4501 (attach_unsupported) rather than retrying.
+var ErrPTYUnsupported = errors.New("runtime PTY endpoint unsupported")
+
+// PTYDialerRuntime is an optional capability implemented by runtimes that
+// establish interactive PTY streams directly rather than via local container
+// CLI exec or Kubernetes SPDY remotecommand.
+type PTYDialerRuntime interface {
+	DialPTY(ctx context.Context, id string, cols, rows int) (PTYStream, error)
+}
+
 // AsyncLaunchUnsupportedRuntime is an optional capability a Runtime may
 // implement to report that it cannot serve an asynchronous launch. An async
 // launch depends on the runtime calling RunConfig.Checkpoint and

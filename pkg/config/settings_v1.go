@@ -3662,6 +3662,21 @@ type V1SubstrateConfig struct {
 	// cached in memory (a Go duration string, e.g. "5m"). Empty defaults to
 	// 5m; "0" or "0s" disables caching.
 	ImageDigestCacheTTL string `json:"image_digest_cache_ttl,omitempty" yaml:"image_digest_cache_ttl,omitempty" koanf:"image_digest_cache_ttl"`
+	// WebSocketEgress opts in to outbound WebSocket egress for Substrate
+	// actors — enabling sciontool's Conduit agent session (TCP forwarding,
+	// PTY, SSH, and control RPCs), legacy port-forward tunnel fallback, and
+	// auto-expose port scanning.
+	//
+	// Defaults to false so actors running on Substrate v1.0.x (where
+	// atenet-egress rejects WebSocket upgrades with HTTP 403) do not spin
+	// retrying an outbound tunnel that can never connect. Set true only when
+	// the target cluster runs Agent Substrate v1.1.0-rc.2 or newer (which
+	// carries WebSocket over HTTP/1.1 through atenet-egress).
+	//
+	// Operator-only: enforced alongside the rest of V1SubstrateConfig by
+	// ValidateOperatorOnlySubstrateProfile so project/repo settings cannot
+	// override it.
+	WebSocketEgress bool `json:"websocket_egress,omitempty" yaml:"websocket_egress,omitempty" koanf:"websocket_egress"`
 }
 
 // V1RuntimeConfig extends RuntimeConfig with a Type field.

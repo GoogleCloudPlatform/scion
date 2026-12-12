@@ -1484,8 +1484,8 @@ func (c *ControlChannelClient) handlePTYStream(handler *StreamHandler, cols, row
 	// same runtime-authoritative Phase signal classifyAttachEnd's
 	// containerRunningState uses; an unknown or running phase falls through
 	// to the normal attach path unchanged.
-	if runningResultFromPhase(result.Phase) == runningNo {
-		c.log.Info("PTY stream: container is stopped, ending the attach without waiting for tmux", "slug", handler.slug)
+	if runningResultFromPhase(result.Phase) == runningNo || isDialerBlockedPhase(result.Runtime, result.Phase) {
+		c.log.Info("PTY stream: container is not running, ending the attach without waiting for tmux", "slug", handler.slug, "phase", result.Phase)
 		_ = c.CloseStream(handler.streamID, wsprotocol.CloseReasonAgentStopped, wsprotocol.ClosePTYSessionGone)
 		return
 	}
@@ -1520,7 +1520,7 @@ func (c *ControlChannelClient) handlePTYStream(handler *StreamHandler, cols, row
 	// Start the actual PTY session. handlePTYStreamWithAgent classifies why
 	// it ended and reports the close itself (or skips reporting entirely if
 	// the Hub already closed the stream).
-	c.handlePTYStreamWithAgent(handler, cols, rows, result.ContainerID, runtimeCmd, result.ExecUser, result.Namespace, result.K8sConfig, result.K8sClientset)
+	c.handlePTYStreamWithAgent(handler, cols, rows, result.ContainerID, runtimeCmd, result.ExecUser, result.Namespace, result.K8sConfig, result.K8sClientset, result.Runtime)
 
 	c.log.Info("PTY stream ended via control channel", "slug", handler.slug)
 }

@@ -75,11 +75,15 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
   source SHA recorded there, to avoid pulling the upstream module's full
   transitive dependency set into the build.
 - **Egress** from the actor is HTTP(S)-only and default-deny without an
-  EgressPolicy — see §7. There is no WebSocket egress, so the hub
-  port-forward tunnel and `sciontool` autoexpose are both disabled when
-  `SCION_RUNTIME=substrate` (`cmd/sciontool/commands/init.go`): starting them
-  would just spin retrying against a gateway that always refuses the
-  upgrade. This is a known limitation (§11), not a permanent one.
+  EgressPolicy — see §7. On Substrate v1.0.x `atenet-egress` rejects WebSocket
+  upgrades with HTTP 403, so outbound Conduit sessions, port-forward tunnels,
+  and `sciontool` autoexpose default to disabled (`websocket_egress: false` in
+  `V1SubstrateConfig`, passed as `enable_port_forwarding: false` in
+  `POST /scion/v1/bootstrap`). On Agent Substrate v1.1.0-rc.2+ (which carries
+  WebSocket over HTTP/1.1 through `atenet-egress`), operators opt in via
+  `runtimes.<name>.substrate.websocket_egress: true`; `substrate-serve` then
+  enables Conduit / port-forwarding and autoexpose while adding its own control
+  server port (`80` by default) to the local denied-port lists.
 
 ## 2. Settings and profile keys
 
@@ -105,6 +109,7 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
 | `snapshot_storage` | Bucket/prefix sent as the ActorTemplate's `snapshot_config.storage_location`, e.g. `gs://bucket/prefix/` (accepted only with Substrate's `PerTemplateSnapshotLocation` preview gate; omit to use the `ate-api` server's `--snapshot-location`). |
 | `egress_allow` | Additional hostnames beyond the hub/git/model/telemetry hosts the runtime always adds (§7). Public FQDNs only — see `ValidateEgressAllow`. |
 | `egress_trust_bundle` | Names a Substrate trust bundle to project into the actor for the sdsmint MITM gateway (§7.1). Only `egress-mitm.ate.dev` is accepted. |
+| `websocket_egress` | Boolean, default `false`. Opt-in for Substrate v1.1.0-rc.2+ clusters whose `atenet-egress` carries WebSocket over HTTP/1.1: sets `enable_port_forwarding: true` in `POST /scion/v1/bootstrap` so `sciontool` enables Conduit agent sessions, port-forward tunnels, and autoexpose. Leave `false` on Substrate v1.0.x. |
 | `template_ready_timeout` | Bounds how long `Run` waits for a newly created ActorTemplate to become ready. Go duration string; defaults to 10 minutes. |
 | `image_digest_resolution` | Controls how `Run` handles unpinned image references (`""` or `"resolve"`, default: resolve registry-qualified tags to immutable `@sha256:...` digests via OCI Distribution v2; `"strict"`: refuse any unpinned image without contacting a registry). |
 | `image_digest_allowed_registries` | Optional allowlist of public registry authorities (exact `host[:port]` or single-level `*.domain[:port]`) permitted for tag-to-digest resolution. When empty, any validated public registry hostname is permitted. |
@@ -263,7 +268,8 @@ same image/resources/sandbox share one template.
 | `List(labelFilter)` | `ListActors` across all atespaces (paginated via `ListOptions{PageSize: 1000, PageToken}`), keeping only actors in a `scion-`-prefixed atespace (`substrateAtespacePrefix`) — `List` has no project context to scope the call. `ACTOR_STATE_SUSPENDED` maps to `Phase: "suspended"` (`state.PhaseSuspended`), so `pkg/agent`'s `Start` pre-clean keeps natively suspended entries on `Resume`. Substrate actors carry no labels of their own, so `AgentInfo` for a **record-having** actor (one this runtime instance has an in-memory record for, from its own `Run`, keyed by actor UID) reports the real agent slug as `Name`/`"scion.name"`. A **record-less** actor (no in-memory record — e.g. right after a broker restart) is reported under its raw Substrate actor name (`scion-<uuid>`, or legacy `<project>--<agent>`) instead, deliberately: it is never resolvable by a caller-supplied slug or project filter at all, so it can appear in an unfiltered listing without ever being actioned by the wrong caller (§9, §10). When a `"scion.name"` filter has no project-scoping key alongside it and more than one record-having actor shares that slug, `List` excludes all of them rather than guessing (§9). |
 | `GetLogs(id)` / `GetLogsTail(id, tail)` | `GET /scion/v1/logs` (with `?lines=<tail>` when `tail > 0`, implementing optional `runtime.TailLogsRuntime`) via the router, authorized with the `control_token` minted at bootstrap (§5.3), header `ate-target-actor: <atespace>/<actor>` (§1). Checks `GetActor` first and requires `ACTOR_STATE_RUNNING` so reading logs never triggers an unintended router auto-resume on a suspended actor. Never reads shared worker pod logs or invokes the Kubernetes API. If an older actor image returns Go's default `404 page not found` (or `501`), wraps `ErrLogsNotSupported` so the broker degrades cleanly to HTTP 501 `runtime_logs_unsupported`. |
 | `Exec(id, argv)` | `POST /scion/v1/exec` via the router, authorized with the `control_token` minted at bootstrap (§5.3), header `ate-target-actor: <atespace>/<actor>` (§1). Returns stdout; a non-zero exit becomes an error that includes stderr. |
-| `Attach`, `Sync`, `GetWorkspacePath` | Return errors stating they are not currently supported / naming the hub workspace API. Substrate has no exec/attach/TTY primitive, declared via the optional `runtime.AttachCapableRuntime` capability (`SupportsAttach() bool`, returning `false`; see `pkg/runtime/capabilities.go`). Every caller that would otherwise reach this checks that capability before dialing, but each only ever holds what it has on hand: the broker's own direct-connect PTY handler (`handleAgentAttach`, `pty_handlers.go`) and its control-channel counterpart (`handlePTYStream`, `controlchannel.go`) each already resolved a live runtime instance for the agent (`AgentLookupResult.Runtime`) and ask it directly via `scionrt.HasAttachSupport`, rejecting before any WebSocket upgrade or tmux exec. The CLI never holds a live instance and does not read broker metadata either: before dialing it asks the Hub's attach preflight (a plain `GET` of the agent's `/pty`), and the Hub decides from the stored broker record (`Profiles[].Attach`, falling back to `Capabilities.Attach`) whether to take the broker path, the agent path, or refuse with a 503 reason. `scion attach`, `scion start -a` and `scion resume -a` all go through that preflight; managed agents are still refused by the CLI up front. The web UI terminal uses the same Hub preflight. |
+| `DialPTY(id, cols, rows)` / `SupportsAttach()` | Implements `runtime.AttachCapableRuntime` (`SupportsAttach() == true`) and `runtime.PTYDialerRuntime` (`DialPTY` upgrades `GET /scion/v1/pty?cols=...&rows=...&session=scion&user=scion` over `atenet-router` using the cached `control_token` and `ate-target-actor` header). The broker's direct-connect (`LocalPTYSession`) and control-channel (`StreamPTYHandler`) PTY bridges dial `DialPTY` and probe tmux readiness / post-exit state via `rt.Exec`, and `StaticCapabilities` advertises both `Attach: true` and `WebPTY: true`. When `websocket_egress: true` and `hub.conduit` are enabled, Conduit's `STREAM_KIND_PTY` path is also available. |
+| `Attach`, `Sync`, `GetWorkspacePath` | Direct local CLI `Attach` returns an error directing callers to the Hub/broker PTY endpoint; `Sync` and `GetWorkspacePath` return errors naming the hub workspace API. |
 | `ImageExists` / `PullImage` / `ImageID` / `RemoveImage` | `true` / no-op / return the digest / no-op — Substrate pulls the image itself from the template. |
 | `ExecUser()` | `"scion"`. |
 
@@ -388,8 +394,16 @@ into the same `sciontool` binary as every other subcommand.
   refusing symlinks, hardlinks, FIFOs, devices, and directories with HTTP
   `422` and a fixed path-free message. A missing `agent.log` returns `200 OK`
   with `{"logs":"","truncated":false}`.
+- `GET /scion/v1/pty` — auth: `Bearer <control_token>` from bootstrap,
+  WebSocket upgrade carrying `wsprotocol` `data`/`resize`/`ping` frames.
+  Accepts `user=scion` (default `"scion"`, rejects any other user),
+  `session=scion` (default `"scion"`, rejects any other session), and
+  `cols`/`rows` (`1..4096`, defaults `80x24`). Attaches to the `"scion"` tmux
+  session on a pollable PTY as the dropped-privilege `scion` user with
+  `rootexec.Resolve("tmux")`, `rootexec.Env(...)`, and `procreap` PID
+  registration; sends close `1000` on clean exit `0` and `4410` otherwise.
 
-Not currently supported: `/pty`, `/rehydrate`, `/tunnel/open`.
+Not currently supported: `/rehydrate`, `/tunnel/open`.
 
 ### 5.2 Nonce
 
@@ -475,7 +489,8 @@ hostnames outright.
   "env": {"K": "V", ...},
   "files": [{"path": "/home/scion/.claude/...", "mode": 384, "content_b64": "..."}],
   "start_cmd": "tmux new-session ... ",
-  "control_token": "<random 32B hex>"
+  "control_token": "<random 32B hex>",
+  "enable_port_forwarding": false
 }
 ```
 
@@ -484,8 +499,7 @@ hostnames outright.
   `buildBootstrapEnv`), since every other runtime includes these and
   the harness needs the model, task and telemetry env they carry to start at
   all, + `cfg.Env` + `ResolvedAuth.EnvVars` + env-type `ResolvedSecrets`, plus
-  `SCION_RUNTIME=substrate` (which is what lets `sciontool` disable
-  autoexpose and the port-forward tunnel — §1) and
+  `SCION_RUNTIME=substrate` and
   `SCION_HOST_UID`/`SCION_HOST_GID`, both fixed at `1000` (the actor image's
   built-in `scion` user), so `sciontool init`'s privilege-drop path has a
   target UID/GID to drop to — Substrate's workspace is never bind-mounted
@@ -509,10 +523,15 @@ hostnames outright.
   duplicated a third time), in its `tmuxPollSession` form like Cloud
   Run/-sandbox, since substrate-serve's child has no TTY; k8s and Docker use
   the `tmuxAttachSession` form.
-- `control_token` — generated fresh per bootstrap, used as the `/exec`
-  bearer (§5.1); it is independent of the bootstrap nonce, which
+- `control_token` — generated fresh per bootstrap, used as the `/exec` and
+  `/pty` bearer (§5.1); it is independent of the bootstrap nonce, which
   `bootstrapNonce` generates separately and which is checked before this
   payload is ever parsed.
+- `enable_port_forwarding` — boolean set from operator-only
+  `V1SubstrateConfig.WebSocketEgress` (omitted / `false` by default). Controls
+  whether `substrate-serve`'s embedded `RunInit` enables Conduit / port-forward
+  tunnels and autoexpose (§1); passed outside `env` so tenant/workload env can
+  never spoof it.
 
 `postBootstrap` sends this payload through the router with the nonce as the
 bearer. Any non-2xx response is an error; `409` specifically becomes
@@ -1322,10 +1341,9 @@ every runtime — not a substrate-specific mechanism:
   durable `/workspace` under `hub.native_suspend`, §4).
 - Eviction handling beyond "don't forward SIGTERM" (§5.6): watch for
   `WORKER_STATE_DRAINING`, and have the broker suspend proactively.
-- An on-demand hub port-forward tunnel and `sciontool` autoexpose, so
-  Substrate agents regain that path once it no longer depends on
-  always-on WebSocket egress (§1) — a scion-wide refactor, not
-  substrate-specific, that this runtime would opt into once it lands.
+- Automatic detection of Substrate egress WebSocket capability (removing the
+  need for the manual `websocket_egress: true` operator opt-in once Substrate
+  v1.0.x is no longer supported).
 - Template GC, and a durable, ConfigMap-backed `substrateAgentRecords` store
   — keyed by actor UID or `<atespace>/<actor>`, reloaded at broker startup —
   surviving broker restarts (§4's `List` row, §9, §10). This is what would

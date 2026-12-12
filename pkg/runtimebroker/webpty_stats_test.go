@@ -33,9 +33,9 @@ import (
 // must agree, and must follow what the PTY attach path is known to serve:
 // docker, podman and the Apple container runtime through "<name> exec -it",
 // kubernetes through the client-go exec, cloudrun-sandbox through the
-// sandbox binary. Every other runtime reports false: cloudrun (no exec
-// primitive on the PTY path), substrate (opts out of attach), a runtime
-// this broker does not know, and no runtime at all.
+// sandbox binary, and substrate through /scion/v1/pty (SubstrateRuntime.DialPTY).
+// Every other runtime reports false: cloudrun (no exec primitive on the PTY
+// path), a runtime this broker does not know, and no runtime at all.
 func TestWebPTYCapability_PerRuntime(t *testing.T) {
 	tests := []struct {
 		name string
@@ -48,7 +48,7 @@ func TestWebPTYCapability_PerRuntime(t *testing.T) {
 		{"kubernetes", &runtime.KubernetesRuntime{}, true},
 		{"cloudrun-sandbox", &runtime.CloudRunSandboxRuntime{}, true},
 		{"cloudrun", &runtime.CloudRunRuntime{}, false},
-		{"substrate", &runtime.SubstrateRuntime{}, false},
+		{"substrate", &runtime.SubstrateRuntime{}, true},
 		// A runtime the allow-list does not know defaults to false, even
 		// one whose name matches a supported runtime.
 		{"some-future-runtime", &runtime.MockRuntime{NameFunc: func() string { return "some-future-runtime" }}, false},

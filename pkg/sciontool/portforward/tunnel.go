@@ -65,6 +65,26 @@ type Manager struct {
 	// credChanged returns a channel closed when the agent credential
 	// changes (Client.CredentialChanged); overridable in tests.
 	credChanged func() <-chan struct{}
+	// deniedPorts lists loopback ports the manager refuses to forward to
+	// (e.g. substrate-serve's control server port).
+	deniedPorts map[int]bool
+}
+
+// SetDeniedPorts configures additional loopback ports that the tunnel
+// manager refuses to forward local HTTP requests to.
+func (m *Manager) SetDeniedPorts(ports []int) *Manager {
+	if len(ports) == 0 {
+		m.deniedPorts = nil
+		return m
+	}
+	denied := make(map[int]bool, len(ports))
+	for _, p := range ports {
+		if p > 0 {
+			denied[p] = true
+		}
+	}
+	m.deniedPorts = denied
+	return m
 }
 
 func NewManager(client *scionhub.Client) *Manager {
@@ -72,6 +92,15 @@ func NewManager(client *scionhub.Client) *Manager {
 		client: client,
 		http: &http.Client{
 			Timeout: localRequestTimeout,
+			// Never follow redirects from a forwarded localhost service: doing
+			// so would let an allowed port redirect PID 1 onto a denied local
+			// port (such as substrate-serve's control port) or a non-loopback
+			// host, bypassing both isLoopbackHost and deniedPorts. Returning
+			// the 3xx response verbatim also lets the browser follow relative
+			// redirects cleanly through the proxy.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 		backoff: backoff.Backoff{
 			Base:   reconnectDelay,
@@ -245,6 +274,9 @@ func isLoopbackHost(host string) bool {
 func (m *Manager) doLocalRequest(req *wire.Request) *wire.Response {
 	if !isLoopbackHost(req.Host) {
 		return &wire.Response{StreamID: req.StreamID, Error: "unauthorized host: only loopback addresses are allowed"}
+	}
+	if m.deniedPorts[req.Port] {
+		return &wire.Response{StreamID: req.StreamID, Error: "port is denied by local policy"}
 	}
 	target := url.URL{
 		Scheme:   "http",

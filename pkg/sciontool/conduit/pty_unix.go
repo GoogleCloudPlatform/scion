@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/procreap"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 )
 
@@ -43,10 +44,26 @@ const ptyHangupGrace = 2 * time.Second
 // Everything else (notably credentials) stays out of its environment.
 var ptyPassEnv = []string{"PATH", "TMUX_TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
 
+// ptyPassEnvDropped is ptyPassEnv without PATH, used when RequirePrivilegeDrop
+// is set: rootexec.Env supplies a clean system PATH so workload-writable
+// directories on PID 1's inherited PATH are never propagated.
+var ptyPassEnvDropped = []string{"TMUX_TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
+
 // defaultPTYSpawner returns the tmux spawner for user, or nil when tmux
-// is not on PATH (the agent then does not offer the pty kind).
+// is not available (the agent then does not offer the pty kind). When
+// RequirePrivilegeDrop is set, tmux is resolved through rootexec.Resolve
+// (trusted root-owned system directories only) rather than the process's
+// inherited PATH.
 func defaultPTYSpawner(user PTYUser) PTYSpawner {
-	tmux, err := exec.LookPath("tmux")
+	var (
+		tmux string
+		err  error
+	)
+	if user.RequirePrivilegeDrop {
+		tmux, err = rootexec.Resolve("tmux")
+	} else {
+		tmux, err = exec.LookPath("tmux")
+	}
 	if err != nil {
 		log.Debug("Conduit: tmux not found (%v); not offering pty streams", err)
 		return nil
@@ -58,6 +75,20 @@ func defaultPTYSpawner(user PTYUser) PTYSpawner {
 
 // ptyEnv builds the tmux client's environment.
 func ptyEnv(user PTYUser) []string {
+	if user.RequirePrivilegeDrop {
+		extra := []string{"TERM=xterm-256color"}
+		for _, k := range ptyPassEnvDropped {
+			if v, ok := os.LookupEnv(k); ok {
+				extra = append(extra, k+"="+v)
+			}
+		}
+		if user.Username != "" {
+			extra = append(extra, "HOME=/home/"+user.Username, "USER="+user.Username, "LOGNAME="+user.Username)
+		} else if home, ok := os.LookupEnv("HOME"); ok {
+			extra = append(extra, "HOME="+home)
+		}
+		return rootexec.Env(extra...)
+	}
 	env := []string{"TERM=xterm-256color"}
 	for _, k := range ptyPassEnv {
 		if v, ok := os.LookupEnv(k); ok {
@@ -148,12 +179,11 @@ func startLocalPTY(user PTYUser, req PTYRequest, name string, args ...string) (*
 // master m and closes m. (pty.Open leaves the master in blocking mode,
 // where Close cannot interrupt a Read.)
 func pollable(m *os.File) (*os.File, error) {
-	fd, err := unix.Dup(int(m.Fd()))
+	fd, err := unix.FcntlInt(m.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	_ = m.Close()
 	if err != nil {
 		return nil, fmt.Errorf("pty: dup master: %w", err)
 	}
-	unix.CloseOnExec(fd)
 	if err := unix.SetNonblock(fd, true); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("pty: set non-blocking: %w", err)
