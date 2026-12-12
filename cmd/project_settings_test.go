@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -139,6 +140,21 @@ func TestResolveProjectSettingKey(t *testing.T) {
 	_, _, err = resolveProjectSettingKey("defaultTemplate.x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no keys below it")
+}
+
+func TestResolveProjectSettingKey_UnknownIncludesCLIVersion(t *testing.T) {
+	prevVer := version.Version
+	t.Cleanup(func() { version.Version = prevVer })
+	version.Version = "v0.5.0-test"
+
+	_, _, err := resolveProjectSettingKey("futureHubSetting")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"futureHubSetting" is not a project setting (unknown to this CLI version v0.5.0-test; a newer Hub may support it)`)
+
+	// Known non-project namespaces keep their specific message without the unknown-to-CLI note.
+	_, _, err = resolveProjectSettingKey("bucket")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "unknown to this CLI version")
 }
 
 func TestParseProjectSettingValue(t *testing.T) {
