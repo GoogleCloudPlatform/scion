@@ -192,14 +192,20 @@ func ModeFromEnv() HeaderMode {
 //     agent) → FileSource. It reads the refreshed transport token file and
 //     uses the injected env value only as a bootstrap fallback; whichever
 //     expires last wins.
-//  2. On GCE && SCION_METADATA_MODE not redirected (unset or "passthrough")
+//  2. SCION_TRANSPORT_TOKEN_CMD set → CommandSource (direct exec without a
+//     shell, cached in memory by JWT exp or safe opaque TTL).
+//  3. SCION_TRANSPORT_SA set → IAMSignJWTSource (Cloud Run Direct IAP via
+//     iam.serviceAccounts.signJwt) or IAMIDTokenSource (Load Balancer / custom
+//     OAuth IAP via generateIdToken), selected by SCION_TRANSPORT_IAP_METHOD
+//     or inferred from mode and audience.
+//  4. On GCE && SCION_METADATA_MODE not redirected (unset or "passthrough")
 //     && audience configured (SCION_TRANSPORT_AUDIENCE or
 //     SCION_HUB_OIDC_AUDIENCE) → MetadataSource
-//  3. SCION_TRANSPORT_MODE names a proxy mode and the default transport
+//  5. SCION_TRANSPORT_MODE names a proxy mode and the default transport
 //     token file exists → FileSource for that file. This covers an agent
 //     that started without a transport token and received one later, from
 //     a token refresh or reset-auth.
-//  4. Otherwise → nil (no transport auth)
+//  6. Otherwise → nil (no transport auth)
 func FromEnv() (TokenSource, error) {
 	return FromEnvWithReader(nil)
 }
@@ -210,16 +216,85 @@ func FromEnv() (TokenSource, error) {
 // that may run with elevated privileges should pass a stricter reader,
 // such as sciontool's guarded one.
 func FromEnvWithReader(read FileReadFunc) (TokenSource, error) {
+	src, _, err := fromEnvWithDefaults(read, nil)
+	return src, err
+}
+
+// FromEnvWithDefaultEndpoint resolves a TokenSource and HeaderMode from
+// environment variables, using defaultEndpoint as the fallback signJwt
+// audience when SCION_TRANSPORT_SA is set without an explicit audience.
+// Explicit SCION_TRANSPORT_* configuration errors are returned fail-closed.
+func FromEnvWithDefaultEndpoint(defaultEndpoint string) (TokenSource, HeaderMode, error) {
+	var defaults *TransportSettings
+	if defaultEndpoint != "" {
+		defaults = &TransportSettings{Endpoint: defaultEndpoint}
+	}
+	return fromEnvWithDefaults(nil, defaults)
+}
+
+// HasEnvTransportConfig reports whether an explicit transport credential
+// environment variable (SCION_TRANSPORT_TOKEN_CMD or SCION_TRANSPORT_SA) is
+// configured. Used by status/auth-info helpers where the hub endpoint may not
+// yet be bound.
+func HasEnvTransportConfig() bool {
+	return strings.TrimSpace(os.Getenv(EnvTransportTokenCmd)) != "" ||
+		strings.TrimSpace(os.Getenv(EnvTransportSA)) != ""
+}
+
+func fromEnvWithDefaults(read FileReadFunc, defaults *TransportSettings) (TokenSource, HeaderMode, error) {
 	if src := fileSourceFromEnv(read); src != nil {
-		return src, nil
+		return src, ModeFromEnv(), nil
+	}
+	if rawCmd := strings.TrimSpace(os.Getenv(EnvTransportTokenCmd)); rawCmd != "" {
+		src, err := NewCommandSource(rawCmd)
+		if err != nil {
+			return nil, HeaderAuthorization, err
+		}
+		mode := ModeFromEnv()
+		if os.Getenv(EnvTransportMode) == "" && defaults != nil && defaults.Mode != "" {
+			mode = ModeFromString(defaults.Mode)
+		}
+		return src, mode, nil
+	}
+	if sa := strings.TrimSpace(os.Getenv(EnvTransportSA)); sa != "" {
+		rawMode := strings.TrimSpace(os.Getenv(EnvTransportMode))
+		if rawMode == "" && defaults != nil {
+			rawMode = strings.TrimSpace(defaults.Mode)
+		}
+		if rawMode == "" {
+			// Default SCION_TRANSPORT_SA to IAP (Proxy-Authorization) so an
+			// inner Hub Authorization header (SCION_HUB_TOKEN / OAuth) never
+			// causes roundTripper to skip the transport JWT.
+			rawMode = "iap"
+		}
+		aud := strings.TrimSpace(os.Getenv(EnvTransportAudience))
+		if aud == "" {
+			aud = strings.TrimSpace(os.Getenv(EnvHubOIDCAudience))
+		}
+		if aud == "" && defaults != nil {
+			aud = strings.TrimSpace(defaults.Audience)
+		}
+		iapMethod := strings.TrimSpace(os.Getenv(EnvTransportIAPMethod))
+		if iapMethod == "" && defaults != nil {
+			iapMethod = strings.TrimSpace(defaults.IAPMethod)
+		}
+		var defaultEndpoint string
+		if defaults != nil {
+			defaultEndpoint = defaults.Endpoint
+		}
+		src, err := NewIAMTransportSource(rawMode, sa, iapMethod, aud, defaultEndpoint, nil)
+		if err != nil {
+			return nil, HeaderAuthorization, err
+		}
+		return src, ModeFromString(rawMode), nil
 	}
 	if src := metadataSourceFromEnv(); src != nil {
-		return src, nil
+		return src, ModeFromEnv(), nil
 	}
 	if src := lateFileSourceFromEnv(read); src != nil {
-		return src, nil
+		return src, ModeFromEnv(), nil
 	}
-	return nil, nil
+	return nil, HeaderAuthorization, nil
 }
 
 // metadataSourceFromEnv returns a MetadataSource when running on GCE with
@@ -242,10 +317,23 @@ func metadataSourceFromEnv() *MetadataSource {
 	return NewMetadataSource(audience)
 }
 
-// TransportSettings holds transport auth settings read from settings.yaml.
+// TransportSettings holds transport auth settings read from context.yaml or
+// settings.yaml.
 type TransportSettings struct {
-	Mode     string
-	Audience string
+	Mode           string
+	Audience       string
+	Endpoint       string
+	ServiceAccount string
+	IAPMethod      string
+	TokenCommand   string
+}
+
+func resolveEffectiveMode(settings *TransportSettings) (string, HeaderMode) {
+	rawMode := os.Getenv(EnvTransportMode)
+	if rawMode == "" && settings != nil {
+		rawMode = settings.Mode
+	}
+	return rawMode, ModeFromString(rawMode)
 }
 
 // FromSettings resolves a TokenSource from settings when env vars are absent.
@@ -253,32 +341,54 @@ type TransportSettings struct {
 // available (keeping the sciontool binary lean).
 //
 // Resolution order:
-//  1. Injected transport token (file or env) → FileSource (always wins);
-//     in a proxy mode, otherwise after the metadata step of FromEnv, the
-//     default transport token file once it exists → FileSource
-//  2. On GCE && SCION_METADATA_MODE not redirected (unset or "passthrough")
-//     && audience available → MetadataSource
-//  3. Settings audience + adcNew → ADCSource
-//  4. Otherwise → nil
+//  1. Environment variables (injected file/env token, SCION_TRANSPORT_TOKEN_CMD,
+//     SCION_TRANSPORT_SA, GCE metadata with env audience, or late proxy-mode
+//     default transport token file) — always wins.
+//  2. Settings TokenCommand → CommandSource
+//  3. Settings ServiceAccount → IAMSignJWTSource or IAMIDTokenSource
+//  4. On GCE && SCION_METADATA_MODE not redirected (unset or "passthrough")
+//     && settings audience → MetadataSource
+//  5. Settings audience + adcNew → ADCSource
+//  6. Otherwise → nil
 func FromSettings(settings *TransportSettings, adcNew ADCSourceConstructor) (TokenSource, HeaderMode, error) {
-	// Env vars always take precedence.
-	src, err := FromEnv()
+	// Env vars always take precedence, inheriting unset settings defaults
+	// (Endpoint, Audience, IAPMethod, Mode) when SCION_TRANSPORT_SA is used.
+	src, envMode, err := fromEnvWithDefaults(nil, settings)
 	if err != nil {
 		return nil, HeaderAuthorization, err
 	}
 	if src != nil {
-		return src, ModeFromEnv(), nil
+		return src, envMode, nil
 	}
 
-	// Check settings when env vars produced nothing.
-	if settings == nil || settings.Audience == "" {
+	if settings == nil {
 		return nil, HeaderAuthorization, nil
 	}
 
-	// Env-var mode takes precedence over settings mode.
-	mode := ModeFromEnv()
-	if envMode := os.Getenv(EnvTransportMode); envMode == "" && settings.Mode != "" {
-		mode = ModeFromString(settings.Mode)
+	rawMode, mode := resolveEffectiveMode(settings)
+
+	if rawCmd := strings.TrimSpace(settings.TokenCommand); rawCmd != "" {
+		cmdSrc, err := NewCommandSource(rawCmd)
+		if err != nil {
+			return nil, HeaderAuthorization, err
+		}
+		return cmdSrc, mode, nil
+	}
+
+	if sa := strings.TrimSpace(settings.ServiceAccount); sa != "" {
+		if rawMode == "" {
+			rawMode = "iap"
+			mode = HeaderProxyAuthorization
+		}
+		iamSrc, err := NewIAMTransportSource(rawMode, sa, settings.IAPMethod, settings.Audience, settings.Endpoint, nil)
+		if err != nil {
+			return nil, HeaderAuthorization, err
+		}
+		return iamSrc, mode, nil
+	}
+
+	if settings.Audience == "" {
+		return nil, HeaderAuthorization, nil
 	}
 
 	// Try metadata server first when on GCE.
@@ -310,9 +420,9 @@ func WrapADCError(err error) error {
 		return nil
 	}
 	if strings.Contains(err.Error(), "authorized_user") {
-		return fmt.Errorf("%w: Google OIDC ID tokens do not support authorized_user ADC; run 'gcloud auth application-default login --impersonate-service-account=<sa>', provide a service account key via GOOGLE_APPLICATION_CREDENTIALS, or set SCION_TRANSPORT_TOKEN_FILE", err)
+		return fmt.Errorf("%w: Google OIDC ID tokens do not support authorized_user ADC; set SCION_TRANSPORT_SA=<sa> (works with plain 'gcloud auth application-default login'), run 'gcloud auth application-default login --impersonate-service-account=<sa>', provide a service account key via GOOGLE_APPLICATION_CREDENTIALS, or set SCION_TRANSPORT_TOKEN_FILE", err)
 	}
-	return fmt.Errorf("%w (configure ADC via 'gcloud auth application-default login --impersonate-service-account=<sa>' or a service account key, or set SCION_TRANSPORT_TOKEN_FILE)", err)
+	return fmt.Errorf("%w (set SCION_TRANSPORT_SA=<sa>, configure ADC via 'gcloud auth application-default login --impersonate-service-account=<sa>' or a service account key, or set SCION_TRANSPORT_TOKEN_FILE)", err)
 }
 
 // FromSettingsPreferADC resolves a TokenSource for user CLI paths where
@@ -320,36 +430,61 @@ func WrapADCError(err error) error {
 // GCE VM or broker node's ambient metadata service account.
 //
 // Resolution order:
-//  1. Environment variables (FromEnv: injected transport token file/env,
-//     GCE metadata when SCION_TRANSPORT_AUDIENCE or SCION_HUB_OIDC_AUDIENCE is
-//     set, or proxy-mode default transport token file) — always wins.
-//  2. Settings audience + adcNew → ADCSource (via google.golang.org/api/idtoken,
+//  1. Environment variables (injected transport token file/env,
+//     SCION_TRANSPORT_TOKEN_CMD, SCION_TRANSPORT_SA, GCE metadata when
+//     SCION_TRANSPORT_AUDIENCE or SCION_HUB_OIDC_AUDIENCE is set, or
+//     proxy-mode default transport token file) — always wins.
+//  2. Settings TokenCommand → CommandSource.
+//  3. Settings ServiceAccount → IAMSignJWTSource (Cloud Run Direct IAP) or
+//     IAMIDTokenSource (Load Balancer / custom OAuth IAP), using ADC access
+//     tokens via IAM Credentials.
+//  4. Settings audience + adcNew → ADCSource (via google.golang.org/api/idtoken,
 //     which supports service_account, impersonated_service_account, and
 //     external_account ADC, and falls back to the GCE metadata server on GCE
 //     only when no ADC file is configured).
-//  3. If adcNew fails (for example, an authorized_user ADC file from plain
+//  5. If adcNew fails (for example, an authorized_user ADC file from plain
 //     'gcloud auth application-default login') → return the error with
 //     remediation guidance; never silently fall back to the GCE metadata SA.
-//  4. Otherwise → nil.
+//  6. Otherwise → nil.
 func FromSettingsPreferADC(settings *TransportSettings, adcNew ADCSourceConstructor) (TokenSource, HeaderMode, error) {
-	// Env vars always take precedence.
-	src, err := FromEnv()
+	// Env vars always take precedence, inheriting unset settings defaults
+	// (Endpoint, Audience, IAPMethod, Mode) when SCION_TRANSPORT_SA is used.
+	src, envMode, err := fromEnvWithDefaults(nil, settings)
 	if err != nil {
 		return nil, HeaderAuthorization, err
 	}
 	if src != nil {
-		return src, ModeFromEnv(), nil
+		return src, envMode, nil
 	}
 
-	// Check settings when env vars produced nothing.
-	if settings == nil || settings.Audience == "" {
+	if settings == nil {
 		return nil, HeaderAuthorization, nil
 	}
 
-	// Env-var mode takes precedence over settings mode.
-	mode := ModeFromEnv()
-	if envMode := os.Getenv(EnvTransportMode); envMode == "" && settings.Mode != "" {
-		mode = ModeFromString(settings.Mode)
+	rawMode, mode := resolveEffectiveMode(settings)
+
+	if rawCmd := strings.TrimSpace(settings.TokenCommand); rawCmd != "" {
+		cmdSrc, err := NewCommandSource(rawCmd)
+		if err != nil {
+			return nil, HeaderAuthorization, err
+		}
+		return cmdSrc, mode, nil
+	}
+
+	if sa := strings.TrimSpace(settings.ServiceAccount); sa != "" {
+		if rawMode == "" {
+			rawMode = "iap"
+			mode = HeaderProxyAuthorization
+		}
+		iamSrc, err := NewIAMTransportSource(rawMode, sa, settings.IAPMethod, settings.Audience, settings.Endpoint, nil)
+		if err != nil {
+			return nil, HeaderAuthorization, err
+		}
+		return iamSrc, mode, nil
+	}
+
+	if settings.Audience == "" {
+		return nil, HeaderAuthorization, nil
 	}
 
 	// Resolve via ADC (idtoken.NewTokenSource). Supported ADC files
@@ -407,6 +542,13 @@ func applyToken(h http.Header, tok string, mode HeaderMode) {
 	}
 }
 
+// failClosedSource marks explicit transport TokenSources (IAM signJwt, IAM
+// generateIdToken, credential helper commands) whose token fetch errors must
+// abort the request rather than sending it without a transport header.
+type failClosedSource interface {
+	failClosed() bool
+}
+
 // roundTripper is an http.RoundTripper that injects a transport OIDC token.
 type roundTripper struct {
 	base   http.RoundTripper
@@ -420,6 +562,9 @@ func (t *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	tok, err := t.source.Token()
 	if err != nil {
+		if fc, ok := t.source.(failClosedSource); ok && fc.failClosed() {
+			return nil, fmt.Errorf("transport auth token fetch failed: %w", err)
+		}
 		slog.Debug("OIDC transport token fetch failed, proceeding without header", "error", err)
 		return t.base.RoundTrip(req)
 	}

@@ -569,7 +569,7 @@ func getAuthInfo(settings *config.Settings, endpoint string) authInfo {
 // (b) the client cannot know the hub's proxy-auth mode at this point,
 // (c) the hub validates the IAP assertion server-side, which is the real guard.
 func noCredentialAuthInfo() authInfo {
-	if src, err := transportauth.FromEnv(); src != nil && err == nil {
+	if src, err := transportauth.FromEnv(); (src != nil && err == nil) || transportauth.HasEnvTransportConfig() {
 		return authInfo{
 			Method:     "Proxy-auth (transport)",
 			MethodType: "proxy-auth",
