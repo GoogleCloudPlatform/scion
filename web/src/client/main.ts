@@ -800,13 +800,13 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/harness-config-detail.js'),
   },
   {
-    // Artifacts list (experiment hub.artifacts; the page renders 404 when off).
+    // Artifacts list.
     pattern: /^\/artifacts$/,
     tag: 'scion-page-artifacts',
     load: () => import('../components/pages/artifacts.js'),
   },
   {
-    // Artifact page (experiment hub.artifacts; the page renders 404 when off).
+    // Artifact page.
     pattern: /^\/projects\/[^/]+\/artifacts\/[^/]+(?:\/v\/[1-9][0-9]*)?$/,
     tag: 'scion-page-artifact-detail',
     load: () => import('../components/pages/artifact-detail.js'),

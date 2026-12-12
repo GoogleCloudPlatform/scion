@@ -201,7 +201,6 @@ async function settle(el: ScionPageArtifactDetail, n = 20): Promise<void> {
 
 async function mount(editorFlag: boolean): Promise<ScionPageArtifactDetail> {
   window.__SCION_FEATURES__ = {
-    'hub.artifacts': true,
     'hub.artifacts_open_review_check': false,
     'hub.artifacts_review_drafts': false,
     'web.artifact_review_editor': editorFlag,
@@ -1157,8 +1156,7 @@ describe('artifact page: graphical review editor experiment', () => {
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.next = 'We {++really ++}ship in Q3.\n';
     window.__SCION_FEATURES__ = {
-      'hub.artifacts': true,
-      'hub.artifacts_open_review_check': false,
+        'hub.artifacts_open_review_check': false,
       'hub.artifacts_review_drafts': false,
       'web.artifact_review_editor': false,
     };

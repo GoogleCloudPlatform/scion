@@ -32,7 +32,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -634,10 +633,7 @@ func TestConversationMessageAttachment_PublishedAs(t *testing.T) {
 		return resp.Items
 	}
 
-	// 1. With hub.artifacts enabled: publishedAs contains ONLY readableArtID (secretArt omitted).
-	setServerExperimentDefault(t, f.srv, experiments.Artifacts, true)
-	require.True(t, f.srv.experimentEnabled(experiments.Artifacts))
-
+	// With artifacts enabled: publishedAs contains ONLY readableArtID (secretArt omitted).
 	gotMsg := fetchGetMessage()
 	require.Len(t, gotMsg.Attachments, 1)
 	assert.Equal(t, []string{artifacts.FormatRef(readableArtID, 0)}, gotMsg.Attachments[0].PublishedAs)
@@ -646,19 +642,6 @@ func TestConversationMessageAttachment_PublishedAs(t *testing.T) {
 	require.Len(t, listed, 1)
 	require.Len(t, listed[0].Attachments, 1)
 	assert.Equal(t, []string{artifacts.FormatRef(readableArtID, 0)}, listed[0].Attachments[0].PublishedAs)
-
-	// 2. With hub.artifacts disabled (hub.attachment_artifacts still ready): publishedAs is omitted.
-	setServerExperimentDefault(t, f.srv, experiments.Artifacts, false)
-	require.False(t, f.srv.experimentEnabled(experiments.Artifacts))
-
-	gotDisabled := fetchGetMessage()
-	require.Len(t, gotDisabled.Attachments, 1)
-	assert.Empty(t, gotDisabled.Attachments[0].PublishedAs)
-
-	listedDisabled := fetchListMessages()
-	require.Len(t, listedDisabled, 1)
-	require.Len(t, listedDisabled[0].Attachments, 1)
-	assert.Empty(t, listedDisabled[0].Attachments[0].PublishedAs)
 }
 
 // TestConversationMessageAttachment_MayReadAttachmentsRefused pins the

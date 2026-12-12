@@ -1105,7 +1105,7 @@ const ARTIFACT_FIELDS: readonly ArtifactFieldSpec[] = [
     label: 'Artifact Service',
     kind: 'bool',
     defaultLabel: 'Enabled (default)',
-    hint: 'Hub-level switch for the artifact service on top of the hub.artifacts experiment (default enabled).',
+    hint: 'Hub-level operational switch for the artifact service (default enabled).',
   },
   {
     key: 'default_retention_days',

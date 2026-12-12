@@ -120,7 +120,6 @@ import {
   type JourneyTarget,
 } from './state.js';
 
-const EXPERIMENT = 'hub.artifacts';
 /** The Manage access dialog (web only; ptone/scion#7107), switched on for R1-11. */
 const MANAGE_ACCESS_EXPERIMENT = 'web.artifact_manage_access';
 const ENTRY = 'r1-access.md';
@@ -336,7 +335,7 @@ interface ExperimentState {
   override: boolean | null;
 }
 
-async function readExperiment(name: string = EXPERIMENT): Promise<ExperimentState> {
+async function readExperiment(name: string): Promise<ExperimentState> {
   const res = await adminRequest('GET', '/api/v1/admin/experiments');
   if (res.status !== 200) throw new Error(`GET /api/v1/admin/experiments answered ${res.status}`);
   const body = res.body as {
@@ -351,10 +350,7 @@ async function readExperiment(name: string = EXPERIMENT): Promise<ExperimentStat
   };
 }
 
-async function setExperiment(
-  value: boolean | null,
-  name: string = EXPERIMENT
-): Promise<ExperimentState> {
+async function setExperiment(value: boolean | null, name: string): Promise<ExperimentState> {
   const before = await readExperiment(name);
   const res = await adminRequest('PUT', '/api/v1/admin/experiments', {
     overrides: { [name]: value },
@@ -375,15 +371,6 @@ interface RowSpec {
 
 /** Every row, declared once: it seeds the evidence and the oracle row map. */
 const ROWS: Record<string, RowSpec> = {
-  'R1-00a': {
-    role: 'owner',
-    title: 'experiment off: no Artifacts sidebar item, no project Artifacts segment',
-  },
-  'R1-00b': { role: 'owner', title: 'experiment off: /artifacts renders the 404 page' },
-  'R1-00c': {
-    role: 'admin CLI',
-    title: 'experiment off: the CLI names the hub.artifacts experiment',
-  },
   'R1-01': { role: 'owner', title: 'smoke: New artifact publishes and lands on the artifact' },
   'R1-02': {
     role: 'owner',
@@ -904,85 +891,9 @@ test.describe.serial('artifact access per role (R1)', () => {
   });
 
   test(TITLE_A, async () => {
-    const t = target();
-
-    // ---- R1-00: hub.artifacts off ------------------------------------
     const experiment: Record<string, unknown> = {};
     journey.evidence.experiment = experiment;
-    if (!adminToken()) {
-      notRun(
-        ['R1-00a', 'R1-00b', 'R1-00c'],
-        'remote target without E2E_ARTIFACTS_TOGGLE_EXPERIMENT=1: the experiment is not toggled'
-      );
-    } else {
-      experiment.before = await readExperiment();
-      const beforeExp = experiment.before as ExperimentState;
-      const offState = beforeExp.enabled !== false ? await setExperiment(false) : beforeExp;
-      if (beforeExp.enabled !== false) experiment.afterDisable = offState;
-      await row('R1-00a', async (r) => {
-        r.ui.experimentBefore = beforeExp;
-        r.ui.experimentOff = offState;
-        expect(beforeExp.override, 'no stored override of hub.artifacts before the run').toBeNull();
-        expect.soft(offState.enabled, 'hub.artifacts is off').toBe(false);
-        const page = await pageOf('owner');
-        await page.goto(`/projects/${journey.projects.home}`, { waitUntil: 'domcontentloaded' });
-        await page.locator(SELECTORS.navProjects).filter({ visible: true }).first().waitFor();
-        await revealFiles(page);
-        // Positive anchor of the revealed Files area (with artifacts off it
-        // shows its file tabs); only then is the segment's absence meaningful.
-        await expect(page.locator(SELECTORS.filesTabGroup), 'Files area revealed').toBeAttached();
-        r.ui.filesAnchor = 'files-tab-group attached, placeholder gone';
-        r.ui.navArtifacts = await page.locator(SELECTORS.navArtifacts).count();
-        r.ui.filesSegmentArtifacts = await page.locator(SELECTORS.filesSegmentArtifacts).count();
-        expect.soft(r.ui.navArtifacts, 'no Artifacts sidebar item').toBe(0);
-        expect.soft(r.ui.filesSegmentArtifacts, 'no Artifacts segment in Files').toBe(0);
-      });
-      await row('R1-00b', async (r) => {
-        const page = await pageOf('owner');
-        await page.goto('/artifacts', { waitUntil: 'domcontentloaded' });
-        r.ui.rendered404 = await notFoundHeading(page)
-          .waitFor({ state: 'visible' })
-          .then(() => true)
-          .catch(() => false);
-        expect.soft(r.ui.rendered404, '/artifacts renders the 404 page').toBe(true);
-        const list = await api('owner', 'GET', '/api/v1/artifacts?mine=1', undefined, r);
-        expect.soft(list.status, 'GET /api/v1/artifacts?mine=1 while off').toBe(404);
-        const one = await api(
-          'owner',
-          'GET',
-          `/api/v1/artifacts/${crypto.randomUUID()}`,
-          undefined,
-          r
-        );
-        expect.soft(one.status, 'GET /api/v1/artifacts/<random> while off').toBe(404);
-      });
-      const cliHub = t.hub;
-      if (!cliHub) {
-        notRun(['R1-00c'], 'remote target: no local CLI');
-      } else {
-        await row('R1-00c', (r) => {
-          const hub = cliHub;
-          let exit: string;
-          let hint = '';
-          try {
-            runScionCLI(hub, ['artifact', 'get', crypto.randomUUID()]);
-            exit = '0';
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            exit = /exit (\S+)\)/.exec(msg)?.[1] ?? 'unknown';
-            hint = msg.split('\n').find((l) => l.includes('hub.artifacts')) ?? '';
-          }
-          r.ui.cli = { exit, hint: hint.trim() };
-          expect.soft(exit, 'scion artifact get fails while off').not.toBe('0');
-          expect
-            .soft(hint, 'the CLI hint names the hub.artifacts experiment')
-            .toContain('hub.artifacts experiment');
-        });
-      }
-      experiment.afterEnable = await setExperiment(true);
-      expect((experiment.afterEnable as ExperimentState).enabled, 'hub.artifacts enabled').toBe(
-        true
-      );
+    if (adminToken()) {
       // R1-01..R1-10 test the Share dialog surface before R1-11 turns on
       // web.artifact_manage_access; disable it here when its compiled default
       // is on, and afterAll resets the override back to null.
@@ -993,12 +904,9 @@ test.describe.serial('artifact access per role (R1)', () => {
         experiment.manageAccessAfterDisable = await setExperiment(false, MANAGE_ACCESS_EXPERIMENT);
       }
     }
-    if (!adminToken()) {
-      // Remote without the toggle: the experiment must already be on.
-      const probe = await api('owner', 'GET', '/api/v1/artifacts?mine=1');
-      experiment.remoteListStatus = probe.status;
-      expect(probe.status, 'hub.artifacts must be on for the rest of R1').toBe(200);
-    }
+    const probe = await api('owner', 'GET', '/api/v1/artifacts?mine=1');
+    experiment.listStatus = probe.status;
+    expect(probe.status, 'artifacts service must be enabled for R1').toBe(200);
 
     // ---- R1-01: smoke, the owner publishes through the web -------------
     const smoke: Record<string, unknown> = {};
@@ -1978,19 +1886,6 @@ test.describe.serial('artifact access per role (R1)', () => {
         if (after.override !== null) residue.push('web.artifact_manage_access override still set');
       } catch (err) {
         residue.push(`cleanup error (web.artifact_manage_access reset): ${firstLine(err)}`);
-      }
-    }
-
-    // The experiment override back to its stored default.
-    if (t && adminToken()) {
-      try {
-        const after = await setExperiment(null);
-        cleanup.experimentReset = after;
-        const experiment = journey.evidence.experiment as Record<string, unknown> | undefined;
-        if (experiment) experiment.afterReset = after;
-        if (after.override !== null) residue.push('hub.artifacts override still set');
-      } catch (err) {
-        residue.push(`cleanup error (experiment reset): ${firstLine(err)}`);
       }
     }
 

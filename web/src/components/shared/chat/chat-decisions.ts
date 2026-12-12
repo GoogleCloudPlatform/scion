@@ -102,7 +102,6 @@ import type {
   OtherOption,
 } from '../../../shared/types.js';
 import type { MessageArtifactRef } from '../../../client/artifacts.js';
-import { ARTIFACTS_FLAG, isFeatureEnabled } from '../../../utils/feature-flags.js';
 
 /** Detail emitted when the viewer clicks an artifact chip on a decision card. */
 export interface DecisionArtifactOpenDetail {
@@ -2382,7 +2381,6 @@ export class ScionChatDecisions extends LitElement {
   }
 
   private renderArtifacts(): TemplateResult | typeof nothing {
-    if (!isFeatureEnabled(ARTIFACTS_FLAG)) return nothing;
     if (this.artifactsUnavailable) {
       return html`
         <div class="card-artifacts card-artifacts-unavailable" role="status">

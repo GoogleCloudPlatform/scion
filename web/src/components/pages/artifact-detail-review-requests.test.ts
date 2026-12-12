@@ -18,7 +18,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import './artifact-detail.js';
 import type { ScionPageArtifactDetail } from './artifact-detail.js';
-import { ARTIFACTS_FLAG } from '../../client/artifacts.js';
 import type { ArtifactResponse, ReviewRequestInfo } from '../../client/artifacts.js';
 import {
   ARTIFACT_REVIEW_EDITOR_FLAG,
@@ -154,7 +153,6 @@ describe('artifact-detail: review requests (P1)', () => {
       dismissHandler?: (init?: RequestInit) => Response;
     }
   ): Promise<ScionPageArtifactDetail> {
-    localStorage.setItem(`scion:feature:${ARTIFACTS_FLAG}`, 'true');
     if (opts.reviewRequestsOn) {
       localStorage.setItem(`scion:feature:${ARTIFACTS_REVIEW_REQUESTS_FLAG}`, 'true');
     }
@@ -382,7 +380,6 @@ describe('artifact-detail: review requests panel, withdraw, carry-forward & subm
     onGetArtifact?: () => ArtifactResponse;
     onFinalize?: () => ArtifactResponse;
   }): Promise<ScionPageArtifactDetail> {
-    localStorage.setItem(`scion:feature:${ARTIFACTS_FLAG}`, 'true');
     // Pin the source review editor; this suite tests review-request lifecycle flows,
     // not the graphical review editor (which now defaults to on).
     localStorage.setItem(`scion:feature:${ARTIFACT_REVIEW_EDITOR_FLAG}`, 'false');

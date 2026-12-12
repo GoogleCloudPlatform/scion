@@ -60,7 +60,6 @@ func newArtifactReviewWakeFixture(t *testing.T, idleSuspendOn bool) *artifactRev
 	srv, s := testServer(t)
 	enableArtifactsForTest(t, srv)
 	setExperimentOverrides(t, srv, map[string]bool{
-		experiments.Artifacts:   true,
 		experiments.IdleSuspend: idleSuspendOn,
 	})
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "review-wake.db")+"?_pragma=busy_timeout(5000)")

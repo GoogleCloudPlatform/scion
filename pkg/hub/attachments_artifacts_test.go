@@ -47,19 +47,16 @@ import (
 // (ptone/scion#4595), end to end through the hub's chat routes.
 
 // setAttachmentExperiments installs a registry in which
-// hub.attachment_artifacts is on or off and hub.artifacts is on only when
-// artifactsOn is set. hub.attachment_artifacts is also stored as an
-// override (storeAttachmentArtifactsOverride): a hub whose artifact service
-// is ready defaults it on, so only a stored override turns it off there.
-func setAttachmentExperiments(t *testing.T, srv *Server, attachmentsOn, artifactsOn bool) {
+// hub.attachment_artifacts is on or off. hub.attachment_artifacts is also
+// stored as an override (storeAttachmentArtifactsOverride): a hub whose
+// artifact service is ready defaults it on, so only a stored override turns
+// it off there.
+func setAttachmentExperiments(t *testing.T, srv *Server, attachmentsOn bool) {
 	t.Helper()
 	var active []experiments.Experiment
 	for _, e := range experiments.Default().All() {
-		switch e.Name {
-		case experiments.AttachmentArtifacts:
+		if e.Name == experiments.AttachmentArtifacts {
 			e.Default = attachmentsOn
-		case experiments.Artifacts:
-			e.Default = artifactsOn
 		}
 		active = append(active, e)
 	}
@@ -68,7 +65,6 @@ func setAttachmentExperiments(t *testing.T, srv *Server, attachmentsOn, artifact
 	srv.experiments = reg
 	storeAttachmentArtifactsOverride(t, srv, attachmentsOn)
 	require.Equal(t, attachmentsOn, srv.experimentEnabled(experiments.AttachmentArtifacts))
-	require.Equal(t, artifactsOn, srv.experimentEnabled(experiments.Artifacts))
 }
 
 // storeAttachmentArtifactsOverride stores an explicit override of
@@ -106,11 +102,11 @@ func storeAttachmentArtifactsOverride(t *testing.T, srv *Server, on bool) {
 }
 
 // enableAttachmentArtifacts turns hub.attachment_artifacts on for f's
-// server (hub.artifacts stays off: it is not required) and installs an
+// server and installs an
 // artifact store and local blob storage. It returns the store.
 func enableAttachmentArtifacts(t *testing.T, f *refFixture) artifacts.Store {
 	t.Helper()
-	setAttachmentExperiments(t, f.srv, true, false)
+	setAttachmentExperiments(t, f.srv, true)
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "artifacts.db")+"?_pragma=busy_timeout(5000)")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -397,7 +393,7 @@ func TestAttachmentArtifacts_ExperimentOff(t *testing.T) {
 	onID := f.uploadAs(t, f.ua, "", "on.txt", "stored while on")
 	f.sendWith(t, f.ua, dm, onID)
 
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	require.False(t, f.srv.attachmentUploadsToArtifacts(f.sessionContext(f.ua)))
 
 	// Uploads go to the legacy store, exactly as before.
@@ -462,7 +458,7 @@ func TestAttachmentArtifacts_DownloadBodiesIdentical(t *testing.T) {
 func TestAttachmentArtifacts_ArtifactRoutesAnswerNotFound(t *testing.T) {
 	f := newRefFixture(t)
 	enableAttachmentArtifacts(t, f)
-	setAttachmentExperiments(t, f.srv, true, true)
+	setAttachmentExperiments(t, f.srv, true)
 	dm := dmKeyFor(t, "user", f.ua.ID, "user", f.uc.ID)
 	id := f.uploadAs(t, f.ua, "", "a.txt", "x")
 	f.sendWith(t, f.ua, dm, id)
@@ -559,7 +555,7 @@ func TestAttachmentArtifacts_DMToAgentNotProjected(t *testing.T) {
 	f.sendWith(t, f.ua, dm, id)
 	assert.NoDirExists(t, filepath.Join(stagingDir, id), "a DM attachment is not projected while artifacts are on")
 
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	legacy := f.uploadAs(t, f.ua, "", "legacy.txt", "legacy bytes")
 	f.sendWith(t, f.ua, dm, legacy)
 	got, err := os.ReadFile(filepath.Join(stagingDir, legacy, "legacy.txt"))
@@ -581,7 +577,7 @@ func TestAttachmentArtifacts_UploadedOnSentOffNotProjected(t *testing.T) {
 
 	inDM := f.uploadAs(t, f.ua, "", "dm.txt", "dm bytes")
 	inTopic := f.uploadAs(t, f.ua, f.projA.ID, "topic.txt", "topic bytes")
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 
 	resp := f.sendWith(t, f.ua, dm, inDM)
 	assert.NoDirExists(t, filepath.Join(stagingDir, inDM), "an artifact attachment in a DM gets no scratchpad copy, experiment on or off")

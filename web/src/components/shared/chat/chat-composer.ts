@@ -53,7 +53,6 @@ import { TOUCH_PRIMARY_QUERY } from '../../../utils/input-modality.js';
 import { chatDraftStorageKey } from '../../../client/chat-drafts.js';
 import { saveDraftForConversation } from './chat-wake.js';
 import {
-  ARTIFACTS_FLAG,
   ATTACHMENT_ARTIFACTS_FLAG,
   MAX_MESSAGE_ARTIFACTS,
 } from '../../../client/artifacts.js';
@@ -1305,15 +1304,7 @@ export class ScionChatComposer extends LitElement {
           <div class="input-row">
             ${this.conversationMode && !inEditMode
               ? html`
-                  ${isFeatureEnabled(ARTIFACTS_FLAG)
-                    ? this.renderAttachMenu()
-                    : html`<sl-icon-button
-                        class="attach-btn"
-                        name="paperclip"
-                        label="Attach file"
-                        @click=${this.handleAttachClick}
-                        ?disabled=${this.disabled || this.uploading}
-                      ></sl-icon-button>`}
+                  ${this.renderAttachMenu()}
                   <input
                     type="file"
                     multiple

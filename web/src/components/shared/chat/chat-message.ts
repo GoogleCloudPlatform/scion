@@ -73,7 +73,6 @@ import {
   type ReactionSummary,
 } from '../../../client/chat-reactions.js';
 import {
-  ARTIFACTS_FLAG,
   ATTACHMENT_ARTIFACTS_FLAG,
   formatAttachmentRef,
   orderArtifactRefs,
@@ -653,7 +652,7 @@ function styleGcsLinksInText(text: string, built: WeakSet<Element>): LinkPiece[]
 
 /**
  * Turn scion://artifact/ references in one text node into links. Only run
- * while the hub.artifacts experiment is on (otherwise there is nothing to
+ * when artifacts are available (otherwise there is nothing to
  * open). The link opens the artifact preview in place; what the viewer sees
  * is decided by the hub's read check when the preview loads. Each link
  * built is added to `built`, so the @mention pass that follows steps over
@@ -4464,7 +4463,7 @@ export class ScionChatMessage extends LitElement {
       // message never links, however the body happens to be spelled.
       const codeSpans = codeSpanMentionsEnabled();
       linkifyRenderedFragment(fragment, {
-        artifacts: isFeatureEnabled(ARTIFACTS_FLAG),
+        artifacts: true,
         gcs: this.senderIsAgent,
         knownUsersByEmail: this.effectiveKnownUsersByEmail(),
         codeSpanMentions: codeSpans,
@@ -5686,12 +5685,11 @@ export class ScionChatMessage extends LitElement {
 
   /**
    * Overflow menu on an attachment chip/preview when `hub.attachment_artifacts`
-   * is enabled: Save as artifact… (also gated on `hub.artifacts` and publish
-   * rights), Copy reference (`scion://attachment/<id>`), and Download.
+   * is enabled: Save as artifact… (gated on publish rights), Copy reference
+   * (`scion://attachment/<id>`), and Download.
    */
   private renderAttachmentMenu(file: AttachmentRefInfo) {
     if (!isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG)) return nothing;
-    const showSaveAsArtifact = isFeatureEnabled(ARTIFACTS_FLAG);
     return html`
       <sl-dropdown class="attachment-menu" placement="bottom-end" hoist>
         <sl-icon-button
@@ -5704,21 +5702,17 @@ export class ScionChatMessage extends LitElement {
           @sl-select=${(e: CustomEvent<{ item?: { value?: string } }>) =>
             void this.handleAttachmentMenuSelect(file, e)}
         >
-          ${showSaveAsArtifact
-            ? html`
-                <sl-menu-item
-                  class="attachment-save-artifact-item"
-                  value="save-as-artifact"
-                  ?disabled=${!this.canPublishArtifacts}
-                  title=${this.canPublishArtifacts
-                    ? ''
-                    : "You don't have permission to publish artifacts"}
-                >
-                  <sl-icon slot="prefix" name="file-earmark-plus"></sl-icon>
-                  Save as artifact…
-                </sl-menu-item>
-              `
-            : nothing}
+          <sl-menu-item
+            class="attachment-save-artifact-item"
+            value="save-as-artifact"
+            ?disabled=${!this.canPublishArtifacts}
+            title=${this.canPublishArtifacts
+              ? ''
+              : "You don't have permission to publish artifacts"}
+          >
+            <sl-icon slot="prefix" name="file-earmark-plus"></sl-icon>
+            Save as artifact…
+          </sl-menu-item>
           <sl-menu-item class="attachment-copy-ref-item" value="copy-ref">
             <sl-icon slot="prefix" name="clipboard"></sl-icon>
             Copy reference
@@ -5939,7 +5933,6 @@ export class ScionChatMessage extends LitElement {
    */
   private renderArtifactChips() {
     if (!this.artifactRefs || this.artifactRefs.length === 0) return nothing;
-    if (!isFeatureEnabled(ARTIFACTS_FLAG)) return nothing;
     const refs = orderArtifactRefs(this.artifactRefs, this.body ?? '');
     return html`
       <div class="artifact-chips">

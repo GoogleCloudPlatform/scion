@@ -36,17 +36,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// setReviewDraftsForTest builds srv's experiment registry with hub.artifacts
-// on and hub.artifacts_review_drafts set to on, preserving any other active
+// setReviewDraftsForTest builds srv's experiment registry with
+// hub.artifacts_review_drafts set to on, preserving any other active
 // defaults on srv when srv.experiments is already initialized.
 func setReviewDraftsForTest(t *testing.T, srv *Server, on bool) {
 	t.Helper()
 	var active []experiments.Experiment
 	for _, e := range srv.experimentRegistry().All() {
-		switch e.Name {
-		case experiments.Artifacts:
-			e.Default = true
-		case experiments.ArtifactsReviewDrafts:
+		if e.Name == experiments.ArtifactsReviewDrafts {
 			e.Default = on
 		}
 		active = append(active, e)
@@ -55,7 +52,6 @@ func setReviewDraftsForTest(t *testing.T, srv *Server, on bool) {
 	require.NoError(t, err)
 	srv.experiments = reg
 	require.Equal(t, on, srv.experimentEnabled(experiments.ArtifactsReviewDrafts))
-	require.True(t, srv.experimentEnabled(experiments.Artifacts))
 }
 
 // TestArtifactsReviewDraftsOnRoutes proves the hub wiring of review drafts

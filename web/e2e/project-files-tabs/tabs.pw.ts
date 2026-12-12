@@ -60,22 +60,17 @@ test.describe('project-detail Files tabs — real Shoelace tab-group', () => {
       await placeholder.scrollIntoViewIfNeeded();
     }
 
-    // Tab 1 (workspace, the default active tab) mounts and issues exactly
-    // one listing request — this branch is stacked on ptone/scion#2380's
-    // dedup fix.
+    // Switch to the Workspace segment to mount the workspace browser.
+    await page.locator('sl-radio-button[value="workspace"]').click();
     const workspaceBrowser = page.locator('scion-file-browser[data-tab="workspace"]');
     await expect(workspaceBrowser).toBeAttached({ timeout: 10_000 });
     await expect.poll(() => counts.workspaceListings).toBe(1);
 
-    // Tab 2 (shared-a) is not mounted, and made no request, before it's opened.
+    // Switch to the Shared dirs segment: tab 1 (shared-a) mounts and loads,
+    // while tab 2 (shared-b) stays unmounted and unrequested.
     await expect(page.locator(`scion-file-browser[data-tab="${SHARED_DIR_A}"]`)).toHaveCount(0);
     expect(counts.sharedDirListings[SHARED_DIR_A]).toBe(0);
-
-    // Click tab 2 for real — a genuine Shoelace <sl-tab> activation, which
-    // internally sets the `active` attribute and emits sl-tab-show with the
-    // clicked tab's panel name. This is the exact mechanism round-1's fix
-    // depends on, and the happy-dom component tests cannot exercise it.
-    await page.locator(`sl-tab[panel="${SHARED_DIR_A}"]`).click();
+    await page.locator('sl-radio-button[value="shared"]').click();
 
     const sharedABrowser = page.locator(`scion-file-browser[data-tab="${SHARED_DIR_A}"]`);
     await expect(sharedABrowser).toBeAttached({ timeout: 10_000 });
@@ -150,6 +145,8 @@ test.describe('project-detail Files tabs — real Shoelace tab-group', () => {
     await placeholder.scrollIntoViewIfNeeded();
 
     await expect(placeholder).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.locator('scion-artifact-list')).toBeAttached();
+    await page.locator('sl-radio-button[value="workspace"]').click();
     await expect(page.locator('scion-file-browser[data-tab="workspace"]')).toBeAttached();
     await expect.poll(() => counts.workspaceListings).toBe(1);
     // Only the active tab reveals — the shared dirs are still untouched.

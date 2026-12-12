@@ -44,7 +44,6 @@ func TestDecisionPrompt_ArtifactRefs_SendHistoryAndProjectView(t *testing.T) {
 	st, _ := enableArtifactsForTest(t, f.srv)
 	setExperimentOverrides(t, f.srv, map[string]bool{
 		experiments.Decisions: true,
-		experiments.Artifacts: true,
 	})
 
 	// Token-backed sender identity so artifact admission checks run under a
@@ -226,12 +225,10 @@ func TestDecisionPrompt_ArtifactRefs_SendHistoryAndProjectView(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, recordedAfterDrop[dropAllResp.MessageID], "omitting --artifact on --update attaches no refs")
 
-	// 7. With hub.artifacts disabled, sending a decision prompt with artifact
-	//    metadata still succeeds and returns the disabled warning.
-	setExperimentOverrides(t, f.srv, map[string]bool{
-		experiments.Decisions: true,
-		experiments.Artifacts: false,
-	})
+	// 7. With artifacts disabled via operational settings, sending a decision
+	//    prompt with artifact metadata still succeeds and returns the disabled warning.
+	setServerExperimentDefault(t, f.srv, experiments.Decisions, true)
+	f.srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	rrOff := sendDecisionWithCred(OutboundMessageRequest{
 		ConversationRef: topicConvRef,
 		Msg:             "Second check",
@@ -308,7 +305,6 @@ func TestDecisionPrompt_ArtifactRefs_UpdateEdgeCases(t *testing.T) {
 	st, _ := enableArtifactsForTest(t, f.srv)
 	setExperimentOverrides(t, f.srv, map[string]bool{
 		experiments.Decisions: true,
-		experiments.Artifacts: true,
 	})
 
 	senderIdent := tokenBackedSender(t, f.store, f.agent)

@@ -658,7 +658,7 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 
 	// -------------------------------------------------------------------------
-	// Policy: Artifacts (pkg/artifacts, behind the hub.artifacts experiment).
+	// Policy: Artifacts (pkg/artifacts).
 	// The service performs the fine-grained checks through artifacts.Host;
 	// the share-link route authenticates by link token only.
 	// -------------------------------------------------------------------------

@@ -103,11 +103,11 @@ func newSuccessionFixture(t *testing.T) *successionFixture {
 	rf := newReviewGrantFixture(t)
 	st, blobs := enableArtifactsForTest(t, rf.srv)
 
-	// Enable hub.artifacts, hub.artifacts_review_requests, and hub.artifacts_transfer.
+	// Enable hub.artifacts_review_requests and hub.artifacts_transfer.
 	var active []experiments.Experiment
 	for _, e := range rf.srv.experimentRegistry().All() {
 		switch e.Name {
-		case experiments.Artifacts, experiments.ArtifactsReviewRequests, experiments.ArtifactsTransfer:
+		case experiments.ArtifactsReviewRequests, experiments.ArtifactsTransfer:
 			e.Default = true
 		}
 		active = append(active, e)
@@ -602,8 +602,9 @@ func TestArtifactSuccession_CrossProjectKeyCollisionRestoreAndAgentRefusals(t *t
 	}
 }
 
-// TestArtifactSuccession_GateOff (H10): with hub.artifacts disabled, deleting C
-// performs no transfer and ResolveOwnerSuccessor answers not-found.
+// TestArtifactSuccession_GateOff (H10): with artifacts disabled via
+// operational settings, deleting C performs no transfer and
+// ResolveOwnerSuccessor answers not-found.
 func TestArtifactSuccession_GateOff(t *testing.T) {
 	sf := newSuccessionFixture(t)
 	ctx := context.Background()
@@ -612,23 +613,14 @@ func TestArtifactSuccession_GateOff(t *testing.T) {
 	child := sf.createChainAgent(t, "child-h10", sf.home, sf.delegator, parent, state.PhaseRunning)
 	artID := sf.publishArtifactAsAgent(t, child, "", "Gate Off Doc")
 
-	// Disable hub.artifacts experiment.
-	var inactive []experiments.Experiment
-	for _, e := range sf.srv.experimentRegistry().All() {
-		if e.Name == experiments.Artifacts {
-			e.Default = false
-		}
-		inactive = append(inactive, e)
-	}
-	reg, err := experiments.NewRegistry(inactive, nil)
-	require.NoError(t, err)
-	sf.srv.experiments = reg
+	// Disable artifacts via operational settings.
+	sf.srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 
 	sf.deleteAgentViaEngine(t, sf.delegator, child.ID, false)
 
 	art, err := sf.st.GetArtifact(ctx, artID)
 	require.NoError(t, err)
-	assert.Equal(t, child.ID, art.OwnerRef, "no transfer when hub.artifacts is disabled")
+	assert.Equal(t, child.ID, art.OwnerRef, "no transfer when artifacts are disabled")
 
 	_, found, err := newArtifactHost(sf.srv).ResolveOwnerSuccessor(ctx, child.ID)
 	require.NoError(t, err)

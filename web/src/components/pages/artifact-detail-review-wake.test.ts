@@ -28,7 +28,6 @@ vi.mock('../../utils/toast.js', () => ({ showToast: vi.fn() }));
 import './artifact-detail.js';
 import { reviewDeliveryNotice } from './artifact-detail.js';
 import type { ScionPageArtifactDetail } from './artifact-detail.js';
-import { ARTIFACTS_FLAG } from '../../client/artifacts.js';
 import type { ArtifactResponse, ReviewDeliveryInfo } from '../../client/artifacts.js';
 import { requestBodyText, requestUrl } from '../../client/__fixtures__/request-url.js';
 import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
@@ -216,7 +215,6 @@ function dismissWakeDialog(
 
 async function mountAndEnterReview(): Promise<ScionPageArtifactDetail> {
   window.__SCION_FEATURES__ = {
-    'hub.artifacts': true,
     'web.artifact_review_editor': false,
   };
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
@@ -276,7 +274,6 @@ function wakeOfferResponse(): Response {
 
 describe('artifact-detail review wake handling (#8946)', () => {
   beforeEach(() => {
-    localStorage.setItem(ARTIFACTS_FLAG, '1');
   });
 
   afterEach(() => {

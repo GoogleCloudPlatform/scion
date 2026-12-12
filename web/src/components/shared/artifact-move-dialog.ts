@@ -15,7 +15,7 @@
  */
 
 /**
- * Moves an artifact to another home project (experiment hub.artifacts):
+ * Moves an artifact to another home project:
  * from the artifacts list for an artifact whose home project was deleted
  * (homeDeleted), and from the artifact page (ptone/scion#4583). Offered to
  * the artifact's owner or an admin; the hub checks that the caller may

@@ -49,12 +49,12 @@ func TestInitOperationalSettings_StartupExperimentSeeding(t *testing.T) {
 	t.Run("fresh DB seeds from YAML and env with env precedence and idempotent restart", func(t *testing.T) {
 		ctx, globalDir := setupEnv(t)
 		st := newTestStore(t)
-		t.Setenv(config.SeedExperimentsEnvVar, experiments.MCPServer+"=true,"+experiments.Artifacts+"=false")
+		t.Setenv(config.SeedExperimentsEnvVar, experiments.MCPServer+"=true,"+experiments.Decisions+"=false")
 
 		cfg := &config.GlobalConfig{}
 		cfg.Database.Driver = "sqlite3"
 		cfg.Hub.Experiments = map[string]bool{
-			experiments.Artifacts:     true, // overridden to false by env
+			experiments.Decisions:     true, // overridden to false by env
 			experiments.ChatRetention: true, // YAML-only
 		}
 
@@ -69,7 +69,7 @@ func TestInitOperationalSettings_StartupExperimentSeeding(t *testing.T) {
 		parsed, malformed := opsettings.ParseExperimentsDoc(row.Value)
 		require.False(t, malformed)
 		want := map[string]bool{
-			experiments.Artifacts:     false,
+			experiments.Decisions:     false,
 			experiments.ChatRetention: true,
 			experiments.MCPServer:     true,
 		}
@@ -87,7 +87,7 @@ func TestInitOperationalSettings_StartupExperimentSeeding(t *testing.T) {
 
 		// Adding a new seed key on a seeded row merges only the absent key,
 		// preserving existing seeded values even if YAML/env now differ.
-		cfg.Hub.Experiments[experiments.Artifacts] = true
+		cfg.Hub.Experiments[experiments.Decisions] = true
 		cfg.Hub.Experiments[experiments.DecisionRetention] = true
 		t.Setenv(config.SeedExperimentsEnvVar, "")
 		srv3, err := hub.New(hub.ServerConfig{}, st)
@@ -99,7 +99,7 @@ func TestInitOperationalSettings_StartupExperimentSeeding(t *testing.T) {
 		parsed3, malformed3 := opsettings.ParseExperimentsDoc(row3.Value)
 		require.False(t, malformed3)
 		assert.Equal(t, map[string]bool{
-			experiments.Artifacts:         false, // existing seeded value preserved
+			experiments.Decisions:         false, // existing seeded value preserved
 			experiments.ChatRetention:     true,
 			experiments.MCPServer:         true,
 			experiments.DecisionRetention: true, // absent key added
@@ -123,7 +123,7 @@ func TestInitOperationalSettings_StartupExperimentSeeding(t *testing.T) {
 			experiments.MCPServer:     true,
 			experiments.ChatRetention: true, // absent from managed row (e.g. admin reset)
 		}
-		t.Setenv(config.SeedExperimentsEnvVar, experiments.Artifacts+"=true")
+		t.Setenv(config.SeedExperimentsEnvVar, experiments.Decisions+"=true")
 
 		srv, err := hub.New(hub.ServerConfig{}, st)
 		require.NoError(t, err)

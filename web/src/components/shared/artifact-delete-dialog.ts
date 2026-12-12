@@ -15,7 +15,7 @@
  */
 
 /**
- * The Delete artifact confirmation (experiment hub.artifacts;
+ * The Delete artifact confirmation (
  * ptone/scion#4535, approved mock state S7), for a caller the hub reports
  * canRetire for. It says what the delete ends: with countsAvailable (a
  * caller who may list the artifact's links and grants, canShare) it loads

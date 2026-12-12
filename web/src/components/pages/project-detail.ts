@@ -228,7 +228,6 @@ import {
   isMeasurementPartial,
   summableUnknownEvents,
 } from '../../utils/usage-format.js';
-import { ARTIFACTS_FLAG } from '../../client/artifacts.js';
 import '../shared/artifact-list.js';
 
 const PROJECT_AGENTS_FILTER_SCHEMA: ViewSchema = getViewSchema('project_agents') ?? {
@@ -407,7 +406,7 @@ export class ScionPageProjectDetail extends LitElement {
 
   /**
    * Segment of the Files area shown when artifacts are on (experiment
-   * hub.artifacts): the project's artifacts, its shared dirs, or its
+   * The project's artifacts, its shared dirs, or its
    * workspace. Artifacts is first and the default.
    */
   @state()
@@ -1753,6 +1752,11 @@ export class ScionPageProjectDetail extends LitElement {
   private normalizeActiveFileTab(): void {
     if (this.editingFilePath !== null) return;
     if (!this.project) return;
+    if (this.filesSegment === 'shared' && (this.project.sharedDirs?.length ?? 0) === 0) {
+      this.filesSegment = 'artifacts';
+    } else if (this.filesSegment === 'workspace' && !this.hasProjectWorkspace()) {
+      this.filesSegment = 'artifacts';
+    }
     const tabs = this.getFileTabs();
     const tabKeys = new Set(tabs.map((t) => t.key));
 
@@ -4253,16 +4257,8 @@ export class ScionPageProjectDetail extends LitElement {
     return !this.project.gitRemote || isSharedWorkspace(this.project);
   }
 
-  private artifactsOn(): boolean {
-    return isFeatureEnabled(ARTIFACTS_FLAG);
-  }
-
   private shouldShowFilesSection(): boolean {
-    if (!this.project) return false;
-    if (this.artifactsOn()) return true;
-    if (this.hasProjectWorkspace()) return true;
-    // Otherwise show files only when shared dirs exist
-    return (this.project.sharedDirs?.length ?? 0) > 0;
+    return Boolean(this.project);
   }
 
   private getFileTabs(): Array<{ key: string; label: string }> {
@@ -4293,10 +4289,9 @@ export class ScionPageProjectDetail extends LitElement {
     this.markFileTabVisited(panel);
   }
 
-  /** The file tabs of the segment shown, or all of them when artifacts are off. */
+  /** The file tabs of the segment shown. */
   private segmentFileTabs(): Array<{ key: string; label: string }> {
     const tabs = this.getFileTabs();
-    if (!this.artifactsOn()) return tabs;
     if (this.filesSegment === 'workspace') return tabs.filter((t) => t.key === 'workspace');
     if (this.filesSegment === 'shared') return tabs.filter((t) => t.key !== 'workspace');
     return [];
@@ -4314,7 +4309,6 @@ export class ScionPageProjectDetail extends LitElement {
   }
 
   private renderFilesSegments(): TemplateResult | typeof nothing {
-    if (!this.artifactsOn()) return nothing;
     const hasShared = (this.project?.sharedDirs?.length ?? 0) > 0;
     return html`
       <sl-radio-group
@@ -4395,7 +4389,7 @@ export class ScionPageProjectDetail extends LitElement {
         ></scion-file-editor>
       `;
     }
-    if (this.artifactsOn() && this.filesSegment === 'artifacts') {
+    if (this.filesSegment === 'artifacts') {
       return html`<scion-artifact-list
         .projectId=${this.projectId}
         .currentUserId=${this.pageData?.user?.id ?? ''}

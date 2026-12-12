@@ -94,7 +94,7 @@ func TestArtifactAndAttachmentUploads_ExtendDeadlinesThroughHubMiddleware(t *tes
 	_, blobs := enableArtifactsForTest(t, srv)
 	var active []experiments.Experiment
 	for _, e := range experiments.Default().All() {
-		if e.Name == experiments.Artifacts || e.Name == experiments.AttachmentArtifacts {
+		if e.Name == experiments.AttachmentArtifacts {
 			e.Default = true
 		}
 		active = append(active, e)

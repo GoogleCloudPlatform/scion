@@ -17,6 +17,13 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Experiments graduated: `hub.artifacts` and `hub.artifact_sponsor_review_grant`
+
+Artifacts (`hub.artifacts`, previously default-ON) and automatic sponsor review access (`hub.artifact_sponsor_review_grant`, previously default-OFF) have graduated to permanent behavior and are no longer experiment toggles.
+
+- **Admin toggle for `hub.artifacts` removed:** Administrators can no longer disable artifacts from **Admin → Operations Settings → Experiments** or `PUT /api/v1/admin/experiments`. To disable the artifact service operationally on a Hub, set `enabled: false` in the **Artifacts** operational settings section (`artifacts.enabled`). Stored overrides for the retired experiment names are ignored on read and pruned on the next admin experiment write.
+- **Automatic sponsor review access always on (`hub.artifact_sponsor_review_grant`):** Whenever an agent creates a new artifact in a project (or receives an agent-owned artifact via ownership transfer or ancestor succession to an agent with a different delegating user), the Hub automatically gives the agent's recorded delegating user a role-gated *Can review* grant (`user:<id>`, `createdBy: system:sponsor_review`) if that user is active and holds a role that reads in the artifact's home project. The grant applies only while the user retains a read role in the home project, can be changed or removed like any grant, and is never added retroactively to existing artifacts. No database schema migration or `DowngradeFloor` bump is required.
+
 ## Experiments graduated: `hub.async_agent_launch` and `hub.async_agent_start`
 
 Asynchronous agent create (`hub.async_agent_launch`) and asynchronous agent start (`hub.async_agent_start`, both previously default-ON) have graduated to permanent behavior and are no longer experiment toggles. Opt-in creates, starts, resumes, and restarts always use the asynchronous launch path on Runtime Brokers that support it (while synchronous fallbacks remain active for non-opt-in requests, `ProvisionOnly`/`Reprovision`, short `launch_timeout`, older brokers, and rolling multi-node upgrades where a live Hub replica lacks `async_start_v1`).

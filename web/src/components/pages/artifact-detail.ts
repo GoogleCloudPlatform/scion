@@ -15,7 +15,7 @@
  */
 
 /**
- * Artifact page (experiment hub.artifacts)
+ * Artifact page
  *
  * Shows an artifact's title, owner and versions, and renders the entry of
  * the version shown: markdown in a sandboxed preview frame
@@ -75,7 +75,6 @@ import {
 import { showToast } from '../../utils/toast.js';
 import { copyToClipboard, copyWithToast, showCopyFailedToast } from '../../utils/clipboard.js';
 import {
-  ARTIFACTS_FLAG,
   countRunes,
   DraftConflictError,
   MAX_INLINE_TEXT_BYTES,
@@ -1555,7 +1554,7 @@ export class ScionPageArtifactDetail extends LitElement {
       this.artifactId = parsed.id;
       this.seq = parsed.seq;
     }
-    if (!isFeatureEnabled(ARTIFACTS_FLAG) || !this.artifactId) {
+    if (!this.artifactId) {
       this.loading = false;
       this.notFound = true;
       return;

@@ -71,7 +71,6 @@ async function settle(el: any): Promise<void> {
 describe('composer — attach artifact', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
-    window.__SCION_FEATURES__ = { 'hub.artifacts': true };
     apiFetch.mockReset();
     apiFetch.mockImplementation(() => Promise.resolve(listResponse([])));
   });
@@ -102,13 +101,6 @@ describe('composer — attach artifact', () => {
       { value: 'file', icon: 'upload', label: 'Upload file' },
       { value: 'artifact', icon: 'file-earmark-richtext', label: 'Attach artifact…' },
     ]);
-  });
-
-  it('keeps the plain paperclip while the experiment is off', async () => {
-    window.__SCION_FEATURES__ = { 'hub.artifacts': false };
-    const el = await mount();
-    expect(el.shadowRoot.querySelector('.attach-menu')).toBeNull();
-    expect(el.shadowRoot.querySelector('sl-icon-button.attach-btn')).toBeTruthy();
   });
 
   it('opens the picker from the menu', async () => {

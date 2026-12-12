@@ -55,7 +55,7 @@ export const ROWS: Record<string, AgentRowSpec> = {
   },
   'R1B-P5': {
     role: 'aowner',
-    title: 'hub.artifacts and web.artifact_manage_access are on',
+    title: 'artifacts API is available and web.artifact_manage_access is on',
     stop: true,
   },
   'R1B-P6': {

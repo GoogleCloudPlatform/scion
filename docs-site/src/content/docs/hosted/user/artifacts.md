@@ -8,7 +8,7 @@ An **artifact** is a file or a folder that you or an agent publish to the Hub. I
 This guide walks through the common tasks. For every flag, limit, status code and API route, see the [Artifacts reference](/scion/reference/artifacts/).
 
 :::caution[Experimental]
-Artifacts are behind the `hub.artifacts` [experiment](/scion/reference/experiments/), which is on by default. While the experiment is off, the web UI shows no artifact pages, every `scion artifact` command fails, and messages sent with `--artifact` lose their references. See [The artifacts experiment is off](#the-artifacts-experiment-is-off).
+Artifacts are enabled by default on the Hub (controlled operationally by the Hub's `artifacts.enabled` setting). While artifacts are disabled in the Hub's operational settings, every `/api/v1/artifacts` request and `scion artifact` command answers `404`, and messages sent with `--artifact` lose their references. See [Artifacts are disabled on the Hub](#artifacts-are-disabled-on-the-hub).
 :::
 
 ## Who does what
@@ -165,7 +165,7 @@ On the current version of a Markdown artifact, choose **Review**. An editor open
 3. If someone publishes a newer version while you review, your review is not saved. The editor restarts from the current version, and your text is shown read-only with **Copy** so you can redo your marks. While `hub.artifacts_open_review_check` is on, the review editor reports your open review session (`POST /api/v1/artifacts/{id}/review-sessions`, heartbeating every 60 seconds and closing on save or tab unload) so publishers are warned before overwriting an open review (see [Open reviews](/scion/reference/artifacts/#open-reviews)).
 
 :::note[Graphical review editor (experimental)]
-When the `web.artifact_review_editor` [experiment](/scion/reference/experiments/) is on (in addition to `hub.artifacts`), **Review** opens a graphical review editor with a **Graphical** and **Source** view toggle:
+When the `web.artifact_review_editor` [experiment](/scion/reference/experiments/) is on, **Review** opens a graphical review editor with a **Graphical** and **Source** view toggle:
 - In **Graphical** view (every edit is recorded as a suggestion), you edit the rendered document directly — including prose inside paragraphs, headings, blockquotes, list items, and table cells — and typing, deleting, and replacing text are recorded inline as CriticMarkup suggestions, while **Comment** (`Ctrl+Alt+M` or `Cmd+Alt+M`) adds a note on the selection (`Enter` edits a comment you added in this review; comments from earlier reviews are read-only). Placing the cursor inside a followable link (by click, touch, or keyboard) shows a link card with the resolved address and an **Open** button (`Tab` moves focus to **Open**, `Escape` dismisses the card, and `Ctrl+Enter` or `Cmd+Enter` opens the link directly). Unedited list items, table rows, bullet markers, list numbering, alignment colons, and cell padding stay byte-for-byte as written.
 - Structural changes that cannot be recorded in the graphical view — formatting, adding or removing list items or table rows/columns, code blocks, paragraph breaks, multi-paragraph paste, or edits that would alter CriticMarkup token pairing or move an earlier comment — show a hint to switch to **Source** view.
 - **Large documents**: Markdown documents over **200 KB** (`200,000` UTF-8 bytes) or **4,000** top-level blocks open directly in **Source** view with a notice ("This document is large, so it opened in the Source view."), though you can still switch to **Graphical** view after confirming a prompt. Documents over **500 KB** (`500,000` bytes) or **10,000** top-level blocks open in **Source** view with the **Graphical** toggle disabled ("Too large for the graphical view.").
@@ -179,7 +179,7 @@ While a review is the current version, the artifact shows a *Review on latest* b
 
 #### Review drafts (experimental)
 
-When the `hub.artifacts_review_drafts` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (alpha, on by default; requires `hub.artifacts`), the web review editor saves your in-progress review privately on the Hub so you can close the tab or switch devices and resume later before submitting.
+When the `hub.artifacts_review_drafts` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (alpha, on by default), the web review editor saves your in-progress review privately on the Hub so you can close the tab or switch devices and resume later before submitting.
 
 - **Saving and submitting:** The review footer shows **Cancel**, **Save Draft**, and **Submit Review** (replacing **Save review**). **Save Draft** saves immediately and resets the autosave timer; it works even before you add any marks or while text outside marks has changed. **Submit Review** publishes your review version as usual (requiring at least one mark and no unmarked edits) and deletes your saved draft on success. **Cancel** leaves Review mode immediately when there are no unsaved changes (keeping your saved draft); when you have unsaved changes, it asks whether to **Save draft and close**, **Discard changes** (reverts to the last saved draft without deleting it), or go **Back to review**.
 - **Autosave and status line:** A status line at the top of the review editor shows `Unsaved changes`, `Saving…`, `Draft saved HH:MM` (in your local time), or a warning if a save could not complete (`Not saved: retrying`, `Changed on another device or tab`, size or count limits, or lost review access, with a **Download** button when a draft cannot be saved). Nothing is saved until you make a change. Your first change starts a 30-second autosave timer (typing does not reset it), and switching away from the tab also triggers a save (for drafts up to 60 KiB). Leaving the page while changes are unsaved triggers a browser warning. If the same draft was saved in another tab or device, autosave pauses and asks whether to **Load the newer draft**, **Keep this one**, or **Download this one**.
@@ -198,7 +198,7 @@ As with `--version-of`, a reference with `@<n>` must name the current version. T
 
 ### Request, list, withdraw, and dismiss a review (experimental)
 
-When the `hub.artifacts_review_requests` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (alpha, off by default; requires `hub.artifacts`), a publisher can ask specific users to review an artifact (raising their grant to `review` automatically when the requester can administer the artifact), list or withdraw requests, and requested reviewers can list, fulfil (by submitting a review), or dismiss their requests with an optional note. Publishing a new version carries open requests forward:
+When the `hub.artifacts_review_requests` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (alpha, off by default), a publisher can ask specific users to review an artifact (raising their grant to `review` automatically when the requester can administer the artifact), list or withdraw requests, and requested reviewers can list, fulfil (by submitting a review), or dismiss their requests with an optional note. Publishing a new version carries open requests forward:
 
 ```bash
 # Request a review from one or more users (ID, user:<id>, or email)
@@ -305,7 +305,7 @@ scion artifact share scion://artifact/5f1c2d3e-... --ttl 3d
 
 ### Give review access to an agent's artifact
 
-For an artifact **owned by an agent**, its stewards (the user who delegated to the agent, and the owners of its home project) give a person review access: with **Manage access** when the `web.artifact_manage_access` experiment is on, or with `scion artifact grants <ref> --add user:<id> --permission review`; see [Share an agent's artifact](#share-an-agents-artifact). When the `hub.artifact_sponsor_review_grant` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is on (off by default), the Hub automatically gives the recorded delegating user a *Can review* grant (`user:<id>`) when an agent creates a new artifact in a project, if that user is active and holds a role that reads in the artifact's home project; that automatic grant gives review access while the user keeps a role that reads in the home project, until its permission is changed or it is removed.
+For an artifact **owned by an agent**, its stewards (the user who delegated to the agent, and the owners of its home project) give a person review access: with **Manage access** when the `web.artifact_manage_access` experiment is on, or with `scion artifact grants <ref> --add user:<id> --permission review`; see [Share an agent's artifact](#share-an-agents-artifact). The Hub automatically gives the recorded delegating user a *Can review* grant (`user:<id>`) when an agent creates a new artifact in a project, if that user is active and holds a role that reads in the artifact's home project; that automatic grant gives review access while the user keeps a role that reads in the home project, until its permission is changed or it is removed.
 
 *Can review* lets the person read the artifact and publish reviews of it, and nothing else; *Can edit* and *Can manage* include it. The automatic grant is the one exception: while it keeps its automatic form, it counts only while its holder keeps a role that reads in the artifact's home project (see [Grants](/scion/reference/artifacts/#grants)).
 
@@ -371,15 +371,9 @@ A `404` means that the artifact does not exist **or** that you cannot read it. T
 - **Fix.** Once the creator holds the scopes, a Hub super-admin runs `scion reset-auth <agent> --reissue-scopes` (add `--dry-run` first to preview the change), parents before children (see [Reset Auth and Scope Re-issue](/scion/reference/reset-auth/)). Agents created from an access token issued before artifacts existed need to be recreated from a current credential.
 - **Role.** A `readonly` agent can never publish; use a `baseline` or `full` agent.
 
-### The artifacts experiment is off
+### Artifacts are disabled on the Hub
 
-While `hub.artifacts` is off:
-
-- **Web:** there is no *Artifacts* item in the sidebar, artifact pages show "not found", the project Files area has no *Artifacts* view, and the chat paperclip offers only file upload.
-- **CLI:** every artifact request answers `404`. `scion artifact publish` adds a hint that the experiment may be off; `get` lists it among the possible causes. Messages sent with `--artifact` lose their references, with a warning.
-- **Check.** Inside an agent, `scion whoami --full` lists the experiments that are on now, on its `Experiments:` line. A Hub admin turns the experiment on under **Admin → Operations Settings → Experiments** (see [Experiments](/scion/reference/experiments/)).
-
-If the experiment is on but artifacts are disabled in the Hub's settings, the web controls still appear, but every artifact request behind them, and every `scion artifact` command, answers `404`. Messages sent with `--artifact` lose their references, with a warning. Ask a Hub admin to check the Hub's `artifacts` settings.
+If artifacts are disabled in the Hub's operational settings (`artifacts.enabled: false`), every artifact API request and every `scion artifact` command answers `404` (`route not found`), and messages sent with `--artifact` lose their references with a warning. Ask a Hub admin to check the Hub's `artifacts` settings under **Admin → Operations Settings**.
 
 ### A review is refused
 
@@ -394,4 +388,4 @@ Check that every image, style sheet and script is inside the published folder an
 
 - [Artifacts reference](/scion/reference/artifacts/): every flag, limit, permission rule and API route.
 - [Messaging & Notifications](/scion/hosted/user/messaging/): chat, attachments and conversations.
-- [Experiments](/scion/reference/experiments/): turning on `hub.artifacts`.
+- [Experiments](/scion/reference/experiments/): optional artifact-related experiments (review editor, review drafts, review requests, zip download, transfer).

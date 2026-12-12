@@ -192,11 +192,11 @@ func TestParseSkillMarkdown_RejectsMalformedGates(t *testing.T) {
 			t.Errorf("%s: no problem reported for %q", name, raw)
 		}
 	}
-	ok := parseSkillMarkdown("ok", "---\nexperiment: web.decisions\n---\na\r\n<!-- scion:experiment hub.artifacts -->\r\nb\r\n<!-- scion:end-experiment -->\r\n")
+	ok := parseSkillMarkdown("ok", "---\nexperiment: web.decisions\n---\na\r\n<!-- scion:experiment hub.triggers -->\r\nb\r\n<!-- scion:end-experiment -->\r\n")
 	if len(ok.problems) != 0 {
 		t.Errorf("well-formed file reported problems: %v", ok.problems)
 	}
-	if ok.fileGate != experiments.Decisions || len(ok.lines) != 3 || ok.lines[1].gate != experiments.Artifacts {
+	if ok.fileGate != experiments.Decisions || len(ok.lines) != 3 || ok.lines[1].gate != experiments.Triggers {
 		t.Errorf("parsed %+v", ok)
 	}
 }
@@ -326,9 +326,9 @@ func TestPlatformSkillsFS_ScionMessagingChoices(t *testing.T) {
 }
 
 // TestPlatformSkillsFS_ScionArtifacts pins the scion-artifacts platform skill
-// (ptone/scion#7897): the whole skill is gated on hub.artifacts through its
-// SKILL.md frontmatter, it covers the commands agents use and what they
-// cannot do, and scion-messaging points to it from one hub.artifacts block.
+// (ptone/scion#7897): the skill is always installed (unconditional), covers
+// the commands agents use and what they cannot do, and scion-messaging points
+// to it unconditionally.
 func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -340,8 +340,8 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	}
 	raw := read("scion-artifacts/SKILL.md")
 	skill := parseSkillMarkdown("scion-artifacts/SKILL.md", raw)
-	if skill.fileGate != experiments.Artifacts {
-		t.Errorf("scion-artifacts/SKILL.md frontmatter gate = %q, want %q", skill.fileGate, experiments.Artifacts)
+	if skill.fileGate != "" {
+		t.Errorf("scion-artifacts/SKILL.md frontmatter gate = %q, want empty (always installed)", skill.fileGate)
 	}
 	var fm struct {
 		Name        string `yaml:"name"`
@@ -393,7 +393,7 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 		"`scion artifact share`, `scion artifact grants`, `scion artifact delete`, and `scion artifact transfer` fail with",
 		`command "scion artifact <subcmd>" is not available in agent mode`,
 		"If its `Scopes:` line lacks `project:artifact:read`, that is the cause",
-		"If its `Experiments:` line lacks `hub.artifacts`",
+		"If `scion artifact` still returns `route not found`, artifacts are disabled on this Hub",
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("embedded scion-artifacts/SKILL.md does not contain %q", want)
@@ -401,22 +401,17 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	}
 
 	msg := parseSkillMarkdown("scion-messaging/SKILL.md", read("scion-messaging/SKILL.md"))
-	blocks, pointer := 0, false
-	prev := ""
+	pointer := false
 	for _, l := range msg.lines {
-		if l.gate == experiments.Artifacts && prev != experiments.Artifacts {
-			blocks++
-		}
-		prev = l.gate
 		if strings.Contains(l.text, "scion-artifacts") {
 			pointer = true
-			if l.gate != experiments.Artifacts {
-				t.Errorf("scion-messaging/SKILL.md:%d names the scion-artifacts skill outside a %s gate: %q", l.n, experiments.Artifacts, l.text)
+			if l.gate != "" {
+				t.Errorf("scion-messaging/SKILL.md:%d names the scion-artifacts skill inside gate %q, want unconditional", l.n, l.gate)
 			}
 		}
 	}
-	if blocks != 1 || !pointer {
-		t.Errorf("scion-messaging/SKILL.md has %d %s blocks (pointer found: %v), want 1 pointing to the scion-artifacts skill", blocks, experiments.Artifacts, pointer)
+	if !pointer {
+		t.Errorf("scion-messaging/SKILL.md does not point to the scion-artifacts skill")
 	}
 }
 
@@ -1361,10 +1356,10 @@ func TestFindCrossExperimentRefs(t *testing.T) {
 		files := []skillMarkdown{
 			parseSkillMarkdown("scion-messaging/SKILL.md", strings.Join([]string{
 				"<!-- scion:experiment web.decisions -->",
-				"See `scion-artifacts` and `references/secret-requests.md` and `jira` skill.",
+				"See `scion-triggers` and `references/secret-requests.md` and `jira` skill.",
 				"<!-- scion:end-experiment -->",
 			}, "\n")),
-			parseSkillMarkdown("scion-artifacts/SKILL.md", "---\nexperiment: hub.artifacts\n---\n# Artifacts\n"),
+			parseSkillMarkdown("scion-triggers/SKILL.md", "---\nexperiment: hub.triggers\n---\n# Triggers\n"),
 			parseSkillMarkdown("scion-messaging/references/secret-requests.md", "---\nexperiment: hub.agent_secrets\n---\n# Secrets\n"),
 			parseSkillMarkdown("jira/SKILL.md", "---\nexperiment: hub.jira_integration\n---\n# Jira\n"),
 		}
@@ -1377,7 +1372,7 @@ func TestFindCrossExperimentRefs(t *testing.T) {
 			got[f.kind+":"+f.target] = f.targetGate
 		}
 		for k, wantGate := range map[string]string{
-			"skill:scion-artifacts":                  "hub.artifacts",
+			"skill:scion-triggers":                   "hub.triggers",
 			"skill:jira":                             "hub.jira_integration",
 			"ref-file:references/secret-requests.md": "hub.agent_secrets",
 		} {

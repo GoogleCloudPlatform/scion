@@ -15,7 +15,7 @@
  */
 
 /**
- * Artifact API types and helpers (experiment hub.artifacts).
+ * Artifact API types and helpers.
  *
  * Mirrors the hub's /api/v1/artifacts responses (pkg/artifacts/api.go).
  */
@@ -25,7 +25,7 @@ import { wakeOfferFromErrorBody } from './wake-offer.js';
 import type { WakeOffer } from './wake-offer.js';
 import { withDownloadParam } from '../utils/download-url.js';
 
-export { ARTIFACTS_FLAG, ATTACHMENT_ARTIFACTS_FLAG } from '../utils/feature-flags.js';
+export { ATTACHMENT_ARTIFACTS_FLAG } from '../utils/feature-flags.js';
 
 export interface ArtifactFile {
   path: string;
@@ -649,7 +649,7 @@ export function sortProjectChoices(projects: ProjectChoice[]): ProjectChoice[] {
  * canCreate, which is the decision publish makes (pkg/artifacts canCreateIn).
  * A list the caller may not read (403, 404) answers false; other failures
  * throw. (A hub with no artifact routes at all also answers 404, but the
- * callers only run with hub.artifacts on.)
+ * (artifacts enabled check is handled by the hub.)
  */
 export async function canPublishIn(projectId: string, signal?: AbortSignal): Promise<boolean> {
   const params = new URLSearchParams({ mine: '1', scope: projectId, limit: '1' });

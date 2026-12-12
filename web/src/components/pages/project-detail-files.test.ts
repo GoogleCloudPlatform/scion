@@ -99,6 +99,9 @@ function createFetchHandler(projectOverrides: Record<string, unknown> = {}) {
     if (path.includes('/api/v1/projects?limit=1')) {
       return Promise.resolve(jsonResponse({ projects: [] }));
     }
+    if (path.startsWith('/api/v1/artifacts?')) {
+      return Promise.resolve(jsonResponse({ artifacts: [] }));
+    }
     if (path.includes(`/api/v1/projects/${PROJECT_ID}/agents`)) {
       return Promise.resolve(jsonResponse({ agents: [], _capabilities: { actions: [] } }));
     }
@@ -201,6 +204,21 @@ function editorDataSourceBasePath(el: TestElement): string | undefined {
  * e2e/tests/project-detail-files.spec.ts (Playwright, real browser, real
  * Shoelace) exercises instead.
  */
+async function pickSegment(
+  el: TestElement,
+  segment: 'artifacts' | 'shared' | 'workspace'
+): Promise<void> {
+  const group = el.shadowRoot!.querySelector('sl-radio-group.files-segments') as
+    | (HTMLElement & { value: string })
+    | null;
+  if (!group) throw new Error('files-segments not found — is the Files section revealed?');
+  group.value = segment;
+  group.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+  await el.updateComplete;
+  await new Promise((r) => setTimeout(r, 0));
+  await el.updateComplete;
+}
+
 async function changeFileTab(el: TestElement, tab: string): Promise<void> {
   const tabGroup = el.shadowRoot!.querySelector('sl-tab-group');
   if (!tabGroup) throw new Error('sl-tab-group not found — is the Files section open?');
@@ -384,7 +402,6 @@ describe('scion-page-project-detail — lazy file tabs', () => {
   }, 60_000);
 
   beforeEach(() => {
-    window.__SCION_FEATURES__ = { 'hub.artifacts': false };
     vi.stubGlobal('EventSource', FakeEventSource);
     // No IntersectionObserver in this environment => the Files section
     // reveals immediately rather than waiting for a real viewport signal.
@@ -405,11 +422,13 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     const { el, listingCalls } = await createComponent();
     element = el;
 
-    // Default active tab is 'workspace' for a hub-native project.
+    // Default segment is 'artifacts': no file browser mounted yet.
+    expect(fileBrowsers(el).length).toBe(0);
+    expect(listingCalls.workspace).toBe(0);
+
+    await pickSegment(el, 'workspace');
     expect(fileBrowsers(el).length).toBe(1);
     expect(fileBrowserFor(el, 'workspace')).not.toBeNull();
-    // Exactly one request: this branch is stacked on ptone/scion#2380's
-    // dedup fix (also covered on its own in file-browser-dedup.test.ts).
     expect(listingCalls.workspace).toBe(1);
   });
 
@@ -417,6 +436,7 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     const { el, listingCalls } = await createComponent();
     element = el;
 
+    await pickSegment(el, 'workspace');
     expect(fileBrowserFor(el, SHARED_DIR_A)).toBeNull();
     expect(fileBrowserFor(el, SHARED_DIR_B)).toBeNull();
     expect(listingCalls[SHARED_DIR_A]).toBe(0);
@@ -427,8 +447,7 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     const { el, listingCalls } = await createComponent();
     element = el;
 
-    await changeFileTab(el, SHARED_DIR_A);
-
+    await pickSegment(el, 'shared');
     const browser = fileBrowserFor(el, SHARED_DIR_A);
     expect(browser).not.toBeNull();
     expect(listingCalls[SHARED_DIR_A]).toBe(1);
@@ -441,40 +460,31 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     const { el, listingCalls } = await createComponent();
     element = el;
 
-    await changeFileTab(el, SHARED_DIR_A);
+    await pickSegment(el, 'shared');
     expect(listingCalls[SHARED_DIR_A]).toBe(1);
     const countAfterFirstVisit = listingCalls[SHARED_DIR_A];
     const firstInstance = fileBrowserFor(el, SHARED_DIR_A);
-    // Two of the three configured tabs (workspace, shared-dir-A) have been
-    // visited so far — on main, all three would already be mounted, so this
-    // distinguishes the fix from main rather than trivially passing there.
-    expect(fileBrowsers(el).length).toBe(2);
+    expect(fileBrowsers(el).length).toBe(1);
     expect(fileBrowserFor(el, SHARED_DIR_B)).toBeNull();
 
-    await changeFileTab(el, 'workspace');
+    await changeFileTab(el, SHARED_DIR_B);
     await changeFileTab(el, SHARED_DIR_A);
 
     // Same element instance (not torn down/recreated) and no extra fetch
     // beyond whatever the initial mount already issued.
     expect(fileBrowserFor(el, SHARED_DIR_A)).toBe(firstInstance);
     expect(listingCalls[SHARED_DIR_A]).toBe(countAfterFirstVisit);
-    // Still only the two actually-visited tabs, even after switching back
-    // and forth between them.
     expect(fileBrowsers(el).length).toBe(2);
-    expect(fileBrowserFor(el, SHARED_DIR_B)).toBeNull();
   });
 
   it('retains correct data-source selection per tab after switching — verified via rendered rows', async () => {
     const { el } = await createComponent();
     element = el;
 
+    await pickSegment(el, 'shared');
     await changeFileTab(el, SHARED_DIR_B);
     await changeFileTab(el, SHARED_DIR_A);
 
-    // Assert what each mounted browser actually rendered, not just what its
-    // dataSource object would return if called directly — this exercises
-    // scion-file-browser's own connectedCallback -> loadFiles -> render
-    // path for both tabs' data sources, not just getTabDataSource() wiring.
     const rowsFor = (tab: string): string =>
       (fileBrowserFor(el, tab)?.shadowRoot?.textContent ?? '').replace(/\s+/g, ' ');
 
@@ -488,143 +498,46 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     const { el } = await createComponent();
     element = el;
 
-    // Before (main): every configured tab panel unconditionally mounted a
-    // scion-file-browser, so this fixture (workspace + 2 shared dirs) would
-    // mount 3. After (this fix): only the active tab does, at initial load.
-    expect(getTabCountForFixture(el)).toBe(3);
+    await pickSegment(el, 'shared');
+    expect(getTabCountForFixture(el)).toBe(2);
     expect(fileBrowsers(el).length).toBe(1);
   });
 
   it('defers the whole Files section until the placeholder is observed as visible', async () => {
-    // Simulate a real IntersectionObserver so we can control when the
-    // section is revealed, proving it does not mount eagerly.
     const fakeIO = makeFakeIntersectionObserver();
     vi.stubGlobal('IntersectionObserver', fakeIO.Ctor);
 
     const { el, listingCalls } = await createComponent();
     element = el;
 
-    // Not yet revealed: placeholder is present, no browser mounted, no
-    // listing request issued for any tab.
     expect(el.shadowRoot?.querySelector('.files-section-placeholder')).not.toBeNull();
     expect(fileBrowsers(el).length).toBe(0);
     expect(listingCalls.workspace).toBe(0);
     expect(fakeIO.observedTargets.length).toBeGreaterThan(0);
 
-    // Simulate the placeholder scrolling into view.
     fakeIO.fire([{ isIntersecting: true, target: fakeIO.observedTargets[0] }]);
     await el.updateComplete;
     await new Promise((r) => setTimeout(r, 0));
     await el.updateComplete;
 
     expect(el.shadowRoot?.querySelector('.files-section-placeholder')).toBeNull();
+    expect(el.shadowRoot?.querySelector('scion-artifact-list')).not.toBeNull();
+    await pickSegment(el, 'workspace');
     expect(fileBrowsers(el).length).toBe(1);
     expect(listingCalls.workspace).toBe(1);
   });
 
-  it('unobserves the placeholder if the Files section disappears before ever being revealed', async () => {
-    // Upstream review (GoogleCloudPlatform/scion#2185): if
-    // shouldShowFilesSection() flips to false before the placeholder was
-    // ever revealed (e.g. the last shared dir is removed via a live
-    // update), observeFilesSection() used to return early on `!placeholder`
-    // without unobserving the now-detached element, holding the reference
-    // in the observer and in observedFilesPlaceholder until the section
-    // reappeared or the element disconnected.
-    const fakeIO = makeFakeIntersectionObserver();
-    vi.stubGlobal('IntersectionObserver', fakeIO.Ctor);
-
-    const { el } = await createComponent('member', {
-      gitRemote: 'https://example.com/repo.git',
-      sharedDirs: [{ name: SHARED_DIR_A }],
-    });
-    element = el;
-
-    // Not yet revealed: the placeholder exists and is being observed.
-    const placeholder = el.shadowRoot?.querySelector('.files-section-placeholder');
-    expect(placeholder).not.toBeNull();
-    expect(fakeIO.observedTargets).toContain(placeholder);
-    expect(fakeIO.unobserveCalls.length).toBe(0);
-
-    // The only shared dir is removed before the section was ever revealed —
-    // shouldShowFilesSection() goes false and Lit tears the placeholder down.
-    await pushProjectUpdate(el, { sharedDirs: [] });
-
-    expect(el.shadowRoot?.querySelector('.files-section-placeholder')).toBeNull();
-    expect(fakeIO.unobserveCalls).toContain(placeholder);
-  });
-
-  it('re-observes a fresh placeholder and still reveals correctly after the section reappears', async () => {
-    // Round-1 Gemini-fix review, NB-1: the leak fix above changes how the
-    // old placeholder is released when the section goes
-    // false -> (one or more updates) -> true. Before the fix, the
-    // "replaced" branch (observedFilesPlaceholder set but pointing at a
-    // different element than the current placeholder) released it on
-    // flip-back; now the new early-return branch releases it while the
-    // section is hidden, leaving observedFilesPlaceholder null by the time
-    // it reappears. Nothing in the suite covered that flip-back path.
-    const fakeIO = makeFakeIntersectionObserver();
-    vi.stubGlobal('IntersectionObserver', fakeIO.Ctor);
-
-    const { el } = await createComponent('member', {
-      gitRemote: 'https://example.com/repo.git',
-      sharedDirs: [{ name: SHARED_DIR_A }],
-    });
-    element = el;
-
-    const firstPlaceholder = el.shadowRoot?.querySelector('.files-section-placeholder');
-    expect(firstPlaceholder).not.toBeNull();
-
-    // Remove the only shared dir: the section disappears before being
-    // revealed (this is what the leak fix unobserves).
-    await pushProjectUpdate(el, { sharedDirs: [] });
-    expect(el.shadowRoot?.querySelector('.files-section-placeholder')).toBeNull();
-    expect(fakeIO.unobserveCalls).toContain(firstPlaceholder);
-
-    // Re-add it: the section reappears, still unrevealed, with a brand-new
-    // placeholder element.
-    await pushProjectUpdate(el, { sharedDirs: [{ name: SHARED_DIR_A }] });
-    const secondPlaceholder = el.shadowRoot?.querySelector('.files-section-placeholder');
-    expect(secondPlaceholder).not.toBeNull();
-    expect(secondPlaceholder).not.toBe(firstPlaceholder);
-
-    // The new placeholder must actually be (re-)observed — not silently
-    // skipped because the field was left looking like it already pointed
-    // at something. And unobserveCalls must be exactly [firstPlaceholder]:
-    // not unobserved a second time now that it's long gone, and nothing
-    // else (in particular not secondPlaceholder) spuriously unobserved.
-    expect(fakeIO.observedTargets).toContain(secondPlaceholder);
-    expect(fakeIO.unobserveCalls).toEqual([firstPlaceholder]);
-
-    // Firing the intersection callback on the new placeholder must still
-    // reveal the section and mount/load the active tab — flip-back didn't
-    // just stop leaking, it still works.
-    fakeIO.fire([{ isIntersecting: true, target: secondPlaceholder! }]);
-    await el.updateComplete;
-    await new Promise((r) => setTimeout(r, 0));
-    await el.updateComplete;
-
-    expect(el.shadowRoot?.querySelector('.files-section-placeholder')).toBeNull();
-    expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
-  });
-
   // ── Regression coverage: activeFileTab can drift from the rendered tab
-  // list (round-1 review, blocking finding 1). Reproduced originally via a
-  // live project update that adds a shared dir to a project that had none —
-  // exactly what onProjectsUpdated() applies from an SSE
-  // project.{id}.updated event. ──
+  // list (round-1 review, blocking finding 1). ──
 
   it('mounts the first shared-dir tab at initial load for a git project that already has shared dirs', async () => {
-    // Coverage gap noted in review: this path (git project, shared dirs
-    // present from the very first load — loadData() sets activeFileTab to
-    // the first one) already worked, but had no test pinning it.
     const { el, listingCalls } = await createComponent('member', {
       gitRemote: 'https://example.com/repo.git',
       sharedDirs: [{ name: SHARED_DIR_A }, { name: SHARED_DIR_B }],
     });
     element = el;
 
-    // Git (non-shared-workspace) projects get no workspace tab — only one
-    // per shared dir (getFileTabs()) — and loadData() activates the first.
+    await pickSegment(el, 'shared');
     expect(getTabCountForFixture(el)).toBe(2);
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
     expect(fileBrowserFor(el, SHARED_DIR_B)).toBeNull();
@@ -632,30 +545,18 @@ describe('scion-page-project-detail — lazy file tabs', () => {
   });
 
   it('mounts a shared dir that appears after load via a live project update, instead of leaving the panel empty', async () => {
-    // Reproduces the round-1 regression: a git (non-shared-workspace)
-    // project starts with zero shared dirs, so shouldShowFilesSection() is
-    // false and the whole Files section — including activeFileTab
-    // normalization — never runs. activeFileTab is left at its default,
-    // 'workspace', which is not a real tab for this project type. A live
-    // update (SSE project.{id}.updated) then adds a shared dir.
     const { el, listingCalls } = await createComponent('member', {
       gitRemote: 'https://example.com/repo.git',
       sharedDirs: [],
     });
     element = el;
 
-    // No shared dirs yet: the Files section doesn't render at all.
-    expect(el.shadowRoot?.querySelector('.files-section-placeholder')).toBeNull();
-    expect(el.shadowRoot?.querySelector('.workspace-section')).toBeNull();
+    // No shared dirs yet: only Artifacts segment is shown.
+    expect(el.shadowRoot?.querySelector('sl-radio-button[value="shared"]')).toBeNull();
 
     await pushProjectUpdate(el, { sharedDirs: [{ name: SHARED_DIR_A }] });
 
-    // Before the fix: activeFileTab stayed 'workspace', which matches no
-    // tab; Shoelace falls back to displaying tabs[0] without emitting
-    // sl-tab-show, so nothing mounted a browser for it and the panel shown
-    // was empty with no way to recover by clicking. After the fix: the
-    // normalized activeFileTab is marked visited as soon as the section
-    // opens, so the newly-appeared tab is mounted and loaded correctly.
+    await pickSegment(el, 'shared');
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
     expect(listingCalls[SHARED_DIR_A]).toBe(1);
   });
@@ -667,30 +568,27 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     });
     element = el;
 
-    // loadData() activates the first shared dir at load.
+    await pickSegment(el, 'shared');
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
 
-    // The active shared dir (A) is removed server-side; only B remains.
     await pushProjectUpdate(el, { sharedDirs: [{ name: SHARED_DIR_B }] });
 
-    // activeFileTab pointed at a now-gone tab; the component falls back to
-    // the remaining one and mounts it, rather than leaving an empty panel
-    // with no matching tab at all.
     expect(fileBrowserFor(el, SHARED_DIR_B)).not.toBeNull();
     expect(listingCalls[SHARED_DIR_B]).toBe(1);
   });
 
-  it('hides the Files section entirely when the last shared dir is removed (no empty panel left behind)', async () => {
+  it('falls back to Artifacts segment when the last shared dir is removed (no empty panel left behind)', async () => {
     const { el } = await createComponent('member', {
       gitRemote: 'https://example.com/repo.git',
       sharedDirs: [{ name: SHARED_DIR_A }],
     });
     element = el;
+    await pickSegment(el, 'shared');
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
 
     await pushProjectUpdate(el, { sharedDirs: [] });
 
-    expect(el.shadowRoot?.querySelector('.workspace-section')).toBeNull();
+    expect(el.shadowRoot?.querySelector('scion-artifact-list')).not.toBeNull();
     expect(fileBrowsers(el).length).toBe(0);
   });
 
@@ -701,20 +599,15 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     });
     element = el;
 
-    // Visit A (loadData() activates it at load).
+    await pickSegment(el, 'shared');
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
     expect(listingCalls[SHARED_DIR_A]).toBe(1);
 
-    // Remove A, then re-add a dir with the exact same name.
     await pushProjectUpdate(el, { sharedDirs: [{ name: SHARED_DIR_B }] });
     await pushProjectUpdate(el, { sharedDirs: [{ name: SHARED_DIR_A }, { name: SHARED_DIR_B }] });
 
-    // Without pruning, the stale 'shared-a' entry in visitedFileTabs would
-    // still be present, mounting a browser for it — hidden, since B is now
-    // active — without the user ever having opened it this time around.
     expect(fileBrowserFor(el, SHARED_DIR_A)).toBeNull();
 
-    // Opening it now is a fresh visit: it mounts and issues its own request.
     await changeFileTab(el, SHARED_DIR_A);
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
     expect(listingCalls[SHARED_DIR_A]).toBe(2);
@@ -726,13 +619,9 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     const { el } = await createComponent();
     element = el;
 
-    await changeFileTab(el, SHARED_DIR_A); // visit a second tab besides the default workspace one
-    expect(fileBrowsers(el).length).toBe(2);
+    await pickSegment(el, 'shared');
+    expect(fileBrowsers(el).length).toBe(1);
 
-    // Open the editor the same way a real row click does: scion-file-browser
-    // dispatches `file-edit-requested`, which bubbles/composes out of its
-    // shadow root to the listener wired on the element in
-    // renderFilesSection(). changeFileTab() above made SHARED_DIR_A active.
     fileBrowserFor(el, SHARED_DIR_A)!.dispatchEvent(
       new CustomEvent('file-edit-requested', {
         detail: { path: `${SHARED_DIR_A}-file.txt` },
@@ -742,14 +631,11 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     );
     await el.updateComplete;
 
-    // Every file browser (and the tab group) is unmounted while editing.
     expect(fileBrowsers(el).length).toBe(0);
     expect(el.shadowRoot?.querySelector('sl-tab-group')).toBeNull();
     const editor = el.shadowRoot?.querySelector('scion-file-editor');
     expect(editor).not.toBeNull();
 
-    // "clicks Back": dispatch a real click on the rendered Back button,
-    // rather than calling handleEditorClosed() directly.
     const backButton = Array.from(el.shadowRoot!.querySelectorAll('sl-button')).find((b) =>
       (b.textContent ?? '').includes('Back to files')
     );
@@ -759,24 +645,11 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     await new Promise((r) => setTimeout(r, 0));
     await el.updateComplete;
 
-    // Back to the tab view: both previously-visited tabs remount ...
     expect(el.shadowRoot?.querySelector('scion-file-editor')).toBeNull();
-    expect(fileBrowserFor(el, 'workspace')).not.toBeNull();
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
-    // ... and the never-visited one still does not.
     expect(fileBrowserFor(el, SHARED_DIR_B)).toBeNull();
-    expect(fileBrowsers(el).length).toBe(2);
+    expect(fileBrowsers(el).length).toBe(1);
   });
-
-  // ── Round-2 review, blocking finding 1: normalizeActiveFileTab() ran on
-  // every update regardless of whether the file editor was open. If the
-  // active shared dir was removed server-side while a user was editing (or
-  // creating) a file in it, activeFileTab silently retargeted to another
-  // shared dir, and the *already-open* editor's dataSource followed —
-  // redirecting an in-progress Save to a directory the user never chose,
-  // and for an existing file, discarding unsaved edits by reloading the
-  // other tab's content. Fixed by skipping normalization entirely while
-  // editingFilePath !== null. ──
 
   it('does not retarget an open existing-file edit when its shared dir is removed via a live update', async () => {
     const { el } = await createComponent('member', {
@@ -785,7 +658,7 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     });
     element = el;
 
-    // loadData() activates the first shared dir (A) at load.
+    await pickSegment(el, 'shared');
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
 
     fileBrowserFor(el, SHARED_DIR_A)!.dispatchEvent(
@@ -823,6 +696,7 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     });
     element = el;
 
+    await pickSegment(el, 'shared');
     expect(fileBrowserFor(el, SHARED_DIR_A)).not.toBeNull();
 
     fileBrowserFor(el, SHARED_DIR_A)!.dispatchEvent(
@@ -850,6 +724,7 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     });
     element = el;
 
+    await pickSegment(el, 'shared');
     fileBrowserFor(el, SHARED_DIR_A)!.dispatchEvent(
       new CustomEvent('file-edit-requested', {
         detail: { path: `${SHARED_DIR_A}-file.txt` },
@@ -883,6 +758,7 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     const { el } = await createComponent();
     element = el;
 
+    await pickSegment(el, 'workspace');
     expect(crumbTuples(el.shadowRoot!)).toEqual([
       ['Projects', '/projects'],
       ['Project One', undefined],
@@ -909,6 +785,7 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     const { el } = await createComponent();
     element = el;
 
+    await pickSegment(el, 'workspace');
     fileBrowserFor(el, 'workspace')!.dispatchEvent(
       new CustomEvent('file-edit-requested', {
         detail: { path: 'workspace-file.txt' },
@@ -970,6 +847,7 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     expect(confirmSpy).not.toHaveBeenCalled();
 
     // Open clean editor: mayLeave allows without prompting.
+    await pickSegment(el, 'workspace');
     fileBrowserFor(el, 'workspace')!.dispatchEvent(
       new CustomEvent('file-edit-requested', {
         detail: { path: 'workspace-file.txt' },
@@ -1021,7 +899,6 @@ describe('scion-page-project-detail — empty directory per agent (#2703)', () =
   }, 60_000);
 
   beforeEach(() => {
-    window.__SCION_FEATURES__ = { 'hub.artifacts': false };
     vi.stubGlobal('EventSource', FakeEventSource);
     resetHubProjectCapabilitiesCache();
   });
@@ -1034,9 +911,8 @@ describe('scion-page-project-detail — empty directory per agent (#2703)', () =
     vi.unstubAllGlobals();
   });
 
-  it('hides the Files section and never observes or lists it when there are no shared dirs', async () => {
-    const fakeIO = makeFakeIntersectionObserver();
-    vi.stubGlobal('IntersectionObserver', fakeIO.Ctor);
+  it('shows only Artifacts (no workspace or shared-dir segments) when there are no shared dirs', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined);
 
     const { el, listingCalls } = await createComponent('member', {
       ...EMPTY_PER_AGENT,
@@ -1044,9 +920,11 @@ describe('scion-page-project-detail — empty directory per agent (#2703)', () =
     });
     element = el;
 
-    expect(el.shadowRoot?.querySelector('.files-section-placeholder')).toBeNull();
+    const segments = [...el.shadowRoot!.querySelectorAll('.files-segments sl-radio-button')].map(
+      (b) => b.getAttribute('value')
+    );
+    expect(segments).toEqual(['artifacts']);
     expect(el.shadowRoot?.querySelector('sl-tab-group')).toBeNull();
-    expect(fakeIO.observedTargets.length).toBe(0);
     expect(fileBrowsers(el).length).toBe(0);
     expect(listingCalls.workspace).toBe(0);
   });
@@ -1057,6 +935,8 @@ describe('scion-page-project-detail — empty directory per agent (#2703)', () =
     const { el, listingCalls } = await createComponent('member', EMPTY_PER_AGENT);
     element = el;
 
+    expect(el.shadowRoot?.querySelector('sl-radio-button[value="workspace"]')).toBeNull();
+    await pickSegment(el, 'shared');
     const tabs = [...el.shadowRoot!.querySelectorAll('sl-tab')].map((t) => t.getAttribute('panel'));
     expect(tabs).toEqual([SHARED_DIR_A, SHARED_DIR_B]);
     expect(fileBrowserFor(el, 'workspace')).toBeNull();
@@ -1074,6 +954,7 @@ describe('scion-page-project-detail — empty directory per agent (#2703)', () =
     });
     element = el;
 
+    await pickSegment(el, 'workspace');
     expect(fileBrowserFor(el, 'workspace')).not.toBeNull();
     expect(listingCalls.workspace).toBe(1);
   });
@@ -1087,6 +968,7 @@ describe('scion-page-project-detail — empty directory per agent (#2703)', () =
     });
     element = el;
 
+    await pickSegment(el, 'workspace');
     expect(fileBrowserFor(el, 'workspace')).not.toBeNull();
     expect(listingCalls.workspace).toBe(1);
   });

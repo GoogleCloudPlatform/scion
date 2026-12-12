@@ -29,7 +29,7 @@ import (
 // errors, and an unconfigured client sends no request (ptone/scion#4573).
 func TestGetExperiments(t *testing.T) {
 	scrubHubEnv(t)
-	status, body := http.StatusOK, `{"experiments":{"hub.conduit":false,"hub.artifacts":true,"agent.edit":true}}`
+	status, body := http.StatusOK, `{"experiments":{"hub.conduit":false,"web.decisions":true,"agent.edit":true}}`
 	var gotPath, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -42,11 +42,11 @@ func TestGetExperiments(t *testing.T) {
 
 	got, err := c.GetExperiments(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, []string{"agent.edit", "hub.artifacts"}, got)
+	assert.Equal(t, []string{"agent.edit", "web.decisions"}, got)
 	assert.Equal(t, "/api/v1/experiments", gotPath)
 	assert.Contains(t, gotAuth, "agent-token")
 
-	body = `{"experiments":{"hub.artifacts":false}}`
+	body = `{"experiments":{"web.decisions":false}}`
 	got, err = c.GetExperiments(context.Background())
 	require.NoError(t, err)
 	assert.NotNil(t, got)

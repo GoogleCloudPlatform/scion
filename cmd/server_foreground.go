@@ -902,7 +902,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 		if rawDB := rawSQLDB(s); rawDB != nil {
 			// Artifact store: creates the artifact_* tables (outside
 			// the Ent migration graph, design D3) on every start,
-			// whether or not the hub.artifacts experiment is on.
+			// whether or not artifacts are enabled.
 			as := artifacts.NewStore(rawDB, cfg.Database.Driver)
 			if err := as.Init(ctx); err != nil {
 				hubSrv.ArtifactStoreInitFailed()

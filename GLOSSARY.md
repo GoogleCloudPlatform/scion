@@ -298,7 +298,7 @@ The property of a deliverable being reachable by someone else after its producin
 _See also_: Deliverable, File / Document, Artifact
 
 **Artifact**:
-A published file or folder (a bundle) stored by the Hub, with numbered immutable versions and a stable reference `scion://artifact/<id>[@<seq>]` that works from any Runtime Broker and in the web UI. Owned by the publishing agent or user and homed in a project. Gated by the `hub.artifacts` experiment. Not a build output or a chat attachment.
+A published file or folder (a bundle) stored by the Hub, with numbered immutable versions and a stable reference `scion://artifact/<id>[@<seq>]` that works from any Runtime Broker and in the web UI. Owned by the publishing agent or user and homed in a project. Not a build output or a chat attachment.
 _Avoid_: attachment, upload, build artifact
 _See also_: Project, Deliverable, File / Document, Durability
 

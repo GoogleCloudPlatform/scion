@@ -65,7 +65,7 @@ An artifact is a published file or folder with a stable reference,
 scion://artifact/<id>, that works from any broker and in the web UI. Each
 publish under the same --key adds a version; scion://artifact/<id>@<seq>
 names one version.
-Artifacts require a hub and the hub.artifacts experiment.
+Artifacts require a hub with artifacts enabled.
 
 Commands:
   scion artifact publish <file|dir> [--title] [--key] [--note] [--entry] [--expires-in]
@@ -628,9 +628,9 @@ func copyArtifactFile(dst io.Writer, src io.Reader, f hubclient.ArtifactFile, mo
 // artifactErrorHint explains the hub's deliberately uniform answers. A read
 // of an artifact the caller may not see is 404, exactly like a missing one,
 // so the hint lists the possible causes without telling them apart. When the
-// hub's artifactsGuard rejects the route itself (hub.artifacts off or
-// artifacts disabled), it answers 404 with "route not found", which is
-// distinguishable from a missing-artifact 404 ("not found").
+// hub's artifactsGuard rejects the route itself (artifacts disabled), it
+// answers 404 with "route not found", which is distinguishable from a
+// missing-artifact 404 ("not found").
 func artifactErrorHint(err error, publishing bool) string {
 	var apiErr *apiclient.APIError
 	if !errors.As(err, &apiErr) {
@@ -642,12 +642,12 @@ func artifactErrorHint(err error, publishing bool) string {
 	case apiErr.StatusCode == http.StatusUnauthorized:
 		return "\nThe hub did not accept the credential: sign in again; an agent token may be invalid or expired."
 	case isArtifactRouteNotFound(apiErr):
-		return "\nThe hub.artifacts experiment is off or artifacts are disabled on this hub."
+		return "\nArtifacts are disabled on this hub."
 	case apiErr.StatusCode == http.StatusNotFound && !publishing:
 		return "\nThe artifact does not exist, or you cannot read it: it is not shared with you or your project, " +
-			"or (for an agent) the token lacks the project:artifact:read scope. Artifacts also require the hub.artifacts experiment."
+			"or (for an agent) the token lacks the project:artifact:read scope."
 	case apiErr.StatusCode == http.StatusNotFound:
-		return "\nThe hub has no artifact service: the hub.artifacts experiment may be off."
+		return "\nThe hub has no artifact service or artifacts are disabled on this hub."
 	case apiErr.StatusCode == http.StatusForbidden && publishing:
 		return "\nYou may not publish artifacts in this project, or may not add versions to this artifact."
 	}

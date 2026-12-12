@@ -15,18 +15,14 @@
  */
 
 /**
- * The management sidebar shows Artifacts, right after Skills, only while
- * the hub.artifacts experiment is on.
+ * The management sidebar always shows Artifacts right after Skills.
  */
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ScionNav } from './nav.js';
 
-async function mount(flag: boolean | undefined): Promise<ScionNav> {
-  if (flag !== undefined) {
-    window.__SCION_FEATURES__ = { 'hub.artifacts': flag };
-  }
+async function mount(): Promise<ScionNav> {
   const el = document.createElement('scion-nav') as ScionNav;
   el.currentPath = '/artifacts';
   document.body.appendChild(el);
@@ -57,8 +53,8 @@ describe('sidebar Artifacts item', () => {
     localStorage.clear();
   });
 
-  it('is present, after Skills, and active on /artifacts when the experiment is on', async () => {
-    const el = await mount(true);
+  it('is present, after Skills, and active on /artifacts', async () => {
+    const el = await mount();
     const links = managementLinks(el);
     expect(links).toContain('/artifacts');
     expect(links.indexOf('/artifacts')).toBe(links.indexOf('/skills') + 1);
@@ -66,16 +62,5 @@ describe('sidebar Artifacts item', () => {
     expect(link.classList.contains('active')).toBe(true);
     expect(link.querySelector('sl-icon')!.getAttribute('name')).toBe('file-earmark-richtext');
     expect(link.textContent).toContain('Artifacts');
-  });
-
-  it('is absent when the experiment is off', async () => {
-    const el = await mount(false);
-    expect(managementLinks(el)).not.toContain('/artifacts');
-    expect(managementLinks(el)).toContain('/skills');
-  });
-
-  it('is present by default (experiment unset)', async () => {
-    const el = await mount(undefined);
-    expect(managementLinks(el)).toContain('/artifacts');
   });
 });

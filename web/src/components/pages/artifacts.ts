@@ -15,7 +15,7 @@
  */
 
 /**
- * Artifacts list page (experiment hub.artifacts).
+ * Artifacts list page.
  *
  * Route: /artifacts. Lists the artifacts the user owns, those shared with
  * them, and those published in their projects (GET /api/v1/artifacts?mine=1),
@@ -42,7 +42,6 @@ import type { PageData } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { navigateTo, replaceSearch } from '../../client/navigation.js';
 import {
-  ARTIFACTS_FLAG,
   artifactListUrl,
   artifactPagePath,
   canPublishIn,
@@ -78,7 +77,6 @@ import { ownerDeletedBadge, ownerDeletedStyles } from '../shared/artifact-owner-
 import { shortId } from '../../client/principal-names.js';
 import '../shared/artifact-move-dialog.js';
 import '../shared/artifact-publish-dialog.js';
-import './not-found.js';
 
 /** How each access value is shown in the Access column. */
 const ACCESS_BADGES: Record<ArtifactAccess, { label: string; variant: string; icon?: string }> = {
@@ -112,7 +110,6 @@ export class ScionPageArtifacts extends LitElement {
   @property({ type: Object })
   pageData: PageData | null = null;
 
-  @state() private enabled = false;
   @state() private loading = true;
   @state() private loadingMore = false;
   @state() private error: string | null = null;
@@ -229,11 +226,6 @@ export class ScionPageArtifacts extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    this.enabled = isFeatureEnabled(ARTIFACTS_FLAG);
-    if (!this.enabled) {
-      this.loading = false;
-      return;
-    }
     const params = new URLSearchParams(window.location.search);
     let urlQ = params.get('q') ?? '';
     let migratedLegacy = false;
@@ -533,9 +525,6 @@ export class ScionPageArtifacts extends LitElement {
   }
 
   override render(): TemplateResult {
-    if (!this.enabled) {
-      return html`<scion-page-404></scion-page-404>`;
-    }
     return html`
       <div class="header">
         <h1>Artifacts</h1>

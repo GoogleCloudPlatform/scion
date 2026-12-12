@@ -258,11 +258,6 @@ const AgentPolicyTelemetryEnforcement = "agent_policy.telemetry_enforcement"
 // endpoints answer 404 and SSH remotes remain refused.
 const ProjectSSHKey = "git.project_ssh_key"
 
-// Artifacts gates the artifact service (pkg/artifacts): the hub's
-// /api/v1/artifacts routes answer 404 while it is off, and the web UI hides
-// every artifact surface.
-const Artifacts = "hub.artifacts"
-
 // ProjectTemplateBundles gates portable project template bundle export and
 // import (ptone/scion#1174): while it is off, the project export and import
 // endpoints answer 404 (experiment_disabled).
@@ -292,7 +287,7 @@ const WorkspaceMigration = "hub.workspace_migration"
 // AttachmentArtifacts gates storing web-chat attachments as message-scoped
 // artifacts (ptone/scion#4595): while it is on, POST /api/v1/chat/attachments
 // stores each file through the artifact service, which must be installed
-// with its settings section enabled (hub.artifacts need not be on). The hub
+// with its settings section enabled. The hub
 // checks it on every upload. Attachments stored while it was on stay
 // readable after it is turned off. Its compiled default is on; uploads
 // still require the artifact service to be ready (attachmentArtifactsReady).
@@ -548,21 +543,12 @@ const ArtifactReviewEditor = "web.artifact_review_editor"
 // same way whether or not it is on.
 const ArtifactManageAccess = "web.artifact_manage_access"
 
-// ArtifactSponsorReviewGrant gates the automatic review grant for the
-// delegating user (ptone/scion#7134): when an agent with a recorded
-// delegating user creates a new artifact in a project, the hub gives that
-// user review access to it, provided the user holds a role that reads in
-// the artifact's home project. The hub checks it at creation
-// (artifactHost.SponsorReviewGrant). Turning it off stops new grants;
-// grants already made stay until removed.
-const ArtifactSponsorReviewGrant = "hub.artifact_sponsor_review_grant"
-
 // ArtifactArchive gates the zip download of an artifact version's files
 // (ptone/scion#7106): GET|HEAD /api/v1/artifacts/{id}/versions/{seq}/archive
 // and the archive field of a version response, which the Files tab's
 // Download all button follows. The hub checks it in the artifact service
 // through FeatureGate (artifacts.FeatureArchive); while it is off the route
-// answers 404 and the field is left out. It needs hub.artifacts.
+// answers 404 and the field is left out.
 const ArtifactArchive = "hub.artifact_archive"
 
 // ArtifactsOpenReviewCheck gates the open-review check on artifact
@@ -583,8 +569,7 @@ const ArtifactsReviewDrafts = "hub.artifacts_review_drafts"
 // ArtifactsTransfer gates steward transfer of artifact ownership to another
 // agent (ptone/scion#9337): POST /api/v1/artifacts/{id}/transfer,
 // GET /api/v1/artifacts/{id}/transfer-targets, and ArtifactResponse.canTransfer.
-// Requires hub.artifacts. While it is off, both routes answer 404 and
-// canTransfer is false.
+// While it is off, both routes answer 404 and canTransfer is false.
 const ArtifactsTransfer = "hub.artifacts_transfer"
 
 // ArtifactsReviewRequests gates durable artifact review requests
@@ -1272,20 +1257,9 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-01-20",
 	},
 	{
-		Name:        Artifacts,
-		Title:       "Artifacts",
-		Description: "Lets agents and users publish files and bundles with stable, versioned references, and view them in the web UI. Gates the artifact page and other web surfaces (LayerWeb) and the hub's /api/v1/artifacts routes (LayerServer), which answer 404 while it is off.",
-		Default:     true,
-		Layers:      []Layer{LayerWeb, LayerServer},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#3202",
-		Owner:       "artifacts",
-		ReviewBy:    "2027-01-05",
-	},
-	{
 		Name:        AttachmentArtifacts,
 		Title:       "Attachments as artifacts",
-		Description: "Stores files uploaded in web chat in the artifact service as attachments of the message they are sent in: the stored file is readable exactly by the readers of that message, and is removed when the message is deleted. It is delivered into each recipient agent's inbox (~/.scion/inbox/<message-id>/<name>), with no copy in the project's scratchpad shared directory; sibling agents that may read the message can fetch it with `scion conversation get-message --save-attachments`. Gates the hub's attachment upload path (LayerServer; it also needs the artifact service with its settings section enabled, but not hub.artifacts) and is reserved for the web surfaces that follow (LayerWeb). Attachments stored while it was on stay readable after it is turned off.",
+		Description: "Stores files uploaded in web chat in the artifact service as attachments of the message they are sent in: the stored file is readable exactly by the readers of that message, and is removed when the message is deleted. It is delivered into each recipient agent's inbox (~/.scion/inbox/<message-id>/<name>), with no copy in the project's scratchpad shared directory; sibling agents that may read the message can fetch it with `scion conversation get-message --save-attachments`. Gates the hub's attachment upload path (LayerServer; it also needs the artifact service with its settings section enabled) and is reserved for the web surfaces that follow (LayerWeb). Attachments stored while it was on stay readable after it is turned off.",
 		Default:     true,
 		Layers:      []Layer{LayerWeb, LayerServer},
 		Stage:       StageAlpha,
@@ -1439,7 +1413,7 @@ var compiled = []Experiment{
 	{
 		Name:        ArtifactReviewEditor,
 		Title:       "Graphical review editor",
-		Description: "Opens a Markdown artifact review in a graphical editor that shows marks inline, records typing, deleting and replacing as suggestions, and has a Graphical and Source toggle. Needs hub.artifacts and the page script policy (ptone/scion#5912). Web only; the hub saves and checks reviews the same way whether or not it is on.",
+		Description: "Opens a Markdown artifact review in a graphical editor that shows marks inline, records typing, deleting and replacing as suggestions, and has a Graphical and Source toggle. Needs the page script policy (ptone/scion#5912). Web only; the hub saves and checks reviews the same way whether or not it is on.",
 		Default:     true,
 		Layers:      []Layer{LayerWeb},
 		Stage:       StageAlpha,
@@ -1450,7 +1424,7 @@ var compiled = []Experiment{
 	{
 		Name:        ArtifactManageAccess,
 		Title:       "Manage access dialog",
-		Description: "Replaces Share, Grant review access and Retention… on the artifact page with one Manage access button and dialog for review access, link sharing and retention. Needs hub.artifacts. Web only; the hub decides every change the same way whether or not it is on.",
+		Description: "Replaces Share, Grant review access and Retention… on the artifact page with one Manage access button and dialog for review access, link sharing and retention. Web only; the hub decides every change the same way whether or not it is on.",
 		Default:     true,
 		Layers:      []Layer{LayerWeb},
 		Stage:       StageAlpha,
@@ -1459,20 +1433,9 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-02-01",
 	},
 	{
-		Name:        ArtifactSponsorReviewGrant,
-		Title:       "Automatic review access for the delegating user",
-		Description: "When an agent creates a new artifact in a project, gives the user who delegated to the agent review access to it, if that user holds a role that reads in the artifact's home project. The grant counts only while they keep that role, until someone changes its level, and can be removed like any grant. Existing artifacts get nothing. Needs hub.artifacts.",
-		Default:     false,
-		Layers:      []Layer{LayerServer},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#7134",
-		Owner:       "artifacts",
-		ReviewBy:    "2027-02-01",
-	},
-	{
 		Name:        ArtifactArchive,
 		Title:       "Artifact zip download",
-		Description: "Adds a Download all (.zip) button to an artifact's Files tab and the hub route behind it. Needs hub.artifacts.",
+		Description: "Adds a Download all (.zip) button to an artifact's Files tab and the hub route behind it.",
 		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
@@ -1483,7 +1446,7 @@ var compiled = []Experiment{
 	{
 		Name:        ArtifactsOpenReviewCheck,
 		Title:       "Warn publishers about open reviews",
-		Description: "Review mode on the artifact page reports that a review is open, and a publish that would overtake an open review of the current version is refused with 409 review_open, naming the reviewers and their last activity, until the publisher publishes anyway (force); sessions of principals who can no longer read the artifact are ignored. Needs hub.artifacts. While off, the review-session routes answer 404, force is ignored and publishing behaves as before.",
+		Description: "Review mode on the artifact page reports that a review is open, and a publish that would overtake an open review of the current version is refused with 409 review_open, naming the reviewers and their last activity, until the publisher publishes anyway (force); sessions of principals who can no longer read the artifact are ignored. While off, the review-session routes answer 404, force is ignored and publishing behaves as before.",
 		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
@@ -1494,7 +1457,7 @@ var compiled = []Experiment{
 	{
 		Name:        ArtifactsReviewDrafts,
 		Title:       "Durable artifact review drafts",
-		Description: "Saves in-progress artifact reviews as private per-reviewer drafts on the hub so reviewers can resume across browser sessions or devices before submitting; a periodic reaper removes drafts after 30 days, when their author loses review access, or when their author is deleted. Needs hub.artifacts. While off, the review-draft routes answer 404 and reviewing behaves as before.",
+		Description: "Saves in-progress artifact reviews as private per-reviewer drafts on the hub so reviewers can resume across browser sessions or devices before submitting; a periodic reaper removes drafts after 30 days, when their author loses review access, or when their author is deleted. While off, the review-draft routes answer 404 and reviewing behaves as before.",
 		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
@@ -1505,7 +1468,7 @@ var compiled = []Experiment{
 	{
 		Name:        ArtifactsTransfer,
 		Title:       "Artifact ownership transfer",
-		Description: "Lets a steward transfer ownership of an agent-owned artifact to another agent they control in the same project so the new agent can publish versions and receive review notices. Needs hub.artifacts. While off, the transfer routes answer 404 and canTransfer is false.",
+		Description: "Lets a steward transfer ownership of an agent-owned artifact to another agent they control in the same project so the new agent can publish versions and receive review notices. While off, the transfer routes answer 404 and canTransfer is false.",
 		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
@@ -1516,7 +1479,7 @@ var compiled = []Experiment{
 	{
 		Name:        ArtifactsReviewRequests,
 		Title:       "Artifact review requests",
-		Description: "Enables durable review requests on artifacts (requesting reviews from users, dismissing with a note, filtering by requested reviews, and review-request notifications). Needs hub.artifacts. While off, the review-request routes answer 404, request fields are omitted, and requested filters match nothing.",
+		Description: "Enables durable review requests on artifacts (requesting reviews from users, dismissing with a note, filtering by requested reviews, and review-request notifications). While off, the review-request routes answer 404, request fields are omitted, and requested filters match nothing.",
 		Default:     false,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
@@ -2033,6 +1996,10 @@ var compiledRetired = []string{
 	"hub.async_agent_launch",
 	// Graduated: asynchronous agent start is always on (ptone/scion#11436).
 	"hub.async_agent_start",
+	// Graduated: artifacts are always on, controlled operationally by artifacts.enabled (ptone/scion#11436).
+	"hub.artifacts",
+	// Graduated: automatic sponsor review grants for agent-owned artifacts are always on (ptone/scion#11436).
+	"hub.artifact_sponsor_review_grant",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

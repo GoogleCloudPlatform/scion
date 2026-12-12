@@ -15,7 +15,7 @@
  */
 
 /**
- * A project's artifacts (experiment hub.artifacts): the artifacts homed in
+ * A project's artifacts: the artifacts homed in
  * the project, and those other projects shared with it, that the caller can
  * read, newest first, with search, a "Shared with this project" filter,
  * paging and a New artifact button. A shared row is badged and names the

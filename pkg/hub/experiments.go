@@ -219,7 +219,6 @@ var dispatchExperimentNames = []string{
 	experiments.CloudRunEphemeralAgents,
 	experiments.BrokerLayoutRepair,
 	experiments.Decisions,
-	experiments.Artifacts,
 	experiments.MessagePolicies,
 	experiments.CodeSpanMentions,
 	experiments.AgentSecrets,

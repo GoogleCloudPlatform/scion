@@ -15,7 +15,7 @@
  */
 
 /**
- * Project page Files area with artifacts on (experiment hub.artifacts):
+ * Project page Files area with artifacts:
  * one area with an Artifacts | Shared dirs | Workspace switcher, Artifacts
  * first and the default; with artifacts off the Files area is unchanged.
  */
@@ -68,11 +68,11 @@ async function settle(el: TestElement): Promise<void> {
 }
 
 async function mount(
-  flag: boolean,
+  _flag = true,
   sharedDirs = [{ name: 'datasets' }],
   extraFeatures: Record<string, boolean> = {}
 ): Promise<TestElement> {
-  window.__SCION_FEATURES__ = { 'hub.artifacts': flag, ...extraFeatures };
+  window.__SCION_FEATURES__ = { ...extraFeatures };
   urls = [];
   vi.stubGlobal(
     'fetch',
@@ -182,16 +182,6 @@ describe('project Files area with artifacts', () => {
       el.shadowRoot!.querySelectorAll('.files-segments sl-radio-button')
     ).map((b) => b.textContent!.trim());
     expect(segments).toEqual(['Artifacts', 'Workspace']);
-  });
-
-  it('keeps the Files area as it was when artifacts are off', async () => {
-    const el = await mount(false);
-    expect(el.shadowRoot!.querySelector('.files-segments')).toBeNull();
-    expect(el.shadowRoot!.querySelector('scion-artifact-list')).toBeNull();
-    expect(
-      Array.from(el.shadowRoot!.querySelectorAll('sl-tab')).map((t) => t.textContent!.trim())
-    ).toEqual(['workspace', 'datasets']);
-    expect(urls.some((u) => u.startsWith('/api/v1/artifacts'))).toBe(false);
   });
 
   it('clears the artifact search when switching views and back', async () => {
