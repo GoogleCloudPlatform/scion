@@ -845,4 +845,24 @@ describe('artifact-detail: review requests panel, withdraw, carry-forward & subm
     const reason = banner!.querySelector('.reviewer-request-reason');
     expect(reason?.textContent).toContain('no longer have permission');
   });
+
+  it('explains when entry content is missing in the reviewer banner', async () => {
+    const missingEntryResp = artifactResp({
+      canPublish: false,
+      canReview: true,
+      version: {
+        ...artifactResp().version!,
+        entryPath: 'plan.md',
+        files: [],
+      },
+      reviewState: { requestedOfMe: OPEN_REQUEST },
+    });
+    const el = await mountP2a({ resp: missingEntryResp, userId: 'u-bob' });
+    const banner = el.shadowRoot!.querySelector('.reviewer-request-banner');
+    expect(banner).not.toBeNull();
+    expect(banner!.querySelector('.banner-start-review-btn')).toBeNull();
+    expect(banner!.querySelector('.banner-dismiss-request-btn')).not.toBeNull();
+    const reason = banner!.querySelector('.reviewer-request-reason');
+    expect(reason?.textContent).toContain('could not be loaded');
+  });
 });

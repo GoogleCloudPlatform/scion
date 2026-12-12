@@ -2212,7 +2212,10 @@ export class ScionPageArtifactDetail extends LitElement {
     if (!this.showsCurrent) {
       return 'Switch to the latest version to start a review.';
     }
-    if (!this.entry || rendererFor(this.entry.mediaType) !== 'markdown') {
+    if (!this.entry) {
+      return 'File content could not be loaded for review.';
+    }
+    if (rendererFor(this.entry.mediaType) !== 'markdown') {
       return 'Inline review isn’t supported for this file type (markdown only).';
     }
     if (this.entry.size > MAX_INLINE_TEXT_BYTES) {
