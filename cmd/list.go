@@ -743,6 +743,12 @@ func hubAgentToAgentInfo(a hubclient.Agent) api.AgentInfo {
 		if info.HarnessAuth == "" && a.AppliedConfig.HarnessAuth != "" {
 			info.HarnessAuth = a.AppliedConfig.HarnessAuth
 		}
+		if info.TemplateContentHash == "" && a.AppliedConfig.TemplateHash != "" {
+			info.TemplateContentHash = a.AppliedConfig.TemplateHash
+		}
+		if info.HarnessConfigContentHash == "" && a.AppliedConfig.HarnessConfigHash != "" {
+			info.HarnessConfigContentHash = a.AppliedConfig.HarnessConfigHash
+		}
 	}
 	if info.Harness == "" && a.ResolvedHarness != "" {
 		info.Harness = a.ResolvedHarness

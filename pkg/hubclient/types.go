@@ -138,14 +138,16 @@ type AgentLaunch = api.AgentLaunch
 
 // AgentConfig represents agent configuration.
 type AgentConfig struct {
-	Image         string            `json:"image,omitempty"`
-	Harness       string            `json:"harness,omitempty"`
-	HarnessConfig string            `json:"harnessConfig,omitempty"`
-	HarnessAuth   string            `json:"harnessAuth,omitempty"`
-	Env           map[string]string `json:"env,omitempty"`
-	Model         string            `json:"model,omitempty"`
-	Profile       string            `json:"profile,omitempty"`
-	Task          string            `json:"task,omitempty"`
+	Image             string            `json:"image,omitempty"`
+	Harness           string            `json:"harness,omitempty"`
+	HarnessConfig     string            `json:"harnessConfig,omitempty"`
+	HarnessAuth       string            `json:"harnessAuth,omitempty"`
+	Env               map[string]string `json:"env,omitempty"`
+	Model             string            `json:"model,omitempty"`
+	Profile           string            `json:"profile,omitempty"`
+	Task              string            `json:"task,omitempty"`
+	TemplateHash      string            `json:"templateHash,omitempty"`
+	HarnessConfigHash string            `json:"harnessConfigHash,omitempty"`
 	// GCPIdentity is the GCP identity the Hub applied to the agent. Nil when
 	// the Hub recorded none or predates the field.
 	GCPIdentity *GCPIdentity `json:"gcpIdentity,omitempty"`

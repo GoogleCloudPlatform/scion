@@ -972,6 +972,12 @@ func buildProvisionContext(ctx context.Context, opts api.StartOptions) (context.
 	if opts.TemplateName != "" {
 		ctx = api.ContextWithTemplateName(ctx, opts.TemplateName)
 	}
+	if opts.TemplateContentHash != "" {
+		ctx = api.ContextWithTemplateContentHash(ctx, opts.TemplateContentHash)
+	}
+	if opts.HarnessConfigContentHash != "" {
+		ctx = api.ContextWithHarnessConfigContentHash(ctx, opts.HarnessConfigContentHash)
+	}
 	if opts.Env != nil && opts.Env["SCION_JIRA_ENABLED"] == "true" {
 		ctx = contextWithJiraEnabled(ctx)
 	}
@@ -3062,16 +3068,19 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	}
 	projectID, _ := config.ReadProjectID(projectDir)
 	info := &api.AgentInfo{
-		Project:               projectName,
-		ProjectID:             projectID,
-		ProjectPath:           projectDir,
-		Name:                  agentName,
-		Template:              displayTemplateName,
-		TemplateHash:          templateHash,
-		HarnessConfig:         harnessConfigName,
-		HarnessConfigRevision: hcRevision,
-		HarnessConfigSource:   string(hcDir.Source),
-		Profile:               profileName,
+		Project:                  projectName,
+		ProjectID:                projectID,
+		ProjectPath:              projectDir,
+		Name:                     agentName,
+		Template:                 displayTemplateName,
+		TemplateHash:             templateHash,
+		TemplateContentHash:      api.TemplateContentHashFromContext(ctx),
+		HarnessConfig:            harnessConfigName,
+		HarnessConfigContentHash: api.HarnessConfigContentHashFromContext(ctx),
+		HarnessConfigRevision:    hcRevision,
+		HarnessConfigSource:      string(hcDir.Source),
+		Model:                    finalScionCfg.Model,
+		Profile:                  profileName,
 	}
 	if optionalStatus != "" {
 		info.Phase = optionalStatus
@@ -3968,28 +3977,47 @@ func persistProvisionedWorktreeRepoRootIfValid(agentDir, ctxRepoRoot, workspace,
 	}
 }
 
+func applyAgentConfigUpdate(info *api.AgentInfo, status, runtime, profile string) {
+	if status != "" {
+		info.Phase = status
+		// Clear stale pre-suspend Activity and InitRunID on Start/Resume
+		// (pre-run phase is starting or running) so broker heartbeats cannot
+		// promote a previous run's activity before sciontool init runs
+		// (ptone/scion#10319). NOTE: keying this clear on the phase value is
+		// safe only because AgentManager.Start is the sole caller passing
+		// starting/running (and returns early when the agent is already
+		// running); do not call UpdateAgentConfig with starting/running on a
+		// live running agent.
+		if status == string(state.PhaseStarting) || status == string(state.PhaseRunning) {
+			info.Activity = ""
+			info.InitRunID = ""
+		}
+	}
+	if runtime != "" {
+		info.Runtime = runtime
+	}
+	if profile != "" {
+		info.Profile = profile
+	}
+}
+
 func UpdateAgentConfig(agentName string, projectPath string, status string, runtime string, profile string) error {
 	return updateSavedAgentInfo(agentName, projectPath, func(info *api.AgentInfo) {
-		if status != "" {
-			info.Phase = status
-			// Clear stale pre-suspend Activity and InitRunID on Start/Resume
-			// (pre-run phase is starting or running) so broker heartbeats cannot
-			// promote a previous run's activity before sciontool init runs
-			// (ptone/scion#10319). NOTE: keying this clear on the phase value is
-			// safe only because AgentManager.Start is the sole caller passing
-			// starting/running (and returns early when the agent is already
-			// running); do not call UpdateAgentConfig with starting/running on a
-			// live running agent.
-			if status == string(state.PhaseStarting) || status == string(state.PhaseRunning) {
-				info.Activity = ""
-				info.InitRunID = ""
-			}
+		applyAgentConfigUpdate(info, status, runtime, profile)
+	})
+}
+
+func updateAgentInfoBeforeRun(agentName, projectPath, status, runtime, profile, model, templateContentHash, harnessConfigContentHash string) error {
+	return updateSavedAgentInfo(agentName, projectPath, func(info *api.AgentInfo) {
+		applyAgentConfigUpdate(info, status, runtime, profile)
+		if model != "" {
+			info.Model = model
 		}
-		if runtime != "" {
-			info.Runtime = runtime
+		if templateContentHash != "" {
+			info.TemplateContentHash = templateContentHash
 		}
-		if profile != "" {
-			info.Profile = profile
+		if harnessConfigContentHash != "" {
+			info.HarnessConfigContentHash = harnessConfigContentHash
 		}
 	})
 }

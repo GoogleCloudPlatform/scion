@@ -367,6 +367,9 @@ func TestShowAgentViaHub_JSONOutput(t *testing.T) {
 				"labels":          map[string]string{"env": "prod"},
 				"authority":       map[string]any{"state": "live"},
 				"appliedConfig": map[string]any{
+					"model":             "claude-opus-4-6",
+					"templateHash":      "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					"harnessConfigHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 					"gcpIdentity": map[string]any{
 						"metadataMode":        "assign",
 						"serviceAccountId":    "sa-1",
@@ -417,6 +420,10 @@ func TestShowAgentViaHub_JSONOutput(t *testing.T) {
 	assert.Equal(t, "running", got.Phase)
 	assert.Equal(t, "executing", got.Activity)
 	assert.Equal(t, "developer", got.Template)
+	assert.Equal(t, "claude-opus-4-6", got.Model)
+	assert.Equal(t, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", got.TemplateContentHash)
+	assert.Equal(t, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", got.HarnessConfigContentHash)
+	assert.Empty(t, got.TemplateHash)
 	assert.Equal(t, "claude", got.ResolvedHarness)
 	require.NotNil(t, got.HarnessCapabilities)
 	assert.Equal(t, api.SupportYes, got.HarnessCapabilities.Resume.Support)

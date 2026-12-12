@@ -1203,8 +1203,10 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 
 	if in.Config != nil {
 		opts.Template = in.Config.Template
+		opts.TemplateContentHash = in.Config.TemplateHash
 		opts.Image = in.Config.Image
 		opts.HarnessConfig = in.Config.HarnessConfig
+		opts.HarnessConfigContentHash = in.Config.HarnessConfigHash
 		opts.HarnessAuth = in.Config.HarnessAuth
 		opts.Task = in.Config.Task
 		opts.Workspace = in.Config.Workspace
@@ -1212,6 +1214,9 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		opts.Branch = in.Config.Branch
 		opts.SharedWorkspace = in.Config.SharedWorkspace
 		opts.ProjectPreStartHookScript = in.Config.ProjectPreStartHookScript
+	}
+	if opts.TemplateContentHash == "" && in.TemplateHash != "" {
+		opts.TemplateContentHash = in.TemplateHash
 	}
 	// The Hub-supplied project ID locates a shared-workspace project's
 	// broker-side external agents root; the project-id marker inside the

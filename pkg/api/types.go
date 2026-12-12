@@ -768,20 +768,31 @@ type FileMapping struct {
 // It supports both local/solo mode and hosted/distributed mode.
 type AgentInfo struct {
 	// Identity fields
-	ID            string `json:"id,omitempty"`          // Hub UUID (database primary key, globally unique)
-	Slug          string `json:"slug,omitempty"`        // URL-safe slug identifier (unique per project)
-	ContainerID   string `json:"containerId,omitempty"` // Runtime container ID (ephemeral, runtime-assigned)
-	RunID         string `json:"runId,omitempty"`       // Per-run identity from the LabelRunID label; empty for pre-run-ID entries (ptone/scion#2550). The run that owns the agent's files (ptone/scion#2675) is recorded in the host-owned per-agent host state file, not here (ptone/scion#4771); List never fills RunID from agent-info.json, so on the wire it is always the label
-	Name          string `json:"name"`                  // Human-friendly display name
-	Template      string `json:"template"`
-	TemplateHash  string `json:"templateHash,omitempty"`  // Content hash of a template loaded from a content-addressed cache dir; when set, Template is a display name only and is never looked up by name
-	HarnessConfig string `json:"harnessConfig,omitempty"` // Resolved harness-config name
-	// HarnessConfigRevision records the harness-config bundle revision (e.g.
-	// the Hub artifact's ContentHash) that this agent was provisioned from.
-	// Empty when the harness-config came from a built-in or local source
-	// without a tracked revision. Used by Phase 3 broker dispatch tests and
-	// audit flows so operators can correlate an agent with the exact bundle
-	// it ran.
+	ID          string `json:"id,omitempty"`          // Hub UUID (database primary key, globally unique)
+	Slug        string `json:"slug,omitempty"`        // URL-safe slug identifier (unique per project)
+	ContainerID string `json:"containerId,omitempty"` // Runtime container ID (ephemeral, runtime-assigned)
+	RunID       string `json:"runId,omitempty"`       // Per-run identity from the LabelRunID label; empty for pre-run-ID entries (ptone/scion#2550). The run that owns the agent's files (ptone/scion#2675) is recorded in the host-owned per-agent host state file, not here (ptone/scion#4771); List never fills RunID from agent-info.json, so on the wire it is always the label
+	Name        string `json:"name"`                  // Human-friendly display name
+	Template    string `json:"template"`
+	// TemplateHash is the broker's content-addressed template cache directory
+	// key (templatecache.EntryKey, always v2); when set, Template is a display
+	// name only and is never looked up by name. It can differ from
+	// TemplateContentHash (the Hub's stored template content hash).
+	TemplateHash string `json:"templateHash,omitempty"`
+	// TemplateContentHash is the Hub-level template content hash applied to
+	// this agent (matching AppliedConfig.TemplateHash and the template hash
+	// reported by `scion reincarnate --dry-run --json`).
+	TemplateContentHash string `json:"templateContentHash,omitempty"`
+	HarnessConfig       string `json:"harnessConfig,omitempty"` // Resolved harness-config name
+	// HarnessConfigContentHash is the Hub-level harness-config content hash
+	// applied to this agent (matching AppliedConfig.HarnessConfigHash and the
+	// harnessConfig hash reported by `scion reincarnate --dry-run --json`).
+	HarnessConfigContentHash string `json:"harnessConfigContentHash,omitempty"`
+	// HarnessConfigRevision records the broker-computed local directory
+	// revision (config.ComputeHarnessConfigRevision) of the harness-config
+	// this agent was provisioned from. Distinct from HarnessConfigContentHash
+	// (the Hub's stored bundle ContentHash). Empty when no local directory was
+	// hashed.
 	HarnessConfigRevision string `json:"harnessConfigRevision,omitempty"`
 	// HarnessConfigSource records which resolution branch supplied the
 	// harness-config (config.HarnessConfigSource: hub-hydrated,
@@ -1528,6 +1539,38 @@ func TemplateNameFromContext(ctx context.Context) string {
 	return v
 }
 
+type templateContentHashContextKey struct{}
+
+// ContextWithTemplateContentHash records the Hub-level template content hash
+// applied to the agent being provisioned, for recording in agent-info.json.
+func ContextWithTemplateContentHash(ctx context.Context, hash string) context.Context {
+	return context.WithValue(ctx, templateContentHashContextKey{}, hash)
+}
+
+// TemplateContentHashFromContext returns the Hub-level template content hash
+// recorded by ContextWithTemplateContentHash, or "" if none was set.
+func TemplateContentHashFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(templateContentHashContextKey{}).(string)
+	return v
+}
+
+type harnessConfigContentHashContextKey struct{}
+
+// ContextWithHarnessConfigContentHash records the Hub-level harness-config
+// content hash applied to the agent being provisioned, for recording in
+// agent-info.json.
+func ContextWithHarnessConfigContentHash(ctx context.Context, hash string) context.Context {
+	return context.WithValue(ctx, harnessConfigContentHashContextKey{}, hash)
+}
+
+// HarnessConfigContentHashFromContext returns the Hub-level harness-config
+// content hash recorded by ContextWithHarnessConfigContentHash, or "" if none
+// was set.
+func HarnessConfigContentHashFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(harnessConfigContentHashContextKey{}).(string)
+	return v
+}
+
 // HubAgentDefaults carries the Hub's operational agent_defaults limit/resource
 // fields to a runtime broker, for application at the broker's LOW-precedence
 // defaults tier.
@@ -1693,27 +1736,29 @@ type PriorStatus struct {
 }
 
 type StartOptions struct {
-	Name                    string
-	Task                    string
-	TaskIsFallback          bool // Task was populated from stored config fallback (AppliedConfig.Task), not an explicit user prompt
-	PriorStatus             *PriorStatus
-	WakeForMessage          bool                                           // start was triggered by a waking message
-	OnDeferredResumePrepare func(wake, standalone string, ready ReadySpec) `json:"-"` // broker hook: register unarmed entry before Runtime.Run; nil outside the broker
-	OnDeferredResume        func(wake, standalone string)                  `json:"-"` // broker hook: arm TTL timer after Runtime.Run succeeds; nil outside the broker
-	OnDeferredResumeCancel  func()                                         `json:"-"` // broker hook: drop pending entry on Run failure or memory restore; nil outside the broker
-	Template                string
-	TemplateName            string // Human-friendly template slug (overrides Template for labels when hydration replaces Template with a cache path)
-	Profile                 string
-	HarnessConfig           string
-	HarnessConfigPath       string // Resolved local dir for the harness-config (set when hydrated from the Hub); bypasses on-disk FindHarnessConfigDir lookup
-	HarnessConfigID         string // Hub harness-config record ID of the hydrated HarnessConfigPath (set with it by the broker); empty otherwise
-	HarnessAuth             string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai)
-	Image                   string
-	SourceTag               string // Explicit Substrate Tag ref override ("<tag>" or "<atespace>/<tag>") for fresh actor launch
-	ProjectPath             string
-	Env                     map[string]string
-	ResolvedSecrets         []ResolvedSecret
-	BrokerMode              bool // When true, auth gathering skips local sources (broker env + filesystem)
+	Name                     string
+	Task                     string
+	TaskIsFallback           bool // Task was populated from stored config fallback (AppliedConfig.Task), not an explicit user prompt
+	PriorStatus              *PriorStatus
+	WakeForMessage           bool                                           // start was triggered by a waking message
+	OnDeferredResumePrepare  func(wake, standalone string, ready ReadySpec) `json:"-"` // broker hook: register unarmed entry before Runtime.Run; nil outside the broker
+	OnDeferredResume         func(wake, standalone string)                  `json:"-"` // broker hook: arm TTL timer after Runtime.Run succeeds; nil outside the broker
+	OnDeferredResumeCancel   func()                                         `json:"-"` // broker hook: drop pending entry on Run failure or memory restore; nil outside the broker
+	Template                 string
+	TemplateName             string // Human-friendly template slug (overrides Template for labels when hydration replaces Template with a cache path)
+	TemplateContentHash      string // Hub-level template content hash applied to this agent (for agent-info.json)
+	Profile                  string
+	HarnessConfig            string
+	HarnessConfigPath        string // Resolved local dir for the harness-config (set when hydrated from the Hub); bypasses on-disk FindHarnessConfigDir lookup
+	HarnessConfigID          string // Hub harness-config record ID of the hydrated HarnessConfigPath (set with it by the broker); empty otherwise
+	HarnessConfigContentHash string // Hub-level harness-config content hash applied to this agent (for agent-info.json)
+	HarnessAuth              string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai)
+	Image                    string
+	SourceTag                string // Explicit Substrate Tag ref override ("<tag>" or "<atespace>/<tag>") for fresh actor launch
+	ProjectPath              string
+	Env                      map[string]string
+	ResolvedSecrets          []ResolvedSecret
+	BrokerMode               bool // When true, auth gathering skips local sources (broker env + filesystem)
 	// HostedMode is true when the Runtime Broker serving this start runs
 	// on a hosted server (not workstation mode). Member-written config is
 	// then checked by pkg/hostedguard. Unlike BrokerMode, which is true for
