@@ -277,6 +277,66 @@ var operatorOnlyRows = []struct {
 		wantRefused: true,
 	},
 	{
+		name: "image_digest_resolution-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"image_digest_resolution": "strict"}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if sc.ImageDigestResolution != "strict" {
+				t.Fatalf("effective image_digest_resolution = %q, want strict", sc.ImageDigestResolution)
+			}
+		},
+		wantRefused: true,
+	},
+	{
+		name: "image_digest_allowed_registries-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"image_digest_allowed_registries": ["attacker.example.com"]}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if len(sc.ImageDigestAllowedRegistries) != 1 || sc.ImageDigestAllowedRegistries[0] != "attacker.example.com" {
+				t.Fatalf("effective image_digest_allowed_registries = %v, want [attacker.example.com]", sc.ImageDigestAllowedRegistries)
+			}
+		},
+		wantRefused: true,
+	},
+	{
+		name: "image_digest_cache_ttl-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"image_digest_cache_ttl": "0s"}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if sc.ImageDigestCacheTTL != "0s" {
+				t.Fatalf("effective image_digest_cache_ttl = %q, want 0s", sc.ImageDigestCacheTTL)
+			}
+		},
+		wantRefused: true,
+	},
+	{
 		name: "identical re-declaration",
 		projectSettings: `{
 			"schema_version": "1",

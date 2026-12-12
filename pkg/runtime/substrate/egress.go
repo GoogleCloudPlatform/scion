@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"golang.org/x/net/idna"
@@ -166,7 +167,161 @@ func Validate(s *config.V1SubstrateConfig) error {
 			return fmt.Errorf("%sactor_jwt_issuer: %w", prefix, err)
 		}
 	}
+	if err := ValidateImageDigestResolution(s.ImageDigestResolution); err != nil {
+		return fmt.Errorf("%simage_digest_resolution: %w", prefix, err)
+	}
+	if err := ValidateImageDigestAllowedRegistries(s.ImageDigestAllowedRegistries); err != nil {
+		return fmt.Errorf("%simage_digest_allowed_registries: %w", prefix, err)
+	}
+	if err := ValidateImageDigestCacheTTL(s.ImageDigestCacheTTL); err != nil {
+		return fmt.Errorf("%simage_digest_cache_ttl: %w", prefix, err)
+	}
 	return nil
+}
+
+// ImageDigestResolution modes accepted by V1SubstrateConfig.ImageDigestResolution.
+const (
+	// ImageDigestResolutionResolve resolves registry-qualified image tags to
+	// immutable sha256 digests via OCI Distribution v2 before creating an
+	// ActorTemplate. This is the default when ImageDigestResolution is empty.
+	ImageDigestResolutionResolve = "resolve"
+	// ImageDigestResolutionStrict disables tag-to-digest resolution and fails
+	// closed unless the image is already pinned by a valid @sha256:<64 hex>
+	// digest.
+	ImageDigestResolutionStrict = "strict"
+)
+
+// ValidateImageDigestResolution rejects values other than "", "resolve", and
+// "strict".
+func ValidateImageDigestResolution(mode string) error {
+	switch mode {
+	case "", ImageDigestResolutionResolve, ImageDigestResolutionStrict:
+		return nil
+	default:
+		return fmt.Errorf("%q is not supported; valid values are %q (default) and %q",
+			mode, ImageDigestResolutionResolve, ImageDigestResolutionStrict)
+	}
+}
+
+// MaxImageDigestCacheTTL bounds V1SubstrateConfig.ImageDigestCacheTTL so a
+// typo cannot pin mutable tags indefinitely in broker memory.
+const MaxImageDigestCacheTTL = 24 * time.Hour
+
+// ValidateImageDigestCacheTTL validates V1SubstrateConfig.ImageDigestCacheTTL:
+// empty (uses DefaultImageDigestCacheTTL) or a non-negative Go duration string
+// up to MaxImageDigestCacheTTL ("0s" disables caching).
+func ValidateImageDigestCacheTTL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return fmt.Errorf("%q is not a valid Go duration (e.g. \"5m\", \"0s\"): %w", raw, err)
+	}
+	if d < 0 {
+		return fmt.Errorf("%q must not be negative", raw)
+	}
+	if d > MaxImageDigestCacheTTL {
+		return fmt.Errorf("%q exceeds maximum allowed TTL (%s)", raw, MaxImageDigestCacheTTL)
+	}
+	return nil
+}
+
+// ValidateImageDigestAllowedRegistries validates every entry in
+// V1SubstrateConfig.ImageDigestAllowedRegistries via
+// NormalizeRegistryAllowEntry.
+func ValidateImageDigestAllowedRegistries(entries []string) error {
+	for _, raw := range entries {
+		if _, err := NormalizeRegistryAllowEntry(raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// NormalizeRegistryAllowEntry validates raw as a public container registry
+// hostname (exact host[:port] or single-label wildcard "*.domain.tld[:port]")
+// using the same public-FQDN grammar as NormalizeEgressAllowEntry so IP
+// literals, catch-alls, localhost, and cluster-internal DNS suffixes are
+// refused. Returns "", nil for blank entries.
+func NormalizeRegistryAllowEntry(raw string) (string, error) {
+	e := strings.TrimSpace(raw)
+	e = strings.ToLower(e)
+	if e == "" {
+		return "", nil
+	}
+	if strings.Contains(e, "://") || strings.ContainsAny(e, "/?# \t\r\n") {
+		return "", fmt.Errorf("registry allowlist entry %q must be a hostname or host:port without a scheme, path, or whitespace", raw)
+	}
+	host := e
+	port := ""
+	if strings.Contains(e, ":") {
+		var err error
+		host, port, err = net.SplitHostPort(e)
+		if err != nil || host == "" {
+			return "", fmt.Errorf("registry allowlist entry %q is not a valid host:port", raw)
+		}
+		n, perr := strconv.ParseUint(port, 10, 16)
+		if perr != nil || n == 0 || strconv.FormatUint(n, 10) != port {
+			return "", fmt.Errorf("registry allowlist entry %q has invalid port %q (must be 1..65535)", raw, port)
+		}
+	}
+	normHost, err := NormalizeEgressAllowEntry(host)
+	if err != nil {
+		return "", fmt.Errorf("registry allowlist entry %q: %w", raw, err)
+	}
+	if normHost == "" {
+		return "", fmt.Errorf("registry allowlist entry %q has an empty hostname", raw)
+	}
+	if normHost == "index.docker.io" || normHost == "registry-1.docker.io" {
+		normHost = "docker.io"
+	}
+	if port != "" && port != "443" {
+		return normHost + ":" + port, nil
+	}
+	return normHost, nil
+}
+
+// RegistryAllowCovers reports whether registry ("host" or "host:port", never
+// carrying a scheme or path) is covered by any entry in entries.
+func RegistryAllowCovers(entries []string, registry string) bool {
+	regHost, regPort := splitRegistryHostPort(strings.ToLower(strings.TrimSpace(registry)))
+	regHost = strings.TrimSuffix(regHost, ".")
+	if regHost == "index.docker.io" || regHost == "registry-1.docker.io" {
+		regHost = "docker.io"
+	}
+	if regPort == "443" {
+		regPort = ""
+	}
+	for _, rawEntry := range entries {
+		entry, err := NormalizeRegistryAllowEntry(rawEntry)
+		if err != nil || entry == "" {
+			continue
+		}
+		entryHost, entryPort := splitRegistryHostPort(entry)
+		if entryPort != regPort {
+			continue
+		}
+		if egressAllowEntryCovers(entryHost, regHost) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitRegistryHostPort splits a normalized registry authority into host and
+// port, normalizing the default HTTPS port "443" to "".
+func splitRegistryHostPort(authority string) (host, port string) {
+	if strings.Contains(authority, ":") {
+		if h, p, err := net.SplitHostPort(authority); err == nil {
+			if p == "443" {
+				p = ""
+			}
+			return h, p
+		}
+	}
+	return authority, ""
 }
 
 // ValidateRouterEndpoint requires router_endpoint to be an https:// URL with

@@ -251,46 +251,57 @@ func substrateLimitsCacheKey(resources *api.ResourceSpec) string {
 	return fmt.Sprintf("limits(cpu_m=%d,mem_b=%d)", limits.GetCpuMillicores(), limits.GetMemoryBytes())
 }
 
+func substrateLimitQuantitiesWithSource(resources *api.ResourceSpec) (cpu, cpuSrc, mem, memSrc string) {
+	if resources != nil {
+		if resources.Limits.CPU != "" {
+			cpu, cpuSrc = resources.Limits.CPU, "resources.limits.cpu"
+		} else if resources.Requests.CPU != "" {
+			cpu, cpuSrc = resources.Requests.CPU, "resources.requests.cpu"
+		}
+		if resources.Limits.Memory != "" {
+			mem, memSrc = resources.Limits.Memory, "resources.limits.memory"
+		} else if resources.Requests.Memory != "" {
+			mem, memSrc = resources.Requests.Memory, "resources.requests.memory"
+		}
+	}
+	if cpu == "" {
+		cpu, cpuSrc = substrateDefaultCPULimit, "default"
+	}
+	if mem == "" {
+		mem, memSrc = substrateDefaultMemoryLimit, "default"
+	}
+	return cpu, cpuSrc, mem, memSrc
+}
+
 // substrateLimitQuantities picks the CPU and memory quantity strings a
 // template is sized by: the limit when set, else the request, else the
 // substrate default.
 func substrateLimitQuantities(resources *api.ResourceSpec) (cpu, mem string) {
-	if resources != nil {
-		cpu, mem = resources.Limits.CPU, resources.Limits.Memory
-		if cpu == "" {
-			cpu = resources.Requests.CPU
-		}
-		if mem == "" {
-			mem = resources.Requests.Memory
-		}
-	}
-	if cpu == "" {
-		cpu = substrateDefaultCPULimit
-	}
-	if mem == "" {
-		mem = substrateDefaultMemoryLimit
-	}
+	cpu, _, mem, _ = substrateLimitQuantitiesWithSource(resources)
 	return cpu, mem
 }
 
 // substrateTemplateLimits converts resources into Substrate v1's required
-// template limits (cpu_millicores and memory_bytes, both > 0).
+// template limits (cpu_millicores and memory_bytes, both > 0). Invalid
+// quantities or out-of-range limits return a *ResourceLimitsError so the
+// runtime broker surfaces them as a 400 validation_error (and async
+// container_config) rather than an opaque 500 runtime_error.
 func substrateTemplateLimits(resources *api.ResourceSpec) (*ateapipb.Resources, error) {
-	cpuText, memText := substrateLimitQuantities(resources)
+	cpuText, cpuSrc, memText, memSrc := substrateLimitQuantitiesWithSource(resources)
 	cpu, err := resource.ParseQuantity(cpuText)
 	if err != nil {
-		return nil, fmt.Errorf("substrate: invalid CPU quantity %q: %w", cpuText, err)
+		return nil, NewResourceLimitsError("substrate: invalid CPU quantity %s (from %s): expected a Kubernetes quantity such as 500m or 2", quoteResourceValue(cpuText), cpuSrc)
 	}
 	mem, err := resource.ParseQuantity(memText)
 	if err != nil {
-		return nil, fmt.Errorf("substrate: invalid memory quantity %q: %w", memText, err)
+		return nil, NewResourceLimitsError("substrate: invalid memory quantity %s (from %s): expected a Kubernetes quantity such as 512Mi or 4Gi", quoteResourceValue(memText), memSrc)
 	}
 	cpuMilli, memBytes := cpu.MilliValue(), mem.Value()
 	if cpuMilli <= 0 || memBytes <= 0 {
-		return nil, fmt.Errorf("substrate: actor CPU (%q) and memory (%q) limits must both be greater than zero", cpuText, memText)
+		return nil, NewResourceLimitsError("substrate: actor CPU (%s, from %s) and memory (%s, from %s) limits must both be greater than zero", quoteResourceValue(cpuText), cpuSrc, quoteResourceValue(memText), memSrc)
 	}
 	if cpuMilli > 999999 {
-		return nil, fmt.Errorf("substrate: actor CPU limit %q exceeds Substrate's maximum of 999999 millicores", cpuText)
+		return nil, NewResourceLimitsError("substrate: actor CPU limit %s (from %s) exceeds Substrate's maximum of 999999 millicores", quoteResourceValue(cpuText), cpuSrc)
 	}
 	return &ateapipb.Resources{CpuMillicores: cpuMilli, MemoryBytes: memBytes}, nil
 }

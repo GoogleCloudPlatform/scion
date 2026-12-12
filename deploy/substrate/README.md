@@ -63,50 +63,62 @@ and receives Kubernetes-native workload identity (`TokenRequest`, projected
 `PodCertificate`, and projected `ClusterTrustBundle`) without exposing `ateapi`
 or `atenet-router` outside the cluster boundary.
 
-## Pin the agent image by digest (REQUIRED)
+## Agent image digest pinning and tag resolution
 
-Substrate requires a digest-pinned agent image (`.design/kubernetes/substrate-runtime.md`
-§3). Without one, `scion start` on a `substrate` profile fails closed
-(`pkg/runtime/substrate_runtime.go:339`):
+Substrate's `ActorTemplate` API requires every container image to be pinned by
+sha256 digest (`@sha256:<64 lowercase hex chars>`,
+`.design/kubernetes/substrate-runtime.md` §3).
 
-```
-substrate: image "<image>" is not pinned by digest (@sha256:...); set a digest image in the agent's template or pass --image (tag resolution is not currently supported)
-```
+By default (`image_digest_resolution: resolve`), the broker's Substrate runtime
+handles both digest-pinned and registry-qualified tagged images automatically:
 
-**How to pin:** pin by digest in the template's `scion-agent.yaml` `image:`
-(honoured at runtime) or with `--image`.
+- **Already digest-pinned (`<registry>/<repo>@sha256:<64hex>`):** passed
+  through directly with zero registry calls.
+- **Registry-qualified tag (`<registry>/<repo>:<tag>` or untagged
+  `<registry>/<repo>`):** resolved pre-flight via OCI Distribution v2
+  (`HEAD /v2/<repo>/manifests/<tag>` with bounded `GET` fallback) to its
+  immutable `@sha256:...` digest, cached in memory (default TTL `5m`,
+  configurable via `image_digest_cache_ttl`), and pinned on the resulting
+  `ActorTemplate`. Resolution uses static `auths` entries from Docker
+  `config.json` when present (`credsStore`/`credHelpers` binaries are not
+  executed), GCP Application Default Credentials (Workload Identity / node SA)
+  for `gcr.io`, `*.gcr.io`, and `*-docker.pkg.dev`, or anonymous Bearer token
+  exchange for public registries. Registry requests connect directly over
+  HTTPS without honoring `HTTPS_PROXY`/`HTTP_PROXY` (SSRF defense).
+- **Bare image names without a registry host (e.g. `scion-claude:latest`):**
+  refused pre-flight with HTTP `422 Unprocessable Entity`
+  (`image_digest_required`) without probing Docker Hub. Configure
+  `image_registry` (so bare names are rewritten to your registry before
+  runtime resolution), set a registry-qualified or digest-pinned `image:` in
+  `profiles.<name>.harness_overrides.<hc>.image` or
+  `harness_configs.<hc>.image`, or pass `--image`.
 
-**Resolution order:** harness-config → broker profile (fallback) → template
-→ `--image`; the last one set wins. The broker active-profile image applies
-only when neither the template nor `--image` sets one.
+**Operator controls (under `runtimes.<name>.substrate`, operator-only):**
 
-**Enforcement:** any image not pinned by digest is refused — the fail-closed
-error above. ANY digest-pinned image is accepted: substrate does NOT
-restrict which images users may run. An operator who needs that has no
-control today. The broker profile pin is **not** an enforcement
-point — it is the operator default/fallback, and it loses to the template
-and `--image`. The only enforcement is the fail-closed "pinned by digest"
-check above, which is source-agnostic.
+- `image_digest_resolution: strict` — disables network tag-to-digest
+  resolution and fails closed with HTTP `422` (`image_digest_required`) for
+  any image that is not already pinned by `@sha256:...`.
+- `image_digest_allowed_registries: ["us-docker.pkg.dev", "*.gcr.io"]` —
+  optional allowlist of public registry authorities permitted for
+  tag-to-digest resolution (disallowed registries fail closed with HTTP `422`
+  `image_digest_required`).
+- `image_digest_cache_ttl: "5m"` — in-memory TTL for resolved digests (`"0s"`
+  disables caching; max `"24h"`).
 
-**Pinning the digest in the substrate profile's `harness_overrides` alone
-is NOT sufficient on a default install.** Why:
+**Resolution order:** harness-config file → `settings.yaml`
+`harness_configs.<hc>.image` → inline agent config →
+`profiles.<name>.harness_overrides.<hc>.image` → `--image`; the last one set
+wins, with `image_registry` rewriting bare names to
+`<image_registry>/<image>` before the Substrate runtime runs. (Note: template
+`scion-agent.yaml` files do not supply a live `image:` tier.)
 
-- The shipped `claude` harness-config sets `image: scion-claude:latest`.
-- The broker copies that image into the agent's own persisted config at
-  provisioning time (`pkg/agent/provision.go`, the harness-config merge,
-  written into the agent's `scion-agent.json`).
-- At start, that agent/template config image outranks the profile's
-  `harness_overrides` pin (`pkg/agent/run.go`'s image resolution order).
+**Recommended for reproducible production rollouts:** pin by digest in
+`profiles.<name>.harness_overrides.<hc>.image` (or `harness_configs.<hc>.image`)
+and optionally set `image_digest_resolution: strict`, or configure
+`image_registry` so tagged images resolve automatically to immutable digests.
 
-**Recommended:** create a substrate template that sets
-`image: <registry>/scion-claude@sha256:<digest>`, and create substrate
-agents from that template. A template image overrides the harness-config
-image, affects only agents created from that template, and survives
-`scion harness-config upgrade --force` (which reseeds the harness-config's
-own `image:` key, but doesn't touch the template).
-
-**Per-agent alternative:** pass `--image <registry>/scion-claude@sha256:<digest>`
-at `scion start` time.
+**Per-agent alternative:** pass `--image <registry>/scion-claude:tag` or
+`--image <registry>/scion-claude@sha256:<digest>` at `scion start` time.
 
 **Not recommended:** editing `image:` directly in the hub's `claude`
 harness-config. That config is shared by every broker and runtime on the
@@ -746,9 +758,11 @@ kubectl run netpol-probe --rm -it --restart=Never \
 
 Once the broker is `Ready` and registered (verification commands above):
 
-1. **Pin an image by digest** on the profile, a template, or `--image` — see
-   "Pin the agent image by digest" above. Nothing starts on this runtime
-   without one.
+1. **Configure a registry-qualified or digest-pinned image** (via
+   `image_registry`, `profiles.<name>.harness_overrides.<hc>.image`,
+   `harness_configs.<hc>.image`, or `--image`) — see "Agent image digest
+   pinning and tag resolution" above. Bare image names without a registry host
+   fail closed with HTTP `422` (`image_digest_required`).
 2. **Warm the template** before pointing real traffic at it — the first
    create against any template builds its golden snapshot and can take well
    over a minute. See `OPERATIONS.md`, "Warm the template before first use".

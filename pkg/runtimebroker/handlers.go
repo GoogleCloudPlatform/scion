@@ -2441,6 +2441,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
+		imageDigestErr, isImageDigestRefusal := imageDigestErrorFrom(err)
 		genericCmdMsg, isGenericCmdErr := genericCommandErrorFrom(err)
 		templatePreflightErr, isTemplatePreflightErr := templatePreflightErrorFrom(err)
 		switch {
@@ -2460,6 +2461,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			markAttemptFailed(http.StatusUnprocessableEntity, storageErr.PublicMessage())
 		case isResourceRefusal:
 			markAttemptFailed(resourceLimitsStatus, resourceErr.PublicMessage())
+		case isImageDigestRefusal:
+			markAttemptFailed(imageDigestHTTPStatus(imageDigestErr), imageDigestErr.PublicMessage())
 		case isGenericCmdErr:
 			markAttemptFailed(emptyGenericCommandStatus, genericCmdMsg)
 		case isTemplatePreflightErr:
@@ -2568,6 +2571,10 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			// The runtime refused the resource spec before creating
 			// anything (ptone/scion#7103). The full error is logged above.
 			writeResourceLimitsRefused(w, resourceErr, opCreateAgent, nil)
+		case isImageDigestRefusal:
+			// The runtime requires a digest-pinned image and rejected or
+			// could not resolve the supplied reference. Full error logged above.
+			writeImageDigestRefused(w, imageDigestErr, opCreateAgent, nil)
 		case isGenericCmdErr:
 			writeGenericCommandRefused(w, opCreateAgent, genericCmdMsg, nil)
 		case isTemplatePreflightErr:
@@ -4847,6 +4854,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		gitRefusal, isGitRefusal := util.StartRefusalText(err)
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
+		imageDigestErr, isImageDigestRefusal := imageDigestErrorFrom(err)
 		genericCmdMsg, isGenericCmdErr := genericCommandErrorFrom(err)
 		templatePreflightErr, isTemplatePreflightErr := templatePreflightErrorFrom(err)
 		switch {
@@ -4865,6 +4873,9 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		case isResourceRefusal:
 			// As on create (ptone/scion#7103); logged above.
 			writeResourceLimitsRefused(w, resourceErr, "start agent", details)
+		case isImageDigestRefusal:
+			// As on create; logged above.
+			writeImageDigestRefused(w, imageDigestErr, "start agent", details)
 		case isGenericCmdErr:
 			writeGenericCommandRefused(w, "start agent", genericCmdMsg, details)
 		case isTemplatePreflightErr:
@@ -6049,6 +6060,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		// As on create (ptone/scion#7103); logged above.
 		if re, ok := resourceLimitsErrorFrom(err); ok {
 			writeResourceLimitsRefused(w, re, "restart agent", details)
+			return
+		}
+		if ie, ok := imageDigestErrorFrom(err); ok {
+			writeImageDigestRefused(w, ie, "restart agent", details)
 			return
 		}
 		if genericCmdMsg, ok := genericCommandErrorFrom(err); ok {

@@ -106,6 +106,9 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
 | `egress_allow` | Additional hostnames beyond the hub/git/model/telemetry hosts the runtime always adds (§7). Public FQDNs only — see `ValidateEgressAllow`. |
 | `egress_trust_bundle` | Names a Substrate trust bundle to project into the actor for the sdsmint MITM gateway (§7.1). Only `egress-mitm.ate.dev` is accepted. |
 | `template_ready_timeout` | Bounds how long `Run` waits for a newly created ActorTemplate to become ready. Go duration string; defaults to 10 minutes. |
+| `image_digest_resolution` | Controls how `Run` handles unpinned image references (`""` or `"resolve"`, default: resolve registry-qualified tags to immutable `@sha256:...` digests via OCI Distribution v2; `"strict"`: refuse any unpinned image without contacting a registry). |
+| `image_digest_allowed_registries` | Optional allowlist of public registry authorities (exact `host[:port]` or single-level `*.domain[:port]`) permitted for tag-to-digest resolution. When empty, any validated public registry hostname is permitted. |
+| `image_digest_cache_ttl` | In-memory TTL for resolved tag-to-digest mappings (Go duration string; defaults to `5m`, `"0s"` disables caching, max `24h`). |
 
 **Selection is explicit only.** `pkg/runtime/factory.go`'s `substrate` case
 is reachable only when a profile names it; there is no auto-detect branch
@@ -157,21 +160,38 @@ via bootstrap (§5), not baked into the template. This keeps secrets out of
 Substrate's Postgres and out of golden snapshots, and lets every agent on the
 same image/resources/sandbox share one template.
 
-- **Image must be digest-pinned** (`@sha256:...`). `Run` fails closed
-  otherwise (`pkg/runtime/substrate_runtime.go:316`):
-
-  > `substrate: image %q is not pinned by digest (@sha256:...); set a
-  > digest image in the agent's template or pass --image (tag resolution
-  > is not currently supported)`
-
-  Tag→digest resolution is not currently supported. A substrate profile's own
-  `harness_overrides` image pin is **not** sufficient by itself on a
-  default install, because agent/template config
-  (`finalScionCfg.Image`, `pkg/agent/run.go`'s image resolution) outranks
-  it once the harness-config's own image has been copied into the agent's
-  persisted config at provisioning time (`pkg/agent/provision.go`). See
-  `deploy/substrate/README.md` for the operator-facing setup step this
-  requires.
+- **Image must be digest-pinned** (`@sha256:<64 lowercase hex chars>`),
+  with automatic OCI tag-to-digest resolution by default:
+  - Already digest-pinned references (`<image>@sha256:<64hex>`) pass through
+    without contacting any registry.
+  - When `image_digest_resolution` is unset or `"resolve"` (default),
+    `Run` resolves registry-qualified tagged (or untagged `:latest`) image
+    references via OCI Distribution v2 (`HEAD /v2/<repo>/manifests/<tag>`
+    with bounded `GET` fallback) using an SSRF-hardened HTTPS client
+    (public-FQDN validation, private/loopback/metadata/CGNAT IP blocking at
+    dial time, HTTPS-only redirects and token realms, Docker `config.json`
+    + GCP ADC auth scoped to verified GCP registry hosts, singleflight
+    deduplication, and bounded TTL caching). The resolved `@sha256:...`
+    reference replaces `cfg.Image` before `substrateTemplateName`,
+    `buildActorTemplate`, and `recordAgentState` run.
+  - Bare image names without an explicit registry host (e.g.
+    `scion-gemini-cli:latest` when `image_registry` is not configured)
+    fail closed without probing Docker Hub.
+  - Setting `image_digest_resolution: strict` disables network resolution
+    and requires callers/templates to supply a pinned `@sha256:...` digest
+    directly.
+  - Deterministic digest validation and resolution refusals (unpinned in
+    strict mode, bare image, invalid reference/digest, disallowed/unsafe
+    registry, tag not found 404, registry auth failure 401/403) return a
+    typed `*runtime.ImageDigestError` wrapped in `*runtime.LaunchFailure`
+    (`api.LaunchCodeImageDigestRequired = "image_digest_required"`),
+    surfacing as HTTP `422 Unprocessable Entity` cleanly through the
+    broker, Hub, and CLI/API rather than an opaque `500`/`502`
+    `runtime_error`. Transient upstream registry errors return `502`
+    `image_digest_required` from the broker, which the Hub wraps as `502`
+    `runtime_error` (preserving `(image_digest_required)` in the message
+    for CLI `brokerFailureCategory` rendering). Invalid Substrate resource
+    limits return `*runtime.ResourceLimitsError` (`400 validation_error`).
 - **Template name** = `scion-` + the first 12 hex characters of
   `sha256("v1", image reference (digest-pinned), worker_selector,
   snapshot storage, effective template resource limits (`cpu_millicores`,
@@ -249,18 +269,21 @@ same image/resources/sandbox share one template.
 
 **`Run(cfg)` steps:**
 
-1. Compute `atespace = "scion-" + first 32 lowercase hex chars of sha256(cfg.ProjectID)`
+1. Validate pre-flight before touching the Substrate control plane:
+   validate `cfg.Resources` (`substrateTemplateLimits`, returning
+   `*ResourceLimitsError` on invalid CPU/memory quantities), validate or
+   resolve `cfg.Image` to a pinned `@sha256:...` digest (§3), build
+   `start_cmd` (`buildSubstrateStartCmd`, using the same shared helper the
+   docker/k8s runtimes use), and assemble the bootstrap `files` payload
+   (`buildBootstrapFiles`: composed home + `ResolvedAuth.Files` + file-type
+   secrets, §5.4). Any deterministic validation failure returns immediately
+   with zero `ateapi` RPCs.
+2. Compute `atespace = "scion-" + first 32 lowercase hex chars of sha256(cfg.ProjectID)`
    (`substrateAtespaceName` in `pkg/runtime/substrate_runtime.go`, 128-bit
    digest, 38 chars total — always a valid Kubernetes short name, avoiding
    prefix-truncation and sanitization collisions). `CreateAtespace` if missing,
    treating `AlreadyExists`
    as success.
-2. Verify `cfg.Image` is digest-pinned (§3), build `start_cmd`
-   (`buildSubstrateStartCmd`, using the same shared helper the docker/k8s
-   runtimes use), and assemble the bootstrap `files` payload
-   (`buildBootstrapFiles`: composed home + `ResolvedAuth.Files` + file-type
-   secrets, §5.4) pre-flight; fail closed before building a template or
-   creating an actor.
 3. Ensure the content-addressed ActorTemplate exists and its golden snapshot
    is ready (§3).
 4. Mint a unique UUID-based actor name (`scion-<uuidv4>`, never reusing the
@@ -275,7 +298,7 @@ same image/resources/sandbox share one template.
 7. Poll `GET /scion/v1/healthz` via the router until `awaiting-bootstrap`
    (bounded backoff).
 8. `POST /scion/v1/bootstrap`: env — see §5.3; `files` (§5.4) and `start_cmd`
-   assembled pre-flight in step 2. Generate a random 32-byte hex
+   assembled pre-flight in step 1. Generate a random 32-byte hex
    `control_token` and keep it in memory, keyed by `<atespace>/<actor>`, and
    record the actor identity (including `Atespace`, `ActorName`, and
    `ContainerName`) in `substrateAgentRecords[uid]`.
@@ -1258,15 +1281,13 @@ every runtime — not a substrate-specific mechanism:
   (§9).
 - Non-home image paths remain root-owned after the rootfs fixup (§8), which
   only re-chowns under the resolved home directory.
-- **A default install's `substrate` create fails closed with the
-  `not pinned by digest` error (§3) against the shipped `claude`
-  harness-config's `scion-claude:latest` image, and a substrate profile's
-  own `harness_overrides` image pin alone does not fix it.** The
-  harness-config's image is copied into the agent's persisted config at
-  provisioning (`pkg/agent/provision.go`), and at start that agent/template
-  config image outranks the profile override (`pkg/agent/run.go`'s image
-  resolution) — see §3 and `deploy/substrate/README.md` for the required
-  setup step (a digest-pinned template `image:` or `--image`).
+- **A bare unpinned image without `image_registry` still fails closed
+  with HTTP 422 `image_digest_required` (§3).** Configure `image_registry`
+  (so shipped harness-config names like `scion-claude:latest` rewrite to a
+  registry-qualified image that the Substrate runtime resolves to a
+  `@sha256:...` digest automatically), set a registry-qualified or
+  digest-pinned `image:` in `profiles.<name>.harness_overrides.<hc>.image` or
+  `harness_configs.<hc>.image`, or pass `--image`.
 - **HTTPS egress inspection (`HttpsRule`) requires the sdsmint MITM gateway**
   and `egress_trust_bundle` (§7.1); without it, public port-443 hosts use
   `TlsPassthrough` (SNI-filtered without TLS decryption).
@@ -1292,10 +1313,10 @@ every runtime — not a substrate-specific mechanism:
 
 ## 11. Future work
 
-- Make the default-install image gap (previous section) harder to hit by
-  default — e.g. a runtime-aware harness-config seed, or resolving tags to
-  digests generically — rather than requiring every substrate install to
-  set a digest-pinned template `image:` by hand.
+- Runtime-aware harness-config seeding so default installs without
+  `image_registry` configured do not hit bare-image `422
+  image_digest_required` refusals (registry-qualified tag-to-digest
+  resolution is now built in — see §3).
 - `$HOME` durableDir layout if full stop-without-memory-snapshot preservation of
   `$HOME` is ever desired beyond `Suspender` (`MEMORY` snapshot fidelity +
   durable `/workspace` under `hub.native_suspend`, §4).

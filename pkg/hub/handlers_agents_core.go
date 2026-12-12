@@ -7997,7 +7997,8 @@ func relayWorkspaceStorageUnconfigured(w http.ResponseWriter, err error) bool {
 }
 
 // relayBrokerRefusal writes a broker refusal of a dispatch -- 422
-// harness_config_unusable, 422 storage_migration_required, 403 forbidden,
+// harness_config_unusable, 422 storage_migration_required, 422
+// git_config_refused, 422 image_digest_required, 403 forbidden,
 // 400 validation_error, 404 not_found, 409 conflict or 503
 // project_storage_unavailable -- with the broker's status, code and message
 // instead of the generic 502, and reports whether it did. For any other error
@@ -8055,6 +8056,12 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 		// The repository's git config sets keys agents may not be given.
 		// The broker's text names every refused key and its remedy, never
 		// a value or a host path.
+	case se.StatusCode == http.StatusUnprocessableEntity && code == api.LaunchCodeImageDigestRequired:
+		// The runtime requires a sha256 digest-pinned image and rejected or
+		// could not resolve the supplied image reference. The broker's text
+		// carries only the fixed reason, credential-redacted image reference,
+		// and remediation — never broker paths, credentials, or raw upstream
+		// error text.
 	case se.StatusCode == http.StatusServiceUnavailable && code == projectStorageUnavailableErrorCode:
 		// The broker does not see the project storage share. Its message is
 		// relayed only when it is one of the known path-free texts; a broker

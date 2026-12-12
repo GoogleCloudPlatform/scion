@@ -132,6 +132,11 @@ const (
 	// LaunchCodeInvalidImage: the image reference is not valid
 	// (Kubernetes InvalidImageName, or a malformed container image reference).
 	LaunchCodeInvalidImage = "invalid_image"
+	// LaunchCodeImageDigestRequired: the target runtime requires a digest-pinned
+	// image (@sha256:...) and either the supplied image was not pinned by digest
+	// (with tag resolution disabled or no registry host) or tag-to-digest
+	// resolution failed.
+	LaunchCodeImageDigestRequired = "image_digest_required"
 	// LaunchCodeRuntimeUnavailable: the local container runtime daemon or
 	// service is not running or could not be reached.
 	LaunchCodeRuntimeUnavailable = "runtime_unavailable"

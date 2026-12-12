@@ -415,3 +415,42 @@ func TestWrapHubError_BrokerLayoutRefusalPassThroughAndFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestWrapHubError_ImageDigestRequiredPassThroughAndFallback(t *testing.T) {
+	const publicMsg = `Failed to create agent: the runtime requires an agent image pinned by sha256 digest: bare image "scion-gemini-cli:latest" has no registry host`
+
+	t.Run("relayed_422", func(t *testing.T) {
+		apiErr := &apiclient.APIError{
+			StatusCode: http.StatusUnprocessableEntity,
+			Code:       api.LaunchCodeImageDigestRequired,
+			Message:    publicMsg,
+			RequestID:  "req-422",
+		}
+		wrapped := wrapHubError(fmt.Errorf("failed to create agent via Hub: %w", apiErr))
+		require.Error(t, wrapped)
+		text := wrapped.Error()
+		assert.Contains(t, text, api.LaunchCodeImageDigestRequired)
+		assert.Contains(t, text, publicMsg)
+		assert.Contains(t, text, "status: 422")
+		assert.Contains(t, text, "request: req-422")
+		assert.NotContains(t, text, "scion hub status")
+		assert.NotContains(t, text, "the runtime broker reported")
+	})
+
+	t.Run("502_fallback", func(t *testing.T) {
+		apiErr := &apiclient.APIError{
+			StatusCode: http.StatusBadGateway,
+			Code:       "runtime_error",
+			Message:    fmt.Sprintf("Failed to dispatch to runtime broker: runtime broker returned error 502 (%s)", api.LaunchCodeImageDigestRequired),
+			RequestID:  "req-502",
+		}
+		wrapped := wrapHubError(fmt.Errorf("failed to create agent via Hub: %w", apiErr))
+		require.Error(t, wrapped)
+		text := wrapped.Error()
+		assert.Contains(t, text, "the runtime requires an agent image pinned by sha256 digest")
+		assert.Contains(t, text, "broker code: "+api.LaunchCodeImageDigestRequired)
+		assert.Contains(t, text, "broker status: 502")
+		assert.NotContains(t, text, "the runtime broker reported")
+		assert.NotContains(t, text, "scion hub status")
+	})
+}

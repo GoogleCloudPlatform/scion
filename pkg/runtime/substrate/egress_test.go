@@ -985,3 +985,94 @@ func TestValidate_BootstrapAuthAndActorJWTIssuer(t *testing.T) {
 		t.Errorf("Validate(uninferrable api_endpoint under default actor_jwt) = %v, want error naming actor_jwt_issuer", err)
 	}
 }
+
+func TestValidate_ImageDigestSettings(t *testing.T) {
+	t.Run("image_digest_resolution", func(t *testing.T) {
+		for _, ok := range []string{"", "resolve", "strict"} {
+			if err := Validate(&config.V1SubstrateConfig{ImageDigestResolution: ok}); err != nil {
+				t.Errorf("Validate(ImageDigestResolution=%q) = %v, want nil", ok, err)
+			}
+		}
+		for _, bad := range []string{"off", "never", "auto", "always", "Strict", " resolve "} {
+			err := Validate(&config.V1SubstrateConfig{ImageDigestResolution: bad})
+			if err == nil || !strings.Contains(err.Error(), "image_digest_resolution") {
+				t.Errorf("Validate(ImageDigestResolution=%q) = %v, want error naming image_digest_resolution", bad, err)
+			}
+		}
+	})
+
+	t.Run("image_digest_cache_ttl", func(t *testing.T) {
+		for _, ok := range []string{"", "0s", "30s", "5m", "1h", "24h"} {
+			if err := Validate(&config.V1SubstrateConfig{ImageDigestCacheTTL: ok}); err != nil {
+				t.Errorf("Validate(ImageDigestCacheTTL=%q) = %v, want nil", ok, err)
+			}
+		}
+		for _, bad := range []string{"-1s", "25h", "abc", "5d"} {
+			err := Validate(&config.V1SubstrateConfig{ImageDigestCacheTTL: bad})
+			if err == nil || !strings.Contains(err.Error(), "image_digest_cache_ttl") {
+				t.Errorf("Validate(ImageDigestCacheTTL=%q) = %v, want error naming image_digest_cache_ttl", bad, err)
+			}
+		}
+	})
+
+	t.Run("image_digest_allowed_registries", func(t *testing.T) {
+		okList := []string{
+			"us-docker.pkg.dev",
+			"*.gcr.io",
+			"ghcr.io",
+			"registry.example.com:5000",
+			"*.example.com:443",
+		}
+		if err := Validate(&config.V1SubstrateConfig{ImageDigestAllowedRegistries: okList}); err != nil {
+			t.Errorf("Validate(ImageDigestAllowedRegistries=%v) = %v, want nil", okList, err)
+		}
+		for _, bad := range []string{
+			"all",
+			"*",
+			"169.254.169.254",
+			"10.0.0.1:5000",
+			"localhost:5000",
+			"registry.ate-system.svc.cluster.local",
+			"registry.example.com:0",
+			"registry.example.com:70000",
+			"registry.example.com:abc",
+			"*.com",
+		} {
+			err := Validate(&config.V1SubstrateConfig{ImageDigestAllowedRegistries: []string{bad}})
+			if err == nil || !strings.Contains(err.Error(), "image_digest_allowed_registries") {
+				t.Errorf("Validate(ImageDigestAllowedRegistries=[%q]) = %v, want error naming image_digest_allowed_registries", bad, err)
+			}
+		}
+	})
+}
+
+func TestRegistryAllowCovers(t *testing.T) {
+	cases := []struct {
+		name      string
+		allow     []string
+		authority string
+		want      bool
+	}{
+		{"exact host", []string{"us-docker.pkg.dev"}, "us-docker.pkg.dev", true},
+		{"exact host with port mismatch", []string{"registry.example.com:5000"}, "registry.example.com", false},
+		{"exact host with port match", []string{"registry.example.com:5000"}, "registry.example.com:5000", true},
+		{"host without port does not match non-default port", []string{"registry.example.com"}, "registry.example.com:5000", false},
+		{"wildcard one label", []string{"*.gcr.io"}, "us.gcr.io", true},
+		{"wildcard does not match bare", []string{"*.gcr.io"}, "gcr.io", false},
+		{"wildcard does not match two labels", []string{"*.gcr.io"}, "a.b.gcr.io", false},
+		{"wildcard with port match", []string{"*.example.com:5000"}, "reg.example.com:5000", true},
+		{"wildcard with port mismatch", []string{"*.example.com:5000"}, "reg.example.com:5001", false},
+		{"case insensitive", []string{"GCR.IO"}, "gcr.io", true},
+		{"registry-1.docker.io covers itself", []string{"registry-1.docker.io"}, "registry-1.docker.io", true},
+		{"registry-1.docker.io covers docker.io", []string{"registry-1.docker.io"}, "docker.io", true},
+		{"docker.io covers registry-1.docker.io", []string{"docker.io"}, "registry-1.docker.io", true},
+		{"trailing dot on registry host", []string{"us-docker.pkg.dev"}, "us-docker.pkg.dev.", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RegistryAllowCovers(tc.allow, tc.authority); got != tc.want {
+				t.Errorf("RegistryAllowCovers(%v, %q) = %v, want %v", tc.allow, tc.authority, got, tc.want)
+			}
+		})
+	}
+}
