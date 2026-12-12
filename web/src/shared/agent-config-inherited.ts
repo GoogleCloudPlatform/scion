@@ -35,7 +35,7 @@
  * what the hub dispatches, one case per tier (template, project, hub).
  */
 
-import type { AgentResourceSpec, TemplateAgentConfig } from './types.js';
+import type { AgentResourceSpec, ProjectTemplateOverride, TemplateAgentConfig } from './types.js';
 
 /** An inherited value shown as a placeholder, with where it comes from. */
 export interface AgentConfigPlaceholder {
@@ -57,6 +57,7 @@ export interface ProjectCreateDefaults {
   defaultHarnessAuth?: string;
   defaultModel?: string;
   defaultThinkingLevel?: number | null;
+  templateOverrides?: Record<string, ProjectTemplateOverride> | null;
   /** null or absent: no project value; 0: Unlimited; n: a limit. */
   defaultMaxTurns?: number | null;
   defaultMaxModelCalls?: number | null;
@@ -80,6 +81,7 @@ export interface HubPublicDefaults {
   defaultHarnessConfig?: string;
   defaultTemplate?: string;
   defaultModel?: string;
+  defaultThinkingLevel?: number | null;
 }
 
 /** Selected Runtime Broker context for inherited GCP identity resolution. */
@@ -100,9 +102,18 @@ export interface InheritedGCPServiceAccount {
 export interface InheritedSources {
   /** The chosen template, as the template list returns it. */
   template?:
-    | { agentConfig?: TemplateAgentConfig | undefined; defaultHarnessConfig?: string | undefined }
+    | {
+        slug?: string | undefined;
+        name?: string | undefined;
+        agentConfig?: TemplateAgentConfig | undefined;
+        defaultHarnessConfig?: string | undefined;
+      }
     | null
     | undefined;
+  /** Optional template slug fallback (e.g. inherited default template) when template object is absent. */
+  templateSlug?: string | undefined;
+  /** Whether hub.project_template_overrides is enabled in the browser session (defaults to true when templateOverrides is present). */
+  templateOverridesEnabled?: boolean | undefined;
   projectSettings?: ProjectCreateDefaults | null | undefined;
   hubSettings?: HubPublicDefaults | null | undefined;
   /** Selected Runtime Broker on the create form, if any. */
@@ -120,6 +131,7 @@ export interface InheritedSources {
     | undefined;
 }
 
+export const FROM_PROJECT_TEMPLATE_OVERRIDE = 'from project template override';
 export const FROM_TEMPLATE = 'inherited from the template';
 export const FROM_PROJECT = 'inherited from project settings';
 export const FROM_HUB = 'inherited from hub defaults';
@@ -295,7 +307,25 @@ export function resolveInheritedPlaceholders(
   const hub = sources.hubSettings ?? {};
 
   const templateHarnessConfig = sources.template?.defaultHarnessConfig;
-  if (ps.defaultHarnessConfig) {
+  const effectiveSlug = (
+    sources.template?.slug ||
+    sources.template?.name ||
+    sources.templateSlug ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const templateOverride =
+    sources.templateOverridesEnabled !== false && effectiveSlug && ps.templateOverrides
+      ? ps.templateOverrides[effectiveSlug]
+      : undefined;
+
+  if (templateOverride?.harnessConfig) {
+    out.harnessConfig = {
+      value: templateOverride.harnessConfig,
+      source: FROM_PROJECT_TEMPLATE_OVERRIDE,
+    };
+  } else if (ps.defaultHarnessConfig) {
     out.harnessConfig = { value: ps.defaultHarnessConfig, source: FROM_PROJECT };
   } else if (templateHarnessConfig) {
     out.harnessConfig = { value: templateHarnessConfig, source: FROM_TEMPLATE };
@@ -303,12 +333,30 @@ export function resolveInheritedPlaceholders(
     out.harnessConfig = { value: hub.defaultHarnessConfig, source: FROM_HUB };
   }
 
-  if (ps.defaultModel) out['config.model'] = { value: ps.defaultModel, source: FROM_PROJECT };
-  else if (tc?.model) out['config.model'] = { value: tc.model, source: FROM_TEMPLATE };
-  else if (hub.defaultModel) out['config.model'] = { value: hub.defaultModel, source: FROM_HUB };
+  if (templateOverride?.model) {
+    out['config.model'] = {
+      value: templateOverride.model,
+      source: FROM_PROJECT_TEMPLATE_OVERRIDE,
+    };
+  } else if (ps.defaultModel) {
+    out['config.model'] = { value: ps.defaultModel, source: FROM_PROJECT };
+  } else if (tc?.model) {
+    out['config.model'] = { value: tc.model, source: FROM_TEMPLATE };
+  } else if (hub.defaultModel) {
+    out['config.model'] = { value: hub.defaultModel, source: FROM_HUB };
+  }
 
-  if (typeof ps.defaultThinkingLevel === 'number') {
+  if (typeof templateOverride?.thinkingLevel === 'number') {
+    out['config.thinking_level'] = {
+      value: String(templateOverride.thinkingLevel),
+      source: FROM_PROJECT_TEMPLATE_OVERRIDE,
+    };
+  } else if (typeof ps.defaultThinkingLevel === 'number') {
     out['config.thinking_level'] = { value: String(ps.defaultThinkingLevel), source: FROM_PROJECT };
+  } else if (typeof tc?.thinking_level === 'number') {
+    out['config.thinking_level'] = { value: String(tc.thinking_level), source: FROM_TEMPLATE };
+  } else if (typeof hub.defaultThinkingLevel === 'number') {
+    out['config.thinking_level'] = { value: String(hub.defaultThinkingLevel), source: FROM_HUB };
   }
   if (ps.defaultHarnessAuth) {
     out['config.auth_selectedType'] = { value: ps.defaultHarnessAuth, source: FROM_PROJECT };

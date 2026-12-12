@@ -1968,9 +1968,9 @@ var compiled = []Experiment{
 	{
 		Name:        ProjectTemplateOverrides,
 		Title:       "Project per-template overrides",
-		Description: "Enables project-level per-template overrides (templateOverrides) for harnessConfig, model, and thinkingLevel without modifying templates (ptone/scion#7880). While off, templateOverrides is omitted from settings responses, rejected on PUT, and skipped during agent config derivation.",
+		Description: "Enables project-level per-template overrides (templateOverrides) for harnessConfig, model, and thinkingLevel without modifying templates (ptone/scion#7880). Gates the Project Settings editor and Create Agent inherited placeholders (LayerWeb) as well as settings API responses, PUT validation, and agent config derivation (LayerServer). While off, templateOverrides is omitted from settings responses, rejected on PUT, and skipped during agent config derivation.",
 		Default:     false,
-		Layers:      []Layer{LayerServer},
+		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#7880",
 		Owner:       "@ptone",
