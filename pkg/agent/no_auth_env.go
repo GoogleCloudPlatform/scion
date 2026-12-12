@@ -47,9 +47,11 @@ func canFallbackToNoAuth(harnessAuth string, cfg *config.HarnessNoAuthConfig) bo
 // An entry never replaces a key env already sets: settings, agent and hub env
 // win (preserving their existing provenance). Invalid key names
 // (envpolicy.ValidEnvName), keys reserved for scion itself (the SCION_* and
-// GCE_METADATA_* namespaces, secret.IsReservedEnvTarget, which also covers the
-// staged-token marker), hub-only keys (config.IsHubOnlyEnvKey), and entries
-// with empty values are dropped with a warning. Values are literal.
+// GCE_METADATA_* namespaces, secret.IsReservedEnvTarget), hub-only keys
+// (config.IsHubOnlyEnvKey), and entries with empty values are dropped with a
+// warning. Values are literal. This filter is intentionally separate from and
+// broader than pkg/runtime's reservedAgentEnvName, which is applied last to
+// every container env and only blocks init-owned names.
 func applyNoAuthEnvTracked(env *trackedAgentEnv, cfg *config.HarnessNoAuthConfig, active bool, agentName string) []string {
 	if !active || cfg == nil || len(cfg.Env) == 0 {
 		return nil
