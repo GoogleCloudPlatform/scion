@@ -334,6 +334,7 @@ func TestEvaluateMoveEligibility_ForceKeepsOtherChecks(t *testing.T) {
 	}{
 		{"flat to legacy move", func(in *moveEligibilityInput) {
 			in.Src.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-1", Type: "docker"}
+			in.Agent.RuntimeBrokerID = in.Src.ID
 			in.Agent.PinnedRuntimeBrokerID = in.Src.ID
 			in.Agent.PinnedRuntimeTargetID = "rt-1"
 			in.Agent.PinnedRuntimeTargetType = "docker"
