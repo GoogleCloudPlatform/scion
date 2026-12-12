@@ -69,19 +69,6 @@ func TestMultiHandler_WithGroup(t *testing.T) {
 	}
 }
 
-func TestOTelConfig(t *testing.T) {
-	cfg := OTelConfig{
-		Endpoint:  "localhost:4317",
-		Protocol:  "grpc",
-		Insecure:  true,
-		ProjectID: "test-project",
-	}
-
-	if cfg.Endpoint != "localhost:4317" {
-		t.Error("Endpoint not set correctly")
-	}
-}
-
 func TestNewOTelHandler_NilProvider(t *testing.T) {
 	h := NewOTelHandler("test", nil)
 	if h != nil {

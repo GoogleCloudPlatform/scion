@@ -409,13 +409,6 @@ func TestResolveSubPathRoot(t *testing.T) {
 	}
 }
 
-func TestWorkspaceStorageConfig_BackendUnset_IsLocal(t *testing.T) {
-	// Backend unset => treated as "local", no NFS struct required.
-	ws := &V1WorkspaceStorageConfig{}
-	assert.Equal(t, "", ws.Backend, "empty backend is treated as local")
-	assert.Nil(t, ws.NFS, "no NFS block when backend is local/empty")
-}
-
 // TestSharedDirStorageConfig_Validate covers design deploy-config-explore
 // §3.2.1's validation rule: backend=nfs ⇒ NFS!=nil, len(Shares)>=1,
 // MountRoot!="", Shares[0].ID!="". Unlike V1WorkspaceStorageConfig.ValidateNFS,
