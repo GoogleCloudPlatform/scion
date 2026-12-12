@@ -28,9 +28,30 @@ import (
 // slow or unreachable Hub.
 const trajectoryNoticeFetchTimeout = 2 * time.Second
 
-// tmuxAgentWindowShPrefix is the canonical prefix built by
-// pkg/runtime.buildTmuxStartCmd when wrapping the harness in the "agent" window.
-const tmuxAgentWindowShPrefix = "tmux new-session -d -s scion -n agent sh -c '"
+// tmuxAgentWindowShPrefixes are the canonical full command prefixes built by
+// pkg/runtime.buildTmuxStartCmd when wrapping the harness in the "agent"
+// window: the current form guards `-f "$HOME/.tmux.conf"` via positional
+// parameters (`"$@"`), while the legacy form invokes `tmux new-session`
+// directly (preserved for rolling upgrades where an older runtime launches a
+// newer sciontool binary).
+var tmuxAgentWindowShPrefixes = []string{
+	`if [ -n "${HOME:-}" ] && [ -f "$HOME/.tmux.conf" ] && [ -r "$HOME/.tmux.conf" ]; then set -- -f "$HOME/.tmux.conf"; elif [ -n "${HOME:-}" ] && [ -e "$HOME/.tmux.conf" ]; then set -- -f /dev/null; else set --; fi; tmux "$@" new-session -d -s scion -n agent sh -c '`,
+	`tmux new-session -d -s scion -n agent sh -c '`,
+}
+
+// tmuxAgentWindowShInsertOffset returns the byte offset immediately after the
+// opening single quote of the tmux "agent" window's `sh -c '...'` command.
+// Matching is anchored at offset 0 via strings.HasPrefix so an arbitrary task
+// payload or non-tmux shell command containing either substring can never
+// shadow the real prefix or break out of single quotes.
+func tmuxAgentWindowShInsertOffset(cmd string) (int, bool) {
+	for _, prefix := range tmuxAgentWindowShPrefixes {
+		if strings.HasPrefix(cmd, prefix) {
+			return len(prefix), true
+		}
+	}
+	return 0, false
+}
 
 type trajectoryPolicyFetcher interface {
 	IsConfigured() bool
@@ -79,18 +100,27 @@ func escapeForDoubleQuotedInSingleQuotes(s string) string {
 }
 
 // canInjectTmuxNotice reports whether childArgs has the literal inline tmux
-// agent-window command shape that injectTmuxTrajectoryNotice can safely rewrite:
+// agent-window command shape that injectTmuxTrajectoryNotice and
+// injectTmuxResourceBanner can safely rewrite (anchored at offset 0 of
+// childArgs[2]):
+//
+//	sh -c "if [ -n \"${HOME:-}\" ] && [ -f \"$HOME/.tmux.conf\" ] && [ -r \"$HOME/.tmux.conf\" ]; then set -- -f \"$HOME/.tmux.conf\"; elif [ -n \"${HOME:-}\" ] && [ -e \"$HOME/.tmux.conf\" ]; then set -- -f /dev/null; else set --; fi; tmux \"$@\" new-session -d -s scion -n agent sh -c '<harness>...' ..."
+//
+// or the legacy form without the ~/.tmux.conf guard:
 //
 //	sh -c "tmux new-session -d -s scion -n agent sh -c '<harness>...' ..."
 //
 // Runtime coverage (best-effort surface; CLI, web agent detail, and web
 // terminal are the required surfaces):
-//   - Receives the tmux first-line banner: Docker and Podman runtimes without
-//     FUSE mounts (pkg/runtime/common.go buildTmuxStartCmd).
+//   - Receives the tmux first-line banner: Docker/Podman without FUSE mounts
+//     (inline `sh -c <tmuxCmd>`) and Kubernetes (whose `sh "$SCION_START_CMD"`
+//     start-cmd file is resolved to `sh -c <tmuxCmd>` by resolveStartCmdFileArgs
+//     before banner injection).
 //   - Skipped (returns false, no Hub GET is made): Cloud Run, Cloud Run sandbox,
-//     and Substrate (which invoke `/bin/sh -c ...`), Kubernetes (which runs
-//     `sh -c "$SCION_START_CMD"`), and Docker/Podman with FUSE mounts (which
-//     also pass the command via `$SCION_START_CMD`).
+//     and Substrate (which invoke `/bin/sh -c ...`), Docker/Podman with FUSE
+//     mounts (which wrap mount commands ahead of `exec sh "$SCION_START_CMD"`),
+//     and any arbitrary `sh -c` command that does not begin with a canonical
+//     tmux start prefix.
 func canInjectTmuxNotice(childArgs []string) bool {
 	if len(childArgs) < 3 {
 		return false
@@ -98,7 +128,8 @@ func canInjectTmuxNotice(childArgs []string) bool {
 	if childArgs[0] != "sh" || childArgs[1] != "-c" {
 		return false
 	}
-	return strings.Contains(childArgs[2], tmuxAgentWindowShPrefix)
+	_, ok := tmuxAgentWindowShInsertOffset(childArgs[2])
+	return ok
 }
 
 // maybeInjectTmuxTrajectoryNotice checks canInjectTmuxNotice(childArgs) before
@@ -125,8 +156,10 @@ func injectTmuxTrajectoryNotice(childArgs []string, notice string) []string {
 	if notice == "" || !canInjectTmuxNotice(childArgs) {
 		return childArgs
 	}
-	idx := strings.Index(childArgs[2], tmuxAgentWindowShPrefix)
-	insertAt := idx + len(tmuxAgentWindowShPrefix)
+	insertAt, ok := tmuxAgentWindowShInsertOffset(childArgs[2])
+	if !ok {
+		return childArgs
+	}
 	escaped := escapeForDoubleQuotedInSingleQuotes(notice)
 	prefix := `printf "%s\n" "Notice: ` + escaped + `"; `
 

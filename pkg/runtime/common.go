@@ -394,23 +394,41 @@ const (
 	tmuxPollSession
 )
 
+// tmuxConfGuardPrefix prepares positional arguments for tmux so that an
+// existing, readable regular user ~/.tmux.conf is explicitly passed via
+// `-f "$HOME/.tmux.conf"`. If `$HOME/.tmux.conf` exists (`-e`) as an unreadable
+// or non-regular entry (such as a directory or FIFO), `-f /dev/null` is passed
+// so tmux's own default lookup does not open it (blocking on a FIFO or showing
+// a permission/EISDIR view-mode error overlay). If `$HOME/.tmux.conf` is absent
+// (or a broken symlink) or HOME is unset, no `-f` flag is passed and tmux falls
+// back cleanly to its default lookup chain. Passing `-f` via `"$@"` preserves
+// spaces in $HOME and avoids duplicating agentWindowCmd (which can carry a
+// large quoted task).
+//
+// Precedence: explicit `-f "$HOME/.tmux.conf"` intentionally takes precedence
+// over `/etc/tmux.conf` and XDG configs (`$XDG_CONFIG_HOME/tmux/tmux.conf`,
+// `~/.config/tmux/tmux.conf`) whenever `$HOME/.tmux.conf` is a readable regular
+// file (matching Issue #294), and falls back to tmux's default lookup chain
+// otherwise.
+const tmuxConfGuardPrefix = `if [ -n "${HOME:-}" ] && [ -f "$HOME/.tmux.conf" ] && [ -r "$HOME/.tmux.conf" ]; then set -- -f "$HOME/.tmux.conf"; elif [ -n "${HOME:-}" ] && [ -e "$HOME/.tmux.conf" ]; then set -- -f /dev/null; else set --; fi; `
+
 // buildTmuxStartCmd builds the tmux invocation shared by every runtime: it
-// creates the "scion" session with an "agent" window running
-// agentWindowCmd, adds a "shell" window, selects back to "agent", and then
-// keeps PID 1 alive per end. end is an explicit parameter rather than
-// something this function infers, because the TTY-vs-no-TTY difference
-// between runtimes is a genuine behavioural difference, not one to
-// normalise away.
+// loads ~/.tmux.conf via -f when present and readable, creates the "scion"
+// session with an "agent" window running agentWindowCmd, adds a "shell"
+// window, selects back to "agent", and then keeps PID 1 alive per end. end is
+// an explicit parameter rather than something this function infers, because
+// the TTY-vs-no-TTY difference between runtimes is a genuine behavioural
+// difference, not one to normalise away.
 func buildTmuxStartCmd(agentWindowCmd string, end tmuxSessionEnd) string {
 	cmd := fmt.Sprintf(
-		"tmux new-session -d -s scion -n agent %s \\; set-option -g window-size latest \\; new-window -t scion -n shell \\; select-window -t scion:agent",
+		tmuxConfGuardPrefix+`tmux "$@" new-session -d -s scion -n agent %s \; set-option -g window-size latest \; new-window -t scion -n shell \; select-window -t scion:agent`,
 		agentWindowCmd,
 	)
 	switch end {
 	case tmuxPollSession:
 		return cmd + "; while tmux has-session -t scion 2>/dev/null; do sleep 2; done"
 	default:
-		return cmd + " \\; attach-session -t scion"
+		return cmd + ` \; attach-session -t scion`
 	}
 }
 

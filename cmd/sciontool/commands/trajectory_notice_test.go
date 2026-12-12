@@ -129,6 +129,40 @@ func TestInjectTmuxTrajectoryNotice(t *testing.T) {
 		assert.False(t, strings.Contains(orig[2], "Notice:"))
 	})
 
+	t.Run("injects printf before harness inside guarded tmux.conf agent window", func(t *testing.T) {
+		orig := []string{
+			"sh", "-c",
+			`if [ -n "${HOME:-}" ] && [ -f "$HOME/.tmux.conf" ] && [ -r "$HOME/.tmux.conf" ]; then set -- -f "$HOME/.tmux.conf"; elif [ -n "${HOME:-}" ] && [ -e "$HOME/.tmux.conf" ]; then set -- -f /dev/null; else set --; fi; tmux "$@" new-session -d -s scion -n agent sh -c 'claude --no-chrome; scion_hrc=$?; echo $scion_hrc > /tmp/scion-harness-exit-code' \; attach-session -t scion`,
+		}
+		got := injectTmuxTrajectoryNotice(orig, notice)
+		require.Len(t, got, 3)
+		assert.Contains(t, got[2], `tmux "$@" new-session -d -s scion -n agent sh -c 'printf "%s\n" "Notice: `+notice+`"; claude --no-chrome;`)
+		assert.False(t, strings.Contains(orig[2], "Notice:"))
+	})
+
+	t.Run("rolling-upgrade legacy prefix is not shadowed by guarded prefix in task payload", func(t *testing.T) {
+		payload := `tmux "$@" new-session -d -s scion -n agent sh -c 'injected'`
+		orig := []string{
+			"sh", "-c",
+			"tmux new-session -d -s scion -n agent sh -c 'claude --task \"" + payload + "\"' \\; attach-session -t scion",
+		}
+		got := injectTmuxTrajectoryNotice(orig, notice)
+		require.Len(t, got, 3)
+		wantPrefix := `tmux new-session -d -s scion -n agent sh -c 'printf "%s\n" "Notice: ` + notice + `"; claude --task "` + payload + `"'`
+		assert.True(t, strings.HasPrefix(got[2], wantPrefix), "expected injection at legacy offset 0, got: %s", got[2])
+	})
+
+	t.Run("non-tmux sh -c mentioning either prefix is rejected", func(t *testing.T) {
+		for _, body := range []string{
+			`echo "tmux new-session -d -s scion -n agent sh -c 'foo'"`,
+			`echo 'if [ -n "${HOME:-}" ] && [ -f "$HOME/.tmux.conf" ] && [ -r "$HOME/.tmux.conf" ]; then set -- -f "$HOME/.tmux.conf"; elif [ -n "${HOME:-}" ] && [ -e "$HOME/.tmux.conf" ]; then set -- -f /dev/null; else set --; fi; tmux "$@" new-session -d -s scion -n agent sh -c '\''foo'\'''`,
+		} {
+			orig := []string{"sh", "-c", body}
+			assert.False(t, canInjectTmuxNotice(orig), "must reject unanchored sh -c command: %s", body)
+			assert.Equal(t, orig, injectTmuxTrajectoryNotice(orig, notice))
+		}
+	})
+
 	t.Run("leaves non-tmux command untouched", func(t *testing.T) {
 		orig := []string{"claude", "--no-chrome"}
 		got := injectTmuxTrajectoryNotice(orig, notice)

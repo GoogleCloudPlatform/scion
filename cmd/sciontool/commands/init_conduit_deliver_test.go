@@ -42,6 +42,7 @@ func TestChildRunsScionTmux(t *testing.T) {
 		want bool
 	}{
 		{[]string{"sh", "-c", "tmux new-session -d -s scion -n agent claude \\; attach-session -t scion"}, true},
+		{[]string{"sh", "-c", `if [ -n "${HOME:-}" ] && [ -f "$HOME/.tmux.conf" ] && [ -r "$HOME/.tmux.conf" ]; then set -- -f "$HOME/.tmux.conf"; elif [ -n "${HOME:-}" ] && [ -e "$HOME/.tmux.conf" ]; then set -- -f /dev/null; else set --; fi; tmux "$@" new-session -d -s scion -n agent claude \; attach-session -t scion`}, true},
 		{[]string{"tmux", "new-session", "-A", "-s", "scion"}, true},
 		{[]string{"/usr/bin/tmux", "new", "-s", "scion"}, true},
 		{[]string{"tmux", "new-session", "-A", "-s", "main"}, false},
