@@ -414,27 +414,31 @@ func (r *SubstrateRuntime) prepareAndSuspendForTag(ctx context.Context, ref RunR
 	}
 
 	wokenByUs := false
+	resuspendIfWoken := func() {
+		if wokenByUs {
+			r.resuspendAfterFailedResume(atespace, actorName, uid)
+		}
+	}
 	switch state {
 	case ateapipb.ActorState_ACTOR_STATE_RUNNING:
 		// Ready to probe healthz directly.
 	case ateapipb.ActorState_ACTOR_STATE_SUSPENDED,
 		ateapipb.ActorState_ACTOR_STATE_SUSPENDING,
 		ateapipb.ActorState_ACTOR_STATE_RESUMING:
-		if err := r.resumeActor(ctx, atespace, actorName, state); err != nil {
+		woke, err := r.resumeActor(ctx, atespace, actorName, state)
+		if err != nil {
 			if errors.Is(err, ErrSuspendTargetGone) || isGRPCNotFound(err) {
 				r.dropRouterActor(atespace, actorName)
 				return fmt.Errorf("substrate: actor %s: %w", id, ErrSnapshotTargetGone)
+			}
+			if woke {
+				r.resuspendAfterFailedResume(atespace, actorName, uid)
 			}
 			return err
 		}
 		wokenByUs = true
 	default:
 		return fmt.Errorf("substrate: actor %s is %s and cannot be prepared for snapshot tag", id, state)
-	}
-	resuspendIfWoken := func() {
-		if wokenByUs {
-			r.resuspendAfterFailedResume(atespace, actorName)
-		}
 	}
 
 	hz, err := r.waitForAnyHealthz(ctx, atespace, actorName)
@@ -462,6 +466,7 @@ func (r *SubstrateRuntime) prepareAndSuspendForTag(ctx context.Context, ref RunR
 		// re-bootstrap it even if Suspend retries or fails.
 		substrateAgentStateMu.Lock()
 		delete(substrateControlTokens, id)
+		delete(substrateControlTokenUIDs, id)
 		if uid != "" {
 			substratePreparedActors[uid] = true
 		}
