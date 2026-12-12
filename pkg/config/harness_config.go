@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
@@ -535,7 +536,7 @@ func SeedHarnessConfig(targetDir string, h api.Harness, force bool) error {
 	homeDir := filepath.Join(targetDir, "home")
 
 	// Create target directories safely via scionfs
-	hcDir, err := openCreateScionDir(targetDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	hcDir, err := openCreateScionDir(targetDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly, ExplicitMode: true})
 	if err != nil {
 		return fmt.Errorf("failed to create harness-config directory: %w", err)
 	}
@@ -552,6 +553,8 @@ func SeedHarnessConfig(targetDir string, h api.Harness, force bool) error {
 			return fmt.Errorf("failed to create config directory: %w", err)
 		}
 	}
+
+	manifest := newHarnessConfigManifestSession(hcDir, targetDir, time.Now(), force)
 
 	// Seed config.yaml (always write to keep in sync with embedded defaults)
 	if err := seedFileFromGenericFS(embedsFS, basePath, "config.yaml", filepath.Join(targetDir, "config.yaml"), force, true); err != nil {
@@ -585,17 +588,29 @@ func SeedHarnessConfig(targetDir string, h api.Harness, force bool) error {
 			return nil
 		}
 
-		// Ensure parent directory exists
-		if parentRel, relErr := filepath.Rel(targetDir, filepath.Dir(targetPath)); relErr == nil && parentRel != "." {
-			if err := hcDir.MkdirAll(filepath.ToSlash(parentRel), 0o755); err != nil {
-				return err
+		targetRel, err := filepath.Rel(targetDir, targetPath)
+		if err != nil {
+			return err
+		}
+		targetRel = filepath.ToSlash(targetRel)
+
+		if isProvisionerOwnedFile(relPath) {
+			if parentRel := path.Dir(targetRel); parentRel != "." {
+				if err := hcDir.MkdirAll(parentRel, 0o755); err != nil {
+					return err
+				}
 			}
+			return seedHarnessConfigFile(embedsFS, basePath, relPath, targetPath, force)
 		}
 
-		return seedHarnessConfigFile(embedsFS, basePath, relPath, targetPath, force)
+		return manifest.seedBundledFile(embedsFS, basePath, relPath, targetRel, targetPath)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to seed harness-config files: %w", err)
+	}
+
+	if err := manifest.save(); err != nil {
+		return fmt.Errorf("failed to write harness-config seed manifest: %w", err)
 	}
 
 	return nil
@@ -817,7 +832,7 @@ func SeedHarnessConfigFromDir(targetDir string, sourceFS fs.FS, sourcePath strin
 	configDir := entry.ConfigDir
 	homeDir := filepath.Join(targetDir, "home")
 
-	hcDir, err := openCreateScionDir(targetDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	hcDir, err := openCreateScionDir(targetDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly, ExplicitMode: true})
 	if err != nil {
 		return fmt.Errorf("failed to create harness-config directory: %w", err)
 	}
@@ -832,15 +847,17 @@ func SeedHarnessConfigFromDir(targetDir string, sourceFS fs.FS, sourcePath strin
 		}
 	}
 
+	manifest := newHarnessConfigManifestSession(hcDir, targetDir, time.Now(), force)
+
 	// Seed config.yaml (always overwrite to keep in sync with embedded
-	// defaults). Provisioner-owned scripts (provision.py, scion_harness.py,
-	// capture_auth.py) are likewise refreshed in the walk below. Other files
-	// are preserved unless force is set.
+	// defaults). Provisioner-owned scripts are likewise refreshed in the walk
+	// below. Other bundled files (dialect.yaml, home/*) use the 3-way seed
+	// manifest to refresh unmodified files while preserving local edits.
 	if err := seedFileFromGenericFS(sourceFS, sourcePath, "config.yaml", filepath.Join(targetDir, "config.yaml"), force, true); err != nil {
 		return fmt.Errorf("failed to seed config.yaml: %w", err)
 	}
 
-	return fs.WalkDir(sourceFS, sourcePath, func(p string, d fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(sourceFS, sourcePath, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -867,14 +884,31 @@ func SeedHarnessConfigFromDir(targetDir string, sourceFS fs.FS, sourcePath strin
 			return nil
 		}
 
-		if parentRel, relErr := filepath.Rel(targetDir, filepath.Dir(targetPath)); relErr == nil && parentRel != "." {
-			if err := hcDir.MkdirAll(filepath.ToSlash(parentRel), 0o755); err != nil {
-				return err
+		targetRel, err := filepath.Rel(targetDir, targetPath)
+		if err != nil {
+			return err
+		}
+		targetRel = filepath.ToSlash(targetRel)
+
+		if isProvisionerOwnedFile(relPath) {
+			if parentRel := path.Dir(targetRel); parentRel != "." {
+				if err := hcDir.MkdirAll(parentRel, 0o755); err != nil {
+					return err
+				}
 			}
+			return seedHarnessConfigFile(sourceFS, sourcePath, relPath, targetPath, force)
 		}
 
-		return seedHarnessConfigFile(sourceFS, sourcePath, relPath, targetPath, force)
+		return manifest.seedBundledFile(sourceFS, sourcePath, relPath, targetRel, targetPath)
 	})
+	if err != nil {
+		return err
+	}
+
+	if err := manifest.save(); err != nil {
+		return fmt.Errorf("failed to write harness-config seed manifest: %w", err)
+	}
+	return nil
 }
 
 // SeedAllHarnessConfigsFromEmbed walks the top-level embed FS, discovers
@@ -938,7 +972,7 @@ func seedFileFromGenericFS(srcFS fs.FS, basePath, fileName, targetPath string, f
 func SeedHarnessConfigFromFS(targetDir string, embedsFS embed.FS, basePath, configDir string, force bool) error {
 	homeDir := filepath.Join(targetDir, "home")
 
-	hcDir, err := openCreateScionDir(targetDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	hcDir, err := openCreateScionDir(targetDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly, ExplicitMode: true})
 	if err != nil {
 		return fmt.Errorf("failed to create harness-config directory: %w", err)
 	}
@@ -954,13 +988,15 @@ func SeedHarnessConfigFromFS(targetDir string, embedsFS embed.FS, basePath, conf
 		}
 	}
 
+	manifest := newHarnessConfigManifestSession(hcDir, targetDir, time.Now(), force)
+
 	// Seed config.yaml
 	if err := seedFileFromGenericFS(embedsFS, basePath, "config.yaml", filepath.Join(targetDir, "config.yaml"), force, true); err != nil {
 		return err
 	}
 
 	// Walk and seed home files
-	return fs.WalkDir(embedsFS, basePath, func(p string, d fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(embedsFS, basePath, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -983,14 +1019,27 @@ func SeedHarnessConfigFromFS(targetDir string, embedsFS embed.FS, basePath, conf
 			return nil
 		}
 
-		if parentRel, relErr := filepath.Rel(targetDir, filepath.Dir(targetPath)); relErr == nil && parentRel != "." {
-			if err := hcDir.MkdirAll(filepath.ToSlash(parentRel), 0o755); err != nil {
-				return err
+		targetRel, err := filepath.Rel(targetDir, targetPath)
+		if err != nil {
+			return err
+		}
+		targetRel = filepath.ToSlash(targetRel)
+
+		if isProvisionerOwnedFile(relPath) {
+			if parentRel := path.Dir(targetRel); parentRel != "." {
+				if err := hcDir.MkdirAll(parentRel, 0o755); err != nil {
+					return err
+				}
 			}
+			return seedHarnessConfigFile(embedsFS, basePath, relPath, targetPath, force)
 		}
 
-		return seedHarnessConfigFile(embedsFS, basePath, relPath, targetPath, force)
+		return manifest.seedBundledFile(embedsFS, basePath, relPath, targetRel, targetPath)
 	})
+	if err != nil {
+		return err
+	}
+	return manifest.save()
 }
 
 // maxHarnessConfigFileBytes bounds a file read from an on-disk

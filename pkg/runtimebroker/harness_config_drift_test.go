@@ -159,7 +159,8 @@ func TestHarnessConfigDrift_NoWarnForCRLFOnlyDifference(t *testing.T) {
 	}
 }
 
-// Upgrade backups and atomic-write leftovers are not harness-config content.
+// Upgrade backups, atomic-write leftovers, and seed manifests are not
+// harness-config content.
 func TestHarnessConfigDrift_NoWarnForTransientFilesOnly(t *testing.T) {
 	srv, logBuf, dotScion, hydrated := driftEnv(t)
 	writeLocalHC(t, dotScion, map[string]string{
@@ -167,8 +168,11 @@ func TestHarnessConfigDrift_NoWarnForTransientFilesOnly(t *testing.T) {
 		"provision.py":                     "print('v2')\n",
 		"config.yaml.bak.20260915T101112Z": "old content\n",
 		".provision.py.tmp-12345":          "partial\n",
-		// A transient directory is pruned with everything below it.
-		"sub.bak.20260915T101112Z/x": "backup dir content\n",
+		".scion-seed-manifest.json":        `{"version":1,"files":{"dialect.yaml":"sha256:abc"}}` + "\n",
+		// Transient directories are pruned with everything below them.
+		"sub.bak.20260915T101112Z/x":                      "backup dir content\n",
+		".scion-upgrade-backups/20260915T101112Z/home/a":  "old home file\n",
+		".scion-upgrade-backups/20260915T101112Z/dialect": "old dialect\n",
 	})
 
 	srv.warnHarnessConfigDrift("agent-1", "hc", hydrated, "", "")
@@ -274,6 +278,30 @@ func TestHarnessConfigDrift_NoWarnForFreshSeed(t *testing.T) {
 	srv.warnHarnessConfigDrift("agent-1", "claude", hydrated, "", "")
 	if !driftWarned(&logBuf) {
 		t.Errorf("expected drift WARN after adding an extra seeded file, got log: %s", logBuf.String())
+	}
+}
+
+func TestHubCompatibleContentHash_IgnoresSeedManifestAndBackups(t *testing.T) {
+	dir := t.TempDir()
+	writeDriftFile(t, filepath.Join(dir, "config.yaml"), driftHCBody)
+	writeDriftFile(t, filepath.Join(dir, "dialect.yaml"), "dialect: claude\n")
+	writeDriftFile(t, filepath.Join(dir, "home", ".bashrc"), "# bashrc\n")
+
+	before, err := hubCompatibleContentHash(dir)
+	if err != nil {
+		t.Fatalf("hubCompatibleContentHash(before): %v", err)
+	}
+
+	writeDriftFile(t, filepath.Join(dir, ".scion-seed-manifest.json"), `{"version":1,"files":{"dialect.yaml":"sha256:deadbeef"}}`+"\n")
+	writeDriftFile(t, filepath.Join(dir, ".scion-upgrade-backups", "20261212T170000Z", "dialect.yaml"), "old dialect\n")
+	writeDriftFile(t, filepath.Join(dir, ".scion-upgrade-backups", "20261212T170000Z", "home", ".bashrc"), "old bashrc\n")
+
+	after, err := hubCompatibleContentHash(dir)
+	if err != nil {
+		t.Fatalf("hubCompatibleContentHash(after): %v", err)
+	}
+	if after != before {
+		t.Errorf("hubCompatibleContentHash changed after adding manifest and backups: %s -> %s", before, after)
 	}
 }
 

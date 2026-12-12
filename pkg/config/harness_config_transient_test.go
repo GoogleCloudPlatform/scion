@@ -41,6 +41,10 @@ func TestIsHarnessConfigTransientFile(t *testing.T) {
 		"config.yaml.bak":                          false,
 		"file.tmp-1":                               false,
 		".bashrc":                                  false,
+		HarnessConfigSeedManifestFile:              true,
+		HarnessConfigUpgradeBackupsDir:             true,
+		"sub/.scion-seed-manifest.json":            true,
+		"sub/.scion-upgrade-backups":               true,
 	}
 	for name, want := range cases {
 		if got := IsHarnessConfigTransientFile(name); got != want {
@@ -83,6 +87,9 @@ func harnessConfigDirWithTransientFiles(t *testing.T) string {
 	writeFile(t, filepath.Join(dir, "config.yaml.bak.20261003T193320Z"), "old\n")
 	writeFile(t, filepath.Join(dir, "provision.py.bak.20261003T193320Z"), "old\n")
 	writeFile(t, filepath.Join(dir, ".provision.py.tmp-123456"), "partial\n")
+	writeFile(t, filepath.Join(dir, HarnessConfigSeedManifestFile), `{"version":1,"files":{"dialect.yaml":"sha256:abc"}}`+"\n")
+	writeFile(t, filepath.Join(dir, HarnessConfigUpgradeBackupsDir, "20261003T193320Z", "dialect.yaml"), "old dialect\n")
+	writeFile(t, filepath.Join(dir, HarnessConfigUpgradeBackupsDir, "20261003T193320Z", "home", ".bashrc"), "old bashrc\n")
 	return dir
 }
 
@@ -117,8 +124,10 @@ func TestComputeHarnessConfigRevisionIgnoresTransientFiles(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(dir, "provision.py.bak.20261003T193320Z"), "old\n")
 	writeFile(t, filepath.Join(dir, ".provision.py.tmp-123456"), "partial\n")
+	writeFile(t, filepath.Join(dir, HarnessConfigSeedManifestFile), `{"version":1,"files":{"dialect.yaml":"sha256:abc"}}`+"\n")
+	writeFile(t, filepath.Join(dir, HarnessConfigUpgradeBackupsDir, "20261003T193320Z", "dialect.yaml"), "old\n")
 	if got := ComputeHarnessConfigRevision(dir); got != before {
-		t.Errorf("revision changed after adding backup/temp files: %q -> %q", before, got)
+		t.Errorf("revision changed after adding backup/temp/manifest files: %q -> %q", before, got)
 	}
 
 	// A normal file still counts.
@@ -135,6 +144,7 @@ func TestComputeHarnessConfigRevisionPrunesTransientDirs(t *testing.T) {
 
 	writeFile(t, filepath.Join(dir, "home.bak.20261003T193320Z", "settings.json"), "{}\n")
 	writeFile(t, filepath.Join(dir, ".home.tmp-123", "settings.json"), "{}\n")
+	writeFile(t, filepath.Join(dir, HarnessConfigUpgradeBackupsDir, "20261003T193320Z", "home", "settings.json"), "{}\n")
 	if got := ComputeHarnessConfigRevision(dir); got != before {
 		t.Errorf("revision changed after adding files under transient dirs: %q -> %q", before, got)
 	}
