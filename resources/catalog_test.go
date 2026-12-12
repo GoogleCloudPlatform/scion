@@ -15,6 +15,7 @@
 package resources
 
 import (
+	"encoding/json"
 	"io/fs"
 	"path"
 	"regexp"
@@ -571,6 +572,63 @@ func TestPlatformSkillsFS_Jira(t *testing.T) {
 	} {
 		if !strings.Contains(content, pin) {
 			t.Errorf("embedded jira/SKILL.md missing required guidance %q", pin)
+		}
+	}
+}
+
+func TestPlatformSkillsFS_ScionSystemOne(t *testing.T) {
+	data, err := fs.ReadFile(PlatformSkillsFS(), "scion-system-one/SKILL.md")
+	if err != nil {
+		t.Fatalf("reading embedded scion-system-one/SKILL.md: %v", err)
+	}
+	raw := strings.ReplaceAll(string(data), "\r\n", "\n")
+	front, body, ok := strings.Cut(strings.TrimPrefix(raw, "---\n"), "\n---\n")
+	if !strings.HasPrefix(raw, "---\n") || !ok {
+		t.Fatalf("embedded scion-system-one/SKILL.md has no frontmatter block")
+	}
+	if !strings.Contains("\n"+front+"\n", "\nname: scion-system-one\n") {
+		t.Errorf("scion-system-one/SKILL.md frontmatter missing name: scion-system-one:\n%s", front)
+	}
+	if strings.Contains(front, "experiment:") {
+		t.Errorf("scion-system-one/SKILL.md must not sit behind an experiment frontmatter gate:\n%s", front)
+	}
+	if strings.Contains(body, "scion:experiment") {
+		t.Errorf("scion-system-one/SKILL.md must not contain scion:experiment blocks")
+	}
+	for _, forbidden := range []string{"/scion-volumes/", "scratchpad", "devs1skill", "s1-cli-tester"} {
+		if strings.Contains(strings.ToLower(raw), forbidden) {
+			t.Errorf("scion-system-one/SKILL.md contains forbidden internal reference %q", forbidden)
+		}
+	}
+
+	jsonBlockRe := regexp.MustCompile("(?s)```json\n(.*?)\n```")
+	matches := jsonBlockRe.FindAllStringSubmatch(body, -1)
+	if len(matches) < 6 {
+		t.Fatalf("expected at least 6 fenced json blocks (specs + captured outputs), got %d", len(matches))
+	}
+	for i, m := range matches {
+		if !json.Valid([]byte(m[1])) {
+			t.Errorf("json block #%d in scion-system-one/SKILL.md is not valid JSON:\n%s", i+1, m[1])
+		}
+	}
+
+	content := strings.Join(strings.Fields(raw), " ")
+	for _, pin := range []string{
+		"evaluation_not_enabled",
+		"systemOneEvaluation",
+		"users_and_agents",
+		"systemOneEvaluationInstances",
+		"scion system-one instances --json",
+		"judgment_bool",
+		"judgment_choice",
+		"metrics.margin",
+		"p_top",
+		"instance_not_enabled_for_evaluation",
+		"rate_limited",
+		"scion-triggers",
+	} {
+		if !strings.Contains(content, pin) {
+			t.Errorf("embedded scion-system-one/SKILL.md missing required guidance %q", pin)
 		}
 	}
 }

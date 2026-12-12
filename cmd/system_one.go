@@ -32,7 +32,9 @@ provider instances approved by the project.
 
 Use 'scion system-one evaluate' to evaluate a System One rule spec against
 text or JSON input, and 'scion system-one instances' to list the instances
-enabled for standalone evaluation in the project.`,
+enabled for standalone evaluation in the project.
+
+See the scion-system-one skill for eligibility, spec examples, and result handling.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 || args[0] == "help" {
 				return pflag.ErrHelp

@@ -597,3 +597,24 @@ func TestSystemOneEvaluateTypesMatchHub(t *testing.T) {
 		reflect.TypeOf(hubclient.SystemOneEvaluateResponse{}),
 	)
 }
+
+func TestSystemOneHelp_PointsToSkillAndBounded(t *testing.T) {
+	parent := newSystemOneCmd()
+	var parentOut bytes.Buffer
+	parent.SetOut(&parentOut)
+	parent.SetErr(&parentOut)
+	parent.SetArgs([]string{"--help"})
+	require.NoError(t, parent.Execute())
+	assert.Contains(t, parentOut.String(), "scion-system-one")
+
+	evalCmd := newSystemOneEvaluateCmd()
+	var evalOut bytes.Buffer
+	evalCmd.SetOut(&evalOut)
+	evalCmd.SetErr(&evalOut)
+	evalCmd.SetArgs([]string{"--help"})
+	require.NoError(t, evalCmd.Execute())
+	helpText := evalOut.String()
+	assert.Contains(t, helpText, "scion-system-one")
+	lines := strings.Count(helpText, "\n")
+	assert.Less(t, lines, 60, "scion system-one evaluate --help must stay under 60 lines (got %d)", lines)
+}
