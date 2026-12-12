@@ -149,6 +149,11 @@ const (
 	// 501 with this code instead of placeholder values.
 	ErrCodeStatsNotImplemented = "stats_not_implemented"
 
+	// ErrCodeSnapshotNotImplemented marks a snapshot-tag or revert request
+	// targeting an agent whose runtime does not implement SnapshotTagger or
+	// Reverter (501).
+	ErrCodeSnapshotNotImplemented = "snapshot_not_implemented"
+
 	// ErrCodeRuntimeAttachUnsupported marks an attach request rejected
 	// before the WebSocket upgrade because the target runtime declines
 	// interactive attach outright (pkg/runtime.AttachCapableRuntime,

@@ -15,6 +15,7 @@
 package substrate
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -104,12 +105,31 @@ type InitRunner func(argv []string, forwardTermSignal bool) int
 type BootstrapInitOptions struct {
 	ForwardTermSignal    bool
 	EnablePortForwarding bool
+	ShutdownCtx          context.Context
 }
 
 // BootstrapInitRunner is InitRunner with per-bootstrap options (such as
-// EnablePortForwarding). When configured via WithBootstrapInitRunner, it takes
-// precedence over WithInitRunner.
+// EnablePortForwarding and ShutdownCtx). When configured via
+// WithBootstrapInitRunner, it takes precedence over WithContextInitRunner and
+// WithInitRunner.
 type BootstrapInitRunner func(argv []string, opts BootstrapInitOptions) int
+
+// ContextInitRunner is the cancellable form of InitRunner. When configured via
+// WithContextInitRunner, handlePrepareSnapshot cancels ctx before waiting for
+// the in-process init goroutine to unwind cleanly.
+type ContextInitRunner func(ctx context.Context, argv []string, forwardTermSignal bool) int
+
+// QuiesceFunc terminates detached workload processes (such as the tmux server
+// daemon) during POST /scion/v1/prepare-snapshot so no live harness processes
+// or sockets survive into a tagged memory snapshot.
+type QuiesceFunc func(ctx context.Context) error
+
+// PreScrubResetFunc resets any process-level in-memory credential/token caches
+// owned by the cmd layer during POST /scion/v1/prepare-snapshot before on-disk
+// state is scrubbed. Injected via WithPreScrubReset so pkg/sciontool/substrate
+// never imports pkg/sciontool/hub (whose telemetry dependencies would
+// transitively leak into pkg/runtime, pkg/hub, and extras modules).
+type PreScrubResetFunc func()
 
 // PrivilegeDropChecker is InitRunner's synchronous companion: when the
 // privilege drop that setupHostUser is about to attempt cannot succeed,
@@ -151,15 +171,19 @@ type PrivilegeDropChecker func() error
 type RootfsFixup func()
 
 // Server implements the `sciontool substrate-serve` control server
-// (substrate-runtime.md §5.1): healthz, one-shot bootstrap, authenticated
-// exec, authenticated logs, and interactive PTY attach (/scion/v1/pty).
-// /rehydrate and /tunnel/open are not currently supported.
+// (substrate-runtime.md §5.1): healthz, bootstrap, prepare-snapshot,
+// authenticated exec, authenticated logs, and interactive PTY attach
+// (/scion/v1/pty). /rehydrate and /tunnel/open are not currently supported.
 type Server struct {
-	nonceVerifier      NonceVerifier
-	runInit            InitRunner
-	runBootstrapInit   BootstrapInitRunner
-	privilegeDropCheck PrivilegeDropChecker
-	rootfsFixup        RootfsFixup
+	nonceVerifier          NonceVerifier
+	runInit                InitRunner
+	runBootstrapInit       BootstrapInitRunner
+	runInitCtx             ContextInitRunner
+	quiesceFunc            QuiesceFunc
+	preScrubReset          PreScrubResetFunc
+	prepareSnapshotTimeout time.Duration
+	privilegeDropCheck     PrivilegeDropChecker
+	rootfsFixup            RootfsFixup
 
 	// logPath overrides the default <agentHomeDir>/agent.log target read by
 	// GET /scion/v1/logs. Empty in production (reads /home/scion/agent.log).
@@ -173,10 +197,20 @@ type Server struct {
 	chownUID int
 	chownGID int
 
-	mu           sync.Mutex
-	bootstrapped bool
-	initFailed   bool
-	controlToken string
+	mu                sync.Mutex
+	bootstrapped      bool
+	initFailed        bool
+	preparing         bool
+	controlToken      string
+	preBootstrapEnv   map[string]string
+	bootstrappedFiles []string
+	initCancel        context.CancelFunc
+	initDone          chan struct{}
+	execCtx           context.Context
+	execCancel        context.CancelFunc
+	activeExecs       int
+	execDrained       chan struct{}
+	generation        uint64
 }
 
 // Option configures a Server at construction time.
@@ -204,9 +238,37 @@ func WithInitRunner(r InitRunner) Option {
 
 // WithBootstrapInitRunner sets the options-aware function used to run the init
 // path after a successful bootstrap. When set, it takes precedence over
-// WithInitRunner and receives per-bootstrap fields such as EnablePortForwarding.
+// WithContextInitRunner and WithInitRunner and receives per-bootstrap fields
+// such as EnablePortForwarding and ShutdownCtx.
 func WithBootstrapInitRunner(r BootstrapInitRunner) Option {
 	return func(s *Server) { s.runBootstrapInit = r }
+}
+
+// WithContextInitRunner sets a context-aware init runner so
+// POST /scion/v1/prepare-snapshot can cancel the running in-process init
+// cleanly. When both WithContextInitRunner and WithInitRunner are set, the
+// context-aware runner takes precedence.
+func WithContextInitRunner(r ContextInitRunner) Option {
+	return func(s *Server) { s.runInitCtx = r }
+}
+
+// WithQuiesceFunc configures the workload quiesce hook called during
+// POST /scion/v1/prepare-snapshot. Production substrate-serve wires
+// DefaultQuiesceWorkload; tests may pass a stub or nil.
+func WithQuiesceFunc(fn QuiesceFunc) Option {
+	return func(s *Server) { s.quiesceFunc = fn }
+}
+
+// WithPreScrubReset configures a hook invoked during POST /scion/v1/prepare-snapshot
+// before scrubbing on-disk per-actor state (e.g. hub.ResetTokenStore).
+func WithPreScrubReset(fn PreScrubResetFunc) Option {
+	return func(s *Server) { s.preScrubReset = fn }
+}
+
+// WithPrepareSnapshotTimeout overrides the bounded wait for the in-process
+// init goroutine to exit during POST /scion/v1/prepare-snapshot.
+func WithPrepareSnapshotTimeout(d time.Duration) Option {
+	return func(s *Server) { s.prepareSnapshotTimeout = d }
 }
 
 // WithPrivilegeDropChecker sets the synchronous precondition handleBootstrap
@@ -271,6 +333,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/scion/v1/healthz", s.handleHealthz)
 	mux.HandleFunc("/scion/v1/bootstrap", s.handleBootstrap)
+	mux.HandleFunc("/scion/v1/prepare-snapshot", s.handlePrepareSnapshot)
 	mux.HandleFunc("/scion/v1/exec", s.handleExec)
 	mux.HandleFunc("/scion/v1/logs", s.handleLogs)
 	mux.HandleFunc("/scion/v1/pty", s.handlePTY)
@@ -337,16 +400,19 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 
 	// Claim the single bootstrap slot now, before performing any side
 	// effects. A second request that arrives concurrently (or after a
-	// failure below) gets 409, matching "accepted once per process
-	// lifetime" literally — retrying a bootstrap that failed partway
-	// through is not currently supported.
+	// failure below) gets 409, matching "accepted once per active lifecycle"
+	// literally — retrying a bootstrap that failed partway through is not
+	// supported; only an explicit POST /scion/v1/prepare-snapshot returns
+	// the control server to StateAwaitingBootstrap for a tagged fork.
 	s.mu.Lock()
-	if s.bootstrapped {
+	if s.bootstrapped || s.preparing {
 		s.mu.Unlock()
 		http.Error(w, "already bootstrapped", http.StatusConflict)
 		return
 	}
 	s.bootstrapped = true
+	s.generation++
+	gen := s.generation
 	s.mu.Unlock()
 
 	// Enforced-mode broker-delivered hook content lands under
@@ -392,8 +458,10 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	writtenFiles := make([]string, 0, len(req.Files))
 	for _, f := range req.Files {
-		if err := s.writeBootstrapFile(f); err != nil {
+		writtenPath, err := s.writeBootstrapFileTracked(f)
+		if err != nil {
 			// Deliberately do not include the file's content or the
 			// underlying error's arguments in the response/log beyond the
 			// path — content_b64 may carry secrets.
@@ -423,8 +491,12 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to write bootstrap files", http.StatusInternalServerError)
 			return
 		}
+		if writtenPath != "" {
+			writtenFiles = append(writtenFiles, writtenPath)
+		}
 	}
 
+	preBootstrapEnv := snapshotProcessEnv()
 	for k, v := range req.Env {
 		if isPID1RootLookupEnvVar(k) {
 			// req.Env is broker/operator-supplied workload environment,
@@ -452,6 +524,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := os.Setenv(k, v); err != nil {
 			log.Error("bootstrap: failed to set env var %s: %v", k, err)
+			continue
 		}
 	}
 
@@ -482,21 +555,54 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.runBootstrapInit != nil || s.runInit != nil {
+	var (
+		initCtx    context.Context
+		initCancel context.CancelFunc
+		initDone   chan struct{}
+	)
+	if s.runBootstrapInit != nil || s.runInitCtx != nil || s.runInit != nil {
+		initCtx, initCancel = context.WithCancel(context.Background())
+		initDone = make(chan struct{})
+	}
+	execCtx, execCancel := context.WithCancel(context.Background())
+
+	// Publish tracking state and controlToken only now, after every step that
+	// can still fail this request has succeeded: see the comment above the
+	// privilege-drop check for why an earlier publish would let /exec
+	// authenticate with a token from a bootstrap that never actually completed.
+	s.mu.Lock()
+	s.controlToken = req.ControlToken
+	s.preBootstrapEnv = preBootstrapEnv
+	s.bootstrappedFiles = writtenFiles
+	s.initCancel = initCancel
+	s.initDone = initDone
+	s.execCtx = execCtx
+	s.execCancel = execCancel
+	s.mu.Unlock()
+
+	if s.runBootstrapInit != nil || s.runInitCtx != nil || s.runInit != nil {
 		childArgs := []string{"sh", "-c", req.StartCmd}
 		enablePortForwarding := req.EnablePortForwarding
+		runBootstrap := s.runBootstrapInit
+		runCtx := s.runInitCtx
+		runPlain := s.runInit
 		go func() {
+			defer close(initDone)
 			// forwardTermSignal=false: substrate-serve is PID 1 and owns
 			// SIGTERM itself (log, don't forward — see
 			// cmd/substrate_serve.go and InitRunOptions.ForwardTermSignal).
 			var exitCode int
-			if s.runBootstrapInit != nil {
-				exitCode = s.runBootstrapInit(childArgs, BootstrapInitOptions{
+			switch {
+			case runBootstrap != nil:
+				exitCode = runBootstrap(childArgs, BootstrapInitOptions{
 					ForwardTermSignal:    false,
 					EnablePortForwarding: enablePortForwarding,
+					ShutdownCtx:          initCtx,
 				})
-			} else {
-				exitCode = s.runInit(childArgs, false)
+			case runCtx != nil:
+				exitCode = runCtx(initCtx, childArgs, false)
+			default:
+				exitCode = runPlain(childArgs, false)
 			}
 			log.Info("substrate-serve: in-process init exited with code %d", exitCode)
 			// The control server deliberately stays up regardless of
@@ -510,23 +616,20 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			// Hub report reportInitFailure (cmd/sciontool/commands) already
 			// makes from inside RunInit itself, before RunInit (and so
 			// runInit here) returns.
-			if exitCode != 0 {
+			//
+			// Skip marking initFailed when this init generation was
+			// intentionally cancelled by /scion/v1/prepare-snapshot.
+			if exitCode != 0 && initCtx.Err() == nil {
 				s.mu.Lock()
-				s.initFailed = true
+				if s.generation == gen && !s.preparing {
+					s.initFailed = true
+				}
 				s.mu.Unlock()
 			}
 		}()
 	} else {
 		log.Error("bootstrap: no InitRunner configured; child process was not started")
 	}
-
-	// Published only now, after every step that can still fail this
-	// request has succeeded: see the comment above the privilege-drop
-	// check for why an earlier publish would let /exec authenticate with
-	// a token from a bootstrap that never actually completed.
-	s.mu.Lock()
-	s.controlToken = req.ControlToken
-	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -562,12 +665,17 @@ func isPID1RootLookupEnvVar(key string) bool {
 // ancestry) — handleBootstrap maps that to HTTP 422 with the error's stable
 // Code. Any other error is a generic write failure and stays a 500.
 func (s *Server) writeBootstrapFile(f BootstrapFile) error {
+	_, err := s.writeBootstrapFileTracked(f)
+	return err
+}
+
+func (s *Server) writeBootstrapFileTracked(f BootstrapFile) (string, error) {
 	if f.Path == "" || !filepath.IsAbs(f.Path) {
-		return &bootstrapPathError{code: codeBootstrapPathInvalid, path: f.Path, detail: errInvalidBootstrapPath.Error()}
+		return "", &bootstrapPathError{code: codeBootstrapPathInvalid, path: f.Path, detail: errInvalidBootstrapPath.Error()}
 	}
 	content, err := base64.StdEncoding.DecodeString(f.ContentB64)
 	if err != nil {
-		return errInvalidBootstrapContent
+		return "", errInvalidBootstrapContent
 	}
 
 	// Clean f.Path once and use only the cleaned form from here on, for both
@@ -594,9 +702,11 @@ func (s *Server) writeBootstrapFile(f BootstrapFile) error {
 	// on the CLEANED path: matching before Clean would let a ".." or a
 	// doubled separator dodge or spoof the prefix check.
 	chownUID, chownGID := s.chownUID, s.chownGID
+	trackedHomePath := path
 	if redirected, ok := redirectEnforcedHooksPath(path); ok {
 		path = redirected
 		chownUID, chownGID = -1, -1
+		trackedHomePath = ""
 	} else if !isWithinAgentHome(path) {
 		// Every other bootstrap file target must resolve inside the agent
 		// home: a root-written, workload-chowned file at an arbitrary
@@ -606,7 +716,7 @@ func (s *Server) writeBootstrapFile(f BootstrapFile) error {
 		// any directory is created or anything is written — never root-
 		// written, even transiently. The error names only the target's own
 		// leaf component, never the full path or content.
-		return &bootstrapPathError{code: codeBootstrapPathOutsideHome, path: filepath.Base(path), detail: "target does not resolve inside the agent home"}
+		return "", &bootstrapPathError{code: codeBootstrapPathOutsideHome, path: filepath.Base(path), detail: "target does not resolve inside the agent home"}
 	}
 
 	dir := filepath.Dir(path)
@@ -619,13 +729,13 @@ func (s *Server) writeBootstrapFile(f BootstrapFile) error {
 			// path, but there's no reason to expose more than the caller
 			// already gave us) or any content. See errSymlinkComponent's
 			// doc comment for the threat this closes.
-			return &bootstrapPathError{code: codeBootstrapPathSymlink, path: f.Path, detail: "path traverses a symlink"}
+			return "", &bootstrapPathError{code: codeBootstrapPathSymlink, path: f.Path, detail: "path traverses a symlink"}
 		}
 		var nonDirErr *errNonDirComponent
 		if errors.As(err, &nonDirErr) {
-			return &bootstrapPathError{code: codeBootstrapPathInvalid, path: f.Path, detail: "a path component exists and is not a directory"}
+			return "", &bootstrapPathError{code: codeBootstrapPathInvalid, path: f.Path, detail: "a path component exists and is not a directory"}
 		}
-		return err
+		return "", err
 	}
 
 	// Mask to the permission bits only: f.Mode is caller-supplied (the
@@ -649,7 +759,7 @@ func (s *Server) writeBootstrapFile(f BootstrapFile) error {
 	// by a new regular file, and whatever it used to point at is never
 	// written through and is left untouched.
 	if err := writeFileAtomicMode(dir, path, content, mode, chownUID, chownGID); err != nil {
-		return err
+		return "", err
 	}
 
 	if chownUID >= 0 && chownGID >= 0 {
@@ -657,7 +767,7 @@ func (s *Server) writeBootstrapFile(f BootstrapFile) error {
 			_ = os.Chown(d, chownUID, chownGID)
 		}
 	}
-	return nil
+	return trackedHomePath, nil
 }
 
 // writeFileAtomicMode writes content to path without ever exposing it, even
@@ -738,10 +848,38 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.authorizeControlToken(r) {
+	token, ok := bearerToken(r)
+	s.mu.Lock()
+	expected := s.controlToken
+	bootstrapped := s.bootstrapped
+	preparing := s.preparing
+	if !bootstrapped || expected == "" || !ok ||
+		subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
+		s.mu.Unlock()
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if preparing {
+		s.mu.Unlock()
+		http.Error(w, "snapshot preparation in progress", http.StatusConflict)
+		return
+	}
+	// Atomically register this in-flight /exec under s.mu while preparing is
+	// false so a concurrent POST /scion/v1/prepare-snapshot cannot begin
+	// scrubbing before this handler finishes (and cancels execCtx to unwind
+	// it promptly).
+	execCtx := s.execCtx
+	s.activeExecs++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.activeExecs--
+		if s.activeExecs == 0 && s.execDrained != nil {
+			close(s.execDrained)
+			s.execDrained = nil
+		}
+		s.mu.Unlock()
+	}()
 
 	var req ExecRequest
 	dec := json.NewDecoder(io.LimitReader(r.Body, MaxExecBodyBytes+1))
@@ -771,7 +909,16 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 
 	timeout := clampExecTimeout(req.TimeoutS)
 
-	resp := runExec(r.Context(), execUser, req.Argv, req.Stdin, timeout)
+	runCtx := r.Context()
+	if execCtx != nil {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithCancel(r.Context())
+		stop := context.AfterFunc(execCtx, cancel)
+		defer stop()
+		defer cancel()
+	}
+
+	resp := runExec(runCtx, execUser, req.Argv, req.Stdin, timeout)
 	resp.StdinSupported = true
 	writeJSON(w, http.StatusOK, resp)
 }

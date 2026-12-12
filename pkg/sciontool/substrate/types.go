@@ -129,3 +129,11 @@ type LogsResponse struct {
 	Logs      string `json:"logs"`
 	Truncated bool   `json:"truncated"`
 }
+
+// PrepareSnapshotResponse is the body returned by POST /scion/v1/prepare-snapshot
+// once the running workload has been quiesced, per-actor state has been
+// scrubbed, and the control server has returned to StateAwaitingBootstrap so
+// the actor can be suspended and tagged cleanly for fan-out.
+type PrepareSnapshotResponse struct {
+	State State `json:"state"`
+}

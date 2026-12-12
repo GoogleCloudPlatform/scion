@@ -6,7 +6,7 @@
 
 - [agent.lifecycle.create](#agentlifecyclecreate) — Create an agent in a project
 - [agent.lifecycle.delete](#agentlifecycledelete) — Delete an agent; force=true while trajectory capture custody hold applies (or on a held agent) additionally requires project.trajectory.force_delete on the project (403 capture_force_delete_forbidden) and records audit + capture-gap harvest rows
-- [agent.lifecycle.control](#agentlifecyclecontrol) — Start, stop, suspend or restart an agent; suspending a never-suspend agent requires force=true from a human principal (agent principals are refused with 403 force_suspend_forbidden)
+- [agent.lifecycle.control](#agentlifecyclecontrol) — Start, stop, suspend, snapshot-tag, revert, or restart an agent; suspending a never-suspend agent requires force=true from a human principal (agent principals are refused with 403 force_suspend_forbidden); snapshot-tag and revert are gated by hub.substrate_snapshots and snapshot-tag with published=true additionally requires hub.config.update from a human principal
 - [agent.lifecycle.restore](#agentlifecyclerestore) — Restore a soft-deleted agent
 - [agent.lifecycle.exec](#agentlifecycleexec) — Run a command in an agent's container
 - [agent.screen.read](#agentscreenread) — Read the terminal screen saved before an agent's most recent suspend
@@ -669,7 +669,7 @@
 
 **Domain:** agent
 
-**Description:** Start, stop, suspend or restart an agent; suspending a never-suspend agent requires force=true from a human principal (agent principals are refused with 403 force_suspend_forbidden)
+**Description:** Start, stop, suspend, snapshot-tag, revert, or restart an agent; suspending a never-suspend agent requires force=true from a human principal (agent principals are refused with 403 force_suspend_forbidden); snapshot-tag and revert are gated by hub.substrate_snapshots and snapshot-tag with published=true additionally requires hub.config.update from a human principal
 
 ### Entry Points
 
@@ -678,10 +678,14 @@
 | http_route | POST | `/api/v1/agents/{id}/start` |
 | http_route | POST | `/api/v1/agents/{id}/stop` |
 | http_route | POST | `/api/v1/agents/{id}/suspend` |
+| http_route | POST | `/api/v1/agents/{id}/snapshot-tag` |
+| http_route | POST | `/api/v1/agents/{id}/revert` |
 | http_route | POST | `/api/v1/agents/{id}/restart` |
 | http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/start` |
 | http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/stop` |
 | http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/suspend` |
+| http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/snapshot-tag` |
+| http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/revert` |
 | http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/restart` |
 
 **Principals:** `user`, `agent`

@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
@@ -207,6 +208,11 @@ func Validate(s *config.V1SubstrateConfig) error {
 	}
 	if s.TemplateGCMaxCount < 0 {
 		return fmt.Errorf("%stemplate_gc_max_count: must be non-negative (got %d)", prefix, s.TemplateGCMaxCount)
+	}
+	if s.SourceTag != "" {
+		if err := api.ValidateSubstrateTagRef(s.SourceTag); err != nil {
+			return fmt.Errorf("%ssource_tag: %w", prefix, err)
+		}
 	}
 	return nil
 }

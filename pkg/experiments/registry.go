@@ -641,6 +641,13 @@ const IdleSuspend = "lifecycle.idle_suspend"
 // hub server code. While it is off, every suspend dispatches /stop.
 const NativeSuspend = "hub.native_suspend"
 
+// SubstrateSnapshots gates Agent Substrate snapshot tagging, in-place revert,
+// and launching agents from a Substrate source_tag (GoogleCloudPlatform/scion#7085).
+// While it is off, snapshot-tag and revert routes answer 404 experiment_disabled
+// and creating an agent with config.substrate.source_tag is refused with 412
+// experiment_disabled.
+const SubstrateSnapshots = "hub.substrate_snapshots"
+
 // NeverSuspend gates per-agent suspend policy (suspend_policy: auto|never,
 // ptone/scion#9178): exempting flagged agents from idle and stalled
 // auto-suspend. It is independent of lifecycle.idle_suspend because stalled
@@ -1644,6 +1651,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "GoogleCloudPlatform/scion#5887",
+		Owner:       "lifecycle",
+		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        SubstrateSnapshots,
+		Title:       "Substrate snapshot tagging and revert",
+		Description: "Enables Agent Substrate snapshot tagging (POST /api/v1/agents/{id}/snapshot-tag), in-place rollback (POST /api/v1/agents/{id}/revert), and spawning agents from a Substrate source_tag (config.substrate.source_tag). While off, snapshot-tag and revert routes answer 404 experiment_disabled, and creating an agent with config.substrate.source_tag is refused with 412 experiment_disabled.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#7085",
 		Owner:       "lifecycle",
 		ReviewBy:    "2027-03-31",
 	},

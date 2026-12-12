@@ -9,6 +9,7 @@ package log
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -250,5 +251,29 @@ func TestOpenLogFileNoFollow_FdIsCloseOnExec(t *testing.T) {
 	}
 	if flags&syscall.FD_CLOEXEC == 0 {
 		t.Error("log fd is not close-on-exec")
+	}
+}
+
+func TestReset_ClearsCachedPathAndReResolvesFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	pathA := filepath.Join(dir, "actor-a.log")
+	pathB := filepath.Join(dir, "actor-b.log")
+	cleanup := setLogPathForTest(t, pathA)
+	defer cleanup()
+
+	Info("actor-a-line")
+	if data, err := os.ReadFile(pathA); err != nil || !strings.Contains(string(data), "actor-a-line") {
+		t.Fatalf("expected actor-a-line in %s: data=%q err=%v", pathA, data, err)
+	}
+
+	t.Setenv(EnvLogPath, pathB)
+	Reset()
+
+	Info("actor-b-line")
+	if data, err := os.ReadFile(pathB); err != nil || !strings.Contains(string(data), "actor-b-line") {
+		t.Fatalf("expected actor-b-line in %s after Reset: data=%q err=%v", pathB, data, err)
+	}
+	if data, err := os.ReadFile(pathA); err == nil && strings.Contains(string(data), "actor-b-line") {
+		t.Fatalf("actor-b-line leaked into old path %s: %q", pathA, data)
 	}
 }

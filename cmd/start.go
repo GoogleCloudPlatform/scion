@@ -116,6 +116,9 @@ func init() {
 	// Never-suspend policy flag
 	startCmd.Flags().BoolVar(&neverSuspendFlag, "never-suspend", false, "Exempt this agent from automatic idle and stalled suspension")
 
+	// Substrate snapshot source tag flag
+	startCmd.Flags().StringVar(&sourceTagFlag, "source-tag", "", "Substrate snapshot tag (<tag> or <atespace>/<tag>) to fork this agent from")
+
 	// Hub launch wait flags
 	startCmd.Flags().BoolVar(&startNoWait, "no-wait", false, "Return once the Hub accepts the agent, without waiting for it to be running")
 	startCmd.Flags().DurationVar(&startWaitTimeout, "wait-timeout", 0, "How long to wait for the agent to be running (default: the Hub's remaining launch time plus 30s, or 5m when the Hub does not report it)")

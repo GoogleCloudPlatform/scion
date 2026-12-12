@@ -1144,3 +1144,66 @@ func (c *HybridBrokerClient) DeleteImage(ctx context.Context, brokerID, brokerEn
 	}
 	return fmt.Errorf("HTTP client does not support image delete")
 }
+
+// SnapshotTagAgent requests a snapshot tag over the broker control channel.
+func (c *ControlChannelBrokerClient) SnapshotTagAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string, req SnapshotTagRequest) (*SnapshotTagInfo, error) {
+	_ = brokerEndpoint
+	body, err := json.Marshal(brokerSnapshotTagWireRequest{Name: req.Name, Published: req.Published})
+	if err != nil {
+		return nil, fmt.Errorf("marshal snapshot-tag request: %w", err)
+	}
+	query := stopAgentQuery(ctx, projectID, runID)
+	resp, err := c.doRequest(ctx, brokerID, http.MethodPost, snapshotTagAgentPath(agentID), query, body)
+	if err != nil {
+		return nil, stopAgentError(err, runID)
+	}
+	var info SnapshotTagInfo
+	if resp != nil && len(resp.Body) > 0 {
+		if err := json.Unmarshal(resp.Body, &info); err != nil {
+			return nil, fmt.Errorf("decode snapshot-tag response: %w", err)
+		}
+	}
+	return &info, nil
+}
+
+// RevertAgent requests an in-place revert over the broker control channel.
+func (c *ControlChannelBrokerClient) RevertAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string) error {
+	_ = brokerEndpoint
+	query := stopAgentQuery(ctx, projectID, runID)
+	if _, err := c.doRequest(ctx, brokerID, http.MethodPost, revertAgentPath(agentID), query, nil); err != nil {
+		return stopAgentError(err, runID)
+	}
+	return nil
+}
+
+// SnapshotTagAgent routes snapshot-tag to the control channel or HTTP client.
+func (c *HybridBrokerClient) SnapshotTagAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string, req SnapshotTagRequest) (*SnapshotTagInfo, error) {
+	switch c.route(ctx, brokerID, brokerEndpoint) {
+	case routeLocal:
+		return c.controlChannel.SnapshotTagAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, runID, req)
+	case routeHTTP:
+		sc, ok := c.httpClient.(brokerSnapshotClient)
+		if !ok {
+			return nil, errSnapshotNotSupported
+		}
+		return sc.SnapshotTagAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, runID, req)
+	default:
+		return nil, ErrLifecycleDeferred
+	}
+}
+
+// RevertAgent routes revert to the control channel or HTTP client.
+func (c *HybridBrokerClient) RevertAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string) error {
+	switch c.route(ctx, brokerID, brokerEndpoint) {
+	case routeLocal:
+		return c.controlChannel.RevertAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, runID)
+	case routeHTTP:
+		sc, ok := c.httpClient.(brokerSnapshotClient)
+		if !ok {
+			return errSnapshotNotSupported
+		}
+		return sc.RevertAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, runID)
+	default:
+		return ErrLifecycleDeferred
+	}
+}

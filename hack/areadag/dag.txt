@@ -67,6 +67,7 @@ area        pricing
 area        projecttransfer
 area        scheduler
 area        scimserver
+area        substratesnapshots
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        triggerhandlers internal/authz trigger
 area        webchat

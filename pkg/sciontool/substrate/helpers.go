@@ -39,7 +39,13 @@ var agentHomeDir = util.GetHomeDir("scion")
 // so a sibling directory that merely starts with the same characters (e.g.
 // "/home/scion-other") is correctly treated as outside.
 func isWithinAgentHome(path string) bool {
-	rel, err := filepath.Rel(agentHomeDir, path)
+	return isWithinDir(agentHomeDir, path)
+}
+
+// isWithinDir reports whether the already-filepath.Clean-ed absolute path
+// resolves inside root: equal to it, or naming a descendant.
+func isWithinDir(root, path string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), path)
 	if err != nil {
 		return false
 	}

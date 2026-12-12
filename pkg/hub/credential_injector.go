@@ -409,6 +409,10 @@ func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 		k.SafeToEvict = cloneBoolPtr(src.Kubernetes.SafeToEvict)
 		out.Kubernetes = &k
 	}
+	if src.Substrate != nil {
+		sub := *src.Substrate
+		out.Substrate = &sub
+	}
 	if src.Resources != nil {
 		r := *src.Resources
 		out.Resources = &r

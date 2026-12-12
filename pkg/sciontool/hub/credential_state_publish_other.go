@@ -53,6 +53,12 @@ func PublishCredentialState(ctx context.Context, c *Client) bool {
 	return false
 }
 
+// PublishCredentialStateWithStop never publishes on this platform and returns a
+// no-op stop function.
+func PublishCredentialStateWithStop(ctx context.Context, c *Client) (bool, func()) {
+	return PublishCredentialState(ctx, c), func() {}
+}
+
 // ReadCredentialState reports the state as unavailable: nothing publishes
 // it on this platform.
 func ReadCredentialState() (st CredentialState, status, reason string) {

@@ -49,6 +49,7 @@ func TestRevokeSuspendedCredentialsCallersAreAClosedSet(t *testing.T) {
 	}
 
 	assert.Equal(t, []string{
+		"pkg/hub/deps_substratesnapshots.go substrateSnapshotsDeps.FinalizeSuspendedAfterSnapshotOp",
 		"pkg/hub/handlers_agent_lifecycle.go Server.suspendAgent",
 		"pkg/hub/server.go Server.autoSuspendAgent",
 		"pkg/hub/server.go Server.completeAutoSuspendRecord",

@@ -1127,7 +1127,8 @@ func AgentFullHistoryDecideWith(ctx context.Context, dec authz.Decider, cls hubd
 func AgentActionPermission(action string) authzkernel.Action {
 	switch action {
 	case api.AgentActionStart, api.AgentActionStop, api.AgentActionSuspend,
-		api.AgentActionRestart, api.AgentActionRestore:
+		api.AgentActionRestart, api.AgentActionRestore,
+		api.AgentActionSnapshotTag, api.AgentActionRevert:
 		return authzkernel.ActionLifecycle
 	case api.AgentActionKeys:
 		// Explicit, not a fallthrough to default: the agent-keys contract

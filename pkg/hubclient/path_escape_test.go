@@ -120,6 +120,13 @@ func TestPathEscape_Agents(t *testing.T) {
 		}},
 		{"Stop", "/stop", func(ctx context.Context, s AgentService, id string) { _, _ = s.Stop(ctx, id) }},
 		{"Suspend", "/suspend", func(ctx context.Context, s AgentService, id string) { _, _ = s.Suspend(ctx, id) }},
+		{"SnapshotTag", "/snapshot-tag", func(ctx context.Context, s AgentService, id string) {
+			_, _ = s.SnapshotTag(ctx, id, &SnapshotTagRequest{Name: "warm-main"})
+		}},
+		{"Revert", "/revert", func(ctx context.Context, s AgentService, id string) { _, _ = s.Revert(ctx, id) }},
+		{"RevertWithOptions", "/revert", func(ctx context.Context, s AgentService, id string) {
+			_, _ = s.RevertWithOptions(ctx, id, &RevertAgentRequest{Force: true})
+		}},
 		{"Restart", "/restart", func(ctx context.Context, s AgentService, id string) { _, _ = s.Restart(ctx, id) }},
 		{"RestartWithOptions", "/restart", func(ctx context.Context, s AgentService, id string) {
 			_, _ = s.(*agentService).RestartWithOptions(ctx, id, LifecycleStartOptions{})

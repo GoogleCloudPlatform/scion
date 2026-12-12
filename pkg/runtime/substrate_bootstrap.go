@@ -46,11 +46,12 @@ import (
 // Substrate control server routes (substrate-runtime.md §5.1), reachable through
 // the router with the ate-target-actor header.
 const (
-	substrateHealthzPath   = "/scion/v1/healthz"
-	substrateBootstrapPath = "/scion/v1/bootstrap"
-	substrateExecPath      = "/scion/v1/exec"
-	substrateLogsPath      = "/scion/v1/logs"
-	substratePTYPath       = "/scion/v1/pty"
+	substrateHealthzPath         = "/scion/v1/healthz"
+	substrateBootstrapPath       = "/scion/v1/bootstrap"
+	substratePrepareSnapshotPath = "/scion/v1/prepare-snapshot"
+	substrateExecPath            = "/scion/v1/exec"
+	substrateLogsPath            = "/scion/v1/logs"
+	substratePTYPath             = "/scion/v1/pty"
 )
 
 // Per-request deadlines for router calls. RouterClient itself carries no
@@ -65,6 +66,10 @@ const (
 	healthzRequestTimeout = 10 * time.Second
 	// bootstrapRequestTimeout bounds the one-shot POST /bootstrap call.
 	bootstrapRequestTimeout = 30 * time.Second
+	// prepareSnapshotRequestTimeout bounds POST /scion/v1/prepare-snapshot,
+	// which quiesces the workload, waits for RunInit to exit, and scrubs
+	// per-actor state before returning awaiting-bootstrap.
+	prepareSnapshotRequestTimeout = 60 * time.Second
 	// execTimeoutSlack is added on top of the caller-requested exec
 	// timeout_s to get doExec's own context deadline, so the HTTP round
 	// trip has room for the server's own timeout_s enforcement plus
@@ -80,6 +85,7 @@ const (
 const (
 	healthzAwaitingBootstrap = "awaiting-bootstrap"
 	healthzRunning           = "running"
+	healthzInitFailed        = "init-failed"
 )
 
 // bootstrapFile is one entry of the bootstrap payload's "files" array.
@@ -1335,6 +1341,58 @@ func postBootstrap(ctx context.Context, router *substrate.RouterClient, atespace
 		statusErr.cause = errBootstrapUnauthorized
 	}
 	return statusErr
+}
+
+// errPrepareSnapshotUnsupported marks a 404 from POST /scion/v1/prepare-snapshot,
+// indicating the actor's sciontool image predates snapshot-tag preparation.
+var errPrepareSnapshotUnsupported = errors.New("control server does not support prepare-snapshot; upgrade the agent image")
+
+type prepareSnapshotResponse struct {
+	State string `json:"state"`
+}
+
+// postPrepareSnapshot asks the actor's control server to quiesce its workload,
+// scrub per-actor credentials/env/hooks, and return to awaiting-bootstrap so
+// the actor can be suspended and tagged cleanly for fan-out.
+func postPrepareSnapshot(ctx context.Context, router *substrate.RouterClient, atespace, actorName, controlToken string, redact func(string) string) error {
+	if redact == nil {
+		redact = func(s string) string { return s }
+	}
+	ctx, cancel := context.WithTimeout(ctx, prepareSnapshotRequestTimeout)
+	defer cancel()
+
+	resp, err := router.Do(ctx, atespace, actorName, substrateServePort, http.MethodPost, substratePrepareSnapshotPath, nil, http.Header{
+		"Authorization": []string{"Bearer " + controlToken},
+	})
+	if err != nil {
+		return fmt.Errorf("substrate: POST prepare-snapshot to %s/%s: %w", atespace, actorName, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("substrate: prepare-snapshot on %s/%s: %w", atespace, actorName, errPrepareSnapshotUnsupported)
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyReadBytes))
+		msg := redact(string(raw))
+		if resp.StatusCode == http.StatusUnprocessableEntity {
+			code, path, detail, ok := parseBootstrapPathError(msg)
+			if !ok {
+				detail = msg
+			}
+			return &bootstrapPathRejectedError{code: code, path: path, detail: truncateForError(detail)}
+		}
+		return fmt.Errorf("substrate: prepare-snapshot on %s/%s failed: status %d: %s", atespace, actorName, resp.StatusCode, truncateForError(msg))
+	}
+
+	var out prepareSnapshotResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return fmt.Errorf("substrate: decode prepare-snapshot response from %s/%s: %w", atespace, actorName, err)
+	}
+	if out.State != healthzAwaitingBootstrap {
+		return fmt.Errorf("substrate: prepare-snapshot on %s/%s returned unexpected state %q (want %q)", atespace, actorName, out.State, healthzAwaitingBootstrap)
+	}
+	return nil
 }
 
 // maxExecStdinBytes bounds the raw (pre-base64) stdin payload doExec will

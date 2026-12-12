@@ -119,3 +119,13 @@ func (c *AuthenticatedBrokerClient) PullImage(ctx context.Context, brokerID, bro
 func (c *AuthenticatedBrokerClient) DeleteImage(ctx context.Context, brokerID, brokerEndpoint, image string) error {
 	return c.transport.DeleteImage(ctx, brokerID, brokerEndpoint, image)
 }
+
+// SnapshotTagAgent requests a snapshot tag on a remote broker with HMAC auth.
+func (c *AuthenticatedBrokerClient) SnapshotTagAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string, req SnapshotTagRequest) (*SnapshotTagInfo, error) {
+	return c.transport.snapshotTagAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, runID, req)
+}
+
+// RevertAgent requests an in-place revert on a remote broker with HMAC auth.
+func (c *AuthenticatedBrokerClient) RevertAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string) error {
+	return c.transport.revertAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, runID)
+}

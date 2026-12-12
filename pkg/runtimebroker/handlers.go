@@ -4126,6 +4126,10 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, p
 		s.stopAgent(w, r, id, projectID)
 	case api.AgentActionSuspend:
 		s.suspendAgent(w, r, id, projectID)
+	case api.AgentActionSnapshotTag:
+		s.snapshotTagAgent(w, r, id, projectID)
+	case api.AgentActionRevert:
+		s.revertAgent(w, r, id, projectID)
 	case api.AgentActionRestart:
 		s.restartAgent(w, r, id, projectID)
 	case api.AgentActionMessage:

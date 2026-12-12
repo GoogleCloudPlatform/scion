@@ -17,6 +17,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -541,5 +542,50 @@ func TestRunInit_PreStartFailure_ReportedToHub(t *testing.T) {
 	}
 	if phase, msg := localAgentInfo(t, f.agentHome); phase != string(state.PhaseError) || msg != rep.Message {
 		t.Errorf("agent-info.json = (%q, %q), want (error, %q)", phase, msg, rep.Message)
+	}
+}
+
+func TestRunInit_SnapshotQuiesceReturnsZeroOnNonZeroHarnessExit(t *testing.T) {
+	f := newExitRunInitFixture(t)
+	withChildStartupWindow(t, 20*time.Millisecond)
+
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
+	defer shutdownCancel()
+
+	// Cancel ShutdownCtx shortly after the child starts so RunInit takes the
+	// snapshot-preparation quiesce path while the harness writes a non-zero
+	// exit code (simulating tmux kill-server killing the harness with 143).
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		shutdownCancel()
+	}()
+
+	got := RunInit(
+		[]string{"sh", "-c", `trap 'echo 143 > "$1"; exit 143' TERM; sleep 5`, "sh", f.exitCodeFile},
+		InitRunOptions{
+			DisableTermSignalForwarding: true,
+			DisableReExec:               true,
+			DisablePortForwarding:       true,
+			ShutdownCtx:                 shutdownCtx,
+		},
+	)
+	if got != 0 {
+		t.Fatalf("RunInit() during snapshotQuiesce = %d, want 0", got)
+	}
+	if n := f.hub.errorReports(); n != 0 {
+		t.Errorf("Hub received %d phase=error report(s) during snapshotQuiesce, want 0", n)
+	}
+	f.hub.mu.Lock()
+	reports := append([]exitStatusReport(nil), f.hub.reports...)
+	f.hub.mu.Unlock()
+	for _, rep := range reports {
+		if rep.Phase == string(state.PhaseStopping) || rep.Phase == string(state.PhaseStopped) || rep.Phase == string(state.PhaseError) {
+			t.Errorf("unexpected shutdown/error Hub status report during snapshotQuiesce: %+v (total=%d)", rep, len(reports))
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(f.agentHome, "agent-info.json")); err == nil {
+		if strings.Contains(string(raw), `"phase":"error"`) || strings.Contains(string(raw), `"phase": "error"`) {
+			t.Errorf("agent-info.json recorded error phase during snapshotQuiesce: %s", raw)
+		}
 	}
 }

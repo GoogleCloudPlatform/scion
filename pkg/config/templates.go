@@ -1446,6 +1446,9 @@ func MergeScionConfig(base, override *api.ScionConfig) *api.ScionConfig {
 	if override.Kubernetes != nil {
 		result.Kubernetes = mergeKubernetesConfig(result.Kubernetes, override.Kubernetes)
 	}
+	if override.Substrate != nil {
+		result.Substrate = mergeSubstrateConfig(result.Substrate, override.Substrate)
+	}
 	if override.Resources != nil {
 		result.Resources = MergeResourceSpec(result.Resources, override.Resources)
 	}
@@ -1672,6 +1675,20 @@ func mergeKubernetesConfig(base, override *api.KubernetesConfig) *api.Kubernetes
 		result.SafeToEvict = &v
 	}
 
+	return &result
+}
+
+func mergeSubstrateConfig(base, override *api.SubstrateConfig) *api.SubstrateConfig {
+	if override == nil {
+		return base
+	}
+	var result api.SubstrateConfig
+	if base != nil {
+		result = *base
+	}
+	if override.SourceTag != "" {
+		result.SourceTag = override.SourceTag
+	}
 	return &result
 }
 

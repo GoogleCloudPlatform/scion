@@ -125,6 +125,18 @@ func ValidateOperatorOnlySubstrateProfile(effectiveVS *config.VersionedSettings,
 		return fmt.Errorf("substrate runtime %q (profile %q): resolving operator settings: %w", runtimeKey, effectiveProfile, gerr)
 	}
 
+	// Note on V1ProfileConfig.SubstrateSourceTag: unlike the runtime block
+	// below, project/template/agent configuration may select a Substrate
+	// source_tag (issue #7085). Security boundaries remain enforced even when
+	// a project sets substrate_source_tag because:
+	//   1. Cross-atespace forks require TAG_SCOPE_PUBLISHED (only Hub admins
+	//      with hub.config.update can mint published tags).
+	//   2. SubstrateRuntime.verifySourceTagTemplate strictly validates every
+	//      security and resource field of the tag's ActorTemplate (digest
+	//      image, command, env, worker_selector, resources, capabilities,
+	//      volumes/mounts, wakeup probe, and snapshot storage_location).
+	//   3. Broker-mode dispatches enforce hub.substrate_snapshots gating.
+	//
 	// Look up the same literal profile name in the operator's settings.
 	// ResolveRuntime would replace an empty name with the operator's own
 	// active_profile, comparing against a different profile than the one

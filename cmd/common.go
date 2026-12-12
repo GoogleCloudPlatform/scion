@@ -86,6 +86,7 @@ var (
 	agentRoleFlag         string
 	messageModeFlag       string
 	neverSuspendFlag      bool
+	sourceTagFlag         string
 	serviceAccountFlag    string
 	agentLogLevelFlag     string
 	sendEnvFlag           bool
@@ -995,9 +996,9 @@ func RunAgent(cmd *cobra.Command, args []string, resume bool) error {
 	return startAgentViaHubWithSecrets(cmd, hubCtx, agentName, task, resume, inlineCfg, createSecrets)
 }
 
-// applyModelFlags writes --model and --thinking-level into the request's
-// inline config, creating it when either flag is set, and returns it. They
-// are explicit request values, the top of the hub's request > project >
+// applyModelFlags writes --model, --thinking-level, and --source-tag into the
+// request's inline config, creating it when any flag is set, and returns it.
+// They are explicit request values, the top of the hub's request > project >
 // template > hub order. --model is sent alias-normalized; the hub resolves
 // the alias. An explicitly set --thinking-level is always parsed, so an
 // empty value fails (a usage error) instead of being treated as unset.
@@ -1018,6 +1019,18 @@ func applyModelFlags(cmd *cobra.Command, inlineCfg *api.ScionConfig) (*api.Scion
 			inlineCfg = &api.ScionConfig{}
 		}
 		inlineCfg.ThinkingLevel = &val
+	}
+	if sourceTagFlag != "" {
+		if err := api.ValidateSubstrateTagRef(sourceTagFlag); err != nil {
+			return nil, asUsageError(fmt.Errorf("invalid --source-tag %q: %w", sourceTagFlag, err))
+		}
+		if inlineCfg == nil {
+			inlineCfg = &api.ScionConfig{}
+		}
+		if inlineCfg.Substrate == nil {
+			inlineCfg.Substrate = &api.SubstrateConfig{}
+		}
+		inlineCfg.Substrate.SourceTag = sourceTagFlag
 	}
 	return inlineCfg, nil
 }
@@ -1136,7 +1149,7 @@ func hubCloneTransportNote(cloneURL string) string {
 // no effect.
 var configFlagsNotAppliedToExistingAgent = []string{
 	"type", "harness-config", "harness", "harness-auth", "image", "model",
-	"thinking-level", "config", "broker", "label", "role", "message-mode",
+	"thinking-level", "source-tag", "config", "broker", "label", "role", "message-mode",
 	"branch", "workspace", "service-account", "enable-telemetry",
 	"disable-telemetry", "no-auth", "profile", agentLogLevelFlagName,
 }

@@ -818,7 +818,8 @@
               "maxLength": 63,
               "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
               "description": "Kubernetes namespace where the broker persists per-actor state Secrets (agent metadata records, /exec control tokens, and exec error redaction secrets). Defaults to the broker pod's own namespace when running in-cluster."
-            }
+            },
+            "source_tag": { "type": "string", "description": "Default Substrate Tag reference (\"<tag>\" in the project's atespace or \"<atespace>/<tag>\" for a published cross-atespace tag) used to fork fresh actors from a warm snapshot instead of the blank ActorTemplate golden snapshot. Overridden by profile substrate_source_tag or template/agent substrate.source_tag." }
           },
           "additionalProperties": false,
           "not": {
@@ -1501,6 +1502,10 @@
             { "type": "null" }
           ],
           "description": "Git clone depth for clone-per-agent workspaces of agents under this profile: \"full\" for a full (non-shallow) clone, or an integer N from 1 to 999999999 for a clone of depth N. A template or agent clone_depth wins over this. Unset (absent, null or \"\") keeps the default shallow (depth 1) clone."
+        },
+        "substrate_source_tag": {
+          "type": "string",
+          "description": "Substrate only. Default Substrate Tag reference (\"<tag>\" or \"<atespace>/<tag>\") for fresh actors started under this profile. Wins over the runtime entry's substrate.source_tag; a template or agent substrate.source_tag wins over this."
         },
         "safe_to_evict": {
           "type": "boolean",

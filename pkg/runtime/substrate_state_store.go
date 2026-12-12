@@ -739,6 +739,7 @@ type substrateStateView struct {
 	inFlightReads     *int
 	entryGen          map[string]uint64
 	deletedGen        map[string]uint64
+	preparedActors    map[string]bool
 }
 
 // substrateAgentStateCache holds an isolated in-memory state cache for a single
@@ -763,6 +764,7 @@ type substrateAgentStateCache struct {
 	inFlightReads     int
 	entryGen          map[string]uint64
 	deletedGen        map[string]uint64
+	preparedActors    map[string]bool
 }
 
 func newIsolatedSubstrateStateCache() *substrateAgentStateCache {
@@ -777,6 +779,7 @@ func newIsolatedSubstrateStateCache() *substrateAgentStateCache {
 		storeKeyByID:      make(map[string]string),
 		entryGen:          make(map[string]uint64),
 		deletedGen:        make(map[string]uint64),
+		preparedActors:    make(map[string]bool),
 	}
 }
 
@@ -814,6 +817,9 @@ func (c *substrateAgentStateCache) withLock(fn func(v *substrateStateView)) {
 		if substrateDeletedGen == nil {
 			substrateDeletedGen = make(map[string]uint64)
 		}
+		if substratePreparedActors == nil {
+			substratePreparedActors = make(map[string]bool)
+		}
 		fn(&substrateStateView{
 			controlTokens:     substrateControlTokens,
 			agentRecords:      substrateAgentRecords,
@@ -829,6 +835,7 @@ func (c *substrateAgentStateCache) withLock(fn func(v *substrateStateView)) {
 			inFlightReads:     &substrateInFlightReads,
 			entryGen:          substrateEntryGen,
 			deletedGen:        substrateDeletedGen,
+			preparedActors:    substratePreparedActors,
 		})
 		return
 	}
@@ -849,6 +856,7 @@ func (c *substrateAgentStateCache) withLock(fn func(v *substrateStateView)) {
 		inFlightReads:     &c.inFlightReads,
 		entryGen:          c.entryGen,
 		deletedGen:        c.deletedGen,
+		preparedActors:    c.preparedActors,
 	})
 }
 
@@ -870,6 +878,9 @@ func upsertIntoStateView(v *substrateStateView, st *substrateActorState, storeKe
 	}
 	if st.ControlToken != "" {
 		v.controlTokens[st.ActorID] = st.ControlToken
+		if st.ActorUID != "" {
+			delete(v.preparedActors, st.ActorUID)
+		}
 	} else {
 		delete(v.controlTokens, st.ActorID)
 	}
@@ -904,6 +915,7 @@ func evictFromStateView(v *substrateStateView, id, actorUID string) bool {
 		// record if it is still present and leave id's live metadata intact.
 		delete(v.agentRecords, actorUID)
 		delete(v.actorEgressUIDs, actorUID)
+		delete(v.preparedActors, actorUID)
 		return false
 	}
 	delete(v.controlTokens, id)
@@ -913,10 +925,12 @@ func evictFromStateView(v *substrateStateView, id, actorUID string) bool {
 	if actorUID != "" {
 		delete(v.agentRecords, actorUID)
 		delete(v.actorEgressUIDs, actorUID)
+		delete(v.preparedActors, actorUID)
 	}
 	if cachedUID != "" {
 		delete(v.agentRecords, cachedUID)
 		delete(v.actorEgressUIDs, cachedUID)
+		delete(v.preparedActors, cachedUID)
 	}
 	return true
 }

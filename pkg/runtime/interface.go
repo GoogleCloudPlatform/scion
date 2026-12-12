@@ -131,6 +131,11 @@ type RunConfig struct {
 	// healthz == running). AgentManager.Start uses this to skip queuing a
 	// harness-restart deferred resume instruction on WakeForMessage wakes.
 	OnMemoryRestored func() `json:"-"`
+	// SourceTag names a Substrate Tag ("<tag>" in the project's atespace or
+	// "<atespace>/<tag>" for a published cross-atespace tag) to seed a fresh
+	// Substrate actor from instead of booting from the blank ActorTemplate
+	// golden snapshot. Ignored on non-Substrate runtimes and when Resume is true.
+	SourceTag string
 	// GitHubTokenInstallationOnly mirrors api.StartOptions.GitHubTokenInstallationOnly:
 	// when true, host-env ${VAR} expansion in agent-visible runtime paths (such as
 	// volume sources and targets) refuses blocked GitHub token env keys in addition

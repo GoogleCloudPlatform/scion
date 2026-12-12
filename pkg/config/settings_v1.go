@@ -1066,6 +1066,29 @@ func (vs *VersionedSettings) ResolveCloneDepthWithSource(profileName string) (va
 	return profile.CloneDepth, "profiles." + profileName + ".clone_depth"
 }
 
+// ResolveSubstrateSourceTag resolves the effective settings-tier Substrate
+// source_tag for profileName: profile's substrate_source_tag wins over the
+// runtime entry's substrate.source_tag. Template/agent config and explicit
+// StartOptions.SourceTag are layered above this by the caller.
+func (vs *VersionedSettings) ResolveSubstrateSourceTag(profileName string) string {
+	if vs == nil {
+		return ""
+	}
+	if profileName == "" {
+		profileName = vs.ActiveProfile
+	}
+	profile, ok := vs.Profiles[profileName]
+	if ok {
+		if profile.SubstrateSourceTag != "" {
+			return profile.SubstrateSourceTag
+		}
+		if rt, ok := vs.Runtimes[profile.Runtime]; ok && rt.Substrate != nil && rt.Substrate.SourceTag != "" {
+			return rt.Substrate.SourceTag
+		}
+	}
+	return ""
+}
+
 // ApplySafeToEvictDefault returns base with SafeToEvict filled from the
 // settings default when base leaves it unset, so a template's or agent's
 // explicit value (true or false) always wins. base is never modified; a
@@ -3715,6 +3738,12 @@ type V1SubstrateConfig struct {
 	// namespace (/var/run/secrets/kubernetes.io/serviceaccount/namespace)
 	// when running in-cluster.
 	StateNamespace string `json:"state_namespace,omitempty" yaml:"state_namespace,omitempty" koanf:"state_namespace"`
+	// SourceTag names a default Substrate Tag ("<tag>" in the project's own
+	// atespace or "<atespace>/<tag>" for a published cross-atespace tag) to
+	// seed fresh actors from instead of the blank ActorTemplate golden
+	// snapshot. Overridden by profile substrate_source_tag, template/agent
+	// substrate.source_tag, or explicit StartOptions.SourceTag.
+	SourceTag string `json:"source_tag,omitempty" yaml:"source_tag,omitempty" koanf:"source_tag"`
 }
 
 // V1SubstrateEgressRule configures per-host TLS protocol selection and optional
@@ -4691,6 +4720,11 @@ type V1ProfileConfig struct {
 	// the same name for agents created under this profile. See
 	// V1RuntimeConfig.KubernetesBlockServiceAccount.
 	KubernetesBlockServiceAccount string `json:"kubernetes_block_service_account,omitempty" yaml:"kubernetes_block_service_account,omitempty" koanf:"kubernetes_block_service_account"`
+	// SubstrateSourceTag is the Substrate-only default source_tag ("<tag>" or
+	// "<atespace>/<tag>") for fresh actors started under this profile. Wins
+	// over the runtime entry's substrate.source_tag and loses to a template or
+	// agent config's substrate.source_tag or explicit StartOptions.SourceTag.
+	SubstrateSourceTag string `json:"substrate_source_tag,omitempty" yaml:"substrate_source_tag,omitempty" koanf:"substrate_source_tag"`
 }
 
 // resolveEffectiveProjectPath resolves the effective project path for settings loading.

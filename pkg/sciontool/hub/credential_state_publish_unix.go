@@ -26,6 +26,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -194,8 +195,35 @@ func newInstanceID() string {
 // Losing the last update when the process exits is harmless: doctor runs
 // only while init runs, and the next start writes a new file at once.
 func PublishCredentialState(ctx context.Context, c *Client) bool {
+	ok, _ := publishCredentialState(ctx, c)
+	return ok
+}
+
+// PublishCredentialStateWithStop behaves like PublishCredentialState and
+// returns a stop function that cancels the writer goroutine and blocks until
+// it exits. Callers that scrub /run/sciontool/credential-state.json after
+// RunInit unwinds (such as substrate snapshot preparation) must invoke stop
+// before returning so no concurrent write can recreate the file after scrub.
+func PublishCredentialStateWithStop(ctx context.Context, c *Client) (bool, func()) {
+	pubCtx, cancel := context.WithCancel(ctx)
+	ok, done := publishCredentialState(pubCtx, c)
+	if !ok {
+		cancel()
+		return false, func() {}
+	}
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+	return true, stop
+}
+
+func publishCredentialState(ctx context.Context, c *Client) (bool, <-chan struct{}) {
 	if c == nil || !canPublishCredentialState() {
-		return false
+		return false, nil
 	}
 	c.cstate.update(func(st *CredentialState) {
 		st.Instance = newInstanceID()
@@ -207,17 +235,22 @@ func PublishCredentialState(ctx context.Context, c *Client) bool {
 	if !w.writeLatest() {
 		log.Error("Could not publish the credential state; sciontool doctor will report it as unavailable")
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-changed:
+				if ctx.Err() != nil {
+					return
+				}
 				w.writeLatest()
 			}
 		}
 	}()
-	return true
+	return true, done
 }
 
 // credentialStateWriter writes the latest state; one per client.

@@ -433,6 +433,17 @@ type KubernetesConfig struct {
 	SafeToEvict *bool `json:"safeToEvict,omitempty" yaml:"safeToEvict,omitempty"`
 }
 
+// SubstrateConfig holds Substrate-specific template or agent configuration.
+type SubstrateConfig struct {
+	// SourceTag names an existing Substrate Tag to fork the actor from instead
+	// of booting from the blank ActorTemplate golden snapshot. Accepts either a
+	// short tag name ("warm-main") resolved in the project's own atespace, or a
+	// cross-atespace reference ("<atespace>/<tag>") pointing to a published
+	// (TAG_SCOPE_PUBLISHED) tag. Ignored on non-Substrate runtimes and on
+	// resume.
+	SourceTag string `json:"source_tag,omitempty" yaml:"source_tag,omitempty"`
+}
+
 // K8sToleration mirrors corev1.Toleration for use in agent configuration
 // without requiring Kubernetes API imports in config consumers.
 type K8sToleration struct {
@@ -587,6 +598,7 @@ type ScionConfig struct {
 	// (ptone/scion#4222).
 	MessageMode      string            `json:"message_mode,omitempty" yaml:"message_mode,omitempty"`
 	Kubernetes       *KubernetesConfig `json:"kubernetes,omitempty" yaml:"kubernetes,omitempty"`
+	Substrate        *SubstrateConfig  `json:"substrate,omitempty" yaml:"substrate,omitempty"`
 	AuthSelectedType string            `json:"auth_selectedType,omitempty" yaml:"auth_selectedType,omitempty"`
 	Resources        *ResourceSpec     `json:"resources,omitempty" yaml:"resources,omitempty"`
 	Image            string            `json:"image,omitempty" yaml:"image,omitempty"`
@@ -1697,6 +1709,7 @@ type StartOptions struct {
 	HarnessConfigID         string // Hub harness-config record ID of the hydrated HarnessConfigPath (set with it by the broker); empty otherwise
 	HarnessAuth             string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai)
 	Image                   string
+	SourceTag               string // Explicit Substrate Tag ref override ("<tag>" or "<atespace>/<tag>") for fresh actor launch
 	ProjectPath             string
 	Env                     map[string]string
 	ResolvedSecrets         []ResolvedSecret

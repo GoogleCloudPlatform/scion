@@ -225,6 +225,35 @@ func Chown(uid, gid int) error {
 	return logFile.Chown(uid, gid)
 }
 
+// Close closes and releases the cached agent.log file descriptor so callers
+// preparing a container for snapshot-tagging can remove Actor A's agent.log
+// without leaving an open unlinked fd in PID 1 memory. The next log write
+// lazily opens a fresh file at logPath.
+func Close() {
+	mu.Lock()
+	defer mu.Unlock()
+	if logFile != nil {
+		_ = logFile.Close()
+		logFile = nil
+	}
+}
+
+// Reset closes any cached log file descriptor, clears any cached logPath (such
+// as a prior /tmp/agent.log fallback or Actor A's SCION_LOG_PATH), and resets
+// initialization state so the next log write re-resolves the default log path
+// and level from the restored process environment.
+func Reset() {
+	mu.Lock()
+	defer mu.Unlock()
+	if logFile != nil {
+		_ = logFile.Close()
+		logFile = nil
+	}
+	logPath = ""
+	debug.Store(false)
+	initialized.Store(false)
+}
+
 // SetLogPath sets the path to the log file. Primarily for testing. Closes
 // and drops any cached fd for the previous path so the next line opens
 // (and re-validates) the new one.

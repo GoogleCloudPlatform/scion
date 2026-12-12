@@ -72,6 +72,14 @@ const (
 	// live bind-mount check and acknowledges a missing host bind source hold
 	// on a running legacy container (ptone/scion#7171).
 	AgentActionAcknowledgeMounts = "acknowledge-mounts"
+
+	// AgentActionSnapshotTag snapshots and tags a warm Substrate actor so
+	// subsequent actors can fork from it via source_tag.
+	AgentActionSnapshotTag = "snapshot-tag"
+
+	// AgentActionRevert reverts a Substrate actor to its last durable tagged or
+	// suspended checkpoint without tearing down the actor.
+	AgentActionRevert = "revert"
 )
 
 // RuntimeBrokerAgentActionMethod returns the HTTP method for actions routed
@@ -81,7 +89,7 @@ func RuntimeBrokerAgentActionMethod(action string) (string, bool) {
 	switch action {
 	case AgentActionLogs, AgentActionStats, AgentActionHasPrompt:
 		return http.MethodGet, true
-	case AgentActionStart, AgentActionStop, AgentActionSuspend, AgentActionRestart, AgentActionMessage, AgentActionExec, AgentActionResetAuth, AgentActionKeys, AgentActionAcknowledgeMounts:
+	case AgentActionStart, AgentActionStop, AgentActionSuspend, AgentActionRestart, AgentActionMessage, AgentActionExec, AgentActionResetAuth, AgentActionKeys, AgentActionAcknowledgeMounts, AgentActionSnapshotTag, AgentActionRevert:
 		return http.MethodPost, true
 	default:
 		return "", false

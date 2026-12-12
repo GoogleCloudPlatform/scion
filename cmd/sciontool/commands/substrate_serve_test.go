@@ -6,6 +6,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -29,6 +30,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/substratecaps"
 	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
@@ -1935,5 +1938,77 @@ func TestRunSubstrateServe_ScrubsBootstrapAuthEnvVars(t *testing.T) {
 		if got := os.Getenv(k); got != "" {
 			t.Errorf("runSubstrateServe did not scrub %s (got %q)", k, got)
 		}
+	}
+}
+
+// TestSubstrateServePrepareSnapshot_ResetsHubTokenStore proves that
+// newSubstrateServeServer wires substrate.WithPreScrubReset(hub.ResetTokenStore)
+// so POST /scion/v1/prepare-snapshot clears PID 1's isolated in-memory token
+// store back to TokenStoreHome before snapshotting.
+func TestSubstrateServePrepareSnapshot_ResetsHubTokenStore(t *testing.T) {
+	origDeps := defaultPrivilegeDropPreconditionDeps
+	t.Cleanup(func() { defaultPrivilegeDropPreconditionDeps = origDeps })
+	defaultPrivilegeDropPreconditionDeps = fakePrivilegeDropDeps(t)
+
+	origFixup := bootstrapRootfsFixup
+	t.Cleanup(func() { bootstrapRootfsFixup = origFixup })
+	bootstrapRootfsFixup = func(string) {}
+
+	origQuiesce := substrateServeQuiesceWorkload
+	t.Cleanup(func() { substrateServeQuiesceWorkload = origQuiesce })
+	substrateServeQuiesceWorkload = func(context.Context) error { return nil }
+
+	restoreScrubDirs := substrate.SetSnapshotScrubDirsForTest(t.TempDir())
+	t.Cleanup(func() {
+		restoreScrubDirs()
+		if sandboxHomeDir != "" {
+			log.SetLogPath(filepath.Join(sandboxHomeDir, "agent.log"))
+		}
+	})
+
+	restoreTokenStore := hub.SetRuntimeTokenStoreForTest()
+	t.Cleanup(restoreTokenStore)
+
+	initStarted := make(chan struct{}, 1)
+	stubRunInit := func(argv []string, opts InitRunOptions) int {
+		initStarted <- struct{}{}
+		if opts.ShutdownCtx != nil {
+			<-opts.ShutdownCtx.Done()
+		}
+		return 0
+	}
+
+	srv := newSubstrateServeServer(stubRunInit, substrate.WithNonceVerifier(substrate.FirstBootstrapWinsVerifier{}))
+	bootRec := doSubstrateServeJSON(t, srv, http.MethodPost, "/scion/v1/bootstrap", "any-token", map[string]any{
+		"env":           map[string]string{},
+		"files":         []any{},
+		"start_cmd":     "true",
+		"control_token": "tok-reset-test",
+	})
+	if bootRec.Code != http.StatusOK {
+		t.Fatalf("bootstrap status = %d, want 200; body=%s", bootRec.Code, bootRec.Body.String())
+	}
+	select {
+	case <-initStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("init runner was not invoked within 2s")
+	}
+
+	if err := hub.ConfigureIsolatedTokenStore(hub.TokenStoreMemory, ""); err != nil {
+		t.Fatalf("ConfigureIsolatedTokenStore: %v", err)
+	}
+	if err := hub.WriteTokenFile("actor-a-mem-token", -1, -1); err != nil {
+		t.Fatalf("WriteTokenFile: %v", err)
+	}
+	if got := hub.CurrentTokenStoreMode(); got != hub.TokenStoreMemory {
+		t.Fatalf("CurrentTokenStoreMode before prepare-snapshot = %v, want TokenStoreMemory", got)
+	}
+
+	prepRec := doSubstrateServeJSON(t, srv, http.MethodPost, "/scion/v1/prepare-snapshot", "tok-reset-test", nil)
+	if prepRec.Code != http.StatusOK {
+		t.Fatalf("prepare-snapshot status = %d, want 200; body=%s", prepRec.Code, prepRec.Body.String())
+	}
+	if got := hub.CurrentTokenStoreMode(); got != hub.TokenStoreHome {
+		t.Errorf("CurrentTokenStoreMode after prepare-snapshot = %v, want TokenStoreHome", got)
 	}
 }
