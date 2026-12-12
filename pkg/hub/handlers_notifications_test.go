@@ -1176,13 +1176,14 @@ func TestHandleSubscriptions_TriggerActivityValidation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"COMPLETED"}, stored.TriggerActivities)
 
-	// PATCH accepts all allowed triggers (case-insensitively), normalizes to uppercase, and deduplicates.
+	// PATCH accepts all allowed triggers (case-insensitively), normalizes to uppercase, and deduplicates,
+	// including routine lifecycle triggers (IDLE, SUSPENDED, RESUMED) that are opt-in.
 	rec = doRequest(t, srv, http.MethodPatch, "/api/v1/notifications/subscriptions/"+sub.ID,
-		updateSubscriptionRequest{TriggerActivities: []string{"completed", "COMPLETED", "WAITING_FOR_INPUT", "deleted", "stopped", "deleted"}})
+		updateSubscriptionRequest{TriggerActivities: []string{"completed", "COMPLETED", "WAITING_FOR_INPUT", "deleted", "stopped", "deleted", "idle", "suspended", "resumed"}})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var updated store.NotificationSubscription
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&updated))
-	assert.Equal(t, []string{"COMPLETED", "WAITING_FOR_INPUT", "DELETED", "STOPPED"}, updated.TriggerActivities)
+	assert.Equal(t, []string{"COMPLETED", "WAITING_FOR_INPUT", "DELETED", "STOPPED", "IDLE", "SUSPENDED", "RESUMED"}, updated.TriggerActivities)
 
 	// POST template rejects invalid trigger names with 400 and lists allowed values.
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/notifications/templates", createTemplateRequest{

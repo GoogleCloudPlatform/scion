@@ -158,10 +158,12 @@ can delete it directly or explicit human instruction is required.
    sub-task transitions, not only on full-task completion. Before treating an agent as
    done, verify with `scion look <agent>` and confirm the artifact it owed — commit
    pushed, file written, PR opened. Acting on the notification alone causes premature
-   follow-up dispatch against a state that does not yet exist. For long-lived children
-   whose routine `IDLE` transitions create noisy wakeups, narrow the auto-subscription
-   to drop `IDLE` while keeping `WAITING_FOR_INPUT` and terminal or exception states:
-   `scion notifications update <subscription-id> --triggers COMPLETED,WAITING_FOR_INPUT,LIMITS_EXCEEDED,STALLED,SUSPENDED,ERROR,HARNESS_ERROR,HALTED`
+   follow-up dispatch against a state that does not yet exist. Default auto-subscriptions
+   exclude routine lifecycle transitions (`IDLE`, `SUSPENDED`, `RESUMED`) while keeping
+   `COMPLETED`, `WAITING_FOR_INPUT`, `LIMITS_EXCEEDED`, `STALLED`, `ERROR`,
+   `HARNESS_ERROR`, `QUOTA_EXHAUSTED`, `DEGENERATE_OUTPUT`, `HALTED`, and `STOPPED`;
+   if you want to customize a subscription's triggers (or opt into routine events), use
+   `scion notifications update <subscription-id> --triggers <triggers>`
    (use the full `id` from `scion notifications subscriptions --json`, matching `agentId`
    to the child's ID from `scion list --format json`).
 

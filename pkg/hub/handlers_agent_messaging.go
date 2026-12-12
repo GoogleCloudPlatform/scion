@@ -2307,8 +2307,8 @@ type MessageRequest struct {
 	Interrupt bool `json:"interrupt,omitempty"`
 
 	// Notify subscribes the sender to status notifications for this agent
-	// (COMPLETED, IDLE, WAITING_FOR_INPUT, LIMITS_EXCEEDED, STALLED, ERROR,
-	// HARNESS_ERROR, HALTED, SUSPENDED).
+	// (COMPLETED, WAITING_FOR_INPUT, LIMITS_EXCEEDED, STALLED, ERROR,
+	// HARNESS_ERROR, QUOTA_EXHAUSTED, DEGENERATE_OUTPUT, HALTED, STOPPED).
 	Notify bool `json:"notify,omitempty"`
 
 	// Wake resumes a suspended agent before delivering the message.

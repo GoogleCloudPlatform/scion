@@ -37,22 +37,60 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// The subscription a create with notify=true records includes IDLE, so a
-// parent hears about a child that goes idle without task_completed.
-func TestNewNotifySubscription_DefaultTriggersIncludeIdle(t *testing.T) {
+// The subscription a create with notify=true records excludes routine
+// lifecycle triggers (IDLE, SUSPENDED, RESUMED) while keeping actionable ones.
+func TestNewNotifySubscription_DefaultTriggersExcludeRoutineLifecycle(t *testing.T) {
 	sub := newNotifySubscription("project-1", store.SubscriberTypeAgent, "parent", "parent")
 	require.NotNil(t, sub)
-	assert.True(t, sub.MatchesActivity("idle"), "default triggers %v must match idle", sub.TriggerActivities)
+	assert.False(t, sub.MatchesActivity("idle"), "default triggers %v must exclude idle", sub.TriggerActivities)
+	assert.False(t, sub.MatchesActivity("suspended"), "default triggers %v must exclude suspended", sub.TriggerActivities)
+	assert.False(t, sub.MatchesActivity("resumed"), "default triggers %v must exclude resumed", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("completed"), "default triggers %v must match completed", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("waiting_for_input"), "default triggers %v must match waiting_for_input", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("limits_exceeded"), "default triggers %v must match limits_exceeded", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("stalled"), "default triggers %v must match stalled", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("error"), "default triggers %v must match error", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("harness_error"), "default triggers %v must match harness_error", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("quota_exhausted"), "default triggers %v must match quota_exhausted", sub.TriggerActivities)
 	assert.True(t, sub.MatchesActivity("degenerate_output"), "default triggers %v must match degenerate_output", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("halted"), "default triggers %v must match halted", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("stopped"), "default triggers %v must match stopped", sub.TriggerActivities)
 }
 
-// A subscribed parent with the create-default triggers receives an IDLE
-// notification, with the child's message, when the child goes idle.
-func TestNotificationDispatcher_IdleNotifiesSubscribedParent(t *testing.T) {
+// A parent with the create-default triggers does not receive IDLE notices,
+// while still receiving actionable notices such as COMPLETED.
+func TestNotificationDispatcher_DefaultSubscriptionSkipsIdleDeliversCompleted(t *testing.T) {
 	env := setupNotificationTest(t)
 	ctx := context.Background()
 	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID,
 		newNotifySubscription(env.project.ID, store.SubscriberTypeAgent, env.subscriber.Slug, "test").TriggerActivities))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Activity: "idle", Message: "Between assignments",
+	}))
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	env.publishStatus("idle")
+	time.Sleep(150 * time.Millisecond)
+	assert.Empty(t, env.dispatcher.getCalls(), "default subscription must not deliver IDLE")
+
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Activity: "completed", TaskSummary: "All done",
+	}))
+	env.publishStatus("completed")
+
+	require.Eventually(t, func() bool {
+		return len(env.dispatcher.getCalls()) == 1
+	}, 2*time.Second, 50*time.Millisecond)
+	assert.Equal(t, env.subscriber.ID, env.dispatcher.getCalls()[0].Agent.ID)
+	assert.Contains(t, env.dispatcher.getCalls()[0].Message, "COMPLETED")
+}
+
+// A parent that explicitly subscribes to IDLE still receives IDLE notifications.
+func TestNotificationDispatcher_IdleNotifiesSubscribedParent(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
 	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
 		Activity: "idle", Message: "Between assignments",
 	}))
@@ -2031,6 +2069,7 @@ func TestNotificationDispatcher_SyncWakeWithMessage_EmitsResumedNotice(t *testin
 			defaultSub := newNotifySubscription(target.ProjectID, store.SubscriberTypeAgent, sender.Slug, sender.Slug)
 			require.NotNil(t, defaultSub)
 			defaultSub.AgentID = target.ID
+			defaultSub.TriggerActivities = append(defaultSub.TriggerActivities, "IDLE", NotificationStatusResumed)
 			defaultSub.CreatedAt = time.Now().Add(-time.Minute)
 			require.NoError(t, s.CreateNotificationSubscription(ctx, defaultSub))
 
