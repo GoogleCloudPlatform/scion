@@ -157,7 +157,7 @@ func TestHandleAgentMessage_ErrorReturns409(t *testing.T) {
 	}
 }
 
-func TestHandleAgentMessage_ProvisioningReturns409(t *testing.T) {
+func TestHandleAgentMessage_ProvisioningHolds(t *testing.T) {
 	srv, s := testServer(t)
 
 	ctx := context.Background()
@@ -186,14 +186,29 @@ func TestHandleAgentMessage_ProvisioningReturns409(t *testing.T) {
 
 	rec := doRequest(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/agents/%s/message", agent.ID), body)
 
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 Conflict, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var errResp ErrorResponse
-	_ = json.NewDecoder(rec.Body).Decode(&errResp)
-	if errResp.Error.Code != ErrCodeAgentNotRunning {
-		t.Errorf("expected error code %q, got %q", ErrCodeAgentNotRunning, errResp.Error.Code)
+	var resp MessageDeliveryResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if !resp.Held {
+		t.Errorf("expected Held=true for provisioning agent, got false")
+	}
+	if resp.AgentPhase != string(state.PhaseProvisioning) {
+		t.Errorf("expected agent_phase %q, got %q", state.PhaseProvisioning, resp.AgentPhase)
+	}
+	stored, err := s.GetMessage(ctx, resp.MessageID)
+	if err != nil {
+		t.Fatalf("GetMessage(%q): %v", resp.MessageID, err)
+	}
+	if stored.DispatchState != store.MessageDispatchAwaitingSession {
+		t.Errorf("expected dispatch_state %q, got %q", store.MessageDispatchAwaitingSession, stored.DispatchState)
+	}
+	if stored.HoldKind != store.MessageHoldKindReady {
+		t.Errorf("expected hold_kind %q, got %q", store.MessageHoldKindReady, stored.HoldKind)
 	}
 }
 
