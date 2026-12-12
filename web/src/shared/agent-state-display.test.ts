@@ -29,9 +29,10 @@ import {
   stalledHint,
   stateLabel,
   suspendReasonHint,
+  suspendReasonLabel,
   suspendedStatusLabel,
 } from './agent-state-display.js';
-import type { Agent } from './types.js';
+import { isKnownSuspendReason, type Agent } from './types.js';
 
 describe('stateLabel', () => {
   it("shows the 'blocked' activity as 'waiting on others' (ptone/scion#1571)", () => {
@@ -321,6 +322,34 @@ describe('suspend reason (ptone/scion#7826)', () => {
     expect(
       suspendedStatusLabel({ phase: 'suspended', activity: 'harness_error', suspendReason: 'user' })
     ).toBe('suspended · harness error (user)');
+    expect(suspendedStatusLabel({ phase: 'suspended', suspendReason: 'budget_exhausted' })).toBe(
+      'suspended (token budget exhausted)'
+    );
+    expect(
+      suspendedStatusLabel({
+        phase: 'suspended',
+        activity: 'completed',
+        suspendReason: 'budget_exhausted',
+      })
+    ).toBe('suspended · completed (token budget exhausted)');
+  });
+
+  it('recognises known suspend reasons and maps them to display labels', () => {
+    expect(isKnownSuspendReason('user')).toBe(true);
+    expect(isKnownSuspendReason('self')).toBe(true);
+    expect(isKnownSuspendReason('idle')).toBe(true);
+    expect(isKnownSuspendReason('stalled')).toBe(true);
+    expect(isKnownSuspendReason('budget_exhausted')).toBe(true);
+    expect(isKnownSuspendReason('unknown')).toBe(false);
+    expect(isKnownSuspendReason(undefined)).toBe(false);
+
+    expect(suspendReasonLabel('user')).toBe('user');
+    expect(suspendReasonLabel('self')).toBe('self');
+    expect(suspendReasonLabel('idle')).toBe('idle');
+    expect(suspendReasonLabel('stalled')).toBe('stalled');
+    expect(suspendReasonLabel('budget_exhausted')).toBe('token budget exhausted');
+    expect(suspendReasonLabel('unknown')).toBeUndefined();
+    expect(suspendReasonLabel(undefined)).toBeUndefined();
   });
 
   it('shows no suffix for a missing or unknown reason, or an agent that is not suspended', () => {
@@ -348,6 +377,12 @@ describe('suspend reason (ptone/scion#7826)', () => {
     expect(suspendReasonHint({ phase: 'suspended', suspendReason: 'stalled' })).toMatch(
       /auto-wake/
     );
+    const budgetHint = suspendReasonHint({
+      phase: 'suspended',
+      suspendReason: 'budget_exhausted',
+    });
+    expect(budgetHint).toMatch(/token budget/i);
+    expect(budgetHint).toMatch(/resume/i);
   });
 
   it('labels the badge and explains the reason in its tooltip', () => {
@@ -370,6 +405,12 @@ describe('suspend reason (ptone/scion#7826)', () => {
     expect(self.getAttribute('label')).toBe('suspended (self)');
     expect(self.getAttribute('tooltip')).toBe(
       suspendReasonHint({ phase: 'suspended', suspendReason: 'self' })
+    );
+
+    const budget = badge({ name: 'a', phase: 'suspended', suspendReason: 'budget_exhausted' });
+    expect(budget.getAttribute('label')).toBe('suspended (token budget exhausted)');
+    expect(budget.getAttribute('tooltip')).toBe(
+      suspendReasonHint({ phase: 'suspended', suspendReason: 'budget_exhausted' })
     );
   });
 

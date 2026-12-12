@@ -99,6 +99,14 @@ describe('agent page test ids for UAT', () => {
       'Suspend reason idle Suspended by the hub because it was idle. New work for it wakes it automatically.'
     );
 
+    const budgetHost = renderPart(
+      makeAgent({ phase: 'suspended', suspendReason: 'budget_exhausted' }),
+      'renderCurrentStateCard'
+    );
+    expect(text(byId(budgetHost, 'agent-suspend-reason'))).toBe(
+      'Suspend reason token budget exhausted Suspended by the hub because its token budget was exhausted. Only an explicit resume brings it back after raising the cap, adding an override, or waiting for the budget window to reset.'
+    );
+
     for (const agent of [
       makeAgent({ phase: 'suspended' }),
       makeAgent({ phase: 'running', activity: 'idle', suspendReason: 'idle' }),
@@ -121,6 +129,7 @@ describe('agent page test ids for UAT', () => {
       }
       for (const agent of [
         makeAgent({ phase: 'suspended', suspendReason: 'user' }),
+        makeAgent({ phase: 'suspended', suspendReason: 'budget_exhausted' }),
         makeAgent({ phase: 'suspended' }),
         makeAgent({
           phase: 'suspended',
