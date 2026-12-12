@@ -249,6 +249,7 @@ var projectSettingsClearForms = map[string]projectSettingClear{
 	"defaultHarnessAuth":           clearEmptyString,
 	"defaultModel":                 clearEmptyString,
 	"defaultThinkingLevel":         clearNull,
+	"templateOverrides":            clearEmptyObject,
 	"telemetryEnabled":             clearNull,
 	"trajectoryCapture":            clearEmptyString,
 	"usageUnmeasuredPolicy":        clearEmptyString,

@@ -276,6 +276,7 @@ func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Age
 		ID:            agent.ID,
 		ProjectID:     agent.ProjectID,
 		OwnerID:       agent.OwnerID,
+		Template:      agent.Template,
 		Ancestry:      agent.Ancestry,
 		AppliedConfig: fresh,
 		// The pin is kept across generations; a pinned (flat) agent does

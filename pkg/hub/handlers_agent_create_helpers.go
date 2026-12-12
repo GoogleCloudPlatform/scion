@@ -30,7 +30,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -214,6 +217,61 @@ func templateDefaultHarnessConfigFromContext(ctx context.Context) bool {
 	}
 	v, _ := ctx.Value(templateDefaultHarnessConfigCtxKey{}).(bool)
 	return v
+}
+
+type projectTemplateOverrideHarnessConfigCtxKey struct{}
+
+// withProjectTemplateOverrideHarnessConfig records on ctx that the
+// project per-template override rung of deriveAgentConfig supplied the
+// agent's harness-config name, so resolveDerivedConfig can WARN when that
+// name does not resolve in the Hub catalog.
+func withProjectTemplateOverrideHarnessConfig(ctx context.Context) context.Context {
+	return context.WithValue(ctx, projectTemplateOverrideHarnessConfigCtxKey{}, true)
+}
+
+// projectTemplateOverrideHarnessConfigFromContext reports whether the agent's
+// harness-config name came from a project per-template override.
+func projectTemplateOverrideHarnessConfigFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(projectTemplateOverrideHarnessConfigCtxKey{}).(bool)
+	return v
+}
+
+// effectiveTemplateSlug returns the normalized template slug used to look up
+// project per-template overrides. Prefers resolvedTemplate.Slug so creating an
+// agent by template UUID still matches a slug-keyed override, falling back to
+// agentTemplate for broker-local templates not registered on the Hub.
+func effectiveTemplateSlug(resolvedTemplate *store.Template, agentTemplate string) string {
+	if resolvedTemplate != nil && resolvedTemplate.Slug != "" {
+		return templateoverrides.NormalizeSlug(resolvedTemplate.Slug)
+	}
+	return templateoverrides.NormalizeSlug(agentTemplate)
+}
+
+// lookupProjectTemplateOverride reads the project's scion.io/template-overrides
+// annotation and returns the override for slug, or nil if absent. Malformed
+// stored JSON logs a WARN and degrades gracefully to nil (never fails create).
+func lookupProjectTemplateOverride(agent *store.Agent, project *store.Project, slug string) *hubclient.ProjectTemplateOverride {
+	if project == nil || project.Annotations == nil || slug == "" {
+		return nil
+	}
+	raw := project.Annotations[projectSettingTemplateOverrides]
+	if raw == "" {
+		return nil
+	}
+	ov, err := templateoverrides.Lookup(raw, slug)
+	if err != nil {
+		agentName, agentID := "", ""
+		if agent != nil {
+			agentName, agentID = agent.Name, agent.ID
+		}
+		slog.Warn("ignoring invalid project template overrides annotation",
+			"agent", agentName, "agent_id", agentID, "project_id", project.ID, "error", err)
+		return nil
+	}
+	return ov
 }
 
 // buildAppliedConfig constructs an AgentAppliedConfig from a CreateAgentRequest.
@@ -574,6 +632,27 @@ func (s *Server) deriveAgentConfig(ctx context.Context, agent *store.Agent, proj
 	// stored or dispatched. So is an explicit value replayed from an agent's
 	// recorded create inputs (reincarnate) that predates the request check.
 	dropUnusableDefaultHarnessConfig(ctx, agent, harnessConfigTierRecorded)
+
+	// Project per-template override rung (ptone/scion#7880): evaluated between
+	// explicit request inputs and project-wide defaults when
+	// hub.project_template_overrides is enabled.
+	var templateOverride *hubclient.ProjectTemplateOverride
+	if s.experimentEnabled(experiments.ProjectTemplateOverrides) {
+		slug := effectiveTemplateSlug(resolvedTemplate, agent.Template)
+		templateOverride = lookupProjectTemplateOverride(agent, project, slug)
+		if agent.AppliedConfig.HarnessConfig == "" && templateOverride != nil && templateOverride.HarnessConfig != "" {
+			if templateoverrides.IsReservedShellHarnessConfig(templateOverride.HarnessConfig) {
+				slog.Warn("project template override harness config ignored: reserved shell harness",
+					"agent", agent.Name, "agent_id", agent.ID, "template", slug)
+			} else {
+				agent.AppliedConfig.HarnessConfig = templateOverride.HarnessConfig
+				if !dropUnusableDefaultHarnessConfig(ctx, agent, harnessConfigTierProjectTemplate) {
+					ctx = withProjectTemplateOverrideHarnessConfig(ctx)
+				}
+			}
+		}
+	}
+
 	if agent.AppliedConfig.HarnessConfig == "" && project != nil && project.Annotations != nil {
 		agent.AppliedConfig.HarnessConfig = project.Annotations[projectSettingDefaultHarnessConfig]
 		dropUnusableDefaultHarnessConfig(ctx, agent, harnessConfigTierProject)
@@ -584,6 +663,18 @@ func (s *Server) deriveAgentConfig(ctx context.Context, agent *store.Agent, proj
 			if !dropUnusableDefaultHarnessConfig(ctx, agent, harnessConfigTierTemplate) {
 				ctx = withTemplateDefaultHarnessConfig(ctx)
 			}
+		}
+	}
+
+	// Per-template model and thinking-level overrides fill empty slots ahead
+	// of project-wide defaults (request > project-template-override > project).
+	if templateOverride != nil {
+		if agent.AppliedConfig.Model == "" && templateOverride.Model != "" {
+			agent.AppliedConfig.Model = templateOverride.Model
+		}
+		if agent.AppliedConfig.ThinkingLevel == nil && templateOverride.ThinkingLevel != nil {
+			level := *templateOverride.ThinkingLevel
+			agent.AppliedConfig.ThinkingLevel = &level
 		}
 	}
 
@@ -776,7 +867,8 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 	// is operator-supplied and displaced the template, so failing to resolve
 	// it is worth a warning. Other provenances are classified below; a name
 	// supplied on the request stays at DEBUG (see the level table).
-	hcFromProjectAnnotation := hcName != "" && project != nil && project.Annotations != nil &&
+	hcFromProjectTemplateOverride := hcName != "" && projectTemplateOverrideHarnessConfigFromContext(ctx)
+	hcFromProjectAnnotation := hcName != "" && !hcFromProjectTemplateOverride && project != nil && project.Annotations != nil &&
 		project.Annotations[projectSettingDefaultHarnessConfig] == hcName
 	// A third provenance: the hub operational default_harness_config, applied
 	// by applyHubAgentDefaults just above the call to this function. Carried on
@@ -789,7 +881,7 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 	// occupied and applyHubAgentDefaults never fired — so it is defence in
 	// depth, not a live case. Kept so the two provenances stay mutually
 	// exclusive by construction rather than by that reasoning holding.
-	hcFromHubDefault := hcName != "" && !hcFromProjectAnnotation && hubDefaultHarnessConfigFromContext(ctx)
+	hcFromHubDefault := hcName != "" && !hcFromProjectTemplateOverride && !hcFromProjectAnnotation && hubDefaultHarnessConfigFromContext(ctx)
 	// A fourth provenance (ptone/scion#620): the template's declared
 	// harness_config/default_harness_config. It names a harness-config slug
 	// on purpose, so failing to resolve it means the template author's choice
@@ -798,7 +890,7 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 	// hub default: a request naming the same slug is request provenance, not
 	// template provenance), or set directly below when this function's own
 	// template fallback fills it.
-	hcFromTemplateDefault := hcName != "" && !hcFromProjectAnnotation && !hcFromHubDefault &&
+	hcFromTemplateDefault := hcName != "" && !hcFromProjectTemplateOverride && !hcFromProjectAnnotation && !hcFromHubDefault &&
 		templateDefaultHarnessConfigFromContext(ctx)
 	if hcName == "" && resolvedTemplate != nil {
 		// A template default that is not a harness-config name was dropped
@@ -894,13 +986,14 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 				projectID = project.ID
 			}
 			level := slog.LevelDebug
-			if hcFromProjectAnnotation || hcFromHubDefault || hcFromTemplateDefault {
+			if hcFromProjectTemplateOverride || hcFromProjectAnnotation || hcFromHubDefault || hcFromTemplateDefault {
 				level = slog.LevelWarn
 			}
 			s.agentLifecycleLog.Log(ctx, level,
 				"harness config not found in project or global scope; "+
 					"agent will be dispatched without a config ID/hash and the broker must resolve it locally",
 				"slug", hcName, "agent_id", agent.ID, "project_id", projectID,
+				"from_project_template_override", hcFromProjectTemplateOverride,
 				"from_project_annotation", hcFromProjectAnnotation,
 				"from_hub_default", hcFromHubDefault,
 				"from_template_default", hcFromTemplateDefault)

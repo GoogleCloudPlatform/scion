@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -47,6 +48,7 @@ const (
 	projectSettingDefaultHarnessAuth     = "scion.io/default-harness-auth"
 	projectSettingDefaultModel           = "scion.io/default-model"
 	projectSettingDefaultThinkingLevel   = "scion.io/default-thinking-level"
+	projectSettingTemplateOverrides      = "scion.io/template-overrides"
 	projectSettingTelemetryEnabled       = "scion.io/telemetry-enabled"
 	projectSettingTrajectoryCapture      = "scion.io/trajectory-capture"
 	projectSettingAutoExposePortsEnabled = "scion.io/auto-expose-ports-enabled"
@@ -171,6 +173,7 @@ var projectSettingKeys = []string{
 	projectSettingDefaultHarnessAuth,
 	projectSettingDefaultModel,
 	projectSettingDefaultThinkingLevel,
+	projectSettingTemplateOverrides,
 	projectSettingTelemetryEnabled,
 	projectSettingTrajectoryCapture,
 	projectSettingAutoExposePortsEnabled,
@@ -311,6 +314,27 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 		if present[projectSettingsFieldThinkingLevel] &&
 			rejectInvalidDefaultThinkingLevel(w, projectSettingsFieldThinkingLevel, merged.DefaultThinkingLevel) {
 			return
+		}
+
+		if present[projectSettingsFieldTemplateOverrides] {
+			if !s.experimentEnabled(experiments.ProjectTemplateOverrides) {
+				if !templateoverrides.Equal(stored.TemplateOverrides, merged.TemplateOverrides) {
+					writeRuntimeTargetRefusal(w, experimentDisabledRefusal(experiments.ProjectTemplateOverrides))
+					return
+				}
+			} else if rawOverrides, ok := extractRawProjectSettingField(body, projectSettingsFieldTemplateOverrides); ok {
+				parsedOverrides, err := templateoverrides.DecodeStrictJSON(rawOverrides)
+				if err != nil {
+					writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+						err.Error(),
+						map[string]interface{}{"field": projectSettingsFieldTemplateOverrides})
+					return
+				}
+				if parsedOverrides == nil {
+					parsedOverrides = map[string]hubclient.ProjectTemplateOverride{}
+				}
+				merged.TemplateOverrides = parsedOverrides
+			}
 		}
 
 		// A count limit is 0 (Unlimited) or more; null clears it
@@ -827,6 +851,7 @@ func (s *Server) validateBrokerDefaultSAIDs(w http.ResponseWriter, ctx context.C
 // struct tags.
 const (
 	projectSettingsFieldThinkingLevel                = "defaultThinkingLevel"
+	projectSettingsFieldTemplateOverrides            = "templateOverrides"
 	projectSettingsFieldMaxTurns                     = "defaultMaxTurns"
 	projectSettingsFieldMaxModelCalls                = "defaultMaxModelCalls"
 	projectSettingsFieldMaxDuration                  = "defaultMaxDuration"
@@ -1030,6 +1055,9 @@ func (s *Server) projectSettingsForResponse(project *store.Project) *hubclient.P
 	if s == nil || !s.experimentEnabled(experiments.TokenomicsTrajectoryCapture) {
 		settings.TrajectoryCapture = ""
 	}
+	if s == nil || !s.experimentEnabled(experiments.ProjectTemplateOverrides) {
+		settings.TemplateOverrides = nil
+	}
 	return settings
 }
 
@@ -1053,6 +1081,7 @@ func projectSettingsFromAnnotations(project *store.Project) *hubclient.ProjectSe
 			settings.DefaultThinkingLevel = &n
 		}
 	}
+	settings.TemplateOverrides = templateOverridesFromAnnotations(project.Annotations)
 	if v := project.Annotations[projectSettingActiveProfile]; v != "" {
 		settings.ActiveProfile = &v
 	}
@@ -1147,6 +1176,9 @@ func applyProjectSettingsToAnnotations(project *store.Project, settings *hubclie
 		project.Annotations[projectSettingDefaultThinkingLevel] = strconv.Itoa(*settings.DefaultThinkingLevel)
 	} else {
 		delete(project.Annotations, projectSettingDefaultThinkingLevel)
+	}
+	if settings.TemplateOverrides != nil {
+		setTemplateOverridesAnnotation(project.Annotations, settings.TemplateOverrides)
 	}
 	// The active profile is kept when nil: the web settings page does not
 	// send it, and a save there must not wipe it (ptone/scion#3383). An
@@ -1260,6 +1292,46 @@ func setOrDelete(m map[string]string, key, value string) {
 	} else {
 		m[key] = value
 	}
+}
+
+func extractRawProjectSettingField(body []byte, fieldName string) (json.RawMessage, bool) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, false
+	}
+	if v, ok := raw[fieldName]; ok {
+		return v, true
+	}
+	for _, k := range slices.Sorted(maps.Keys(raw)) {
+		if strings.EqualFold(k, fieldName) {
+			return raw[k], true
+		}
+	}
+	return nil, false
+}
+
+func templateOverridesFromAnnotations(annotations map[string]string) map[string]hubclient.ProjectTemplateOverride {
+	if annotations == nil {
+		return nil
+	}
+	raw, ok := annotations[projectSettingTemplateOverrides]
+	if !ok || raw == "" {
+		return nil
+	}
+	parsed, err := templateoverrides.ParseAnnotation(raw)
+	if err != nil {
+		return nil
+	}
+	return parsed
+}
+
+func setTemplateOverridesAnnotation(annotations map[string]string, overrides map[string]hubclient.ProjectTemplateOverride) {
+	encoded, err := templateoverrides.MarshalAnnotation(overrides)
+	if err != nil || encoded == "" {
+		delete(annotations, projectSettingTemplateOverrides)
+		return
+	}
+	annotations[projectSettingTemplateOverrides] = encoded
 }
 
 // applyProjectDefaults applies project-level defaults from annotations to the agent's

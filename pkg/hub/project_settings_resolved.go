@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -284,6 +285,9 @@ var resolvedSettingDescriptors = map[string]resolvedSettingDescriptor{
 		path:              []string{"default_thinking_level"},
 		absentWhenMissing: true, // *int with omitempty; a clear (null) deletes the key and 0 is rejected, so absence is unambiguous
 	},
+	projectSettingTemplateOverrides: {
+		source: hubSourceNone,
+	},
 	projectSettingTelemetryEnabled: {
 		source: hubSourceTelemetryDefault,
 	},
@@ -465,6 +469,7 @@ func (s *Server) resolvedProjectSettings(project *store.Project) *ResolvedProjec
 	ceilings := s.agentLimitCeilings()
 
 	trajCaptureOn := s.experimentEnabled(experiments.TokenomicsTrajectoryCapture)
+	templateOverridesOn := s.experimentEnabled(experiments.ProjectTemplateOverrides)
 	settings := make(map[string]ResolvedProjectSetting, len(projectSettingKeys))
 	for _, key := range projectSettingKeys {
 		if key == projectSettingUsageUnmeasuredPolicy && !s.tokenBudgetsEnabled() {
@@ -474,7 +479,9 @@ func (s *Server) resolvedProjectSettings(project *store.Project) *ResolvedProjec
 			HubDefault: ResolvedHubDefaultUnknown,
 		}
 
-		if project.Annotations != nil && (key != projectSettingTrajectoryCapture || trajCaptureOn) {
+		if project.Annotations != nil &&
+			(key != projectSettingTrajectoryCapture || trajCaptureOn) &&
+			(key != projectSettingTemplateOverrides || templateOverridesOn) {
 			if val, ok := project.Annotations[key]; ok && projectAnnotationInEffect(key, val) {
 				v := val
 				entry.ProjectSet = true
@@ -555,6 +562,10 @@ func projectAnnotationInEffect(key, val string) bool {
 	}
 	if key == projectSettingTrajectoryCapture {
 		return telemetrycontract.IsValidTrajectoryCapturePolicy(strings.TrimSpace(val))
+	}
+	if key == projectSettingTemplateOverrides {
+		m, err := templateoverrides.ParseAnnotation(val)
+		return err == nil && len(m) > 0
 	}
 	return true
 }

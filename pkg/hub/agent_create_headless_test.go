@@ -974,6 +974,7 @@ func TestHeadlessCreate_ProjectDefaultsParityTable(t *testing.T) {
 			projectSettingDefaultHarnessAuth:                 "api-key",
 			projectSettingDefaultModel:                       "claude-sonnet-4-5",
 			projectSettingDefaultThinkingLevel:               "medium",
+			projectSettingTemplateOverrides:                  `{"` + tmpl.Slug + `":{"harnessConfig":"parity-hc","model":"large"}}`,
 			projectSettingTelemetryEnabled:                   "true",
 			projectSettingTrajectoryCapture:                  "metadata_only",
 			projectSettingAutoExposePortsEnabled:             "true",

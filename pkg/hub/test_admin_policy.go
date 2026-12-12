@@ -527,16 +527,17 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.LargeUploads:                         testAdminPolicyDeny,
 	// All experiments are deny for test identities (admin tier design §3.6.1);
 	// a human admin enables hub.mcp_server for live E2E.
-	experiments.MCPServer:              testAdminPolicyDeny,
-	experiments.ConversationLifecycle:  testAdminPolicyDeny,
-	experiments.GitHubExtraRepos:       testAdminPolicyDeny,
-	experiments.SCMMultiProvider:       testAdminPolicyDeny,
-	experiments.ProjectSSHKey:          testAdminPolicyDeny,
-	experiments.ProjectTemplateBundles: testAdminPolicyDeny,
-	experiments.ProjectApplications:    testAdminPolicyDeny,
-	experiments.ChatReactions:          testAdminPolicyDeny,
-	experiments.WorkspaceMigration:     testAdminPolicyDeny,
-	experiments.UATSecretReadSelector:  testAdminPolicyDeny,
+	experiments.MCPServer:                testAdminPolicyDeny,
+	experiments.ConversationLifecycle:    testAdminPolicyDeny,
+	experiments.GitHubExtraRepos:         testAdminPolicyDeny,
+	experiments.SCMMultiProvider:         testAdminPolicyDeny,
+	experiments.ProjectSSHKey:            testAdminPolicyDeny,
+	experiments.ProjectTemplateBundles:   testAdminPolicyDeny,
+	experiments.ProjectTemplateOverrides: testAdminPolicyDeny,
+	experiments.ProjectApplications:      testAdminPolicyDeny,
+	experiments.ChatReactions:            testAdminPolicyDeny,
+	experiments.WorkspaceMigration:       testAdminPolicyDeny,
+	experiments.UATSecretReadSelector:    testAdminPolicyDeny,
 }
 
 // testAdminPolicyInputs are the vocabularies the classification must cover.

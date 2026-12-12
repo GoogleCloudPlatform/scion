@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 )
 
@@ -1136,6 +1138,20 @@ func formatSettingValue(v any) string {
 			return strconv.FormatInt(int64(tv), 10)
 		}
 		return strconv.FormatFloat(tv, 'f', -1, 64)
+	case map[string]hubclient.ProjectTemplateOverride:
+		encoded, err := templateoverrides.MarshalAnnotation(tv)
+		if err != nil {
+			return fmt.Sprintf("%v", tv)
+		}
+		return encoded
+	case map[string]any:
+		if len(tv) == 0 {
+			return ""
+		}
+		if b, err := json.Marshal(tv); err == nil {
+			return string(b)
+		}
+		return fmt.Sprintf("%v", tv)
 	default:
 		return fmt.Sprintf("%v", tv)
 	}

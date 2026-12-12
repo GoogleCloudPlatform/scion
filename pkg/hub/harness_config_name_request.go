@@ -56,10 +56,11 @@ const (
 	// harnessConfigTierRecorded is an explicit value replayed from an
 	// agent's recorded create inputs (reincarnate), written before request
 	// values were checked.
-	harnessConfigTierRecorded = "recorded"
-	harnessConfigTierProject  = "project default"
-	harnessConfigTierTemplate = "template default"
-	harnessConfigTierHub      = "hub default"
+	harnessConfigTierRecorded        = "recorded"
+	harnessConfigTierProjectTemplate = "project template override"
+	harnessConfigTierProject         = "project default"
+	harnessConfigTierTemplate        = "template default"
+	harnessConfigTierHub             = "hub default"
 )
 
 // dropUnusableDefaultHarnessConfig clears a harness-config name that a

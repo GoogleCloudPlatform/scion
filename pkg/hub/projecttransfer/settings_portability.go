@@ -27,6 +27,7 @@ const (
 	SettingTypeString SettingValueType = "string"
 	SettingTypeInt    SettingValueType = "int"
 	SettingTypeBool   SettingValueType = "bool"
+	SettingTypeObject SettingValueType = "object"
 )
 
 // SettingPortability classifies one project setting annotation key for
@@ -54,7 +55,7 @@ type SettingPortability struct {
 // projectSettingKeys. A hub-side exhaustiveness test fails if any key in
 // projectSettingKeys is absent here or if any stale key remains.
 var ProjectSettingPortability = map[string]SettingPortability{
-	// Portable settings (20 keys).
+	// Portable settings (22 keys).
 	"scion.io/default-template": {
 		AnnotationKey: "scion.io/default-template",
 		APIKey:        "defaultTemplate",
@@ -79,6 +80,12 @@ var ProjectSettingPortability = map[string]SettingPortability{
 		AnnotationKey: "scion.io/default-thinking-level",
 		APIKey:        "defaultThinkingLevel",
 		ValueType:     SettingTypeInt,
+		Portable:      true,
+	},
+	"scion.io/template-overrides": {
+		AnnotationKey: "scion.io/template-overrides",
+		APIKey:        "templateOverrides",
+		ValueType:     SettingTypeObject,
 		Portable:      true,
 	},
 	"scion.io/telemetry-enabled": {
