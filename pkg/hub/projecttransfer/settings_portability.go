@@ -82,8 +82,8 @@ var ProjectSettingPortability = map[string]SettingPortability{
 		ValueType:     SettingTypeInt,
 		Portable:      true,
 	},
-	"scion.io/template-overrides": {
-		AnnotationKey: "scion.io/template-overrides",
+	"scion.dev/template-overrides": {
+		AnnotationKey: "scion.dev/template-overrides",
 		APIKey:        "templateOverrides",
 		ValueType:     SettingTypeObject,
 		Portable:      true,

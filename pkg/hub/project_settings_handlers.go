@@ -48,7 +48,7 @@ const (
 	projectSettingDefaultHarnessAuth     = "scion.io/default-harness-auth"
 	projectSettingDefaultModel           = "scion.io/default-model"
 	projectSettingDefaultThinkingLevel   = "scion.io/default-thinking-level"
-	projectSettingTemplateOverrides      = "scion.io/template-overrides"
+	projectSettingTemplateOverrides      = "scion.dev/template-overrides"
 	projectSettingTelemetryEnabled       = "scion.io/telemetry-enabled"
 	projectSettingTrajectoryCapture      = "scion.io/trajectory-capture"
 	projectSettingAutoExposePortsEnabled = "scion.io/auto-expose-ports-enabled"

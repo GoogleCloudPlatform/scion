@@ -32,7 +32,7 @@ import (
 )
 
 func TestProjectSettingPortability_TemplateOverridesClassifiedPortable(t *testing.T) {
-	sp, ok := ClassifyProjectSetting("scion.io/template-overrides")
+	sp, ok := ClassifyProjectSetting("scion.dev/template-overrides")
 	require.True(t, ok)
 	assert.True(t, sp.Portable)
 	assert.Equal(t, "templateOverrides", sp.APIKey)
@@ -40,7 +40,7 @@ func TestProjectSettingPortability_TemplateOverridesClassifiedPortable(t *testin
 
 	byAPI, ok := PortableSettingByAPIKey("templateOverrides")
 	require.True(t, ok)
-	assert.Equal(t, "scion.io/template-overrides", byAPI.AnnotationKey)
+	assert.Equal(t, "scion.dev/template-overrides", byAPI.AnnotationKey)
 }
 
 func TestCollector_ExportsTemplateOverridesAndTracksDependencies(t *testing.T) {
@@ -50,7 +50,7 @@ func TestCollector_ExportsTemplateOverridesAndTracksDependencies(t *testing.T) {
 			Slug: "demo",
 			Name: "Demo",
 			Annotations: map[string]string{
-				"scion.io/template-overrides": `{"coordinator":{"harnessConfig":"antigravity","model":"medium"},"developer":{"harnessConfig":"proj-hc","model":"large","thinkingLevel":60}}`,
+				"scion.dev/template-overrides": `{"coordinator":{"harnessConfig":"antigravity","model":"medium"},"developer":{"harnessConfig":"proj-hc","model":"large","thinkingLevel":60}}`,
 			},
 		},
 		templates: []store.Template{
@@ -308,7 +308,7 @@ func TestCollector_WriteReadPlan_TemplateOverridesYAMLRoundTrip(t *testing.T) {
 			Slug: "rt-demo",
 			Name: "Round Trip Demo",
 			Annotations: map[string]string{
-				"scion.io/template-overrides": `{"developer":{"harnessConfig":"antigravity","model":"large","thinkingLevel":60},"reviewer":{"model":"medium"}}`,
+				"scion.dev/template-overrides": `{"developer":{"harnessConfig":"antigravity","model":"large","thinkingLevel":60},"reviewer":{"model":"medium"}}`,
 			},
 		},
 	}

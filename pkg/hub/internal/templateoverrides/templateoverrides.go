@@ -14,7 +14,7 @@
 
 // Package templateoverrides implements parsing, strict validation,
 // normalization, pruning, and canonical annotation serialization for
-// project-level per-template overrides (scion.io/template-overrides).
+// project-level per-template overrides (scion.dev/template-overrides).
 package templateoverrides
 
 import (
@@ -252,7 +252,7 @@ func DecodeAny(raw any) (map[string]hubclient.ProjectTemplateOverride, error) {
 	return DecodeStrictJSON(b)
 }
 
-// ParseAnnotation parses the stored scion.io/template-overrides annotation JSON.
+// ParseAnnotation parses the stored scion.dev/template-overrides annotation JSON.
 // Returns nil, nil when raw is empty or yields no non-empty entries.
 // Returns an error if raw is malformed JSON so callers can log a WARN and fail closed.
 func ParseAnnotation(raw string) (map[string]hubclient.ProjectTemplateOverride, error) {
@@ -297,7 +297,7 @@ func ParseAnnotation(raw string) (map[string]hubclient.ProjectTemplateOverride, 
 }
 
 // MarshalAnnotation serializes m into canonical compact JSON for storage in
-// project.Annotations["scion.io/template-overrides"]. Returns "", nil when m
+// project.Annotations["scion.dev/template-overrides"]. Returns "", nil when m
 // has no non-empty entries (signaling that the annotation key should be deleted).
 func MarshalAnnotation(m map[string]hubclient.ProjectTemplateOverride) (string, error) {
 	if len(m) == 0 {

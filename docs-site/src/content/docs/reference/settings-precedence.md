@@ -69,7 +69,7 @@ built-in defaults
       < hub defaults (agent_defaults)
         < template (see the note below)
           < project defaults (project settings and scion.io/default-* annotations)
-            < project per-template overrides (templateOverrides / scion.io/template-overrides; gated by hub.project_template_overrides)
+            < project per-template overrides (templateOverrides / scion.dev/template-overrides; gated by hub.project_template_overrides)
               < requester inline config
                 < requester CLI flags (--model, --harness-config, ...)
 ```
@@ -844,7 +844,7 @@ over every lower tier, and no default fills it.
 | Highest | the requester's explicit CLI flags (`--model`, `--harness-config`, ...) |
 | | the agent-create request / inline config |
 | | **(`thinking_level` only)** the resolved model size alias's declared level (`model-alias-thinking-levels.yaml`), including the harness-config default `model:` alias when no rung sets a model |
-| | **(`harness_config`, `model`, `thinking_level` only)** the project's per-template override (`templateOverrides` / `scion.io/template-overrides`, matched by lowercase template slug; active when [`hub.project_template_overrides`](/scion/reference/experiments/) is enabled) |
+| | **(`harness_config`, `model`, `thinking_level` only)** the project's per-template override (`templateOverrides` / `scion.dev/template-overrides`, matched by lowercase template slug; active when [`hub.project_template_overrides`](/scion/reference/experiments/) is enabled) |
 | | the project's `scion.io/default-*` annotation (e.g., `scion.io/default-harness-config`, `scion.io/default-model`, `scion.io/default-thinking-level`) |
 | | the template's `scion-agent.yaml` (for `harness_config`: only a declared `harness_config` / `default_harness_config`, never the template's `harness` type) |
 | | hub `agent_defaults` (`default_harness_config`, `default_model`, `default_thinking_level`, resolved by the hub at create; `default_max_turns`, `default_max_model_calls`, `default_max_duration`, applied by the broker on every start in a database-backed hub; in file mode the hub sends nothing and the broker's `settings.yaml` defaults apply alone) |
@@ -890,7 +890,7 @@ gemini-cli agent) makes that agent fail at launch.
 
 When the [`hub.project_template_overrides`](/scion/reference/experiments/) experiment is enabled,
 project administrators can override `harnessConfig`, `model`, and `thinkingLevel` (`1`–`100`) per
-template slug in project settings (`scion.io/template-overrides`) without forking or mutating
+template slug in project settings (`scion.dev/template-overrides`) without forking or mutating
 templates—including global, project, user-scoped, and immutable app-managed templates:
 
 - **Per-field precedence:** `request > project-template-override > project-wide > template > hub > broker/harness-config`. Each field resolves independently: overriding only `model` for a template leaves `harnessConfig` and `thinkingLevel` to inherit from the project-wide default, template, or hub.

@@ -250,7 +250,7 @@ func effectiveTemplateSlug(resolvedTemplate *store.Template, agentTemplate strin
 	return templateoverrides.NormalizeSlug(agentTemplate)
 }
 
-// lookupProjectTemplateOverride reads the project's scion.io/template-overrides
+// lookupProjectTemplateOverride reads the project's scion.dev/template-overrides
 // annotation and returns the override for slug, or nil if absent. Malformed
 // stored JSON logs a WARN and degrades gracefully to nil (never fails create).
 func lookupProjectTemplateOverride(agent *store.Agent, project *store.Project, slug string) *hubclient.ProjectTemplateOverride {
