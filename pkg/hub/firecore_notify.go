@@ -50,6 +50,10 @@ const (
 	FireNotifySinkUser  = "user_notice"
 	FireNotifySinkAgent = "agent_message"
 
+	// FireNotifyOutcomeAutoPaused is the outcome label used in cooldown claims
+	// and synthetic attributes for repeated-error auto-pause notices (§4.4).
+	FireNotifyOutcomeAutoPaused = "auto_paused"
+
 	// ExecutorKindTriggerNotify identifies the notify-on-failure agent-message
 	// sink in ExecutorContext (catalog entry point sendAgentFireNotification:message).
 	ExecutorKindTriggerNotify = "trigger_notify"
@@ -122,12 +126,74 @@ func TriggerNotifyDerivedEventID(fireID string) string {
 
 // AfterErrorOutcome implements trigger.RepeatedErrorPolicy, pausing active
 // triggers that reach the consecutive-error threshold when hub.trigger_auto_pause
-// is enabled (ptone/scion#8587).
+// is enabled (ptone/scion#8587). On a winning pause it emits the auto-pause
+// notices strictly outside any transaction via the Stage 2 §10 sinks.
 func (c serverTriggerCore) AfterErrorOutcome(ctx context.Context, triggerID, eventID, fireID string) {
 	if c.srv == nil || !c.srv.experimentEnabled(experiments.TriggerAutoPause) {
 		return
 	}
-	c.srv.triggerSvc().PauseTriggerForRepeatedErrors(ctx, triggerID, triggerhandlers.TriggerAutoPauseThreshold, nil)
+	if pausedTr, paused := c.srv.triggerSvc().PauseTriggerForRepeatedErrors(ctx, triggerID, triggerhandlers.TriggerAutoPauseThreshold, nil); paused && pausedTr != nil {
+		notifyTriggerAutoPaused(ctx, c.srv, pausedTr, fireID)
+	}
+}
+
+func buildTriggerAutoPauseMessage(defName string, consecutiveErrors int) string {
+	name := sanitizeFireNotifyReason(hubfire.FireStatus(""), defName)
+	return fmt.Sprintf("Trigger %s was paused after %d consecutive failed or refused fires. Fix the cause, then resume it.", name, consecutiveErrors)
+}
+
+// notifyTriggerAutoPaused delivers repeated-error auto-pause notices through
+// the Stage 2 §10 sinks (user notice and, when configured, agent message),
+// regardless of OnOutcomes. UserNotice: false suppresses only the user sink.
+// Must be called strictly outside any transaction.
+func notifyTriggerAutoPaused(ctx context.Context, s *Server, tr *store.Trigger, fireID string) {
+	if s == nil || s.store == nil || tr == nil || tr.ID == "" {
+		return
+	}
+	policy := effectiveTriggerNotifyPolicy(tr)
+	if !policy.UserNotice && strings.TrimSpace(policy.AgentID) == "" {
+		return
+	}
+	cooldown := policy.Cooldown
+	if cooldown <= 0 {
+		cooldown = DefaultFireNotifyCooldown
+	}
+	now := s.fireNotifyNow()
+	window := fireNotifyCooldownWindow(now, cooldown)
+	defName := tr.Name
+	if defName == "" {
+		defName = tr.ID
+	}
+	msg := buildTriggerAutoPauseMessage(defName, tr.ConsecutiveErrorCount)
+	req := hubfire.FireRequest{
+		ProjectID: tr.ProjectID,
+		Authority: hubfire.RecordedAuthority{
+			Attribution:    tr.InitiatorAttribution,
+			Ceiling:        tr.AuthorityCeiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   tr.ID,
+			FireID:         fireID,
+		},
+		ActionType: tr.ActionType,
+		Event: &hubfire.FireEvent{
+			ProjectID: tr.ProjectID,
+			Trigger: &hubfire.FireTriggerRef{
+				ID:   tr.ID,
+				Name: defName,
+			},
+		},
+	}
+	out := hubfire.FireOutcome{
+		Status: hubfire.FireStatus(FireNotifyOutcomeAutoPaused),
+		Error:  store.TriggerStatusReasonRepeatedErrors,
+	}
+	ctx = withFireHistoryCreator(ctx, tr.CreatedBy)
+	if policy.UserNotice {
+		s.sendUserFireNotification(ctx, req, out, hubfire.DefinitionKindTrigger, tr.ID, store.TriggerStatusReasonRepeatedErrors, now, window, msg)
+	}
+	if strings.TrimSpace(policy.AgentID) != "" {
+		s.sendAgentFireNotification(ctx, req, out, policy, hubfire.DefinitionKindTrigger, tr.ID, store.TriggerStatusReasonRepeatedErrors, now, window, msg)
+	}
 }
 
 // fireNotifyCooldownWindow returns the fixed-window bucket index
@@ -244,10 +310,10 @@ func (s *Server) notifyFireOutcome(ctx context.Context, req hubfire.FireRequest,
 	reason := sanitizeFireNotifyReason(out.Status, out.Error)
 
 	if policy.UserNotice {
-		s.sendUserFireNotification(ctx, req, out, defKind, defID, reason, now, window)
+		s.sendUserFireNotification(ctx, req, out, defKind, defID, reason, now, window, "")
 	}
 	if strings.TrimSpace(policy.AgentID) != "" {
-		s.sendAgentFireNotification(ctx, req, out, policy, defKind, defID, reason, now, window)
+		s.sendAgentFireNotification(ctx, req, out, policy, defKind, defID, reason, now, window, "")
 	}
 }
 
@@ -341,6 +407,7 @@ func (s *Server) sendUserFireNotification(
 	defKind, defID, reason string,
 	now time.Time,
 	window int64,
+	msgOverride string,
 ) {
 	origFireID := req.Authority.FireID
 	if origFireID == "" {
@@ -413,8 +480,11 @@ func (s *Server) sendUserFireNotification(
 		}
 	}
 
-	defName := s.resolveFireDefinitionName(writeCtx, defKind, defID, req)
-	msg := buildFireNotifyMessage(defKind, defID, defName, req.ProjectID, req.Authority.FireID, out.Status, reason)
+	msg := msgOverride
+	if msg == "" {
+		defName := s.resolveFireDefinitionName(writeCtx, defKind, defID, req)
+		msg = buildFireNotifyMessage(defKind, defID, defName, req.ProjectID, req.Authority.FireID, out.Status, reason)
+	}
 
 	err = s.writeUserNotification(writeCtx, userNotice{
 		Kind:             store.NotificationKindTriggerFireFailed,
@@ -442,6 +512,7 @@ func (s *Server) sendAgentFireNotification(
 	defKind, defID, reason string,
 	now time.Time,
 	window int64,
+	msgOverride string,
 ) {
 	origFireID := req.Authority.FireID
 	if origFireID == "" {
@@ -486,7 +557,10 @@ func (s *Server) sendAgentFireNotification(
 	}
 
 	defName := s.resolveFireDefinitionName(writeCtx, defKind, defID, req)
-	msg := buildFireNotifyMessage(defKind, defID, defName, req.ProjectID, req.Authority.FireID, out.Status, reason)
+	msg := msgOverride
+	if msg == "" {
+		msg = buildFireNotifyMessage(defKind, defID, defName, req.ProjectID, req.Authority.FireID, out.Status, reason)
+	}
 
 	rawPayload, err := json.Marshal(MessageEventPayload{
 		AgentID:   policy.AgentID,

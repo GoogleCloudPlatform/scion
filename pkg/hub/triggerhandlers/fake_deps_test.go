@@ -1094,6 +1094,10 @@ func (d *fakeDeps) NewTriggerAudit(ctx context.Context, mutationType, triggerID 
 		Timestamp:    d.Now(),
 	}
 	d.ApplyAuditActor(ctx, rec)
+	if rec.ActorPrincipalKind == "" {
+		rec.ActorPrincipalKind = "system"
+		rec.ActorPrincipalID = "hub"
+	}
 	return rec
 }
 
