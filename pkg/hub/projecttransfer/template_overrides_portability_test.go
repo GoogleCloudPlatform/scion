@@ -325,7 +325,7 @@ func TestCollector_WriteReadPlan_TemplateOverridesYAMLRoundTrip(t *testing.T) {
 	// and omitempty on zero-value fields.
 	gzr, err := gzip.NewReader(bytes.NewReader(archiveBuf.Bytes()))
 	require.NoError(t, err)
-	defer gzr.Close()
+	defer func() { _ = gzr.Close() }()
 	tr := tar.NewReader(gzr)
 	var manifestYAML string
 	for {
