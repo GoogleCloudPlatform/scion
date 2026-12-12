@@ -599,22 +599,33 @@ func TestSystemOneEvaluateTypesMatchHub(t *testing.T) {
 }
 
 func TestSystemOneHelp_PointsToSkillAndBounded(t *testing.T) {
-	parent := newSystemOneCmd()
+	t.Cleanup(func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+		for _, c := range []*cobra.Command{rootCmd, systemOneCmd, systemOneEvaluateCmd} {
+			if f := c.Flags().Lookup("help"); f != nil {
+				_ = f.Value.Set("false")
+				f.Changed = false
+			}
+		}
+	})
+
 	var parentOut bytes.Buffer
-	parent.SetOut(&parentOut)
-	parent.SetErr(&parentOut)
-	parent.SetArgs([]string{"--help"})
-	require.NoError(t, parent.Execute())
+	rootCmd.SetOut(&parentOut)
+	rootCmd.SetErr(&parentOut)
+	rootCmd.SetArgs([]string{"system-one", "--help"})
+	require.NoError(t, rootCmd.Execute())
 	assert.Contains(t, parentOut.String(), "scion-system-one")
 
-	evalCmd := newSystemOneEvaluateCmd()
 	var evalOut bytes.Buffer
-	evalCmd.SetOut(&evalOut)
-	evalCmd.SetErr(&evalOut)
-	evalCmd.SetArgs([]string{"--help"})
-	require.NoError(t, evalCmd.Execute())
+	rootCmd.SetOut(&evalOut)
+	rootCmd.SetErr(&evalOut)
+	rootCmd.SetArgs([]string{"system-one", "evaluate", "--help"})
+	require.NoError(t, rootCmd.Execute())
 	helpText := evalOut.String()
 	assert.Contains(t, helpText, "scion-system-one")
+	assert.Contains(t, helpText, "scion help global-flags")
 	lines := strings.Count(helpText, "\n")
 	assert.Less(t, lines, 60, "scion system-one evaluate --help must stay under 60 lines (got %d)", lines)
 }

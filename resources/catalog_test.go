@@ -595,9 +595,9 @@ func TestPlatformSkillsFS_ScionSystemOne(t *testing.T) {
 	if strings.Contains(body, "scion:experiment") {
 		t.Errorf("scion-system-one/SKILL.md must not contain scion:experiment blocks")
 	}
-	for _, forbidden := range []string{"/scion-volumes/", "scratchpad", "devs1skill", "s1-cli-tester"} {
+	for _, forbidden := range []string{"/scion-volumes/", "scratchpad", "devs1skill", "s1-cli-tester", "experiment_disabled"} {
 		if strings.Contains(strings.ToLower(raw), forbidden) {
-			t.Errorf("scion-system-one/SKILL.md contains forbidden internal reference %q", forbidden)
+			t.Errorf("scion-system-one/SKILL.md contains forbidden reference %q", forbidden)
 		}
 	}
 
