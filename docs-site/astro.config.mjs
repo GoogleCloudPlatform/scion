@@ -125,6 +125,8 @@ export default defineConfig({
 							label: 'Release Notes',
 							items: [
 								{ label: 'Overview', slug: 'release-notes' },
+								{ label: 'v0.5.0-preview.2', slug: 'release-notes/v0-5-0-preview-2' },
+								{ label: 'v0.5.0-preview.1', slug: 'release-notes/v0-5-0-preview-1' },
 								{ label: 'v0.4.0', slug: 'release-notes/v0-4-0' },
 								{ label: 'v0.4.0-preview.6', slug: 'release-notes/v0-4-0-preview-6' },
 								{ label: 'v0.4.0-preview.5', slug: 'release-notes/v0-4-0-preview-5' },
