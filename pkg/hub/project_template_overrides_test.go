@@ -482,6 +482,89 @@ func TestDeriveAgentConfig_TemplateOverridesPrecedenceMatrix(t *testing.T) {
 		assert.Contains(t, logOut, "level=WARN")
 		assert.Contains(t, logOut, "from_project_template_override=true")
 	})
+
+	t.Run("template beats hub when project-wide and override are absent", func(t *testing.T) {
+		noProjDefaults := &store.Project{
+			ID:          project.ID,
+			Annotations: map[string]string{},
+		}
+		ag := &store.Agent{
+			ID:            "ag-8",
+			Name:          "ag-8",
+			ProjectID:     project.ID,
+			Template:      "tmpl-uuid-dev",
+			AppliedConfig: &store.AgentAppliedConfig{},
+		}
+		require.NoError(t, srv.deriveAgentConfig(ctx, ag, noProjDefaults, resolvedTmpl))
+		assert.Equal(t, "tmpl-hc", ag.AppliedConfig.HarnessConfig)
+		assert.Equal(t, "tmpl-model", ag.AppliedConfig.Model)
+		require.NotNil(t, ag.AppliedConfig.ThinkingLevel)
+		assert.Equal(t, 20, *ag.AppliedConfig.ThinkingLevel)
+	})
+
+	t.Run("hub default applies when request, override, project-wide, and template are absent", func(t *testing.T) {
+		noProjDefaults := &store.Project{
+			ID:          project.ID,
+			Annotations: map[string]string{},
+		}
+		ag := &store.Agent{
+			ID:            "ag-9",
+			Name:          "ag-9",
+			ProjectID:     project.ID,
+			Template:      "unmatched-local",
+			AppliedConfig: &store.AgentAppliedConfig{},
+		}
+		require.NoError(t, srv.deriveAgentConfig(ctx, ag, noProjDefaults, nil))
+		assert.Equal(t, "hub-hc", ag.AppliedConfig.HarnessConfig)
+		assert.Equal(t, "hub-model", ag.AppliedConfig.Model)
+		require.NotNil(t, ag.AppliedConfig.ThinkingLevel)
+		assert.Equal(t, 10, *ag.AppliedConfig.ThinkingLevel)
+	})
+
+	t.Run("partial template override inherits remaining fields from template when project-wide is absent", func(t *testing.T) {
+		onlyOverrideProj := &store.Project{
+			ID: project.ID,
+			Annotations: map[string]string{
+				projectSettingTemplateOverrides: `{"developer":{"model":"ov-only-model"}}`,
+			},
+		}
+		ag := &store.Agent{
+			ID:            "ag-10",
+			Name:          "ag-10",
+			ProjectID:     project.ID,
+			Template:      "tmpl-uuid-dev",
+			AppliedConfig: &store.AgentAppliedConfig{},
+		}
+		require.NoError(t, srv.deriveAgentConfig(ctx, ag, onlyOverrideProj, resolvedTmpl))
+		assert.Equal(t, "tmpl-hc", ag.AppliedConfig.HarnessConfig, "unoverridden harnessConfig falls through to template")
+		assert.Equal(t, "ov-only-model", ag.AppliedConfig.Model, "overridden model wins over template")
+		require.NotNil(t, ag.AppliedConfig.ThinkingLevel)
+		assert.Equal(t, 20, *ag.AppliedConfig.ThinkingLevel, "unoverridden thinkingLevel falls through to template")
+	})
+
+	t.Run("experiment off skips project template override rung and falls through to project-wide default", func(t *testing.T) {
+		srvOff, sOff := testServer(t)
+		projOff := createTestProjectForSettings(t, sOff)
+		projOff.Annotations = map[string]string{
+			projectSettingDefaultHarnessConfig: "proj-hc",
+			projectSettingDefaultModel:         "proj-model",
+			projectSettingDefaultThinkingLevel: "30",
+			projectSettingTemplateOverrides:    `{"developer":{"harnessConfig":"ov-hc","model":"ov-model","thinkingLevel":40}}`,
+		}
+		require.NoError(t, sOff.UpdateProject(ctx, projOff))
+		ag := &store.Agent{
+			ID:            "ag-off",
+			Name:          "ag-off",
+			ProjectID:     projOff.ID,
+			Template:      "developer",
+			AppliedConfig: &store.AgentAppliedConfig{},
+		}
+		require.NoError(t, srvOff.deriveAgentConfig(ctx, ag, projOff, resolvedTmpl))
+		assert.Equal(t, "proj-hc", ag.AppliedConfig.HarnessConfig)
+		assert.Equal(t, "proj-model", ag.AppliedConfig.Model)
+		require.NotNil(t, ag.AppliedConfig.ThinkingLevel)
+		assert.Equal(t, 30, *ag.AppliedConfig.ThinkingLevel)
+	})
 }
 
 func TestReincarnate_TemplateOverrides_PinsHarnessConfigAndUpdatesModelAndThinking(t *testing.T) {
