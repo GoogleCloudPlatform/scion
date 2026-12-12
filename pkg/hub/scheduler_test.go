@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"log/slog"
@@ -107,57 +108,58 @@ func TestSchedulerTickZero(t *testing.T) {
 
 func TestSchedulerRecurringInterval(t *testing.T) {
 	t.Parallel()
-	s := newTestScheduler(30 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		const tickInterval = 30 * time.Millisecond
+		s := newTestScheduler(tickInterval)
 
-	var every1 atomic.Int32
-	var every2 atomic.Int32
-	var every3 atomic.Int32
+		var every1 atomic.Int32
+		var every2 atomic.Int32
+		var every3 atomic.Int32
 
-	s.RegisterRecurring("every-1", 1, func(ctx context.Context) {
-		every1.Add(1)
+		s.RegisterRecurring("every-1", 1, func(ctx context.Context) {
+			every1.Add(1)
+		})
+		s.RegisterRecurring("every-2", 2, func(ctx context.Context) {
+			every2.Add(1)
+		})
+		s.RegisterRecurring("every-3", 3, func(ctx context.Context) {
+			every3.Add(1)
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		s.Start(ctx)
+		// Wait for tick 0 (all handlers fire) and its handler goroutines to complete.
+		synctest.Wait()
+
+		// Advance 6 ticks deterministically on the fake clock (ticks 0..6):
+		// tick 0: all fire. tick 1: every-1. tick 2: every-1, every-2. tick 3: every-1, every-3.
+		// tick 4: every-1, every-2. tick 5: every-1. tick 6: every-1, every-2, every-3.
+		for range 6 {
+			time.Sleep(tickInterval)
+			synctest.Wait()
+		}
+
+		s.Stop()
+
+		got1 := every1.Load()
+		got2 := every2.Load()
+		got3 := every3.Load()
+
+		// every-1 should run on every tick: 0, 1, 2, 3, 4, 5, 6 (7 times)
+		if got1 != 7 {
+			t.Errorf("every-1 handler expected 7 invocations, got %d", got1)
+		}
+		// every-2 should run on ticks 0, 2, 4, 6 (4 times)
+		if got2 != 4 {
+			t.Errorf("every-2 handler expected 4 invocations, got %d", got2)
+		}
+		// every-3 should run on ticks 0, 3, 6 (3 times)
+		if got3 != 3 {
+			t.Errorf("every-3 handler expected 3 invocations, got %d", got3)
+		}
 	})
-	s.RegisterRecurring("every-2", 2, func(ctx context.Context) {
-		every2.Add(1)
-	})
-	s.RegisterRecurring("every-3", 3, func(ctx context.Context) {
-		every3.Add(1)
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	s.Start(ctx)
-
-	// Let 6 ticks pass (tick 0..6 = 7 invocations for every-1)
-	// tick 0: all fire. tick 1: every-1. tick 2: every-1, every-2. tick 3: every-1, every-3.
-	// tick 4: every-1, every-2. tick 5: every-1. tick 6: every-1, every-2, every-3.
-	time.Sleep(220 * time.Millisecond) // ~7 ticks at 30ms
-
-	s.Stop()
-
-	got1 := every1.Load()
-	got2 := every2.Load()
-	got3 := every3.Load()
-
-	// every-1 should run on every tick (7 times for ticks 0-6)
-	if got1 < 5 {
-		t.Errorf("every-1 handler expected at least 5 invocations, got %d", got1)
-	}
-	// every-2 should run on ticks 0, 2, 4, 6 (4 times)
-	if got2 < 3 {
-		t.Errorf("every-2 handler expected at least 3 invocations, got %d", got2)
-	}
-	// every-3 should run on ticks 0, 3, 6 (3 times)
-	if got3 < 2 {
-		t.Errorf("every-3 handler expected at least 2 invocations, got %d", got3)
-	}
-	// every-1 should always run more than every-2, which runs more than every-3
-	if got1 <= got2 {
-		t.Errorf("every-1 (%d) should have more invocations than every-2 (%d)", got1, got2)
-	}
-	if got2 <= got3 {
-		t.Errorf("every-2 (%d) should have more invocations than every-3 (%d)", got2, got3)
-	}
 }
 
 func TestSchedulerHandlerPanicRecovery(t *testing.T) {
