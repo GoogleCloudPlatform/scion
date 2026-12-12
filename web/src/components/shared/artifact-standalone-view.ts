@@ -68,7 +68,7 @@ export class ScionArtifactStandaloneView extends LitElement {
     untrustedViewFrameStyles,
     css`
       :host {
-        display: contents;
+        display: block;
       }
 
       .standalone-shell {
@@ -78,13 +78,13 @@ export class ScionArtifactStandaloneView extends LitElement {
         display: flex;
         flex-direction: column;
         height: var(--scion-app-height, 100dvh);
+        overflow: hidden;
         background: var(--scion-bg, var(--sl-color-neutral-50));
         color: var(--scion-text, var(--sl-color-neutral-900));
       }
 
       .standalone-bar {
-        position: sticky;
-        top: 0;
+        position: relative;
         z-index: 2;
         flex-shrink: 0;
         display: flex;
