@@ -2801,16 +2801,46 @@ type MessageHoldStore interface {
 
 	// RebindHeldMessagesLaunch atomically updates hold_launch_id to toLaunchID
 	// on awaiting_session messages for agentID (and syncs
-	// agent_delivery_holds.launch_id) when a suspended agent resumes into a
-	// newly minted run incarnation, preserving each row's hold_until and FIFO
-	// order. All hold_kind="suspended" rows are rebound regardless of their
-	// prior hold_launch_id (so a prior failed resume that bumped RunID does not
-	// strand earlier queued messages); session/ready rows are rebound only when
-	// hold_launch_id matches fromLaunchID.
+	// agent_delivery_holds.launch_id) when a suspended agent resumes or a
+	// starting agent mints a new run incarnation, preserving each row's
+	// hold_until and FIFO order.
+	//
+	// By default: all hold_kind="suspended" rows and unbound hold_kind="ready"
+	// rows (hold_launch_id IS NULL) are rebound, and session/ready rows are
+	// rebound when hold_launch_id matches fromLaunchID.
+	//
+	// When WithRebindReadySince attaches a non-zero cutoff to ctx, rebinding is
+	// scoped strictly to the current start's pre-beginRun window: only unbound
+	// hold_kind="ready" rows and hold_kind="ready" rows matching fromLaunchID
+	// with created_at >= since are rebound, leaving session holds and any
+	// pre-existing old-run holds untouched.
 	RebindHeldMessagesLaunch(ctx context.Context, agentID, fromLaunchID, toLaunchID string) (int, error)
 }
 
 type redriveLeaseOwnerKey struct{}
+type rebindReadySinceKey struct{}
+
+// WithRebindReadySince attaches a start-window cutoff timestamp to ctx so
+// RebindHeldMessagesLaunch rebinds only unbound hold_kind="ready" rows and
+// hold_kind="ready" rows matching fromLaunchID created at or after since.
+func WithRebindReadySince(ctx context.Context, since time.Time) context.Context {
+	if since.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, rebindReadySinceKey{}, since.UTC())
+}
+
+// RebindReadySinceFromContext returns the cutoff timestamp attached by
+// WithRebindReadySince, or the zero time if none is set.
+func RebindReadySinceFromContext(ctx context.Context) time.Time {
+	if ctx == nil {
+		return time.Time{}
+	}
+	if t, ok := ctx.Value(rebindReadySinceKey{}).(time.Time); ok {
+		return t
+	}
+	return time.Time{}
+}
 
 // WithRedriveLeaseOwner attaches the active re-drive pass's lease owner token
 // to ctx so ClaimHeldMessages fences row claims against cross-replica lease

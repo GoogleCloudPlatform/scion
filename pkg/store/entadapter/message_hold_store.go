@@ -1263,7 +1263,20 @@ func (s *BrokerDispatchStore) RebindHeldMessagesLaunch(ctx context.Context, agen
 			message.HoldKindEQ(store.MessageHoldKindReady),
 			message.HoldLaunchIDIsNil(),
 		)
-		if fromLaunchID != "" && fromLaunchID != toLaunchID {
+		if readySince := store.RebindReadySinceFromContext(ctx); !readySince.IsZero() {
+			if fromLaunchID != "" && fromLaunchID != toLaunchID {
+				preds = append(preds, message.Or(
+					readyUnbound,
+					message.And(
+						message.HoldKindEQ(store.MessageHoldKindReady),
+						message.HoldLaunchIDEQ(fromLaunchID),
+						message.CreatedGTE(readySince),
+					),
+				))
+			} else {
+				preds = append(preds, readyUnbound)
+			}
+		} else if fromLaunchID != "" && fromLaunchID != toLaunchID {
 			preds = append(preds, message.Or(
 				message.HoldLaunchIDEQ(fromLaunchID),
 				message.HoldKindEQ(store.MessageHoldKindSuspended),

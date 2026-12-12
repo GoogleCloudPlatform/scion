@@ -2155,11 +2155,11 @@ func (d *HTTPAgentDispatcher) beginRun(ctx context.Context, agent *store.Agent, 
 		}
 	}
 	agent.RunID = runID
-	if recorded && previous == "" && runID != "" {
+	if recorded && runID != "" && (previous == "" || !store.RebindReadySinceFromContext(ctx).IsZero()) {
 		if hasHold, herr := d.store.HasAgentDeliveryHold(ctx, agent.ID); herr == nil && hasHold {
-			if _, rerr := d.store.RebindHeldMessagesLaunch(ctx, agent.ID, "", runID); rerr != nil {
-				d.log.Warn("Dispatcher: failed to bind held messages to initial run ID",
-					"agent_id", agent.ID, "run_id", runID, "error", rerr)
+			if _, rerr := d.store.RebindHeldMessagesLaunch(ctx, agent.ID, previous, runID); rerr != nil {
+				d.log.Warn("Dispatcher: failed to bind held messages to run ID",
+					"agent_id", agent.ID, "previous_run_id", previous, "run_id", runID, "error", rerr)
 			}
 		}
 	}

@@ -3795,10 +3795,11 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			}
 		} else {
 			// If a dispatcher is available, dispatch the message to the runtime broker.
-			// When holdSuspended is true, the message is durably queued in the store
-			// for resume redrive without needing an active broker dispatcher.
+			// When holdSuspended or holdStarting is true, the message is durably queued
+			// in the store for resume/readiness redrive without needing an active broker
+			// dispatcher or assigned runtime broker.
 			dispatcher := s.GetDispatcher()
-			if !holdSuspended {
+			if !holdSuspended && !holdStarting {
 				if dispatcher == nil {
 					ServiceNotReady(w, "Message dispatch is not available yet — the server may still be starting up")
 					return

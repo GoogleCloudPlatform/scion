@@ -1894,3 +1894,93 @@ func TestMessageHold_CloningEligibleAndRebindUnboundReady(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "run-old-prior", gotPriorAfter.HoldLaunchID, "prior-run ready row must not be rebound on empty fromLaunchID")
 }
+
+// TestMessageHold_RebindReadySince_ScopesToStartingWindow verifies that when
+// WithRebindReadySince is attached to ctx, RebindHeldMessagesLaunch rebinds
+// only unbound hold_kind="ready" rows and hold_kind="ready" rows matching
+// fromLaunchID with created_at >= since, leaving pre-existing old-run ready
+// rows and session-hold rows untouched.
+func TestMessageHold_RebindReadySince_ScopesToStartingWindow(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+	agentUID := uuid.MustParse(f.agentID)
+
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetPhase(string(state.PhaseStarting)).
+		SetRunID("run-old").
+		Exec(ctx))
+
+	cutoff := f.currentTime()
+	holdUntil := cutoff.Add(10 * time.Minute)
+
+	mOldReady := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "old-ready", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldKind:      store.MessageHoldKindReady,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "run-old",
+		CreatedAt:     cutoff.Add(-time.Second),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mOldReady))
+
+	mSessionNew := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "session-new", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "run-old",
+		CreatedAt:     cutoff.Add(time.Second),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mSessionNew))
+
+	mStartingReady := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "starting-ready", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldKind:      store.MessageHoldKindReady,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "run-old",
+		CreatedAt:     cutoff.Add(time.Second),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mStartingReady))
+
+	mUnboundReady := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "unbound-ready", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldKind:      store.MessageHoldKindReady,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "",
+		CreatedAt:     cutoff.Add(-5 * time.Second),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mUnboundReady))
+
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetRunID("run-new").
+		Exec(ctx))
+
+	rebound, err := f.cs.RebindHeldMessagesLaunch(store.WithRebindReadySince(ctx, cutoff), f.agentID, "run-old", "run-new")
+	require.NoError(t, err)
+	assert.Equal(t, 2, rebound, "only starting-window ready and unbound ready rows should be rebound")
+
+	gotOldReady, err := f.cs.GetMessage(ctx, mOldReady.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-old", gotOldReady.HoldLaunchID, "pre-cutoff old-run ready row must not be rebound")
+
+	gotSessionNew, err := f.cs.GetMessage(ctx, mSessionNew.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-old", gotSessionNew.HoldLaunchID, "session-hold row must not be rebound by starting-window cutoff")
+
+	gotStartingReady, err := f.cs.GetMessage(ctx, mStartingReady.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-new", gotStartingReady.HoldLaunchID, "starting-window ready row must be rebound")
+
+	gotUnboundReady, err := f.cs.GetMessage(ctx, mUnboundReady.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-new", gotUnboundReady.HoldLaunchID, "unbound ready row must be rebound")
+}
