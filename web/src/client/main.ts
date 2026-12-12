@@ -1009,8 +1009,21 @@ window.addEventListener('error', (event) => {
 });
 
 /**
- * First-run redirect: if the system has not completed onboarding, replace the
- * URL with /onboarding before the first render. Started at the top of init()
+ * Returns whether an incomplete `/api/v1/system/status` response should
+ * redirect to `/onboarding`. Only workstation mode redirects; other server
+ * modes never redirect even when no container runtime is available.
+ */
+function shouldRedirectToOnboarding(status: {
+  complete?: boolean;
+  workstation?: boolean;
+}): boolean {
+  return status.workstation === true && !status.complete;
+}
+
+/**
+ * First-run redirect: in workstation mode, if the system has not completed
+ * onboarding, replace the URL with /onboarding before the first render.
+ * Non-workstation server modes never redirect. Started at the top of init()
  * and awaited with the other boot requests (ptone/scion#5307).
  */
 async function redirectIfOnboardingIncomplete(): Promise<void> {
@@ -1019,8 +1032,8 @@ async function redirectIfOnboardingIncomplete(): Promise<void> {
   try {
     const statusRes = await apiFetch('/api/v1/system/status', { authErrors: 'caller' });
     if (statusRes.ok) {
-      const status = (await statusRes.json()) as { complete?: boolean };
-      if (!status.complete) {
+      const status = (await statusRes.json()) as { complete?: boolean; workstation?: boolean };
+      if (shouldRedirectToOnboarding(status)) {
         sessionStorage.setItem('onboardingStatus', JSON.stringify(status));
         window.history.replaceState({}, '', browserPath('/onboarding'));
         noteShownEntry();
@@ -1871,5 +1884,6 @@ export {
   navigateTo,
   pushRoute,
   replaceRoute,
+  shouldRedirectToOnboarding,
   stateManager,
 };
