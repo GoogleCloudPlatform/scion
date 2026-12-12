@@ -181,7 +181,7 @@ func ComputeDefaultsDigest(m *projectbundle.Manifest) string {
 	if m != nil {
 		for k, v := range m.Settings {
 			if _, ok := PortableSettingByAPIKey(k); ok {
-				p.Settings[k] = formatSettingValue(v)
+				p.Settings[k] = formatSettingValueForKey(k, v)
 			}
 		}
 		for _, ev := range m.EnvVars {
@@ -668,7 +668,7 @@ func mergePortableSettings(
 	if oldBundle != nil && oldBundle.Manifest != nil {
 		for k, v := range oldBundle.Manifest.Settings {
 			if _, ok := PortableSettingByAPIKey(k); ok {
-				oldSettings[k] = formatSettingValue(v)
+				oldSettings[k] = formatSettingValueForKey(k, v)
 			}
 		}
 	}
@@ -681,7 +681,7 @@ func mergePortableSettings(
 	}
 	for k, v := range srcNew {
 		if _, ok := PortableSettingByAPIKey(k); ok {
-			newSettings[k] = formatSettingValue(v)
+			newSettings[k] = formatSettingValueForKey(k, v)
 		}
 	}
 
@@ -1119,6 +1119,17 @@ func detectShadowedBinNames(idx projectbundle.Index) []string {
 	}
 	sort.Strings(shadowed)
 	return shadowed
+}
+
+func formatSettingValueForKey(key string, v any) string {
+	if key == "templateOverrides" && v != nil {
+		if parsed, err := templateoverrides.DecodeAny(v); err == nil {
+			if encoded, err := templateoverrides.MarshalAnnotation(parsed); err == nil {
+				return encoded
+			}
+		}
+	}
+	return formatSettingValue(v)
 }
 
 func formatSettingValue(v any) string {

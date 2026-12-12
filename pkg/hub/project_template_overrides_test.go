@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -586,4 +587,40 @@ func TestProjectTransfer_ValidateAndPrepareImportedSettings_TemplateOverrides(t 
 	assert.Contains(t, planShell.Violations[0].Message, "reserved")
 }
 
-var _ = (*api.ScionConfig)(nil)
+func TestProjectTransfer_TemplateOverrides_CollectWriteReadPlanValidateRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	srv, s := testServer(t)
+	enableProjectTemplateOverrides(t, srv)
+	project := createTestProjectForSettings(t, s)
+
+	project.Annotations = map[string]string{
+		projectSettingTemplateOverrides: `{"developer":{"harnessConfig":"antigravity","model":"large","thinkingLevel":60},"reviewer":{"model":"medium"}}`,
+	}
+	require.NoError(t, s.UpdateProject(ctx, project))
+
+	collector := &projecttransfer.Collector{}
+	exported, err := collector.Collect(ctx, &hubExportSource{s: srv}, project.ID, nil)
+	require.NoError(t, err)
+
+	var archiveBuf bytes.Buffer
+	_, err = projectbundle.Write(&archiveBuf, exported.Manifest, exported.Files, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	bundle, err := projectbundle.Read(bytes.NewReader(archiveBuf.Bytes()), projectbundle.HostedLimits())
+	require.NoError(t, err)
+	defer func() { _ = bundle.Close() }()
+
+	plan, err := projecttransfer.Plan(bundle, projecttransfer.ImportRequest{}, projecttransfer.TargetFacts{})
+	require.NoError(t, err)
+	require.Empty(t, plan.Violations)
+
+	ps := srv.validateAndPrepareImportedSettings(plan)
+	require.Empty(t, plan.Violations)
+	require.NotNil(t, ps)
+	require.Len(t, ps.TemplateOverrides, 2)
+	assert.Equal(t, "antigravity", ps.TemplateOverrides["developer"].HarnessConfig)
+	assert.Equal(t, "large", ps.TemplateOverrides["developer"].Model)
+	require.NotNil(t, ps.TemplateOverrides["developer"].ThinkingLevel)
+	assert.Equal(t, 60, *ps.TemplateOverrides["developer"].ThinkingLevel)
+	assert.Equal(t, hubclient.ProjectTemplateOverride{Model: "medium"}, ps.TemplateOverrides["reviewer"])
+}

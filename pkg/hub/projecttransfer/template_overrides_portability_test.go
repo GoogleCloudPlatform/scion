@@ -15,8 +15,13 @@
 package projecttransfer
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
+	"path"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -216,4 +221,139 @@ settings:
 	assert.Equal(t, customCanon, found.Effective)
 }
 
-var _ = (*projectbundle.Bundle)(nil)
+func TestPlanUpgrade_TemplateOverridesNonCanonicalYAML(t *testing.T) {
+	oldBundle, oldIdx := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: ov-noncanon-app
+  version: 0.1.0
+application:
+  mountName: ov-noncanon-app
+settings:
+  templateOverrides:
+    " Developer ":
+      harnessConfig: " antigravity "
+      model: " medium "
+      thinkingLevel: null
+    unused: {}
+`,
+	}, nil)
+
+	newBundle, newIdx := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: ov-noncanon-app
+  version: 0.2.0
+application:
+  mountName: ov-noncanon-app
+settings:
+  templateOverrides:
+    " Developer ":
+      harnessConfig: " antigravity "
+      model: " large "
+      thinkingLevel: null
+    pruned:
+      harnessConfig: ""
+      model: ""
+`,
+	}, nil)
+
+	canonOldBundle, _ := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: ov-noncanon-app
+  version: 0.1.0
+application:
+  mountName: ov-noncanon-app
+settings:
+  templateOverrides:
+    developer:
+      harnessConfig: antigravity
+      model: medium
+`,
+	}, nil)
+
+	assert.Equal(t, ComputeDefaultsDigest(canonOldBundle.Manifest), ComputeDefaultsDigest(oldBundle.Manifest),
+		"ComputeDefaultsDigest must canonicalize non-canonical templateOverrides YAML")
+
+	storedCanon := `{"developer":{"harnessConfig":"antigravity","model":"medium"}}`
+	wantNewCanon := `{"developer":{"harnessConfig":"antigravity","model":"large"}}`
+
+	plan, err := PlanUpgrade(oldBundle, oldIdx, newBundle, newIdx, UpgradeFacts{
+		CurrentSettings: map[string]string{
+			"templateOverrides": storedCanon,
+		},
+	})
+	require.NoError(t, err)
+
+	var found *SettingMerge
+	for i := range plan.Settings {
+		if plan.Settings[i].Key == "templateOverrides" {
+			found = &plan.Settings[i]
+			break
+		}
+	}
+	require.NotNil(t, found)
+	assert.Equal(t, MergeOutcomeFollow, found.Outcome, "canonical comparison should follow upgrade rather than pinning keep-override")
+	assert.Equal(t, wantNewCanon, found.Effective, "Effective must be canonical compact JSON")
+}
+
+func TestCollector_WriteReadPlan_TemplateOverridesYAMLRoundTrip(t *testing.T) {
+	src := &fakeExportSource{
+		project: &store.Project{
+			ID:   "proj-rt",
+			Slug: "rt-demo",
+			Name: "Round Trip Demo",
+			Annotations: map[string]string{
+				"scion.io/template-overrides": `{"developer":{"harnessConfig":"antigravity","model":"large","thinkingLevel":60},"reviewer":{"model":"medium"}}`,
+			},
+		},
+	}
+
+	collector := &Collector{}
+	res, err := collector.Collect(context.Background(), src, "proj-rt", nil)
+	require.NoError(t, err)
+
+	var archiveBuf bytes.Buffer
+	_, err = projectbundle.Write(&archiveBuf, res.Manifest, res.Files, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	// Inspect raw scion-project.yaml in the archive to confirm camelCase YAML keys
+	// and omitempty on zero-value fields.
+	gzr, err := gzip.NewReader(bytes.NewReader(archiveBuf.Bytes()))
+	require.NoError(t, err)
+	defer gzr.Close()
+	tr := tar.NewReader(gzr)
+	var manifestYAML string
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		if path.Base(hdr.Name) == "scion-project.yaml" {
+			data, err := io.ReadAll(tr)
+			require.NoError(t, err)
+			manifestYAML = string(data)
+			break
+		}
+	}
+	require.NotEmpty(t, manifestYAML)
+	assert.Contains(t, manifestYAML, "harnessConfig: antigravity")
+	assert.Contains(t, manifestYAML, "thinkingLevel: 60")
+	assert.NotContains(t, manifestYAML, "harnessconfig")
+	assert.NotContains(t, manifestYAML, "thinkinglevel")
+
+	// Read bundle back and run Plan.
+	bundle, err := projectbundle.Read(bytes.NewReader(archiveBuf.Bytes()), projectbundle.HostedLimits())
+	require.NoError(t, err)
+	defer func() { _ = bundle.Close() }()
+
+	plan, err := Plan(bundle, ImportRequest{}, TargetFacts{})
+	require.NoError(t, err)
+	require.Empty(t, plan.Violations)
+	require.Contains(t, plan.Settings, "templateOverrides")
+}

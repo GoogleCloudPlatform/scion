@@ -354,9 +354,9 @@ type ProjectSettings struct {
 // Empty/nil fields inherit from lower precedence tiers (project-wide default,
 // template, hub, broker).
 type ProjectTemplateOverride struct {
-	HarnessConfig string `json:"harnessConfig,omitempty"`
-	Model         string `json:"model,omitempty"`
-	ThinkingLevel *int   `json:"thinkingLevel,omitempty"`
+	HarnessConfig string `json:"harnessConfig,omitempty" yaml:"harnessConfig,omitempty"`
+	Model         string `json:"model,omitempty" yaml:"model,omitempty"`
+	ThinkingLevel *int   `json:"thinkingLevel,omitempty" yaml:"thinkingLevel,omitempty"`
 }
 
 // ProjectGCPIdentityDefaultsUpdate is a partial project settings PUT body
