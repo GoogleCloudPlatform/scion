@@ -78,6 +78,10 @@ var nonAuthoringTriggerWriteAllowed = map[string]map[string]bool{
 	"triggerhandlers/trigger_creator_pause.go": {
 		"(Service).PauseTriggerWithReason": true,
 	},
+	// System cascade on PR reopen; fixed resume of pr_closed triggers with revision CAS.
+	"triggerhandlers/trigger_pr_close_pause.go": {
+		"(Service).resumePRClosedTrigger": true,
+	},
 	// Boot/startup installation-role backfill command only.
 	"trigger_installation_role_backfill.go": {
 		"(*Server).BackfillInstallationTriggerAgentRoles": true,

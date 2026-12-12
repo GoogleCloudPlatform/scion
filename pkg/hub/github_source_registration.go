@@ -98,20 +98,42 @@ func handleGitHubPostEvalUnmatched(ctx context.Context, srv *Server, ev *store.T
 // handleGitHubPostEnqueue runs post-commit side effects for freshly queued
 // GitHub trigger events (outside the enqueue transaction). On pull_request
 // closed, it pauses per-PR github.ci_completed preset triggers in the target
-// project with status reason pr_closed.
+// project with status reason pr_closed. On pull_request reopened, it resumes
+// only triggers paused with status reason pr_closed.
 func handleGitHubPostEnqueue(ctx context.Context, srv *Server, ev *store.TriggerEvent) {
 	if srv == nil || ev == nil || ev.ProjectID == "" {
 		return
 	}
-	if ev.Type != store.TriggerSourceKindGitHub+"."+triggithub.EventPullRequest+".closed" ||
-		ev.Attributes["action"] != "closed" {
+	const (
+		prClosedType   = store.TriggerSourceKindGitHub + "." + triggithub.EventPullRequest + ".closed"
+		prReopenedType = store.TriggerSourceKindGitHub + "." + triggithub.EventPullRequest + ".reopened"
+	)
+	var isReopen bool
+	switch {
+	case ev.Type == prClosedType && ev.Attributes["action"] == "closed":
+		isReopen = false
+	case ev.Type == prReopenedType && ev.Attributes["action"] == "reopened":
+		isReopen = true
+	default:
 		return
 	}
 	prRef, ok := deriveGitHubPRRefFromAttributes(ev.Attributes)
 	if !ok {
-		slog.Debug("Skipping PR-close trigger pause: invalid normalised PR attributes",
+		slog.Debug("Skipping PR lifecycle trigger status update: invalid normalised PR attributes",
 			"project_id", ev.ProjectID,
 			"source_id", ev.SourceID,
+			"action", ev.Attributes["action"],
+		)
+		return
+	}
+	if isReopen {
+		srv.triggerSvc().ResumeCIPresetTriggersForReopenedPR(
+			ctx,
+			ev.ProjectID,
+			ev.SourceKind,
+			ev.SourceID,
+			triggithub.PresetCICompleted,
+			prRef,
 		)
 		return
 	}
@@ -135,6 +157,9 @@ func deriveGitHubPRRefFromAttributes(attrs map[string]string) (string, bool) {
 	repo := attrs["repo"]
 	numStr := attrs["number"]
 	if repo == "" || numStr == "" || strings.TrimSpace(repo) != repo || strings.TrimSpace(numStr) != numStr {
+		return "", false
+	}
+	if strings.ContainsAny(repo, " \t\r\n#") || strings.ContainsAny(numStr, " \t\r\n#") {
 		return "", false
 	}
 	slashIdx := strings.IndexByte(repo, '/')

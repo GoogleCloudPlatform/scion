@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"strings"
@@ -87,6 +88,21 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 		queuedEvents []store.TriggerEvent
 		anyQueued    bool
 	)
+
+	// Structurally guarantee post-commit wake and PostEnqueueHook execution for
+	// every target whose transaction committed, even when a later target hits an
+	// early-return error path. Runs outside any transaction.
+	defer func() {
+		if !anyQueued {
+			return
+		}
+		queue.Wake(trigger.EventQueueKind)
+		if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.PostEnqueueHook != nil {
+			for i := range queuedEvents {
+				runPostEnqueueHook(ctx, reg, sink.srv, sourceKind, ev.DeliveryID, &queuedEvents[i])
+			}
+		}
+	}()
 
 	for i := range targets {
 		tgt := &targets[i]
@@ -197,9 +213,6 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 					existing, gErr = sink.srv.store.GetTriggerEventByBodySHA256(ctx, tgt.ProjectID, sourceKind, storeEv.BodySHA256)
 				}
 				if gErr != nil || existing == nil {
-					if anyQueued {
-						queue.Wake(trigger.EventQueueKind)
-					}
 					slog.Error("Failed to resolve source trigger event after unique conflict",
 						"source_kind", sourceKind,
 						"project_id", tgt.ProjectID,
@@ -220,9 +233,6 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 			continue
 		}
 
-		if anyQueued {
-			queue.Wake(trigger.EventQueueKind)
-		}
 		slog.Error("Failed to persist source trigger event",
 			"source_kind", sourceKind,
 			"project_id", tgt.ProjectID,
@@ -233,16 +243,32 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 		return results, txErr
 	}
 
-	if anyQueued {
-		queue.Wake(trigger.EventQueueKind)
-		if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.PostEnqueueHook != nil {
-			for i := range queuedEvents {
-				reg.PostEnqueueHook(ctx, sink.srv, &queuedEvents[i])
-			}
-		}
-	}
-
 	return results, nil
+}
+
+// runPostEnqueueHook invokes reg.PostEnqueueHook for a single committed target
+// event, recovering any panic so a misbehaving hook cannot fail the webhook
+// response or skip hooks for other committed targets. Only the panic type and
+// event identifiers are logged (never the raw panic value, attributes, or body).
+func runPostEnqueueHook(
+	ctx context.Context,
+	reg TriggerSourceHubRegistration,
+	srv *Server,
+	sourceKind, deliveryID string,
+	ev *store.TriggerEvent,
+) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("Trigger source post-enqueue hook panicked",
+				"source_kind", sourceKind,
+				"project_id", ev.ProjectID,
+				"event_id", ev.ID,
+				"delivery_id", deliveryID,
+				"panic_type", fmt.Sprintf("%T", r),
+			)
+		}
+	}()
+	reg.PostEnqueueHook(ctx, srv, ev)
 }
 
 // sanitizeTriggerSourceHeaders strips NUL bytes / invalid UTF-8 and truncates

@@ -38,10 +38,13 @@ type TriggerSourceAuthorizer func(ctx context.Context, srv *Server, ev *store.Tr
 // guidance replies).
 type TriggerSourcePostEvalHook func(ctx context.Context, srv *Server, ev *store.TriggerEvent, attempts int)
 
-// TriggerSourcePostEnqueueHook is invoked after a source webhook event is
-// durably committed and queued for a target project (outside the enqueue
-// transaction). Implementations must log any errors and must not affect the
-// webhook response.
+// TriggerSourcePostEnqueueHook is invoked synchronously after a source webhook
+// event is durably committed and queued for a target project (outside the
+// enqueue transaction) and before the 202 Accepted webhook response is written.
+// Implementations must be local-store only, bounded (e.g. an indexed query per
+// target with no external I/O), context-aware (honoring ctx cancellation), and
+// idempotent; they must log any errors rather than returning them and must not
+// affect the webhook response.
 type TriggerSourcePostEnqueueHook func(ctx context.Context, srv *Server, ev *store.TriggerEvent)
 
 // TriggerSourceSettingsHandler handles GET/PUT

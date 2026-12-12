@@ -18,6 +18,7 @@ package triggerhandlers
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -342,4 +343,285 @@ func TestPauseCIPresetTriggersForClosedPR_ConflictRetryAndSourceIDInvariant(t *t
 	gotOther, err := rawStore.GetTrigger(ctx, trOtherSource.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.TriggerStatusActive, gotOther.Status)
+}
+
+// TestResumeCIPresetTriggersForReopenedPR_ConflictRetryAndReasonGate verifies:
+//   - concurrent metadata-only edit -> CAS retry lands the resume (preserving edit);
+//   - concurrent user pause (StatusReason cleared to "") -> skipped silently, stays paused;
+//   - concurrent target_deleted / creator_deleted -> skipped silently, stays paused;
+//   - concurrent MatchForm detachment -> skipped silently, stays paused;
+//   - concurrent delete (ErrNotFound on update or re-read) -> skipped silently;
+//   - retry bound exhausted (3 consecutive ErrRevisionConflict) -> Warn log with trigger_id;
+//   - SourceID invariant: "" and exact sourceID are resumed, while a different SourceID stays paused.
+func TestResumeCIPresetTriggersForReopenedPR_ConflictRetryAndReasonGate(t *testing.T) {
+	var (
+		hook     *hubstorefakes.HookStore
+		rawStore store.Store
+	)
+	f := setupTriggersTestFixture(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		hook = h
+		rawStore = h.Store
+	}))
+	require.NotNil(t, hook)
+	require.NotNil(t, rawStore)
+	ctx := context.Background()
+
+	const (
+		presetID = "github.ci_completed"
+		prRef    = "octo-org/octo-repo#42"
+		sourceID = "987654"
+	)
+	matchingForm := `{"preset":"github.ci_completed","version":1,"fields":{"pr":"octo-org/octo-repo#42"}}`
+
+	mkPausedTrigger := func(name, trSourceID, reason, matchForm string) *store.Trigger {
+		t.Helper()
+		tr := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      f.projectID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindGitHub,
+			SourceID:       trSourceID,
+			MatchTypes:     []string{"github.check_suite"},
+			MatchDialect:   store.TriggerDialectCEL,
+			MatchForm:      matchForm,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + f.targetAgent.ID + `","agentName":"` + f.targetAgent.Slug + `","message":"ci"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         store.TriggerStatusPaused,
+			StatusReason:   reason,
+			CreatedBy:      f.owner.ID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+				InitiatorPrincipalID:    f.owner.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{
+				Version: 1,
+				Kind:    store.EffectCeilingPrincipal,
+			},
+		}
+		require.NoError(t, rawStore.CreateTrigger(ctx, tr))
+		return tr
+	}
+
+	trMeta := mkPausedTrigger("reopen-meta-edit", "", store.TriggerStatusReasonPRClosed, matchingForm)
+	trUserPauseRace := mkPausedTrigger("reopen-user-pause-race", "", store.TriggerStatusReasonPRClosed, matchingForm)
+	trTargetDelRace := mkPausedTrigger("reopen-target-del-race", "", store.TriggerStatusReasonPRClosed, matchingForm)
+	trDetached := mkPausedTrigger("reopen-detached", "", store.TriggerStatusReasonPRClosed, matchingForm)
+	trDelUpdate := mkPausedTrigger("reopen-del-update", "", store.TriggerStatusReasonPRClosed, matchingForm)
+	trDelReread := mkPausedTrigger("reopen-del-reread", "", store.TriggerStatusReasonPRClosed, matchingForm)
+	trExhaust := mkPausedTrigger("reopen-exhaust", "", store.TriggerStatusReasonPRClosed, matchingForm)
+	trExactSource := mkPausedTrigger("reopen-exact-source", sourceID, store.TriggerStatusReasonPRClosed, matchingForm)
+	trOtherSource := mkPausedTrigger("reopen-other-source", "111222", store.TriggerStatusReasonPRClosed, matchingForm)
+	trUserPausedInit := mkPausedTrigger("reopen-user-paused-init", "", store.TriggerStatusReasonNone, matchingForm)
+	trCreatorDelInit := mkPausedTrigger("reopen-creator-del-init", "", store.TriggerStatusReasonCreatorDeleted, matchingForm)
+
+	attempts := map[string]int{}
+	hook.OnUpdateTriggerStatus = func(callCtx context.Context, id, status, reason string, expectedRev int64) (int64, error) {
+		attempts[id]++
+		n := attempts[id]
+		switch id {
+		case trMeta.ID:
+			if n == 1 {
+				cur, gErr := rawStore.GetTrigger(callCtx, id)
+				require.NoError(t, gErr)
+				cur.Description = "concurrent-meta-edit"
+				require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+			}
+		case trUserPauseRace.ID:
+			if n == 1 {
+				_, uErr := rawStore.UpdateTriggerStatus(callCtx, id, store.TriggerStatusPaused, store.TriggerStatusReasonNone, 0)
+				require.NoError(t, uErr)
+			}
+		case trTargetDelRace.ID:
+			if n == 1 {
+				_, uErr := rawStore.UpdateTriggerStatus(callCtx, id, store.TriggerStatusPaused, store.TriggerStatusReasonTargetDeleted, 0)
+				require.NoError(t, uErr)
+			}
+		case trDetached.ID:
+			if n == 1 {
+				cur, gErr := rawStore.GetTrigger(callCtx, id)
+				require.NoError(t, gErr)
+				cur.MatchForm = ""
+				require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{MatchForm: true}, cur.Revision, nil))
+			}
+		case trDelUpdate.ID:
+			if n == 1 {
+				require.NoError(t, rawStore.DeleteTrigger(callCtx, id, 0))
+			}
+		case trDelReread.ID:
+			if n == 1 {
+				require.NoError(t, rawStore.DeleteTrigger(callCtx, id, 0))
+				return 0, store.ErrRevisionConflict
+			}
+		case trExhaust.ID:
+			cur, gErr := rawStore.GetTrigger(callCtx, id)
+			require.NoError(t, gErr)
+			cur.Description = "concurrent-edit-" + string(rune('0'+n))
+			require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+		}
+		return rawStore.UpdateTriggerStatus(callCtx, id, status, reason, expectedRev)
+	}
+	defer func() { hook.OnUpdateTriggerStatus = nil }()
+
+	logHandler := &triggerPauseLogHandler{}
+	origLogger := f.deps.logger
+	f.deps.logger = slog.New(logHandler)
+	defer func() { f.deps.logger = origLogger }()
+
+	resumed := f.svc.ResumeCIPresetTriggersForReopenedPR(ctx, f.projectID, store.TriggerSourceKindGitHub, sourceID, presetID, prRef)
+	assert.Equal(t, 2, resumed, "expected only trMeta and trExactSource to be resumed")
+
+	// 1. Metadata-only edit: resume landed on retry (attempt 2), preserving edit.
+	assert.Equal(t, 2, attempts[trMeta.ID])
+	gotMeta, err := rawStore.GetTrigger(ctx, trMeta.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, gotMeta.Status)
+	assert.Empty(t, gotMeta.StatusReason)
+	assert.Equal(t, "concurrent-meta-edit", gotMeta.Description)
+	assert.Equal(t, int64(3), gotMeta.Revision)
+	assert.Empty(t, logHandler.warnsWithTriggerID(trMeta.ID))
+
+	// 2. Concurrent user pause: never overwritten, stays paused with empty reason.
+	assert.Equal(t, 1, attempts[trUserPauseRace.ID])
+	gotUserRace, err := rawStore.GetTrigger(ctx, trUserPauseRace.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotUserRace.Status)
+	assert.Empty(t, gotUserRace.StatusReason)
+	assert.Empty(t, logHandler.warnsWithTriggerID(trUserPauseRace.ID))
+
+	// 3. Concurrent target_deleted: never overwritten, stays paused with target_deleted.
+	assert.Equal(t, 1, attempts[trTargetDelRace.ID])
+	gotTargetRace, err := rawStore.GetTrigger(ctx, trTargetDelRace.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotTargetRace.Status)
+	assert.Equal(t, store.TriggerStatusReasonTargetDeleted, gotTargetRace.StatusReason)
+	assert.Empty(t, logHandler.warnsWithTriggerID(trTargetDelRace.ID))
+
+	// 4. MatchForm detached concurrently: skipped after re-read, stays paused.
+	assert.Equal(t, 1, attempts[trDetached.ID])
+	gotDetached, err := rawStore.GetTrigger(ctx, trDetached.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotDetached.Status)
+	assert.Empty(t, gotDetached.MatchForm)
+	assert.Empty(t, logHandler.warnsWithTriggerID(trDetached.ID))
+
+	// 5. Deleted concurrently (on update or re-read): skipped silently, no Warn.
+	assert.Equal(t, 1, attempts[trDelUpdate.ID])
+	assert.Equal(t, 1, attempts[trDelReread.ID])
+	assert.Empty(t, logHandler.warnsWithTriggerID(trDelUpdate.ID))
+	assert.Empty(t, logHandler.warnsWithTriggerID(trDelReread.ID))
+
+	// 6. Exhausted retry bound: Warn logged with trigger_id, stays paused/pr_closed.
+	assert.Equal(t, TriggerAutoPauseMaxAttempts, attempts[trExhaust.ID])
+	gotExhaust, err := rawStore.GetTrigger(ctx, trExhaust.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotExhaust.Status)
+	assert.Equal(t, store.TriggerStatusReasonPRClosed, gotExhaust.StatusReason)
+	require.NotEmpty(t, logHandler.warnsWithTriggerID(trExhaust.ID))
+
+	// 7. SourceID invariant and non-pr_closed initial rows.
+	gotExact, err := rawStore.GetTrigger(ctx, trExactSource.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, gotExact.Status)
+	assert.Empty(t, gotExact.StatusReason)
+
+	assert.Equal(t, 0, attempts[trOtherSource.ID])
+	gotOther, err := rawStore.GetTrigger(ctx, trOtherSource.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotOther.Status)
+	assert.Equal(t, store.TriggerStatusReasonPRClosed, gotOther.StatusReason)
+
+	assert.Equal(t, 0, attempts[trUserPausedInit.ID])
+	gotUserInit, err := rawStore.GetTrigger(ctx, trUserPausedInit.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotUserInit.Status)
+	assert.Empty(t, gotUserInit.StatusReason)
+
+	assert.Equal(t, 0, attempts[trCreatorDelInit.ID])
+	gotCreatorInit, err := rawStore.GetTrigger(ctx, trCreatorDelInit.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotCreatorInit.Status)
+	assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, gotCreatorInit.StatusReason)
+}
+
+// TestCIPresetTriggers_MultiPagePauseAndResume verifies keyset pagination
+// stability when pausing and resuming more than triggerCreatorPausePageSize
+// (>200) matching triggers in one call.
+func TestCIPresetTriggers_MultiPagePauseAndResume(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+
+	const (
+		presetID   = "github.ci_completed"
+		prRef      = "octo-org/octo-repo#77"
+		sourceID   = "987654"
+		totalMatch = triggerCreatorPausePageSize + 5 // 205 > 200 -> 2 pages
+	)
+	matchingForm := `{"preset":"github.ci_completed","version":1,"fields":{"pr":"octo-org/octo-repo#77"}}`
+	otherPRForm := `{"preset":"github.ci_completed","version":1,"fields":{"pr":"octo-org/octo-repo#88"}}`
+
+	mkTrigger := func(name, status, reason, matchForm string) string {
+		t.Helper()
+		tr := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      f.projectID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindGitHub,
+			SourceID:       "",
+			MatchTypes:     []string{"github.check_suite"},
+			MatchDialect:   store.TriggerDialectCEL,
+			MatchForm:      matchForm,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + f.targetAgent.ID + `","agentName":"` + f.targetAgent.Slug + `","message":"ci"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         status,
+			StatusReason:   reason,
+			CreatedBy:      f.owner.ID,
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, tr))
+		return tr.ID
+	}
+
+	matchingIDs := make([]string, 0, totalMatch)
+	for i := range totalMatch {
+		matchingIDs = append(matchingIDs, mkTrigger(fmt.Sprintf("mp-ci-%03d", i), store.TriggerStatusActive, "", matchingForm))
+	}
+	otherPRID := mkTrigger("mp-other-pr", store.TriggerStatusActive, "", otherPRForm)
+	userPausedID := mkTrigger("mp-user-paused", store.TriggerStatusPaused, store.TriggerStatusReasonNone, matchingForm)
+
+	paused := f.svc.PauseCIPresetTriggersForClosedPR(ctx, f.projectID, store.TriggerSourceKindGitHub, sourceID, presetID, prRef)
+	assert.Equal(t, totalMatch, paused, "every matching trigger across all pages must be paused")
+
+	for _, id := range matchingIDs {
+		got, err := f.store.GetTrigger(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusPaused, got.Status)
+		assert.Equal(t, store.TriggerStatusReasonPRClosed, got.StatusReason)
+	}
+	gotOther, err := f.store.GetTrigger(ctx, otherPRID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusActive, gotOther.Status)
+	gotUserPaused, err := f.store.GetTrigger(ctx, userPausedID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotUserPaused.Status)
+	assert.Empty(t, gotUserPaused.StatusReason)
+
+	resumed := f.svc.ResumeCIPresetTriggersForReopenedPR(ctx, f.projectID, store.TriggerSourceKindGitHub, sourceID, presetID, prRef)
+	assert.Equal(t, totalMatch, resumed, "every pr_closed trigger across all pages must be resumed")
+
+	for _, id := range matchingIDs {
+		got, err := f.store.GetTrigger(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerStatusActive, got.Status)
+		assert.Empty(t, got.StatusReason)
+	}
+	gotUserPausedAfter, err := f.store.GetTrigger(ctx, userPausedID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerStatusPaused, gotUserPausedAfter.Status)
+	assert.Empty(t, gotUserPausedAfter.StatusReason)
 }
