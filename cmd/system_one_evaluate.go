@@ -411,30 +411,11 @@ func handleSystemOneEvaluateError(cmd *cobra.Command, wantJSON bool, err error) 
 }
 
 func writeSystemOneEvaluateErrorJSON(out io.Writer, evalAPIErr *hubclient.SystemOneEvaluateAPIError, apiErr *apiclient.APIError) error {
+	var rawBody []byte
 	if evalAPIErr != nil {
-		trimmed := bytes.TrimSpace(evalAPIErr.RawBody)
-		if len(trimmed) > 0 && json.Valid(trimmed) {
-			if _, err := out.Write(trimmed); err != nil {
-				return err
-			}
-			_, err := out.Write([]byte("\n"))
-			return err
-		}
+		rawBody = evalAPIErr.RawBody
 	}
-
-	envelope := struct {
-		Error struct {
-			Code      string                 `json:"code"`
-			Message   string                 `json:"message"`
-			Details   map[string]interface{} `json:"details,omitempty"`
-			RequestID string                 `json:"requestId,omitempty"`
-		} `json:"error"`
-	}{}
-	envelope.Error.Code = apiErr.Code
-	envelope.Error.Message = apiErr.Message
-	envelope.Error.Details = apiErr.Details
-	envelope.Error.RequestID = apiErr.RequestID
-	return writeJSONTo(out, envelope)
+	return writeAPIErrorJSON(out, rawBody, apiErr)
 }
 
 func systemOneEvaluateHTTPExitCode(status int) int {
