@@ -122,6 +122,7 @@ Commands:
   hubs         List hub connections
   provide      Add this broker as a provider for a project
   withdraw     Remove this broker as a provider from a project
+  prewarm      Prewarm rootless Podman keep-id image layers
   convert      Plan, apply or roll back a move to flat Runtime Brokers (experimental)`,
 }
 

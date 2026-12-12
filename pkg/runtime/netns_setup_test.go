@@ -441,8 +441,17 @@ echo %q
 			t.Fatalf("read calls.log: %v", err)
 		}
 		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		if len(lines) != 1 {
-			t.Fatalf("rootless podman made %d invocations, want 1 (no sidecar):\n%s", len(lines), string(raw))
+		runCount := 0
+		for _, line := range lines {
+			if strings.Contains(line, "netns-setup") {
+				t.Fatalf("rootless podman must not launch netns-setup sidecar:\n%s", string(raw))
+			}
+			if strings.HasPrefix(line, "run ") {
+				runCount++
+			}
+		}
+		if runCount != 1 {
+			t.Fatalf("rootless podman made %d run invocations, want 1 (no sidecar):\n%s", runCount, string(raw))
 		}
 	})
 }
