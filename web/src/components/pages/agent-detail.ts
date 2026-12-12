@@ -152,10 +152,12 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   idleSuspendEnabled,
   isFeatureEnabled,
+  mcpClientAuthEnabled,
   neverSuspendEnabled,
   trajectoryCaptureEnabled,
   usageLedgerEnabled,
 } from '../../utils/feature-flags.js';
+import { mcpAuthHref } from '../../client/mcp-auth.js';
 import {
   formatTrajectoryCaptureNotice,
   isTrajectoryCaptureEffective,
@@ -2785,6 +2787,27 @@ export class ScionPageAgentDetail extends LitElement {
                     Terminal
                   </sl-button>
                 </a>
+                ${mcpClientAuthEnabled()
+                  ? html`
+                      <a
+                        href=${mcpAuthHref(this.agentId, {
+                          returnTo: `/agents/${encodeURIComponent(this.agentId)}`,
+                        })}
+                        style="text-decoration: none;"
+                        data-testid="header-mcp-auth-link"
+                      >
+                        <sl-button
+                          variant="default"
+                          size="small"
+                          outline
+                          data-testid="header-mcp-auth"
+                        >
+                          <sl-icon slot="prefix" name="shield-lock"></sl-icon>
+                          MCP Auth
+                        </sl-button>
+                      </a>
+                    `
+                  : nothing}
               `
             : nothing}
           ${isAgentRunning(agent)

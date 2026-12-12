@@ -83,6 +83,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -240,6 +241,7 @@ const (
 	TypeLifecycleHook                 = "LifecycleHook"
 	TypeLifecycleHookAgentPhase       = "LifecycleHookAgentPhase"
 	TypeLimitDefinition               = "LimitDefinition"
+	TypeMCPAuthAttempt                = "MCPAuthAttempt"
 	TypeMaintenanceOperation          = "MaintenanceOperation"
 	TypeMaintenanceOperationRun       = "MaintenanceOperationRun"
 	TypeMembershipLossCheck           = "MembershipLossCheck"
@@ -79906,6 +79908,1613 @@ func (m *LimitDefinitionMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown LimitDefinition edge %s", name)
+}
+
+// MCPAuthAttemptMutation represents an operation that mutates the MCPAuthAttempt nodes in the graph.
+type MCPAuthAttemptMutation struct {
+	config
+	op                  Op
+	typ                 string
+	id                  *uuid.UUID
+	project_id          *uuid.UUID
+	agent_id            *uuid.UUID
+	owner_user_id       *uuid.UUID
+	server_name         *string
+	mode                *mcpauthattempt.Mode
+	broker_id           *string
+	container_id        *string
+	agent_generation    *int
+	addagent_generation *int
+	config_sha256       *string
+	request_id          *uuid.UUID
+	process_nonce       *uuid.UUID
+	state               *mcpauthattempt.State
+	version             *int64
+	addversion          *int64
+	broker_event_seq    *int64
+	addbroker_event_seq *int64
+	callback_port       *int
+	addcallback_port    *int
+	created_at          *time.Time
+	updated_at          *time.Time
+	expires_at          *time.Time
+	terminal_at         *time.Time
+	verified_at         *time.Time
+	error_code          *mcpauthattempt.ErrorCode
+	clearedFields       map[string]struct{}
+	done                bool
+	oldValue            func(context.Context) (*MCPAuthAttempt, error)
+	predicates          []predicate.MCPAuthAttempt
+}
+
+var _ ent.Mutation = (*MCPAuthAttemptMutation)(nil)
+
+// mcpauthattemptOption allows management of the mutation configuration using functional options.
+type mcpauthattemptOption func(*MCPAuthAttemptMutation)
+
+// newMCPAuthAttemptMutation creates new mutation for the MCPAuthAttempt entity.
+func newMCPAuthAttemptMutation(c config, op Op, opts ...mcpauthattemptOption) *MCPAuthAttemptMutation {
+	m := &MCPAuthAttemptMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeMCPAuthAttempt,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withMCPAuthAttemptID sets the ID field of the mutation.
+func withMCPAuthAttemptID(id uuid.UUID) mcpauthattemptOption {
+	return func(m *MCPAuthAttemptMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *MCPAuthAttempt
+		)
+		m.oldValue = func(ctx context.Context) (*MCPAuthAttempt, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().MCPAuthAttempt.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withMCPAuthAttempt sets the old MCPAuthAttempt of the mutation.
+func withMCPAuthAttempt(node *MCPAuthAttempt) mcpauthattemptOption {
+	return func(m *MCPAuthAttemptMutation) {
+		m.oldValue = func(context.Context) (*MCPAuthAttempt, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m MCPAuthAttemptMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m MCPAuthAttemptMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of MCPAuthAttempt entities.
+func (m *MCPAuthAttemptMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *MCPAuthAttemptMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *MCPAuthAttemptMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().MCPAuthAttempt.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *MCPAuthAttemptMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *MCPAuthAttemptMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *MCPAuthAttemptMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetAgentID sets the "agent_id" field.
+func (m *MCPAuthAttemptMutation) SetAgentID(u uuid.UUID) {
+	m.agent_id = &u
+}
+
+// AgentID returns the value of the "agent_id" field in the mutation.
+func (m *MCPAuthAttemptMutation) AgentID() (r uuid.UUID, exists bool) {
+	v := m.agent_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAgentID returns the old "agent_id" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldAgentID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAgentID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAgentID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAgentID: %w", err)
+	}
+	return oldValue.AgentID, nil
+}
+
+// ResetAgentID resets all changes to the "agent_id" field.
+func (m *MCPAuthAttemptMutation) ResetAgentID() {
+	m.agent_id = nil
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (m *MCPAuthAttemptMutation) SetOwnerUserID(u uuid.UUID) {
+	m.owner_user_id = &u
+}
+
+// OwnerUserID returns the value of the "owner_user_id" field in the mutation.
+func (m *MCPAuthAttemptMutation) OwnerUserID() (r uuid.UUID, exists bool) {
+	v := m.owner_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOwnerUserID returns the old "owner_user_id" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldOwnerUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOwnerUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerUserID: %w", err)
+	}
+	return oldValue.OwnerUserID, nil
+}
+
+// ResetOwnerUserID resets all changes to the "owner_user_id" field.
+func (m *MCPAuthAttemptMutation) ResetOwnerUserID() {
+	m.owner_user_id = nil
+}
+
+// SetServerName sets the "server_name" field.
+func (m *MCPAuthAttemptMutation) SetServerName(s string) {
+	m.server_name = &s
+}
+
+// ServerName returns the value of the "server_name" field in the mutation.
+func (m *MCPAuthAttemptMutation) ServerName() (r string, exists bool) {
+	v := m.server_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldServerName returns the old "server_name" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldServerName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldServerName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldServerName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldServerName: %w", err)
+	}
+	return oldValue.ServerName, nil
+}
+
+// ResetServerName resets all changes to the "server_name" field.
+func (m *MCPAuthAttemptMutation) ResetServerName() {
+	m.server_name = nil
+}
+
+// SetMode sets the "mode" field.
+func (m *MCPAuthAttemptMutation) SetMode(value mcpauthattempt.Mode) {
+	m.mode = &value
+}
+
+// Mode returns the value of the "mode" field in the mutation.
+func (m *MCPAuthAttemptMutation) Mode() (r mcpauthattempt.Mode, exists bool) {
+	v := m.mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMode returns the old "mode" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldMode(ctx context.Context) (v mcpauthattempt.Mode, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMode: %w", err)
+	}
+	return oldValue.Mode, nil
+}
+
+// ResetMode resets all changes to the "mode" field.
+func (m *MCPAuthAttemptMutation) ResetMode() {
+	m.mode = nil
+}
+
+// SetBrokerID sets the "broker_id" field.
+func (m *MCPAuthAttemptMutation) SetBrokerID(s string) {
+	m.broker_id = &s
+}
+
+// BrokerID returns the value of the "broker_id" field in the mutation.
+func (m *MCPAuthAttemptMutation) BrokerID() (r string, exists bool) {
+	v := m.broker_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBrokerID returns the old "broker_id" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldBrokerID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBrokerID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBrokerID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBrokerID: %w", err)
+	}
+	return oldValue.BrokerID, nil
+}
+
+// ResetBrokerID resets all changes to the "broker_id" field.
+func (m *MCPAuthAttemptMutation) ResetBrokerID() {
+	m.broker_id = nil
+}
+
+// SetContainerID sets the "container_id" field.
+func (m *MCPAuthAttemptMutation) SetContainerID(s string) {
+	m.container_id = &s
+}
+
+// ContainerID returns the value of the "container_id" field in the mutation.
+func (m *MCPAuthAttemptMutation) ContainerID() (r string, exists bool) {
+	v := m.container_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContainerID returns the old "container_id" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldContainerID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContainerID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContainerID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContainerID: %w", err)
+	}
+	return oldValue.ContainerID, nil
+}
+
+// ResetContainerID resets all changes to the "container_id" field.
+func (m *MCPAuthAttemptMutation) ResetContainerID() {
+	m.container_id = nil
+}
+
+// SetAgentGeneration sets the "agent_generation" field.
+func (m *MCPAuthAttemptMutation) SetAgentGeneration(i int) {
+	m.agent_generation = &i
+	m.addagent_generation = nil
+}
+
+// AgentGeneration returns the value of the "agent_generation" field in the mutation.
+func (m *MCPAuthAttemptMutation) AgentGeneration() (r int, exists bool) {
+	v := m.agent_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAgentGeneration returns the old "agent_generation" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldAgentGeneration(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAgentGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAgentGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAgentGeneration: %w", err)
+	}
+	return oldValue.AgentGeneration, nil
+}
+
+// AddAgentGeneration adds i to the "agent_generation" field.
+func (m *MCPAuthAttemptMutation) AddAgentGeneration(i int) {
+	if m.addagent_generation != nil {
+		*m.addagent_generation += i
+	} else {
+		m.addagent_generation = &i
+	}
+}
+
+// AddedAgentGeneration returns the value that was added to the "agent_generation" field in this mutation.
+func (m *MCPAuthAttemptMutation) AddedAgentGeneration() (r int, exists bool) {
+	v := m.addagent_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetAgentGeneration resets all changes to the "agent_generation" field.
+func (m *MCPAuthAttemptMutation) ResetAgentGeneration() {
+	m.agent_generation = nil
+	m.addagent_generation = nil
+}
+
+// SetConfigSha256 sets the "config_sha256" field.
+func (m *MCPAuthAttemptMutation) SetConfigSha256(s string) {
+	m.config_sha256 = &s
+}
+
+// ConfigSha256 returns the value of the "config_sha256" field in the mutation.
+func (m *MCPAuthAttemptMutation) ConfigSha256() (r string, exists bool) {
+	v := m.config_sha256
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConfigSha256 returns the old "config_sha256" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldConfigSha256(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConfigSha256 is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConfigSha256 requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConfigSha256: %w", err)
+	}
+	return oldValue.ConfigSha256, nil
+}
+
+// ResetConfigSha256 resets all changes to the "config_sha256" field.
+func (m *MCPAuthAttemptMutation) ResetConfigSha256() {
+	m.config_sha256 = nil
+}
+
+// SetRequestID sets the "request_id" field.
+func (m *MCPAuthAttemptMutation) SetRequestID(u uuid.UUID) {
+	m.request_id = &u
+}
+
+// RequestID returns the value of the "request_id" field in the mutation.
+func (m *MCPAuthAttemptMutation) RequestID() (r uuid.UUID, exists bool) {
+	v := m.request_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRequestID returns the old "request_id" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldRequestID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRequestID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRequestID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRequestID: %w", err)
+	}
+	return oldValue.RequestID, nil
+}
+
+// ResetRequestID resets all changes to the "request_id" field.
+func (m *MCPAuthAttemptMutation) ResetRequestID() {
+	m.request_id = nil
+}
+
+// SetProcessNonce sets the "process_nonce" field.
+func (m *MCPAuthAttemptMutation) SetProcessNonce(u uuid.UUID) {
+	m.process_nonce = &u
+}
+
+// ProcessNonce returns the value of the "process_nonce" field in the mutation.
+func (m *MCPAuthAttemptMutation) ProcessNonce() (r uuid.UUID, exists bool) {
+	v := m.process_nonce
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProcessNonce returns the old "process_nonce" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldProcessNonce(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProcessNonce is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProcessNonce requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProcessNonce: %w", err)
+	}
+	return oldValue.ProcessNonce, nil
+}
+
+// ResetProcessNonce resets all changes to the "process_nonce" field.
+func (m *MCPAuthAttemptMutation) ResetProcessNonce() {
+	m.process_nonce = nil
+}
+
+// SetState sets the "state" field.
+func (m *MCPAuthAttemptMutation) SetState(value mcpauthattempt.State) {
+	m.state = &value
+}
+
+// State returns the value of the "state" field in the mutation.
+func (m *MCPAuthAttemptMutation) State() (r mcpauthattempt.State, exists bool) {
+	v := m.state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldState returns the old "state" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldState(ctx context.Context) (v mcpauthattempt.State, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldState: %w", err)
+	}
+	return oldValue.State, nil
+}
+
+// ResetState resets all changes to the "state" field.
+func (m *MCPAuthAttemptMutation) ResetState() {
+	m.state = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *MCPAuthAttemptMutation) SetVersion(i int64) {
+	m.version = &i
+	m.addversion = nil
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *MCPAuthAttemptMutation) Version() (r int64, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldVersion(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// AddVersion adds i to the "version" field.
+func (m *MCPAuthAttemptMutation) AddVersion(i int64) {
+	if m.addversion != nil {
+		*m.addversion += i
+	} else {
+		m.addversion = &i
+	}
+}
+
+// AddedVersion returns the value that was added to the "version" field in this mutation.
+func (m *MCPAuthAttemptMutation) AddedVersion() (r int64, exists bool) {
+	v := m.addversion
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *MCPAuthAttemptMutation) ResetVersion() {
+	m.version = nil
+	m.addversion = nil
+}
+
+// SetBrokerEventSeq sets the "broker_event_seq" field.
+func (m *MCPAuthAttemptMutation) SetBrokerEventSeq(i int64) {
+	m.broker_event_seq = &i
+	m.addbroker_event_seq = nil
+}
+
+// BrokerEventSeq returns the value of the "broker_event_seq" field in the mutation.
+func (m *MCPAuthAttemptMutation) BrokerEventSeq() (r int64, exists bool) {
+	v := m.broker_event_seq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBrokerEventSeq returns the old "broker_event_seq" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldBrokerEventSeq(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBrokerEventSeq is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBrokerEventSeq requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBrokerEventSeq: %w", err)
+	}
+	return oldValue.BrokerEventSeq, nil
+}
+
+// AddBrokerEventSeq adds i to the "broker_event_seq" field.
+func (m *MCPAuthAttemptMutation) AddBrokerEventSeq(i int64) {
+	if m.addbroker_event_seq != nil {
+		*m.addbroker_event_seq += i
+	} else {
+		m.addbroker_event_seq = &i
+	}
+}
+
+// AddedBrokerEventSeq returns the value that was added to the "broker_event_seq" field in this mutation.
+func (m *MCPAuthAttemptMutation) AddedBrokerEventSeq() (r int64, exists bool) {
+	v := m.addbroker_event_seq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBrokerEventSeq resets all changes to the "broker_event_seq" field.
+func (m *MCPAuthAttemptMutation) ResetBrokerEventSeq() {
+	m.broker_event_seq = nil
+	m.addbroker_event_seq = nil
+}
+
+// SetCallbackPort sets the "callback_port" field.
+func (m *MCPAuthAttemptMutation) SetCallbackPort(i int) {
+	m.callback_port = &i
+	m.addcallback_port = nil
+}
+
+// CallbackPort returns the value of the "callback_port" field in the mutation.
+func (m *MCPAuthAttemptMutation) CallbackPort() (r int, exists bool) {
+	v := m.callback_port
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCallbackPort returns the old "callback_port" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldCallbackPort(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCallbackPort is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCallbackPort requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCallbackPort: %w", err)
+	}
+	return oldValue.CallbackPort, nil
+}
+
+// AddCallbackPort adds i to the "callback_port" field.
+func (m *MCPAuthAttemptMutation) AddCallbackPort(i int) {
+	if m.addcallback_port != nil {
+		*m.addcallback_port += i
+	} else {
+		m.addcallback_port = &i
+	}
+}
+
+// AddedCallbackPort returns the value that was added to the "callback_port" field in this mutation.
+func (m *MCPAuthAttemptMutation) AddedCallbackPort() (r int, exists bool) {
+	v := m.addcallback_port
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCallbackPort resets all changes to the "callback_port" field.
+func (m *MCPAuthAttemptMutation) ResetCallbackPort() {
+	m.callback_port = nil
+	m.addcallback_port = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *MCPAuthAttemptMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *MCPAuthAttemptMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *MCPAuthAttemptMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *MCPAuthAttemptMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *MCPAuthAttemptMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *MCPAuthAttemptMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *MCPAuthAttemptMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *MCPAuthAttemptMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *MCPAuthAttemptMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// SetTerminalAt sets the "terminal_at" field.
+func (m *MCPAuthAttemptMutation) SetTerminalAt(t time.Time) {
+	m.terminal_at = &t
+}
+
+// TerminalAt returns the value of the "terminal_at" field in the mutation.
+func (m *MCPAuthAttemptMutation) TerminalAt() (r time.Time, exists bool) {
+	v := m.terminal_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTerminalAt returns the old "terminal_at" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldTerminalAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTerminalAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTerminalAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTerminalAt: %w", err)
+	}
+	return oldValue.TerminalAt, nil
+}
+
+// ClearTerminalAt clears the value of the "terminal_at" field.
+func (m *MCPAuthAttemptMutation) ClearTerminalAt() {
+	m.terminal_at = nil
+	m.clearedFields[mcpauthattempt.FieldTerminalAt] = struct{}{}
+}
+
+// TerminalAtCleared returns if the "terminal_at" field was cleared in this mutation.
+func (m *MCPAuthAttemptMutation) TerminalAtCleared() bool {
+	_, ok := m.clearedFields[mcpauthattempt.FieldTerminalAt]
+	return ok
+}
+
+// ResetTerminalAt resets all changes to the "terminal_at" field.
+func (m *MCPAuthAttemptMutation) ResetTerminalAt() {
+	m.terminal_at = nil
+	delete(m.clearedFields, mcpauthattempt.FieldTerminalAt)
+}
+
+// SetVerifiedAt sets the "verified_at" field.
+func (m *MCPAuthAttemptMutation) SetVerifiedAt(t time.Time) {
+	m.verified_at = &t
+}
+
+// VerifiedAt returns the value of the "verified_at" field in the mutation.
+func (m *MCPAuthAttemptMutation) VerifiedAt() (r time.Time, exists bool) {
+	v := m.verified_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVerifiedAt returns the old "verified_at" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldVerifiedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVerifiedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVerifiedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVerifiedAt: %w", err)
+	}
+	return oldValue.VerifiedAt, nil
+}
+
+// ClearVerifiedAt clears the value of the "verified_at" field.
+func (m *MCPAuthAttemptMutation) ClearVerifiedAt() {
+	m.verified_at = nil
+	m.clearedFields[mcpauthattempt.FieldVerifiedAt] = struct{}{}
+}
+
+// VerifiedAtCleared returns if the "verified_at" field was cleared in this mutation.
+func (m *MCPAuthAttemptMutation) VerifiedAtCleared() bool {
+	_, ok := m.clearedFields[mcpauthattempt.FieldVerifiedAt]
+	return ok
+}
+
+// ResetVerifiedAt resets all changes to the "verified_at" field.
+func (m *MCPAuthAttemptMutation) ResetVerifiedAt() {
+	m.verified_at = nil
+	delete(m.clearedFields, mcpauthattempt.FieldVerifiedAt)
+}
+
+// SetErrorCode sets the "error_code" field.
+func (m *MCPAuthAttemptMutation) SetErrorCode(mc mcpauthattempt.ErrorCode) {
+	m.error_code = &mc
+}
+
+// ErrorCode returns the value of the "error_code" field in the mutation.
+func (m *MCPAuthAttemptMutation) ErrorCode() (r mcpauthattempt.ErrorCode, exists bool) {
+	v := m.error_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldErrorCode returns the old "error_code" field's value of the MCPAuthAttempt entity.
+// If the MCPAuthAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPAuthAttemptMutation) OldErrorCode(ctx context.Context) (v *mcpauthattempt.ErrorCode, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldErrorCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldErrorCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldErrorCode: %w", err)
+	}
+	return oldValue.ErrorCode, nil
+}
+
+// ClearErrorCode clears the value of the "error_code" field.
+func (m *MCPAuthAttemptMutation) ClearErrorCode() {
+	m.error_code = nil
+	m.clearedFields[mcpauthattempt.FieldErrorCode] = struct{}{}
+}
+
+// ErrorCodeCleared returns if the "error_code" field was cleared in this mutation.
+func (m *MCPAuthAttemptMutation) ErrorCodeCleared() bool {
+	_, ok := m.clearedFields[mcpauthattempt.FieldErrorCode]
+	return ok
+}
+
+// ResetErrorCode resets all changes to the "error_code" field.
+func (m *MCPAuthAttemptMutation) ResetErrorCode() {
+	m.error_code = nil
+	delete(m.clearedFields, mcpauthattempt.FieldErrorCode)
+}
+
+// Where appends a list predicates to the MCPAuthAttemptMutation builder.
+func (m *MCPAuthAttemptMutation) Where(ps ...predicate.MCPAuthAttempt) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the MCPAuthAttemptMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *MCPAuthAttemptMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.MCPAuthAttempt, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *MCPAuthAttemptMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *MCPAuthAttemptMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (MCPAuthAttempt).
+func (m *MCPAuthAttemptMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *MCPAuthAttemptMutation) Fields() []string {
+	fields := make([]string, 0, 21)
+	if m.project_id != nil {
+		fields = append(fields, mcpauthattempt.FieldProjectID)
+	}
+	if m.agent_id != nil {
+		fields = append(fields, mcpauthattempt.FieldAgentID)
+	}
+	if m.owner_user_id != nil {
+		fields = append(fields, mcpauthattempt.FieldOwnerUserID)
+	}
+	if m.server_name != nil {
+		fields = append(fields, mcpauthattempt.FieldServerName)
+	}
+	if m.mode != nil {
+		fields = append(fields, mcpauthattempt.FieldMode)
+	}
+	if m.broker_id != nil {
+		fields = append(fields, mcpauthattempt.FieldBrokerID)
+	}
+	if m.container_id != nil {
+		fields = append(fields, mcpauthattempt.FieldContainerID)
+	}
+	if m.agent_generation != nil {
+		fields = append(fields, mcpauthattempt.FieldAgentGeneration)
+	}
+	if m.config_sha256 != nil {
+		fields = append(fields, mcpauthattempt.FieldConfigSha256)
+	}
+	if m.request_id != nil {
+		fields = append(fields, mcpauthattempt.FieldRequestID)
+	}
+	if m.process_nonce != nil {
+		fields = append(fields, mcpauthattempt.FieldProcessNonce)
+	}
+	if m.state != nil {
+		fields = append(fields, mcpauthattempt.FieldState)
+	}
+	if m.version != nil {
+		fields = append(fields, mcpauthattempt.FieldVersion)
+	}
+	if m.broker_event_seq != nil {
+		fields = append(fields, mcpauthattempt.FieldBrokerEventSeq)
+	}
+	if m.callback_port != nil {
+		fields = append(fields, mcpauthattempt.FieldCallbackPort)
+	}
+	if m.created_at != nil {
+		fields = append(fields, mcpauthattempt.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, mcpauthattempt.FieldUpdatedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, mcpauthattempt.FieldExpiresAt)
+	}
+	if m.terminal_at != nil {
+		fields = append(fields, mcpauthattempt.FieldTerminalAt)
+	}
+	if m.verified_at != nil {
+		fields = append(fields, mcpauthattempt.FieldVerifiedAt)
+	}
+	if m.error_code != nil {
+		fields = append(fields, mcpauthattempt.FieldErrorCode)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *MCPAuthAttemptMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case mcpauthattempt.FieldProjectID:
+		return m.ProjectID()
+	case mcpauthattempt.FieldAgentID:
+		return m.AgentID()
+	case mcpauthattempt.FieldOwnerUserID:
+		return m.OwnerUserID()
+	case mcpauthattempt.FieldServerName:
+		return m.ServerName()
+	case mcpauthattempt.FieldMode:
+		return m.Mode()
+	case mcpauthattempt.FieldBrokerID:
+		return m.BrokerID()
+	case mcpauthattempt.FieldContainerID:
+		return m.ContainerID()
+	case mcpauthattempt.FieldAgentGeneration:
+		return m.AgentGeneration()
+	case mcpauthattempt.FieldConfigSha256:
+		return m.ConfigSha256()
+	case mcpauthattempt.FieldRequestID:
+		return m.RequestID()
+	case mcpauthattempt.FieldProcessNonce:
+		return m.ProcessNonce()
+	case mcpauthattempt.FieldState:
+		return m.State()
+	case mcpauthattempt.FieldVersion:
+		return m.Version()
+	case mcpauthattempt.FieldBrokerEventSeq:
+		return m.BrokerEventSeq()
+	case mcpauthattempt.FieldCallbackPort:
+		return m.CallbackPort()
+	case mcpauthattempt.FieldCreatedAt:
+		return m.CreatedAt()
+	case mcpauthattempt.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case mcpauthattempt.FieldExpiresAt:
+		return m.ExpiresAt()
+	case mcpauthattempt.FieldTerminalAt:
+		return m.TerminalAt()
+	case mcpauthattempt.FieldVerifiedAt:
+		return m.VerifiedAt()
+	case mcpauthattempt.FieldErrorCode:
+		return m.ErrorCode()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *MCPAuthAttemptMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case mcpauthattempt.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case mcpauthattempt.FieldAgentID:
+		return m.OldAgentID(ctx)
+	case mcpauthattempt.FieldOwnerUserID:
+		return m.OldOwnerUserID(ctx)
+	case mcpauthattempt.FieldServerName:
+		return m.OldServerName(ctx)
+	case mcpauthattempt.FieldMode:
+		return m.OldMode(ctx)
+	case mcpauthattempt.FieldBrokerID:
+		return m.OldBrokerID(ctx)
+	case mcpauthattempt.FieldContainerID:
+		return m.OldContainerID(ctx)
+	case mcpauthattempt.FieldAgentGeneration:
+		return m.OldAgentGeneration(ctx)
+	case mcpauthattempt.FieldConfigSha256:
+		return m.OldConfigSha256(ctx)
+	case mcpauthattempt.FieldRequestID:
+		return m.OldRequestID(ctx)
+	case mcpauthattempt.FieldProcessNonce:
+		return m.OldProcessNonce(ctx)
+	case mcpauthattempt.FieldState:
+		return m.OldState(ctx)
+	case mcpauthattempt.FieldVersion:
+		return m.OldVersion(ctx)
+	case mcpauthattempt.FieldBrokerEventSeq:
+		return m.OldBrokerEventSeq(ctx)
+	case mcpauthattempt.FieldCallbackPort:
+		return m.OldCallbackPort(ctx)
+	case mcpauthattempt.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case mcpauthattempt.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case mcpauthattempt.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	case mcpauthattempt.FieldTerminalAt:
+		return m.OldTerminalAt(ctx)
+	case mcpauthattempt.FieldVerifiedAt:
+		return m.OldVerifiedAt(ctx)
+	case mcpauthattempt.FieldErrorCode:
+		return m.OldErrorCode(ctx)
+	}
+	return nil, fmt.Errorf("unknown MCPAuthAttempt field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPAuthAttemptMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case mcpauthattempt.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case mcpauthattempt.FieldAgentID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAgentID(v)
+		return nil
+	case mcpauthattempt.FieldOwnerUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerUserID(v)
+		return nil
+	case mcpauthattempt.FieldServerName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetServerName(v)
+		return nil
+	case mcpauthattempt.FieldMode:
+		v, ok := value.(mcpauthattempt.Mode)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMode(v)
+		return nil
+	case mcpauthattempt.FieldBrokerID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBrokerID(v)
+		return nil
+	case mcpauthattempt.FieldContainerID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContainerID(v)
+		return nil
+	case mcpauthattempt.FieldAgentGeneration:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAgentGeneration(v)
+		return nil
+	case mcpauthattempt.FieldConfigSha256:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConfigSha256(v)
+		return nil
+	case mcpauthattempt.FieldRequestID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRequestID(v)
+		return nil
+	case mcpauthattempt.FieldProcessNonce:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProcessNonce(v)
+		return nil
+	case mcpauthattempt.FieldState:
+		v, ok := value.(mcpauthattempt.State)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetState(v)
+		return nil
+	case mcpauthattempt.FieldVersion:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case mcpauthattempt.FieldBrokerEventSeq:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBrokerEventSeq(v)
+		return nil
+	case mcpauthattempt.FieldCallbackPort:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCallbackPort(v)
+		return nil
+	case mcpauthattempt.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case mcpauthattempt.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case mcpauthattempt.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	case mcpauthattempt.FieldTerminalAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTerminalAt(v)
+		return nil
+	case mcpauthattempt.FieldVerifiedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVerifiedAt(v)
+		return nil
+	case mcpauthattempt.FieldErrorCode:
+		v, ok := value.(mcpauthattempt.ErrorCode)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetErrorCode(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPAuthAttempt field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *MCPAuthAttemptMutation) AddedFields() []string {
+	var fields []string
+	if m.addagent_generation != nil {
+		fields = append(fields, mcpauthattempt.FieldAgentGeneration)
+	}
+	if m.addversion != nil {
+		fields = append(fields, mcpauthattempt.FieldVersion)
+	}
+	if m.addbroker_event_seq != nil {
+		fields = append(fields, mcpauthattempt.FieldBrokerEventSeq)
+	}
+	if m.addcallback_port != nil {
+		fields = append(fields, mcpauthattempt.FieldCallbackPort)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *MCPAuthAttemptMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case mcpauthattempt.FieldAgentGeneration:
+		return m.AddedAgentGeneration()
+	case mcpauthattempt.FieldVersion:
+		return m.AddedVersion()
+	case mcpauthattempt.FieldBrokerEventSeq:
+		return m.AddedBrokerEventSeq()
+	case mcpauthattempt.FieldCallbackPort:
+		return m.AddedCallbackPort()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *MCPAuthAttemptMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case mcpauthattempt.FieldAgentGeneration:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAgentGeneration(v)
+		return nil
+	case mcpauthattempt.FieldVersion:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddVersion(v)
+		return nil
+	case mcpauthattempt.FieldBrokerEventSeq:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBrokerEventSeq(v)
+		return nil
+	case mcpauthattempt.FieldCallbackPort:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCallbackPort(v)
+		return nil
+	}
+	return fmt.Errorf("unknown MCPAuthAttempt numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *MCPAuthAttemptMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(mcpauthattempt.FieldTerminalAt) {
+		fields = append(fields, mcpauthattempt.FieldTerminalAt)
+	}
+	if m.FieldCleared(mcpauthattempt.FieldVerifiedAt) {
+		fields = append(fields, mcpauthattempt.FieldVerifiedAt)
+	}
+	if m.FieldCleared(mcpauthattempt.FieldErrorCode) {
+		fields = append(fields, mcpauthattempt.FieldErrorCode)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *MCPAuthAttemptMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *MCPAuthAttemptMutation) ClearField(name string) error {
+	switch name {
+	case mcpauthattempt.FieldTerminalAt:
+		m.ClearTerminalAt()
+		return nil
+	case mcpauthattempt.FieldVerifiedAt:
+		m.ClearVerifiedAt()
+		return nil
+	case mcpauthattempt.FieldErrorCode:
+		m.ClearErrorCode()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPAuthAttempt nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *MCPAuthAttemptMutation) ResetField(name string) error {
+	switch name {
+	case mcpauthattempt.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case mcpauthattempt.FieldAgentID:
+		m.ResetAgentID()
+		return nil
+	case mcpauthattempt.FieldOwnerUserID:
+		m.ResetOwnerUserID()
+		return nil
+	case mcpauthattempt.FieldServerName:
+		m.ResetServerName()
+		return nil
+	case mcpauthattempt.FieldMode:
+		m.ResetMode()
+		return nil
+	case mcpauthattempt.FieldBrokerID:
+		m.ResetBrokerID()
+		return nil
+	case mcpauthattempt.FieldContainerID:
+		m.ResetContainerID()
+		return nil
+	case mcpauthattempt.FieldAgentGeneration:
+		m.ResetAgentGeneration()
+		return nil
+	case mcpauthattempt.FieldConfigSha256:
+		m.ResetConfigSha256()
+		return nil
+	case mcpauthattempt.FieldRequestID:
+		m.ResetRequestID()
+		return nil
+	case mcpauthattempt.FieldProcessNonce:
+		m.ResetProcessNonce()
+		return nil
+	case mcpauthattempt.FieldState:
+		m.ResetState()
+		return nil
+	case mcpauthattempt.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case mcpauthattempt.FieldBrokerEventSeq:
+		m.ResetBrokerEventSeq()
+		return nil
+	case mcpauthattempt.FieldCallbackPort:
+		m.ResetCallbackPort()
+		return nil
+	case mcpauthattempt.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case mcpauthattempt.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case mcpauthattempt.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	case mcpauthattempt.FieldTerminalAt:
+		m.ResetTerminalAt()
+		return nil
+	case mcpauthattempt.FieldVerifiedAt:
+		m.ResetVerifiedAt()
+		return nil
+	case mcpauthattempt.FieldErrorCode:
+		m.ResetErrorCode()
+		return nil
+	}
+	return fmt.Errorf("unknown MCPAuthAttempt field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *MCPAuthAttemptMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *MCPAuthAttemptMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *MCPAuthAttemptMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *MCPAuthAttemptMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *MCPAuthAttemptMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *MCPAuthAttemptMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *MCPAuthAttemptMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown MCPAuthAttempt unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *MCPAuthAttemptMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown MCPAuthAttempt edge %s", name)
 }
 
 // MaintenanceOperationMutation represents an operation that mutates the MaintenanceOperation nodes in the graph.

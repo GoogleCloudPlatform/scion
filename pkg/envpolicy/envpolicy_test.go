@@ -311,6 +311,18 @@ func TestClassifyHarnessConfigEnvKey(t *testing.T) {
 			wantDisp: HarnessConfigKeyRefuse,
 		},
 		{
+			name:     "hook suppress refused",
+			key:      HookSuppressEnvVar,
+			wantKey:  "",
+			wantDisp: HarnessConfigKeyRefuse,
+		},
+		{
+			name:     "mcp auth nonce refused",
+			key:      MCPAuthNonceEnvVar,
+			wantKey:  "",
+			wantDisp: HarnessConfigKeyRefuse,
+		},
+		{
 			name:     "SCION_EXTRA_PATH refused",
 			key:      "SCION_EXTRA_PATH",
 			wantKey:  "",

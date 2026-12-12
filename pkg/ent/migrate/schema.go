@@ -2713,6 +2713,54 @@ var (
 			},
 		},
 	}
+	// McpAuthAttemptsColumns holds the columns for the "mcp_auth_attempts" table.
+	McpAuthAttemptsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "agent_id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "server_name", Type: field.TypeString, Size: 128},
+		{Name: "mode", Type: field.TypeEnum, Enums: []string{"login", "check"}, Default: "login"},
+		{Name: "broker_id", Type: field.TypeString, Size: 128},
+		{Name: "container_id", Type: field.TypeString, Size: 256},
+		{Name: "agent_generation", Type: field.TypeInt},
+		{Name: "config_sha256", Type: field.TypeString, Size: 64},
+		{Name: "request_id", Type: field.TypeUUID},
+		{Name: "process_nonce", Type: field.TypeUUID},
+		{Name: "state", Type: field.TypeEnum, Enums: []string{"starting", "awaiting_authorization", "authorized", "checking", "verification_failed", "ready", "cancelled", "expired", "failed"}, Default: "starting"},
+		{Name: "version", Type: field.TypeInt64, Default: 1},
+		{Name: "broker_event_seq", Type: field.TypeInt64, Default: 0},
+		{Name: "callback_port", Type: field.TypeInt, Default: 0},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "terminal_at", Type: field.TypeTime, Nullable: true},
+		{Name: "verified_at", Type: field.TypeTime, Nullable: true},
+		{Name: "error_code", Type: field.TypeEnum, Nullable: true, Enums: []string{"unsupported_client", "unsupported_runtime", "configuration_mismatch", "login_required", "busy", "url_parse_failed", "login_failed", "expired", "cancelled", "placement_changed", "permission_revoked", "session_lost", "verification_failed"}},
+	}
+	// McpAuthAttemptsTable holds the schema information for the "mcp_auth_attempts" table.
+	McpAuthAttemptsTable = &schema.Table{
+		Name:       "mcp_auth_attempts",
+		Columns:    McpAuthAttemptsColumns,
+		PrimaryKey: []*schema.Column{McpAuthAttemptsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "mcpauthattempt_owner_user_id_request_id",
+				Unique:  true,
+				Columns: []*schema.Column{McpAuthAttemptsColumns[3], McpAuthAttemptsColumns[10]},
+			},
+			{
+				Name:    "mcpauthattempt_agent_id_server_name_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{McpAuthAttemptsColumns[2], McpAuthAttemptsColumns[4], McpAuthAttemptsColumns[16]},
+			},
+			{
+				Name:    "mcpauthattempt_state_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{McpAuthAttemptsColumns[12], McpAuthAttemptsColumns[18]},
+			},
+		},
+	}
 	// MaintenanceOperationsColumns holds the columns for the "maintenance_operations" table.
 	MaintenanceOperationsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6154,6 +6202,7 @@ var (
 		LifecycleHooksTable,
 		LifecycleHookAgentPhasesTable,
 		LimitDefinitionsTable,
+		McpAuthAttemptsTable,
 		MaintenanceOperationsTable,
 		MaintenanceOperationRunsTable,
 		MembershipLossChecksTable,
@@ -6412,6 +6461,9 @@ func init() {
 	}
 	LifecycleHookAgentPhasesTable.Annotation = &entsql.Annotation{
 		Table: "lifecycle_hook_agent_phases",
+	}
+	McpAuthAttemptsTable.Annotation = &entsql.Annotation{
+		Table: "mcp_auth_attempts",
 	}
 	MaintenanceOperationsTable.Annotation = &entsql.Annotation{
 		Table: "maintenance_operations",

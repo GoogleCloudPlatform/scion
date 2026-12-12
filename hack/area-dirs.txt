@@ -25,6 +25,8 @@ area        internal/authz
 area        internal/authzkernel
 # Health and maintenance operations, moved out of package hub.
 area        maintenance
+# MCP client OAuth attempt handlers, reconciliation, sweeper, and broker clients, moved out of package hub.
+area        mcpclientauth
 # OIDC signing keys and discovery, moved out of package hub.
 area        oidckeys
 # Schedule and scheduled-event authoring, policy, cascades, and response shaping, moved out of package hub.

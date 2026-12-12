@@ -62,6 +62,7 @@ area        gcp internal/authz
 area        internal/authorize internal/authz
 area        internal/authz authz/accessconstraint
 area        maintenance
+area        mcpclientauth
 area        oidckeys
 area        pricing
 area        projecttransfer

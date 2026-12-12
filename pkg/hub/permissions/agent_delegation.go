@@ -89,6 +89,11 @@ var AgentDelegationSharedKeyExemptions = []AgentDelegationSharedKeyExemption{
 		Operation:  "chat.commandrequest.frommessage",
 		Reason:     "executing a fenced shell block from a chat message is session-only (human user create-and-approve in their execution container); it shares agent.attach (checked via ResolveExecContainer) but is never admitted for an agent delegated credential",
 	},
+	{
+		Permission: "agent.attach",
+		Operation:  "agent.mcpauth.create",
+		Reason:     "starting a native MCP client auth attempt is session-only (human creator interactive session only); it shares agent.attach but is never admitted for an agent delegated credential",
+	},
 }
 
 // AgentDelegable reports whether permissionID may be delegated to an agent

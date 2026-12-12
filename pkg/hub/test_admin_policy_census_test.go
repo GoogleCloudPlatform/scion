@@ -418,6 +418,7 @@ var viewAsMemberIdentityRebuildPolicy = map[string]viewAsMemberGate{
 	"firecore_notify.go:sendUserFireNotification":                                 vamNotARequestGate("background notify: evaluates the notification recipient user's live trigger.read, not a web session caller"),
 	"github_app_association_authz.go:AuthorizeGitHubTokenSourceProject":           vamNotARequestGate("evaluates GitHub token source user via clamped AuthzService"),
 	"github_app_association_authz.go:githubBindingUserIsAdmin":                    vamNotARequestGate("evaluates GitHub binding user via clamped AuthzService.Decide"),
+	"mcpclientauth/sweep.go:sweepInvalidatedAttempts":                             vamNotARequestGate("background MCP auth sweeper re-checking attempt owner's live attach permission via clamped AuthzService (no web session)"),
 	"lifecycle_hook_fire_authority.go:authorizeHookFire":                          vamNotARequestGate("background lifecycle hook fire authority (no web session)"),
 	"message_hold_redrive.go:revalidateDelegatedHeldMessage":                      vamNotARequestGate("background/redrive revalidation of held delegated message issuer"),
 	"message_hold_redrive.go:revalidateUserHeldMessage":                           vamNotARequestGate("background/redrive revalidation of held message sender"),

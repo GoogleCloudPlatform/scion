@@ -3292,6 +3292,12 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Handle internal MCP client auth endpoints (ptone/scion#10066).
+	if subaction, ok := strings.CutPrefix(action, "mcp-auth/"); ok {
+		s.handleMCPAuth(w, r, id, projectID, subaction)
+		return
+	}
+
 	// A delete the hub fenced with a deadline is refused once that deadline
 	// has passed, before anything below (the recorded-runtime check
 	// included) can act on it (ptone/scion#2906).

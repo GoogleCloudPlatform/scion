@@ -54,6 +54,7 @@ import { showToast } from '../utils/toast.js';
 import {
   ACCESS_CONSTRAINTS_FLAG,
   FLAT_BROKERS_FLAG,
+  MCP_CLIENT_AUTH_FLAG,
   isFeatureEnabled,
 } from '../utils/feature-flags.js';
 import { resolveBrokerRoute } from './broker-routes.js';
@@ -874,6 +875,12 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/agent-edit.js'),
   },
   {
+    // Private MCP client OAuth review page (experiment hub.mcp_client_auth).
+    pattern: /^\/agents\/[^/]+\/mcp-auth$/,
+    tag: 'scion-page-agent-mcp-auth',
+    load: () => import('../components/pages/agent-mcp-auth.js'),
+  },
+  {
     pattern: /^\/agents\/[^/]+$/,
     tag: 'scion-page-agent-detail',
     load: () => import('../components/pages/agent-detail.js'),
@@ -1268,6 +1275,9 @@ function resolveRoute(path: string): RouteConfig {
   for (const route of ROUTES) {
     if (route.pattern.test(path)) {
       if (ACCESS_CONSTRAINTS_ROUTES.has(route.tag) && !isFeatureEnabled(ACCESS_CONSTRAINTS_FLAG)) {
+        return NOT_FOUND_ROUTE;
+      }
+      if (route.tag === 'scion-page-agent-mcp-auth' && !isFeatureEnabled(MCP_CLIENT_AUTH_FLAG)) {
         return NOT_FOUND_ROUTE;
       }
       return route;

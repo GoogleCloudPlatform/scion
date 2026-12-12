@@ -387,6 +387,9 @@ type Server struct {
 	unverifiedMounts     atomic.Pointer[unverifiedMountRegistry]
 	unverifiedMountsOnce sync.Once
 
+	mcpAuth     *MCPAuthManager
+	mcpAuthOnce sync.Once
+
 	version string
 
 	// Workspace transfer and project delete steps, like workspaceDownload:
@@ -3127,6 +3130,8 @@ func (s *Server) LookupAgent(ctx context.Context, slug, projectID string) (*Agen
 	// default.
 	result := &AgentLookupResult{
 		ContainerID: containerID,
+		RunID:       ag.RunID,
+		AgentID:     ag.Labels["agent_id"],
 		RuntimeName: runtimeName,
 		ExecUser:    execUser,
 		// Phase is deliberately re-read from the runtime directly

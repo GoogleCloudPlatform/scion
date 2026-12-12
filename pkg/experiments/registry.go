@@ -919,6 +919,12 @@ const AccessConstraints = "hub.access_constraints"
 // messages and watch. The listener binds only when server.mcp.enabled is set.
 const MCPServer = "hub.mcp_server"
 
+// MCPClientAuth gates native MCP client OAuth login and verification flows
+// under /api/v1/agents/{id}/mcp-auth (ptone/scion#10066). Server layer: while
+// off, all /mcp-auth routes answer 404 and no private login sessions start;
+// Web layer: exposes the flag for UI presentation.
+const MCPClientAuth = "hub.mcp_client_auth"
+
 // compiled is the production experiment list. It is reachable only through
 // Default(); there is no package-level Lookup/All, so hub code cannot bypass
 // the Registry instance it was given (ptone/scion#2217).
@@ -944,6 +950,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#8137",
 		Owner:       "mcp-server",
 		ReviewBy:    "2027-01-08",
+	},
+	{
+		Name:        MCPClientAuth,
+		Title:       "MCP client auth",
+		Description: "Enables native MCP client OAuth login and connection checks under `/api/v1/agents/{id}/mcp-auth` (ptone/scion#10066). While off, all MCP auth endpoints answer 404 and the UI hides the client auth flow.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10066",
+		Owner:       "mcp",
+		ReviewBy:    "2027-03-31",
 	},
 	{
 		Name:        NeverSuspend,

@@ -56,6 +56,7 @@ var guardScanSubdirs = []string{
 	"internal/schedcron",
 	"internal/upstreamtext",
 	"maintenance",
+	"mcpclientauth",
 	"oidckeys",
 	"scheduler",
 	"scimserver",

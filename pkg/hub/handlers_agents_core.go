@@ -5373,6 +5373,13 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 	case AgentRouteDelegationRevokeAll:
 		s.handleAgentDelegationsRevokeAll(w, r, id)
 
+	case AgentRouteMCPAuthAttempts,
+		AgentRouteMCPAuthAttemptItem,
+		AgentRouteMCPAuthAttemptLink,
+		AgentRouteMCPAuthAttemptCheck,
+		AgentRouteMCPAuthAttemptCancel:
+		s.handleMCPAuthRoutes(w, r, route)
+
 	case AgentRouteActionStatus:
 		s.handleAgentAction(w, r, id, api.AgentActionStatus)
 	case AgentRouteActionStart:

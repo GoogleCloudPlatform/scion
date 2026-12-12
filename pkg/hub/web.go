@@ -3774,6 +3774,10 @@ func isCompressBypassPath(path string) bool {
 	if len(segs) == 3 && segs[0] == "command-requests" && segs[2] == "output" {
 		return true
 	}
+	// MCP client auth authorization-link returns a private OAuth authorization URL.
+	if len(segs) == 6 && segs[0] == "agents" && segs[2] == "mcp-auth" && segs[3] == "attempts" && segs[5] == "authorization-link" {
+		return true
+	}
 	// POST /api/v1/projects/{projectId}/webhook-endpoints and
 	// POST /api/v1/projects/{projectId}/webhook-endpoints/{id}/rotate-secret
 	// return one-time HMAC signing secrets.

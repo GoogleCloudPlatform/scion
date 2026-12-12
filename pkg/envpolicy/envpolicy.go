@@ -27,6 +27,16 @@ import (
 // from lifecycle hooks.
 const HookWithheldEnvVar = "SCION_HOOK_WITHHELD_ENV"
 
+// HookSuppressEnvVar is the runtime-owned environment variable that suppresses
+// sciontool hook processing when set to a truthy value ("1" or "true") in an
+// auxiliary container exec process (for example, `claude mcp login` or `claude mcp get`).
+const HookSuppressEnvVar = "SCION_HOOK_SUPPRESS"
+
+// MCPAuthNonceEnvVar is the runtime-owned environment variable injected into
+// auxiliary MCP auth container processes for causal cleanup and defense-in-depth
+// hook suppression.
+const MCPAuthNonceEnvVar = "SCION_MCP_AUTH_NONCE"
+
 // HookEnvModeDenylist is the default hook environment filtering mode.
 const HookEnvModeDenylist = "denylist"
 

@@ -500,6 +500,9 @@ type Store interface {
 	// UserExecContainer operations (ptone/scion#8817)
 	UserExecContainerStore
 
+	// MCPAuthAttempt operations (ptone/scion#10066)
+	MCPAuthAttemptStore
+
 	// ProjectProvider operations
 	ProjectProviderStore
 

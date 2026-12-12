@@ -87,6 +87,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -304,6 +305,8 @@ type Client struct {
 	LifecycleHookAgentPhase *LifecycleHookAgentPhaseClient
 	// LimitDefinition is the client for interacting with the LimitDefinition builders.
 	LimitDefinition *LimitDefinitionClient
+	// MCPAuthAttempt is the client for interacting with the MCPAuthAttempt builders.
+	MCPAuthAttempt *MCPAuthAttemptClient
 	// MaintenanceOperation is the client for interacting with the MaintenanceOperation builders.
 	MaintenanceOperation *MaintenanceOperationClient
 	// MaintenanceOperationRun is the client for interacting with the MaintenanceOperationRun builders.
@@ -532,6 +535,7 @@ func (c *Client) init() {
 	c.LifecycleHook = NewLifecycleHookClient(c.config)
 	c.LifecycleHookAgentPhase = NewLifecycleHookAgentPhaseClient(c.config)
 	c.LimitDefinition = NewLimitDefinitionClient(c.config)
+	c.MCPAuthAttempt = NewMCPAuthAttemptClient(c.config)
 	c.MaintenanceOperation = NewMaintenanceOperationClient(c.config)
 	c.MaintenanceOperationRun = NewMaintenanceOperationRunClient(c.config)
 	c.MembershipLossCheck = NewMembershipLossCheckClient(c.config)
@@ -767,6 +771,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		LifecycleHook:                 NewLifecycleHookClient(cfg),
 		LifecycleHookAgentPhase:       NewLifecycleHookAgentPhaseClient(cfg),
 		LimitDefinition:               NewLimitDefinitionClient(cfg),
+		MCPAuthAttempt:                NewMCPAuthAttemptClient(cfg),
 		MaintenanceOperation:          NewMaintenanceOperationClient(cfg),
 		MaintenanceOperationRun:       NewMaintenanceOperationRunClient(cfg),
 		MembershipLossCheck:           NewMembershipLossCheckClient(cfg),
@@ -929,6 +934,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		LifecycleHook:                 NewLifecycleHookClient(cfg),
 		LifecycleHookAgentPhase:       NewLifecycleHookAgentPhaseClient(cfg),
 		LimitDefinition:               NewLimitDefinitionClient(cfg),
+		MCPAuthAttempt:                NewMCPAuthAttemptClient(cfg),
 		MaintenanceOperation:          NewMaintenanceOperationClient(cfg),
 		MaintenanceOperationRun:       NewMaintenanceOperationRunClient(cfg),
 		MembershipLossCheck:           NewMembershipLossCheckClient(cfg),
@@ -1051,26 +1057,26 @@ func (c *Client) Use(hooks ...Hook) {
 		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IntegrationConfig,
 		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
 		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
-		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
-		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
-		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
-		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
-		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
-		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
-		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
-		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
-		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
-		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
-		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
-		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
-		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
-		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
-		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
-		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
-		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
+		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
+		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
+		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
+		c.NotificationSubscription, c.PendingSecret, c.PolicyBinding, c.PricingAlias,
+		c.PricingConfigRevision, c.PricingOverride, c.Project, c.ProjectAppBinding,
+		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
+		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
+		c.ProjectWorkspaceMigration, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
+		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
+		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
+		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
+		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
+		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
+		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
+		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
+		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
+		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
+		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1100,26 +1106,26 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IntegrationConfig,
 		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
 		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
-		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
-		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
-		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
-		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
-		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
-		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
-		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
-		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
-		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
-		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
-		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
-		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
-		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
-		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
-		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
-		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
-		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
+		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
+		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
+		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
+		c.NotificationSubscription, c.PendingSecret, c.PolicyBinding, c.PricingAlias,
+		c.PricingConfigRevision, c.PricingOverride, c.Project, c.ProjectAppBinding,
+		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
+		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
+		c.ProjectWorkspaceMigration, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
+		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
+		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
+		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
+		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
+		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
+		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
+		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
+		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
+		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
+		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1267,6 +1273,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.LifecycleHookAgentPhase.mutate(ctx, m)
 	case *LimitDefinitionMutation:
 		return c.LimitDefinition.mutate(ctx, m)
+	case *MCPAuthAttemptMutation:
+		return c.MCPAuthAttempt.mutate(ctx, m)
 	case *MaintenanceOperationMutation:
 		return c.MaintenanceOperation.mutate(ctx, m)
 	case *MaintenanceOperationRunMutation:
@@ -11074,6 +11082,139 @@ func (c *LimitDefinitionClient) mutate(ctx context.Context, m *LimitDefinitionMu
 		return (&LimitDefinitionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown LimitDefinition mutation op: %q", m.Op())
+	}
+}
+
+// MCPAuthAttemptClient is a client for the MCPAuthAttempt schema.
+type MCPAuthAttemptClient struct {
+	config
+}
+
+// NewMCPAuthAttemptClient returns a client for the MCPAuthAttempt from the given config.
+func NewMCPAuthAttemptClient(c config) *MCPAuthAttemptClient {
+	return &MCPAuthAttemptClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `mcpauthattempt.Hooks(f(g(h())))`.
+func (c *MCPAuthAttemptClient) Use(hooks ...Hook) {
+	c.hooks.MCPAuthAttempt = append(c.hooks.MCPAuthAttempt, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `mcpauthattempt.Intercept(f(g(h())))`.
+func (c *MCPAuthAttemptClient) Intercept(interceptors ...Interceptor) {
+	c.inters.MCPAuthAttempt = append(c.inters.MCPAuthAttempt, interceptors...)
+}
+
+// Create returns a builder for creating a MCPAuthAttempt entity.
+func (c *MCPAuthAttemptClient) Create() *MCPAuthAttemptCreate {
+	mutation := newMCPAuthAttemptMutation(c.config, OpCreate)
+	return &MCPAuthAttemptCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of MCPAuthAttempt entities.
+func (c *MCPAuthAttemptClient) CreateBulk(builders ...*MCPAuthAttemptCreate) *MCPAuthAttemptCreateBulk {
+	return &MCPAuthAttemptCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *MCPAuthAttemptClient) MapCreateBulk(slice any, setFunc func(*MCPAuthAttemptCreate, int)) *MCPAuthAttemptCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &MCPAuthAttemptCreateBulk{err: fmt.Errorf("calling to MCPAuthAttemptClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*MCPAuthAttemptCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &MCPAuthAttemptCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for MCPAuthAttempt.
+func (c *MCPAuthAttemptClient) Update() *MCPAuthAttemptUpdate {
+	mutation := newMCPAuthAttemptMutation(c.config, OpUpdate)
+	return &MCPAuthAttemptUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *MCPAuthAttemptClient) UpdateOne(_m *MCPAuthAttempt) *MCPAuthAttemptUpdateOne {
+	mutation := newMCPAuthAttemptMutation(c.config, OpUpdateOne, withMCPAuthAttempt(_m))
+	return &MCPAuthAttemptUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *MCPAuthAttemptClient) UpdateOneID(id uuid.UUID) *MCPAuthAttemptUpdateOne {
+	mutation := newMCPAuthAttemptMutation(c.config, OpUpdateOne, withMCPAuthAttemptID(id))
+	return &MCPAuthAttemptUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for MCPAuthAttempt.
+func (c *MCPAuthAttemptClient) Delete() *MCPAuthAttemptDelete {
+	mutation := newMCPAuthAttemptMutation(c.config, OpDelete)
+	return &MCPAuthAttemptDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *MCPAuthAttemptClient) DeleteOne(_m *MCPAuthAttempt) *MCPAuthAttemptDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *MCPAuthAttemptClient) DeleteOneID(id uuid.UUID) *MCPAuthAttemptDeleteOne {
+	builder := c.Delete().Where(mcpauthattempt.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &MCPAuthAttemptDeleteOne{builder}
+}
+
+// Query returns a query builder for MCPAuthAttempt.
+func (c *MCPAuthAttemptClient) Query() *MCPAuthAttemptQuery {
+	return &MCPAuthAttemptQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeMCPAuthAttempt},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a MCPAuthAttempt entity by its id.
+func (c *MCPAuthAttemptClient) Get(ctx context.Context, id uuid.UUID) (*MCPAuthAttempt, error) {
+	return c.Query().Where(mcpauthattempt.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *MCPAuthAttemptClient) GetX(ctx context.Context, id uuid.UUID) *MCPAuthAttempt {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *MCPAuthAttemptClient) Hooks() []Hook {
+	return c.hooks.MCPAuthAttempt
+}
+
+// Interceptors returns the client interceptors.
+func (c *MCPAuthAttemptClient) Interceptors() []Interceptor {
+	return c.inters.MCPAuthAttempt
+}
+
+func (c *MCPAuthAttemptClient) mutate(ctx context.Context, m *MCPAuthAttemptMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&MCPAuthAttemptCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&MCPAuthAttemptUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&MCPAuthAttemptUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&MCPAuthAttemptDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown MCPAuthAttempt mutation op: %q", m.Op())
 	}
 }
 
@@ -21451,25 +21592,25 @@ type (
 		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
 		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
 		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
-		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MaintenanceOperation,
-		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
-		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
-		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
-		PricingAlias, PricingConfigRevision, PricingOverride, Project,
-		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
-		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
-		ProjectWorkspaceMigration, RelayInstance, RoleBinding, RoleDefinition,
-		RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken,
-		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
-		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
+		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MCPAuthAttempt,
+		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
+		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
+		MutationAudit, NonceCache, Notification, NotificationSubscription,
+		PendingSecret, PolicyBinding, PricingAlias, PricingConfigRevision,
+		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
+		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
+		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
+		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
+		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
@@ -21489,24 +21630,24 @@ type (
 		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
 		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
 		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
-		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MaintenanceOperation,
-		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
-		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
-		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
-		PricingAlias, PricingConfigRevision, PricingOverride, Project,
-		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
-		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
-		ProjectWorkspaceMigration, RelayInstance, RoleBinding, RoleDefinition,
-		RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken,
-		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
-		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
+		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MCPAuthAttempt,
+		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
+		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
+		MutationAudit, NonceCache, Notification, NotificationSubscription,
+		PendingSecret, PolicyBinding, PricingAlias, PricingConfigRevision,
+		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
+		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
+		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
+		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
+		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
 	}
 )

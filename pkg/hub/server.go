@@ -76,6 +76,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecyclehooks"
+	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/dbmetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/dispatchmetrics"
@@ -2841,6 +2842,11 @@ type Server struct {
 	// commandRunLauncher optionally overrides the post-commit approval handoff
 	// in tests; nil uses s.EnqueueCommandRun.
 	commandRunLauncher CommandRunLauncher
+	// mcpAuthBrokerClient optionally overrides the broker client for MCP client
+	// auth operations in tests; nil uses the server's dispatcher broker client.
+	mcpAuthBrokerClient mcpauth.BrokerClient
+	// mcpAuthStartGraceOverride optionally overrides mcpAuthStartGraceWindow in tests.
+	mcpAuthStartGraceOverride time.Duration
 	// scheduledExecLimiterOnce creates scheduledExecAuthoringLimiter, the
 	// per-principal exec authoring rate limiter.
 	scheduledExecLimiterOnce      sync.Once
@@ -8662,6 +8668,7 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	s.startGitHubAppIdentityInit(ctx)
 	s.warnGitHubAppKeyOverride(ctx)
 	s.warnSharedProjectStorageNotVisible(ctx)
+	go s.runMCPAuthSweepLoop(ctx)
 
 	// Flag any existing GCP service account rows matching the Hub's own
 	// identity before serving traffic.
