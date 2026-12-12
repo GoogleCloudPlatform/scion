@@ -601,8 +601,7 @@ func TestPlatformSkillsFS_ScionSystemOne(t *testing.T) {
 		}
 	}
 
-	jsonBlockRe := regexp.MustCompile("(?s)```json\n(.*?)\n```")
-	matches := jsonBlockRe.FindAllStringSubmatch(body, -1)
+	matches := fencedJSONBlockRe.FindAllStringSubmatch(body, -1)
 	if len(matches) < 6 {
 		t.Fatalf("expected at least 6 fenced json blocks (specs + captured outputs), got %d", len(matches))
 	}
@@ -631,6 +630,34 @@ func TestPlatformSkillsFS_ScionSystemOne(t *testing.T) {
 			t.Errorf("embedded scion-system-one/SKILL.md missing required guidance %q", pin)
 		}
 	}
+}
+
+var fencedJSONBlockRe = regexp.MustCompile("(?s)```json[ \t]*\r?\n(.*?)\r?\n```")
+
+func TestFencedJSONBlockRe_TrailingWhitespaceValidated(t *testing.T) {
+	t.Run("valid_with_spaces_and_crlf", func(t *testing.T) {
+		doc := "intro\n```json   \n{\"ok\":true}\n```\nmid\n```json\t\r\n{\"n\":1}\r\n```\n"
+		matches := fencedJSONBlockRe.FindAllStringSubmatch(doc, -1)
+		if len(matches) != 2 {
+			t.Fatalf("expected 2 fenced json blocks with trailing whitespace, got %d", len(matches))
+		}
+		for i, m := range matches {
+			if !json.Valid([]byte(m[1])) {
+				t.Errorf("block #%d unexpectedly invalid: %q", i+1, m[1])
+			}
+		}
+	})
+
+	t.Run("invalid_json_with_trailing_whitespace_still_caught", func(t *testing.T) {
+		doc := "```json  \t \n{not valid json}\n```\n"
+		matches := fencedJSONBlockRe.FindAllStringSubmatch(doc, -1)
+		if len(matches) != 1 {
+			t.Fatalf("expected invalid block with trailing whitespace to still be matched, got %d matches", len(matches))
+		}
+		if json.Valid([]byte(matches[0][1])) {
+			t.Fatalf("expected matched block %q to fail json.Valid", matches[0][1])
+		}
+	})
 }
 
 func assertSourceURL(t *testing.T, r BundledResource) {
