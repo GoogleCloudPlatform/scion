@@ -396,8 +396,10 @@ GitHub App source (`--github` with `--type github.<event>`, or via
   `github.ci_completed` are paused automatically with reason `pr_closed` when
   their target PR closes (merged or not) and resumed automatically if the PR is
   reopened (only when paused for `pr_closed`, never overriding a user pause or
-  another system reason); delete the trigger yourself when you are done with the
-  PR.
+  another system reason). A trigger paused with `pr_closed` whose owning agent
+  has since been deleted is still resumed on reopen; it then fails closed and
+  auto-pauses at its first fire attempt. Delete the trigger yourself when you are
+  done with the PR.
 <!-- /github-app-triggers -->
 <!-- scion:end-experiment -->
 
