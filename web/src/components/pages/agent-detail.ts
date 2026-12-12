@@ -96,6 +96,7 @@ import {
   agentStatusBadge,
   stateLabel,
   suspendReasonHint,
+  suspendReasonLabel,
 } from '../../shared/agent-state-display.js';
 import {
   canForceSuspend,
@@ -1649,11 +1650,12 @@ export class ScionPageAgentDetail extends LitElement {
   private renderSuspendReason(agent: Agent) {
     const hint = suspendReasonHint(agent);
     if (!hint) return nothing;
+    const reasonLabel = suspendReasonLabel(agent.suspendReason) ?? agent.suspendReason;
     return html`
       <div class="info-item" data-testid="agent-suspend-reason">
         <span class="info-label">Suspend reason</span>
         <span class="info-value"
-          >${agent.suspendReason}
+          >${reasonLabel}
           <span style="color: var(--scion-text-muted, #64748b); font-size: 0.85em;"
             >${hint}</span
           ></span

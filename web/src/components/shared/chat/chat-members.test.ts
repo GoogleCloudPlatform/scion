@@ -230,6 +230,13 @@ describe('scion-chat-members idle and suspend reason (ptone/scion#7826)', () => 
 
     const user = await mount([agent({ phase: 'suspended', activity: '', suspendReason: 'user' })]);
     expect(badgeLabel(user)).toBe('suspended (user)');
+    document.body.innerHTML = '';
+
+    const budget = await mount([
+      agent({ phase: 'suspended', activity: '', suspendReason: 'budget_exhausted' }),
+    ]);
+    expect(badgeLabel(budget)).toBe('suspended (token budget exhausted)');
+    expect(tooltipContent(budget)).toMatch(/token budget/i);
   });
 
   it('ignores a stale reason once the agent runs again', async () => {

@@ -579,15 +579,23 @@ export type AgentActivity =
  * Why a suspended agent was suspended (Go `state.SuspendReason`): `user` (a
  * user or other caller suspended it; only an explicit resume brings it back),
  * `self` (the agent suspended itself; only an explicit resume brings it back),
- * `idle` (the hub's idle policy) or `stalled` (the hub's
- * auto_suspend_stalled policy). The hub may wake an agent it suspended
- * (idle or stalled) when new work arrives for it.
+ * `idle` (the hub's idle policy), `stalled` (the hub's
+ * auto_suspend_stalled policy), or `budget_exhausted` (the hub's tokenomics
+ * suspend_and_pause breach policy; never auto-wakes and requires an explicit
+ * resume after override, cap raise, or window rollover). The hub may wake an
+ * agent it suspended for `idle` or `stalled` when new work arrives for it.
  */
-export type AgentSuspendReason = 'user' | 'self' | 'idle' | 'stalled';
+export type AgentSuspendReason = 'user' | 'self' | 'idle' | 'stalled' | 'budget_exhausted';
 
 /** Whether `reason` is a suspend reason this client knows. */
 export function isKnownSuspendReason(reason: string | undefined): reason is AgentSuspendReason {
-  return reason === 'user' || reason === 'self' || reason === 'idle' || reason === 'stalled';
+  return (
+    reason === 'user' ||
+    reason === 'self' ||
+    reason === 'idle' ||
+    reason === 'stalled' ||
+    reason === 'budget_exhausted'
+  );
 }
 
 /**

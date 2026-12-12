@@ -28,7 +28,7 @@ import type { TemplateResult } from 'lit';
 import { ifDefined } from 'lit/directives/if-defined.js';
 
 import { getAgentDisplayStatus, isKnownSuspendReason, isRetainedSuspendActivity } from './types.js';
-import type { Agent, AgentActivity } from './types.js';
+import type { Agent, AgentActivity, AgentSuspendReason } from './types.js';
 import {
   PHASE_DISPLAY,
   ACTIVITY_DISPLAY,
@@ -180,18 +180,34 @@ export interface SuspendedDisplayFields {
   suspendReason?: string | undefined;
 }
 
+const SUSPEND_REASON_LABELS: Record<AgentSuspendReason, string> = {
+  user: 'user',
+  self: 'self',
+  idle: 'idle',
+  stalled: 'stalled',
+  budget_exhausted: 'token budget exhausted',
+};
+
+/**
+ * Human-readable display label for a known suspend reason, or `undefined`
+ * when `reason` is missing or unknown.
+ */
+export function suspendReasonLabel(reason: string | undefined): string | undefined {
+  return isKnownSuspendReason(reason) ? SUSPEND_REASON_LABELS[reason] : undefined;
+}
+
 /**
  * Status label for a suspended agent, matching `scion list`: the retained
  * pre-suspend activity after a middle dot, then the recorded suspend reason
- * in parentheses, e.g. `"suspended · completed (idle)"`, `"suspended · idle"`
- * or `"suspended (user)"`. Returns `undefined` when the agent is not
- * suspended, or is suspended with neither a retained activity nor a known
- * reason (plain `"suspended"`).
+ * in parentheses, e.g. `"suspended · completed (idle)"`, `"suspended · idle"`,
+ * `"suspended (user)"` or `"suspended (token budget exhausted)"`. Returns
+ * `undefined` when the agent is not suspended, or is suspended with neither a
+ * retained activity nor a known reason (plain `"suspended"`).
  */
 export function suspendedStatusLabel(agent: SuspendedDisplayFields): string | undefined {
   if (agent.phase !== 'suspended') return undefined;
   const retained = isRetainedSuspendActivity(agent.activity);
-  const reason = isKnownSuspendReason(agent.suspendReason) ? agent.suspendReason : undefined;
+  const reason = suspendReasonLabel(agent.suspendReason);
   if (!retained && !reason) return undefined;
   let label = stateLabel('suspended');
   if (retained) label += ` · ${stateLabel(agent.activity!.toLowerCase())}`;
@@ -217,6 +233,8 @@ export function suspendReasonHint(agent: SuspendedDisplayFields): string | undef
       return 'Suspended by the hub because it was idle. New work for it wakes it automatically.';
     case 'stalled':
       return 'Suspended by the hub because it stalled. Where the hub has auto-wake on, new work for it wakes it.';
+    case 'budget_exhausted':
+      return 'Suspended by the hub because its token budget was exhausted. Only an explicit resume brings it back after raising the cap, adding an override, or waiting for the budget window to reset.';
     default:
       return undefined;
   }
