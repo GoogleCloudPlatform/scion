@@ -1598,6 +1598,88 @@ func TestIdleSuspend_ContainerStoppingAndStoppedReports(t *testing.T) {
 	}
 }
 
+func TestIdleSuspend_RetainsPreStopStatusMessage(t *testing.T) {
+	for _, postStopped := range []bool{false, true} {
+		mode := "stopping_only"
+		if postStopped {
+			mode = "stopping_then_stopped"
+		}
+		for _, tc := range []struct {
+			act state.Activity
+			msg string
+		}{
+			{state.ActivityIdle, "Waiting for PR review"},
+			{state.ActivityHarnessError, "model API: APIError (status 400)"},
+		} {
+			t.Run(mode+"/"+string(tc.act), func(t *testing.T) {
+				ctx := context.Background()
+				srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseRunning))
+				disp := &containerShutdownReportDispatcher{
+					postStopped: postStopped,
+					store:       s,
+					t:           t,
+				}
+				srv.SetDispatcher(disp)
+				t.Cleanup(srv.waitAutoWakeIdle)
+				enableIdleSweepForTest(t, srv, 15*time.Minute)
+				awReadyOnStart(t, s, target.ID)
+
+				_, err := s.SetRunIntent(ctx, target.ID, store.RunIntentRunning)
+				require.NoError(t, err)
+				require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(tc.act),
+					Message:  tc.msg,
+				}))
+				now := time.Now().UTC()
+				runID := "run-msg-" + mode + "-" + string(tc.act)
+				db := s.(*entadapter.CompositeStore).DB()
+				_, err = db.ExecContext(ctx,
+					"UPDATE agents SET run_id = ?, activity_since = ?, last_seen = ? WHERE id = ?",
+					runID, now.Add(-20*time.Minute), now.Add(-15*time.Second), target.ID,
+				)
+				require.NoError(t, err)
+
+				srv.agentIdleSuspendHandler()(ctx)
+				srv.waitAutoSuspendIdle()
+
+				suspended, err := s.GetAgent(ctx, target.ID)
+				require.NoError(t, err)
+				assert.Equal(t, string(state.PhaseSuspended), suspended.Phase)
+				assert.Equal(t, string(state.SuspendReasonIdle), suspended.SuspendReason)
+				assert.Equal(t, tc.msg, suspended.Message, "pre-stop status message must survive %s shutdown reports", mode)
+
+				// Late container "Agent stopped" report after suspend must not overwrite it.
+				body, err := json.Marshal(store.AgentStatusUpdate{
+					Phase:      string(state.PhaseStopped),
+					Message:    "Agent stopped",
+					ExitReason: string(state.ExitReasonSignaled),
+				})
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/status", bytes.NewReader(body))
+				req = req.WithContext(agentClaimsCtx(req.Context(), suspended, runID, ScopeAgentStatusUpdate))
+				rec := httptest.NewRecorder()
+				srv.updateAgentStatus(rec, req, target.ID)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				afterLate, err := s.GetAgent(ctx, target.ID)
+				require.NoError(t, err)
+				assert.Equal(t, tc.msg, afterLate.Message, "late Agent stopped report must not overwrite retained message")
+
+				// Waking from suspended clears the pre-suspend message.
+				res, dmErr := srv.ExecuteAgentDM(ctx, awAgentDMInput(sender, afterLate, "wake up"))
+				require.Nil(t, dmErr)
+				require.Equal(t, AgentDMAccepted, res.Outcome)
+
+				woken, err := s.GetAgent(ctx, target.ID)
+				require.NoError(t, err)
+				assert.Equal(t, string(state.PhaseRunning), woken.Phase)
+				assert.Empty(t, woken.Message)
+			})
+		}
+	}
+}
+
 func claimIdleForTest(t *testing.T, s store.Store, target *store.Agent, runID string) (*store.Agent, store.IdleSuspendCondition) {
 	t.Helper()
 	ctx := context.Background()

@@ -346,7 +346,7 @@ func statusUpdateTouchesGuardedFields(su store.AgentStatusUpdate) bool {
 // IfNoActiveIdleClaim, IfAutoWakeReason, StartWrite,
 // SkipContainerStatusIfDeleteHeld, GuardReincarnation, ContainerStatusIf,
 // RuntimeStateIf, ReportSource, ReportRunID, ReportAgentToken, Restore,
-// SuspendReason, RetainedActivity, BackgroundLivenessCaps and PreserveLastSeen,
+// SuspendReason, RetainedActivity, RetainedMessage, BackgroundLivenessCaps and PreserveLastSeen,
 // and the output Result: they only condition or qualify a write or report on
 // it, and persist nothing themselves, so they deliberately do not count.
 // TestStatusUpdateIsEmpty_EveryFieldCounts catches a field missing here.
@@ -445,6 +445,9 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 	if currentPhase == state.PhaseSuspended {
 		status.Phase = ""
 		status.Activity = ""
+		if store.IsGenericShutdownMessage(status.Message) && !store.IsGenericShutdownMessage(agent.Message) {
+			status.Message = ""
+		}
 		return
 	}
 
@@ -756,6 +759,7 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 		state.Activity(agent.Activity),
 		state.Activity(agent.StalledFromActivity),
 	))
+	preStopMessage := agent.Message
 	var captured *capturedScreen
 	if dispatcher != nil && agent.RuntimeBrokerID != "" {
 		// Run the ephemeral workspace check (ptone/scion#3819) and pre-suspend
@@ -798,6 +802,7 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 		ContainerStatus:  "stopped",
 		Activity:         "",
 		RetainedActivity: preStopRetained,
+		RetainedMessage:  preStopMessage,
 		SuspendReason:    suspendReason,
 	})
 	if err != nil {

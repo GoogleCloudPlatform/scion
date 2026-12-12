@@ -1284,6 +1284,7 @@ func (s *Server) budgetSuspendAgent(ctx context.Context, agent *store.Agent, res
 		state.Activity(agent.Activity),
 		state.Activity(agent.StalledFromActivity),
 	))
+	preStopMessage := agent.Message
 
 	priorIntent, intentAt, err := s.swapAutoSuspendRunIntent(ctx, agent, store.RunIntentStopped, respectNeverSuspend)
 	if errors.Is(err, store.ErrAgentNeverSuspend) {
@@ -1333,6 +1334,7 @@ func (s *Server) budgetSuspendAgent(ctx context.Context, agent *store.Agent, res
 		ContainerStatus:     "stopped",
 		Activity:            "",
 		RetainedActivity:    preStopRetained,
+		RetainedMessage:     preStopMessage,
 		SuspendReason:       string(reason),
 		IfNoActiveIdleClaim: true,
 	}

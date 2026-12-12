@@ -457,3 +457,30 @@ func TestUpdateAgentStatus_SuspendedOtherRunReportUnchanged(t *testing.T) {
 	assert.Equal(t, "kept summary", got.TaskSummary, "other-run report must not update TaskSummary")
 	assert.True(t, got.LastSeen.After(before.LastSeen) || before.LastSeen.IsZero(), "LastSeen still advances")
 }
+
+func TestUpdateAgentStatus_SuspendedRetainedMessageSurvivesLateGenericShutdownReports(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	const runID = "run-susp-msg-1"
+	before := seedSuspendedAgent(t, ctx, s, projectID, "susp-keep-msg", runID,
+		string(state.ActivityIdle), "", state.SuspendReasonIdle)
+	require.NoError(t, s.UpdateAgentStatus(ctx, before.ID, store.AgentStatusUpdate{
+		Message: "Waiting for PR review",
+	}))
+
+	for _, msg := range []string{"Agent shutting down", "Agent stopped", "Session ended"} {
+		require.NoError(t, s.UpdateAgentStatus(ctx, before.ID, store.AgentStatusUpdate{
+			Phase:            string(state.PhaseStopped),
+			Message:          msg,
+			ExitReason:       string(state.ExitReasonSignaled),
+			ReportSource:     store.StatusReportSourceAgent,
+			ReportRunID:      runID,
+			ReportAgentToken: true,
+		}))
+		got, err := s.GetAgent(ctx, before.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseSuspended), got.Phase)
+		assert.Equal(t, "Waiting for PR review", got.Message, "late %q report must not overwrite retained message", msg)
+	}
+}

@@ -1924,6 +1924,7 @@ func (s *Server) syncAgentAfterStopRecord(ctx context.Context, agent *store.Agen
 		agent.StalledFromActivity = fresh.StalledFromActivity
 		agent.ToolName = fresh.ToolName
 		agent.ActivitySince = fresh.ActivitySince
+		agent.Message = fresh.Message
 	}
 }
 
@@ -7428,6 +7429,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		state.Activity(agent.Activity),
 		state.Activity(agent.StalledFromActivity),
 	))
+	preStopMessage := agent.Message
 	var (
 		priorIntent        store.RunIntent
 		intentAt           time.Time
@@ -7594,6 +7596,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		ContainerStatus:  "stopped",
 		Activity:         "",
 		RetainedActivity: preStopRetained,
+		RetainedMessage:  preStopMessage,
 		SuspendReason:    string(reason),
 	}
 	if claimedAutoSuspend {
