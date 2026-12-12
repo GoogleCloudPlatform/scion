@@ -866,45 +866,54 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				s == store.TriggerFireStatusRefused ||
 				s == store.TriggerFireStatusExpired
 		}
+		isConsecErrStatus := func(s string) bool {
+			return s == store.TriggerFireStatusFailed ||
+				s == store.TriggerFireStatusRefused
+		}
 		var (
-			trigRecordedCount    int
-			trigAggStatus        string
-			trigAggErr           string
-			trigAggFireID        string
-			trigAggTime          time.Time
-			hasUnflushedTerminal bool
-			unflushedErrStatus   string
-			unflushedErrFireID   string
+			trigRecordedCount     int
+			trigAggStatus         string
+			trigAggErr            string
+			trigAggTime           time.Time
+			hasNonNeutralConsec   bool
+			nonNeutralErrStatus   string
+			nonNeutralErrFireID   string
+			hasUnflushedTerminal  bool
+			unflushedErrStatus    string
+			unflushedErrFireID    string
 		)
 		notePriorTerminal := func(existing *store.TriggerFire) {
 			if existing != nil && !existing.CounterFlushed {
 				hasUnflushedTerminal = true
-				if unflushedErrStatus == "" && (existing.Status == store.TriggerFireStatusFailed || existing.Status == store.TriggerFireStatusRefused) {
+				if unflushedErrStatus == "" && isConsecErrStatus(existing.Status) {
 					unflushedErrStatus = existing.Status
 					unflushedErrFireID = existing.ID
 				}
 			}
 		}
-		recordTrigOutcome := func(status, errMsg, fireID string, at time.Time) {
+		recordTrigOutcome := func(status, errMsg, fireID string, at time.Time, neutral ...bool) {
+			isNeutral := len(neutral) > 0 && neutral[0]
 			trigRecordedCount++
 			if at.After(trigAggTime) {
 				trigAggTime = at
+			}
+			if !isNeutral && isConsecErrStatus(status) && !hasNonNeutralConsec {
+				hasNonNeutralConsec = true
+				nonNeutralErrStatus = status
+				nonNeutralErrFireID = fireID
 			}
 			switch {
 			case trigAggStatus == "":
 				trigAggStatus = status
 				trigAggErr = errMsg
-				trigAggFireID = fireID
 			case isErrStatus(status):
 				if !isErrStatus(trigAggStatus) {
 					trigAggStatus = status
 					trigAggErr = errMsg
-					trigAggFireID = fireID
 				}
 			case status == store.TriggerFireStatusFired && !isErrStatus(trigAggStatus):
 				trigAggStatus = status
 				trigAggErr = ""
-				trigAggFireID = fireID
 			}
 		}
 		flushTrigCounters := func() {
@@ -913,14 +922,26 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			}
 			writeCtx, cancelWrite := storeWriteContext(ctx)
 			defer cancelWrite()
-			if rErr := d.store.FlushTriggerEventCounters(writeCtx, tr.ID, ev.ID, trigAggTime, trigAggStatus, trigAggErr); rErr != nil {
+			neutralFlush := !hasNonNeutralConsec && unflushedErrStatus == "" && isConsecErrStatus(trigAggStatus)
+			var flushOpts []store.FireCounterOption
+			if neutralFlush {
+				flushOpts = []store.FireCounterOption{{NeutralForAutoPause: true}}
+			}
+			if rErr := d.store.FlushTriggerEventCounters(writeCtx, tr.ID, ev.ID, trigAggTime, trigAggStatus, trigAggErr, flushOpts...); rErr != nil {
 				d.logger.Warn("trigger: failed to update trigger fire counters",
 					"triggerID", tr.ID, "eventID", ev.ID, "error", rErr)
 				return
 			}
-			policyStatus := trigAggStatus
-			policyFireID := trigAggFireID
-			if policyStatus != store.TriggerFireStatusFailed && policyStatus != store.TriggerFireStatusRefused && unflushedErrStatus != "" {
+			if neutralFlush {
+				return
+			}
+			policyStatus := ""
+			policyFireID := ""
+			switch {
+			case hasNonNeutralConsec:
+				policyStatus = nonNeutralErrStatus
+				policyFireID = nonNeutralErrFireID
+			case unflushedErrStatus != "":
 				policyStatus = unflushedErrStatus
 				policyFireID = unflushedErrFireID
 			}
@@ -957,7 +978,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					return durablequeue.Result{Err: errors.New("trigger: stale check failed")}
 				}
 				if replayProtected {
-					claimedDirect, rErr := d.recordActionDirectFire(
+					claimedDirect, directFireID, rErr := d.recordActionDirectFire(
 						ctx, tr, ev, actionIdx, act.Type, fireSubject,
 						store.TriggerFireStatusRefused, ErrFireStaleEvent,
 						matchedThrough, decidedDialect, ruleTraceStr, "stale_event", false,
@@ -967,7 +988,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
 					}
 					if claimedDirect {
-						recordTrigOutcome(store.TriggerFireStatusRefused, ErrFireStaleEvent, "", d.now().UTC())
+						recordTrigOutcome(store.TriggerFireStatusRefused, ErrFireStaleEvent, directFireID, d.now().UTC(), true)
 					} else {
 						hasUnflushedTerminal = true
 					}
@@ -984,7 +1005,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					if IsEventTooOldReason(reason) {
 						status = store.TriggerFireStatusSkipped
 					}
-					claimedDirect, rErr := d.recordActionDirectFire(
+					claimedDirect, directFireID, rErr := d.recordActionDirectFire(
 						ctx, tr, ev, actionIdx, act.Type, fireSubject,
 						status, reason,
 						matchedThrough, decidedDialect, ruleTraceStr, auditReason, false,
@@ -994,7 +1015,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
 					}
 					if claimedDirect {
-						recordTrigOutcome(status, reason, "", d.now().UTC())
+						recordTrigOutcome(status, reason, directFireID, d.now().UTC(), true)
 					} else {
 						hasUnflushedTerminal = true
 					}
@@ -1848,7 +1869,7 @@ func (d *Dispatcher) recordDirectFire(
 	ev *store.TriggerEvent,
 	subject, status, errMsg, matchedThrough, decidedDialect, ruleTrace, auditReason string,
 ) error {
-	_, err := d.recordActionDirectFire(
+	_, _, err := d.recordActionDirectFire(
 		ctx, tr, ev, 0, firstTriggerActionType(tr),
 		subject, status, errMsg, matchedThrough, decidedDialect, ruleTrace, auditReason, true,
 	)
@@ -1863,7 +1884,7 @@ func (d *Dispatcher) recordActionDirectFire(
 	actionType string,
 	subject, status, errMsg, matchedThrough, decidedDialect, ruleTrace, auditReason string,
 	updateCounter bool,
-) (bool, error) {
+) (bool, string, error) {
 	now := d.now().UTC()
 	fire := store.TriggerFire{
 		ID:                   uuid.NewString(),
@@ -1888,7 +1909,7 @@ func (d *Dispatcher) recordActionDirectFire(
 	}
 	claimed, existing, err := d.store.ClaimTriggerFire(ctx, &fire)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if !claimed && isCoalescingOrReapedFire(existing) {
 		// On a coalescing/deferred re-handle, preserve the real skip/refusal
@@ -1897,7 +1918,7 @@ func (d *Dispatcher) recordActionDirectFire(
 		// as "coalesce cancelled".
 		finished, fErr := d.store.FinishPendingTriggerFire(ctx, existing.ID, status, errMsg, matchedThrough, decidedDialect, ruleTrace, now)
 		if fErr != nil {
-			return false, fErr
+			return false, "", fErr
 		}
 		if finished {
 			claimed = true
@@ -1930,7 +1951,7 @@ func (d *Dispatcher) recordActionDirectFire(
 		}
 		d.notifyFireOutcome(ctx, tr, &fire, status, errMsg)
 	}
-	return claimed, nil
+	return claimed, fire.ID, nil
 }
 
 func (d *Dispatcher) notifyFireOutcome(ctx context.Context, tr *store.Trigger, fire *store.TriggerFire, status, errMsg string) {

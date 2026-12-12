@@ -316,4 +316,122 @@ func TestTriggerStore_ConsecutiveErrorCounters(t *testing.T) {
 	assert.Equal(t, 2, got.ConsecutiveErrorCount, "sibling fired on already-failed event must not reset consecutive count")
 	require.NotNil(t, got.ConsecutiveErrorSince)
 	assert.True(t, got.ConsecutiveErrorSince.UTC().Equal(tRev))
+
+	// 16. Deferred fired reset (ptone/scion#8587 P2): when K>=1 and Action 0 fires
+	// while Action 1 is still non-terminal (waiting/firing), reset is deferred.
+	// If Action 1 subsequently fails, consecutive_error_count advances K -> K+1 (not 0 -> 1).
+	tDef0 := tSibFired.Add(time.Minute)
+	evDefFail := mkEvent(tDef0)
+	claimAndFinish(evDefFail, 0, tDef0, store.TriggerFireStatusFired, "")
+	// Claim Action 1 and leave it non-terminal (firing).
+	defWaitFire := &store.TriggerFire{
+		ID:          uuid.NewString(),
+		EventID:     evDefFail,
+		TriggerID:   tr.ID,
+		ProjectID:   projID,
+		Subject:     "s",
+		ActionIndex: 1,
+		ActionType:  store.TriggerActionMessage,
+		Status:      store.TriggerFireStatusFiring,
+		LeaseUntil:  tDef0.Add(10 * time.Minute),
+		StartedAt:   tDef0,
+		CreatedAt:   tDef0,
+	}
+	claimed, _, err := cs.ClaimTriggerFire(ctx, defWaitFire)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evDefFail, tDef0, store.TriggerFireStatusFired, ""))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, got.ConsecutiveErrorCount, "fired reset must defer while sibling action is non-terminal")
+	require.NotNil(t, got.ConsecutiveErrorSince)
+	assert.True(t, got.ConsecutiveErrorSince.UTC().Equal(tRev))
+
+	tDef1 := tDef0.Add(5 * time.Second)
+	_, err = cs.FinishTriggerFire(ctx, defWaitFire.ID, store.TriggerFireStatusFailed, "", "", "deferred-sibling-fail", tDef1)
+	require.NoError(t, err)
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evDefFail, tDef1, store.TriggerFireStatusFailed, "deferred-sibling-fail"))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, got.ConsecutiveErrorCount, "failed sibling after deferred fired must advance K -> K+1")
+	require.NotNil(t, got.ConsecutiveErrorSince)
+	assert.True(t, got.ConsecutiveErrorSince.UTC().Equal(tRev))
+
+	// 17. Deferred fired reset completes once the last non-terminal sibling finishes fired.
+	tDefOk0 := tDef1.Add(time.Minute)
+	evDefOk := mkEvent(tDefOk0)
+	claimAndFinish(evDefOk, 0, tDefOk0, store.TriggerFireStatusFired, "")
+	defOkFire := &store.TriggerFire{
+		ID:          uuid.NewString(),
+		EventID:     evDefOk,
+		TriggerID:   tr.ID,
+		ProjectID:   projID,
+		Subject:     "s",
+		ActionIndex: 1,
+		ActionType:  store.TriggerActionMessage,
+		Status:      store.TriggerFireStatusFiring,
+		LeaseUntil:  tDefOk0.Add(10 * time.Minute),
+		StartedAt:   tDefOk0,
+		CreatedAt:   tDefOk0,
+	}
+	claimed, _, err = cs.ClaimTriggerFire(ctx, defOkFire)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evDefOk, tDefOk0, store.TriggerFireStatusFired, ""))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, got.ConsecutiveErrorCount, "fired reset must stay deferred until all siblings are terminal")
+
+	tDefOk1 := tDefOk0.Add(5 * time.Second)
+	_, err = cs.FinishTriggerFire(ctx, defOkFire.ID, store.TriggerFireStatusFired, "", "", "", tDefOk1)
+	require.NoError(t, err)
+	require.NoError(t, cs.FlushTriggerEventCounters(ctx, tr.ID, evDefOk, tDefOk1, store.TriggerFireStatusFired, ""))
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, got.ConsecutiveErrorCount, "completing last sibling as fired must reset consecutive count")
+	assert.Nil(t, got.ConsecutiveErrorSince)
+
+	// 18. Reaper-flushed failed fire is neutral for consecutive_error_count while
+	// still incrementing fire_count, error_count, and updating last_fire_*.
+	tPreReap := tDefOk1.Add(time.Minute)
+	recordAndFlush(mkEvent(tPreReap), tPreReap, store.TriggerFireStatusFailed, "real-err-before-reap")
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, got.ConsecutiveErrorCount)
+	errCountBefore = got.ErrorCount
+	fireCountBefore := got.FireCount
+
+	tReapStart := tPreReap.Add(time.Minute)
+	evReap := mkEvent(tReapStart)
+	staleFire := &store.TriggerFire{
+		ID:          uuid.NewString(),
+		EventID:     evReap,
+		TriggerID:   tr.ID,
+		ProjectID:   projID,
+		Subject:     "s",
+		ActionIndex: 0,
+		ActionType:  store.TriggerActionMessage,
+		Status:      store.TriggerFireStatusFiring,
+		LeaseUntil:  tReapStart.Add(time.Minute),
+		StartedAt:   tReapStart,
+		CreatedAt:   tReapStart,
+	}
+	claimed, _, err = cs.ClaimTriggerFire(ctx, staleFire)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	reaped, err := cs.ReapExpiredTriggerFires(ctx, tReapStart.Add(2*time.Minute), 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, reaped)
+
+	got, err = cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, fireCountBefore+1, got.FireCount, "reaper still increments fire_count")
+	assert.Equal(t, errCountBefore+1, got.ErrorCount, "reaper still increments error_count")
+	assert.Equal(t, store.TriggerFireStatusFailed, got.LastFireStatus, "reaper still updates last_fire_status")
+	assert.Equal(t, 1, got.ConsecutiveErrorCount, "reaper-flushed failed fire must be neutral for consecutive_error_count")
+	require.NotNil(t, got.ConsecutiveErrorSince)
+	assert.True(t, got.ConsecutiveErrorSince.UTC().Equal(tPreReap))
 }

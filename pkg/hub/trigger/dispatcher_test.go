@@ -241,38 +241,63 @@ func (m *memTriggerStore) RecordTriggerFire(_ context.Context, id string, firedA
 	}
 	return store.ErrNotFound
 }
-func (m *memTriggerStore) FlushTriggerEventCounters(_ context.Context, triggerID, eventID string, firedAt time.Time, status, errMsg string) error {
+func (m *memTriggerStore) FlushTriggerEventCounters(_ context.Context, triggerID, eventID string, firedAt time.Time, status, errMsg string, opts ...store.FireCounterOption) error {
+	var neutralForAutoPause bool
+	for _, o := range opts {
+		if o.NeutralForAutoPause {
+			neutralForAutoPause = true
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	isErr := func(s string) bool {
 		return s == store.TriggerFireStatusFailed || s == store.TriggerFireStatusRefused || s == store.TriggerFireStatusExpired
 	}
+	isConsecErr := func(s string) bool {
+		return s == store.TriggerFireStatusFailed || s == store.TriggerFireStatusRefused
+	}
 	isTerm := func(s string) bool {
 		return s == store.TriggerFireStatusFired || s == store.TriggerFireStatusFailed || s == store.TriggerFireStatusRefused || s == store.TriggerFireStatusSkipped || s == store.TriggerFireStatusExpired
 	}
 	var (
-		alreadyCounted       bool
-		priorFlushedError    bool
-		unflushedErrStatus   string
-		unflushedErrMsg      string
-		unflushedErrAt       time.Time
-		firstUnflushedStatus string
-		firstUnflushedErr    string
-		firstUnflushedAt     time.Time
-		terminalUnflushed    []*store.TriggerFire
+		alreadyCounted               bool
+		priorFlushedError            bool
+		priorFlushedConsecutiveError bool
+		hasNonTerminalSibling        bool
+		hasAnyConsecErrorSibling     bool
+		hasAnyFiredSibling           bool
+		unflushedErrStatus           string
+		unflushedErrMsg              string
+		unflushedErrAt               time.Time
+		unflushedConsecErrStatus     string
+		unflushedConsecErrAt         time.Time
+		firstUnflushedStatus         string
+		firstUnflushedErr            string
+		firstUnflushedAt             time.Time
+		terminalUnflushed            []*store.TriggerFire
 	)
 	for _, f := range m.byFireID {
 		if f.TriggerID != triggerID || f.EventID != eventID {
 			continue
+		}
+		if isConsecErr(f.Status) {
+			hasAnyConsecErrorSibling = true
+		}
+		if f.Status == store.TriggerFireStatusFired {
+			hasAnyFiredSibling = true
 		}
 		if f.CounterFlushed {
 			alreadyCounted = true
 			if isErr(f.Status) {
 				priorFlushedError = true
 			}
+			if isConsecErr(f.Status) {
+				priorFlushedConsecutiveError = true
+			}
 			continue
 		}
 		if !isTerm(f.Status) {
+			hasNonTerminalSibling = true
 			continue
 		}
 		terminalUnflushed = append(terminalUnflushed, f)
@@ -289,6 +314,10 @@ func (m *memTriggerStore) FlushTriggerEventCounters(_ context.Context, triggerID
 			unflushedErrStatus = f.Status
 			unflushedErrMsg = f.Error
 			unflushedErrAt = fAt
+		}
+		if isConsecErr(f.Status) && unflushedConsecErrStatus == "" {
+			unflushedConsecErrStatus = f.Status
+			unflushedConsecErrAt = fAt
 		}
 	}
 	if len(terminalUnflushed) == 0 && status == "" {
@@ -312,6 +341,36 @@ func (m *memTriggerStore) FlushTriggerEventCounters(_ context.Context, triggerID
 	if effAt.IsZero() {
 		effAt = time.Now().UTC()
 	}
+	consecErrStatus := ""
+	consecErrAt := firedAt.UTC()
+	if !neutralForAutoPause {
+		if isConsecErr(status) {
+			consecErrStatus = status
+		} else if unflushedConsecErrStatus != "" {
+			consecErrStatus = unflushedConsecErrStatus
+			if consecErrAt.IsZero() {
+				consecErrAt = unflushedConsecErrAt
+			}
+		}
+	}
+	if consecErrAt.IsZero() {
+		consecErrAt = effAt
+	}
+	canResetConsec := !neutralForAutoPause &&
+		!hasNonTerminalSibling &&
+		!hasAnyConsecErrorSibling &&
+		!isConsecErr(effStatus) &&
+		(effStatus == store.TriggerFireStatusFired || hasAnyFiredSibling)
+
+	applyConsecInc := func(tr *store.Trigger, at time.Time) {
+		if tr.ConsecutiveErrorSince == nil || tr.ConsecutiveErrorCount <= 0 || tr.ConsecutiveErrorSince.UTC().Before(at.Add(-store.TriggerAutoPauseWindow)) {
+			tr.ConsecutiveErrorCount = 1
+			t := at
+			tr.ConsecutiveErrorSince = &t
+		} else {
+			tr.ConsecutiveErrorCount++
+		}
+	}
 	for _, tr := range m.triggers {
 		if tr.ID != triggerID {
 			continue
@@ -321,19 +380,37 @@ func (m *memTriggerStore) FlushTriggerEventCounters(_ context.Context, triggerID
 			if isErr(effStatus) {
 				tr.ErrorCount++
 			}
+			switch {
+			case consecErrStatus != "":
+				applyConsecInc(tr, consecErrAt)
+			case canResetConsec:
+				tr.ConsecutiveErrorCount = 0
+				tr.ConsecutiveErrorSince = nil
+			}
 			if tr.LastFireAt == nil || effAt.After(*tr.LastFireAt) {
 				t := effAt
 				tr.LastFireAt = &t
 				tr.LastFireStatus = effStatus
 				tr.LastFireError = effErr
 			}
-		} else if isErr(effStatus) && !priorFlushedError {
-			tr.ErrorCount++
-			if tr.LastFireAt == nil || !effAt.Before(*tr.LastFireAt) {
-				t := effAt
-				tr.LastFireAt = &t
-				tr.LastFireStatus = effStatus
-				tr.LastFireError = effErr
+		} else {
+			addError := isErr(effStatus) && !priorFlushedError
+			addConsecError := consecErrStatus != "" && !priorFlushedConsecutiveError
+			resetConsec := !addConsecError && canResetConsec
+			if addError {
+				tr.ErrorCount++
+				if tr.LastFireAt == nil || !effAt.Before(*tr.LastFireAt) {
+					t := effAt
+					tr.LastFireAt = &t
+					tr.LastFireStatus = effStatus
+					tr.LastFireError = effErr
+				}
+			}
+			if addConsecError {
+				applyConsecInc(tr, consecErrAt)
+			} else if resetConsec {
+				tr.ConsecutiveErrorCount = 0
+				tr.ConsecutiveErrorSince = nil
 			}
 		}
 		for _, f := range terminalUnflushed {

@@ -539,6 +539,16 @@ type TriggerSubjectClaim struct {
 	Agent *Agent `json:"-"`
 }
 
+// FireCounterOption configures optional behavior for FlushTriggerEventCounters
+// (ptone/scion#8587 P2).
+type FireCounterOption struct {
+	// NeutralForAutoPause marks this flush as neutral for the trigger's
+	// consecutive-error auto-pause counter (for example per-event refusals
+	// such as bot-sender or stale-replay refusals, and Hub-reaped stale fires).
+	// fire_count, error_count, and last_fire_* are unaffected.
+	NeutralForAutoPause bool
+}
+
 // TriggerStore manages webhook endpoints, triggers, trigger events, and
 // trigger fires (ptone/scion#7961).
 type TriggerStore interface {
@@ -603,7 +613,7 @@ type TriggerStore interface {
 	// using the durable counter_flushed marker on trigger_fires rows, and
 	// flushes a single error_count delta when a later pass records the event's
 	// first error outcome (action-arrays §3.5).
-	FlushTriggerEventCounters(ctx context.Context, triggerID, eventID string, firedAt time.Time, status, errMsg string) error
+	FlushTriggerEventCounters(ctx context.Context, triggerID, eventID string, firedAt time.Time, status, errMsg string, opts ...FireCounterOption) error
 	DeleteTrigger(ctx context.Context, id string, expectedRevision int64) error
 	DeleteTriggersByProject(ctx context.Context, projectID string) (int, error)
 

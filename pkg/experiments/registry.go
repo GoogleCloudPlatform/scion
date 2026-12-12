@@ -1748,7 +1748,7 @@ var compiled = []Experiment{
 	{
 		Name:        TriggerAutoPause,
 		Title:       "Trigger repeated-error auto-pause",
-		Description: "Automatically pauses an active trigger with status_reason=repeated_errors after consecutive failed or refused fire outcomes reach the threshold within the rolling error window. Server-layer only, default off, and requires hub.triggers. Consecutive error counters are maintained regardless so enabling the flag acts on recent history.",
+		Description: "Automatically pauses an active trigger with status_reason=repeated_errors after consecutive failed or refused fire outcomes reach the threshold within the rolling error window. Per-event refusals (bot sender, stale replay) and Hub-reaped fires do not count. Server-layer only, default off, and requires hub.triggers. Consecutive error counters are maintained regardless so enabling the flag acts on recent history.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
