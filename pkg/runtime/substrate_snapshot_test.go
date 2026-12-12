@@ -104,11 +104,11 @@ func TestSubstrateRuntime_SourceTag_SameAndCrossAtespace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run with source_tag: %v", err)
 		}
-		if id != projectAtespace+"/"+cfg.Name {
-			t.Fatalf("id = %q, want %q", id, projectAtespace+"/"+cfg.Name)
-		}
-
 		createReq := w.last(t, "CreateActor").(*ateapipb.CreateActorRequest).GetActor()
+		wantID := createReq.GetMetadata().GetAtespace() + "/" + createReq.GetMetadata().GetName()
+		if id != wantID || !strings.HasPrefix(createReq.GetMetadata().GetName(), "scion-") {
+			t.Fatalf("id = %q, createReq = %q, want %s/scion-<uuid>", id, wantID, projectAtespace)
+		}
 		if createReq.GetSourceTag().GetAtespace() != projectAtespace || createReq.GetSourceTag().GetName() != "warm-main" {
 			t.Fatalf("CreateActor.SourceTag = %v, want %s/warm-main", createReq.GetSourceTag(), projectAtespace)
 		}
@@ -788,10 +788,20 @@ func TestSubstrateRuntime_CreateTag_WakesUnpreparedSuspendedActorAndMapsErrors(t
 			http.Error(w, "boom", http.StatusInternalServerError)
 		})
 		w := newWireRecorder()
+		actorState := ateapipb.ActorState_ACTOR_STATE_SUSPENDED
 		w.replies["GetActor"] = func(proto.Message) (proto.Message, error) {
 			return &ateapipb.Actor{
 				Metadata: &ateapipb.ResourceMetadata{Atespace: projectAtespace, Name: cfg.Name, Uid: fakeActorUID},
-				Status:   &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED},
+				Status:   &ateapipb.ActorStatus{State: actorState},
+			}, nil
+		}
+		w.replies["ResumeActor"] = func(proto.Message) (proto.Message, error) {
+			actorState = ateapipb.ActorState_ACTOR_STATE_RUNNING
+			return &ateapipb.ResumeActorResponse{
+				Actor: &ateapipb.Actor{
+					Metadata: &ateapipb.ResourceMetadata{Atespace: projectAtespace, Name: cfg.Name, Uid: fakeActorUID},
+					Status:   &ateapipb.ActorStatus{State: actorState},
+				},
 			}, nil
 		}
 		w.replies["GetTag"] = func(proto.Message) (proto.Message, error) {
