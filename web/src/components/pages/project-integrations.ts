@@ -291,8 +291,10 @@ export class ScionPageProjectIntegrations extends LitElement {
       replaceUrl(redirected);
     }
 
-    const sourcePath = this.pageData?.path || window.location.pathname;
-    const { projectId, tabId } = parseProjectIntegrationsRoute(sourcePath);
+    const fromLocation = parseProjectIntegrationsRoute(window.location.pathname);
+    const { projectId, tabId } = fromLocation.projectId
+      ? fromLocation
+      : parseProjectIntegrationsRoute(this.pageData?.path || window.location.pathname);
     if (!this.projectId && projectId) {
       this.projectId = projectId;
     }
@@ -464,7 +466,14 @@ export class ScionPageProjectIntegrations extends LitElement {
     let el = this.tabElements.get(tab.id);
     if (!el) {
       el = document.createElement(tab.tag);
-      if (tab.id === 'scm') {
+      if (tab.id === 'github') {
+        el.addEventListener('project-github-info-changed', (e: Event) => {
+          const info = (e as CustomEvent<{ info?: ProjectGitHubInfo }>).detail?.info;
+          if (info) {
+            this.githubInfo = info;
+          }
+        });
+      } else if (tab.id === 'scm') {
         el.addEventListener('manage-secrets', () => {
           if (this.projectId) {
             navigateTo(`/projects/${encodeURIComponent(this.projectId)}/settings?tab=secrets`);

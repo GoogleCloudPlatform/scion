@@ -763,4 +763,273 @@ describe('scion-page-project-integrations shell', () => {
       systemOneEvaluationDefaultInstance: 'inst-hub',
     });
   });
+
+  it('filters out stale and disabled evaluation instances on save and defaults canEdit to false', async () => {
+    await import('./project-integrations-system.js');
+
+    // Default canEdit is false when not bound by host
+    const standalone = document.createElement(
+      'scion-project-system-integrations-tab'
+    ) as ScionProjectSystemIntegrationsTab;
+    expect(standalone.canEdit).toBe(false);
+
+    setServerFlags({ [SYSTEM_ONE_FLAG]: true });
+    let savedBody: Record<string, unknown> | null = null;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(
+            jsonResponse(
+              makeProject({
+                gitRemote: '',
+                _capabilities: {
+                  actions: ['read', 'update', 'manage', 'manage_system_one_instances'],
+                },
+              })
+            )
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/settings') && init?.method === 'PUT') {
+          savedBody = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+            string,
+            unknown
+          >;
+          return Promise.resolve(jsonResponse(savedBody));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/settings')) {
+          return Promise.resolve(
+            jsonResponse({
+              systemOneEvaluation: 'users',
+              systemOneEvaluationInstances: ['inst-removed', 'inst-disabled', 'inst-hub'],
+              systemOneEvaluationDefaultInstance: 'inst-removed',
+            })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/instances')) {
+          return Promise.resolve(
+            jsonResponse({ projectId: 'proj-int-1', instances: ['inst-disabled', 'inst-hub'] })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/available-instances')) {
+          return Promise.resolve(
+            jsonResponse({
+              projectId: 'proj-int-1',
+              instances: [
+                { name: 'inst-hub', adapter: 'gemini', enabled: true, secret_scope: 'hub' },
+                { name: 'inst-disabled', adapter: 'openai', enabled: false, secret_scope: 'hub' },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-int-1/integrations/system');
+    const el = document.createElement(
+      'scion-page-project-integrations'
+    ) as ScionPageProjectIntegrations;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const sysTab = el.shadowRoot?.querySelector(
+        'scion-project-system-integrations-tab'
+      ) as ScionProjectSystemIntegrationsTab | null;
+      expect(sysTab).not.toBeNull();
+      expect(
+        sysTab!.shadowRoot?.querySelector('[data-testid="system-one-eval-save"]')
+      ).not.toBeNull();
+    });
+
+    const sysTab = el.shadowRoot!.querySelector(
+      'scion-project-system-integrations-tab'
+    ) as ScionProjectSystemIntegrationsTab;
+    const root = sysTab.shadowRoot!;
+
+    const saveBtn = root.querySelector<HTMLElement>('[data-testid="system-one-eval-save"]')!;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-testid="system-one-eval-saved"]')).not.toBeNull();
+    });
+    expect(savedBody).toEqual({
+      systemOneEvaluation: 'users',
+      systemOneEvaluationInstances: ['inst-hub'],
+      systemOneEvaluationDefaultInstance: '',
+    });
+  });
+
+  it('preserves in-session GitHub state when switching away to another tab and back', async () => {
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, true);
+    setServerFlags({ [SYSTEM_ONE_FLAG]: false });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(jsonResponse(makeProject()));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/github')) {
+          return Promise.resolve(jsonResponse(makeGitHubInfo()));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/git/ssh-key')) {
+          return Promise.resolve(jsonResponse({ error: 'Project SSH key not found' }, 404));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-int-1/integrations/github');
+    const el = document.createElement(
+      'scion-page-project-integrations'
+    ) as ScionPageProjectIntegrations;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const ghEl = el.shadowRoot?.querySelector(
+        'scion-page-project-github'
+      ) as ScionPageProjectGithub | null;
+      expect(ghEl).not.toBeNull();
+      expect(
+        ghEl!.shadowRoot?.querySelector('[data-testid="github-header-connection"]')
+      ).not.toBeNull();
+    });
+
+    const ghEl = el.shadowRoot!.querySelector(
+      'scion-page-project-github'
+    ) as ScionPageProjectGithub;
+    expect(
+      ghEl.shadowRoot!.querySelector('[data-testid="github-header-connection"]')?.textContent
+    ).toContain('Connected');
+
+    // Simulate an in-session disconnect mutation on the GitHub card
+    const disconnectedInfo = makeGitHubInfo({
+      association: {
+        installation_id: null,
+        account_login: '',
+        basis: null,
+        write_allowed: false,
+        authorized: false,
+        verified: true,
+        error_code: '',
+        reason: '',
+      },
+    });
+    const card = ghEl.shadowRoot!.querySelector('scion-project-github-card')!;
+    card.dispatchEvent(
+      new CustomEvent('github-info-changed', {
+        detail: { info: disconnectedInfo },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await ghEl.updateComplete;
+    expect(
+      ghEl.shadowRoot!.querySelector('[data-testid="github-header-connection"]')?.textContent
+    ).toContain('Not connected');
+
+    // Switch to Git & SCM tab, then switch back to GitHub tab
+    const tabGroup = el.shadowRoot!.querySelector('[data-testid="project-integrations-tabs"]')!;
+    tabGroup.dispatchEvent(
+      new CustomEvent('sl-tab-show', { detail: { name: 'scm' }, bubbles: true })
+    );
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-project-git-access-card')).not.toBeNull();
+    });
+
+    tabGroup.dispatchEvent(
+      new CustomEvent('sl-tab-show', { detail: { name: 'github' }, bubbles: true })
+    );
+    await vi.waitFor(() => {
+      const reconnectedGh = el.shadowRoot?.querySelector(
+        'scion-page-project-github'
+      ) as ScionPageProjectGithub | null;
+      expect(reconnectedGh).not.toBeNull();
+      expect(
+        reconnectedGh!.shadowRoot?.querySelector('[data-testid="github-header-connection"]')
+          ?.textContent
+      ).toContain('Not connected');
+    });
+  });
+
+  it('populates the Integrations sidebar entry when an owner deep-links to /projects/:id/settings on a GitHub-only project', async () => {
+    await import('./project-settings.js');
+    await import('../shared/nav.js');
+    setServerFlags({ [SYSTEM_ONE_FLAG]: false });
+
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        requestedUrls.push(url);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(jsonResponse(makeProject()));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/github')) {
+          return Promise.resolve(jsonResponse(makeGitHubInfo()));
+        }
+        return Promise.resolve(
+          jsonResponse({ items: [], templates: [], brokers: [], accounts: [] })
+        );
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-int-1/settings');
+    const nav = document.createElement('scion-nav') as HTMLElement & {
+      currentPath: string;
+      updateComplete: Promise<boolean>;
+    };
+    nav.currentPath = '/projects/proj-int-1/settings';
+    document.body.appendChild(nav);
+
+    const settings = document.createElement('scion-page-project-settings') as HTMLElement & {
+      projectId: string;
+    };
+    settings.projectId = 'proj-int-1';
+    document.body.appendChild(settings);
+
+    await vi.waitFor(() => {
+      expect(
+        nav.shadowRoot?.querySelector('a[href="/projects/proj-int-1/integrations"]')
+      ).not.toBeNull();
+    });
+    settings.remove();
+    nav.remove();
+
+    // Non-admin member landing on /projects/:id/settings must NOT trigger /github fetches
+    resetProjectGitHubRequestsForTests();
+    resetProjectNavContextForTests();
+    const memberUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        memberUrls.push(url);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(
+            jsonResponse(makeProject({ _capabilities: { actions: ['read'] } }))
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({ items: [], templates: [], brokers: [], accounts: [] })
+        );
+      })
+    );
+
+    const settingsMember = document.createElement('scion-page-project-settings') as HTMLElement & {
+      projectId: string;
+    };
+    settingsMember.projectId = 'proj-int-1';
+    document.body.appendChild(settingsMember);
+    await vi.waitFor(() => {
+      expect(settingsMember.shadowRoot?.querySelector('h1')?.textContent).toContain('Settings');
+    });
+    expect(memberUrls.some((u) => u.includes('/github'))).toBe(false);
+    settingsMember.remove();
+  });
 });

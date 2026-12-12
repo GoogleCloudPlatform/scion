@@ -248,9 +248,9 @@ describe('scion-workspace-migration-dialog', () => {
     expect(
       unreachable?.querySelector('a[href="/projects/proj-1/integrations/github"]')?.textContent
     ).toBe('GitHub App');
-    expect(unreachable?.querySelector('a[href="/projects/proj-1/settings"]')?.textContent).toBe(
-      'Git SSH key'
-    );
+    expect(
+      unreachable?.querySelector('a[href="/projects/proj-1/integrations/scm"]')?.textContent
+    ).toBe('Git SSH key');
     expect(
       unreachable?.querySelector('a[href="/projects/proj-1/settings?tab=secrets"]')?.textContent
     ).toBe('Project secrets');

@@ -141,7 +141,7 @@ export class ScionProjectSystemIntegrationsTab extends LitElement {
   projectId = '';
 
   @property({ type: Boolean })
-  canEdit = true;
+  canEdit = false;
 
   @state() private evalLoading = false;
   @state() private evalSaving = false;
@@ -417,7 +417,12 @@ export class ScionProjectSystemIntegrationsTab extends LitElement {
     this.evalSaveError = null;
     this.evalSaveSuccess = false;
 
-    const selected = [...this.evalInstances];
+    const options = buildEvaluationInstanceOptions(
+      this.allowlistedInstances,
+      this.availableInstances
+    );
+    const eligibleNames = new Set(options.filter((o) => o.eligible).map((o) => o.name));
+    const selected = this.evalInstances.filter((n) => eligibleNames.has(n));
     const defaultInst = selected.includes(this.evalDefaultInstance) ? this.evalDefaultInstance : '';
 
     try {

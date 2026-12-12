@@ -460,7 +460,10 @@ export class ScionPageProjectGithub extends LitElement {
     this.maybeLoadAutomationTab();
     this.maybeLoadExtraReposSection();
     this.extractRouteParams();
-    if (this.initialProject && this.initialGitHubInfo) {
+    if (this.githubInfo) {
+      // Preserve in-session mutations across reconnects (e.g. tab switches).
+      this.loading = false;
+    } else if (this.initialProject && this.initialGitHubInfo) {
       this.project = this.initialProject;
       if (!isProjectGitHubVisible(this.initialGitHubInfo)) {
         this.notFound = true;
@@ -631,6 +634,13 @@ export class ScionPageProjectGithub extends LitElement {
 
   private handleInfoChanged(nextInfo: ProjectGitHubInfo): void {
     this.githubInfo = nextInfo;
+    this.dispatchEvent(
+      new CustomEvent<{ info: ProjectGitHubInfo }>('project-github-info-changed', {
+        detail: { info: nextInfo },
+        bubbles: true,
+        composed: true,
+      })
+    );
     if (!isProjectGitHubVisible(nextInfo)) {
       this.notFound = true;
       return;

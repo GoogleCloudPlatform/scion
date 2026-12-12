@@ -134,7 +134,11 @@ import '../shared/resource-import.js';
 import '../shared/injected-skills-panel.js';
 import '../shared/pre-start-hook-list.js';
 import '../shared/token-budgets-panel.js';
-import { setProjectGitHubVisibility } from '../../client/project-github.js';
+import {
+  fetchProjectGitHub,
+  getProjectGitHubVisibility,
+  setProjectGitHubVisibility,
+} from '../../client/project-github.js';
 import { showToast } from '../../utils/toast.js';
 import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { showConfirm } from '../shared/confirm-dialog.js';
@@ -1176,29 +1180,6 @@ export class ScionPageProjectSettings extends LitElement {
         border: 1px solid var(--scion-warning-border, #fcd34d);
       }
 
-      .github-settings-link-row {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        flex-wrap: wrap;
-        font-size: 0.875rem;
-        color: var(--scion-text);
-      }
-
-      .github-settings-link-row sl-icon {
-        color: var(--scion-text-muted);
-      }
-
-      .github-settings-link-row a {
-        color: var(--scion-primary);
-        text-decoration: none;
-        font-weight: 500;
-      }
-
-      .github-settings-link-row a:hover {
-        text-decoration: underline;
-      }
-
       /* Runtime Brokers tab */
       .broker-list {
         display: flex;
@@ -1411,7 +1392,14 @@ export class ScionPageProjectSettings extends LitElement {
       dispatchPageTitle(this, 'Settings', this.project.name || this.projectId);
       // The template/harness-config import forms prefill their URL from the
       // project's git remote (passed as the gitRemote property).
-      if (!this.project.gitRemote) {
+      if (this.project.gitRemote) {
+        if (
+          canAny(this.project._capabilities, 'update', 'delete', 'manage') &&
+          getProjectGitHubVisibility(this.projectId) === undefined
+        ) {
+          void fetchProjectGitHub(this.projectId);
+        }
+      } else {
         setProjectGitHubVisibility(this.projectId, false);
       }
       // Load access boundaries affecting this project
