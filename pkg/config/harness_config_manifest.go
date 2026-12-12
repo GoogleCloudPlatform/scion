@@ -190,16 +190,18 @@ func inspectBundledFile(hcDir *scionfs.Dir, targetRel string, bundledData []byte
 }
 
 // backupHarnessConfigFile writes data to
-// <targetDir>/.scion-upgrade-backups/<UTC>/<targetRel> and returns both the
-// slash-normalized relative path and the full on-disk path.
+// <targetDir>/.scion-upgrade-backups/<UTC>/<targetRel> with owner-only
+// permissions (0700 directories, 0600 files) so restricted local files are
+// never widened when backed up. It returns both the slash-normalized relative
+// path and the full on-disk path.
 func backupHarnessConfigFile(hcDir *scionfs.Dir, targetDir, targetRel string, data []byte, runStamp string) (string, string, error) {
 	backupRel := path.Join(HarnessConfigUpgradeBackupsDir, runStamp, filepath.ToSlash(targetRel))
 	if parentRel := path.Dir(backupRel); parentRel != "." {
-		if err := hcDir.MkdirAll(parentRel, 0o755); err != nil {
+		if err := hcDir.MkdirAll(parentRel, 0o700); err != nil {
 			return "", "", fmt.Errorf("create backup directory for %s: %w", targetRel, err)
 		}
 	}
-	if err := hcDir.WriteFileAtomic(backupRel, data, 0o644); err != nil {
+	if err := hcDir.WriteFileAtomic(backupRel, data, 0o600); err != nil {
 		return "", "", fmt.Errorf("write backup %s: %w", backupRel, err)
 	}
 	return backupRel, filepath.Join(targetDir, filepath.FromSlash(backupRel)), nil

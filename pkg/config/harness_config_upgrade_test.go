@@ -633,6 +633,30 @@ func TestUpgradeHarnessConfig_BundledFileManifestParity(t *testing.T) {
 			if string(got) != wantBody {
 				t.Errorf("backup %s = %q, want %q", bpath, string(got), wantBody)
 			}
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(bpath)
+				if err != nil {
+					t.Fatalf("stat backup %s: %v", bpath, err)
+				}
+				if info.Mode().Perm() != 0o600 {
+					t.Errorf("backup %s mode = %04o, want 0600", bpath, info.Mode().Perm())
+				}
+			}
+		}
+		if runtime.GOOS != "windows" {
+			for _, dirPath := range []string{
+				filepath.Join(hcDir, HarnessConfigUpgradeBackupsDir),
+				filepath.Join(hcDir, HarnessConfigUpgradeBackupsDir, ts),
+				filepath.Join(hcDir, HarnessConfigUpgradeBackupsDir, ts, "home"),
+			} {
+				info, err := os.Stat(dirPath)
+				if err != nil {
+					t.Fatalf("stat backup dir %s: %v", dirPath, err)
+				}
+				if info.Mode().Perm() != 0o700 {
+					t.Errorf("backup dir %s mode = %04o, want 0700", dirPath, info.Mode().Perm())
+				}
+			}
 		}
 
 		// Second run: unmodified files are unchanged; locally edited file still skips without Changed.

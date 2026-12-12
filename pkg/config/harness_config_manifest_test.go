@@ -238,7 +238,8 @@ func TestSeedHarnessConfigFromDir_ColdStartBackupRefreshAndRecovery(t *testing.T
 		}
 	}
 
-	// Verify backups live under .scion-upgrade-backups/<UTC>/<rel> and never inside home/.
+	// Verify backups live under .scion-upgrade-backups/<UTC>/<rel> with
+	// owner-only permissions (0700 dirs, 0600 files) and never inside home/.
 	backupsRoot := filepath.Join(targetDir, HarnessConfigUpgradeBackupsDir)
 	entries, err := os.ReadDir(backupsRoot)
 	if err != nil {
@@ -252,6 +253,33 @@ func TestSeedHarnessConfigFromDir_ColdStartBackupRefreshAndRecovery(t *testing.T
 		"dialect.yaml": "dialect: pre-manifest-edit\n",
 		"home/.bashrc": "# pre-manifest-bashrc\n",
 	})
+	if runtime.GOOS != "windows" {
+		for _, dirPath := range []string{
+			backupsRoot,
+			stampDir,
+			filepath.Join(stampDir, "home"),
+		} {
+			info, err := os.Stat(dirPath)
+			if err != nil {
+				t.Fatalf("stat backup dir %s: %v", dirPath, err)
+			}
+			if info.Mode().Perm() != 0o700 {
+				t.Errorf("backup dir %s mode = %04o, want 0700", dirPath, info.Mode().Perm())
+			}
+		}
+		for _, filePath := range []string{
+			filepath.Join(stampDir, "dialect.yaml"),
+			filepath.Join(stampDir, "home", ".bashrc"),
+		} {
+			info, err := os.Stat(filePath)
+			if err != nil {
+				t.Fatalf("stat backup file %s: %v", filePath, err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Errorf("backup file %s mode = %04o, want 0600", filePath, info.Mode().Perm())
+			}
+		}
+	}
 
 	// Ensure no backup files leaked into home/.
 	homeEntries, err := os.ReadDir(filepath.Join(targetDir, "home"))
