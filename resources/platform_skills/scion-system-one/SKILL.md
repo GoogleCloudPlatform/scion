@@ -274,7 +274,7 @@ Read the selected option ID from `outcome.string` (or `answers.severity.choice`)
 - **Rule size:** `16 KiB` max for the submitted rule JSON.
 - **Input size:** `32 KiB` max for `input.text`, `32 KiB` max for `input.json`, `64 KiB` max combined (`128 KiB` max HTTP request body). Chunk larger inputs before evaluating.
 - **Evaluation timeout:** `3 s` default (`--timeout` is clamped by the Hub's `max_eval_time`).
-- **Rate and concurrency limits:** `30` evaluations/minute per caller, `60` evaluations/minute per project, and `1` concurrent standalone evaluation per Hub replica.
+- **Rate and concurrency limits:** `30` evaluations/minute per caller, `60` evaluations/minute per project, and `1` concurrent standalone evaluation per project per Hub replica.
 - **Do not loop on `uncertain`:** retrying the same ambiguous input wastes budget and triggers `429 rate_limited`. Tighten the instructions/criteria, supply clearer input, or escalate to a human instead.
 
 ## 7. Refusal codes
@@ -292,7 +292,7 @@ Read the selected option ID from `outcome.string` (or `answers.severity.choice`)
 | 403 | `5` | `evaluation_not_enabled` | Stop; ask a project owner/admin to set `systemOneEvaluation=users_and_agents` and `systemOneEvaluationInstances`. |
 | 403 | `5` | `forbidden` | Agent token lacks `system_one:evaluate` scope (needs `baseline`/`full` role, or re-mint a pre-upgrade token). |
 | 404 | `5` | `not_found` | `"Endpoint not found"` means the Hub lacks `hub.system_one` or `hub.system_one_evaluate` — stop and ask a Hub admin. `"Project not found"` means `--project` did not match a visible project (verify against `scion whoami`; cross-project agent tokens also receive `404`). |
-| 429 | `75` | `rate_limited` | Back off for the printed `Retry-After` interval and reduce call rate (`30/min` per caller, `60/min` per project, `1` concurrent standalone eval per Hub replica). |
+| 429 | `75` | `rate_limited` | Back off for the printed `Retry-After` interval and reduce call rate (`30/min` per caller, `60/min` per project, `1` concurrent standalone eval per project per Hub replica). |
 
 Exit `1` with a 5xx/transport error is transient — retry once with a short backoff; `4xx` refusals other than `429` are not.
 
