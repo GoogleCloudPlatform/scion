@@ -24,8 +24,9 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
-	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 )
 
 const testNoSessionBus = "unix:path=/home/scion/.scion/harness/no-session-bus"
@@ -260,13 +261,11 @@ profiles:
 }
 
 // TestApplyNoAuthEnv_ReservedNamesDropped (HC7): no_auth.env goes through the
-// same reserved-name filter as env-type secrets: SCION_* (including the
-// staged-token marker), GCE_METADATA_* and hub-only keys are dropped with a
-// warning and never reach the container env.
+// same reserved-name filter as env-type secrets: SCION_*, GCE_METADATA_* and
+// hub-only keys are dropped with a warning and never reach the container env.
 func TestApplyNoAuthEnv_ReservedNamesDropped(t *testing.T) {
 	reserved := []string{
 		"SCION_HUB_ENDPOINT",
-		stagedsecrets.HubTokenStagedEnvVar,
 		"GCE_METADATA_HOST",
 		"TZ",
 		api.EnvGitTokenRemote,
@@ -290,6 +289,54 @@ func TestApplyNoAuthEnv_ReservedNamesDropped(t *testing.T) {
 		}
 		if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, " sets "+k+", ") }) {
 			t.Errorf("no warning names reserved key %s; warnings: %v", k, warnings)
+		}
+	}
+}
+
+// TestApplyNoAuthEnv_RefusesAllRuntimeReservedNames verifies that every name
+// reserved by the runtime env filter (including prefix rules such as
+// SCION_INIT_FIREWALL_) is also refused by the no-auth env filter. The two
+// lists are intentionally separate, but the runtime list must remain a subset
+// of what the no-auth filter refuses.
+func TestApplyNoAuthEnv_RefusesAllRuntimeReservedNames(t *testing.T) {
+	exactNames, prefixes := runtime.ReservedAgentEnvRules()
+	if len(exactNames) == 0 {
+		t.Fatal("runtime.ReservedAgentEnvRules returned no exact names")
+	}
+	if !slices.Contains(prefixes, firewallpolicy.EnvPrefix) {
+		t.Fatalf("runtime.ReservedAgentEnvRules prefixes = %v, want %q included", prefixes, firewallpolicy.EnvPrefix)
+	}
+
+	probeNames := append([]string(nil), exactNames...)
+	for _, prefix := range prefixes {
+		probeNames = append(probeNames, prefix+"PROBE")
+	}
+
+	cfg := &config.HarnessNoAuthConfig{
+		Behavior: "drop-to-shell",
+		Env: map[string]string{
+			"DBUS_SESSION_BUS_ADDRESS": testNoSessionBus,
+		},
+	}
+	for _, k := range probeNames {
+		if !envpolicy.ValidEnvName(k) {
+			t.Fatalf("runtime-reserved probe name %q is not a valid env name", k)
+		}
+		cfg.Env[k] = "from-no-auth-env"
+	}
+
+	env, warnings := applyNoAuthEnv([]string{"PATH=/usr/bin"}, cfg, true, "agent")
+
+	if v, ok := envValue(env, "DBUS_SESSION_BUS_ADDRESS"); !ok || v != testNoSessionBus {
+		t.Errorf("DBUS_SESSION_BUS_ADDRESS = %q (set=%t), want %q", v, ok, testNoSessionBus)
+	}
+	for _, k := range probeNames {
+		if v, ok := envValue(env, k); ok {
+			t.Errorf("runtime-reserved key %s reached the env with %q", k, v)
+		}
+		wantSubstr := " sets " + k + ", which is reserved for scion; ignored"
+		if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, wantSubstr) }) {
+			t.Errorf("expected reserved-key warning containing %q; warnings: %v", wantSubstr, warnings)
 		}
 	}
 }

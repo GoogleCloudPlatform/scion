@@ -2794,6 +2794,28 @@ func copyFileIntoHome(src string, home *agenthome.Home, rel string) error {
 // the combined environment at ~128KB.
 const stagedSecretWarnThreshold = 100 * 1024
 
+// reservedAgentEnvExactNames and reservedAgentEnvPrefixes are the runtime's
+// source of truth for environment names that may never reach an agent
+// container from any source (see reservedAgentEnvName).
+var (
+	reservedAgentEnvExactNames = []string{
+		stagedsecrets.HubTokenStagedEnvVar,
+		stagedsecrets.ResolvedAuthStagedEnvVar,
+		stagedsecrets.GitSSHDirEnv,
+		stagedsecrets.GitSSHSourceDirEnv,
+		envpolicy.HookWithheldEnvVar,
+	}
+	reservedAgentEnvPrefixes = []string{
+		firewallpolicy.EnvPrefix,
+	}
+)
+
+// ReservedAgentEnvRules returns copies of the exact names and name prefixes
+// refused by the runtime reserved-env filter (reservedAgentEnvName).
+func ReservedAgentEnvRules() (exactNames, prefixes []string) {
+	return slices.Clone(reservedAgentEnvExactNames), slices.Clone(reservedAgentEnvPrefixes)
+}
+
 // reservedAgentEnvName reports whether name may not reach an agent
 // container's environment from any source, secret or not, on any runtime:
 // sciontool init reads it as its own marker and only init itself sets it.
@@ -2802,13 +2824,27 @@ const stagedSecretWarnThreshold = 100 * 1024
 // read a resolved-auth carry file it did not write
 // (stagedsecrets.ResolvedAuthStagedEnvVar). Each runtime drops it where it
 // assembles the container environment.
+//
+// This list is intentionally separate from the no-auth env filter in
+// pkg/agent/no_auth_env.go (secret.IsReservedEnvTarget /
+// config.IsHubOnlyEnvKey). The runtime list is applied last to every
+// container environment—including scion's own control-plane variables—so it
+// stays a narrow set of exact init-owned names (plus the
+// SCION_INIT_FIREWALL_ prefix) rather than blocking the whole SCION_
+// namespace. The no-auth filter screens only user-supplied config and
+// safely refuses the broader SCION_ and GCE_METADATA_ prefixes (and hub-only
+// keys). Every name reserved here must also be refused by the no-auth filter
+// (enforced in pkg/agent/no_auth_env_test.go).
 func reservedAgentEnvName(name string) bool {
-	return name == stagedsecrets.HubTokenStagedEnvVar ||
-		name == stagedsecrets.ResolvedAuthStagedEnvVar ||
-		name == stagedsecrets.GitSSHDirEnv ||
-		name == stagedsecrets.GitSSHSourceDirEnv ||
-		name == envpolicy.HookWithheldEnvVar ||
-		strings.HasPrefix(name, firewallpolicy.EnvPrefix)
+	if slices.Contains(reservedAgentEnvExactNames, name) {
+		return true
+	}
+	for _, prefix := range reservedAgentEnvPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // dropReservedAgentEnv deletes the reservedAgentEnvName entries from an
