@@ -33,6 +33,7 @@ import { describe, it, expect } from 'vitest';
 import {
   FROM_HUB,
   FROM_PROJECT,
+  FROM_PROJECT_TEMPLATE_OVERRIDE,
   FROM_TEMPLATE,
   PROJECT_OVERRIDE,
   inheritedAgentRole,
@@ -335,5 +336,90 @@ describe('resolveInheritedGCPIdentity ladder (ptone/scion#8185)', () => {
       value: 'Assign hub-sa@example.iam.gserviceaccount.com',
       source: FROM_HUB,
     });
+  });
+});
+
+describe('project per-template overrides (ptone/scion#7880)', () => {
+  it('ranks per-template overrides above project-wide, template, and hub defaults per field', () => {
+    const p = resolveInheritedPlaceholders({
+      template: {
+        slug: 'developer',
+        defaultHarnessConfig: 'template-hc',
+        agentConfig: { model: 'template-model', thinking_level: 20 },
+      },
+      projectSettings: {
+        defaultHarnessConfig: 'project-hc',
+        defaultModel: 'project-model',
+        defaultThinkingLevel: 40,
+        templateOverrides: {
+          developer: {
+            harnessConfig: 'antigravity',
+            model: 'large',
+            thinkingLevel: 75,
+          },
+        },
+      },
+      hubSettings: {
+        defaultHarnessConfig: 'hub-hc',
+        defaultModel: 'hub-model',
+        defaultThinkingLevel: 10,
+      },
+    });
+    expect(p.harnessConfig).toEqual({
+      value: 'antigravity',
+      source: FROM_PROJECT_TEMPLATE_OVERRIDE,
+    });
+    expect(p['config.model']).toEqual({
+      value: 'large',
+      source: FROM_PROJECT_TEMPLATE_OVERRIDE,
+    });
+    expect(p['config.thinking_level']).toEqual({
+      value: '75',
+      source: FROM_PROJECT_TEMPLATE_OVERRIDE,
+    });
+  });
+
+  it('applies partial overrides independently and falls through to project/template/hub for unset fields', () => {
+    const p = resolveInheritedPlaceholders({
+      template: {
+        slug: 'Developer',
+        defaultHarnessConfig: 'template-hc',
+        agentConfig: { model: 'template-model', thinking_level: 25 },
+      },
+      projectSettings: {
+        defaultHarnessConfig: 'project-hc',
+        templateOverrides: {
+          developer: { model: 'extra-large' },
+        },
+      },
+      hubSettings: { defaultThinkingLevel: 10 },
+    });
+    expect(p.harnessConfig).toEqual({ value: 'project-hc', source: FROM_PROJECT });
+    expect(p['config.model']).toEqual({
+      value: 'extra-large',
+      source: FROM_PROJECT_TEMPLATE_OVERRIDE,
+    });
+    expect(p['config.thinking_level']).toEqual({ value: '25', source: FROM_TEMPLATE });
+  });
+
+  it('skips template overrides when templateOverridesEnabled is false', () => {
+    const p = resolveInheritedPlaceholders({
+      template: { slug: 'developer' },
+      templateOverridesEnabled: false,
+      projectSettings: {
+        defaultModel: 'medium',
+        templateOverrides: { developer: { model: 'large' } },
+      },
+    });
+    expect(p['config.model']).toEqual({ value: 'medium', source: FROM_PROJECT });
+  });
+
+  it('falls back to hub defaultThinkingLevel when neither override, project, nor template sets it', () => {
+    const p = resolveInheritedPlaceholders({
+      template: { slug: 'other', agentConfig: {} },
+      projectSettings: {},
+      hubSettings: { defaultThinkingLevel: 50 },
+    });
+    expect(p['config.thinking_level']).toEqual({ value: '50', source: FROM_HUB });
   });
 });

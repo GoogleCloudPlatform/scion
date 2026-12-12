@@ -216,8 +216,8 @@ func TestPlan_HostedConflictVsWorkstationWarning(t *testing.T) {
 }
 
 func TestProjectSettingPortability_Invariants(t *testing.T) {
-	if len(ProjectSettingPortability) != 28 {
-		t.Fatalf("expected 28 classified project setting keys, got %d", len(ProjectSettingPortability))
+	if len(ProjectSettingPortability) != 29 {
+		t.Fatalf("expected 29 classified project setting keys, got %d", len(ProjectSettingPortability))
 	}
 	seenAPI := make(map[string]string)
 	for key, sp := range ProjectSettingPortability {

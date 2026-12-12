@@ -16,8 +16,11 @@ package projecttransfer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +28,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
@@ -1147,6 +1152,51 @@ func (c *Collector) evaluateExport(
 					}
 				}
 			}
+			if sp.APIKey == "templateOverrides" {
+				if ovMap, ok := typedVal.(map[string]hubclient.ProjectTemplateOverride); ok {
+					filtered := make(map[string]hubclient.ProjectTemplateOverride, len(ovMap))
+					depSet := make(map[string]bool)
+					for _, slug := range slices.Sorted(maps.Keys(ovMap)) {
+						ov := ovMap[slug]
+						if depID, isProjectTmpl := projectTemplateRef[slug]; isProjectTmpl {
+							depSet[depID] = true
+							if selected && !bundledTemplates[slug] {
+								w := fmt.Sprintf("deselecting %s removes %q from setting/templateOverrides", depID, slug)
+								item.Warnings = append(item.Warnings, w)
+								warnings = append(warnings, w)
+								continue
+							}
+						} else if selected && !bundledTemplates[slug] {
+							reqTemplates[slug] = true
+						}
+						if ov.HarnessConfig != "" {
+							if depID, isProjectHC := projectHCRef[ov.HarnessConfig]; isProjectHC {
+								depSet[depID] = true
+								if selected && !bundledHCs[ov.HarnessConfig] {
+									w := fmt.Sprintf("deselecting %s clears harnessConfig for %q in setting/templateOverrides", depID, slug)
+									item.Warnings = append(item.Warnings, w)
+									warnings = append(warnings, w)
+									ov.HarnessConfig = ""
+								}
+							} else if selected && !bundledHCs[ov.HarnessConfig] {
+								reqHCs[ov.HarnessConfig] = true
+							}
+						}
+						if !templateoverrides.IsEmpty(ov) {
+							filtered[slug] = ov
+						}
+					}
+					if len(depSet) > 0 {
+						item.DependsOn = sortedKeys(depSet)
+					}
+					if selected && len(filtered) == 0 {
+						item.Selected = false
+						addItem(item)
+						continue
+					}
+					typedVal = filtered
+				}
+			}
 			addItem(item)
 			if !item.Selected {
 				continue
@@ -1558,6 +1608,19 @@ func parsePortableSettingAnnotation(sp SettingPortability, raw string) (any, boo
 			return nil, false
 		}
 		return b, true
+	case SettingTypeObject:
+		if sp.APIKey == "templateOverrides" {
+			parsed, err := templateoverrides.ParseAnnotation(raw)
+			if err != nil || len(parsed) == 0 {
+				return nil, false
+			}
+			return parsed, true
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(raw), &obj); err != nil || len(obj) == 0 {
+			return nil, false
+		}
+		return obj, true
 	default:
 		return raw, true
 	}

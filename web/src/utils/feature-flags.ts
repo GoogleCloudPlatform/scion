@@ -644,6 +644,20 @@ export function projectSshKeyEnabled(): boolean {
 }
 
 /**
+ * Project per-template overrides (hub.project_template_overrides, ptone/scion#7880):
+ * shows the Template Overrides editor on Project Settings and resolves per-template
+ * override placeholders on Create Agent. Presentation only: the hub enforces
+ * hub.project_template_overrides on GET/PUT /api/v1/projects/{id}/settings and
+ * during agent config derivation. Default OFF.
+ */
+export const PROJECT_TEMPLATE_OVERRIDES_FLAG = 'hub.project_template_overrides';
+
+/** Whether project per-template override UI surfaces are enabled in this session. */
+export function projectTemplateOverridesEnabled(): boolean {
+  return isFeatureEnabled(PROJECT_TEMPLATE_OVERRIDES_FLAG);
+}
+
+/**
  * SCIM 2.0 provisioning (hub.scim_provisioning): gates the
  * Admin -> Integrations -> SCIM tab for SCIM configuration and bearer token
  * management. Presentation only: the hub enforces the experiment on

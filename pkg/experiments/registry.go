@@ -268,6 +268,13 @@ const Artifacts = "hub.artifacts"
 // endpoints answer 404 (experiment_disabled).
 const ProjectTemplateBundles = "project.template_bundles"
 
+// ProjectTemplateOverrides gates project-level per-template overrides for
+// harnessConfig, model, and thinkingLevel (ptone/scion#7880). While off,
+// project settings responses omit templateOverrides, PUT refuses changes to
+// templateOverrides with 412 experiment_disabled, and deriveAgentConfig skips
+// the per-template override rung.
+const ProjectTemplateOverrides = "hub.project_template_overrides"
+
 // ProjectApplications gates Scion Applications (ptone/scion#11027, P8 follow-on
 // to ptone/scion#1174): binding a project to a git-versioned application with
 // read-only snapshot mounts and app-managed resources. Handlers also require
@@ -1957,6 +1964,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#1174",
 		Owner:       "@ptone",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        ProjectTemplateOverrides,
+		Title:       "Project per-template overrides",
+		Description: "Enables project-level per-template overrides (templateOverrides) for harnessConfig, model, and thinkingLevel without modifying templates (ptone/scion#7880). Gates the Project Settings editor and Create Agent inherited placeholders (LayerWeb) as well as settings API responses, PUT validation, and agent config derivation (LayerServer). While off, templateOverrides is omitted from settings responses, rejected on PUT, and skipped during agent config derivation.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#7880",
+		Owner:       "@ptone",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        ProjectApplications,

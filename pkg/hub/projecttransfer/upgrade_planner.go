@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 )
 
@@ -179,7 +181,7 @@ func ComputeDefaultsDigest(m *projectbundle.Manifest) string {
 	if m != nil {
 		for k, v := range m.Settings {
 			if _, ok := PortableSettingByAPIKey(k); ok {
-				p.Settings[k] = formatSettingValue(v)
+				p.Settings[k] = formatSettingValueForKey(k, v)
 			}
 		}
 		for _, ev := range m.EnvVars {
@@ -666,7 +668,7 @@ func mergePortableSettings(
 	if oldBundle != nil && oldBundle.Manifest != nil {
 		for k, v := range oldBundle.Manifest.Settings {
 			if _, ok := PortableSettingByAPIKey(k); ok {
-				oldSettings[k] = formatSettingValue(v)
+				oldSettings[k] = formatSettingValueForKey(k, v)
 			}
 		}
 	}
@@ -679,7 +681,7 @@ func mergePortableSettings(
 	}
 	for k, v := range srcNew {
 		if _, ok := PortableSettingByAPIKey(k); ok {
-			newSettings[k] = formatSettingValue(v)
+			newSettings[k] = formatSettingValueForKey(k, v)
 		}
 	}
 
@@ -1119,6 +1121,17 @@ func detectShadowedBinNames(idx projectbundle.Index) []string {
 	return shadowed
 }
 
+func formatSettingValueForKey(key string, v any) string {
+	if key == "templateOverrides" && v != nil {
+		if parsed, err := templateoverrides.DecodeAny(v); err == nil {
+			if encoded, err := templateoverrides.MarshalAnnotation(parsed); err == nil {
+				return encoded
+			}
+		}
+	}
+	return formatSettingValue(v)
+}
+
 func formatSettingValue(v any) string {
 	switch tv := v.(type) {
 	case nil:
@@ -1136,6 +1149,20 @@ func formatSettingValue(v any) string {
 			return strconv.FormatInt(int64(tv), 10)
 		}
 		return strconv.FormatFloat(tv, 'f', -1, 64)
+	case map[string]hubclient.ProjectTemplateOverride:
+		encoded, err := templateoverrides.MarshalAnnotation(tv)
+		if err != nil {
+			return fmt.Sprintf("%v", tv)
+		}
+		return encoded
+	case map[string]any:
+		if len(tv) == 0 {
+			return ""
+		}
+		if b, err := json.Marshal(tv); err == nil {
+			return string(b)
+		}
+		return fmt.Sprintf("%v", tv)
 	default:
 		return fmt.Sprintf("%v", tv)
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
@@ -1138,6 +1139,27 @@ func (s *Server) validateAndPrepareImportedSettings(plan *projecttransfer.Import
 				ps.DefaultThinkingLevel = &n
 				present[projectSettingsFieldThinkingLevel] = true
 			}
+		case "templateOverrides":
+			if !s.experimentEnabled(experiments.ProjectTemplateOverrides) {
+				plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+					ItemID:  "setting/templateOverrides",
+					Code:    ErrCodeValidationError,
+					Message: fmt.Sprintf("setting templateOverrides requires experiment %s", experiments.ProjectTemplateOverrides),
+				})
+				continue
+			}
+			parsed, err := templateoverrides.DecodeAny(raw)
+			if err != nil {
+				plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+					ItemID:  "setting/templateOverrides",
+					Code:    ErrCodeValidationError,
+					Message: err.Error(),
+				})
+				continue
+			}
+			ps.TemplateOverrides = parsed
+			plan.Settings[k] = parsed
+			present[projectSettingsFieldTemplateOverrides] = true
 		case "telemetryEnabled":
 			if v, ok := asBool(k, raw); ok {
 				b := v

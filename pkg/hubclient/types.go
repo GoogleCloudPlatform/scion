@@ -280,15 +280,21 @@ type ProjectSettings struct {
 	// under when the request names none. On PUT, an absent (null) field
 	// keeps the stored value and an empty string clears it, so a client that
 	// does not manage the profile (the web settings page) cannot wipe it.
-	ActiveProfile          *string `json:"activeProfile,omitempty"`
-	DefaultTemplate        string  `json:"defaultTemplate,omitempty"`
-	DefaultHarnessConfig   string  `json:"defaultHarnessConfig,omitempty"`
-	DefaultHarnessAuth     string  `json:"defaultHarnessAuth,omitempty"`
-	DefaultModel           string  `json:"defaultModel,omitempty"`
-	DefaultThinkingLevel   *int    `json:"defaultThinkingLevel,omitempty"`
-	TelemetryEnabled       *bool   `json:"telemetryEnabled,omitempty"`
-	TrajectoryCapture      string  `json:"trajectoryCapture,omitempty"`
-	AutoExposePortsEnabled *bool   `json:"autoExposePortsEnabled,omitempty"`
+	ActiveProfile        *string `json:"activeProfile,omitempty"`
+	DefaultTemplate      string  `json:"defaultTemplate,omitempty"`
+	DefaultHarnessConfig string  `json:"defaultHarnessConfig,omitempty"`
+	DefaultHarnessAuth   string  `json:"defaultHarnessAuth,omitempty"`
+	DefaultModel         string  `json:"defaultModel,omitempty"`
+	DefaultThinkingLevel *int    `json:"defaultThinkingLevel,omitempty"`
+	// TemplateOverrides maps a lowercase template slug to per-template
+	// defaults (harnessConfig, model, thinkingLevel) evaluated between
+	// explicit request inputs and project-wide defaults. On PUT, absent/null
+	// preserves the stored map; {} clears all overrides. No omitempty: nil
+	// marshals to null (keep) and empty map marshals to {} (clear).
+	TemplateOverrides      map[string]ProjectTemplateOverride `json:"templateOverrides"`
+	TelemetryEnabled       *bool                              `json:"telemetryEnabled,omitempty"`
+	TrajectoryCapture      string                             `json:"trajectoryCapture,omitempty"`
+	AutoExposePortsEnabled *bool                              `json:"autoExposePortsEnabled,omitempty"`
 
 	// Default agent limits
 	// DefaultMaxTurns and DefaultMaxModelCalls: nil inherits (no project
@@ -342,6 +348,15 @@ type ProjectSettings struct {
 	// SystemOneEvaluationDefaultInstance is an optional default instance name
 	// that must be a member of SystemOneEvaluationInstances.
 	SystemOneEvaluationDefaultInstance string `json:"systemOneEvaluationDefaultInstance,omitempty"`
+}
+
+// ProjectTemplateOverride holds per-template default overrides for a project.
+// Empty/nil fields inherit from lower precedence tiers (project-wide default,
+// template, hub, broker).
+type ProjectTemplateOverride struct {
+	HarnessConfig string `json:"harnessConfig,omitempty" yaml:"harnessConfig,omitempty"`
+	Model         string `json:"model,omitempty" yaml:"model,omitempty"`
+	ThinkingLevel *int   `json:"thinkingLevel,omitempty" yaml:"thinkingLevel,omitempty"`
 }
 
 // ProjectGCPIdentityDefaultsUpdate is a partial project settings PUT body

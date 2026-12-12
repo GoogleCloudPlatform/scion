@@ -27,6 +27,7 @@ import type {
   PageData,
   Project,
   ProjectGitHubInfo,
+  ProjectTemplateOverride,
   Template,
   RuntimeBroker,
   BrokerProfile,
@@ -88,12 +89,26 @@ import {
   type ProfileMessages,
 } from '../../shared/gcp-profile-defaults.js';
 import {
+  MAX_TEMPLATE_OVERRIDES,
+  TEMPLATE_OVERRIDES_FIELD,
+  normalizeTemplateSlug,
+  sameTemplateOverrideMap,
+  templateOverrideCollectionProblem,
+  templateOverrideMapFromRows,
+  templateOverrideModelMismatchHint,
+  templateOverrideRowProblem,
+  templateOverrideRowsFromMap,
+  type TemplateOverrideModelSelection,
+  type TemplateOverrideRow,
+} from '../../shared/template-overrides.js';
+import {
   accessConstraintsEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
   FLAT_BROKERS_FLAG,
   isFeatureEnabled,
   jiraIntegrationEnabled,
   projectSshKeyEnabled,
+  projectTemplateOverridesEnabled,
   scmMultiProviderEnabled,
   systemOneEnabled,
   tokenBudgetsEnabled,
@@ -180,6 +195,7 @@ interface ProjectSettings {
   defaultGCPIdentityServiceAccountIDByBroker?: Record<string, string> | undefined;
   defaultModel?: string | undefined;
   defaultThinkingLevel?: number | null | undefined;
+  templateOverrides?: Record<string, ProjectTemplateOverride> | undefined;
   maxAgentRole?: string | undefined;
   defaultAgentRole?: string | undefined;
   revision?: number | undefined;
@@ -632,6 +648,11 @@ export class ScionPageProjectSettings extends LitElement {
   private defaultThinkingLevel: number | null = null;
 
   @state()
+  private templateOverrideRows: TemplateOverrideRow[] = [];
+
+  private templateOverrideRowKey = 0;
+
+  @state()
   private copiedDefaultSAEmail = false;
 
   @state()
@@ -1076,6 +1097,61 @@ export class ScionPageProjectSettings extends LitElement {
         grid-template-columns: minmax(8rem, 1fr) minmax(12rem, 2fr) auto;
         gap: 0.5rem;
         align-items: end;
+      }
+
+      .template-overrides-section {
+        margin-top: 0.5rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--scion-border);
+      }
+
+      .template-override-rows {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+
+      .template-override-row {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        padding: 0.75rem;
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+      }
+
+      .template-override-inputs {
+        display: grid;
+        grid-template-columns:
+          minmax(9rem, 1.2fr) minmax(9rem, 1.2fr) minmax(9rem, 1.2fr) minmax(5.5rem, 0.7fr)
+          auto;
+        gap: 0.5rem;
+        align-items: end;
+      }
+
+      .template-override-cell {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+      }
+
+      .template-override-meta {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+
+      .template-override-hint {
+        color: var(--scion-text-muted);
+        font-size: 0.8125rem;
+      }
+
+      @media (max-width: 768px) {
+        .template-override-inputs {
+          grid-template-columns: 1fr;
+        }
       }
 
       .profile-effective,
@@ -1856,6 +1932,7 @@ export class ScionPageProjectSettings extends LitElement {
       // so a save never sends one the API refuses.
       const tl = this.settings.defaultThinkingLevel;
       this.defaultThinkingLevel = typeof tl === 'number' ? Math.min(100, Math.max(1, tl)) : null;
+      this.loadTemplateOverrideRows(this.settings.templateOverrides);
     } catch (err) {
       console.error('Failed to load project settings:', err);
     } finally {
@@ -2519,6 +2596,348 @@ export class ScionPageProjectSettings extends LitElement {
     );
   }
 
+  private get knownTemplateSlugs(): Set<string> {
+    const out = new Set<string>();
+    for (const t of this.dropdownTemplates) {
+      const slug = normalizeTemplateSlug(t.slug || t.name);
+      if (slug) out.add(slug);
+    }
+    return out;
+  }
+
+  private loadTemplateOverrideRows(
+    map: Record<string, ProjectTemplateOverride> | null | undefined
+  ): void {
+    this.templateOverrideRows = templateOverrideRowsFromMap(
+      map,
+      this.knownTemplateSlugs,
+      () => ++this.templateOverrideRowKey
+    );
+  }
+
+  private get templateOverridesDirty(): boolean {
+    const rows = this.templateOverrideRows;
+    if (rows.some((row) => templateOverrideRowProblem(row, rows) !== '')) {
+      return true;
+    }
+    return !sameTemplateOverrideMap(
+      templateOverrideMapFromRows(rows),
+      this.settings?.templateOverrides
+    );
+  }
+
+  private addTemplateOverrideRow(): void {
+    if (this.templateOverrideRows.length >= MAX_TEMPLATE_OVERRIDES) return;
+    const usedSlugs = new Set(
+      this.templateOverrideRows.map((r) => normalizeTemplateSlug(r.slug)).filter(Boolean)
+    );
+    const nextCatalog = this.dropdownTemplates.find((t) => {
+      const s = normalizeTemplateSlug(t.slug || t.name);
+      return s !== '' && !usedSlugs.has(s);
+    });
+    const hasCatalogOptions = Boolean(nextCatalog);
+    this.templateOverrideRows = [
+      ...this.templateOverrideRows,
+      {
+        key: ++this.templateOverrideRowKey,
+        slug: nextCatalog ? normalizeTemplateSlug(nextCatalog.slug || nextCatalog.name) : '',
+        customSlug: !hasCatalogOptions,
+        harnessConfig: '',
+        modelSelection: '',
+        customModel: '',
+        thinkingLevelText: '',
+      },
+    ];
+  }
+
+  private updateTemplateOverrideRow(
+    key: number,
+    patch: Partial<Omit<TemplateOverrideRow, 'key'>>
+  ): void {
+    this.templateOverrideRows = this.templateOverrideRows.map((row) =>
+      row.key === key ? { ...row, ...patch } : row
+    );
+  }
+
+  private removeTemplateOverrideRow(key: number): void {
+    this.templateOverrideRows = this.templateOverrideRows.filter((row) => row.key !== key);
+  }
+
+  /**
+   * Project-level per-template overrides editor (ptone/scion#7880),
+   * shown only when `hub.project_template_overrides` is enabled.
+   */
+  private renderTemplateOverrides(canEdit: boolean): TemplateResult | typeof nothing {
+    if (!projectTemplateOverridesEnabled()) return nothing;
+
+    const rows = this.templateOverrideRows;
+    const dirty = this.templateOverridesDirty;
+    const collectionErr = dirty ? templateOverrideCollectionProblem(rows) : '';
+    const canAdd = canEdit && rows.length < MAX_TEMPLATE_OVERRIDES;
+
+    return html`
+      <div
+        class="config-field template-overrides-section"
+        data-field=${TEMPLATE_OVERRIDES_FIELD}
+        data-testid="project-template-overrides-section"
+      >
+        <label id="template-overrides-label">Template Overrides</label>
+        <span class="field-help"
+          >Override harness config, model, or thinking level for specific templates in this project
+          without modifying the templates. Empty fields inherit from the project defaults
+          above.</span
+        >
+        ${rows.length > 0
+          ? html`
+              <div
+                class="template-override-rows"
+                role="group"
+                aria-labelledby="template-overrides-label"
+              >
+                ${rows.map((row) => this.renderTemplateOverrideRow(row, canEdit, dirty))}
+              </div>
+            `
+          : html`<span class="field-help template-overrides-empty"
+              >No per-template overrides configured. All templates inherit the project defaults
+              above.</span
+            >`}
+        ${collectionErr
+          ? html`<span class="field-help field-help-error template-override-error" role="alert"
+              >${collectionErr}</span
+            >`
+          : nothing}
+        <div>
+          <sl-button
+            class="template-override-add"
+            size="small"
+            ?disabled=${!canAdd}
+            @click=${() => this.addTemplateOverrideRow()}
+          >
+            <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+            Add template override
+          </sl-button>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderTemplateOverrideRow(
+    row: TemplateOverrideRow,
+    canEdit: boolean,
+    dirty: boolean
+  ): TemplateResult {
+    const rows = this.templateOverrideRows;
+    const known = this.knownTemplateSlugs;
+    const normalizedSlug = normalizeTemplateSlug(row.slug);
+    const usedByOther = new Set(
+      rows
+        .filter((r) => r.key !== row.key)
+        .map((r) => normalizeTemplateSlug(r.slug))
+        .filter(Boolean)
+    );
+    const catalogOptions = this.dropdownTemplates.filter((t) => {
+      const s = normalizeTemplateSlug(t.slug || t.name);
+      return s !== '' && (!usedByOther.has(s) || s === normalizedSlug);
+    });
+    const slugMissingFromCatalog =
+      !this.dropdownTemplatesLoadFailed &&
+      known.size > 0 &&
+      normalizedSlug !== '' &&
+      !known.has(normalizedSlug);
+
+    const allowedHarnessConfigs = this.harnessConfigs.filter(
+      (hc) => hc.name.toLowerCase() !== 'shell'
+    );
+    const hcInCatalog =
+      !row.harnessConfig ||
+      allowedHarnessConfigs.some((hc) => hc.name === row.harnessConfig) ||
+      (allowedHarnessConfigs.length === 0 &&
+        (KNOWN_HARNESS_NAMES as readonly string[]).includes(row.harnessConfig));
+
+    const problem = dirty ? templateOverrideRowProblem(row, rows) : '';
+    const mismatchHint = templateOverrideModelMismatchHint(row, this.dropdownTemplates);
+
+    return html`
+      <div class="template-override-row" data-template-slug=${normalizedSlug}>
+        <div class="template-override-inputs">
+          <div class="template-override-cell">
+            ${row.customSlug
+              ? html`
+                  <sl-input
+                    class="template-override-slug-input"
+                    size="small"
+                    label="Template slug"
+                    placeholder="e.g. developer"
+                    .value=${row.slug}
+                    ?disabled=${!canEdit}
+                    @sl-input=${(e: Event) => {
+                      this.updateTemplateOverrideRow(row.key, {
+                        slug: (e.target as HTMLInputElement).value,
+                      });
+                    }}
+                  ></sl-input>
+                `
+              : html`
+                  <sl-select
+                    class="template-override-slug-select"
+                    size="small"
+                    label="Template"
+                    placeholder="Select template"
+                    value=${row.slug}
+                    ?disabled=${!canEdit}
+                    @sl-change=${(e: Event) => {
+                      const val = (e.target as HTMLSelectElement).value;
+                      if (val === '__custom__') {
+                        this.updateTemplateOverrideRow(row.key, { customSlug: true, slug: '' });
+                      } else {
+                        this.updateTemplateOverrideRow(row.key, { slug: val });
+                      }
+                    }}
+                  >
+                    ${catalogOptions.map((t) => {
+                      const slug = normalizeTemplateSlug(t.slug || t.name);
+                      return html`<sl-option value=${slug}
+                        >${t.displayName ? `${t.displayName} (${slug})` : slug}</sl-option
+                      >`;
+                    })}
+                    ${normalizedSlug && !known.has(normalizedSlug)
+                      ? html`<sl-option value=${row.slug}>${row.slug}</sl-option>`
+                      : nothing}
+                    <sl-option value="__custom__">Other (custom slug)…</sl-option>
+                  </sl-select>
+                `}
+          </div>
+
+          <div class="template-override-cell">
+            <sl-select
+              class="template-override-harness-select"
+              size="small"
+              label="Harness Config"
+              placeholder="Inherit"
+              clearable
+              value=${row.harnessConfig}
+              ?disabled=${!canEdit}
+              @sl-change=${(e: Event) => {
+                this.updateTemplateOverrideRow(row.key, {
+                  harnessConfig: (e.target as HTMLSelectElement).value,
+                });
+              }}
+            >
+              ${allowedHarnessConfigs.length > 0
+                ? allowedHarnessConfigs.map(
+                    (hc) => html`
+                      <sl-option value=${hc.name}>
+                        ${hc.displayName || hc.name}
+                        ${hc.harness ? html` <small>(${hc.harness})</small>` : ''}
+                      </sl-option>
+                    `
+                  )
+                : KNOWN_HARNESS_NAMES.map(
+                    (name) => html`<sl-option value=${name}>${harnessDisplayName(name)}</sl-option>`
+                  )}
+              ${!hcInCatalog
+                ? html`<sl-option value=${row.harnessConfig}>${row.harnessConfig}</sl-option>`
+                : nothing}
+            </sl-select>
+          </div>
+
+          <div class="template-override-cell">
+            <sl-select
+              class="template-override-model-select"
+              size="small"
+              label="Model"
+              placeholder="Inherit"
+              clearable
+              value=${row.modelSelection}
+              ?disabled=${!canEdit}
+              @sl-change=${(e: Event) => {
+                const val = (e.target as HTMLSelectElement).value as TemplateOverrideModelSelection;
+                this.updateTemplateOverrideRow(row.key, {
+                  modelSelection: val,
+                  customModel: val === 'other' ? row.customModel : '',
+                });
+              }}
+            >
+              <sl-option value="small">Small</sl-option>
+              <sl-option value="medium">Medium</sl-option>
+              <sl-option value="large">Large</sl-option>
+              <sl-option value="extra-large">Extra Large</sl-option>
+              <sl-option value="other">Other (specify)</sl-option>
+            </sl-select>
+            ${row.modelSelection === 'other'
+              ? html`
+                  <sl-input
+                    class="template-override-custom-model"
+                    size="small"
+                    label="Model ID"
+                    placeholder="e.g. claude-opus-4-8"
+                    .value=${row.customModel}
+                    ?disabled=${!canEdit}
+                    @sl-input=${(e: Event) => {
+                      this.updateTemplateOverrideRow(row.key, {
+                        customModel: (e.target as HTMLInputElement).value,
+                      });
+                    }}
+                  ></sl-input>
+                `
+              : nothing}
+          </div>
+
+          <div class="template-override-cell">
+            <sl-input
+              class="template-override-thinking-input"
+              size="small"
+              type="number"
+              min="1"
+              max="100"
+              step="1"
+              label="Thinking"
+              placeholder="Inherit"
+              clearable
+              .value=${row.thinkingLevelText}
+              ?disabled=${!canEdit}
+              @sl-input=${(e: Event) => {
+                this.updateTemplateOverrideRow(row.key, {
+                  thinkingLevelText: (e.target as HTMLInputElement).value,
+                });
+              }}
+            ></sl-input>
+          </div>
+
+          <sl-icon-button
+            class="template-override-remove"
+            name="trash"
+            label="Remove template override"
+            ?disabled=${!canEdit}
+            @click=${() => this.removeTemplateOverrideRow(row.key)}
+          ></sl-icon-button>
+        </div>
+
+        ${slugMissingFromCatalog || problem || mismatchHint
+          ? html`
+              <div class="template-override-meta">
+                ${slugMissingFromCatalog
+                  ? html`<sl-badge class="template-override-missing-badge" variant="warning"
+                      >Template not found</sl-badge
+                    >`
+                  : nothing}
+                ${problem
+                  ? html`<span
+                      class="field-help field-help-error template-override-row-error"
+                      role="alert"
+                      >${problem}</span
+                    >`
+                  : nothing}
+                ${mismatchHint
+                  ? html`<span class="template-override-hint">${mismatchHint}</span>`
+                  : nothing}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   /**
    * The per-broker default service account editor for flat Runtime Brokers,
    * shown only when `hub.flat_runtime_brokers` is enabled (ptone/scion#8185).
@@ -3100,6 +3519,26 @@ export class ScionPageProjectSettings extends LitElement {
       }
     }
 
+    // Preserve contract: when hub.project_template_overrides is off, never send
+    // templateOverrides so stored entries stay intact and the Hub's 412
+    // experiment_disabled write check is never triggered.
+    const templateOverridesDirty = projectTemplateOverridesEnabled() && this.templateOverridesDirty;
+    if (templateOverridesDirty) {
+      if (
+        this.templateOverrideRows.some((row) =>
+          templateOverrideRowProblem(row, this.templateOverrideRows)
+        )
+      ) {
+        this.settingsError = 'Fix or remove the invalid template override rows before saving.';
+        return;
+      }
+      const collectionErr = templateOverrideCollectionProblem(this.templateOverrideRows);
+      if (collectionErr) {
+        this.settingsError = collectionErr;
+        return;
+      }
+    }
+
     this.settingsSaving = true;
 
     try {
@@ -3182,6 +3621,9 @@ export class ScionPageProjectSettings extends LitElement {
       if (brokerDefaultsDirty) {
         body.defaultGCPIdentityServiceAccountIDByBroker = brokerMapFromRows(this.brokerDefaultRows);
       }
+      if (templateOverridesDirty) {
+        body.templateOverrides = templateOverrideMapFromRows(this.templateOverrideRows);
+      }
       if (this.settingsRevision !== null) {
         body.expected_revision = this.settingsRevision;
       }
@@ -3232,6 +3674,7 @@ export class ScionPageProjectSettings extends LitElement {
       this.settings = savedSettings;
       this.loadProfileDefaultRows(savedSettings.defaultGCPIdentityServiceAccountIDByProfile);
       this.loadBrokerDefaultRows(savedSettings.defaultGCPIdentityServiceAccountIDByBroker);
+      this.loadTemplateOverrideRows(savedSettings.templateOverrides);
       // The saved values are the new baseline, so the next save compares
       // against them and sends only what changes after this one.
       this.configDefaultMaxTurns = countLimitOrNull(savedSettings.defaultMaxTurns);
@@ -3685,6 +4128,8 @@ export class ScionPageProjectSettings extends LitElement {
                   <span>100 = maximum reasoning</span>
                 </span>
               </div>
+
+              ${this.renderTemplateOverrides(canEdit)}
 
               <div
                 class="config-field ${this.isHubDefault('scion.io/telemetry-enabled')

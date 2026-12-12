@@ -725,6 +725,8 @@ func TestProjectSettings_NilSettingsIsAnError(t *testing.T) {
 	for _, ch := range []settingsChange{
 		{Key: "defaultResources.limits.cpu", Value: "2"},
 		{Key: "defaultResources.limits.cpu", Unset: true},
+		{Key: "templateOverrides.developer.model", Value: "large"},
+		{Key: "templateOverrides.developer.model", Unset: true},
 	} {
 		reset()
 		err := runProjectSettingsWrite(context.Background(), idDefNilProjects{}, "proj-1", &out, &errw, []settingsChange{ch})
@@ -793,4 +795,268 @@ func TestProjectSettingsCommands_AgentModeTree(t *testing.T) {
 		}
 		assert.Contains(t, names, "project.skills.list", "the project parent keeps its other subcommands in %s mode", mode)
 	}
+}
+
+func TestTemplateOverrides_DottedKeyParsing(t *testing.T) {
+	f, sub, err := resolveProjectSettingKey("template_overrides.v1.developer.harness_config")
+	require.NoError(t, err)
+	assert.Equal(t, "templateOverrides", f.Name)
+	assert.Equal(t, kindTemplateOverrides, f.Kind)
+	assert.Equal(t, []string{"v1", "developer", "harness_config"}, sub)
+
+	cases := []struct {
+		sub       []string
+		wantSlug  string
+		wantField string
+		wantErr   string
+	}{
+		{sub: []string{"developer"}, wantSlug: "developer", wantField: ""},
+		{sub: []string{"Developer"}, wantSlug: "developer", wantField: ""},
+		{sub: []string{"developer", "harnessConfig"}, wantSlug: "developer", wantField: "harnessConfig"},
+		{sub: []string{"developer", "harness_config"}, wantSlug: "developer", wantField: "harnessConfig"},
+		{sub: []string{"developer", "harness-config"}, wantSlug: "developer", wantField: "harnessConfig"},
+		{sub: []string{"developer", "model"}, wantSlug: "developer", wantField: "model"},
+		{sub: []string{"developer", "thinkingLevel"}, wantSlug: "developer", wantField: "thinkingLevel"},
+		{sub: []string{"developer", "thinking_level"}, wantSlug: "developer", wantField: "thinkingLevel"},
+		// SEC-3: dots inside template slugs
+		{sub: []string{"v1", "developer"}, wantSlug: "v1.developer", wantField: ""},
+		{sub: []string{"v1", "developer", "harnessConfig"}, wantSlug: "v1.developer", wantField: "harnessConfig"},
+		{sub: []string{"v1", "developer", "model"}, wantSlug: "v1.developer", wantField: "model"},
+		{sub: []string{"a", "b", "c", "thinking-level"}, wantSlug: "a.b.c", wantField: "thinkingLevel"},
+		{sub: []string{"V1", "Dev", "Model"}, wantSlug: "v1.dev", wantField: "model"},
+		// Errors
+		{sub: []string{""}, wantErr: "empty segment"},
+		{sub: []string{"dev", ""}, wantErr: "empty segment"},
+		{sub: []string{"", "model"}, wantErr: "empty segment"},
+		{sub: []string{"-bad", "model"}, wantErr: "invalid template slug"},
+		{sub: []string{"dev/bad", "model"}, wantErr: "invalid template slug"},
+	}
+	for _, tc := range cases {
+		slug, field, err := parseTemplateOverridePath(tc.sub)
+		if tc.wantErr != "" {
+			require.Error(t, err, "sub=%v", tc.sub)
+			assert.Contains(t, err.Error(), tc.wantErr, "sub=%v", tc.sub)
+			continue
+		}
+		require.NoError(t, err, "sub=%v", tc.sub)
+		assert.Equal(t, tc.wantSlug, slug, "sub=%v", tc.sub)
+		assert.Equal(t, tc.wantField, field, "sub=%v", tc.sub)
+	}
+}
+
+func TestProjectSettingsGet_TemplateOverrides(t *testing.T) {
+	withTextOutput(t)
+	f, c := newFakeProjectSettingsHub(t)
+	f.settings = `{"defaultTemplate":"claude","templateOverrides":{"developer":{"harnessConfig":"antigravity","model":"large","thinkingLevel":60},"v1.developer":{"harnessConfig":"claude","model":"medium"},"v1.model":{"model":"small"}},"revision":4}`
+
+	var out, errw bytes.Buffer
+	// Full table shows clean summary
+	require.NoError(t, runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "", false))
+	assert.Regexp(t, `templateOverrides\s+developer\(harnessConfig=antigravity, model=large, thinkingLevel=60\), v1\.developer\(harnessConfig=claude, model=medium\), v1\.model\(model=small\)`, out.String())
+
+	// Whole templateOverrides key
+	out.Reset()
+	require.NoError(t, runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "templateOverrides", false))
+	assert.Contains(t, out.String(), "developer:")
+	assert.Contains(t, out.String(), "v1.developer:")
+
+	// Single entry (plain slug and dotted slug)
+	out.Reset()
+	require.NoError(t, runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "templateOverrides.developer", false))
+	assert.Contains(t, out.String(), "harnessConfig: antigravity")
+	assert.Contains(t, out.String(), "model: large")
+
+	out.Reset()
+	require.NoError(t, runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "templateOverrides.v1.developer", false))
+	assert.Contains(t, out.String(), "harnessConfig: claude")
+	assert.Contains(t, out.String(), "model: medium")
+
+	// Single field on plain and dotted slug
+	out.Reset()
+	require.NoError(t, runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "templateOverrides.v1.developer.harness_config", false))
+	assert.Equal(t, "claude\n", out.String())
+
+	out.Reset()
+	require.NoError(t, runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "templateOverrides.developer.thinkingLevel", false))
+	assert.Equal(t, "60\n", out.String())
+
+	// Fallback for literal slug ending in a field name ("v1.model") when "v1" is absent
+	out.Reset()
+	require.NoError(t, runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "templateOverrides.v1.model", false))
+	assert.Contains(t, out.String(), "model: small")
+
+	// Unset entry / field
+	err := runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "templateOverrides.missing", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not set")
+
+	err = runProjectSettingsGet(context.Background(), c.Projects(), "proj-1", &out, &errw, "templateOverrides.v1.developer.thinkingLevel", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not set")
+}
+
+func TestProjectSettingsWrite_TemplateOverridesSetUnsetAndCAS(t *testing.T) {
+	withTextOutput(t)
+
+	t.Run("dotted_set_merges_siblings_handles_dotted_slug_and_sends_expected_revision", func(t *testing.T) {
+		f, c := newFakeProjectSettingsHub(t)
+		f.settings = `{"templateOverrides":{"coordinator":{"harnessConfig":"antigravity","model":"medium"}},"revision":7}`
+		var out, errw bytes.Buffer
+		err := runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{
+			{Key: "templateOverrides.developer.harnessConfig", Value: "antigravity"},
+			{Key: "templateOverrides.developer.model", Value: "large"},
+			{Key: "templateOverrides.developer.thinking_level", Value: "50"},
+			{Key: "templateOverrides.v1.developer.model", Value: "extra-large"},
+		})
+		require.NoError(t, err)
+		require.Len(t, f.puts, 1)
+		assert.JSONEq(t, `7`, string(f.puts[0]["expected_revision"]))
+		assert.JSONEq(t, `{
+			"coordinator":  {"harnessConfig": "antigravity", "model": "medium"},
+			"developer":    {"harnessConfig": "antigravity", "model": "large", "thinkingLevel": 50},
+			"v1.developer": {"model": "extra-large"}
+		}`, string(f.puts[0]["templateOverrides"]))
+	})
+
+	t.Run("revision_zero_sends_expected_revision_0", func(t *testing.T) {
+		f, c := newFakeProjectSettingsHub(t)
+		f.settings = `{"revision":0}`
+		var out, errw bytes.Buffer
+		err := runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{
+			{Key: "templateOverrides.developer.model", Value: "large"},
+		})
+		require.NoError(t, err)
+		require.Len(t, f.puts, 1)
+		assert.JSONEq(t, `0`, string(f.puts[0]["expected_revision"]))
+		assert.JSONEq(t, `{"developer":{"model":"large"}}`, string(f.puts[0]["templateOverrides"]))
+	})
+
+	t.Run("set_single_entry_object_and_whole_map", func(t *testing.T) {
+		f, c := newFakeProjectSettingsHub(t)
+		f.settings = `{"templateOverrides":{"developer":{"model":"large"}},"revision":3}`
+		var out, errw bytes.Buffer
+		err := runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{
+			{Key: "templateOverrides.v1.coordinator", Value: `{harness_config: antigravity, model: medium, thinking_level: 40}`},
+		})
+		require.NoError(t, err)
+		require.Len(t, f.puts, 1)
+		assert.JSONEq(t, `3`, string(f.puts[0]["expected_revision"]))
+		assert.JSONEq(t, `{
+			"developer":      {"model": "large"},
+			"v1.coordinator": {"harnessConfig": "antigravity", "model": "medium", "thinkingLevel": 40}
+		}`, string(f.puts[0]["templateOverrides"]))
+
+		// Whole map replacement does not require GET and replaces verbatim.
+		err = runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{
+			{Key: "templateOverrides", Value: `{"researcher":{"harnessConfig":"antigravity","model":"extra-large"}}`},
+		})
+		require.NoError(t, err)
+		require.Len(t, f.puts, 2)
+		assert.JSONEq(t, `{"researcher":{"harnessConfig":"antigravity","model":"extra-large"}}`, string(f.puts[1]["templateOverrides"]))
+	})
+
+	t.Run("unset_field_prunes_empty_entry_and_unset_entry_and_whole_map", func(t *testing.T) {
+		f, c := newFakeProjectSettingsHub(t)
+		f.settings = `{"templateOverrides":{"developer":{"harnessConfig":"antigravity","model":"large"},"v1.solo":{"model":"small"}},"revision":9}`
+		var out, errw bytes.Buffer
+
+		// Unset one field of developer (keeps harnessConfig) and only field of v1.solo (prunes v1.solo).
+		err := runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{
+			{Key: "templateOverrides.developer.model", Unset: true},
+			{Key: "templateOverrides.v1.solo.model", Unset: true},
+		})
+		require.NoError(t, err)
+		require.Len(t, f.puts, 1)
+		assert.JSONEq(t, `9`, string(f.puts[0]["expected_revision"]))
+		assert.JSONEq(t, `{"developer":{"harnessConfig":"antigravity"}}`, string(f.puts[0]["templateOverrides"]))
+
+		// Unset whole dotted entry.
+		f.settings = `{"templateOverrides":{"developer":{"model":"large"},"v1.solo":{"model":"small"}},"revision":10}`
+		err = runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{
+			{Key: "templateOverrides.v1.solo", Unset: true},
+		})
+		require.NoError(t, err)
+		require.Len(t, f.puts, 2)
+		assert.JSONEq(t, `10`, string(f.puts[1]["expected_revision"]))
+		assert.JSONEq(t, `{"developer":{"model":"large"}}`, string(f.puts[1]["templateOverrides"]))
+
+		// Unset entire map sends {}.
+		err = runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{
+			{Key: "templateOverrides", Unset: true},
+		})
+		require.NoError(t, err)
+		require.Len(t, f.puts, 3)
+		assert.JSONEq(t, `{}`, string(f.puts[2]["templateOverrides"]))
+	})
+
+	t.Run("cas_conflict_reports_revision_conflict_and_retry_hint", func(t *testing.T) {
+		f, c := newFakeProjectSettingsHub(t)
+		f.settings = `{"templateOverrides":{"developer":{"model":"large"}},"revision":7}`
+		f.putStatus = http.StatusConflict
+		f.putBody = `{"error":{"code":"revision_conflict","message":"Project settings changed concurrently; reload and save again.","details":{"conflicted":[{"section":"project_settings","expected_revision":7,"current_revision":8}]}}}`
+		var out, errw bytes.Buffer
+		err := runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{
+			{Key: "templateOverrides.developer.model", Value: "medium"},
+		})
+		require.Error(t, err)
+		assert.Contains(t, errw.String(), "expected revision 7, current revision 8")
+		assert.Contains(t, errw.String(), "Re-run the command")
+	})
+
+	t.Run("invalid_inputs_send_nothing", func(t *testing.T) {
+		f, c := newFakeProjectSettingsHub(t)
+		f.settings = `{"templateOverrides":{"developer":{"model":"large"}},"revision":2}`
+		var out, errw bytes.Buffer
+
+		badCases := []struct {
+			changes []settingsChange
+			want    string
+		}{
+			{
+				changes: []settingsChange{{Key: "templateOverrides.developer.modle", Value: "large"}},
+				want:    "did you mean model",
+			},
+			{
+				changes: []settingsChange{{Key: "templateOverrides.developer.thinkingLevel", Value: "high"}},
+				want:    "whole number",
+			},
+			{
+				changes: []settingsChange{{Key: "templateOverrides.developer.model", Value: ""}},
+				want:    "empty value",
+			},
+			{
+				changes: []settingsChange{{Key: "templateOverrides.developer", Value: `{env: {FOO: bar}}`}},
+				want:    "not a valid override field",
+			},
+			{
+				changes: []settingsChange{{Key: "templateOverrides", Value: `{"Developer":{"model":"a"},"developer":{"model":"b"}}`}},
+				want:    "duplicate template slug",
+			},
+			{
+				changes: []settingsChange{{Key: "templateOverrides", Value: "not-an-object"}},
+				want:    "takes an object",
+			},
+			{
+				changes: []settingsChange{
+					{Key: "templateOverrides", Value: `{}`},
+					{Key: "templateOverrides.developer.model", Value: "large"},
+				},
+				want: "both as a whole and below it",
+			},
+			{
+				changes: []settingsChange{{Key: "templateOverrides.missing", Unset: true}},
+				want:    "is not set",
+			},
+			{
+				changes: []settingsChange{{Key: "templateOverrides.developer.harnessConfig", Unset: true}},
+				want:    "is not set",
+			},
+		}
+		for _, tc := range badCases {
+			err := runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, tc.changes)
+			require.Error(t, err, "changes=%+v", tc.changes)
+			assert.Contains(t, err.Error(), tc.want, "changes=%+v", tc.changes)
+		}
+		assert.Empty(t, f.puts, "no invalid templateOverrides command may send a PUT")
+	})
 }

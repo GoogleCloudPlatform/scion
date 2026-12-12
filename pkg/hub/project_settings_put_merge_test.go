@@ -35,12 +35,15 @@ func mergeTestStoredSettings() map[string]string {
 	activeProfile := "prof-a"
 	project := &store.Project{}
 	applyProjectSettingsToAnnotations(project, &hubclient.ProjectSettings{
-		ActiveProfile:          &activeProfile,
-		DefaultTemplate:        "tmpl-a",
-		DefaultHarnessConfig:   "hc-a",
-		DefaultHarnessAuth:     "auth-a",
-		DefaultModel:           "model-a",
-		DefaultThinkingLevel:   &thinking,
+		ActiveProfile:        &activeProfile,
+		DefaultTemplate:      "tmpl-a",
+		DefaultHarnessConfig: "hc-a",
+		DefaultHarnessAuth:   "auth-a",
+		DefaultModel:         "model-a",
+		DefaultThinkingLevel: &thinking,
+		TemplateOverrides: map[string]hubclient.ProjectTemplateOverride{
+			"developer": {HarnessConfig: "hc-dev", Model: "large"},
+		},
 		TelemetryEnabled:       &yes,
 		TrajectoryCapture:      "metadata_only",
 		AutoExposePortsEnabled: &yes,
@@ -108,6 +111,14 @@ var putMergeFields = []putMergeField{
 		// No zero row: the handler refuses 0 before the merge result is
 		// stored (ptone/scion#4052).
 		clearJSON: `null`, keys: []string{projectSettingDefaultThinkingLevel}, nullClears: true,
+	},
+	{
+		name:    projectSettingsFieldTemplateOverrides,
+		setJSON: `{"researcher":{"harnessConfig":"hc-res","model":"extra-large"}}`,
+		setWant: map[string]string{
+			projectSettingTemplateOverrides: `{"researcher":{"harnessConfig":"hc-res","model":"extra-large"}}`,
+		},
+		clearJSON: `{}`, keys: []string{projectSettingTemplateOverrides},
 	},
 	{
 		name: projectSettingsFieldTelemetryEnabled, setJSON: `false`, setWant: map[string]string{projectSettingTelemetryEnabled: "false"},

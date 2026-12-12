@@ -69,8 +69,9 @@ built-in defaults
       < hub defaults (agent_defaults)
         < template (see the note below)
           < project defaults (project settings and scion.io/default-* annotations)
-            < requester inline config
-              < requester CLI flags (--model, --harness-config, ...)
+            < project per-template overrides (templateOverrides / scion.dev/template-overrides; gated by hub.project_template_overrides)
+              < requester inline config
+                < requester CLI flags (--model, --harness-config, ...)
 ```
 
 The template rung is the template chain (the default template, then the named template) where
@@ -843,6 +844,7 @@ over every lower tier, and no default fills it.
 | Highest | the requester's explicit CLI flags (`--model`, `--harness-config`, ...) |
 | | the agent-create request / inline config |
 | | **(`thinking_level` only)** the resolved model size alias's declared level (`model-alias-thinking-levels.yaml`), including the harness-config default `model:` alias when no rung sets a model |
+| | **(`harness_config`, `model`, `thinking_level` only)** the project's per-template override (`templateOverrides` / `scion.dev/template-overrides`, matched by lowercase template slug; active when [`hub.project_template_overrides`](/scion/reference/experiments/) is enabled) |
 | | the project's `scion.io/default-*` annotation (e.g., `scion.io/default-harness-config`, `scion.io/default-model`, `scion.io/default-thinking-level`) |
 | | the template's `scion-agent.yaml` (for `harness_config`: only a declared `harness_config` / `default_harness_config`, never the template's `harness` type) |
 | | hub `agent_defaults` (`default_harness_config`, `default_model`, `default_thinking_level`, resolved by the hub at create; `default_max_turns`, `default_max_model_calls`, `default_max_duration`, applied by the broker on every start in a database-backed hub; in file mode the hub sends nothing and the broker's `settings.yaml` defaults apply alone) |
@@ -883,6 +885,19 @@ Because the hub `agent_defaults.default_model` now reaches the harness command l
 model every harness that can use it accepts. A size alias (`small`, `medium`, `large`,
 `extra-large`) is portable; a concrete model ID of one vendor (for example a Claude model on a
 gemini-cli agent) makes that agent fail at launch.
+
+#### Project per-template overrides (`templateOverrides`)
+
+When the [`hub.project_template_overrides`](/scion/reference/experiments/) experiment is enabled,
+project administrators can override `harnessConfig`, `model`, and `thinkingLevel` (`1`–`100`) per
+template slug in project settings (`scion.dev/template-overrides`) without forking or mutating
+templates—including global, project, user-scoped, and immutable app-managed templates:
+
+- **Per-field precedence:** `request > project-template-override > project-wide > template > hub > broker/harness-config`. Each field resolves independently: overriding only `model` for a template leaves `harnessConfig` and `thinkingLevel` to inherit from the project-wide default, template, or hub.
+- **Slug matching:** Overrides are keyed by normalized lowercase template slug (`^[a-z0-9][a-z0-9._-]{0,127}$`). Creating an agent by template UUID resolves the template's slug first, and broker-local templates fall back to the requested template name. Because matching is by slug, a project override for slug `foo` also applies when a user launches a personal user-scoped template named `foo` in that project.
+- **CLI & Web UI:** Manage overrides via [`scion project settings`](/scion/reference/cli/#scion-project) (`scion project settings set templateOverrides.<slug>.<field> <value>`, `scion project settings unset templateOverrides.<slug>[.<field>]`) or **Project Settings → Configuration → General → Template Overrides** in the Web UI. On the Create Agent form, fields inherited from this tier are labelled `(from project template override)`.
+- **Reincarnation:** Existing running or stopped agents keep their stored `AppliedConfig` across start, restart, and resume. On `scion reincarnate`, unpinned `model` and `thinkingLevel` values are re-derived live from the current `templateOverrides`, while `harnessConfig` stays pinned to the agent's existing harness unless `--harness-config` is passed explicitly (when an explicit `--harness-config` switch drops a previous harness's pinned model, the new per-template `model` override fills it).
+- **Upstream template upgrades:** Because overrides live in project settings rather than on the template row, upstream updates to template prompts, skills, hooks, and non-overridden fields apply automatically. If a referenced template is later removed or renamed, its override key becomes a harmless no-op.
 
 #### `Changed in this release` — argv `--model` follows the hub-resolved model
 

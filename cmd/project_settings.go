@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,12 +69,15 @@ the Runtime Broker only when none of these resolves (see ptone/scion#7080).
 
 Keys are the API names (defaultTemplate), in any letter case, or the same
 in snake_case or kebab-case (default_template, default-template). 'scion
-project settings get' lists them. Keys below defaultResources and the
-members of its object value are checked too.
+project settings get' lists them. Keys below defaultResources and
+templateOverrides (templateOverrides.<slug> and
+templateOverrides.<slug>.<field>) and the members of their object values
+are checked too.
 
-The Hub has no compare-and-set for project settings. A change to part of
-defaultResources reads the current value and saves it back whole, so a
-change saved by someone else in between is lost (ptone/scion#7078).
+Changes to part of defaultResources or templateOverrides read the current
+value and revision and save back using optimistic compare-and-set
+(expected_revision), so concurrent edits fail fast with a conflict error
+instead of silently overwriting sibling entries.
 
 Reading needs the project:read scope and writing project:update, on a
 project or hub boundary, or a login with access to the project.`,
@@ -90,6 +94,8 @@ whether the Hub has a default for it.
 Examples:
   scion project settings get
   scion project settings get defaultTemplate
+  scion project settings get templateOverrides
+  scion project settings get templateOverrides.developer
   scion project settings get --resolved`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -117,6 +123,10 @@ Values are read by the setting's type: text, a whole number, or true/false.
 For defaultMaxTurns and defaultMaxModelCalls, 0 or "unlimited" means no
 limit (unset returns to the inherited default). defaultResources takes a
 YAML or JSON object, or one of its keys (defaultResources.limits.cpu 2).
+templateOverrides takes a YAML or JSON object mapping template slugs to
+{harnessConfig, model, thinkingLevel}, a single template entry
+(templateOverrides.<slug> '{harnessConfig: antigravity, model: large}'),
+or an individual field (templateOverrides.<slug>.model large).
 
 The default GCP identity is set with the key defaultGCPIdentity, as
 'scion project identity default set' does: an account id, email or name,
@@ -127,6 +137,8 @@ Examples:
   scion project settings set defaultTemplate claude
   scion project settings set defaultMaxTurns 200 telemetryEnabled false
   scion project settings set defaultResources.limits.memory 8Gi
+  scion project settings set templateOverrides.developer.harnessConfig antigravity templateOverrides.developer.model large
+  scion project settings set templateOverrides.coordinator '{harnessConfig: antigravity, model: medium}'
   scion project settings set defaultGCPIdentity ci-runner@example.iam.gserviceaccount.com`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		changes, err := setArgsToChanges(args, "", true)
@@ -144,7 +156,10 @@ var projectSettingsUnsetCmd = &cobra.Command{
 the built-in one) instead.
 
 A key below defaultResources (defaultResources.limits.cpu) removes that part
-and keeps the rest. defaultGCPIdentity clears the project default identity
+and keeps the rest. A key below templateOverrides
+(templateOverrides.developer or templateOverrides.developer.model) removes
+that template entry or field (pruning the entry if no fields remain) and
+keeps the rest. defaultGCPIdentity clears the project default identity
 (mode and account), or with --broker or --profile that broker's or
 profile's default account.`,
 	Args: cobra.MinimumNArgs(1),
@@ -223,6 +238,7 @@ const (
 	kindBool
 	kindStringList
 	kindResources
+	kindTemplateOverrides
 	kindIdentity
 )
 
@@ -249,6 +265,7 @@ var projectSettingsClearForms = map[string]projectSettingClear{
 	"defaultHarnessAuth":           clearEmptyString,
 	"defaultModel":                 clearEmptyString,
 	"defaultThinkingLevel":         clearNull,
+	"templateOverrides":            clearEmptyObject,
 	"telemetryEnabled":             clearNull,
 	"trajectoryCapture":            clearEmptyString,
 	"usageUnmeasuredPolicy":        clearEmptyString,
@@ -324,6 +341,11 @@ func projectSettingKindOf(name string, t reflect.Type) projectSettingKind {
 		return kindText
 	case reflect.Struct:
 		return kindResources
+	case reflect.Map:
+		if t.Elem() == reflect.TypeOf(hubclient.ProjectTemplateOverride{}) {
+			return kindTemplateOverrides
+		}
+		return kindText
 	default:
 		return kindText
 	}
@@ -356,7 +378,7 @@ func resolveProjectSettingKey(key string) (projectSettingField, []string, error)
 		if f.Kind == kindIdentity {
 			return projectSettingField{}, nil, fmt.Errorf("%q is part of the default GCP identity; use the key %s (with --broker for a flat Runtime Broker's account or --profile for a broker profile's account)", key, projSettingsIdentityKey)
 		}
-		if len(parts) > 1 && f.Kind != kindResources {
+		if len(parts) > 1 && f.Kind != kindResources && f.Kind != kindTemplateOverrides {
 			return projectSettingField{}, nil, fmt.Errorf("%q has no keys below it", f.Name)
 		}
 		return f, parts[1:], nil
@@ -416,6 +438,8 @@ func parseProjectSettingValue(f projectSettingField, raw string) (interface{}, e
 			return nil, fmt.Errorf("%s: %w", f.Name, err)
 		}
 		return m, nil
+	case kindTemplateOverrides:
+		return parseTemplateOverridesMap(raw)
 	default:
 		if raw == "" {
 			return nil, fmt.Errorf("%s: an empty value; use 'unset' to clear it", f.Name)
@@ -543,6 +567,30 @@ func buildProjectSettingsBody(current *hubclient.ProjectSettings, changes []sett
 		}
 		if whole[f.Name] {
 			return nil, fmt.Errorf("%s is changed both as a whole and below it", f.Name)
+		}
+		if f.Kind == kindTemplateOverrides {
+			slug, field, err := parseTemplateOverridePath(sub)
+			if err != nil {
+				return nil, fmt.Errorf("%q: %w", ch.Key, err)
+			}
+			work, ok := below[f.Name]
+			if !ok {
+				work, err = currentProjectSettingObject(current, f.Name)
+				if err != nil {
+					return nil, err
+				}
+				below[f.Name] = work
+			}
+			if ch.Unset {
+				if err := unsetTemplateOverridePath(work, ch.Key, slug, field); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if err := setTemplateOverridePath(work, ch.Key, slug, field, sub, ch.Value); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		sub, err = checkResourcesPath(sub, !ch.Unset)
 		if err != nil {
@@ -745,6 +793,294 @@ func pruneEmptyObjects(m map[string]interface{}) {
 	}
 }
 
+// --- templateOverrides helpers ----------------------------------------------
+
+var (
+	templateOverrideSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+
+	// templateOverrideFields maps normalized field spellings to their canonical
+	// API camelCase names.
+	templateOverrideFields = map[string]string{
+		"harnessconfig": "harnessConfig",
+		"model":         "model",
+		"thinkinglevel": "thinkingLevel",
+	}
+
+	templateOverrideFieldNames = []string{"harnessConfig", "model", "thinkingLevel"}
+)
+
+// parseTemplateOverridePath resolves the dot-separated segments below
+// templateOverrides into (slug, field). Because template slugs may contain
+// dots (e.g. "v1.developer"), when len(sub) >= 2 we check whether the final
+// segment matches one of the three known override fields (normalized); if so,
+// all preceding segments are joined with "." as the slug. Otherwise all
+// segments are joined as the slug with field == "".
+func parseTemplateOverridePath(sub []string) (slug, field string, err error) {
+	if len(sub) == 0 {
+		return "", "", errors.New("missing template slug below templateOverrides")
+	}
+	for _, seg := range sub {
+		if strings.TrimSpace(seg) == "" {
+			return "", "", errors.New("empty segment in templateOverrides path")
+		}
+	}
+	if len(sub) >= 2 {
+		last := sub[len(sub)-1]
+		if canon, ok := templateOverrideFields[normalizeProjectSettingName(last)]; ok {
+			slug = strings.ToLower(strings.TrimSpace(strings.Join(sub[:len(sub)-1], ".")))
+			if !templateOverrideSlugPattern.MatchString(slug) {
+				return "", "", fmt.Errorf("invalid template slug %q (must match ^[a-z0-9][a-z0-9._-]{0,127}$)", slug)
+			}
+			return slug, canon, nil
+		}
+	}
+	slug = strings.ToLower(strings.TrimSpace(strings.Join(sub, ".")))
+	if !templateOverrideSlugPattern.MatchString(slug) {
+		return "", "", fmt.Errorf("invalid template slug %q (must match ^[a-z0-9][a-z0-9._-]{0,127}$)", slug)
+	}
+	return slug, "", nil
+}
+
+func parseTemplateOverrideFieldValue(field, raw string) (interface{}, error) {
+	switch field {
+	case "harnessConfig", "model":
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%s: an empty value; use 'unset' to clear it", field)
+		}
+		return trimmed, nil
+	case "thinkingLevel":
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("thinkingLevel takes a whole number")
+		}
+		return n, nil
+	default:
+		return nil, fmt.Errorf("unknown template override field %q (fields: %s)", field, strings.Join(templateOverrideFieldNames, ", "))
+	}
+}
+
+func parseTemplateOverrideEntryRaw(slug, raw string, sub []string) (map[string]interface{}, error) {
+	v, err := parseSettingsValue(raw, false)
+	if err != nil {
+		return nil, fmt.Errorf("templateOverrides.%s: %w", slug, err)
+	}
+	return parseTemplateOverrideEntry(slug, v, sub)
+}
+
+func parseTemplateOverrideEntry(slug string, v interface{}, sub []string) (map[string]interface{}, error) {
+	m, ok := v.(map[string]interface{})
+	if !ok {
+		msg := fmt.Sprintf("templateOverrides.%s takes an object (for example {harnessConfig: antigravity, model: large})", slug)
+		if len(sub) >= 2 {
+			last := sub[len(sub)-1]
+			parent := strings.Join(sub[:len(sub)-1], ".")
+			if best := closestName(normalizeProjectSettingName(last), []string{"harnessconfig", "model", "thinkinglevel"}); best != "" {
+				msg += fmt.Sprintf("; if you meant a field of %q, did you mean %s?", parent, templateOverrideFields[best])
+			} else {
+				msg += fmt.Sprintf("; fields are %s", strings.Join(templateOverrideFieldNames, ", "))
+			}
+		}
+		return nil, errors.New(msg)
+	}
+	out := make(map[string]interface{}, len(m))
+	for k, val := range m {
+		canon, ok := templateOverrideFields[normalizeProjectSettingName(k)]
+		if !ok {
+			msg := fmt.Sprintf("templateOverrides.%s: %q is not a valid override field", slug, k)
+			if best := closestName(k, templateOverrideFieldNames); best != "" {
+				msg += "; did you mean " + best + "?"
+			}
+			return nil, fmt.Errorf("%s (fields: %s)", msg, strings.Join(templateOverrideFieldNames, ", "))
+		}
+		if _, dup := out[canon]; dup {
+			return nil, fmt.Errorf("templateOverrides.%s: field %q is specified more than once", slug, canon)
+		}
+		if val == nil {
+			continue
+		}
+		switch canon {
+		case "harnessConfig", "model":
+			s, ok := val.(string)
+			if !ok {
+				return nil, fmt.Errorf("templateOverrides.%s.%s takes a string", slug, canon)
+			}
+			s = strings.TrimSpace(s)
+			if s != "" {
+				out[canon] = s
+			}
+		case "thinkingLevel":
+			n, err := coerceWholeNumber(val)
+			if err != nil {
+				return nil, fmt.Errorf("templateOverrides.%s.thinkingLevel takes a whole number", slug)
+			}
+			out[canon] = n
+		}
+	}
+	return out, nil
+}
+
+func coerceWholeNumber(val interface{}) (int, error) {
+	switch n := val.(type) {
+	case int:
+		return n, nil
+	case int64:
+		return int(n), nil
+	case float64:
+		if float64(int(n)) != n {
+			return 0, errors.New("not a whole number")
+		}
+		return int(n), nil
+	default:
+		return 0, errors.New("not a whole number")
+	}
+}
+
+func parseTemplateOverridesMap(raw string) (map[string]interface{}, error) {
+	v, err := parseSettingsValue(raw, false)
+	if err != nil {
+		return nil, fmt.Errorf("templateOverrides: %w", err)
+	}
+	m, ok := v.(map[string]interface{})
+	if !ok {
+		return nil, errors.New("templateOverrides takes an object mapping template slugs to {harnessConfig, model, thinkingLevel}, or one of its keys (e.g. templateOverrides.developer.model)")
+	}
+	out := make(map[string]interface{}, len(m))
+	seenRaw := make(map[string]string, len(m))
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, rawKey := range keys {
+		slug := strings.ToLower(strings.TrimSpace(rawKey))
+		if !templateOverrideSlugPattern.MatchString(slug) {
+			return nil, fmt.Errorf("templateOverrides: invalid template slug %q (must match ^[a-z0-9][a-z0-9._-]{0,127}$)", rawKey)
+		}
+		if prev, dup := seenRaw[slug]; dup {
+			return nil, fmt.Errorf("templateOverrides: duplicate template slug %q (keys %q and %q collide after case folding)", slug, prev, rawKey)
+		}
+		seenRaw[slug] = rawKey
+		entry, err := parseTemplateOverrideEntry(slug, m[rawKey], nil)
+		if err != nil {
+			return nil, err
+		}
+		if len(entry) == 0 {
+			continue
+		}
+		out[slug] = entry
+	}
+	return out, nil
+}
+
+func setTemplateOverridePath(work map[string]interface{}, origKey, slug, field string, sub []string, val interface{}) error {
+	if field != "" {
+		parsed, err := parseTemplateOverrideFieldValue(field, fmt.Sprint(val))
+		if err != nil {
+			return fmt.Errorf("cannot set %q: %w", origKey, err)
+		}
+		entry, ok := work[slug].(map[string]interface{})
+		if !ok {
+			entry = map[string]interface{}{}
+			work[slug] = entry
+		}
+		entry[field] = parsed
+		return nil
+	}
+	var entry map[string]interface{}
+	var err error
+	if m, ok := val.(map[string]interface{}); ok {
+		entry, err = parseTemplateOverrideEntry(slug, m, sub)
+	} else {
+		entry, err = parseTemplateOverrideEntryRaw(slug, fmt.Sprint(val), sub)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot set %q: %w", origKey, err)
+	}
+	if len(entry) == 0 {
+		delete(work, slug)
+		return nil
+	}
+	work[slug] = entry
+	return nil
+}
+
+func unsetTemplateOverridePath(work map[string]interface{}, origKey, slug, field string) error {
+	if field == "" {
+		if _, ok := work[slug]; !ok {
+			return fmt.Errorf("cannot unset %q: %q is not set", origKey, slug)
+		}
+		delete(work, slug)
+		return nil
+	}
+	entry, ok := work[slug].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("cannot unset %q: %q is not set", origKey, slug)
+	}
+	if _, ok := entry[field]; !ok {
+		return fmt.Errorf("cannot unset %q: %q is not set on %q", origKey, field, slug)
+	}
+	delete(entry, field)
+	pruneEmptyObjects(work)
+	return nil
+}
+
+func lookupTemplateOverrideRaw(obj map[string]interface{}, sub []string, slug, field string) (json.RawMessage, bool, error) {
+	if field != "" {
+		if entry, ok := obj[slug].(map[string]interface{}); ok {
+			if val, ok := entry[field]; ok {
+				b, err := json.Marshal(val)
+				return b, true, err
+			}
+		}
+		// Fallback for a literal template slug whose final dot-segment happens
+		// to match a field name (e.g. a template named "v1.model").
+		fullSlug := strings.ToLower(strings.TrimSpace(strings.Join(sub, ".")))
+		if entry, ok := obj[fullSlug]; ok {
+			b, err := json.Marshal(entry)
+			return b, true, err
+		}
+		return nil, false, nil
+	}
+	entry, ok := obj[slug]
+	if !ok {
+		return nil, false, nil
+	}
+	b, err := json.Marshal(entry)
+	return b, true, err
+}
+
+func formatTemplateOverridesSummary(raw json.RawMessage) (string, error) {
+	var overrides map[string]hubclient.ProjectTemplateOverride
+	if err := json.Unmarshal(raw, &overrides); err != nil {
+		return "", err
+	}
+	if len(overrides) == 0 {
+		return "-", nil
+	}
+	slugs := make([]string, 0, len(overrides))
+	for s := range overrides {
+		slugs = append(slugs, s)
+	}
+	sort.Strings(slugs)
+	parts := make([]string, 0, len(slugs))
+	for _, s := range slugs {
+		ov := overrides[s]
+		var fields []string
+		if ov.HarnessConfig != "" {
+			fields = append(fields, "harnessConfig="+ov.HarnessConfig)
+		}
+		if ov.Model != "" {
+			fields = append(fields, "model="+ov.Model)
+		}
+		if ov.ThinkingLevel != nil {
+			fields = append(fields, fmt.Sprintf("thinkingLevel=%d", *ov.ThinkingLevel))
+		}
+		parts = append(parts, fmt.Sprintf("%s(%s)", s, strings.Join(fields, ", ")))
+	}
+	return strings.Join(parts, ", "), nil
+}
+
 // --- run functions ----------------------------------------------------------
 
 func runProjectSettingsGet(ctx context.Context, svc hubclient.ProjectService, projectID string, out, errw io.Writer, key string, resolved bool) error {
@@ -802,6 +1138,24 @@ func runProjectSettingsGet(ctx context.Context, svc hubclient.ProjectService, pr
 				return err
 			}
 			if len(sub) > 0 {
+				if f.Kind == kindTemplateOverrides {
+					slug, field, err := parseTemplateOverridePath(sub)
+					if err != nil {
+						return fmt.Errorf("%q: %w", key, err)
+					}
+					obj, err := currentProjectSettingObject(cur, f.Name)
+					if err != nil {
+						return err
+					}
+					raw, ok, err := lookupTemplateOverrideRaw(obj, sub, slug, field)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						return fmt.Errorf("%q is not set", key)
+					}
+					return printProjectSettingValue(out, format, key, raw)
+				}
 				sub, err = checkResourcesPath(sub, false)
 				if err != nil {
 					return fmt.Errorf("%q: %w", key, err)
@@ -882,34 +1236,73 @@ func runProjectSettingsWrite(ctx context.Context, svc hubclient.ProjectService, 
 			return err
 		}
 		if len(sub) > 0 {
+			if f.Kind == kindTemplateOverrides {
+				slug, field, err := parseTemplateOverridePath(sub)
+				if err != nil {
+					return fmt.Errorf("%q: %w", ch.Key, err)
+				}
+				if !ch.Unset {
+					if field != "" {
+						if _, err := parseTemplateOverrideFieldValue(field, fmt.Sprint(ch.Value)); err != nil {
+							return fmt.Errorf("cannot set %q: %w", ch.Key, err)
+						}
+					} else if m, ok := ch.Value.(map[string]interface{}); ok {
+						if _, err := parseTemplateOverrideEntry(slug, m, sub); err != nil {
+							return fmt.Errorf("cannot set %q: %w", ch.Key, err)
+						}
+					} else if _, err := parseTemplateOverrideEntryRaw(slug, fmt.Sprint(ch.Value), sub); err != nil {
+						return fmt.Errorf("cannot set %q: %w", ch.Key, err)
+					}
+				}
+				needCurrent = true
+				continue
+			}
 			if _, err := checkResourcesPath(sub, !ch.Unset); err != nil {
 				return fmt.Errorf("%q: %w", ch.Key, err)
 			}
 			needCurrent = true
-		} else if !ch.Unset && f.Kind == kindResources {
+		} else if !ch.Unset && (f.Kind == kindResources || f.Kind == kindTemplateOverrides) {
 			if _, err := parseProjectSettingValue(f, fmt.Sprint(ch.Value)); err != nil {
 				return err
 			}
 		}
 	}
 	var cur *hubclient.ProjectSettings
+	var expectedRevision *int64
 	if needCurrent {
-		if cur, err = svc.GetSettings(ctx, projectID); err != nil {
+		rawBody, err := svc.GetSettingsBody(ctx, projectID)
+		if err != nil {
 			return reportSettingsError(out, errw, format, err, settingsScopeHint{Scope: projSettingsReadScope})
 		}
-		// A part of defaultResources is saved with the rest of the current
-		// value; without it, the other parts would be dropped.
-		if cur == nil {
+		trimmed := bytes.TrimSpace(rawBody)
+		// A part of defaultResources or templateOverrides is saved with the
+		// rest of the current value; without it, the other parts would be dropped.
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 			return errors.New("the Hub returned no project settings; nothing was changed")
 		}
+		var envelope struct {
+			hubclient.ProjectSettings
+			Revision *int64 `json:"revision"`
+		}
+		if err := json.Unmarshal(trimmed, &envelope); err != nil {
+			return fmt.Errorf("reading the Hub response: %w", err)
+		}
+		cur = &envelope.ProjectSettings
+		expectedRevision = envelope.Revision
 	}
 	body, err := buildProjectSettingsBody(cur, changes)
 	if err != nil {
 		return err
 	}
+	if expectedRevision != nil {
+		body["expected_revision"] = *expectedRevision
+	}
 	res, err := svc.UpdateSettingsFields(ctx, projectID, body)
 	if err != nil {
-		return reportSettingsError(out, errw, format, err, settingsScopeHint{Scope: projSettingsWriteScope})
+		return reportSettingsError(out, errw, format, err, settingsScopeHint{
+			Scope: projSettingsWriteScope,
+			Retry: "Project settings changed concurrently. Re-run the command.",
+		})
 	}
 	if res == nil {
 		return errors.New("the change was saved, but the Hub returned no project settings; run scion project settings get to see them")
@@ -960,7 +1353,11 @@ func printProjectSettings(out io.Writer, values map[string]json.RawMessage) {
 		raw, ok := values[f.Name]
 		text := "-"
 		if ok {
-			if t, err := formatSettingsValue(raw); err == nil {
+			if f.Kind == kindTemplateOverrides {
+				if t, err := formatTemplateOverridesSummary(raw); err == nil {
+					text = t
+				}
+			} else if t, err := formatSettingsValue(raw); err == nil {
 				text = strings.ReplaceAll(t, "\n", " ")
 			}
 		}

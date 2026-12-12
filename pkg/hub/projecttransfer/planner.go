@@ -25,6 +25,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	mmsemver "github.com/Masterminds/semver/v3"
@@ -836,6 +838,44 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 					if renamed, wasRenamed := renamedHCRefs[s]; wasRenamed {
 						val = renamed
 					}
+				}
+			}
+			if k == "templateOverrides" && (len(omittedTemplateRefs) > 0 || len(renamedTemplateRefs) > 0 || len(omittedHCRefs) > 0 || len(renamedHCRefs) > 0) {
+				if parsed, err := templateoverrides.DecodeAny(val); err == nil {
+					rewritten := make(map[string]hubclient.ProjectTemplateOverride, len(parsed))
+					keys := make([]string, 0, len(parsed))
+					for slug := range parsed {
+						keys = append(keys, slug)
+					}
+					sort.Strings(keys)
+					for _, slug := range keys {
+						ov := parsed[slug]
+						if omittedID, wasOmitted := omittedTemplateRefs[slug]; wasOmitted {
+							plan.Warnings = append(plan.Warnings,
+								fmt.Sprintf("deselecting %s removes %q from setting/templateOverrides", omittedID, slug))
+							continue
+						}
+						targetSlug := slug
+						if renamed, wasRenamed := renamedTemplateRefs[slug]; wasRenamed {
+							targetSlug = templateoverrides.NormalizeSlug(renamed)
+						}
+						if ov.HarnessConfig != "" {
+							if omittedID, wasOmitted := omittedHCRefs[ov.HarnessConfig]; wasOmitted {
+								plan.Warnings = append(plan.Warnings,
+									fmt.Sprintf("deselecting %s clears harnessConfig for %q in setting/templateOverrides", omittedID, targetSlug))
+								ov.HarnessConfig = ""
+							} else if renamed, wasRenamed := renamedHCRefs[ov.HarnessConfig]; wasRenamed {
+								ov.HarnessConfig = renamed
+							}
+						}
+						if !templateoverrides.IsEmpty(ov) {
+							rewritten[targetSlug] = ov
+						}
+					}
+					if len(rewritten) == 0 {
+						continue
+					}
+					val = rewritten
 				}
 			}
 			plan.Settings[k] = val

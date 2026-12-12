@@ -505,6 +505,10 @@ func (idDefNilProjects) GetSettings(context.Context, string) (*hubclient.Project
 	return nil, nil
 }
 
+func (idDefNilProjects) GetSettingsBody(context.Context, string) (json.RawMessage, error) {
+	return nil, nil
+}
+
 type idDefNilSAs struct {
 	hubclient.GCPServiceAccountService
 }

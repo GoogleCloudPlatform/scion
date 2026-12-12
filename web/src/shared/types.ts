@@ -1445,7 +1445,18 @@ export type DeletionStage = 'finalizing' | (string & Record<never, never>);
  */
 export interface TemplateAgentConfig {
   model?: string;
+  thinking_level?: number | null;
   message_mode?: MessageMode;
+}
+
+/**
+ * Per-template default overrides stored in Project Settings (`templateOverrides`, ptone/scion#7880).
+ * Empty/null fields inherit from lower precedence tiers (project-wide default, template, hub).
+ */
+export interface ProjectTemplateOverride {
+  harnessConfig?: string | undefined;
+  model?: string | undefined;
+  thinkingLevel?: number | null | undefined;
 }
 
 /**

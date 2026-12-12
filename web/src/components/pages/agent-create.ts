@@ -72,6 +72,7 @@ import {
   FLAT_BROKERS_FLAG,
   isFeatureEnabled,
   neverSuspendEnabled,
+  projectTemplateOverridesEnabled,
 } from '../../utils/feature-flags.js';
 import { navigateTo } from '../../client/navigation.js';
 import { showToast } from '../../utils/toast.js';
@@ -201,8 +202,15 @@ export class ScionPageAgentCreate extends LitElement {
   /** Inherited values for the form's unset fields, from what this page fetched. */
   private get placeholders(): Record<string, AgentConfigPlaceholder> {
     const broker = this.selectedBroker;
+    const effectiveTemplateSlug =
+      this.selectedTemplate?.slug ||
+      this.selectedTemplate?.name ||
+      this.projectSettings?.defaultTemplate ||
+      this.hubSettings?.defaultTemplate;
     return resolveInheritedPlaceholders({
       template: this.selectedTemplate,
+      templateSlug: effectiveTemplateSlug,
+      templateOverridesEnabled: projectTemplateOverridesEnabled(),
       projectSettings: this.projectSettings,
       hubSettings: this.hubSettings,
       broker: broker
