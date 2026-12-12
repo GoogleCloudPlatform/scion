@@ -820,6 +820,7 @@ func runUntilPodSubmittedLate(t *testing.T, rt *KubernetesRuntime, cs *k8sfake.C
 func TestK8sDeleteRun_NamespacedRef_DeletesOnlyInThatNamespace(t *testing.T) {
 	rt, _, _, enf := newRunScopeRuntime(t)
 	const otherNS = "other-ns"
+	rt.AllowedNamespaces = []string{otherNS}
 	ctx := context.Background()
 	labels := rsLabels(rsRunA, "start-a")
 	// The same run's objects exist under the same names in both namespaces.
@@ -1080,6 +1081,7 @@ func TestK8sRunScope_RunConflictErrorsCarryNoIdentity(t *testing.T) {
 // namespace or pod name); the cause stays reachable.
 func TestK8sDeleteRun_PodReadError_NoIdentity(t *testing.T) {
 	rt, cs, _, _ := newRunScopeRuntime(t)
+	rt.AllowedNamespaces = []string{"leak-ns"}
 	cs.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
 		return true, nil, k8serrors.NewForbidden(schema.GroupResource{Resource: "pods"}, rsAgent, fmt.Errorf("rbac"))
 	})

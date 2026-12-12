@@ -365,6 +365,11 @@ func foldProfile(st *convState, vs *VersionedSettings, configured func(string) b
 			fmt.Sprintf("runtime entry %s lists agents in every namespace, but a flat Kubernetes Runtime Broker instance is one cluster and namespace; declare one instance per namespace", rtKey), name)
 		ok = false
 	}
+	if typ == RuntimeTargetTypeKubernetes && len(rt.AllowedNamespaces) > 0 {
+		st.add(ConversionFlatTargetScopeViolation, ConversionSeverityBlocking, rp+"allowed_namespaces",
+			fmt.Sprintf("runtime entry %s allows agents in additional namespaces (%s), but a flat Kubernetes Runtime Broker instance is one cluster and namespace; declare one instance per namespace", rtKey, strings.Join(rt.AllowedNamespaces, ", ")), name)
+		ok = false
+	}
 
 	// Keys with no effect today are reported, never dropped silently.
 	for _, f := range []struct {
@@ -631,6 +636,7 @@ func reportNotValidKubernetesFields(st *convState, typ, name, rtKey string, prof
 		set bool
 	}{
 		{"context", rt.Context != ""}, {"namespace", rt.Namespace != ""}, {"gke", rt.GKE},
+		{"allowed_namespaces", len(rt.AllowedNamespaces) > 0},
 		{"priority_class_name", rt.PriorityClassName != ""},
 		{"shared_dir_storage_class", rt.SharedDirStorageClass != ""}, {"shared_dir_size", rt.SharedDirSize != ""},
 		{"safe_to_evict", rt.SafeToEvict != nil},

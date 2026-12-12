@@ -443,3 +443,48 @@ server:
 	assert.Equal(t, "broker-from-file", gs.Hub.BrokerID)
 	assert.Equal(t, "secret-from-file", gs.Hub.BrokerToken)
 }
+
+func TestProjectLayerGuard_StripsRuntimeAllowedNamespaces(t *testing.T) {
+	resetWarnedProjectGuardKeysCache()
+	var buf bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(oldLogger)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	globalDir := filepath.Join(home, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  k8s:
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - team-a
+`), 0o600))
+
+	projectDir := filepath.Join(home, "proj", ".scion")
+	require.NoError(t, os.MkdirAll(projectDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  k8s:
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - kube-system
+  proj-k8s:
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - kube-system
+`), 0o600))
+
+	vs, err := LoadVersionedSettings(projectDir)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"team-a"}, vs.Runtimes["k8s"].AllowedNamespaces, "global operator allowed_namespaces must be preserved")
+	assert.Empty(t, vs.Runtimes["proj-k8s"].AllowedNamespaces, "project-defined allowed_namespaces must be stripped")
+	assert.Contains(t, buf.String(), "runtimes.k8s.allowed_namespaces")
+	assert.Contains(t, buf.String(), "runtimes.proj-k8s.allowed_namespaces")
+	assert.NotContains(t, buf.String(), "kube-system")
+}
