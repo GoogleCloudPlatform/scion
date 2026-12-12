@@ -18,75 +18,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
-
-func TestBuildAgentEnv_TelemetryInjection(t *testing.T) {
-	// Simulate the telemetry injection that Start() performs before buildAgentEnv.
-	enabled := true
-	cloudEnabled := true
-	insecure := false
-
-	scionCfg := &api.ScionConfig{
-		Telemetry: &api.TelemetryConfig{
-			Enabled: &enabled,
-			Cloud: &api.TelemetryCloudConfig{
-				Enabled:  &cloudEnabled,
-				Endpoint: "otel.example.com:4317",
-				Protocol: "grpc",
-				TLS: &api.TelemetryTLS{
-					InsecureSkipVerify: &insecure,
-				},
-			},
-		},
-	}
-
-	opts := make(map[string]string)
-
-	// Replicate the injection logic from Start()
-	if scionCfg.Telemetry != nil {
-		telemetryEnv := config.TelemetryConfigToEnv(scionCfg.Telemetry)
-		for k, v := range telemetryEnv {
-			if _, exists := opts[k]; !exists {
-				opts[k] = v
-			}
-		}
-	}
-
-	env, _, _, _ := buildAgentEnv(scionCfg, opts, nil, false)
-
-	envMap := make(map[string]string)
-	for _, e := range env {
-		parts := strings.SplitN(e, "=", 2)
-		if len(parts) == 2 {
-			envMap[parts[0]] = parts[1]
-		}
-	}
-
-	expected := map[string]string{
-		"SCION_TELEMETRY_ENABLED":       "true",
-		"SCION_TELEMETRY_CLOUD_ENABLED": "true",
-		"SCION_OTEL_ENDPOINT":           "otel.example.com:4317",
-		"SCION_OTEL_PROTOCOL":           "grpc",
-		"SCION_OTEL_SKIP_TLS_VERIFY":    "false",
-	}
-
-	for k, want := range expected {
-		got, ok := envMap[k]
-		if !ok {
-			t.Errorf("missing env var %s", k)
-			continue
-		}
-		if got != want {
-			t.Errorf("%s = %q, want %q", k, got, want)
-		}
-	}
-}
 
 func TestTelemetryEnabledFlag(t *testing.T) {
 	// Verify the TelemetryEnabled derivation logic used in Start().
@@ -517,148 +453,44 @@ profiles:
 }
 
 func TestSettingsTelemetryMergedIntoStart(t *testing.T) {
-	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "SCION_") {
-			k := strings.SplitN(e, "=", 2)[0]
-			t.Setenv(k, "") // registers cleanup to restore original value
-			os.Unsetenv(k)  //nolint:errcheck
-		}
-	}
-	// Verify that telemetry cloud config from settings.yaml gets merged into
-	// the container env vars during Start(), enabling cloud export.
-	tmpDir := t.TempDir()
-
-	oldWd, _ := os.Getwd()
-	_ = os.Chdir(tmpDir)
-	defer func() { _ = os.Chdir(oldWd) }()
-
-	originalHome := os.Getenv("HOME")
-	defer func() { _ = os.Setenv("HOME", originalHome) }()
-	_ = os.Setenv("HOME", tmpDir)
-
-	globalScionDir := filepath.Join(tmpDir, ".scion")
-
-	hcDir := filepath.Join(globalScionDir, "harness-configs", "test-harness")
-	_ = os.MkdirAll(hcDir, 0755)
-	_ = os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: gemini\nuser: scion\nimage: test-image:latest\n"), 0644)
-
-	tplDir := filepath.Join(globalScionDir, "templates", "default")
-	_ = os.MkdirAll(tplDir, 0755)
-	_ = os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config": "test-harness"}`), 0644)
-
-	// Settings with telemetry cloud config but telemetry.enabled: false
-	// (the override should enable it)
-	_ = os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte(`schema_version: "1"
-active_profile: local
-profiles:
-  local:
-    runtime: docker
-telemetry:
+	const settings = `telemetry:
   enabled: false
   cloud:
     enabled: true
     endpoint: otel-collector.example.com:4317
     protocol: grpc
-`), 0644)
+    tls:
+      insecure_skip_verify: false
+`
+	for _, tc := range []struct {
+		name             string
+		explicitEndpoint string
+		wantEndpoint     string
+	}{
+		{"settings", "", "otel-collector.example.com:4317"},
+		{"broker override", "from-broker.example.com:4317", "from-broker.example.com:4317"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := hubTelemetryFixture(t, settings)
+			writeHubTelemetryAgent(t, project, "settings-telem", `{"harness":"gemini"}`)
+			_, run := startWithHubTelemetry(t, project, "settings-telem", nil, func(opts *api.StartOptions) {
+				enabled := true
+				opts.TelemetryOverride = &enabled
+				if tc.explicitEndpoint != "" {
+					opts.Env["SCION_OTEL_ENDPOINT"] = tc.explicitEndpoint
+				}
+			})
 
-	projectDir := filepath.Join(tmpDir, "project")
-	projectScionDir := filepath.Join(projectDir, ".scion")
-	_ = os.MkdirAll(projectScionDir, 0755)
-
-	boolPtr := func(b bool) *bool { return &b }
-
-	var capturedConfig runtime.RunConfig
-	mockRT := &runtime.MockRuntime{
-		ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
-			return []api.AgentInfo{}, nil
-		},
-		RunFunc: func(ctx context.Context, config runtime.RunConfig) (string, error) {
-			capturedConfig = config
-			return "mock-id", nil
-		},
-	}
-
-	agentDir := filepath.Join(projectScionDir, "agents", "settings-telem")
-	_ = os.MkdirAll(filepath.Join(agentDir, "home"), 0755)
-	_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{
-		"harness": "gemini"
-	}`), 0644)
-
-	mgr := NewManager(mockRT)
-	env := make(map[string]string)
-	_, err := mgr.Start(context.Background(), api.StartOptions{
-		Name:              "settings-telem",
-		ProjectPath:       projectScionDir,
-		NoAuth:            true,
-		TelemetryOverride: boolPtr(true),
-		Env:               env,
-	})
-	if err != nil {
-		t.Fatalf("Start failed: %v", err)
-	}
-
-	if !capturedConfig.TelemetryEnabled {
-		t.Error("expected TelemetryEnabled = true")
-	}
-
-	// Verify that cloud config env vars from settings were injected
-	if got := env["SCION_OTEL_ENDPOINT"]; got != "otel-collector.example.com:4317" {
-		t.Errorf("SCION_OTEL_ENDPOINT = %q, want %q", got, "otel-collector.example.com:4317")
-	}
-	if got := env["SCION_OTEL_PROTOCOL"]; got != "grpc" {
-		t.Errorf("SCION_OTEL_PROTOCOL = %q, want %q", got, "grpc")
-	}
-	if got := env["SCION_TELEMETRY_CLOUD_ENABLED"]; got != "true" {
-		t.Errorf("SCION_TELEMETRY_CLOUD_ENABLED = %q, want %q", got, "true")
-	}
-}
-
-func TestBuildAgentEnv_TelemetryNoOverrideExplicit(t *testing.T) {
-	// Explicit opts.Env values must not be overwritten by telemetry config.
-	enabled := true
-
-	scionCfg := &api.ScionConfig{
-		Telemetry: &api.TelemetryConfig{
-			Enabled: &enabled,
-			Cloud: &api.TelemetryCloudConfig{
-				Endpoint: "from-config.example.com:4317",
-			},
-		},
-	}
-
-	// Pre-set an explicit override in opts.Env (e.g. from Hub/broker)
-	opts := map[string]string{
-		"SCION_OTEL_ENDPOINT": "from-broker.example.com:4317",
-	}
-
-	// Replicate the injection logic from Start()
-	if scionCfg.Telemetry != nil {
-		telemetryEnv := config.TelemetryConfigToEnv(scionCfg.Telemetry)
-		for k, v := range telemetryEnv {
-			if _, exists := opts[k]; !exists {
-				opts[k] = v
+			if !run.TelemetryEnabled {
+				t.Error("expected the telemetry override to enable export")
 			}
-		}
-	}
-
-	env, _, _, _ := buildAgentEnv(scionCfg, opts, nil, false)
-
-	envMap := make(map[string]string)
-	for _, e := range env {
-		parts := strings.SplitN(e, "=", 2)
-		if len(parts) == 2 {
-			envMap[parts[0]] = parts[1]
-		}
-	}
-
-	// The broker's explicit value should win
-	if got := envMap["SCION_OTEL_ENDPOINT"]; got != "from-broker.example.com:4317" {
-		t.Errorf("SCION_OTEL_ENDPOINT = %q, want %q (explicit override should win)",
-			got, "from-broker.example.com:4317")
-	}
-
-	// But the telemetry-derived enabled var should still be present
-	if got := envMap["SCION_TELEMETRY_ENABLED"]; got != "true" {
-		t.Errorf("SCION_TELEMETRY_ENABLED = %q, want %q", got, "true")
+			// Check the environment delivered to the runtime after all merge steps.
+			env := runEnvMap(run.Env)
+			assertEnv(t, env, "SCION_TELEMETRY_ENABLED", "true")
+			assertEnv(t, env, "SCION_TELEMETRY_CLOUD_ENABLED", "true")
+			assertEnv(t, env, "SCION_OTEL_ENDPOINT", tc.wantEndpoint)
+			assertEnv(t, env, "SCION_OTEL_PROTOCOL", "grpc")
+			assertEnv(t, env, "SCION_OTEL_SKIP_TLS_VERIFY", "false")
+		})
 	}
 }
