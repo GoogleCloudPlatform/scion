@@ -27,6 +27,12 @@ const (
 	SettingTypeString SettingValueType = "string"
 	SettingTypeInt    SettingValueType = "int"
 	SettingTypeBool   SettingValueType = "bool"
+	// SettingTypeObject represents a structured object setting in the bundle
+	// manifest. Structured settings registered with SettingTypeObject must carry
+	// yaml struct tags (not only json tags, since projectbundle.Write uses
+	// gopkg.in/yaml.v3) and be covered end-to-end through Collector.Collect ->
+	// projectbundle.Write -> projectbundle.Read -> Plan ->
+	// validateAndPrepareImportedSettings.
 	SettingTypeObject SettingValueType = "object"
 )
 

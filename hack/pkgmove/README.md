@@ -929,6 +929,12 @@ Each is phrased as a check for the reviewer of a generated PR.
   target's test binary; check what it initialises.
 - **Excluded files in `-rewrite-aliases`:** files excluded by build tags are
   not rewritten; rewrite the names the report lists by hand under those tags.
+- **Post-move sharded test failures after a 0-ERROR dry-run:** a 0-ERROR dry-run
+  can still trip sharded tests via: (1) Go lacking package-level `var` aliases
+  (re-bind moved sentinel errors in `deps_<area>.go`), (2) alias
+  export/resolution tripping downstream AST/authz/provenance guards, and (3)
+  unexported hub alias checks in module-wide `*_deps_guard_test.go` needing
+  `pkgDir == "pkg/hub"` scoping to avoid colliding with `pkg/hubclient`.
 
 ## Workflow: regenerate, don't rebase
 

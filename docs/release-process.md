@@ -208,6 +208,11 @@ line after the highest existing branch, so it would create `release/vX.(Y+2)`.
 The commit equality check prevents promotion when fixes on the release branch have not yet been
 published and tested as a preview. If it fails, publish another preview before promoting.
 
+- Before promoting a preview to stable (or enabling an irreversible release setting), list every
+  path that executes old/tagged workflow code (tag builds run the tagged commit's workflow) and
+  every artifact the stable release requires that only preview builds produced (such as
+  version-tagged container images).
+
 ### Release notes page for rc and stable tags
 
 The body of every preview, rc and stable release links to `/release-notes/<slug>/` (see

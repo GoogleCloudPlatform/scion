@@ -37,7 +37,7 @@ Fix the code first. If a line is genuinely not about protection, mark it `//wins
 
 ## Windows tests
 
-The `windows-latest` job runs only `.github/windows-test-packages.txt`: one package per line, no `./...`, optionally an anchored `-run=^(TestA|TestB)$` whose tests must all run and pass (when adding a new `TestWindows*` test in an anchored package, add it to that `-run=^(...)$` list or Windows CI will not run it). A skipped test fails the job; link tests use `internal/testutil/wintest`. Windows-only tests go in `*_windows_test.go` as `TestWindows*`. Never list `./pkg/hub`, `./pkg/hub/...`, or any package whose test binary links pkg/hub (about 12 GiB to compile); `./pkg/hub/<sub>` packages that don't link it are fine.
+The `windows-latest` job runs only `.github/windows-test-packages.txt`: one package per line, no `./...`, optionally an anchored `-run=^(TestA|TestB)$` whose tests must all run and pass (when adding a new `TestWindows*` test in an anchored package, add it to that `-run=^(...)$` list or Windows CI will not run it). A skipped test fails the job; link tests use `internal/testutil/wintest`. Windows-only tests go in `*_windows_test.go` as `TestWindows*`. Never list `./pkg/hub`, `./pkg/hub/...`, or any package whose test binary links pkg/hub (about 12 GiB to compile); `./pkg/hub/<sub>` packages that don't link it are fine. When the Windows CI console log prints only summary JSON lines (`Action: fail`), download the uploaded `windows-test-json` artifact (`gh run download <run-id> -n windows-test-json`) for full per-test failure output.
 
 ## Local check
 
