@@ -469,19 +469,22 @@ func generateDownloadURLs(ctx context.Context, stor storage.Storage, basePath, l
 // Starting from requestBaseURLWith (which honours X-Forwarded-Host and
 // X-Forwarded-Proto only when the immediate peer is in server.trusted_proxies),
 // it checks the Hub's configured candidate endpoints (AgentEndpoint,
-// HubEndpointForAgents, Public, Operator, InternalURL): if the effective
-// request host matches a candidate's host:port (normalising default ports
-// :443/:80), it returns that candidate's scheme with the exact request host
-// string (fixing TLS-terminating proxies that forward X-Forwarded-Proto: http
-// or omit server.trusted_proxies, while matching the client's exact-Host origin
-// check). Otherwise it returns the request-derived base URL, preserving
+// HubEndpointForAgents, Public, Operator, PublicIngress, Content, InternalURL):
+// if the effective request host matches a candidate's host:port (normalising
+// default ports against each side's own scheme, and allowing an implicit-port
+// http request behind a TLS-terminating proxy to match a default-port https
+// candidate), it returns that candidate's scheme with the exact request host
+// string. An already-https request is never downgraded to http by an http
+// candidate. Otherwise it returns the request-derived base URL, preserving
 // broker-rewritten internal and container-bridge endpoints.
 func (s *Server) proxyBaseURL(r *http.Request) string {
 	base := requestBaseURLWith(r, s.transportTrustedNets)
 	baseU, err := url.Parse(base)
 	reqHost := ""
+	reqScheme := ""
 	if err == nil {
 		reqHost = strings.TrimSpace(baseU.Host)
+		reqScheme = strings.ToLower(strings.TrimSpace(baseU.Scheme))
 	}
 	if reqHost != "" {
 		endpoints := s.HubEndpoints()
@@ -490,6 +493,8 @@ func (s *Server) proxyBaseURL(r *http.Request) string {
 			s.HubEndpointFor(HubEndpointForAgents),
 			endpoints.Public,
 			endpoints.Operator,
+			endpoints.PublicIngress,
+			endpoints.Content,
 			s.config.InternalURL,
 		}
 		for _, raw := range candidates {
@@ -501,35 +506,46 @@ func (s *Server) proxyBaseURL(r *http.Request) string {
 			if parseErr != nil || u.Scheme == "" || u.Host == "" {
 				continue
 			}
-			if endpointHostPortMatches(reqHost, u.Host, u.Scheme) {
-				return u.Scheme + "://" + reqHost + strings.TrimRight(u.Path, "/")
+			candScheme := strings.ToLower(u.Scheme)
+			// Never downgrade an already-HTTPS request to a cleartext candidate.
+			if reqScheme == "https" && candScheme != "https" {
+				continue
+			}
+			if endpointHostPortMatches(reqHost, reqScheme, u.Host, candScheme) {
+				return candScheme + "://" + reqHost + strings.TrimRight(u.Path, "/")
 			}
 		}
 	}
 	return base
 }
 
-func endpointHostPortMatches(reqHost, candHost, candScheme string) bool {
-	if strings.EqualFold(reqHost, candHost) {
+func endpointHostPortMatches(reqHost, reqScheme, candHost, candScheme string) bool {
+	reqH, reqP, reqExplicit := endpointSplitHostPort(reqHost, reqScheme)
+	cHost, cPort, _ := endpointSplitHostPort(candHost, candScheme)
+	if cHost == "" || !strings.EqualFold(reqH, cHost) {
+		return false
+	}
+	if reqP == cPort {
 		return true
 	}
-	cHost, cPort := endpointSplitHostPort(candHost, candScheme)
-	reqH, reqP := endpointSplitHostPort(reqHost, candScheme)
-	return cHost != "" && strings.EqualFold(reqH, cHost) && reqP == cPort
+	// A plain HTTP request without an explicit port (for example behind a
+	// TLS-terminating proxy that forwards X-Forwarded-Proto: http) matches an
+	// HTTPS candidate on its default port (implicit or explicit :443).
+	return !reqExplicit && reqScheme == "http" && candScheme == "https" && cPort == "443"
 }
 
-func endpointSplitHostPort(hostport, defaultScheme string) (host, port string) {
+func endpointSplitHostPort(hostport, defaultScheme string) (host, port string, explicitPort bool) {
 	if h, p, err := net.SplitHostPort(hostport); err == nil {
-		return h, p
+		return h, p, true
 	}
 	host = strings.Trim(hostport, "[]")
 	switch strings.ToLower(defaultScheme) {
 	case "https":
-		return host, "443"
+		return host, "443", false
 	case "http":
-		return host, "80"
+		return host, "80", false
 	default:
-		return host, ""
+		return host, "", false
 	}
 }
 
@@ -594,6 +610,15 @@ func rewriteLocalDownloadURLs(urls []DownloadURLInfo, hubEndpoint, resourceType,
 		}
 	}
 	return urls
+}
+
+// clearLocalManifestURL clears a local-storage file:// manifest URL so
+// server-side filesystem paths are never returned to remote clients.
+func clearLocalManifestURL(manifestURL string) string {
+	if strings.HasPrefix(manifestURL, "file://") {
+		return ""
+	}
+	return manifestURL
 }
 
 // setDownloadContentLength sets Content-Length for a raw file download from

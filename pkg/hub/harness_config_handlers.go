@@ -1398,6 +1398,7 @@ func (s *Server) handleHarnessConfigDownload(w http.ResponseWriter, r *http.Requ
 	// that blob even after a later commit replaced the file.
 	if stor.Provider() == storage.ProviderLocal {
 		downloadURLs = rewriteLocalBlobDownloadURLs(downloadURLs, s.proxyBaseURL(r), "harness-configs", hc.ID, isHarnessConfigBlobLayout(hc))
+		manifestURL = clearLocalManifestURL(manifestURL)
 		if GetBrokerIdentityFromContext(ctx) != nil && hc.Scope == store.HarnessConfigScopeUser {
 			downloadURLs = appendAgentIDToDownloadURLs(downloadURLs, r.URL.Query().Get(api.AgentIDQueryParam))
 		}

@@ -38,12 +38,14 @@ const (
 )
 
 type proxyConfig struct {
-	Mode        string
-	TargetURL   *url.URL
-	Port        string
-	PublicHost  string
-	ContentHost string
-	TrustGFEXFF bool
+	Mode          string
+	TargetURL     *url.URL
+	Port          string
+	PublicHost    string
+	ContentHost   string
+	TrustGFEXFF   bool
+	TrustGFEProto bool
+	PreserveHost  bool
 }
 
 // validateHost validates that raw is a plain host or host:port with no scheme,
@@ -104,10 +106,33 @@ func parseProxyConfig(getenv func(string) string) (*proxyConfig, error) {
 		port = "8080"
 	}
 
+	trustGFEProto := true
+	if trustGFEProtoStr := getenv("TRUST_GFE_PROTO"); trustGFEProtoStr != "" {
+		v, err := strconv.ParseBool(trustGFEProtoStr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid TRUST_GFE_PROTO %q: %w", trustGFEProtoStr, err)
+		}
+		trustGFEProto = v
+	}
+
+	preserveHost := false
+	if preserveHostStr := getenv("PRESERVE_HOST"); preserveHostStr != "" {
+		v, err := strconv.ParseBool(preserveHostStr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid PRESERVE_HOST %q: %w", preserveHostStr, err)
+		}
+		preserveHost = v
+	}
+	if mode == proxyModePublic && preserveHost {
+		return nil, fmt.Errorf("PRESERVE_HOST=true is not permitted when PROXY_MODE=public (Host is pinned to PUBLIC_HOST)")
+	}
+
 	cfg := &proxyConfig{
-		Mode:      mode,
-		TargetURL: targetURL,
-		Port:      port,
+		Mode:          mode,
+		TargetURL:     targetURL,
+		Port:          port,
+		TrustGFEProto: trustGFEProto,
+		PreserveHost:  preserveHost,
 	}
 
 	if mode == proxyModePublic {
@@ -159,7 +184,9 @@ func shouldStripPublicHeader(k string) bool {
 		"cf-access-jwt-assertion",
 		"cf-access-authenticated-user-email",
 		"cookie",
-		"authorization":
+		"authorization",
+		"proxy-authorization",
+		"x-serverless-authorization":
 		return true
 	}
 	if strings.HasPrefix(lower, "x-forwarded-user-") {
@@ -221,10 +248,11 @@ func pinnedHostFor(inHost string, cfg *proxyConfig) string {
 
 // setPublicForwardingHeaders sets forwarding headers for PROXY_MODE=public.
 // It unconditionally strips Forwarded and existing X-Forwarded-* headers, pins
-// X-Forwarded-Host to pinnedHost, sets X-Forwarded-Proto to what this proxy
-// observed on its own connection (forwardedProtoFor), and propagates GFE's
-// client IP in X-Forwarded-For when cfg.TrustGFEXFF is true (or immediate peer
-// IP when false).
+// X-Forwarded-Host to pinnedHost, sets X-Forwarded-Proto via forwardedProtoFor
+// (honoring a single valid GFE X-Forwarded-Proto when cfg.TrustGFEProto is
+// true, which is the default, or reflecting only this proxy's TLS connection
+// when false), and propagates GFE's client IP in X-Forwarded-For when
+// cfg.TrustGFEXFF is true (or immediate peer IP when false).
 func setPublicForwardingHeaders(out, in *http.Request, pinnedHost string, cfg *proxyConfig) {
 	for k := range out.Header {
 		switch strings.ToLower(k) {
@@ -232,7 +260,7 @@ func setPublicForwardingHeaders(out, in *http.Request, pinnedHost string, cfg *p
 			delete(out.Header, k)
 		}
 	}
-	out.Header.Set("X-Forwarded-Proto", forwardedProtoFor(in))
+	out.Header.Set("X-Forwarded-Proto", forwardedProtoFor(in, cfg.TrustGFEProto))
 	out.Header.Set("X-Forwarded-Host", pinnedHost)
 
 	var clientIP string
@@ -249,42 +277,50 @@ func setPublicForwardingHeaders(out, in *http.Request, pinnedHost string, cfg *p
 	}
 }
 
-// forwardedProtoFor is the scheme the proxy reports for req: the scheme it
-// served on this connection, https only when it terminated TLS itself and
-// http otherwise. It is the single place that decides the reported scheme.
-// On Cloud Run the platform front end terminates TLS and the proxy serves
-// plain http, so it reports http: it cannot verify the front end's TLS, and
-// a Scion hub that lists this proxy in server.trusted_proxies therefore
-// refuses broker registration and join-token minting, broker join, secret
-// rotation and broker connections through it (agent and web traffic are not
-// affected; brokers reach the hub directly).
-func forwardedProtoFor(req *http.Request) string {
+// forwardedProtoFor returns the external scheme reported in X-Forwarded-Proto.
+// When the proxy terminated TLS itself (req.TLS != nil), it always reports
+// "https" and cannot be downgraded by an incoming header. Otherwise, when
+// trustGFEProto is true (the default on Cloud Run, where Google Front End
+// terminates TLS and overwrites X-Forwarded-Proto), a single incoming
+// X-Forwarded-Proto header whose value is strictly "http" or "https" (no
+// commas or multiple header lines) is honored. Any other value, or any
+// request when trustGFEProto is false, falls back to "http".
+func forwardedProtoFor(req *http.Request, trustGFEProto bool) string {
 	if req.TLS != nil {
 		return "https"
+	}
+	if trustGFEProto {
+		vals := req.Header.Values("X-Forwarded-Proto")
+		if len(vals) == 1 {
+			switch p := strings.ToLower(strings.TrimSpace(vals[0])); p {
+			case "http", "https":
+				return p
+			}
+		}
 	}
 	return "http"
 }
 
 // setForwardingHeaders makes the proxy a clean trust boundary on out, the
 // outbound request, from in, the request the proxy received. Every forwarding
-// header the client sent is removed and the proxy states only what it
-// observed itself; the Scion hub trusts X-Forwarded-Proto from a proxy listed
-// in server.trusted_proxies, so a client value passed through would let any
-// client claim https.
+// header on out is removed before setting canonical values:
 //   - Forwarded, X-Forwarded-Proto, X-Forwarded-For and X-Forwarded-Host are
-//     removed from out, whatever their number or form.
-//   - X-Forwarded-Proto is set to forwardedProtoFor(in).
+//     removed from out (case-insensitively), whatever their number or form.
+//   - X-Forwarded-Proto is set to forwardedProtoFor(in, trustGFEProto).
 //   - X-Forwarded-Host is set to in.Host, the host this request arrived with.
 //   - X-Forwarded-For is set to the immediate peer's address alone.
 //
 // It runs in ReverseProxy.Rewrite, which runs after the hop-by-hop headers
 // (including those a client names in Connection) are removed from out, so a
 // client cannot strip the values set here.
-func setForwardingHeaders(out, in *http.Request) {
-	for _, h := range []string{"Forwarded", "X-Forwarded-Proto", "X-Forwarded-For", "X-Forwarded-Host"} {
-		out.Header.Del(h)
+func setForwardingHeaders(out, in *http.Request, trustGFEProto bool) {
+	for k := range out.Header {
+		switch strings.ToLower(k) {
+		case "forwarded", "x-forwarded-proto", "x-forwarded-for", "x-forwarded-host":
+			delete(out.Header, k)
+		}
 	}
-	out.Header.Set("X-Forwarded-Proto", forwardedProtoFor(in))
+	out.Header.Set("X-Forwarded-Proto", forwardedProtoFor(in, trustGFEProto))
 	if in.Host != "" {
 		out.Header.Set("X-Forwarded-Host", in.Host)
 	}
@@ -293,17 +329,22 @@ func setForwardingHeaders(out, in *http.Request) {
 	}
 }
 
-// newProxy creates a ReverseProxy that forwards traffic to targetURL,
-// preserving and logging Google Identity-Aware Proxy (IAP) headers and
-// replacing every client forwarding header (setForwardingHeaders).
-func newProxy(targetURL *url.URL) *httputil.ReverseProxy {
+// newProxy creates an IAP-mode ReverseProxy configured by cfg, preserving and
+// logging Google Identity-Aware Proxy (IAP) headers and setting clean
+// forwarding headers.
+func newProxy(cfg *proxyConfig) *httputil.ReverseProxy {
+	targetURL := cfg.TargetURL
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			out := pr.Out
 			out.URL.Scheme = targetURL.Scheme
 			out.URL.Host = targetURL.Host
-			out.Host = targetURL.Host
-			setForwardingHeaders(out, pr.In)
+			if cfg.PreserveHost && pr.In.Host != "" {
+				out.Host = pr.In.Host
+			} else {
+				out.Host = targetURL.Host
+			}
+			setForwardingHeaders(out, pr.In, cfg.TrustGFEProto)
 
 			// IAP headers pass through unchanged (Rewrite keeps every
 			// non-hop-by-hop header); log whether they are present.
@@ -354,8 +395,9 @@ func newPublicProxy(cfg *proxyConfig) *httputil.ReverseProxy {
 // forwarded to the backend unchanged instead of being answered with redirects.
 func newMux(targetURL *url.URL) http.Handler {
 	return newMuxWithConfig(&proxyConfig{
-		Mode:      proxyModeIAP,
-		TargetURL: targetURL,
+		Mode:          proxyModeIAP,
+		TargetURL:     targetURL,
+		TrustGFEProto: true,
 	})
 }
 
@@ -366,7 +408,7 @@ func newMuxWithConfig(cfg *proxyConfig) http.Handler {
 	if cfg.Mode == proxyModePublic {
 		proxy = newPublicProxy(cfg)
 	} else {
-		proxy = newProxy(cfg.TargetURL)
+		proxy = newProxy(cfg)
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -433,11 +475,13 @@ func main() {
 			log.Printf("  ContentHost:       %s", cfg.ContentHost)
 		}
 		log.Printf("  TRUST_GFE_XFF:     %v", cfg.TrustGFEXFF)
+		log.Printf("  TRUST_GFE_PROTO:   %v", cfg.TrustGFEProto)
 	} else {
 		log.Printf("Starting Cloud Run IAP Reverse Proxy...")
 		log.Printf("  Listening on port: %s", cfg.Port)
 		log.Printf("  Proxying to:       %s", cfg.TargetURL.String())
-		log.Printf("  Client Forwarded and X-Forwarded-* headers are replaced with what this proxy observed")
+		log.Printf("  TRUST_GFE_PROTO:   %v", cfg.TrustGFEProto)
+		log.Printf("  PRESERVE_HOST:     %v", cfg.PreserveHost)
 	}
 
 	mux := newMuxWithConfig(cfg)
