@@ -578,7 +578,7 @@ var presetRegistry = []Preset{
 		Source:      SourceKind,
 		Version:     PresetVersion,
 		Title:       "CI check suite completed",
-		Description: "Fires when a GitHub check_suite completes on a pull request, with burst coalescing and app allowlisting. Requires a configured GitHub App identity on the Hub for wake/start delivery." + presetTemplatePlaceholderNote,
+		Description: "Fires when a GitHub check_suite completes on a pull request, with burst coalescing and app allowlisting. Requires a configured GitHub App identity on the Hub for wake/start delivery. Paused automatically with reason pr_closed when the target PR closes (merged or not), resumed on reopen only if paused for pr_closed; delete the trigger when done." + presetTemplatePlaceholderNote,
 		Fields: []PresetField{
 			{
 				Name:     "pr",

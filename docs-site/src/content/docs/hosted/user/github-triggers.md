@@ -235,6 +235,8 @@ scion trigger preset apply github.ci_completed \
 
 When using `github.ci_completed` with `--message-self`, the PR agent is woken if suspended; a stopped agent is not restarted — the message waits up to 6h in the offline queue. Because the default `--message-self` delivery uses `offline: "queue"` (not dispatch-class), the Hub GitHub App identity prerequisite and the `max_event_age` (default `1h`) staleness bound apply only to dispatch-class actions (`--action dispatch-agent`, `github.comment`, or hand-authored `offline: "start"`).
 
+Triggers created from `github.ci_completed` are paused automatically with reason `pr_closed` when their target pull request closes (merged or not) and resumed automatically if the pull request is reopened (only if paused with reason `pr_closed`; user pauses and other system reasons are preserved). Delete the trigger when you are done with the PR.
+
 ### `--strict` widening check
 
 When applying a preset, the CLI checks whether the compiled fields widen eligibility beyond trusted defaults:
