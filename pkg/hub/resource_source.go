@@ -139,6 +139,26 @@ func IsBuiltinManaged(sourceURL string) bool {
 	return harnessName != "" && harnessName != "." && harnessName != ".."
 }
 
+// isBuiltinManagedForBootstrap reports whether existing should be treated as
+// built-in-managed during Hub bootstrap. Beyond IsBuiltinManaged, a legacy
+// global template whose slug matches a bundled template and whose stored
+// SourceURL is empty (created via local/workstation bootstrap before
+// builtin:// URLs were recorded) is adopted as built-in-managed so it stays
+// synchronized on every Hub restart (ptone/scion#11681).
+func isBuiltinManagedForBootstrap(kind storage.ResourceKind, existing *ResourceRecord) bool {
+	if existing == nil {
+		return false
+	}
+	if IsBuiltinManaged(existing.SourceURL) {
+		return true
+	}
+	return kind == storage.ResourceKindTemplate &&
+		existing.Scope == store.TemplateScopeGlobal &&
+		existing.ScopeID == "" &&
+		existing.SourceURL == "" &&
+		isBuiltinName(kind, existing.Slug)
+}
+
 // FSResourceSource implements ResourceSource for a bundled BundledResource.
 // Files are read from the embedded fs.FS and staged to a temporary directory
 // when BootstrapSource needs to upload them.
@@ -301,7 +321,7 @@ func (rs *ResourceStore) BootstrapSource(ctx context.Context, src ResourceSource
 			result.Skipped++
 			return result, nil
 		case OverwriteBuiltinManaged:
-			if !IsBuiltinManaged(existing.SourceURL) && !opts.Force {
+			if !isBuiltinManagedForBootstrap(p.Kind(), existing) && !opts.Force {
 				srv.resourceLog.Warn(p.Label()+": skipping non-built-in conflict",
 					"name", meta.Name, "existingSource", existing.SourceURL)
 				result.Skipped++
@@ -424,7 +444,7 @@ func (rs *ResourceStore) bootstrapSourceUpdate(
 	if !opts.Force {
 		newHash := rs.srv.computeContentHash(toResourceFiles(cd.files))
 		if newHash == existing.ContentHash {
-			if opts.RepairStorage && IsBuiltinManaged(existing.SourceURL) {
+			if opts.RepairStorage && isBuiltinManagedForBootstrap(kind, existing) {
 				repaired, err := rs.repairStorageIfNeeded(ctx, existing, cd)
 				if err != nil {
 					result.Failed++
