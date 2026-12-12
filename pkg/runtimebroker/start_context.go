@@ -702,6 +702,11 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		s.isNFSProjectStorage(in.ProjectPath) {
 		return nil, localContainerNFSWorktreePerAgentRefusalError(in.Name)
 	}
+	// The docker-sandbox runtime is experimental: refused, before any agent
+	// file is provisioned, unless the hub enabled it for this dispatch.
+	if sce := dockerSandboxExperimentRefusal(ctx, in, dispatchRuntimeType, res.Runtime); sce != nil {
+		return nil, sce
+	}
 	// Ephemeral persistence on the runtime this dispatch resolved (the
 	// profile's, not only the broker default the capability describes),
 	// refused before any agent file is provisioned.

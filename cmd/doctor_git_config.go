@@ -281,7 +281,7 @@ func checkAgentCheckoutGitConfig(ctx context.Context, projectDir, agentName, age
 // seedCheckedPrivateGitConfigStrip (pkg/agent/run.go).
 func isBindMountGitConfigRuntime(runtimeName string) bool {
 	switch runtimeName {
-	case "docker", "podman", "container", "apple-container":
+	case "docker", "podman", "docker-sandbox", "container", "apple-container":
 		return true
 	}
 	return false

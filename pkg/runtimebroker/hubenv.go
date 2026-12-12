@@ -177,6 +177,16 @@ func resolveEffectiveHubEndpoint(ctx context.Context, in hubEndpointInputs) (end
 		}
 		return sandboxEndpoint, true, nil
 	}
+	// On the docker-sandbox runtime the agent runs in a microVM, where
+	// localhost is the VM itself. sbx routes host.docker.internal to the
+	// host's loopback interface through its proxy (with a network rule the
+	// runtime adds for the port), so a Hub on this host's loopback, or on
+	// the bridge alias the broker's default container runtime uses, is
+	// reached at host.docker.internal on the same port. The rewrite keeps
+	// the endpoint's origin, so trust is unchanged.
+	if in.RuntimeName == dockerSandboxRuntimeName {
+		return dockerSandboxHubEndpoint(endpoint), trusted, nil
+	}
 	// On the cloudrun (CRI) runtime, standalone instances run on separate VMs
 	// (potentially in different regions) and cannot reach the broker's
 	// localhost endpoint. Unlike cloudrun-sandbox (co-located with the hub,
@@ -407,9 +417,11 @@ func sameEndpoint(a, b string) bool {
 // broker are co-located on the same machine. Docker bridge containers cannot
 // reach the host's own public domain via hairpin NAT (e.g. on GCE), so we
 // map the domain to host-gateway to route through the Docker bridge. Podman's
-// native host.containers.internal gets no entry.
+// native host.containers.internal gets no entry. A docker-sandbox sandbox gets
+// none either: sbx has no /etc/hosts entries, and its host proxy resolves
+// host.docker.internal and every other name on the host.
 func colocatedExtraHosts(hubEndpoint string, isColocated bool, runtimeName string) []string {
-	if !isColocated || isKubernetesRuntimeName(runtimeName) || hubEndpoint == "" || isLocalhostEndpoint(hubEndpoint) {
+	if !isColocated || isKubernetesRuntimeName(runtimeName) || runtimeName == dockerSandboxRuntimeName || hubEndpoint == "" || isLocalhostEndpoint(hubEndpoint) {
 		return nil
 	}
 	u, err := url.Parse(hubEndpoint)
@@ -427,6 +439,30 @@ func colocatedExtraHosts(hubEndpoint string, isColocated bool, runtimeName strin
 		return nil
 	}
 	return []string{host + ":host-gateway"}
+}
+
+// dockerSandboxRuntimeName is the docker-sandbox runtime's name.
+const dockerSandboxRuntimeName = "docker-sandbox"
+
+// dockerSandboxHubEndpoint returns endpoint with a loopback or bridge-alias
+// host replaced by host.docker.internal, keeping its scheme, port and path.
+// Any other endpoint is returned unchanged.
+func dockerSandboxHubEndpoint(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return endpoint
+	}
+	host := u.Hostname()
+	_, bridge := bridgeHostnames[strings.ToLower(host)]
+	if !bridge && host != "localhost" && host != "127.0.0.1" && host != "::1" {
+		return endpoint
+	}
+	if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort("host.docker.internal", port)
+	} else {
+		u.Host = "host.docker.internal"
+	}
+	return u.String()
 }
 
 // cloudrunSandboxHubEndpoint computes the hub endpoint for a sandbox on the

@@ -436,11 +436,12 @@ func ensureWorkspaceAndStateLeaves(base, wsRel, stateRel string, owner shareddir
 }
 
 // localContainerRuntime reports whether runtimeName runs agents as local
-// containers on the broker host (Docker, Podman, Apple container), whose
+// containers on the broker host (Docker, Podman, Apple container, and Docker
+// Sandboxes microVMs, which bind-mount the same host paths), whose
 // workspace bind mount the broker itself prepares.
 func localContainerRuntime(runtimeName string) bool {
 	switch runtimeName {
-	case "docker", "podman", "container":
+	case "docker", "podman", "container", dockerSandboxRuntimeName:
 		return true
 	}
 	return false

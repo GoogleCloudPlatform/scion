@@ -422,7 +422,7 @@ func tmuxHasSession(ctx context.Context, runtimeCmd, containerID, namespace, exe
 		// tmux socket.
 		checkErr = k8sExecCheck(ctx, k8sConfig, k8sClientset, namespace, containerID, runtime.ExecAsUserCmd(execUser, "tmux has-session -t scion"))
 	default:
-		cmd := exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID, "tmux", "has-session", "-t", "scion")
+		cmd := exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), "exec", "--user", execUser, containerID, "tmux", "has-session", "-t", "scion")
 		checkErr = cmd.Run()
 	}
 

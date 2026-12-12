@@ -183,6 +183,7 @@ export default defineConfig({
 						{ label: 'Custom Images', slug: 'local/custom-images' },
 						{ label: 'Tmux Sessions', slug: 'local/tmux' },
 						{ label: 'Apple Container DNS', slug: 'local/apple-container' },
+						{ label: 'Docker Sandboxes (Experimental)', slug: 'local/docker-sandbox' },
 						{ label: 'Shell Completions', slug: 'local/completions' },
 					],
 				},

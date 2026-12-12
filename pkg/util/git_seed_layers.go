@@ -25,11 +25,11 @@ import (
 
 // RuntimeBindsPrivateGitConfig reports whether the named container runtime
 // binds the agent's private copy of .git/config over the repository's (docker,
-// podman). Only there can keys that name a command or a hook location be left
-// out of what the agent's git reads; the Apple container runtime reads the
-// repository config directly, so there they are refused.
+// podman, docker-sandbox). Only there can keys that name a command or a hook
+// location be left out of what the agent's git reads; the Apple container
+// runtime reads the repository config directly, so there they are refused.
 func RuntimeBindsPrivateGitConfig(runtimeName string) bool {
-	return runtimeName == "docker" || runtimeName == "podman"
+	return runtimeName == "docker" || runtimeName == "podman" || runtimeName == "docker-sandbox"
 }
 
 // CheckAgentStartGitConfig runs the exact read-only repository git config

@@ -589,6 +589,20 @@ func TestColocatedExtraHosts(t *testing.T) {
 			wantFirst: "hub.example.com:host-gateway",
 		},
 		{
+			name:      "colocated docker-sandbox with its host alias",
+			endpoint:  "http://host.docker.internal:8080",
+			colocated: true,
+			runtime:   "docker-sandbox",
+			wantLen:   0,
+		},
+		{
+			name:      "colocated docker-sandbox with public domain",
+			endpoint:  "https://hub.example.com",
+			colocated: true,
+			runtime:   "docker-sandbox",
+			wantLen:   0,
+		},
+		{
 			name:      "colocated docker with localhost",
 			endpoint:  "http://localhost:8080",
 			colocated: true,

@@ -72,6 +72,7 @@ var knownRuntimeNames = map[string]bool{
 	"cloudrun":         true,
 	"cloudrun-sandbox": true,
 	"substrate":        true,
+	"docker-sandbox":   true,
 }
 
 // canonicalRuntimeName returns the runtime name a recorded runtime type
