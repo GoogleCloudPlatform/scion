@@ -26,8 +26,8 @@ import (
 // RunTestMain is the TestMain harness of pkg/hub and its area packages for
 // the integration build. It starts the memory guard, isolates $HOME, installs
 // a concrete default slog handler, silences sciontool logging, clears the
-// ambient GCP project env, installs the hermetic git ls-remote and
-// sparse-checkout runners, sets up the ent test database
+// ambient GCP project and SCION_* env vars, installs the hermetic git
+// ls-remote and sparse-checkout runners, sets up the ent test database
 // (enttest.MainSetup), runs m, then undoes the setup in reverse order and
 // returns the exit code for os.Exit. Unlike the default build's variant
 // (runtestmain.go) it applies no leak guard.
@@ -40,6 +40,7 @@ func RunTestMain(m *testing.M) int {
 	InstallDefaultSlog()
 	SilenceSciontoolLog()
 	ClearAmbientGCPProjectEnv()
+	ClearAmbientScionEnv()
 	enttest.MainSetup()
 	code := m.Run()
 	enttest.MainTeardown()
