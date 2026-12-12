@@ -377,6 +377,22 @@ GitHub App source (`--github` with `--type github.<event>`, or via
   positions identify actions until stable action IDs land (otherwise the Hub
   refuses the update with `400` `invalid_rule`, `details.category:
   "agent_role_pairing"`).
+- **CI completion routing on a PR (`github.ci_completed`):** after opening a pull
+  request, subscribe yourself to CI completion instead of polling on a schedule:
+
+  ```bash
+  scion trigger preset apply github.ci_completed \
+    --pr <owner>/<repo>#<n> --message-self
+  ```
+
+  This creates a waking `message` trigger targeting your own `SCION_AGENT_ID`
+  with `offline: "queue"` and a 6h queue TTL (default name
+  `ci-<owner>-<repo>-<n>`; pass `--name` to subscribe twice to the same PR).
+  The PR agent is woken if suspended; a stopped agent is not restarted — the
+  message waits up to 6h. The Hub GitHub App identity prerequisite and the `1h`
+  `max_event_age` staleness bound apply only to dispatch-class delivery
+  (`dispatch-agent`, `github.comment`, or hand-authored `offline: "start"`),
+  not to the default `--message-self` queue delivery.
 <!-- /github-app-triggers -->
 <!-- scion:end-experiment -->
 

@@ -66,8 +66,10 @@ func resetTriggerPresetFlags(t *testing.T) {
 	origName := triggerPresetApplyName
 	origDesc := triggerPresetApplyDescription
 	origFields := triggerPresetApplyFields
+	origPR := triggerPresetApplyPR
 	origAction := triggerPresetApplyAction
 	origAgent := triggerPresetApplyAgent
+	origMsgSelf := triggerPresetApplyMessageSelf
 	origMsg := triggerPresetApplyMessage
 	origInterrupt := triggerPresetApplyInterrupt
 	origWake := triggerPresetApplyWake
@@ -85,8 +87,10 @@ func resetTriggerPresetFlags(t *testing.T) {
 		triggerPresetApplyName = origName
 		triggerPresetApplyDescription = origDesc
 		triggerPresetApplyFields = origFields
+		triggerPresetApplyPR = origPR
 		triggerPresetApplyAction = origAction
 		triggerPresetApplyAgent = origAgent
+		triggerPresetApplyMessageSelf = origMsgSelf
 		triggerPresetApplyMessage = origMsg
 		triggerPresetApplyInterrupt = origInterrupt
 		triggerPresetApplyWake = origWake
@@ -104,8 +108,10 @@ func resetTriggerPresetFlags(t *testing.T) {
 	triggerPresetApplyName = ""
 	triggerPresetApplyDescription = ""
 	triggerPresetApplyFields = nil
+	triggerPresetApplyPR = ""
 	triggerPresetApplyAction = "message"
 	triggerPresetApplyAgent = ""
+	triggerPresetApplyMessageSelf = false
 	triggerPresetApplyMessage = ""
 	triggerPresetApplyInterrupt = false
 	triggerPresetApplyWake = false

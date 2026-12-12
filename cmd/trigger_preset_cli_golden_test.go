@@ -176,6 +176,16 @@ func TestBuildTriggerCreateRequestFromPreset_EventAutomationsGolden(t *testing.T
 				triggerPresetApplyDispatchFlags.githubToken = "installation"
 			},
 		},
+		{
+			name:           "ci_completed_message_self",
+			compiledGolden: "ci_completed__default.golden.json",
+			goldenFile:     "cli_create_request__ci_completed_message_self.golden.json",
+			setupFlags: func() {
+				t.Setenv("SCION_AGENT_ID", "00000000-0000-4000-8000-000000000042")
+				triggerPresetApplyPR = "octo-org/octo-repo#42"
+				triggerPresetApplyMessageSelf = true
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -192,8 +202,11 @@ func TestBuildTriggerCreateRequestFromPreset_EventAutomationsGolden(t *testing.T
 			action, _, err := validateTriggerPresetApplyAction(nil, false)
 			require.NoError(t, err)
 
+			_, prRef, err := effectiveTriggerPresetFields()
+			require.NoError(t, err)
+
 			req, err := buildTriggerCreateRequestFromPreset(
-				triggerPresetApplyName,
+				resolveTriggerPresetApplyName(prRef),
 				triggerPresetApplyDescription,
 				"github",
 				&compiled,

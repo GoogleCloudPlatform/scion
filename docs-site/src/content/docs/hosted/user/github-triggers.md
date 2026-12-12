@@ -197,7 +197,7 @@ If the API call fails (for example due to a missing permission, rate limit, or t
 
 ## Presets
 
-Server-side presets compile structured fields into event types, CEL rules, subject policy, and a suggested `dispatch_agent` action. All six GitHub presets support `dispatch_agent`, `message`, and `github.comment` actions, and accept an optional `subject_mode` enum field (`new`, `skip`, or `reuse`; defaulting to `reuse` on `github.pr_updated` and `new` on the other five presets) that sets `subject.mode` and is preserved in compiled `form.fields.subject_mode` (`Match.Form`) so re-compiling a stored form reproduces the chosen subject policy. When compiling a `dispatch_agent` suggestion, presets set `template: "default"` (a placeholder for the caller to override), `githubToken: "installation"`, `ephemeral: false`, and never set `noAuth` or `agentRole`.
+Server-side presets compile structured fields into event types, CEL rules, subject policy, and a suggested `dispatch_agent` action. All seven GitHub presets support `dispatch_agent`, `message`, and `github.comment` actions, and accept an optional `subject_mode` enum field (`new`, `skip`, or `reuse`; defaulting to `reuse` on `github.pr_updated` and `github.ci_completed`, and `new` on the other five presets) that sets `subject.mode` and is preserved in compiled `form.fields.subject_mode` (`Match.Form`) so re-compiling a stored form reproduces the chosen subject policy. When compiling a `dispatch_agent` suggestion, presets set `template: "default"` (a placeholder for the caller to override), `githubToken: "installation"`, `ephemeral: false`, and never set `noAuth` or `agentRole`.
 
 | Preset ID | Matched event types | Default subject policy | Fields (type, default) |
 | :--- | :--- | :--- | :--- |
@@ -207,6 +207,7 @@ Server-side presets compile structured fields into event types, CEL rules, subje
 | `github.issue_opened` | `issues.opened` | `new` | `labels_any` *(list, default `[]`)*; `allowed_associations` *(list, default `OWNER, MEMBER, COLLABORATOR`)*; `allow_bots` *(bool, `false`)*; `subject_mode` *(enum: `new` \| `skip` \| `reuse`, default `new`)* |
 | `github.label_added` | `pull_request.labeled` and/or `issues.labeled` per `on` | `new` | `label` *(string, required)*; `on` *(enum: `pull_request` \| `issue` \| `any`, default `any`)*; `include_forks` *(bool, `false`)*; `allow_bots` *(bool, `false`)*; `subject_mode` *(enum: `new` \| `skip` \| `reuse`, default `new`)* |
 | `github.review_submitted` | `pull_request_review.submitted` | `new` | `states` *(list of `approved` \| `changes_requested` \| `commented`, default `["changes_requested"]`)*; `allowed_associations` *(list, default `OWNER, MEMBER, COLLABORATOR`)*; `include_forks` *(bool, `false`)*; `allow_bots` *(bool, `false`)*; `subject_mode` *(enum: `new` \| `skip` \| `reuse`, default `new`)* |
+| `github.ci_completed` | `check_suite` (`github.check_suite`) | `reuse`, `coalesce_window: "2m0s"` | `pr` *(string, required, `<owner>/<repo>#<n>`)*; `conclusions` *(list, default `["success", "failure", "cancelled", "timed_out"]`)*; `apps_any` *(list of lowercase slugs `^[a-z0-9-]+$`, 1–16 items, default `["github-actions"]`)*; `coalesce_window` *(duration, default `"2m"`, `0s` disables, max `10m`)*; `max_event_age` *(duration, default `"1h"`, range `60s`–`24h`, compiled as `max_event_age_seconds` in `Match.Form`)*; `subject_mode` *(enum: `new` \| `skip` \| `reuse`, default `reuse`)* |
 
 ### Using presets from the CLI
 
@@ -226,15 +227,23 @@ scion trigger preset apply github.command \
   --name pr-review-cmd \
   --field command=review --field on=pull_request \
   --dispatch --template reviewer --strict
+
+# Subscribe the current agent to CI completion on a PR (wakes if suspended; queues up to 6h if stopped)
+scion trigger preset apply github.ci_completed \
+  --pr octo-org/octo-repo#42 --message-self
 ```
+
+When using `github.ci_completed` with `--message-self`, the PR agent is woken if suspended; a stopped agent is not restarted — the message waits up to 6h in the offline queue. Because the default `--message-self` delivery uses `offline: "queue"` (not dispatch-class), the Hub GitHub App identity prerequisite and the `max_event_age` (default `1h`) staleness bound apply only to dispatch-class actions (`--action dispatch-agent`, `github.comment`, or hand-authored `offline: "start"`).
 
 ### `--strict` widening check
 
 When applying a preset, the CLI checks whether the compiled fields widen eligibility beyond trusted defaults:
 
 - `allowed_associations` includes any value other than `OWNER`, `MEMBER`, or `COLLABORATOR`;
-- `include_forks=true` with a `dispatch_agent` action; or
-- `allow_bots=true` with a `dispatch_agent` action.
+- `include_forks=true` with a `dispatch_agent` action;
+- `allow_bots=true` with a `dispatch_agent` action;
+- `apps_any` includes any slug other than `github-actions`; or
+- `conclusions` includes any value other than `success`, `failure`, `cancelled`, or `timed_out`.
 
 By default, the CLI prints a warning to stderr and proceeds. Passing **`--strict`** refuses the apply with an error (`preset apply refused by --strict`) instead of creating the trigger.
 

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -28,8 +29,15 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+)
+
+const (
+	defaultCIMessageSelfBody     = "CI ${event.attributes.conclusion} for ${event.subject} (${event.attributes.app_slug}) ${event.attributes.html_url?}"
+	defaultCIMessageSelfQueueTTL = 21600
+	maxPresetTriggerNameLen      = 128
 )
 
 var (
@@ -38,8 +46,10 @@ var (
 	triggerPresetApplyName          string
 	triggerPresetApplyDescription   string
 	triggerPresetApplyFields        []string
+	triggerPresetApplyPR            string
 	triggerPresetApplyAction        string
 	triggerPresetApplyAgent         string
+	triggerPresetApplyMessageSelf   bool
 	triggerPresetApplyMessage       string
 	triggerPresetApplyInterrupt     bool
 	triggerPresetApplyWake          bool
@@ -332,6 +342,111 @@ func parsePresetListValue(key, raw string) ([]string, error) {
 	return out, nil
 }
 
+func effectiveTriggerPresetFields() ([]string, string, error) {
+	fields := append([]string(nil), triggerPresetApplyFields...)
+	prFlag := strings.TrimSpace(triggerPresetApplyPR)
+	var prFromFields string
+	for _, raw := range fields {
+		idx := strings.IndexByte(raw, '=')
+		if idx > 0 && strings.TrimSpace(raw[:idx]) == "pr" {
+			prFromFields = strings.TrimSpace(raw[idx+1:])
+		}
+	}
+	if prFlag != "" {
+		if prFromFields != "" {
+			return nil, "", newUsageError("--pr cannot be used together with --field pr=...")
+		}
+		fields = append(fields, "pr="+prFlag)
+		return fields, prFlag, nil
+	}
+	return fields, prFromFields, nil
+}
+
+func slugifyTriggerNamePart(s string) string {
+	lower := strings.ToLower(s)
+	var b strings.Builder
+	b.Grow(len(lower))
+	lastHyphen := false
+	for i := 0; i < len(lower); i++ {
+		c := lower[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			b.WriteByte(c)
+			lastHyphen = false
+		} else if !lastHyphen {
+			b.WriteByte('-')
+			lastHyphen = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// defaultMessageSelfTriggerName builds ci-<owner>-<repo>-<n> capped to
+// maxPresetTriggerNameLen (128) by truncating <repo> first and never truncating
+// the -<n> suffix. Returns "" if prRef is not in <owner>/<repo>#<n> form.
+func defaultMessageSelfTriggerName(prRef string) string {
+	hashIdx := strings.IndexByte(prRef, '#')
+	if hashIdx <= 0 || hashIdx == len(prRef)-1 {
+		return ""
+	}
+	repoPart := prRef[:hashIdx]
+	numPart := prRef[hashIdx+1:]
+	slashIdx := strings.IndexByte(repoPart, '/')
+	if slashIdx <= 0 || slashIdx == len(repoPart)-1 {
+		return ""
+	}
+	ownerSlug := slugifyTriggerNamePart(repoPart[:slashIdx])
+	if ownerSlug == "" {
+		ownerSlug = "owner"
+	}
+	repoSlug := slugifyTriggerNamePart(repoPart[slashIdx+1:])
+	if repoSlug == "" {
+		repoSlug = "repo"
+	}
+
+	const prefix = "ci-"
+	suffix := "-" + numPart
+	full := prefix + ownerSlug + "-" + repoSlug + suffix
+	if len(full) <= maxPresetTriggerNameLen {
+		return full
+	}
+
+	// Truncate <repo> first while keeping prefix, owner, and -<n> intact.
+	availRepo := maxPresetTriggerNameLen - len(prefix) - len(ownerSlug) - 1 - len(suffix)
+	if availRepo >= 1 {
+		trimmedRepo := strings.TrimRight(repoSlug[:min(availRepo, len(repoSlug))], "-")
+		if trimmedRepo != "" {
+			return prefix + ownerSlug + "-" + trimmedRepo + suffix
+		}
+	}
+
+	// If owner alone leaves no room for repo, truncate owner while preserving -<n>.
+	availOwner := maxPresetTriggerNameLen - len(prefix) - len(suffix)
+	if availOwner >= 1 {
+		trimmedOwner := strings.TrimRight(ownerSlug[:min(availOwner, len(ownerSlug))], "-")
+		if trimmedOwner != "" {
+			return prefix + trimmedOwner + suffix
+		}
+	}
+
+	// Extreme fallback: keep ci-<n> within cap.
+	fallback := prefix + numPart
+	if len(fallback) > maxPresetTriggerNameLen {
+		return fallback[len(fallback)-maxPresetTriggerNameLen:]
+	}
+	return fallback
+}
+
+func resolveTriggerPresetApplyName(prRef string) string {
+	name := strings.TrimSpace(triggerPresetApplyName)
+	if name != "" {
+		return name
+	}
+	if triggerPresetApplyMessageSelf && prRef != "" {
+		return defaultMessageSelfTriggerName(prRef)
+	}
+	return ""
+}
+
 func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclient.TriggerActionSpec, []string, error) {
 	actionExplicit := cmd != nil && cmd.Flags().Changed("action")
 	commentExplicit := cmd != nil && cmd.Flags().Changed("comment")
@@ -358,6 +473,20 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		}
 		rawAction = "dispatch-agent"
 	}
+	if triggerPresetApplyMessageSelf {
+		if strings.TrimSpace(triggerPresetApplyAgent) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--message-self cannot be used with --agent")
+		}
+		if rawAction == "dispatch-agent" || rawAction == "dispatch_agent" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--message-self cannot be used with --action dispatch-agent")
+		}
+		if rawAction == "github.comment" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--message-self cannot be used with --action github.comment")
+		}
+		if rawAction == "" {
+			rawAction = "message"
+		}
+	}
 	actionKind, err := normalizeTriggerActionKind(rawAction)
 	if err != nil {
 		return hubclient.TriggerActionSpec{}, nil, err
@@ -366,7 +495,11 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		return hubclient.TriggerActionSpec{Type: actionKind}, nil, nil
 	}
 
-	if strings.TrimSpace(triggerPresetApplyName) == "" {
+	_, prRef, err := effectiveTriggerPresetFields()
+	if err != nil {
+		return hubclient.TriggerActionSpec{}, nil, err
+	}
+	if resolveTriggerPresetApplyName(prRef) == "" {
 		return hubclient.TriggerActionSpec{}, nil, newUsageError("--name is required")
 	}
 
@@ -403,6 +536,32 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		}
 		if cmd != nil && cmd.Flags().Changed("allow") {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--allow cannot be used with --action message")
+		}
+		if triggerPresetApplyMessageSelf {
+			selfID := strings.TrimSpace(os.Getenv("SCION_AGENT_ID"))
+			if selfID == "" {
+				return hubclient.TriggerActionSpec{}, nil, newUsageError("--message-self requires an agent context")
+			}
+			msg := triggerPresetApplyMessage
+			if strings.TrimSpace(msg) == "" {
+				msg = defaultCIMessageSelfBody
+			}
+			action := hubclient.TriggerActionSpec{
+				Type:            "message",
+				AgentID:         selfID,
+				Message:         msg,
+				Interrupt:       triggerPresetApplyInterrupt,
+				Wake:            true,
+				Plain:           triggerPresetApplyPlain,
+				Offline:         "queue",
+				QueueTTLSeconds: defaultCIMessageSelfQueueTTL,
+			}
+			if tmpl, parseErr := triggertemplate.Parse(msg, triggertemplate.SlotMessage); parseErr == nil {
+				if untrusted := tmpl.Untrusted(); len(untrusted) > 0 {
+					action.UntrustedVars = untrusted
+				}
+			}
+			return action, nil, nil
 		}
 		agentRef := strings.TrimSpace(triggerPresetApplyAgent)
 		if agentRef == "" {
@@ -497,7 +656,43 @@ func buildTriggerCreateRequestFromPreset(
 			CoalesceWindow: compiled.Subject.CoalesceWindow,
 		}
 	}
+	if secs, ok := presetFormPositiveInt(compiled.Form.Fields, "max_event_age_seconds"); ok {
+		req.MaxEventAgeSeconds = &secs
+	}
 	return req, nil
+}
+
+// presetFormPositiveInt extracts a positive whole-number integer from a
+// compiled preset form field (handling both JSON-decoded float64/json.Number
+// and in-memory int/int64 values). Returns (0, false) when absent, non-numeric,
+// fractional, or non-positive.
+func presetFormPositiveInt(fields map[string]any, key string) (int, bool) {
+	if len(fields) == 0 {
+		return 0, false
+	}
+	raw, exists := fields[key]
+	if !exists || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case int:
+		if v > 0 {
+			return v, true
+		}
+	case int64:
+		if v > 0 && v <= math.MaxInt32 {
+			return int(v), true
+		}
+	case float64:
+		if v > 0 && v <= math.MaxInt32 && math.Trunc(v) == v {
+			return int(v), true
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 && n <= math.MaxInt32 {
+			return int(n), true
+		}
+	}
+	return 0, false
 }
 
 func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
@@ -549,7 +744,11 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	fields, err := parseTriggerPresetFields(triggerPresetApplyFields, schema)
+	effectiveFields, prRef, err := effectiveTriggerPresetFields()
+	if err != nil {
+		return err
+	}
+	fields, err := parseTriggerPresetFields(effectiveFields, schema)
 	if err != nil {
 		return err
 	}
@@ -596,7 +795,7 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 	}
 
 	createReq, err := buildTriggerCreateRequestFromPreset(
-		triggerPresetApplyName,
+		resolveTriggerPresetApplyName(prRef),
 		triggerPresetApplyDescription,
 		sourceKind,
 		compiled,
@@ -730,10 +929,31 @@ func triggerPresetWideningReasons(compiled *hubclient.CompiledTriggerPreset, act
 			reasons = append(reasons, "allow_bots is enabled with a dispatch_agent action")
 		}
 	}
+	if extraApps := wideningListValues(compiled.Form.Fields["apps_any"], map[string]struct{}{
+		"github-actions": {},
+	}, false); len(extraApps) > 0 {
+		sanitized := make([]string, len(extraApps))
+		for i, v := range extraApps {
+			sanitized[i] = triggerTerminalText(v, false)
+		}
+		reasons = append(reasons, fmt.Sprintf("apps_any includes %s beyond github-actions", strings.Join(sanitized, ", ")))
+	}
+	if extraConclusions := wideningListValues(compiled.Form.Fields["conclusions"], map[string]struct{}{
+		"success":   {},
+		"failure":   {},
+		"cancelled": {},
+		"timed_out": {},
+	}, false); len(extraConclusions) > 0 {
+		sanitized := make([]string, len(extraConclusions))
+		for i, v := range extraConclusions {
+			sanitized[i] = triggerTerminalText(v, false)
+		}
+		reasons = append(reasons, fmt.Sprintf("conclusions includes %s beyond success, failure, cancelled, timed_out", strings.Join(sanitized, ", ")))
+	}
 	return reasons
 }
 
-func wideningAuthorAssociations(raw any) []string {
+func wideningListValues(raw any, defaults map[string]struct{}, upper bool) []string {
 	var vals []string
 	switch typed := raw.(type) {
 	case []string:
@@ -751,12 +971,16 @@ func wideningAuthorAssociations(raw any) []string {
 	var extra []string
 	seen := make(map[string]struct{}, len(vals))
 	for _, v := range vals {
-		norm := strings.ToUpper(strings.TrimSpace(v))
+		norm := strings.TrimSpace(v)
+		if upper {
+			norm = strings.ToUpper(norm)
+		} else {
+			norm = strings.ToLower(norm)
+		}
 		if norm == "" {
 			continue
 		}
-		switch norm {
-		case "OWNER", "MEMBER", "COLLABORATOR":
+		if _, ok := defaults[norm]; ok {
 			continue
 		}
 		if _, dup := seen[norm]; dup {
@@ -766,6 +990,14 @@ func wideningAuthorAssociations(raw any) []string {
 		extra = append(extra, norm)
 	}
 	return extra
+}
+
+func wideningAuthorAssociations(raw any) []string {
+	return wideningListValues(raw, map[string]struct{}{
+		"OWNER":        {},
+		"MEMBER":       {},
+		"COLLABORATOR": {},
+	}, true)
 }
 
 func formatTriggerPresetWideningWarning(reasons []string) string {
@@ -779,12 +1011,14 @@ func init() {
 
 	triggerPresetListCmd.Flags().StringVar(&triggerPresetListSource, "source", "", "Filter presets by source kind (for example github, jira)")
 
-	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyName, "name", "", "Trigger name (required unless --dry-run)")
+	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyName, "name", "", "Trigger name (required unless --dry-run, or --message-self with --pr; use --name to subscribe twice to the same PR)")
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyDescription, "description", "", "Optional trigger description")
 	triggerPresetApplyCmd.Flags().StringArrayVar(&triggerPresetApplyFields, "field", nil, "Preset field in key=value form (repeatable)")
+	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyPR, "pr", "", "Pull request target in <owner>/<repo>#<n> form (shorthand for --field pr=...)")
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyAction, "action", "message", `Action kind ("message", "dispatch-agent", or "github.comment")`)
-	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyAgent, "agent", "", "Target agent name or ID (required for --action message unless --dry-run)")
-	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyMessage, "message", "", "Message delivered to the target agent (required for --action message unless --dry-run)")
+	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyAgent, "agent", "", "Target agent name or ID (required for --action message unless --dry-run or --message-self)")
+	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyMessageSelf, "message-self", false, "Send a waking message to the current agent (SCION_AGENT_ID) with offline=queue and 6h queue TTL (wakes if suspended; queues up to 6h if stopped); defaults --name to ci-<owner>-<repo>-<n> when --pr is set (use --name to subscribe twice to the same PR)")
+	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyMessage, "message", "", "Message delivered to the target agent (required for --action message unless --dry-run or --message-self)")
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyInterrupt, "interrupt", false, "Interrupt the target agent")
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyWake, "wake", false, "Resume the target agent if suspended when the trigger fires")
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyPlain, "plain", false, "Deliver message text without sender prefix")
