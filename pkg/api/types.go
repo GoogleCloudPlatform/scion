@@ -836,6 +836,11 @@ type AgentInfo struct {
 	Runtime            string            `json:"runtime,omitempty"`
 	Profile            string            `json:"profile,omitempty"`
 	Kubernetes         *AgentK8sMetadata `json:"kubernetes,omitempty"`
+	// SubstrateActorUID carries the server-assigned Substrate actor UID from
+	// SubstrateRuntime.List so in-process ownership reconciliation and
+	// handle reconstruction match the exact actor instance rather than only
+	// atespace/name. Never serialized.
+	SubstrateActorUID string `json:"-"`
 	// VanishedPodReport marks an entry a Kubernetes runtime List() reports
 	// for an agent pod already removed by a preemption or eviction, rather
 	// than for a pod that still exists (see runtime.IsVanishedPodReport).
@@ -2045,6 +2050,10 @@ const (
 	// (projects/<p>/locations/<l>), Name the instance ID and UID the
 	// launch's run ID.
 	ResourceKindCloudRunInstance = "cloudrun_instance"
+	// ResourceKindSubstrateActor is an Agent Substrate actor; its handle's
+	// Namespace is the atespace, Name the actor name, and UID the
+	// server-assigned actor UID from CreateActor.
+	ResourceKindSubstrateActor = "substrate_actor"
 )
 
 type StatusEvent struct {

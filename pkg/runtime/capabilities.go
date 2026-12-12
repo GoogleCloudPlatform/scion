@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
@@ -336,4 +337,29 @@ func RuntimeEgressPlaceholderEnv(rt Runtime) map[string]string {
 		return p.EgressPlaceholderEnv()
 	}
 	return nil
+}
+
+// TemplateGCResult summarizes one periodic template garbage-collection sweep.
+type TemplateGCResult struct {
+	Scanned           int
+	Deleted           int
+	SkippedReferenced int
+	SkippedActive     int
+	SkippedFresh      int
+	Failed            int
+}
+
+// TemplateGarbageCollector is an optional capability a Runtime may implement
+// when it builds shared backend templates (such as Substrate ActorTemplates
+// with golden snapshots) that outlive individual agents and need periodic
+// garbage collection.
+type TemplateGarbageCollector interface {
+	// TemplateGCInterval returns how often the broker should run
+	// CollectUnusedTemplates for this runtime. A zero or negative duration
+	// disables periodic collection.
+	TemplateGCInterval() time.Duration
+	// CollectUnusedTemplates sweeps unused Scion-managed templates according
+	// to the runtime's configured TTL and/or LRU policy, skipping any
+	// template referenced by active or suspended actors, snapshots, or tags.
+	CollectUnusedTemplates(ctx context.Context) (TemplateGCResult, error)
 }

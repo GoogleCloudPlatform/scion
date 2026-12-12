@@ -733,6 +733,7 @@ type substrateStateView struct {
 	inFlightCreates   map[uint64]substrateInFlightCreate
 	inFlightCreateSeq *uint64
 	actorIDToUID      map[string]string
+	actorEgressUIDs   map[string]string
 	storeKeyByID      map[string]string
 	gen               *uint64
 	inFlightReads     *int
@@ -756,6 +757,7 @@ type substrateAgentStateCache struct {
 	inFlightCreates   map[uint64]substrateInFlightCreate
 	inFlightCreateSeq uint64
 	actorIDToUID      map[string]string
+	actorEgressUIDs   map[string]string
 	storeKeyByID      map[string]string
 	gen               uint64
 	inFlightReads     int
@@ -771,6 +773,7 @@ func newIsolatedSubstrateStateCache() *substrateAgentStateCache {
 		stagedExecSecrets: make(map[string]map[uint64]map[string]string),
 		inFlightCreates:   make(map[uint64]substrateInFlightCreate),
 		actorIDToUID:      make(map[string]string),
+		actorEgressUIDs:   make(map[string]string),
 		storeKeyByID:      make(map[string]string),
 		entryGen:          make(map[string]uint64),
 		deletedGen:        make(map[string]uint64),
@@ -799,6 +802,9 @@ func (c *substrateAgentStateCache) withLock(fn func(v *substrateStateView)) {
 		if substrateActorIDToUID == nil {
 			substrateActorIDToUID = make(map[string]string)
 		}
+		if substrateActorEgressUIDs == nil {
+			substrateActorEgressUIDs = make(map[string]string)
+		}
 		if substrateStoreKeyByID == nil {
 			substrateStoreKeyByID = make(map[string]string)
 		}
@@ -817,6 +823,7 @@ func (c *substrateAgentStateCache) withLock(fn func(v *substrateStateView)) {
 			inFlightCreates:   substrateInFlightCreates,
 			inFlightCreateSeq: &substrateInFlightCreateSeq,
 			actorIDToUID:      substrateActorIDToUID,
+			actorEgressUIDs:   substrateActorEgressUIDs,
 			storeKeyByID:      substrateStoreKeyByID,
 			gen:               &substrateStateGen,
 			inFlightReads:     &substrateInFlightReads,
@@ -836,6 +843,7 @@ func (c *substrateAgentStateCache) withLock(fn func(v *substrateStateView)) {
 		inFlightCreates:   c.inFlightCreates,
 		inFlightCreateSeq: &c.inFlightCreateSeq,
 		actorIDToUID:      c.actorIDToUID,
+		actorEgressUIDs:   c.actorEgressUIDs,
 		storeKeyByID:      c.storeKeyByID,
 		gen:               &c.gen,
 		inFlightReads:     &c.inFlightReads,
@@ -895,6 +903,7 @@ func evictFromStateView(v *substrateStateView, id, actorUID string) bool {
 		// A newer actor incarnation owns id in cache; drop only the stale UID
 		// record if it is still present and leave id's live metadata intact.
 		delete(v.agentRecords, actorUID)
+		delete(v.actorEgressUIDs, actorUID)
 		return false
 	}
 	delete(v.controlTokens, id)
@@ -903,9 +912,11 @@ func evictFromStateView(v *substrateStateView, id, actorUID string) bool {
 	delete(v.storeKeyByID, id)
 	if actorUID != "" {
 		delete(v.agentRecords, actorUID)
+		delete(v.actorEgressUIDs, actorUID)
 	}
 	if cachedUID != "" {
 		delete(v.agentRecords, cachedUID)
+		delete(v.actorEgressUIDs, cachedUID)
 	}
 	return true
 }

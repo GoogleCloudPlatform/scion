@@ -383,6 +383,8 @@ func init() {
 			NestedDurations: []string{
 				"runtimes.*.substrate.template_ready_timeout",
 				"runtimes.*.substrate.image_digest_cache_ttl",
+				"runtimes.*.substrate.template_gc_interval",
+				"runtimes.*.substrate.template_gc_ttl",
 			},
 		},
 		{

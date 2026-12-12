@@ -302,9 +302,8 @@ type RunConfig struct {
 	// the start (a flat instance latches it for its Checkpoint). It also
 	// fires for resources created before a later failure. Honoured by the
 	// runtimes that create resources through launchHooks: Docker, Podman,
-	// Apple container, Kubernetes, cloudrun-sandbox and Cloud Run
-	// Instances; other runtimes (substrate) do not report created
-	// resources.
+	// Apple container, Kubernetes, cloudrun-sandbox, Cloud Run Instances,
+	// and Substrate.
 	ObserveResourceCreated func(api.ResourceHandle)
 	// KubernetesBlockIdentity marks a pod whose GCP identity mode is
 	// "block" (ptone/scion#4034). The Kubernetes runtime then adds the
@@ -363,6 +362,10 @@ const (
 	CheckpointStepWorkspaceProvision = api.LaunchStepWorkspaceProvision
 	CheckpointStepInstanceStart      = api.LaunchStepInstanceStart
 	CheckpointStepInstanceCreate     = api.LaunchStepInstanceCreate
+	// CheckpointStepActorTemplate and CheckpointStepActorCreate precede the
+	// Substrate runtime's CreateActorTemplate and CreateActor.
+	CheckpointStepActorTemplate = api.LaunchStepActorTemplate
+	CheckpointStepActorCreate   = api.LaunchStepActorCreate
 )
 
 // launchStepMessage returns the fixed text a runtime sends with each
@@ -388,6 +391,8 @@ func launchStepMessage(step string) string {
 		return "syncing the workspace"
 	case api.LaunchStepStartupGate:
 		return "starting the agent"
+	case api.LaunchStepActorTemplate:
+		return "preparing the actor template"
 	default:
 		return ""
 	}

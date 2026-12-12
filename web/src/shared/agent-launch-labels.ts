@@ -47,6 +47,8 @@ export const LAUNCH_STEP_LABELS: Readonly<Record<string, string>> = {
   workspace_provision: 'provisioning the workspace',
   instance_start: 'starting the instance',
   instance_create: 'creating the instance',
+  actor_template: 'preparing the actor template',
+  actor_create: 'creating the actor',
 };
 
 /**

@@ -196,7 +196,7 @@ func TestAsyncStart_GateFallsBackSync(t *testing.T) {
 // request whose runtime cannot serve an async launch starts synchronously,
 // under the registration, which it releases when it ends.
 func TestAsyncStart_UnsupportedRuntimeSyncUnderRegistration(t *testing.T) {
-	mgr := &runtimeAsyncManager{asyncManager: newAsyncManager(), rt: newTestSubstrateRuntime()}
+	mgr := &runtimeAsyncManager{asyncManager: newAsyncManager(), rt: newTestAsyncUnsupportedRuntime()}
 	srv, rtb := newAsyncTestServer(t, mgr)
 	var registrations atomic.Int32
 	setHook(t, &testHookNameRegistrationBeforeBegin, func(launchKey) { registrations.Add(1) })
@@ -821,7 +821,7 @@ func (m *listCancelRuntimeManager) List(ctx context.Context, filter map[string]s
 // answered 409 start_cancelled, and Manager.Start is never called. Control:
 // the same start without the cancel starts synchronously.
 func TestAsyncStart_SyncFallbackCancelledAnswers409(t *testing.T) {
-	mgr := &listCancelRuntimeManager{runtimeAsyncManager: &runtimeAsyncManager{asyncManager: newAsyncManager(), rt: newTestSubstrateRuntime()}}
+	mgr := &listCancelRuntimeManager{runtimeAsyncManager: &runtimeAsyncManager{asyncManager: newAsyncManager(), rt: newTestAsyncUnsupportedRuntime()}}
 	srv, _ := newAsyncTestServer(t, mgr)
 	key := launchKey{Slug: "agent-sf"}
 	mgr.onList = func() { srv.cancelLocalLaunch(key, asyncStartHubAgentID) }

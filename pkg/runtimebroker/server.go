@@ -720,6 +720,11 @@ type Server struct {
 	// the background durationBackstopSweeper (ptone/scion#9372).
 	durationBackstopSweepOnce   sync.Once
 	durationBackstopSweepCancel context.CancelFunc
+	// templateGCSweepOnce and templateGCSweepCancel run and stop the
+	// background templateGCSweeper for runtimes implementing
+	// runtime.TemplateGarbageCollector (e.g. Substrate ActorTemplate GC).
+	templateGCSweepOnce   sync.Once
+	templateGCSweepCancel context.CancelFunc
 	// shareHealth is the project storage share's visibility on a shared
 	// Layout, re-checked by startShareHealthLoop (share_health.go).
 	shareHealth shareHealthState
@@ -1863,6 +1868,11 @@ func (s *Server) startServices(ctx context.Context, withListener bool) error {
 	// deadlines (durationBackstopSweeper, ptone/scion#9372).
 	s.startDurationBackstopSweep(ctx)
 
+	// Periodically garbage-collect unused backend templates (such as
+	// Substrate ActorTemplates) on runtimes implementing
+	// runtime.TemplateGarbageCollector.
+	s.startTemplateGCSweep(ctx)
+
 	// Purge agent homes a home reset moved aside that an interrupted purge
 	// left behind (background, once per process; ptone/scion#7757).
 	go func() {
@@ -2026,12 +2036,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.RLock()
 	sweepCancel := s.controlPathSweepCancel
 	backstopCancel := s.durationBackstopSweepCancel
+	templateGCCancel := s.templateGCSweepCancel
 	s.mu.RUnlock()
 	if sweepCancel != nil {
 		sweepCancel()
 	}
 	if backstopCancel != nil {
 		backstopCancel()
+	}
+	if templateGCCancel != nil {
+		templateGCCancel()
 	}
 	s.stopSharedDirsMigrationHook()
 	s.stopShareHealthLoop()
@@ -2467,7 +2481,8 @@ func (s *Server) applyLateAuxResult(ctx context.Context, c auxProfileCandidate, 
 // that both (a) varies between two profiles of the same type on one broker
 // process and (b) is actually consumed by the runtime, so it genuinely
 // distinguishes one reachable target from another: Kubernetes (context,
-// namespace). Every other type keeps the bare type-name identity today:
+// namespace) and Substrate (api_endpoint). Every other type keeps the bare
+// type-name identity today:
 //
 //   - Docker/Podman: Host is assigned onto DockerRuntime/PodmanRuntime from
 //     settings, but neither runtime reads it back (no -H/--host flag, no
@@ -2496,6 +2511,11 @@ func auxiliaryRuntimeIdentity(rt scionrt.Runtime) string {
 			ctx = r.Client.CurrentContext
 		}
 		return fmt.Sprintf("%s|context=%s|namespace=%s", rt.Name(), ctx, r.DefaultNamespace)
+	case *scionrt.SubstrateRuntime:
+		if ep := r.APIEndpoint(); ep != "" {
+			return fmt.Sprintf("%s|api=%s", rt.Name(), ep)
+		}
+		return rt.Name()
 	default:
 		return rt.Name()
 	}
@@ -2516,8 +2536,9 @@ func canonicalRuntimeTypeName(runtimeType string) string {
 }
 
 // defaultRuntimeMatchesProfile reports whether a profile's settings-declared
-// runtime type (and, for Kubernetes, target cluster/namespace) is the same as
-// the broker's own default runtime — WITHOUT fully resolving the profile
+// runtime type (and, for Kubernetes, target cluster/namespace; for Substrate,
+// normalized api_endpoint) is the same as the broker's own default runtime —
+// WITHOUT fully resolving the profile
 // (runtime.GetRuntime, which for Kubernetes also calls Client.Verify(), a
 // live API round trip). This lets resolveManagerForOpts return the shared
 // manager for the common case (a start on the broker's own default) at the
@@ -2540,9 +2561,16 @@ func runtimeMatchesProfile(def scionrt.Runtime, runtimeType string, rtConfig con
 		return false
 	}
 
+	if defaultSub, isDefaultSub := def.(*scionrt.SubstrateRuntime); isDefaultSub {
+		if rtConfig.Substrate == nil {
+			return defaultSub.APIEndpoint() == ""
+		}
+		return defaultSub.MatchesAPIEndpoint(rtConfig.Substrate.APIEndpoint)
+	}
+
 	defaultK8s, isDefaultK8s := def.(*scionrt.KubernetesRuntime)
 	if !isDefaultK8s {
-		// Every non-Kubernetes type uses the bare type-name identity
+		// Every remaining runtime type uses the bare type-name identity
 		// (see auxiliaryRuntimeIdentity): a type match is an identity match,
 		// so there is nothing further to resolve.
 		return true

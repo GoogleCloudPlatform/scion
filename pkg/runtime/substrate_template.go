@@ -154,6 +154,11 @@ func substrateWakeupProbeCacheKey() string {
 // removed.
 var substrateContainerCapabilitiesAdd = substratecaps.Names()
 
+// substrateTemplateNamePrefix identifies ActorTemplates created and managed
+// by Scion. Template GC only considers templates with this prefix inside a
+// scion-prefixed atespace.
+const substrateTemplateNamePrefix = "scion-"
+
 // defaultTemplateReadyTimeout bounds how long Run waits for a newly created
 // ActorTemplate's golden snapshot to become ready, when
 // V1SubstrateConfig.TemplateReadyTimeout is unset.
@@ -219,7 +224,7 @@ func substrateTemplateName(imageDigest string, sc config.V1SubstrateConfig, reso
 		)
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	return "scion-" + sum[:12]
+	return substrateTemplateNamePrefix + sum[:12]
 }
 
 // workerSelectorCacheKey renders a worker-selector match-labels map into a
@@ -517,20 +522,79 @@ func templateReadyTimeout(sc config.V1SubstrateConfig) time.Duration {
 	return d
 }
 
+// templateCheckpointError wraps an error returned by launchHooks.checkpoint
+// inside ensureActorTemplate so SubstrateRuntime.Run can return it without
+// passing it through redact (which flattens sentinel errors).
+type templateCheckpointError struct {
+	err error
+}
+
+func (e *templateCheckpointError) Error() string { return e.err.Error() }
+func (e *templateCheckpointError) Unwrap() error { return e.err }
+
 // ensureActorTemplate gets the ActorTemplate named templateName in atespace,
 // creating it if missing, then waits for its golden snapshot to become
 // ready — creating a template boots a golden actor and snapshots it
 // (substrate-runtime.md §3), so Run must not proceed to CreateActor until
-// that snapshot is ready. clock lets tests replace time.Sleep with an
-// instant no-op.
-func ensureActorTemplate(ctx context.Context, client ateapipb.ControlClient, atespace, templateName string, tmpl *ateapipb.ActorTemplate, timeout time.Duration, sleep func(time.Duration)) error {
+// that snapshot is ready. now and sleepCtx let tests drive the wait without
+// wall-clock delays; sleepCtx honors ctx cancellation so aborted async
+// launches exit promptly instead of sleeping out a full poll interval.
+func ensureActorTemplate(
+	ctx context.Context,
+	client ateapipb.ControlClient,
+	atespace, templateName string,
+	tmpl *ateapipb.ActorTemplate,
+	timeout time.Duration,
+	now func() time.Time,
+	sleepCtx func(context.Context, time.Duration) error,
+	hooks launchHooks,
+) error {
+	if now == nil {
+		now = time.Now
+	}
+	if sleepCtx == nil {
+		sleepCtx = sleepWithContext
+	}
+
+	cleanupFailedTemplate := func(existing *ateapipb.ActorTemplate, msg string) error {
+		// templateName is deterministic (substrateTemplateName hashes
+		// the image/config/resources shape), so leaving the failed
+		// template in place would make every future Run for this same
+		// shape find the SAME broken template via GetActorTemplate
+		// above and never attempt CreateActorTemplate again — sticky
+		// until an operator manually intervenes. Best-effort cleanup:
+		// a failed delete here doesn't change the outcome (Run already
+		// fails either way), and the next Run's own GetActorTemplate
+		// will simply find the same broken template again and retry
+		// this same cleanup.
+		if _, delErr := client.DeleteActorTemplate(ctx, &ateapipb.DeleteActorTemplateRequest{
+			ActorTemplate: &ateapipb.ObjectRef{Atespace: atespace, Name: templateName},
+			Options:       deleteOptionsForUID(existing.GetMetadata().GetUid()),
+		}); delErr != nil && status.Code(delErr) != codes.NotFound && status.Code(delErr) != codes.Aborted && status.Code(delErr) != codes.FailedPrecondition {
+			runtimeLog().Warn("substrate: failed to clean up a failed golden-snapshot template",
+				"atespace", atespace, "template", templateName, "error", delErr)
+		}
+		return fmt.Errorf("substrate: actor template %s/%s golden snapshot failed: %s", atespace, templateName, msg)
+	}
+
 	existing, err := client.GetActorTemplate(ctx, &ateapipb.GetActorTemplateRequest{
 		ActorTemplate: &ateapipb.ObjectRef{Atespace: atespace, Name: templateName},
 	})
+	reportedProgress := false
 	if err != nil {
 		if status.Code(err) != codes.NotFound {
 			return fmt.Errorf("substrate: get actor template %s/%s: %w", atespace, templateName, err)
 		}
+		// Checkpoint immediately before CreateActorTemplate so an already-
+		// aborted async launch does not kick off a cold golden build.
+		if err := hooks.checkpoint(ctx, CheckpointStepActorTemplate); err != nil {
+			return &templateCheckpointError{err: err}
+		}
+		// Report progress before CreateActorTemplate because Substrate's
+		// CreateActorTemplate may block while building the golden snapshot and
+		// return an already-ready template without entering the poll loop.
+		hooks.progress(api.LaunchStepActorTemplate)
+		reportedProgress = true
 		created, err := client.CreateActorTemplate(ctx, &ateapipb.CreateActorTemplateRequest{ActorTemplate: tmpl})
 		if err != nil && status.Code(err) != codes.AlreadyExists {
 			return fmt.Errorf("substrate: create actor template %s/%s: %w", atespace, templateName, err)
@@ -541,13 +605,28 @@ func ensureActorTemplate(ctx context.Context, client ateapipb.ControlClient, ate
 	if templateIsReady(existing) {
 		return nil
 	}
+	if msg := templateErrorMessage(existing); msg != "" {
+		return cleanupFailedTemplate(existing, msg)
+	}
 
-	deadline := time.Now().Add(timeout)
+	// Report progress once when joining a golden snapshot build started by
+	// another concurrent launch (CreateActorTemplate branch above already
+	// reported it).
+	if !reportedProgress {
+		hooks.progress(api.LaunchStepActorTemplate)
+	}
+
+	deadline := now().Add(timeout)
 	for {
-		if time.Now().After(deadline) {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("substrate: actor template %s/%s wait aborted: %w", atespace, templateName, err)
+		}
+		if now().After(deadline) {
 			return fmt.Errorf("substrate: actor template %s/%s did not become ready within %s", atespace, templateName, timeout)
 		}
-		sleep(templateReadyPollInterval)
+		if err := sleepCtx(ctx, templateReadyPollInterval); err != nil {
+			return fmt.Errorf("substrate: actor template %s/%s wait aborted: %w", atespace, templateName, err)
+		}
 
 		existing, err = client.GetActorTemplate(ctx, &ateapipb.GetActorTemplateRequest{
 			ActorTemplate: &ateapipb.ObjectRef{Atespace: atespace, Name: templateName},
@@ -559,23 +638,7 @@ func ensureActorTemplate(ctx context.Context, client ateapipb.ControlClient, ate
 			return nil
 		}
 		if msg := templateErrorMessage(existing); msg != "" {
-			// templateName is deterministic (substrateTemplateName hashes
-			// the image/config/resources shape), so leaving the failed
-			// template in place would make every future Run for this same
-			// shape find the SAME broken template via GetActorTemplate
-			// above and never attempt CreateActorTemplate again — sticky
-			// until an operator manually intervenes. Best-effort cleanup:
-			// a failed delete here doesn't change the outcome (Run already
-			// fails either way), and the next Run's own GetActorTemplate
-			// will simply find the same broken template again and retry
-			// this same cleanup.
-			if _, delErr := client.DeleteActorTemplate(ctx, &ateapipb.DeleteActorTemplateRequest{
-				ActorTemplate: &ateapipb.ObjectRef{Atespace: atespace, Name: templateName},
-			}); delErr != nil && status.Code(delErr) != codes.NotFound {
-				runtimeLog().Warn("substrate: failed to clean up a failed golden-snapshot template",
-					"atespace", atespace, "template", templateName, "error", delErr)
-			}
-			return fmt.Errorf("substrate: actor template %s/%s golden snapshot failed: %s", atespace, templateName, msg)
+			return cleanupFailedTemplate(existing, msg)
 		}
 	}
 }

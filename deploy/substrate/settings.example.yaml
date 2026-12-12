@@ -148,6 +148,12 @@ runtimes:
       # `scion-substrate-broker-state` Role and RoleBinding in that namespace
       # (and remove them from the broker's pod namespace for least privilege).
       # state_namespace: scion-substrate-broker
+      # Periodic ActorTemplate garbage collection (defaults shown; set
+      # template_gc_interval: 0s to disable background sweeps, or
+      # template_gc_ttl: 0s to rely only on template_gc_max_count).
+      # template_gc_interval: 1h
+      # template_gc_ttl: 24h
+      # template_gc_max_count: 0
 
 profiles:
   substrate:

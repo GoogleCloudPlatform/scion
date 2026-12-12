@@ -237,7 +237,7 @@ func (r *SubstrateRuntime) Resume(ctx context.Context, ref RunRef) error {
 	if !substrateResumable(state) {
 		return fmt.Errorf("substrate: actor %s is %s: %w", ref.ID, state, ErrNotSuspended)
 	}
-	if err := r.resumeActor(ctx, atespace, actorName, state); err != nil {
+	if _, err := r.resumeActor(ctx, atespace, actorName, state); err != nil {
 		if errors.Is(err, ErrSuspendTargetGone) || isGRPCNotFound(err) {
 			r.dropRouterActor(atespace, actorName)
 			return fmt.Errorf("substrate: actor %s: %w", ref.ID, ErrNotSuspended)
@@ -277,31 +277,43 @@ func substrateResumable(state ateapipb.ActorState) bool {
 //   - SUSPENDING: waits for SUSPENDED first, then issues ResumeActor;
 //   - SUSPENDED: issues ResumeActor and waits for RUNNING when needed.
 //
+// It reports woke=true whenever the actor was already waking (RESUMING) or
+// ResumeActor was accepted (or failed with an ambiguous transport/context
+// error after reaching the server), so runResume knows whether to issue a
+// best-effort re-suspend if waiting or subsequent steps fail.
+//
 // Whenever state != RUNNING, pooled router tunnels are dropped because the
 // resumed actor may be scheduled on a different worker pod.
-func (r *SubstrateRuntime) resumeActor(ctx context.Context, atespace, actorName string, state ateapipb.ActorState) error {
+func (r *SubstrateRuntime) resumeActor(ctx context.Context, atespace, actorName string, state ateapipb.ActorState) (bool, error) {
 	if state == ateapipb.ActorState_ACTOR_STATE_RUNNING {
-		return nil
+		return false, nil
 	}
 	defer r.dropRouterActor(atespace, actorName)
 	if state == ateapipb.ActorState_ACTOR_STATE_RESUMING {
-		return r.waitRunning(ctx, atespace, actorName)
+		return true, r.waitRunning(ctx, atespace, actorName)
 	}
 	if state == ateapipb.ActorState_ACTOR_STATE_SUSPENDING {
 		if err := r.waitSuspended(ctx, atespace, actorName); err != nil {
-			return err
+			return false, err
 		}
 	}
 	resp, err := r.client.ResumeActor(ctx, &ateapipb.ResumeActorRequest{
 		Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 	})
 	if err != nil {
-		return fmt.Errorf("substrate: resume actor %s/%s: %w", atespace, actorName, err)
+		// If the caller context cancelled/expired or the transport broke while
+		// ResumeActor was in flight, the control plane may have already woken
+		// the actor; signal woke=true so runResume's UID-checked re-suspend
+		// checks GetActor and re-suspends it if needed.
+		ambiguous := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			status.Code(err) == codes.Canceled || status.Code(err) == codes.DeadlineExceeded ||
+			status.Code(err) == codes.Unavailable || status.Code(err) == codes.Unknown
+		return ambiguous, fmt.Errorf("substrate: resume actor %s/%s: %w", atespace, actorName, err)
 	}
 	if resp.GetActor().GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_RUNNING {
-		return nil
+		return true, nil
 	}
-	return r.waitRunning(ctx, atespace, actorName)
+	return true, r.waitRunning(ctx, atespace, actorName)
 }
 
 // waitForAnyHealthz polls the control server's healthz until it answers with
@@ -340,7 +352,7 @@ var errSubstrateResumeHijackedDeleted = errors.New("substrate: actor deleted aft
 // the actor and returns its ID with no CreateActor. If a valid resume fails
 // after waking a non-running actor, a best-effort SuspendActor re-suspends it
 // so no running microVM is stranded on a worker pod.
-func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespace, actorName string, existing *ateapipb.Actor) (string, error) {
+func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespace, actorName string, existing *ateapipb.Actor, hooks launchHooks) (string, error) {
 	id := atespace + "/" + actorName
 	state := existing.GetStatus().GetState()
 	if !substrateResumable(state) {
@@ -366,19 +378,36 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 	if err != nil {
 		return "", r.redact(cfg, err)
 	}
+
+	// Checkpoint before mutating egress policy or waking the suspended actor:
+	// an aborted/superseded async start must leave the existing actor untouched.
+	// Deliberately do NOT call hooks.created here — the actor pre-existed this
+	// start and holds the user's checkpointed memory and durable /workspace, so
+	// a failed resume re-suspends it rather than deleting it.
+	if err := hooks.checkpoint(ctx, CheckpointStepLaunching); err != nil {
+		return "", err
+	}
+
 	if err := r.ensureActorEgressPolicy(ctx, id, policy); err != nil {
 		return "", r.redact(cfg, err)
 	}
 
-	if err := r.resumeActor(ctx, atespace, actorName, state); err != nil {
-		return "", r.redact(cfg, err)
-	}
 	resuspend := func() {
 		if state != ateapipb.ActorState_ACTOR_STATE_RUNNING {
-			r.resuspendAfterFailedResume(atespace, actorName)
+			r.resuspendAfterFailedResume(atespace, actorName, actorUID)
 		}
 	}
 
+	hooks.progress(api.LaunchStepContainerStart)
+	woke, err := r.resumeActor(ctx, atespace, actorName, state)
+	if err != nil {
+		if woke {
+			resuspend()
+		}
+		return "", r.redact(cfg, err)
+	}
+
+	hooks.progress(api.LaunchStepStartupGate)
 	hz, err := r.waitForAnyHealthz(ctx, atespace, actorName)
 	if err != nil {
 		resuspend()
@@ -465,17 +494,75 @@ func egressRulesEqual(a, b []*ateapipb.EgressRule) bool {
 	return true
 }
 
-func (r *SubstrateRuntime) resuspendAfterFailedResume(atespace, actorName string) {
+func (r *SubstrateRuntime) resuspendAfterFailedResume(atespace, actorName, actorUID string) {
+	if r == nil || r.client == nil {
+		return
+	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, serr := r.client.SuspendActor(cleanupCtx, &ateapipb.SuspendActorRequest{
-		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-		Options: &ateapipb.SuspendOptions{Mode: ateapipb.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
-	}); serr != nil && !isGRPCNotFound(serr) {
+
+	for {
+		actor, gerr := r.client.GetActor(cleanupCtx, &ateapipb.GetActorRequest{
+			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		})
+		if gerr != nil {
+			if isGRPCNotFound(gerr) {
+				r.dropRouterActor(atespace, actorName)
+				return
+			}
+			runtimeLog().Warn("substrate: skipping best-effort re-suspend after failed resume because actor identity could not be verified",
+				"atespace", atespace, "actor", actorName, "error", gerr)
+			return
+		}
+		if actorUID != "" && actor.GetMetadata().GetUid() != actorUID {
+			runtimeLog().Info("substrate: skipping best-effort re-suspend because actor was replaced by another launch",
+				"atespace", atespace, "actor", actorName, "uid", actorUID, "current_uid", actor.GetMetadata().GetUid())
+			return
+		}
+		switch actor.GetStatus().GetState() {
+		case ateapipb.ActorState_ACTOR_STATE_SUSPENDED,
+			ateapipb.ActorState_ACTOR_STATE_SUSPENDING,
+			ateapipb.ActorState_ACTOR_STATE_DELETING,
+			ateapipb.ActorState_ACTOR_STATE_CRASHED,
+			ateapipb.ActorState_ACTOR_STATE_REVERTING:
+			r.dropRouterActor(atespace, actorName)
+			return
+		case ateapipb.ActorState_ACTOR_STATE_RESUMING:
+			// Substrate v1 rejects SuspendActor with FailedPrecondition while
+			// the actor is still RESUMING; wait for it to settle into RUNNING
+			// (or a terminal/suspended state) under cleanupCtx.
+			if err := r.sleepWithCtx(cleanupCtx, actorRunningPollInterval); err != nil {
+				runtimeLog().Warn("substrate: best-effort re-suspend timed out waiting for actor to leave RESUMING",
+					"atespace", atespace, "actor", actorName, "error", err)
+				return
+			}
+			continue
+		}
+
+		_, serr := r.client.SuspendActor(cleanupCtx, &ateapipb.SuspendActorRequest{
+			Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+			Options: &ateapipb.SuspendOptions{Mode: ateapipb.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
+		})
+		if serr == nil || isGRPCNotFound(serr) {
+			r.dropRouterActor(atespace, actorName)
+			return
+		}
+		if status.Code(serr) == codes.Aborted || status.Code(serr) == codes.FailedPrecondition {
+			// Transient actor-lease contention while ResumeActor releases its
+			// lease, or a concurrent state transition — re-verify GetActor and
+			// retry until cleanupCtx expires.
+			if err := r.sleepWithCtx(cleanupCtx, actorRunningPollInterval); err != nil {
+				runtimeLog().Warn("substrate: best-effort re-suspend did not complete before timeout",
+					"atespace", atespace, "actor", actorName, "error", serr)
+				return
+			}
+			continue
+		}
 		runtimeLog().Warn("substrate: best-effort re-suspend after failed resume did not complete",
 			"atespace", atespace, "actor", actorName, "error", serr)
+		r.dropRouterActor(atespace, actorName)
+		return
 	}
-	r.dropRouterActor(atespace, actorName)
 }
 
 // rebootstrapResumedActor bootstraps an existing actor whose memory snapshot
@@ -528,22 +615,7 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 		if errors.Is(err, errBootstrapHijacked) {
 			runtimeLog().Error("substrate: bootstrap hijack detected during resume, deleting actor as a precaution",
 				"atespace", atespace, "actor", actorName)
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_, _ = r.client.DeleteActorEgressPolicy(cleanupCtx, &ateapipb.DeleteActorEgressPolicyRequest{
-				Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-				Name:  substrateEgressPolicyName,
-			})
-			_, _ = r.client.DeleteActor(cleanupCtx, &ateapipb.DeleteActorRequest{
-				Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
-				Options: deleteOptionsForUID(actorUID),
-			})
-			if _, _, derr := r.deletePersistedState(cleanupCtx, id, substrateDeleteOptions{ActorUID: actorUID}); derr != nil {
-				runtimeLog().Warn("substrate: failed to delete persisted actor state secret after hijack cleanup",
-					"actor", id, "error", derr)
-			}
-			r.stateCache.deleteLocalState(id, actorUID)
-			r.dropRouterActor(atespace, actorName)
+			r.cleanupFailedActorLocked(atespace, actorName, actorUID)
 			return fmt.Errorf("substrate: actor %s was bootstrapped by another caller before this broker's request reached it; deleted as a precaution (%w)", id, errSubstrateResumeHijackedDeleted)
 		}
 		var pathErr *bootstrapPathRejectedError

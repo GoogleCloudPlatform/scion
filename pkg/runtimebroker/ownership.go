@@ -1596,7 +1596,8 @@ func (s *OwnershipStore) Reconstruct(o api.AgentInfo, rt scionrt.Runtime) error 
 	runID := label(api.LabelRunID)
 	h := reconstructedHandle(o, rt)
 	if projectID == "" || agentID == "" || slug == "" || runID == "" || h.UID == "" ||
-		(h.Kind == api.ResourceKindCloudRunInstance && h.Name == "") {
+		(h.Kind == api.ResourceKindCloudRunInstance && h.Name == "") ||
+		(h.Kind == api.ResourceKindSubstrateActor && (h.Namespace == "" || h.Name == "")) {
 		return fmt.Errorf("labels are incomplete (project, agent, name, run and object ID are all required)")
 	}
 	uid := h.UID
@@ -1754,7 +1755,7 @@ func (s *OwnershipStore) ReconcileAbsent(present []api.AgentInfo, absent func(ap
 				if res.State != OwnedResourceRecorded {
 					continue
 				}
-				main := res.Kind == api.ResourceKindContainer || res.Kind == api.ResourceKindPod || res.Kind == api.ResourceKindCloudRunInstance
+				main := res.Kind == api.ResourceKindContainer || res.Kind == api.ResourceKindPod || res.Kind == api.ResourceKindCloudRunInstance || res.Kind == api.ResourceKindSubstrateActor
 				listed := main && objectListed(res, present)
 				if main && !listed && absent == nil {
 					// No exact check: the listing alone decides (callers
@@ -1885,6 +1886,16 @@ func objectListed(res OwnedResource, present []api.AgentInfo) bool {
 	if res.Kind == api.ResourceKindCloudRunInstance {
 		for _, o := range present {
 			if res.Name != "" && res.UID != "" && o.ContainerID == res.Name && o.RunID == res.UID {
+				return true
+			}
+		}
+		return false
+	}
+	if res.Kind == api.ResourceKindSubstrateActor {
+		wantID := res.Namespace + "/" + res.Name
+		for _, o := range present {
+			if res.Namespace != "" && res.Name != "" && res.UID != "" &&
+				o.ContainerID == wantID && o.SubstrateActorUID == res.UID {
 				return true
 			}
 		}

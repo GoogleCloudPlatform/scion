@@ -9090,10 +9090,10 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 
 	// A PerProfileInstancesRuntime default never short-circuits here either,
 	// for the same reason the pre-check above skips it: auxiliaryRuntimeIdentity
-	// has no generic per-profile-config field to compare (only Kubernetes
-	// carries context/namespace), so two distinct same-type instances of such
-	// a runtime would otherwise collapse to one identity and incorrectly
-	// share the default manager.
+	// only disambiguates target endpoints (Kubernetes context/namespace,
+	// Substrate api_endpoint) rather than full per-profile settings such as
+	// egress_allow, so two profiles targeting the same cluster would otherwise
+	// collapse to one identity and incorrectly share the default manager.
 	if !scionrt.HasPerProfileInstances(defRT) && auxiliaryRuntimeIdentity(resolved) == auxiliaryRuntimeIdentity(defRT) {
 		return fromProfile(defaultResolution(defMgr, defRT, defRec, selHow)), nil
 	}

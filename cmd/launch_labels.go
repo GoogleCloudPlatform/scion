@@ -48,6 +48,8 @@ var launchStepLabels = map[string]string{
 	api.LaunchStepWorkspaceProvision: "provisioning the workspace",
 	api.LaunchStepInstanceStart:      "starting the instance",
 	api.LaunchStepInstanceCreate:     "creating the instance",
+	api.LaunchStepActorTemplate:      "preparing the actor template",
+	api.LaunchStepActorCreate:        "creating the actor",
 }
 
 // launchCodeLabels maps a launch failure code to its label.

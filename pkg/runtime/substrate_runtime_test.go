@@ -87,16 +87,20 @@ type fakeControlClient struct {
 	createAtespace          func(*ateapipb.CreateAtespaceRequest) (*ateapipb.Atespace, error)
 	getActorTemplate        func(*ateapipb.GetActorTemplateRequest) (*ateapipb.ActorTemplate, error)
 	createActorTemplate     func(*ateapipb.CreateActorTemplateRequest) (*ateapipb.ActorTemplate, error)
+	deleteActorTemplate     func(*ateapipb.DeleteActorTemplateRequest) (*ateapipb.ActorTemplate, error)
+	listActorTemplates      func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error)
 	createActor             func(*ateapipb.CreateActorRequest) (*ateapipb.Actor, error)
 	createActorEgressPolicy func(*ateapipb.CreateActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
 	getActorEgressPolicy    func(*ateapipb.GetActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
 	updateActorEgressPolicy func(*ateapipb.UpdateActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
 	deleteActorEgressPolicy func(*ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
 	resumeActor             func(*ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error)
+	suspendActor            func(*ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error)
 	getActor                func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error)
 	deleteActor             func(*ateapipb.DeleteActorRequest) (*ateapipb.Actor, error)
 	listActors              func(*ateapipb.ListActorsRequest) (*ateapipb.ListActorsResponse, error)
 	mintActorJwt            func(*ateapipb.MintActorJwtRequest) (*ateapipb.MintActorJwtResponse, error)
+	listTags                func(*ateapipb.ListTagsRequest) (*ateapipb.ListTagsResponse, error)
 
 	// createdActors backs the DEFAULT createActor closure's AlreadyExists
 	// behavior below (see newFakeControlClient) — keyed by "atespace/name",
@@ -147,6 +151,9 @@ func newFakeControlClient(rec *callRecorder) *fakeControlClient {
 		resumeActor: func(*ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error) {
 			return &ateapipb.ResumeActorResponse{}, nil
 		},
+		suspendActor: func(*ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error) {
+			return &ateapipb.SuspendActorResponse{}, nil
+		},
 		getActor: func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{
 				Metadata: &ateapipb.ResourceMetadata{
@@ -187,6 +194,12 @@ func newFakeControlClient(rec *callRecorder) *fakeControlClient {
 				return nil, status.Errorf(codes.Internal, "mint test actor JWT: %v", err)
 			}
 			return &ateapipb.MintActorJwtResponse{ActorJwt: tok}, nil
+		},
+		listActorTemplates: func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+			return &ateapipb.ListActorTemplatesResponse{}, nil
+		},
+		listTags: func(*ateapipb.ListTagsRequest) (*ateapipb.ListTagsResponse, error) {
+			return &ateapipb.ListTagsResponse{}, nil
 		},
 	}
 	f.createActor = func(req *ateapipb.CreateActorRequest) (*ateapipb.Actor, error) {
@@ -229,6 +242,10 @@ func (f *fakeControlClient) ResumeActor(ctx context.Context, in *ateapipb.Resume
 	f.rec.record("ResumeActor")
 	return f.resumeActor(in)
 }
+func (f *fakeControlClient) SuspendActor(ctx context.Context, in *ateapipb.SuspendActorRequest, opts ...grpc.CallOption) (*ateapipb.SuspendActorResponse, error) {
+	f.rec.record("SuspendActor")
+	return f.suspendActor(in)
+}
 func (f *fakeControlClient) DeleteActor(ctx context.Context, in *ateapipb.DeleteActorRequest, opts ...grpc.CallOption) (*ateapipb.Actor, error) {
 	f.rec.record("DeleteActor")
 	return f.deleteActor(in)
@@ -267,11 +284,22 @@ func (f *fakeControlClient) GetActorTemplate(ctx context.Context, in *ateapipb.G
 }
 func (f *fakeControlClient) DeleteActorTemplate(ctx context.Context, in *ateapipb.DeleteActorTemplateRequest, opts ...grpc.CallOption) (*ateapipb.ActorTemplate, error) {
 	f.rec.record("DeleteActorTemplate")
+	if f.deleteActorTemplate != nil {
+		return f.deleteActorTemplate(in)
+	}
 	return nil, status.Error(codes.Unimplemented, "not used in this fake")
 }
 func (f *fakeControlClient) MintActorJwt(ctx context.Context, in *ateapipb.MintActorJwtRequest, opts ...grpc.CallOption) (*ateapipb.MintActorJwtResponse, error) {
 	f.rec.record("MintActorJwt")
 	return f.mintActorJwt(in)
+}
+func (f *fakeControlClient) ListActorTemplates(ctx context.Context, in *ateapipb.ListActorTemplatesRequest, opts ...grpc.CallOption) (*ateapipb.ListActorTemplatesResponse, error) {
+	f.rec.record("ListActorTemplates")
+	return f.listActorTemplates(in)
+}
+func (f *fakeControlClient) ListTags(ctx context.Context, in *ateapipb.ListTagsRequest, opts ...grpc.CallOption) (*ateapipb.ListTagsResponse, error) {
+	f.rec.record("ListTags")
+	return f.listTags(in)
 }
 
 // -----------------------------------------------------------------------
@@ -413,7 +441,12 @@ func mustBuildActorTemplateWithAuth(t *testing.T, atespace, templateName, imageD
 // not leak state through them).
 func resetSubstrateAgentStateForTest(t *testing.T) {
 	t.Helper()
-	t.Cleanup(WipeSubstrateAgentStateForTest())
+	restoreState := WipeSubstrateAgentStateForTest()
+	restoreTemplates := ResetSubstrateTemplateUsageForTest()
+	t.Cleanup(func() {
+		restoreTemplates()
+		restoreState()
+	})
 }
 
 // TestEnsureActorTemplate_FailedGoldenSnapshotIsCleanedUp is the regression
@@ -455,7 +488,7 @@ func TestEnsureActorTemplate_FailedGoldenSnapshotIsCleanedUp(t *testing.T) {
 
 	err := ensureActorTemplate(context.Background(), fc, atespace, templateName,
 		&ateapipb.ActorTemplate{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: templateName}},
-		time.Second, func(time.Duration) {})
+		time.Second, time.Now, func(context.Context, time.Duration) error { return nil }, launchHooks{})
 	if err == nil || !strings.Contains(err.Error(), "golden snapshot failed") {
 		t.Fatalf("ensureActorTemplate() error = %v, want a golden-snapshot-failed error", err)
 	}

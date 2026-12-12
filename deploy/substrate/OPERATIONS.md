@@ -7,60 +7,42 @@ where the runtime's other known limits are tracked. See `README.md` for
 install and `cluster/README.md` for the cluster-level prerequisites these
 procedures assume are already in place.
 
-## Warm the template before first use
+## Async launch and optional template pre-warming
 
 Creating the first agent on a given template builds its golden `ActorTemplate`
 snapshot, which can take on the order of a minute or more — dominated by the
-golden build itself, not broker or hub overhead. The hub's control-channel
-dispatch has a fixed timeout; if the golden build plus actor bootstrap
-doesn't finish inside it, the hub gives up and sends a rollback delete that
-races the still-in-progress create. The broker's create finishes anyway,
-leaving a **running, unbootstrapped actor the hub doesn't know about**,
-holding a worker indefinitely. A cold template build is the easiest way to
-hit this, but it is a general dispatch-timeout gap, not specific to this
-runtime.
+golden build itself, not broker or hub overhead.
 
-**Timeout invariant.** The hub→broker create timeout must be at least the
-substrate start budget: actor create, then bootstrap, then the wait for the
-actor to reach `RUNNING`. The two sides are bounded by different settings,
-and only one of them can be configured today:
+With Hub async launch enabled (`hub.async_agent_launch` and
+`hub.async_agent_start`, both on by default), `SubstrateRuntime` supports
+non-blocking async launches end-to-end:
 
-- **Broker side (the start budget).** The wait for `RUNNING` is bounded by
-  `defaultActorRunningTimeout` in `pkg/runtime/substrate_runtime.go`
-  (5 minutes). It is a compiled-in constant, not a setting, and so is the
-  post-start healthz wait. On a cold template, the golden build that runs
-  before this is bounded separately by `runtimes.<name>.substrate.template_ready_timeout`,
-  the only configurable substrate start bound (default 10 minutes).
-- **Hub side (the create timeout).** There is **no hub setting** for this. A
-  substrate broker serves every create synchronously (it does not support
-  async launch, so `hub.launch_timeout` does not apply). The hub waits on a
-  fixed 180-second request timeout, whether it dispatches over the control
-  channel or calls the broker directly over HTTP.
+- `POST /api/v1/agents` returns immediately with `launchPending: true` while
+  the broker builds the golden `ActorTemplate` and boots the actor in the
+  background, reporting `actor_template`, `container_start`, and
+  `startup_gate` progress to the Hub.
+- The broker sends pre-create checkpoints before `CreateActorTemplate` and
+  `CreateActor`, honors `hub.launch_timeout` and user stop/delete cancellation,
+  and removes any created actor and its `default` `EgressPolicy` via
+  UID-preconditioned `DeleteResource` on abort or timeout rather than leaking
+  an orphaned actor.
+- Make sure `hub.launch_timeout` is large enough to cover your worst-case cold
+  golden build (`runtimes.<name>.substrate.template_ready_timeout`, default 10m)
+  plus actor boot and bootstrap.
 
-The hub's fixed 180 seconds is shorter than the broker's worst-case start
-budget, so the invariant only holds when the start actually finishes inside
-the hub's window. Warming the template (below) keeps the golden build out of
-the request path. Until the hub timeout becomes configurable, treat a create
-that times out on the hub as the orphaned-actor case described above.
-
-Warm a golden for a brand-new project by creating one throwaway agent first —
-the first `CreateActorTemplate` for a project needs that project's atespace
-to exist, and an ordinary `scion start` creates it as a side effect:
+Pre-warming a template before real traffic is still useful when you want the
+first user create to take the fast sub-second restore path (or if a caller
+forces synchronous create, where the Hub waits on a 180-second request timeout):
 
 ```sh
-# Start a throwaway agent on the profile/template you're about to use for
-# real. The first create against a new template builds the golden snapshot
-# and can take well over a minute — expected here.
+# Start a throwaway agent on the profile/template you want to warm.
 scion start --profile substrate warm-template-check "echo warm"
 
-# Wait for it to actually reach `running` before treating the template as
-# warm — don't just wait for the command to return.
+# Wait for it to reach `running`.
 scion list | grep warm-template-check
 
-# Clean up the throwaway agent. The template and its golden snapshot are
-# NOT deleted with it (there is no template GC yet) — that's the point: the
-# next real create against the same template reuses the now-ready golden
-# and takes the fast (sub-second broker dispatch) path.
+# Clean up the throwaway agent. The template and its golden snapshot stay warm
+# until template GC reclaims idle templates (default TTL: 24h).
 scion delete warm-template-check
 ```
 
@@ -73,6 +55,41 @@ content-addressed name — a new image digest, resource shape,
 signing-key rotation (which changes the embedded public JWKS digest). (In
 Substrate v1.0.0, sandbox class and `SandboxConfig` live on the `WorkerPool`
 via `cluster/workerpool.yaml` rather than in broker settings.)
+
+## ActorTemplate garbage collection
+
+Every distinct `(image digest, worker_selector, snapshot_storage, resource
+limits, egress_trust_bundle)` tuple produces a content-addressed `ActorTemplate`
+named `scion-<hash>` with a golden snapshot in GCS. The Substrate broker runs a
+periodic background template GC sweep to reclaim unused templates and their
+golden snapshots without manual cleanup:
+
+- `runtimes.<name>.substrate.template_gc_interval`: sweep cadence (Go duration;
+  default `1h`; minimum non-zero value `1m`; set `"0s"` to disable background
+  GC). The first sweep runs one full interval after startup/discovery (never
+  immediately at `t=0`).
+- `runtimes.<name>.substrate.template_gc_ttl`: minimum idle age before an
+  unreferenced template is evicted (Go duration; default `24h`; set `"0s"` to
+  disable TTL eviction). Idle age is measured from the latest of `create_time`,
+  `update_time`, or last observed use by `Run` / live actor reference.
+- `runtimes.<name>.substrate.template_gc_max_count`: optional per-atespace
+  maximum number of Scion-managed templates (`0` disables count-based eviction).
+  When positive, excess unreferenced templates are evicted least-recently-used
+  first after TTL eviction.
+
+Safety invariants:
+
+- Only templates whose atespace and template name both start with `scion-` are
+  considered.
+- GC skips any template referenced by an actor in **any** state (running,
+  suspended, suspending, resuming, crashed, reverting, or deleting), any actor
+  snapshot, any actor `source_tag`, any non-golden `Tag`, an in-flight `Run`,
+  or an in-progress golden build younger than `template_ready_timeout`.
+- Failed golden-snapshot templates and unready builds that have exceeded
+  `template_ready_timeout` with no references are reclaimed on the next sweep.
+- If any `ListActorTemplates`, `ListActors`, or `ListTags` RPC fails, the sweep
+  fails closed and deletes nothing. Every `DeleteActorTemplate` passes
+  `DeleteOptions.Uid` so a concurrently replaced template is never touched.
 
 ## After a broker restart
 
@@ -467,8 +484,8 @@ this broker are:
   and force-clean itself leaking the actor's host-side directory — see "A
   pre-restart actor stuck in `DELETING`" above.
 - Slow first creates against a cold template, and a template's golden build
-  competing with real actors for pool workers — see "Warm the template
-  before first use" above.
+  competing with real actors for pool workers — see "Async launch and optional
+  template pre-warming" above.
 - gVisor snapshots only restoring on a matching CPU platform — see
   `cluster/README.md`, "gVisor node pool".
 - NetworkPolicy enforcement requiring an enforcing CNI with no built-in
@@ -581,5 +598,3 @@ this broker are:
 
 - The record-less-actor and stuck-`DELETING` cleanup above are manual runbook
   steps. Nothing in this folder scripts them.
-- No golden-template garbage collection: a warmed-but-unused template's
-  snapshot is never automatically reclaimed.

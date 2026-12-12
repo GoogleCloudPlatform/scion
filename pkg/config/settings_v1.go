@@ -3619,6 +3619,23 @@ type V1SubstrateConfig struct {
 	// ActorTemplate to become ready (a Go duration string, e.g. "10m").
 	// Defaults to 10 minutes when empty.
 	TemplateReadyTimeout string `json:"template_ready_timeout,omitempty" yaml:"template_ready_timeout,omitempty" koanf:"template_ready_timeout"`
+	// TemplateGCInterval sets how often the Runtime Broker sweeps unused
+	// Scion-managed ActorTemplates (a Go duration string, e.g. "1h"). Empty
+	// defaults to 1 hour; positive values must be at least 1m; "0s" disables
+	// periodic template garbage collection.
+	TemplateGCInterval string `json:"template_gc_interval,omitempty" yaml:"template_gc_interval,omitempty" koanf:"template_gc_interval"`
+	// TemplateGCTTL sets how long an unreferenced Scion-managed ActorTemplate
+	// must remain idle (since creation, update, or last observed use) before
+	// periodic GC deletes it (a Go duration string, e.g. "24h"). Empty
+	// defaults to 24 hours; "0s" disables TTL-based eviction (only
+	// TemplateGCMaxCount, if positive, applies).
+	TemplateGCTTL string `json:"template_gc_ttl,omitempty" yaml:"template_gc_ttl,omitempty" koanf:"template_gc_ttl"`
+	// TemplateGCMaxCount caps how many Scion-managed ActorTemplates are
+	// retained per atespace under LRU eviction. When an atespace holds more
+	// than this many templates, periodic GC evicts the least-recently-used
+	// unreferenced templates until the count is within the cap (referenced
+	// templates are never evicted). 0 disables count-based LRU eviction.
+	TemplateGCMaxCount int `json:"template_gc_max_count,omitempty" yaml:"template_gc_max_count,omitempty" koanf:"template_gc_max_count"`
 	// RouterCAFile is a PEM CA bundle verifying the atenet-router serving
 	// certificate. Empty uses the ateapi trust source (cluster_trust_bundle,
 	// ca_file, or the servicedns ClusterTrustBundles).

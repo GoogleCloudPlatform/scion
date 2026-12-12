@@ -72,6 +72,7 @@ const (
 var knownResourceKinds = map[string]bool{
 	api.ResourceKindSecret: true, api.ResourceKindSecretProviderClass: true, api.ResourceKindPod: true,
 	api.ResourceKindContainer: true, api.ResourceKindSandbox: true, api.ResourceKindCloudRunInstance: true,
+	api.ResourceKindSubstrateActor: true,
 }
 
 // AbandonCreateRun undoes the reservation of a failed create's run that

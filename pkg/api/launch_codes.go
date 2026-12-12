@@ -74,6 +74,12 @@ const (
 	// LaunchStepInstanceCreate: the Cloud Run Instances runtime is creating
 	// the agent's instance (CreateInstance).
 	LaunchStepInstanceCreate = "instance_create"
+	// LaunchStepActorTemplate: the Substrate runtime is building or waiting
+	// for the content-addressed ActorTemplate's golden snapshot.
+	LaunchStepActorTemplate = "actor_template"
+	// LaunchStepActorCreate: the Substrate runtime is creating the agent's
+	// actor (CreateActor).
+	LaunchStepActorCreate = "actor_create"
 )
 
 // Launch failure codes.

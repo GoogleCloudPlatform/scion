@@ -15,11 +15,22 @@ func TestHasAttachSupport_SubstrateRuntimeSupported(t *testing.T) {
 	}
 }
 
-// The substrate runtime does not call the async launch hooks, so it must
-// opt out of async launch; a runtime without the method keeps the default.
+// SubstrateRuntime implements the async launch hooks (Checkpoint,
+// OnResourceCreated, Progress, DeleteResource, ResourceAbsent), so it must
+// support async launch; a runtime opting out via AsyncLaunchUnsupportedRuntime
+// still returns false, and a runtime without the method keeps the default.
+type fakeAsyncUnsupportedRuntime struct {
+	*MockRuntime
+}
+
+func (*fakeAsyncUnsupportedRuntime) AsyncLaunchUnsupported() bool { return true }
+
 func TestHasAsyncLaunchSupport(t *testing.T) {
-	if HasAsyncLaunchSupport(&SubstrateRuntime{}) {
-		t.Error("HasAsyncLaunchSupport(&SubstrateRuntime{}) = true, want false: substrate does not call Checkpoint/OnResourceCreated")
+	if !HasAsyncLaunchSupport(&SubstrateRuntime{}) {
+		t.Error("HasAsyncLaunchSupport(&SubstrateRuntime{}) = false, want true: substrate calls Checkpoint/OnResourceCreated and implements DeleteResource")
+	}
+	if HasAsyncLaunchSupport(&fakeAsyncUnsupportedRuntime{MockRuntime: &MockRuntime{}}) {
+		t.Error("HasAsyncLaunchSupport(fakeAsyncUnsupportedRuntime) = true, want false")
 	}
 	if !HasAsyncLaunchSupport(&MockRuntime{}) {
 		t.Error("HasAsyncLaunchSupport(&MockRuntime{}) = false, want true: a runtime without the method is supported")
