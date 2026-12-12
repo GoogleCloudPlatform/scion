@@ -33,6 +33,10 @@ import {
   resetProjectGitHubRequestsForTests,
   setProjectGitHubVisibility,
 } from '../../client/project-github.js';
+import {
+  resetProjectNavContextForTests,
+  seedProjectNavContext,
+} from '../../client/project-nav-context.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../utils/feature-flags.js';
 import {
   clearProjectGitHubTabsForTests,
@@ -627,19 +631,23 @@ describe('Project GitHub page shell (M1.5)', () => {
     expect(header?.pageTitle).toBe('GitHub');
   });
 
-  it('shows the contextual GitHub nav entry in scion-nav only when remote is on App host and App is configured', async () => {
+  it('shows the contextual Integrations nav entry in scion-nav for owners/admins only when remote is on App host and App is configured', async () => {
+    resetProjectNavContextForTests();
     stubProjectFetch(makeProjectGitHub());
     const nav = document.createElement('scion-nav') as ScionNav;
-    nav.currentPath = '/projects/proj-gh-1/github';
+    nav.currentPath = '/projects/proj-gh-1/integrations/github';
     document.body.appendChild(nav);
 
     await vi.waitFor(() => {
-      expect(nav.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')).not.toBeNull();
+      expect(
+        nav.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/integrations"]')
+      ).not.toBeNull();
     });
-    const link = nav.shadowRoot!.querySelector('a[href="/projects/proj-gh-1/github"]')!;
+    const link = nav.shadowRoot!.querySelector('a[href="/projects/proj-gh-1/integrations"]')!;
     expect(link.classList.contains('active')).toBe(true);
-    expect(link.textContent).toContain('GitHub');
-    expect(link.querySelector('sl-icon')?.getAttribute('name')).toBe('github');
+    expect(link.textContent).toContain('Integrations');
+    expect(link.querySelector('sl-icon')?.getAttribute('name')).toBe('plug');
+    expect(nav.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')).toBeNull();
 
     // Leaving project routes hides the contextual section
     nav.currentPath = '/projects';
@@ -647,15 +655,36 @@ describe('Project GitHub page shell (M1.5)', () => {
     expect(nav.shadowRoot?.querySelector('[data-testid="nav-project-section"]')).toBeNull();
     nav.remove();
 
-    // Negative fetch path: mount on /projects/proj-gh-1/github so nav actually fetches the read model
+    // Member/viewer capability gate: Integrations must remain hidden even when GitHub is visible
     resetProjectGitHubRequestsForTests();
+    resetProjectNavContextForTests();
+    seedProjectNavContext({
+      ...GITHUB_PROJECT,
+      path: '/tmp/acme-api',
+      agentCount: 0,
+      _capabilities: { actions: ['read'] },
+    });
+    setProjectGitHubVisibility('proj-gh-1', true);
+    const navMember = document.createElement('scion-nav') as ScionNav;
+    navMember.currentPath = '/projects/proj-gh-1';
+    document.body.appendChild(navMember);
+    await navMember.updateComplete;
+    expect(
+      navMember.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/integrations"]')
+    ).toBeNull();
+    expect(navMember.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')).toBeNull();
+    navMember.remove();
+
+    // Negative fetch path: mount on /projects/proj-gh-1/integrations/github so nav resolves via project context
+    resetProjectGitHubRequestsForTests();
+    resetProjectNavContextForTests();
     const fetchMockHidden = stubProjectFetch(
       makeProjectGitHub({
         app: { configured: false, slug: '', web_host: 'github.com' },
       })
     );
     const navHiddenFetch = document.createElement('scion-nav') as ScionNav;
-    navHiddenFetch.currentPath = '/projects/proj-gh-1/github';
+    navHiddenFetch.currentPath = '/projects/proj-gh-1/integrations/github';
     document.body.appendChild(navHiddenFetch);
     await vi.waitFor(() => {
       expect(fetchMockHidden).toHaveBeenCalledWith(
@@ -666,12 +695,18 @@ describe('Project GitHub page shell (M1.5)', () => {
     await flushMicrotasks();
     await navHiddenFetch.updateComplete;
     expect(
-      navHiddenFetch.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')
+      navHiddenFetch.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/integrations"]')
     ).toBeNull();
     navHiddenFetch.remove();
 
-    // Negative visibility-event path: mount on /projects/proj-gh-1 and broadcast visible=false
+    // Negative visibility-event path: mount on /projects/proj-gh-1 with owner caps and toggle event
     resetProjectGitHubRequestsForTests();
+    resetProjectNavContextForTests();
+    seedProjectNavContext({
+      ...GITHUB_PROJECT,
+      path: '/tmp/acme-api',
+      agentCount: 0,
+    });
     const navHiddenEvent = document.createElement('scion-nav') as ScionNav;
     navHiddenEvent.currentPath = '/projects/proj-gh-1';
     document.body.appendChild(navHiddenEvent);
@@ -680,24 +715,25 @@ describe('Project GitHub page shell (M1.5)', () => {
     setProjectGitHubVisibility('proj-gh-1', false);
     await navHiddenEvent.updateComplete;
     expect(
-      navHiddenEvent.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')
+      navHiddenEvent.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/integrations"]')
     ).toBeNull();
 
     // Positive then negative toggle via event
     setProjectGitHubVisibility('proj-gh-1', true);
     await navHiddenEvent.updateComplete;
     expect(
-      navHiddenEvent.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')
+      navHiddenEvent.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/integrations"]')
     ).not.toBeNull();
 
     setProjectGitHubVisibility('proj-gh-1', false);
     await navHiddenEvent.updateComplete;
     expect(
-      navHiddenEvent.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')
+      navHiddenEvent.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/integrations"]')
     ).toBeNull();
   });
 
   it('resolves GitHub visibility on project-detail for sidebar nav without rendering a duplicate header button', async () => {
+    resetProjectNavContextForTests();
     window.history.replaceState({}, '', '/projects/proj-gh-1');
     class MockEventSource {
       addEventListener(): void {}
@@ -706,7 +742,7 @@ describe('Project GitHub page shell (M1.5)', () => {
     }
     vi.stubGlobal('EventSource', MockEventSource);
 
-    // Visible case: project-detail resolves GitHub visibility -> sidebar shows GitHub, header has no duplicate button
+    // Visible case: project-detail resolves GitHub visibility -> sidebar shows Integrations, header has no duplicate button
     stubProjectFetch(makeProjectGitHub());
     const nav = document.createElement('scion-nav') as ScionNav;
     nav.currentPath = '/projects/proj-gh-1';
@@ -717,7 +753,9 @@ describe('Project GitHub page shell (M1.5)', () => {
     document.body.appendChild(detail);
 
     await vi.waitFor(() => {
-      expect(nav.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')).not.toBeNull();
+      expect(
+        nav.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/integrations"]')
+      ).not.toBeNull();
     });
     expect(detail.shadowRoot?.querySelector('[data-github-link]')).toBeNull();
     detail.remove();
@@ -725,6 +763,7 @@ describe('Project GitHub page shell (M1.5)', () => {
 
     // Hidden case (remote not on App host): wait deterministically on the /github fetch
     resetProjectGitHubRequestsForTests();
+    resetProjectNavContextForTests();
     const fetchMockHidden = stubProjectFetch(
       makeProjectGitHub({
         remote: { owner: 'Acme', repo: 'api', on_app_host: false },
@@ -749,13 +788,14 @@ describe('Project GitHub page shell (M1.5)', () => {
     await detailHidden.updateComplete;
     await navHidden.updateComplete;
     expect(detailHidden.shadowRoot?.querySelector('[data-github-link]')).toBeNull();
-    expect(navHidden.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/github"]')).toBeNull();
+    expect(
+      navHidden.shadowRoot?.querySelector('a[href="/projects/proj-gh-1/integrations"]')
+    ).toBeNull();
     detailHidden.remove();
     navHidden.remove();
   });
 
-  it('renders a one-line GitHub link in Project Settings (connected, disconnected, and hidden states)', async () => {
-    // Connected
+  it('omits the legacy GitHub summary link from Project Settings (now consolidated in Integrations)', async () => {
     stubProjectFetch(makeProjectGitHub());
     const settingsConn = document.createElement(
       'scion-page-project-settings'
@@ -764,83 +804,13 @@ describe('Project GitHub page shell (M1.5)', () => {
     document.body.appendChild(settingsConn);
 
     await vi.waitFor(() => {
-      expect(
-        settingsConn.shadowRoot?.querySelector('[data-testid="project-settings-github-link"]')
-      ).not.toBeNull();
+      expect(settingsConn.shadowRoot?.querySelector('h1')?.textContent).toContain('Settings');
     });
-    const connBlock = settingsConn.shadowRoot!.querySelector(
-      '[data-testid="project-settings-github-link"]'
-    )!;
-    expect(connBlock.textContent?.replace(/\s+/g, ' ')).toContain(
-      'GitHub: connected to Acme/api — Manage →'
-    );
-    const manageLink = settingsConn.shadowRoot!.querySelector(
-      '[data-testid="project-settings-github-manage-link"]'
-    ) as HTMLAnchorElement;
-    expect(manageLink.getAttribute('href')).toBe('/projects/proj-gh-1/github');
+    expect(
+      settingsConn.shadowRoot?.querySelector('[data-testid="project-settings-github-link"]')
+    ).toBeNull();
     expect(settingsConn.shadowRoot!.querySelector('scion-project-github-card')).toBeNull();
     settingsConn.remove();
-
-    // Disconnected
-    resetProjectGitHubRequestsForTests();
-    stubProjectFetch(
-      makeProjectGitHub({
-        association: {
-          installation_id: null,
-          account_login: '',
-          basis: null,
-          write_allowed: false,
-          authorized: false,
-          verified: true,
-          error_code: '',
-          reason: '',
-        },
-      })
-    );
-    const settingsDisconn = document.createElement(
-      'scion-page-project-settings'
-    ) as ScionPageProjectSettings;
-    settingsDisconn.projectId = 'proj-gh-1';
-    document.body.appendChild(settingsDisconn);
-
-    await vi.waitFor(() => {
-      expect(
-        settingsDisconn.shadowRoot?.querySelector(
-          '[data-testid="project-settings-github-connect-link"]'
-        )
-      ).not.toBeNull();
-    });
-    const disconnBlock = settingsDisconn.shadowRoot!.querySelector(
-      '[data-testid="project-settings-github-link"]'
-    )!;
-    expect(disconnBlock.textContent?.replace(/\s+/g, ' ')).toContain(
-      'GitHub: Not connected — Set up →'
-    );
-    settingsDisconn.remove();
-
-    // Hidden when App not configured: wait deterministically on the /github fetch
-    resetProjectGitHubRequestsForTests();
-    const fetchMockHidden = stubProjectFetch(
-      makeProjectGitHub({
-        app: { configured: false, slug: '', web_host: 'github.com' },
-      })
-    );
-    const settingsHidden = document.createElement(
-      'scion-page-project-settings'
-    ) as ScionPageProjectSettings;
-    settingsHidden.projectId = 'proj-gh-1';
-    document.body.appendChild(settingsHidden);
-    await vi.waitFor(() => {
-      expect(fetchMockHidden).toHaveBeenCalledWith(
-        expect.stringContaining('/projects/proj-gh-1/github'),
-        expect.anything()
-      );
-    });
-    await flushMicrotasks();
-    await settingsHidden.updateComplete;
-    expect(
-      settingsHidden.shadowRoot?.querySelector('[data-testid="project-settings-github-link"]')
-    ).toBeNull();
   });
 
   it('updates header and tab enablement when binding and removing on the Connection tab (github-info-changed round trip)', async () => {

@@ -49,6 +49,11 @@ describe('app-shell page title with a query string', () => {
 
   it('names a pattern-match route with a query string or hash', () => {
     expect(titleFor('/projects/p-1/settings?tab=env')).toBe('Project Settings');
+    expect(titleFor('/projects/p-1/integrations')).toBe('Integrations');
+    expect(titleFor('/projects/p-1/integrations/github')).toBe('Integrations');
+    expect(titleFor('/projects/p-1/integrations/github?tab=automation&add=github.command')).toBe(
+      'Integrations'
+    );
     expect(titleFor('/agents/new?project=p-1')).toBe('Create Agent');
     expect(titleFor('/terminals#a-1')).toBe('Terminals');
     expect(titleFor('/admin/integrations/skill-registries')).toBe('Integrations');

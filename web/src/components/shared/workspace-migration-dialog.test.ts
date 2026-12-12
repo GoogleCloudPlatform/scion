@@ -245,12 +245,12 @@ describe('scion-workspace-migration-dialog', () => {
     const unreachable = el.shadowRoot?.querySelector('[data-check-code="remote_unreachable"]');
     expect(unreachable?.classList.contains('status-block')).toBe(true);
     expect(unreachable?.textContent).toContain('Git remote could not be reached');
-    expect(unreachable?.querySelector('a[href="/projects/proj-1/github"]')?.textContent).toBe(
-      'GitHub App'
-    );
-    expect(unreachable?.querySelector('a[href="/projects/proj-1/settings"]')?.textContent).toBe(
-      'Git SSH key'
-    );
+    expect(
+      unreachable?.querySelector('a[href="/projects/proj-1/integrations/github"]')?.textContent
+    ).toBe('GitHub App');
+    expect(
+      unreachable?.querySelector('a[href="/projects/proj-1/integrations/scm"]')?.textContent
+    ).toBe('Git SSH key');
     expect(
       unreachable?.querySelector('a[href="/projects/proj-1/settings?tab=secrets"]')?.textContent
     ).toBe('Project secrets');

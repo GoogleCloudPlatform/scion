@@ -663,7 +663,9 @@ export class ScionPageGitHubAppSetup extends LitElement {
             variant="default"
             data-testid="project-connection-button"
             @click=${() =>
-              navigateTo(`/projects/${encodeURIComponent(project.id)}/github?tab=connection`)}
+              navigateTo(
+                `/projects/${encodeURIComponent(project.id)}/integrations/github?tab=connection`
+              )}
           >
             <sl-icon slot="prefix" name="github"></sl-icon>
             Connection

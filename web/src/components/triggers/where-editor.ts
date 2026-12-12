@@ -83,7 +83,7 @@ export const SYSTEM_ONE_POOL_REPLACING_UNBOUND_HINT =
  * System One's review changes the tab or path.
  */
 export const PROJECT_SYSTEM_ONE_INSTANCES_SETTINGS_ROUTE =
-  '/projects/{projectId}/settings?tab=system-one-instances';
+  '/projects/{projectId}/integrations/system';
 
 /** CLI command shown to users who can manage project System One instances. */
 export const SYSTEM_ONE_ADD_INSTANCE_CLI = 'scion project system-one add <instance>';

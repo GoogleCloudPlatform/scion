@@ -165,11 +165,11 @@ describe('scion-admin-github-routing', () => {
     const apiRow = query(element, '[data-routing-row="4412:acme/api"]')!;
     expect(apiRow.textContent).toContain('acme/api');
     expect(apiRow.querySelector('[data-project-id="proj-api"] a')?.getAttribute('href')).toBe(
-      '/projects/proj-api/github'
+      '/projects/proj-api/integrations/github'
     );
     expect(
       apiRow.querySelector('[data-project-id="proj-api-staging"] a')?.getAttribute('href')
-    ).toBe('/projects/proj-api-staging/github');
+    ).toBe('/projects/proj-api-staging/integrations/github');
     expect(
       apiRow.querySelector('[data-project-id="proj-api"] [data-has-github-triggers]')
     ).not.toBeNull();

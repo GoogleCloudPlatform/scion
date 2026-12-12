@@ -502,6 +502,9 @@ export class ScionApp extends LitElement {
     if (path.match(/^\/projects\/[^/]+\/schedules$/)) {
       return 'Schedules';
     }
+    if (path.match(/^\/projects\/[^/]+\/integrations(\/.*)?$/)) {
+      return 'Integrations';
+    }
     if (path.match(/^\/projects\/[^/]+\/github$/)) {
       return 'GitHub';
     }

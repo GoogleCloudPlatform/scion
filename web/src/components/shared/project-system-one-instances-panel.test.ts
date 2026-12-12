@@ -447,8 +447,9 @@ describe('scion-project-system-one-instances-panel (ptone/scion#10188, MOCK/comp
     expect(selectedValue).toBe('gemini-fast');
   });
 
-  it('gates the ?tab=system-one-instances tab in project-settings on hub.system_one AND manage_system_one_instances', async () => {
-    const makeSettingsFetch = (actions: string[]) => {
+  it('gates the System Integrations tab in project-integrations on hub.system_one AND manage_system_one_instances', async () => {
+    await import('../pages/project-integrations.js');
+    const makePageFetch = (actions: string[]) => {
       const requested: string[] = [];
       fetchSpy.mockImplementation((input) => {
         const url =
@@ -463,6 +464,9 @@ describe('scion-project-system-one-instances-panel (ptone/scion#10188, MOCK/comp
               _capabilities: { actions },
             })
           );
+        }
+        if (url.endsWith('/api/v1/projects/proj-1/settings')) {
+          return Promise.resolve(jsonResponse({ systemOneEvaluation: 'off' }));
         }
         if (url.endsWith('/system-one/available-instances')) {
           return Promise.resolve(
@@ -479,77 +483,93 @@ describe('scion-project-system-one-instances-panel (ptone/scion#10188, MOCK/comp
       return requested;
     };
 
-    window.history.replaceState({}, '', '/projects/proj-1/settings?tab=system-one-instances');
+    window.history.replaceState({}, '', '/projects/proj-1/integrations/system');
 
     // 1. hub.system_one OFF -> tab absent, zero /system-one/ API calls
     setServerFlags({ 'hub.system_one': false });
-    const reqsFlagOff = makeSettingsFetch(['read', 'update', 'manage_system_one_instances']);
-    const pageFlagOff = document.createElement(
-      'scion-page-project-settings'
-    ) as ScionPageProjectSettings;
+    const reqsFlagOff = makePageFetch(['read', 'update', 'manage_system_one_instances']);
+    const pageFlagOff = document.createElement('scion-page-project-integrations') as HTMLElement & {
+      projectId: string;
+    };
     pageFlagOff.projectId = 'proj-1';
     document.body.appendChild(pageFlagOff);
     await vi.waitFor(() => {
-      expect(pageFlagOff.shadowRoot!.textContent).toContain('Project Resources');
+      expect(
+        pageFlagOff.shadowRoot!.querySelector('[data-testid="integrations-empty-state"]')
+      ).not.toBeNull();
     });
-    expect(pageFlagOff.shadowRoot!.querySelector('[data-tab-system-one-instances]')).toBeNull();
     expect(
-      pageFlagOff.shadowRoot!.querySelector('scion-project-system-one-instances-panel')
+      pageFlagOff.shadowRoot!.querySelector('[data-testid="project-integrations-tab-system"]')
     ).toBeNull();
     expect(reqsFlagOff.some((u) => u.includes('/system-one/'))).toBe(false);
     pageFlagOff.remove();
 
     // 2a. hub.system_one ON, has project update but lacks manage_system_one_instances -> tab absent, zero /system-one/ calls
     setServerFlags({ 'hub.system_one': true });
-    const reqsNoCap = makeSettingsFetch(['read', 'update']);
-    const pageNoCap = document.createElement(
-      'scion-page-project-settings'
-    ) as ScionPageProjectSettings;
+    const reqsNoCap = makePageFetch(['read', 'update']);
+    const pageNoCap = document.createElement('scion-page-project-integrations') as HTMLElement & {
+      projectId: string;
+    };
     pageNoCap.projectId = 'proj-1';
     document.body.appendChild(pageNoCap);
     await vi.waitFor(() => {
-      expect(pageNoCap.shadowRoot!.textContent).toContain('Project Resources');
+      expect(
+        pageNoCap.shadowRoot!.querySelector('[data-testid="integrations-empty-state"]')
+      ).not.toBeNull();
     });
-    expect(pageNoCap.shadowRoot!.querySelector('[data-tab-system-one-instances]')).toBeNull();
     expect(
-      pageNoCap.shadowRoot!.querySelector('scion-project-system-one-instances-panel')
+      pageNoCap.shadowRoot!.querySelector('[data-testid="project-integrations-tab-system"]')
     ).toBeNull();
     expect(reqsNoCap.some((u) => u.includes('/system-one/'))).toBe(false);
     pageNoCap.remove();
 
-    // 2b. hub.system_one ON, read-only user -> tab absent, zero /system-one/ calls
-    const reqsReadOnly = makeSettingsFetch(['read']);
+    // 2b. hub.system_one ON, read-only user -> permission-required state, zero /system-one/ calls
+    const reqsReadOnly = makePageFetch(['read']);
     const pageReadOnly = document.createElement(
-      'scion-page-project-settings'
-    ) as ScionPageProjectSettings;
+      'scion-page-project-integrations'
+    ) as HTMLElement & { projectId: string };
     pageReadOnly.projectId = 'proj-1';
     document.body.appendChild(pageReadOnly);
     await vi.waitFor(() => {
-      expect(pageReadOnly.shadowRoot!.textContent).toContain('Demo Project Settings');
+      expect(
+        pageReadOnly.shadowRoot!.querySelector('[data-testid="integrations-permission-required"]')
+      ).not.toBeNull();
     });
-    expect(pageReadOnly.shadowRoot!.querySelector('[data-tab-system-one-instances]')).toBeNull();
-    expect(
-      pageReadOnly.shadowRoot!.querySelector('scion-project-system-one-instances-panel')
-    ).toBeNull();
     expect(reqsReadOnly.some((u) => u.includes('/system-one/'))).toBe(false);
     pageReadOnly.remove();
 
     // 3. hub.system_one ON + manage_system_one_instances -> tab active and panel mounts!
     setServerFlags({ 'hub.system_one': true });
-    makeSettingsFetch(['read', 'update', 'manage_system_one_instances']);
-    const pageAuth = document.createElement(
-      'scion-page-project-settings'
-    ) as ScionPageProjectSettings;
+    makePageFetch(['read', 'update', 'manage_system_one_instances']);
+    const pageAuth = document.createElement('scion-page-project-integrations') as HTMLElement & {
+      projectId: string;
+    };
     pageAuth.projectId = 'proj-1';
     document.body.appendChild(pageAuth);
     await vi.waitFor(() => {
-      const tab = pageAuth.shadowRoot!.querySelector('[data-tab-system-one-instances]');
+      const tab = pageAuth.shadowRoot!.querySelector(
+        '[data-testid="project-integrations-tab-system"]'
+      );
       expect(tab).not.toBeNull();
       expect(tab!.hasAttribute('active')).toBe(true);
+      const sysTab = pageAuth.shadowRoot!.querySelector('scion-project-system-integrations-tab');
+      expect(sysTab).not.toBeNull();
       expect(
-        pageAuth.shadowRoot!.querySelector('scion-project-system-one-instances-panel')
+        sysTab!.shadowRoot?.querySelector('scion-project-system-one-instances-panel')
       ).not.toBeNull();
     });
     pageAuth.remove();
+
+    // 4. project-settings no longer renders the System One instances tab
+    const settingsPage = document.createElement(
+      'scion-page-project-settings'
+    ) as ScionPageProjectSettings;
+    settingsPage.projectId = 'proj-1';
+    document.body.appendChild(settingsPage);
+    await vi.waitFor(() => {
+      expect(settingsPage.shadowRoot!.textContent).toContain('Project Resources');
+    });
+    expect(settingsPage.shadowRoot!.querySelector('[data-tab-system-one-instances]')).toBeNull();
+    settingsPage.remove();
   });
 });

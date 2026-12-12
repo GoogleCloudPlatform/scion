@@ -23,8 +23,7 @@
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
-import type { User } from '../../shared/types.js';
-import { canAny } from '../../shared/types.js';
+import { can, canAny, type Capabilities, type User } from '../../shared/types.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import {
   fetchProjectGitHub,
@@ -55,8 +54,12 @@ import {
   INBOX_DASHBOARD_FLAG,
   isFeatureEnabled,
   isInboxDashboardEnabled,
+  jiraIntegrationEnabled,
   MESSAGE_POLICIES_FLAG,
+  projectSshKeyEnabled,
+  scmMultiProviderEnabled,
   SYSTEM_ONE_FLAG,
+  systemOneEnabled,
   TOKENOMICS_PRICING_FLAG,
   TRIGGERS_FLAG,
 } from '../../utils/feature-flags.js';
@@ -413,12 +416,17 @@ export class ScionNav extends LitElement {
       return;
     }
 
-    // Only fetch directly from nav when on the GitHub subpage itself; other
-    // project pages (detail, settings) resolve visibility when the project has
-    // a git remote and broadcast via PROJECT_GITHUB_VISIBILITY_EVENT so
-    // hub-managed projects without a remote make zero extra requests.
+    // Only fetch directly from nav when on the Integrations or legacy GitHub
+    // subpage itself and the caller has owner/admin capabilities; other project
+    // pages (detail, settings) resolve visibility when the project has a git
+    // remote and broadcast via PROJECT_GITHUB_VISIBILITY_EVENT so hub-managed
+    // projects without a remote (and non-admin members) make zero extra requests.
     const pathname = this.currentPath.split(/[?#]/, 1)[0];
-    if (!pathname.match(/^\/projects\/[^/]+\/github$/)) {
+    if (!pathname.match(/^\/projects\/[^/]+\/(?:github|integrations(?:\/.*)?)$/)) {
+      return;
+    }
+    const caps = this.projectNavContext?.capabilities;
+    if (!canAny(caps, 'update', 'delete', 'manage')) {
       return;
     }
 
@@ -886,6 +894,15 @@ export class ScionNav extends LitElement {
     `;
   }
 
+  private hasVisibleProjectIntegrations(projectId: string, caps?: Capabilities): boolean {
+    if (!canAny(caps, 'update', 'delete', 'manage')) return false;
+    if (this.githubNavProjectId === projectId) return true;
+    if (projectSshKeyEnabled() || scmMultiProviderEnabled()) return true;
+    if (jiraIntegrationEnabled()) return true;
+    if (systemOneEnabled() && can(caps, 'manage_system_one_instances')) return true;
+    return false;
+  }
+
   private renderProjectSection(projectId: string): TemplateResult {
     const encodedId = encodeURIComponent(projectId);
     const base = `/projects/${encodedId}`;
@@ -910,11 +927,11 @@ export class ScionNav extends LitElement {
       },
     ];
 
-    if (this.githubNavProjectId === projectId) {
+    if (this.hasVisibleProjectIntegrations(projectId, caps)) {
       projectItems.push({
-        path: `${base}/github`,
-        label: 'GitHub',
-        icon: 'github',
+        path: `${base}/integrations`,
+        label: 'Integrations',
+        icon: 'plug',
       });
     }
 

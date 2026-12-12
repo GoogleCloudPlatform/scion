@@ -234,7 +234,7 @@ export class ScionGithubEntryPoints extends LitElement {
       info.association.account_login ?? '',
       info.association.installation_id
     );
-    const githubPageHref = `/projects/${encodeURIComponent(this.projectId)}/github`;
+    const githubPageHref = `/projects/${encodeURIComponent(this.projectId)}/integrations/github`;
 
     return html`
       <section data-testid="github-entry-points">

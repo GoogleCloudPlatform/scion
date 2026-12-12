@@ -176,6 +176,8 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
       '/projects/proj-alpha',
       '/projects/proj-alpha/decisions',
       '/projects/proj-alpha/triggers',
+      '/projects/proj-alpha/integrations',
+      '/projects/proj-alpha/integrations/github',
       '/projects/proj-alpha/github',
       '/projects/proj-alpha/message-policies',
       '/projects/proj-alpha/metrics',
@@ -222,8 +224,9 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     expect(settingsLink?.getAttribute('aria-current')).toBe('page');
   });
 
-  it('gates Decisions, Triggers, GitHub, Message Policies, and Settings by flags and capabilities', async () => {
+  it('gates Decisions, Triggers, Integrations, Message Policies, and Settings by flags and capabilities', async () => {
     setFeatureFlag(DECISIONS_FLAG, false);
+    setProjectGitHubVisibility('proj-alpha', true);
     seedProjectNavContext(makeProject({ _capabilities: { actions: ['read'] } }));
     const nav = document.createElement('scion-nav') as ScionNav;
     nav.user = TEST_USER;
@@ -231,13 +234,14 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     document.body.appendChild(nav);
     await nav.updateComplete;
 
-    // Minimal permissions + all flags off -> only Overview and Metrics
+    // Minimal permissions (member/viewer) + all flags off -> only Overview and Metrics
+    // (Integrations is owner/admin-only even when GitHub is visible)
     expect(projectSectionLinks(nav)).toEqual([
       '/projects/proj-alpha',
       '/projects/proj-alpha/metrics',
     ]);
 
-    // Turn on all flags + grant capabilities + GitHub visibility
+    // Turn on all flags + grant owner/admin capabilities + GitHub visibility
     setFeatureFlag(DECISIONS_FLAG, true);
     setFeatureFlag(TRIGGERS_FLAG, true);
     setFeatureFlag(MESSAGE_POLICIES_FLAG, true);
@@ -254,11 +258,19 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
       '/projects/proj-alpha',
       '/projects/proj-alpha/decisions',
       '/projects/proj-alpha/triggers',
-      '/projects/proj-alpha/github',
+      '/projects/proj-alpha/integrations',
       '/projects/proj-alpha/message-policies',
       '/projects/proj-alpha/metrics',
       '/projects/proj-alpha/settings',
     ]);
+
+    const integrationsLink = nav.shadowRoot!.querySelector(
+      'a.nav-link[href="/projects/proj-alpha/integrations"]'
+    );
+    expect(integrationsLink?.querySelector('sl-icon')?.getAttribute('name')).toBe('plug');
+    expect(
+      nav.shadowRoot!.querySelector('a.nav-link[href="/projects/proj-alpha/github"]')
+    ).toBeNull();
 
     const badge = nav.shadowRoot!.querySelector(
       'a.nav-link[href="/projects/proj-alpha/decisions"] [data-nav-badge]'

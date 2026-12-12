@@ -872,8 +872,8 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
     if (fixKind === 'credentials') {
       return html`
         <div class="check-fix-links">
-          <a href="/projects/${pid}/github">GitHub App</a>
-          <a href="/projects/${pid}/settings">Git SSH key</a>
+          <a href="/projects/${pid}/integrations/github">GitHub App</a>
+          <a href="/projects/${pid}/integrations/scm">Git SSH key</a>
           <a href="/projects/${pid}/settings?tab=secrets">Project secrets</a>
         </div>
       `;
