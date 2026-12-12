@@ -782,17 +782,20 @@ function nextAnimationFrame(): Promise<void> {
 }
 
 /**
- * Before the first click into a frame the page has just shown again (a tab
- * switch), waits until a person could click it: the frame element visible,
- * its box non-zero and the same across two consecutive animation frames, and
- * its document loaded at the frame's src, which names this bundle, the
- * expected version and the expected entry. One deadline (budgetMs, the action
- * budget): every read is bounded by the time left, and held is true only if
- * the conditions held before the deadline. There is no fixed sleep: each
- * round waits two animation frames (one when the box read fails). It never
- * clicks; the result says whether the conditions held, how long that took
- * and the last check seen. sel picks the frame element: the artifact page's
- * by default, or the chat preview's (a dialog that has just opened).
+ * Before the first click into a frame the page has just attached or shown
+ * again (e.g. initial load, tab switch, or dialog open), waits until a person
+ * could click it: the frame element visible, its box non-zero and the same
+ * across two consecutive animation frames in the parent, its document loaded
+ * at the frame's src (naming this bundle, the expected version and the
+ * expected entry), and two consecutive animation frames run inside the child
+ * OOPIF renderer so Chromium has committed a live Viz compositor/hit-test
+ * surface for it. One deadline (budgetMs, the action budget): every read is
+ * bounded by the time left, and held is true only if the conditions held
+ * before the deadline. There is no fixed sleep: each round waits two animation
+ * frames (one when the box read fails). It never clicks; the result says
+ * whether the conditions held, how long that took and the last check seen.
+ * sel picks the frame element: the artifact page's by default, or the chat
+ * preview's (a dialog that has just opened).
  */
 async function waitFrameReadyToClick(
   page: Page,
@@ -841,9 +844,35 @@ async function waitFrameReadyToClick(
       readyState = await withTimeout(state, t, null);
     }
     const loaded = readyState === 'complete';
-    last = { visible, stableBox, atExpectedSrc: expectedSrc && atSrc, loaded };
+    let framePainted = false;
+    t = left();
+    if (frame && visible && stableBox && expectedSrc && atSrc && loaded && t > 0) {
+      const painted = frame
+        .evaluate(
+          (timeoutMs) =>
+            new Promise<boolean>((resolve) => {
+              let raf1 = 0;
+              let raf2 = 0;
+              const timer = setTimeout(() => {
+                cancelAnimationFrame(raf1);
+                cancelAnimationFrame(raf2);
+                resolve(false);
+              }, timeoutMs);
+              raf1 = requestAnimationFrame(() => {
+                raf2 = requestAnimationFrame(() => {
+                  clearTimeout(timer);
+                  resolve(true);
+                });
+              });
+            }),
+          t
+        )
+        .catch(() => false);
+      framePainted = await withTimeout(painted, t, false);
+    }
+    last = { visible, stableBox, atExpectedSrc: expectedSrc && atSrc, loaded, framePainted };
     const inTime = Date.now() <= deadline;
-    if (inTime && visible && stableBox && expectedSrc && atSrc && loaded) {
+    if (inTime && visible && stableBox && expectedSrc && atSrc && loaded && framePainted) {
       return { held: true, waitedMs: Date.now() - started, last };
     }
   }
@@ -1761,6 +1790,12 @@ async function runMain(browser: Browser): Promise<void> {
       const frame = await bundleFrame(page);
       await expect(htmlFrame(page).locator('#ver')).toHaveText('R2 bundle v1');
       const capBefore = capabilityOf(frame.url());
+      const ready = await waitFrameReadyToClick(page, 1, 'index.html');
+      r.ui.readyToClick = ready;
+      expect(
+        ready.held,
+        'v1 frame ready to click (visible, stable box, loaded at its src, painted)'
+      ).toBe(true);
       await htmlFrame(page).locator('#to-page2').click();
       await expect(htmlFrame(page).locator('#page2')).toHaveText('R2 page two v1');
       const frame2 = await bundleFrame(page);
@@ -1828,6 +1863,7 @@ async function runMain(browser: Browser): Promise<void> {
             .evaluate((f) => (f as HTMLIFrameElement).contentDocument === null),
           parentFlag: (await parentFlags(page)).r2probe,
         };
+        const ready = await waitFrameReadyToClick(page, 1, 'index.html');
         // (c) a user-activated top navigation attempt.
         await htmlFrame(page).locator('#top-nav').click();
         await page.waitForTimeout(3000);
@@ -1868,6 +1904,7 @@ async function runMain(browser: Browser): Promise<void> {
           step: 'R2-05',
           ...result,
           parent,
+          ready,
           nav,
           apiNavStatus,
           apiNavCredentials: {
@@ -1906,6 +1943,7 @@ async function runMain(browser: Browser): Promise<void> {
         // Rule 7a: the frame's own navigation to the API path is frame-initiated.
         checks.apiNavClassifiedFrameInitiated = apiNavRec?.classification === 'frame-initiated';
         // (c)
+        checks.frameReady = ready.held;
         checks.popupBlocked = String(result.popup).startsWith('blocked:');
         checks.pageUrlUnchanged = nav.pageUrlUnchanged;
         checks.noProbePathRequests = nav.probePathRequests === 0;
@@ -2360,6 +2398,12 @@ async function runMain(browser: Browser): Promise<void> {
       await versionMenuItem(page, 3).click();
       await expect(page).toHaveURL(new RegExp(`/artifacts/${bundleId()}$`));
       await expectFrameText(page, r, 'v3 heading', '#ver', 'R2 bundle v3', 3);
+      const v3Ready = await waitFrameReadyToClick(page, 3, 'index.html');
+      r.ui.v3ReadyToClick = v3Ready;
+      expect(
+        v3Ready.held,
+        'v3 frame ready to click (visible, stable box, loaded at its src, painted)'
+      ).toBe(true);
       await htmlFrame(page).locator('#to-page2').click();
       await expectFrameText(page, r, 'v3 page2', '#page2', 'R2 page two v3', 3);
       const v3Files = await filesRows(page);
@@ -2470,6 +2514,7 @@ async function runMain(browser: Browser): Promise<void> {
         const chart = await frame.evaluate(
           () => (document.getElementById('chart') as HTMLImageElement | null)?.naturalWidth ?? -1
         );
+        const ready = await waitFrameReadyToClick(page, 3, 'index.html');
         await htmlFrame(page).locator('#to-page2').click();
         const page2 = await textIs(htmlFrame(page).locator('#page2'), 'R2 page two v3');
         await settle(page);
@@ -2498,6 +2543,7 @@ async function runMain(browser: Browser): Promise<void> {
           },
           heading,
           chartNaturalWidth: chart,
+          ready,
           page2,
           probe: result,
           session,
@@ -2518,6 +2564,7 @@ async function runMain(browser: Browser): Promise<void> {
         checks.viewSrc = info.viewSeq === 3 && info.viewIdMatches && info.entry === 'index.html';
         checks.heading = heading === 'R2 bundle v3';
         checks.image = chart === CHART_SIZE.width;
+        checks.frameReady = ready.held;
         checks.relativeLink = page2;
         checks.opaqueOrigin = result.origin === 'null';
         checks.parentDomBlocked = String(result.parentDom).startsWith('blocked:');
@@ -2556,6 +2603,12 @@ async function runMain(browser: Browser): Promise<void> {
       await expectFrameText(page, r, 'v1 heading', '#ver', 'R2 bundle v1', 1);
       r.ui.v1Label = await textOf(page.locator(SELECTORS.versionMenu));
       expect.soft(String(r.ui.v1Label), 'v1 label').toContain('Version v1');
+      const v1Ready = await waitFrameReadyToClick(page, 1, 'index.html');
+      r.ui.v1ReadyToClick = v1Ready;
+      expect(
+        v1Ready.held,
+        'v1 frame ready to click (visible, stable box, loaded at its src, painted)'
+      ).toBe(true);
       await htmlFrame(page).locator('#to-page2').click();
       await expectFrameText(page, r, 'v1 page2', '#page2', 'R2 page two v1', 1);
       r.ui.v1Page2 = 'R2 page two v1';
@@ -3672,6 +3725,7 @@ async function runChatHtmlRows(): Promise<void> {
         checks.apiNavNoCredentials = apiNavNoCredentials;
         checks.apiNavClassifiedFrameInitiated = apiNavRec?.classification === 'frame-initiated';
         // (c)
+        checks.frameReady = ready.held;
         checks.popupBlocked = String(result.popup).startsWith('blocked:');
         checks.pageUrlUnchanged = nav.pageUrlUnchanged;
         checks.sameThread = nav.sameThread;
