@@ -628,6 +628,7 @@ An optional block of workload defaults for the agents a Runtime Broker instance 
 | `harness_overrides.<harness-config>` | `image`, `image_pull_policy`, `user`, `auth_selected_type`, `env`, `volumes`, `resources` | Applied over `harness_configs.<harness-config>`, as a profile's harness override is. An explicit `image` outranks the template and inline images (only a request image beats it). Its `resources` rank above the agent's own. An empty `env` value in any override marks a key the user must supply. Validated like a profile's harness override. |
 | `secrets` | list of secret declarations (no values) | Required secrets, between the harness config's secrets and the template's. |
 | `clone_depth` | `"full"` or an integer from 1 | Below the template's or agent's `clone_depth`; unset keeps the default shallow clone. |
+| `sparse_paths` | list of strings | Below the template's or agent's `sparse_paths`; unset keeps a full working tree for `clone-per-agent` workspaces. |
 
 ```yaml
 server:

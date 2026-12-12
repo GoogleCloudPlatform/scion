@@ -1517,6 +1517,22 @@
           "type": "string",
           "description": "Substrate only. Default Substrate Tag reference (\"<tag>\" or \"<atespace>/<tag>\") for fresh actors started under this profile. Wins over the runtime entry's substrate.source_tag; a template or agent substrate.source_tag wins over this."
         },
+        "sparse_paths": {
+          "oneOf": [
+            {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^[^-/ \\t\\r\\n\\x00-\\x1f\\x7f\\\\*?\\[\\]][^\\x00-\\x1f\\x7f\\\\*?\\[\\]]*$"
+              }
+            },
+            { "type": "null" }
+          ],
+          "description": "Cone-mode git sparse-checkout directory paths for clone-per-agent workspaces of agents under this profile (relative to repository root; root files are also checked out per git cone mode). A template or agent sparse_paths wins over this. Unset (absent, null or empty) keeps a full working tree. Sparse-checkout is a working-tree/performance/scope-focus feature, not an access-control boundary for agents with git remote access."
+        },
         "safe_to_evict": {
           "type": "boolean",
           "description": "Kubernetes only. Set to false to add the cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\" annotation to agent pods under this profile (on GKE Autopilot this requests extended run duration). true is accepted and adds nothing. Wins over the runtime entry's value; a template or agent kubernetes.safeToEvict wins over this. Ignored, with a warning, on other runtimes."
@@ -2923,6 +2939,22 @@
             { "type": "null" }
           ],
           "description": "Git clone depth for clone-per-agent workspaces: \"full\" or an integer N from 1 to 999999999. A template or agent clone_depth wins over this. Unset keeps the default shallow (depth 1) clone."
+        },
+        "sparse_paths": {
+          "oneOf": [
+            {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^[^-/ \\t\\r\\n\\x00-\\x1f\\x7f\\\\*?\\[\\]][^\\x00-\\x1f\\x7f\\\\*?\\[\\]]*$"
+              }
+            },
+            { "type": "null" }
+          ],
+          "description": "Cone-mode git sparse-checkout directory paths for clone-per-agent workspaces (relative to repository root). A template or agent sparse_paths wins over this. Unset keeps a full working tree."
         }
       }
     },

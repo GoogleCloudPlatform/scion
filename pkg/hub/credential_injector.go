@@ -387,6 +387,9 @@ func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 	if src.CommandArgs != nil {
 		out.CommandArgs = slices.Clone(src.CommandArgs)
 	}
+	if src.SparsePaths != nil {
+		out.SparsePaths = slices.Clone(src.SparsePaths)
+	}
 	out.ThinkingLevel = cloneIntPtr(src.ThinkingLevel)
 	if src.Kubernetes != nil {
 		k := *src.Kubernetes

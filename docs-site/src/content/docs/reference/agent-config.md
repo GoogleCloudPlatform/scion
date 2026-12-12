@@ -118,6 +118,7 @@ The keys in this section are **ignored in templates**, with a warning. They take
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `clone_depth` | string or int | Git clone depth for a clone-per-agent workspace: `full` for a full (non-shallow) clone, or an integer N from 1 to 999999999 for a clone of depth N. Overrides the profile's `clone_depth`. Unset (absent, null or empty) keeps the profile's value, else the default shallow clone of depth 1. Applies only when the workspace is cloned (a new agent, or a recreated workspace); restarting an agent whose workspace is already a shallow clone keeps it shallow. See [Profiles](/scion/reference/orchestrator-settings/#profiles-profiles). |
+| `sparse_paths` | list of strings | Cone-mode sparse-checkout directory paths for a `clone-per-agent` workspace (repository-relative, no leading `/` or `-`, no `..`/`.`/`.git` segments, no backslashes or glob characters). Checks out only root-level files and the listed directory subtrees using a blobless partial clone (`--filter=blob:none` + `git sparse-checkout set --cone`). Overrides the profile's `sparse_paths`; unset or empty keeps the profile's value, else a full working tree. Applies only when the workspace is cloned. Note: sparse-checkout is a working-tree/performance/scope-focus feature, not an access-control boundary for agents with git remote access. |
 
 ### Resource Specification
 

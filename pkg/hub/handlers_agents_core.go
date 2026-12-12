@@ -2964,6 +2964,12 @@ func (s *Server) createAgentInProject(
 				return
 			}
 		}
+		if err := api.ValidateSparsePaths(req.Config.SparsePaths); err != nil {
+			ValidationError(w, "Config contains invalid sparse_paths", map[string]interface{}{
+				"fields": map[string]interface{}{"sparse_paths": err.Error()},
+			})
+			return
+		}
 		if ceilings := s.agentLimitCeilings(); !ceilings.IsEmpty() {
 			if v := validateScionConfigAgainstCeilings(req.Config, ceilings); v != nil {
 				writeLimitCeilingRefusal(w, v)

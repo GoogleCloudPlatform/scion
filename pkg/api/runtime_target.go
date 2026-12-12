@@ -171,6 +171,7 @@ type PresentedAgentDefaults struct {
 	DefaultHarnessConfig string                              `json:"defaultHarnessConfig,omitempty"`
 	ImageRegistry        string                              `json:"imageRegistry,omitempty"`
 	CloneDepth           CloneDepth                          `json:"cloneDepth,omitempty"`
+	SparsePaths          []string                            `json:"sparsePaths,omitempty"`
 	Resources            *ResourceSpec                       `json:"resources,omitempty"`
 	Volumes              []PresentedVolume                   `json:"volumes,omitempty"`
 	Secrets              []PresentedSecretDecl               `json:"secrets,omitempty"`

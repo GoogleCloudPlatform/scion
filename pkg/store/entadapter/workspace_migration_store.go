@@ -683,6 +683,9 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 					d := *in.AgentGitClone.Depth
 					cloneCopy.Depth = &d
 				}
+				if len(in.AgentGitClone.SparsePaths) > 0 {
+					cloneCopy.SparsePaths = append([]string(nil), in.AgentGitClone.SparsePaths...)
+				}
 				cfg.GitClone = &cloneCopy
 			} else {
 				cfg.GitClone = nil

@@ -103,6 +103,7 @@ func writeRuntimeTargetSections(w io.Writer, target *api.RuntimeTargetDescriptor
 	line("Default harness config", d.DefaultHarnessConfig)
 	line("Image registry", d.ImageRegistry)
 	line("Clone depth", string(d.CloneDepth))
+	line("Sparse paths", strings.Join(d.SparsePaths, ", "))
 	line("Resources", formatResourceSpec(d.Resources))
 	if len(d.Volumes) > 0 {
 		_, _ = fmt.Fprintln(w, "Volumes:")

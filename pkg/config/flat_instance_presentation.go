@@ -74,6 +74,7 @@ type FlatAgentDefaultsPresentation struct {
 	DefaultHarnessConfig string                                     `json:"default_harness_config,omitempty"`
 	ImageRegistry        string                                     `json:"image_registry,omitempty"`
 	CloneDepth           api.CloneDepth                             `json:"clone_depth,omitempty"`
+	SparsePaths          []string                                   `json:"sparse_paths,omitempty"`
 	Resources            *api.ResourceSpec                          `json:"resources,omitempty"`
 	Volumes              []FlatVolumePresentation                   `json:"volumes,omitempty"`
 	Secrets              []FlatSecretPresentation                   `json:"secrets,omitempty"`
@@ -147,6 +148,7 @@ func PresentInstance(inst V1RuntimeBrokerInstanceConfig) FlatInstancePresentatio
 			DefaultHarnessConfig: d.DefaultHarnessConfig,
 			ImageRegistry:        RedactImageRegistry(d.ImageRegistry),
 			CloneDepth:           d.CloneDepth,
+			SparsePaths:          copyNonEmptyStrings(d.SparsePaths),
 			Resources:            copyResourceSpec(d.Resources),
 			Volumes:              presentVolumes(d.Volumes),
 		}
@@ -195,6 +197,13 @@ func sortedEnvKeys(env map[string]string) []string {
 	return keys
 }
 
+func copyNonEmptyStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	return slices.Clone(in)
+}
+
 // API returns p as the Hub wire type api.RuntimeTargetPresentation, field
 // by field, with SchemaVersion set to api.RuntimeTargetPresentationSchemaVersion.
 // The result shares no map, slice or pointer with p. It adds nothing that p
@@ -235,6 +244,7 @@ func (p FlatInstancePresentation) API() api.RuntimeTargetPresentation {
 			DefaultHarnessConfig: d.DefaultHarnessConfig,
 			ImageRegistry:        d.ImageRegistry,
 			CloneDepth:           d.CloneDepth,
+			SparsePaths:          copyNonEmptyStrings(d.SparsePaths),
 			Resources:            copyResourceSpec(d.Resources),
 			Volumes:              apiPresentedVolumes(d.Volumes),
 		}

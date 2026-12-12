@@ -85,6 +85,9 @@ func mergeDispatchedAppliedConfig(dst, src *store.Agent) {
 				d := *dst.AppliedConfig.GitClone.Depth
 				gc.Depth = &d
 			}
+			if len(dst.AppliedConfig.GitClone.SparsePaths) > 0 {
+				gc.SparsePaths = append([]string(nil), dst.AppliedConfig.GitClone.SparsePaths...)
+			}
 			copiedCfg.GitClone = &gc
 		} else {
 			copiedCfg.GitClone = nil

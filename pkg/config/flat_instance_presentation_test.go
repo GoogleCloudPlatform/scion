@@ -58,7 +58,7 @@ var fc4aRows = map[string]map[string]string{
 		"network": fc4Never, "subnetwork": fc4Never, "credentials_file": fc4Never,
 	},
 	"agent_defaults": {
-		"default_harness_config": fc4AsIs, "image_registry": fc4AsIs, "clone_depth": fc4AsIs,
+		"default_harness_config": fc4AsIs, "image_registry": fc4AsIs, "clone_depth": fc4AsIs, "sparse_paths": fc4AsIs,
 		"resources": fc4AsIs, "volumes": fc4Partial, "secrets": fc4Partial, "harness_overrides": fc4Partial,
 	},
 	"volume": {

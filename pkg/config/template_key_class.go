@@ -71,6 +71,9 @@ var hubOnlyEnvKeys = map[string]struct{}{
 	// The in-container clone URL. Only the broker sets it, from the hub's
 	// GitClone and after its clone URL check.
 	"SCION_GIT_CLONE_URL": {},
+	// Cone-mode sparse-checkout paths. Only set by the broker/agent manager
+	// from validated sparse_paths / GitCloneConfig.SparsePaths.
+	api.EnvGitSparsePaths: {},
 }
 
 // IsHubOnlyEnvKey reports whether key may be supplied only by the hub for a
@@ -90,6 +93,7 @@ var reservedLifecycleEnvKeys = map[string]struct{}{
 	"SCION_HARNESS_OUTPUTS_DIR":  {},
 	"SCION_GIT_SSH_DIR":          {},
 	"SCION_GIT_SSH_SOURCE_DIR":   {},
+	api.EnvGitSparsePaths:        {},
 	"SCION_PROVISION_STATE_DIR":  {},
 	"SCION_SECRETS":              {},
 	"SCION_SECRETS_FILE":         {}, // retired path, reserved so stale tooling or a template cannot reuse it with different meaning

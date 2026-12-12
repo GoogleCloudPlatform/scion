@@ -353,6 +353,9 @@ func (s *Server) refreshAgentWorkspaceForDispatch(ctx context.Context, agent *st
 			d := *fresh.AppliedConfig.GitClone.Depth
 			gc.Depth = &d
 		}
+		if len(fresh.AppliedConfig.GitClone.SparsePaths) > 0 {
+			gc.SparsePaths = append([]string(nil), fresh.AppliedConfig.GitClone.SparsePaths...)
+		}
 		agent.AppliedConfig.GitClone = &gc
 	} else {
 		agent.AppliedConfig.GitClone = nil

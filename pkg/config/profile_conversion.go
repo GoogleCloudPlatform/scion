@@ -567,6 +567,9 @@ func foldProfile(st *convState, vs *VersionedSettings, configured func(string) b
 	if prof.CloneDepth != "" {
 		set("clone_depth", prof.CloneDepth, pp+"clone_depth")
 	}
+	if len(prof.SparsePaths) > 0 {
+		set("sparse_paths", copyNonEmptyStrings(prof.SparsePaths), pp+"sparse_paths")
+	}
 	if len(prof.Volumes) > 0 {
 		set("volumes", copyVolumeMounts(prof.Volumes), pp+"volumes")
 	}
@@ -1451,6 +1454,8 @@ func setInstanceField(t *V1RuntimeTargetConfig, d *V1InstanceAgentDefaults, fiel
 		d.ImageRegistry = v.(string)
 	case "clone_depth":
 		d.CloneDepth = v.(api.CloneDepth)
+	case "sparse_paths":
+		d.SparsePaths = copyNonEmptyStrings(v.([]string))
 	case "volumes":
 		d.Volumes = copyVolumeMounts(v.([]api.VolumeMount))
 	case "resources":
@@ -1504,7 +1509,7 @@ var harnessOverrideSubFields = map[string]bool{
 // isWorkloadField reports whether field is an agent_defaults field (W2-W9).
 func isWorkloadField(field string) bool {
 	switch field {
-	case "default_harness_config", "image_registry", "clone_depth", "volumes", "resources", "secrets":
+	case "default_harness_config", "image_registry", "clone_depth", "sparse_paths", "volumes", "resources", "secrets":
 		return true
 	}
 	return strings.HasPrefix(field, "harness_overrides.")

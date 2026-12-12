@@ -976,6 +976,7 @@ export interface AgentInlineConfig {
   hub?: { endpoint?: string };
   telemetry?: TelemetryConfig;
   clone_depth?: string;
+  sparse_paths?: string[];
   secrets?: AgentRequiredSecret[];
   skills?: AgentSkillReference[];
   agent_instructions?: string;
@@ -1776,6 +1777,7 @@ export interface PresentedAgentDefaults {
   defaultHarnessConfig?: string;
   imageRegistry?: string;
   cloneDepth?: string;
+  sparsePaths?: string[];
   resources?: PresentedResourceSpec;
   volumes?: PresentedVolume[];
   secrets?: PresentedSecretDecl[];
