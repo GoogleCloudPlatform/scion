@@ -67,6 +67,7 @@ const (
 	CodeUseReviewRequests          = "use_review_requests"
 	CodeUnavailable                = "unavailable"
 	CodeTooManyGrants              = "too_many_grants"
+	CodeReviewNotSupported         = "review_not_supported"
 )
 
 // reviewerClass is the non-access-granting classification returned by
@@ -422,6 +423,30 @@ func (s *Service) handleCreateReviewRequests(w http.ResponseWriter, r *http.Requ
 
 	if a.CurrentSeq == 0 {
 		writeError(w, http.StatusConflict, CodeNothingToReview, "a review request needs an artifact with a published version")
+		return
+	}
+	curVer, err := b.store.GetVersion(ctx, a.ID, a.CurrentSeq)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusConflict, CodeNothingToReview, "a review request needs an artifact with a published version")
+			return
+		}
+		slog.ErrorContext(ctx, "artifacts: load current version for review request failed", "artifact", a.ID, "seq", a.CurrentSeq, "error", err)
+		writeError(w, http.StatusServiceUnavailable, CodeUnavailable, "could not verify the artifact's current version")
+		return
+	}
+	if curVer.State != VersionStateReady {
+		writeError(w, http.StatusConflict, CodeNothingToReview, "a review request needs an artifact with a published version")
+		return
+	}
+	entry, err := b.store.GetFile(ctx, curVer.ID, curVer.EntryPath)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		slog.ErrorContext(ctx, "artifacts: load entry file for review request failed", "artifact", a.ID, "version", curVer.ID, "error", err)
+		writeError(w, http.StatusServiceUnavailable, CodeUnavailable, "could not verify the artifact's entry file")
+		return
+	}
+	if entry == nil || entry.MediaType != mediaTypeMarkdown {
+		writeError(w, http.StatusUnprocessableEntity, CodeReviewNotSupported, "review isn't supported for this file type (markdown only)")
 		return
 	}
 

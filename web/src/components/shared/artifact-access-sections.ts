@@ -24,7 +24,7 @@
  * show, and holds no authorization rule of its own beyond that choice.
  */
 
-import type { ArtifactResponse } from '../../client/artifacts.js';
+import { rendererFor, type ArtifactResponse } from '../../client/artifacts.js';
 
 /** The capability flags the access dialog reads, from the artifact GET. */
 export interface AccessCapabilities {
@@ -84,7 +84,7 @@ export function showManageAccess(c: AccessCapabilities): boolean {
 /**
  * Whether the viewer may request reviews on this artifact: the
  * hub.artifacts_review_requests experiment is on, the caller may publish,
- * and the artifact has at least one published version.
+ * the artifact has at least one published version, and the entry is markdown.
  *
  * Shared by the Request review button and Manage access's post-grant
  * review-request offer (ptone/scion#11304) so the prompt is never offered
@@ -93,9 +93,16 @@ export function showManageAccess(c: AccessCapabilities): boolean {
 export function canRequestArtifactReview(
   reviewRequestsEnabled: boolean,
   canPublish: boolean,
-  currentSeq: number | undefined
+  currentSeq: number | undefined,
+  entryMediaType: string | undefined
 ): boolean {
-  return reviewRequestsEnabled && canPublish && (currentSeq ?? 0) > 0;
+  return (
+    reviewRequestsEnabled &&
+    canPublish &&
+    (currentSeq ?? 0) > 0 &&
+    !!entryMediaType &&
+    rendererFor(entryMediaType) === 'markdown'
+  );
 }
 
 /** Each section's state for a caller with these capabilities. */

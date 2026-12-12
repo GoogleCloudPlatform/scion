@@ -288,20 +288,35 @@ describe('artifact page: Manage access (web.artifact_manage_access)', () => {
         reviewRequestsOn: true,
         canPublish: true,
         currentSeq: 0,
+        mediaType: 'text/markdown',
+        want: false,
+      },
+      {
+        name: 'closed when entry is not markdown',
+        reviewRequestsOn: true,
+        canPublish: true,
+        currentSeq: 1,
+        mediaType: 'text/html',
         want: false,
       },
     ]) {
       it(`matches Request review button: ${tc.name}`, async () => {
-        mockFetch(
-          meta(
-            {
-              canShare: true,
-              shareAuthority: 'project_owner',
-              canPublish: tc.canPublish,
-            },
-            { currentSeq: tc.currentSeq }
-          )
+        const m = meta(
+          {
+            canShare: true,
+            shareAuthority: 'project_owner',
+            canPublish: tc.canPublish,
+          },
+          { currentSeq: tc.currentSeq }
         );
+        if (tc.mediaType && tc.mediaType !== 'text/markdown' && m.version) {
+          m.version = {
+            ...m.version,
+            entryPath: 'index.html',
+            files: [{ path: 'index.html', size: 12, sha256: 'ab', mediaType: tc.mediaType }],
+          };
+        }
+        mockFetch(m);
         const el = await mount(true, tc.reviewRequestsOn);
         const [d] = dialogs(el);
         expect(d!.canRequestReview).toBe(tc.want);

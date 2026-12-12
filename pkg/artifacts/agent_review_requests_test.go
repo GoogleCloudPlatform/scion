@@ -1494,3 +1494,59 @@ func TestExistingAndRaisedRequestsNeverDeleteGrantOnDismissOrExpire(t *testing.T
 		}
 	}
 }
+
+func TestAgentReviewRequestsRefusesNonMarkdownEntry(t *testing.T) {
+	svc, h, st, _, _ := newAgentReviewFixture(t)
+	pAgent1 := principal{PrincipalKindAgent, "agent-1", "proj-1"}
+
+	pubReq := httptest.NewRequest(http.MethodPost,
+		"/api/v1/artifacts?name=index.html&title=HTML+Mockups&scope=proj-1",
+		strings.NewReader("<!doctype html><html><body><p>Mockups</p></body></html>"))
+	pubReq = withPrincipal(pubReq, pAgent1)
+	pubRec := httptest.NewRecorder()
+	svc.ServeHTTP(pubRec, pubReq)
+	if pubRec.Code != http.StatusCreated {
+		t.Fatalf("agent publish html: %d %s", pubRec.Code, pubRec.Body.String())
+	}
+	var pubResp ArtifactResponse
+	if err := json.Unmarshal(pubRec.Body.Bytes(), &pubResp); err != nil {
+		t.Fatalf("decode publish: %v", err)
+	}
+	artID := pubResp.Artifact.ID
+
+	for _, tc := range []struct {
+		name string
+		body CreateReviewRequestsBody
+	}{
+		{name: "explicit_reviewer", body: CreateReviewRequestsBody{Reviewers: []string{"user:bob"}}},
+		{name: "delegator", body: CreateReviewRequestsBody{Delegator: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doAgentJSON(svc, http.MethodPost, "/api/v1/artifacts/"+artID+"/review-requests",
+				PrincipalKindAgent, "agent-1", "proj-1", tc.body)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("agent POST review-requests (%s) = %d %s, want 422", tc.name, rec.Code, rec.Body.String())
+			}
+			var errResp errorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("decode error: %v", err)
+			}
+			if errResp.Error.Code != CodeReviewNotSupported {
+				t.Fatalf("error.code = %q, want %q", errResp.Error.Code, CodeReviewNotSupported)
+			}
+			reqs, err := st.ListReviewRequests(context.Background(), artID, 10)
+			if err != nil {
+				t.Fatalf("ListReviewRequests: %v", err)
+			}
+			if len(reqs) != 0 {
+				t.Errorf("stored review requests = %d, want 0", len(reqs))
+			}
+			if g := findPrincipalGrant(t, st, artID, "user:bob"); g != nil {
+				t.Errorf("unexpected bounded grant created for bob: %+v", g)
+			}
+			if len(h.sentRequests) != 0 {
+				t.Errorf("sent notifications = %d, want 0", len(h.sentRequests))
+			}
+		})
+	}
+}

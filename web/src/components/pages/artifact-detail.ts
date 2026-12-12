@@ -966,6 +966,11 @@ export class ScionPageArtifactDetail extends LitElement {
         font-size: 0.8125rem;
         color: var(--scion-text-secondary);
       }
+      .reviewer-request-reason {
+        margin-top: 0.25rem;
+        font-size: 0.8125rem;
+        color: var(--scion-text-secondary);
+      }
       .reviewer-request-actions {
         display: flex;
         flex-wrap: wrap;
@@ -2198,6 +2203,27 @@ export class ScionPageArtifactDetail extends LitElement {
     );
   }
 
+  /** Why Start review is unavailable for the current view, or null when canReview holds. */
+  private get reviewUnavailableReason(): string | null {
+    if (this.canReview) return null;
+    if (!this.canPublish && !this.canReviewOnly) {
+      return 'You no longer have permission to review this artifact.';
+    }
+    if (!this.showsCurrent) {
+      return 'Switch to the latest version to start a review.';
+    }
+    if (!this.entry) {
+      return 'File content could not be loaded for review.';
+    }
+    if (rendererFor(this.entry.mediaType) !== 'markdown') {
+      return 'Inline review isn’t supported for this file type (markdown only).';
+    }
+    if (this.entry.size > MAX_INLINE_TEXT_BYTES) {
+      return 'This file is too large for inline review.';
+    }
+    return 'File content could not be loaded for review.';
+  }
+
   /**
    * The newest version the page has seen (newestSeqSeen): the artifact's
    * current one, or a newer one a version list or another source reported
@@ -2289,7 +2315,8 @@ export class ScionPageArtifactDetail extends LitElement {
     return canRequestArtifactReview(
       this.reviewRequestsEnabled,
       this.canPublish,
-      this.data?.artifact.currentSeq
+      this.data?.artifact.currentSeq,
+      this.entry?.mediaType
     );
   }
 
@@ -4580,12 +4607,16 @@ export class ScionPageArtifactDetail extends LitElement {
       latest > req.requestedSeq
         ? `requested on v${req.requestedSeq} · latest v${latest}`
         : `v${req.requestedSeq}`;
+    const unavailableReason = this.canReview ? null : this.reviewUnavailableReason;
     return html`<sl-alert class="reviewer-request-banner" variant="primary" open>
       <sl-icon slot="icon" name="person-check"></sl-icon>
       <div class="reviewer-request-row">
         <div class="reviewer-request-text">
           <strong>${requester}</strong> asked you to review this (${versionContext}).
           ${req.note ? html`<div class="reviewer-request-note">“${req.note}”</div>` : nothing}
+          ${unavailableReason
+            ? html`<div class="reviewer-request-reason">${unavailableReason}</div>`
+            : nothing}
         </div>
         <div class="reviewer-request-actions">
           ${this.canReview
