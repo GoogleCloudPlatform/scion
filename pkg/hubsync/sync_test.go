@@ -483,24 +483,6 @@ func TestProjectChoice_Constants(t *testing.T) {
 	}
 }
 
-func TestProjectMatch_Fields(t *testing.T) {
-	match := ProjectMatch{
-		ID:        "test-id",
-		Name:      "test-project",
-		GitRemote: "github.com/test/repo",
-	}
-
-	if match.ID != "test-id" {
-		t.Errorf("Expected ID 'test-id', got %s", match.ID)
-	}
-	if match.Name != "test-project" {
-		t.Errorf("Expected Name 'test-project', got %s", match.Name)
-	}
-	if match.GitRemote != "github.com/test/repo" {
-		t.Errorf("Expected GitRemote 'github.com/test/repo', got %s", match.GitRemote)
-	}
-}
-
 func TestCreateHubClient_UsesAgentTokenFromEnv(t *testing.T) {
 	// Create a test server that checks for X-Scion-Agent-Token header
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -820,6 +802,32 @@ func TestIsProjectRegistered_NonNotFoundError(t *testing.T) {
 	_, err = isProjectRegistered(context.Background(), hubCtx)
 	if err == nil {
 		t.Fatal("expected error for 500 response, got nil")
+	}
+}
+
+func TestFindMatchingProjects_PromptFields(t *testing.T) {
+	// A case-insensitive match can have a numbered slug assigned by the Hub.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" || r.URL.Query().Get("name") != "test project" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"projects":[{"id":"test-id","name":"Test Project","slug":"test-project-2","gitRemote":"github.com/test/repo"}]}`))
+	}))
+	defer server.Close()
+
+	client, err := createTestHubClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches, err := findMatchingProjects(t.Context(), &HubContext{Client: client}, "test project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ProjectMatch{ID: "test-id", Name: "Test Project", Slug: "test-project-2", GitRemote: "github.com/test/repo"}
+	if len(matches) != 1 || matches[0] != want {
+		t.Errorf("got %+v, want only %+v", matches, want)
 	}
 }
 

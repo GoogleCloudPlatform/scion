@@ -28,23 +28,6 @@ func TestPluginConstants(t *testing.T) {
 	assert.Equal(t, "scion-plugin-", PluginBinaryPrefix)
 }
 
-func TestPluginsConfig(t *testing.T) {
-	cfg := PluginsConfig{
-		Broker: map[string]PluginEntry{
-			"nats": {
-				Path: "/usr/local/bin/scion-plugin-nats",
-				Config: map[string]string{
-					"url": "nats://localhost:4222",
-				},
-			},
-		},
-	}
-
-	assert.Len(t, cfg.Broker, 1)
-	assert.Equal(t, "/usr/local/bin/scion-plugin-nats", cfg.Broker["nats"].Path)
-	assert.Equal(t, "nats://localhost:4222", cfg.Broker["nats"].Config["url"])
-}
-
 func TestPluginsConfigFromEntries(t *testing.T) {
 	brokerEntries := map[string]V1PluginEntryLike{
 		"nats": {
@@ -54,22 +37,9 @@ func TestPluginsConfigFromEntries(t *testing.T) {
 	}
 
 	cfg := PluginsConfigFromEntries(brokerEntries)
+	assert.Len(t, cfg.Broker, 1)
 	assert.Equal(t, "/path/to/nats", cfg.Broker["nats"].Path)
 	assert.Equal(t, "nats://localhost", cfg.Broker["nats"].Config["url"])
-}
-
-func TestPluginEntry_SelfManaged(t *testing.T) {
-	entry := PluginEntry{
-		SelfManaged: true,
-		Address:     "localhost:9090",
-		Config: map[string]string{
-			"hub_endpoint": "https://hub.example.com",
-		},
-	}
-
-	assert.True(t, entry.SelfManaged)
-	assert.Equal(t, "localhost:9090", entry.Address)
-	assert.Empty(t, entry.Path)
 }
 
 func TestPluginsConfigFromEntries_SelfManaged(t *testing.T) {

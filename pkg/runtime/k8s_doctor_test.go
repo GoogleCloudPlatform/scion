@@ -174,25 +174,6 @@ func TestDiagnosable_Interface(t *testing.T) {
 	var _ Diagnosable = (*KubernetesRuntime)(nil)
 }
 
-func TestCheckResult_Fields(t *testing.T) {
-	result := CheckResult{
-		Name:        "test-check",
-		Status:      "fail",
-		Message:     "something broke",
-		Remediation: "fix it",
-	}
-
-	if result.Name != "test-check" {
-		t.Errorf("unexpected Name: %s", result.Name)
-	}
-	if result.Status != "fail" {
-		t.Errorf("unexpected Status: %s", result.Status)
-	}
-	if result.Remediation != "fix it" {
-		t.Errorf("unexpected Remediation: %s", result.Remediation)
-	}
-}
-
 // doctorWithAccess returns a Kubernetes runtime whose SelfSubjectAccessReviews
 // answer with decide: allowed, or an error when decide returns one.
 func doctorWithAccess(decide func(attrs *authv1.ResourceAttributes) (bool, error)) *KubernetesRuntime {

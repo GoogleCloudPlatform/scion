@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 )
 
 func TestResolveMaintenanceConfig_Defaults(t *testing.T) {
@@ -162,33 +161,6 @@ func TestResolveMaintenanceConfig_CheckIntervalMinimum(t *testing.T) {
 	// clamped to 1. Since we can't easily inject settings values in this test,
 	// we verify the logic is present by checking the code path directly.
 	// The minimum enforcement is applied after reading from settings.
-}
-
-func TestMaintenanceConfigNewFields(t *testing.T) {
-	// Verify the new fields exist on MaintenanceConfig and are accessible.
-	mc := hub.MaintenanceConfig{
-		DeploymentTier:     "binary",
-		ReleaseChannel:     "stable",
-		UpdatePolicy:       "notify",
-		CheckIntervalHours: 12,
-		GitHubRepo:         "org/repo",
-	}
-
-	if mc.DeploymentTier != "binary" {
-		t.Errorf("DeploymentTier = %q, want %q", mc.DeploymentTier, "binary")
-	}
-	if mc.ReleaseChannel != "stable" {
-		t.Errorf("ReleaseChannel = %q, want %q", mc.ReleaseChannel, "stable")
-	}
-	if mc.UpdatePolicy != "notify" {
-		t.Errorf("UpdatePolicy = %q, want %q", mc.UpdatePolicy, "notify")
-	}
-	if mc.CheckIntervalHours != 12 {
-		t.Errorf("CheckIntervalHours = %d, want %d", mc.CheckIntervalHours, 12)
-	}
-	if mc.GitHubRepo != "org/repo" {
-		t.Errorf("GitHubRepo = %q, want %q", mc.GitHubRepo, "org/repo")
-	}
 }
 
 // writeMaintenanceSettings writes a global settings.yaml under a temp HOME

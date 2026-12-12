@@ -143,23 +143,6 @@ func TestGCPHandler_NoStackTraceOnWarn(t *testing.T) {
 	}
 }
 
-// TestCloudHandler_ServiceContextFields verifies that the CloudHandler stores
-// the component and version fields correctly for serviceContext generation.
-func TestCloudHandler_ServiceContextFields(t *testing.T) {
-	h := &CloudHandler{
-		level:     slog.LevelInfo,
-		component: "scion-broker",
-		version:   "v1.2.3",
-	}
-
-	if h.version != "v1.2.3" {
-		t.Errorf("version = %s, want v1.2.3", h.version)
-	}
-	if h.component != "scion-broker" {
-		t.Errorf("component = %s, want scion-broker", h.component)
-	}
-}
-
 // TestCloudHandler_VersionPreservedThroughWithAttrs verifies that the version
 // field is preserved when creating child handlers via WithAttrs.
 func TestCloudHandler_VersionPreservedThroughWithAttrs(t *testing.T) {
