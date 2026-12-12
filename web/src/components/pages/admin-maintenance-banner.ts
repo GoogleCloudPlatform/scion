@@ -25,6 +25,8 @@ export interface PreflightFinding {
   subjects?: string[];
   subjectCount?: number;
   data?: Record<string, unknown>;
+  /** True when the new binary will refuse to start if this finding is overridden with force. */
+  blocksStartup?: boolean;
 }
 
 export interface PreflightReport {
@@ -87,6 +89,8 @@ export interface RebuildResult {
   forcedBy?: ForcedByRecord;
   aborted?: boolean;
   verification?: string;
+  /** Current in-flight rebuild stage while the run is executing. */
+  step?: string;
 }
 
 export interface MaintenanceRunLike {
@@ -436,6 +440,42 @@ export function runBanner(
   }
 }
 
+export interface ForceRerunEligibility {
+  allowed: boolean;
+  unpinnableReason?: string;
+  /** True when at least one blocking finding prevents the new binary from starting. */
+  blocksStartup?: boolean;
+}
+
+/**
+ * Whether overriding this finding will still prevent the new binary from starting.
+ * Falls back to the known Layer-1 env code for runs recorded by older binaries
+ * that predate the `blocksStartup` field.
+ */
+export function isStartupBlockingFinding(f: PreflightFinding): boolean {
+  return Boolean(f.blocksStartup) || f.code === 'settings.layer1_server_env.rejected';
+}
+
+export function hasStartupBlockingFindings(result: RebuildResult | null): boolean {
+  return (result?.preflight?.findings ?? []).some(
+    (f) => f.severity === 'block' && isStartupBlockingFinding(f)
+  );
+}
+
+const REBUILD_STEP_LABELS: Record<string, string> = {
+  installer_preflight: 'Checking installer...',
+  git_checkout: 'Fetching git updates...',
+  building: 'Building binary...',
+  verifying: 'Verifying binary...',
+  preflight_checks: 'Running preflight checks...',
+  installing: 'Installing binary...',
+};
+
+export function formatRebuildStep(step: string | undefined | null): string | null {
+  if (!step) return null;
+  return REBUILD_STEP_LABELS[step] ?? null;
+}
+
 /**
  * Reports whether the "Re-run with force" action is eligible for run
  * (design-delta.r5.md section 5, CN-f, H2).
@@ -446,7 +486,7 @@ export function runBanner(
 export function canForceRerun(
   run: MaintenanceRunLike,
   latestRunId: string | undefined
-): { allowed: boolean; unpinnableReason?: string } {
+): ForceRerunEligibility {
   if (run.operationKey !== 'rebuild-server' || run.status !== 'failed') {
     return { allowed: false };
   }
@@ -469,6 +509,9 @@ export function canForceRerun(
       allowed: false,
       unpinnableReason: "this run's branch name cannot be pinned; start a fresh run",
     };
+  }
+  if (hasStartupBlockingFindings(result)) {
+    return { allowed: true, blocksStartup: true };
   }
   return { allowed: true };
 }

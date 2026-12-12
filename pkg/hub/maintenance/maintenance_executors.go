@@ -432,6 +432,8 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 	if e.grant != nil {
 		e.state.RerunOf = e.grant.RerunOf
 	}
+	// Clear the transient step field before returning so finished runs stay clean.
+	defer func() { e.state.Step = "" }()
 
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("rebuild-server is only supported on Linux (requires systemd); restart the server manually on %s", runtime.GOOS)
@@ -474,6 +476,7 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 	}
 
 	// ── Preflight: before anything is fetched or built ──────────────────
+	e.recordStep("installer_preflight")
 	_, _ = fmt.Fprintf(logger, "==> Preflight (installer: %s)\n", e.installer.Name())
 	preCtx, cancelPre := context.WithTimeout(ctx, e.preflightTimeout)
 	err := e.installer.Preflight(preCtx)
@@ -510,6 +513,7 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 		}
 		plan.currentBranch = out
 	}
+	e.recordStep("git_checkout")
 	if err := runRebuildSteps(ctx, logger, rebuildCheckout, plan); err != nil {
 		return err
 	}
@@ -563,6 +567,7 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 	// retroactively wrap buildCtx.Err() here so an independent build or
 	// verification error is not misclassified as context.Canceled when a
 	// concurrent snapshot failure cancels buildCtx first.
+	e.recordStep("building")
 	buildErr := e.buildAndVerify(buildCtx, logger, plan, commit)
 	cancelBuild()
 
@@ -580,6 +585,7 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 	cancelLookup()
 
 	// ── Install ─────────────────────────────────────────────────────────
+	e.recordStep("installing")
 	_, _ = fmt.Fprintf(logger, "\n==> Installing %s (%s)\n", name, e.installer.Name())
 	installCtx, cancelInstall := context.WithTimeout(ctx, e.installTimeout)
 	staged, err := e.installer.Stage(installCtx, name, plan.bin)
@@ -596,6 +602,7 @@ func (e *RebuildServerExecutor) RunWithBeforeRestart(ctx context.Context, logger
 	// Write 3 (RQ2, CN4-d): set installed: true in memory BEFORE the
 	// best-effort checkpoint so the final merge carries it even if write 3
 	// fails. A write-3 error is logged as Warn and does not stop restart.
+	e.state.Step = ""
 	e.state.Installed = true
 	if e.checkpoint != nil {
 		if cpErr := e.checkpoint(e.RunResult()); cpErr != nil {
@@ -671,6 +678,7 @@ func (e *RebuildServerExecutor) buildAndVerify(ctx context.Context, logger io.Wr
 	if err := runRebuildSteps(ctx, logger, rebuildBuild, plan); err != nil {
 		return err
 	}
+	e.recordStep("verifying")
 	_, _ = fmt.Fprintf(logger, "==> Verifying the build\n")
 	if err := VerifyGitBuild(ctx, plan.bin, commit, logger); err != nil {
 		return fmt.Errorf("verification failed: %w", err)

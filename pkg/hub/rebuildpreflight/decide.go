@@ -77,10 +77,27 @@ func Decide(o Outcome, g *ForceGrant) Decision {
 					o.CouldNotRun.Kind, o.CouldNotRun.Reason),
 			}
 		}
+		startupBlocks := 0
+		for _, f := range o.Report.Findings {
+			if f.Severity == preflight.SeverityBlock && f.BlocksStartup {
+				startupBlocks++
+			}
+		}
+		var reason string
+		switch startupBlocks {
+		case 0:
+			reason = fmt.Sprintf("preflight found %d blocking finding(s); review them on the run detail and re-run with force",
+				o.Report.Blocking)
+		case o.Report.Blocking:
+			reason = fmt.Sprintf("preflight found %d blocking finding(s) that prevent startup; apply the configuration fix(es) and re-run",
+				o.Report.Blocking)
+		default:
+			reason = fmt.Sprintf("preflight found %d blocking finding(s) (%d prevent startup); apply the configuration fix(es) before re-running",
+				o.Report.Blocking, startupBlocks)
+		}
 		return Decision{
 			Proceed: false,
-			Reason: fmt.Sprintf("preflight found %d blocking finding(s); review them on the run detail and re-run with force",
-				o.Report.Blocking),
+			Reason:  reason,
 		}
 	}
 

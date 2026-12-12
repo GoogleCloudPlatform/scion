@@ -251,15 +251,37 @@ exit 3
 	if !strings.Contains(log.String(), "PREFLIGHT OVERRIDDEN by force by admin@example.com (user-42)") {
 		t.Errorf("missing PREFLIGHT OVERRIDDEN log line:\n%s", log.String())
 	}
-	// Checkpoints: Write 1 (before install, overrideApplied: false) and Write 3 (after install, installed: true).
-	if len(checkpoints) < 2 {
-		t.Fatalf("checkpoints = %d, want >= 2", len(checkpoints))
+	// Checkpoints: step progress + Write 1 (before install, overrideApplied: false)
+	// and Write 3 (after install, installed: true).
+	var write1, write3 map[string]any
+	var steps []string
+	for _, cp := range checkpoints {
+		if s, ok := cp["step"].(string); ok && s != "" {
+			if len(steps) == 0 || steps[len(steps)-1] != s {
+				steps = append(steps, s)
+			}
+		}
+		if write1 == nil && cp["forced"] == true && cp["overrideApplied"] == false {
+			write1 = cp
+		}
+		if write3 == nil && cp["installed"] == true && cp["overrideApplied"] == true {
+			write3 = cp
+		}
 	}
-	if checkpoints[0]["forced"] != true || checkpoints[0]["overrideApplied"] != false {
-		t.Errorf("checkpoint[0] = %+v, want forced=true overrideApplied=false", checkpoints[0])
+	if write1 == nil {
+		t.Errorf("missing Write 1 checkpoint (forced=true, overrideApplied=false) in %+v", checkpoints)
 	}
-	if checkpoints[1]["installed"] != true || checkpoints[1]["overrideApplied"] != true {
-		t.Errorf("checkpoint[1] (write 3) = %+v, want installed=true overrideApplied=true", checkpoints[1])
+	if write3 == nil {
+		t.Errorf("missing Write 3 checkpoint (installed=true, overrideApplied=true) in %+v", checkpoints)
+	} else if _, hasStep := write3["step"]; hasStep {
+		t.Errorf("Write 3 checkpoint should clear transient step, got %+v", write3["step"])
+	}
+	wantSteps := []string{"installer_preflight", "git_checkout", "building", "verifying", "preflight_checks", "installing"}
+	if strings.Join(steps, ",") != strings.Join(wantSteps, ",") {
+		t.Errorf("recorded steps = %v, want %v", steps, wantSteps)
+	}
+	if _, hasStep := ex.RunResult()["step"]; hasStep {
+		t.Errorf("final RunResult should not retain transient step, got %+v", ex.RunResult()["step"])
 	}
 	// S42: Audit event emitted.
 	if len(sink.events) != 1 {

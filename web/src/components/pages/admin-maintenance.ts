@@ -55,6 +55,9 @@ import type {
 } from './admin-maintenance-update-card.js';
 import {
   canForceRerun,
+  formatRebuildStep,
+  hasStartupBlockingFindings,
+  isStartupBlockingFinding,
   parseRebuildResult,
   runBanner,
   type PreflightFinding,
@@ -784,27 +787,183 @@ export class ScionPageAdminMaintenance extends LitElement {
       cursor: pointer;
       font: inherit;
     }
-    .preflight-findings-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.8125rem;
+    .preflight-findings-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
       margin: 0.5rem 0;
     }
-    .preflight-findings-table th,
-    .preflight-findings-table td {
-      text-align: left;
-      padding: 0.5rem 0.625rem;
-      border-bottom: 1px solid var(--scion-border, #e2e8f0);
-      vertical-align: top;
+    .preflight-finding-card {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding: 0.75rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      min-width: 0;
     }
-    .preflight-findings-table th {
-      font-weight: 600;
-      color: var(--scion-text-muted, #64748b);
+    .preflight-finding-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+      min-width: 0;
     }
     .preflight-finding-code {
       font-family: var(--sl-font-mono, monospace);
       font-size: 0.75rem;
-      color: var(--scion-text-muted, #64748b);
+      color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .preflight-finding-message {
+      font-size: 0.875rem;
+      line-height: 1.45;
+      color: var(--scion-text);
+      overflow-wrap: break-word;
+    }
+    .preflight-finding-subjects {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+    .preflight-subject-chip {
+      font-family: var(--sl-font-mono, monospace);
+      font-size: 0.75rem;
+      padding: 0.125rem 0.375rem;
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      color: var(--scion-text);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .preflight-finding-remediation {
+      padding: 0.5rem 0.75rem;
+      border-left: 3px solid var(--sl-color-primary-500);
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-bg-subtle);
+      font-size: 0.8125rem;
+      line-height: 1.45;
+      color: var(--scion-text);
+      overflow-wrap: break-word;
+    }
+    .preflight-finding-remediation-label {
+      font-weight: 600;
+      margin-right: 0.25rem;
+    }
+    .preflight-failure-banner {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1.5rem;
+      border: 1px solid var(--sl-color-danger-300);
+      border-radius: var(--scion-radius-lg);
+      background: var(--sl-color-danger-50);
+      min-width: 0;
+    }
+    .preflight-failure-inline {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      padding: 0.875rem 1rem;
+      margin-top: 0.75rem;
+      border: 1px solid var(--sl-color-danger-300);
+      border-radius: var(--scion-radius);
+      background: var(--sl-color-danger-50);
+      min-width: 0;
+    }
+    .preflight-failure-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .preflight-failure-title {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--sl-color-danger-800);
+      min-width: 0;
+    }
+    .preflight-failure-title sl-icon {
+      flex-shrink: 0;
+      font-size: 1.125rem;
+      color: var(--sl-color-danger-600);
+    }
+    .preflight-failure-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+    .preflight-failure-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .preflight-failure-extra {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+    .preflight-fix-guidance {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.625rem;
+      padding: 0.75rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--sl-color-warning-300);
+      background: var(--sl-color-warning-50);
+      font-size: 0.875rem;
+      line-height: 1.45;
+      color: var(--scion-text);
+    }
+    .preflight-fix-guidance sl-icon {
+      flex-shrink: 0;
+      margin-top: 0.125rem;
+      color: var(--sl-color-warning-600);
+    }
+    .force-confirm-startup-danger {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.625rem;
+      padding: 0.75rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--sl-color-danger-300);
+      background: var(--sl-color-danger-50);
+      font-size: 0.875rem;
+      line-height: 1.45;
+      color: var(--scion-text);
+    }
+    .force-confirm-startup-danger sl-icon {
+      flex-shrink: 0;
+      margin-top: 0.125rem;
+      color: var(--sl-color-danger-600);
+    }
+    .run-detail-dialog {
+      --width: min(48rem, calc(100vw - 1.5rem));
+    }
+    .force-confirm-dialog {
+      --width: min(40rem, calc(100vw - 1.5rem));
+    }
+    .run-detail-dialog::part(footer),
+    .force-confirm-dialog::part(footer) {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 0.5rem;
     }
     .preflight-info-toggle {
       background: none;
@@ -1227,6 +1386,23 @@ export class ScionPageAdminMaintenance extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 1rem;
+      min-width: 0;
+      overflow-x: hidden;
+    }
+
+    @media (max-width: 640px) {
+      .section {
+        padding: 1rem;
+      }
+      .card {
+        padding: 1rem;
+      }
+      .card-header {
+        flex-wrap: wrap;
+      }
+      .preflight-failure-banner {
+        padding: 0.875rem 1rem;
+      }
     }
 
     .dialog-body p {
@@ -2366,9 +2542,99 @@ export class ScionPageAdminMaintenance extends LitElement {
 
   private renderContent() {
     return html`
-      ${this.renderServerVersion()} ${this.renderUpdateAvailableBanner()}
-      ${this.renderUnitDriftBanner()} ${this.renderMaintenanceMode()} ${this.renderQuickActions()}
-      ${this.renderMigrations()} ${this.renderOperations()}
+      ${this.renderServerVersion()} ${this.renderPreflightFailureBanner()}
+      ${this.renderUpdateAvailableBanner()} ${this.renderUnitDriftBanner()}
+      ${this.renderMaintenanceMode()} ${this.renderQuickActions()} ${this.renderMigrations()}
+      ${this.renderOperations()}
+    `;
+  }
+
+  private blockedRebuildPreflightRun(): { run: MaintenanceRun; result: RebuildResult } | null {
+    const run = this.operationRun('rebuild-server');
+    if (run?.status !== 'failed') return null;
+    const result = this.parseMigrationResult(run.result);
+    if (!result) return null;
+    if ((result.preflight?.blocking ?? 0) > 0 || Boolean(result.couldNotRun)) {
+      return { run, result };
+    }
+    return null;
+  }
+
+  /**
+   * Top-level preflight failure banner shown below the Update Card whenever
+   * rebuild-server is not rendered as a Routine Operations card (for example,
+   * when repoConfigured is true and Rebuild lives in the Update Card).
+   */
+  private renderPreflightFailureBanner() {
+    if (this.visibleOperations.some((op) => op.key === 'rebuild-server')) {
+      return nothing;
+    }
+    const blocked = this.blockedRebuildPreflightRun();
+    if (!blocked) {
+      return nothing;
+    }
+    return html`
+      <div class="preflight-failure-banner">
+        ${this.renderPreflightFailurePanel(blocked.run, blocked.result)}
+      </div>
+    `;
+  }
+
+  private renderPreflightFailurePanel(run: MaintenanceRun, result: RebuildResult) {
+    const allFindings: PreflightFinding[] = [...(result.preflight?.findings ?? [])];
+    const blockingFindings = allFindings.filter((f) => f.severity === 'block');
+    if (result.couldNotRun && blockingFindings.length === 0) {
+      blockingFindings.push({
+        check: 'preflight',
+        code: `preflight.could_not_run.${result.couldNotRun.kind}`,
+        severity: 'block',
+        message: result.couldNotRun.reason,
+        data: { class: result.couldNotRun.class },
+      });
+    }
+    const warnCount = allFindings.filter((f) => f.severity === 'warn').length;
+    const infoCount = allFindings.filter((f) => f.severity === 'info').length;
+    const blockingCount = result.preflight?.blocking ?? blockingFindings.length;
+    const startupBlocking = hasStartupBlockingFindings(result);
+    const title = startupBlocking
+      ? 'Rebuild blocked by preflight — configuration fix required'
+      : `Rebuild blocked by preflight — ${blockingCount} blocking finding(s)`;
+
+    const extraParts: string[] = [];
+    if (warnCount > 0) {
+      extraParts.push(`${warnCount} warning${warnCount === 1 ? '' : 's'}`);
+    }
+    if (infoCount > 0) {
+      extraParts.push(`${infoCount} info`);
+    }
+
+    return html`
+      <div class="preflight-failure-header">
+        <div class="preflight-failure-title">
+          <sl-icon name="exclamation-octagon"></sl-icon>
+          <span>${title}</span>
+        </div>
+        <div class="preflight-failure-meta">
+          ${run.startedAt ? html`<span>${this.formatRelativeTime(run.startedAt)}</span>` : nothing}
+          ${result.commit ? html`<code>${result.commit.slice(0, 12)}</code>` : nothing}
+        </div>
+      </div>
+      ${this.renderPreflightFindingCards(blockingFindings)}
+      <div class="preflight-failure-footer">
+        ${extraParts.length > 0
+          ? html`<span class="preflight-failure-extra"
+              >+ ${extraParts.join(', ')} in run detail</span
+            >`
+          : html`<span></span>`}
+        <sl-button
+          size="small"
+          variant="default"
+          @click=${() =>
+            this.viewRunDetail({ ...run, operationKey: run.operationKey ?? 'rebuild-server' })}
+        >
+          View run detail
+        </sl-button>
+      </div>
     `;
   }
 
@@ -2411,6 +2677,14 @@ export class ScionPageAdminMaintenance extends LitElement {
     `;
   }
 
+  private activeRebuildStep(): string | null {
+    const run = this.operationRun('rebuild-server');
+    if (!run || !isRunInProgress(run.status)) return null;
+    if (run.status === 'restarting') return 'Restarting...';
+    const result = this.parseMigrationResult(run.result);
+    return formatRebuildStep(result?.step);
+  }
+
   /**
    * "Server Version & Updates" card. It shows update-status and picks a
    * release; the update itself (confirm, run, restart wait) stays here.
@@ -2425,6 +2699,7 @@ export class ScionPageAdminMaintenance extends LitElement {
         ?reconnecting=${this.updateReconnecting}
         .reconnectVersion=${this.trackedUpdate?.expectVersion ?? null}
         .reconnectError=${this.updateReconnectError}
+        .rebuildStep=${this.activeRebuildStep()}
         ?busy=${busy}
         @reload-status=${() => this.fetchUpdateStatus()}
         @auto-update-changed=${(e: CustomEvent<AutoUpdateStatus>) => {
@@ -3301,7 +3576,10 @@ export class ScionPageAdminMaintenance extends LitElement {
             : nothing}
           ${isRunning
             ? html`<sl-button size="small" disabled loading
-                >${op.lastRun?.status === 'restarting' ? 'Restarting...' : 'Running...'}</sl-button
+                >${op.lastRun?.status === 'restarting'
+                  ? 'Restarting...'
+                  : (formatRebuildStep(this.parseMigrationResult(op.lastRun?.result)?.step) ??
+                    'Running...')}</sl-button
               >`
             : html`
                 <sl-button
@@ -3348,6 +3626,11 @@ export class ScionPageAdminMaintenance extends LitElement {
 
   private renderLastRunError(run: MaintenanceRun) {
     const result = this.parseMigrationResult(run.result);
+    if (result && ((result.preflight?.blocking ?? 0) > 0 || Boolean(result.couldNotRun))) {
+      return html`
+        <div class="preflight-failure-inline">${this.renderPreflightFailurePanel(run, result)}</div>
+      `;
+    }
     const errorMsg = result?.error;
     if (!errorMsg) return nothing;
     return html`<div class="result-log result-error">${errorMsg}</div>`;
@@ -3476,6 +3759,56 @@ export class ScionPageAdminMaintenance extends LitElement {
     }
   }
 
+  private renderPreflightFindingCards(findings: PreflightFinding[]) {
+    if (findings.length === 0) return nothing;
+    return html`
+      <div class="preflight-findings-list">
+        ${findings.map((f) => {
+          const badgeVariant =
+            f.severity === 'block' ? 'danger' : f.severity === 'warn' ? 'warning' : 'neutral';
+          const subjects = f.subjects ?? [];
+          const more = Math.max(0, (f.subjectCount ?? subjects.length) - subjects.length);
+          const startupBlocking = f.severity === 'block' && isStartupBlockingFinding(f);
+          return html`
+            <div class="preflight-finding-card">
+              <div class="preflight-finding-header">
+                <sl-badge variant=${badgeVariant}>${f.severity}</sl-badge>
+                <span class="preflight-finding-code">${f.code}</span>
+                ${startupBlocking
+                  ? html`<sl-badge variant="danger" pill>Blocks startup</sl-badge>`
+                  : nothing}
+              </div>
+              <div class="preflight-finding-message">${f.message}</div>
+              ${subjects.length > 0 || (f.subjectCount ?? 0) > 0
+                ? html`
+                    <div class="preflight-finding-subjects">
+                      <span>Affected:</span>
+                      ${subjects.length > 0
+                        ? html`
+                            ${subjects.map(
+                              (s) => html`<code class="preflight-subject-chip">${s}</code>`
+                            )}
+                            ${more > 0 ? html`<span>and ${more} more</span>` : nothing}
+                          `
+                        : html`<span>${f.subjectCount}</span>`}
+                    </div>
+                  `
+                : nothing}
+              ${f.remediation
+                ? html`
+                    <div class="preflight-finding-remediation">
+                      <span class="preflight-finding-remediation-label">Fix:</span>
+                      <span>${f.remediation}</span>
+                    </div>
+                  `
+                : nothing}
+            </div>
+          `;
+        })}
+      </div>
+    `;
+  }
+
   private renderPreflightFindings(result: RebuildResult | null) {
     if (!result) return nothing;
     const allFindings: PreflightFinding[] = [...(result.preflight?.findings ?? [])];
@@ -3493,49 +3826,9 @@ export class ScionPageAdminMaintenance extends LitElement {
     const primaryFindings = allFindings.filter((f) => f.severity !== 'info');
     const infoFindings = allFindings.filter((f) => f.severity === 'info');
 
-    const renderRow = (f: PreflightFinding) => {
-      const badgeVariant =
-        f.severity === 'block' ? 'danger' : f.severity === 'warn' ? 'warning' : 'neutral';
-      const subjects = f.subjects ?? [];
-      const more = Math.max(0, (f.subjectCount ?? subjects.length) - subjects.length);
-      return html`
-        <tr>
-          <td><sl-badge variant=${badgeVariant}>${f.severity}</sl-badge></td>
-          <td>
-            <div class="preflight-finding-code">${f.code}</div>
-            <div>${f.message}</div>
-          </td>
-          <td>
-            ${subjects.length > 0
-              ? html`${subjects.join(', ')}${more > 0 ? html` and ${more} more` : nothing}`
-              : f.subjectCount
-                ? html`${f.subjectCount}`
-                : nothing}
-          </td>
-          <td>${f.remediation ?? ''}</td>
-        </tr>
-      `;
-    };
-
     return html`
       <div class="preflight-findings-section">
-        ${primaryFindings.length > 0
-          ? html`
-              <table class="preflight-findings-table">
-                <thead>
-                  <tr>
-                    <th>Severity</th>
-                    <th>Finding</th>
-                    <th>Subjects</th>
-                    <th>Remediation</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${primaryFindings.map(renderRow)}
-                </tbody>
-              </table>
-            `
-          : nothing}
+        ${this.renderPreflightFindingCards(primaryFindings)}
         ${infoFindings.length > 0
           ? html`
               <div>
@@ -3549,13 +3842,7 @@ export class ScionPageAdminMaintenance extends LitElement {
                   ${infoFindings.length} info
                 </button>
                 ${this.infoFindingsExpanded
-                  ? html`
-                      <table class="preflight-findings-table">
-                        <tbody>
-                          ${infoFindings.map(renderRow)}
-                        </tbody>
-                      </table>
-                    `
+                  ? this.renderPreflightFindingCards(infoFindings)
                   : nothing}
               </div>
             `
@@ -3587,10 +3874,13 @@ export class ScionPageAdminMaintenance extends LitElement {
 
     return html`
       <sl-dialog
+        class="run-detail-dialog"
         label="Run Detail"
         ?open=${!this.forceConfirmRun}
-        @sl-request-close=${() => this.closeRunDetail()}
-        style="--width: 48rem;"
+        @sl-request-close=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.closeRunDetail();
+        }}
       >
         <div class="dialog-body">
           <div class="card-meta">
@@ -3670,6 +3960,18 @@ export class ScionPageAdminMaintenance extends LitElement {
               `
             : nothing}
           ${this.renderPreflightFindings(result)}
+          ${forceEligibility.allowed && forceEligibility.blocksStartup
+            ? html`
+                <div class="preflight-fix-guidance">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <div>
+                    <strong>Configuration fix required:</strong> One or more blocking findings will
+                    prevent the new binary from starting. Applying the fix above and running Rebuild
+                    again is required — forcing this rebuild is expected to fail startup.
+                  </div>
+                </div>
+              `
+            : nothing}
           ${forceEligibility.unpinnableReason
             ? html`<div class="preflight-unpinnable">${forceEligibility.unpinnableReason}</div>`
             : nothing}
@@ -3681,12 +3983,27 @@ export class ScionPageAdminMaintenance extends LitElement {
             : html`<div class="empty-inline">No log output captured.</div>`}
         </div>
         ${forceEligibility.allowed
-          ? html`
-              <sl-button slot="footer" variant="danger" @click=${() => this.openForceConfirm(run)}>
-                <sl-icon slot="prefix" name="shield-exclamation"></sl-icon>
-                Re-run with force
-              </sl-button>
-            `
+          ? forceEligibility.blocksStartup
+            ? html`
+                <sl-button
+                  slot="footer"
+                  variant="default"
+                  @click=${() => this.openForceConfirm(run)}
+                >
+                  <sl-icon slot="prefix" name="shield-exclamation"></sl-icon>
+                  Force re-run anyway...
+                </sl-button>
+              `
+            : html`
+                <sl-button
+                  slot="footer"
+                  variant="danger"
+                  @click=${() => this.openForceConfirm(run)}
+                >
+                  <sl-icon slot="prefix" name="shield-exclamation"></sl-icon>
+                  Re-run with force
+                </sl-button>
+              `
           : nothing}
         <sl-button slot="footer" variant="default" @click=${() => this.closeRunDetail()}
           >Close</sl-button
@@ -3704,13 +4021,31 @@ export class ScionPageAdminMaintenance extends LitElement {
     );
     const commit = result?.commit ?? 'unknown';
     const branch = result?.branch ?? 'unknown';
+    const startupBlocking = hasStartupBlockingFindings(result);
+    const renderForceConfirmSubjectNote = (f: PreflightFinding) => {
+      if (typeof f.data?.['agents'] === 'number') {
+        return html` (${f.data['agents']} agents)`;
+      }
+      const subjects = f.subjects ?? [];
+      if (subjects.length > 0) {
+        const more = Math.max(0, (f.subjectCount ?? subjects.length) - subjects.length);
+        return html` (${subjects.join(', ')}${more > 0 ? html` and ${more} more` : nothing})`;
+      }
+      if (f.subjectCount) {
+        return html` (${f.subjectCount} affected)`;
+      }
+      return nothing;
+    };
 
     return html`
       <sl-dialog
+        class="force-confirm-dialog"
         label="Confirm Force Re-run"
         open
-        @sl-request-close=${() => this.closeForceConfirm()}
-        style="--width: 40rem;"
+        @sl-request-close=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.closeForceConfirm();
+        }}
       >
         <div class="dialog-body">
           <p>
@@ -3720,6 +4055,19 @@ export class ScionPageAdminMaintenance extends LitElement {
             The server restarts if the install succeeds. The forced run re-checks preflight and
             stops if the blocking findings changed.
           </div>
+          ${startupBlocking
+            ? html`
+                <div class="force-confirm-startup-danger">
+                  <sl-icon name="exclamation-octagon"></sl-icon>
+                  <div>
+                    <strong>Startup failure expected:</strong> One or more findings below prevent
+                    the new binary from starting. Forcing will install a binary that refuses to boot
+                    (and roll back if supported). Apply the configuration fixes instead unless you
+                    have an explicit reason to override.
+                  </div>
+                </div>
+              `
+            : nothing}
           ${result?.couldNotRun
             ? html`
                 <p>
@@ -3734,8 +4082,7 @@ export class ScionPageAdminMaintenance extends LitElement {
                   ${blockingFindings.map(
                     (f) => html`
                       <li>
-                        <code>${f.code}</code>: ${f.message}
-                        ${f.subjectCount ? html` (${f.subjectCount} agents)` : nothing}
+                        <code>${f.code}</code>: ${f.message}${renderForceConfirmSubjectNote(f)}
                       </li>
                     `
                   )}
@@ -3748,7 +4095,9 @@ export class ScionPageAdminMaintenance extends LitElement {
               this.forceConfirmChecked = (e.target as HTMLInputElement).checked;
             }}
           >
-            I reviewed these findings
+            ${startupBlocking
+              ? 'I understand the new binary may refuse to start and want to force anyway'
+              : 'I reviewed these findings'}
           </sl-checkbox>
         </div>
         <sl-button

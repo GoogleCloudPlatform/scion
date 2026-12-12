@@ -102,11 +102,12 @@ func runLayer1ServerEnvCheck(_ context.Context, env Env) ([]Finding, error) {
 			continue
 		}
 		findings = append(findings, Finding{
-			Code:        Layer1ServerEnvCheckName + ".rejected",
-			Severity:    SeverityBlock,
-			Message:     fmt.Sprintf("%s sets Hub operational (Layer-1) setting %s, which cannot be set with SCION_SERVER_* on a hub process", v.Name, v.Path),
-			Remediation: remediation,
-			Subjects:    []string{v.Name},
+			Code:          Layer1ServerEnvCheckName + ".rejected",
+			Severity:      SeverityBlock,
+			Message:       fmt.Sprintf("%s sets Hub operational (Layer-1) setting %s, which cannot be set with SCION_SERVER_* on a hub process", v.Name, v.Path),
+			Remediation:   remediation,
+			Subjects:      []string{v.Name},
+			BlocksStartup: true,
 		})
 	}
 	return findings, nil

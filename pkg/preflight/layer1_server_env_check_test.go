@@ -45,6 +45,9 @@ func TestLayer1ServerEnvCheck_HubBlocksAndNamesReplacements(t *testing.T) {
 		if f.Code != Layer1ServerEnvCheckName+".rejected" {
 			t.Errorf("code = %q, want %q", f.Code, Layer1ServerEnvCheckName+".rejected")
 		}
+		if !f.BlocksStartup {
+			t.Errorf("finding %q has BlocksStartup=false, want true", f.Code)
+		}
 		if len(f.Subjects) != 1 {
 			t.Fatalf("subjects = %v, want 1 subject", f.Subjects)
 		}
@@ -104,6 +107,9 @@ func TestLayer1ServerEnvCheck_BrokerOnlyAcceptsHubEndpointAndWarnsOthers(t *test
 	}
 	if rep.Findings[0].Code != Layer1ServerEnvCheckName+".ignored" || rep.Findings[0].Subjects[0] != "SCION_SERVER_HUB_ADMINEMAILS" {
 		t.Fatalf("unexpected finding: %+v", rep.Findings[0])
+	}
+	if rep.Findings[0].BlocksStartup {
+		t.Errorf("non-hub ignored warning must not set BlocksStartup=true")
 	}
 }
 

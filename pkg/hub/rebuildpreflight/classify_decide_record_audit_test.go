@@ -193,6 +193,46 @@ func TestDecide(t *testing.T) {
 	if d.Proceed {
 		t.Errorf("S23 block without grant proceeded")
 	}
+	if !strings.Contains(d.Reason, "re-run with force") {
+		t.Errorf("overridable block reason = %q, want force hint", d.Reason)
+	}
+
+	// All startup-blocking findings: reason leads with configuration fix, not force.
+	sb := preflight.Finding{
+		Code:          "settings.layer1_server_env.rejected",
+		Severity:      preflight.SeverityBlock,
+		Message:       "SCION_SERVER_HUB_ENDPOINT rejected",
+		BlocksStartup: true,
+	}
+	d = Decide(Outcome{Report: &preflight.Report{Blocking: 1, Findings: []preflight.Finding{sb}}}, nil)
+	if d.Proceed {
+		t.Errorf("startup-blocking finding without grant proceeded")
+	}
+	if !strings.Contains(d.Reason, "prevent startup") || strings.Contains(d.Reason, "re-run with force") {
+		t.Errorf("startup-blocking reason = %q, want fix guidance without force hint", d.Reason)
+	}
+
+	// Mixed startup-blocking and overridable blocking findings.
+	d = Decide(Outcome{Report: &preflight.Report{Blocking: 2, Findings: []preflight.Finding{f1, sb}}}, nil)
+	if d.Proceed {
+		t.Errorf("mixed blocking findings without grant proceeded")
+	}
+	if !strings.Contains(d.Reason, "2 blocking finding(s) (1 prevent startup)") || strings.Contains(d.Reason, "re-run with force") {
+		t.Errorf("mixed blocking reason = %q", d.Reason)
+	}
+
+	// FormatPreflightText marks BlocksStartup findings.
+	txt := FormatPreflightText(preflight.Report{
+		Checks:   []string{"settings.layer1_server_env", "settings.profiles"},
+		Blocking: 2,
+		Findings: []preflight.Finding{sb, f1},
+	})
+	if !strings.Contains(txt, "[BLOCK] settings.layer1_server_env.rejected (blocks startup):") {
+		t.Errorf("FormatPreflightText missing (blocks startup) tag:\n%s", txt)
+	}
+	if strings.Contains(txt, "settings.profiles.missing (blocks startup)") {
+		t.Errorf("FormatPreflightText unexpectedly tagged non-startup-blocking finding:\n%s", txt)
+	}
 
 	// Q-D: forced run with 0 blocks -> Proceed=true, Forced=false, NotNeeded=true (S60).
 	g := &ForceGrant{RerunOf: "r1", FailedFindings: []preflight.Finding{f1}}
@@ -278,8 +318,9 @@ func TestOverride_ForcedBy_RunResultMap_And_Emit(t *testing.T) {
 		ForceNotNeeded:  true,
 		RerunOf:         "run-1",
 		Override:        ov,
+		Step:            "building",
 	})
-	for _, k := range []string{"branch", "detached", "branchPinnable", "commit", "preflight", "couldNotRun", "forced", "overrideApplied", "installed", "forceRejected", "forceNotNeeded", "rerunOf", "override"} {
+	for _, k := range []string{"branch", "detached", "branchPinnable", "commit", "preflight", "couldNotRun", "forced", "overrideApplied", "installed", "forceRejected", "forceNotNeeded", "rerunOf", "override", "step"} {
 		if _, ok := rm[k]; !ok {
 			t.Errorf("RunResultMap missing key %q", k)
 		}

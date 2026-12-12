@@ -18,7 +18,11 @@ import { describe, expect, it } from 'vitest';
 import {
   ALL_BANNER_ROWS,
   bannerRowMatches,
+  canForceRerun,
   classifyBannerRow,
+  formatRebuildStep,
+  hasStartupBlockingFindings,
+  isStartupBlockingFinding,
   runBanner,
   type BannerRowId,
   type BannerState,
@@ -389,5 +393,100 @@ describe('admin-maintenance-banner state table (768 combinations)', () => {
     );
     expect(unforcedAborted?.row).toBe('U2');
     expect(unforcedAborted?.variant).toBe('warning');
+  });
+
+  it('identifies startup-blocking findings (explicit flag and legacy Layer-1 fallback)', () => {
+    expect(
+      isStartupBlockingFinding({
+        check: 'settings.layer1_server_env',
+        code: 'settings.layer1_server_env.rejected',
+        severity: 'block',
+        message: 'rejected',
+        blocksStartup: true,
+      })
+    ).toBe(true);
+
+    // Legacy run without blocksStartup field still falls back on known Layer-1 code.
+    expect(
+      isStartupBlockingFinding({
+        check: 'settings.layer1_server_env',
+        code: 'settings.layer1_server_env.rejected',
+        severity: 'block',
+        message: 'rejected',
+      })
+    ).toBe(true);
+
+    // Non-hub warning is not a startup-blocking finding.
+    expect(
+      hasStartupBlockingFindings({
+        preflight: {
+          version: 1,
+          checks: ['settings.layer1_server_env'],
+          blocking: 0,
+          warnings: 1,
+          findings: [
+            {
+              check: 'settings.layer1_server_env',
+              code: 'settings.layer1_server_env.ignored',
+              severity: 'warn',
+              message: 'ignored',
+            },
+          ],
+        },
+      })
+    ).toBe(false);
+
+    // Overridable blocking finding does not set blocksStartup on canForceRerun.
+    const overridable = makeRun('r1', 'failed', {
+      branchPinnable: true,
+      preflight: {
+        version: 1,
+        checks: ['settings.profiles'],
+        blocking: 1,
+        warnings: 0,
+        findings: [
+          {
+            check: 'settings.profiles',
+            code: 'settings.profiles.missing',
+            severity: 'block',
+            message: 'missing',
+          },
+        ],
+      },
+    });
+    expect(canForceRerun(overridable, 'r1')).toEqual({ allowed: true });
+
+    // Startup-blocking finding sets blocksStartup: true on canForceRerun.
+    const startupBlocked = makeRun('r1', 'failed', {
+      branchPinnable: true,
+      preflight: {
+        version: 1,
+        checks: ['settings.layer1_server_env'],
+        blocking: 1,
+        warnings: 0,
+        findings: [
+          {
+            check: 'settings.layer1_server_env',
+            code: 'settings.layer1_server_env.rejected',
+            severity: 'block',
+            message: 'rejected',
+            blocksStartup: true,
+          },
+        ],
+      },
+    });
+    expect(canForceRerun(startupBlocked, 'r1')).toEqual({ allowed: true, blocksStartup: true });
+  });
+
+  it('formats known rebuild steps and returns null for unknown or empty steps', () => {
+    expect(formatRebuildStep('installer_preflight')).toBe('Checking installer...');
+    expect(formatRebuildStep('git_checkout')).toBe('Fetching git updates...');
+    expect(formatRebuildStep('building')).toBe('Building binary...');
+    expect(formatRebuildStep('verifying')).toBe('Verifying binary...');
+    expect(formatRebuildStep('preflight_checks')).toBe('Running preflight checks...');
+    expect(formatRebuildStep('installing')).toBe('Installing binary...');
+    expect(formatRebuildStep('unknown_step')).toBeNull();
+    expect(formatRebuildStep(undefined)).toBeNull();
+    expect(formatRebuildStep(null)).toBeNull();
   });
 });
