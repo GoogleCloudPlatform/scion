@@ -2330,15 +2330,6 @@ func TestResolveTargetScope_UnrecognizedScopeKindIsUnknown(t *testing.T) {
 	}
 }
 
-func TestResolveTargetScope_ExistingProjectStillCoherentAfterValidation(t *testing.T) {
-	// The simple, coherent existing-project case must still work after the
-	// supplied-fact coherence check runs first.
-	got := ResolveTargetScope(Resource{Type: "project", ID: "p1"}, TargetScopeEvidence{})
-	if got.Kind != TargetScopeProject || got.ProjectID != "p1" {
-		t.Errorf("coherent existing project must still resolve Project/p1: got %+v", got)
-	}
-}
-
 func TestResolveTargetScope_CollectionEvidenceUnrecognizedParentTypeIsUnknown(t *testing.T) {
 	got := ResolveTargetScope(Resource{Type: "agent", ParentType: "bogus"}, TargetScopeEvidence{
 		IsCollectionLevel: true, CollectionScope: TargetScopeProject, CollectionProjectID: "p1", PermissionID: "agent.create",

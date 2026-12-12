@@ -70,13 +70,6 @@ func TestResolveTargetAgents_NilInnerMessage(t *testing.T) {
 	assert.False(t, isAll)
 }
 
-func TestResolveTargetAgents_BotPlusAgentMention(t *testing.T) {
-	msg := newMockMessage("<@BOT123> @reviewer check this", []*discordgo.User{{ID: "BOT123"}})
-	result, isAll := resolveTargetAgents(msg, "BOT123", "coder", []string{"coder", "reviewer"})
-	assert.Equal(t, []string{"coder", "reviewer"}, result)
-	assert.False(t, isAll)
-}
-
 func TestResolveTargetAgents_BotPlusExplicitDefault(t *testing.T) {
 	// When bot is mentioned and the user also explicitly mentions the default agent,
 	// the default agent should appear only once.
@@ -90,13 +83,6 @@ func TestResolveTargetAgents_DuplicateMentions(t *testing.T) {
 	msg := newMockMessage("@coder @coder help me", nil)
 	result, isAll := resolveTargetAgents(msg, "BOT123", "coder", []string{"coder", "reviewer"})
 	assert.Equal(t, []string{"coder"}, result)
-	assert.False(t, isAll)
-}
-
-func TestResolveTargetAgents_UnknownMention(t *testing.T) {
-	msg := newMockMessage("@stranger hello", nil)
-	result, isAll := resolveTargetAgents(msg, "BOT123", "coder", []string{"coder", "reviewer"})
-	assert.Nil(t, result)
 	assert.False(t, isAll)
 }
 

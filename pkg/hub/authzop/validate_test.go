@@ -688,6 +688,7 @@ func TestValidate_AuditRequiresContextFields(t *testing.T) {
 	}
 }
 
+// An atomic audit with the required fields needs no justification.
 func TestValidate_AuditWithContextFieldsPasses(t *testing.T) {
 	s := validSpec()
 	s.Effects = []SecurityEffect{EffectDeleteResource}
@@ -717,20 +718,6 @@ func TestValidate_AuditNonAtomicRequiresJustification(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "non-atomic audit requires a justification") {
 		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-func TestValidate_AuditAtomicNoJustificationNeeded(t *testing.T) {
-	s := validSpec()
-	s.Effects = []SecurityEffect{EffectDeleteResource}
-	s.AuditObligation = &AuditObligation{
-		EventType:     "test.delete",
-		ContextFields: []string{"actor_id"},
-		BeforeFields:  []string{"resource_id"},
-		Atomic:        true,
-	}
-	if err := s.Validate(); err != nil {
-		t.Errorf("expected valid, got: %v", err)
 	}
 }
 
