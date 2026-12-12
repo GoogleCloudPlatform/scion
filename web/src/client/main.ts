@@ -33,7 +33,7 @@ import { configureReadinessMarks, readinessNavigationStarted } from './readiness
 import { legacyAgentRedirect } from './agent-routes.js';
 import { legacyIntegrationRedirect } from '../components/pages/admin-integrations-tabs.js';
 import { legacyMonitoringRedirect } from '../components/pages/admin-monitoring-tabs.js';
-import { legacyProjectIntegrationRedirect } from '../components/pages/project-integrations-tabs.js';
+import { legacyProjectIntegrationRedirect } from './project-integration-routes.js';
 import { CHAT_DM_ROUTE, CHAT_SPACE_ROUTE, CHAT_THREAD_ROUTE } from './chat-routes.js';
 import { chatUnread, startChatUnreadIfEligible } from './chat-unread.js';
 import type { TerminalCoordinator } from './terminal-coordinator.js';
@@ -1295,11 +1295,11 @@ function startRouteLoads(route: RouteConfig, shellType: ShellType): Promise<unkn
   return Promise.all(loads);
 }
 
-function legacyRouteRedirect(pathname: string): string | null {
+function legacyRouteRedirect(pathname: string, suffix = ''): string | null {
   return (
     legacyIntegrationRedirect(pathname) ??
     legacyMonitoringRedirect(pathname) ??
-    legacyProjectIntegrationRedirect(pathname)
+    legacyProjectIntegrationRedirect(pathname, suffix)
   );
 }
 
@@ -1363,10 +1363,10 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
     window.history.replaceState({}, '', browserPath(path));
     noteShownEntry();
   }
-  const redirected = legacyAgentRedirect(pathname) ?? legacyRouteRedirect(pathname);
+  const redirected = legacyAgentRedirect(pathname) ?? legacyRouteRedirect(pathname, suffix);
   if (redirected) {
-    pathname = redirected;
-    path = suffix ? `${redirected}${suffix}` : redirected;
+    pathname = redirected.split(/[?#]/, 1)[0];
+    path = redirected;
     window.history.replaceState({}, '', browserPath(path));
     noteShownEntry();
   }

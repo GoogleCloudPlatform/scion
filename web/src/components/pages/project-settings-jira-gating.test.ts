@@ -87,10 +87,11 @@ function makeFetch(requestedPaths: string[]) {
 }
 
 describe('project-settings: Jira card experiment gating (rev4-O5)', () => {
-  let element: ScionPageProjectSettings | null = null;
+  let element: HTMLElement | null = null;
 
   beforeAll(async () => {
     await import('./project-settings.js');
+    await import('./project-integrations.js');
   });
 
   afterEach(() => {
@@ -101,38 +102,66 @@ describe('project-settings: Jira card experiment gating (rev4-O5)', () => {
     vi.restoreAllMocks();
   });
 
-  it('does not mount scion-project-jira-card or fetch /jira when hub.jira_integration is off', async () => {
-    const requestedPaths: string[] = [];
-    vi.stubGlobal('fetch', makeFetch(requestedPaths));
-
-    element = document.createElement('scion-page-project-settings') as ScionPageProjectSettings;
-    element.projectId = 'proj-1';
-    document.body.appendChild(element);
-
-    await vi.waitFor(() => {
-      expect(element!.shadowRoot?.querySelector('h1')?.textContent).toContain('Test Project');
-    });
-
-    expect(element.shadowRoot?.querySelector('scion-project-jira-card')).toBeNull();
-    expect(requestedPaths.some((p) => p.endsWith('/jira'))).toBe(false);
-  });
-
-  it('lazily loads and mounts scion-project-jira-card when hub.jira_integration is on', async () => {
+  it('does not mount scion-project-jira-card or fetch /jira from project-settings', async () => {
     setServerFlags({ [JIRA_INTEGRATION_FLAG]: true });
     const requestedPaths: string[] = [];
     vi.stubGlobal('fetch', makeFetch(requestedPaths));
 
-    element = document.createElement('scion-page-project-settings') as ScionPageProjectSettings;
-    element.projectId = 'proj-1';
-    document.body.appendChild(element);
+    const settings = document.createElement(
+      'scion-page-project-settings'
+    ) as ScionPageProjectSettings;
+    settings.projectId = 'proj-1';
+    document.body.appendChild(settings);
+    element = settings;
 
     await vi.waitFor(() => {
-      expect(element!.shadowRoot?.querySelector('scion-project-jira-card')).not.toBeNull();
+      expect(settings.shadowRoot?.querySelector('h1')?.textContent).toContain('Test Project');
+    });
+
+    expect(settings.shadowRoot?.querySelector('scion-project-jira-card')).toBeNull();
+    expect(requestedPaths.some((p) => p.endsWith('/jira'))).toBe(false);
+  });
+
+  it('does not mount scion-project-jira-card or fetch /jira in project-integrations when hub.jira_integration is off', async () => {
+    const requestedPaths: string[] = [];
+    vi.stubGlobal('fetch', makeFetch(requestedPaths));
+    window.history.replaceState({}, '', '/projects/proj-1/integrations/jira');
+
+    const page = document.createElement('scion-page-project-integrations') as HTMLElement & {
+      projectId: string;
+    };
+    page.projectId = 'proj-1';
+    document.body.appendChild(page);
+    element = page;
+
+    await vi.waitFor(() => {
+      expect(page.shadowRoot?.querySelector('sl-spinner')).toBeNull();
+    });
+
+    expect(page.shadowRoot?.querySelector('scion-project-jira-card')).toBeNull();
+    expect(requestedPaths.some((p) => p.endsWith('/jira'))).toBe(false);
+  });
+
+  it('lazily loads and mounts scion-project-jira-card in project-integrations when hub.jira_integration is on', async () => {
+    setServerFlags({ [JIRA_INTEGRATION_FLAG]: true });
+    const requestedPaths: string[] = [];
+    vi.stubGlobal('fetch', makeFetch(requestedPaths));
+    window.history.replaceState({}, '', '/projects/proj-1/integrations/jira');
+
+    const page = document.createElement('scion-page-project-integrations') as HTMLElement & {
+      projectId: string;
+    };
+    page.projectId = 'proj-1';
+    document.body.appendChild(page);
+    element = page;
+
+    await vi.waitFor(() => {
+      expect(page.shadowRoot?.querySelector('scion-project-jira-card')).not.toBeNull();
     });
     await vi.waitFor(() => {
-      expect(requestedPaths.filter((p) => p.endsWith('/api/v1/projects/proj-1/jira'))).toHaveLength(
-        1
-      );
+      expect(
+        requestedPaths.filter((p) => p.endsWith('/api/v1/projects/proj-1/jira')).length
+      ).toBeGreaterThanOrEqual(1);
     });
   });
 });

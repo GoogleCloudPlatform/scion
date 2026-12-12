@@ -26,7 +26,6 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type {
   PageData,
   Project,
-  ProjectGitHubInfo,
   ProjectTemplateOverride,
   Template,
   RuntimeBroker,
@@ -106,11 +105,7 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   FLAT_BROKERS_FLAG,
   isFeatureEnabled,
-  jiraIntegrationEnabled,
-  projectSshKeyEnabled,
   projectTemplateOverridesEnabled,
-  scmMultiProviderEnabled,
-  systemOneEnabled,
   tokenBudgetsEnabled,
   trajectoryCaptureEnabled,
 } from '../../utils/feature-flags.js';
@@ -139,14 +134,7 @@ import '../shared/resource-import.js';
 import '../shared/injected-skills-panel.js';
 import '../shared/pre-start-hook-list.js';
 import '../shared/token-budgets-panel.js';
-import '../shared/project-system-one-instances-panel.js';
-import '../shared/project-git-access-card.js';
-import {
-  fetchProjectGitHub,
-  isProjectGitHubConnected,
-  isProjectGitHubVisible,
-  setProjectGitHubVisibility,
-} from '../../client/project-github.js';
+import { setProjectGitHubVisibility } from '../../client/project-github.js';
 import { showToast } from '../../utils/toast.js';
 import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { showConfirm } from '../shared/confirm-dialog.js';
@@ -484,9 +472,6 @@ export class ScionPageProjectSettings extends LitElement {
   private tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
 
   @state()
-  private systemOneFlagEnabled = systemOneEnabled();
-
-  @state()
   private projectBudgets: UsageBudgetEntry[] = [];
 
   @state()
@@ -606,30 +591,8 @@ export class ScionPageProjectSettings extends LitElement {
         this.projectBudgetsError = null;
       }
     }
-    this.systemOneFlagEnabled = systemOneEnabled();
-    if (jiraIntegrationEnabled()) {
-      this.ensureJiraCardLoaded();
-    }
     this.requestUpdate();
   };
-
-  private ensureJiraCardLoaded(): void {
-    if (this.jiraCardLoaded || this.jiraCardLoading) return;
-    this.jiraCardLoading = true;
-    void import('../shared/project-jira-card.js')
-      .then(() => {
-        this.jiraCardLoaded = true;
-      })
-      .catch(() => {
-        this.jiraCardLoading = false;
-      });
-  }
-
-  private get canManageSystemOneInstances(): boolean {
-    return (
-      this.systemOneFlagEnabled && can(this.project?._capabilities, 'manage_system_one_instances')
-    );
-  }
 
   // Agent authorization
   @state()
@@ -671,14 +634,6 @@ export class ScionPageProjectSettings extends LitElement {
 
   @state()
   private saStatusVersion = 0;
-
-  @state()
-  private projectGitHub: ProjectGitHubInfo | null = null;
-
-  @state()
-  private jiraCardLoaded = false;
-
-  private jiraCardLoading = false;
 
   // Runtime Brokers (providers)
   @state()
@@ -1371,9 +1326,6 @@ export class ScionPageProjectSettings extends LitElement {
     // the resource detail pages' "back" links.
     if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
-      if (jiraIntegrationEnabled()) {
-        this.ensureJiraCardLoaded();
-      }
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('tab');
       if (tab) {
@@ -1399,7 +1351,6 @@ export class ScionPageProjectSettings extends LitElement {
       }
     }
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
-    this.systemOneFlagEnabled = systemOneEnabled();
     void this.loadProject();
     void this.loadHubPreStartHook();
     void this.loadDropdownTemplates();
@@ -1460,10 +1411,7 @@ export class ScionPageProjectSettings extends LitElement {
       dispatchPageTitle(this, 'Settings', this.project.name || this.projectId);
       // The template/harness-config import forms prefill their URL from the
       // project's git remote (passed as the gitRemote property).
-      if (this.project.gitRemote) {
-        void this.loadProjectGitHubSummary();
-      } else {
-        this.projectGitHub = null;
+      if (!this.project.gitRemote) {
         setProjectGitHubVisibility(this.projectId, false);
       }
       // Load access boundaries affecting this project
@@ -3798,20 +3746,7 @@ export class ScionPageProjectSettings extends LitElement {
       </div>
 
       ${this.renderConfigSection()} ${this.renderMembersSection()} ${this.renderResourcesSection()}
-      ${this.renderMessagingPolicySection()} ${this.renderGitHubAppSection()}
-      ${projectSshKeyEnabled() || scmMultiProviderEnabled()
-        ? html`
-            <scion-project-git-access-card
-              .projectId=${this.project.id}
-              .gitRemote=${this.project.gitRemote || ''}
-              ?canEdit=${canAny(this.project._capabilities, 'update', 'manage')}
-              .showSSHKey=${projectSshKeyEnabled()}
-              .showProviderTokens=${scmMultiProviderEnabled()}
-              @manage-secrets=${() => this.openSecretsTab()}
-            ></scion-project-git-access-card>
-          `
-        : nothing}
-      ${this.renderJiraSection()}
+      ${this.renderMessagingPolicySection()}
       ${accessConstraintsEnabled()
         ? html`
             <scion-boundary-summary-notice
@@ -3858,52 +3793,6 @@ export class ScionPageProjectSettings extends LitElement {
         </sl-button>
       </div>
     `;
-  }
-
-  private async loadProjectGitHubSummary(): Promise<void> {
-    const projectId = this.projectId;
-    const info = await fetchProjectGitHub(projectId);
-    if (!this.isConnected || this.projectId !== projectId) return;
-    this.projectGitHub = info;
-  }
-
-  private renderGitHubAppSection() {
-    const info = this.projectGitHub;
-    if (!isProjectGitHubVisible(info)) return '';
-    const connected = isProjectGitHubConnected(info);
-    const repo =
-      info!.remote.owner && info!.remote.repo ? `${info!.remote.owner}/${info!.remote.repo}` : '';
-    const href = `/projects/${encodeURIComponent(this.projectId)}/github`;
-
-    return html`
-      <div class="section" data-testid="project-settings-github-link">
-        <div class="github-settings-link-row">
-          <sl-icon name="github"></sl-icon>
-          ${connected
-            ? html`
-                <span
-                  >GitHub: connected to <code>${repo}</code> —
-                  <a href=${href} data-testid="project-settings-github-manage-link"
-                    >Manage →</a
-                  ></span
-                >
-              `
-            : html`
-                <span
-                  >GitHub: Not connected —
-                  <a href=${href} data-testid="project-settings-github-connect-link"
-                    >Set up →</a
-                  ></span
-                >
-              `}
-        </div>
-      </div>
-    `;
-  }
-
-  private renderJiraSection() {
-    if (!jiraIntegrationEnabled() || !this.project || !this.jiraCardLoaded) return nothing;
-    return html`<scion-project-jira-card .projectId=${this.project.id}></scion-project-jira-card>`;
   }
 
   private renderConfigSection() {
@@ -4701,27 +4590,12 @@ export class ScionPageProjectSettings extends LitElement {
     `;
   }
 
-  private openSecretsTab(): void {
-    this.activeResourcesTab = 'secrets';
-    void this.updateComplete.then(() => {
-      const tabGroup = this.shadowRoot?.querySelector<
-        HTMLElement & { show?: (panel: string) => void }
-      >('#project-resources-tabs');
-      tabGroup?.show?.('secrets');
-      this.shadowRoot
-        ?.querySelector<HTMLElement>('#project-resources-section')
-        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  }
-
   private renderResourcesSection() {
     const canEdit = canAny(this.project!._capabilities, 'update', 'manage');
     if (!canEdit) return '';
 
     const effectiveResourcesTab =
-      this.activeResourcesTab === 'system-one-instances' && !this.canManageSystemOneInstances
-        ? 'env-vars'
-        : this.activeResourcesTab;
+      this.activeResourcesTab === 'system-one-instances' ? 'env-vars' : this.activeResourcesTab;
 
     return html`
       <div class="section" id="project-resources-section">
@@ -4764,17 +4638,6 @@ export class ScionPageProjectSettings extends LitElement {
           <sl-tab slot="nav" panel="skills" ?active=${effectiveResourcesTab === 'skills'}
             >Skills</sl-tab
           >
-          ${this.canManageSystemOneInstances
-            ? html`
-                <sl-tab
-                  slot="nav"
-                  panel="system-one-instances"
-                  ?active=${effectiveResourcesTab === 'system-one-instances'}
-                  data-tab-system-one-instances
-                  >System One instances</sl-tab
-                >
-              `
-            : nothing}
 
           <sl-tab-panel name="env-vars">
             <scion-env-var-list
@@ -4821,20 +4684,6 @@ export class ScionPageProjectSettings extends LitElement {
               scopeId=${this.projectId}
             ></scion-injected-skills-panel>
           </sl-tab-panel>
-
-          ${this.canManageSystemOneInstances
-            ? html`
-                <sl-tab-panel name="system-one-instances">
-                  ${effectiveResourcesTab === 'system-one-instances'
-                    ? html`
-                        <scion-project-system-one-instances-panel
-                          projectId=${this.projectId}
-                        ></scion-project-system-one-instances-panel>
-                      `
-                    : nothing}
-                </sl-tab-panel>
-              `
-            : nothing}
         </sl-tab-group>
       </div>
     `;

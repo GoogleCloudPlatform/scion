@@ -14,11 +14,22 @@
  * limitations under the License.
  */
 
+export {
+  legacyProjectIntegrationRedirect,
+  parseProjectIntegrationsRoute,
+} from '../../client/project-integration-routes.js';
+
 export interface ProjectIntegrationTabContext {
   /** Caller has project owner/admin capabilities (`update`, `delete`, or `manage`). */
   canManageProject: boolean;
   /** Hub GitHub App is configured and the project's remote is on the App host. */
   canShowGitHub: boolean;
+  /** `git.project_ssh_key` or `scm.multi_provider` experiment is enabled. */
+  canShowSCM: boolean;
+  /** `hub.jira_integration` is enabled and `GET /api/v1/projects/:id/jira` did not 404. */
+  canShowJira: boolean;
+  /** `hub.system_one` is enabled and caller has `manage_system_one_instances`. */
+  canShowSystemOne: boolean;
 }
 
 export interface ProjectIntegrationTab {
@@ -44,68 +55,34 @@ export const PROJECT_INTEGRATION_TABS: readonly ProjectIntegrationTab[] = [
     load: () => import('./project-github.js'),
     visible: (ctx) => ctx.canManageProject && ctx.canShowGitHub,
   },
+  {
+    id: 'scm',
+    label: 'Git & SCM',
+    icon: 'git',
+    tag: 'scion-project-git-access-card',
+    load: () => import('../shared/project-git-access-card.js'),
+    visible: (ctx) => ctx.canManageProject && ctx.canShowSCM,
+  },
+  {
+    id: 'jira',
+    label: 'Jira',
+    icon: 'list-check',
+    tag: 'scion-project-jira-card',
+    load: () => import('../shared/project-jira-card.js'),
+    visible: (ctx) => ctx.canManageProject && ctx.canShowJira,
+  },
+  {
+    id: 'system',
+    label: 'System Integrations',
+    icon: 'cpu',
+    tag: 'scion-project-system-integrations-tab',
+    load: () => import('./project-integrations-system.js'),
+    visible: (ctx) => ctx.canManageProject && ctx.canShowSystemOne,
+  },
 ];
 
 export const PROJECT_INTEGRATION_TAB_IDS = new Set(PROJECT_INTEGRATION_TABS.map((t) => t.id));
 
 export function isProjectIntegrationTabId(segment: string): boolean {
   return PROJECT_INTEGRATION_TAB_IDS.has(segment);
-}
-
-function safeDecodeURIComponent(value: string): string | null {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Legacy redirect helper for project integration routes:
- * - /projects/:id/github[?tab=...&add=...] -> /projects/:id/integrations/github[?tab=...&add=...]
- *
- * Accepts either a bare pathname (with an optional `search` string) or a full
- * path containing a query string / hash, preserving `?tab=` and `?add=` params.
- */
-export function legacyProjectIntegrationRedirect(
-  pathOrPathname: string,
-  search?: string
-): string | null {
-  const suffixIdx = pathOrPathname.search(/[?#]/);
-  const pathname = suffixIdx >= 0 ? pathOrPathname.slice(0, suffixIdx) : pathOrPathname;
-  const embeddedSuffix = suffixIdx >= 0 ? pathOrPathname.slice(suffixIdx) : '';
-  const suffix = search !== undefined ? search : embeddedSuffix;
-
-  const match = pathname.match(/^\/projects\/([^/]+)\/github\/?$/);
-  if (!match) return null;
-  if (safeDecodeURIComponent(match[1]) === null) return null;
-
-  return `/projects/${match[1]}/integrations/github${suffix}`;
-}
-
-/**
- * Parses a `/projects/:id/integrations[/:tab]` route into its decoded
- * `projectId` and optional `tabId`.
- */
-export function parseProjectIntegrationsRoute(pathOrPathname: string): {
-  projectId: string | null;
-  tabId: string | null;
-} {
-  const pathname = pathOrPathname.split(/[?#]/, 1)[0];
-  const match = pathname.match(/^\/projects\/([^/]+)\/integrations(?:\/([^/]+))?\/?$/);
-  if (!match) {
-    return { projectId: null, tabId: null };
-  }
-  const projectId = safeDecodeURIComponent(match[1]);
-  if (projectId === null) {
-    return { projectId: null, tabId: null };
-  }
-  if (!match[2]) {
-    return { projectId, tabId: null };
-  }
-  const tabId = safeDecodeURIComponent(match[2]);
-  if (tabId === null) {
-    return { projectId, tabId: null };
-  }
-  return { projectId, tabId };
 }

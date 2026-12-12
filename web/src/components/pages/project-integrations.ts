@@ -27,10 +27,16 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
-import { canAny, type PageData, type Project, type ProjectGitHubInfo } from '../../shared/types.js';
+import {
+  can,
+  canAny,
+  type PageData,
+  type Project,
+  type ProjectGitHubInfo,
+} from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
-import { pushUrl, replaceUrl } from '../../client/navigation.js';
+import { navigateTo, pushUrl, replaceUrl } from '../../client/navigation.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import {
   fetchProjectGitHubResult,
@@ -39,7 +45,13 @@ import {
 } from '../../client/project-github.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { seedProjectNavContext } from '../../client/project-nav-context.js';
-import { FEATURE_FLAGS_CHANGED_EVENT } from '../../utils/feature-flags.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  jiraIntegrationEnabled,
+  projectSshKeyEnabled,
+  scmMultiProviderEnabled,
+  systemOneEnabled,
+} from '../../utils/feature-flags.js';
 import '../shared/breadcrumb.js';
 import './not-found.js';
 import {
@@ -65,6 +77,8 @@ export class ScionPageProjectIntegrations extends LitElement {
 
   @state() private project: Project | null = null;
   @state() private githubInfo: ProjectGitHubInfo | null = null;
+  @state() private canReadJira = false;
+  @state() private probingJira = false;
   @state() private loading = true;
   @state() private error: string | null = null;
   @state() private notFound = false;
@@ -85,6 +99,18 @@ export class ScionPageProjectIntegrations extends LitElement {
 
   private featureFlagsHandler = (): void => {
     if (!this.loading && !this.permissionDenied && !this.notFound && !this.error) {
+      if (
+        jiraIntegrationEnabled() &&
+        !this.canReadJira &&
+        !this.probingJira &&
+        this.canManageProject
+      ) {
+        void this.probeJira().then(() => {
+          this.reconcileActiveTab(false);
+          void this.ensureActiveTabLoaded();
+        });
+        return;
+      }
       this.reconcileActiveTab(false);
       void this.ensureActiveTabLoaded();
     }
@@ -248,6 +274,10 @@ export class ScionPageProjectIntegrations extends LitElement {
     const ctx = {
       canManageProject: this.canManageProject,
       canShowGitHub: isProjectGitHubVisible(this.githubInfo),
+      canShowSCM: projectSshKeyEnabled() || scmMultiProviderEnabled(),
+      canShowJira: jiraIntegrationEnabled() && this.canReadJira,
+      canShowSystemOne:
+        systemOneEnabled() && can(this.project?._capabilities, 'manage_system_one_instances'),
     };
     return PROJECT_INTEGRATION_TABS.filter((tab) => tab.visible(ctx));
   }
@@ -345,20 +375,34 @@ export class ScionPageProjectIntegrations extends LitElement {
         return;
       }
 
+      const probes: Promise<void>[] = [];
+
       if (project.gitRemote) {
-        const ghRes = await fetchProjectGitHubResult(this.projectId);
-        if (!this.isConnected) return;
-        if (ghRes.ok) {
-          this.githubInfo = ghRes.info;
-        } else if (ghRes.status === 404) {
-          this.githubInfo = null;
-        } else {
-          throw new Error(ghRes.error || 'Failed to load GitHub integration');
-        }
+        probes.push(
+          fetchProjectGitHubResult(this.projectId).then((ghRes) => {
+            if (!this.isConnected) return;
+            if (ghRes.ok) {
+              this.githubInfo = ghRes.info;
+            } else if (ghRes.status === 404) {
+              this.githubInfo = null;
+            } else {
+              throw new Error(ghRes.error || 'Failed to load GitHub integration');
+            }
+          })
+        );
       } else {
         setProjectGitHubVisibility(this.projectId, false);
         this.githubInfo = null;
       }
+
+      if (jiraIntegrationEnabled()) {
+        probes.push(this.probeJira());
+      } else {
+        this.canReadJira = false;
+      }
+
+      await Promise.all(probes);
+      if (!this.isConnected) return;
 
       this.reconcileActiveTab(true);
       await this.ensureActiveTabLoaded();
@@ -367,6 +411,27 @@ export class ScionPageProjectIntegrations extends LitElement {
       this.error = err instanceof Error ? err.message : 'Failed to load project integrations';
     } finally {
       this.loading = false;
+    }
+  }
+
+  private async probeJira(): Promise<void> {
+    if (!this.projectId || !jiraIntegrationEnabled()) {
+      this.canReadJira = false;
+      this.probingJira = false;
+      return;
+    }
+    this.probingJira = true;
+    try {
+      const res = await apiFetch(`/api/v1/projects/${encodeURIComponent(this.projectId)}/jira`, {
+        suppressAccessDeniedToast: true,
+      });
+      if (!this.isConnected) return;
+      this.canReadJira = res.status !== 404 && res.status !== 401 && res.status !== 403;
+    } catch {
+      if (!this.isConnected) return;
+      this.canReadJira = true;
+    } finally {
+      this.probingJira = false;
     }
   }
 
@@ -399,6 +464,13 @@ export class ScionPageProjectIntegrations extends LitElement {
     let el = this.tabElements.get(tab.id);
     if (!el) {
       el = document.createElement(tab.tag);
+      if (tab.id === 'scm') {
+        el.addEventListener('manage-secrets', () => {
+          if (this.projectId) {
+            navigateTo(`/projects/${encodeURIComponent(this.projectId)}/settings?tab=secrets`);
+          }
+        });
+      }
       this.tabElements.set(tab.id, el);
     }
     this.syncElementProps(tab, el);
@@ -426,6 +498,26 @@ export class ScionPageProjectIntegrations extends LitElement {
       target.pageData = this.pageData ?? null;
       target.initialProject = this.project;
       target.initialGitHubInfo = this.githubInfo;
+    } else if (tab.id === 'scm') {
+      const target = el as HTMLElement & {
+        projectId?: string;
+        gitRemote?: string;
+        canEdit?: boolean;
+        showSSHKey?: boolean;
+        showProviderTokens?: boolean;
+      };
+      target.projectId = this.projectId;
+      target.gitRemote = this.project?.gitRemote || '';
+      target.canEdit = canAny(this.project?._capabilities, 'update', 'manage');
+      target.showSSHKey = projectSshKeyEnabled();
+      target.showProviderTokens = scmMultiProviderEnabled();
+    } else if (tab.id === 'jira') {
+      const target = el as HTMLElement & { projectId?: string };
+      target.projectId = this.projectId;
+    } else if (tab.id === 'system') {
+      const target = el as HTMLElement & { projectId?: string; canEdit?: boolean };
+      target.projectId = this.projectId;
+      target.canEdit = canAny(this.project?._capabilities, 'update', 'manage');
     }
   }
 

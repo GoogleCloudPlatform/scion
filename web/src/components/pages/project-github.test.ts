@@ -795,8 +795,7 @@ describe('Project GitHub page shell (M1.5)', () => {
     navHidden.remove();
   });
 
-  it('renders a one-line GitHub link in Project Settings (connected, disconnected, and hidden states)', async () => {
-    // Connected
+  it('omits the legacy GitHub summary link from Project Settings (now consolidated in Integrations)', async () => {
     stubProjectFetch(makeProjectGitHub());
     const settingsConn = document.createElement(
       'scion-page-project-settings'
@@ -805,83 +804,13 @@ describe('Project GitHub page shell (M1.5)', () => {
     document.body.appendChild(settingsConn);
 
     await vi.waitFor(() => {
-      expect(
-        settingsConn.shadowRoot?.querySelector('[data-testid="project-settings-github-link"]')
-      ).not.toBeNull();
+      expect(settingsConn.shadowRoot?.querySelector('h1')?.textContent).toContain('Settings');
     });
-    const connBlock = settingsConn.shadowRoot!.querySelector(
-      '[data-testid="project-settings-github-link"]'
-    )!;
-    expect(connBlock.textContent?.replace(/\s+/g, ' ')).toContain(
-      'GitHub: connected to Acme/api — Manage →'
-    );
-    const manageLink = settingsConn.shadowRoot!.querySelector(
-      '[data-testid="project-settings-github-manage-link"]'
-    ) as HTMLAnchorElement;
-    expect(manageLink.getAttribute('href')).toBe('/projects/proj-gh-1/github');
+    expect(
+      settingsConn.shadowRoot?.querySelector('[data-testid="project-settings-github-link"]')
+    ).toBeNull();
     expect(settingsConn.shadowRoot!.querySelector('scion-project-github-card')).toBeNull();
     settingsConn.remove();
-
-    // Disconnected
-    resetProjectGitHubRequestsForTests();
-    stubProjectFetch(
-      makeProjectGitHub({
-        association: {
-          installation_id: null,
-          account_login: '',
-          basis: null,
-          write_allowed: false,
-          authorized: false,
-          verified: true,
-          error_code: '',
-          reason: '',
-        },
-      })
-    );
-    const settingsDisconn = document.createElement(
-      'scion-page-project-settings'
-    ) as ScionPageProjectSettings;
-    settingsDisconn.projectId = 'proj-gh-1';
-    document.body.appendChild(settingsDisconn);
-
-    await vi.waitFor(() => {
-      expect(
-        settingsDisconn.shadowRoot?.querySelector(
-          '[data-testid="project-settings-github-connect-link"]'
-        )
-      ).not.toBeNull();
-    });
-    const disconnBlock = settingsDisconn.shadowRoot!.querySelector(
-      '[data-testid="project-settings-github-link"]'
-    )!;
-    expect(disconnBlock.textContent?.replace(/\s+/g, ' ')).toContain(
-      'GitHub: Not connected — Set up →'
-    );
-    settingsDisconn.remove();
-
-    // Hidden when App not configured: wait deterministically on the /github fetch
-    resetProjectGitHubRequestsForTests();
-    const fetchMockHidden = stubProjectFetch(
-      makeProjectGitHub({
-        app: { configured: false, slug: '', web_host: 'github.com' },
-      })
-    );
-    const settingsHidden = document.createElement(
-      'scion-page-project-settings'
-    ) as ScionPageProjectSettings;
-    settingsHidden.projectId = 'proj-gh-1';
-    document.body.appendChild(settingsHidden);
-    await vi.waitFor(() => {
-      expect(fetchMockHidden).toHaveBeenCalledWith(
-        expect.stringContaining('/projects/proj-gh-1/github'),
-        expect.anything()
-      );
-    });
-    await flushMicrotasks();
-    await settingsHidden.updateComplete;
-    expect(
-      settingsHidden.shadowRoot?.querySelector('[data-testid="project-settings-github-link"]')
-    ).toBeNull();
   });
 
   it('updates header and tab enablement when binding and removing on the Connection tab (github-info-changed round trip)', async () => {

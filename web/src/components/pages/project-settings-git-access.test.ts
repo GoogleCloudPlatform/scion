@@ -93,6 +93,7 @@ describe('project-settings: Git access card experiment gate wiring', () => {
   beforeAll(async () => {
     vi.stubGlobal('fetch', vi.fn(createFetchHandler()));
     await import('./project-settings.js');
+    await import('./project-integrations.js');
   }, 30_000);
 
   afterEach(() => {
@@ -104,13 +105,31 @@ describe('project-settings: Git access card experiment gate wiring', () => {
     vi.unstubAllGlobals();
   });
 
-  it('omits the Git access card when both git.project_ssh_key and scm.multi_provider are off', async () => {
-    setFeatureFlag(PROJECT_SSH_KEY_FLAG, false);
-    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+  it('omits the Git access card from project-settings even when both flags are on', async () => {
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, true);
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
     element = await mountSettings();
 
     const card = element.shadowRoot?.querySelector('scion-project-git-access-card');
     expect(card).toBeNull();
+  });
+
+  it('omits the Git access card in project-integrations when both git.project_ssh_key and scm.multi_provider are off', async () => {
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, false);
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, false);
+    window.history.replaceState({}, '', '/projects/proj-1/integrations/scm');
+    vi.stubGlobal('fetch', vi.fn(createFetchHandler()));
+    const el = document.createElement('scion-page-project-integrations') as HTMLElement & {
+      projectId: string;
+    };
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    element = el;
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('sl-spinner')).toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('scion-project-git-access-card')).toBeNull();
   });
 
   it.each([
@@ -118,13 +137,24 @@ describe('project-settings: Git access card experiment gate wiring', () => {
     [false, true],
     [true, true],
   ])(
-    'wires showSSHKey=%s and showProviderTokens=%s independently',
+    'wires showSSHKey=%s and showProviderTokens=%s independently on the scm integrations tab',
     async (sshEnabled, multiProviderEnabled) => {
       setFeatureFlag(PROJECT_SSH_KEY_FLAG, sshEnabled);
       setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, multiProviderEnabled);
-      element = await mountSettings();
+      window.history.replaceState({}, '', '/projects/proj-1/integrations/scm');
+      vi.stubGlobal('fetch', vi.fn(createFetchHandler()));
+      const el = document.createElement('scion-page-project-integrations') as HTMLElement & {
+        projectId: string;
+      };
+      el.projectId = 'proj-1';
+      document.body.appendChild(el);
+      element = el;
 
-      const card = element.shadowRoot?.querySelector(
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('scion-project-git-access-card')).not.toBeNull();
+      });
+
+      const card = el.shadowRoot?.querySelector(
         'scion-project-git-access-card'
       ) as ScionProjectGitAccessCard | null;
       expect(card).not.toBeNull();

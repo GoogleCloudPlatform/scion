@@ -32,7 +32,19 @@ import type { Project, ProjectGitHubInfo } from '../../shared/types.js';
 import { resetProjectGitHubRequestsForTests } from '../../client/project-github.js';
 import { resetProjectNavContextForTests } from '../../client/project-nav-context.js';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
-import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
+import {
+  JIRA_INTEGRATION_FLAG,
+  PROJECT_SSH_KEY_FLAG,
+  resetServerFlagStateForTests,
+  SCM_MULTI_PROVIDER_FLAG,
+  setFeatureFlag,
+  setServerFlags,
+  SYSTEM_ONE_FLAG,
+} from '../../utils/feature-flags.js';
+import {
+  buildEvaluationInstanceOptions,
+  type ScionProjectSystemIntegrationsTab,
+} from './project-integrations-system.js';
 import { clearProjectGitHubTabsForTests, registerProjectGitHubTab } from './project-github-tabs.js';
 import {
   isProjectIntegrationTabId,
@@ -113,15 +125,39 @@ function makeGitHubInfo(overrides?: Partial<ProjectGitHubInfo>): ProjectGitHubIn
 }
 
 describe('project-integrations-tabs registry & routing helpers', () => {
-  it('registers the github tab and checks tab visibility by capability and GitHub eligibility', () => {
-    expect(PROJECT_INTEGRATION_TABS.map((t) => t.id)).toContain('github');
+  it('registers github, scm, jira, and system tabs and checks visibility by capability and eligibility', () => {
+    expect(PROJECT_INTEGRATION_TABS.map((t) => t.id)).toEqual(['github', 'scm', 'jira', 'system']);
     expect(isProjectIntegrationTabId('github')).toBe(true);
+    expect(isProjectIntegrationTabId('scm')).toBe(true);
+    expect(isProjectIntegrationTabId('jira')).toBe(true);
+    expect(isProjectIntegrationTabId('system')).toBe(true);
     expect(isProjectIntegrationTabId('nonexistent')).toBe(false);
 
+    const baseCtx = {
+      canManageProject: true,
+      canShowGitHub: false,
+      canShowSCM: false,
+      canShowJira: false,
+      canShowSystemOne: false,
+    };
     const ghTab = PROJECT_INTEGRATION_TABS.find((t) => t.id === 'github')!;
-    expect(ghTab.visible({ canManageProject: true, canShowGitHub: true })).toBe(true);
-    expect(ghTab.visible({ canManageProject: false, canShowGitHub: true })).toBe(false);
-    expect(ghTab.visible({ canManageProject: true, canShowGitHub: false })).toBe(false);
+    expect(ghTab.visible({ ...baseCtx, canShowGitHub: true })).toBe(true);
+    expect(ghTab.visible({ ...baseCtx, canManageProject: false, canShowGitHub: true })).toBe(false);
+    expect(ghTab.visible(baseCtx)).toBe(false);
+
+    const scmTab = PROJECT_INTEGRATION_TABS.find((t) => t.id === 'scm')!;
+    expect(scmTab.visible({ ...baseCtx, canShowSCM: true })).toBe(true);
+    expect(scmTab.visible({ ...baseCtx, canManageProject: false, canShowSCM: true })).toBe(false);
+
+    const jiraTab = PROJECT_INTEGRATION_TABS.find((t) => t.id === 'jira')!;
+    expect(jiraTab.visible({ ...baseCtx, canShowJira: true })).toBe(true);
+    expect(jiraTab.visible({ ...baseCtx, canManageProject: false, canShowJira: true })).toBe(false);
+
+    const sysTab = PROJECT_INTEGRATION_TABS.find((t) => t.id === 'system')!;
+    expect(sysTab.visible({ ...baseCtx, canShowSystemOne: true })).toBe(true);
+    expect(sysTab.visible({ ...baseCtx, canManageProject: false, canShowSystemOne: true })).toBe(
+      false
+    );
   });
 
   it('parses /projects/:id/integrations and /projects/:id/integrations/:tab routes', () => {
@@ -153,7 +189,7 @@ describe('project-integrations-tabs registry & routing helpers', () => {
     });
   });
 
-  it('redirects legacy /projects/:id/github routes while preserving ?tab= and ?add= query params', () => {
+  it('redirects legacy /projects/:id/github and /settings?tab=system-one-instances routes without breaking other settings tabs', () => {
     expect(legacyProjectIntegrationRedirect('/projects/p-1/github')).toBe(
       '/projects/p-1/integrations/github'
     );
@@ -166,6 +202,14 @@ describe('project-integrations-tabs registry & routing helpers', () => {
     expect(legacyProjectIntegrationRedirect('/projects/p-1/github/', '?tab=connection')).toBe(
       '/projects/p-1/integrations/github?tab=connection'
     );
+    expect(
+      legacyProjectIntegrationRedirect('/projects/p-1/settings', '?tab=system-one-instances')
+    ).toBe('/projects/p-1/integrations/system');
+    expect(
+      legacyProjectIntegrationRedirect('/projects/p-1/settings?tab=system-one-instances')
+    ).toBe('/projects/p-1/integrations/system');
+    expect(legacyProjectIntegrationRedirect('/projects/p-1/settings', '?tab=secrets')).toBeNull();
+    expect(legacyProjectIntegrationRedirect('/projects/p-1/settings?tab=env-vars')).toBeNull();
     expect(legacyProjectIntegrationRedirect('/projects/%E0%A4%A/github')).toBeNull();
     expect(legacyProjectIntegrationRedirect('/projects/p-1/integrations/github')).toBeNull();
     expect(legacyProjectIntegrationRedirect('/projects/p-1/settings')).toBeNull();
@@ -178,6 +222,8 @@ describe('scion-page-project-integrations shell', () => {
   });
 
   beforeEach(() => {
+    localStorage.clear();
+    delete window.__SCION_FEATURES__;
     resetProjectGitHubRequestsForTests();
     resetProjectNavContextForTests();
     resetServerFlagStateForTests();
@@ -187,6 +233,8 @@ describe('scion-page-project-integrations shell', () => {
 
   afterEach(() => {
     document.body.innerHTML = '';
+    localStorage.clear();
+    delete window.__SCION_FEATURES__;
     resetProjectGitHubRequestsForTests();
     resetProjectNavContextForTests();
     resetServerFlagStateForTests();
@@ -439,5 +487,280 @@ describe('scion-page-project-integrations shell', () => {
         ?.querySelector('[data-testid="project-integrations-tab-github"]')
         ?.hasAttribute('active')
     ).toBe(true);
+  });
+
+  it('mounts the Git & SCM tab and routes @manage-secrets to /projects/:id/settings?tab=secrets', async () => {
+    setFeatureFlag(PROJECT_SSH_KEY_FLAG, true);
+    setFeatureFlag(SCM_MULTI_PROVIDER_FLAG, true);
+    setServerFlags({ [SYSTEM_ONE_FLAG]: false });
+
+    const navTargets: string[] = [];
+    const onNavClick = (e: Event): void => {
+      navTargets.push((e as CustomEvent<{ path: string }>).detail.path);
+    };
+    window.addEventListener('nav-click', onNavClick);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(jsonResponse(makeProject({ gitRemote: '' })));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/secrets')) {
+          return Promise.resolve(jsonResponse({ secrets: [] }));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/git/ssh-key')) {
+          return Promise.resolve(jsonResponse({ error: 'Project SSH key not found' }, 404));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-int-1/integrations/scm');
+    const el = document.createElement(
+      'scion-page-project-integrations'
+    ) as ScionPageProjectIntegrations;
+    document.body.appendChild(el);
+
+    try {
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('scion-project-git-access-card')).not.toBeNull();
+      });
+      const card = el.shadowRoot!.querySelector('scion-project-git-access-card')!;
+      card.dispatchEvent(new CustomEvent('manage-secrets', { bubbles: true, composed: true }));
+      expect(navTargets).toEqual(['/projects/proj-int-1/settings?tab=secrets']);
+    } finally {
+      window.removeEventListener('nav-click', onNavClick);
+    }
+  });
+
+  it('hides the Jira tab when GET /api/v1/projects/:id/jira returns 404 and shows it on 200', async () => {
+    setServerFlags({ [JIRA_INTEGRATION_FLAG]: true, [SYSTEM_ONE_FLAG]: false });
+
+    // 404 -> Jira tab hidden
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(jsonResponse(makeProject({ gitRemote: '' })));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/jira')) {
+          return Promise.resolve(jsonResponse({ error: 'not found' }, 404));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-int-1/integrations/jira');
+    const elHidden = document.createElement(
+      'scion-page-project-integrations'
+    ) as ScionPageProjectIntegrations;
+    document.body.appendChild(elHidden);
+
+    await vi.waitFor(() => {
+      expect(
+        elHidden.shadowRoot?.querySelector('[data-testid="integrations-empty-state"]')
+      ).not.toBeNull();
+    });
+    expect(
+      elHidden.shadowRoot?.querySelector('[data-testid="project-integrations-tab-jira"]')
+    ).toBeNull();
+    elHidden.remove();
+
+    // 200 -> Jira tab visible and mounts scion-project-jira-card
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(jsonResponse(makeProject({ gitRemote: '' })));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/jira')) {
+          return Promise.resolve(
+            jsonResponse({
+              project_id: 'proj-int-1',
+              linked: false,
+              bindings: [],
+              can_assign: false,
+              can_bind: true,
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    const elShown = document.createElement(
+      'scion-page-project-integrations'
+    ) as ScionPageProjectIntegrations;
+    document.body.appendChild(elShown);
+
+    await vi.waitFor(() => {
+      expect(elShown.shadowRoot?.querySelector('scion-project-jira-card')).not.toBeNull();
+    });
+    expect(
+      elShown.shadowRoot
+        ?.querySelector('[data-testid="project-integrations-tab-jira"]')
+        ?.hasAttribute('active')
+    ).toBe(true);
+    elShown.remove();
+  });
+
+  it('mounts System Integrations with System One Evaluation settings, disables project-scoped instances, and saves via PUT /settings', async () => {
+    // Unit-check eligibility helper directly
+    const opts = buildEvaluationInstanceOptions(
+      ['inst-hub', 'inst-proj', 'inst-both', 'inst-disabled'],
+      [
+        { name: 'inst-hub', adapter: 'gemini', model: 'flash', enabled: true, secret_scope: 'hub' },
+        {
+          name: 'inst-proj',
+          adapter: 'openai',
+          model: 'gpt-4o-mini',
+          enabled: true,
+          secret_scope: 'project',
+        },
+        {
+          name: 'inst-both',
+          adapter: 'anthropic',
+          enabled: true,
+          secretScope: 'project_or_hub',
+        },
+        { name: 'inst-disabled', adapter: 'gemini', enabled: false, secret_scope: 'hub' },
+      ]
+    );
+    expect(opts.find((o) => o.name === 'inst-hub')?.eligible).toBe(true);
+    expect(opts.find((o) => o.name === 'inst-proj')?.eligible).toBe(false);
+    expect(opts.find((o) => o.name === 'inst-proj')?.ineligibleReason).toContain(
+      'project-scoped credentials'
+    );
+    expect(opts.find((o) => o.name === 'inst-both')?.eligible).toBe(false);
+    expect(opts.find((o) => o.name === 'inst-disabled')?.eligible).toBe(false);
+
+    setServerFlags({ [SYSTEM_ONE_FLAG]: true });
+    let savedBody: Record<string, unknown> | null = null;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(
+            jsonResponse(
+              makeProject({
+                gitRemote: '',
+                _capabilities: {
+                  actions: ['read', 'update', 'manage', 'manage_system_one_instances'],
+                },
+              })
+            )
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/settings') && init?.method === 'PUT') {
+          savedBody = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+            string,
+            unknown
+          >;
+          return Promise.resolve(jsonResponse(savedBody));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/settings')) {
+          return Promise.resolve(
+            jsonResponse({
+              systemOneEvaluation: 'users',
+              systemOneEvaluationInstances: ['inst-hub'],
+              systemOneEvaluationDefaultInstance: 'inst-hub',
+            })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/instances')) {
+          return Promise.resolve(
+            jsonResponse({ projectId: 'proj-int-1', instances: ['inst-hub', 'inst-proj'] })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/available-instances')) {
+          return Promise.resolve(
+            jsonResponse({
+              projectId: 'proj-int-1',
+              instances: [
+                {
+                  name: 'inst-hub',
+                  adapter: 'gemini',
+                  model: 'gemini-2.5-flash',
+                  enabled: true,
+                  secret_scope: 'hub',
+                },
+                {
+                  name: 'inst-proj',
+                  adapter: 'openai',
+                  model: 'gpt-4o-mini',
+                  enabled: true,
+                  secret_scope: 'project',
+                },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-int-1/integrations/system');
+    const el = document.createElement(
+      'scion-page-project-integrations'
+    ) as ScionPageProjectIntegrations;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const sysTab = el.shadowRoot?.querySelector(
+        'scion-project-system-integrations-tab'
+      ) as ScionProjectSystemIntegrationsTab | null;
+      expect(sysTab).not.toBeNull();
+      expect(
+        sysTab!.shadowRoot?.querySelector('[data-testid="system-one-eval-mode"]')
+      ).not.toBeNull();
+    });
+
+    const sysTab = el.shadowRoot!.querySelector(
+      'scion-project-system-integrations-tab'
+    ) as ScionProjectSystemIntegrationsTab;
+    const root = sysTab.shadowRoot!;
+
+    // Token re-mint hint is visible
+    expect(root.querySelector('[data-testid="system-one-eval-token-hint"]')?.textContent).toContain(
+      'system_one:evaluate'
+    );
+
+    // Project-scoped instance is disabled with reason
+    const projRow = root.querySelector('[data-eval-instance="inst-proj"]')!;
+    expect(projRow.querySelector('sl-checkbox')?.hasAttribute('disabled')).toBe(true);
+    expect(projRow.querySelector('[data-ineligible-reason="inst-proj"]')?.textContent).toContain(
+      'project-scoped credentials'
+    );
+
+    // Hub-credentialed instance is enabled and checked
+    const hubRow = root.querySelector('[data-eval-instance="inst-hub"]')!;
+    expect(hubRow.querySelector('sl-checkbox')?.hasAttribute('disabled')).toBe(false);
+    expect(hubRow.querySelector('sl-checkbox')?.hasAttribute('checked')).toBe(true);
+
+    // Change mode to users_and_agents and save
+    const modeSelect = root.querySelector('[data-testid="system-one-eval-mode"]') as HTMLElement & {
+      value: string;
+    };
+    modeSelect.value = 'users_and_agents';
+    modeSelect.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await sysTab.updateComplete;
+
+    const saveBtn = root.querySelector<HTMLElement>('[data-testid="system-one-eval-save"]')!;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-testid="system-one-eval-saved"]')).not.toBeNull();
+    });
+    expect(savedBody).toEqual({
+      systemOneEvaluation: 'users_and_agents',
+      systemOneEvaluationInstances: ['inst-hub'],
+      systemOneEvaluationDefaultInstance: 'inst-hub',
+    });
   });
 });
