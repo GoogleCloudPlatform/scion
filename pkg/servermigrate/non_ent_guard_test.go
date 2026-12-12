@@ -225,6 +225,46 @@ func TestLedgerSteps_SQLiteFreshInit(t *testing.T) {
 	if err := validateLedgerSteps("webchat_migrations", wcSteps, canonicalLedgerSteps("webchat_migrations", wcSteps)); err != nil {
 		t.Errorf("webchat_migrations self-parity failed: %v", err)
 	}
+
+	// Fresh Init() must not write retired webchat steps.
+	for retired := range retiredLedgerSteps["webchat_migrations"] {
+		if wcSteps[retired] {
+			t.Errorf("fresh SQLite webchat_migrations unexpectedly contains retired step %q", retired)
+		}
+	}
+
+	// Close read-only tx before inserting pre-retirement rows into SQLite webchat_migrations.
+	_ = tx.Rollback()
+
+	for _, retired := range []string{"thread_id_backfill", "thread_id_index"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO webchat_migrations (name, completed_at) VALUES (?, '2026-08-24T00:00:00Z')`, retired); err != nil {
+			t.Fatalf("insert retired step %q: %v", retired, err)
+		}
+	}
+	tx2, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin read tx2: %v", err)
+	}
+	defer func() { _ = tx2.Rollback() }()
+
+	preRetSteps, err := readSQLiteLedgerSteps(ctx, tx2, "webchat_migrations")
+	if err != nil {
+		t.Fatalf("readSQLiteLedgerSteps(pre-retirement webchat_migrations): %v", err)
+	}
+	freshTarget := canonicalLedgerSteps("webchat_migrations", wcSteps)
+	if err := validateLedgerSteps("webchat_migrations", preRetSteps, freshTarget); err != nil {
+		t.Errorf("pre-retirement SQLite webchat_migrations should pass against fresh target: %v", err)
+	}
+
+	// An unknown step in the pre-retirement SQLite ledger must still fail.
+	preRetWithUnknown := make(map[string]bool, len(preRetSteps)+1)
+	for k, v := range preRetSteps {
+		preRetWithUnknown[k] = v
+	}
+	preRetWithUnknown["9999_future_step"] = true
+	if err := validateLedgerSteps("webchat_migrations", preRetWithUnknown, freshTarget); err == nil || !strings.Contains(err.Error(), "9999_future_step") {
+		t.Errorf("expected unknown step alongside retired steps to fail, got: %v", err)
+	}
 }
 
 // TestCheckSourceTables_AndIgnoreFlag verifies fail-closed source table
