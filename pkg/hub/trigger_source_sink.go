@@ -83,8 +83,9 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 	}
 
 	var (
-		results   []source.TargetResult
-		anyQueued bool
+		results      []source.TargetResult
+		queuedEvents []store.TriggerEvent
+		anyQueued    bool
 	)
 
 	for i := range targets {
@@ -154,6 +155,7 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 
 		if txErr == nil {
 			anyQueued = true
+			queuedEvents = append(queuedEvents, storeEv)
 			results = append(results, source.TargetResult{
 				ProjectID: tgt.ProjectID,
 				EventID:   storeEv.ID,
@@ -233,6 +235,11 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 
 	if anyQueued {
 		queue.Wake(trigger.EventQueueKind)
+		if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.PostEnqueueHook != nil {
+			for i := range queuedEvents {
+				reg.PostEnqueueHook(ctx, sink.srv, &queuedEvents[i])
+			}
+		}
 	}
 
 	return results, nil

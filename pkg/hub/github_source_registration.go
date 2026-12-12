@@ -55,8 +55,9 @@ func registerGitHubTriggerSource() {
 	})
 
 	RegisterTriggerSourceHub(store.TriggerSourceKindGitHub, TriggerSourceHubRegistration{
-		Authorizer:   authorizeGitHubEventSource,
-		PostEvalHook: handleGitHubPostEvalUnmatched,
+		Authorizer:      authorizeGitHubEventSource,
+		PostEvalHook:    handleGitHubPostEvalUnmatched,
+		PostEnqueueHook: handleGitHubPostEnqueue,
 		Authoring: &TriggerSourceAuthoringHooks{
 			ValidateCreate:                     validateGitHubTriggerCreate,
 			AuthorizeCreate:                    authorizeGitHubTriggerCreate,
@@ -92,6 +93,59 @@ func handleGitHubPostEvalUnmatched(ctx context.Context, srv *Server, ev *store.T
 		return
 	}
 	srv.handleUnmatchedGitHubCommand(ctx, ev, attempts)
+}
+
+// handleGitHubPostEnqueue runs post-commit side effects for freshly queued
+// GitHub trigger events (outside the enqueue transaction). On pull_request
+// closed, it pauses per-PR github.ci_completed preset triggers in the target
+// project with status reason pr_closed.
+func handleGitHubPostEnqueue(ctx context.Context, srv *Server, ev *store.TriggerEvent) {
+	if srv == nil || ev == nil || ev.ProjectID == "" {
+		return
+	}
+	if ev.Type != store.TriggerSourceKindGitHub+"."+triggithub.EventPullRequest+".closed" ||
+		ev.Attributes["action"] != "closed" {
+		return
+	}
+	prRef, ok := deriveGitHubPRRefFromAttributes(ev.Attributes)
+	if !ok {
+		slog.Debug("Skipping PR-close trigger pause: invalid normalised PR attributes",
+			"project_id", ev.ProjectID,
+			"source_id", ev.SourceID,
+		)
+		return
+	}
+	srv.triggerSvc().PauseCIPresetTriggersForClosedPR(
+		ctx,
+		ev.ProjectID,
+		ev.SourceKind,
+		ev.SourceID,
+		triggithub.PresetCICompleted,
+		prRef,
+	)
+}
+
+// deriveGitHubPRRefFromAttributes builds "<owner>/<repo>#<number>" strictly
+// from the normalised repo and number attributes (never from Subject or raw
+// payload). Any missing or malformed value returns ("", false).
+func deriveGitHubPRRefFromAttributes(attrs map[string]string) (string, bool) {
+	if len(attrs) == 0 {
+		return "", false
+	}
+	repo := attrs["repo"]
+	numStr := attrs["number"]
+	if repo == "" || numStr == "" || strings.TrimSpace(repo) != repo || strings.TrimSpace(numStr) != numStr {
+		return "", false
+	}
+	slashIdx := strings.IndexByte(repo, '/')
+	if slashIdx <= 0 || slashIdx == len(repo)-1 || strings.IndexByte(repo[slashIdx+1:], '/') >= 0 {
+		return "", false
+	}
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != numStr {
+		return "", false
+	}
+	return repo + "#" + numStr, true
 }
 
 func authorizeGitHubEventSource(ctx context.Context, srv *Server, ev *store.TriggerEvent) (bool, error) {

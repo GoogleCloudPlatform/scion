@@ -38,6 +38,12 @@ type TriggerSourceAuthorizer func(ctx context.Context, srv *Server, ev *store.Tr
 // guidance replies).
 type TriggerSourcePostEvalHook func(ctx context.Context, srv *Server, ev *store.TriggerEvent, attempts int)
 
+// TriggerSourcePostEnqueueHook is invoked after a source webhook event is
+// durably committed and queued for a target project (outside the enqueue
+// transaction). Implementations must log any errors and must not affect the
+// webhook response.
+type TriggerSourcePostEnqueueHook func(ctx context.Context, srv *Server, ev *store.TriggerEvent)
+
 // TriggerSourceSettingsHandler handles GET/PUT
 // /api/v1/projects/{id}/trigger-sources/{kind} for a registered source kind.
 type TriggerSourceSettingsHandler func(srv *Server, w http.ResponseWriter, r *http.Request, projectID string)
@@ -144,6 +150,7 @@ type TriggerSourcePresetProvider struct {
 type TriggerSourceHubRegistration struct {
 	Authorizer      TriggerSourceAuthorizer
 	PostEvalHook    TriggerSourcePostEvalHook
+	PostEnqueueHook TriggerSourcePostEnqueueHook
 	Authoring       *TriggerSourceAuthoringHooks
 	AckComment      *TriggerSourceAckCommentHook
 	Dispatch        *TriggerSourceDispatchHooks
@@ -208,6 +215,7 @@ func presetProviderEqual(a, b *TriggerSourcePresetProvider) bool {
 func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
 	return hubFuncPtrEqual(a.Authorizer, b.Authorizer) &&
 		hubFuncPtrEqual(a.PostEvalHook, b.PostEvalHook) &&
+		hubFuncPtrEqual(a.PostEnqueueHook, b.PostEnqueueHook) &&
 		authoringHooksEqual(a.Authoring, b.Authoring) &&
 		ackCommentHookEqual(a.AckComment, b.AckComment) &&
 		dispatchHooksEqual(a.Dispatch, b.Dispatch) &&
