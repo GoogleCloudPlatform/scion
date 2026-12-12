@@ -69,6 +69,7 @@ listens on the port the inbound router targets by default (:80) and serves:
                             path in-process once accepted
   POST /scion/v1/exec       authenticated exec, used for message delivery
                             and other broker-side operations
+  GET  /scion/v1/logs       authenticated bounded tail of /home/scion/agent.log
 
 /pty, /rehydrate and /tunnel/open are not currently supported.
 
@@ -599,8 +600,8 @@ func newSubstrateServeServer(runInit func(argv []string, opts InitRunOptions) in
 // opens a connection and then trickles bytes (or none at all) — without
 // them, http.Server has no bound on how long it will hold a connection open
 // waiting on a slow or stalled peer, letting a handful of such connections
-// exhaust the actor's file descriptors. Every route (healthz has no body;
-// bootstrap and exec both fully decode a size-bounded body via
+// exhaust the actor's file descriptors. Every route (healthz and logs have no
+// body; bootstrap and exec both fully decode a size-bounded body via
 // http.MaxBytesReader/io.LimitReader before doing any work —
 // pkg/sciontool/substrate/server.go) reads its whole request before
 // responding, so ReadTimeout (which bounds header-through-body) cannot cut

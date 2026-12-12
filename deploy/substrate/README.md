@@ -151,7 +151,7 @@ every manifest.
 | `BROKER_NAMESPACE` | Namespace the broker Deployment and its RBAC live in. Labeled `ate.dev/api-access: "true"` by `broker.yaml`, pinned by `cluster/networkpolicy.yaml`, and embedded in the broker's SPIFFE ID and OpenFGA `AccessPolicy` bindings (see below). |
 | `BROKER_IMAGE` | Non-root `hub-gke` image (`--target hub-gke`, UID/GID `1000:1000`, or a published `scion-hub-gke` image) containing the `scion` binary (see "Building the broker image") |
 | `ATE_SYSTEM_NAMESPACE` | Namespace hosting `ateapi` and `atenet-router` (upstream default: `ate-system`) |
-| `SUBSTRATE_WORKER_NAMESPACE` | Namespace the actor **worker pods** run in. Not read by anything `broker.yaml` applies (agent logs are not currently supported on the substrate runtime — see "Known limitations" below); used by `cluster/workerpool.yaml`, `cluster/networkpolicy.yaml`, and the verification commands below |
+| `SUBSTRATE_WORKER_NAMESPACE` | Namespace the actor **worker pods** run in. Not read by anything `broker.yaml` applies (agent logs are served per-actor via `/scion/v1/logs`, never from shared worker pods — see "Known limitations" below); used by `cluster/workerpool.yaml`, `cluster/networkpolicy.yaml`, and the verification commands below |
 | `HUB_ENDPOINT` | The scion hub's URL |
 | `HUB_BROKER_ID` | The broker's stable UUID from `scion runtime-broker register` (not secret — see below) |
 | `HUB_CONNECTION_NAME` | The `--name` used at `register` time; also the credentials JSON filename |
@@ -841,12 +841,15 @@ Once the broker is `Ready` and registered (verification commands above):
   (Server CAs via `ca_file`/`router_ca_file`/`ClusterTrustBundle` and workload
   client certs via projected `PodCertificate` reload automatically without
   restarting the broker.)
-- **Logs.** `scion logs` and the web log view return an explicit
-  not-supported error for a substrate agent: worker pods are
-  shared across atespaces and users, so an unfiltered worker-pod log read
-  would return other tenants' actor output alongside the caller's own.
-  Operators who already hold `get` on `pods/log` in the worker namespace can
-  read a worker pod's full raw output directly.
+- **Logs.** `scion logs` and the web log view read the actor's
+  `/home/scion/agent.log` through the authenticated `GET /scion/v1/logs`
+  control-server endpoint while the actor is running (never touching shared
+  worker pod logs). Logs are not readable while an actor is suspended (reading
+  logs does not auto-resume a suspended actor), after a broker restart that
+  lost the in-memory control token, or if the container crashed before
+  `substrate-serve` completed bootstrap. For pre-bootstrap container crashes,
+  operators who already hold `get` on `pods/log` in the worker namespace can
+  still inspect worker-pod output filtered by actor UID:
   ```sh
   kubectl logs -n <worker-namespace> <worker-pod> -c ateom \
     | jq -Rc 'fromjson? | objects | select(.["logging.googleapis.com/labels"]?["ate.actor.uid"]? == "<actor-uid>")'

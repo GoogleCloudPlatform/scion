@@ -16,7 +16,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -338,11 +337,9 @@ func TestSubstrateRestart_ExecAfterWipe_ExplicitNoTokenError(t *testing.T) {
 }
 
 // TestSubstrateRestart_LogsAfterWipe_ExplicitErrorNeverEmptySuccess pins
-// that GetLogs — unlike Exec — does not depend on substrateAgentRecords or
-// substrateControlTokens at all (it returns ErrLogsNotSupported
-// unconditionally, without resolving the id or making any call), so a
-// restart by itself never silently empties out its result. It never
-// surfaces ("", nil).
+// that GetLogs — like Exec — fails explicitly naming the missing control
+// token after a broker restart wipes in-memory state, never silently
+// succeeding with empty logs or calling the router/Kubernetes API.
 func TestSubstrateRestart_LogsAfterWipe_ExplicitErrorNeverEmptySuccess(t *testing.T) {
 	rec := &callRecorder{}
 	rt, _, _, closeServer := newTestSubstrateHarness(t, rec)
@@ -353,12 +350,19 @@ func TestSubstrateRestart_LogsAfterWipe_ExplicitErrorNeverEmptySuccess(t *testin
 		t.Fatalf("Run() error = %v", err)
 	}
 	wipeSubstrateAgentStateForRestart(t)
+	callsBefore := len(rec.list())
 
 	logs, err := rt.GetLogs(context.Background(), id)
-	if !errors.Is(err, ErrLogsNotSupported) {
-		t.Fatalf("GetLogs() after a restart wipe: error = %v, want errors.Is(err, ErrLogsNotSupported)", err)
+	if err == nil {
+		t.Fatal("GetLogs() after a restart wipe: error = nil, want an explicit no-token error")
+	}
+	if !strings.Contains(err.Error(), "no control token cached") {
+		t.Errorf("GetLogs() error = %v, want it to name the missing control token", err)
 	}
 	if logs != "" {
 		t.Errorf("GetLogs() logs = %q, want empty alongside a non-nil error", logs)
+	}
+	if got := rec.list(); len(got) != callsBefore {
+		t.Errorf("GetLogs() after restart wipe made unexpected calls: %v", got[callsBefore:])
 	}
 }

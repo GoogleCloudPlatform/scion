@@ -514,6 +514,15 @@ func (r *SubstrateRuntime) SupportsEmptyPerAgentWorkspace() bool { return false 
 
 var _ EmptyPerAgentCapableRuntime = (*SubstrateRuntime)(nil)
 
+// HomeReadableByBroker implements BrokerReadableHomeRuntime: Substrate actors
+// receive a one-way copy of the agent home at bootstrap and never mount the
+// broker host's agent home directory. Returning false explicitly also ensures
+// runtimebroker's log handler skips any stale broker-local agent.log and reads
+// live logs from the actor's control server instead.
+func (r *SubstrateRuntime) HomeReadableByBroker() bool { return false }
+
+var _ BrokerReadableHomeRuntime = (*SubstrateRuntime)(nil)
+
 // ExecUser returns "scion" — the tmux session runs under the scion user
 // after sciontool init sets up the environment, same as every other
 // runtime.
@@ -1898,13 +1907,61 @@ func substratePhase(s ateapipb.ActorState) string {
 	}
 }
 
-// GetLogs does not read worker pod logs (substrate-runtime.md §4). Worker
-// pods are shared across atespaces and users, so a pod-level log read would
-// return other tenants' actor output — and any worker-level lines naming
-// other atespaces — alongside the caller's own. It returns
-// ErrLogsNotSupported and makes no ateapi or Kubernetes call.
+var _ TailLogsRuntime = (*SubstrateRuntime)(nil)
+
+// GetLogs implements substrate-runtime.md §4: GET /scion/v1/logs via the
+// router, using the control_token minted at bootstrap, to read the actor's
+// /home/scion/agent.log without ever touching shared worker pod logs or the
+// Kubernetes API.
 func (r *SubstrateRuntime) GetLogs(ctx context.Context, id string) (string, error) {
-	return "", ErrLogsNotSupported
+	return r.GetLogsTail(ctx, id, 0)
+}
+
+// GetLogsTail implements TailLogsRuntime: fetches up to the last tail lines
+// (or the full bounded tail when tail == 0; negative values or values
+// exceeding api.MaxAgentLogTail are rejected) of /home/scion/agent.log from
+// the actor's control server (GET /scion/v1/logs).
+//
+// Before calling through atenet-router, GetLogsTail verifies via ateapi
+// GetActor that the actor is currently ACTOR_STATE_RUNNING so reading logs on
+// a suspended actor never triggers an unintended router auto-resume
+// (pkg/runtime/substrate/router.go). It never reads shared worker pod logs or
+// invokes the Kubernetes API.
+func (r *SubstrateRuntime) GetLogsTail(ctx context.Context, id string, tail int) (string, error) {
+	if tail < 0 || tail > api.MaxAgentLogTail {
+		return "", fmt.Errorf("substrate: invalid log tail %d: must be between 0 and %d", tail, api.MaxAgentLogTail)
+	}
+
+	atespace, actorName, err := splitSubstrateID(id)
+	if err != nil {
+		return "", err
+	}
+
+	substrateAgentStateMu.Lock()
+	token, ok := substrateControlTokens[id]
+	substrateAgentStateMu.Unlock()
+	if !ok {
+		return "", fmt.Errorf("substrate: no control token cached for %s (only the broker process that bootstrapped it holds this in memory; lost on that process's restart, or if a different broker process bootstrapped this actor)", id)
+	}
+
+	actor, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
+		Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+	})
+	if err != nil {
+		return "", r.redactExecErr(id, fmt.Errorf("substrate: get actor %s for logs: %w", id, err))
+	}
+	if state := actor.GetStatus().GetState(); state != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+		return "", fmt.Errorf("substrate: actor %s is %s; logs are only available while the actor is running", id, state)
+	}
+
+	res, err := doGetLogs(ctx, r.router, atespace, actorName, token, tail, r.execRedactor(id))
+	if err != nil {
+		if errors.Is(err, ErrLogsNotSupported) {
+			return "", err
+		}
+		return "", r.redactExecErr(id, err)
+	}
+	return res.Logs, nil
 }
 
 // Exec implements substrate-runtime.md §4: POST /scion/v1/exec via the
@@ -2130,24 +2187,35 @@ func (r *SubstrateRuntime) redactExecErr(id string, err error) error {
 		// copy, never to the original chain.
 		return &redactedExecError{msg: redactEnvValues(err.Error(), secrets), cause: redacted}
 	}
-	return errors.New(redactEnvValues(err.Error(), secrets))
+	msg := redactEnvValues(err.Error(), secrets)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return &redactedExecError{msg: msg, cause: context.Canceled}
+	case errors.Is(err, context.DeadlineExceeded):
+		return &redactedExecError{msg: msg, cause: context.DeadlineExceeded}
+	default:
+		return errors.New(msg)
+	}
 }
 
-// redactedExecError is a redacted error message that still unwraps to the
-// redacted CommandExitError it wraps, so errors.As keeps working after
+// redactedExecError is a redacted error message that unwraps only to a safe
+// redacted or sentinel cause (such as a redacted *CommandExitError,
+// context.Canceled, or context.DeadlineExceeded), never to the original
+// unredacted error chain, so errors.As / errors.Is keep working after
 // redactExecErr.
 type redactedExecError struct {
 	msg   string
-	cause *CommandExitError
+	cause error
 }
 
 func (e *redactedExecError) Error() string { return e.msg }
 
 func (e *redactedExecError) Unwrap() error { return e.cause }
 
-// execRedactor returns the redaction doExec applies to control-server output
-// for id before truncating it: the same substrateExecSecrets lookup
-// redactExecErr uses, or no redaction when id has no cached entry.
+// execRedactor returns the redaction doExec and doGetLogs apply to
+// control-server output for id before truncating it: the same
+// substrateExecSecrets lookup redactExecErr uses, or no redaction when id has
+// no cached entry.
 func (r *SubstrateRuntime) execRedactor(id string) func(string) string {
 	secrets, ok := substrateExecSecretsFor(id)
 	if !ok {
@@ -2156,12 +2224,26 @@ func (r *SubstrateRuntime) execRedactor(id string) func(string) string {
 	return func(s string) string { return redactEnvValues(s, secrets) }
 }
 
-// substrateExecSecretsFor returns the secret candidates cached for id at Run.
+// substrateExecSecretsFor returns the secret candidates cached for id at Run
+// together with the actor's cached controlToken (if any) so neither bootstrap
+// secrets nor the bearer token can leak through control-server error bodies.
 func substrateExecSecretsFor(id string) (map[string]string, bool) {
 	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-	secrets, ok := substrateExecSecrets[id]
-	return secrets, ok
+	secrets := substrateExecSecrets[id]
+	token := substrateControlTokens[id]
+	substrateAgentStateMu.Unlock()
+	if len(secrets) == 0 && token == "" {
+		return nil, false
+	}
+	if token == "" {
+		return secrets, true
+	}
+	merged := make(map[string]string, len(secrets)+1)
+	for k, v := range secrets {
+		merged[k] = v
+	}
+	merged["SUBSTRATE_CONTROL_TOKEN"] = token
+	return merged, true
 }
 
 // isDigestPinned reports whether image is pinned by digest
