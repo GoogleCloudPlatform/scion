@@ -37,7 +37,7 @@ How many `/events` streams an open web UI tab holds depends on the active view:
 
 **Navigation trails behind buffering proxies.** Subscriptions on `/events` are fixed in query parameters for the life of a connection, so SPA route navigation closes the current `EventSource` in the browser and opens a new one. Behind reverse proxies or auth proxies that do not immediately propagate client disconnects while periodic `30s` server heartbeats keep succeeding (observed behind Cloud Run's frontend with IAP), an abandoned stream can stay open on the Hub until it reaches its jittered [`max_connection_age`](/scion/reference/server-config/#events-streams-serverhubsse). Budget headroom for transient navigation trails when sizing concurrency and `max-instances`.
 
-**Hidden tabs (`web.sse_hidden_tab_close`).** By default, background tabs keep their `/events` streams open. Enabling the [`web.sse_hidden_tab_close`](/scion/reference/experiments/) experiment (alpha, web-only, default `false`) closes a tab's view, agent-feed, and terminal-metadata `/events` streams after the tab has been hidden for **60 seconds**, dropping its `/events` slot usage to `0` until the user returns to the tab (at which point it reconnects and resyncs). Attached terminal PTY WebSockets stay open while hidden.
+**Hidden tabs.** A browser tab closes its view, agent-feed, and terminal-metadata `/events` streams after it has been hidden for **60 seconds**, dropping its `/events` slot usage to `0` until the user returns to the tab (at which point it reconnects and resyncs). Attached terminal PTY WebSockets stay open while hidden.
 
 **Database pool independence.** Open `/events` streams do **not** consume database connection-pool slots from `server.database.max_open_conns`. On Postgres, each Hub replica uses a single dedicated `LISTEN` connection to fan out events in memory across all local subscribers (`64`-event channel buffer per stream). Database queries for an `/events` stream run only at connect time (and on membership changes) to expand wildcards and authorize subjects.
 
@@ -137,21 +137,21 @@ The nominal ceiling is `2 × 80 = 160` slots, but without sticky affinity long-l
 **Recommended pairing for this workload:**
 - `--concurrency=250`, `--min-instances=2`, `--max-instances=4`, `--memory=1Gi`, `--timeout=900`
 - `server.hub.platform_request_timeout: "900s"`
-- **Result:** The 2 minimum replicas alone provide **`500` slots** (`~300` slots at Cloud Run's ~`60%` autoscaling target before a third replica even starts, and **`1000` slots** across all 4 replicas). Losing or rolling one replica leaves `250`+ slots immediately available on the peer with zero `429`s. Enabling [`web.sse_hidden_tab_close`](/scion/reference/experiments/) further drops steady-state `/events` slots from background tabs after `60s`.
+- **Result:** The 2 minimum replicas alone provide **`500` slots** (`~300` slots at Cloud Run's ~`60%` autoscaling target before a third replica even starts, and **`1000` slots** across all 4 replicas). Losing or rolling one replica leaves `250`+ slots immediately available on the peer with zero `429`s. Hidden tabs further drop steady-state `/events` slots after `60s` in the background.
 
 ### Example 2: 50 users (4 tabs each), 120 agents, 15 terminals, and 3 standalone Runtime Brokers
 
 Consider a larger multi-project Hub with **50 UI users** (`200` open tabs total), **120 running agents**, **15 attached terminals**, and **3 standalone Proxy/Node-Bound Runtime Brokers**:
 
 1. **Browser `/events` streams:**
-   - Without `web.sse_hidden_tab_close` (~`1.4` streams/tab across mixed views): `200 × 1.4 =` **`280` slots**, plus **`~70` slots** of navigation/reconnect headroom = **`350` slots**.
-   - With `web.sse_hidden_tab_close` enabled (assuming ~`1.5` tabs per user visible within the last `60s`): `75 × 1.4 ≈` **`105` slots**, plus **`~35` slots** headroom = **`140` slots**.
+   - Assuming ~`1.5` tabs per user visible within the last `60s` (`~1.4` streams/tab across mixed views): `75 × 1.4 ≈` **`105` slots**, plus **`~35` slots** of navigation/reconnect headroom = **`140` slots**.
+   - Worst-case burst with all `200` tabs visible simultaneously: `200 × 1.4 =` **`280` slots**, plus **`~70` slots** headroom = **`350` slots**.
 2. **Terminal PTY sessions:** **`15` slots**.
 3. **Agent tunnels / Conduit sessions:** **`120` slots**.
 4. **Standalone Runtime Broker control channels:** **`3` slots**.
 5. **Short-lived API & resync burst margin:** **`~35` slots**.
 
-- **Peak slots:** **`~523` slots** (default hidden-tab behavior) or **`~313` slots** (with `web.sse_hidden_tab_close`).
+- **Peak slots:** **`~313` slots** steady-state (or **`~523` slots** if all `200` tabs are visible at once).
 
 **Recommended pairing for this workload:**
 - `--concurrency=500`, `--min-instances=2`, `--max-instances=6`, `--cpu=2`, `--memory=2Gi`, `--timeout=900`

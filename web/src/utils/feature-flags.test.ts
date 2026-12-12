@@ -106,7 +106,6 @@ describe('feature-flags: batch-1 default-on experiments', () => {
     'hub.user_delete_force_cascade',
     'web.artifact_manage_access',
     'web.artifact_review_editor',
-    'web.sse_hidden_tab_close',
   ] as const;
 
   for (const name of defaultOnBatch) {
@@ -116,6 +115,25 @@ describe('feature-flags: batch-1 default-on experiments', () => {
       expect(isFeatureEnabled(name)).toBe(false);
     });
   }
+});
+
+describe('feature-flags: sse_hidden_tab_close flag removed', () => {
+  it('does not export SSE_HIDDEN_TAB_CLOSE_FLAG', () => {
+    type HasFlag = 'SSE_HIDDEN_TAB_CLOSE_FLAG' extends keyof typeof featureFlagExports
+      ? true
+      : false;
+    const hasFlag: HasFlag = false;
+    expect(hasFlag).toBe(false);
+    expect(
+      (featureFlagExports as Record<string, unknown>).SSE_HIDDEN_TAB_CLOSE_FLAG
+    ).toBeUndefined();
+  });
+
+  // The one allowed reference to the retired name outside compiledRetired
+  // (see the experiment-removal checklist).
+  it('the retired name resolves OFF by default (not in DEFAULT_ON_FLAGS)', () => {
+    expect(isFeatureEnabled('web.sse_hidden_tab_close')).toBe(false);
+  });
 });
 
 describe('feature-flags: access boundary flags removed', () => {

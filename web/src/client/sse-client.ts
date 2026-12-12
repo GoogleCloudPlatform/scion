@@ -31,9 +31,9 @@
  * a full-jitter delay, random(0, 2 s), so the clients of a restarting hub
  * instance do not all come back, and refetch their lists, in the same second.
  *
- * With the experiment web.sse_hidden_tab_close on, a tab hidden for 60 s
- * closes its stream and does not reconnect until it is shown again; the
- * reopen is reported as a drop and recovery, so listeners resync.
+ * A tab hidden for 60 s closes its stream and does not reconnect until it is
+ * shown again; the reopen is reported as a drop and recovery, so listeners
+ * resync.
  *
  * A stream can also die without the browser noticing: after a mobile PWA
  * returns from the background, EventSource may still report OPEN although
@@ -45,7 +45,6 @@
 import { dispatchTeardown } from '../utils/auth.js';
 import { setPreferredTimeZone } from '../utils/time.js';
 import { setPreselectRecommendedChoices } from './decision-preferences.js';
-import { isFeatureEnabled, SSE_HIDDEN_TAB_CLOSE_FLAG } from '../utils/feature-flags.js';
 import type { AuthMeResponse } from '../shared/types.js';
 import { apiFetch } from './api.js';
 import { loadPage } from './navigation.js';
@@ -146,8 +145,7 @@ export interface SSEClientOptions {
   random?: () => number;
   /**
    * Whether a hidden tab closes its stream after hiddenCloseMs. Read each
-   * time the tab is hidden. Defaults to the web.sse_hidden_tab_close
-   * experiment.
+   * time the tab is hidden. Defaults to always enabled (test seam).
    */
   hiddenCloseEnabled?: () => boolean;
   /** How long a tab stays hidden before its stream is closed. */
@@ -301,8 +299,7 @@ export class SSEClient extends EventTarget {
   ) {
     super();
     this.random = options.random ?? ((): number => Math.random());
-    this.hiddenCloseEnabled =
-      options.hiddenCloseEnabled ?? ((): boolean => isFeatureEnabled(SSE_HIDDEN_TAB_CLOSE_FLAG));
+    this.hiddenCloseEnabled = options.hiddenCloseEnabled ?? ((): boolean => true);
     this.hiddenCloseMs = options.hiddenCloseMs ?? SSE_HIDDEN_CLOSE_MS;
     this.firstReconnectJitterMs = options.firstReconnectJitterMs ?? SSE_FIRST_RECONNECT_JITTER_MS;
     this.reloadPage =

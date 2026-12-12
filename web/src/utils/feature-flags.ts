@@ -73,7 +73,6 @@ const DEFAULT_ON_FLAGS = new Set([
   'web.inbox_dashboard',
   'web.native_chat',
   'web.profile_display_name',
-  'web.sse_hidden_tab_close',
   'web.terminal_key_bar',
 ]);
 
@@ -671,14 +670,6 @@ export const SCM_MULTI_PROVIDER_FLAG = 'scm.multi_provider';
 export function scmMultiProviderEnabled(): boolean {
   return isFeatureEnabled(SCM_MULTI_PROVIDER_FLAG);
 }
-
-/**
- * Hidden-tab stream close (ptone/scion#5235): a tab hidden for 60 s closes
- * its events streams (view, agent feed, terminal metadata) and reopens them
- * with a resync when shown. PTY sockets are unaffected. Presentation only:
- * the hub behaves the same either way. Default ON.
- */
-export const SSE_HIDDEN_TAB_CLOSE_FLAG = 'web.sse_hidden_tab_close';
 
 /**
  * System One provider administration (hub.system_one, ptone/scion#8044 / #8779):
