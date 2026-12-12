@@ -15,6 +15,7 @@
 package runtimebroker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1847,91 +1848,73 @@ profiles:
 	}
 }
 
-// TestEnvGather_AutoDetect_APIKeyWinsOverGCPProject tests that when both an
-// API key and GCP credentials are available (e.g. GEMINI_API_KEY secret + user-
-// scoped GOOGLE_CLOUD_PROJECT), auto-detection prefers api-key over vertex-ai.
-// Regression test: previously, DetectAuthTypeFromEnvVars would detect vertex-ai
-// from GOOGLE_CLOUD_PROJECT without checking whether an API key was also present,
-// causing env-gather to require gcloud-adc even though api-key auth was viable.
+// A project API key should satisfy auto-detected auth even when the user
+// supplies a GCP project. Selecting Vertex AI would ask for gcloud-adc (202).
 func TestEnvGather_AutoDetect_APIKeyWinsOverGCPProject(t *testing.T) {
-	srv, _, projectDir := newTestServerWithHarnessConfig(t, "gemini",
-		"harness: gemini\nimage: test-image\nuser: scion\n",
-		`
+	for _, tc := range []struct {
+		harness   string
+		authBlock string
+		env       map[string]string
+		secrets   []map[string]string
+	}{
+		{
+			harness:   "gemini",
+			authBlock: geminiAuthBlock,
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":  "my-project",
+				"GOOGLE_CLOUD_REGION":   "us-central1",
+				"GOOGLE_CLOUD_LOCATION": "us-central1",
+			},
+			secrets: []map[string]string{
+				{"name": "GEMINI_API_KEY", "type": "environment", "target": "GEMINI_API_KEY", "value": "sk-test", "source": "project"},
+				{"name": "GOOGLE_APPLICATION_CREDENTIALS", "type": "file", "target": "/tmp/adc.json", "value": "{}", "source": "user"},
+			},
+		},
+		{
+			harness:   "claude",
+			authBlock: claudeAuthBlock,
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT": "my-project",
+				"GOOGLE_CLOUD_REGION":  "us-central1",
+			},
+			secrets: []map[string]string{
+				{"name": "ANTHROPIC_API_KEY", "type": "environment", "target": "ANTHROPIC_API_KEY", "value": "sk-ant-test", "source": "project"},
+			},
+		},
+	} {
+		t.Run(tc.harness, func(t *testing.T) {
+			srv, _, projectDir := newTestServerWithHarnessConfig(t, tc.harness,
+				"harness: "+tc.harness+"\nimage: test-image\nuser: scion\n"+tc.authBlock,
+				fmt.Sprintf(`
 schema_version: "1"
 harness_configs:
-  gemini:
-    harness: gemini
+  %[1]s:
+    harness: %[1]s
 profiles:
   default:
     runtime: mock
-`)
+`, tc.harness))
 
-	body := `{
-		"name": "test-agent-apikey-gcp",
-		"id": "agent-uuid-apikey-gcp",
-		"gatherEnv": true,
-		"projectPath": "` + projectDir + `",
-		"resolvedEnv": {
-			"GOOGLE_CLOUD_PROJECT": "my-project",
-			"GOOGLE_CLOUD_REGION": "us-central1",
-			"GOOGLE_CLOUD_LOCATION": "us-central1"
-		},
-		"resolvedSecrets": [
-			{"name": "GEMINI_API_KEY", "type": "environment", "target": "GEMINI_API_KEY", "value": "sk-test", "source": "project"},
-			{"name": "GOOGLE_APPLICATION_CREDENTIALS", "type": "file", "target": "/tmp/adc.json", "value": "{}", "source": "user"}
-		],
-		"config": {"template": "gemini", "profile": "default"}
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Handler().ServeHTTP(w, req)
-
-	// With GEMINI_API_KEY satisfied, auto-detect should pick api-key (not vertex-ai).
-	// All auth requirements should be met → 201, not 202 requiring gcloud-adc.
-	if w.Code != http.StatusCreated {
-		t.Fatalf("expected 201 (API key should satisfy auth), got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-// TestEnvGather_AutoDetect_ClaudeAPIKeyWinsOverGCPProject tests the same
-// api-key priority for the claude harness.
-func TestEnvGather_AutoDetect_ClaudeAPIKeyWinsOverGCPProject(t *testing.T) {
-	srv, _, projectDir := newTestServerWithHarnessConfig(t, "claude",
-		"harness: claude\nimage: test-image\nuser: scion\n",
-		`
-schema_version: "1"
-harness_configs:
-  claude:
-    harness: claude
-profiles:
-  default:
-    runtime: mock
-`)
-
-	body := `{
-		"name": "test-agent-claude-apikey-gcp",
-		"id": "agent-uuid-claude-apikey-gcp",
-		"gatherEnv": true,
-		"projectPath": "` + projectDir + `",
-		"resolvedEnv": {
-			"GOOGLE_CLOUD_PROJECT": "my-project",
-			"GOOGLE_CLOUD_REGION": "us-central1"
-		},
-		"resolvedSecrets": [
-			{"name": "ANTHROPIC_API_KEY", "type": "environment", "target": "ANTHROPIC_API_KEY", "value": "sk-ant-test", "source": "project"}
-		],
-		"config": {"template": "claude", "profile": "default"}
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Handler().ServeHTTP(w, req)
-
-	if w.Code != http.StatusCreated {
-		t.Fatalf("expected 201 (ANTHROPIC_API_KEY should satisfy auth), got %d: %s", w.Code, w.Body.String())
+			body, err := json.Marshal(map[string]any{
+				"name":            "test-agent-apikey-gcp",
+				"id":              "agent-uuid-apikey-gcp",
+				"gatherEnv":       true,
+				"projectPath":     projectDir,
+				"resolvedEnv":     tc.env,
+				"resolvedSecrets": tc.secrets,
+				"config":          map[string]string{"template": tc.harness, "profile": "default"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, req)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("expected 201 (API key should satisfy auth), got %d: %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 
