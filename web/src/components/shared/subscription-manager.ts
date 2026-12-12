@@ -602,6 +602,8 @@ export class ScionSubscriptionManager extends LitElement {
         return "Agent's harness emitted degenerate repeated-token output; stop or reincarnate.";
       case 'SUSPENDED':
         return 'Agent was suspended.';
+      case 'RESUMED':
+        return 'Agent was resumed from suspension.';
       case 'DELETED':
         return 'Agent was deleted.';
       default:

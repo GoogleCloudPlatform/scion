@@ -42,6 +42,7 @@ describe('triggerLabel', () => {
       'Degenerate Output',
       'Halted',
       'Suspended',
+      'Resumed',
       'Deleted',
     ]);
   });
@@ -72,9 +73,13 @@ describe('triggerLabel', () => {
     ]);
     expect(DEFAULT_TRIGGERS).not.toContain('IDLE');
     expect(DEFAULT_TRIGGERS).not.toContain('SUSPENDED');
+    expect(DEFAULT_TRIGGERS).not.toContain('RESUMED');
     expect(ALL_TRIGGERS).toContain('IDLE');
     expect(ALL_TRIGGERS).toContain('SUSPENDED');
+    expect(ALL_TRIGGERS).toContain('RESUMED');
+    expect(triggerLabel('RESUMED')).toBe('Resumed');
     expect(AGENT_CREATE_TRIGGERS).toEqual(DEFAULT_TRIGGERS);
+    expect(AGENT_CREATE_TRIGGERS).not.toContain('RESUMED');
   });
 });
 

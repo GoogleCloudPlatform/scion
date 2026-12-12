@@ -50,6 +50,7 @@ export const ALL_TRIGGERS: readonly string[] = [
   'DEGENERATE_OUTPUT',
   'HALTED',
   'SUSPENDED',
+  'RESUMED',
   'DELETED',
 ];
 
@@ -73,6 +74,7 @@ const TRIGGER_LABELS: Record<string, string> = {
   HALTED: 'Halted',
   // The agent was suspended manually or by auto-suspend (ptone/scion#8304).
   SUSPENDED: 'Suspended',
+  RESUMED: 'Resumed',
   DELETED: 'Deleted',
 };
 
