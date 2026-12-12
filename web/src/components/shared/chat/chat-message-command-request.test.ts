@@ -17,6 +17,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMMAND_REQUESTS_FLAG,
+  DECISIONS_FLAG,
   resetServerFlagStateForTests,
   setFeatureFlag,
 } from '../../../utils/feature-flags.js';
@@ -96,8 +97,10 @@ describe('native chat command-request wiring', () => {
     delete window.__SCION_FEATURES__;
   });
 
-  it('renders <scion-chat-command-request surface="native"> and keeps intro as plain text (audit L4)', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(makeDetail()));
+  it('renders <scion-chat-command-request surface="native"> and renders intro through the sanitized markdown pipeline without leading whitespace', async () => {
+    const introMarkdown =
+      '**Please approve** running `gcloud config list`:\n\n- checks active config\n- read-only\n\n<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script><a href="javascript:alert(1)">bad</a>';
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(makeDetail({ intro: introMarkdown })));
     vi.stubGlobal('fetch', fetchMock);
 
     const msg = document.createElement('scion-chat-message') as ScionChatMessage;
@@ -113,15 +116,104 @@ describe('native chat command-request wiring', () => {
 
     await vi.waitFor(() => {
       expect(msg.shadowRoot?.querySelector('scion-chat-command-request')).not.toBeNull();
+      expect(msg.shadowRoot?.querySelector('.md-content')).not.toBeNull();
     });
     await msg.updateComplete;
 
-    // L4: intro is rendered as plain text, NEVER Markdown
-    const intro = msg.shadowRoot?.querySelector('[data-testid="command-request-intro"]');
-    expect(intro?.textContent?.trim()).toBe('**Please approve** [decoy](https://evil.example)');
-    expect(intro?.querySelector('strong')).toBeNull();
-    expect(intro?.querySelector('a')).toBeNull();
+    expect(msg.shadowRoot?.querySelector('[data-testid="command-request-intro"]')).toBeNull();
+
+    const mdContent = msg.shadowRoot?.querySelector('.md-content') as HTMLElement;
+    expect(mdContent.querySelector('strong')?.textContent).toBe('Please approve');
+    expect(mdContent.querySelector('code')?.textContent).toBe('gcloud config list');
+    const items = Array.from(mdContent.querySelectorAll('ul li')).map((li) =>
+      li.textContent?.trim()
+    );
+    expect(items).toEqual(['checks active config', 'read-only']);
+
+    // No leading indentation text node before or inside the first paragraph
+    const firstChild = mdContent.firstChild;
+    expect(firstChild?.nodeType).toBe(Node.ELEMENT_NODE);
+    const firstP = mdContent.querySelector('p');
+    expect(firstP?.textContent?.startsWith('Please approve')).toBe(true);
+
+    // Sanitization from the shared markdown pipeline must hold
+    expect(mdContent.querySelector('script')).toBeNull();
+    expect(mdContent.querySelector('img[onerror]')).toBeNull();
+    const badAnchor = mdContent.querySelector('a[href^="javascript:"]');
+    expect(badAnchor).toBeNull();
+  });
+
+  it('omits body block when command-request intro is empty', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(makeDetail({ intro: '' })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const msg = document.createElement('scion-chat-message') as ScionChatMessage;
+    msg.messageId = 'msg-cmd-1';
+    msg.messageType = 'command-request';
+    msg.body = '**Command request**';
+    msg.fromAgent = true;
+    msg.senderIsAgent = true;
+    msg.currentUserId = 'user-1';
+    document.body.appendChild(msg);
+
+    await vi.waitFor(() => {
+      expect(msg.shadowRoot?.querySelector('scion-chat-command-request')).not.toBeNull();
+    });
+    await msg.updateComplete;
+
     expect(msg.shadowRoot?.querySelector('.md-content')).toBeNull();
+    expect(msg.shadowRoot?.querySelector('.plain-text')).toBeNull();
+  });
+
+  it('renders decision card preamble through the sanitized markdown pipeline without leading whitespace', async () => {
+    setFeatureFlag(DECISIONS_FLAG, true);
+
+    const msg = document.createElement('scion-chat-message') as ScionChatMessage;
+    msg.messageId = 'msg-dec-1';
+    msg.messageType = 'decision-prompt';
+    msg.body = 'Fallback body';
+    msg.decisionIntro =
+      '**Pick target** for `v1.2`:\n\n- staging\n- canary\n\n<script>window.__pwned=1</script>';
+    msg.decisions = [
+      {
+        rowId: 'row-dec-1',
+        messageId: 'msg-dec-1',
+        key: 'deploy-target',
+        ref: 'D1',
+        version: 1,
+        status: 'pending',
+        askerAgentId: 'agent-1',
+        askerAgentName: 'deploy-bot',
+        question: 'Where should we deploy?',
+        choices: [
+          { id: 'staging', label: 'Staging' },
+          { id: 'canary', label: 'Canary' },
+        ],
+      },
+    ];
+    msg.fromAgent = true;
+    msg.senderIsAgent = true;
+    msg.currentUserId = 'user-1';
+    document.body.appendChild(msg);
+
+    await vi.waitFor(() => {
+      expect(msg.shadowRoot?.querySelector('scion-chat-decisions')).not.toBeNull();
+      expect(msg.shadowRoot?.querySelector('.md-content')).not.toBeNull();
+    });
+    await msg.updateComplete;
+
+    const mdContent = msg.shadowRoot?.querySelector('.md-content') as HTMLElement;
+    expect(mdContent.querySelector('strong')?.textContent).toBe('Pick target');
+    expect(mdContent.querySelector('code')?.textContent).toBe('v1.2');
+    const items = Array.from(mdContent.querySelectorAll('ul li')).map((li) =>
+      li.textContent?.trim()
+    );
+    expect(items).toEqual(['staging', 'canary']);
+
+    // No leading indentation text node before or inside the first paragraph
+    expect(mdContent.firstChild?.nodeType).toBe(Node.ELEMENT_NODE);
+    expect(mdContent.querySelector('p')?.textContent?.startsWith('Pick target')).toBe(true);
+    expect(mdContent.querySelector('script')).toBeNull();
   });
 
   it('does not fetch or render card when hub.command_requests is off', async () => {

@@ -2034,12 +2034,9 @@ export class ScionChatMessage extends LitElement {
       flex-shrink: 0;
     }
 
-    .command-request-intro {
-      margin: 0 0 0.5rem;
-      color: var(--scion-text);
-      font-size: var(--chat-fs-base, 0.9375rem);
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
+    .md-content + scion-chat-command-request,
+    .plain-text + scion-chat-command-request {
+      margin-top: 0.5rem;
     }
 
     .command-request-status {
@@ -3726,6 +3723,7 @@ export class ScionChatMessage extends LitElement {
       changed.has('decisionIntro') ||
       changed.has('secretRequestCard') ||
       changed.has('secretRequestError') ||
+      changed.has('commandRequestDetail') ||
       knownUsersKey !== this.renderedKnownUsersKey ||
       codeSpans !== this.renderedCodeSpanMentions ||
       knownMentionSlugsKeyNow !== this.renderedKnownMentionSlugsKey ||
@@ -4437,10 +4435,9 @@ export class ScionChatMessage extends LitElement {
     });
   }
 
-  /** The text the bubble renders: the intro alone under an action card, or fallback body on secret-request load error.
-   * For command requests (audit L4), the intro is never rendered as Markdown — it is rendered as plain text inside `renderCommandRequestCard()`. */
+  /** The text the bubble renders: the intro alone under an action card, or fallback body on secret-request load error. */
   private get displayBody(): string {
-    if (this.showsCommandRequestCard) return '';
+    if (this.showsCommandRequestCard) return this.commandRequestDetail?.intro ?? '';
     if (this.showsDecisionCard) return this.decisionIntro ?? '';
     if (this.showsSecretRequestCard) {
       if (this.secretRequestError) return this.body;
@@ -5488,15 +5485,11 @@ export class ScionChatMessage extends LitElement {
       </div>`;
     }
     const detail = this.commandRequestDetail;
-    return html`${detail.intro
-        ? html`<p class="command-request-intro" data-testid="command-request-intro">
-            ${detail.intro}
-          </p>`
-        : nothing}<scion-chat-command-request
-        .detail=${detail}
-        .currentUserId=${this.currentUserId}
-        surface="native"
-      ></scion-chat-command-request>`;
+    return html`<scion-chat-command-request
+      .detail=${detail}
+      .currentUserId=${this.currentUserId}
+      surface="native"
+    ></scion-chat-command-request>`;
   }
 
   private renderSecretResponse(): TemplateResult {
