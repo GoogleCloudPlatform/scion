@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -432,5 +433,118 @@ func TestAutoWakeClearsRetainedSuspendActivity(t *testing.T) {
 		assert.Equal(t, string(state.PhaseSuspended), rolledBack.Phase)
 		assert.Equal(t, string(state.SuspendReasonIdle), rolledBack.SuspendReason)
 		assert.Equal(t, string(state.ActivityCompleted), rolledBack.Activity)
+	})
+}
+
+func TestSuspend_SelfVsUserReason(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("agent_self_suspend_records_self", func(t *testing.T) {
+		srv, s, _, _ := engineTestServer(t)
+		agent := createSuspendActivityTestAgent(t, s, "self-susp", string(state.ActivityIdle), "")
+
+		token, err := srv.GenerateAgentToken(agent.ID, agent.ProjectID, nil, AgentRoleFull, nil)
+		require.NoError(t, err)
+
+		ch, unsub := srv.events.Subscribe("project.>.agent.status")
+		defer unsub()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/suspend", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp agentLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, string(state.PhaseSuspended), resp.Agent.Phase)
+		assert.Equal(t, string(state.SuspendReasonSelf), resp.Agent.SuspendReason)
+
+		stored := mustGetAgent(t, s, agent.ID)
+		assert.Equal(t, string(state.PhaseSuspended), stored.Phase)
+		assert.Equal(t, string(state.SuspendReasonSelf), stored.SuspendReason)
+
+		evt, _ := waitAgentStatusEvent(t, ch, agent.ID)
+		assert.Equal(t, string(state.PhaseSuspended), evt.Phase)
+		assert.Equal(t, string(state.SuspendReasonSelf), evt.SuspendReason)
+
+		// Re-suspending an already self-suspended agent is an idempotent no-op
+		// that preserves suspendReason=self.
+		reRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/suspend", nil)
+		require.Equal(t, http.StatusOK, reRec.Code, reRec.Body.String())
+		var reResp agentLifecycleResponse
+		require.NoError(t, json.Unmarshal(reRec.Body.Bytes(), &reResp))
+		require.NotNil(t, reResp.Agent)
+		assert.Equal(t, string(state.SuspendReasonSelf), reResp.Agent.SuspendReason)
+		assert.Equal(t, string(state.SuspendReasonSelf), mustGetAgent(t, s, agent.ID).SuspendReason)
+	})
+
+	t.Run("user_suspend_records_user", func(t *testing.T) {
+		srv, s, _, _ := engineTestServer(t)
+		agent := createSuspendActivityTestAgent(t, s, "user-susp", string(state.ActivityIdle), "")
+
+		ch, unsub := srv.events.Subscribe("project.>.agent.status")
+		defer unsub()
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/suspend", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp agentLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, string(state.SuspendReasonUser), resp.Agent.SuspendReason)
+
+		stored := mustGetAgent(t, s, agent.ID)
+		assert.Equal(t, string(state.SuspendReasonUser), stored.SuspendReason)
+
+		evt, _ := waitAgentStatusEvent(t, ch, agent.ID)
+		assert.Equal(t, string(state.SuspendReasonUser), evt.SuspendReason)
+	})
+
+	t.Run("other_agent_suspend_records_user", func(t *testing.T) {
+		srv, s, _, _ := engineTestServer(t)
+		parent := createSuspendActivityTestAgent(t, s, "parent-susp", string(state.ActivityWorking), "")
+
+		now := time.Now().Add(-5 * time.Minute)
+		child := &store.Agent{
+			ID:              tid("sa-agent-child-susp"),
+			Name:            "sa-child-susp",
+			Slug:            "sa-child-susp",
+			ProjectID:       parent.ProjectID,
+			RuntimeBrokerID: parent.RuntimeBrokerID,
+			Phase:           string(state.PhaseRunning),
+			Activity:        string(state.ActivityIdle),
+			CreatedBy:       parent.ID,
+			Ancestry:        []string{parent.ID},
+			Created:         now,
+			Updated:         now,
+		}
+		require.NoError(t, s.CreateAgent(ctx, child))
+		_, err := s.SetAgentRunID(ctx, child.ID, "run-child-1", nil)
+		require.NoError(t, err)
+
+		parentToken, err := srv.GenerateAgentToken(parent.ID, parent.ProjectID, nil, AgentRoleFull, nil)
+		require.NoError(t, err)
+
+		ch, unsub := srv.events.Subscribe("project.>.agent.status")
+		defer unsub()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+child.ID+"/suspend", nil)
+		req.Header.Set("Authorization", "Bearer "+parentToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp agentLifecycleResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, string(state.SuspendReasonUser), resp.Agent.SuspendReason)
+
+		stored := mustGetAgent(t, s, child.ID)
+		assert.Equal(t, string(state.SuspendReasonUser), stored.SuspendReason)
+
+		evt, _ := waitAgentStatusEvent(t, ch, child.ID)
+		assert.Equal(t, string(state.SuspendReasonUser), evt.SuspendReason)
 	})
 }

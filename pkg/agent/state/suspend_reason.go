@@ -22,9 +22,12 @@ package state
 type SuspendReason string
 
 const (
-	// SuspendReasonUser: a user or caller suspended the agent through the
-	// lifecycle API. Only an explicit resume or wake brings it back.
+	// SuspendReasonUser: a user or other caller suspended the agent through
+	// the lifecycle API. Only an explicit resume or wake brings it back.
 	SuspendReasonUser SuspendReason = "user"
+	// SuspendReasonSelf: the agent suspended itself through the lifecycle
+	// API. Only an explicit resume or wake brings it back.
+	SuspendReasonSelf SuspendReason = "self"
 	// SuspendReasonIdle: the hub's idle policy suspended an agent that
 	// reported it had nothing to do.
 	SuspendReasonIdle SuspendReason = "idle"
@@ -42,7 +45,7 @@ const (
 // (no reason recorded).
 func (r SuspendReason) IsValid() bool {
 	switch r {
-	case "", SuspendReasonUser, SuspendReasonIdle, SuspendReasonStalled, SuspendReasonBudgetExhausted:
+	case "", SuspendReasonUser, SuspendReasonSelf, SuspendReasonIdle, SuspendReasonStalled, SuspendReasonBudgetExhausted:
 		return true
 	}
 	return false
@@ -52,7 +55,7 @@ func (r SuspendReason) IsValid() bool {
 // automatically when new work (a message, mention, notification or
 // scheduled message) arrives for it. Only the hub's own suspensions do:
 // the hub took the agent down, so bringing it back is the hub's job. A
-// user's suspension is a deliberate stop and is never overridden.
+// user or self suspension is a deliberate stop and is never overridden.
 func (r SuspendReason) AutoWakes() bool {
 	return r == SuspendReasonIdle || r == SuspendReasonStalled
 }

@@ -163,13 +163,14 @@ func (d substrateSnapshotsDeps) FinalizeSuspendedAfterSnapshotOp(ctx context.Con
 		state.Activity(agent.StalledFromActivity),
 	))
 	newPhase := string(state.PhaseSuspended)
+	suspendReason := string(suspendReasonForCaller(ctx, agent.ID))
 	clearRemnants := opName == "revert"
 	recorded, err := d.s.recordStopStatus(ctx, agent.ID, stopRunID, opName, store.AgentStatusUpdate{
 		Phase:                 newPhase,
 		ContainerStatus:       "stopped",
 		Activity:              "",
 		RetainedActivity:      preStopRetained,
-		SuspendReason:         string(state.SuspendReasonUser),
+		SuspendReason:         suspendReason,
 		ClearTerminalRemnants: clearRemnants,
 	})
 	if err != nil {
@@ -188,7 +189,7 @@ func (d substrateSnapshotsDeps) FinalizeSuspendedAfterSnapshotOp(ctx context.Con
 
 	d.s.revokeSuspendedCredentials(ctx, agent.ID)
 	d.s.revokeSuspendedRunDelegationGrantsBestEffort(ctx, agent.ID, stopRunID)
-	d.s.syncAgentAfterStopRecord(ctx, agent, newPhase, string(state.SuspendReasonUser))
+	d.s.syncAgentAfterStopRecord(ctx, agent, newPhase, suspendReason)
 	if clearRemnants {
 		agent.Message = ""
 		agent.ExitCode = nil

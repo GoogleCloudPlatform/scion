@@ -24,6 +24,7 @@ func TestSuspendReason_AutoWakes(t *testing.T) {
 		{SuspendReasonIdle, true},
 		{SuspendReasonStalled, true},
 		{SuspendReasonUser, false},
+		{SuspendReasonSelf, false},
 		{SuspendReasonBudgetExhausted, false},
 		// A row suspended before suspend_reason existed has none and
 		// never auto-wakes.
@@ -39,7 +40,7 @@ func TestSuspendReason_AutoWakes(t *testing.T) {
 }
 
 func TestSuspendReason_IsValid(t *testing.T) {
-	for _, r := range []SuspendReason{"", SuspendReasonUser, SuspendReasonIdle, SuspendReasonStalled, SuspendReasonBudgetExhausted} {
+	for _, r := range []SuspendReason{"", SuspendReasonUser, SuspendReasonSelf, SuspendReasonIdle, SuspendReasonStalled, SuspendReasonBudgetExhausted} {
 		if !r.IsValid() {
 			t.Errorf("SuspendReason(%q).IsValid() = false, want true", r)
 		}

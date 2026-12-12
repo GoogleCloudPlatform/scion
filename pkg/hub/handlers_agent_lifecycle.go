@@ -703,6 +703,18 @@ func writeNeverSuspendError(w http.ResponseWriter, agentID string, err error) bo
 	return false
 }
 
+// suspendReasonForCaller returns SuspendReasonSelf when the authenticated
+// caller on ctx is the agent being suspended, and SuspendReasonUser otherwise
+// (users, other agents, or internal callers without an agent identity).
+func suspendReasonForCaller(ctx context.Context, agentID string) state.SuspendReason {
+	if agentID != "" {
+		if caller := GetAgentIdentityFromContext(ctx); caller != nil && caller.ID() == agentID {
+			return state.SuspendReasonSelf
+		}
+	}
+	return state.SuspendReasonUser
+}
+
 // suspendAgent performs the core SUSPEND action for the HTTP lifecycle
 // handler (the auto-suspend scheduler runs its own inline copy of these
 // steps): it enforces the never-suspend policy, validates harness resume
@@ -780,12 +792,13 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 	// was dispatched for; a newer run keeps its state, credentials and
 	// reservation (ptone/scion#2550).
 	newPhase := string(state.PhaseSuspended)
+	suspendReason := string(suspendReasonForCaller(ctx, agent.ID))
 	recorded, err := s.recordStopStatus(ctx, agent.ID, stopRunID, "suspend", store.AgentStatusUpdate{
 		Phase:            newPhase,
 		ContainerStatus:  "stopped",
 		Activity:         "",
 		RetainedActivity: preStopRetained,
-		SuspendReason:    string(state.SuspendReasonUser),
+		SuspendReason:    suspendReason,
 	})
 	if err != nil {
 		// The container is stopped but the write failed. Revoke the
@@ -815,7 +828,7 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 	// syncAgentAfterStopRecord and getAgentBestEffort align the in-memory
 	// struct for the HTTP response/event on a detached, bounded context with
 	// panic recovery so a refresh fault cannot skip quota or claim releases.
-	s.syncAgentAfterStopRecord(ctx, agent, newPhase, string(state.SuspendReasonUser))
+	s.syncAgentAfterStopRecord(ctx, agent, newPhase, suspendReason)
 	s.persistSuspendScreen(ctx, agent.ID, captured)
 	if fresh := s.getAgentBestEffort(ctx, agent.ID, "suspend"); fresh != nil {
 		agent.Activity = fresh.Activity

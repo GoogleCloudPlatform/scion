@@ -77,8 +77,8 @@ type Agent struct {
 	ActivitySince *time.Time `json:"-"`
 
 	// SuspendReason is why the agent is suspended (state.SuspendReason:
-	// user, idle, stalled); empty when it is not suspended, or was
-	// suspended without a recorded reason. Written only by
+	// user, self, idle, stalled, budget_exhausted); empty when it is not
+	// suspended, or was suspended without a recorded reason. Written only by
 	// UpdateAgentStatus (AgentStatusUpdate.SuspendReason) with the
 	// suspended phase; UpdateAgent never writes it, and any write of a phase
 	// other than suspended or starting clears it.

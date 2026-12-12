@@ -805,9 +805,10 @@ func (s *Server) convertHubSuspendToUser(ctx context.Context, w http.ResponseWri
 	}
 
 	preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity
+	targetReason := suspendReasonForCaller(ctx, agent.ID)
 	err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 		Phase:            string(state.PhaseSuspended),
-		SuspendReason:    string(state.SuspendReasonUser),
+		SuspendReason:    string(targetReason),
 		IfPhase:          string(state.PhaseSuspended),
 		IfNoStartClaim:   true,
 		IfAutoWakeReason: reason.AutoWakes(),
@@ -826,7 +827,7 @@ func (s *Server) convertHubSuspendToUser(ctx context.Context, w http.ResponseWri
 						"Agent has a lifecycle operation in progress; retry once it settles.", nil)
 					return true
 				}
-				if state.SuspendReason(agent.SuspendReason) == state.SuspendReasonUser {
+				if state.SuspendReason(agent.SuspendReason) == targetReason {
 					writeOK(agent)
 					return true
 				}
@@ -841,7 +842,7 @@ func (s *Server) convertHubSuspendToUser(ctx context.Context, w http.ResponseWri
 	if forced {
 		s.emitForcedSuspendAudit(ctx, agent, preActionPhase, preActionActivity, string(state.PhaseSuspended))
 	}
-	s.syncAgentAfterStopRecord(ctx, agent, string(state.PhaseSuspended), string(state.SuspendReasonUser))
+	s.syncAgentAfterStopRecord(ctx, agent, string(state.PhaseSuspended), string(targetReason))
 	s.expireHeldMessagesForAgent(ctx, agent.ID, holdFailReasonAgentStopped)
 	if isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionSuspend) {
 		s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionSuspend, lifecycleStopReasonFromContext(ctx))

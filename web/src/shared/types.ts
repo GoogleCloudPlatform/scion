@@ -577,16 +577,17 @@ export type AgentActivity =
 
 /**
  * Why a suspended agent was suspended (Go `state.SuspendReason`): `user` (a
- * user or caller suspended it; only an explicit resume brings it back),
+ * user or other caller suspended it; only an explicit resume brings it back),
+ * `self` (the agent suspended itself; only an explicit resume brings it back),
  * `idle` (the hub's idle policy) or `stalled` (the hub's
  * auto_suspend_stalled policy). The hub may wake an agent it suspended
  * (idle or stalled) when new work arrives for it.
  */
-export type AgentSuspendReason = 'user' | 'idle' | 'stalled';
+export type AgentSuspendReason = 'user' | 'self' | 'idle' | 'stalled';
 
 /** Whether `reason` is a suspend reason this client knows. */
 export function isKnownSuspendReason(reason: string | undefined): reason is AgentSuspendReason {
-  return reason === 'user' || reason === 'idle' || reason === 'stalled';
+  return reason === 'user' || reason === 'self' || reason === 'idle' || reason === 'stalled';
 }
 
 /**

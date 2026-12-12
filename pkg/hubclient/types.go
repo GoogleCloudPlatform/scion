@@ -73,8 +73,8 @@ type Agent struct {
 	StateVersion int64    `json:"stateVersion,omitempty"`
 	ExitCode     *int     `json:"exitCode,omitempty"`
 	ExitReason   string   `json:"exitReason,omitempty"`
-	// SuspendReason is why a suspended agent was suspended (user, idle,
-	// stalled); empty otherwise, or when none was recorded.
+	// SuspendReason is why a suspended agent was suspended (user, self, idle,
+	// stalled, budget_exhausted); empty otherwise, or when none was recorded.
 	SuspendReason string `json:"suspendReason,omitempty"`
 	// SuspendPolicy controls whether the agent is exempt from automatic
 	// suspension ("auto" or "never").

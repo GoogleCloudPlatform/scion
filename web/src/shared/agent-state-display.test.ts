@@ -309,6 +309,12 @@ describe('suspend reason (ptone/scion#7826)', () => {
     expect(suspendedStatusLabel({ phase: 'suspended', suspendReason: 'user' })).toBe(
       'suspended (user)'
     );
+    expect(suspendedStatusLabel({ phase: 'suspended', suspendReason: 'self' })).toBe(
+      'suspended (self)'
+    );
+    expect(
+      suspendedStatusLabel({ phase: 'suspended', activity: 'completed', suspendReason: 'self' })
+    ).toBe('suspended · completed (self)');
     expect(
       suspendedStatusLabel({ phase: 'suspended', activity: 'blocked', suspendReason: 'stalled' })
     ).toBe('suspended (stalled)');
@@ -335,6 +341,9 @@ describe('suspend reason (ptone/scion#7826)', () => {
 
   it('explains each reason', () => {
     expect(suspendReasonHint({ phase: 'suspended', suspendReason: 'user' })).toMatch(/resume/);
+    expect(suspendReasonHint({ phase: 'suspended', suspendReason: 'self' })).toMatch(
+      /agent itself.*resume/
+    );
     expect(suspendReasonHint({ phase: 'suspended', suspendReason: 'idle' })).toMatch(/wakes it/);
     expect(suspendReasonHint({ phase: 'suspended', suspendReason: 'stalled' })).toMatch(
       /auto-wake/
@@ -356,6 +365,12 @@ describe('suspend reason (ptone/scion#7826)', () => {
 
     const user = badge({ name: 'a', phase: 'suspended', suspendReason: 'user' });
     expect(user.getAttribute('label')).toBe('suspended (user)');
+
+    const self = badge({ name: 'a', phase: 'suspended', suspendReason: 'self' });
+    expect(self.getAttribute('label')).toBe('suspended (self)');
+    expect(self.getAttribute('tooltip')).toBe(
+      suspendReasonHint({ phase: 'suspended', suspendReason: 'self' })
+    );
   });
 
   it('joins a retained harness error reason and the suspend reason in the tooltip', () => {

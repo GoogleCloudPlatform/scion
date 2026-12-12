@@ -211,6 +211,8 @@ export function suspendReasonHint(agent: SuspendedDisplayFields): string | undef
   switch (agent.suspendReason) {
     case 'user':
       return 'Suspended by a user. Only a resume brings it back.';
+    case 'self':
+      return 'Suspended by the agent itself. Only a resume brings it back.';
     case 'idle':
       return 'Suspended by the hub because it was idle. New work for it wakes it automatically.';
     case 'stalled':
