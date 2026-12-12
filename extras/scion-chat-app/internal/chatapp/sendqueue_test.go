@@ -19,8 +19,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -137,38 +139,44 @@ func TestSendQueue_SendAndClose(t *testing.T) {
 }
 
 func TestSendQueue_Overflow(t *testing.T) {
-	// Use a slow messenger to fill up the queue.
-	rm := &recordingMessenger{delay: 50 * time.Millisecond}
-	log := slog.Default()
-	// Buffer size of 2 so we can overflow.
-	sq := NewSendQueue(rm, log, 2, 1*time.Millisecond)
-
-	ctx := context.Background()
-
-	// Send first message — it will be picked up by the worker and block.
-	go sq.Send(ctx, SendMessageRequest{SpaceID: "spaces/overflow", Text: "msg-0"})
-	// Brief wait for the worker to pick up msg-0.
-	time.Sleep(10 * time.Millisecond)
-
-	// Fill the buffer (2 slots).
-	go sq.Send(ctx, SendMessageRequest{SpaceID: "spaces/overflow", Text: "msg-1"})
-	go sq.Send(ctx, SendMessageRequest{SpaceID: "spaces/overflow", Text: "msg-2"})
-	time.Sleep(10 * time.Millisecond)
-
-	// This should trigger overflow — drops oldest queued message.
-	go sq.Send(ctx, SendMessageRequest{SpaceID: "spaces/overflow", Text: "msg-3"})
-	time.Sleep(10 * time.Millisecond)
-
-	// Wait for all messages to drain.
-	sq.Close()
-
-	calls := rm.getCalls()
-	// At least the first message and the overflow replacement should have been sent.
-	// The exact count depends on timing, but we should have at least 3 delivered
-	// (msg-0 was already being sent, one of msg-1/msg-2 was dropped, msg-3 was enqueued).
-	if len(calls) < 3 {
-		t.Errorf("expected at least 3 delivered messages after overflow, got %d", len(calls))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		rm := &recordingMessenger{delay: time.Second}
+		sq := NewSendQueue(rm, slog.Default(), 2, time.Millisecond)
+		// Wait for each Send to block before submitting the next message.
+		// Virtual time stays still, so msg-0 remains in flight as the buffer fills.
+		var results [4]sendResult
+		for i := range results {
+			go func() {
+				req := SendMessageRequest{SpaceID: "spaces/overflow", Text: fmt.Sprintf("msg-%d", i)}
+				results[i].messageID, results[i].err = sq.Send(t.Context(), req)
+			}()
+			synctest.Wait()
+		}
+		sq.Close()
+		synctest.Wait()
+		// The recorder numbers deliveries starting at one. A blocked sender
+		// also has a nil error, so require its returned ID to prove completion.
+		for i, wantID := range [...]string{"msg-1", "", "msg-2", "msg-3"} {
+			got := results[i]
+			if wantID == "" {
+				if got.messageID != "" || got.err == nil || !strings.Contains(got.err.Error(), "overflow") {
+					t.Errorf("oldest queued send got (%q, %v), want overflow", got.messageID, got.err)
+				}
+			} else if got.err != nil || got.messageID != wantID {
+				t.Errorf("msg-%d got (%q, %v), want (%q, nil)", i, got.messageID, got.err, wantID)
+			}
+		}
+		calls := rm.getCalls()
+		want := []string{"msg-0", "msg-2", "msg-3"}
+		if len(calls) != len(want) {
+			t.Fatalf("delivered %d messages, want %d", len(calls), len(want))
+		}
+		for i, text := range want {
+			if calls[i].Text != text {
+				t.Errorf("delivery %d = %q, want %q", i, calls[i].Text, text)
+			}
+		}
+	})
 }
 
 func TestSendQueue_ContextCancellation(t *testing.T) {

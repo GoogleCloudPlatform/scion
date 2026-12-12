@@ -669,11 +669,9 @@ func TestFullMultiTurnLifecycle(t *testing.T) {
 
 	// Step 1: Content message.
 	sendContent("Analyzing your request...")
-	time.Sleep(50 * time.Millisecond)
 
 	// Step 2: State change to WAITING_FOR_INPUT (non-terminal).
 	sendStateChange("WAITING_FOR_INPUT")
-	time.Sleep(50 * time.Millisecond)
 
 	task, err := store.GetTask(context.Background(), taskID)
 	if err != nil {
@@ -693,7 +691,6 @@ func TestFullMultiTurnLifecycle(t *testing.T) {
 
 	// Step 3: Agent resumes working (another state-change).
 	sendStateChange("WORKING")
-	time.Sleep(50 * time.Millisecond)
 
 	task, err = store.GetTask(context.Background(), taskID)
 	if err != nil {
@@ -705,11 +702,9 @@ func TestFullMultiTurnLifecycle(t *testing.T) {
 
 	// Step 4: More content.
 	sendContent("Here is the final answer.")
-	time.Sleep(50 * time.Millisecond)
 
 	// Step 5: Completed state-change closes the task.
 	sendStateChange("COMPLETED")
-	time.Sleep(100 * time.Millisecond)
 
 	task, err = store.GetTask(context.Background(), taskID)
 	if err != nil {

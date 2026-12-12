@@ -142,56 +142,25 @@ func TestStreamManagerConcurrentAccess(t *testing.T) {
 	}
 }
 
-func TestStreamEventTypes(t *testing.T) {
-	t.Run("task event", func(t *testing.T) {
-		event := StreamEvent{
-			Task: &TaskResult{
-				ID:     "task-1",
-				Status: TaskStatus{State: TaskStateSubmitted},
-			},
-		}
-		if event.Task == nil {
-			t.Fatal("expected task field")
-		}
-		if event.StatusUpdate != nil || event.ArtifactUpdate != nil {
-			t.Error("expected only task field set")
-		}
-	})
-
-	t.Run("status update event", func(t *testing.T) {
-		event := StreamEvent{
-			StatusUpdate: &TaskStatusUpdate{
-				TaskID: "task-1",
-				Status: TaskStatus{State: TaskStateCompleted},
-				Final:  true,
-			},
-		}
-		if event.StatusUpdate == nil {
-			t.Fatal("expected status update field")
-		}
-		if !event.StatusUpdate.Final {
-			t.Error("expected Final = true")
-		}
-	})
-
-	t.Run("artifact update event", func(t *testing.T) {
-		event := StreamEvent{
-			ArtifactUpdate: &TaskArtifactUpdate{
-				TaskID: "task-1",
-				Artifact: Artifact{
-					ArtifactID: "art-1",
-					Parts:      []Part{{Text: "hello"}},
-					LastChunk:  true,
-				},
-			},
-		}
-		if event.ArtifactUpdate == nil {
-			t.Fatal("expected artifact update field")
-		}
-		if event.ArtifactUpdate.Artifact.ArtifactID != "art-1" {
-			t.Errorf("ArtifactID = %q, want %q", event.ArtifactUpdate.Artifact.ArtifactID, "art-1")
-		}
-	})
+func TestStreamEvent_TaskJSON(t *testing.T) {
+	var event StreamEvent
+	if err := json.Unmarshal([]byte(`{"task":{"id":"task-1","status":{"state":"submitted"}}}`), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Task == nil || event.Task.ID != "task-1" || event.Task.Status.State != TaskStateSubmitted {
+		t.Fatalf("unexpected task: %+v", event.Task)
+	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 1 || fields["task"] == nil {
+		t.Errorf("expected only task in %s", data)
+	}
 }
 
 func TestActiveTaskTracking(t *testing.T) {
@@ -432,6 +401,7 @@ func TestTaskEventToStreamEvent(t *testing.T) {
 	t.Run("status event", func(t *testing.T) {
 		payload, _ := json.Marshal(TaskStatusUpdate{
 			Status: TaskStatus{State: TaskStateWorking},
+			Final:  true, // The stored event flag overrides the payload.
 		})
 		ev := state.TaskEvent{
 			TaskID:  "task-1",
@@ -445,6 +415,9 @@ func TestTaskEventToStreamEvent(t *testing.T) {
 		}
 		if se.StatusUpdate == nil {
 			t.Fatal("expected status update")
+		}
+		if se.StatusUpdate.Final || se.Task != nil || se.ArtifactUpdate != nil {
+			t.Errorf("expected only a non-final status update: %+v", se)
 		}
 		if se.StatusUpdate.TaskID != "task-1" {
 			t.Errorf("TaskID = %q, want %q", se.StatusUpdate.TaskID, "task-1")
@@ -470,6 +443,9 @@ func TestTaskEventToStreamEvent(t *testing.T) {
 		}
 		if se.ArtifactUpdate == nil {
 			t.Fatal("expected artifact update")
+		}
+		if se.ArtifactUpdate.Artifact.ArtifactID != "art-1" || se.Task != nil || se.StatusUpdate != nil {
+			t.Errorf("expected only artifact art-1: %+v", se)
 		}
 		if se.ArtifactUpdate.TaskID != "task-1" {
 			t.Errorf("TaskID = %q, want %q", se.ArtifactUpdate.TaskID, "task-1")
