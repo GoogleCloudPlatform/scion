@@ -849,10 +849,23 @@ async function waitFrameReadyToClick(
     if (frame && visible && stableBox && expectedSrc && atSrc && loaded && t > 0) {
       const painted = frame
         .evaluate(
-          () =>
-            new Promise<boolean>((resolve) =>
-              requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))
-            )
+          (timeoutMs) =>
+            new Promise<boolean>((resolve) => {
+              let raf1 = 0;
+              let raf2 = 0;
+              const timer = setTimeout(() => {
+                cancelAnimationFrame(raf1);
+                cancelAnimationFrame(raf2);
+                resolve(false);
+              }, timeoutMs);
+              raf1 = requestAnimationFrame(() => {
+                raf2 = requestAnimationFrame(() => {
+                  clearTimeout(timer);
+                  resolve(true);
+                });
+              });
+            }),
+          t
         )
         .catch(() => false);
       framePainted = await withTimeout(painted, t, false);
