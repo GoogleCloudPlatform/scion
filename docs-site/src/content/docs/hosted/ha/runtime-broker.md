@@ -307,6 +307,22 @@ fs.inotify.max_user_watches=524288
 
 The new limits apply to new watchers without restarting the Runtime Broker or the agents; the Runtime Broker's startup warning is re-evaluated only at its next start. A VS Code window opened with [`scion vscode`](/scion/reference/cli/#scion-vscode) runs its file watcher inside the agent container too, so it uses an instance of the same limit; when none is left, files created outside the explorer stop appearing in that window. See [Troubleshooting: new files do not appear in the explorer](/scion/reference/cli/#troubleshooting-new-files-do-not-appear-in-the-explorer).
 
+## Rootless Podman: First-Launch Layer Preparation (`keep-id`)
+
+On a rootless Podman Runtime Broker with subordinate UID/GID ranges (multi-UID rootless mode), Scion starts agent containers with `--userns=keep-id:uid=1000,gid=1000` so bind-mounted workspaces and `/home/scion` have matching ownership on both sides. The first time Podman creates a container from a given image with that mapping, `containers/storage` creates ID-mapped copies of every image layer while holding exclusive storage locks (`userns.lock`, `layers.lock`, `images.lock`). For large agent images (4+ GB), that one-time copy can take 2 to 3 minutes.
+
+Scion mitigates this in three ways:
+
+- **Deduplicated, detached prewarming:** When pulling an image or launching an unprepared image on a rootless multi-UID Podman host, Scion runs a singleflight `podman create --pull=never --userns=keep-id:uid=1000,gid=1000 --network=none --entrypoint /bin/sh <image> -c true` and immediately removes the temporary container (Podman retains the mapped image layers in storage for subsequent launches). Preparation runs under a detached bounded context so a single timed-out launch does not abort and discard partial layer-copy progress.
+- **Storage-lock-aware listing:** While in-process layer preparation is active, concurrent `List` calls (such as heartbeat inventory checks) wait for preparation or fail cleanly on their own deadline without spawning doomed `podman ps` subprocesses against `images.lock`.
+- **Proactive CLI prewarming:** Before opening a rootless Podman broker to traffic, or after loading new images, operators can prewarm images ahead of time:
+
+```bash
+scion runtime-broker prewarm <image> [image...]
+```
+
+Pass `--pull` to pull images that are not yet present locally before prewarming. On rootful Podman, single-UID rootless Podman, and non-Podman runtimes, `scion runtime-broker prewarm` exits cleanly as a no-op.
+
 ## Broker Health Monitoring
 
 A Runtime Broker whose default runtime failed to resolve at startup reports itself `degraded` on `/healthz` (still HTTP `200`), and its `/readyz` returns `503`, so point readiness probes at `/readyz`. When [`server.project_storage`](/scion/reference/server-config/#project-storage-serverproject_storage) uses a shared backend (`nfs`, `gke-shared-volume`, or `cloudrun-volume`) and the configured share or `subpath_root` is not visible at its mount point, the Runtime Broker reports `project_storage: "unhealthy: share_not_visible (…)"` on `/healthz` (status `degraded`, while `/readyz` stays `200`), sends `project_storage: unhealthy` on its Hub heartbeat, and refuses creates, starts, restarts, and wakes on shared-storage projects with `503 project_storage_unavailable`. Starting or restarting an existing agent whose profile (the one it was provisioned with, or the one the Hub sends for an agent without that record; see [settings precedence](/scion/reference/settings-precedence/)) the Runtime Broker cannot resolve always returns a retryable `503 runtime_unavailable` (with `Retry-After`) before anything is stopped; it never falls back to the default runtime. Where the Hub's stored profiles apply (a Runtime Broker co-located with a Hub that stores at least one profile), the error for a profile that is neither one of them nor a built-in profile kept beside them names the available profiles. A dispatch that names no profile uses `active_profile` when it is one of the Hub's stored profiles, otherwise the only stored profile when there is exactly one, otherwise a built-in profile that `active_profile` names (when several are stored), and otherwise gets the same `503`.
