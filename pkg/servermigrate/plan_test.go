@@ -258,6 +258,77 @@ func TestValidateLedgerSteps(t *testing.T) {
 		}
 	})
 
+	t.Run("webchat retired steps accepted in source only", func(t *testing.T) {
+		wcTarget := map[string]bool{
+			"wave1_seed":                           true,
+			"user_prefs_thread_columns":            true,
+			"user_prefs_thread_groups_migrated_at": true,
+		}
+		// Pre-retirement source ledger with both retired steps and historical aliases.
+		wcPreRetirement := map[string]bool{
+			"wave1_seed":                               true,
+			"add_user_prefs_thread_columns":            true,
+			"add_user_prefs_thread_groups_migrated_at": true,
+			"thread_id_backfill":                       true,
+			"thread_id_index":                          true,
+		}
+		if err := validateLedgerSteps("webchat_migrations", wcPreRetirement, wcTarget); err != nil {
+			t.Fatalf("expected pre-retirement webchat ledger to pass, got: %v", err)
+		}
+
+		// Every retired step individually must be accepted in source when absent from target.
+		for _, retired := range []string{"thread_id_backfill", "thread_id_index"} {
+			src := map[string]bool{
+				"wave1_seed":                           true,
+				"user_prefs_thread_columns":            true,
+				"user_prefs_thread_groups_migrated_at": true,
+				retired:                                true,
+			}
+			if err := validateLedgerSteps("webchat_migrations", src, wcTarget); err != nil {
+				t.Fatalf("expected retired step %q to be accepted, got: %v", retired, err)
+			}
+		}
+
+		// An unknown step alongside retired steps must still be refused as newer-binary,
+		// naming only the unknown step.
+		wcWithUnknown := map[string]bool{
+			"wave1_seed":                           true,
+			"user_prefs_thread_columns":            true,
+			"user_prefs_thread_groups_migrated_at": true,
+			"thread_id_backfill":                   true,
+			"thread_id_index":                      true,
+			"future_step_99":                       true,
+		}
+		err := validateLedgerSteps("webchat_migrations", wcWithUnknown, wcTarget)
+		if err == nil || !strings.Contains(err.Error(), "newer scion") || !strings.Contains(err.Error(), "future_step_99") {
+			t.Fatalf("expected newer-scion error naming future_step_99, got: %v", err)
+		}
+		if strings.Contains(err.Error(), "thread_id_backfill") || strings.Contains(err.Error(), "thread_id_index") {
+			t.Fatalf("error should not report retired steps as unknown: %v", err)
+		}
+
+		// Retired webchat steps must not be accepted in a different ledger table.
+		artWithWebchatRetired := map[string]bool{
+			"0001_initial":       true,
+			"0013_review":        true,
+			"0014_review_ladder": true,
+			"thread_id_backfill": true,
+		}
+		if err := validateLedgerSteps("artifact_migrations", artWithWebchatRetired, base); err == nil || !strings.Contains(err.Error(), "thread_id_backfill") {
+			t.Fatalf("expected retired webchat step to be refused in artifact_migrations, got: %v", err)
+		}
+
+		// Retired allow-list must not weaken missing-from-source (T \ S): if a step
+		// is present in target, omitting it from source must still be refused.
+		targetWithRetiredName := map[string]bool{
+			"wave1_seed":         true,
+			"thread_id_backfill": true,
+		}
+		if err := validateLedgerSteps("webchat_migrations", map[string]bool{"wave1_seed": true}, targetWithRetiredName); err == nil || !strings.Contains(err.Error(), "thread_id_backfill") {
+			t.Fatalf("expected missing-from-source error when target requires step, got: %v", err)
+		}
+	})
+
 	t.Run("webchat missing or unknown step refused", func(t *testing.T) {
 		wcTarget := map[string]bool{"step_a": true, "step_b": true}
 		if err := validateLedgerSteps("webchat_migrations", map[string]bool{"step_a": true}, wcTarget); err == nil || !strings.Contains(err.Error(), "step_b") {

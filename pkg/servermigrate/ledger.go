@@ -41,6 +41,21 @@ var deferrableLedgerSteps = map[string]map[string]bool{
 	"webchat_migrations": {},
 }
 
+// retiredLedgerSteps lists historical ledger steps that were written by older
+// scion versions and later removed from store Init(). Existing SQLite
+// databases in the wild still carry these rows, whereas a freshly Init()-ed
+// PostgreSQL target never writes them. Validation permits them in the source
+// ledger (S \ T) without weakening the missing-from-source check (T \ S) or
+// allowing unknown newer-binary steps.
+var retiredLedgerSteps = map[string]map[string]bool{
+	"webchat_migrations": {
+		// Retired in #6342 (c2f59077d) when messages.thread_id writes stopped.
+		"thread_id_backfill": true,
+		// Retired in #6540 (7d1a91e2c) when messages.thread_id and its index were dropped.
+		"thread_id_index": true,
+	},
+}
+
 // ledgerStepAliases maps historical SQLite ledger step names to their
 // equivalent PostgreSQL ledger step names where the two store Init()
 // implementations diverged in naming for the same migration. Existing SQLite
@@ -69,7 +84,7 @@ func canonicalLedgerSteps(table string, steps map[string]bool) map[string]bool {
 // checkLedgerCurrency verifies that every non-excluded ledger table in plan
 // satisfies the §4.6 source-schema currency rules:
 //   - Any step present in source (S) that is neither in target (T) nor in the
-//     known deferrable data-step allow-list refuses the run (source was
+//     known deferrable or retired step allow-lists refuses the run (source was
 //     migrated by a newer scion).
 //   - Any non-deferrable step present in target (T) that is missing from
 //     source (S) refuses the run (source schema is too old).
@@ -97,11 +112,12 @@ func checkLedgerCurrency(ctx context.Context, srcTx *sql.Tx, dstDB *sql.DB, plan
 // table given the source step set S and target step set T.
 func validateLedgerSteps(table string, srcSteps, dstSteps map[string]bool) error {
 	deferrable := deferrableLedgerSteps[table]
+	retired := retiredLedgerSteps[table]
 	canonSrc := canonicalLedgerSteps(table, srcSteps)
 
 	var unknownInSource []string
 	for step := range canonSrc {
-		if !dstSteps[step] && !deferrable[step] {
+		if !dstSteps[step] && !deferrable[step] && !retired[step] {
 			unknownInSource = append(unknownInSource, step)
 		}
 	}
