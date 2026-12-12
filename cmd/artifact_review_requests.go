@@ -95,6 +95,10 @@ func listArtifactReviewRequests(ctx context.Context, svc hubclient.ArtifactServi
 		return writeJSONTo(out, resp)
 	}
 	if len(resp.Requests) == 0 {
+		if resp.Scope == artifacts.ReviewRequestsScopeSelf {
+			_, _ = fmt.Fprintf(out, "%s has no review requests visible to you (only requests addressed to you are shown)\n", artifacts.FormatRef(id, 0))
+			return nil
+		}
 		_, _ = fmt.Fprintf(out, "%s has no review requests\n", artifacts.FormatRef(id, 0))
 		return nil
 	}
