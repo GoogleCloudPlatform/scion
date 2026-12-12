@@ -23,6 +23,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -226,6 +227,46 @@ func TestB7_GetAffectedPrincipals(t *testing.T) {
 	err := json.Unmarshal(resp.Body.Bytes(), &result)
 	require.NoError(t, err)
 	assert.NotNil(t, result.Items)
+}
+
+func TestBuildConstraintPreview_GroupMemberLimit(t *testing.T) {
+	srv, s := testServer(t)
+	groupID := pvSeedGroup(t, s, "preview-group")
+	constraint := &store.AccessConstraint{
+		SubjectKind:        store.ConstraintSubjectGroupClosure,
+		SubjectGroupID:     &groupID,
+		ScopeType:          store.RoleScopeSystem,
+		MaximumPermissions: []string{"agent.read"},
+	}
+	principals := map[string]string{groupID: "group"}
+	addMember := func() {
+		t.Helper()
+		id := pvSeedUser(t, s, fmt.Sprintf("preview-user-%d", len(principals)))
+		pvSeedGroupMember(t, s, groupID, store.GroupMemberTypeUser, id)
+		principals[id] = store.GroupMemberTypeUser
+	}
+	checkPreview := func(wantTruncated bool) {
+		t.Helper()
+		preview := srv.buildConstraintPreview(httptest.NewRequest(http.MethodGet, "/", nil), constraint)
+		assert.Equal(t, wantTruncated, preview.Truncated, "group with %d users", len(principals)-1)
+
+		// The group itself does not count against the user limit.
+		require.Len(t, preview.AffectedPrincipals, maxPreviewMembers+1)
+		remaining := maps.Clone(principals)
+		for _, principal := range preview.AffectedPrincipals {
+			require.Contains(t, remaining, principal.PrincipalID)
+			assert.Equal(t, remaining[principal.PrincipalID], principal.PrincipalType)
+			delete(remaining, principal.PrincipalID)
+		}
+		assert.NotContains(t, remaining, groupID)
+	}
+
+	for range maxPreviewMembers {
+		addMember()
+	}
+	checkPreview(false)
+	addMember()
+	checkPreview(true)
 }
 
 func TestB7_GetAffectedPrincipals_NotFound(t *testing.T) {

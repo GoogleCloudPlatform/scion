@@ -15,93 +15,47 @@
 package transfer
 
 import (
+	"encoding/json"
+	"path/filepath"
+	"reflect"
 	"testing"
-	"time"
 )
 
-func TestFileInfo(t *testing.T) {
-	fi := FileInfo{
-		Path:     "src/main.go",
-		FullPath: "/tmp/test/src/main.go",
-		Size:     1024,
-		Hash:     "sha256:abc123",
-		Mode:     "0644",
+func TestManifestJSONOmitsFullPath(t *testing.T) {
+	dir := t.TempDir()
+	const rel = "src/main.go"
+	const content = "package main\n"
+	writeReadTestFile(t, dir, rel, content)
+
+	manifest, err := NewManifestBuilder(dir).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Files) != 1 || manifest.Files[0].FullPath != filepath.Join(dir, rel) {
+		t.Fatalf("expected one file with its local path, got %+v", manifest.Files)
 	}
 
-	if fi.Path != "src/main.go" {
-		t.Errorf("unexpected Path: %s", fi.Path)
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if fi.FullPath != "/tmp/test/src/main.go" {
-		t.Errorf("unexpected FullPath: %s", fi.FullPath)
-	}
-	if fi.Size != 1024 {
-		t.Errorf("unexpected Size: %d", fi.Size)
-	}
-	if fi.Hash != "sha256:abc123" {
-		t.Errorf("unexpected Hash: %s", fi.Hash)
-	}
-	if fi.Mode != "0644" {
-		t.Errorf("unexpected Mode: %s", fi.Mode)
-	}
-}
-
-func TestManifest(t *testing.T) {
-	m := Manifest{
-		Version:     "1.0",
-		ContentHash: "sha256:def456",
-		Files: []FileInfo{
-			{Path: "file1.txt", Size: 100, Hash: "sha256:aaa"},
-			{Path: "file2.txt", Size: 200, Hash: "sha256:bbb"},
-		},
+	var wire map[string]any
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
 	}
 
-	if m.Version != "1.0" {
-		t.Errorf("unexpected Version: %s", m.Version)
+	// The wire format carries only the relative path, never the local FullPath.
+	want := map[string]any{
+		"version":     "1.0",
+		"contentHash": ComputeContentHashV2(manifest.Files),
+		"files": []any{map[string]any{
+			"path": rel,
+			"size": float64(len(content)),
+			"hash": HashBytes([]byte(content)),
+			"mode": manifest.Files[0].Mode,
+		}},
 	}
-	if m.ContentHash != "sha256:def456" {
-		t.Errorf("unexpected ContentHash: %s", m.ContentHash)
-	}
-	if len(m.Files) != 2 {
-		t.Errorf("unexpected file count: %d", len(m.Files))
-	}
-}
-
-func TestUploadURLInfo(t *testing.T) {
-	expires := time.Now().Add(15 * time.Minute)
-	info := UploadURLInfo{
-		Path:    "file.txt",
-		URL:     "https://storage.example.com/file.txt?token=xyz",
-		Method:  "PUT",
-		Headers: map[string]string{"Content-Type": "application/octet-stream"},
-		Expires: expires,
-	}
-
-	if info.Path != "file.txt" {
-		t.Errorf("unexpected Path: %s", info.Path)
-	}
-	if info.Method != "PUT" {
-		t.Errorf("unexpected Method: %s", info.Method)
-	}
-	if info.Headers["Content-Type"] != "application/octet-stream" {
-		t.Errorf("unexpected Content-Type header")
-	}
-}
-
-func TestDownloadURLInfo(t *testing.T) {
-	info := DownloadURLInfo{
-		Path: "file.txt",
-		URL:  "https://storage.example.com/file.txt?token=xyz",
-		Size: 500,
-		Hash: "sha256:abc123",
-	}
-
-	if info.Path != "file.txt" {
-		t.Errorf("unexpected Path: %s", info.Path)
-	}
-	if info.Size != 500 {
-		t.Errorf("unexpected Size: %d", info.Size)
-	}
-	if info.Hash != "sha256:abc123" {
-		t.Errorf("unexpected Hash: %s", info.Hash)
+	if !reflect.DeepEqual(wire, want) {
+		t.Errorf("manifest JSON = %s, want %+v", data, want)
 	}
 }

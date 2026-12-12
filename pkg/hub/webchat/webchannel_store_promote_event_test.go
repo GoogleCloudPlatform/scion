@@ -15,6 +15,7 @@
 package webchat
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,14 @@ func TestDMPromotedEvent(t *testing.T) {
 			Name:      "Test Thread",
 		},
 	}
-	require.Equal(t, "dm:agent:a1:user:u1", evt.OldConversationKey)
-	require.Equal(t, "topic-1", evt.NewTopic.ID)
+	data, err := json.Marshal(evt)
+	require.NoError(t, err)
+	var wire map[string]any
+	require.NoError(t, json.Unmarshal(data, &wire))
+	require.Equal(t, "dm:agent:a1:user:u1", wire["oldConversationKey"])
+	topic, ok := wire["newTopic"].(map[string]any)
+	require.True(t, ok, "expected newTopic object in %s", data)
+	require.Equal(t, "topic-1", topic["id"])
+	require.Equal(t, "proj-1", topic["projectId"])
+	require.Equal(t, "Test Thread", topic["name"])
 }

@@ -236,25 +236,6 @@ func TestSyncToResponse_ResponseParsing(t *testing.T) {
 	}
 }
 
-func TestSyncToFinalizeResponse_ResponseParsing(t *testing.T) {
-	resp := hubclient.SyncToFinalizeResponse{
-		Applied:          true,
-		ContentHash:      "sha256:final123",
-		FilesApplied:     10,
-		BytesTransferred: 102400,
-	}
-
-	if !resp.Applied {
-		t.Error("expected applied=true")
-	}
-	if resp.FilesApplied != 10 {
-		t.Errorf("files applied = %d, want 10", resp.FilesApplied)
-	}
-	if resp.BytesTransferred != 102400 {
-		t.Errorf("bytes transferred = %d, want 102400", resp.BytesTransferred)
-	}
-}
-
 // TestSyncToViaHub_AppliesExcludeFlag checks that `scion sync to --exclude`
 // patterns reach the workspace collect and are applied together with the
 // default excludes: the SyncTo request lists neither the user-excluded files
