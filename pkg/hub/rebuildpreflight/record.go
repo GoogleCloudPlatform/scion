@@ -140,6 +140,7 @@ type RunState struct {
 	ForceNotNeeded  bool
 	RerunOf         string
 	Override        *Override
+	Step            string
 }
 
 // RunResultMap builds the structured Result map for a rebuild-server run
@@ -185,6 +186,9 @@ func RunResultMap(s RunState) map[string]any {
 	if s.Override != nil {
 		out["override"] = s.Override
 	}
+	if s.Step != "" {
+		out["step"] = s.Step
+	}
 	if len(out) == 0 {
 		return nil
 	}
@@ -204,7 +208,11 @@ func FormatPreflightText(rep preflight.Report) string {
 	fmt.Fprintf(&b, "preflight: %d blocking, %d warning(s), %d info (checks: %s)\n",
 		rep.Blocking, rep.Warnings, info, strings.Join(rep.Checks, ", "))
 	for _, f := range rep.Findings {
-		fmt.Fprintf(&b, "[%s] %s: %s\n", strings.ToUpper(string(f.Severity)), f.Code, f.Message)
+		if f.BlocksStartup {
+			fmt.Fprintf(&b, "[%s] %s (blocks startup): %s\n", strings.ToUpper(string(f.Severity)), f.Code, f.Message)
+		} else {
+			fmt.Fprintf(&b, "[%s] %s: %s\n", strings.ToUpper(string(f.Severity)), f.Code, f.Message)
+		}
 		if len(f.Subjects) > 0 {
 			fmt.Fprintf(&b, "  subjects: %s", strings.Join(f.Subjects, ", "))
 			if more := f.SubjectCount - len(f.Subjects); more > 0 {

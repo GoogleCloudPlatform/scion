@@ -420,6 +420,10 @@ export class ScionAdminMaintenanceUpdateCard extends LitElement {
   @property({ type: Boolean })
   busy = false;
 
+  /** Current human-readable rebuild step while a git rebuild is in progress. */
+  @property({ type: String })
+  rebuildStep: string | null = null;
+
   @state()
   private releases: ReleasesResponse | null = null;
 
@@ -1487,7 +1491,7 @@ export class ScionAdminMaintenanceUpdateCard extends LitElement {
     const blocked = !st.installer.supported
       ? 'The installer cannot update this hub.'
       : this.busy
-        ? 'An update or rebuild is in progress.'
+        ? this.rebuildStep || 'An update or rebuild is in progress.'
         : null;
     return html`
       <div class="git-panel">

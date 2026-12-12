@@ -67,6 +67,19 @@ func (e *RebuildServerExecutor) RunResult() map[string]any {
 	return rebuildpreflight.RunResultMap(e.state)
 }
 
+// recordStep updates the current in-flight rebuild stage on executor state and
+// persists a best-effort checkpoint so polling clients can display progress.
+func (e *RebuildServerExecutor) recordStep(step string) {
+	e.state.Step = step
+	if e.checkpoint == nil {
+		return
+	}
+	if err := e.checkpoint(e.RunResult()); err != nil {
+		logging.Subsystem("hub.maintenance.rebuild-server").Debug(
+			"Best-effort step checkpoint failed", "step", step, "error", err)
+	}
+}
+
 // execPreflightCmd executes the newly built scion binary for either the
 // --help support probe or the real `server preflight` run. Kept as a single
 // function so the host-git door guard tracks its dynamic command start in
@@ -85,6 +98,7 @@ func execPreflightCmd(ctx context.Context, bin string, args []string, env []stri
 // and enforces the decision, checkpoints, and audit emission before install.
 func (e *RebuildServerExecutor) runPreflightStage(ctx context.Context, logger io.Writer, bin string) error {
 	log := logging.Subsystem("hub.maintenance.rebuild-server")
+	e.recordStep("preflight_checks")
 	_, _ = fmt.Fprintf(logger, "\n==> Preflight checks\n")
 
 	// 1. Resolve co-located broker readiness (M1, M2, Q-G, CN7).

@@ -785,6 +785,19 @@ func TestServerPreflight_TextOutput(t *testing.T) {
 		}, Warnings: 1}))
 		assert.Contains(t, b.String(), "  subjects: a, b (+3 more)\n")
 	})
+	t.Run("blocks startup tag", func(t *testing.T) {
+		var b bytes.Buffer
+		require.NoError(t, writePreflightText(&b, preflight.Report{
+			Checks: []string{"settings.layer1_server_env", "settings.profiles"},
+			Findings: []preflight.Finding{
+				{Code: "settings.layer1_server_env.rejected", Severity: preflight.SeverityBlock, Message: "env rejected", BlocksStartup: true},
+				{Code: "settings.profiles.missing", Severity: preflight.SeverityBlock, Message: "profile missing"},
+			},
+			Blocking: 2,
+		}))
+		assert.Contains(t, b.String(), "[BLOCK] settings.layer1_server_env.rejected (blocks startup): env rejected\n")
+		assert.Contains(t, b.String(), "[BLOCK] settings.profiles.missing: profile missing\n")
+	})
 }
 
 // T12: the reader through real rows and columns.

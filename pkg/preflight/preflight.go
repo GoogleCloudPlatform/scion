@@ -59,6 +59,9 @@ type Finding struct {
 	Subjects     []string       `json:"subjects,omitempty"`
 	SubjectCount int            `json:"subjectCount,omitempty"`
 	Data         map[string]any `json:"data,omitempty"`
+	// BlocksStartup is true when the new binary will refuse to start if this
+	// finding is overridden with force. Omitted when false.
+	BlocksStartup bool `json:"blocksStartup,omitempty"`
 }
 
 // Check is a named check. Run returns the check's findings; an error, a

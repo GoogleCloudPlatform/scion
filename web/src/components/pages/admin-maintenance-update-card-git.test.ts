@@ -318,6 +318,17 @@ describe('Git panel', () => {
     expect(button(el, 'rebuild').hasAttribute('disabled')).toBe(true);
   });
 
+  it('renders rebuildStep in the git panel blocked note when busy', async () => {
+    el = await mount(status());
+    el.busy = true;
+    el.rebuildStep = 'Building binary...';
+    await settle(el);
+    expect(button(el, 'rebuild').hasAttribute('disabled')).toBe(true);
+    expect(root(el).querySelector('.git-panel .update-blocked')?.textContent?.trim()).toBe(
+      'Building binary...'
+    );
+  });
+
   it('has no git panel without a maintenance repo', async () => {
     // Rebuild needs the checkout; the page keeps it in Routine Operations.
     el = await mount(status({ mode: { effective: 'git', repoConfigured: false } }));
