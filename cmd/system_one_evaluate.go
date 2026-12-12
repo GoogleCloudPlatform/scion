@@ -107,6 +107,7 @@ func newSystemOneEvaluateCmd() *cobra.Command {
 		Short: "Evaluate a System One rule spec against input",
 		Long: `Evaluate a System One rule envelope or bare spec against text or JSON input
 using an instance enabled for standalone evaluation in the project.
+See the scion-system-one skill for spec examples, metrics, and refusal codes.
 
 Exit codes:
   0   Evaluation succeeded (class "success")

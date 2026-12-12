@@ -597,3 +597,35 @@ func TestSystemOneEvaluateTypesMatchHub(t *testing.T) {
 		reflect.TypeOf(hubclient.SystemOneEvaluateResponse{}),
 	)
 }
+
+func TestSystemOneHelp_PointsToSkillAndBounded(t *testing.T) {
+	t.Cleanup(func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+		for _, c := range []*cobra.Command{rootCmd, systemOneCmd, systemOneEvaluateCmd} {
+			if f := c.Flags().Lookup("help"); f != nil {
+				_ = f.Value.Set("false")
+				f.Changed = false
+			}
+		}
+	})
+
+	var parentOut bytes.Buffer
+	rootCmd.SetOut(&parentOut)
+	rootCmd.SetErr(&parentOut)
+	rootCmd.SetArgs([]string{"system-one", "--help"})
+	require.NoError(t, rootCmd.Execute())
+	assert.Contains(t, parentOut.String(), "scion-system-one")
+
+	var evalOut bytes.Buffer
+	rootCmd.SetOut(&evalOut)
+	rootCmd.SetErr(&evalOut)
+	rootCmd.SetArgs([]string{"system-one", "evaluate", "--help"})
+	require.NoError(t, rootCmd.Execute())
+	helpText := evalOut.String()
+	assert.Contains(t, helpText, "scion-system-one")
+	assert.Contains(t, helpText, "scion help global-flags")
+	lines := strings.Count(helpText, "\n")
+	assert.Less(t, lines, 60, "scion system-one evaluate --help must stay under 60 lines (got %d)", lines)
+}
