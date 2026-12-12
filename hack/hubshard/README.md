@@ -109,7 +109,7 @@ CI matrix and `make test-hub-shards` loop over it),
 under `-tags`, or with `all`, every test and its running shard as
 `<test>\t<K>` sorted by test name), `-skip K` (the `go test -skip` pattern
 for shard K, see
-below), `-locate NAME...` (the shard that runs each named test),
+below), `-locate NAME...` (the shard that runs each named test; large split `pkg/hub/*_test.go` files span multiple shards, so pass every touched `Test*` name rather than one per file),
 `-match PATTERN` (every test matching a `go test -run` regex and its shard),
 `-untag` (strip clauses an older generator committed), `-v`, `-dumpgraph FILE`.
 
