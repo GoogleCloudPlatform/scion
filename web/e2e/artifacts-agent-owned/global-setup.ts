@@ -19,10 +19,8 @@
  *    running through the shipped harnesses' no-auth fallback.
  * 2. Starts a throwaway member-level test hub (class test, --test-mode
  *    member, marked database, pinned hub id, private HOME) with the
- *    co-located runtime broker and the hub.async_agent_launch and
- *    hub.artifacts experiments on (startHub sets them through the admin
- *    experiments API and reads them back), as the async create journey
- *    does.
+ *    co-located runtime broker and the hub.artifacts experiment on
+ *    (startHub sets it through the admin experiments API and reads it back).
  * 3. With the hub's own issuer credential (the dev token, before the
  *    restart): reads hub.artifacts back for the record, then issues the
  *    five member test identities and mints each one's single-use web-login
@@ -191,9 +189,9 @@ async function setUp(suiteStateFile: string): Promise<void> {
       SCION_IMAGE_REGISTRY: imageRegistry,
     },
     // Set explicitly, whatever the registry default, and read back by
-    // startHub: async create for the journey, the artifact service, and the
-    // Manage access dialog (ptone/scion#7237).
-    experiments: ['hub.async_agent_launch', EXPERIMENT, MANAGE_ACCESS_EXPERIMENT],
+    // startHub: the artifact service and the Manage access dialog
+    // (ptone/scion#7237).
+    experiments: [EXPERIMENT, MANAGE_ACCESS_EXPERIMENT],
   });
   if (!hub.hubId) throw new Error('startHub returned no hub id (testIdentities is required)');
   // The only copy of the issuer credential this suite keeps; it lives in

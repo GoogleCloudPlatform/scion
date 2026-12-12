@@ -20,12 +20,11 @@ import (
 )
 
 // RetiredAsyncAgentLaunchWarning is logged at hub startup when the retired
-// server.hub.async_agent_launch setting is still set. Async agent create is
-// now the hub.async_agent_launch experiment (ptone/scion#4991, on by
-// default since ptone/scion#6640); the setting is ignored, so without this
-// warning a hub that set it (for example to false) would silently follow
-// the experiment instead.
-const RetiredAsyncAgentLaunchWarning = "server.hub.async_agent_launch is retired and ignored; use the hub.async_agent_launch experiment (on by default)"
+// server.hub.async_agent_launch setting is still set. Async agent launch is
+// always on (graduated in ptone/scion#11436); the setting is ignored, so
+// without this warning a hub that set it (for example to false) would silently
+// run async launches instead.
+const RetiredAsyncAgentLaunchWarning = "server.hub.async_agent_launch is retired and ignored; asynchronous agent launch is always on"
 
 // retiredAsyncAgentLaunchEnvVar is the environment variable the retired
 // setting was read from.

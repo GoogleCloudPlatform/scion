@@ -170,8 +170,7 @@ Four more `startHub()` options, all off by default:
   reads the listing back. If one is not enabled, or a request fails, the
   hub process is killed and `startHub()` throws, so a suite never runs
   with an experiment silently off. The override is stored in the hub's
-  database, so it survives `restartHubWithoutDevAuth`. The async create
-  journeys use it for `hub.async_agent_launch`.
+  database, so it survives `restartHubWithoutDevAuth`.
 
 `restartHubWithoutDevAuth(stateFile)` restarts a hub that `startHub()`
 started in the same process on the same database, port, HOME and hub id,
@@ -200,7 +199,7 @@ const state = await startHub({
   testIdentities: true,
   runtimeBroker: true,
   env: { SCION_IMAGE_REGISTRY: registry },
-  experiments: ['hub.async_agent_launch'],
+  experiments: ['hub.message_delivery_status'],
   stateFile,
 });
 ```

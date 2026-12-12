@@ -7014,9 +7014,8 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	dispatcher.SetTelemetryEnforcedProvider(s.telemetryEnforced)
 	dispatcher.SetTemplateJobConfigProvider(s.templateJobConfigByID)
 
-	// Wire the async agent launch settings. Enabled follows the
-	// hub.async_agent_launch experiment at each send; the timeout and
-	// keepalive are static after startup.
+	// Wire the async agent launch settings. Enabled is always true; the
+	// timeout and keepalive are static after startup.
 	dispatcher.SetAsyncLaunchSettingsProvider(s.asyncLaunchSettings)
 	dispatcher.SetAutoExposePortsDefaultProvider(s.autoExposePortsDefault)
 	dispatcher.SetDispatchExperimentsProvider(s.dispatchExperiments)
@@ -8830,12 +8829,11 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	// CleanupResources uses it to join the loop and mark the row stopped.
 	_ = s.startHubInstanceRegistry(registryCtx)
 
-	// Keep the async start gate's answer fresh while hub.async_agent_start
-	// is on (ptone/scion#7250); it reads nothing while the experiment is
-	// off. Started after the registry, so this replica's own row usually
-	// exists for its first read. It runs on its own child context;
-	// CleanupBackgroundResources cancels and joins it
-	// (stopAsyncStartGateRefresher) before the registry row is stopped.
+	// Keep the async start gate's answer fresh (ptone/scion#7250). Started
+	// after the registry, so this replica's own row usually exists for its
+	// first read. It runs on its own child context; CleanupBackgroundResources
+	// cancels and joins it (stopAsyncStartGateRefresher) before the registry
+	// row is stopped.
 	s.startAsyncStartGateRefresher(registryCtx)
 
 	// Start the lifecycle outbox drainer, only when it has work.

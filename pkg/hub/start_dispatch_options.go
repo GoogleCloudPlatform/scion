@@ -26,11 +26,10 @@ import (
 // (ptone/scion#4669).
 type StartDispatchOptions struct {
 	// Async asks for the start to be sent as an asynchronous launch when
-	// the dispatcher's own rules also hold (hub.async_agent_launch on, a
-	// launch timeout, a broker not known to lack AsyncStart); otherwise
-	// the start is synchronous. The caller has already checked the
-	// hub.async_agent_start experiment, the all-live-hubs rule
-	// (asyncStartAllowed), the request's opt-in and the prior phase.
+	// the dispatcher's own rules also hold (a launch timeout, a broker not
+	// known to lack AsyncStart); otherwise the start is synchronous. The
+	// caller has already checked the all-live-hubs rule (asyncStartAllowed),
+	// the request's opt-in and the prior phase.
 	Async bool
 	// Kind is the launch kind to begin: store.LaunchKindStart, or
 	// store.LaunchKindRestart for a restart's start leg. Empty means

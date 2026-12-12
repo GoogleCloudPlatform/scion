@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -246,37 +245,6 @@ func TestAsyncStartGate_ExpiredAnswerNotUsed(t *testing.T) {
 	assert.Equal(t, int32(2), st.reads.Load())
 }
 
-// TestAsyncStartAllowed_ExperimentFirst pins that the registry is not read
-// while hub.async_agent_start resolves off. The test turns it off through
-// the test registry's default (it is on by default since
-// ptone/scion#7250); TestAsyncStartAllowed_OverrideOffRollback covers a
-// real admin override.
-func TestAsyncStartAllowed_ExperimentFirst(t *testing.T) {
-	st := &hubInstanceListStore{now: time.Now()}
-	srv := &Server{store: st}
-	setAsyncStartExperiment(t, srv, false)
-	assert.False(t, srv.asyncStartAllowed())
-	time.Sleep(20 * time.Millisecond)
-	assert.Equal(t, int32(0), st.reads.Load(), "no registry read while the experiment is off")
-}
-
-// setAsyncStartExperiment sets hub.async_agent_start's default on srv's
-// registry.
-func setAsyncStartExperiment(t *testing.T, srv *Server, on bool) {
-	t.Helper()
-	var active []experiments.Experiment
-	for _, e := range experiments.Default().All() {
-		if e.Name == experiments.AsyncAgentStart {
-			e.Default = on
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.experiments = reg
-	require.Equal(t, on, srv.experimentEnabled(experiments.AsyncAgentStart))
-}
-
 // fakeAsyncStartGateClock replaces the gate's clock with one starting at
 // now and returns the function that advances it.
 func fakeAsyncStartGateClock(t *testing.T, now time.Time) func(time.Duration) {
@@ -301,7 +269,6 @@ func TestAsyncStartGate_StartAfterPauseIsAsync(t *testing.T) {
 		hubRow(t, "b", now, 2*time.Second, false, api.HubInstanceFeatureAsyncStartV1),
 	}}
 	srv := &Server{store: st}
-	setAsyncStartExperiment(t, srv, true)
 	ctx := context.Background()
 
 	srv.asyncStartGateRefreshTick(ctx) // the loop's first tick at start-up
@@ -344,7 +311,6 @@ func TestAsyncStartGate_LoopFailClosed(t *testing.T) {
 			advance := fakeAsyncStartGateClock(t, now)
 			st := &hubInstanceListStore{now: now, rows: good()}
 			srv := &Server{store: st}
-			setAsyncStartExperiment(t, srv, true)
 			ctx := context.Background()
 			srv.asyncStartGateRefreshTick(ctx)
 			require.True(t, srv.asyncStartAllowed(), "passing before the fault")
@@ -367,31 +333,6 @@ func TestAsyncStartGate_LoopFailClosed(t *testing.T) {
 	}
 }
 
-// TestAsyncStartGate_NoRefreshWhileExperimentOff pins that the refresh
-// loop does no registry work while hub.async_agent_start is off, and
-// starts reading once it is on.
-func TestAsyncStartGate_NoRefreshWhileExperimentOff(t *testing.T) {
-	now := time.Now()
-	st := &hubInstanceListStore{now: now, rows: []store.HubInstance{hubRow(t, "a", now, time.Second, false, api.HubInstanceFeatureAsyncStartV1)}}
-	srv := &Server{store: st}
-	setAsyncStartExperiment(t, srv, false)
-
-	for range 10 {
-		srv.asyncStartGateRefreshTick(context.Background())
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := srv.startAsyncStartGateRefresherEvery(ctx, func() time.Duration { return time.Millisecond })
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-	<-done
-	assert.Equal(t, int32(0), st.reads.Load(), "no registry read while the experiment is off")
-
-	setAsyncStartExperiment(t, srv, true)
-	srv.asyncStartGateRefreshTick(context.Background())
-	assert.Equal(t, int32(1), st.reads.Load(), "a tick reads once the experiment is on")
-	assert.True(t, srv.asyncStartAllowed())
-}
-
 // TestAsyncStartGate_RefresherStopsOnCancel pins that the refresh loop
 // runs on its own and exits when its context is cancelled, with no read
 // after it has exited.
@@ -399,7 +340,6 @@ func TestAsyncStartGate_RefresherStopsOnCancel(t *testing.T) {
 	now := time.Now()
 	st := &hubInstanceListStore{now: now, rows: []store.HubInstance{hubRow(t, "a", now, time.Second, false, api.HubInstanceFeatureAsyncStartV1)}}
 	srv := &Server{store: st}
-	setAsyncStartExperiment(t, srv, true)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -428,7 +368,6 @@ func TestAsyncStartGate_RecoveryAfterLoggedFailureIsLogged(t *testing.T) {
 	h := &countingHandler{substr: "async start"}
 	st := &hubInstanceListStore{now: now, rows: good}
 	srv := &Server{store: st, agentLifecycleLog: slog.New(h)}
-	setAsyncStartExperiment(t, srv, true)
 	ctx := context.Background()
 
 	srv.asyncStartGateRefreshTick(ctx)
@@ -461,7 +400,6 @@ func TestAsyncStartGate_NoStartAfterStop(t *testing.T) {
 	now := time.Now()
 	st := &hubInstanceListStore{now: now, rows: []store.HubInstance{hubRow(t, "a", now, time.Second, false, api.HubInstanceFeatureAsyncStartV1)}}
 	srv := &Server{store: st}
-	setAsyncStartExperiment(t, srv, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -484,7 +422,6 @@ func TestAsyncStartGate_StopCancelsLoopOwnContext(t *testing.T) {
 	now := time.Now()
 	st := &hubInstanceListStore{now: now, rows: []store.HubInstance{hubRow(t, "a", now, time.Second, false, api.HubInstanceFeatureAsyncStartV1)}}
 	srv := &Server{store: st}
-	setAsyncStartExperiment(t, srv, true)
 
 	serverCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -526,7 +463,6 @@ func TestAsyncStartGate_ReadErrorWarnRateLimited(t *testing.T) {
 	h := &countingHandler{substr: "async start"}
 	st := &hubInstanceListStore{now: now}
 	srv := &Server{store: st, agentLifecycleLog: slog.New(h)}
-	setAsyncStartExperiment(t, srv, true)
 	ctx := context.Background()
 
 	for i := range 10 {
@@ -623,7 +559,6 @@ func TestAsyncStartGate_RefreshPanicFailsClosed(t *testing.T) {
 	st := &hubInstanceListStore{now: now, rows: good}
 	rec := &gateLogRecorder{}
 	srv := &Server{store: st, agentLifecycleLog: slog.New(rec)}
-	setAsyncStartExperiment(t, srv, true)
 	ctx := context.Background()
 	srv.asyncStartGateRefreshTick(ctx)
 	require.True(t, srv.asyncStartAllowed())
@@ -771,7 +706,6 @@ func TestAsyncStartGate_StartDoesNotBlockOnSlowLogger(t *testing.T) {
 			t.Cleanup(releaseLogger)
 
 			srv := &Server{store: st, agentLifecycleLog: slog.New(h)}
-			setAsyncStartExperiment(t, srv, true)
 
 			refreshDone := make(chan struct{})
 			go func() {
@@ -810,63 +744,22 @@ func TestAsyncStartGate_StartDoesNotBlockOnSlowLogger(t *testing.T) {
 	}
 }
 
-// TestAsyncStartAllowed_DefaultOn pins the default-on of
-// hub.async_agent_start (ptone/scion#7250): with no override (the registry
-// default), both experiment checks see it on. A start consults the registry
+// TestAsyncStartAllowed_AlwaysOn pins that asynchronous start is always
+// enabled once graduated (ptone/scion#11436): a start consults the registry
 // and answers async once the refresh lands, and a refresh-loop tick reads
 // the registry.
-func TestAsyncStartAllowed_DefaultOn(t *testing.T) {
+func TestAsyncStartAllowed_AlwaysOn(t *testing.T) {
 	now := time.Now()
 	st := &hubInstanceListStore{now: now, rows: []store.HubInstance{hubRow(t, "a", now, time.Second, false, api.HubInstanceFeatureAsyncStartV1)}}
 	srv := &Server{store: st}
-	require.True(t, srv.experimentEnabled(experiments.AsyncAgentStart), "on by default")
 
 	assert.False(t, srv.asyncStartAllowed(), "false until the first refresh lands")
-	require.Eventually(t, srv.asyncStartAllowed, 5*time.Second, 5*time.Millisecond, "the default-on start check reads the registry and answers async")
+	require.Eventually(t, srv.asyncStartAllowed, 5*time.Second, 5*time.Millisecond, "the start check reads the registry and answers async")
 	reads := st.reads.Load()
 	require.GreaterOrEqual(t, reads, int32(1))
 
 	srv.asyncStartGateRefreshTick(context.Background())
-	assert.Equal(t, reads+1, st.reads.Load(), "a refresh-loop tick reads the registry under the default")
-}
-
-// TestAsyncStartAllowed_OverrideOffRollback pins the rollback path of the
-// default-on (ptone/scion#7250), following hub.async_agent_launch's toggle
-// test: on with no stored override, with the gate refreshed to a fresh true;
-// an admin override to false then makes starts synchronous at once (the
-// cached true is not used) and stops the loop's registry reads, without a
-// restart; an override back to true turns them on again.
-func TestAsyncStartAllowed_OverrideOffRollback(t *testing.T) {
-	now := time.Now()
-	st := &hubInstanceListStore{now: now, rows: []store.HubInstance{hubRow(t, "a", now, time.Second, false, api.HubInstanceFeatureAsyncStartV1)}}
-	srv := &Server{store: st}
-	settings := newFakeHubSettingStore()
-	ops := NewOperationalSettings(settings, emptyKoanf(), emptyKoanf())
-	seed := func(doc string) {
-		t.Helper()
-		settings.seed("experiments", json.RawMessage(doc))
-		_, err := ops.Refresh(context.Background())
-		require.NoError(t, err)
-	}
-	seed(`{"overrides":{}}`)
-	srv.SetOperationalSettings(ops)
-	require.True(t, srv.experimentEnabled(experiments.AsyncAgentStart), "on with no stored override (the default)")
-	srv.asyncStartGateRefreshTick(context.Background())
-	require.Equal(t, int32(1), st.reads.Load())
-	require.True(t, srv.asyncStartAllowed(), "a fresh true while on")
-
-	seed(fmt.Sprintf(`{"overrides":{%q:false}}`, experiments.AsyncAgentStart))
-	require.False(t, srv.experimentEnabled(experiments.AsyncAgentStart), "off once an admin turns it off")
-	assert.False(t, srv.asyncStartAllowed(), "starts are synchronous at once: the cached true is not used while off")
-	srv.asyncStartGateRefreshTick(context.Background())
-	assert.Equal(t, int32(1), st.reads.Load(), "no registry read while an admin has it off")
-
-	// Same Server, no restart: the next read sees the change.
-	seed(fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.AsyncAgentStart))
-	require.True(t, srv.experimentEnabled(experiments.AsyncAgentStart), "on again once the admin turns it back on")
-	srv.asyncStartGateRefreshTick(context.Background())
-	assert.Equal(t, int32(2), st.reads.Load(), "the loop reads the registry again")
-	assert.True(t, srv.asyncStartAllowed(), "and starts answer async")
+	assert.Equal(t, reads+1, st.reads.Load(), "a refresh-loop tick reads the registry")
 }
 
 // TestStartAgentURL_AgentID pins design R1: both transports send the hub's

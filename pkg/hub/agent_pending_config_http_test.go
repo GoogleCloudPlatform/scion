@@ -907,14 +907,14 @@ func TestAgentPendingConfig_PatchRemovesUnappliableKeysAndAudits(t *testing.T) {
 }
 
 // TestAgentPendingConfig_AsyncStartAppliesHeldEdits: an asynchronous start
-// (hub.async_agent_start, accepted as a launch) goes through the same fold:
+// (accepted as a launch) goes through the same fold:
 // the agent the dispatcher receives already carries the held edit, which is
 // persisted and audited.
 func TestAgentPendingConfig_AsyncStartAppliesHeldEdits(t *testing.T) {
 	f, d := newAsyncStartFixture(t)
 	var active []experiments.Experiment
 	for _, e := range f.srv.experimentRegistry().All() {
-		if e.Name == experiments.AgentEditHeld || e.Name == experiments.AsyncAgentStart {
+		if e.Name == experiments.AgentEditHeld {
 			e.Default = true
 		}
 		active = append(active, e)
@@ -923,7 +923,6 @@ func TestAgentPendingConfig_AsyncStartAppliesHeldEdits(t *testing.T) {
 	require.NoError(t, err)
 	f.srv.experiments = reg
 	require.True(t, f.srv.heldEditsEnabled())
-	require.True(t, f.srv.experimentEnabled(experiments.AsyncAgentStart))
 
 	a := f.addAgent("as-held", string(state.PhaseStopped), "")
 	cur := pendingReloadAgent(t, f.s, a.ID)

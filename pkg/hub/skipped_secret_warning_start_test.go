@@ -382,7 +382,6 @@ func TestSkippedSecretWarning_AsyncAcceptedStart(t *testing.T) {
 	f.d.SetTokenGenerator(&fakeMintingTokenGenerator{store: f.store})
 	f.d.SetAsyncLaunchSettingsProvider(func() AsyncLaunchSettings { return asyncOn })
 	f.srv.startClaimsOn = true
-	setAsyncStartExperiment(t, f.srv, true)
 	seedAsyncStartGate(f.srv, true)
 
 	rec := f.lifecycle(t, f.owner, "start", map[string]bool{"acceptAsyncLaunch": true})

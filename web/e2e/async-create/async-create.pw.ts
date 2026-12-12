@@ -15,8 +15,8 @@
 /**
  * Async agent create from the web form (ptone/scion#4664), end to end.
  *
- * Acts as a member test identity on a hub with
- * the hub.async_agent_launch experiment on (a throwaway local hub by default; see
+ * Acts as a member test identity on a hub with asynchronous agent create
+ * (a throwaway local hub by default; see
  * state.ts for E2E_TARGET_URL). In order, sharing one identity, one
  * browser context and one project:
  *
@@ -24,10 +24,8 @@
  *   agent.launch.active true, the browser opens the agent page, and the
  *   browser sends no POST .../agents/{id}/start (read from the browser's
  *   own request log). A1 is also the guard that the journey runs with
- *   async create on, on both targets: the local hub's setup sets the
- *   experiment and reads it back, but a remote hub (E2E_TARGET_URL) is
- *   only checked here, so a remote run against a hub with
- *   hub.async_agent_launch off (or a broker without async launch) fails A1
+ *   async create active, on both targets: a remote run against a broker
+ *   without async launch support fails A1
  *   with a message saying so, never skips.
  * - A2 + A3 (needs a real launch): without a reload, the agent page shows
  *   the launch banner and then the agent reaches running; the Status tab
@@ -371,10 +369,10 @@ async function expectAsyncSubmit(tracked: TrackedPage, submit: SubmitResult): Pr
   expect(submit.status, `POST create status (form error: ${formError.join(' | ')})`).toBe(201);
   expect(submit.agentId, 'agent id in the create response').toBeTruthy();
   // The ON-path guard (see the header): a synchronous answer means the
-  // target hub runs with async create off, or its broker lacks it.
+  // target hub's runtime broker does not support async launch.
   const syncAnswer =
-    'the create was answered synchronously: the target hub has the hub.async_agent_launch ' +
-    'experiment off, or its runtime broker does not support async launch';
+    'the create was answered synchronously: the target hub or its runtime broker ' +
+    'does not support async launch';
   const inResponse = (field: string): string => `${field} in the create response (${syncAnswer})`;
   expect(submit.launch, inResponse('agent.launch')).toBeDefined();
   expect(submit.launch?.active, inResponse('agent.launch.active')).toBe(true);

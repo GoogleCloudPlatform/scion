@@ -22,7 +22,7 @@ The global setup:
    drop-to-shell fallback);
 2. starts a member-level test hub (class test, `--test-mode member`,
    marked database, pinned hub id, private HOME) with the co-located
-   runtime broker and the `hub.async_agent_launch`, `hub.artifacts` and
+   runtime broker and the `hub.artifacts` and
    `web.artifact_manage_access` experiments on (set through the admin
    experiments API and read back);
 3. with the hub's own issuer credential, records `hub.artifacts` as read

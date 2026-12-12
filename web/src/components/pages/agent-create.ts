@@ -969,9 +969,8 @@ export class ScionPageAgentCreate extends LitElement {
         name: this.slugify(this.name),
         projectId: this.projectId,
         notify: this.notify,
-        // Take the hub's async launch path when it has it on (the
-        // hub.async_agent_launch experiment, on by default); a hub with it
-        // off ignores this and answers synchronously.
+        // Opt in to the hub's asynchronous agent launch path; a broker without
+        // async launch support falls back to answering synchronously.
         acceptAsyncLaunch: true,
       };
 

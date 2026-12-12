@@ -44,8 +44,7 @@ func retiredAsyncAgentLaunchInBody(rawBody []byte) bool {
 // rejectRetiredAsyncAgentLaunch writes a 422 and returns true when the raw
 // admin server-config body sets the retired server.hub.async_agent_launch.
 // Both PUT handlers call it: their typed decode would otherwise drop the key
-// silently, and an admin would believe async create was on. Async create is
-// the hub.async_agent_launch experiment (ptone/scion#4991).
+// silently. Async create is always on (graduated in ptone/scion#11436).
 func rejectRetiredAsyncAgentLaunch(w http.ResponseWriter, rawBody []byte) bool {
 	if !retiredAsyncAgentLaunchInBody(rawBody) {
 		return false
