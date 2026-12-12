@@ -157,6 +157,7 @@ The hub will discover and launch `scion-plugin-telegram` as a managed subprocess
 |---------|-------------|
 | `/setup` | Link this group to a Scion project |
 | `/agents` | List agents in the linked project with real-time state |
+| `/restart <agent>` | Restart an agent as your linked Scion account; its workspace is kept and its tools reconnect |
 | `/default` | Set or clear the default agent for unaddressed messages |
 | `/settings` | Configure group settings (see below) |
 | `/unlink` | Unlink this group from its project |
@@ -168,6 +169,7 @@ The hub will discover and launch `scion-plugin-telegram` as a managed subprocess
 |---------|-------------|
 | `/register` | Link your Telegram account to your Scion hub identity |
 | `/unregister` | Remove your Telegram account link |
+| `/restart <project> <agent>` | Restart an agent as your linked Scion account; its workspace is kept and its tools reconnect |
 | `/status` | Show linked groups and registration status |
 | `/notifications` | Manage per-agent notification subscriptions |
 | `/help` | Show available commands |
