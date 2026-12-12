@@ -289,9 +289,10 @@ type ProjectSettings struct {
 	// TemplateOverrides maps a lowercase template slug to per-template
 	// defaults (harnessConfig, model, thinkingLevel) evaluated between
 	// explicit request inputs and project-wide defaults. On PUT, absent/null
-	// preserves the stored map; {} clears all overrides. No omitempty: nil
-	// marshals to null (keep) and empty map marshals to {} (clear).
-	TemplateOverrides      map[string]ProjectTemplateOverride `json:"templateOverrides"`
+	// preserves the stored map; {} clears all overrides. Because this field
+	// carries omitempty, nil and empty maps are omitted on encode; use
+	// UpdateSettingsFields with an explicit empty map to clear it.
+	TemplateOverrides      map[string]ProjectTemplateOverride `json:"templateOverrides,omitempty"`
 	TelemetryEnabled       *bool                              `json:"telemetryEnabled,omitempty"`
 	TrajectoryCapture      string                             `json:"trajectoryCapture,omitempty"`
 	AutoExposePortsEnabled *bool                              `json:"autoExposePortsEnabled,omitempty"`
@@ -313,16 +314,19 @@ type ProjectSettings struct {
 	// no explicit GCP identity, the entry for the profile the agent runs
 	// under assigns that service account, ahead of DefaultGCPIdentityMode and
 	// DefaultGCPIdentityServiceAccountID. On PUT, an absent (null) field
-	// keeps the stored map and an empty object clears it. No omitempty: a
-	// nil map marshals to null (keep) and an empty map to {} (clear).
-	DefaultGCPIdentityServiceAccountIDByProfile map[string]string `json:"defaultGCPIdentityServiceAccountIDByProfile"`
+	// keeps the stored map and an empty object clears it. Because this field
+	// carries omitempty, nil and empty maps are omitted on encode; use
+	// UpdateGCPIdentityDefaults or UpdateSettingsFields to clear it.
+	DefaultGCPIdentityServiceAccountIDByProfile map[string]string `json:"defaultGCPIdentityServiceAccountIDByProfile,omitempty"`
 	// DefaultGCPIdentityServiceAccountIDByBroker maps a flat Runtime Broker ID
 	// to a registered GCP service account ID. When an agent is created with
 	// no explicit GCP identity on that flat Runtime Broker, its entry assigns
 	// that service account ahead of DefaultGCPIdentityMode and
 	// DefaultGCPIdentityServiceAccountID. Same PUT semantics as ByProfile:
-	// nil marshals to null (keep) and an empty map to {} (clear).
-	DefaultGCPIdentityServiceAccountIDByBroker map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker"`
+	// absent/null keeps the stored map and {} clears it. Because this field
+	// carries omitempty, nil and empty maps are omitted on encode; use
+	// UpdateGCPIdentityDefaults or UpdateSettingsFields to clear it.
+	DefaultGCPIdentityServiceAccountIDByBroker map[string]string `json:"defaultGCPIdentityServiceAccountIDByBroker,omitempty"`
 
 	// Agent authorization
 	MaxAgentRole                 string `json:"maxAgentRole,omitempty"`
