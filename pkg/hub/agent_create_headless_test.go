@@ -1209,7 +1209,7 @@ func TestHeadlessCreate_ReincarnatePreservesPosture(t *testing.T) {
 		require.False(t, child.AppliedConfig.NoAuth)
 		require.False(t, child.AppliedConfig.CreateInputs.NoAuth)
 
-		fresh, _, err := f.srv.buildPatchedAppliedConfig(ctx, child, f.proj, noopReg, noopTag, nil)
+		fresh, _, err := f.srv.buildPatchedAppliedConfig(ctx, child, f.proj, noopReg, noopTag, nil, nil)
 		require.NoError(t, err)
 		assert.False(t, fresh.NoAuth)
 		assert.Equal(t, string(AgentRoleBaseline), fresh.AgentRole)
@@ -1228,7 +1228,7 @@ func TestHeadlessCreate_ReincarnatePreservesPosture(t *testing.T) {
 		require.True(t, child.AppliedConfig.NoAuth)
 		require.True(t, child.AppliedConfig.CreateInputs.NoAuth)
 
-		fresh, _, err := f.srv.buildPatchedAppliedConfig(ctx, child, f.proj, noopReg, noopTag, nil)
+		fresh, _, err := f.srv.buildPatchedAppliedConfig(ctx, child, f.proj, noopReg, noopTag, nil, nil)
 		require.NoError(t, err)
 		assert.True(t, fresh.NoAuth)
 		assert.Equal(t, string(AgentRoleNone), fresh.AgentRole)
@@ -1253,7 +1253,7 @@ func TestHeadlessCreate_ReincarnatePreservesPosture(t *testing.T) {
 		}
 		require.NoError(t, f.store.CreateAgent(ctx, legacy))
 
-		fresh, _, err := f.srv.buildPatchedAppliedConfig(ctx, legacy, f.proj, noopReg, noopTag, nil)
+		fresh, _, err := f.srv.buildPatchedAppliedConfig(ctx, legacy, f.proj, noopReg, noopTag, nil, nil)
 		require.NoError(t, err)
 		assert.True(t, fresh.NoAuth)
 		assert.Equal(t, string(AgentRoleNone), fresh.AgentRole)

@@ -309,6 +309,15 @@ type moveEligibilityInput struct {
 	// BundleStorageError is "" when the Hub has HTTP-signable object storage
 	// configured (GCS), or the failure message for the bundle_storage check.
 	BundleStorageError string
+	// ProjectID is the agent's project ID, included in runtime_broker_not_linked
+	// refusal details for unlinked flat targets.
+	ProjectID string
+	// FlatRuntimeBrokersEnabled reports whether the hub.flat_runtime_brokers
+	// experiment is enabled on the Hub.
+	FlatRuntimeBrokersEnabled bool
+	// FlatCloudRunTargetEnabled reports whether the hub.flat_cloudrun_target
+	// experiment is enabled on the Hub.
+	FlatCloudRunTargetEnabled bool
 }
 
 // evaluateMoveEligibility runs the move eligibility checks in order and
@@ -516,12 +525,56 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 	src, dst := in.Src, in.Dst
 	srcName, dstName := brokerDisplayName(src), brokerDisplayName(dst)
 
-	// 0. Runtime target: a pinned agent, or a move from or onto a flat
-	// Runtime Broker, is not movable (flat Runtime Brokers serve a single
-	// runtime target; a permitted move would re-pin explicitly).
-	if in.Agent.IsPinned() || src.IsFlat() || dst.IsFlat() {
+	// 0. Runtime target: validate source pin consistency, reject flat -> legacy,
+	// and gate moves onto flat Runtime Brokers on experiment and target-type rules.
+	if in.Agent.IsPinned() {
+		var staleReason string
+		switch {
+		case in.Agent.PinnedRuntimeBrokerID == "" || in.Agent.PinnedRuntimeTargetType == "":
+			staleReason = "the pin is incomplete"
+		case !in.Agent.PinValid():
+			staleReason = fmt.Sprintf("it is assigned to Runtime Broker %s", in.Agent.RuntimeBrokerID)
+		case !src.IsFlat():
+			staleReason = fmt.Sprintf("Runtime Broker %s does not serve a single runtime target", in.Agent.RuntimeBrokerID)
+		case src.RuntimeTarget.ID != in.Agent.PinnedRuntimeTargetID:
+			staleReason = fmt.Sprintf("Runtime Broker %s serves runtime target %q instead of %q", src.ID, src.RuntimeTarget.ID, in.Agent.PinnedRuntimeTargetID)
+		}
+		if staleReason != "" {
+			v, ref := fail(http.StatusConflict, ErrCodeRuntimeTargetPinStale, inconsistentPlacementMessage(in.Agent, staleReason))
+			ref.Details = placementRefusalDetails(in.Agent)
+			return v, ref
+		}
+	} else if src.IsFlat() {
+		staleReason := fmt.Sprintf("it has no pin, but its Runtime Broker %s serves a single runtime target", in.Agent.RuntimeBrokerID)
+		v, ref := fail(http.StatusConflict, ErrCodeRuntimeTargetPinStale, inconsistentPlacementMessage(in.Agent, staleReason))
+		ref.Details = placementRefusalDetails(in.Agent)
+		return v, ref
+	}
+	if src.IsFlat() && !dst.IsFlat() {
 		return fail(http.StatusConflict, ErrCodeRuntimeTargetMoveUnsupported,
-			"agents on flat Runtime Brokers, and moves onto a flat Runtime Broker, are not movable")
+			fmt.Sprintf("pinned agents on flat Runtime Brokers can only move to another flat Runtime Broker; moving to legacy Runtime Broker %s is not supported", dstName))
+	}
+	if dst.IsFlat() {
+		if !in.FlatRuntimeBrokersEnabled {
+			v, ref := fail(http.StatusPreconditionFailed, ErrCodeExperimentDisabled,
+				fmt.Sprintf("moving onto flat Runtime Broker %s requires the %s experiment", dstName, experiments.FlatRuntimeBrokers))
+			ref.Details = map[string]interface{}{"experiment": experiments.FlatRuntimeBrokers}
+			return v, ref
+		}
+		exp, canonical := flatTargetTypeCheck(dst.RuntimeTarget.Type)
+		if !canonical {
+			r := flatTargetTypeNotCanonicalRefusal(dst.RuntimeTarget.Type)
+			v, ref := fail(r.Status, r.Code, r.Message)
+			ref.Details = r.Details
+			return v, ref
+		}
+		if exp != "" && (exp != experiments.FlatCloudRunTarget || !in.FlatCloudRunTargetEnabled) {
+			v, ref := fail(http.StatusPreconditionFailed, ErrCodeExperimentDisabled,
+				fmt.Sprintf("moving onto flat Runtime Broker %s (runtime target type %q) requires the %s experiment", dstName, dst.RuntimeTarget.Type, exp))
+			ref.Details = map[string]interface{}{"experiment": exp}
+			return v, ref
+		}
+		v.Checks[idx].Message = fmt.Sprintf("target Runtime Broker %s serves flat runtime target %s; the agent will be re-pinned on move", dstName, dst.RuntimeTarget.Type)
 	}
 	pass()
 
@@ -631,28 +684,45 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 	}
 
 	// 5. The target has the profile the agent would run under, available,
-	// with a runtime type that places the workspace on the export.
-	profileName, profileType, ok := resolveAgentRuntimeProfileType(dst, in.Profile)
-	if !ok {
-		msg := fmt.Sprintf("broker %s has no profile %q", dstName, in.Profile)
-		if in.Profile == "" {
-			msg = fmt.Sprintf("broker %s has no default profile; set a profile on the agent or project", dstName)
+	// with a runtime type that places the workspace on the export. Flat
+	// Runtime Brokers serve a single runtime target with no profiles.
+	var profileName, profileType string
+	if dst.IsFlat() {
+		profileName = ""
+		profileType = dst.RuntimeTarget.Type
+		v.Profile, v.RuntimeType = profileName, profileType
+		if mode == moveEvalExport && in.CloneMode && !isKubernetesRuntimeType(profileType) {
+			v, ref := fail(http.StatusConflict, ErrCodeConflict, fmt.Sprintf(
+				"flat Runtime Broker %s has runtime target type %q; clone-per-agent workspaces are on the NFS export only on Kubernetes",
+				dstName, profileType))
+			ref.placementCaused = true
+			return v, ref
 		}
-		return fail(http.StatusConflict, ErrCodeConflict, msg)
-	}
-	v.Profile, v.RuntimeType = profileName, profileType
-	if !brokerProfileAvailable(dst, profileName) {
-		return fail(http.StatusConflict, ErrCodeConflict,
-			fmt.Sprintf("profile %q is not available on broker %s", profileName, dstName))
-	}
-	// The Kubernetes constraint only keeps the workspace on the export; a
-	// bundled or recreated workspace does not need it.
-	if mode == moveEvalExport && in.CloneMode && !isKubernetesRuntimeType(profileType) {
-		v, ref := fail(http.StatusConflict, ErrCodeConflict, fmt.Sprintf(
-			"profile %q on broker %s has runtime type %q; clone-per-agent workspaces are on the NFS export only on Kubernetes",
-			profileName, dstName, profileType))
-		ref.placementCaused = true
-		return v, ref
+		v.Checks[idx].Message = fmt.Sprintf("target Runtime Broker %s serves runtime target type %s (no Runtime Broker Profile)", dstName, profileType)
+	} else {
+		var ok bool
+		profileName, profileType, ok = resolveAgentRuntimeProfileType(dst, in.Profile)
+		if !ok {
+			msg := fmt.Sprintf("broker %s has no profile %q", dstName, in.Profile)
+			if in.Profile == "" {
+				msg = fmt.Sprintf("broker %s has no default profile; set a profile on the agent or project", dstName)
+			}
+			return fail(http.StatusConflict, ErrCodeConflict, msg)
+		}
+		v.Profile, v.RuntimeType = profileName, profileType
+		if !brokerProfileAvailable(dst, profileName) {
+			return fail(http.StatusConflict, ErrCodeConflict,
+				fmt.Sprintf("profile %q is not available on broker %s", profileName, dstName))
+		}
+		// The Kubernetes constraint only keeps the workspace on the export; a
+		// bundled or recreated workspace does not need it.
+		if mode == moveEvalExport && in.CloneMode && !isKubernetesRuntimeType(profileType) {
+			v, ref := fail(http.StatusConflict, ErrCodeConflict, fmt.Sprintf(
+				"profile %q on broker %s has runtime type %q; clone-per-agent workspaces are on the NFS export only on Kubernetes",
+				profileName, dstName, profileType))
+			ref.placementCaused = true
+			return v, ref
+		}
 	}
 	pass()
 
@@ -700,7 +770,18 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 			return fail(http.StatusForbidden, ErrCodeForbidden,
 				fmt.Sprintf("you don't have permission to run agents on broker %s", dstName))
 		}
-		if !in.Probes.CanUseAsProvider(dst) {
+		if dst.IsFlat() {
+			if !in.Probes.ServesProject(dst) {
+				v, ref := fail(http.StatusUnprocessableEntity, ErrCodeRuntimeBrokerNotLinked, fmt.Sprintf(
+					"Runtime Broker %s is not linked to project %s; link it explicitly (scion runtime-broker provide, or POST /api/v1/projects/%s/providers) before moving agents onto it",
+					dstName, in.ProjectID, in.ProjectID))
+				ref.Details = map[string]interface{}{
+					"runtimeBrokerId": dst.ID,
+					"projectId":       in.ProjectID,
+				}
+				return v, ref
+			}
+		} else if !in.Probes.CanUseAsProvider(dst) {
 			return fail(http.StatusForbidden, ErrCodeForbidden, fmt.Sprintf(
 				"broker %s is not a provider for this project and you don't have permission to add it", dstName))
 		}

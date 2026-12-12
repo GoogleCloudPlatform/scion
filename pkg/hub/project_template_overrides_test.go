@@ -595,7 +595,7 @@ func TestReincarnate_TemplateOverrides_PinsHarnessConfigAndUpdatesModelAndThinki
 	}
 
 	noRegistry := func(string) string { return "" }
-	patched, _, err := srv.buildPatchedAppliedConfig(ctx, oldAgent, project, noRegistry, nil, nil)
+	patched, _, err := srv.buildPatchedAppliedConfig(ctx, oldAgent, project, noRegistry, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "claude", patched.HarnessConfig, "#7918: old HarnessConfig must stay pinned on routine reincarnate")
 	assert.Equal(t, "custom-override-model", patched.Model, "per-template model override should be picked up live on reincarnate")
@@ -618,7 +618,7 @@ func TestReincarnate_TemplateOverrides_PinsHarnessConfigAndUpdatesModelAndThinki
 			},
 		},
 	}
-	patchedPinned, _, err := srv.buildPatchedAppliedConfig(ctx, oldAgentPinnedModel, project, noRegistry, nil, nil)
+	patchedPinned, _, err := srv.buildPatchedAppliedConfig(ctx, oldAgentPinnedModel, project, noRegistry, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "claude", patchedPinned.HarnessConfig)
 	assert.Equal(t, "pinned-model", patchedPinned.Model)

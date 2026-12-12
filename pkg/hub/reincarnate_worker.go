@@ -90,6 +90,10 @@ type reincarnationStepUpdate struct {
 	// cross-broker move, and its rollback). nil = leave untouched.
 	runtimeBrokerID *string
 	runtime         *string
+	// placementTransition, when non-nil, atomically updates runtime_broker_id
+	// and the pinned_* columns inside the same WithTx transaction as
+	// writeReincarnationStep. Used for flat move target assignment and rollback.
+	placementTransition *reincarnationPlacementTransition
 	// clearExit clears ExitCode and ExitReason. The stopping step sets it:
 	// once a reincarnation has begun, the recorded exit fields describe
 	// the run it replaces, not the new generation (ptone/scion#5282).
@@ -117,6 +121,20 @@ type reincarnationStepUpdate struct {
 	// errReincarnationYieldedToDelete when the row is gone/soft-deleted or
 	// deleteBlocksStart holds (ptone/scion#2881).
 	yieldOnDelete bool
+}
+
+// reincarnationPlacementTransition describes an atomic placement + pin
+// transition executed inside writeReincarnationStep's WithTx transaction.
+type reincarnationPlacementTransition struct {
+	// expected, when non-nil, is the exact placement expected on the agent row
+	// before the transition. When nil, writeReincarnationStep uses the freshly
+	// read agent.Placement().
+	expected *store.PinnedPlacement
+	next     store.PinnedPlacement
+	// clearPin, when true (with next.RuntimeTargetID == ""), unpins a pinned
+	// agent back to legacy broker next.RuntimeBrokerID via
+	// RestoreUnpinnedAgentPlacement.
+	clearPin bool
 }
 
 // errReincarnationFenceLost is returned by updateReincarnationStep when its
@@ -376,7 +394,7 @@ func (s *Server) updateReincarnationStep(ctx context.Context, agentID string, up
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		var agent *store.Agent
 		var err error
-		if upd.txWork == nil && upd.fence == nil && !upd.yieldOnDelete && !upd.hasStatusFields() {
+		if upd.txWork == nil && upd.fence == nil && !upd.yieldOnDelete && !upd.hasStatusFields() && upd.placementTransition == nil {
 			agent, err = writeReincarnationStep(ctx, s.store, agentID, upd)
 		} else {
 			err = s.store.WithTx(ctx, func(tx store.Store) error {
@@ -471,6 +489,8 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 	}
 	if upd.runtimeBrokerID != nil {
 		agent.RuntimeBrokerID = *upd.runtimeBrokerID
+	} else if upd.placementTransition != nil && upd.placementTransition.clearPin && !agent.IsPinned() && upd.placementTransition.next.RuntimeBrokerID != "" {
+		agent.RuntimeBrokerID = upd.placementTransition.next.RuntimeBrokerID
 	}
 	if upd.runtime != nil {
 		agent.Runtime = *upd.runtime
@@ -529,7 +549,35 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 		if err != nil {
 			return nil, err
 		}
-		return refreshed, nil
+		agent = refreshed
+	}
+	if pt := upd.placementTransition; pt != nil {
+		if pt.next.RuntimeTargetID != "" {
+			if agent.RuntimeBrokerID != pt.next.RuntimeBrokerID ||
+				agent.PinnedRuntimeBrokerID != pt.next.RuntimeBrokerID ||
+				agent.PinnedRuntimeTargetID != pt.next.RuntimeTargetID ||
+				agent.PinnedRuntimeTargetType != pt.next.RuntimeTargetType {
+				exp := agent.Placement()
+				if pt.expected != nil {
+					exp = *pt.expected
+				}
+				pinned, err := st.SetAgentPinnedRuntimeTarget(ctx, agentID, exp, pt.next)
+				if err != nil {
+					return nil, err
+				}
+				agent = pinned
+			}
+		} else if pt.clearPin && agent.IsPinned() {
+			exp := agent.Placement()
+			if pt.expected != nil {
+				exp = *pt.expected
+			}
+			unpinned, err := st.RestoreUnpinnedAgentPlacement(ctx, agentID, exp, pt.next.RuntimeBrokerID)
+			if err != nil {
+				return nil, err
+			}
+			agent = unpinned
+		}
 	}
 	return agent, nil
 }
@@ -1250,9 +1298,18 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	if move != nil {
 		// Assign the agent to the target broker. Its runtime is the
 		// source's and is re-learned from the target's start.
-		target, noRuntime := move.TargetBrokerID, ""
-		provisioningUpd.runtimeBrokerID = &target
+		noRuntime := ""
 		provisioningUpd.runtime = &noRuntime
+		if move.TargetPlacement.RuntimeTargetID != "" {
+			exp := move.SourcePlacement
+			provisioningUpd.placementTransition = &reincarnationPlacementTransition{
+				expected: &exp,
+				next:     move.TargetPlacement,
+			}
+		} else {
+			target := move.TargetBrokerID
+			provisioningUpd.runtimeBrokerID = &target
+		}
 	}
 	agent, err = s.updateReincarnationStep(ctx, agentID, provisioningUpd, reincarnationStepMaxAttempts)
 	if errors.Is(err, errReincarnationYieldedToDelete) {
@@ -1956,11 +2013,17 @@ func (s *Server) failMoveAndRollBack(ctx context.Context, md agentMoveDispatcher
 	var moveRestore *store.MoveRestore
 	if outcome == rollbackMoveSoftDeleted && move != nil && srcAgent != nil {
 		srcRuntime := srcAgent.Runtime
+		srcPlacement := move.SourcePlacement
+		if srcPlacement.RuntimeBrokerID == "" {
+			srcPlacement.RuntimeBrokerID = move.SourceBrokerID
+		}
 		moveRestore = &store.MoveRestore{
 			RuntimeBrokerID:    move.SourceBrokerID,
 			Runtime:            &srcRuntime,
 			WorkspacePlacement: srcAgent.WorkspacePlacement,
 			RestoreRunID:       srcAgent.RunID,
+			RestorePin:         move.TargetPlacement.RuntimeTargetID != "",
+			PinnedPlacement:    srcPlacement,
 		}
 	}
 	if !s.writeFailedAgentWithMoveRestore(ctx, agentID, reincarnationID, store.EdgeDeactivationReincarnateFailed, errMsg, "", previous, moveRestore, failNow) {
@@ -2045,8 +2108,19 @@ func (s *Server) writeFailedAgentWithMoveRestore(ctx context.Context, agentID, r
 		fence:              reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateFailed),
 	}
 	if moveRestore != nil && moveRestore.RuntimeBrokerID != "" {
-		srcBroker := moveRestore.RuntimeBrokerID
-		upd.runtimeBrokerID = &srcBroker
+		if moveRestore.RestorePin {
+			nextPlacement := moveRestore.PinnedPlacement
+			if nextPlacement.RuntimeBrokerID == "" {
+				nextPlacement.RuntimeBrokerID = moveRestore.RuntimeBrokerID
+			}
+			upd.placementTransition = &reincarnationPlacementTransition{
+				next:     nextPlacement,
+				clearPin: nextPlacement.RuntimeTargetID == "",
+			}
+		} else {
+			srcBroker := moveRestore.RuntimeBrokerID
+			upd.runtimeBrokerID = &srcBroker
+		}
 		if moveRestore.Runtime != nil {
 			srcRuntime := *moveRestore.Runtime
 			upd.runtime = &srcRuntime
@@ -2696,8 +2770,16 @@ func (s *Server) sweepFailStaleRecord(ctx context.Context, rec *store.AgentReinc
 		// deletes any staged bundle (D2, ptone/scion#10732). Source runtime is
 		// not persisted on the reincarnation record, so Runtime remains empty
 		// until re-learned on the next start.
+		srcPlacement := store.PinnedPlacement{
+			RuntimeBrokerID:   rec.SourceBrokerID,
+			RuntimeTargetID:   rec.SourcePinnedRuntimeTargetID,
+			RuntimeTargetType: rec.SourcePinnedRuntimeTargetType,
+		}
+		restorePin := rec.SourcePinnedRuntimeTargetID != "" || err != nil || agent.IsPinned()
 		moveRestore = &store.MoveRestore{
 			RuntimeBrokerID: rec.SourceBrokerID,
+			RestorePin:      restorePin,
+			PinnedPlacement: srcPlacement,
 		}
 	}
 	return s.failListedReincarnation(ctx, rec, reason, cause, restoreConfig, moveRestore, cutoff)

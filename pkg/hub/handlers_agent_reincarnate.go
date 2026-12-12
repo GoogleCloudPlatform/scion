@@ -537,7 +537,7 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 		// explicitly.
 		buildCtx = withNoAuthFallbackForbidden(buildCtx)
 	}
-	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, agent, project, resolveRegistry, resolveTag, patch)
+	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, agent, project, resolveRegistry, resolveTag, patch, nil)
 	if err != nil {
 		if writeHarnessConfigNotActive(w, err) {
 			return
@@ -694,6 +694,10 @@ func (s *Server) startReincarnation(w http.ResponseWriter, r *http.Request, agen
 		TargetBrokerID:        moveTargetID(move),
 		TransferMode:          moveTransferMode(move),
 		HomeReset:             plan.HomeReset,
+	}
+	if move != nil && move.SourcePlacement.RuntimeTargetID != "" {
+		rec.SourcePinnedRuntimeTargetID = move.SourcePlacement.RuntimeTargetID
+		rec.SourcePinnedRuntimeTargetType = move.SourcePlacement.RuntimeTargetType
 	}
 	// Raw-token budget & unmeasured-harness admission gate (Tokenomics P3.2 B1)
 	// before reserving capacity or claiming the reincarnation, so a refused
@@ -863,19 +867,22 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	in := moveEligibilityInput{
-		Agent:                   agent,
-		Src:                     src,
-		Dst:                     dst,
-		WorkspaceModeError:      workspaceModeErr,
-		CloneMode:               cloneMode,
-		SelfMove:                isSelfRequest(ctx, agent),
-		Probes:                  s.moveProbesFor(r, project, agent.AppliedConfig),
-		Force:                   req.ForceMove,
-		EmptyPerAgent:           project.IsEmptyPerAgent(),
-		WorkspaceMode:           string(project.SharingMode()),
-		GitRemote:               project.GitRemote,
-		BundleExperimentEnabled: s.experimentEnabled(experiments.AgentMoveBundle),
-		BundleStorageError:      moveBundleStorageCheck(s.GetStorage()),
+		Agent:                     agent,
+		Src:                       src,
+		Dst:                       dst,
+		WorkspaceModeError:        workspaceModeErr,
+		CloneMode:                 cloneMode,
+		SelfMove:                  isSelfRequest(ctx, agent),
+		Probes:                    s.moveProbesFor(r, project, agent.AppliedConfig),
+		Force:                     req.ForceMove,
+		EmptyPerAgent:             project.IsEmptyPerAgent(),
+		WorkspaceMode:             string(project.SharingMode()),
+		GitRemote:                 project.GitRemote,
+		BundleExperimentEnabled:   s.experimentEnabled(experiments.AgentMoveBundle),
+		BundleStorageError:        moveBundleStorageCheck(s.GetStorage()),
+		ProjectID:                 project.ID,
+		FlatRuntimeBrokersEnabled: s.experimentEnabled(experiments.FlatRuntimeBrokers),
+		FlatCloudRunTargetEnabled: s.experimentEnabled(experiments.FlatCloudRunTarget),
 	}
 	if workspaceModeErr != "" {
 		v, ref := evaluateMoveEligibility(in)
@@ -901,7 +908,7 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 	resolveRegistry := reincarnateImageRegistry(dispatcher, dst.ID)
 	resolveTag := reincarnateImageTag(dispatcher, dst.ID)
 	buildCtx, buildDispatchWarnings := withDispatchWarnings(ctx)
-	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, agent, project, resolveRegistry, resolveTag, patch)
+	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, agent, project, resolveRegistry, resolveTag, patch, dst)
 	if err != nil {
 		if writeHarnessConfigNotActive(w, err) {
 			return
@@ -923,9 +930,16 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	// A dry-run move reports the same GCP identity refusal as start and
-	// as an in-place reincarnate, so every dry-run variant agrees.
+	// as an in-place reincarnate, so every dry-run variant agrees. Evaluate
+	// against dst's placement so flat Cloud Run target rules apply to dst.
 	runAs := *agent
 	runAs.AppliedConfig = fresh
+	runAs.RuntimeBrokerID = dst.ID
+	if dst.IsFlat() {
+		runAs.PinnedRuntimeBrokerID = dst.ID
+		runAs.PinnedRuntimeTargetID = dst.RuntimeTarget.ID
+		runAs.PinnedRuntimeTargetType = dst.RuntimeTarget.Type
+	}
 	if s.gcpIdentityStartRefusal(ctx, w, &runAs, "reincarnate") {
 		return
 	}
@@ -939,7 +953,11 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 	addPatchToPlan(&plan, agent.AppliedConfig, fresh, req)
 	s.addPlanReasons(ctx, &plan, agent.AppliedConfig, fresh, req, &runAs)
 	addAuthorityToPlan(&plan, auth)
-	in.Profile = effectiveRuntimeProfileName(fresh.Profile, project)
+	if dst.IsFlat() {
+		in.Profile = ""
+	} else {
+		in.Profile = effectiveRuntimeProfileName(fresh.Profile, project)
+	}
 	// The access probes judge the config the next generation runs with: a
 	// --service-account patch replaces a passthrough identity, so the
 	// passthrough gate (and the self-move passthrough refusal) follow the
@@ -969,9 +987,19 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 		})
 		return
 	}
+	var targetPlacement store.PinnedPlacement
+	if dst.IsFlat() {
+		targetPlacement = store.PinnedPlacement{
+			RuntimeBrokerID:   dst.ID,
+			RuntimeTargetID:   dst.RuntimeTarget.ID,
+			RuntimeTargetType: dst.RuntimeTarget.Type,
+		}
+	}
 	s.startReincarnation(w, r, agent, auth, patch, fresh, plan, agent.Generation+1, req.Handoff, admittedDeletionClaim, src.ID, dst.ID, &reincarnationMove{
 		SourceBrokerID:    src.ID,
 		TargetBrokerID:    dst.ID,
+		SourcePlacement:   agent.Placement(),
+		TargetPlacement:   targetPlacement,
 		ProjectID:         project.ID,
 		SelfMove:          in.SelfMove,
 		AgentDirWorkspace: cloneMode,

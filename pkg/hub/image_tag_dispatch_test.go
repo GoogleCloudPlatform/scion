@@ -151,12 +151,12 @@ func TestBuildPatchedAppliedConfig_ImageTag(t *testing.T) {
 	fresh, _, err := f.srv.buildPatchedAppliedConfig(ctx, f.agent, f.project, fixedImageRegistry("ghcr.io/org"), func(profile string) string {
 		asked = append(asked, profile)
 		return "v0.3.0"
-	}, nil)
+	}, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "ghcr.io/org/scion-claude:v0.3.0", fresh.Image)
 	assert.Equal(t, []string{fresh.Profile}, asked, "resolved once, for the new generation profile")
 
-	fresh, _, err = f.srv.buildPatchedAppliedConfig(ctx, f.agent, f.project, fixedImageRegistry("ghcr.io/org"), nil, nil)
+	fresh, _, err = f.srv.buildPatchedAppliedConfig(ctx, f.agent, f.project, fixedImageRegistry("ghcr.io/org"), nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "ghcr.io/org/scion-claude:latest", fresh.Image, "no tag: the registry-only form")
 }
