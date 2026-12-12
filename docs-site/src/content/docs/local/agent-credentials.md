@@ -406,7 +406,7 @@ with that has a well-known path. `capture_auth.py` reads that manifest, locates 
 harness just wrote, and stores it as a secret by shelling out to
 `scion secret set <key> @<file> --type <type> --target <path> --scope <project|user> --allow-progeny`.
 
-By default, all capture paths use **user scope** with **progeny enabled** (`--allow-progeny`), meaning the credentials are kept private to your user identity but safely passed down to any child agents (progeny) your agent creates.
+When run directly via `capture_auth.py` without `--scope`, the generic capture flow uses **user scope** with **progeny enabled** (`--allow-progeny`), keeping credentials private to your user identity while passing them down to child agents (progeny) your agent creates. By contrast, the Web UI **Capture Auth** dialog passes `--scope` explicitly and defaults to **project** scope when `agent_secrets.user_scope_only` is not enforced (and harness-specific extra capture paths in Claude and Antigravity default to `project` unless `--scope user` is passed).
 
 **Owner approval for user-scoped captures.** A user-scoped secret saved by an agent (`--scope user`, the default for `capture_auth.py`) is held on the Hub as a **pending secret** (`202 Accepted`, `state: "pending"`, expiring after 7 days; capped at 10 pending secrets per agent and 50 per owner) and is not delivered to any agent until you approve it:
 - `capture_auth.py` prints `captured (pending approval in Scion)` and exits `0`. Because a user-scoped save does not overwrite an existing approved secret directly, re-authentication at user scope completes in one run without `--force`, and your existing approved secret stays in effect until you approve the replacement (`--force` has no effect at user scope).
