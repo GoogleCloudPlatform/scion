@@ -382,6 +382,13 @@ Credential capture supports scoping captured credentials to either the **project
     python3 ~/.scion/harness/capture_auth.py --scope project
     ```
 
+:::caution[Project scope shares your captured credential]
+- **Project scope** makes the capturing user's credential available to **all agents in the project**, including agents started by other users (intended for teams sharing a subscription).
+- **User (Profile) scope** stores a personal credential available only to your own agents (and their progeny, if enabled on approval).
+- In the Web UI, the **Capture Auth** dialog defaults to **Project** scope whenever `agent_secrets.user_scope_only` is not enforced. Choose **Profile secret** (`--scope user`) for personal credentials.
+- Sharing a credential across users may be subject to the harness provider's terms of service.
+:::
+
 **Hub admins can restrict this to user scope only.** If the "Restrict agent-written secrets to
 profile scope" setting is on (Admin > Access Settings > Agent & Broker Access, `agent_secrets.user_scope_only`), the hub
 rejects any project-scope write an agent attempts — capture included — with a 403, whatever
@@ -399,7 +406,7 @@ with that has a well-known path. `capture_auth.py` reads that manifest, locates 
 harness just wrote, and stores it as a secret by shelling out to
 `scion secret set <key> @<file> --type <type> --target <path> --scope <project|user> --allow-progeny`.
 
-By default, all capture paths use **user scope** with **progeny enabled** (`--allow-progeny`), meaning the credentials are kept private to your user identity but safely passed down to any child agents (progeny) your agent creates.
+When run directly via `capture_auth.py` without `--scope`, the generic capture flow uses **user scope** with **progeny enabled** (`--allow-progeny`), keeping credentials private to your user identity while passing them down to child agents (progeny) your agent creates. By contrast, the Web UI **Capture Auth** dialog passes `--scope` explicitly and defaults to **project** scope when `agent_secrets.user_scope_only` is not enforced (and harness-specific extra capture paths in Claude and Antigravity default to `project` unless `--scope user` is passed).
 
 **Owner approval for user-scoped captures.** A user-scoped secret saved by an agent (`--scope user`, the default for `capture_auth.py`) is held on the Hub as a **pending secret** (`202 Accepted`, `state: "pending"`, expiring after 7 days; capped at 10 pending secrets per agent and 50 per owner) and is not delivered to any agent until you approve it:
 - `capture_auth.py` prints `captured (pending approval in Scion)` and exits `0`. Because a user-scoped save does not overwrite an existing approved secret directly, re-authentication at user scope completes in one run without `--force`, and your existing approved secret stays in effect until you approve the replacement (`--force` has no effect at user scope).

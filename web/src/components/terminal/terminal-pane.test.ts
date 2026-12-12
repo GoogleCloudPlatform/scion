@@ -1181,6 +1181,13 @@ describe('Capture Auth scope dialog (design ptone/scion#2291 §7)', () => {
     expect((page as unknown as { captureAuthSelectedScope: string }).captureAuthSelectedScope).toBe(
       'project'
     );
+    const helpText = (scopeDialog()?.querySelector('.capture-scope-help')?.textContent ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    expect(helpText).toContain('Project scope shares your captured credential');
+    expect(helpText).toContain('agents started by other users');
+    expect(helpText).toContain("harness provider's terms");
+    expect(helpText).toContain('Choose Profile secret for personal credentials');
 
     fetcher.mockImplementation((url, init) => {
       const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
@@ -1257,6 +1264,13 @@ describe('Capture Auth scope dialog (design ptone/scion#2291 §7)', () => {
     expect((page as unknown as { captureAuthSelectedScope: string }).captureAuthSelectedScope).toBe(
       'project'
     );
+    const helpText = (scopeDialog()?.querySelector('.capture-scope-help')?.textContent ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    expect(helpText).toContain('Project scope shares your captured credential');
+    expect(helpText).toContain('agents started by other users');
+    expect(helpText).toContain("harness provider's terms");
+    expect(helpText).toContain('Choose Profile secret for personal credentials');
   });
 
   // Design §10 test 9: a secret_scope_restricted rejection shows the policy

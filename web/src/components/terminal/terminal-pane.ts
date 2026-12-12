@@ -740,6 +740,13 @@ export class ScionTerminalPane extends LitElement {
       margin: -0.25rem 0 0.5rem 1.5rem;
     }
 
+    .capture-scope-help {
+      margin: 0.75rem 0 0;
+      font-size: var(--scion-font-size-xs, 0.75rem);
+      line-height: 1.45;
+      color: var(--scion-text-secondary);
+    }
+
     /* Window switcher toggle group: two rectangular icon buttons */
     .toggle-group {
       display: inline-flex;
@@ -3971,6 +3978,11 @@ export class ScionTerminalPane extends LitElement {
             >Profile secret (your personal credential)</sl-radio
           >
         </sl-radio-group>
+        <p class="capture-scope-help">
+          Project scope shares your captured credential with all agents in this project, including
+          agents started by other users, and may be subject to your harness provider's terms. Choose
+          Profile secret for personal credentials.
+        </p>
         <sl-button
           slot="footer"
           variant="default"
