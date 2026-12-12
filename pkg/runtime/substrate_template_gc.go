@@ -56,10 +56,16 @@ const (
 //   - substrateTemplateLastUsed records the latest time a template was used
 //     by Run or observed referenced by a live actor/tag, so TTL and LRU
 //     eviction measure idle time rather than creation time alone.
+//   - substrateTemplateUseSeq is a monotonic per-key counter incremented on
+//     both acquire and release so CollectUnusedTemplates detects any local Run
+//     that acquired, created an actor, and released a warm template between
+//     the pre-list snapshot and DeleteActorTemplate (even under coarse or
+//     frozen clocks, or LRU eviction).
 var (
 	substrateTemplateUsageMu  sync.Mutex
 	substrateTemplateInFlight = make(map[string]int)
 	substrateTemplateLastUsed = make(map[string]time.Time)
+	substrateTemplateUseSeq   = make(map[string]uint64)
 )
 
 func normalizeSubstrateAPIEndpoint(endpoint string) string {
@@ -97,6 +103,7 @@ func recordSubstrateTemplateLastUsedLocked(key string, now time.Time) {
 		}
 		if oldestKey != "" {
 			delete(substrateTemplateLastUsed, oldestKey)
+			delete(substrateTemplateUseSeq, oldestKey)
 		}
 	}
 	substrateTemplateLastUsed[key] = now
@@ -109,6 +116,7 @@ func acquireSubstrateTemplateUse(apiEndpoint, atespace, name string, now time.Ti
 	key := substrateTemplateUsageKey(apiEndpoint, atespace, name)
 	substrateTemplateUsageMu.Lock()
 	substrateTemplateInFlight[key]++
+	substrateTemplateUseSeq[key]++
 	recordSubstrateTemplateLastUsedLocked(key, now)
 	substrateTemplateUsageMu.Unlock()
 
@@ -121,6 +129,7 @@ func acquireSubstrateTemplateUse(apiEndpoint, atespace, name string, now time.Ti
 			} else {
 				substrateTemplateInFlight[key] = n
 			}
+			substrateTemplateUseSeq[key]++
 			recordSubstrateTemplateLastUsedLocked(key, doneAt)
 			substrateTemplateUsageMu.Unlock()
 		})
@@ -132,6 +141,26 @@ func isSubstrateTemplateInFlight(key string) bool {
 	n := substrateTemplateInFlight[key]
 	substrateTemplateUsageMu.Unlock()
 	return n > 0
+}
+
+func snapshotSubstrateTemplateUseSeq(apiEndpoint string) map[string]uint64 {
+	prefix := normalizeSubstrateAPIEndpoint(apiEndpoint) + "|"
+	substrateTemplateUsageMu.Lock()
+	snap := make(map[string]uint64)
+	for k, seq := range substrateTemplateUseSeq {
+		if strings.HasPrefix(k, prefix) {
+			snap[k] = seq
+		}
+	}
+	substrateTemplateUsageMu.Unlock()
+	return snap
+}
+
+func isSubstrateTemplateActiveSince(key string, snapshotSeq uint64) bool {
+	substrateTemplateUsageMu.Lock()
+	active := substrateTemplateInFlight[key] > 0 || substrateTemplateUseSeq[key] != snapshotSeq
+	substrateTemplateUsageMu.Unlock()
+	return active
 }
 
 func touchSubstrateTemplateLastUsed(key string, now time.Time) {
@@ -161,6 +190,11 @@ func pruneSubstrateTemplateLastUsed(apiEndpoint string, present map[string]bool)
 			delete(substrateTemplateLastUsed, k)
 		}
 	}
+	for k := range substrateTemplateUseSeq {
+		if strings.HasPrefix(k, prefix) && !present[k] && substrateTemplateInFlight[k] == 0 {
+			delete(substrateTemplateUseSeq, k)
+		}
+	}
 	substrateTemplateUsageMu.Unlock()
 }
 
@@ -170,13 +204,16 @@ func ResetSubstrateTemplateUsageForTest() (restore func()) {
 	substrateTemplateUsageMu.Lock()
 	prevInFlight := substrateTemplateInFlight
 	prevLastUsed := substrateTemplateLastUsed
+	prevUseSeq := substrateTemplateUseSeq
 	substrateTemplateInFlight = make(map[string]int)
 	substrateTemplateLastUsed = make(map[string]time.Time)
+	substrateTemplateUseSeq = make(map[string]uint64)
 	substrateTemplateUsageMu.Unlock()
 	return func() {
 		substrateTemplateUsageMu.Lock()
 		substrateTemplateInFlight = prevInFlight
 		substrateTemplateLastUsed = prevLastUsed
+		substrateTemplateUseSeq = prevUseSeq
 		substrateTemplateUsageMu.Unlock()
 	}
 }
@@ -252,6 +289,9 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 		return res, nil
 	}
 
+	apiEndpoint := r.APIEndpoint()
+	preListSeq := snapshotSubstrateTemplateUseSeq(apiEndpoint)
+
 	templates, err := r.listAllActorTemplates(ctx)
 	if err != nil {
 		return res, err
@@ -267,7 +307,6 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 
 	now := r.nowNow().UTC()
 	readyTimeout := templateReadyTimeout(r.cfg)
-	apiEndpoint := r.APIEndpoint()
 
 	// Map each template's own golden tag and golden actor to the owning
 	// template's ref key and UID so we do not mistake a template's own golden
@@ -438,7 +477,7 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 			res.SkippedReferenced++
 			continue
 		}
-		if isSubstrateTemplateInFlight(usageKey) {
+		if isSubstrateTemplateActiveSince(usageKey, preListSeq[usageKey]) {
 			res.SkippedActive++
 			continue
 		}
@@ -539,9 +578,10 @@ func (r *SubstrateRuntime) CollectUnusedTemplates(ctx context.Context) (Template
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		// Re-check in-flight state right before deleting in case a local Run
-		// acquired this template while the list calls were in progress.
-		if isSubstrateTemplateInFlight(c.usageKey) {
+		// Re-check activity right before deleting in case a local Run acquired
+		// (and possibly already finished CreateActor + released) this template
+		// after the pre-list snapshot.
+		if isSubstrateTemplateActiveSince(c.usageKey, preListSeq[c.usageKey]) {
 			res.SkippedActive++
 			continue
 		}

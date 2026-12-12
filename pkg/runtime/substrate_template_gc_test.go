@@ -794,3 +794,126 @@ func TestSubstrateTemplateGC_EmptyUIDTemplateGoldenTagDoesNotSuppressOtherUIDPro
 		t.Fatalf("result = (%+v, deleted=%d), want Deleted=0 SkippedReferenced=1 SkippedActive=1", res, len(*deleted))
 	}
 }
+
+func TestSubstrateTemplateGC_ConcurrentWarmTemplateAcquireReleaseDuringSweep(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-48 * time.Hour)
+
+	t.Run("acquire and release completes during delete loop", func(t *testing.T) {
+		rt, fc, deleted := newTemplateGCHarness(t, config.V1SubstrateConfig{
+			TemplateGCTTL: "24h",
+		}, now)
+
+		fc.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+			return &ateapipb.ListActorTemplatesResponse{
+				ActorTemplates: []*ateapipb.ActorTemplate{
+					gcReadyTemplate("scion-p1", "scion-aa-first", "uid-1", old),
+					gcReadyTemplate("scion-p1", "scion-zz-second", "uid-2", old),
+				},
+			}, nil
+		}
+
+		origDelete := fc.deleteActorTemplate
+		fc.deleteActorTemplate = func(req *ateapipb.DeleteActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
+			if req.GetActorTemplate().GetName() == "scion-aa-first" {
+				// Simulate a fast concurrent warm-template Run that acquires,
+				// calls CreateActor, and releases scion-zz-second while GC is
+				// deleting an earlier template in toDelete.
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					rel := acquireSubstrateTemplateUse(rt.APIEndpoint(), "scion-p1", "scion-zz-second", now)
+					rel(now)
+				}()
+				<-done
+			}
+			return origDelete(req)
+		}
+
+		res, err := rt.CollectUnusedTemplates(context.Background())
+		if err != nil {
+			t.Fatalf("CollectUnusedTemplates() error = %v", err)
+		}
+		want := []string{"scion-p1/scion-aa-first"}
+		if got := deletedTemplateKeys(*deleted); !slices.Equal(got, want) {
+			t.Errorf("deleted = %v, want %v (warm template used mid-sweep must not be deleted)", got, want)
+		}
+		if res.Scanned != 2 || res.Deleted != 1 || res.SkippedActive != 1 {
+			t.Errorf("result = %+v, want Scanned=2 Deleted=1 SkippedActive=1", res)
+		}
+	})
+
+	t.Run("acquire and release completes during listTags under LRU max_count", func(t *testing.T) {
+		rt, fc, deleted := newTemplateGCHarness(t, config.V1SubstrateConfig{
+			TemplateGCTTL:      "0s",
+			TemplateGCMaxCount: 1,
+		}, now)
+
+		fc.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+			return &ateapipb.ListActorTemplatesResponse{
+				ActorTemplates: []*ateapipb.ActorTemplate{
+					gcReadyTemplate("scion-p1", "scion-lru-oldest", "uid-1", old),
+					gcReadyTemplate("scion-p1", "scion-lru-newer", "uid-2", now.Add(-1*time.Hour)),
+				},
+			}, nil
+		}
+		fc.listTags = func(*ateapipb.ListTagsRequest) (*ateapipb.ListTagsResponse, error) {
+			// Simulate a fast warm-template Run completing after ListActors
+			// returned empty and before candidate filtering, using the same
+			// frozen timestamp as the sweep clock.
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				rel := acquireSubstrateTemplateUse(rt.APIEndpoint(), "scion-p1", "scion-lru-oldest", now)
+				rel(now)
+			}()
+			<-done
+			return &ateapipb.ListTagsResponse{}, nil
+		}
+
+		res, err := rt.CollectUnusedTemplates(context.Background())
+		if err != nil {
+			t.Fatalf("CollectUnusedTemplates() error = %v", err)
+		}
+		want := []string{"scion-p1/scion-lru-newer"}
+		if got := deletedTemplateKeys(*deleted); !slices.Equal(got, want) {
+			t.Errorf("deleted = %v, want %v (recently used template must not be LRU-evicted)", got, want)
+		}
+		if res.Scanned != 2 || res.Deleted != 1 || res.SkippedActive != 1 {
+			t.Errorf("result = %+v, want Scanned=2 Deleted=1 SkippedActive=1", res)
+		}
+	})
+
+	t.Run("acquired before sweep and released during listTags", func(t *testing.T) {
+		rt, fc, deleted := newTemplateGCHarness(t, config.V1SubstrateConfig{
+			TemplateGCTTL: "24h",
+		}, now)
+
+		rel := acquireSubstrateTemplateUse(rt.APIEndpoint(), "scion-p1", "scion-in-progress", old)
+
+		fc.listActorTemplates = func(*ateapipb.ListActorTemplatesRequest) (*ateapipb.ListActorTemplatesResponse, error) {
+			return &ateapipb.ListActorTemplatesResponse{
+				ActorTemplates: []*ateapipb.ActorTemplate{
+					gcReadyTemplate("scion-p1", "scion-in-progress", "uid-1", old),
+				},
+			}, nil
+		}
+		fc.listTags = func(*ateapipb.ListTagsRequest) (*ateapipb.ListTagsResponse, error) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				rel(old)
+			}()
+			<-done
+			return &ateapipb.ListTagsResponse{}, nil
+		}
+
+		res, err := rt.CollectUnusedTemplates(context.Background())
+		if err != nil {
+			t.Fatalf("CollectUnusedTemplates() error = %v", err)
+		}
+		if len(*deleted) != 0 || res.Deleted != 0 || res.SkippedActive != 1 {
+			t.Fatalf("result = (%+v, deleted=%v), want Deleted=0 SkippedActive=1", res, deletedTemplateKeys(*deleted))
+		}
+	})
+}
