@@ -47,10 +47,12 @@ describe('main.ts onboarding redirect', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps the base path and sets the Setup document title when redirecting to onboarding', async () => {
+  it('keeps the base path and sets the Setup document title when redirecting to onboarding in workstation mode', async () => {
     vi.stubEnv('BASE_URL', '/scion/');
     const { navigateTo } = await bootMainAt('/scion/', (p) =>
-      p === '/api/v1/system/status' ? Promise.resolve(json({ complete: false })) : undefined
+      p === '/api/v1/system/status'
+        ? Promise.resolve(json({ complete: false, runtimeOK: false, workstation: true }))
+        : undefined
     );
 
     await vi.waitFor(
@@ -61,6 +63,8 @@ describe('main.ts onboarding redirect', () => {
     expect(document.title).toBe('Setup — Scion');
     expect(JSON.parse(sessionStorage.getItem('onboardingStatus') ?? '{}')).toEqual({
       complete: false,
+      runtimeOK: false,
+      workstation: true,
     });
 
     navigateTo('/login');
