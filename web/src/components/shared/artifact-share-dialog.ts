@@ -47,6 +47,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
+import { invitedStatusTagStyles } from './styles.js';
 import { live } from 'lit/directives/live.js';
 
 import { apiFetch } from '../../client/api.js';
@@ -99,12 +100,17 @@ const MIN_SEARCH_LENGTH = 2;
 /** Links ending sooner than this also show how far off they are. */
 const SOON_MS = 3 * 24 * 60 * 60 * 1000;
 
+/** Tooltip explaining an invited user who has not yet signed in. */
+export const INVITED_USER_TOOLTIP = 'Has not signed in yet. Access starts at first sign-in.';
+
 /** A user or project the search offers. */
 export interface ShareSubject {
   subjectKind: ArtifactGrant['subjectKind'];
   subjectRef: string;
   label: string;
   detail: string;
+  /** User status when known (e.g. 'active' or 'invited'). */
+  status?: string;
 }
 
 /**
@@ -248,225 +254,228 @@ export class ScionArtifactShareDialog extends LitElement {
   /** Bumped whenever the review-request offer is cleared or replaced. */
   private reviewOfferGen = 0;
 
-  static override styles = css`
-    ${keyboardSafeDialogStyles}
+  static override styles = [
+    invitedStatusTagStyles,
+    css`
+      ${keyboardSafeDialogStyles}
 
-    sl-dialog::part(panel) {
-      width: min(640px, 95vw);
-    }
-    section + section {
-      border-top: 1px solid var(--scion-border, #e2e8f0);
-      margin-top: 1rem;
-      padding-top: 1rem;
-    }
-    h3 {
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
-      margin: 0 0 0.25rem;
-      font-size: 0.875rem;
-    }
-    .hint {
-      margin: 0 0 0.6rem;
-      font-size: 0.8125rem;
-      color: var(--scion-text-muted, #64748b);
-    }
-    .hint sl-icon {
-      vertical-align: -0.125em;
-    }
-    .row {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin-bottom: 0.6rem;
-    }
-    .row label {
-      font-size: 0.8125rem;
-      color: var(--scion-text-muted, #64748b);
-    }
-    .row .grow {
-      flex: 1;
-      min-width: 0;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.8125rem;
-      border: 1px solid var(--scion-border, #e2e8f0);
-      border-radius: calc(var(--scion-radius) * 0.75);
-    }
-    th {
-      text-align: left;
-      font-size: 0.6875rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--sl-color-neutral-600);
-      padding: 0.4rem 0.6rem;
-      background: var(--scion-bg-subtle, #f8fafc);
-      border-bottom: 1px solid var(--scion-border, #e2e8f0);
-    }
-    td {
-      padding: 0.4rem 0.6rem;
-      border-bottom: 1px solid var(--scion-border, #e2e8f0);
-    }
-    tr:last-child td {
-      border-bottom: none;
-    }
-    td.action {
-      text-align: right;
-      white-space: nowrap;
-    }
-    .link-actions {
-      display: inline-flex;
-      gap: 0.35rem;
-      align-items: center;
-      justify-content: flex-end;
-      flex-wrap: wrap;
-    }
-    tr.link-detail-row td {
-      padding-top: 0.25rem;
-      padding-bottom: 0.6rem;
-      background: var(--scion-bg-subtle, #f8fafc);
-    }
-    .link-reveal-box {
-      display: flex;
-      gap: 0.5rem;
-      align-items: center;
-    }
-    .link-reveal-box sl-input {
-      flex: 1;
-    }
-    .link-reveal-box sl-input::part(input) {
-      font-family: var(--scion-font-mono, monospace);
-      font-size: 0.75rem;
-    }
-    .link-extend-box {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      align-items: center;
-    }
-    .link-extend-max {
-      font-size: 0.75rem;
-      color: var(--scion-text-muted, #64748b);
-    }
-    .link-notice {
-      font-size: 0.75rem;
-    }
-    .muted {
-      color: var(--scion-text-muted, #64748b);
-    }
-    .empty {
-      font-size: 0.8125rem;
-      color: var(--scion-text-muted, #64748b);
-      margin: 0.25rem 0;
-    }
-    .created {
-      margin-bottom: 0.6rem;
-    }
-    .created .url {
-      display: flex;
-      gap: 0.5rem;
-      margin: 0.4rem 0;
-    }
-    .created .url sl-input {
-      flex: 1;
-    }
-    .created .url sl-input::part(input) {
-      font-family: var(--scion-font-mono, monospace);
-      font-size: 0.75rem;
-    }
-    .picker {
-      position: relative;
-    }
-    .suggestions {
-      position: absolute;
-      z-index: 10;
-      left: 0;
-      right: 0;
-      top: 100%;
-      margin: 0.125rem 0 0;
-      padding: 0.25rem 0;
-      list-style: none;
-      background: var(--scion-surface, #ffffff);
-      border: 1px solid var(--scion-border, #e2e8f0);
-      border-radius: calc(var(--scion-radius) * 0.75);
-      box-shadow: var(--sl-shadow-medium);
-      max-height: 14rem;
-      overflow-y: auto;
-    }
-    .suggestions button {
-      display: flex;
-      width: 100%;
-      gap: 0.5rem;
-      align-items: center;
-      padding: 0.35rem 0.6rem;
-      border: none;
-      background: none;
-      font: inherit;
-      font-size: 0.8125rem;
-      text-align: left;
-      cursor: pointer;
-    }
-    .suggestions button:hover,
-    .suggestions button:focus-visible {
-      background: var(--scion-bg-subtle, #f1f5f9);
-    }
-    .grant {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-      padding: 0.45rem 0;
-      border-top: 1px solid var(--scion-border, #e2e8f0);
-      font-size: 0.875rem;
-    }
-    .grant .who {
-      flex: 1;
-      min-width: 0;
-    }
-    .grant .who small {
-      display: block;
-      font-size: 0.75rem;
-      color: var(--scion-text-muted, #64748b);
-    }
-    .grant > sl-icon {
-      color: var(--sl-color-neutral-500);
-    }
-    sl-alert {
-      margin-bottom: 0.6rem;
-    }
-    .sr-only {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip: rect(0 0 0 0);
-      white-space: nowrap;
-    }
-    .authority {
-      margin: 0 0 1rem;
-      padding: 0.6rem 0.75rem;
-      font-size: 0.8125rem;
-      background: var(--scion-bg-subtle, #f8fafc);
-      border: 1px solid var(--scion-border, #e2e8f0);
-      border-radius: calc(var(--scion-radius) * 0.75);
-    }
-    .expires {
-      margin: 0 0 0.25rem;
-      font-size: 0.875rem;
-    }
-    .footer {
-      display: flex;
-      justify-content: flex-end;
-      gap: 0.5rem;
-    }
-    .review-offer-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      margin-top: 0.5rem;
-    }
-  `;
+      sl-dialog::part(panel) {
+        width: min(640px, 95vw);
+      }
+      section + section {
+        border-top: 1px solid var(--scion-border, #e2e8f0);
+        margin-top: 1rem;
+        padding-top: 1rem;
+      }
+      h3 {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        margin: 0 0 0.25rem;
+        font-size: 0.875rem;
+      }
+      .hint {
+        margin: 0 0 0.6rem;
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted, #64748b);
+      }
+      .hint sl-icon {
+        vertical-align: -0.125em;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin-bottom: 0.6rem;
+      }
+      .row label {
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted, #64748b);
+      }
+      .row .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.8125rem;
+        border: 1px solid var(--scion-border, #e2e8f0);
+        border-radius: calc(var(--scion-radius) * 0.75);
+      }
+      th {
+        text-align: left;
+        font-size: 0.6875rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--sl-color-neutral-600);
+        padding: 0.4rem 0.6rem;
+        background: var(--scion-bg-subtle, #f8fafc);
+        border-bottom: 1px solid var(--scion-border, #e2e8f0);
+      }
+      td {
+        padding: 0.4rem 0.6rem;
+        border-bottom: 1px solid var(--scion-border, #e2e8f0);
+      }
+      tr:last-child td {
+        border-bottom: none;
+      }
+      td.action {
+        text-align: right;
+        white-space: nowrap;
+      }
+      .link-actions {
+        display: inline-flex;
+        gap: 0.35rem;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+      }
+      tr.link-detail-row td {
+        padding-top: 0.25rem;
+        padding-bottom: 0.6rem;
+        background: var(--scion-bg-subtle, #f8fafc);
+      }
+      .link-reveal-box {
+        display: flex;
+        gap: 0.5rem;
+        align-items: center;
+      }
+      .link-reveal-box sl-input {
+        flex: 1;
+      }
+      .link-reveal-box sl-input::part(input) {
+        font-family: var(--scion-font-mono, monospace);
+        font-size: 0.75rem;
+      }
+      .link-extend-box {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        align-items: center;
+      }
+      .link-extend-max {
+        font-size: 0.75rem;
+        color: var(--scion-text-muted, #64748b);
+      }
+      .link-notice {
+        font-size: 0.75rem;
+      }
+      .muted {
+        color: var(--scion-text-muted, #64748b);
+      }
+      .empty {
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted, #64748b);
+        margin: 0.25rem 0;
+      }
+      .created {
+        margin-bottom: 0.6rem;
+      }
+      .created .url {
+        display: flex;
+        gap: 0.5rem;
+        margin: 0.4rem 0;
+      }
+      .created .url sl-input {
+        flex: 1;
+      }
+      .created .url sl-input::part(input) {
+        font-family: var(--scion-font-mono, monospace);
+        font-size: 0.75rem;
+      }
+      .picker {
+        position: relative;
+      }
+      .suggestions {
+        position: absolute;
+        z-index: 10;
+        left: 0;
+        right: 0;
+        top: 100%;
+        margin: 0.125rem 0 0;
+        padding: 0.25rem 0;
+        list-style: none;
+        background: var(--scion-surface, #ffffff);
+        border: 1px solid var(--scion-border, #e2e8f0);
+        border-radius: calc(var(--scion-radius) * 0.75);
+        box-shadow: var(--sl-shadow-medium);
+        max-height: 14rem;
+        overflow-y: auto;
+      }
+      .suggestions button {
+        display: flex;
+        width: 100%;
+        gap: 0.5rem;
+        align-items: center;
+        padding: 0.35rem 0.6rem;
+        border: none;
+        background: none;
+        font: inherit;
+        font-size: 0.8125rem;
+        text-align: left;
+        cursor: pointer;
+      }
+      .suggestions button:hover,
+      .suggestions button:focus-visible {
+        background: var(--scion-bg-subtle, #f1f5f9);
+      }
+      .grant {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.45rem 0;
+        border-top: 1px solid var(--scion-border, #e2e8f0);
+        font-size: 0.875rem;
+      }
+      .grant .who {
+        flex: 1;
+        min-width: 0;
+      }
+      .grant .who small {
+        display: block;
+        font-size: 0.75rem;
+        color: var(--scion-text-muted, #64748b);
+      }
+      .grant > sl-icon {
+        color: var(--sl-color-neutral-500);
+      }
+      sl-alert {
+        margin-bottom: 0.6rem;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+      .authority {
+        margin: 0 0 1rem;
+        padding: 0.6rem 0.75rem;
+        font-size: 0.8125rem;
+        background: var(--scion-bg-subtle, #f8fafc);
+        border: 1px solid var(--scion-border, #e2e8f0);
+        border-radius: calc(var(--scion-radius) * 0.75);
+      }
+      .expires {
+        margin: 0 0 0.25rem;
+        font-size: 0.875rem;
+      }
+      .footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 0.5rem;
+      }
+      .review-offer-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-top: 0.5rem;
+      }
+    `,
+  ];
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
@@ -1448,6 +1457,11 @@ export class ScionArtifactShareDialog extends LitElement {
                             name=${s.subjectKind === 'scope' ? 'folder' : 'person'}
                           ></sl-icon>
                           <span>${s.label}</span>
+                          ${s.status === 'invited'
+                            ? html`<sl-tooltip content=${INVITED_USER_TOOLTIP}>
+                                <span class="status-badge invited">Invited</span>
+                              </sl-tooltip>`
+                            : nothing}
                           <span class="muted">${s.detail}</span>
                         </button>
                       </li>`
@@ -1872,22 +1886,23 @@ export function splitPrincipal(ref: string): ['user' | 'agent' | '', string] {
 
 export async function searchUsers(q: string): Promise<ShareSubject[]> {
   try {
-    const res = await apiFetch(
-      `/api/v1/users?search=${encodeURIComponent(q)}&limit=5&status=active`,
-      {
-        suppressAccessDeniedToast: true,
-      }
-    );
+    const res = await apiFetch(`/api/v1/users?search=${encodeURIComponent(q)}&limit=10`, {
+      suppressAccessDeniedToast: true,
+    });
     if (!res.ok) return [];
     const body = (await res.json()) as {
-      users?: Array<{ id: string; email: string; displayName?: string }>;
+      users?: Array<{ id: string; email: string; displayName?: string; status?: string }>;
     };
-    return (body.users ?? []).map((u) => ({
-      subjectKind: 'principal' as const,
-      subjectRef: `user:${u.id}`,
-      label: u.displayName || u.email,
-      detail: u.displayName ? u.email : '',
-    }));
+    return (body.users ?? [])
+      .filter((u) => !u.status || u.status === 'active' || u.status === 'invited')
+      .slice(0, 5)
+      .map((u) => ({
+        subjectKind: 'principal' as const,
+        subjectRef: `user:${u.id}`,
+        label: u.displayName || u.email,
+        detail: u.displayName ? u.email : '',
+        ...(u.status ? { status: u.status } : {}),
+      }));
   } catch {
     return [];
   }

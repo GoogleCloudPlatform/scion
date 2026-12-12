@@ -26,6 +26,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
+import { invitedStatusTagStyles } from './styles.js';
 
 import {
   countRunes,
@@ -43,7 +44,7 @@ import type {
   ReviewRequestOutcome,
   ReviewRequestResult,
 } from '../../client/artifacts.js';
-import { searchUsers } from './artifact-share-dialog.js';
+import { INVITED_USER_TOOLTIP, searchUsers } from './artifact-share-dialog.js';
 import type { ShareSubject } from './artifact-share-dialog.js';
 
 /** Delay before the user search runs. */
@@ -141,154 +142,157 @@ export class ScionArtifactRequestReviewDialog extends LitElement {
   private searchGen = 0;
   private grantsGen = 0;
 
-  static override styles = css`
-    ${keyboardSafeDialogStyles}
+  static override styles = [
+    invitedStatusTagStyles,
+    css`
+      ${keyboardSafeDialogStyles}
 
-    sl-dialog::part(panel) {
-      width: min(560px, 95vw);
-    }
-    .hint {
-      margin: 0 0 0.75rem;
-      font-size: 0.8125rem;
-      color: var(--scion-text-muted);
-    }
-    .field {
-      margin-bottom: 0.85rem;
-    }
-    .picker {
-      position: relative;
-    }
-    .suggestions {
-      position: absolute;
-      z-index: 10;
-      left: 0;
-      right: 0;
-      top: 100%;
-      margin: 0.125rem 0 0;
-      padding: 0.25rem 0;
-      list-style: none;
-      background: var(--scion-surface);
-      border: 1px solid var(--scion-border);
-      border-radius: calc(var(--scion-radius) * 0.75);
-      box-shadow: var(--sl-shadow-medium);
-      max-height: 14rem;
-      overflow-y: auto;
-    }
-    .suggestions button {
-      display: flex;
-      width: 100%;
-      gap: 0.5rem;
-      align-items: center;
-      padding: 0.35rem 0.6rem;
-      border: none;
-      background: none;
-      font: inherit;
-      font-size: 0.8125rem;
-      color: var(--scion-text);
-      text-align: left;
-      cursor: pointer;
-    }
-    .suggestions button:hover,
-    .suggestions button:focus-visible {
-      background: var(--scion-bg-subtle);
-    }
-    .muted {
-      color: var(--scion-text-muted);
-    }
-    .selected-list {
-      list-style: none;
-      margin: 0.5rem 0 0;
-      padding: 0;
-      border: 1px solid var(--scion-border);
-      border-radius: calc(var(--scion-radius) * 0.75);
-      overflow: hidden;
-    }
-    .selected-row {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-      padding: 0.45rem 0.65rem;
-      border-bottom: 1px solid var(--scion-border);
-      font-size: 0.8125rem;
-    }
-    .selected-row:last-child {
-      border-bottom: none;
-    }
-    .selected-row > sl-icon {
-      color: var(--sl-color-neutral-500);
-      flex-shrink: 0;
-    }
-    .selected-who {
-      flex: 1;
-      min-width: 0;
-    }
-    .selected-name {
-      display: flex;
-      align-items: baseline;
-      gap: 0.4rem;
-      flex-wrap: wrap;
-    }
-    .selected-hint {
-      display: block;
-      margin-top: 0.1rem;
-      font-size: 0.75rem;
-      color: var(--scion-text-muted);
-    }
-    .note-meta {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-top: 0.25rem;
-      font-size: 0.75rem;
-      color: var(--scion-text-muted);
-    }
-    .note-meta .over-limit {
-      color: var(--scion-status-danger);
-      font-weight: 500;
-    }
-    .results {
-      list-style: none;
-      margin: 0.5rem 0 0;
-      padding: 0;
-      border: 1px solid var(--scion-border);
-      border-radius: calc(var(--scion-radius) * 0.75);
-      overflow: hidden;
-    }
-    .result-row {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 0.75rem;
-      padding: 0.5rem 0.75rem;
-      border-bottom: 1px solid var(--scion-border);
-      font-size: 0.8125rem;
-    }
-    .result-row:last-child {
-      border-bottom: none;
-    }
-    .result-who {
-      min-width: 0;
-      flex: 1;
-    }
-    .result-detail {
-      display: block;
-      margin-top: 0.15rem;
-      font-size: 0.75rem;
-      color: var(--scion-text-muted);
-    }
-    .result-code {
-      font-family: var(--scion-font-mono);
-      font-size: 0.75rem;
-    }
-    sl-alert {
-      margin-bottom: 0.75rem;
-    }
-    .footer {
-      display: flex;
-      justify-content: flex-end;
-      gap: 0.5rem;
-    }
-  `;
+      sl-dialog::part(panel) {
+        width: min(560px, 95vw);
+      }
+      .hint {
+        margin: 0 0 0.75rem;
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+      }
+      .field {
+        margin-bottom: 0.85rem;
+      }
+      .picker {
+        position: relative;
+      }
+      .suggestions {
+        position: absolute;
+        z-index: 10;
+        left: 0;
+        right: 0;
+        top: 100%;
+        margin: 0.125rem 0 0;
+        padding: 0.25rem 0;
+        list-style: none;
+        background: var(--scion-surface);
+        border: 1px solid var(--scion-border);
+        border-radius: calc(var(--scion-radius) * 0.75);
+        box-shadow: var(--sl-shadow-medium);
+        max-height: 14rem;
+        overflow-y: auto;
+      }
+      .suggestions button {
+        display: flex;
+        width: 100%;
+        gap: 0.5rem;
+        align-items: center;
+        padding: 0.35rem 0.6rem;
+        border: none;
+        background: none;
+        font: inherit;
+        font-size: 0.8125rem;
+        color: var(--scion-text);
+        text-align: left;
+        cursor: pointer;
+      }
+      .suggestions button:hover,
+      .suggestions button:focus-visible {
+        background: var(--scion-bg-subtle);
+      }
+      .muted {
+        color: var(--scion-text-muted);
+      }
+      .selected-list {
+        list-style: none;
+        margin: 0.5rem 0 0;
+        padding: 0;
+        border: 1px solid var(--scion-border);
+        border-radius: calc(var(--scion-radius) * 0.75);
+        overflow: hidden;
+      }
+      .selected-row {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.45rem 0.65rem;
+        border-bottom: 1px solid var(--scion-border);
+        font-size: 0.8125rem;
+      }
+      .selected-row:last-child {
+        border-bottom: none;
+      }
+      .selected-row > sl-icon {
+        color: var(--sl-color-neutral-500);
+        flex-shrink: 0;
+      }
+      .selected-who {
+        flex: 1;
+        min-width: 0;
+      }
+      .selected-name {
+        display: flex;
+        align-items: baseline;
+        gap: 0.4rem;
+        flex-wrap: wrap;
+      }
+      .selected-hint {
+        display: block;
+        margin-top: 0.1rem;
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+      }
+      .note-meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-top: 0.25rem;
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+      }
+      .note-meta .over-limit {
+        color: var(--scion-status-danger);
+        font-weight: 500;
+      }
+      .results {
+        list-style: none;
+        margin: 0.5rem 0 0;
+        padding: 0;
+        border: 1px solid var(--scion-border);
+        border-radius: calc(var(--scion-radius) * 0.75);
+        overflow: hidden;
+      }
+      .result-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.5rem 0.75rem;
+        border-bottom: 1px solid var(--scion-border);
+        font-size: 0.8125rem;
+      }
+      .result-row:last-child {
+        border-bottom: none;
+      }
+      .result-who {
+        min-width: 0;
+        flex: 1;
+      }
+      .result-detail {
+        display: block;
+        margin-top: 0.15rem;
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+      }
+      .result-code {
+        font-family: var(--scion-font-mono);
+        font-size: 0.75rem;
+      }
+      sl-alert {
+        margin-bottom: 0.75rem;
+      }
+      .footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 0.5rem;
+      }
+    `,
+  ];
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
@@ -500,6 +504,11 @@ export class ScionArtifactRequestReviewDialog extends LitElement {
                       <button type="button" @click=${(): void => this.pick(s)}>
                         <sl-icon name="person"></sl-icon>
                         <span>${s.label}</span>
+                        ${s.status === 'invited'
+                          ? html`<sl-tooltip content=${INVITED_USER_TOOLTIP}>
+                              <span class="status-badge invited">Invited</span>
+                            </sl-tooltip>`
+                          : nothing}
                         ${s.detail ? html`<span class="muted">${s.detail}</span>` : nothing}
                       </button>
                     </li>`
@@ -522,6 +531,11 @@ export class ScionArtifactRequestReviewDialog extends LitElement {
                   <div class="selected-who">
                     <span class="selected-name">
                       <strong>${s.label}</strong>
+                      ${s.status === 'invited'
+                        ? html`<sl-tooltip content=${INVITED_USER_TOOLTIP}>
+                            <span class="status-badge invited">Invited</span>
+                          </sl-tooltip>`
+                        : nothing}
                       ${s.detail ? html`<span class="muted">${s.detail}</span>` : nothing}
                     </span>
                     ${hint

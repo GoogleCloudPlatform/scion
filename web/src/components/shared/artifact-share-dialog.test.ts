@@ -118,7 +118,7 @@ interface Server {
   holdReviewRequest?: boolean;
   releaseReviewRequest?: () => void;
   /** Optional custom users list returned by GET /api/v1/users?search=. */
-  users?: Array<{ id: string; email: string; displayName?: string }>;
+  users?: Array<{ id: string; email: string; displayName?: string; status?: string }>;
   release?: () => void;
 }
 
@@ -1053,7 +1053,7 @@ describe('share dialog, manage mode (Manage access, ptone/scion#7107)', () => {
     const el = await mountManage(STEWARD_OWNER);
     await searchFor(el, 'out');
     const searchCall = s.calls.find((c) => c.url.startsWith('/api/v1/users?search='));
-    expect(searchCall?.url).toBe('/api/v1/users?search=out&limit=5&status=active');
+    expect(searchCall?.url).toBe('/api/v1/users?search=out&limit=10');
     $$(el, '.suggestions button')[0]!.click();
     await settle(el);
     button(el, 'Add').click();
@@ -1068,6 +1068,65 @@ describe('share dialog, manage mode (Manage access, ptone/scion#7107)', () => {
     expect((grants[1]!.querySelector('sl-select') as HTMLElement & { value: string }).value).toBe(
       'read'
     );
+  });
+
+  it('includes invited users marked with an Invited badge, excludes suspended/deleting, and grants access', async () => {
+    const s = mockServer({
+      grants: [HOME],
+      users: [
+        {
+          id: 'user-invited',
+          email: 'newcomer@example.com',
+          displayName: 'New Comer',
+          status: 'invited',
+        },
+        {
+          id: 'user-active',
+          email: 'active@example.com',
+          displayName: 'Active User',
+          status: 'active',
+        },
+        {
+          id: 'user-suspended',
+          email: 'suspended@example.com',
+          displayName: 'Suspended User',
+          status: 'suspended',
+        },
+        {
+          id: 'user-deleting',
+          email: 'deleting@example.com',
+          displayName: 'Deleting User',
+          status: 'deleting',
+        },
+      ],
+    });
+    const el = await mountManage(MANAGER);
+    await searchFor(el, 'example');
+
+    const searchCall = s.calls.find((c) => c.url.startsWith('/api/v1/users?search='));
+    expect(searchCall?.url).toBe('/api/v1/users?search=example&limit=10');
+    expect(searchCall?.url).not.toContain('status=active');
+
+    const buttons = $$(el, '.suggestions button');
+    expect(buttons).toHaveLength(2);
+
+    const invitedBadge = buttons[0]!.querySelector('.status-badge.invited');
+    expect(invitedBadge).not.toBeNull();
+    expect(invitedBadge?.textContent?.trim()).toBe('Invited');
+    expect(invitedBadge?.closest('sl-tooltip')?.getAttribute('content')).toBe(
+      'Has not signed in yet. Access starts at first sign-in.'
+    );
+    expect(buttons[1]!.querySelector('.status-badge.invited')).toBeNull();
+
+    (buttons[0] as HTMLButtonElement).click();
+    await settle(el);
+    button(el, 'Add').click();
+    await settle(el);
+
+    const posts = s.calls.filter((c) => c.method === 'POST' && c.url === `${BASE}/grants`);
+    expect(posts.map((c) => c.body)).toEqual([
+      { subjectKind: 'principal', subjectRef: 'user:user-invited', permission: 'read' },
+    ]);
   });
 
   it('omits review and resets to read when a project scope is picked in Manage access', async () => {

@@ -360,8 +360,8 @@ func TestScheduledSendCallerUnchanged(t *testing.T) {
 }
 
 // TestMayNotifyGrantSubject (v5 2.4, O4, K16, K26n): the subject must be an
-// active user that can still sign in and that the caller may read; a
-// missing, invited, pending or suspended user, an expired test identity and
+// active or invited user that can sign in and that the caller may read; a
+// missing, pending, suspended or deleting user, an expired test identity and
 // a user the caller may not read are refused; a failed lookup is a fault.
 func TestMayNotifyGrantSubject(t *testing.T) {
 	f := newGrantNotifyFixture(t)
@@ -383,9 +383,10 @@ func TestMayNotifyGrantSubject(t *testing.T) {
 		{"active reader", f.reader, true},
 		{"missing", tid("gn-missing"), false},
 		{"empty", "", false},
-		{"invited", statused(store.UserStatusInvited), false},
+		{"invited", statused(store.UserStatusInvited), true},
 		{"pending", statused(store.UserStatusPending), false},
 		{"suspended", statused(store.UserStatusSuspended), false},
+		{"deleting", statused(store.UserStatusDeleting), false},
 		{"expired test identity", expired.ID, false},
 	}
 	for _, tc := range cases {

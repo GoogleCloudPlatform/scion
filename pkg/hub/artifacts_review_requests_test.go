@@ -465,3 +465,171 @@ func TestArtifactsReviewRequestsOnRoutes(t *testing.T) {
 	setReviewRequestsForTest(t, srv, false)
 	assert.False(t, h.FeatureEnabled(ctx, artifacts.FeatureReviewRequests))
 }
+
+// TestArtifactsInvitedUser_GrantsReviewRequestsReaperAndFirstSignIn exercises
+// the full lifecycle for an invited (not yet signed-in) user:
+//   - hub accepts both share grants and review requests targeting an invited
+//     user (and queues the ARTIFACT_REVIEW_REQUESTED notification);
+//   - ReapReviewRequests preserves the invited user's open review request
+//     (does not expire it as lost_access), while still expiring a suspended
+//     user's open review request;
+//   - before first sign-in, the invited user gets no live access to the
+//     artifact or review endpoints even with a valid token shape;
+//   - upon first sign-in (provisionUser transitioning invited -> active in
+//     place on the same user ID), the user sees both the share grant and the
+//     review request (GET artifact reviewState.requestedOfMe, list --requested,
+//     and notification).
+func TestArtifactsInvitedUser_GrantsReviewRequestsReaperAndFirstSignIn(t *testing.T) {
+	srv, s := testServer(t)
+	enableArtifactsForTest(t, srv)
+	setReviewRequestsForTest(t, srv, true)
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "invited-rr.db")+"?_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	st := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, st.Init(context.Background()))
+	srv.SetArtifactStore(st)
+
+	ctx := context.Background()
+	p1 := artifactProject(t, s, "inv-rr-p1")
+	createTestUserWithProjectRole(t, s, tid("inv-rr-alice"), "alice-inv@test.com", p1.ID, store.ProjectRoleOwner)
+	alice, err := s.GetUser(ctx, tid("inv-rr-alice"))
+	require.NoError(t, err)
+	ensureHubMembership(ctx, s, alice.ID)
+
+	// Create an invited user (not yet signed in, no hub-members or project role yet).
+	invitedID := tid("inv-rr-invitee")
+	invitedUser := &store.User{
+		ID:          invitedID,
+		Email:       "invitee-rr@test.com",
+		DisplayName: "Invited Reviewer",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusInvited,
+		Created:     time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, invitedUser))
+
+	// Also create an active user who will be suspended to contrast reaper behavior.
+	suspendedID := tid("inv-rr-susp")
+	createTestUserWithProjectRole(t, s, suspendedID, "susp-rr@test.com", p1.ID, store.ProjectRoleMember)
+	ensureHubMembership(ctx, s, suspendedID)
+	suspendedUser, err := s.GetUser(ctx, suspendedID)
+	require.NoError(t, err)
+
+	doAsUser := func(u *store.User, method, target string, body any) *httptest.ResponseRecorder {
+		var raw []byte
+		if body != nil {
+			var err error
+			raw, err = json.Marshal(body)
+			require.NoError(t, err)
+		}
+		return userArtifactRequest(t, srv, u, method, target, raw)
+	}
+
+	// Publish two artifacts as Alice: one for a share grant, one for a review request.
+	pubGrant := userArtifactRequest(t, srv, alice, http.MethodPost, "/api/v1/artifacts?name=shared.md&title=Shared+Doc&scope="+p1.ID, []byte("# Shared\n"))
+	require.Equal(t, http.StatusCreated, pubGrant.Code, pubGrant.Body.String())
+	sharedArtID := decodeArtifactID(t, pubGrant)
+
+	pubReview := userArtifactRequest(t, srv, alice, http.MethodPost, "/api/v1/artifacts?name=review.md&title=Design+Doc&scope="+p1.ID, []byte("# Design\n"))
+	require.Equal(t, http.StatusCreated, pubReview.Code, pubReview.Body.String())
+	reviewArtID := decodeArtifactID(t, pubReview)
+
+	// (a1) Hub accepts a share grant targeting the invited user.
+	grantRec := doAsUser(alice, http.MethodPost, "/api/v1/artifacts/"+sharedArtID+"/grants",
+		artifacts.GrantRequest{SubjectKind: "principal", SubjectRef: "user:" + invitedID, Permission: "read"})
+	require.Equal(t, http.StatusCreated, grantRec.Code, grantRec.Body.String())
+
+	// (a2) Hub accepts a review request targeting the invited user (and raises Can review).
+	rrRec := doAsUser(alice, http.MethodPost, "/api/v1/artifacts/"+reviewArtID+"/review-requests",
+		artifacts.CreateReviewRequestsBody{
+			Reviewers: []string{"user:" + invitedID, "user:" + suspendedID},
+			Note:      "Please review once you sign in",
+		})
+	require.Equal(t, http.StatusOK, rrRec.Code, rrRec.Body.String())
+	var rrResp artifacts.CreateReviewRequestsResponse
+	require.NoError(t, json.Unmarshal(rrRec.Body.Bytes(), &rrResp))
+	require.Len(t, rrResp.Requests, 2)
+	assert.Equal(t, artifacts.ReviewRequestOutcomeCreated, rrResp.Requests[0].Outcome)
+	assert.Equal(t, artifacts.ReviewRequestAccessRaised, rrResp.Requests[0].Access)
+	assert.True(t, rrResp.Requests[0].Notified)
+	assert.Equal(t, artifacts.ReviewRequestOutcomeCreated, rrResp.Requests[1].Outcome)
+
+	// Notification was queued for the invited user's ID.
+	notifs, err := s.GetNotifications(ctx, store.SubscriberTypeUser, invitedID, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 1)
+	assert.Equal(t, store.NotificationKindArtifactReviewRequest, notifs[0].Kind)
+	assert.Equal(t, reviewArtID, notifs[0].ResourceID)
+	assert.Equal(t, "Please review once you sign in", notifs[0].Excerpt)
+
+	// Suspend the second reviewer and run the reaper: the invited user's open
+	// review request must survive, while the suspended user's is expired.
+	suspendedUser.Status = store.UserStatusSuspended
+	require.NoError(t, s.UpdateUser(ctx, suspendedUser))
+
+	reapRes, err := artifacts.ReapReviewRequests(ctx, st, newArtifactHost(srv), time.Now().UTC().Add(time.Hour), 50, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, reapRes.Expired, "only the suspended user's request should expire")
+
+	pubListRec := doAsUser(alice, http.MethodGet, "/api/v1/artifacts/"+reviewArtID+"/review-requests", nil)
+	require.Equal(t, http.StatusOK, pubListRec.Code, pubListRec.Body.String())
+	var pubList artifacts.ListReviewRequestsResponse
+	require.NoError(t, json.Unmarshal(pubListRec.Body.Bytes(), &pubList))
+	var invitedReqState, suspendedReqState string
+	for _, r := range pubList.Requests {
+		switch r.Reviewer.Ref {
+		case invitedID:
+			invitedReqState = r.State
+		case suspendedID:
+			suspendedReqState = r.State
+		}
+	}
+	assert.Equal(t, artifacts.ReviewRequestStateOpen, invitedReqState, "invited user's review request must survive reaper")
+	assert.Equal(t, artifacts.ReviewRequestStateExpired, suspendedReqState, "suspended user's review request must expire")
+
+	// Before first sign-in, the invited user gets NO live access to either
+	// artifact or the review-requests list.
+	preSharedRec := doAsUser(invitedUser, http.MethodGet, "/api/v1/artifacts/"+sharedArtID, nil)
+	assert.Equal(t, http.StatusUnauthorized, preSharedRec.Code, "invited user must not read shared artifact before first sign-in")
+	preReviewRec := doAsUser(invitedUser, http.MethodGet, "/api/v1/artifacts/"+reviewArtID, nil)
+	assert.Equal(t, http.StatusUnauthorized, preReviewRec.Code, "invited user must not read review artifact before first sign-in")
+	preListRec := doAsUser(invitedUser, http.MethodGet, "/api/v1/artifacts?mine=1&requested=1", nil)
+	assert.Equal(t, http.StatusUnauthorized, preListRec.Code, "invited user must not list requested artifacts before first sign-in")
+
+	// (b) First sign-in transitions invited -> active in place on the same ID.
+	activated, err := srv.provisionUser(ctx, &ExternalUserInfo{
+		Email:       invitedUser.Email,
+		DisplayName: "Invited Reviewer",
+	})
+	require.NoError(t, err)
+	require.Equal(t, invitedID, activated.ID, "first sign-in must preserve invited user's ID")
+	require.Equal(t, store.UserStatusActive, activated.Status)
+
+	// After first sign-in, the user can read the shared artifact via the grant.
+	postSharedRec := doAsUser(activated, http.MethodGet, "/api/v1/artifacts/"+sharedArtID, nil)
+	require.Equal(t, http.StatusOK, postSharedRec.Code, postSharedRec.Body.String())
+
+	// After first sign-in, the user sees reviewState.requestedOfMe on the artifact.
+	postReviewRec := doAsUser(activated, http.MethodGet, "/api/v1/artifacts/"+reviewArtID, nil)
+	require.Equal(t, http.StatusOK, postReviewRec.Code, postReviewRec.Body.String())
+	var getResp artifacts.ArtifactResponse
+	require.NoError(t, json.Unmarshal(postReviewRec.Body.Bytes(), &getResp))
+	require.NotNil(t, getResp.ReviewState)
+	require.NotNil(t, getResp.ReviewState.RequestedOfMe)
+	assert.Equal(t, "Please review once you sign in", getResp.ReviewState.RequestedOfMe.Note)
+
+	// And sees the artifact in GET /api/v1/artifacts?mine=1&requested=1.
+	postListRec := doAsUser(activated, http.MethodGet, "/api/v1/artifacts?mine=1&requested=1", nil)
+	require.Equal(t, http.StatusOK, postListRec.Code, postListRec.Body.String())
+	var listResp artifacts.ArtifactListResponse
+	require.NoError(t, json.Unmarshal(postListRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Artifacts, 1)
+	assert.Equal(t, reviewArtID, listResp.Artifacts[0].ID)
+
+	// Notification is still present for the activated user's ID.
+	postNotifs, err := s.GetNotifications(ctx, store.SubscriberTypeUser, activated.ID, false)
+	require.NoError(t, err)
+	require.Len(t, postNotifs, 1)
+	assert.Equal(t, reviewArtID, postNotifs[0].ResourceID)
+}

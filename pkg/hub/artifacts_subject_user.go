@@ -34,11 +34,21 @@ import (
 // allowlist of callers and that, in each, the identity reaches at most one
 // CheckAccess and nothing else.
 
+// userAccountActiveOrInvited reports whether user is active or invited (has
+// not signed in yet). Suspended, pending, deleting, and unknown statuses are
+// refused. Used only by non-access-granting artifact recipient/subject checks
+// (recipientIdentity, namedUserSubject); live session/token authentication
+// still requires userAccountActive.
+func userAccountActiveOrInvited(user *store.User) bool {
+	return userAccountActive(user) || (user != nil && user.Status == store.UserStatusInvited)
+}
+
 // namedUserSubject loads user userID, a NAMED user and never the caller of
-// ctx, and builds a CHECK-ONLY identity for it: refused (nil, nil, nil) for a
-// missing user, a status other than active (O4: invited, pending and
-// suspended), or a test identity that can no longer sign in; an error only for
-// a failed lookup. The identity may only be passed as the subject of
+// ctx, and builds a CHECK-ONLY identity for it: allowed for active and invited
+// users (so grants and review requests can target invited users before first
+// sign-in), refused (nil, nil, nil) for a missing user, pending, suspended, or
+// deleting status, or a test identity that can no longer sign in; an error
+// only for a failed lookup. The identity may only be passed as the subject of
 // AuthzService.CheckAccess under maskAllAuthzMemo, and never enters a context.
 func (s *Server) namedUserSubject(ctx context.Context, userID string) (*store.User, Identity, error) {
 	if s == nil || s.store == nil || userID == "" {
@@ -51,7 +61,7 @@ func (s *Server) namedUserSubject(ctx context.Context, userID string) (*store.Us
 	if err != nil {
 		return nil, nil, err
 	}
-	if !userAccountActive(user) {
+	if !userAccountActiveOrInvited(user) {
 		return nil, nil, nil
 	}
 	if testFixtureRejection(user, s.testIdentities.enabled, s.testIdentities.clock()) != "" {

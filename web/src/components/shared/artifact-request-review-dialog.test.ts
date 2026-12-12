@@ -518,4 +518,94 @@ describe('scion-artifact-request-review-dialog', () => {
       'existing'
     );
   });
+
+  it('includes invited users marked with an Invited badge in suggestions and selected list', async () => {
+    const requestedBodies: unknown[] = [];
+    fetchMock.mockImplementation((input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/api/v1/users?search=')) {
+        return Promise.resolve(
+          jsonResponse({
+            users: [
+              {
+                id: 'u-invited',
+                email: 'invited@example.com',
+                displayName: 'Invited Person',
+                status: 'invited',
+              },
+              {
+                id: 'u-bob',
+                email: 'bob@example.com',
+                displayName: 'Bob',
+                status: 'active',
+              },
+              {
+                id: 'u-suspended',
+                email: 'suspended@example.com',
+                displayName: 'Suspended Person',
+                status: 'suspended',
+              },
+            ],
+          })
+        );
+      }
+      if (url === `/api/v1/artifacts/${ARTIFACT.id}/review-requests`) {
+        requestedBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '{}'));
+        return Promise.resolve(
+          jsonResponse({
+            requests: [
+              {
+                reviewer: 'user:u-invited',
+                outcome: 'created',
+                access: 'raised',
+                notified: true,
+              },
+            ],
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({ error: 'unexpected' }, 500));
+    });
+
+    const el = await mount();
+    const searchInput = el.shadowRoot!.querySelector('.reviewer-search') as HTMLElement & {
+      value: string;
+    };
+    searchInput.value = 'example';
+    searchInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 300));
+    await settle(el);
+
+    const suggestionButtons = [
+      ...el.shadowRoot!.querySelectorAll('.suggestions button'),
+    ] as HTMLButtonElement[];
+    expect(suggestionButtons).toHaveLength(2);
+
+    const suggestionBadge = suggestionButtons[0]!.querySelector('.status-badge.invited');
+    expect(suggestionBadge).not.toBeNull();
+    expect(suggestionBadge?.textContent?.trim()).toBe('Invited');
+    expect(suggestionBadge?.closest('sl-tooltip')?.getAttribute('content')).toBe(
+      'Has not signed in yet. Access starts at first sign-in.'
+    );
+    expect(suggestionButtons[1]!.querySelector('.status-badge.invited')).toBeNull();
+
+    // Pick the invited user; the selected row also marks them as Invited.
+    suggestionButtons[0]!.click();
+    await settle(el);
+
+    const selectedRow = el.shadowRoot!.querySelector(
+      '.selected-row[data-reviewer="user:u-invited"]'
+    );
+    expect(selectedRow).not.toBeNull();
+    const selectedBadge = selectedRow!.querySelector('.status-badge.invited');
+    expect(selectedBadge?.textContent?.trim()).toBe('Invited');
+    expect(selectedBadge?.closest('sl-tooltip')?.getAttribute('content')).toBe(
+      'Has not signed in yet. Access starts at first sign-in.'
+    );
+
+    const submitBtn = el.shadowRoot!.querySelector('.submit-request-btn') as HTMLButtonElement;
+    submitBtn.click();
+    await settle(el);
+    expect(requestedBodies).toEqual([{ reviewers: ['user:u-invited'] }]);
+  });
 });

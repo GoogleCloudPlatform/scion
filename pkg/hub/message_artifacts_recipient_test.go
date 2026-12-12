@@ -683,23 +683,14 @@ func TestArtifactRecipientWarning_OutboundToNonMemberUser(t *testing.T) {
 }
 
 // TestArtifactHostResolveRecipient_UserAccountStatus pins recipientIdentity's
-// account-status gate directly: an active user resolves to a non-nil subject;
-// every non-active status returns (nil, nil).
+// account-status gate directly: active and invited users resolve to a non-nil
+// subject; suspended and deleting users return (nil, nil).
 func TestArtifactHostResolveRecipient_UserAccountStatus(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 	host := newArtifactHost(srv)
 
-	activeID := tid("rcpt-status-active")
-	require.NoError(t, s.CreateUser(ctx, &store.User{
-		ID: activeID, Email: "rcpt-status-active@test.example", DisplayName: "A",
-		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
-	}))
-	subj, err := host.ResolveRecipient(ctx, artifacts.PrincipalKindUser, activeID)
-	require.NoError(t, err)
-	assert.NotNil(t, subj, "active user resolves")
-
-	for _, status := range []string{store.UserStatusSuspended, store.UserStatusInvited} {
+	for _, status := range []string{store.UserStatusActive, store.UserStatusInvited} {
 		uid := tid("rcpt-status-" + status)
 		require.NoError(t, s.CreateUser(ctx, &store.User{
 			ID: uid, Email: "rcpt-status-" + status + "@test.example", DisplayName: status,
@@ -707,6 +698,25 @@ func TestArtifactHostResolveRecipient_UserAccountStatus(t *testing.T) {
 		}))
 		subj, err := host.ResolveRecipient(ctx, artifacts.PrincipalKindUser, uid)
 		require.NoError(t, err)
-		assert.Nil(t, subj, "inactive user (%s) resolves to nil", status)
+		assert.NotNil(t, subj, "%s user resolves", status)
 	}
+
+	suspendedID := tid("rcpt-status-suspended")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: suspendedID, Email: "rcpt-status-suspended@test.example", DisplayName: "suspended",
+		Role: store.UserRoleMember, Status: store.UserStatusSuspended, Created: time.Now(),
+	}))
+	subj, err := host.ResolveRecipient(ctx, artifacts.PrincipalKindUser, suspendedID)
+	require.NoError(t, err)
+	assert.Nil(t, subj, "suspended user resolves to nil")
+
+	deletingID := tid("rcpt-status-deleting")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: deletingID, Email: "rcpt-status-deleting@test.example", DisplayName: "deleting",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+	}))
+	require.NoError(t, s.MarkUserDeleting(ctx, deletingID))
+	subj, err = host.ResolveRecipient(ctx, artifacts.PrincipalKindUser, deletingID)
+	require.NoError(t, err)
+	assert.Nil(t, subj, "deleting user resolves to nil")
 }

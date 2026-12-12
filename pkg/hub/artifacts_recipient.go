@@ -153,10 +153,12 @@ func (r *recipientSubject) Authorize(ctx context.Context, scopeRef, permission s
 // same way); for an agent, an agentIdentityWrapper without a token id,
 // carrying the scopes a mint would issue now (as scheduled authority
 // builds one). It returns nil and no error, which every caller treats as
-// "not readable", for an unknown kind, a missing, deleted or inactive
-// principal, an expired or disabled test fixture user, the local development
-// user while local-development authority is off, or an agent whose chain
-// ceiling structurally refuses a mint; an error only for a failed lookup.
+// "not readable", for an unknown kind, a missing, deleted, suspended, pending
+// or deleting principal (invited users resolve so review requests and grants
+// can target them before first sign-in), an expired or disabled test fixture
+// user, the local development user while local-development authority is off,
+// or an agent whose chain ceiling structurally refuses a mint; an error only
+// for a failed lookup.
 //
 // It is called once per recipient check (ResolveRecipient). The result
 // must only ever be used as the subject of a policy read and never be
@@ -174,7 +176,7 @@ func (h *artifactHost) recipientIdentity(ctx context.Context, kind, ref string) 
 		if err != nil {
 			return nil, err
 		}
-		if !userAccountActive(user) {
+		if !userAccountActiveOrInvited(user) {
 			return nil, nil
 		}
 		if testFixtureRejection(user, h.server.testIdentities.enabled, h.server.testIdentities.clock()) != "" {
