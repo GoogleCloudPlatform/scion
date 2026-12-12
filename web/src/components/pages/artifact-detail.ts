@@ -4295,10 +4295,6 @@ export class ScionPageArtifactDetail extends LitElement {
         ${this.viewExpired
           ? nothing
           : html`<span class="buttons">
-              <sl-button size="small" @click=${this.fullScreen}>
-                <sl-icon slot="prefix" name="arrows-fullscreen"></sl-icon>
-                Full screen
-              </sl-button>
               ${this.standaloneMode
                 ? html`<sl-button
                     size="small"
@@ -4308,15 +4304,19 @@ export class ScionPageArtifactDetail extends LitElement {
                     <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
                     Open in full view
                   </sl-button>`
-                : html`<sl-button
-                    size="small"
-                    href=${this.view.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                    Open in new tab
-                  </sl-button>`}
+                : html`<sl-button size="small" @click=${this.fullScreen}>
+                      <sl-icon slot="prefix" name="arrows-fullscreen"></sl-icon>
+                      Full screen
+                    </sl-button>
+                    <sl-button
+                      size="small"
+                      href=${this.view.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                      Open in new tab
+                    </sl-button>`}
             </span>`}
       </div>
       ${renderUntrustedViewFrame({ url: this.view.url, title: this.data!.artifact.title, owner })}

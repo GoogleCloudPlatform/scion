@@ -881,11 +881,13 @@ describe('scion-chat-file-preview artifact target', () => {
 
         openViewBtn.click();
 
+        const dialog = el.shadowRoot!.querySelector('sl-dialog')!;
         const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
         await vi.waitFor(() => {
           expect(viewer.shadowRoot).not.toBeNull();
           expect(viewer.shadowRoot!.querySelector('.untrusted iframe')).not.toBeNull();
         });
+        expect(dialog.hasAttribute('open')).toBe(false);
         expect(viewer.shadowRoot!.querySelector('.back-to-scion-btn')?.textContent).toContain(
           'Back to Scion'
         );
@@ -897,6 +899,38 @@ describe('scion-chat-file-preview artifact target', () => {
         await vi.waitFor(() => {
           expect(viewer.shadowRoot?.querySelector('.standalone-shell')).toBeNull();
         });
+        expect(dialog.hasAttribute('open')).toBe(true);
+        el.remove();
+
+        // Also verify inline raw file path opens in-app without target="_blank".
+        apiFetchMock.mockImplementation((path: string) =>
+          Promise.resolve(
+            path.includes('/files/')
+              ? new Response('# Raw standalone guide', { status: 200 })
+              : json(multiFileMeta(2))
+          )
+        );
+        const rawEl = await openFile('docs/guide.md', 2);
+        const openRawBtn = rawEl.shadowRoot!.querySelector('.standalone-open-raw') as HTMLElement;
+        expect(openRawBtn).not.toBeNull();
+        expect(openRawBtn.hasAttribute('href')).toBe(false);
+        expect(openRawBtn.hasAttribute('target')).toBe(false);
+
+        openRawBtn.click();
+        const rawDialog = rawEl.shadowRoot!.querySelector('sl-dialog')!;
+        const rawViewer = rawEl.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+        await vi.waitFor(() => {
+          expect(rawViewer.shadowRoot?.querySelector('.raw-text')?.textContent).toContain(
+            '# Raw standalone guide'
+          );
+        });
+        expect(rawDialog.hasAttribute('open')).toBe(false);
+
+        (rawViewer.shadowRoot!.querySelector('.back-to-scion-btn') as HTMLElement).click();
+        await vi.waitFor(() => {
+          expect(rawViewer.shadowRoot?.querySelector('.standalone-shell')).toBeNull();
+        });
+        expect(rawDialog.hasAttribute('open')).toBe(true);
       } finally {
         window.matchMedia = origMatchMedia;
       }

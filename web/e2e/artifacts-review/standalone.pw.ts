@@ -43,7 +43,7 @@ const EXTRA_JSON = '{"standalone":true}\n';
 async function emulateDisplayModeStandalone(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
     const origMatchMedia = window.matchMedia.bind(window);
-    window.matchMedia = (query: string) => {
+    window.matchMedia = (query: string): MediaQueryList => {
       if (query === '(display-mode: standalone)') {
         return {
           matches: true,
@@ -214,7 +214,63 @@ test('display-mode: standalone opens HTML and raw artifact views in-app with fix
     await backBtn.click();
     await expect(shell).toBeHidden();
 
-    // 4. Direct ?fullscreen=1 URL in standalone mode opens full-screen view with Back to Scion.
+    // 4. Files tab preview eye icon -> chat-file-preview dialog -> Open raw in standalone viewer
+    //    must keep keyboard focus inside the standalone viewer (not trapped by <sl-dialog>).
+    const previewEyeBtn = page.locator(
+      'scion-page-artifact-detail sl-icon-button[label="View data.json"]'
+    );
+    await expect(previewEyeBtn).toBeVisible();
+    await previewEyeBtn.click();
+
+    const previewDialog = page.locator('scion-chat-file-preview sl-dialog.file-preview-dialog');
+    await expect(previewDialog).toBeVisible();
+    const previewOpenRaw = page.locator('scion-chat-file-preview .standalone-open-raw');
+    await expect(previewOpenRaw).toBeVisible();
+    await previewOpenRaw.click();
+    expect(await settledPages(context, page)).toBe(startPages);
+
+    const previewStandaloneBack = page.locator(
+      'scion-chat-file-preview scion-artifact-standalone-view .back-to-scion-btn'
+    );
+    const previewStandaloneShell = page.locator(
+      'scion-chat-file-preview scion-artifact-standalone-view .standalone-shell'
+    );
+    await expect(previewStandaloneShell).toBeVisible();
+    await expect(previewDialog).toBeHidden();
+    await expect(
+      page.locator('scion-chat-file-preview scion-artifact-standalone-view .raw-text')
+    ).toContainText('{"standalone":true}');
+
+    // Focus the Back to Scion button and verify focus stays inside the standalone viewer
+    // across focus and Tab (not trapped back into <sl-dialog>).
+    await previewStandaloneBack.locator('button').focus();
+    const isFocusedInStandalone = (): Promise<boolean> =>
+      page.evaluate(() => {
+        let active: Element | null = document.activeElement;
+        let sawStandalone = false;
+        while (active) {
+          if (active.tagName.toLowerCase() === 'scion-artifact-standalone-view') {
+            sawStandalone = true;
+          }
+          const next: Element | null = active.shadowRoot?.activeElement ?? null;
+          if (!next || next === active) break;
+          active = next;
+        }
+        return sawStandalone;
+      });
+    expect(await isFocusedInStandalone()).toBe(true);
+    await page.keyboard.press('Tab');
+    expect(await isFocusedInStandalone()).toBe(true);
+
+    // Keyboard activation on Back to Scion closes the standalone viewer and restores the preview dialog.
+    await previewStandaloneBack.locator('button').focus();
+    await page.keyboard.press('Enter');
+    await expect(previewStandaloneShell).toBeHidden();
+    await expect(previewDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(previewDialog).toBeHidden();
+
+    // 5. Direct ?fullscreen=1 URL in standalone mode opens full-screen view with Back to Scion.
     await page.goto(
       new URL(`${artifactPage(project, htmlArtifactId)}?fullscreen=1`, page.url()).toString(),
       { waitUntil: 'domcontentloaded' }

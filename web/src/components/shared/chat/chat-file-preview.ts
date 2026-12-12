@@ -448,6 +448,8 @@ export class ScionChatFilePreview extends LitElement {
   override disconnectedCallback(): void {
     this.standaloneQuery?.removeEventListener?.('change', this.onStandaloneChange);
     this.standaloneQuery = null;
+    this.standaloneOpenGen++;
+    this.standaloneView = null;
     super.disconnectedCallback();
     // Revoking/aborting leaves nothing usable to show, so drop the state and
     // reload it if this instance is ever reconnected.
@@ -513,6 +515,10 @@ export class ScionChatFilePreview extends LitElement {
     }
     if (left <= 0) {
       this.viewExpired = true;
+      if (this.standaloneView?.kind === 'html') {
+        this.standaloneOpenGen++;
+        this.standaloneView = null;
+      }
       return;
     }
     this.viewExpired = false;
@@ -520,6 +526,10 @@ export class ScionChatFilePreview extends LitElement {
       this.viewTimer = null;
       if (gen === this.generation) {
         this.viewExpired = true;
+        if (this.standaloneView?.kind === 'html') {
+          this.standaloneOpenGen++;
+          this.standaloneView = null;
+        }
       }
     }, left);
   }
@@ -1427,15 +1437,10 @@ export class ScionChatFilePreview extends LitElement {
     return html`
       <sl-dialog
         class="file-preview-dialog"
-        open
+        ?open=${!this.standaloneView}
         label=${label}
-        @sl-request-close=${(e: Event) => {
-          if (e.target === e.currentTarget && this.standaloneView) {
-            e.preventDefault();
-          }
-        }}
         @sl-after-hide=${(e: Event) => {
-          if (e.target === e.currentTarget) this.close();
+          if (e.target === e.currentTarget && !this.standaloneView) this.close();
         }}
       >
         <span slot="label" class="artifact-label">
