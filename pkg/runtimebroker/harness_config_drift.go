@@ -34,10 +34,11 @@ import (
 // Both copies are hashed with hubCompatibleContentHash: the v2 content hash
 // algorithm (transfer.ComputeContentHashV2, which the hub records with the
 // hub.content_hash_v2 experiment on) over line-ending-normalized files,
-// excluding transient files. The values are therefore comparable with each
-// other, but are not necessarily the hub record's stored content_hash
-// (a record uploaded with CRLF content or transient files hashes
-// differently); dispatchHash, the record hash the dispatch carried, is
+// excluding transient files and build/test files omitted when seeding
+// (config.IsHarnessConfigSeedSkipFile). The values are therefore comparable
+// with each other, but are not necessarily the hub record's stored content_hash
+// (a record uploaded with CRLF content, transient files, or seed-skipped files
+// hashes differently); dispatchHash, the record hash the dispatch carried, is
 // logged alongside when present.
 //
 // Coverage limits, by design:
@@ -95,20 +96,25 @@ func (s *Server) warnHarnessConfigDrift(agentID, name, hydratedPath, projectPath
 
 // hubCompatibleContentHash returns the hub content hash algorithm's value
 // over the files in dir, line-ending-normalized, skipping transient files
-// with the same exclude patterns harness-config sync and the hub resource
-// store use (config.HarnessConfigTransientPatterns). Files are read and
-// normalized in memory; dir is not modified.
+// (config.HarnessConfigTransientPatterns) and build/test files omitted when
+// seeding (config.IsHarnessConfigSeedSkipFile). Files are read and normalized
+// in memory; dir is not modified.
 func hubCompatibleContentHash(dir string) (string, error) {
-	files, err := transfer.CollectFiles(dir, config.HarnessConfigTransientPatterns)
+	collected, err := transfer.CollectFiles(dir, config.HarnessConfigTransientPatterns)
 	if err != nil {
 		return "", err
 	}
-	for i := range files {
-		data, err := os.ReadFile(files[i].FullPath)
+	files := make([]transfer.FileInfo, 0, len(collected))
+	for _, f := range collected {
+		if config.IsHarnessConfigSeedSkipFile(f.Path) {
+			continue
+		}
+		data, err := os.ReadFile(f.FullPath)
 		if err != nil {
 			return "", err
 		}
-		files[i].Hash = transfer.HashBytes(transfer.NormalizeFileContent(data))
+		f.Hash = transfer.HashBytes(transfer.NormalizeFileContent(data))
+		files = append(files, f)
 	}
 	return transfer.ComputeContentHashV2(files), nil
 }

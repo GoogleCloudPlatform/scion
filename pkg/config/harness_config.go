@@ -778,11 +778,11 @@ var seedSkipPatterns = []string{
 	"*_test.py",
 }
 
-// shouldSkipSeedFile reports whether a bundled harness file should be omitted
+// IsHarnessConfigSeedSkipFile reports whether a bundled harness file is omitted
 // when seeding or upgrading a harness-config directory. It checks the file's
 // basename against exact names in seedSkipFiles and glob patterns in
 // seedSkipPatterns.
-func shouldSkipSeedFile(relPath string) bool {
+func IsHarnessConfigSeedSkipFile(relPath string) bool {
 	base := path.Base(filepath.ToSlash(relPath))
 	if seedSkipFiles[base] {
 		return true
@@ -858,7 +858,7 @@ func SeedHarnessConfigFromDir(targetDir string, sourceFS fs.FS, sourcePath strin
 			return nil
 		}
 
-		if shouldSkipSeedFile(relPath) {
+		if IsHarnessConfigSeedSkipFile(relPath) {
 			return nil
 		}
 

@@ -905,8 +905,8 @@ func TestShouldSkipSeedFile(t *testing.T) {
 		{"home/.myh/my_test_helper.py", false},
 	}
 	for _, tc := range cases {
-		if got := shouldSkipSeedFile(tc.relPath); got != tc.want {
-			t.Errorf("shouldSkipSeedFile(%q) = %v, want %v", tc.relPath, got, tc.want)
+		if got := IsHarnessConfigSeedSkipFile(tc.relPath); got != tc.want {
+			t.Errorf("IsHarnessConfigSeedSkipFile(%q) = %v, want %v", tc.relPath, got, tc.want)
 		}
 	}
 }
