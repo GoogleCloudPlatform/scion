@@ -820,6 +820,8 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 	privateCommands := []BotCommand{
 		{Command: "register", Description: "Link your Telegram account to your scion hub identity"},
 		{Command: "unregister", Description: "Remove your Telegram account link"},
+		{Command: "projects", Description: "List the projects you can use"},
+		{Command: "new", Description: "Create an agent: /new <project> <name> [template=<t>] <task>"},
 		{Command: "status", Description: "Show linked groups and registration status"},
 		{Command: "notifications", Description: "Manage agent notification subscriptions"},
 		{Command: "help", Description: "Show available commands"},
@@ -827,6 +829,8 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 	groupCommands := []BotCommand{
 		{Command: "setup", Description: "Link this group to a scion project"},
 		{Command: "agents", Description: "List agents in the linked project"},
+		{Command: "new", Description: "Create an agent: /new <name> [template=<t>] <task>"},
+		{Command: "projects", Description: "List the projects you can use"},
 		{Command: "default", Description: "Set the default agent"},
 		{Command: "settings", Description: "Configure group settings (observer mode, notifications)"},
 		{Command: "unlink", Description: "Unlink this group from its project"},
@@ -1481,7 +1485,17 @@ func (b *TelegramBrokerV2) resolveRecipientChats(ctx context.Context, store Stor
 
 	cc, err := store.GetConversationContext(ctx, mapping.TelegramUserID, projectID, agentSlug)
 	if err != nil || cc == nil {
-		return nil, false
+		// No remembered chat: the user's direct message with the bot. A
+		// Telegram user ID is also the ID of that private chat.
+		dm, perr := strconv.ParseInt(mapping.TelegramUserID, 10, 64)
+		if perr != nil {
+			return nil, false
+		}
+		rememberDMTarget(mapping.TelegramUserID, projectID, agentSlug)
+		return []int64{dm}, false
+	}
+	if cc.LastChatID > 0 {
+		rememberDMTarget(mapping.TelegramUserID, projectID, agentSlug)
 	}
 
 	return []int64{cc.LastChatID}, false
@@ -1760,6 +1774,7 @@ func (b *TelegramBrokerV2) publishInputNeededDM(ctx context.Context, api *Telegr
 		return err
 	}
 
+	rememberDMTarget(mapping.TelegramUserID, projectID, agentSlug)
 	pending := &PendingAskUser{
 		RequestID: requestID,
 		MessageID: sent.MessageID,
@@ -2341,14 +2356,9 @@ func (b *TelegramBrokerV2) handleIncomingMessageV2(g *configGen, tgMsg *TGMessag
 
 	chatID := tgMsg.Chat.ID
 
-	// DM handling — send help if not a command.
+	// DM handling: route text to the user's agent.
 	if chatID > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		g.api.SendMessage(ctx, chatID,
-			"I respond to commands and @-mentions in group chats.\n\n"+
-				"Commands: /register, /unregister, /status, /help",
-			"")
+		b.handleDirectMessage(g, tgMsg)
 		return
 	}
 

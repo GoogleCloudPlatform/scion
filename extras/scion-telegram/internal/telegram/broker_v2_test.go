@@ -654,7 +654,8 @@ func TestV2_HandleIncoming_DMHelp(t *testing.T) {
 	tgSrv := newFakeTGServerV2(t)
 	b := newTestBrokerV2(t, tgSrv)
 
-	// DMs have positive chat IDs. Non-command DMs get a help message.
+	// DMs have positive chat IDs. A non-command DM from an unlinked user
+	// gets the register hint (linked users' DMs go to agents).
 	b.handleIncomingMessageV2(b.gen, &TGMessage{
 		MessageID: 1,
 		From:      &TGUser{ID: 456, Username: "alice"},
@@ -667,7 +668,6 @@ func TestV2_HandleIncoming_DMHelp(t *testing.T) {
 	require.Len(t, sent, 1)
 	assert.Equal(t, int64(456), sent[0].ChatID)
 	assert.Contains(t, sent[0].Text, "/register")
-	assert.Contains(t, sent[0].Text, "/help")
 }
 
 func TestV2_HandleIncoming_CommandDispatch(t *testing.T) {
