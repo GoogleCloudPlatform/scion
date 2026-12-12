@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -28,13 +29,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type snapshotRecordingBroker struct {
@@ -346,6 +353,14 @@ func TestSubstrateSnapshots_DispatchStateTransitionAndErrors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.RunIntentRunning, got.RunIntent, "failed revert must restore prior RunIntentRunning")
 
+	// Non-JSON 409 broker error must not leak raw gRPC/internal text in body.
+	broker.setReply(http.StatusConflict, `rpc error: code = FailedPrecondition desc = worker-pod-7f8a gs://internal-substrate-bucket/snaps/abc`)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agent.ID+"/revert", nil)
+	requireAPIError(t, rec, http.StatusConflict, ErrCodeConflict)
+	assert.NotContains(t, rec.Body.String(), "worker-pod-7f8a")
+	assert.NotContains(t, rec.Body.String(), "gs://internal-substrate-bucket")
+	assert.NotContains(t, rec.Body.String(), "FailedPrecondition")
+
 	// 500 broker error must not leak internal Go/broker transport details in body (P1-7).
 	broker.setReply(http.StatusInternalServerError, `{"error":{"code":"runtime_error","message":"internal-secret-backend-detail"}}`)
 	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agent.ID+"/revert", nil)
@@ -488,4 +503,137 @@ func TestSubstrateSnapshots_HybridAndControlChannelRouting(t *testing.T) {
 	require.Error(t, err)
 	err = cc.RevertAgent(ctx, "broker-absent", "", "slug-1", "proj-1", "run-1")
 	require.Error(t, err)
+}
+
+type hubTestSnapshotRuntime struct {
+	*scionrt.MockRuntime
+	createTagErr error
+	revertErr    error
+}
+
+func (r *hubTestSnapshotRuntime) SnapshotTagSupported() bool { return true }
+func (r *hubTestSnapshotRuntime) RevertSupported() bool      { return true }
+func (r *hubTestSnapshotRuntime) CreateTag(context.Context, scionrt.RunRef, scionrt.CreateSnapshotTagOptions) (*scionrt.SnapshotTagInfo, error) {
+	return nil, r.createTagErr
+}
+func (r *hubTestSnapshotRuntime) GetTag(context.Context, string, string) (*scionrt.SnapshotTagInfo, error) {
+	return nil, nil
+}
+func (r *hubTestSnapshotRuntime) ListTags(context.Context, string) ([]scionrt.SnapshotTagInfo, error) {
+	return nil, nil
+}
+func (r *hubTestSnapshotRuntime) DeleteTag(context.Context, string, string) error { return nil }
+func (r *hubTestSnapshotRuntime) Revert(context.Context, scionrt.RunRef) error    { return r.revertErr }
+
+// TestSubstrateSnapshots_BrokerToHubConflictMasking verifies end-to-end across
+// runtimebroker and Hub WriteSnapshotDispatchError that raw Substrate gRPC
+// FailedPrecondition details and internal <atespace>/<actor> IDs are masked
+// before reaching external HTTP 409 callers.
+func TestSubstrateSnapshots_BrokerToHubConflictMasking(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, srv, map[string]bool{experiments.SubstrateSnapshots: true})
+
+	project := &store.Project{ID: tid("proj-snap-mask"), Name: "SnapMask", Slug: "snap-mask"}
+	require.NoError(t, s.CreateProject(ctx, project))
+
+	rawGRPC := status.Error(codes.FailedPrecondition, "worker-pod-7f8a: no local snapshot at gs://internal-substrate-bucket/snaps/abc")
+	rt := &hubTestSnapshotRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "substrate" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+				return []api.AgentInfo{{
+					ID:              "scion-proj/dev-mask",
+					ContainerID:     "scion-proj/dev-mask",
+					Name:            "dev-mask",
+					Slug:            "dev-mask",
+					Project:         project.Slug,
+					ContainerStatus: "running",
+					Runtime:         "substrate",
+					Labels: map[string]string{
+						"scion.name":       "dev-mask",
+						api.LabelProjectID: project.ID,
+						api.LabelRunID:     "run-mask-1",
+					},
+				}}, nil
+			},
+		},
+		createTagErr: fmt.Errorf("substrate: tag scion-proj/warm-v1: %w (worker-pod-9a1b gs://internal-snap-bucket/tags/warm-v1)", scionrt.ErrTagAlreadyExists),
+		revertErr:    fmt.Errorf("substrate: revert actor scion-proj/dev-mask: %w (%v)", scionrt.ErrRevertPrecondition, rawGRPC),
+	}
+
+	brokerCfg := runtimebroker.DefaultServerConfig()
+	brokerCfg.Auth.Enabled = false
+	brokerSrv := runtimebroker.New(brokerCfg, agent.NewManager(rt), rt, config.RuntimeBuildRecord{})
+	brokerHTTP := httptest.NewServer(brokerSrv.Handler())
+	defer brokerHTTP.Close()
+
+	brokerID := tid("broker-snap-mask")
+	require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:       brokerID,
+		Name:     "snap-mask-broker",
+		Slug:     "snap-mask-broker",
+		Status:   store.BrokerStatusOnline,
+		Endpoint: brokerHTTP.URL,
+	}))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  project.ID,
+		BrokerID:   brokerID,
+		BrokerName: "snap-mask-broker",
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	ag := &store.Agent{
+		ID:              tid("agent-snap-mask"),
+		Slug:            "dev-mask",
+		Name:            "dev-mask",
+		ProjectID:       project.ID,
+		RuntimeBrokerID: brokerID,
+		Phase:           string(state.PhaseRunning),
+		Status:          string(state.PhaseRunning),
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err := s.SetAgentRunID(ctx, ag.ID, "run-mask-1", nil)
+	require.NoError(t, err)
+	srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, NewHTTPRuntimeBrokerClient(), false, nil))
+
+	admin := &store.User{
+		ID:          tid("snap-mask-admin"),
+		Email:       "snap-mask-admin@test.com",
+		DisplayName: "admin",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, admin))
+	ensureHubMembership(ctx, s, admin.ID)
+	grantSystemRole(t, s, admin.ID, store.SystemRoleHubAdmin)
+	ownerRD, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      admin.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          project.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+
+	// Revert 409 must return curated precondition message without leaking gRPC or internal ID details.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+ag.ID+"/revert", nil)
+	requireAPIError(t, rec, http.StatusConflict, ErrCodeConflict)
+	assert.Contains(t, rec.Body.String(), scionrt.ErrRevertPrecondition.Error())
+	assert.NotContains(t, rec.Body.String(), "worker-pod-7f8a")
+	assert.NotContains(t, rec.Body.String(), "gs://internal-substrate-bucket")
+	assert.NotContains(t, rec.Body.String(), "FailedPrecondition")
+	assert.NotContains(t, rec.Body.String(), "scion-proj/dev-mask")
+
+	// Snapshot-tag 409 must return curated tag-exists message without leaking internal details.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+ag.ID+"/snapshot-tag", SnapshotTagRequest{Name: "warm-v1"})
+	requireAPIError(t, rec, http.StatusConflict, ErrCodeConflict)
+	assert.Contains(t, rec.Body.String(), `snapshot tag \"warm-v1\" already exists`)
+	assert.NotContains(t, rec.Body.String(), "worker-pod-9a1b")
+	assert.NotContains(t, rec.Body.String(), "gs://internal-snap-bucket")
+	assert.NotContains(t, rec.Body.String(), "scion-proj")
 }

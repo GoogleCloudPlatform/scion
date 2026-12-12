@@ -26,6 +26,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type snapshotRevertRuntime struct {
@@ -155,13 +157,21 @@ func TestBroker_SnapshotTagAgent(t *testing.T) {
 
 	t.Run("error_mapping", func(t *testing.T) {
 		for _, tc := range []struct {
-			name     string
-			err      error
-			wantCode int
+			name        string
+			err         error
+			wantCode    int
+			wantMsg     string
+			forbidTexts []string
 		}{
-			{"already_exists", fmt.Errorf("dup: %w", runtime.ErrTagAlreadyExists), http.StatusConflict},
-			{"target_gone", fmt.Errorf("gone: %w", runtime.ErrSnapshotTargetGone), http.StatusNotFound},
-			{"run_mismatch", fmt.Errorf("mismatch: %w", runtime.ErrRunMismatch), http.StatusNotFound},
+			{
+				name:        "already_exists",
+				err:         fmt.Errorf("substrate: tag scion-proj/warm-main: %w (worker-pod-9a1b gs://internal-snap-bucket/tags/warm-main)", runtime.ErrTagAlreadyExists),
+				wantCode:    http.StatusConflict,
+				wantMsg:     `snapshot tag "warm-main" already exists`,
+				forbidTexts: []string{"scion-proj", "worker-pod-9a1b", "gs://internal-snap-bucket"},
+			},
+			{name: "target_gone", err: fmt.Errorf("gone: %w", runtime.ErrSnapshotTargetGone), wantCode: http.StatusNotFound},
+			{name: "run_mismatch", err: fmt.Errorf("mismatch: %w", runtime.ErrRunMismatch), wantCode: http.StatusNotFound},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				stops := &stopRecorder{}
@@ -174,6 +184,25 @@ func TestBroker_SnapshotTagAgent(t *testing.T) {
 				w := doActionWithBody(srv, http.MethodPost, api.AgentActionSnapshotTag, "run-1", `{"name":"warm-main"}`)
 				if w.Code != tc.wantCode {
 					t.Fatalf("status=%d body=%s, want %d", w.Code, w.Body.String(), tc.wantCode)
+				}
+				body := w.Body.String()
+				if tc.wantMsg != "" {
+					var errResp struct {
+						Error struct {
+							Message string `json:"message"`
+						} `json:"error"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+						t.Fatalf("decode error response %s: %v", body, err)
+					}
+					if errResp.Error.Message != tc.wantMsg {
+						t.Fatalf("error.message=%q, want %q (body=%s)", errResp.Error.Message, tc.wantMsg, body)
+					}
+				}
+				for _, forbidden := range tc.forbidTexts {
+					if strings.Contains(body, forbidden) {
+						t.Fatalf("HTTP %d response leaked internal detail %q: %s", w.Code, forbidden, body)
+					}
 				}
 			})
 		}
@@ -235,14 +264,23 @@ func TestBroker_RevertAgent(t *testing.T) {
 	})
 
 	t.Run("error_mapping", func(t *testing.T) {
+		rawGRPCPrecond := status.Error(codes.FailedPrecondition, "worker-pod-7f8a: no local snapshot at gs://internal-substrate-bucket/snaps/abc")
 		for _, tc := range []struct {
-			name     string
-			err      error
-			wantCode int
+			name        string
+			err         error
+			wantCode    int
+			wantMsg     string
+			forbidTexts []string
 		}{
-			{"precondition", fmt.Errorf("no local snap: %w", runtime.ErrRevertPrecondition), http.StatusConflict},
-			{"target_gone", fmt.Errorf("gone: %w", runtime.ErrSnapshotTargetGone), http.StatusNotFound},
-			{"run_mismatch", fmt.Errorf("mismatch: %w", runtime.ErrRunMismatch), http.StatusNotFound},
+			{
+				name:        "precondition",
+				err:         fmt.Errorf("substrate: revert actor scion-proj/dev: %w (%v)", runtime.ErrRevertPrecondition, rawGRPCPrecond),
+				wantCode:    http.StatusConflict,
+				wantMsg:     runtime.ErrRevertPrecondition.Error(),
+				forbidTexts: []string{"scion-proj/dev", "worker-pod-7f8a", "gs://internal-substrate-bucket", "FailedPrecondition"},
+			},
+			{name: "target_gone", err: fmt.Errorf("gone: %w", runtime.ErrSnapshotTargetGone), wantCode: http.StatusNotFound},
+			{name: "run_mismatch", err: fmt.Errorf("mismatch: %w", runtime.ErrRunMismatch), wantCode: http.StatusNotFound},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				stops := &stopRecorder{}
@@ -255,6 +293,25 @@ func TestBroker_RevertAgent(t *testing.T) {
 				w := doActionWithBody(srv, http.MethodPost, api.AgentActionRevert, "run-1", "")
 				if w.Code != tc.wantCode {
 					t.Fatalf("status=%d body=%s, want %d", w.Code, w.Body.String(), tc.wantCode)
+				}
+				body := w.Body.String()
+				if tc.wantMsg != "" {
+					var errResp struct {
+						Error struct {
+							Message string `json:"message"`
+						} `json:"error"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+						t.Fatalf("decode error response %s: %v", body, err)
+					}
+					if errResp.Error.Message != tc.wantMsg {
+						t.Fatalf("error.message=%q, want %q (body=%s)", errResp.Error.Message, tc.wantMsg, body)
+					}
+				}
+				for _, forbidden := range tc.forbidTexts {
+					if strings.Contains(body, forbidden) {
+						t.Fatalf("HTTP %d response leaked internal detail %q: %s", w.Code, forbidden, body)
+					}
 				}
 			})
 		}

@@ -196,7 +196,10 @@ func (s *Server) snapshotTagAgent(w http.ResponseWriter, r *http.Request, id, pr
 			return
 		case errors.Is(err, scionrt.ErrTagAlreadyExists):
 			span.SetStatus(codes.Error, err.Error())
-			writeError(w, http.StatusConflict, ErrCodeConflict, err.Error(), nil)
+			s.agentLifecycleLog.Warn("Agent snapshot-tag conflict",
+				"agent_id", id, "project_id", projectID, "tag_name", req.Name, "error", err)
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				fmt.Sprintf("snapshot tag %q already exists", req.Name), nil)
 			return
 		default:
 			span.SetStatus(codes.Error, err.Error())
@@ -252,7 +255,10 @@ func (s *Server) revertAgent(w http.ResponseWriter, r *http.Request, id, project
 			return
 		case errors.Is(err, scionrt.ErrRevertPrecondition):
 			span.SetStatus(codes.Error, err.Error())
-			writeError(w, http.StatusConflict, ErrCodeConflict, err.Error(), nil)
+			s.agentLifecycleLog.Warn("Agent revert precondition failed",
+				"agent_id", id, "project_id", projectID, "error", err)
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				scionrt.ErrRevertPrecondition.Error(), nil)
 			return
 		default:
 			span.SetStatus(codes.Error, err.Error())
