@@ -1609,3 +1609,71 @@ func TestReapReviewRequestsPrincipalCanReviewErrorFailSafe(t *testing.T) {
 		t.Fatalf("request must stay open when principalCanReview errors: got=%+v err=%v", got, gerr)
 	}
 }
+
+func TestReviewRequestsRefusesNonMarkdownEntry(t *testing.T) {
+	cases := []struct {
+		name     string
+		filename string
+		body     string
+	}{
+		{name: "html", filename: "index.html", body: "<!doctype html><html><body><h1>Mockup</h1></body></html>"},
+		{name: "plain_text", filename: "notes.txt", body: "plain text notes\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, h, st, _ := newReviewRequestFixture(t)
+			pAlice := principal{PrincipalKindUser, "alice", ""}
+
+			pubReq := httptest.NewRequest(http.MethodPost,
+				"/api/v1/artifacts?name="+tc.filename+"&title=Non+Markdown&scope=proj-1",
+				strings.NewReader(tc.body))
+			pubReq = withPrincipal(pubReq, pAlice)
+			pubRec := httptest.NewRecorder()
+			svc.ServeHTTP(pubRec, pubReq)
+			if pubRec.Code != http.StatusCreated {
+				t.Fatalf("publish %s: %d %s", tc.filename, pubRec.Code, pubRec.Body.String())
+			}
+			var pubResp ArtifactResponse
+			if err := json.Unmarshal(pubRec.Body.Bytes(), &pubResp); err != nil {
+				t.Fatalf("decode publish: %v", err)
+			}
+			artID := pubResp.Artifact.ID
+
+			rec := doJSON(svc, http.MethodPost, "/api/v1/artifacts/"+artID+"/review-requests", "user", "alice",
+				CreateReviewRequestsBody{Reviewers: []string{"user:carol"}, Note: "please review"})
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("POST review-requests on %s = %d %s, want 422", tc.filename, rec.Code, rec.Body.String())
+			}
+			var errResp errorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("decode error: %v", err)
+			}
+			if errResp.Error.Code != CodeReviewNotSupported {
+				t.Fatalf("error.code = %q, want %q", errResp.Error.Code, CodeReviewNotSupported)
+			}
+			if errResp.Error.Message == "" {
+				t.Fatalf("expected non-empty error message")
+			}
+
+			reqs, err := st.ListReviewRequests(context.Background(), artID, 10)
+			if err != nil {
+				t.Fatalf("ListReviewRequests: %v", err)
+			}
+			if len(reqs) != 0 {
+				t.Errorf("stored review requests = %d, want 0", len(reqs))
+			}
+			grants, err := st.ListGrants(context.Background(), artID)
+			if err != nil {
+				t.Fatalf("ListGrants: %v", err)
+			}
+			for _, g := range grants {
+				if g.SubjectKind == SubjectPrincipal && g.SubjectRef == "user:carol" {
+					t.Errorf("unexpected principal grant created for carol: %+v", g)
+				}
+			}
+			if len(h.sentRequests) != 0 {
+				t.Errorf("sent notifications = %d, want 0", len(h.sentRequests))
+			}
+		})
+	}
+}

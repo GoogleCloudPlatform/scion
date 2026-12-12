@@ -765,4 +765,84 @@ describe('artifact-detail: review requests panel, withdraw, carry-forward & subm
     expect(el.shadowRoot!.querySelector('.reviewer-request-banner')).toBeNull();
     expect(el.shadowRoot!.querySelector('.review-requested-badge')).toBeNull();
   });
+
+  it('hides Request review button for non-markdown artifacts even when publisher', async () => {
+    const htmlResp = artifactResp({
+      canPublish: true,
+      canReview: false,
+      version: {
+        ...artifactResp().version!,
+        entryPath: 'index.html',
+        files: [
+          {
+            path: 'index.html',
+            size: 64,
+            sha256: 'html-sha',
+            mediaType: 'text/html',
+          },
+        ],
+      },
+    });
+    const el = await mountP2a({ resp: htmlResp, userId: 'u-alice' });
+    expect(el.shadowRoot!.querySelector('.request-review-btn')).toBeNull();
+  });
+
+  it('explains why review cannot start in the reviewer banner for non-markdown artifacts', async () => {
+    const htmlResp = artifactResp({
+      canPublish: false,
+      canReview: true,
+      version: {
+        ...artifactResp().version!,
+        entryPath: 'index.html',
+        files: [
+          {
+            path: 'index.html',
+            size: 64,
+            sha256: 'html-sha',
+            mediaType: 'text/html',
+          },
+        ],
+      },
+      reviewState: { requestedOfMe: OPEN_REQUEST },
+    });
+    const el = await mountP2a({ resp: htmlResp, userId: 'u-bob' });
+    const banner = el.shadowRoot!.querySelector('.reviewer-request-banner');
+    expect(banner).not.toBeNull();
+    expect(banner!.querySelector('.banner-start-review-btn')).toBeNull();
+    expect(banner!.querySelector('.banner-dismiss-request-btn')).not.toBeNull();
+    const reason = banner!.querySelector('.reviewer-request-reason');
+    expect(reason?.textContent).toContain('markdown only');
+  });
+
+  it('explains why review cannot start in the reviewer banner when viewing an older version', async () => {
+    const olderResp = artifactResp({
+      canPublish: false,
+      canReview: true,
+      artifact: { ...artifactResp().artifact, currentSeq: 3 },
+      version: { ...artifactResp().version!, seq: 2, ref: `scion://artifact/${ARTIFACT_ID}@2` },
+      reviewState: { requestedOfMe: OPEN_REQUEST },
+    });
+    const el = await mountP2a({ resp: olderResp, userId: 'u-bob' });
+    const banner = el.shadowRoot!.querySelector('.reviewer-request-banner');
+    expect(banner).not.toBeNull();
+    expect(banner!.querySelector('.banner-start-review-btn')).toBeNull();
+    expect(banner!.querySelector('.banner-dismiss-request-btn')).not.toBeNull();
+    const reason = banner!.querySelector('.reviewer-request-reason');
+    expect(reason?.textContent).toContain('latest version');
+  });
+
+  it('explains why review cannot start in the reviewer banner when review permission was revoked', async () => {
+    const noPermResp = artifactResp({
+      canPublish: false,
+      canReview: false,
+      reviewState: { requestedOfMe: OPEN_REQUEST },
+    });
+    const el = await mountP2a({ resp: noPermResp, userId: 'u-bob' });
+    const banner = el.shadowRoot!.querySelector('.reviewer-request-banner');
+    expect(banner).not.toBeNull();
+    expect(banner!.querySelector('.banner-start-review-btn')).toBeNull();
+    expect(banner!.querySelector('.banner-dismiss-request-btn')).not.toBeNull();
+    const reason = banner!.querySelector('.reviewer-request-reason');
+    expect(reason?.textContent).toContain('no longer have permission');
+  });
 });
