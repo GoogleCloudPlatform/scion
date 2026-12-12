@@ -18,6 +18,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import type { Agent, Project } from '../../shared/types.js';
 import type { ScionPageAgentDetail } from './agent-detail.js';
 import {
+  AGENT_SECRETS_FLAG,
   resetServerFlagStateForTests,
   setFeatureFlag,
   TOKENOMICS_TRAJECTORY_CAPTURE_FLAG,
@@ -74,6 +75,7 @@ describe('agent detail Trajectory tab visibility gate', () => {
     vi.stubGlobal('fetch', fetchMock);
     delete window.__SCION_FEATURES__;
     resetServerFlagStateForTests();
+    setFeatureFlag(AGENT_SECRETS_FLAG, false);
   });
 
   afterEach(() => {

@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -152,16 +153,14 @@ func newSecretRequestsFixture(t *testing.T, enableExp bool) *secretRequestsFixtu
 	fb := &failingSecretBackend{SecretBackend: srv.GetSecretBackend()}
 	srv.SetSecretBackend(fb)
 
-	if enableExp {
-		raw := json.RawMessage(`{"overrides":{"hub.agent_secrets":true}}`)
-		_, err := st.UpsertHubSetting(ctx, "experiments", raw, "test", -1, "managed")
-		require.NoError(t, err)
-		ops := NewOperationalSettings(st, emptyKoanf(), emptyKoanf())
-		_, err = ops.Refresh(ctx)
-		require.NoError(t, err)
-		srv.SetOperationalSettings(ops)
-		require.True(t, srv.experimentEnabled(experiments.AgentSecrets))
-	}
+	raw := json.RawMessage(fmt.Sprintf(`{"overrides":{"hub.agent_secrets":%t}}`, enableExp))
+	_, err := st.UpsertHubSetting(ctx, "experiments", raw, "test", -1, "managed")
+	require.NoError(t, err)
+	ops := NewOperationalSettings(st, emptyKoanf(), emptyKoanf())
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	require.Equal(t, enableExp, srv.experimentEnabled(experiments.AgentSecrets))
 
 	proj := &store.Project{
 		ID:   api.NewUUID(),

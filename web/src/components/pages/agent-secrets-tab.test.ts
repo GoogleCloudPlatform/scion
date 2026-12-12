@@ -105,6 +105,7 @@ describe('agent detail and edit pages — Secrets tab experiment gate', () => {
     }
 
     it('hides the Secrets tab when hub.agent_secrets is off', async () => {
+      window.__SCION_FEATURES__ = { [AGENT_SECRETS_FLAG]: false };
       const el = await mountDetail(makeAgent({ actions: ['read', 'update'] }));
       expect(el.shadowRoot!.querySelector('[data-testid="agent-secrets-tab"]')).toBeNull();
       expect(el.shadowRoot!.querySelector('scion-secret-list')).toBeNull();
@@ -132,6 +133,7 @@ describe('agent detail and edit pages — Secrets tab experiment gate', () => {
     });
 
     it('shows the Secrets tab reactively when the feature flag turns on', async () => {
+      setFeatureFlag(AGENT_SECRETS_FLAG, false);
       const el = await mountDetail(makeAgent({ actions: ['read', 'update'] }));
       expect(el.shadowRoot!.querySelector('[data-testid="agent-secrets-tab"]')).toBeNull();
 
@@ -152,6 +154,7 @@ describe('agent detail and edit pages — Secrets tab experiment gate', () => {
     }
 
     it('hides the Secrets tab when hub.agent_secrets is off', async () => {
+      window.__SCION_FEATURES__ = { [AGENT_SECRETS_FLAG]: false };
       const el = await mountEdit(makeAgent({ actions: ['read', 'update'] }));
       expect(el.shadowRoot!.querySelector('[data-testid="agent-secrets-tab"]')).toBeNull();
       expect(el.shadowRoot!.querySelector('scion-secret-list')).toBeNull();

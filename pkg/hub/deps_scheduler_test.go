@@ -165,7 +165,7 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	uninitDeps := schedulerDeps{s: uninitSrv}
 	assert.True(t, uninitDeps.Store() == nil, "unset Server.store must return untyped nil")
 	assert.True(t, uninitDeps.Engine() == nil, "unset Server.scheduler must return untyped nil")
-	assert.False(t, uninitDeps.ExecSchedulesEnabled(), "unset Server must fail closed for ExecSchedulesEnabled")
+	assert.Equal(t, uninitSrv.execSchedulesEnabled(), uninitDeps.ExecSchedulesEnabled(), "unset Server ExecSchedulesEnabled must match Server.execSchedulesEnabled")
 	assert.False(t, uninitDeps.ScheduleFireDetaches(store.Schedule{ID: "s1", EventType: "message"}, store.ScheduledEvent{ID: "e1", EventType: "message"}),
 		"unset Server must fail closed for ScheduleFireDetaches")
 	uninitRunOutcome := uninitDeps.RunScheduleNow(ctx, store.Schedule{ID: "s1"}, store.ScheduledEvent{ID: "e1"}, false)

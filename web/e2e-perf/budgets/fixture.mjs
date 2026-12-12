@@ -182,7 +182,7 @@ export function buildFixture() {
           'hub.access_constraints': false,
           'hub.admin_managed_brokers': false,
           'hub.agent_edit_held': false,
-          'hub.agent_secrets': false,
+          'hub.agent_secrets': true,
           'hub.artifact_archive': false,
           // Pinned off for the frozen perf-budget fixture so the project page
           // mounts <scion-file-browser> and matches perfBudgetWebRequests and
@@ -201,7 +201,7 @@ export function buildFixture() {
           'hub.decision_retention': false,
           'hub.effective_permissions': false,
           'hub.exec_containers': false,
-          'hub.exec_schedules': false,
+          'hub.exec_schedules': true,
           'hub.flat_runtime_brokers': true,
           'hub.github_extra_repos': false,
           'hub.github_triggers': false,
@@ -211,7 +211,7 @@ export function buildFixture() {
           'hub.large_uploads': false,
           'hub.message_policies': false,
           'hub.scim_provisioning': false,
-          'hub.system_one': false,
+          'hub.system_one': true,
           'hub.triggers': false,
           'hub.user_delete_force_cascade': true,
           'hub.view_as_member': false,

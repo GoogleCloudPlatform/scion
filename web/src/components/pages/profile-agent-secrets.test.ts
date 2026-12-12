@@ -108,6 +108,7 @@ describe('<scion-page-profile-agent-secrets>', () => {
   });
 
   it('renders 404 and makes zero API calls when hub.agent_secrets is off (AC-13)', async () => {
+    setFeatureFlag(AGENT_SECRETS_FLAG, false);
     const page = document.createElement(
       'scion-page-profile-agent-secrets'
     ) as ScionPageProfileAgentSecrets;

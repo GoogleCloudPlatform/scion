@@ -841,12 +841,23 @@ func TestTestAdminA3_RuntimeSecretReadClamped(t *testing.T) {
 		tok := srv.generateRecordedAgentToken(t, agentID, own, scopes, []string{rootID})
 		return doRequestWithAgentToken(t, srv, http.MethodPost, "/api/v1/agent/secrets", secretFetchRequest{Keys: []string{"A3_SECRET"}}, tok)
 	}
+	assertClamped := func(t *testing.T, rec *httptest.ResponseRecorder, label string) {
+		t.Helper()
+		// With hub.agent_secrets default-ON, bulk fetch admits agent-scope lookup
+		// without project:secret:read and denies the project-scope fallback per item
+		// as not_found without revealing the project secret value.
+		assert.Equal(t, http.StatusOK, rec.Code, "%s: %s", label, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "a3-value")
+		var resp secretFetchResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp), "%s: %s", label, rec.Body.String())
+		require.Len(t, resp.Secrets, 1, "%s: %+v", label, resp.Secrets)
+		assert.Equal(t, "not_found", resp.Secrets[0].Status, "%s: %+v", label, resp.Secrets[0])
+	}
 	rec := fetch(root.ID, store.FixtureProvenance{RootID: root.ID, IssuerID: issuer.ID})
-	assert.Equal(t, http.StatusForbidden, rec.Code, "admin-rooted agent, own project: %s", rec.Body.String())
-	assert.NotContains(t, rec.Body.String(), "a3-value")
+	assertClamped(t, rec, "admin-rooted agent, own project")
 	// The same with only the ancestry naming the admin kind (no stamp).
 	rec = fetch(root.ID, store.FixtureProvenance{})
-	assert.Equal(t, http.StatusForbidden, rec.Code, "ancestry head is the admin kind: %s", rec.Body.String())
+	assertClamped(t, rec, "ancestry head is the admin kind")
 	rec = fetch(issuer.ID, store.FixtureProvenance{})
 	assert.Equal(t, http.StatusOK, rec.Code, "human-rooted control: %s", rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "a3-value")

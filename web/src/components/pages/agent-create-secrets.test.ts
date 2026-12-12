@@ -82,11 +82,7 @@ async function mountCreate(experimentOn: boolean): Promise<{
   page: CreatePrivate;
   form: ScionAgentConfigForm;
 }> {
-  if (experimentOn) {
-    window.__SCION_FEATURES__ = { [AGENT_SECRETS_FLAG]: true };
-  } else {
-    delete window.__SCION_FEATURES__;
-  }
+  window.__SCION_FEATURES__ = { [AGENT_SECRETS_FLAG]: experimentOn };
   stubFetch();
   const el = document.createElement('scion-page-agent-create');
   document.body.appendChild(el);

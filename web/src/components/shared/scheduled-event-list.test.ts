@@ -717,6 +717,7 @@ describe('scion-scheduled-event-list exec authoring and detail (ptone/scion#7886
 
   it('hides the event type selector when hub.exec_schedules is off and shows it when on', async () => {
     const { setFeatureFlag } = await import('../../utils/feature-flags.js');
+    setFeatureFlag('hub.exec_schedules', false);
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve(json({ events: [] })))

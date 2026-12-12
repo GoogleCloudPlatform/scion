@@ -47,7 +47,7 @@ scion schedule create \
 
 Pass `--name` to attach an optional label to a one-shot event. It is shown in `scion schedule list` and `scion schedule get`, and can be passed to `scion schedule cancel <name>` when the name uniquely identifies a pending visible event (if multiple pending events share the name, `cancel` reports the ambiguity and lists the candidates). When run inside an agent, `--agent` defaults to the calling agent; on creation, text output also prints a `cancel with: scion schedule cancel <id>` hint.
 
-When the `hub.exec_schedules` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is enabled (off by default) along with `hub.conduit` (on by default outside hosted HA), `scion schedule create --type exec` (or `POST /api/v1/projects/{projectId}/scheduled-events` with `eventType: "exec"`) can also run a non-interactive command inside an agent's container over Conduit without sending a message or starting an LLM turn; see [Exec Schedules (Experimental)](#exec-schedules-experimental).
+When the `hub.exec_schedules` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is enabled (on by default) along with `hub.conduit` (on by default outside hosted HA), `scion schedule create --type exec` (or `POST /api/v1/projects/{projectId}/scheduled-events` with `eventType: "exec"`) can also run a non-interactive command inside an agent's container over Conduit without sending a message or starting an LLM turn; see [Exec Schedules (Experimental)](#exec-schedules-experimental).
 
 ---
 

@@ -112,7 +112,7 @@ const ALL_CREATE_KEYS = [
 ];
 
 describe('create mode: fields and tabs', () => {
-  it('renders every former Additional Options field in the five tabs', async () => {
+  it('renders every former Additional Options field in the six tabs', async () => {
     const el = await mount();
     const keys = Array.from(el.shadowRoot!.querySelectorAll('.field[data-key]'))
       .map((f) => (f as HTMLElement).dataset.key)
@@ -127,6 +127,7 @@ describe('create mode: fields and tabs', () => {
       'Prompts',
       'Limits & Resources',
       'Environment & Labels',
+      'Secrets',
     ]);
     expect(el.shadowRoot!.querySelector('[data-testid="tier-summary"]')).toBeNull();
   });

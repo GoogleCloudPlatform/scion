@@ -101,7 +101,7 @@ func TestWakeTimeout_HoldsKindReadyAndRedrivesOnReady(t *testing.T) {
 			ctx := context.Background()
 			_, err := s.SetAgentRunID(ctx, agent.ID, "run-p2a-"+trigger, nil)
 			require.NoError(t, err)
-			require.False(t, srv.conduitDeliverEnabled(), "precondition: exec path with conduit_deliver off")
+			require.False(t, srv.conduitDeliverEnabled(), "precondition: exec path with conduit delivery disabled (no conduit router in fixture)")
 
 			disp := &wakeRecordingDispatcher{}
 			srv.SetDispatcher(disp)
@@ -284,7 +284,7 @@ func TestExecPath_SecondSendQueuesBehindReadyHoldFIFO(t *testing.T) {
 		ctx := context.Background()
 		_, err := s.SetAgentRunID(ctx, agent.ID, "run-p2a-fifo", nil)
 		require.NoError(t, err)
-		require.False(t, srv.conduitDeliverEnabled(), "precondition: default exec path with conduit_deliver off")
+		require.False(t, srv.conduitDeliverEnabled(), "precondition: default exec path with conduit delivery disabled (no conduit router in fixture)")
 
 		disp := &wakeRecordingDispatcher{}
 		srv.SetDispatcher(disp)

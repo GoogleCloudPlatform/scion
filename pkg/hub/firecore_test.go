@@ -1981,8 +1981,9 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 		}
 		ms.schedules[scRow.ID] = scRow
 
-		// With hub.exec_schedules disabled by default on newEventHandlerTestServer,
+		// With hub.exec_schedules explicitly disabled,
 		// execAction.Preauthorize returns unadmitted skip ("exec schedules disabled").
+		setFireCoreExperiments(t, srv, map[string]bool{experiments.ExecSchedules: false})
 		srv.executeSchedule(context.Background(), *scRow, now)
 		srv.scheduledDetachedFires.wg.Wait()
 

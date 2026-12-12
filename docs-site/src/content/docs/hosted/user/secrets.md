@@ -494,7 +494,7 @@ Whenever authorization withholds a user-scoped secret at start or restart, or re
 ## Agent-Scoped Secrets
 
 :::note[Experimental]
-Agent-scoped secrets require the `hub.agent_secrets` [experiment](/scion/reference/experiments/), which is off by default. While it is off, the Hub rejects the `agent` scope with `400 invalid scope: agent` and delivers no agent-scoped secrets.
+Agent-scoped secrets require the `hub.agent_secrets` [experiment](/scion/reference/experiments/), which is on by default. While it is off, the Hub rejects the `agent` scope with `400 invalid scope: agent` and delivers no agent-scoped secrets.
 :::
 
 When `hub.agent_secrets` is enabled, Scion supports **agent-scoped secrets** (`scope=agent`, keyed by the agent's stable UUID): secrets bound to a single agent and readable only by that agent's token.
@@ -648,7 +648,7 @@ Secret request rows never store secret values and are retained as a request log 
 
 ### Experiment Gate (`hub.agent_secrets`)
 
-`hub.agent_secrets` is a server- and web-layer experiment (alpha, off by default). While it is off:
+`hub.agent_secrets` is a server- and web-layer experiment (alpha, on by default). While it is off:
 - `scope=agent` is rejected (`400 invalid scope`) on secret CRUD and agent secret routes, and agent-scope secrets are skipped by launch delivery.
 - `CreateAgentRequest.Secrets` is refused with `400 invalid_request` (message `… (experiment not enabled)`), and outbound messages carrying `secret_requests` are refused with `400 experiment_disabled`.
 - `/api/v1/secret-requests/{messageId}` (plus `/fulfill` and `/dismiss`) and `/api/v1/agent/secret-requests` (plus `/withdraw`) answer `404`.

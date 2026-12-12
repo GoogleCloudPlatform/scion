@@ -49,6 +49,7 @@ declare global {
 const DEFAULT_ON_FLAGS = new Set([
   'federation.project_visitors',
   'hub.agent_edit_held',
+  'hub.agent_secrets',
   'hub.artifact_archive',
   'hub.artifacts',
   'hub.artifacts_open_review_check',
@@ -58,7 +59,9 @@ const DEFAULT_ON_FLAGS = new Set([
   'hub.code_span_mentions',
   'hub.decision_retention',
   'hub.effective_permissions',
+  'hub.exec_schedules',
   'hub.flat_runtime_brokers',
+  'hub.system_one',
   'hub.user_delete_force_cascade',
   'hub.view_as_member',
   'lifecycle.idle_suspend',
@@ -280,7 +283,7 @@ export function agentLimitCeilingsEnabled(): boolean {
  * tab inside Additional Options on the create-agent page, and secret-request
  * cards and standalone page. Presentation only: the hub enforces the
  * experiment on every agent-scope secret route, create-time secrets field,
- * and secret-request route. Default OFF.
+ * and secret-request route. Default ON.
  */
 export const AGENT_SECRETS_FLAG = 'hub.agent_secrets';
 
@@ -485,7 +488,7 @@ export function execContainersEnabled(): boolean {
  * offers the `exec` event type in the recurring schedule and one-shot
  * scheduled event create dialogs. Presentation only: the hub checks
  * `hub.exec_schedules` (and conduit exec control) on create, PATCH, and
- * resume. Default OFF.
+ * resume. Default ON.
  */
 export const EXEC_SCHEDULES_FLAG = 'hub.exec_schedules';
 
@@ -681,7 +684,7 @@ export const SSE_HIDDEN_TAB_CLOSE_FLAG = 'web.sse_hidden_tab_close';
  * System One provider administration (hub.system_one, ptone/scion#8044 / #8779):
  * gates the System One Providers admin navigation entry and page. Presentation
  * only: the hub enforces the experiment (404 when off) and admin permissions on
- * every /api/v1/admin/system-one/* route. Default OFF.
+ * every /api/v1/admin/system-one/* route. Default ON.
  */
 export const SYSTEM_ONE_FLAG = 'hub.system_one';
 

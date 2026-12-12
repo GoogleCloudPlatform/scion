@@ -496,7 +496,7 @@ func TestAgentSecretFetch_ProjectDecisionEvaluatedOncePerRequest(t *testing.T) {
 }
 
 // TestAgentSecretFetch_DeniedRequestReadsNoMetadata pins that a denied
-// project decision makes no GetMeta call at all.
+// project decision makes no project-scope GetMeta call at all.
 func TestAgentSecretFetch_DeniedRequestReadsNoMetadata(t *testing.T) {
 	f := newMaterialFixture(t, "denied-no-metadata")
 	setBackfillCompleted(t, f.Store) // no edge post-backfill -> ceiling denies
@@ -504,6 +504,7 @@ func TestAgentSecretFetch_DeniedRequestReadsNoMetadata(t *testing.T) {
 	counting := &countingSecretBackend{SecretBackend: f.Server.secretBackend}
 	seedSecret(t, counting, "NO_META_KEY", "v", "", "", f.ProjectID)
 	counting.getMetaCalls = 0
+	counting.getMetaByScope = nil
 	f.Server.SetSecretBackend(counting)
 
 	rec := doRequestWithAgentToken(t, f.Server, http.MethodPost, "/api/v1/agent/secrets",
@@ -516,8 +517,11 @@ func TestAgentSecretFetch_DeniedRequestReadsNoMetadata(t *testing.T) {
 	if len(resp.Secrets) != 1 || resp.Secrets[0].Status != "not_found" {
 		t.Fatalf("expected not_found, got %+v", resp.Secrets)
 	}
-	if counting.getMetaCalls != 0 {
-		t.Fatalf("expected no GetMeta call on a denied decision, got %d", counting.getMetaCalls)
+	if got := counting.getMetaByScope[store.ScopeProject]; got != 0 {
+		t.Fatalf("expected no project-scope GetMeta call on a denied decision, got %d (by scope: %v)", got, counting.getMetaByScope)
+	}
+	if counting.getCalls != 0 {
+		t.Fatalf("expected no Get call on a denied decision, got %d", counting.getCalls)
 	}
 }
 

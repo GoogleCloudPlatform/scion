@@ -100,6 +100,8 @@ vi.mock('../../utils/feature-flags.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../utils/feature-flags.js')>();
   return {
     ...actual,
+    isFeatureEnabled: (flag: string) =>
+      flag === actual.AGENT_SECRETS_FLAG ? false : actual.isFeatureEnabled(flag),
     neverSuspendEnabled: () => mockNeverSuspendEnabled,
   };
 });

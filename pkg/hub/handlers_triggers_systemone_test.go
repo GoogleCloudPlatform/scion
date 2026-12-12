@@ -82,6 +82,7 @@ func TestTriggerAuthoring_SystemOneD1AllowlistAndD2AgentExclusion(t *testing.T) 
 	soExpr := `{"inputs":["event.subject"],"spec":{"version":1,"binding":{"instance":"hub-judge"},"questions":[{"id":"q1","type":"binary","instructions":"Is this urgent?"}],"output":{"question":"q1"}}}`
 
 	// 1. With hub.system_one OFF: authoring a system_one element is refused (400 invalid_rule, unknown_dialect).
+	enableSystemOneExperimentForTriggerTest(t, f.srv, false)
 	recOff := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "so-exp-off",
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},

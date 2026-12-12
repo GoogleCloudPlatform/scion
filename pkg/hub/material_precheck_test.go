@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -230,10 +231,38 @@ func TestAgentSecretRead_RequiresProjectSecretReadPermission(t *testing.T) {
 
 	seedSecret(t, f.Server.secretBackend, "CAP_KEY", "v", "", "", f.ProjectID)
 
+	// With hub.agent_secrets default-ON, bulk fetch and unscoped by-key get admit
+	// agent-scope lookup without ScopeProjectSecretRead and deny the project-scope
+	// fallback without revealing the value; explicit ?scope=project and ?scope=user
+	// are rejected with 403.
 	rec := doRequestWithAgentToken(t, f.Server, http.MethodPost, "/api/v1/agent/secrets",
 		secretFetchRequest{Keys: []string{"CAP_KEY"}}, f.Token)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("bulk fetch: expected 403, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bulk fetch (agent_secrets on): expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var fetchResp secretFetchResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &fetchResp))
+	if len(fetchResp.Secrets) != 1 || fetchResp.Secrets[0].Status != "not_found" {
+		t.Fatalf("bulk fetch (agent_secrets on): expected not_found, got %+v", fetchResp.Secrets)
+	}
+
+	recUnscoped := doRequestWithAgentToken(t, f.Server, http.MethodGet, "/api/v1/agents/"+f.AgentID+"/secrets/CAP_KEY", nil, f.Token)
+	if recUnscoped.Code != http.StatusNotFound {
+		t.Fatalf("by-key get, unscoped (agent_secrets on): expected 404, got %d: %s", recUnscoped.Code, recUnscoped.Body.String())
+	}
+
+	recExplicitProj := doRequestWithAgentToken(t, f.Server, http.MethodGet, "/api/v1/agents/"+f.AgentID+"/secrets/CAP_KEY?scope=project", nil, f.Token)
+	if recExplicitProj.Code != http.StatusForbidden {
+		t.Fatalf("by-key get, explicit project scope (agent_secrets on): expected 403, got %d: %s", recExplicitProj.Code, recExplicitProj.Body.String())
+	}
+
+	// With hub.agent_secrets off, bulk fetch and both by-key scopes are rejected
+	// at precheck with 403.
+	setServerExperimentDefault(t, f.Server, experiments.AgentSecrets, false)
+	recOff := doRequestWithAgentToken(t, f.Server, http.MethodPost, "/api/v1/agent/secrets",
+		secretFetchRequest{Keys: []string{"CAP_KEY"}}, f.Token)
+	if recOff.Code != http.StatusForbidden {
+		t.Fatalf("bulk fetch (agent_secrets off): expected 403, got %d: %s", recOff.Code, recOff.Body.String())
 	}
 
 	recProject := doRequestWithAgentToken(t, f.Server, http.MethodGet, "/api/v1/agents/"+f.AgentID+"/secrets/CAP_KEY", nil, f.Token)

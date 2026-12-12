@@ -107,13 +107,11 @@ func newSystemOneTestServer(t *testing.T, enabled bool) (*Server, store.Store, *
 		return nil, egress.ErrAuth
 	})
 
-	if enabled {
-		ctx := context.Background()
-		ops := srv.GetOperationalSettings()
-		doc := fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.SystemOne)
-		_, err := ops.Update(ctx, "experiments", json.RawMessage(doc), "test", ops.SectionRevision("experiments"), "managed")
-		require.NoError(t, err)
-	}
+	ctx := context.Background()
+	ops := srv.GetOperationalSettings()
+	doc := fmt.Sprintf(`{"overrides":{%q:%t}}`, experiments.SystemOne, enabled)
+	_, err := ops.Update(ctx, "experiments", json.RawMessage(doc), "test", ops.SectionRevision("experiments"), "managed")
+	require.NoError(t, err)
 	return srv, s, localBackend
 }
 

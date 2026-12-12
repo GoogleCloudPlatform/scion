@@ -1597,6 +1597,8 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/app/rollback":                              {"id": f.project},
 		"/api/v1/projects/{id}/app/detach":                                {"id": f.project},
 		"/api/v1/projects/{id}/app/sync":                                  {"id": f.project},
+		"/api/v1/projects/{id}/system-one/instances":                      {"id": f.project},
+		"/api/v1/projects/{id}/system-one/instances/{name}":               {"id": f.project, "name": "li-sysone"},
 
 		// --- group family ---
 		"/api/v1/groups/{id}":                                 {"id": f.group},
