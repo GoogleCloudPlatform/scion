@@ -797,6 +797,73 @@ func outboundMessageSendError(recipient string, err error) error {
 	return wrapHubError(fmt.Errorf("failed to send message to %s: %w", recipient, err))
 }
 
+const (
+	deletedAgentLookupTimeout  = 5 * time.Second
+	deletedAgentLookupMaxPages = 20
+)
+
+// lookupDeletedAgent checks whether agentName matches a soft-deleted agent in
+// the same project, using the caller's existing project agent list endpoint
+// with includeDeleted=true. Because this goes through the same project-scoped
+// list authorization the caller already has for `scion list --deleted`, it
+// never reveals a deleted agent the caller could not already list. On any
+// lookup failure, it returns (zero, false) so the caller falls back to the
+// plain not-found error. When multiple soft-deleted records match (for example
+// after an agent name was reused), the most recent DeletedAt wins.
+func lookupDeletedAgent(ctx context.Context, agentSvc hubclient.AgentService, agentName string) (time.Time, bool) {
+	if agentSvc == nil || agentName == "" {
+		return time.Time{}, false
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, deletedAgentLookupTimeout)
+	defer cancel()
+
+	targetSlug := api.Slugify(agentName)
+	opts := &hubclient.ListAgentsOptions{
+		IncludeDeleted: true,
+		Page:           apiclient.PageOptions{Limit: 500},
+	}
+
+	var latestDeletedAt time.Time
+	found := false
+	for page := 0; page < deletedAgentLookupMaxPages; page++ {
+		resp, err := agentSvc.List(lookupCtx, opts)
+		if err != nil || resp == nil {
+			break
+		}
+		for _, a := range resp.Agents {
+			if a.DeletedAt.IsZero() {
+				continue
+			}
+			if a.Slug == agentName || a.Name == agentName || (targetSlug != "" && a.Slug == targetSlug) || a.ID == agentName {
+				if !found || a.DeletedAt.After(latestDeletedAt) {
+					latestDeletedAt = a.DeletedAt
+					found = true
+				}
+			}
+		}
+		if resp.Page.NextCursor == "" || resp.Page.NextCursor == opts.Page.Cursor {
+			break
+		}
+		opts.Page.Cursor = resp.Page.NextCursor
+	}
+	return latestDeletedAt, found
+}
+
+// agentMessageSendErrorWithLookup renders a failed same-project agent-message
+// send. When the hub returned 404 agent_not_found, it checks whether the name
+// matches a soft-deleted agent in the same project (via includeDeleted=true)
+// and reports the deletion time when found; otherwise it falls back to
+// agentMessageSendError.
+func agentMessageSendErrorWithLookup(ctx context.Context, agentSvc hubclient.AgentService, agentName string, err error) error {
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) && apiErr.IsNotFound() && apiErr.Code == apiclient.ErrCodeAgentNotFound {
+		if deletedAt, ok := lookupDeletedAgent(ctx, agentSvc, agentName); ok {
+			return wrapHubError(fmt.Errorf("agent '%s' was deleted at %s; message not sent: %w", agentName, deletedAt.UTC().Format(time.RFC3339), err))
+		}
+	}
+	return agentMessageSendError(agentName, err)
+}
+
 // agentMessageSendError renders a failed agent-message send. A 404 with the
 // hub's agent_not_found code means the recipient does not exist (deleted,
 // reaped, or misspelled), so the error states that plainly and names the
@@ -864,7 +931,7 @@ func sendMessageViaHub(hubCtx *HubContext, agentName string, message string, int
 		ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
-		return agentMessageSendError(agentName, err)
+		return agentMessageSendErrorWithLookup(context.Background(), agentSvc, agentName, err)
 	}
 
 	return finishMessageSend(hubCtx, messageResponseID(resp), resp, false, func() {
@@ -1009,7 +1076,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 				AttachmentIDs: attachmentIDs,
 			})
 			if err != nil {
-				return agentMessageSendError(ref.Value, err)
+				return agentMessageSendErrorWithLookup(context.Background(), agentSvc, ref.Value, err)
 			}
 			return finishMessageSend(hubCtx, messageResponseID(resp), resp, false, func() {
 				if resp != nil {
@@ -1147,7 +1214,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
-		return agentMessageSendError(ref.Value, err)
+		return agentMessageSendErrorWithLookup(context.Background(), agentSvc, ref.Value, err)
 	}
 	return finishMessageSend(hubCtx, messageResponseID(humanResp), humanResp, false, func() {
 		if humanResp != nil {
