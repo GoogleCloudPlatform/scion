@@ -9,10 +9,14 @@ harness config but should keep its identity, conversations, and lineage, use
 `scion reincarnate <agent>` (or `scion reincarnate` from inside the agent, to migrate
 itself) instead of delete-and-recreate; see its `--help` for the contract.
 Patch flags (`--model`, `--image`, `--role`, `--service-account`, `--thinking-level`,
-`--harness-auth`, and `--harness`, which deletes and rebuilds the agent home) change that
-setting on the new generation; `reincarnate` refreshes the agent's existing template and
+`--harness-auth`, and `--harness`, which deletes and rebuilds the agent home — clearing
+harness-local state and auth) change that setting on the new generation; omit patch flags
+you do not intend to change. `reincarnate` refreshes the agent's existing template and
 has no flag to switch to a different template (switching templates requires deleting and
-recreating at a safe boundary).
+recreating at a safe boundary). When a Hub template must be refreshed from its stored
+source URL first, use `scion templates update <name>` (defaults to `--scope project` in
+agent mode; `--url` is disallowed) rather than `scion templates sync`, which uploads a
+local template directory.
 Reincarnating another agent needs permission to delegate its role, but the agent keeps
 its existing delegator (and so its authority) unless you change its role with `--role`.
 An agent denied with `ceiling_unrecorded` (for example, it cannot assign a service
@@ -20,8 +24,10 @@ account after a hub upgrade) has a delegation chain without recorded provenance.
 authorized user to reincarnate it, or to recreate it directly: a user's reincarnation
 re-records the agent's delegation with that user as delegator, even without a role
 change. Reincarnating it yourself, or from another agent, keeps the chain and does not
-clear the denial. Run `--dry-run` first to catch unintended model or config fallback
-drift, move any needed container-local `/tmp/` files to persistent storage beforehand
+clear the denial. Run `--dry-run` first and reconcile every planned diff (as well as any
+unchanged legacy literal setting) against the owner's intended template, harness config,
+and model/effort — recording any explicit patch flags passed to launch — to catch
+unintended model or config fallback drift, move any needed container-local `/tmp/` files to persistent storage beforehand
 (in-place container recreation wipes `/tmp/`, while keeping the agent home unless
 `--harness` or `--broker` rebuilds it), and record active branch, `HEAD` SHA, and
 any backup ref in `--handoff-file` when workspace Git state matters. Because reincarnation returns before the
@@ -32,7 +38,9 @@ installed `gh://` skill revisions when a task depends on newly merged guidance
 (`--dry-run` does not show `gh://` skill commit changes). That `resolvedVersion` proves
 only what was installed on disk, not whether the harness loaded or read the skill;
 `source: local` platform skills are verified by `SKILL.md` SHA-256, and mutable `gh://`
-refs (such as `@main`) may serve cached revisions until the cache window expires.
+refs (such as `@main`) use a jittered cache (`30m +/-25%` TTL plus up to `24h`
+stale-while-revalidate during background refresh), so elapsed wall-clock time alone never
+proves fresh pickup — always verify `resolvedVersion` in `~/.scion/resolved-skills.json`.
 
 ### Moving to another Runtime Broker
 
