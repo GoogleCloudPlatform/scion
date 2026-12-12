@@ -15,9 +15,11 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -159,11 +161,21 @@ func assertFileContents(t *testing.T, dir string, want map[string]string) {
 // that a non-force upgrade of a bundled harness-config (directory name equals
 // the harness name) replaces stale provisioner scripts with the bundled
 // copies, backs each one up first, reports refresh_file actions, and
-// preserves other existing files.
+// preserves locally edited tracked bundled files.
 func TestUpgradeHarnessConfig_RefreshesProvisionerScriptsWithoutForce(t *testing.T) {
+	manifestData, err := json.Marshal(harnessConfigSeedManifest{
+		Version: harnessConfigSeedManifestVersion,
+		Files: map[string]string{
+			"dialect.yaml": sha256Digest([]byte("# bundled dialect v1")),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	existing := map[string]string{
-		"config.yaml":  upgradeFixtureConfig,
-		"dialect.yaml": "# user dialect",
+		"config.yaml":                 upgradeFixtureConfig,
+		"dialect.yaml":                "# user dialect",
+		HarnessConfigSeedManifestFile: string(manifestData),
 	}
 	for rel, content := range staleScripts {
 		existing[rel] = content
@@ -519,4 +531,160 @@ func TestUpgradeHarnessConfig_SkipsPatternMatchedFiles(t *testing.T) {
 	if plan.Changed || len(plan.Actions) != 0 {
 		t.Errorf("second upgrade should be a no-op, got changed=%v actions=%+v", plan.Changed, plan.Actions)
 	}
+}
+
+func TestUpgradeHarnessConfig_BundledFileManifestParity(t *testing.T) {
+	t.Run("tracked unmodified refresh and local edit preservation", func(t *testing.T) {
+		v1 := fstest.MapFS{
+			"myh/config.yaml":             &fstest.MapFile{Data: []byte(upgradeFixtureConfig)},
+			"myh/dialect.yaml":            &fstest.MapFile{Data: []byte("# dialect v1")},
+			"myh/home/.bashrc":            &fstest.MapFile{Data: []byte("# bashrc v1")},
+			"myh/home/.myh/settings.json": &fstest.MapFile{Data: []byte(`{"v":1}`)},
+		}
+		v2 := fstest.MapFS{
+			"myh/config.yaml":             &fstest.MapFile{Data: []byte(upgradeFixtureConfig)},
+			"myh/dialect.yaml":            &fstest.MapFile{Data: []byte("# dialect v2")},
+			"myh/home/.bashrc":            &fstest.MapFile{Data: []byte("# bashrc v2")},
+			"myh/home/.myh/settings.json": &fstest.MapFile{Data: []byte(`{"v":2}`)},
+		}
+
+		hcDir := filepath.Join(t.TempDir(), "myh")
+		if err := SeedHarnessConfigFromDir(hcDir, v1, "myh", false); err != nil {
+			t.Fatalf("seed v1: %v", err)
+		}
+		// Edit settings.json locally; chmod +x on home/.bashrc.
+		writeFile(t, filepath.Join(hcDir, "home", ".myh", "settings.json"), `{"local":true}`)
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(filepath.Join(hcDir, "home", ".bashrc"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		h := &MockHarness{NameVal: "myh"}
+		// Dry run reports actions without writing files, backups, or updating manifest.
+		dryPlan, err := UpgradeHarnessConfig(hcDir, h, HarnessConfigUpgradeOptions{
+			DryRun:      true,
+			Now:         fixedTime,
+			HarnessesFS: v2,
+		})
+		if err != nil {
+			t.Fatalf("dry-run upgrade: %v", err)
+		}
+		if !dryPlan.Changed {
+			t.Fatal("dry-run plan should report Changed=true")
+		}
+		if len(dryPlan.Backups) != 0 {
+			t.Errorf("dry-run should write no backups, got %v", dryPlan.Backups)
+		}
+		refreshed := actionsOfType(dryPlan, "refresh_file")
+		for _, rel := range []string{"dialect.yaml", "home/.bashrc"} {
+			if _, ok := refreshed[rel]; !ok {
+				t.Errorf("dry-run missing refresh_file for %s, got %+v", rel, dryPlan.Actions)
+			}
+		}
+		skipped := actionsOfType(dryPlan, "skip_file")
+		if a, ok := skipped["home/.myh/settings.json"]; !ok || a.Detail != "local modifications detected; preserved" {
+			t.Errorf("dry-run skip_file for settings.json = %+v, want local modifications preserved", a)
+		}
+		assertFileContents(t, hcDir, map[string]string{
+			"dialect.yaml":            "# dialect v1",
+			"home/.bashrc":            "# bashrc v1",
+			"home/.myh/settings.json": `{"local":true}`,
+		})
+		if _, err := os.Stat(filepath.Join(hcDir, HarnessConfigUpgradeBackupsDir)); !os.IsNotExist(err) {
+			t.Errorf("dry-run created backup dir: %v", err)
+		}
+
+		// Real run refreshes unmodified files with backups under .scion-upgrade-backups/.
+		plan, err := UpgradeHarnessConfig(hcDir, h, HarnessConfigUpgradeOptions{
+			Now:         fixedTime,
+			HarnessesFS: v2,
+		})
+		if err != nil {
+			t.Fatalf("upgrade: %v", err)
+		}
+		assertFileContents(t, hcDir, map[string]string{
+			"dialect.yaml":            "# dialect v2",
+			"home/.bashrc":            "# bashrc v2",
+			"home/.myh/settings.json": `{"local":true}`,
+		})
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(filepath.Join(hcDir, "home", ".bashrc"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0o755 {
+				t.Errorf("home/.bashrc mode = %v, want 0755 preserved", info.Mode().Perm())
+			}
+		}
+		ts := fixedTime().UTC().Format("20060102T150405Z")
+		wantBackups := map[string]string{
+			filepath.Join(hcDir, HarnessConfigUpgradeBackupsDir, ts, "dialect.yaml"):    "# dialect v1",
+			filepath.Join(hcDir, HarnessConfigUpgradeBackupsDir, ts, "home", ".bashrc"): "# bashrc v1",
+		}
+		if len(plan.Backups) != len(wantBackups) {
+			t.Fatalf("plan.Backups = %v, want %d entries", plan.Backups, len(wantBackups))
+		}
+		for bpath, wantBody := range wantBackups {
+			got, err := os.ReadFile(bpath)
+			if err != nil {
+				t.Fatalf("read backup %s: %v", bpath, err)
+			}
+			if string(got) != wantBody {
+				t.Errorf("backup %s = %q, want %q", bpath, string(got), wantBody)
+			}
+		}
+
+		// Second run: unmodified files are unchanged; locally edited file still skips without Changed.
+		plan2, err := UpgradeHarnessConfig(hcDir, h, HarnessConfigUpgradeOptions{
+			Now:         fixedTime,
+			HarnessesFS: v2,
+		})
+		if err != nil {
+			t.Fatalf("second upgrade: %v", err)
+		}
+		if plan2.Changed {
+			t.Errorf("second upgrade should not report Changed, got actions %+v", plan2.Actions)
+		}
+		if _, ok := actionsOfType(plan2, "skip_file")["home/.myh/settings.json"]; !ok {
+			t.Errorf("expected skip_file for locally modified settings.json on second run, got %+v", plan2.Actions)
+		}
+	})
+
+	t.Run("cold-start without manifest backs up and refreshes", func(t *testing.T) {
+		hcDir := filepath.Join(t.TempDir(), "myh")
+		writeFile(t, filepath.Join(hcDir, "config.yaml"), upgradeFixtureConfig)
+		writeFile(t, filepath.Join(hcDir, "dialect.yaml"), "# pre-manifest dialect")
+		writeFile(t, filepath.Join(hcDir, "home", ".bashrc"), "# pre-manifest bashrc")
+
+		v2 := fstest.MapFS{
+			"myh/config.yaml":  &fstest.MapFile{Data: []byte(upgradeFixtureConfig)},
+			"myh/dialect.yaml": &fstest.MapFile{Data: []byte("# dialect v2")},
+			"myh/home/.bashrc": &fstest.MapFile{Data: []byte("# bashrc v2")},
+		}
+
+		plan, err := UpgradeHarnessConfig(hcDir, &MockHarness{NameVal: "myh"}, HarnessConfigUpgradeOptions{
+			Now:         fixedTime,
+			HarnessesFS: v2,
+		})
+		if err != nil {
+			t.Fatalf("cold-start upgrade: %v", err)
+		}
+		if !plan.Changed {
+			t.Fatal("expected cold-start upgrade Changed=true")
+		}
+		assertFileContents(t, hcDir, map[string]string{
+			"dialect.yaml": "# dialect v2",
+			"home/.bashrc": "# bashrc v2",
+		})
+		ts := fixedTime().UTC().Format("20060102T150405Z")
+		assertFileContents(t, filepath.Join(hcDir, HarnessConfigUpgradeBackupsDir, ts), map[string]string{
+			"dialect.yaml": "# pre-manifest dialect",
+			"home/.bashrc": "# pre-manifest bashrc",
+		})
+		m := readTestSeedManifest(t, hcDir)
+		if m.Files["home/.bashrc"] != sha256Digest([]byte("# bashrc v2")) {
+			t.Errorf("manifest home/.bashrc = %q, want v2 hash", m.Files["home/.bashrc"])
+		}
+	})
 }

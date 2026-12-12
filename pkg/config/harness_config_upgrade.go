@@ -417,19 +417,26 @@ func activateContainerScriptProvisioner(configData []byte) ([]byte, bool, error)
 // from targetDir and records them in plan. Build-only and test files matched by
 // IsHarnessConfigSeedSkipFile are skipped (matching seeding) and left alone if already
 // present. When refreshScripts is set, it also refreshes provisioner-owned
-// scripts (provision.py, scion_harness.py, capture_auth.py) whose content
-// differs from the bundled copy, backing up each one first. A symlinked or
-// non-regular script is treated as user-managed and skipped. Other existing
-// files are preserved.
+// scripts whose content differs from the bundled copy (backing up each one
+// first), and applies the 3-way seed manifest check to other bundled files
+// (dialect.yaml, home/*) so unmodified or pre-manifest files refresh with a
+// backup under .scion-upgrade-backups/ while locally modified files are
+// preserved. Symlinks and non-regular files are treated as user-managed and
+// skipped.
 func syncHarnessConfigSupportFiles(plan *HarnessConfigUpgradePlan, targetDir string, embedsFS fs.FS, basePath, configDir string, refreshScripts bool, opts HarnessConfigUpgradeOptions) error {
-	hcDir, err := scionfs.Open(targetDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	hcDir, err := scionfs.Open(targetDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly, ExplicitMode: true})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = hcDir.Close() }()
 
+	var manifest *harnessConfigManifestSession
+	if refreshScripts {
+		manifest = newHarnessConfigManifestSession(hcDir, targetDir, opts.Now(), false)
+	}
+
 	homeDir := filepath.Join(targetDir, "home")
-	return fs.WalkDir(embedsFS, basePath, func(embedPath string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(embedsFS, basePath, func(embedPath string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -465,6 +472,14 @@ func syncHarnessConfigSupportFiles(plan *HarnessConfigUpgradePlan, targetDir str
 			return refreshUpgradeProvisionerScript(plan, targetPath, targetRel, data, opts)
 		}
 
+		if refreshScripts {
+			data, err := fs.ReadFile(embedsFS, embedPath)
+			if err != nil {
+				return err
+			}
+			return refreshUpgradeBundledFile(plan, manifest, targetRel, data, opts)
+		}
+
 		exists, err := hcDir.Exists(targetRel)
 		if err != nil {
 			return err
@@ -491,6 +506,107 @@ func syncHarnessConfigSupportFiles(plan *HarnessConfigUpgradePlan, targetDir str
 		}
 		return hcDir.WriteFileAtomic(targetRel, data, 0o644)
 	})
+	if err != nil {
+		return err
+	}
+	if manifest != nil && !opts.DryRun {
+		return manifest.save()
+	}
+	return nil
+}
+
+// refreshUpgradeBundledFile applies the 3-way seed manifest decision table to
+// one non-provisioner bundled file (such as dialect.yaml or home/*) during a
+// non-force upgrade and records the outcome in plan.
+func refreshUpgradeBundledFile(plan *HarnessConfigUpgradePlan, manifest *harnessConfigManifestSession, targetRel string, data []byte, opts HarnessConfigUpgradeOptions) error {
+	insp, err := inspectBundledFile(manifest.hcDir, targetRel, data, manifest.state, manifest.initial)
+	if err != nil {
+		return err
+	}
+
+	switch insp.outcome {
+	case bundledFileUnchanged:
+		manifest.record(targetRel, insp.bundleHash)
+		return nil
+	case bundledFileCreated:
+		plan.Changed = true
+		plan.Actions = append(plan.Actions, HarnessConfigUpgradeAction{
+			Type: "add_file",
+			Path: targetRel,
+		})
+		if opts.DryRun {
+			return nil
+		}
+		if parentRel := path.Dir(targetRel); parentRel != "." {
+			if err := manifest.hcDir.MkdirAll(parentRel, 0o755); err != nil {
+				return err
+			}
+		}
+		if err := manifest.hcDir.WriteFileAtomic(targetRel, data, 0o644); err != nil {
+			return err
+		}
+		manifest.record(targetRel, insp.bundleHash)
+		return nil
+	case bundledFileRefreshed, bundledFileColdStartRefreshed:
+		plan.Changed = true
+		detail := "replace bundled file with updated copy"
+		if insp.outcome == bundledFileColdStartRefreshed {
+			detail = "replace pre-manifest bundled file with updated copy"
+		}
+		action := HarnessConfigUpgradeAction{
+			Type:   "refresh_file",
+			Path:   targetRel,
+			Detail: detail,
+		}
+		if opts.DryRun {
+			plan.Actions = append(plan.Actions, action)
+			return nil
+		}
+		backupRel, backupPath, err := backupHarnessConfigFile(manifest.hcDir, manifest.targetDir, targetRel, insp.currentData, manifest.runStamp)
+		if err != nil {
+			return err
+		}
+		plan.Backups = append(plan.Backups, backupPath)
+		action.Detail += "; backup " + backupRel
+		plan.Actions = append(plan.Actions, action)
+		if err := manifest.hcDir.WriteFileAtomic(targetRel, data, insp.mode); err != nil {
+			return err
+		}
+		manifest.record(targetRel, insp.bundleHash)
+		return nil
+	case bundledFileLocalEditPreserved:
+		plan.Actions = append(plan.Actions, HarnessConfigUpgradeAction{
+			Type:   "skip_file",
+			Path:   targetRel,
+			Detail: "local modifications detected; preserved",
+		})
+		manifest.record(targetRel, insp.prevHash)
+		return nil
+	case bundledFileUserCreatedPreserved:
+		plan.Actions = append(plan.Actions, HarnessConfigUpgradeAction{
+			Type:   "skip_file",
+			Path:   targetRel,
+			Detail: "user-created file not in seed manifest; preserved",
+		})
+		manifest.omit(targetRel)
+		return nil
+	case bundledFileCorruptManifestPreserved:
+		plan.Actions = append(plan.Actions, HarnessConfigUpgradeAction{
+			Type:   "skip_file",
+			Path:   targetRel,
+			Detail: "seed manifest unreadable or corrupt; preserved",
+		})
+		return nil
+	case bundledFileUserManaged:
+		plan.Actions = append(plan.Actions, HarnessConfigUpgradeAction{
+			Type:   "skip_file",
+			Path:   targetRel,
+			Detail: "file is a symlink or non-regular file; treated as user-managed",
+		})
+		manifest.omit(targetRel)
+		return nil
+	}
+	return nil
 }
 
 // refreshUpgradeProvisionerScript brings one provisioner-owned script in line

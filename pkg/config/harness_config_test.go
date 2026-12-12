@@ -912,10 +912,11 @@ func TestShouldSkipSeedFile(t *testing.T) {
 }
 
 // TestSeedHarnessConfigFromDir_RefreshesProvisionerScriptsWithoutForce
-// verifies that non-force seeding over an existing harness-config refreshes
-// config.yaml and the provisioner-owned scripts (provision.py,
+// verifies that non-force seeding over an existing tracked harness-config
+// refreshes config.yaml and the provisioner-owned scripts (provision.py,
 // scion_harness.py, capture_auth.py) from the bundled copy, keeps the
-// existing file mode, and preserves unrelated user files.
+// existing file mode, and preserves locally modified tracked bundled files and
+// unrelated user files.
 func TestSeedHarnessConfigFromDir_RefreshesProvisionerScriptsWithoutForce(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -924,9 +925,17 @@ func TestSeedHarnessConfigFromDir_RefreshesProvisionerScriptsWithoutForce(t *tes
 		bundledProvision = "# bundled provision v2"
 		bundledLib       = "# bundled scion_harness v2"
 		bundledCapture   = "# bundled capture_auth v2"
-		bundledDialect   = "# bundled dialect"
-		bundledBashrc    = "# bundled bashrc"
+		bundledDialect   = "# bundled dialect v2"
+		bundledBashrc    = "# bundled bashrc v2"
 	)
+	sourceV1 := fstest.MapFS{
+		"h/config.yaml":      &fstest.MapFile{Data: []byte("harness: h\nimage: img:old\nuser: scion\n")},
+		"h/provision.py":     &fstest.MapFile{Data: []byte("# stale provision v1")},
+		"h/scion_harness.py": &fstest.MapFile{Data: []byte("# stale scion_harness v1")},
+		"h/capture_auth.py":  &fstest.MapFile{Data: []byte("# stale capture_auth v1")},
+		"h/dialect.yaml":     &fstest.MapFile{Data: []byte("# bundled dialect v1")},
+		"h/home/.bashrc":     &fstest.MapFile{Data: []byte("# bundled bashrc v1")},
+	}
 	sourceFS := fstest.MapFS{
 		"h/config.yaml":      &fstest.MapFile{Data: []byte(bundledConfig)},
 		"h/provision.py":     &fstest.MapFile{Data: []byte(bundledProvision)},
@@ -937,16 +946,17 @@ func TestSeedHarnessConfigFromDir_RefreshesProvisionerScriptsWithoutForce(t *tes
 	}
 
 	targetDir := filepath.Join(tmpDir, "h")
-	existing := map[string]string{
-		"config.yaml":      "harness: h\nimage: img:old\nuser: scion\n",
-		"provision.py":     "# stale provision v1",
-		"scion_harness.py": "# stale scion_harness v1",
-		"capture_auth.py":  "# stale capture_auth v1",
-		"dialect.yaml":     "# user dialect",
-		"home/.bashrc":     "# user bashrc",
-		"notes.txt":        "user notes",
+	if err := SeedHarnessConfigFromDir(targetDir, sourceV1, "h", false); err != nil {
+		t.Fatalf("initial SeedHarnessConfigFromDir failed: %v", err)
 	}
-	for rel, content := range existing {
+
+	// Simulate user edits to tracked bundled files plus an unrelated user file.
+	userEdits := map[string]string{
+		"dialect.yaml": "# user dialect",
+		"home/.bashrc": "# user bashrc",
+		"notes.txt":    "user notes",
+	}
+	for rel, content := range userEdits {
 		p := filepath.Join(targetDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 			t.Fatal(err)
@@ -976,7 +986,7 @@ func TestSeedHarnessConfigFromDir_RefreshesProvisionerScriptsWithoutForce(t *tes
 		"provision.py":     bundledProvision,
 		"scion_harness.py": bundledLib,
 		"capture_auth.py":  bundledCapture,
-		// User files: preserved.
+		// Locally modified tracked files and unrelated user files: preserved.
 		"dialect.yaml": "# user dialect",
 		"home/.bashrc": "# user bashrc",
 		"notes.txt":    "user notes",

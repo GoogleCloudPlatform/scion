@@ -43,11 +43,14 @@ func MaterializeBundledTemplates(globalDir string, opts MaterializeOptions) erro
 }
 
 // MaterializeBundledHarnessConfigs writes only the bundled Harness-configs to
-// the local filesystem. With Force=false, bundle-owned files (config.yaml and
-// the provisioner scripts provision.py, scion_harness.py and capture_auth.py)
-// are refreshed from the bundle, and other existing files are preserved. Use
-// this in hosted mode to ensure newly added harness configs from binary
-// updates are materialized without a full InitGlobal.
+// the local filesystem. With Force=false, config.yaml and provisioner-owned
+// files are refreshed from the bundle, and other bundled files (dialect.yaml,
+// home/*) are refreshed via the per-harness 3-way seed manifest
+// (.scion-seed-manifest.json) when unmodified (or backed up under
+// .scion-upgrade-backups/ and refreshed once on pre-manifest cold start),
+// while locally edited files and symlinks are preserved. Use this in hosted
+// mode to ensure newly added and updated harness configs from binary updates
+// are materialized without a full InitGlobal.
 func MaterializeBundledHarnessConfigs(globalDir string, opts MaterializeOptions) error {
 	for _, res := range resources.BuiltinHarnessConfigs() {
 		targetDir := filepath.Join(globalDir, harnessConfigsDirName, res.Name)

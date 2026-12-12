@@ -16,6 +16,18 @@ package config
 
 import "path/filepath"
 
+const (
+	// HarnessConfigSeedManifestFile is the per-harness JSON manifest recording
+	// SHA-256 digests of bundled non-provisioner files (dialect.yaml, home/*)
+	// as last materialized on disk, enabling 3-way refresh on upgrade.
+	HarnessConfigSeedManifestFile = ".scion-seed-manifest.json"
+
+	// HarnessConfigUpgradeBackupsDir is the root-level directory inside a
+	// harness-config holding timestamped backups of refreshed files outside
+	// home/ so overlayHomeLayer never copies backups into agent containers.
+	HarnessConfigUpgradeBackupsDir = ".scion-upgrade-backups"
+)
+
 // HarnessConfigTransientPatterns are basename glob patterns (filepath.Match
 // syntax) for local-only files that harness-config maintenance leaves inside a
 // harness-config directory. They are not part of the config: they must not be
@@ -28,6 +40,11 @@ import "path/filepath"
 //     release.bak.1 included.
 //   - ".*.tmp-*": leftovers of an interrupted atomic write, which creates
 //     os.CreateTemp(dir, "."+<file>+".tmp-*"), e.g. .provision.py.tmp-123456.
+//   - ".scion-seed-manifest.json": local 3-way hash manifest written during
+//     seeding and upgrade to distinguish unmodified bundled files from local
+//     edits.
+//   - ".scion-upgrade-backups": root-level directory holding timestamped
+//     backups written during cold-start refresh or upgrade.
 //
 // The patterns are matched against the basename, so they apply at any depth.
 // A directory whose name matches is skipped with everything below it, both by
@@ -37,6 +54,8 @@ import "path/filepath"
 var HarnessConfigTransientPatterns = []string{
 	"*.bak.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z",
 	".*.tmp-*",
+	HarnessConfigSeedManifestFile,
+	HarnessConfigUpgradeBackupsDir,
 }
 
 // IsHarnessConfigTransientFile reports whether the file or directory at path
