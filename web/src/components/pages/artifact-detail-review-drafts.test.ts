@@ -31,7 +31,6 @@ vi.mock('../artifact-review/review-editor-loader.js', () => ({
 
 import './artifact-detail.js';
 import type { ScionPageArtifactDetail } from './artifact-detail.js';
-import { ARTIFACTS_FLAG } from '../../client/artifacts.js';
 import type { ArtifactResponse, ReviewDraft } from '../../client/artifacts.js';
 import { ACCOUNT_TEARDOWN_EVENT } from '../../utils/auth.js';
 import {
@@ -302,7 +301,6 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
     window.sessionStorage.clear();
     resetServerFlagStateForTests();
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
       [ARTIFACT_REVIEW_EDITOR_FLAG]: false,
     };
@@ -317,7 +315,6 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
 
   it('makes no draft requests and keeps the legacy footer when the experiment is off (A6)', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: false,
       [ARTIFACT_REVIEW_EDITOR_FLAG]: false,
     };
@@ -787,7 +784,6 @@ describe('ScionPageArtifactDetail review drafts (Phase 2)', () => {
 
   it('renders the polite draft status line in the graphical .g-toolbar layout too', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACT_REVIEW_EDITOR_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
@@ -825,7 +821,6 @@ describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
     window.sessionStorage.clear();
     resetServerFlagStateForTests();
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
       [ARTIFACT_REVIEW_EDITOR_FLAG]: false,
     };
@@ -922,7 +917,6 @@ describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
 
   it('shows no Draft badge and makes no GET /review-draft when the experiment is off (A6)', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: false,
     };
     const state: DraftServerState = {
@@ -951,7 +945,6 @@ describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
 
   it('resumes byte-exact from the History chip menu with no replace prompt and passes baseContent in graphical view', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACT_REVIEW_EDITOR_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };
@@ -1003,7 +996,6 @@ describe('ScionPageArtifactDetail review drafts (Phase 3)', () => {
 
   it('clears baseContent on 409 conflict load when loaded.base differs from the viewed version and keeps it when base matches', async () => {
     window.__SCION_FEATURES__ = {
-      [ARTIFACTS_FLAG]: true,
       [ARTIFACT_REVIEW_EDITOR_FLAG]: true,
       [ARTIFACTS_REVIEW_DRAFTS_FLAG]: true,
     };

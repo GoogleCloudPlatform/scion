@@ -313,12 +313,12 @@ var EntryPointExemptions = []EntryPointExemption{
 	{Pattern: "/api/v1/users/me/visitor-grants", Kind: ExemptionAuthenticationOnly, Reason: "List a project visitor's own visitor grants, self-service; any other caller gets 404", Owner: "route_metadata.go"},
 	{Pattern: "/api/v1/users/me/visitor-dms", Kind: ExemptionAuthenticationOnly, Reason: "List a project visitor's own DMs with agents it may message, self-service; any other caller gets 404", Owner: "route_metadata.go"},
 	{Pattern: "/api/v1/principals/", Kind: ExemptionAuthenticationOnly, Reason: "Resolve principal display name, self-service", Owner: "route_metadata.go"},
-	// Artifact share links (hub.artifacts experiment): reads authenticated
+	// Artifact share links: reads authenticated
 	// by a link token in the path only, like the view route below; the
 	// artifact service resolves the token on every request and never uses
 	// a session here.
 	{Pattern: "/api/v1/artifacts/shared/", Kind: ExemptionPublicEndpoint, Reason: "Artifact share link (token-only by design: the link token in the path is hashed and resolved by the artifact service on every GET/HEAD; a live link answers 303 to the view route under a view capability bound to the link, every refusal is the same 404; rate limited per client), experiment-gated", Owner: "route_metadata.go"},
-	// Artifact views (hub.artifacts experiment): reads of one version's
+	// Artifact views: reads of one version's
 	// files under a short-lived view capability minted after the caller's
 	// read access was checked; the artifact service verifies the
 	// capability on every request and never uses a session here.

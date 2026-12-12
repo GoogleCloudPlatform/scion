@@ -15,7 +15,7 @@
  */
 
 /**
- * Artifacts list page: gated on hub.artifacts, lists GET
+ * Artifacts list page: lists GET
  * /api/v1/artifacts?mine=1 with search, review-on-latest and owned-by-me
  * filters and "Load more" paging; rows open the artifact page; the empty
  * state offers buttons, not CLI commands.
@@ -116,8 +116,8 @@ async function settle(el: ScionPageArtifacts): Promise<void> {
   }
 }
 
-async function mount(flag: boolean): Promise<ScionPageArtifacts> {
-  window.__SCION_FEATURES__ = { 'hub.artifacts': flag };
+async function mount(_flag = true): Promise<ScionPageArtifacts> {
+  window.__SCION_FEATURES__ = {};
   const el = document.createElement('scion-page-artifacts') as ScionPageArtifacts;
   el.pageData = {
     path: '/artifacts',
@@ -150,14 +150,6 @@ describe('artifacts list page', () => {
     vi.useRealTimers();
     window.history.replaceState({}, '', '/artifacts');
     delete window.__SCION_FEATURES__;
-  });
-
-  it('shows only a 404 and calls nothing when the experiment is off', async () => {
-    const m = mockFetch({ '': { artifacts: [item(1)] } });
-    const el = await mount(false);
-    expect(el.shadowRoot!.querySelector('scion-page-404')).not.toBeNull();
-    expect(el.shadowRoot!.querySelector('table')).toBeNull();
-    expect(m.urls).toHaveLength(0);
   });
 
   it('lists the caller’s artifacts with owner, project, status and a link to each page', async () => {
@@ -554,7 +546,7 @@ function scriptedListFetch(): ScriptedList {
 }
 
 async function mountNoSettle(): Promise<ScionPageArtifacts> {
-  window.__SCION_FEATURES__ = { 'hub.artifacts': true };
+  window.__SCION_FEATURES__ = {};
   const el = document.createElement('scion-page-artifacts') as ScionPageArtifacts;
   el.pageData = { path: '/artifacts', title: 'Artifacts' } as ScionPageArtifacts['pageData'];
   document.body.appendChild(el);
@@ -900,12 +892,6 @@ describe('artifacts list page: New artifact (ptone/scion#5477)', () => {
     document.removeEventListener('nav-click', onNav);
     expect(paths).toEqual(['/projects/g-1/artifacts/new-1?from=artifacts']);
   });
-
-  it('does not check where to publish when the experiment is off', async () => {
-    const m = mockPublish([GLOBAL], new Set(['g-1']));
-    await mount(false);
-    expect(m.urls).toEqual([]);
-  });
 });
 
 describe('artifacts list page unified filter box', () => {
@@ -923,7 +909,7 @@ describe('artifacts list page unified filter box', () => {
 
   async function mountWithDialect(initialSearch = ''): Promise<ScionPageArtifacts> {
     window.history.replaceState({}, '', `/artifacts${initialSearch}`);
-    window.__SCION_FEATURES__ = { 'hub.artifacts': true };
+    window.__SCION_FEATURES__ = {};
     const el = document.createElement('scion-page-artifacts') as ScionPageArtifacts;
     el.pageData = {
       path: '/artifacts',

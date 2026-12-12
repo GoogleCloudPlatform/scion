@@ -1,7 +1,7 @@
 # Artifact access journey (R1-A)
 
 Playwright journey for artifact access, graded at the UI per role. It runs
-on a hub with the `hub.artifacts` experiment. See the header of
+on a hub with artifacts enabled. See the header of
 `artifacts-access.pw.ts` for the rows.
 
 ## Run
@@ -15,9 +15,8 @@ npx playwright test -c e2e/artifacts-access/playwright.config.ts
 ```
 
 R1-A needs no runtime broker, no container runtime and no credentials. The
-hub starts with `hub.artifacts` at its default (off). The journey checks
-the experiment-off rows first. It then enables the experiment through the
-admin experiments API and resets the override during cleanup.
+journey toggles `web.artifact_manage_access` through the admin experiments API
+to test both dialog surfaces and resets the override during cleanup.
 
 Five member test identities each act in their own browser context:
 
@@ -34,9 +33,8 @@ Existing non-IAP hub: set `E2E_TARGET_URL`. For each identity key, also set
 GRANTEE, OUTSIDER). Each pair is a member test identity issued out of band
 (`scion hub test-identity issue` / `web-code --out`). The redeem removes
 each code file. With `E2E_ARTIFACTS_TOGGLE_EXPERIMENT=1` and
-`E2E_ADMIN_TOKEN_FILE`, the experiment is toggled as on the local hub.
-Without them, the experiment-off rows are not run, and `hub.artifacts`
-must already be on. The runner deletes the identities afterwards. The spec
+`E2E_ADMIN_TOKEN_FILE`, `web.artifact_manage_access` is toggled as on the local
+hub. Without them, that toggle is skipped. The runner deletes the identities afterwards. The spec
 cannot verify that, and it writes its evidence before then.
 
 ## Grading

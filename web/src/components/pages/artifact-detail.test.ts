@@ -15,7 +15,7 @@
  */
 
 /**
- * Artifact page (ptone/scion#3213): gated on hub.artifacts, renders
+ * Artifact page (ptone/scion#3213): renders
  * markdown / text / images, and shows 404 for missing or unreadable
  * artifacts.
  */
@@ -186,11 +186,10 @@ function mockFetch(
 }
 
 async function mount(
-  flag: boolean,
+  _flag = true,
   path = `/projects/p-1/artifacts/${ID}`
 ): Promise<ScionPageArtifactDetail> {
   window.__SCION_FEATURES__ = {
-    'hub.artifacts': flag,
     'hub.artifacts_open_review_check': false,
     'hub.artifacts_review_drafts': false,
     'web.artifact_review_editor': false,
@@ -221,13 +220,6 @@ describe('artifact page', () => {
     vi.unstubAllGlobals();
     delete window.__SCION_FEATURES__;
     resetPrincipalNames();
-  });
-
-  it('shows nothing but a 404 when the experiment is off', async () => {
-    const urls = mockFetch(artifact('a.md', 'text/markdown'));
-    const el = await mount(false);
-    expect(el.shadowRoot!.querySelector('scion-page-404')).not.toBeNull();
-    expect(urls).toHaveLength(0);
   });
 
   it('renders markdown, fetching the bytes through the hub', async () => {
@@ -2279,7 +2271,6 @@ describe('artifact page: refresh, origin and version labels', () => {
   /** Mounts the page as user u-1, so a version by u-1 shows as "You". */
   async function mountAs(path = `/projects/p-1/artifacts/${ID}`): Promise<ScionPageArtifactDetail> {
     window.__SCION_FEATURES__ = {
-      'hub.artifacts': true,
       'hub.artifacts_open_review_check': false,
       'hub.artifacts_review_drafts': false,
       'web.artifact_review_editor': false,

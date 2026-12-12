@@ -15,7 +15,7 @@
  */
 
 /**
- * Artifact markdown preview (experiment hub.artifacts).
+ * Artifact markdown preview.
  *
  * Renders an artifact's markdown entry with the shared marked + DOMPurify
  * renderer, points its images at the version's files (see

@@ -45,7 +45,6 @@ var (
 // status and a lookup failure.
 type sponsorReviewHost struct {
 	*sponsorHost
-	off      bool
 	inactive bool
 	err      error
 	asked    []string
@@ -56,8 +55,6 @@ func (h *sponsorReviewHost) SponsorReviewGrant(_ context.Context, scopeRef, spon
 	defer h.mu.Unlock()
 	h.asked = append(h.asked, scopeRef+" "+sponsorUserID)
 	switch {
-	case h.off:
-		return ErrSponsorReviewOff
 	case h.err != nil:
 		return h.err
 	case h.inactive || !h.perms[PrincipalRef(PrincipalKindUser, sponsorUserID)][scopeRef][PermissionRead]:
@@ -221,16 +218,6 @@ func TestSponsorReviewGrantSkipped(t *testing.T) {
 			}
 		})
 	}
-	t.Run("policy off", func(t *testing.T) {
-		f, h := newSponsorReviewFixture(t)
-		h.off = true
-		for _, id := range createPaths(f, agentA) {
-			checkNoSponsorGrant(t, f, id)
-		}
-		if n := f.svc.SponsorReviewSkips(); n != 0 {
-			t.Errorf("skips = %d, want 0 while off", n)
-		}
-	})
 	t.Run("no sponsor", func(t *testing.T) {
 		f, h := newSponsorReviewFixture(t)
 		h.setUser(agentA.ref, "")

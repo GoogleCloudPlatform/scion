@@ -236,7 +236,7 @@ func TestWhoamiFull(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/v1/experiments" {
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"experiments": map[string]bool{"hub.conduit": false, "hub.artifacts": true, "agent.edit": true},
+				"experiments": map[string]bool{"hub.conduit": false, "web.decisions": true, "agent.edit": true},
 			})
 			return
 		}
@@ -293,7 +293,7 @@ func TestWhoamiFull(t *testing.T) {
 
 	// The enabled experiments, read live from the hub (ptone/scion#4573).
 	require.NotNil(t, result.Experiments)
-	assert.Equal(t, []string{"agent.edit", "hub.artifacts"}, *result.Experiments)
+	assert.Equal(t, []string{"agent.edit", "web.decisions"}, *result.Experiments)
 }
 
 func TestWhoamiFullNoHub(t *testing.T) {
@@ -564,7 +564,7 @@ func TestWhoamiFullExperiments(t *testing.T) {
 	t.Setenv("SCION_AGENT_NAME", "Exp Agent")
 	t.Setenv("SCION_AGENT_ID", "agent-exp-id")
 	withWhoamiToken(t, "")
-	experiments := map[string]bool{"hub.artifacts": true}
+	experiments := map[string]bool{"web.decisions": true}
 	failExperiments := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -603,9 +603,9 @@ func TestWhoamiFullExperiments(t *testing.T) {
 	}
 
 	out, _ := run(cliutil.RootOptions{})
-	assert.Contains(t, out, "Experiments: hub.artifacts")
+	assert.Contains(t, out, "Experiments: web.decisions")
 
-	experiments = map[string]bool{"hub.artifacts": false}
+	experiments = map[string]bool{"web.decisions": false}
 	out, _ = run(cliutil.RootOptions{})
 	assert.Contains(t, out, "Experiments: (none)")
 	jsonOut, _ := run(cliutil.RootOptions{OutputFormat: "json"})

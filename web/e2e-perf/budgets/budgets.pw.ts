@@ -45,9 +45,10 @@
  * Baselines (Chromium headless shell, one worker):
  * - domElements: measured on BASELINE_COMMIT against the built production
  *   bundle served by serve-dist.mjs; identical on all loads per view,
- *   4x-slowed loads included (3 runs × 4 loads = 12 loads per view:
- *   grid 2477, list 2398, graph 2989 — +40 constant page/shell elements
- *   from flipping 11 LayerWeb experiments to default-ON in ptone/scion#11432).
+ *   4x-slowed loads included: grid 2652, list 2573, graph 3164 (+175
+ *   constant page/shell elements across all views from graduating
+ *   hub.artifacts in ptone/scion#11436, which mounts <scion-artifact-list>,
+ *   the Files segment control, and the sidebar Artifacts item).
  * - longTasks: retained from main 48a6715 — the median of the 6 normal
  *   loads of 2 runs on main 48a6715, rounded up (grid 3-7, list 3-7,
  *   graph 4-9 per load), so that no run median (up to 7 in every view)
@@ -77,7 +78,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { median } from '../lib.mjs';
 import { loadFixture, setupBudgetMocks } from './mock-api.js';
 
-const BASELINE_COMMIT = 'main 30db80e0 + ptone/scion#11432';
+const BASELINE_COMMIT = 'main 50ce3659 + ptone/scion#11436';
 const LOADS = 3;
 const DOM_MARGIN = 10;
 // The page's Date, a few minutes after the fixture's agent times, so
@@ -97,19 +98,19 @@ const VIEWS: ViewBudget[] = [
     view: 'grid',
     selector: '.agent-card',
     expected: 25,
-    baseline: { domElements: 2477, longTasks: 7 },
+    baseline: { domElements: 2652, longTasks: 7 },
   },
   {
     view: 'list',
     selector: '.agent-table-container tbody tr',
     expected: 25,
-    baseline: { domElements: 2398, longTasks: 6 },
+    baseline: { domElements: 2573, longTasks: 6 },
   },
   {
     view: 'graph',
     selector: '.node-wrapper',
     expected: 100,
-    baseline: { domElements: 2989, longTasks: 7 },
+    baseline: { domElements: 3164, longTasks: 7 },
   },
 ];
 
@@ -253,7 +254,7 @@ async function measureLoad(browser: Browser, v: ViewBudget, slow = false): Promi
     // this step. Eager mounting below the fold is guarded by the
     // project-files-tabs e2e suite, not by this gate.
     await expect
-      .poll(() => countDeep(page, 'scion-file-browser'), {
+      .poll(() => countDeep(page, 'scion-artifact-list'), {
         timeout: 30_000,
         message: `${v.view}: Files section not mounted (placeholder class renamed?)`,
       })

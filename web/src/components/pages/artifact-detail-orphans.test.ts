@@ -114,7 +114,6 @@ async function settle(el: ScionPageArtifactDetail): Promise<void> {
 
 async function mount(): Promise<ScionPageArtifactDetail> {
   window.__SCION_FEATURES__ = {
-    'hub.artifacts': true,
     'web.artifact_manage_access': false,
   };
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;

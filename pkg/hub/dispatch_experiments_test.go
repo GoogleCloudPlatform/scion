@@ -124,27 +124,6 @@ func TestDecisionsExperiment_OnWire(t *testing.T) {
 	}
 }
 
-// hub.artifacts is in HubAgentDefaults.Experiments only while it is on, so
-// the broker can apply the scion-artifacts skill gate (ptone/scion#7897).
-func TestArtifactsExperiment_OnWire(t *testing.T) {
-	on := dispatchExperimentsServer(t, `{"overrides":{"hub.artifacts":true}}`)
-	if got := on.dispatchExperiments(); !slices.Contains(got, experiments.Artifacts) {
-		t.Errorf("on: dispatch experiments = %v, want %s", got, experiments.Artifacts)
-	}
-	d := on.CreateAuthenticatedDispatcher()
-	req, err := d.buildCreateRequest(context.Background(), hubDefaultsDispatchAgent(), "test")
-	if err != nil {
-		t.Fatalf("buildCreateRequest: %v", err)
-	}
-	if req.Config == nil || req.Config.HubAgentDefaults == nil || !slices.Contains(req.Config.HubAgentDefaults.Experiments, experiments.Artifacts) {
-		t.Errorf("on: create dispatch does not carry %s: %+v", experiments.Artifacts, req.Config)
-	}
-	off := dispatchExperimentsServer(t, `{"overrides":{"hub.artifacts":false}}`)
-	if got := off.dispatchExperiments(); slices.Contains(got, experiments.Artifacts) {
-		t.Errorf("off: dispatch experiments = %v include %s", got, experiments.Artifacts)
-	}
-}
-
 func dispatchExperimentsServer(t *testing.T, raw string) *Server {
 	t.Helper()
 	fakeStore := newFakeHubSettingStore()
@@ -163,7 +142,7 @@ func dispatchExperimentsServer(t *testing.T, raw string) *Server {
 // Create, start and restart dispatches carry the experiment only while it is
 // enabled, and an admin toggle applies to the next dispatch.
 func TestDispatch_Experiments_OnWire(t *testing.T) {
-	srv := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false,"hub.agent_secrets":false,"hub.system_one":false}}`)
+	srv := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":true,"hub.agent_plugins":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false,"hub.agent_secrets":false,"hub.system_one":false}}`)
 	d := srv.CreateAuthenticatedDispatcher()
 	if d.dispatchExperimentsProvider == nil {
 		t.Fatal("CreateAuthenticatedDispatcher did not install the dispatch experiments provider")
@@ -198,12 +177,12 @@ func TestDispatch_Experiments_OnWire(t *testing.T) {
 	// dispatch experiments (ptone/scion#9486).
 	fresh := dispatchExperimentsServer(t, "")
 	d = fresh.CreateAuthenticatedDispatcher()
-	wantFresh := []string{experiments.K8sNFSHome, experiments.AgentPlugins, experiments.BrokerLayoutRepair, experiments.Decisions, experiments.Artifacts, experiments.CodeSpanMentions, experiments.AgentSecrets, experiments.SystemOne}
+	wantFresh := []string{experiments.K8sNFSHome, experiments.AgentPlugins, experiments.BrokerLayoutRepair, experiments.Decisions, experiments.CodeSpanMentions, experiments.AgentSecrets, experiments.SystemOne}
 	if got := d.dispatchExperiments(); !slices.Equal(got, wantFresh) {
 		t.Errorf("fresh hub defaults: want %v, got %v", wantFresh, got)
 	}
 
-	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":false,"hub.agent_plugins":false,"hub.artifacts":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false,"hub.agent_secrets":false,"hub.system_one":false}}`)
+	off := dispatchExperimentsServer(t, `{"overrides":{"hub.k8s_nfs_home":false,"hub.agent_plugins":false,"broker.layout_repair":false,"web.decisions":false,"hub.code_span_mentions":false,"hub.agent_secrets":false,"hub.system_one":false}}`)
 	d = off.CreateAuthenticatedDispatcher()
 	if got := d.dispatchExperiments(); got != nil {
 		t.Errorf("all off: want no experiments, got %v", got)

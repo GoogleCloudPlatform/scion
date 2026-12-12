@@ -972,7 +972,6 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	require.NoError(t, err)
 	srv.experiments = reg
 	require.True(t, srv.experimentEnabled(conduitExperiment))
-	require.True(t, srv.experimentEnabled(experiments.Artifacts))
 	require.True(t, srv.experimentEnabled(experiments.AgentDelegation))
 	require.True(t, srv.experimentEnabled(experiments.FederationProjectVisitors))
 	require.True(t, srv.experimentEnabled(experiments.AgentEditHeld))

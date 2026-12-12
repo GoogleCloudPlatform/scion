@@ -26,7 +26,7 @@ import (
 )
 
 func TestHubExperiments_SchemaValidation(t *testing.T) {
-	validYAML := "schema_version: \"1\"\nserver:\n  hub:\n    experiments:\n      hub.artifacts: true\n      web.agent_edit: false\n"
+	validYAML := "schema_version: \"1\"\nserver:\n  hub:\n    experiments:\n      web.decisions: true\n      web.agent_edit: false\n"
 	errs, err := ValidateSettings([]byte(validYAML), "1")
 	if err != nil || len(errs) > 0 {
 		t.Fatalf("valid server.hub.experiments rejected: errs=%v err=%v", errs, err)
@@ -41,7 +41,7 @@ func TestHubExperiments_SchemaValidation(t *testing.T) {
 		t.Fatal("expected schema validation error for invalid experiment key name")
 	}
 
-	badValYAML := "schema_version: \"1\"\nserver:\n  hub:\n    experiments:\n      hub.artifacts: \"yes\"\n"
+	badValYAML := "schema_version: \"1\"\nserver:\n  hub:\n    experiments:\n      web.decisions: \"yes\"\n"
 	errs, err = ValidateSettings([]byte(badValYAML), "1")
 	if err != nil {
 		t.Fatalf("ValidateSettings error: %v", err)
@@ -78,7 +78,7 @@ func TestHubExperiments_SchemaPatternMatchesNamePattern(t *testing.T) {
 
 func TestHubExperiments_V1RoundTrip(t *testing.T) {
 	in := map[string]bool{
-		"hub.artifacts":  true,
+		"web.decisions":  true,
 		"web.agent_edit": false,
 	}
 	v1 := &V1ServerConfig{
@@ -91,13 +91,13 @@ func TestHubExperiments_V1RoundTrip(t *testing.T) {
 		t.Fatalf("gc.Hub.Experiments = %v, want %v", gc.Hub.Experiments, in)
 	}
 	// Mutating v1 does not mutate gc.
-	in["hub.artifacts"] = false
-	if !gc.Hub.Experiments["hub.artifacts"] {
+	in["web.decisions"] = false
+	if !gc.Hub.Experiments["web.decisions"] {
 		t.Fatal("ConvertV1ServerToGlobalConfig aliased v1.Hub.Experiments")
 	}
 
 	back := ConvertGlobalToV1ServerConfig(gc)
-	want := map[string]bool{"hub.artifacts": true, "web.agent_edit": false}
+	want := map[string]bool{"web.decisions": true, "web.agent_edit": false}
 	if !maps.Equal(back.Hub.Experiments, want) {
 		t.Fatalf("back.Hub.Experiments = %v, want %v", back.Hub.Experiments, want)
 	}
@@ -114,7 +114,7 @@ func TestHubExperiments_LoadGlobalConfigPreservesDottedKeys(t *testing.T) {
 server:
   hub:
     experiments:
-      hub.artifacts: true
+      web.decisions: true
       hub.mcp_server: false
 `
 	if err := os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(settingsYAML), 0o600); err != nil {
@@ -125,7 +125,7 @@ server:
 		t.Fatalf("LoadGlobalConfig: %v", err)
 	}
 	want := map[string]bool{
-		"hub.artifacts":  true,
+		"web.decisions":  true,
 		"hub.mcp_server": false,
 	}
 	if !maps.Equal(gc.Hub.Experiments, want) {
@@ -135,21 +135,21 @@ server:
 
 func TestSeedExperimentsEnvVar_UnmatchedAndValidate(t *testing.T) {
 	unmatched := FindUnmatchedSettingsEnv([]string{
-		SeedExperimentsEnvVar + "=hub.artifacts=true,web.agent_edit=false",
+		SeedExperimentsEnvVar + "=web.decisions=true,web.agent_edit=false",
 	}, nil)
 	if len(unmatched) != 0 {
 		t.Fatalf("FindUnmatchedSettingsEnv flagged %s: %+v", SeedExperimentsEnvVar, unmatched)
 	}
 
 	inert := FindUnmatchedSettingsEnv([]string{
-		"SCION_SERVER_HUB_EXPERIMENTS=hub.artifacts=true",
+		"SCION_SERVER_HUB_EXPERIMENTS=web.decisions=true",
 	}, nil)
 	if len(inert) != 1 || inert[0].Name != "SCION_SERVER_HUB_EXPERIMENTS" || inert[0].Suggestion != SeedExperimentsEnvVar {
 		t.Fatalf("FindUnmatchedSettingsEnv(SCION_SERVER_HUB_EXPERIMENTS) = %+v, want [{Name:SCION_SERVER_HUB_EXPERIMENTS Suggestion:%s}]", inert, SeedExperimentsEnvVar)
 	}
 
 	if err := ValidateServerEnv([]string{
-		SeedExperimentsEnvVar + "=hub.artifacts=true,web.agent_edit=false",
+		SeedExperimentsEnvVar + "=web.decisions=true,web.agent_edit=false",
 	}, nil); err != nil {
 		t.Fatalf("ValidateServerEnv rejected valid %s: %v", SeedExperimentsEnvVar, err)
 	}
@@ -162,8 +162,8 @@ func TestSeedExperimentsEnvVar_UnmatchedAndValidate(t *testing.T) {
 	}
 
 	for _, badVal := range []string{
-		"hub.artifacts",
-		"hub.artifacts=maybe",
+		"web.decisions",
+		"web.decisions=maybe",
 		"BadName=true",
 		"=true",
 	} {

@@ -184,10 +184,6 @@ export function buildFixture() {
           'hub.agent_edit_held': false,
           'hub.agent_secrets': true,
           'hub.artifact_archive': false,
-          // Pinned off for the frozen perf-budget fixture so the project page
-          // mounts <scion-file-browser> and matches perfBudgetWebRequests and
-          // the recorded DOM baselines.
-          'hub.artifacts': false,
           'hub.artifacts_open_review_check': false,
           'hub.artifacts_review_drafts': false,
           'hub.artifacts_review_requests': false,
@@ -314,9 +310,9 @@ export function buildFixture() {
         totalTokensReasoning: 0,
       },
     },
-    [`${p}/workspace/files?limit=500`]: {
+    [`/api/v1/artifacts?mine=1&scope=${PROJECT_ID}`]: {
       status: 200,
-      body: { files: [], totalCount: 0, totalSize: 0 },
+      body: { artifacts: [], canCreate: true },
     },
     [`${p}/agents?sort=updated&dir=desc&limit=25&fit=50&stats=1&include=authority`]: {
       status: 200,

@@ -14,8 +14,7 @@ cd web
 npx playwright test -c e2e/artifacts-access/playwright.render.config.ts
 ```
 
-No runtime broker, container runtime, credentials or external network is needed. The journey turns on `hub.artifacts`
-through the admin experiments API only if it is off, and resets the override in the cleanup only if it set it.
+No runtime broker, container runtime, credentials or external network is needed. Artifacts are enabled by default on the local throwaway hub.
 
 Three member test identities each act in their own browser context:
 

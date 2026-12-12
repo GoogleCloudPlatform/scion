@@ -110,7 +110,7 @@ async function settle(el: ScionPageArtifactDetail, n = 30): Promise<void> {
 }
 
 async function mount(flags: Record<string, boolean>): Promise<ScionPageArtifactDetail> {
-  window.__SCION_FEATURES__ = { 'hub.artifacts': true, ...flags };
+  window.__SCION_FEATURES__ = { ...flags };
   window.history.replaceState({}, '', `/projects/p-1/artifacts/${ID}`);
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
   el.pageData = { path: `/projects/p-1/artifacts/${ID}` } as ScionPageArtifactDetail['pageData'];

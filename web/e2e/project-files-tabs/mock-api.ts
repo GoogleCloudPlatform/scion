@@ -59,15 +59,6 @@ function fileListResponse(paths: string[]): unknown {
  * attempts). Returns live counters for the two shared-dir listing endpoints.
  */
 export async function installApiMocks(page: Page): Promise<MockCounts> {
-  // This suite exercises the legacy Shoelace <sl-tab-group> Files layout
-  // (hub.artifacts off); pin the flag explicitly since hub.artifacts now
-  // defaults on.
-  await page.addInitScript(() => {
-    (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
-      'hub.artifacts': false,
-    };
-  });
-
   const counts: MockCounts = {
     workspaceListings: 0,
     sharedDirListings: { [SHARED_DIR_A]: 0, [SHARED_DIR_B]: 0 },
@@ -82,6 +73,15 @@ export async function installApiMocks(page: Page): Promise<MockCounts> {
   await page.route('**/api/v1/**', async (route: Route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+
+    if (path === '/api/v1/artifacts') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ artifacts: [] }),
+      });
+      return;
+    }
 
     if (path === '/api/v1/projects' && url.searchParams.get('limit') === '1') {
       await route.fulfill(jsonBody({ projects: [] }));

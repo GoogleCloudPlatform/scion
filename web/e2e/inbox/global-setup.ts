@@ -37,7 +37,6 @@ async function globalSetup(): Promise<void> {
     },
     experiments: [
       'web.inbox_dashboard',
-      'hub.artifacts',
       'hub.artifacts_review_requests',
       'hub.artifacts_review_drafts',
       'hub.agent_secrets',

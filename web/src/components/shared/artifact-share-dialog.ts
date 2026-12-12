@@ -15,7 +15,7 @@
  */
 
 /**
- * The Share dialog of an artifact (experiment hub.artifacts), for its owner
+ * The Share dialog of an artifact, for its owner
  * or an admin: share links (create with a fixed lifetime, shown once;
  * revoke), people and projects (grants), and the artifact's retention.
  *

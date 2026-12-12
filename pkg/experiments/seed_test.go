@@ -40,14 +40,14 @@ func TestParseSeedOverrides(t *testing.T) {
 		},
 		{
 			name: "single true",
-			raw:  "hub.artifacts=true",
-			want: map[string]bool{"hub.artifacts": true},
+			raw:  "web.decisions=true",
+			want: map[string]bool{"web.decisions": true},
 		},
 		{
 			name: "multiple with whitespace and trailing comma",
-			raw:  " hub.artifacts = true , web.agent_edit = false , hub.mcp_server = 1 , hub.conduit = 0 , ",
+			raw:  " web.decisions = true , web.agent_edit = false , hub.mcp_server = 1 , hub.conduit = 0 , ",
 			want: map[string]bool{
-				"hub.artifacts":  true,
+				"web.decisions":  true,
 				"web.agent_edit": false,
 				"hub.mcp_server": true,
 				"hub.conduit":    false,
@@ -55,12 +55,12 @@ func TestParseSeedOverrides(t *testing.T) {
 		},
 		{
 			name: "duplicate name last wins",
-			raw:  "hub.artifacts=true,hub.artifacts=false",
-			want: map[string]bool{"hub.artifacts": false},
+			raw:  "web.decisions=true,web.decisions=false",
+			want: map[string]bool{"web.decisions": false},
 		},
 		{
 			name:    "missing equals",
-			raw:     "hub.artifacts",
+			raw:     "web.decisions",
 			wantErr: "expected name=bool",
 		},
 		{
@@ -80,12 +80,12 @@ func TestParseSeedOverrides(t *testing.T) {
 		},
 		{
 			name:    "invalid boolean",
-			raw:     "hub.artifacts=yes",
+			raw:     "web.decisions=yes",
 			wantErr: "invalid boolean value",
 		},
 		{
 			name:    "empty boolean",
-			raw:     "hub.artifacts=",
+			raw:     "web.decisions=",
 			wantErr: "invalid boolean value",
 		},
 	}
@@ -185,14 +185,14 @@ func TestValidateSeedOverrides(t *testing.T) {
 
 	t.Run("nil registry uses Default", func(t *testing.T) {
 		valid, unknown, err := ValidateSeedOverrides(nil, map[string]bool{
-			Artifacts:       true,
+			Decisions:       true,
 			"hub.not_there": true,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !maps.Equal(valid, map[string]bool{Artifacts: true}) {
-			t.Fatalf("valid = %v, want {%s: true}", valid, Artifacts)
+		if !maps.Equal(valid, map[string]bool{Decisions: true}) {
+			t.Fatalf("valid = %v, want {%s: true}", valid, Decisions)
 		}
 		if !slices.Equal(unknown, []string{"hub.not_there"}) {
 			t.Fatalf("unknown = %v, want [hub.not_there]", unknown)

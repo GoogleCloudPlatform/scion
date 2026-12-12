@@ -22,8 +22,8 @@
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACTS_FLAG, type ArtifactResponse } from '../../client/artifacts.js';
-import { resetServerFlagStateForTests, setFeatureFlag } from '../../utils/feature-flags.js';
+import { type ArtifactResponse } from '../../client/artifacts.js';
+import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import type { ScionPageArtifactDetail } from './artifact-detail.js';
 
@@ -115,7 +115,6 @@ describe('scion-page-artifact-detail attachment provenance (#4598, #4599)', () =
   beforeEach(() => {
     resetServerFlagStateForTests();
     localStorage.clear();
-    setFeatureFlag(ARTIFACTS_FLAG, true);
   });
 
   afterEach(() => {

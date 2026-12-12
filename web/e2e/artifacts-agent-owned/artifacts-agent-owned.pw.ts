@@ -774,7 +774,6 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
       'R1B-P5',
       await row('R1B-P5', async (r) => {
         const res = await api('aowner', 'GET', '/api/v1/artifacts?mine=1', undefined, r);
-        r.ui.experimentAfterEnable = l.experimentAfterEnable;
         r.ui.manageAccessAfterEnable = l.manageAccessAfterEnable;
         expect.soft(res.status, 'GET /api/v1/artifacts as aowner').toBe(200);
         expect
@@ -1912,7 +1911,7 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
     // Identities and the experiment: no issuer credential exists after the
     // restart, so they end with the throwaway hub at teardown.
     cleanup.identities =
-      'local hub: no issuer credential after the restart; the identities and the hub.artifacts / ' +
+      'local hub: no issuer credential after the restart; the identities and the ' +
       'web.artifact_manage_access overrides end when the global teardown discards the hub (after this evidence is written)';
     // Scheduled, not done: the global teardown runs after this evidence is written, and keeps the
     // hub's temp dir (database included) when E2E_KEEP_HUB_STATE=1.

@@ -241,6 +241,7 @@ func newPerfBudgetFixture(t *testing.T) *perfBudgetFixture {
 	_ = s.DeleteHubSetting(ctx, "migration_delegation_edge_backfill_v1")
 
 	srv := newPerfServer(t, s, true)
+	enableArtifactsForTest(t, srv)
 	alice, bob, project := setupDemoPolicyOn(t, srv, s)
 
 	carol := &store.User{
@@ -464,7 +465,7 @@ var perfBudgetWebRequests = []string{
 	"/api/v1/projects/{project}",
 	"/api/v1/projects/{project}/metrics-summary",
 	"/api/v1/projects/{project}/metrics/summary",
-	"/api/v1/projects/{project}/workspace/files?limit=500",
+	"/api/v1/artifacts?mine=1&scope={project}",
 	"/api/v1/projects/{project}/agents?sort=updated&dir=desc&limit=25&fit=50&stats=1&include=authority",
 	"/api/v1/projects/{project}/agents?include=authority&limit=500",
 }

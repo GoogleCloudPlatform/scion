@@ -86,8 +86,6 @@ export interface LocalSuiteState {
    * to equal it. Null: the harness default image, recorded only.
    */
   pinnedAgentImage: string | null;
-  /** hub.artifacts as the admin experiments API reported it after enabling, before the restart. */
-  experimentAfterEnable: { enabled: boolean | null; override: boolean | null };
   /** web.artifact_manage_access as the admin experiments API reported it after enabling, before the restart. */
   manageAccessAfterEnable: { enabled: boolean | null; override: boolean | null };
   identities: Record<IdentityKey, IssuedIdentity>;

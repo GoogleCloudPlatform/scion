@@ -370,14 +370,13 @@ var _ artifacts.SponsorReviewPolicy = (*artifactHost)(nil)
 
 // SponsorReviewGrant implements artifacts.SponsorReviewPolicy
 // (ptone/scion#7134): a new artifact homed in project scopeRef gets a
-// review grant for its recorded delegating user sponsorUserID only while
-// experiment hub.artifact_sponsor_review_grant is on and the user reads in
-// scopeRef through a role now (sponsorReadsHomeThroughRole). The check is
-// made against the artifact's own home, never the agent's project. Any
-// failure answers no grant.
+// review grant for its recorded delegating user sponsorUserID when the user
+// reads in scopeRef through a role now (sponsorReadsHomeThroughRole). The
+// check is made against the artifact's own home, never the agent's project.
+// Any failure answers no grant.
 func (h *artifactHost) SponsorReviewGrant(ctx context.Context, scopeRef, sponsorUserID string) error {
-	if h.server == nil || !h.server.experimentEnabled(experiments.ArtifactSponsorReviewGrant) {
-		return artifacts.ErrSponsorReviewOff
+	if h.server == nil {
+		return errors.New("artifacts: sponsor review policy: server not available")
 	}
 	ok, err := h.server.sponsorReadsHomeThroughRole(ctx, sponsorUserID, scopeRef)
 	if err != nil {
@@ -793,21 +792,15 @@ func agentHasAnyScope(agent AgentIdentity, scopes []string) bool {
 }
 
 // artifactsGuard is the artifacts.Guard the hub mounts the artifact service
-// with. The hub.artifacts experiment is checked first, per request, so every
-// artifact route (including the share-link route) answers 404 while it is
-// off, before any authentication outcome is visible. The artifacts settings
-// section's enabled switch (false also when the section is malformed) closes
-// the routes the same way. Then the route goes
-// through the declarative route guard for its routeMetadataTable row.
-//
-// The experiment check is per request rather than requireExperiment because
-// requireExperiment panics at registration when the server's registry lacks
-// the name, which breaks every server built over a test registry; hub.conduit
-// and the gcs/object route gate the same way for the same reason.
+// with. The artifacts settings section's enabled switch (false also when the
+// section is malformed) is checked first, per request, so every artifact route
+// (including the share-link route) answers 404 while artifacts are disabled,
+// before any authentication outcome is visible. Then the route goes through
+// the declarative route guard for its routeMetadataTable row.
 func (s *Server) artifactsGuard(pattern string, handler http.Handler) http.Handler {
 	guarded := s.guarded(pattern, handler.ServeHTTP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.experimentEnabled(experiments.Artifacts) || !s.artifactsConfig().Enabled {
+		if !s.artifactsConfig().Enabled {
 			NotFound(w, "route")
 			return
 		}

@@ -3387,7 +3387,7 @@ func (c *Client) GetSelf(ctx context.Context) (*AgentSelf, error) {
 
 // GetExperiments fetches the hub's experiment map, read live from GET
 // /api/v1/experiments: every registered web-layer experiment and whether it
-// is on now (this includes server-checked ones such as hub.artifacts). It
+// is on now (this includes server-checked ones such as web.decisions). It
 // returns the enabled names, sorted. Unlike SCION_HUB_EXPERIMENTS, which is
 // fixed at start and lists only the experiments dispatched to the agent,
 // the answer is current (ptone/scion#4573).

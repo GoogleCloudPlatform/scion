@@ -42,11 +42,9 @@ func enableInboxAndArtifacts(t *testing.T, srv *Server) artifacts.Store {
 	st, _ := enableArtifactsForTest(t, srv)
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:        true,
-		experiments.Artifacts:             true,
 		experiments.ArtifactsReviewDrafts: false,
 	})
 	require.True(t, srv.experimentEnabled(experiments.InboxDashboard))
-	require.True(t, srv.experimentEnabled(experiments.Artifacts))
 	return st
 }
 
@@ -302,30 +300,27 @@ func TestUserMeInboxSummary_ReviewsTokenScoping(t *testing.T) {
 }
 
 // TestUserMeInboxSummary_ReviewsDisabledAndError verifies AC4:
-// - hub.artifacts off -> reviews state:"disabled", count:0, excluded from total
+// - artifacts.enabled=false -> reviews state:"disabled", count:0, excluded from total
 // - artifact store missing/failing -> reviews state:"error", HTTP 200, other categories intact
 func TestUserMeInboxSummary_ReviewsDisabledAndError(t *testing.T) {
 	srv, s := testServer(t)
-	setExperimentOverrides(t, srv, map[string]bool{
-		experiments.InboxDashboard: true,
-		experiments.Artifacts:      false,
-	})
+	setServerExperimentDefault(t, srv, experiments.InboxDashboard, true)
+	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	u := &store.User{
 		ID: tid("rev-ac4-user"), Email: "ac4@test.com", DisplayName: "AC4",
 		Role: store.UserRoleMember, Status: "active", Created: time.Now().UTC(),
 	}
 	require.NoError(t, s.CreateUser(context.Background(), u))
 
-	// Disabled when hub.artifacts is off.
+	// Disabled when artifacts.enabled is false.
 	resp := decodeInboxSummary(t, doRequestAsUser(t, srv, u, http.MethodGet, userMeInboxSummaryPath, nil))
 	assert.Equal(t, InboxStateDisabled, resp.Categories[InboxCategoryReviews].State)
 	assert.Equal(t, 0, resp.Categories[InboxCategoryReviews].Count)
 	assert.False(t, resp.Categories[InboxCategoryReviews].CountsTowardTotal)
 
-	// Error isolation when hub.artifacts is on but artifact store is not configured.
+	// Error isolation when artifacts are enabled but artifact store is not configured.
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:        true,
-		experiments.Artifacts:             true,
 		experiments.ArtifactsReviewDrafts: false,
 	})
 	respErr := decodeInboxSummary(t, doRequestAsUser(t, srv, u, http.MethodGet, userMeInboxSummaryPath, nil))
@@ -655,7 +650,6 @@ func TestUserMeInboxSummary_ReviewsAndNotificationHints(t *testing.T) {
 	// --- Flag OFF: none of the mutations emit user.*.inbox hints ---
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard: false,
-		experiments.Artifacts:      true,
 	})
 	artOff := decodeArtifactID(t, userArtifactRequest(t, srv, owner, http.MethodPost, "/api/v1/artifacts?name=doc.md&scope="+p1.ID, []byte("v1\n")))
 	grantBody, _ := json.Marshal(artifacts.GrantRequest{
@@ -684,7 +678,6 @@ func TestUserMeInboxSummary_ReviewsAndNotificationHints(t *testing.T) {
 	// --- Flag ON: each mutation emits to the exact target user only ---
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:        true,
-		experiments.Artifacts:             true,
 		experiments.ArtifactsReviewDrafts: false,
 	})
 	artOn := decodeArtifactID(t, userArtifactRequest(t, srv, owner, http.MethodPost, "/api/v1/artifacts?name=doc.md&scope="+p1.ID, []byte("v1\n")))
@@ -960,7 +953,6 @@ func TestUserMeInboxSummary_ReviewsStateSummaryAndGates(t *testing.T) {
 	st := enableInboxAndArtifacts(t, srv)
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:          true,
-		experiments.Artifacts:               true,
 		experiments.ArtifactsReviewRequests: true,
 		experiments.ArtifactsReviewDrafts:   true,
 	})
@@ -1060,7 +1052,6 @@ func TestUserMeInboxSummary_ReviewsStateSummaryAndGates(t *testing.T) {
 	// 2. Drafts gate OFF -> "drafts" key omitted from breakdown.
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:          true,
-		experiments.Artifacts:               true,
 		experiments.ArtifactsReviewRequests: true,
 		experiments.ArtifactsReviewDrafts:   false,
 	})
@@ -1076,7 +1067,6 @@ func TestUserMeInboxSummary_ReviewsStateSummaryAndGates(t *testing.T) {
 	// 3. Requests gate OFF -> requested falls back to notification scan.
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:          true,
-		experiments.Artifacts:               true,
 		experiments.ArtifactsReviewRequests: false,
 		experiments.ArtifactsReviewDrafts:   true,
 	})
@@ -1138,7 +1128,6 @@ func TestUserMeInboxSummary_ReviewsCappedByRequestedOrDraftsOnly(t *testing.T) {
 	// 1. Only requested is capped (toAddress=0, drafts gate off).
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:          true,
-		experiments.Artifacts:               true,
 		experiments.ArtifactsReviewRequests: true,
 		experiments.ArtifactsReviewDrafts:   false,
 	})
@@ -1170,7 +1159,6 @@ func TestUserMeInboxSummary_ReviewsCappedByRequestedOrDraftsOnly(t *testing.T) {
 	}
 	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.InboxDashboard:          true,
-		experiments.Artifacts:               true,
 		experiments.ArtifactsReviewRequests: false,
 		experiments.ArtifactsReviewDrafts:   true,
 	})

@@ -57,18 +57,13 @@ const SponsorReviewCreator = ActorKindSystem + ":" + AuthoritySponsorReview
 type SponsorReviewPolicy interface {
 	// SponsorReviewGrant answers nil when a new artifact homed in the
 	// project scopeRef gets a review grant for the user sponsorUserID: the
-	// feature is on, and the user is active and holds a role that reads in
-	// scopeRef now, the artifact's own home, whatever project the agent
-	// belongs to. Any other answer means no grant: ErrSponsorReviewOff when
-	// the feature is off, a *SponsorReviewRoleError when the user holds no
+	// user is active and holds a role that reads in scopeRef now, the
+	// artifact's own home, whatever project the agent belongs to. Any other
+	// answer means no grant: a *SponsorReviewRoleError when the user holds no
 	// such role there or is not an active user, and any other error for a
 	// failed lookup (fail closed).
 	SponsorReviewGrant(ctx context.Context, scopeRef, sponsorUserID string) error
 }
-
-// ErrSponsorReviewOff is SponsorReviewPolicy's answer when automatic review
-// grants are turned off.
-var ErrSponsorReviewOff = errors.New("artifacts: automatic review grants are turned off")
 
 // SponsorReviewRoleError is SponsorReviewPolicy's answer when the delegating
 // user holds no role with Permission in the project Scope, the artifact's
@@ -84,7 +79,7 @@ func (e *SponsorReviewRoleError) Error() string {
 
 // SponsorReviewSkips reports how many automatic review grants the service
 // skipped because the policy refused them or could not decide, since it
-// started. Grants skipped because the feature is off are not counted.
+// started.
 func (s *Service) SponsorReviewSkips() int64 {
 	return s.sponsorReviewSkips.Load()
 }
@@ -110,9 +105,6 @@ func (s *Service) sponsorReviewGrant(r *http.Request, a *Artifact, now time.Time
 	ctx := r.Context()
 	err := policy.SponsorReviewGrant(ctx, a.ScopeRef, a.SponsorRef)
 	if err != nil {
-		if errors.Is(err, ErrSponsorReviewOff) {
-			return Grant{}, false
-		}
 		s.sponsorReviewSkips.Add(1)
 		// Logged with a fixed reason code, never the error text, which may
 		// name the user or carry a store error.

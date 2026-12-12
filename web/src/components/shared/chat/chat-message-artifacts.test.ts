@@ -96,7 +96,6 @@ function previewTarget(el: ScionChatMessage): unknown {
 describe('scion-chat-message artifact references', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
-    window.__SCION_FEATURES__ = { 'hub.artifacts': true };
     // The preview opens and starts loading; keep it pending.
     apiFetchMock.mockReset();
     apiFetchMock.mockImplementation(() => new Promise(() => {}));
@@ -239,12 +238,5 @@ describe('scion-chat-message artifact references', () => {
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
       );
     }
-  });
-
-  it('shows no chips and no links while the experiment is off', async () => {
-    window.__SCION_FEATURES__ = { 'hub.artifacts': false };
-    const el = await mount(`scion://artifact/${A}`, [readable(A, 'Alpha', 1, 'o')]);
-    expect(chips(el)).toHaveLength(0);
-    expect(el.shadowRoot?.querySelectorAll('a.artifact-link')).toHaveLength(0);
   });
 });

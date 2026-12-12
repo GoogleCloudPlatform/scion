@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/stretchr/testify/assert"
@@ -127,15 +126,12 @@ func TestArtifactsShareLinkOnRoutes(t *testing.T) {
 	assert.Equal(t, unknown.Body.String(), revoked.Body.String())
 	assert.Equal(t, http.StatusNotFound, anonymous(srv, http.MethodGet, loc).Code)
 
-	// Settings off, then experiment off: 404 before anything else.
+	// Settings off: 404 before anything else.
 	rec = userArtifactRequest(t, srv, owner, http.MethodPost, links, nil)
 	require.Equal(t, http.StatusCreated, rec.Code)
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
 	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
 	assert.Equal(t, http.StatusNotFound, anonymous(srv, http.MethodGet, created.URL).Code, "settings off")
-	srv.SetOperationalSettings(artifactsOps(t, ""))
-	setServerExperimentDefault(t, srv, experiments.Artifacts, false)
-	assert.Equal(t, http.StatusNotFound, anonymous(srv, http.MethodGet, created.URL).Code, "experiment off")
 }
 
 // TestArtifactsShareLinkTTLFromSettings: the settings section's link

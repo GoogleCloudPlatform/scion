@@ -101,7 +101,6 @@ describe('feature-flags: starred messages flag removed', () => {
 
 describe('feature-flags: batch-1 default-on experiments', () => {
   const defaultOnBatch = [
-    'hub.artifacts',
     'hub.flat_runtime_brokers',
     'hub.user_delete_force_cascade',
     'web.artifact_manage_access',
@@ -575,11 +574,9 @@ describe('messagePoliciesEnabled (hub.message_policies)', () => {
   });
 });
 
-describe('ARTIFACTS_FLAG and ATTACHMENT_ARTIFACTS_FLAG (ptone/scion#7407)', () => {
-  it('exports ARTIFACTS_FLAG (default ON) and ATTACHMENT_ARTIFACTS_FLAG (default ON)', async () => {
-    const { ARTIFACTS_FLAG, ATTACHMENT_ARTIFACTS_FLAG } = await import('./feature-flags.js');
-    expect(ARTIFACTS_FLAG).toBe('hub.artifacts');
-    expect(isFeatureEnabled(ARTIFACTS_FLAG)).toBe(true);
+describe('ATTACHMENT_ARTIFACTS_FLAG (ptone/scion#7407)', () => {
+  it('exports ATTACHMENT_ARTIFACTS_FLAG (default ON)', async () => {
+    const { ATTACHMENT_ARTIFACTS_FLAG } = await import('./feature-flags.js');
     expect(ATTACHMENT_ARTIFACTS_FLAG).toBe('hub.attachment_artifacts');
     expect(isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG)).toBe(true);
   });

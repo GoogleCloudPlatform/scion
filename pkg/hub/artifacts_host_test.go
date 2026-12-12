@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -316,33 +315,12 @@ func serveArtifactRequests(t *testing.T, mux http.Handler, identity Identity) {
 	}
 }
 
-// TestArtifactRoutes404WhileExperimentOff covers every pattern through
-// the hub's real mux: with hub.artifacts off, every route answers 404,
-// for an authenticated caller and an anonymous one alike.
-func TestArtifactRoutes404WhileExperimentOff(t *testing.T) {
+// TestArtifactRoutesServedByDefault: by default requests reach the service,
+// which answers for itself: routes it does not serve stay 404, a wrong method
+// is 405, and the unconfigured service (no store or storage) is 503.
+func TestArtifactRoutesServedByDefault(t *testing.T) {
 	srv := &Server{config: DefaultServerConfig(), mux: http.NewServeMux()}
-	setServerExperimentDefault(t, srv, experiments.Artifacts, false)
 	srv.registerRoutes()
-	require.False(t, srv.experimentEnabled("hub.artifacts"))
-
-	serveArtifactRequests(t, srv.mux, NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web"))
-	serveArtifactRequests(t, srv.mux, nil)
-}
-
-// TestArtifactRoutesServedWhileExperimentOn: with hub.artifacts on (via
-// operational settings) the requests reach the service, which answers for
-// itself: routes it does not serve stay 404, a wrong method is 405, and the
-// unconfigured service (no store or storage) is 503.
-func TestArtifactRoutesServedWhileExperimentOn(t *testing.T) {
-	fakeStore := newFakeHubSettingStore()
-	fakeStore.seed("experiments", json.RawMessage(`{"overrides":{"hub.artifacts":true}}`))
-	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
-	_, err := ops.Refresh(context.Background())
-	require.NoError(t, err)
-	srv := &Server{config: DefaultServerConfig(), mux: http.NewServeMux()}
-	srv.SetOperationalSettings(ops)
-	srv.registerRoutes()
-	require.True(t, srv.experimentEnabled("hub.artifacts"))
 
 	user := NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web")
 	for _, tc := range []struct {
@@ -367,10 +345,10 @@ func TestArtifactRoutesServedWhileExperimentOn(t *testing.T) {
 }
 
 // TestArtifactsSettingsDisabledAnswers404: the artifacts settings section's
-// enabled switch closes every route like the experiment does.
+// enabled switch closes every route, for an authenticated caller and an
+// anonymous one alike.
 func TestArtifactsSettingsDisabledAnswers404(t *testing.T) {
 	fakeStore := newFakeHubSettingStore()
-	fakeStore.seed("experiments", json.RawMessage(`{"overrides":{"hub.artifacts":true}}`))
 	fakeStore.seed("artifacts", json.RawMessage(`{"enabled":false}`))
 	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
 	_, err := ops.Refresh(context.Background())
@@ -379,15 +357,21 @@ func TestArtifactsSettingsDisabledAnswers404(t *testing.T) {
 	srv.SetOperationalSettings(ops)
 	srv.registerRoutes()
 	serveArtifactRequests(t, srv.mux, NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web"))
+	serveArtifactRequests(t, srv.mux, nil)
 }
 
 // TestArtifactsGuardViaRegisterRoutes mounts the service the way a
 // standalone host would (RegisterRoutes with the hub's guard) and checks the
-// same 404-while-off contract holds for every pattern. An unmounted path
+// same 404-while-disabled contract holds for every pattern. An unmounted path
 // would get ServeMux's plain-text 404, which fails the JSON check.
 func TestArtifactsGuardViaRegisterRoutes(t *testing.T) {
+	fakeStore := newFakeHubSettingStore()
+	fakeStore.seed("artifacts", json.RawMessage(`{"enabled":false}`))
+	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
+	_, err := ops.Refresh(context.Background())
+	require.NoError(t, err)
 	srv := &Server{config: DefaultServerConfig()}
-	setServerExperimentDefault(t, srv, experiments.Artifacts, false)
+	srv.SetOperationalSettings(ops)
 	mux := http.NewServeMux()
 	artifacts.NewService(newArtifactHost(srv)).RegisterRoutes(mux, srv.artifactsGuard)
 	serveArtifactRequests(t, mux, NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web"))

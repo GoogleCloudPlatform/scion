@@ -223,10 +223,8 @@ func enableExperimentForReadyzTest(t *testing.T, srv *Server, name string) {
 func TestReadyz_ArtifactStoreStartupLifecycle(t *testing.T) {
 	t.Run("artifacts disabled does not block readyz", func(t *testing.T) {
 		srv, _ := testServer(t)
-		setServerExperimentDefault(t, srv, experiments.Artifacts, false)
-		setServerExperimentDefault(t, srv, experiments.AttachmentArtifacts, false)
-		require.False(t, srv.experimentEnabled(experiments.Artifacts))
-		require.False(t, srv.experimentEnabled(experiments.AttachmentArtifacts))
+		srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
+		require.False(t, srv.artifactsEnabled())
 
 		srv.ExpectArtifactStore()
 		rec := doRequest(t, srv, http.MethodGet, "/readyz", nil)
@@ -236,7 +234,6 @@ func TestReadyz_ArtifactStoreStartupLifecycle(t *testing.T) {
 
 	t.Run("artifacts enabled gates readyz and sets Retry-After until initialized", func(t *testing.T) {
 		srv, _ := testServer(t)
-		enableExperimentForReadyzTest(t, srv, experiments.Artifacts)
 		blobs, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "hub", LocalPath: t.TempDir()})
 		require.NoError(t, err)
 		srv.SetStorage(blobs)
@@ -286,7 +283,6 @@ func TestReadyz_ArtifactStoreStartupLifecycle(t *testing.T) {
 
 	t.Run("init failure keeps readyz 503 and drops Retry-After", func(t *testing.T) {
 		srv, _ := testServer(t)
-		enableExperimentForReadyzTest(t, srv, experiments.Artifacts)
 		srv.ExpectArtifactStore()
 		srv.ArtifactStoreInitFailed()
 

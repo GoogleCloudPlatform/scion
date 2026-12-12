@@ -9443,7 +9443,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/conduit/grant-keys", s.guarded("/api/v1/conduit/grant-keys", s.handleConduitGrantKeys))
 	s.mux.HandleFunc("/api/v1/conduit", s.guarded("/api/v1/conduit", s.handleConduit))
 
-	// Artifact service (pkg/artifacts), behind the hub.artifacts experiment.
+	// Artifact service (pkg/artifacts).
 	// The patterns are literal here, not mounted through
 	// artifacts.Service.RegisterRoutes, because the route-metadata tests and
 	// the route-authz manifest lint read registrations from this file;

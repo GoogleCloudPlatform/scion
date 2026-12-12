@@ -255,11 +255,10 @@ func TestArtifactErrorHints(t *testing.T) {
 	assert.NotContains(t, err.Error(), "Recreate the agent", "recreating from the same parent gives the same scopes")
 	assert.NotContains(t, err.Error(), "may not publish artifacts in this project", "missing_scope has its own hint")
 
-	// Route-level 404 from the hub's artifactsGuard (hub.artifacts experiment off
-	// or artifacts settings disabled) answers "route not found", distinct from a
-	// missing-artifact 404 ("not found"). Both read and publish must lead with
-	// the experiment/disabled hint rather than listing missing-artifact causes
-	// or scopes first (ptone/scion#4902).
+	// Route-level 404 from the hub's artifactsGuard (artifacts settings disabled)
+	// answers "route not found", distinct from a missing-artifact 404 ("not found").
+	// Both read and publish must lead with the disabled hint rather than listing
+	// missing-artifact causes or scopes first (ptone/scion#4902).
 	routeOff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -271,13 +270,13 @@ func TestArtifactErrorHints(t *testing.T) {
 
 	err = getArtifact(context.Background(), cOff.Artifacts(), &stdout, &stderr, testArtifactID, "", false)
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "\nThe hub.artifacts experiment is off or artifacts are disabled")
+	assert.ErrorContains(t, err, "\nArtifacts are disabled on this hub.")
 	assert.NotContains(t, err.Error(), "project:artifact:read", "route-level 404 must not send readers chasing scopes")
 	assert.NotContains(t, err.Error(), "does not exist", "route-level 404 must not claim the artifact is missing")
 
 	err = publishArtifact(context.Background(), cOff.Artifacts(), &stdout, &stdout, "", file, "", "")
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "\nThe hub.artifacts experiment is off or artifacts are disabled")
+	assert.ErrorContains(t, err, "\nArtifacts are disabled on this hub.")
 }
 
 // TestMissingScopeHint: the missing_scope hint names every scope the hub

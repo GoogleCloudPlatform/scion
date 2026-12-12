@@ -49,7 +49,7 @@ type tokenFixture struct {
 func newTokenFixture(t *testing.T) *tokenFixture {
 	t.Helper()
 	f := newRefFixture(t)
-	setAttachmentExperiments(t, f.srv, true, false)
+	setAttachmentExperiments(t, f.srv, true)
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "artifacts.db")+"?_pragma=busy_timeout(5000)")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })

@@ -471,10 +471,10 @@ Beyond skills you publish, **platform skills** are embedded in the Scion binary 
 | `git-operations` | Always | Git safety rules, shallow-clone diagnostics and deepening, working-tree resets, and non-interactive git operations. |
 | `git-sandbox` | `inject_when: git_workspace` | Git workflow protocol for sandbox and worktree workspaces. |
 | `scion-agent-manage` | Always | Managing concurrent agents (`scion start`, `look`, `reincarnate`), lifecycle rules (`references/agent-lifecycle.md`), and recovery (`references/troubleshooting.md`). |
-| `scion-artifacts` | `experiment: hub.artifacts` | Publishing, versioning, fetching, listing, and reviewing [artifacts](/scion/hosted/user/artifacts/) with CriticMarkup (`scion artifact`), sending references with `scion message --artifact`, and agent-mode limits. |
+| `scion-artifacts` | Always | Publishing, versioning, fetching, listing, and reviewing [artifacts](/scion/hosted/user/artifacts/) with CriticMarkup (`scion artifact`), sending references with `scion message --artifact`, and agent-mode limits. |
 | `scion-cli-operations` | Always | Container sandbox operational constraints and Hub-only CLI/API access rules. |
 | `scion-conversation` | Always | Managing conversations, participants, and message retrieval (`scion conversation`). |
-| `scion-messaging` | Always *(with gated sections)* | Sending messages to users and agents (`scion message`), addressing, mentions, and history catch-up (see [Messaging & Notifications](/scion/hosted/user/messaging/)). Gates `references/decisions.md` and inline decision-prompt guidance on `web.decisions`, and its `--artifact` pointer on `hub.artifacts`. |
+| `scion-messaging` | Always *(with gated sections)* | Sending messages to users and agents (`scion message`), addressing, mentions, and history catch-up (see [Messaging & Notifications](/scion/hosted/user/messaging/)). Gates `references/decisions.md` and inline decision-prompt guidance on `web.decisions`. |
 | `scion-scheduler` | Always | One-shot and recurring [schedules](/scion/hosted/user/scheduling/) (`scion schedule`), time zones, scheduled container exec (`--type exec`), and the blocked-wait pairing rule. |
 | `scion-web-serving` | Always | Exposing HTTP services and web apps through the Hub's [port proxy](/scion/hosted/user/port-forwarding/) (`scion expose`, `unexpose`, `tunnel`, and `references/web-apps.md`, referenced by the mandatory agent instructions preamble). |
 | `team-creation` | Always | Scaffolding and extending multi-agent team templates under `.scion/templates/` (see [Templates & Roles](/scion/local/templates/#the-team-creation-skill)). |
@@ -493,7 +493,7 @@ Platform skills honor an optional `inject_when` frontmatter condition in `SKILL.
 
 Platform skills and their supporting `.md` files can gate guidance on a registered [experiment](/scion/reference/experiments/) so agents are only shown features that are enabled:
 
-- **Whole skill (`SKILL.md` frontmatter):** Setting `experiment: <id>` in `SKILL.md` omits the entire skill directory while `<id>` is off (for example, `scion-artifacts` is installed only when `hub.artifacts` is enabled).
+- **Whole skill (`SKILL.md` frontmatter):** Setting `experiment: <id>` in `SKILL.md` omits the entire skill directory while `<id>` is off (for example, `scion-triggers` is installed only when `hub.triggers` is enabled).
 - **Supporting file (`*.md` frontmatter):** Setting `experiment: <id>` in another Markdown file inside the skill omits that file while `<id>` is off (for example, `scion-messaging/references/decisions.md` requires `web.decisions`).
 - **Inline Markdown block:** Wrapping lines between `<!-- scion:experiment <id> -->` and `<!-- scion:end-experiment -->` (each marker on its own line) keeps those lines only while `<id>` is on and strips the marker lines either way.
 

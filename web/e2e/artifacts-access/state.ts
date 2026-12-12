@@ -88,7 +88,7 @@ export function isRemoteTarget(): boolean {
  *   (OWNER, MEMBER, PADMIN, GRANTEE, OUTSIDER): a member test identity's
  *   web-login code file and email. The redeem removes each code file.
  * - E2E_ARTIFACTS_TOGGLE_EXPERIMENT=1 with E2E_ADMIN_TOKEN_FILE: toggle
- *   hub.artifacts (experiment-off rows); otherwise they are not run.
+ *   `web.artifact_manage_access` during the run; otherwise it is not toggled.
  */
 export function remoteTargetFromEnv(env: NodeJS.ProcessEnv = process.env): JourneyTarget {
   const missing: string[] = [];

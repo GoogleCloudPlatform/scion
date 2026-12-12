@@ -55,7 +55,6 @@ import {
   type PathLinkTarget,
 } from '../../../utils/chat-file-links.js';
 import {
-  ARTIFACTS_FLAG,
   ATTACHMENT_ARTIFACTS_FLAG,
   artifactDownloadUrl,
   artifactFileUrl,
@@ -1336,7 +1335,7 @@ export class ScionChatFilePreview extends LitElement {
             : nothing}
           ${target.kind === 'attachment' && isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG)
             ? html`
-                ${this.allowSaveAsArtifact && isFeatureEnabled(ARTIFACTS_FLAG)
+                ${this.allowSaveAsArtifact
                   ? html`
                       <sl-button
                         class="save-as-artifact-btn"

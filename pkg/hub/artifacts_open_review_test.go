@@ -35,15 +35,12 @@ import (
 )
 
 // setOpenReviewCheckForTest builds the server's registry with
-// hub.artifacts on and hub.artifacts_open_review_check set to the value of on.
+// hub.artifacts_open_review_check set to the value of on.
 func setOpenReviewCheckForTest(t *testing.T, srv *Server, on bool) {
 	t.Helper()
 	var active []experiments.Experiment
 	for _, e := range experiments.Default().All() {
-		switch e.Name {
-		case experiments.Artifacts:
-			e.Default = true
-		case experiments.ArtifactsOpenReviewCheck:
+		if e.Name == experiments.ArtifactsOpenReviewCheck {
 			e.Default = on
 		}
 		active = append(active, e)

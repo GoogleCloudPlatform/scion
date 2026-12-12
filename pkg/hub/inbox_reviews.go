@@ -83,7 +83,7 @@ func inboxReviewsErrorCategory(ctx context.Context, err error) InboxCategory {
 }
 
 func (s *Server) inboxReviewsCategory(ctx context.Context, v inboxViewer, previews int, _ string) InboxCategory {
-	if !s.experimentEnabled(experiments.Artifacts) || !s.artifactsConfig().Enabled {
+	if !s.artifactsConfig().Enabled {
 		return InboxCategory{
 			State:             InboxStateDisabled,
 			Count:             0,

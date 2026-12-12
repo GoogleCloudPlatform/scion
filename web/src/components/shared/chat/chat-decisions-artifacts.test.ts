@@ -17,7 +17,7 @@
 /**
  * Tests for artifact references on decision prompt cards (ptone/scion#9424):
  * - <scion-chat-decisions> renders readable & unavailable chips in single and set modes
- * - Chips respect hub.artifacts flag and emit decision-artifact-open
+ * - Chips emit decision-artifact-open
  * - <scion-chat-message> delegates chips to the decision card without duplication,
  *   opens <scion-chat-file-preview> on click, and falls back when web.decisions is off
  */
@@ -125,7 +125,6 @@ describe('decision card artifact references (ptone/scion#9424)', () => {
     document.body.innerHTML = '';
     window.__SCION_FEATURES__ = {
       'web.decisions': true,
-      'hub.artifacts': true,
     };
     apiFetchMock.mockReset();
     apiFetchMock.mockImplementation(() => new Promise(() => {}));
@@ -186,18 +185,6 @@ describe('decision card artifact references (ptone/scion#9424)', () => {
     expect(chips[0].textContent?.replace(/\s+/g, ' ').trim()).toBe('Design Deck · v1 · designer');
   });
 
-  it('hides artifact chips when hub.artifacts flag is off', async () => {
-    window.__SCION_FEATURES__ = { 'web.decisions': true, 'hub.artifacts': false };
-    const el = document.createElement('scion-chat-decisions') as ScionChatDecisions;
-    el.messageId = 'msg-1';
-    el.decisions = [sampleDecision('D1', 'Approve?')];
-    el.artifactRefs = [readableRef(ART_A, 'Mockup', 1, 'designer')];
-    document.body.appendChild(el);
-    await el.updateComplete;
-
-    expect(el.shadowRoot?.querySelector('.card-artifacts')).toBeNull();
-  });
-
   it('chat-message delegates chips to the decision card without duplicating them and opens preview', async () => {
     const msg = document.createElement('scion-chat-message') as ScionChatMessage;
     msg.messageId = 'msg-1';
@@ -232,7 +219,7 @@ describe('decision card artifact references (ptone/scion#9424)', () => {
   });
 
   it('chat-message falls back to bubble artifact chips when web.decisions is off', async () => {
-    window.__SCION_FEATURES__ = { 'web.decisions': false, 'hub.artifacts': true };
+    window.__SCION_FEATURES__ = { 'web.decisions': false };
     const msg = document.createElement('scion-chat-message') as ScionChatMessage;
     msg.messageId = 'msg-1';
     msg.messageType = 'decision-prompt';
@@ -249,7 +236,7 @@ describe('decision card artifact references (ptone/scion#9424)', () => {
     expect(chips).toHaveLength(1);
   });
 
-  it('shows unavailable notice when artifactsUnavailable is true and hides it when hub.artifacts is off', async () => {
+  it('shows unavailable notice when artifactsUnavailable is true', async () => {
     const el = document.createElement('scion-chat-decisions') as ScionChatDecisions;
     el.messageId = 'msg-1';
     el.decisions = [sampleDecision('D1', 'Approve?')];
@@ -260,11 +247,6 @@ describe('decision card artifact references (ptone/scion#9424)', () => {
     const note = el.shadowRoot?.querySelector('.card-artifacts-unavailable');
     expect(note).not.toBeNull();
     expect(note?.textContent?.trim()).toContain('Artifact references could not be loaded');
-
-    window.__SCION_FEATURES__ = { 'web.decisions': true, 'hub.artifacts': false };
-    el.requestUpdate();
-    await el.updateComplete;
-    expect(el.shadowRoot?.querySelector('.card-artifacts-unavailable')).toBeNull();
   });
 
   it('renderPromptCard passes artifacts and artifactsUnavailable and wires onArtifactOpen', async () => {

@@ -27,7 +27,7 @@ const (
 
 	// SeedExperimentsEnvVar is the environment variable that seeds initial
 	// hub-wide experiment overrides at startup (comma-separated name=bool
-	// pairs, e.g. "hub.artifacts=true,web.agent_edit=false").
+	// pairs, e.g. "web.decisions=true,web.agent_edit=false").
 	SeedExperimentsEnvVar = "SCION_SEED_SERVER_HUB_EXPERIMENTS"
 
 	// HubExperimentsKey is the settings.yaml key for seeding initial hub-wide

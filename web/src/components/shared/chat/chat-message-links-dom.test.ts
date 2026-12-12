@@ -22,7 +22,6 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { ARTIFACTS_FLAG } from '../../../client/artifacts.js';
 
 await import('./chat-message.js');
 type ScionChatMessage = import('./chat-message.js').ScionChatMessage;
@@ -62,7 +61,7 @@ function mentionSlugs(root: Element): string[] {
 
 beforeEach(() => {
   document.body.innerHTML = '';
-  window.__SCION_FEATURES__ = { [ARTIFACTS_FLAG]: true };
+  window.__SCION_FEATURES__ = {};
 });
 
 afterEach(() => {

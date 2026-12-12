@@ -114,7 +114,6 @@ import {
   type CommandRequestExecContainerView,
 } from '../../../client/command-requests.js';
 import {
-  ARTIFACTS_FLAG,
   ARTIFACTS_METADATA_KEY,
   ATTACHMENT_ARTIFACTS_FLAG,
   canPublishAnywhere,
@@ -3321,11 +3320,7 @@ export class ScionChatThread extends LitElement {
       // only); what this viewer may see of each comes from history.
       if (this._artifactRefreshIds.size > 0) this._artifactRefreshWindow++;
       // The sender's own tab already has the views from its send response.
-      if (
-        isFeatureEnabled(ARTIFACTS_FLAG) &&
-        eventData.metadata?.artifacts &&
-        !this.v2ArtifactMap.has(msg.id)
-      ) {
+      if (eventData.metadata?.artifacts && !this.v2ArtifactMap.has(msg.id)) {
         this.scheduleArtifactRefresh(msg.id);
       }
 
@@ -7648,7 +7643,7 @@ export class ScionChatThread extends LitElement {
    * another project they can publish in (ptone/scion#4599).
    */
   private refreshPublishRights(): void {
-    if (!isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG) || !isFeatureEnabled(ARTIFACTS_FLAG)) {
+    if (!isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG)) {
       this.publishCheckScope = '';
       this.canPublishArtifacts = true;
       return;

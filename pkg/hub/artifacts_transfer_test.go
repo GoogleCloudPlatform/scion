@@ -41,10 +41,7 @@ func setArtifactsTransferExperiment(t *testing.T, srv *Server, on bool) {
 	t.Helper()
 	var active []experiments.Experiment
 	for _, e := range srv.experimentRegistry().All() {
-		switch e.Name {
-		case experiments.Artifacts:
-			e.Default = true
-		case experiments.ArtifactsTransfer:
+		if e.Name == experiments.ArtifactsTransfer {
 			e.Default = on
 		}
 		active = append(active, e)
@@ -53,7 +50,6 @@ func setArtifactsTransferExperiment(t *testing.T, srv *Server, on bool) {
 	require.NoError(t, err)
 	srv.experiments = reg
 	require.Equal(t, on, srv.experimentEnabled(experiments.ArtifactsTransfer))
-	require.True(t, srv.experimentEnabled(experiments.Artifacts))
 }
 
 // TestArtifactTransferRoutes verifies POST /api/v1/artifacts/{id}/transfer and
