@@ -215,7 +215,7 @@ func TestBrokerAttachmentCheck_ModeAnswers(t *testing.T) {
 	require.NotNil(t, got.DeliveryMaxBytes)
 	assert.Equal(t, f.srv.brokerAttachmentDeliveryMaxBytes(), *got.DeliveryMaxBytes)
 
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	got = brokerCheckAnswer(t, brokerCheck(t, f.srv, sender, f.projA.ID, []string{f.target.Slug}))
 	assert.True(t, got.Authorized)
 	assert.Equal(t, brokerUploadsLegacy, got.Uploads)
@@ -349,7 +349,7 @@ func TestBrokerAttachments_RefusedSenders(t *testing.T) {
 	}
 	requireNoUploadsAtAll(t, f.art)
 
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	for name, sender := range refused {
 		got := brokerCheckAnswer(t, brokerCheck(t, f.srv, sender, f.projA.ID, []string{f.target.Slug}))
 		assert.False(t, got.Authorized, "legacy "+name)
@@ -373,7 +373,7 @@ func TestBrokerAttachments_NoProjectReadRefused(t *testing.T) {
 	requireNoUploadsAtAll(t, f.art)
 	assert.True(t, brokerCheckAnswer(t, brokerCheck(t, f.srv, "user:"+f.ua.Email, f.projA.ID, nil)).Authorized)
 
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	got := brokerCheckAnswer(t, brokerCheck(t, f.srv, "user:"+f.ub.Email, f.projA.ID, nil))
 	assert.False(t, got.Authorized)
 	assert.Equal(t, brokerUploadsLegacy, got.Uploads)
@@ -401,7 +401,7 @@ func TestBrokerAttachmentUpload_StoredAsSenderUpload(t *testing.T) {
 // stores nothing.
 func TestBrokerAttachmentUpload_ExperimentOff409(t *testing.T) {
 	f := newSendFixture(t)
-	setAttachmentExperiments(t, f.srv, false, false)
+	setAttachmentExperiments(t, f.srv, false)
 	rec := brokerUpload(t, f.srv, "user:"+f.ua.Email, f.projA.ID, nil, brokerAttFile{"a.txt", "hello"})
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), codeAttachmentsUnavailable)
