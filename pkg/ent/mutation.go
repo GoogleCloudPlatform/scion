@@ -23803,32 +23803,34 @@ func (m *AgentRecoveryMutation) ResetEdge(name string) error {
 // AgentReincarnationMutation represents an operation that mutates the AgentReincarnation nodes in the graph.
 type AgentReincarnationMutation struct {
 	config
-	op                      Op
-	typ                     string
-	id                      *uuid.UUID
-	agent_id                *string
-	from_generation         *int
-	addfrom_generation      *int
-	to_generation           *int
-	addto_generation        *int
-	requested_by            *string
-	requested_at            *time.Time
-	updated_at              *time.Time
-	completed_at            *time.Time
-	state                   *agentreincarnation.State
-	error                   *string
-	previous_applied_config *string
-	new_applied_config      *string
-	handoff                 *string
-	source_broker_id        *string
-	target_broker_id        *string
-	source_cleanup          *string
-	transfer_mode           *string
-	home_reset              *bool
-	clearedFields           map[string]struct{}
-	done                    bool
-	oldValue                func(context.Context) (*AgentReincarnation, error)
-	predicates              []predicate.AgentReincarnation
+	op                                Op
+	typ                               string
+	id                                *uuid.UUID
+	agent_id                          *string
+	from_generation                   *int
+	addfrom_generation                *int
+	to_generation                     *int
+	addto_generation                  *int
+	requested_by                      *string
+	requested_at                      *time.Time
+	updated_at                        *time.Time
+	completed_at                      *time.Time
+	state                             *agentreincarnation.State
+	error                             *string
+	previous_applied_config           *string
+	new_applied_config                *string
+	handoff                           *string
+	source_broker_id                  *string
+	target_broker_id                  *string
+	source_pinned_runtime_target_id   *string
+	source_pinned_runtime_target_type *string
+	source_cleanup                    *string
+	transfer_mode                     *string
+	home_reset                        *bool
+	clearedFields                     map[string]struct{}
+	done                              bool
+	oldValue                          func(context.Context) (*AgentReincarnation, error)
+	predicates                        []predicate.AgentReincarnation
 }
 
 var _ ent.Mutation = (*AgentReincarnationMutation)(nil)
@@ -24583,6 +24585,104 @@ func (m *AgentReincarnationMutation) ResetTargetBrokerID() {
 	delete(m.clearedFields, agentreincarnation.FieldTargetBrokerID)
 }
 
+// SetSourcePinnedRuntimeTargetID sets the "source_pinned_runtime_target_id" field.
+func (m *AgentReincarnationMutation) SetSourcePinnedRuntimeTargetID(s string) {
+	m.source_pinned_runtime_target_id = &s
+}
+
+// SourcePinnedRuntimeTargetID returns the value of the "source_pinned_runtime_target_id" field in the mutation.
+func (m *AgentReincarnationMutation) SourcePinnedRuntimeTargetID() (r string, exists bool) {
+	v := m.source_pinned_runtime_target_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourcePinnedRuntimeTargetID returns the old "source_pinned_runtime_target_id" field's value of the AgentReincarnation entity.
+// If the AgentReincarnation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentReincarnationMutation) OldSourcePinnedRuntimeTargetID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourcePinnedRuntimeTargetID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourcePinnedRuntimeTargetID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourcePinnedRuntimeTargetID: %w", err)
+	}
+	return oldValue.SourcePinnedRuntimeTargetID, nil
+}
+
+// ClearSourcePinnedRuntimeTargetID clears the value of the "source_pinned_runtime_target_id" field.
+func (m *AgentReincarnationMutation) ClearSourcePinnedRuntimeTargetID() {
+	m.source_pinned_runtime_target_id = nil
+	m.clearedFields[agentreincarnation.FieldSourcePinnedRuntimeTargetID] = struct{}{}
+}
+
+// SourcePinnedRuntimeTargetIDCleared returns if the "source_pinned_runtime_target_id" field was cleared in this mutation.
+func (m *AgentReincarnationMutation) SourcePinnedRuntimeTargetIDCleared() bool {
+	_, ok := m.clearedFields[agentreincarnation.FieldSourcePinnedRuntimeTargetID]
+	return ok
+}
+
+// ResetSourcePinnedRuntimeTargetID resets all changes to the "source_pinned_runtime_target_id" field.
+func (m *AgentReincarnationMutation) ResetSourcePinnedRuntimeTargetID() {
+	m.source_pinned_runtime_target_id = nil
+	delete(m.clearedFields, agentreincarnation.FieldSourcePinnedRuntimeTargetID)
+}
+
+// SetSourcePinnedRuntimeTargetType sets the "source_pinned_runtime_target_type" field.
+func (m *AgentReincarnationMutation) SetSourcePinnedRuntimeTargetType(s string) {
+	m.source_pinned_runtime_target_type = &s
+}
+
+// SourcePinnedRuntimeTargetType returns the value of the "source_pinned_runtime_target_type" field in the mutation.
+func (m *AgentReincarnationMutation) SourcePinnedRuntimeTargetType() (r string, exists bool) {
+	v := m.source_pinned_runtime_target_type
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourcePinnedRuntimeTargetType returns the old "source_pinned_runtime_target_type" field's value of the AgentReincarnation entity.
+// If the AgentReincarnation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentReincarnationMutation) OldSourcePinnedRuntimeTargetType(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourcePinnedRuntimeTargetType is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourcePinnedRuntimeTargetType requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourcePinnedRuntimeTargetType: %w", err)
+	}
+	return oldValue.SourcePinnedRuntimeTargetType, nil
+}
+
+// ClearSourcePinnedRuntimeTargetType clears the value of the "source_pinned_runtime_target_type" field.
+func (m *AgentReincarnationMutation) ClearSourcePinnedRuntimeTargetType() {
+	m.source_pinned_runtime_target_type = nil
+	m.clearedFields[agentreincarnation.FieldSourcePinnedRuntimeTargetType] = struct{}{}
+}
+
+// SourcePinnedRuntimeTargetTypeCleared returns if the "source_pinned_runtime_target_type" field was cleared in this mutation.
+func (m *AgentReincarnationMutation) SourcePinnedRuntimeTargetTypeCleared() bool {
+	_, ok := m.clearedFields[agentreincarnation.FieldSourcePinnedRuntimeTargetType]
+	return ok
+}
+
+// ResetSourcePinnedRuntimeTargetType resets all changes to the "source_pinned_runtime_target_type" field.
+func (m *AgentReincarnationMutation) ResetSourcePinnedRuntimeTargetType() {
+	m.source_pinned_runtime_target_type = nil
+	delete(m.clearedFields, agentreincarnation.FieldSourcePinnedRuntimeTargetType)
+}
+
 // SetSourceCleanup sets the "source_cleanup" field.
 func (m *AgentReincarnationMutation) SetSourceCleanup(s string) {
 	m.source_cleanup = &s
@@ -24764,7 +24864,7 @@ func (m *AgentReincarnationMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentReincarnationMutation) Fields() []string {
-	fields := make([]string, 0, 17)
+	fields := make([]string, 0, 19)
 	if m.agent_id != nil {
 		fields = append(fields, agentreincarnation.FieldAgentID)
 	}
@@ -24806,6 +24906,12 @@ func (m *AgentReincarnationMutation) Fields() []string {
 	}
 	if m.target_broker_id != nil {
 		fields = append(fields, agentreincarnation.FieldTargetBrokerID)
+	}
+	if m.source_pinned_runtime_target_id != nil {
+		fields = append(fields, agentreincarnation.FieldSourcePinnedRuntimeTargetID)
+	}
+	if m.source_pinned_runtime_target_type != nil {
+		fields = append(fields, agentreincarnation.FieldSourcePinnedRuntimeTargetType)
 	}
 	if m.source_cleanup != nil {
 		fields = append(fields, agentreincarnation.FieldSourceCleanup)
@@ -24852,6 +24958,10 @@ func (m *AgentReincarnationMutation) Field(name string) (ent.Value, bool) {
 		return m.SourceBrokerID()
 	case agentreincarnation.FieldTargetBrokerID:
 		return m.TargetBrokerID()
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetID:
+		return m.SourcePinnedRuntimeTargetID()
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetType:
+		return m.SourcePinnedRuntimeTargetType()
 	case agentreincarnation.FieldSourceCleanup:
 		return m.SourceCleanup()
 	case agentreincarnation.FieldTransferMode:
@@ -24895,6 +25005,10 @@ func (m *AgentReincarnationMutation) OldField(ctx context.Context, name string) 
 		return m.OldSourceBrokerID(ctx)
 	case agentreincarnation.FieldTargetBrokerID:
 		return m.OldTargetBrokerID(ctx)
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetID:
+		return m.OldSourcePinnedRuntimeTargetID(ctx)
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetType:
+		return m.OldSourcePinnedRuntimeTargetType(ctx)
 	case agentreincarnation.FieldSourceCleanup:
 		return m.OldSourceCleanup(ctx)
 	case agentreincarnation.FieldTransferMode:
@@ -25008,6 +25122,20 @@ func (m *AgentReincarnationMutation) SetField(name string, value ent.Value) erro
 		}
 		m.SetTargetBrokerID(v)
 		return nil
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourcePinnedRuntimeTargetID(v)
+		return nil
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetType:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourcePinnedRuntimeTargetType(v)
+		return nil
 	case agentreincarnation.FieldSourceCleanup:
 		v, ok := value.(string)
 		if !ok {
@@ -25110,6 +25238,12 @@ func (m *AgentReincarnationMutation) ClearedFields() []string {
 	if m.FieldCleared(agentreincarnation.FieldTargetBrokerID) {
 		fields = append(fields, agentreincarnation.FieldTargetBrokerID)
 	}
+	if m.FieldCleared(agentreincarnation.FieldSourcePinnedRuntimeTargetID) {
+		fields = append(fields, agentreincarnation.FieldSourcePinnedRuntimeTargetID)
+	}
+	if m.FieldCleared(agentreincarnation.FieldSourcePinnedRuntimeTargetType) {
+		fields = append(fields, agentreincarnation.FieldSourcePinnedRuntimeTargetType)
+	}
 	if m.FieldCleared(agentreincarnation.FieldSourceCleanup) {
 		fields = append(fields, agentreincarnation.FieldSourceCleanup)
 	}
@@ -25156,6 +25290,12 @@ func (m *AgentReincarnationMutation) ClearField(name string) error {
 		return nil
 	case agentreincarnation.FieldTargetBrokerID:
 		m.ClearTargetBrokerID()
+		return nil
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetID:
+		m.ClearSourcePinnedRuntimeTargetID()
+		return nil
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetType:
+		m.ClearSourcePinnedRuntimeTargetType()
 		return nil
 	case agentreincarnation.FieldSourceCleanup:
 		m.ClearSourceCleanup()
@@ -25215,6 +25355,12 @@ func (m *AgentReincarnationMutation) ResetField(name string) error {
 		return nil
 	case agentreincarnation.FieldTargetBrokerID:
 		m.ResetTargetBrokerID()
+		return nil
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetID:
+		m.ResetSourcePinnedRuntimeTargetID()
+		return nil
+	case agentreincarnation.FieldSourcePinnedRuntimeTargetType:
+		m.ResetSourcePinnedRuntimeTargetType()
 		return nil
 	case agentreincarnation.FieldSourceCleanup:
 		m.ResetSourceCleanup()

@@ -3140,6 +3140,17 @@ func (s *AgentStore) FailSoftDeletedAgentReincarnation(ctx context.Context, agen
 			if moveRestore.WorkspacePlacement != "" {
 				update.SetWorkspacePlacement(moveRestore.WorkspacePlacement)
 			}
+			if moveRestore.RestorePin {
+				if moveRestore.PinnedPlacement.RuntimeTargetID != "" {
+					update.SetPinnedRuntimeBrokerID(moveRestore.PinnedPlacement.RuntimeBrokerID).
+						SetPinnedRuntimeTargetID(moveRestore.PinnedPlacement.RuntimeTargetID).
+						SetPinnedRuntimeTargetType(moveRestore.PinnedPlacement.RuntimeTargetType)
+				} else {
+					update.ClearPinnedRuntimeBrokerID().
+						ClearPinnedRuntimeTargetID().
+						SetPinnedRuntimeTargetType("")
+				}
+			}
 		}
 		if applied != nil {
 			appliedRaw, native, keepNative, prior, err := appliedConfigForWrite(ctx, ac, uid, applied, s.usesRowLocks())

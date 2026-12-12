@@ -760,3 +760,180 @@ func TestGetLegacyRuntimeBrokerByName_OldestByCreatedWins(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, older.String(), got.ID)
 }
+
+func TestRestoreUnpinnedAgentPlacement_CompareAndSet(t *testing.T) {
+	ctx := context.Background()
+	fs := newFlatStores(t)
+	legacy := fs.createBroker(t, flatBroker("legacy", store.BrokerStatusOnline, nil))
+	flat := fs.createBroker(t, flatBroker("flat", store.BrokerStatusOnline, dockerTarget()))
+
+	// Validation: empty expected fields or empty legacyBrokerID fail closed.
+	a := fs.createPinnedAgent(t, "pinned-rollback", flat)
+	for _, tc := range []struct {
+		name     string
+		expected store.PinnedPlacement
+		legacyID string
+	}{
+		{"empty broker", store.PinnedPlacement{RuntimeTargetID: flat.RuntimeTarget.ID, RuntimeTargetType: "docker"}, legacy.ID},
+		{"empty target id", store.PinnedPlacement{RuntimeBrokerID: flat.ID, RuntimeTargetType: "docker"}, legacy.ID},
+		{"empty target type", store.PinnedPlacement{RuntimeBrokerID: flat.ID, RuntimeTargetID: flat.RuntimeTarget.ID}, legacy.ID},
+		{"empty legacy id", a.Placement(), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := fs.agents.RestoreUnpinnedAgentPlacement(ctx, a.ID, tc.expected, tc.legacyID)
+			require.ErrorIs(t, err, store.ErrInvalidPinnedPlacement)
+		})
+	}
+
+	// Missing agent returns ErrNotFound.
+	_, err := fs.agents.RestoreUnpinnedAgentPlacement(ctx, uuid.NewString(), a.Placement(), legacy.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	// CAS miss returns ErrPinnedPlacementChanged without modifying the row.
+	wrongTarget := a.Placement()
+	wrongTarget.RuntimeTargetID = uuid.NewString()
+	_, err = fs.agents.RestoreUnpinnedAgentPlacement(ctx, a.ID, wrongTarget, legacy.ID)
+	require.ErrorIs(t, err, store.ErrPinnedPlacementChanged)
+
+	// Stale snapshot taken before rollback must conflict on UpdateAgent.
+	staleModel, err := fs.agents.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+
+	// Happy path: atomically reverts to legacyBrokerID, clears all three pin columns, bumps state_version.
+	got, err := fs.agents.RestoreUnpinnedAgentPlacement(ctx, a.ID, a.Placement(), legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, legacy.ID, got.RuntimeBrokerID)
+	assert.False(t, got.IsPinned())
+	assert.Empty(t, got.PinnedRuntimeBrokerID)
+	assert.Empty(t, got.PinnedRuntimeTargetID)
+	assert.Empty(t, got.PinnedRuntimeTargetType)
+	assert.Equal(t, staleModel.StateVersion+1, got.StateVersion)
+
+	// A stale UpdateAgent conflicts instead of overwriting.
+	staleModel.Phase = "stopped"
+	require.ErrorIs(t, fs.agents.UpdateAgent(ctx, staleModel), store.ErrVersionConflict)
+
+	// Calling RestoreUnpinnedAgentPlacement again on the now-unpinned row returns ErrPinnedPlacementChanged.
+	_, err = fs.agents.RestoreUnpinnedAgentPlacement(ctx, a.ID, a.Placement(), legacy.ID)
+	require.ErrorIs(t, err, store.ErrPinnedPlacementChanged)
+}
+
+func TestFailSoftDeletedAgentReincarnation_MoveRestorePin(t *testing.T) {
+	ctx := context.Background()
+	fs := newFlatStores(t)
+	legacy := fs.createBroker(t, flatBroker("legacy", store.BrokerStatusOnline, nil))
+	srcFlat := fs.createBroker(t, flatBroker("src-flat", store.BrokerStatusOnline, dockerTarget()))
+	dstFlat := fs.createBroker(t, flatBroker("dst-flat", store.BrokerStatusOnline, dockerTarget()))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	t.Run("flat to flat restores source pin", func(t *testing.T) {
+		a := fs.createPinnedAgent(t, "soft-del-flat-flat", dstFlat)
+		uid, err := parseUUID(a.ID)
+		require.NoError(t, err)
+		_, err = fs.client.Agent.UpdateOneID(uid).SetDeletedAt(now).Save(ctx)
+		require.NoError(t, err)
+
+		srcPin := store.PinnedPlacement{
+			RuntimeBrokerID:   srcFlat.ID,
+			RuntimeTargetID:   srcFlat.RuntimeTarget.ID,
+			RuntimeTargetType: srcFlat.RuntimeTarget.Type,
+		}
+		newVer, err := fs.agents.FailSoftDeletedAgentReincarnation(ctx, a.ID, a.StateVersion, nil, now, &store.MoveRestore{
+			RuntimeBrokerID: srcFlat.ID,
+			RestorePin:      true,
+			PinnedPlacement: srcPin,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, a.StateVersion+1, newVer)
+
+		got, err := fs.agents.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ReincarnationStateFailed, got.ReincarnationState)
+		assert.Equal(t, srcFlat.ID, got.RuntimeBrokerID)
+		assert.Equal(t, srcPin, got.Placement())
+		assert.True(t, got.PinValid())
+	})
+
+	t.Run("legacy to flat clears pin", func(t *testing.T) {
+		a := fs.createPinnedAgent(t, "soft-del-legacy-flat", dstFlat)
+		uid, err := parseUUID(a.ID)
+		require.NoError(t, err)
+		_, err = fs.client.Agent.UpdateOneID(uid).SetDeletedAt(now).Save(ctx)
+		require.NoError(t, err)
+
+		newVer, err := fs.agents.FailSoftDeletedAgentReincarnation(ctx, a.ID, a.StateVersion, nil, now, &store.MoveRestore{
+			RuntimeBrokerID: legacy.ID,
+			RestorePin:      true,
+			PinnedPlacement: store.PinnedPlacement{RuntimeBrokerID: legacy.ID},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, a.StateVersion+1, newVer)
+
+		got, err := fs.agents.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ReincarnationStateFailed, got.ReincarnationState)
+		assert.Equal(t, legacy.ID, got.RuntimeBrokerID)
+		assert.False(t, got.IsPinned())
+		assert.Empty(t, got.PinnedRuntimeBrokerID)
+		assert.Empty(t, got.PinnedRuntimeTargetID)
+		assert.Empty(t, got.PinnedRuntimeTargetType)
+	})
+
+	t.Run("RestorePin false preserves existing pin", func(t *testing.T) {
+		a := fs.createPinnedAgent(t, "soft-del-keep-pin", dstFlat)
+		uid, err := parseUUID(a.ID)
+		require.NoError(t, err)
+		_, err = fs.client.Agent.UpdateOneID(uid).SetDeletedAt(now).Save(ctx)
+		require.NoError(t, err)
+
+		_, err = fs.agents.FailSoftDeletedAgentReincarnation(ctx, a.ID, a.StateVersion, nil, now, &store.MoveRestore{
+			RuntimeBrokerID: dstFlat.ID,
+			RestorePin:      false,
+		})
+		require.NoError(t, err)
+
+		got, err := fs.agents.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.True(t, got.PinValid())
+		assert.Equal(t, dstFlat.RuntimeTarget.ID, got.PinnedRuntimeTargetID)
+	})
+}
+
+func TestAgentReincarnation_SourcePinnedFieldsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	fs := newFlatStores(t)
+	recStore := NewAgentReincarnationStore(fs.client)
+
+	flatRec := &store.AgentReincarnation{
+		AgentID:                       uuid.NewString(),
+		FromGeneration:                1,
+		ToGeneration:                  2,
+		SourceBrokerID:                uuid.NewString(),
+		TargetBrokerID:                uuid.NewString(),
+		SourcePinnedRuntimeTargetID:   "target-123",
+		SourcePinnedRuntimeTargetType: "kubernetes",
+		TransferMode:                  store.TransferModeExport,
+	}
+	require.NoError(t, recStore.CreateAgentReincarnation(ctx, flatRec))
+
+	got, err := recStore.GetAgentReincarnation(ctx, flatRec.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "target-123", got.SourcePinnedRuntimeTargetID)
+	assert.Equal(t, "kubernetes", got.SourcePinnedRuntimeTargetType)
+
+	legacyRec := &store.AgentReincarnation{
+		AgentID:        uuid.NewString(),
+		FromGeneration: 1,
+		ToGeneration:   2,
+		SourceBrokerID: uuid.NewString(),
+		TargetBrokerID: uuid.NewString(),
+		TransferMode:   store.TransferModeExport,
+	}
+	require.NoError(t, recStore.CreateAgentReincarnation(ctx, legacyRec))
+
+	gotLegacy, err := recStore.GetAgentReincarnation(ctx, legacyRec.ID)
+	require.NoError(t, err)
+	assert.Empty(t, gotLegacy.SourcePinnedRuntimeTargetID)
+	assert.Empty(t, gotLegacy.SourcePinnedRuntimeTargetType)
+}

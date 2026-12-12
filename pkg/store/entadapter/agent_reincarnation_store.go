@@ -42,22 +42,24 @@ func NewAgentReincarnationStore(client *ent.Client) *AgentReincarnationStore {
 // snapshot on one history row must not break the whole list.
 func entAgentReincarnationToStore(r *ent.AgentReincarnation) *store.AgentReincarnation {
 	out := &store.AgentReincarnation{
-		ID:             r.ID.String(),
-		AgentID:        r.AgentID,
-		FromGeneration: r.FromGeneration,
-		ToGeneration:   r.ToGeneration,
-		RequestedBy:    r.RequestedBy,
-		RequestedAt:    r.RequestedAt,
-		UpdatedAt:      r.UpdatedAt,
-		CompletedAt:    r.CompletedAt,
-		State:          string(r.State),
-		Error:          r.Error,
-		Handoff:        r.Handoff,
-		SourceBrokerID: r.SourceBrokerID,
-		TargetBrokerID: r.TargetBrokerID,
-		SourceCleanup:  r.SourceCleanup,
-		TransferMode:   r.TransferMode,
-		HomeReset:      r.HomeReset,
+		ID:                            r.ID.String(),
+		AgentID:                       r.AgentID,
+		FromGeneration:                r.FromGeneration,
+		ToGeneration:                  r.ToGeneration,
+		RequestedBy:                   r.RequestedBy,
+		RequestedAt:                   r.RequestedAt,
+		UpdatedAt:                     r.UpdatedAt,
+		CompletedAt:                   r.CompletedAt,
+		State:                         string(r.State),
+		Error:                         r.Error,
+		Handoff:                       r.Handoff,
+		SourceBrokerID:                r.SourceBrokerID,
+		TargetBrokerID:                r.TargetBrokerID,
+		SourcePinnedRuntimeTargetID:   r.SourcePinnedRuntimeTargetID,
+		SourcePinnedRuntimeTargetType: r.SourcePinnedRuntimeTargetType,
+		SourceCleanup:                 r.SourceCleanup,
+		TransferMode:                  r.TransferMode,
+		HomeReset:                     r.HomeReset,
 	}
 	if r.PreviousAppliedConfig != "" {
 		cfg, err := unmarshalAppliedConfigSnapshot(r.PreviousAppliedConfig)
@@ -119,6 +121,8 @@ func (s *AgentReincarnationStore) CreateAgentReincarnation(ctx context.Context, 
 		SetHandoff(r.Handoff).
 		SetSourceBrokerID(r.SourceBrokerID).
 		SetTargetBrokerID(r.TargetBrokerID).
+		SetSourcePinnedRuntimeTargetID(r.SourcePinnedRuntimeTargetID).
+		SetSourcePinnedRuntimeTargetType(r.SourcePinnedRuntimeTargetType).
 		SetSourceCleanup(r.SourceCleanup).
 		SetTransferMode(r.TransferMode).
 		SetHomeReset(r.HomeReset)

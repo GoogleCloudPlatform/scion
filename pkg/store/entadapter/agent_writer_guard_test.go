@@ -134,6 +134,7 @@ var agentWriterClasses = map[string]writerEntry{
 	"agent_store.go:AgentStore.RestoreAgent":                                                                   {classObserved, "restored (clears deleted_at on a soft-deleted row)"},
 	"agent_store.go:AgentStore.UpdateAgentExposedPorts":                                                        {classExempt, "not a snapshot input"},
 	"flat_placement_store.go:AgentStore.SetAgentPinnedRuntimeTarget":                                           {classExempt, "placement pin"},
+	"flat_placement_store.go:AgentStore.RestoreUnpinnedAgentPlacement":                                         {classExempt, "placement pin rollback for incomplete legacy -> flat move"},
 	"agent_store.go:AgentStore.SetAgentRuntimeTarget":                                                          {classExempt, "applied_config.RuntimeTarget* is not in the snapshot"},
 	"agent_store.go:AgentStore.clearRuntimeTargetOnce":                                                         {classExempt, "applied_config.RuntimeTarget* is not in the snapshot"},
 	"agent_store.go:AgentStore.setAgentNativeCloudRunOnce":                                                     {classExempt, "applied_config.nativeCloudRun is not in the snapshot"},
