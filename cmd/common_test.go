@@ -94,3 +94,13 @@ func TestDetectCrossProjectTarget_DifferentProject(t *testing.T) {
 	assert.Equal(t, "other-project", got,
 		"--project naming a different project than the agent's own must be reported as the cross-project target")
 }
+
+func TestDetectCrossProjectTarget_UnknownOwnProject(t *testing.T) {
+	t.Setenv("SCION_AGENT_NAME", "sender-agent")
+	t.Setenv("SCION_PROJECT", "")
+	t.Setenv("SCION_PROJECT_ID", "")
+
+	cmd := newProjectFlagCommand(t)
+	require.NoError(t, cmd.Flags().Set("project", "other-project"))
+	assert.Equal(t, "other-project", detectCrossProjectTarget(cmd))
+}

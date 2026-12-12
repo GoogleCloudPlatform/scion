@@ -25,6 +25,8 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,35 +58,24 @@ func resetServerFlags() {
 	testDecisionDismissMinAge = 0
 }
 
-func TestWorkstationModeDefaults(t *testing.T) {
-	// Reset flags after test to avoid leaking into other tests
+func parseServerStartFlags(t *testing.T, args ...string) *cobra.Command {
+	t.Helper()
+	resetServerFlags()
 	t.Cleanup(resetServerFlags)
 
-	// Parse with no flags — simulates bare "scion server start"
-	resetServerFlags()
-	require.NoError(t, serverStartCmd.ParseFlags([]string{}))
+	// Keep the real flag bindings, but give each parse its own Changed bits.
+	// Resetting the bound variables alone leaves earlier overrides in effect.
+	cmd := &cobra.Command{Use: "start"}
+	copyFlags(cmd.Flags(), serverStartCmd.LocalFlags())
+	cmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+	require.NoError(t, cmd.ParseFlags(args))
+	return cmd
+}
 
-	// Simulate the workstation defaults logic from runServerStartOrDaemon
-	if !hostedMode {
-		if !serverStartCmd.Flags().Changed("enable-hub") {
-			enableHub = true
-		}
-		if !serverStartCmd.Flags().Changed("enable-runtime-broker") {
-			enableRuntimeBroker = true
-		}
-		if !serverStartCmd.Flags().Changed("enable-web") {
-			enableWeb = true
-		}
-		if !serverStartCmd.Flags().Changed("dev-auth") {
-			enableDevAuth = true
-		}
-		if !serverStartCmd.Flags().Changed("auto-provide") {
-			serverAutoProvide = true
-		}
-		if !serverStartCmd.Flags().Changed("host") {
-			hubHost = "127.0.0.1"
-		}
-	}
+func TestWorkstationModeDefaults(t *testing.T) {
+	cmd := parseServerStartFlags(t)
+	require.False(t, hostedMode)
+	applyWorkstationDefaults(cmd)
 
 	assert.True(t, enableHub, "hub should be enabled in workstation mode")
 	assert.True(t, enableRuntimeBroker, "runtime broker should be enabled in workstation mode")
@@ -95,10 +86,7 @@ func TestWorkstationModeDefaults(t *testing.T) {
 }
 
 func TestHostedModeNoDefaults(t *testing.T) {
-	t.Cleanup(resetServerFlags)
-
-	resetServerFlags()
-	require.NoError(t, serverStartCmd.ParseFlags([]string{"--hosted"}))
+	parseServerStartFlags(t, "--hosted")
 
 	// In hosted mode, no defaults are applied
 	assert.True(t, hostedMode, "hosted flag should be set")
@@ -111,32 +99,9 @@ func TestHostedModeNoDefaults(t *testing.T) {
 }
 
 func TestWorkstationModeExplicitOverrides(t *testing.T) {
-	t.Cleanup(resetServerFlags)
-
-	// Explicitly disable web and bind to all interfaces in workstation mode
-	resetServerFlags()
-	require.NoError(t, serverStartCmd.ParseFlags([]string{"--enable-web=false", "--host=0.0.0.0"}))
-
-	if !hostedMode {
-		if !serverStartCmd.Flags().Changed("enable-hub") {
-			enableHub = true
-		}
-		if !serverStartCmd.Flags().Changed("enable-runtime-broker") {
-			enableRuntimeBroker = true
-		}
-		if !serverStartCmd.Flags().Changed("enable-web") {
-			enableWeb = true
-		}
-		if !serverStartCmd.Flags().Changed("dev-auth") {
-			enableDevAuth = true
-		}
-		if !serverStartCmd.Flags().Changed("auto-provide") {
-			serverAutoProvide = true
-		}
-		if !serverStartCmd.Flags().Changed("host") {
-			hubHost = "127.0.0.1"
-		}
-	}
+	cmd := parseServerStartFlags(t, "--enable-web=false", "--host=0.0.0.0")
+	require.False(t, hostedMode)
+	applyWorkstationDefaults(cmd)
 
 	assert.True(t, enableHub, "hub should be enabled (workstation default)")
 	assert.True(t, enableRuntimeBroker, "runtime broker should be enabled (workstation default)")
@@ -146,15 +111,7 @@ func TestWorkstationModeExplicitOverrides(t *testing.T) {
 }
 
 func TestHostedModeWithExplicitFlags(t *testing.T) {
-	t.Cleanup(resetServerFlags)
-
-	resetServerFlags()
-	require.NoError(t, serverStartCmd.ParseFlags([]string{
-		"--hosted",
-		"--enable-hub",
-		"--enable-web",
-		"--dev-auth",
-	}))
+	parseServerStartFlags(t, "--hosted", "--enable-hub", "--enable-web", "--dev-auth")
 
 	assert.True(t, hostedMode, "hosted flag should be set")
 	assert.True(t, enableHub, "hub should be enabled (explicit)")
@@ -165,14 +122,7 @@ func TestHostedModeWithExplicitFlags(t *testing.T) {
 }
 
 func TestBrokerDelegationUsesHostedMode(t *testing.T) {
-	t.Cleanup(resetServerFlags)
-
-	// Simulate what broker start does: parse --hosted --enable-runtime-broker
-	resetServerFlags()
-	require.NoError(t, serverStartCmd.ParseFlags([]string{
-		"--hosted",
-		"--enable-runtime-broker",
-	}))
+	parseServerStartFlags(t, "--hosted", "--enable-runtime-broker")
 
 	assert.True(t, hostedMode, "hosted flag should be set")
 	assert.True(t, enableRuntimeBroker, "runtime broker should be enabled")
