@@ -114,7 +114,9 @@ func newSuspendingSubstrateBroker(t *testing.T) (*Server, *suspendingControlClie
 	t.Cleanup(runtime.WipeSubstrateAgentStateForTest())
 	fc := &suspendingControlClient{fakeSubstrateControlClient: newFakeSubstrateControlClient(&substrateEgressRecorder{})}
 	actorServer := newStatefulSubstrateActorServer(t)
-	rt := runtime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.srv.URL), nil, config.V1SubstrateConfig{})
+	rt := runtime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorServer.srv.URL), nil, config.V1SubstrateConfig{
+		BootstrapAuth: config.SubstrateBootstrapAuthFirstWins,
+	})
 	mgr := agent.NewManager(rt)
 	t.Cleanup(mgr.Close)
 	cfg := testServerConfig()

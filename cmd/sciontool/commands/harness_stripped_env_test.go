@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
@@ -40,14 +41,18 @@ var harnessStripSourceDirs = []string{".", filepath.Join("..", "..", "..", "pkg"
 // calls. A new strip call with another argument needs an entry here and
 // its name in stagedsecrets.HarnessStrippedEnvNames.
 var harnessStripNameExprs = map[string]string{
-	"envHubTokenStaged":                     envHubTokenStaged,
-	"envResolvedAuthStaged":                 envResolvedAuthStaged,
-	"stagedsecrets.EnvVar":                  stagedsecrets.EnvVar,
-	"stagedsecrets.GitSSHSourceDirEnv":      stagedsecrets.GitSSHSourceDirEnv,
-	"transportauth.EnvTransportToken":       transportauth.EnvTransportToken,
-	"transportauth.EnvTransportTokenExpiry": transportauth.EnvTransportTokenExpiry,
-	"transportauth.EnvTransportTokenFile":   transportauth.EnvTransportTokenFile,
-	"hooks.NativeTelemetryPolicyKey":        hooks.NativeTelemetryPolicyKey,
+	"envHubTokenStaged":                       envHubTokenStaged,
+	"envResolvedAuthStaged":                   envResolvedAuthStaged,
+	"stagedsecrets.EnvVar":                    stagedsecrets.EnvVar,
+	"stagedsecrets.GitSSHSourceDirEnv":        stagedsecrets.GitSSHSourceDirEnv,
+	"transportauth.EnvTransportToken":         transportauth.EnvTransportToken,
+	"transportauth.EnvTransportTokenExpiry":   transportauth.EnvTransportTokenExpiry,
+	"transportauth.EnvTransportTokenFile":     transportauth.EnvTransportTokenFile,
+	"hooks.NativeTelemetryPolicyKey":          hooks.NativeTelemetryPolicyKey,
+	"substrateenv.EnvBootstrapJWTIssuer":      substrateenv.EnvBootstrapJWTIssuer,
+	"substrateenv.EnvBootstrapJWTAudience":    substrateenv.EnvBootstrapJWTAudience,
+	"substrateenv.EnvBootstrapJWTJWKS":        substrateenv.EnvBootstrapJWTJWKS,
+	"substrateenv.EnvBootstrapAllowFirstWins": substrateenv.EnvBootstrapAllowFirstWins,
 }
 
 // isHarnessStripCall reports whether call is os.Unsetenv(name) or

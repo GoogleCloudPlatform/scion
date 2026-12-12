@@ -55,7 +55,7 @@ func TestBootstrap_ClearsAndResetsModeOfStalePrivateTmpDirBeforeInit(t *testing.
 		StartCmd:     "true",
 		ControlToken: "tok",
 	}
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int { return 0 }),
 	)
@@ -117,7 +117,7 @@ func TestBootstrap_PrivateTmpDirSymlinkedAncestorRejectedWith422(t *testing.T) {
 		StartCmd:     "true",
 		ControlToken: "tok",
 	}
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
 			initCalled <- struct{}{}
@@ -159,7 +159,7 @@ func TestBootstrap_PrivateTmpDirNonDirComponentRejectedWithDistinctCode(t *testi
 		StartCmd:     "true",
 		ControlToken: "tok",
 	}
-	srv := NewServer(
+	srv := newFirstWinsTestServer(
 		WithChownOwner(-1, -1),
 		WithInitRunner(func(argv []string, forwardTermSignal bool) int {
 			initCalled <- struct{}{}

@@ -6,6 +6,9 @@ package commands
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +27,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/substratecaps"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
@@ -422,7 +429,7 @@ func TestSubstrateServeCommand_Integration_SIGTERMNotForwarded(t *testing.T) {
 	// own doc comment): the bootstrap below still only succeeds because this
 	// runner's own "scion" home already satisfies that check without the
 	// fixup's help.
-	cmd.Env = append(filterHubEnv(os.Environ()), "HOME="+t.TempDir(), skipRootfsFixupEnv+"=1")
+	cmd.Env = append(filterHubEnv(os.Environ()), "HOME="+t.TempDir(), skipRootfsFixupEnv+"=1", substrateenv.EnvBootstrapAllowFirstWins+"=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -712,7 +719,7 @@ func TestSubstrateServeBootstrap_SkipRootfsFixupEnvSet_StillRejectsUnfixedRootfs
 		return 0
 	}
 
-	srv := newSubstrateServeServer(stubRunInit)
+	srv := newSubstrateServeServer(stubRunInit, substrate.WithNonceVerifier(substrate.FirstBootstrapWinsVerifier{}))
 	rec := doSubstrateServeJSON(t, srv, "POST", "/scion/v1/bootstrap", "any-token", map[string]any{
 		"env":           map[string]string{},
 		"files":         []any{},
@@ -1614,7 +1621,7 @@ func TestSubstrateServeBootstrap_ThreadsWorkingDirToInitRunner(t *testing.T) {
 		return 0
 	}
 
-	srv := newSubstrateServeServer(stubRunInit)
+	srv := newSubstrateServeServer(stubRunInit, substrate.WithNonceVerifier(substrate.FirstBootstrapWinsVerifier{}))
 	const startCmd = "tmux new-session -d -s scion -n agent /bin/sh -c 'echo hi'"
 	rec := doSubstrateServeJSON(t, srv, "POST", "/scion/v1/bootstrap", "any-token", map[string]any{
 		"env":           map[string]string{"SCION_WORKSPACE_PATH": workspace},
@@ -1762,4 +1769,171 @@ func waitUntil(cond func() bool, timeout time.Duration) bool {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return cond()
+}
+
+func TestResolveSubstrateBootstrapVerifier(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ecdsa key: %v", err)
+	}
+	jwksJSON, err := json.Marshal(jose.JSONWebKeySet{
+		Keys: []jose.JSONWebKey{{Key: &ecKey.PublicKey, KeyID: "k1", Algorithm: string(jose.ES256), Use: "sig"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal jwks: %v", err)
+	}
+	envFrom := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+
+	t.Run("unconfigured defaults to DenyAllNonceVerifier", func(t *testing.T) {
+		v, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{}, envFrom(nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, ok := v.(substrate.DenyAllNonceVerifier); !ok {
+			t.Fatalf("got %T, want substrate.DenyAllNonceVerifier", v)
+		}
+		if v.VerifyNonce("any-token") {
+			t.Errorf("unconfigured verifier accepted a bearer token")
+		}
+	})
+
+	t.Run("explicit allow first wins via env", func(t *testing.T) {
+		v, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{}, envFrom(map[string]string{
+			substrateenv.EnvBootstrapAllowFirstWins: "1",
+		}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, ok := v.(substrate.FirstBootstrapWinsVerifier); !ok {
+			t.Fatalf("got %T, want substrate.FirstBootstrapWinsVerifier", v)
+		}
+	})
+
+	t.Run("explicit allow first wins via flag", func(t *testing.T) {
+		v, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{AllowFirstWins: true}, envFrom(nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, ok := v.(substrate.FirstBootstrapWinsVerifier); !ok {
+			t.Fatalf("got %T, want substrate.FirstBootstrapWinsVerifier", v)
+		}
+	})
+
+	t.Run("valid actor JWT config from env", func(t *testing.T) {
+		v, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{}, envFrom(map[string]string{
+			substrateenv.EnvBootstrapJWTIssuer:   "https://idp.ate-system.svc",
+			substrateenv.EnvBootstrapJWTAudience: substrateenv.BootstrapJWTAudienceDefault,
+			substrateenv.EnvBootstrapJWTJWKS:     string(jwksJSON),
+		}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, ok := v.(*substrate.ActorJWTNonceVerifier); !ok {
+			t.Fatalf("got %T, want *substrate.ActorJWTNonceVerifier", v)
+		}
+	})
+
+	t.Run("contradictory JWT and allow-first-wins fails closed", func(t *testing.T) {
+		_, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{AllowFirstWins: true}, envFrom(map[string]string{
+			substrateenv.EnvBootstrapJWTIssuer: "https://idp.ate-system.svc",
+			substrateenv.EnvBootstrapJWTJWKS:   string(jwksJSON),
+		}))
+		if err == nil || !strings.Contains(err.Error(), "cannot combine") {
+			t.Fatalf("err = %v, want contradiction error", err)
+		}
+	})
+
+	t.Run("partial JWT config (issuer without JWKS) fails closed", func(t *testing.T) {
+		_, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{}, envFrom(map[string]string{
+			substrateenv.EnvBootstrapJWTIssuer: "https://idp.ate-system.svc",
+		}))
+		if err == nil || !strings.Contains(err.Error(), "JWKS is required") {
+			t.Fatalf("err = %v, want missing JWKS error", err)
+		}
+	})
+
+	t.Run("malformed allow-first-wins env value fails closed", func(t *testing.T) {
+		_, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{}, envFrom(map[string]string{
+			substrateenv.EnvBootstrapAllowFirstWins: "not-a-bool",
+		}))
+		if err == nil || !strings.Contains(err.Error(), substrateenv.EnvBootstrapAllowFirstWins) {
+			t.Fatalf("err = %v, want parse error naming env var", err)
+		}
+	})
+
+	t.Run("CLI flags override env vars for JWT config", func(t *testing.T) {
+		v, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{
+			Issuer:   "https://flag-issuer.example.com",
+			Audience: "flag-aud",
+			JWKS:     string(jwksJSON),
+		}, envFrom(map[string]string{
+			substrateenv.EnvBootstrapJWTIssuer:   "http://bad-env-issuer",
+			substrateenv.EnvBootstrapJWTAudience: "env-aud",
+			substrateenv.EnvBootstrapJWTJWKS:     "{not-json",
+		}))
+		if err != nil {
+			t.Fatalf("flags should override invalid env vars, got err: %v", err)
+		}
+		if _, ok := v.(*substrate.ActorJWTNonceVerifier); !ok {
+			t.Fatalf("got %T, want *substrate.ActorJWTNonceVerifier", v)
+		}
+	})
+
+	t.Run("explicit --allow-first-bootstrap-wins=false overrides env=1", func(t *testing.T) {
+		v, err := resolveSubstrateBootstrapVerifier(substrateBootstrapAuthOptions{
+			AllowFirstWins:    false,
+			AllowFirstWinsSet: true,
+		}, envFrom(map[string]string{
+			substrateenv.EnvBootstrapAllowFirstWins: "1",
+		}))
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := v.(substrate.DenyAllNonceVerifier); !ok {
+			t.Fatalf("got %T, want DenyAllNonceVerifier when flag explicitly disables fallback", v)
+		}
+	})
+}
+
+func TestRunSubstrateServe_FailsOnInvalidBootstrapAuthConfig(t *testing.T) {
+	resetRootCmdState(t)
+	t.Setenv(skipRootfsFixupEnv, "1")
+	t.Setenv(substrateenv.EnvBootstrapJWTIssuer, "https://idp.ate-system.svc")
+	t.Setenv(substrateenv.EnvBootstrapJWTJWKS, "{not-valid-jwks")
+
+	if code := runSubstrateServe("127.0.0.1:0"); code != 1 {
+		t.Fatalf("runSubstrateServe() = %d, want 1 on malformed bootstrap JWT config", code)
+	}
+}
+
+func TestRunSubstrateServe_ScrubsBootstrapAuthEnvVars(t *testing.T) {
+	resetRootCmdState(t)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksJSON, err := json.Marshal(jose.JSONWebKeySet{
+		Keys: []jose.JSONWebKey{{Key: &ecKey.PublicKey, KeyID: "scrub-k1", Algorithm: string(jose.ES256), Use: "sig"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(skipRootfsFixupEnv, "1")
+	t.Setenv(substrateenv.EnvBootstrapJWTIssuer, "https://idp.ate-system.svc")
+	t.Setenv(substrateenv.EnvBootstrapJWTAudience, substrateenv.BootstrapJWTAudienceDefault)
+	t.Setenv(substrateenv.EnvBootstrapJWTJWKS, string(jwksJSON))
+	t.Setenv(substrateenv.EnvBootstrapAllowFirstWins, "0")
+
+	// Invalid port causes ListenAndServe to return immediately AFTER verifier
+	// initialization and env scrubbing.
+	if code := runSubstrateServe("127.0.0.1:99999"); code != 1 {
+		t.Fatalf("runSubstrateServe(invalid port) = %d, want 1", code)
+	}
+	for _, k := range substrateenv.BootstrapAuthEnvVarNames {
+		if got := os.Getenv(k); got != "" {
+			t.Errorf("runSubstrateServe did not scrub %s (got %q)", k, got)
+		}
+	}
 }

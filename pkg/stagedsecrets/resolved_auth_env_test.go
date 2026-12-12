@@ -23,6 +23,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 )
 
 // testNonce stands in for a staging pass's nonce.
@@ -42,7 +44,8 @@ func realTempDir(t *testing.T) string {
 func TestReservedResolvedAuthEnvName(t *testing.T) {
 	for _, name := range []string{EnvVar, HubTokenStagedEnvVar, ResolvedAuthStagedEnvVar, "SCION_HOST_UID", "SCION_HOST_GID",
 		"SCION_STARTUP_LISTENER_PORT", "SCION_HARNESS_SECRETS_DIR", "SCION_HARNESS_OUTPUTS_DIR",
-		"PORT", "SCION_TRANSPORT_TOKEN", "SCION_TRANSPORT_TOKEN_EXPIRY", "SCION_EXTRA_PATH", "SCION_NATIVE_TELEMETRY_POLICY"} {
+		"PORT", "SCION_TRANSPORT_TOKEN", "SCION_TRANSPORT_TOKEN_EXPIRY", "SCION_EXTRA_PATH", "SCION_NATIVE_TELEMETRY_POLICY",
+		substrateenv.EnvBootstrapJWTIssuer, substrateenv.EnvBootstrapJWTAudience, substrateenv.EnvBootstrapJWTJWKS, substrateenv.EnvBootstrapAllowFirstWins} {
 		if !ReservedResolvedAuthEnvName(name) {
 			t.Errorf("%s is not reserved", name)
 		}

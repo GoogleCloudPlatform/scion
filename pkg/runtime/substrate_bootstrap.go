@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	substrateserve "github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -244,6 +245,12 @@ func buildBootstrapEnv(cfg RunConfig) map[string]string {
 	// A reserved name never reaches the container, whatever its source.
 	dropReservedAgentEnv(env)
 	withheld.DeleteReserved()
+	// Runtime-owned bootstrap verification env vars never ride per-agent
+	// bootstrap payloads.
+	for _, k := range substrateenv.BootstrapAuthEnvVarNames {
+		delete(env, k)
+		withheld.Delete(k)
+	}
 	// Emit the runtime-owned hook-withheld marker after the reserved-name drop
 	// so only the runtime can supply it.
 	if marker := withheld.Marker(); marker != "" {
@@ -360,6 +367,37 @@ func substrateSecretCandidates(cfg RunConfig) map[string]string {
 	}
 
 	return secrets
+}
+
+// redactBootstrapSecrets returns a string redactor covering cfg's secret
+// candidates plus the ephemeral bootstrap nonce (e.g. a minted actor JWT) and
+// controlToken so neither can leak into logs or error strings if the control
+// server or transport echoes a header or body back.
+func redactBootstrapSecrets(cfg RunConfig, nonce, controlToken string) func(string) string {
+	candidates := substrateSecretCandidates(cfg)
+	if nonce != "" {
+		candidates["bootstrap_auth:nonce"] = nonce
+	}
+	if controlToken != "" {
+		candidates["bootstrap_auth:control_token"] = controlToken
+	}
+	return func(s string) string { return redactEnvValues(s, candidates) }
+}
+
+// redactBootstrapError scrubs cfg's secret candidates plus the bootstrap nonce
+// and controlToken from err (preserving nil).
+func redactBootstrapError(cfg RunConfig, nonce, controlToken string, err error) error {
+	if err == nil {
+		return nil
+	}
+	candidates := substrateSecretCandidates(cfg)
+	if nonce != "" {
+		candidates["bootstrap_auth:nonce"] = nonce
+	}
+	if controlToken != "" {
+		candidates["bootstrap_auth:control_token"] = controlToken
+	}
+	return errors.New(redactEnvValues(err.Error(), candidates))
 }
 
 // maxBootstrapFilesTotalBytes caps the sum of decoded (pre-base64) bytes
@@ -713,6 +751,12 @@ func getHealthz(ctx context.Context, router *substrate.RouterClient, atespace, a
 // compromise indicator (see Run's handling of this sentinel).
 var errBootstrapHijacked = errors.New("bootstrap rejected: actor was already bootstrapped by another caller")
 
+// errBootstrapUnauthorized is wrapped by postBootstrap when the control server
+// answers HTTP 401 on POST /scion/v1/bootstrap (for example when a minted
+// actor JWT fails signature/key-ID/claim verification, such as after an OIDC
+// signing-key rotation).
+var errBootstrapUnauthorized = errors.New("bootstrap rejected: unauthorized")
+
 // bootstrapPathErrorMiddle and bootstrapPathErrorTail are the two fixed
 // substrings of pkg/sciontool/substrate's bootstrapPathError.Error() wire
 // text: "<code>: bootstrap file <quoted path> rejected: <detail>". They are
@@ -875,6 +919,9 @@ func postBootstrap(ctx context.Context, router *substrate.RouterClient, atespace
 			detail = msg
 		}
 		return &bootstrapPathRejectedError{code: code, path: path, detail: truncateForError(detail)}
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("substrate: bootstrap %s/%s failed: status %d: %s: %w", atespace, actorName, resp.StatusCode, truncateForError(msg), errBootstrapUnauthorized)
 	}
 	return fmt.Errorf("substrate: bootstrap %s/%s failed: status %d: %s", atespace, actorName, resp.StatusCode, truncateForError(msg))
 }

@@ -38,13 +38,43 @@ import (
 // substrateServeEntrypointVersion is folded into the template's
 // content-address (substrate-runtime.md §3) so a change to the
 // `sciontool substrate-serve` protocol forces a new template rather than
-// silently reusing a golden snapshot built against the old one. Bumped to
-// v2 for the absolute-Command hardening below: Command itself is not part
-// of the hash input list (it's a Go literal, not a value derived from
-// config that could otherwise vary), so this version bump is the only
-// thing that forces existing golden snapshots — built with the old, bare
-// "sciontool" entrypoint baked in — to be rebuilt rather than reused as-is.
-const substrateServeEntrypointVersion = "substrate-serve/v2"
+// silently reusing a golden snapshot built against the old one.
+//   - v2: absolute "/usr/local/bin/sciontool" Command hardening.
+//   - v3: MintActorJwt bootstrap authentication protocol (ActorMetadataDataSource
+//     projection + bootstrap verifier env vars, fail-closed default).
+const substrateServeEntrypointVersion = "substrate-serve/v3"
+
+// bootstrapTemplateAuth captures the non-secret, cluster-wide bootstrap
+// authentication configuration baked into an ActorTemplate (substrate-runtime.md
+// §3, §5.2). Both buildActorTemplate and substrateTemplateName take this value
+// so any change to auth mode, issuer, audience, or public JWKS produces a new
+// content-addressed template rather than reusing a stale golden snapshot.
+type bootstrapTemplateAuth struct {
+	Mode     string
+	Issuer   string
+	Audience string
+	JWKSJSON string
+}
+
+func normalizeBootstrapTemplateAuth(auth bootstrapTemplateAuth) bootstrapTemplateAuth {
+	if auth.Mode == "" {
+		auth.Mode = config.SubstrateBootstrapAuthActorJWT
+	}
+	if auth.Mode == config.SubstrateBootstrapAuthActorJWT && auth.Audience == "" {
+		auth.Audience = substrateenv.BootstrapJWTAudienceDefault
+	}
+	return auth
+}
+
+func bootstrapAuthCacheKey(auth bootstrapTemplateAuth) string {
+	auth = normalizeBootstrapTemplateAuth(auth)
+	if auth.Mode == config.SubstrateBootstrapAuthFirstWins {
+		return "auth(mode=" + auth.Mode + ")"
+	}
+	jwksHash := sha256.Sum256([]byte(auth.JWKSJSON))
+	return fmt.Sprintf("auth(mode=%s,iss=%s,aud=%s,jwks=%s)",
+		auth.Mode, auth.Issuer, auth.Audience, hex.EncodeToString(jwksHash[:]))
+}
 
 // substrateServePort is the TCP port substrate-serve listens on inside the
 // actor: the --addr flag's default (":80") in
@@ -158,12 +188,12 @@ const substrateDefaultCPULimit = "2"
 // substrate-runtime.md §3. All of these are template content, so changing
 // any of them in settings — or in this runtime's own code — must not
 // silently reuse a stale golden template.
-func substrateTemplateName(imageDigest string, sc config.V1SubstrateConfig, resources *api.ResourceSpec) string {
+func substrateTemplateName(imageDigest string, sc config.V1SubstrateConfig, resources *api.ResourceSpec, auth bootstrapTemplateAuth) string {
 	h := sha256.New()
 	// hash.Hash.Write never returns an error (see the hash.Hash doc
 	// comment), so the error from Fprintf is deliberately discarded rather
 	// than checked.
-	_, _ = fmt.Fprintf(h, "v1|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+	_, _ = fmt.Fprintf(h, "v1|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
 		imageDigest,
 		workerSelectorCacheKey(sc.WorkerSelector),
 		sc.SnapshotStorage,
@@ -173,10 +203,11 @@ func substrateTemplateName(imageDigest string, sc config.V1SubstrateConfig, reso
 		strings.Join(substrateContainerCapabilitiesAdd, ","),
 		substrateServeEntrypointVersion,
 		substrateWakeupProbeCacheKey(),
+		bootstrapAuthCacheKey(auth),
 	)
 	// EgressTrustBundle is appended as its own hash-input segment ONLY when
-	// set: buildActorTemplate's output genuinely differs (a system-info
-	// volume, a mount, and five Env vars that were not there before).
+	// set: buildActorTemplate's output genuinely differs (a trust_bundle data
+	// source and five Env vars that were not there before).
 	if sc.EgressTrustBundle != "" {
 		_, _ = fmt.Fprintf(h, "|%s", sc.EgressTrustBundle)
 	}
@@ -265,11 +296,10 @@ func substrateTemplateLimits(resources *api.ResourceSpec) (*ateapipb.Resources, 
 }
 
 // substrateTrustBundleMountPath is the fixed, non-secret mount path for the
-// projected trust-bundle system-info volume. Kept as a constant, not derived
-// from sc, because the bundle's consumers (buildActorTemplate's own Env
-// values below, and every doc/support reference) all need the same literal
-// path.
-const substrateTrustBundleMountPath = "/run/ate"
+// projected system-info volume. Kept as an alias of
+// substrateenv.SystemInfoMountPath so buildActorTemplate and sciontool always
+// agree on the exact mount path.
+const substrateTrustBundleMountPath = substrateenv.SystemInfoMountPath
 
 // substrateTrustBundleFileName is the projected file's name within the
 // system-info volume (SystemInfoDataSource.TrustBundle.Path is relative to
@@ -289,39 +319,28 @@ const substrateTrustBundleFile = substrateTrustBundleMountPath + "/" + substrate
 //
 // Env carries no secrets and no per-agent config, ever (substrate-runtime.md
 // §3; that is pushed after the actor starts, via POST /scion/v1/bootstrap) —
-// the only Env this function ever sets is the fixed set of CA-bundle paths
-// below, and only when sc.EgressTrustBundle is non-empty.
-func buildActorTemplate(atespace, templateName, imageDigest string, sc config.V1SubstrateConfig, resources *api.ResourceSpec) (*ateapipb.ActorTemplate, error) {
+// the only Env this function ever sets is cluster-wide public verification
+// config (MintActorJwt issuer/audience/public JWKS or the explicit
+// first-bootstrap-wins opt-in) and the fixed CA-bundle paths when
+// sc.EgressTrustBundle is set.
+func buildActorTemplate(atespace, templateName, imageDigest string, sc config.V1SubstrateConfig, resources *api.ResourceSpec, auth bootstrapTemplateAuth) (*ateapipb.ActorTemplate, error) {
 	limits, err := substrateTemplateLimits(resources)
 	if err != nil {
 		return nil, err
 	}
+	auth = normalizeBootstrapTemplateAuth(auth)
 
-	// env, volumes, and volumeMounts for the projected egress-gateway trust
-	// bundle — added only when sc.EgressTrustBundle is set (opt-in, default
-	// off). Off adds no system-info volume, no /run/ate mount and no Env.
-	var trustBundleEnv []*ateapipb.EnvVar
-	var trustBundleVolumes []*ateapipb.Volume
-	var trustBundleMounts []*ateapipb.VolumeMount
+	var containerEnv []*ateapipb.EnvVar
+	var systemInfoSources []*ateapipb.SystemInfoDataSource
+
+	// Egress-gateway trust bundle (opt-in, default off).
 	if sc.EgressTrustBundle != "" {
-		trustBundleVolumes = []*ateapipb.Volume{
-			{
-				Name: "system-info",
-				SystemInfo: &ateapipb.SystemInfoVolumeSource{
-					DataSources: []*ateapipb.SystemInfoDataSource{
-						{
-							TrustBundle: &ateapipb.TrustBundleDataSource{
-								Names: []string{sc.EgressTrustBundle},
-								Path:  substrateTrustBundleFileName,
-							},
-						},
-					},
-				},
+		systemInfoSources = append(systemInfoSources, &ateapipb.SystemInfoDataSource{
+			TrustBundle: &ateapipb.TrustBundleDataSource{
+				Names: []string{sc.EgressTrustBundle},
+				Path:  substrateTrustBundleFileName,
 			},
-		}
-		trustBundleMounts = []*ateapipb.VolumeMount{
-			{Name: "system-info", MountPath: substrateTrustBundleMountPath},
-		}
+		})
 		// NODE_EXTRA_CA_CERTS, GIT_SSL_CAINFO, SSL_CERT_FILE, CURL_CA_BUNDLE,
 		// and SSL_CERT_DIR are all fixed, non-secret paths into the
 		// projected bundle — never per-agent config or a secret. The names
@@ -332,13 +351,63 @@ func buildActorTemplate(atespace, templateName, imageDigest string, sc config.V1
 		// exclusive for Go and Python `ssl`, so a path that bypasses the
 		// gateway fails closed rather than silently trusting public roots
 		// (see deploy/substrate/README.md's egress_trust_bundle section).
-		trustBundleEnv = make([]*ateapipb.EnvVar, 0, len(substrateenv.TrustBundleVarNames))
 		for _, name := range substrateenv.TrustBundleVarNames {
 			value := substrateTrustBundleFile
 			if name == "SSL_CERT_DIR" {
 				value = substrateTrustBundleMountPath
 			}
-			trustBundleEnv = append(trustBundleEnv, &ateapipb.EnvVar{Name: name, Value: value})
+			containerEnv = append(containerEnv, &ateapipb.EnvVar{Name: name, Value: value})
+		}
+	}
+
+	// Bootstrap authentication wiring (substrate-runtime.md §5.2):
+	//   - actor_jwt (default): project per-actor identity fields
+	//     (atespace, name, uid) via atelet's read-only ActorMetadataDataSource
+	//     (regenerated on every Run/Restore, never snapshotted) and supply the
+	//     cluster's public OIDC issuer, expected bootstrap audience, and
+	//     canonical public JWKS in container Env.
+	//   - first_bootstrap_wins: explicitly opt substrate-serve into the legacy
+	//     fallback verifier via EnvBootstrapAllowFirstWins.
+	switch auth.Mode {
+	case config.SubstrateBootstrapAuthActorJWT:
+		if auth.Issuer == "" || auth.Audience == "" || auth.JWKSJSON == "" {
+			return nil, fmt.Errorf("substrate: actor_jwt bootstrap template auth requires issuer, audience, and public JWKS")
+		}
+		systemInfoSources = append(systemInfoSources, &ateapipb.SystemInfoDataSource{
+			ActorMetadata: &ateapipb.ActorMetadataDataSource{
+				Items: []*ateapipb.ActorMetadataItem{
+					{Field: ateapipb.ActorMetadataField_ACTOR_METADATA_FIELD_ATESPACE, Path: substrateenv.ActorMetadataAtespaceRelPath},
+					{Field: ateapipb.ActorMetadataField_ACTOR_METADATA_FIELD_NAME, Path: substrateenv.ActorMetadataNameRelPath},
+					{Field: ateapipb.ActorMetadataField_ACTOR_METADATA_FIELD_UID, Path: substrateenv.ActorMetadataUIDRelPath},
+				},
+			},
+		})
+		containerEnv = append(containerEnv,
+			&ateapipb.EnvVar{Name: substrateenv.EnvBootstrapJWTIssuer, Value: auth.Issuer},
+			&ateapipb.EnvVar{Name: substrateenv.EnvBootstrapJWTAudience, Value: auth.Audience},
+			&ateapipb.EnvVar{Name: substrateenv.EnvBootstrapJWTJWKS, Value: auth.JWKSJSON},
+		)
+	case config.SubstrateBootstrapAuthFirstWins:
+		containerEnv = append(containerEnv,
+			&ateapipb.EnvVar{Name: substrateenv.EnvBootstrapAllowFirstWins, Value: "1"},
+		)
+	default:
+		return nil, fmt.Errorf("substrate: unsupported bootstrap_auth mode %q", auth.Mode)
+	}
+
+	var systemInfoVolumes []*ateapipb.Volume
+	var systemInfoMounts []*ateapipb.VolumeMount
+	if len(systemInfoSources) > 0 {
+		systemInfoVolumes = []*ateapipb.Volume{
+			{
+				Name: "system-info",
+				SystemInfo: &ateapipb.SystemInfoVolumeSource{
+					DataSources: systemInfoSources,
+				},
+			},
+		}
+		systemInfoMounts = []*ateapipb.VolumeMount{
+			{Name: "system-info", MountPath: substrateTrustBundleMountPath},
 		}
 	}
 
@@ -369,10 +438,10 @@ func buildActorTemplate(atespace, templateName, imageDigest string, sc config.V1
 				// /usr/local/bin/sciontool is where the image installs it
 				// (image-build/scion-base/Dockerfile).
 				Command: []string{"/usr/local/bin/sciontool", "substrate-serve"},
-				Env:     trustBundleEnv, // no secrets, ever (substrate-runtime.md §3); only fixed CA-bundle paths when egress_trust_bundle is set
+				Env:     containerEnv, // no secrets and no per-agent config, ever (substrate-runtime.md §3)
 				VolumeMounts: append([]*ateapipb.VolumeMount{
 					{Name: "workspace", MountPath: "/workspace"},
-				}, trustBundleMounts...),
+				}, systemInfoMounts...),
 				// Substrate always starts the actor process as UID 0 / GID 0
 				// with a minimal default capability set (AUDIT_WRITE, KILL,
 				// NET_BIND_SERVICE) that does not include any of
@@ -404,7 +473,7 @@ func buildActorTemplate(atespace, templateName, imageDigest string, sc config.V1
 		},
 		Volumes: append([]*ateapipb.Volume{
 			{Name: "workspace", DurableDir: &ateapipb.DurableDirVolumeSource{}},
-		}, trustBundleVolumes...),
+		}, systemInfoVolumes...),
 		SnapshotConfig: snapshotConfig,
 		Resources:      &ateapipb.ResourceRequirements{Limits: limits},
 	}

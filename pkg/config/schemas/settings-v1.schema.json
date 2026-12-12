@@ -680,7 +680,13 @@
             "router_client_cert_file": { "type": "string", "description": "PEM credential bundle presented to atenet-router for mTLS. Defaults to \"/run/podidentity.podcert.ate.dev/credential-bundle.pem\"." },
             "router_server_name": { "type": "string", "description": "TLS server name verified on atenet-router. Defaults to router_endpoint's host." },
             "router_connect_endpoint": { "type": "string", "description": "atenet-router CONNECT-over-TLS host:port for actor ports other than 80. Defaults to router_endpoint's host on port 8444." },
-            "api_client_cert_file": { "type": "string", "description": "Optional PEM credential bundle presented to ateapi for mTLS. TokenRequest RBAC remains required because substrate.Dial attaches per-RPC ServiceAccount bearer credentials alongside mTLS." }
+            "api_client_cert_file": { "type": "string", "description": "Optional PEM credential bundle presented to ateapi for mTLS. Required for bootstrap_auth=\"actor_jwt\" so ateapi authenticates the broker's SPIFFE ID for MintActorJwt. TokenRequest RBAC remains required because substrate.Dial attaches per-RPC ServiceAccount bearer credentials alongside mTLS." },
+            "bootstrap_auth": {
+              "type": "string",
+              "enum": ["", "actor_jwt", "first_bootstrap_wins"],
+              "description": "Bootstrap authentication mode for POST /scion/v1/bootstrap. Defaults to \"actor_jwt\" (cryptographic verification via ateapi MintActorJwt, OIDC JWKS, and atelet-projected actor metadata). Set \"first_bootstrap_wins\" only as an explicit fallback on clusters where the broker does not hold ateapi's egress_gateway role."
+            },
+            "actor_jwt_issuer": { "type": "string", "description": "OIDC issuer URL (https://<host>[:<port>]) used to discover public JWKS keys for MintActorJwt bootstrap verification. Defaults to https://idp.<namespace>.svc inferred from api_endpoint." }
           },
           "additionalProperties": false
         },

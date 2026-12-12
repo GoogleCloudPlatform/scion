@@ -155,6 +155,17 @@ func Validate(s *config.V1SubstrateConfig) error {
 	if err := ValidateEgressTrustBundle(s.EgressTrustBundle); err != nil {
 		return fmt.Errorf("%segress_trust_bundle: %w", prefix, err)
 	}
+	if err := ValidateBootstrapAuth(s.BootstrapAuth); err != nil {
+		return fmt.Errorf("%sbootstrap_auth: %w", prefix, err)
+	}
+	if err := ValidateActorJWTIssuer(s.ActorJWTIssuer); err != nil {
+		return fmt.Errorf("%sactor_jwt_issuer: %w", prefix, err)
+	}
+	if s.APIEndpoint != "" && EffectiveBootstrapAuth(*s) == config.SubstrateBootstrapAuthActorJWT {
+		if _, err := ResolveActorJWTIssuer(s); err != nil {
+			return fmt.Errorf("%sactor_jwt_issuer: %w", prefix, err)
+		}
+	}
 	return nil
 }
 

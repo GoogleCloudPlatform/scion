@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 )
@@ -125,6 +126,26 @@ func newWireRecorder() *wireRecorder {
 				Actor: &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED}},
 			}, nil
 		},
+		"MintActorJwt": func(req proto.Message) (proto.Message, error) {
+			r := req.(*ateapipb.MintActorJwtRequest)
+			sharedActorJWTAuthOnce.Do(func() {
+				sharedActorJWTAuthInst, sharedActorJWTAuthErr = newTestActorJWTAuthority("https://idp.ate-system.svc", "test-kid-1")
+			})
+			if sharedActorJWTAuthErr != nil {
+				return nil, status.Errorf(codes.Internal, "init test JWT authority: %v", sharedActorJWTAuthErr)
+			}
+			tok, err := sharedActorJWTAuthInst.mint(
+				r.GetActor().GetAtespace(),
+				r.GetActor().GetName(),
+				fakeActorUID,
+				r.GetAudiences(),
+				r.GetExpirationSeconds(),
+			)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "mint test actor JWT: %v", err)
+			}
+			return &ateapipb.MintActorJwtResponse{ActorJwt: tok}, nil
+		},
 	}}
 	return w
 }
@@ -194,7 +215,11 @@ func newWireRuntime(t *testing.T, w *wireRecorder, sc config.V1SubstrateConfig) 
 	fa := newFakeActorServer(&callRecorder{})
 	server := httptest.NewServer(fa.handler())
 	t.Cleanup(server.Close)
-	return NewSubstrateRuntimeForTest(w.client(t), substrate.NewRouterClient(server.URL), nil, sc), fa
+	rt := NewSubstrateRuntimeForTest(w.client(t), substrate.NewRouterClient(server.URL), nil, sc)
+	if substrate.EffectiveBootstrapAuth(sc) == config.SubstrateBootstrapAuthActorJWT {
+		rt.SetActorJWKSProviderForTest(testSharedActorJWTAuthority(t).provider)
+	}
+	return rt, fa
 }
 
 // TestSubstrateV1Wire_CallSites drives every runtime call site through the
@@ -275,6 +300,15 @@ func TestSubstrateV1Wire_CallSites(t *testing.T) {
 				}
 			}
 		}},
+		{"MintActorJwt", func(t *testing.T, req proto.Message) {
+			r := req.(*ateapipb.MintActorJwtRequest)
+			if r.GetActor().GetAtespace() != atespace || r.GetActor().GetName() != actor ||
+				len(r.GetAudiences()) != 1 || r.GetAudiences()[0] != substrateenv.BootstrapJWTAudienceDefault ||
+				r.GetExpirationSeconds() != substrateBootstrapJWTExpirationSeconds {
+				t.Errorf("MintActorJwt req = %v, want actor=%s/%s aud=[%q] exp=%d",
+					r, atespace, actor, substrateenv.BootstrapJWTAudienceDefault, substrateBootstrapJWTExpirationSeconds)
+			}
+		}},
 		{"SuspendActor", func(t *testing.T, req proto.Message) {
 			r := req.(*ateapipb.SuspendActorRequest)
 			if r.GetActor().GetAtespace() != atespace || r.GetActor().GetName() != actor ||
@@ -336,7 +370,7 @@ func TestBuildActorTemplate_ResourceLimitValidation(t *testing.T) {
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := buildActorTemplate("scion-x", "scion-bad", image, config.V1SubstrateConfig{}, tc.spec)
+			_, err := buildActorTemplate("scion-x", "scion-bad", image, config.V1SubstrateConfig{}, tc.spec, bootstrapTemplateAuth{Mode: config.SubstrateBootstrapAuthFirstWins})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("buildActorTemplate(%s) = %v, want error containing %q", tc.name, err, tc.want)
 			}

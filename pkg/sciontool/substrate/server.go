@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 )
 
 const (
@@ -162,9 +163,16 @@ type Server struct {
 type Option func(*Server)
 
 // WithNonceVerifier overrides the bootstrap nonce verifier. Default is
-// FirstBootstrapWinsVerifier (substrate-runtime.md §5.2 fallback).
+// DenyAllNonceVerifier (fail-closed); a nil verifier is treated as
+// DenyAllNonceVerifier.
 func WithNonceVerifier(v NonceVerifier) Option {
-	return func(s *Server) { s.nonceVerifier = v }
+	return func(s *Server) {
+		if v == nil {
+			s.nonceVerifier = DenyAllNonceVerifier{}
+			return
+		}
+		s.nonceVerifier = v
+	}
 }
 
 // WithInitRunner sets the function used to run the init path after a
@@ -193,10 +201,13 @@ func WithChownOwner(uid, gid int) Option {
 	return func(s *Server) { s.chownUID, s.chownGID = uid, gid }
 }
 
-// NewServer creates a Server ready to be mounted with Handler().
+// NewServer creates a Server ready to be mounted with Handler(). It defaults
+// to DenyAllNonceVerifier so an unconfigured server fails closed on
+// POST /scion/v1/bootstrap until a concrete verifier (such as
+// ActorJWTNonceVerifier) is configured via WithNonceVerifier.
 func NewServer(opts ...Option) *Server {
 	s := &Server{
-		nonceVerifier: FirstBootstrapWinsVerifier{},
+		nonceVerifier: DenyAllNonceVerifier{},
 	}
 	s.chownUID, s.chownGID = lookupScionOwner()
 	for _, opt := range opts {
@@ -266,7 +277,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token, ok := bearerToken(r)
-	if !ok || !s.nonceVerifier.VerifyNonce(token) {
+	if !ok || s.nonceVerifier == nil || !s.nonceVerifier.VerifyNonce(token) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -486,7 +497,15 @@ func isPID1RootLookupEnvVar(key string) bool {
 	case "PATH", "BASH_ENV", "ENV", "IFS":
 		return true
 	}
-	return strings.HasPrefix(key, "LD_")
+	if strings.HasPrefix(key, "LD_") {
+		return true
+	}
+	for _, reserved := range substrateenv.BootstrapAuthEnvVarNames {
+		if key == reserved {
+			return true
+		}
+	}
+	return false
 }
 
 // writeBootstrapFile decodes and writes one bootstrap file, creating any

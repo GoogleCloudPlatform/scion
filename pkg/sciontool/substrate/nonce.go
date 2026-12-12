@@ -17,29 +17,39 @@ package substrate
 import "crypto/subtle"
 
 // NonceVerifier authenticates the bearer token presented to
-// POST /scion/v1/bootstrap. substrate-runtime.md §5.2 documents two options:
+// POST /scion/v1/bootstrap. substrate-runtime.md §5.2 documents two modes:
 //
-//   - the actor's identity, minted by the broker via ateapi's MintActorJWT
-//     (if a verifiable identity is available through the systemInfo volume);
-//   - the fallback, where the server accepts only the first
-//     bootstrap request and correctness instead relies on a NetworkPolicy
-//     restricting router ingress to the broker namespace.
+//   - ActorJWTNonceVerifier (default in production): verifies a short-lived
+//     actor JWT minted by the broker via ateapi's Control.MintActorJwt RPC
+//     against Substrate's OIDC JWKS, expected issuer/audience, and the
+//     atelet-projected actor identity files under /run/ate/actor;
+//   - FirstBootstrapWinsVerifier (explicit legacy fallback): accepts any
+//     non-empty bearer token on the first bootstrap call, relying on
+//     atenet-router SPIFFE mTLS and enforcing NetworkPolicies.
 //
-// This interface lets either plug in without changing the HTTP handler.
-// Server currently defaults to FirstBootstrapWinsVerifier (the
-// fallback).
+// Server defaults to DenyAllNonceVerifier (fail-closed) so callers must
+// explicitly configure a verifier.
 type NonceVerifier interface {
 	// VerifyNonce reports whether token is accepted as the bootstrap nonce.
 	// It is called once, before the single-shot bootstrap check.
 	VerifyNonce(token string) bool
 }
 
-// FirstBootstrapWinsVerifier implements the substrate-runtime.md §5.2 fallback: it
-// accepts any bearer token, including an empty one. The server's own
-// single-shot bootstrap enforcement (accept only the first call) is the
-// only thing standing between an in-cluster caller and bootstrap, so this
-// verifier must only be used behind a NetworkPolicy that restricts router
-// ingress to the broker namespace — it is not a substitute for one.
+// DenyAllNonceVerifier fails closed by rejecting every bootstrap token.
+// Server uses it as the default when no verifier is configured so an
+// unconfigured server can never accept an unauthenticated bootstrap request.
+type DenyAllNonceVerifier struct{}
+
+// VerifyNonce always returns false.
+func (DenyAllNonceVerifier) VerifyNonce(string) bool { return false }
+
+// FirstBootstrapWinsVerifier implements the explicit legacy fallback
+// (substrate-runtime.md §5.2): it accepts any bearer token, including an empty
+// one (handleBootstrap rejects missing/empty bearers before calling the
+// verifier). The server's own single-shot bootstrap enforcement (accept only
+// the first call) is the only thing standing between an in-cluster caller and
+// bootstrap, so this verifier must only be opted into explicitly behind an
+// enforcing NetworkPolicy restricting router ingress to the broker namespace.
 type FirstBootstrapWinsVerifier struct{}
 
 // VerifyNonce always returns true. See the type doc comment for the
@@ -47,10 +57,7 @@ type FirstBootstrapWinsVerifier struct{}
 func (FirstBootstrapWinsVerifier) VerifyNonce(string) bool { return true }
 
 // StaticNonceVerifier compares the presented bearer token against a fixed
-// expected value in constant time. It stands in for the MintActorJWT-derived
-// nonce (substrate-runtime.md §5.2) — once that mechanism is wired up, its
-// caller resolves the actor's expected nonce and constructs this verifier
-// (or a JWT-verifying one) instead of FirstBootstrapWinsVerifier.
+// expected value in constant time (useful for tests and static-token setups).
 type StaticNonceVerifier struct {
 	Expected string
 }

@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
+	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 )
 
 // ResolvedAuthEnvFile is the file, directly in the in-memory volume's
@@ -93,6 +94,10 @@ var harnessStrippedEnvNames = []string{
 	"SCION_EXTRA_PATH",
 	"SCION_APPEND_PATH",
 	"SCION_NATIVE_TELEMETRY_POLICY",
+	substrateenv.EnvBootstrapJWTIssuer,
+	substrateenv.EnvBootstrapJWTAudience,
+	substrateenv.EnvBootstrapJWTJWKS,
+	substrateenv.EnvBootstrapAllowFirstWins,
 }
 
 // HarnessStrippedEnvNames returns a copy of the names sciontool init

@@ -175,10 +175,27 @@ data:
           # router_ca_file: /run/podidentity.podcert.ate.dev/servicedns-ca/trust-bundle.pem
           # router_server_name: atenet-router.${ATE_SYSTEM_NAMESPACE}.svc
           # router_connect_endpoint: atenet-router.${ATE_SYSTEM_NAMESPACE}.svc:8444
-          # Optional mTLS client cert for ateapi (TokenRequest RBAC remains
-          # required because substrate.Dial attaches per-RPC bearer credentials
-          # alongside mTLS).
-          # api_client_cert_file: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+          # Projected PodCertificate client identity presented to ateapi for
+          # mTLS (re-read on every handshake). Required for default
+          # bootstrap_auth: actor_jwt because ateapi authorizes MintActorJwt
+          # only for SPIFFE IDs listed in ate-api-server's
+          # --egress-gateway-spiffe-id (ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS).
+          # TokenRequest RBAC remains required because substrate.Dial attaches
+          # per-RPC bearer credentials alongside mTLS.
+          api_client_cert_file: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+          # Bootstrap authentication mode (defaults to actor_jwt):
+          #   actor_jwt            - broker fetches public JWKS from the cluster
+          #                          actor OIDC issuer (actor_jwt_issuer,
+          #                          default https://idp.<ate-ns>.svc), embeds
+          #                          public verification config in the
+          #                          ActorTemplate, and mints a per-actor JWT
+          #                          via Control.MintActorJwt.
+          #   first_bootstrap_wins - legacy fallback accepting any non-empty
+          #                          bearer token once; use only when the
+          #                          broker cannot be authorized to call
+          #                          MintActorJwt, and pair with NetworkPolicy.
+          # bootstrap_auth: actor_jwt
+          # actor_jwt_issuer: https://idp.${ATE_SYSTEM_NAMESPACE}.svc
           # NOTE: Substrate v1.0.0 removed sandbox_class and sandbox_config_name
           # from broker settings; they are now configured on WorkerPool
           # (spec.sandboxClasses[].configRef) in deploy/substrate/cluster/workerpool.yaml.

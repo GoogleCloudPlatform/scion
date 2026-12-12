@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/metadata"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/services"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
@@ -179,7 +180,7 @@ func TestSubstrateServeBootstrap_TransportTokenDoesNotReExecPID1(t *testing.T) {
 	}
 
 	const controlToken = "control-tok"
-	srv := newSubstrateServeServer(runInit)
+	srv := newSubstrateServeServer(runInit, substrate.WithNonceVerifier(substrate.FirstBootstrapWinsVerifier{}))
 	rec := doSubstrateServeJSON(t, srv, "POST", "/scion/v1/bootstrap", "any-token", map[string]any{
 		"env": map[string]string{
 			transportauth.EnvTransportToken: token,
