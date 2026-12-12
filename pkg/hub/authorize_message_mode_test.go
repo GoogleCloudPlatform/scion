@@ -18,10 +18,7 @@ package hub
 
 // Characterization tests for the existing messaging mode matrix.
 //
-// Purpose: pin the current behavior of authorizeAgentMessage as a
-// characterization test suite before adding the "hub" mode in Phase 1.
-// These tests serve as a regression safety net — any change to the mode
-// matrix must update this file explicitly.
+// Authorization to grant hub mode is tested in authorize_message_mode_grant_test.go.
 //
 // Coverage:
 //   - All 16 same-project agent-to-agent mode pairs (§1)
@@ -30,7 +27,6 @@ package hub
 //   - Human piercing rules: ancestry, project owner, super-admin (§4)
 //   - Full-agent mutation authority note (§5)
 //   - Project confinement: cross-project sends denied (§6)
-//   - Mode creation ceiling gap (§7)
 
 import (
 	"context"
@@ -598,54 +594,4 @@ func TestCharacterization_ProjectConfinement(t *testing.T) {
 			})
 		}
 	}
-}
-
-// ---------------------------------------------------------------------------
-// §7: Mode creation/mutation ceiling gap
-//
-// IMPORTANT: Role creation has a ceiling (CompareRoles/minRole in
-// createAgentInProject), but messaging-mode creation and mutation currently
-// do NOT have such a ceiling.
-//
-// Specifically:
-//   - An agent creator in branch mode can select project mode for a child
-//     (there is no mode ceiling blocking it).
-//   - handleSetMessageMode checks full-role scope and same-project target,
-//     but does NOT compare the caller's own message mode against the
-//     requested mode.
-//   - The cascade helper assigns the requested mode to descendants without
-//     a caller-mode comparison.
-//
-// This gap is documented here as a characterization. Phase 1 will introduce
-// a hub-mode grant guard (AuthorizeMessageModeGrant) to enforce that only
-// full-role, already-hub-mode agents can grant hub mode.
-// ---------------------------------------------------------------------------
-
-func TestCharacterization_ModeCeilingGap_Documented(t *testing.T) {
-	// This test is intentionally a documentation marker, not a functional test.
-	// It records the finding from the investigation (Section 4, follow-up):
-	//
-	// 1. createAgentInProject (lines ~642-685) reads the parent's stored ROLE
-	//    and rejects an explicitly requested higher role (CompareRoles/minRole).
-	//    There is NO analogous parent-versus-requested message-mode comparison.
-	//
-	// 2. handleSetMessageMode (lines ~127-151) checks full-role scope and
-	//    same-project target, then authorizes the agent branch. It does NOT
-	//    load/compare the caller's own message mode.
-	//
-	// 3. The cascade helper assigns the requested mode to descendants without
-	//    a caller-mode comparison.
-	//
-	// 4. authorize.go:authorizeAgentCreate checks create scope and caller
-	//    project; its signature does not receive the resolved child mode.
-	//
-	// Therefore: an authorized agent creator in branch mode CAN select a valid
-	// project mode explicitly or through a template; the observed code contains
-	// no mode ceiling blocking it.
-	//
-	// The new hub privilege MUST introduce a shared non-escalation check
-	// (AuthorizeMessageModeGrant) rather than assuming one exists.
-	t.Log("DOCUMENTED: messaging-mode creation/mutation has no ceiling. " +
-		"Role creation has CompareRoles/minRole; messaging modes do not. " +
-		"Phase 1 must introduce AuthorizeMessageModeGrant for the hub privilege.")
 }
