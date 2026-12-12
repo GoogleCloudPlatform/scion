@@ -311,3 +311,142 @@ func TestLookViaHub_SuspendedScreenFallback(t *testing.T) {
 		assert.Contains(t, err.Error(), "no saved screen for agent 'worker' (it was not captured at suspend)")
 	})
 }
+
+func runLookViaHubWithAgent(t *testing.T, execBody string, agentStatus int, agentBody string) (stdout, stderr string, err error) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/projects/p1/agents/worker/exec":
+			_, _ = w.Write([]byte(execBody))
+		case "/api/v1/projects/p1/agents/worker":
+			w.WriteHeader(agentStatus)
+			_, _ = w.Write([]byte(agentBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, cerr := hubclient.New(server.URL)
+	require.NoError(t, cerr)
+	origNonInteractive := nonInteractive
+	nonInteractive = true
+	defer func() { nonInteractive = origNonInteractive }()
+
+	stdout, stderr = captureStdoutStderr(t, func() {
+		err = lookViaHub(&HubContext{Client: client, Endpoint: server.URL, ProjectID: "p1"}, "worker", []string{"tmux"})
+	})
+	return stdout, stderr, err
+}
+
+func TestLookViaHub_TerminalStillStarting(t *testing.T) {
+	tests := []struct {
+		name      string
+		execBody  string
+		agentBody string
+		wantErr   string
+	}{
+		{
+			name:      "missing socket while starting",
+			execBody:  `{"output": "error connecting to /tmp/tmux-1000/default (No such file or directory)\n", "exitCode": 1}`,
+			agentBody: `{"id": "a1", "slug": "worker", "phase": "starting"}`,
+			wantErr:   "terminal for agent 'worker' is still starting — try again in a moment",
+		},
+		{
+			name:      "no server running while cloning",
+			execBody:  `{"output": "no server running on /tmp/tmux-1000/default\n", "exitCode": 1}`,
+			agentBody: `{"id": "a1", "slug": "worker", "phase": "cloning"}`,
+			wantErr:   "terminal for agent 'worker' is still starting (phase: cloning) — try again in a moment",
+		},
+		{
+			name:      "missing session while running and initializing",
+			execBody:  `{"output": "can't find session: scion\n", "exitCode": 1}`,
+			agentBody: `{"id": "a1", "slug": "worker", "phase": "running", "activity": "initializing"}`,
+			wantErr:   "terminal for agent 'worker' is still starting — try again in a moment",
+		},
+		{
+			name:      "no sessions with active launch step",
+			execBody:  `{"output": "no sessions\n", "exitCode": 1}`,
+			agentBody: `{"id": "a1", "slug": "worker", "phase": "starting", "launch": {"active": true, "step": "starting container"}}`,
+			wantErr:   "terminal for agent 'worker' is still starting (phase: starting, step: starting container) — try again in a moment",
+		},
+		{
+			name:      "failed to connect to server while provisioning",
+			execBody:  `{"output": "failed to connect to server: No such file or directory\n", "exitCode": 1}`,
+			agentBody: `{"id": "a1", "slug": "worker", "phase": "provisioning"}`,
+			wantErr:   "terminal for agent 'worker' is still starting (phase: provisioning) — try again in a moment",
+		},
+		{
+			name:      "legacy status starting",
+			execBody:  `{"output": "no server running on /tmp/tmux-1000/default\n", "exitCode": 1}`,
+			agentBody: `{"id": "a1", "slug": "worker", "status": "starting"}`,
+			wantErr:   "terminal for agent 'worker' is still starting — try again in a moment",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, _, err := runLookViaHubWithAgent(t, tt.execBody, http.StatusOK, tt.agentBody)
+			require.Error(t, err)
+			assert.Empty(t, stdout)
+			assert.Equal(t, tt.wantErr, err.Error())
+			assert.Equal(t, 1, exitCodeFor(err))
+		})
+	}
+}
+
+func TestLookViaHub_RealErrorsNotMaskedAsStarting(t *testing.T) {
+	tests := []struct {
+		name        string
+		execBody    string
+		agentStatus int
+		agentBody   string
+		wantErr     string
+	}{
+		{
+			name:        "no server running on active working agent",
+			execBody:    `{"output": "no server running on /tmp/tmux-1000/default\n", "exitCode": 1}`,
+			agentStatus: http.StatusOK,
+			agentBody:   `{"id": "a1", "slug": "worker", "phase": "running", "activity": "working"}`,
+			wantErr:     "capturing terminal for agent 'worker' failed (exit 1): no server running on /tmp/tmux-1000/default",
+		},
+		{
+			name:        "missing session on stopped agent",
+			execBody:    `{"output": "can't find session: scion\n", "exitCode": 1}`,
+			agentStatus: http.StatusOK,
+			agentBody:   `{"id": "a1", "slug": "worker", "phase": "stopped"}`,
+			wantErr:     "capturing terminal for agent 'worker' failed (exit 1): can't find session: scion",
+		},
+		{
+			name:        "permission denied socket error during starting",
+			execBody:    `{"output": "error connecting to /tmp/tmux-1000/default (Permission denied)\n", "exitCode": 1}`,
+			agentStatus: http.StatusOK,
+			agentBody:   `{"id": "a1", "slug": "worker", "phase": "starting"}`,
+			wantErr:     "capturing terminal for agent 'worker' failed (exit 1): error connecting to /tmp/tmux-1000/default (Permission denied)",
+		},
+		{
+			name:        "non-1 exit code during starting",
+			execBody:    `{"output": "tmux: command not found\n", "exitCode": 127}`,
+			agentStatus: http.StatusOK,
+			agentBody:   `{"id": "a1", "slug": "worker", "phase": "starting"}`,
+			wantErr:     "capturing terminal for agent 'worker' failed (exit 127): tmux: command not found",
+		},
+		{
+			name:        "agent lookup error fails closed to raw capture error",
+			execBody:    `{"output": "no server running on /tmp/tmux-1000/default\n", "exitCode": 1}`,
+			agentStatus: http.StatusInternalServerError,
+			agentBody:   `{"error": {"code": "internal", "message": "boom"}}`,
+			wantErr:     "capturing terminal for agent 'worker' failed (exit 1): no server running on /tmp/tmux-1000/default",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, _, err := runLookViaHubWithAgent(t, tt.execBody, tt.agentStatus, tt.agentBody)
+			require.Error(t, err)
+			assert.Empty(t, stdout)
+			assert.Equal(t, tt.wantErr, err.Error())
+		})
+	}
+}

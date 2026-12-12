@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -112,15 +113,16 @@ func lookViaHub(hubCtx *HubContext, agentName string, execCmd []string) error {
 
 	agentSvc := hubCtx.Client.ProjectAgents(projectID)
 
-	// Fetch the identity header alongside Exec rather than after it, so the
-	// header's round trips do not delay the terminal output. The channel is
-	// buffered so the fetch never blocks when Exec fails and nobody reads it.
+	// Fetch the agent metadata and identity header alongside Exec rather than
+	// after it, so the header's round trips do not delay the terminal output.
+	// The channel is buffered so the fetch never blocks when Exec fails and
+	// nobody reads it.
 	headerCtx, cancelHeader := context.WithTimeout(context.Background(), lookIdentityTimeout)
 	defer cancelHeader()
-	headerCh := make(chan string, 1)
+	infoCh := make(chan lookAgentInfo, 1)
 	showAuthority := cliShowsAgentAuthority(resolveMode())
 	go func() {
-		headerCh <- fetchLookIdentityHeader(headerCtx, hubCtx.Client, agentSvc, projectID, agentName, showAuthority)
+		infoCh <- fetchLookAgentInfo(headerCtx, hubCtx.Client, agentSvc, projectID, agentName, showAuthority)
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -129,11 +131,20 @@ func lookViaHub(hubCtx *HubContext, agentName string, execCmd []string) error {
 	resp, err := agentSvc.Exec(ctx, agentName, execCmd, 10)
 	if err != nil {
 		if isAgentNotRunningError(err) {
-			return lookSavedScreenFallback(ctx, agentSvc, agentName, headerCh, headerCtx, err)
+			return lookSavedScreenFallback(ctx, agentSvc, agentName, infoCh, headerCtx, err)
 		}
 		return wrapHubError(fmt.Errorf("failed to capture terminal output for agent '%s': %w", agentName, err))
 	}
 	if resp.ExitCode != 0 {
+		// When tmux reports a missing socket or session while the agent is
+		// still starting, report that the terminal is not ready yet rather
+		// than surfacing a raw tmux socket error.
+		if resp.ExitCode == 1 && isTmuxNotReadyOutput(resp.Output) {
+			info := waitLookAgentInfo(infoCh, headerCtx)
+			if isAgentTerminalStarting(info.agent) {
+				return lookTerminalStartingError(agentName, info.agent)
+			}
+		}
 		// The capture failed inside the agent (no tmux session, ssh exit 255,
 		// ...). The output is the error text, not pane content, so keep it
 		// off stdout.
@@ -143,18 +154,28 @@ func lookViaHub(hubCtx *HubContext, agentName string, execCmd []string) error {
 	// The header goes to stderr, so stdout keeps only the captured terminal
 	// output that scripts parse. It is skipped silently once its timeout
 	// passes.
-	printLookIdentityHeader(headerCh, headerCtx)
+	printLookIdentityHeader(infoCh, headerCtx)
 	printLookOutput(resp.Output)
 	return nil
 }
 
-func printLookIdentityHeader(headerCh <-chan string, headerCtx context.Context) {
+type lookAgentInfo struct {
+	agent  *hubclient.Agent
+	header string
+}
+
+func waitLookAgentInfo(infoCh <-chan lookAgentInfo, headerCtx context.Context) lookAgentInfo {
 	select {
-	case header := <-headerCh:
-		if header != "" {
-			fmt.Fprintln(os.Stderr, header)
-		}
+	case info := <-infoCh:
+		return info
 	case <-headerCtx.Done():
+		return lookAgentInfo{}
+	}
+}
+
+func printLookIdentityHeader(infoCh <-chan lookAgentInfo, headerCtx context.Context) {
+	if info := waitLookAgentInfo(infoCh, headerCtx); info.header != "" {
+		fmt.Fprintln(os.Stderr, info.header)
 	}
 }
 
@@ -190,7 +211,7 @@ func formatLookRelativeAge(d time.Duration) string {
 // lookNow is a hook for deterministic relative-age formatting in tests.
 var lookNow = time.Now
 
-func lookSavedScreenFallback(ctx context.Context, agentSvc hubclient.AgentService, agentName string, headerCh <-chan string, headerCtx context.Context, execErr error) error {
+func lookSavedScreenFallback(ctx context.Context, agentSvc hubclient.AgentService, agentName string, infoCh <-chan lookAgentInfo, headerCtx context.Context, execErr error) error {
 	screenCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -202,7 +223,7 @@ func lookSavedScreenFallback(ctx context.Context, agentSvc hubclient.AgentServic
 		return wrapHubError(fmt.Errorf("failed to capture terminal output for agent '%s': %w", agentName, execErr))
 	}
 
-	printLookIdentityHeader(headerCh, headerCtx)
+	printLookIdentityHeader(infoCh, headerCtx)
 
 	phase := screen.Phase
 	if phase == "" {
@@ -229,6 +250,76 @@ func lookSavedScreenFallback(ctx context.Context, agentSvc hubclient.AgentServic
 	return nil
 }
 
+// isTmuxNotReadyOutput reports whether tmux capture-pane output indicates that
+// the tmux server socket or target session does not exist yet.
+func isTmuxNotReadyOutput(output string) bool {
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.ToLower(strings.TrimSpace(raw))
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "no server running") {
+			return true
+		}
+		if (strings.Contains(line, "error connecting to ") || strings.Contains(line, "failed to connect to server")) &&
+			strings.Contains(line, "no such file or directory") {
+			return true
+		}
+		if strings.Contains(line, "can't find session") || strings.Contains(line, "session not found") {
+			return true
+		}
+		if line == "no sessions" {
+			return true
+		}
+	}
+	return false
+}
+
+// isAgentTerminalStarting reports whether the agent is still in a startup or
+// launching state where its tmux session may not be initialized yet.
+func isAgentTerminalStarting(agent *hubclient.Agent) bool {
+	if agent == nil {
+		return false
+	}
+	if launchActive(agent) {
+		return true
+	}
+	phase, activity := hubAgentPhaseActivity(agent.Phase, agent.Activity, agent.Status)
+	switch state.Phase(phase) {
+	case state.PhaseCreated, state.PhaseProvisioning, state.PhaseCloning, state.PhaseStarting:
+		return true
+	case state.PhaseRunning:
+		return state.Activity(activity) == state.ActivityInitializing
+	default:
+		return false
+	}
+}
+
+func lookStartingDetail(agent *hubclient.Agent) string {
+	if agent == nil {
+		return ""
+	}
+	phase, _ := hubAgentPhaseActivity(agent.Phase, agent.Activity, agent.Status)
+	var parts []string
+	if phase != "" && phase != string(state.PhaseStarting) && phase != string(state.PhaseRunning) {
+		parts = append(parts, "phase: "+phase)
+	}
+	if launchActive(agent) && agent.Launch.Step != "" {
+		if len(parts) == 0 && phase != "" && phase != string(state.PhaseRunning) {
+			parts = append(parts, "phase: "+phase)
+		}
+		parts = append(parts, "step: "+agent.Launch.Step)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func lookTerminalStartingError(agentName string, agent *hubclient.Agent) error {
+	if detail := lookStartingDetail(agent); detail != "" {
+		return fmt.Errorf("terminal for agent '%s' is still starting (%s) — try again in a moment", agentName, detail)
+	}
+	return fmt.Errorf("terminal for agent '%s' is still starting — try again in a moment", agentName)
+}
+
 // lookCaptureError reports a capture that exited non-zero, quoting the first
 // non-empty line of its output.
 func lookCaptureError(agentName string, exitCode int, output string) error {
@@ -252,9 +343,13 @@ var lookIdentityTimeout = 3 * time.Second
 // suspend_policy is "never". It is best effort: when the agent cannot be read,
 // or there is nothing to show, it returns "".
 func fetchLookIdentityHeader(ctx context.Context, client hubclient.Client, agentSvc hubclient.AgentService, projectID, agentName string, showAuthority bool) string {
+	return fetchLookAgentInfo(ctx, client, agentSvc, projectID, agentName, showAuthority).header
+}
+
+func fetchLookAgentInfo(ctx context.Context, client hubclient.Client, agentSvc hubclient.AgentService, projectID, agentName string, showAuthority bool) lookAgentInfo {
 	agent, err := agentSvc.Get(ctx, agentName)
 	if err != nil || agent == nil {
-		return ""
+		return lookAgentInfo{}
 	}
 	var lines []string
 	if id := agentGCPIdentity(*agent); id != nil {
@@ -281,7 +376,10 @@ func fetchLookIdentityHeader(ctx context.Context, client hubclient.Client, agent
 	if agent.SuspendPolicy == "never" {
 		lines = append(lines, "Suspend policy: never")
 	}
-	return strings.Join(lines, "\n")
+	return lookAgentInfo{
+		agent:  agent,
+		header: strings.Join(lines, "\n"),
+	}
 }
 
 func init() {
