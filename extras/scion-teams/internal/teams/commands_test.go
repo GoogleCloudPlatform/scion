@@ -354,18 +354,22 @@ func TestSetupCommand_NoSlug(t *testing.T) {
 	assert.NotEmpty(t, ms.sent[0].Attachments, "expected an Adaptive Card reply with project buttons")
 }
 
-func TestSetupCommand_NotRegistered(t *testing.T) {
-	broker, ms := testBrokerWithStore(t, nil)
-	handler := broker.commandHandler
-
-	activity := testActivity("setup")
-	handled, err := handler.Handle(context.Background(), activity)
-	assert.True(t, handled)
-	assert.NoError(t, err)
-
-	// Should tell user to register first.
-	require.NotEmpty(t, ms.sent)
-	assert.Contains(t, ms.sent[0].Text, "register")
+func TestCommandPreconditions(t *testing.T) {
+	for _, tc := range []struct{ command, reply string }{
+		{"setup", "register"},
+		{"unlink", "not linked"},
+		{"register", "Hub client not configured"},
+		{"unregister", "not linked"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			broker, ms := testBrokerWithStore(t, nil)
+			handled, err := broker.commandHandler.Handle(context.Background(), testActivity(tc.command))
+			require.NoError(t, err)
+			assert.True(t, handled)
+			require.NotEmpty(t, ms.sent)
+			assert.Contains(t, ms.sent[0].Text, tc.reply)
+		})
+	}
 }
 
 func TestUnlinkCommand(t *testing.T) {
@@ -427,19 +431,6 @@ func TestUnlinkCommand_Unauthorized(t *testing.T) {
 	// Should reply with authorization error.
 	require.NotEmpty(t, ms.sent)
 	assert.Contains(t, ms.sent[0].Text, "Only the user who linked")
-}
-
-func TestUnlinkCommand_NotLinked(t *testing.T) {
-	broker, ms := testBrokerWithStore(t, nil)
-	handler := broker.commandHandler
-
-	activity := testActivity("unlink")
-	handled, err := handler.Handle(context.Background(), activity)
-	assert.True(t, handled)
-	assert.NoError(t, err)
-
-	require.NotEmpty(t, ms.sent)
-	assert.Contains(t, ms.sent[0].Text, "not linked")
 }
 
 func TestAgentsCommand(t *testing.T) {
@@ -564,19 +555,6 @@ func TestHelpCommand(t *testing.T) {
 	assert.NotEmpty(t, ms.sent[0].Attachments)
 }
 
-func TestRegisterCommand_NoHubClient(t *testing.T) {
-	broker, ms := testBrokerWithStore(t, nil)
-	handler := broker.commandHandler
-
-	activity := testActivity("register")
-	handled, err := handler.Handle(context.Background(), activity)
-	assert.True(t, handled)
-	assert.NoError(t, err)
-
-	require.NotEmpty(t, ms.sent)
-	assert.Contains(t, ms.sent[0].Text, "Hub client not configured")
-}
-
 func TestRegisterCommand_Success(t *testing.T) {
 	hubHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/teams/link" {
@@ -621,19 +599,6 @@ func TestRegisterCommand_AlreadyLinked(t *testing.T) {
 
 	require.NotEmpty(t, ms.sent)
 	assert.Contains(t, ms.sent[0].Text, "already linked")
-}
-
-func TestUnregisterCommand_NotLinked(t *testing.T) {
-	broker, ms := testBrokerWithStore(t, nil)
-	handler := broker.commandHandler
-
-	activity := testActivity("unregister")
-	handled, err := handler.Handle(context.Background(), activity)
-	assert.True(t, handled)
-	assert.NoError(t, err)
-
-	require.NotEmpty(t, ms.sent)
-	assert.Contains(t, ms.sent[0].Text, "not linked")
 }
 
 func TestUnregisterCommand_Success(t *testing.T) {

@@ -404,58 +404,37 @@ func TestDeliverUserMessage_RoutedEnabled_ContextNoDefault_UsesPrimary(t *testin
 	assert.Equal(t, "C-NODEFAULT3", cc.LastChannelID)
 }
 
-func TestDeliverUserMessage_RoutedEnabled_ContextNotSavedOnFailure(t *testing.T) {
-	f := newRoutedTestFixture(t)
-	f.enableRouted()
-
-	// Hub returns error.
-	f.mu.Lock()
-	f.routedStatus = http.StatusConflict
-	f.routedBody = `{"error":{"code":"agent_not_running","message":"primary agent is stopped"}}`
-	f.mu.Unlock()
-
-	f.events().deliverUserMessage("C-TEST", "1726099200.002000", "U-SENDER", "should fail")
-
-	// No context should be saved on delivery failure.
-	ctx := context.Background()
-	cc, err := f.store.GetConversationContext(ctx, "U-SENDER", "proj-001", "alpha")
-	require.NoError(t, err)
-	assert.Nil(t, cc, "context must NOT be saved when delivery fails")
-}
-
-func TestDeliverUserMessage_RoutedEnabled_ContextNotSavedOnEmptyPrimary(t *testing.T) {
-	f := newRoutedTestFixture(t)
-	f.enableRouted()
-
-	// Hub returns delivered=true but empty primary_agent.
-	f.mu.Lock()
-	f.routedBody = `{"delivered":true,"primary_agent":""}`
-	f.mu.Unlock()
-
-	f.events().deliverUserMessage("C-TEST", "1726099200.002100", "U-SENDER", "empty primary")
-
-	ctx := context.Background()
-	// No context for configured default.
-	cc, err := f.store.GetConversationContext(ctx, "U-SENDER", "proj-001", "alpha")
-	require.NoError(t, err)
-	assert.Nil(t, cc, "context must NOT be saved when primary_agent is empty")
-}
-
-func TestDeliverUserMessage_RoutedEnabled_ContextNotSavedOnDeliveredFalse(t *testing.T) {
-	f := newRoutedTestFixture(t)
-	f.enableRouted()
-
-	// Hub returns 200 but delivered=false (e.g. primary failed, all secondaries skipped).
-	f.mu.Lock()
-	f.routedBody = `{"delivered":false,"primary_agent":"alpha"}`
-	f.mu.Unlock()
-
-	f.events().deliverUserMessage("C-TEST", "1726099200.002200", "U-SENDER", "not delivered")
-
-	ctx := context.Background()
-	cc, err := f.store.GetConversationContext(ctx, "U-SENDER", "proj-001", "alpha")
-	require.NoError(t, err)
-	assert.Nil(t, cc, "context must NOT be saved when delivered=false")
+func TestDeliverUserMessage_RoutedEnabled_ContextNotSaved(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"failure", http.StatusConflict, `{"error":{"code":"agent_not_running","message":"primary agent is stopped"}}`},
+		{"empty primary", http.StatusOK, `{"delivered":true,"primary_agent":""}`},
+		{"not delivered", http.StatusOK, `{"delivered":false,"primary_agent":"alpha"}`},
+		{"empty object", http.StatusOK, `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRoutedTestFixture(t)
+			f.enableRouted()
+			f.mu.Lock()
+			f.routedStatus = tc.status
+			f.routedBody = tc.body
+			f.mu.Unlock()
+			f.events().deliverUserMessage("C-TEST", "1726099200.002000", "U-SENDER", "hello")
+			f.mu.Lock()
+			assert.Len(t, f.routedCalls, 1)
+			assert.Empty(t, f.legacyCalls)
+			f.mu.Unlock()
+			// Check both the configured default and the empty primary as stored keys.
+			for _, slug := range []string{"alpha", ""} {
+				cc, err := f.store.GetConversationContext(t.Context(), "U-SENDER", "proj-001", slug)
+				require.NoError(t, err)
+				assert.Nil(t, cc, "unexpected context for agent %q", slug)
+			}
+		})
+	}
 }
 
 func TestDeliverUserMessage_RoutedEnabled_ContextNotSavedOnMalformedResponse(t *testing.T) {
@@ -508,24 +487,6 @@ func TestDeliverUserMessage_RoutedEnabled_ContextNotSavedOnUnmarshalTypeError(t 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	assert.Len(t, f.legacyCalls, 0, "must NOT fall back to legacy on type error")
-}
-
-func TestDeliverUserMessage_RoutedEnabled_ContextNotSavedOnEmptyObjectResponse(t *testing.T) {
-	f := newRoutedTestFixture(t)
-	f.enableRouted()
-
-	// Hub returns 200 with an empty JSON object — valid JSON but missing
-	// delivered and primary_agent (both default to zero values: false/"").
-	f.mu.Lock()
-	f.routedBody = `{}`
-	f.mu.Unlock()
-
-	f.events().deliverUserMessage("C-TEST", "1726099200.002400", "U-SENDER", "empty object response")
-
-	ctx := context.Background()
-	cc, err := f.store.GetConversationContext(ctx, "U-SENDER", "proj-001", "alpha")
-	require.NoError(t, err)
-	assert.Nil(t, cc, "context must NOT be saved when hub returns empty JSON object")
 }
 
 func TestDeliverUserMessage_UnknownChannel_NoCalls(t *testing.T) {

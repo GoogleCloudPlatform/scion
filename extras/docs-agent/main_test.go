@@ -103,47 +103,21 @@ func TestHandleAskSuccess(t *testing.T) {
 	}
 }
 
-func TestHandleAskEmptyQuery(t *testing.T) {
-	body := `{"query": ""}`
-	req := httptest.NewRequest(http.MethodPost, "/ask", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	handleAsk(w, req)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleAskWhitespaceQuery(t *testing.T) {
-	body := `{"query": "   "}`
-	req := httptest.NewRequest(http.MethodPost, "/ask", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	handleAsk(w, req)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleAskQueryTooLong(t *testing.T) {
-	long := strings.Repeat("a", maxQueryLength+1)
-	body := fmt.Sprintf(`{"query": "%s"}`, long)
-	req := httptest.NewRequest(http.MethodPost, "/ask", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	handleAsk(w, req)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleAskInvalidJSON(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/ask", strings.NewReader("not json"))
-	w := httptest.NewRecorder()
-	handleAsk(w, req)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
+func TestHandleAskBadRequest(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"empty", `{"query": ""}`},
+		{"whitespace", `{"query": "   "}`},
+		{"too long", fmt.Sprintf(`{"query": "%s"}`, strings.Repeat("a", maxQueryLength+1))},
+		{"invalid JSON", "not json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/ask", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			handleAsk(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d", w.Code)
+			}
+		})
 	}
 }
 
