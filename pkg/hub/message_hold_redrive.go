@@ -164,10 +164,11 @@ func (s *Server) redriveLeaseTTL() time.Duration {
 }
 
 // heldMessageTargetPhaseEligible reports whether an agent in phase may keep
-// holding messages awaiting a Conduit session: provisioning, starting, or running.
+// holding messages awaiting a Conduit session or readiness: provisioning,
+// cloning, starting, or running.
 func heldMessageTargetPhaseEligible(phase string) bool {
 	switch state.Phase(phase) {
-	case state.PhaseProvisioning, state.PhaseStarting, state.PhaseRunning:
+	case state.PhaseProvisioning, state.PhaseCloning, state.PhaseStarting, state.PhaseRunning:
 		return true
 	default:
 		return false

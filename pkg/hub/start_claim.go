@@ -580,6 +580,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 	provisioned := rest == string(state.PhaseCreated) || rest == string(state.PhaseProvisioning)
 	resumedFromSuspended := opts.Resume && !opts.NewGeneration && opts.Kind != store.StartClaimRestart &&
 		(rest == string(state.PhaseSuspended) || agent.IdleSuspendClaimActive)
+	priorRunID := agent.RunID
 	resumedFromRunID := ""
 	if resumedFromSuspended {
 		resumedFromRunID = agent.RunID
@@ -604,6 +605,10 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 	var stillPending startPendingOutcome
 	// accepted: a broker accepted the start as an asynchronous launch.
 	accepted := false
+	// reboundStarting records whether any pre-beginRun ready-hold rows were
+	// rebound during this start so post-start redrive is nudged when ready.
+	reboundStarting := false
+	var startingWindowAt time.Time
 	err := s.withStartClaim(ctx, agent, opts.Kind, opts.Existing, func(ctx context.Context, fence func() error) (bool, error) {
 		endOp := s.beginLifecycleOp(agent.ID)
 		defer endOp()
@@ -651,6 +656,12 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			dctx, cancel = context.WithDeadline(ctx, callerDeadline)
 			defer cancel()
 		}
+		if sd != nil && !sd.startingWrittenAt.IsZero() {
+			startingWindowAt = sd.startingWrittenAt
+		} else {
+			startingWindowAt = time.Now().UTC()
+		}
+		dctx = store.WithRebindReadySince(dctx, startingWindowAt)
 		// An asynchronous start (ptone/scion#4669) is asked for only from
 		// a resting phase (the dispatch wrote starting; a start of a
 		// running agent keeps its pod and stays synchronous) or for a
@@ -732,8 +743,11 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			// no started status, and hand the claim to the launch, whose
 			// end settles it.
 			sd.settle()
-			if resumedFromSuspended || (hasDeliveryHold && canRebindHeld) {
+			if resumedFromSuspended || (canRebindHeld && (hasDeliveryHold || provisioned)) {
 				s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+			}
+			if rebindStartingHeldMessages(ctx, s, agent, priorRunID, startingWindowAt) {
+				reboundStarting = true
 			}
 			accepted = true
 			if opts.OnLaunchAccepted != nil {
@@ -749,16 +763,22 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			if err := opts.AfterStart(ctx, st); err != nil {
 				return false, err
 			}
-			if resumedFromSuspended || (hasDeliveryHold && canRebindHeld) {
+			if resumedFromSuspended || (canRebindHeld && (hasDeliveryHold || provisioned)) {
 				s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+			}
+			if rebindStartingHeldMessages(ctx, s, agent, priorRunID, startingWindowAt) {
+				reboundStarting = true
 			}
 			return false, nil
 		}
 		if err := s.writeStartedStatus(ctx, agent, st.ClearRemnants); err != nil {
 			return false, err
 		}
-		if resumedFromSuspended || (hasDeliveryHold && canRebindHeld) {
+		if resumedFromSuspended || (canRebindHeld && (hasDeliveryHold || provisioned)) {
 			s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+		}
+		if rebindStartingHeldMessages(ctx, s, agent, priorRunID, startingWindowAt) {
+			reboundStarting = true
 		}
 		return false, nil
 	})
@@ -775,7 +795,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		}
 		s.addEphemeralWorkspaceStartWarning(ctx, agent, hadEphemeral)
 		s.noteStartPendingOutcome(ctx, agent, stillPending)
-		if !accepted && (resumedFromSuspended || (hasDeliveryHold && canRebindHeld)) {
+		if !accepted && (resumedFromSuspended || (canRebindHeld && (hasDeliveryHold || provisioned)) || reboundStarting) {
 			s.maybeScheduleHeldMessageRedriveIfConnected(agent.ID)
 			s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
 		}
@@ -845,6 +865,33 @@ func (s *Server) rebindSuspendedHeldMessages(ctx context.Context, agent *store.A
 		slog.Warn("message-hold: rebind held messages on suspend resume failed",
 			"agent_id", agent.ID, "from_run_id", fromRunID, "to_run_id", toRunID, "error", err)
 	}
+}
+
+func rebindStartingHeldMessages(ctx context.Context, s *Server, agent *store.Agent, fromRunID string, since time.Time) bool {
+	if s == nil || s.store == nil || agent == nil || since.IsZero() {
+		return false
+	}
+	finCtx, finCancel := finalizationContext(ctx)
+	defer finCancel()
+	hasHold, err := s.store.HasAgentDeliveryHold(finCtx, agent.ID)
+	if err != nil || !hasHold {
+		return false
+	}
+	toRunID := agent.RunID
+	if toRunID == "" || toRunID == fromRunID {
+		if fresh, gerr := s.store.GetAgent(finCtx, agent.ID); gerr == nil && fresh != nil && fresh.RunID != "" {
+			toRunID = fresh.RunID
+		}
+	}
+	if toRunID == "" {
+		return false
+	}
+	if _, err := s.store.RebindHeldMessagesLaunch(store.WithRebindReadySince(finCtx, since), agent.ID, fromRunID, toRunID); err != nil {
+		slog.Warn("message-hold: rebind starting-window held messages failed",
+			"agent_id", agent.ID, "from_run_id", fromRunID, "to_run_id", toRunID, "error", err)
+		return false
+	}
+	return true
 }
 
 // startRefusedBeforeRun reports whether err is a start refused before

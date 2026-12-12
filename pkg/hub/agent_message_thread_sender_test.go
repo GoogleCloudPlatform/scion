@@ -231,7 +231,7 @@ func TestAgentMessageThread_RefusalMatchesUnknownAgentInEveryState(t *testing.T)
 		{"suspended", "suspended", f.hubAgentB.RuntimeBrokerID, http.StatusOK},
 		{"halted", "halted", f.hubAgentB.RuntimeBrokerID, http.StatusConflict},
 		{"error", "error", f.hubAgentB.RuntimeBrokerID, http.StatusConflict},
-		{"starting", "starting", f.hubAgentB.RuntimeBrokerID, http.StatusConflict},
+		{"starting", "starting", f.hubAgentB.RuntimeBrokerID, http.StatusOK},
 		{"broker-unreachable", "running", offline.ID, http.StatusServiceUnavailable},
 	}
 	for _, row := range rows {

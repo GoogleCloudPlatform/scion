@@ -56,6 +56,10 @@ type startDispatch struct {
 	projectReserved bool
 	// marked reports whether beginStartDispatch wrote PhaseStarting.
 	marked bool
+	// startingWrittenAt records the UTC timestamp immediately before
+	// beginStartDispatch wrote PhaseStarting, scoping pre-beginRun ready-hold
+	// rebinding to messages held during this start window.
+	startingWrittenAt time.Time
 	// settled is set once rollback or settle has run.
 	settled bool
 	// unconfirmed is set by keepForUnknownOutcome: the rollback is the
@@ -212,6 +216,7 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 		projectReserved:   projectReserved,
 	}
 	if needsStarting {
+		d.startingWrittenAt = time.Now().UTC()
 		if err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 			Phase:            string(state.PhaseStarting),
 			IfPhase:          agent.Phase,

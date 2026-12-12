@@ -296,6 +296,25 @@ func (s *Server) canQueueForSuspendedAgent(ctx context.Context, agent *store.Age
 	return !s.agentHeldOrUnknown(ctx, agent.ID)
 }
 
+// canQueueForStartingAgent reports whether a message addressed to agent should
+// be durably held with hold_kind=ready until the agent finishes starting and
+// becomes ready to accept input (ptone/scion#11698).
+// Deleted, deleting, reincarnating, shell, idle-suspending, and governance-held
+// (AgentHold) agents never queue messages.
+func canQueueForStartingAgent(ctx context.Context, s *Server, agent *store.Agent) bool {
+	if s == nil || agent == nil || !agent.DeletedAt.IsZero() ||
+		agent.DeletionHoldsRow(time.Now()) || reincarnationInFlight(agent) || isShellAgent(agent) ||
+		s.isHubAutoSuspending(agent) {
+		return false
+	}
+	switch state.Phase(agent.Phase) {
+	case state.PhaseProvisioning, state.PhaseCloning, state.PhaseStarting:
+	default:
+		return false
+	}
+	return !s.agentHeldOrUnknown(ctx, agent.ID)
+}
+
 // agentSuspendedQueueFullError builds the 409 Conflict error returned when a
 // suspended agent's held message queue is at capacity (ptone/scion#8363).
 func (s *Server) agentSuspendedQueueFullError(agent *store.Agent) *AgentDMError {

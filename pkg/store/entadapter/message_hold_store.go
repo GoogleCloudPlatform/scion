@@ -168,7 +168,7 @@ func agentEligibleForHold(ctx context.Context, c *ent.Client, a *ent.Agent, now 
 		return false, nil
 	}
 	switch a.Phase {
-	case "provisioning", "starting", "running":
+	case "provisioning", "cloning", "starting", "running":
 	default:
 		return false, nil
 	}
@@ -1259,15 +1259,34 @@ func (s *BrokerDispatchStore) RebindHeldMessagesLaunch(ctx context.Context, agen
 			message.RecipientIDEQ(agentID),
 			message.Or(message.HoldLaunchIDIsNil(), message.HoldLaunchIDNEQ(toLaunchID)),
 		}
-		if fromLaunchID != "" && fromLaunchID != toLaunchID {
+		readyUnbound := message.And(
+			message.HoldKindEQ(store.MessageHoldKindReady),
+			message.HoldLaunchIDIsNil(),
+		)
+		if readySince := store.RebindReadySinceFromContext(ctx); !readySince.IsZero() {
+			if fromLaunchID != "" && fromLaunchID != toLaunchID {
+				preds = append(preds, message.Or(
+					readyUnbound,
+					message.And(
+						message.HoldKindEQ(store.MessageHoldKindReady),
+						message.HoldLaunchIDEQ(fromLaunchID),
+						message.CreatedGTE(readySince),
+					),
+				))
+			} else {
+				preds = append(preds, readyUnbound)
+			}
+		} else if fromLaunchID != "" && fromLaunchID != toLaunchID {
 			preds = append(preds, message.Or(
 				message.HoldLaunchIDEQ(fromLaunchID),
 				message.HoldKindEQ(store.MessageHoldKindSuspended),
+				readyUnbound,
 			))
 		} else {
-			preds = append(preds,
+			preds = append(preds, message.Or(
 				message.HoldKindEQ(store.MessageHoldKindSuspended),
-			)
+				readyUnbound,
+			))
 		}
 		n, err := c.Message.Update().
 			Where(preds...).

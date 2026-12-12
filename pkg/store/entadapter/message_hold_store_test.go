@@ -1809,3 +1809,178 @@ func TestMessageHold_ReholdClaimedMessage_SuspendedUser(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, reheldStopped, "ReholdClaimedMessage must not re-hold rows on stopped agent")
 }
+
+// TestMessageHold_CloningEligibleAndRebindUnboundReady verifies that cloning is
+// an eligible hold phase and that RebindHeldMessagesLaunch binds unbound
+// hold_kind="ready" rows (held before initial RunID) without binding empty-launch
+// session-hold rows or prior-run ready rows from a different incarnation.
+func TestMessageHold_CloningEligibleAndRebindUnboundReady(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+	agentUID := uuid.MustParse(f.agentID)
+
+	// Move agent to cloning with no RunID yet (fresh provisioning/cloning agent).
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetPhase(string(state.PhaseCloning)).
+		ClearRunID().
+		Exec(ctx))
+
+	mReadyUnbound := newTestMessage(uuid.NewString(), f.agentID)
+	mReadyUnbound.ProjectID = f.projectID
+	mReadyUnbound.Recipient = "agent:cloudrun-agent"
+	mReadyUnbound.Msg = "ready-unbound"
+	mReadyUnbound.DispatchState = store.MessageDispatchPending
+	mReadyUnbound.CreatedAt = f.currentTime()
+	require.NoError(t, f.cs.CreateMessage(ctx, mReadyUnbound))
+	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: mReadyUnbound.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   5 * time.Minute,
+		MaxHeld:   100,
+		HoldKind:  store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, held, "cloning phase must be eligible for ready hold")
+
+	gotUnbound, err := f.cs.GetMessage(ctx, mReadyUnbound.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotUnbound.DispatchState)
+	assert.Equal(t, store.MessageHoldKindReady, gotUnbound.HoldKind)
+	assert.Empty(t, gotUnbound.HoldLaunchID)
+
+	// Seed an empty-launch session-hold row (R2: must NOT be rebound) and a
+	// prior-run ready-hold row (different run: must NOT be rebound when fromLaunchID=="").
+	holdUntil := f.currentTime().Add(10 * time.Minute)
+	mSessionEmpty := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "session-empty", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "",
+		CreatedAt:     f.currentTime().Add(time.Millisecond),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mSessionEmpty))
+
+	mPriorReady := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "prior-run-ready", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldKind:      store.MessageHoldKindReady,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "run-old-prior",
+		CreatedAt:     f.currentTime().Add(2 * time.Millisecond),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mPriorReady))
+
+	// Mint the initial RunID and rebind with fromLaunchID == "".
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetRunID("run-first-1").
+		Exec(ctx))
+	rebound, err := f.cs.RebindHeldMessagesLaunch(ctx, f.agentID, "", "run-first-1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, rebound, "only the unbound ready-hold row should be rebound")
+
+	gotUnboundAfter, err := f.cs.GetMessage(ctx, mReadyUnbound.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-first-1", gotUnboundAfter.HoldLaunchID)
+
+	gotSessionAfter, err := f.cs.GetMessage(ctx, mSessionEmpty.ID)
+	require.NoError(t, err)
+	assert.Empty(t, gotSessionAfter.HoldLaunchID, "empty-launch session row must never be rebound")
+
+	gotPriorAfter, err := f.cs.GetMessage(ctx, mPriorReady.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-old-prior", gotPriorAfter.HoldLaunchID, "prior-run ready row must not be rebound on empty fromLaunchID")
+}
+
+// TestMessageHold_RebindReadySince_ScopesToStartingWindow verifies that when
+// WithRebindReadySince is attached to ctx, RebindHeldMessagesLaunch rebinds
+// only unbound hold_kind="ready" rows and hold_kind="ready" rows matching
+// fromLaunchID with created_at >= since, leaving pre-existing old-run ready
+// rows and session-hold rows untouched.
+func TestMessageHold_RebindReadySince_ScopesToStartingWindow(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+	agentUID := uuid.MustParse(f.agentID)
+
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetPhase(string(state.PhaseStarting)).
+		SetRunID("run-old").
+		Exec(ctx))
+
+	cutoff := f.currentTime()
+	holdUntil := cutoff.Add(10 * time.Minute)
+
+	mOldReady := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "old-ready", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldKind:      store.MessageHoldKindReady,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "run-old",
+		CreatedAt:     cutoff.Add(-time.Second),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mOldReady))
+
+	mSessionNew := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "session-new", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "run-old",
+		CreatedAt:     cutoff.Add(time.Second),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mSessionNew))
+
+	mStartingReady := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "starting-ready", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldKind:      store.MessageHoldKindReady,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "run-old",
+		CreatedAt:     cutoff.Add(time.Second),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mStartingReady))
+
+	mUnboundReady := &store.Message{
+		ID: uuid.NewString(), ProjectID: f.projectID, AgentID: f.agentID,
+		Sender: "agent:s", SenderID: "s-1", Recipient: "agent:r", RecipientID: f.agentID,
+		Msg: "unbound-ready", Type: "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldKind:      store.MessageHoldKindReady,
+		HoldUntil:     &holdUntil,
+		HoldLaunchID:  "",
+		CreatedAt:     cutoff.Add(-5 * time.Second),
+	}
+	require.NoError(t, f.cs.CreateMessage(ctx, mUnboundReady))
+
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetRunID("run-new").
+		Exec(ctx))
+
+	rebound, err := f.cs.RebindHeldMessagesLaunch(store.WithRebindReadySince(ctx, cutoff), f.agentID, "run-old", "run-new")
+	require.NoError(t, err)
+	assert.Equal(t, 2, rebound, "only starting-window ready and unbound ready rows should be rebound")
+
+	gotOldReady, err := f.cs.GetMessage(ctx, mOldReady.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-old", gotOldReady.HoldLaunchID, "pre-cutoff old-run ready row must not be rebound")
+
+	gotSessionNew, err := f.cs.GetMessage(ctx, mSessionNew.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-old", gotSessionNew.HoldLaunchID, "session-hold row must not be rebound by starting-window cutoff")
+
+	gotStartingReady, err := f.cs.GetMessage(ctx, mStartingReady.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-new", gotStartingReady.HoldLaunchID, "starting-window ready row must be rebound")
+
+	gotUnboundReady, err := f.cs.GetMessage(ctx, mUnboundReady.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-new", gotUnboundReady.HoldLaunchID, "unbound ready row must be rebound")
+}

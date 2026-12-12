@@ -501,24 +501,35 @@ func TestAutoWake_FreshStarting(t *testing.T) {
 		assert.Len(t, f.disp.getMessageCalls(), 1)
 	})
 
-	t.Run("a user's resume in flight keeps today's 409", func(t *testing.T) {
+	t.Run("a user's resume in flight holds without auto-wake", func(t *testing.T) {
 		srv, s, sender, target, disp := autoWakeFixture(t, state.SuspendReasonUser)
 		fresh := awStartingFresh(t, s, target)
-		_, dmErr := srv.ExecuteAgentDM(context.Background(), awAgentDMInput(sender, fresh, "x"))
-		require.NotNil(t, dmErr)
-		assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
+		res, dmErr := srv.ExecuteAgentDM(context.Background(), awAgentDMInput(sender, fresh, "x"))
+		require.Nil(t, dmErr)
+		require.NotNil(t, res)
+		assert.True(t, res.Held)
+		assert.Equal(t, store.MessageHoldKindReady, res.HoldKind)
+		assert.Empty(t, disp.getStartCalls())
 		assert.Empty(t, disp.getMessageCalls())
 	})
 
-	t.Run("experiment off keeps today's 409", func(t *testing.T) {
+	t.Run("experiment off holds without auto-wake", func(t *testing.T) {
 		srv, s, _, target, disp := autoWakeFixture(t, state.SuspendReasonIdle)
 		setIdleSuspendExperiment(t, srv, false)
 		u := wakeLifecycleUser(t, s, "aw-fresh-off", target.ProjectID, "agent.message", "agent.read")
 		awStartingFresh(t, s, target)
 		rec := requestAsIdentity(t, srv, authUser(u), http.MethodPost, "/api/v1/agents/"+target.ID+"/message",
 			map[string]interface{}{"message": "x"})
-		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp MessageDeliveryResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.Held)
+		assert.Empty(t, disp.getStartCalls())
 		assert.Empty(t, disp.getMessageCalls())
+		stored, err := s.GetMessage(context.Background(), resp.MessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+		assert.Equal(t, store.MessageHoldKindReady, stored.HoldKind)
 	})
 
 	t.Run("a held target is refused, never waited on", func(t *testing.T) {

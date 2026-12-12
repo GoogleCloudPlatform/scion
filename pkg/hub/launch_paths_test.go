@@ -492,10 +492,10 @@ func TestDispatchFinalizeEnv_ResendUsesFreshRequestID(t *testing.T) {
 
 // TestAgentMessage_ProvisioningAgent characterises message delivery to an
 // agent whose create launch is in flight (phase provisioning): without wake
-// it is refused as not yet running; with wake the start guard skips the
-// agent. Nothing is dispatched either way.
+// the message is durably held awaiting readiness (ptone/scion#11698); with
+// wake the start guard skips the agent. Nothing is dispatched either way.
 func TestAgentMessage_ProvisioningAgent(t *testing.T) {
-	setup := func(t *testing.T, suffix string) (*Server, *recordingDispatcher, *store.Agent) {
+	setup := func(t *testing.T, suffix string) (*Server, store.Store, *recordingDispatcher, *store.Agent) {
 		srv, s := testServer(t)
 		agent := setupBrokerAgentInPhase(t, s, suffix, state.PhaseCreated)
 		agent = seedLaunch(t, s, agent, seedInFlight)
@@ -505,23 +505,29 @@ func TestAgentMessage_ProvisioningAgent(t *testing.T) {
 		require.Equal(t, string(state.PhaseProvisioning), agent.Phase)
 		disp := &recordingDispatcher{}
 		srv.SetDispatcher(disp)
-		return srv, disp, agent
+		return srv, s, disp, agent
 	}
 
 	t.Run("without wake", func(t *testing.T) {
-		srv, disp, agent := setup(t, "d6-nowake")
+		srv, s, disp, agent := setup(t, "d6-nowake")
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]interface{}{
 			"message": "hello",
 		})
-		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-		apiErr := decodeLaunchGuardError(t, rec)
-		assert.Equal(t, ErrCodeAgentNotRunning, apiErr.Code)
-		assert.Contains(t, apiErr.Message, "not yet running (phase: provisioning)")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp MessageDeliveryResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.Held, "message to provisioning agent must be held")
+		require.NotEmpty(t, resp.MessageID)
 		assert.Empty(t, disp.getCalls())
+
+		stored, err := s.GetMessage(context.Background(), resp.MessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+		assert.Equal(t, store.MessageHoldKindReady, stored.HoldKind)
 	})
 
 	t.Run("with wake", func(t *testing.T) {
-		srv, disp, agent := setup(t, "d6-wake")
+		srv, _, disp, agent := setup(t, "d6-wake")
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]interface{}{
 			"message": "hello", "wake": true,
 		})
@@ -533,7 +539,7 @@ func TestAgentMessage_ProvisioningAgent(t *testing.T) {
 	})
 
 	t.Run("agent-to-agent delivery gate", func(t *testing.T) {
-		_, _, agent := setup(t, "d6-a2a")
+		_, _, _, agent := setup(t, "d6-a2a")
 		dmErr := validateAgentDeliverable(agent)
 		require.NotNil(t, dmErr)
 		assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)

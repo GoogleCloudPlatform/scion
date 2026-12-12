@@ -574,6 +574,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	wakeQueued := false
 	wakeStillInitializing := false
 	holdSuspended := false
+	holdStarting := false
 	if isShellAgent(input.TargetAgent) {
 		return nil, shellAgentNotMessageableError(input.TargetAgent)
 	}
@@ -658,14 +659,18 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 			// caller cannot use it to bypass phase checks for a primary send.
 			if !input.Wake && s.canQueueForSuspendedAgent(ctx, input.TargetAgent) {
 				holdSuspended = true
+			} else if !input.Wake && canQueueForStartingAgent(ctx, s, input.TargetAgent) {
+				holdStarting = true
 			} else if phaseErr := s.validateAgentDeliverable(input.TargetAgent); phaseErr != nil {
 				return nil, phaseErr
 			}
 		default:
-			// Fan-out mention to a non-auto-waking suspended agent: queue for
-			// resume rather than attempting live broker dispatch (ptone/scion#8363).
+			// Fan-out mention to a non-auto-waking suspended or starting agent:
+			// queue rather than attempting live broker dispatch (ptone/scion#8363, #11698).
 			if !input.Wake && s.canQueueForSuspendedAgent(ctx, input.TargetAgent) {
 				holdSuspended = true
+			} else if !input.Wake && canQueueForStartingAgent(ctx, s, input.TargetAgent) {
+				holdStarting = true
 			}
 		}
 	}
@@ -1007,7 +1012,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	var held bool
 	if holdSuspended {
 		held, dispatchErr = s.holdMessageAwaitingResume(dctx, input.TargetAgent, msgID, storeMsg)
-	} else if wakeStillInitializing {
+	} else if wakeStillInitializing || holdStarting {
 		held, dispatchErr = s.holdMessageAwaitingReady(dctx, input.TargetAgent, msgID, storeMsg)
 	}
 	if !held && dispatchErr == nil {
