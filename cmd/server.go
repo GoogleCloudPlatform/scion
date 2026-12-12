@@ -202,33 +202,31 @@ Examples:
 // serverInstallCmd generates a service file for the current platform
 var serverInstallCmd = &cobra.Command{
 	Use:   "install",
+	Args:  cobra.NoArgs,
 	Short: "Generate a system service file for Scion server",
 	Long: `Generate a systemd (Linux) or launchd (macOS) service file for running
-the Scion server as a managed system service.
+the Scion server as a managed user-level background service.
 
 The generated file uses --foreground mode so the service manager handles
 lifecycle, logging, and restart. Workstation mode defaults apply unless
 --hosted is specified.
 
-On Linux, generates a systemd unit file.
-On macOS, generates a launchd plist file.
+By default this command prints the rendered service file to stdout (with
+installation hints on stderr) so existing scripts and redirects keep working.
+For one-step installation, activation, status checks, and uninstallation, use
+'scion server service install|status|uninstall|print'.
 
 Examples:
-  # Generate a service file (prints to stdout)
+  # Generate a service file for the current platform (prints to stdout)
   scion server install
 
-  # Install directly on Linux (systemd user service)
-  scion server install > ~/.config/systemd/user/scion-server.service
-  systemctl --user daemon-reload
-  systemctl --user enable --now scion-server
+  # Generate a macOS launchd plist from Linux (or a systemd unit from macOS)
+  scion server install --print --type launchd
 
-  # Install directly on macOS (launchd user agent)
-  scion server install > ~/Library/LaunchAgents/io.scion.server.plist
-  launchctl load ~/Library/LaunchAgents/io.scion.server.plist`,
+  # One-step install, enable, and start (recommended)
+  scion server service install --enable --start`,
 	RunE: runServerInstall,
 }
-
-var serverInstallHosted bool
 
 func init() {
 	rootCmd.AddCommand(serverCmd)
@@ -297,7 +295,9 @@ func init() {
 	serverStopCmd.Flags().BoolVar(&stopForce, "force", false, "Kill any process listening on the server ports, even without a PID file")
 
 	// Install flags
-	serverInstallCmd.Flags().BoolVar(&serverInstallHosted, "hosted", false, "Generate service file for hosted mode")
-	serverInstallCmd.Flags().BoolVar(&serverInstallHosted, "production", false, "Deprecated: use --hosted instead")
+	serverInstallRenderFlags.bindRenderFlags(serverInstallCmd)
+	serverInstallCmd.Flags().BoolVar(&serverInstallRenderFlags.hosted, "production", false, "Deprecated: use --hosted instead")
 	_ = serverInstallCmd.Flags().MarkDeprecated("production", "use --hosted instead")
+	serverInstallCmd.Flags().BoolVar(&serverInstallPrint, "print", false, "Print generated service file without stderr instructions")
+	serverInstallCmd.Flags().BoolVar(&serverInstallDryRun, "dry-run", false, "Alias for --print: print generated service file without stderr instructions")
 }

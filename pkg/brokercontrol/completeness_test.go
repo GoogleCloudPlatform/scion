@@ -45,6 +45,7 @@ var floorOnlyNames = map[string]string{
 	"system_prompt.md":               "agent-home prompt (inside an agent)",
 	"telemetry-gcp-credentials.json": "agent-home telemetry credentials (inside an agent; the agent's own)",
 	"scion-services.yaml":            "agent-home services file (inside an agent)",
+	"server.log":                     "host server daemon/service log file (launchd default log output)",
 	"welcome-staging":                "Hub welcome-project staging dirs (downloaded template trees awaiting install; hub-private, 0700)",
 }
 

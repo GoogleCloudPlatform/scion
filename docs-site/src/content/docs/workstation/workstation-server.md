@@ -59,17 +59,35 @@ Because it runs as a background daemon, you can manage its lifecycle using:
 
 ### Starting at login
 
-`scion server install` prints a service file that runs the server in the foreground under your service manager: a systemd user unit on Linux, a launchd agent on macOS.
+Use `scion server service` to install, inspect, or remove a managed user-level background service (a `systemd --user` unit on Linux or a `launchd` LaunchAgent on macOS, written with mode `0600`):
+
+```bash
+# Install, enable at login, and start immediately
+scion server service install --enable --start
+
+# Check installation and service manager status
+scion server service status
+
+# Preview without touching disk (works cross-platform on Linux/macOS with --type systemd|launchd)
+scion server service print
+
+# Stop, disable, and remove the service file
+scion server service uninstall
+```
+
+To print the unit or plist to stdout for manual redirection, `scion server install` remains supported:
 
 ```bash
 # Linux (systemd user service)
 scion server install > ~/.config/systemd/user/scion-server.service
+chmod 600 ~/.config/systemd/user/scion-server.service
 systemctl --user daemon-reload
-systemctl --user enable --now scion-server
+systemctl --user enable --now scion-server.service
 
 # macOS (launchd user agent)
 scion server install > ~/Library/LaunchAgents/io.scion.server.plist
-launchctl load ~/Library/LaunchAgents/io.scion.server.plist
+chmod 600 ~/Library/LaunchAgents/io.scion.server.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.scion.server.plist
 ```
 
 ### Foreground
