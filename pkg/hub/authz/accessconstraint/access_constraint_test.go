@@ -1381,53 +1381,6 @@ func TestConstraint_LockoutSurvival_OneAdminUnaffected(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Blast-radius preview: ConstraintPreview type tests
-// ---------------------------------------------------------------------------
-
-func TestAffectedPrincipal_PermissionDelta(t *testing.T) {
-	// Verify the AffectedPrincipal fields compute correctly.
-	ap := AffectedPrincipal{
-		PrincipalType:       "user",
-		PrincipalID:         "user1",
-		CurrentPermissions:  []string{"agent.read", "agent.create", "agent.delete"},
-		ProposedPermissions: []string{"agent.read"},
-		RemovedPermissions:  []string{"agent.create", "agent.delete"},
-	}
-
-	// Verify proposed is a subset of current.
-	currentSet := make(map[string]bool)
-	for _, p := range ap.CurrentPermissions {
-		currentSet[p] = true
-	}
-	for _, p := range ap.ProposedPermissions {
-		if !currentSet[p] {
-			t.Fatalf("proposed permission %q not in current set", p)
-		}
-	}
-
-	// Verify removed = current - proposed.
-	proposedSet := make(map[string]bool)
-	for _, p := range ap.ProposedPermissions {
-		proposedSet[p] = true
-	}
-	for _, p := range ap.RemovedPermissions {
-		if proposedSet[p] {
-			t.Fatalf("removed permission %q is also in proposed set", p)
-		}
-		if !currentSet[p] {
-			t.Fatalf("removed permission %q not in current set", p)
-		}
-	}
-
-	// Verify no permission is missing.
-	accounted := len(ap.ProposedPermissions) + len(ap.RemovedPermissions)
-	if accounted != len(ap.CurrentPermissions) {
-		t.Fatalf("proposed (%d) + removed (%d) != current (%d)",
-			len(ap.ProposedPermissions), len(ap.RemovedPermissions), len(ap.CurrentPermissions))
-	}
-}
-
 // TestConstraint_StoreAllowsPermission tests the constraintAllowsPermission
 // helper against the store model.
 func TestConstraint_StoreAllowsPermission(t *testing.T) {

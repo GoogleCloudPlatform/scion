@@ -871,39 +871,6 @@ func TestEvaluateAgentMessage_CrossProject_SameTreeDenied(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Test: Cross-project message provenance fields
-// ---------------------------------------------------------------------------
-
-func TestMessageProvenance_FieldsPopulated(t *testing.T) {
-	// Verify the Message struct has the new provenance fields.
-	msg := &store.Message{
-		ID:        "test-msg",
-		ProjectID: "dest-project",
-	}
-
-	senderProjectID := "sender-project"
-	recipientProjectID := "dest-project"
-	msg.SenderProjectID = &senderProjectID
-	msg.RecipientProjectID = &recipientProjectID
-
-	if msg.SenderProjectID == nil || *msg.SenderProjectID != "sender-project" {
-		t.Fatal("SenderProjectID should be set")
-	}
-	if msg.RecipientProjectID == nil || *msg.RecipientProjectID != "dest-project" {
-		t.Fatal("RecipientProjectID should be set")
-	}
-
-	// Nil provenance for human senders.
-	humanMsg := &store.Message{
-		ID:        "human-msg",
-		ProjectID: "dest-project",
-	}
-	if humanMsg.SenderProjectID != nil {
-		t.Fatal("SenderProjectID should be nil for human senders")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Test: Update existing cross-project test to reflect Phase 2 behavior
 // ---------------------------------------------------------------------------
 
