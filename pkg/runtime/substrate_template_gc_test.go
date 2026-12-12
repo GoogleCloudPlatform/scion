@@ -490,7 +490,7 @@ func TestSubstrateTemplateName_UnaffectedByGCSettings(t *testing.T) {
 	withGC.TemplateGCTTL = "48h"
 	withGC.TemplateGCMaxCount = 5
 
-	if got1, got2 := substrateTemplateName(img, base, nil), substrateTemplateName(img, withGC, nil); got1 != got2 {
+	if got1, got2 := substrateTemplateName(img, base, nil, bootstrapTemplateAuth{}), substrateTemplateName(img, withGC, nil, bootstrapTemplateAuth{}); got1 != got2 {
 		t.Errorf("template name changed when GC settings changed: %q vs %q", got1, got2)
 	}
 }

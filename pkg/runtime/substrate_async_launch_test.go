@@ -30,6 +30,30 @@ import (
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 )
 
+func recordSubstrateAgentStateForTest(rt *SubstrateRuntime, id, actorUID, controlToken string, cfg RunConfig) {
+	rt.stateCache.recordLocalState(rt.buildActorState(id, actorUID, controlToken, cfg, false), rt.storeKey())
+}
+
+func recordActorEgressUID(actorUID, epUID string) {
+	if actorUID == "" || epUID == "" {
+		return
+	}
+	(*substrateAgentStateCache)(nil).withLock(func(v *substrateStateView) {
+		v.actorEgressUIDs[actorUID] = epUID
+	})
+}
+
+func recordedEgressPolicyUID(actorUID string) string {
+	if actorUID == "" {
+		return ""
+	}
+	var uid string
+	(*substrateAgentStateCache)(nil).withLock(func(v *substrateStateView) {
+		uid = v.actorEgressUIDs[actorUID]
+	})
+	return uid
+}
+
 func TestSubstrateRun_AsyncHooks_ColdBuildOrderAndHandles(t *testing.T) {
 	rec := &callRecorder{}
 	rt, fc, _, closeServer := newTestSubstrateHarness(t, rec)
@@ -352,7 +376,7 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 		fa.healthzState = healthzRunning
 		cfg := testSubstrateRunConfig()
 		atespace := substrateAtespaceName(cfg.ProjectID)
-		rt.recordAgentState(atespace+"/"+cfg.Name, "suspended-uid-1", "tok-resume", cfg)
+		recordSubstrateAgentStateForTest(rt, atespace+"/"+cfg.Name, "suspended-uid-1", "tok-resume", cfg)
 
 		fc.getActor = func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{
@@ -413,7 +437,7 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 
 		cfg := testSubstrateRunConfig()
 		atespace := substrateAtespaceName(cfg.ProjectID)
-		rt.recordAgentState(atespace+"/"+cfg.Name, "suspended-uid-1", "tok-resume", cfg)
+		recordSubstrateAgentStateForTest(rt, atespace+"/"+cfg.Name, "suspended-uid-1", "tok-resume", cfg)
 
 		fc.getActor = func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{
@@ -448,7 +472,7 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 
 		cfg := testSubstrateRunConfig()
 		atespace := substrateAtespaceName(cfg.ProjectID)
-		rt.recordAgentState(atespace+"/"+cfg.Name, "suspended-uid-2", "tok-resume", cfg)
+		recordSubstrateAgentStateForTest(rt, atespace+"/"+cfg.Name, "suspended-uid-2", "tok-resume", cfg)
 
 		actorState := ateapipb.ActorState_ACTOR_STATE_SUSPENDED
 		var getCallsAfterResume int
@@ -517,7 +541,7 @@ func TestSubstrateRunResume_AsyncHooks(t *testing.T) {
 		fa.healthzState = "init-failed"
 		cfg := testSubstrateRunConfig()
 		atespace := substrateAtespaceName(cfg.ProjectID)
-		rt.recordAgentState(atespace+"/"+cfg.Name, "suspended-uid-old", "tok-resume", cfg)
+		recordSubstrateAgentStateForTest(rt, atespace+"/"+cfg.Name, "suspended-uid-old", "tok-resume", cfg)
 
 		var getCalls int
 		fc.getActor = func(req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
@@ -568,7 +592,7 @@ func TestSubstrateDeleteResource(t *testing.T) {
 
 		const atespace, actorName, actorUID, epUID = "scion-proj1", "my-agent", "uid-1", "ep-uid-1"
 		id := atespace + "/" + actorName
-		rt.recordAgentState(id, actorUID, "tok-1", testSubstrateRunConfig())
+		recordSubstrateAgentStateForTest(rt, id, actorUID, "tok-1", testSubstrateRunConfig())
 		rt.recordActorEgressUID(actorUID, epUID)
 
 		var gotEPUID, gotActorUID string
@@ -622,8 +646,8 @@ func TestSubstrateDeleteResource(t *testing.T) {
 
 		const atespace, actorName = "scion-proj1", "my-agent"
 		id := atespace + "/" + actorName
-		rt.recordAgentState(id, "uid-old", "tok-old", testSubstrateRunConfig())
-		rt.recordAgentState(id, "uid-new", "tok-new", testSubstrateRunConfig())
+		recordSubstrateAgentStateForTest(rt, id, "uid-old", "tok-old", testSubstrateRunConfig())
+		recordSubstrateAgentStateForTest(rt, id, "uid-new", "tok-new", testSubstrateRunConfig())
 
 		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: actorName, Uid: "uid-new"}}, nil
@@ -726,7 +750,7 @@ func TestSubstrateDeleteResource(t *testing.T) {
 				defer closeServer()
 				tc.wire(fc)
 
-				rt.recordAgentState("scion-p/a", "uid-new", "tok-new", testSubstrateRunConfig())
+				recordSubstrateAgentStateForTest(rt, "scion-p/a", "uid-new", "tok-new", testSubstrateRunConfig())
 				err := rt.DeleteResource(context.Background(), api.ResourceHandle{
 					Kind: api.ResourceKindSubstrateActor, Namespace: "scion-p", Name: "a", UID: "uid-old",
 				})
@@ -749,7 +773,7 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		defer closeServer()
 
 		recordActorEgressUID("uid-live", "ep-live")
-		rt.recordAgentState("scion-p/a", "uid-live", "tok-live", testSubstrateRunConfig())
+		recordSubstrateAgentStateForTest(rt, "scion-p/a", "uid-live", "tok-live", testSubstrateRunConfig())
 		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "scion-p", Name: "a", Uid: "uid-live"}}, nil
 		}
@@ -858,7 +882,7 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		defer closeServer()
 
 		const atespace, actorName, actorUID = "scion-p", "a", "uid-gone"
-		rt.recordAgentState(atespace+"/"+actorName, actorUID, "tok-gone", testSubstrateRunConfig())
+		recordSubstrateAgentStateForTest(rt, atespace+"/"+actorName, actorUID, "tok-gone", testSubstrateRunConfig())
 		var getCalls int
 		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			getCalls++
@@ -890,7 +914,7 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		defer closeServer()
 
 		const atespace, actorName, actorUID = "scion-p", "a", "uid-sync"
-		rt.recordAgentState(atespace+"/"+actorName, actorUID, "tok-sync", testSubstrateRunConfig())
+		recordSubstrateAgentStateForTest(rt, atespace+"/"+actorName, actorUID, "tok-sync", testSubstrateRunConfig())
 		recordActorEgressUID(actorUID, "ep-sync")
 		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 			return &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: actorName, Uid: actorUID}}, nil
@@ -962,7 +986,7 @@ func TestSubstrateDeleteResource(t *testing.T) {
 		defer closeServer()
 
 		const atespace, actorName = "scion-proj1", "my-agent"
-		rt.recordAgentState(atespace+"/"+actorName, "uid-new", "tok-new", testSubstrateRunConfig())
+		recordSubstrateAgentStateForTest(rt, atespace+"/"+actorName, "uid-new", "tok-new", testSubstrateRunConfig())
 
 		var getActorCalls int
 		fc.getActor = func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error) {

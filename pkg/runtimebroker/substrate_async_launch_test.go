@@ -203,6 +203,7 @@ func TestSubstrateAsyncCreate_ColdTemplateBuildReturnsLaunchPendingAndCompletes(
 	}
 	rt := runtime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorSrv.URL), nil, config.V1SubstrateConfig{
 		SnapshotStorage: "gs://bucket/prefix/",
+		BootstrapAuth:   config.SubstrateBootstrapAuthFirstWins,
 	})
 	am := agent.NewManager(rt)
 	t.Cleanup(am.Close)
@@ -274,6 +275,7 @@ func TestSubstrateAsyncCreate_AbortAfterCreateActorCleansUpEgressAndActor(t *tes
 	}
 	rt := runtime.NewSubstrateRuntimeForTest(fc, substrate.NewRouterClient(actorSrv.URL), nil, config.V1SubstrateConfig{
 		SnapshotStorage: "gs://bucket/prefix/",
+		BootstrapAuth:   config.SubstrateBootstrapAuthFirstWins,
 	})
 	am := agent.NewManager(rt)
 	t.Cleanup(am.Close)
