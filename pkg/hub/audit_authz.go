@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -467,14 +468,19 @@ func (s *Server) handleAuthzExplain(w http.ResponseWriter, r *http.Request) {
 		// Super-admin: resolve the target principal.
 		if req.PrincipalKind == "agent" || req.PrincipalKind == string(PrincipalKindAgent) {
 			agent, err := s.store.GetAgent(ctx, req.PrincipalID)
-			if err != nil {
+			if err != nil || agent == nil {
 				writeError(w, http.StatusNotFound, ErrCodeNotFound, "Principal not found", nil)
 				return
 			}
-			explainIdentity = newAgentIdentityFromStore(agent)
+			explainIdentity, err = explainAgentIdentityFromStore(ctx, s, agent)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+					"failed to resolve agent scopes", nil)
+				return
+			}
 		} else {
 			user, err := s.store.GetUser(ctx, req.PrincipalID)
-			if err != nil {
+			if err != nil || user == nil {
 				writeError(w, http.StatusNotFound, ErrCodeNotFound, "Principal not found", nil)
 				return
 			}
@@ -785,11 +791,17 @@ func (s *Server) resolveExplainPrincipal(ctx context.Context, principalID, princ
 		if err != nil {
 			return nil, err
 		}
+		if agent == nil {
+			return nil, store.ErrNotFound
+		}
 		return newAgentIdentityFromStore(agent), nil
 	}
 	user, err := s.store.GetUser(ctx, principalID)
 	if err != nil {
 		return nil, err
+	}
+	if user == nil {
+		return nil, store.ErrNotFound
 	}
 	return NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "api"), nil
 }
@@ -908,15 +920,51 @@ type explainAgentIdentity struct {
 	id        string
 	projectID string
 	ancestry  []string
+	scopes    []AgentTokenScope
 }
 
-func (a *explainAgentIdentity) ID() string                    { return a.id }
-func (a *explainAgentIdentity) Type() string                  { return "agent" }
-func (a *explainAgentIdentity) ProjectID() string             { return a.projectID }
-func (a *explainAgentIdentity) Scopes() []AgentTokenScope     { return nil }
-func (a *explainAgentIdentity) HasScope(AgentTokenScope) bool { return false }
-func (a *explainAgentIdentity) Ancestry() []string            { return a.ancestry }
-func (a *explainAgentIdentity) TokenID() string               { return "" }
+func (a *explainAgentIdentity) ID() string {
+	if a == nil {
+		return ""
+	}
+	return a.id
+}
+
+func (a *explainAgentIdentity) Type() string { return "agent" }
+
+func (a *explainAgentIdentity) ProjectID() string {
+	if a == nil {
+		return ""
+	}
+	return a.projectID
+}
+
+func (a *explainAgentIdentity) Scopes() []AgentTokenScope {
+	if a == nil || len(a.scopes) == 0 {
+		return nil
+	}
+	out := make([]AgentTokenScope, len(a.scopes))
+	copy(out, a.scopes)
+	return out
+}
+
+func (a *explainAgentIdentity) HasScope(scope AgentTokenScope) bool {
+	if a == nil {
+		return false
+	}
+	return slices.Contains(a.scopes, scope)
+}
+
+func (a *explainAgentIdentity) Ancestry() []string {
+	if a == nil || len(a.ancestry) == 0 {
+		return nil
+	}
+	out := make([]string, len(a.ancestry))
+	copy(out, a.ancestry)
+	return out
+}
+
+func (a *explainAgentIdentity) TokenID() string { return "" }
 
 // localAncestryProvenance reports that this ancestry chain was read back
 // from a hub-persisted store.Agent record, not from a JWT.
@@ -925,20 +973,76 @@ func (a *explainAgentIdentity) localAncestryProvenance() ancestryProvenance {
 }
 
 func (a *explainAgentIdentity) OriginUserID() string {
-	if len(a.ancestry) > 0 {
-		return a.ancestry[0]
+	if a == nil || len(a.ancestry) == 0 {
+		return ""
 	}
-	return ""
+	return a.ancestry[0]
 }
 
-// newAgentIdentityFromStore creates an AgentIdentity from a store Agent record.
-// Used by the explain endpoint to resolve agent principals.
-func newAgentIdentityFromStore(agent *store.Agent) AgentIdentity {
+func newExplainAgentIdentity(agent *store.Agent, scopes []AgentTokenScope) AgentIdentity {
+	if agent == nil {
+		return nil
+	}
+	var clonedScopes []AgentTokenScope
+	if len(scopes) > 0 {
+		clonedScopes = make([]AgentTokenScope, len(scopes))
+		copy(clonedScopes, scopes)
+	}
+	var ancestry []string
+	if len(agent.Ancestry) > 0 {
+		ancestry = make([]string, len(agent.Ancestry))
+		copy(ancestry, agent.Ancestry)
+	}
 	return &explainAgentIdentity{
 		id:        agent.ID,
 		projectID: agent.ProjectID,
-		ancestry:  agent.Ancestry,
+		ancestry:  ancestry,
+		scopes:    clonedScopes,
 	}
+}
+
+// newAgentIdentityFromStore creates an AgentIdentity from a store Agent record
+// using the canonical role- and config-derived candidate scopes (including the
+// shell runtime scope cap), without server-level mint overrides or chain
+// ceiling filtering. Returns nil when agent is nil.
+func newAgentIdentityFromStore(agent *store.Agent) AgentIdentity {
+	if agent == nil {
+		return nil
+	}
+	return newExplainAgentIdentity(agent, (&AuthzService{}).MintCandidateScopes(agent))
+}
+
+// explainAgentIdentityFromStore resolves an explainAgentIdentity for agent
+// through the canonical runtime scope derivation pipeline (MintCandidateScopes
+// -> withoutNativeIdentityGCPScopes -> CeilingFilteredAgentScopes), matching
+// AuthorizeAgentToken (including OIDC identity-token opt-in, dev-auth
+// override, shell runtime scope cap, native Cloud Run identity filtering,
+// bounded chain ceilings, active SA assignment validation, and test-admin
+// clamping).
+//
+// Structural provenance errors fail closed with nil scopes so cross-principal
+// explain still produces a diagnostic deny rather than a 500; transient
+// lookup errors are returned to the caller.
+func explainAgentIdentityFromStore(ctx context.Context, s *Server, agent *store.Agent) (AgentIdentity, error) {
+	if agent == nil {
+		return nil, nil
+	}
+	if s == nil || s.authzService == nil {
+		return newAgentIdentityFromStore(agent), nil
+	}
+	candidates := s.authzService.MintCandidateScopes(agent)
+	candidates, err := s.withoutNativeIdentityGCPScopes(ctx, agent, candidates)
+	if err != nil {
+		return nil, fmt.Errorf("evaluate native identity scopes: %w", err)
+	}
+	scopes, err := s.authzService.CeilingFilteredAgentScopes(ctx, agent, candidates)
+	if err != nil {
+		if !isStructuralProvenanceError(err) {
+			return nil, fmt.Errorf("evaluate agent scope ceiling: %w", err)
+		}
+		scopes = nil
+	}
+	return newExplainAgentIdentity(agent, scopes), nil
 }
 
 // =============================================================================
