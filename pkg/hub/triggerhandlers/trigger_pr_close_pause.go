@@ -128,10 +128,21 @@ func (svc Service) PauseCIPresetTriggersForClosedPR(
 	return paused
 }
 
+// errResumePRClosedPrecondition is returned by resumePRClosedTrigger when the
+// candidate trigger does not satisfy the fixed paused(pr_closed) and
+// revision-CAS precondition.
+var errResumePRClosedPrecondition = errors.New("resume pr_closed trigger precondition failed")
+
 // resumePRClosedTrigger resumes a single pr_closed trigger to active, clearing
 // status_reason, conditioned on the revision tr was read with so a concurrent
-// edit or user pause is never clobbered.
+// edit or user pause is never clobbered. It self-enforces the fixed
+// paused(pr_closed) + revision-CAS precondition before mutating the store.
 func (svc Service) resumePRClosedTrigger(ctx context.Context, ts store.TriggerStore, tr store.Trigger) error {
+	if tr.Status != store.TriggerStatusPaused ||
+		tr.StatusReason != store.TriggerStatusReasonPRClosed ||
+		tr.Revision <= 0 {
+		return errResumePRClosedPrecondition
+	}
 	_, err := ts.UpdateTriggerStatus(ctx, tr.ID, store.TriggerStatusActive, store.TriggerStatusReasonNone, tr.Revision)
 	return err
 }

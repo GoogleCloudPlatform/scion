@@ -625,3 +625,158 @@ func TestCIPresetTriggers_MultiPagePauseAndResume(t *testing.T) {
 	assert.Equal(t, store.TriggerStatusPaused, gotUserPausedAfter.Status)
 	assert.Empty(t, gotUserPausedAfter.StatusReason)
 }
+
+// TestResumePRClosedTrigger_EnforcesPrecondition verifies that the unexported
+// resumePRClosedTrigger leaf self-enforces Status==paused,
+// StatusReason==pr_closed, and Revision>0 before calling UpdateTriggerStatus,
+// and that resumeTriggerWithRetry logs at Warn and counts precondition failures
+// as not-resumed.
+func TestResumePRClosedTrigger_EnforcesPrecondition(t *testing.T) {
+	var (
+		hook     *hubstorefakes.HookStore
+		rawStore store.Store
+	)
+	f := setupTriggersTestFixture(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		hook = h
+		rawStore = h.Store
+	}))
+	require.NotNil(t, hook)
+	require.NotNil(t, rawStore)
+	ctx := context.Background()
+
+	mkRow := func(name, status, reason string) *store.Trigger {
+		t.Helper()
+		tr := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      f.projectID,
+			Name:           name,
+			SourceKind:     store.TriggerSourceKindGitHub,
+			MatchTypes:     []string{"github.check_suite"},
+			MatchDialect:   store.TriggerDialectCEL,
+			MatchForm:      `{"preset":"github.ci_completed","version":1,"fields":{"pr":"octo-org/octo-repo#42"}}`,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  `{"agentId":"` + f.targetAgent.ID + `","agentName":"` + f.targetAgent.Slug + `","message":"ci"}`,
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         status,
+			StatusReason:   reason,
+			CreatedBy:      f.owner.ID,
+		}
+		require.NoError(t, rawStore.CreateTrigger(ctx, tr))
+		got, err := rawStore.GetTrigger(ctx, tr.ID)
+		require.NoError(t, err)
+		require.Greater(t, got.Revision, int64(0))
+		return got
+	}
+
+	var writeCalls int
+	hook.OnUpdateTriggerStatus = func(callCtx context.Context, id, status, reason string, expectedRev int64) (int64, error) {
+		writeCalls++
+		return rawStore.UpdateTriggerStatus(callCtx, id, status, reason, expectedRev)
+	}
+	defer func() { hook.OnUpdateTriggerStatus = nil }()
+
+	cases := []struct {
+		name        string
+		status      string
+		reason      string
+		overrideRev *int64
+		wantStatus  string
+		wantReason  string
+	}{
+		{
+			name:       "active row",
+			status:     store.TriggerStatusActive,
+			reason:     store.TriggerStatusReasonNone,
+			wantStatus: store.TriggerStatusActive,
+			wantReason: store.TriggerStatusReasonNone,
+		},
+		{
+			name:       "user paused (empty reason)",
+			status:     store.TriggerStatusPaused,
+			reason:     store.TriggerStatusReasonNone,
+			wantStatus: store.TriggerStatusPaused,
+			wantReason: store.TriggerStatusReasonNone,
+		},
+		{
+			name:       "paused with target_deleted",
+			status:     store.TriggerStatusPaused,
+			reason:     store.TriggerStatusReasonTargetDeleted,
+			wantStatus: store.TriggerStatusPaused,
+			wantReason: store.TriggerStatusReasonTargetDeleted,
+		},
+		{
+			name:       "paused with creator_deleted",
+			status:     store.TriggerStatusPaused,
+			reason:     store.TriggerStatusReasonCreatorDeleted,
+			wantStatus: store.TriggerStatusPaused,
+			wantReason: store.TriggerStatusReasonCreatorDeleted,
+		},
+		{
+			name:        "pr_closed with revision 0",
+			status:      store.TriggerStatusPaused,
+			reason:      store.TriggerStatusReasonPRClosed,
+			overrideRev: new(int64(0)),
+			wantStatus:  store.TriggerStatusPaused,
+			wantReason:  store.TriggerStatusReasonPRClosed,
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := mkRow(fmt.Sprintf("precond-%d", i), tc.status, tc.reason)
+			origRev := row.Revision
+			arg := *row
+			if tc.overrideRev != nil {
+				arg.Revision = *tc.overrideRev
+			}
+
+			writeCalls = 0
+			err := f.svc.resumePRClosedTrigger(ctx, f.store, arg)
+			require.ErrorIs(t, err, errResumePRClosedPrecondition)
+			assert.Equal(t, 0, writeCalls, "UpdateTriggerStatus must not be called on precondition failure")
+
+			after, gErr := rawStore.GetTrigger(ctx, row.ID)
+			require.NoError(t, gErr)
+			assert.Equal(t, tc.wantStatus, after.Status)
+			assert.Equal(t, tc.wantReason, after.StatusReason)
+			assert.Equal(t, origRev, after.Revision)
+		})
+	}
+
+	t.Run("caller logs Warn and counts as not-resumed on precondition failure", func(t *testing.T) {
+		row := mkRow("precond-caller", store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+		arg := *row
+		arg.Revision = 0
+
+		logHandler := &triggerPauseLogHandler{}
+		log := slog.New(logHandler)
+
+		writeCalls = 0
+		resumed := f.svc.resumeTriggerWithRetry(ctx, f.store, arg, func(store.Trigger) bool { return true }, log, "Failed to resume trigger")
+		assert.False(t, resumed)
+		assert.Equal(t, 0, writeCalls)
+		require.NotEmpty(t, logHandler.warnsWithTriggerID(row.ID))
+
+		after, gErr := rawStore.GetTrigger(ctx, row.ID)
+		require.NoError(t, gErr)
+		assert.Equal(t, store.TriggerStatusPaused, after.Status)
+		assert.Equal(t, store.TriggerStatusReasonPRClosed, after.StatusReason)
+		assert.Equal(t, row.Revision, after.Revision)
+	})
+
+	t.Run("valid paused pr_closed row with positive revision succeeds", func(t *testing.T) {
+		row := mkRow("precond-valid", store.TriggerStatusPaused, store.TriggerStatusReasonPRClosed)
+
+		writeCalls = 0
+		err := f.svc.resumePRClosedTrigger(ctx, f.store, *row)
+		require.NoError(t, err)
+		assert.Equal(t, 1, writeCalls)
+
+		after, gErr := rawStore.GetTrigger(ctx, row.ID)
+		require.NoError(t, gErr)
+		assert.Equal(t, store.TriggerStatusActive, after.Status)
+		assert.Empty(t, after.StatusReason)
+		assert.Equal(t, row.Revision+1, after.Revision)
+	})
+}
