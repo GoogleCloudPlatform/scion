@@ -457,3 +457,54 @@ func TestRunDiagnostics_ServiceAccountPermissionsWhenCreateEnabled(t *testing.T)
 		assertBrokerRoleRemediation(t, found.Name, found.Remediation)
 	})
 }
+
+func TestRunDiagnostics_AllowedNamespaces(t *testing.T) {
+	t.Run("checks namespace access and RBAC for every allowed namespace", func(t *testing.T) {
+		rt := doctorWithAccess(func(a *authv1.ResourceAttributes) (bool, error) {
+			if a.Namespace == "team-b" && a.Resource == "secrets" && a.Verb == "create" {
+				return false, nil
+			}
+			return true, nil
+		})
+		rt.DefaultNamespace = "agents"
+		rt.AllowedNamespaces = []string{"team-a", "team-b", "agents", "team-a"}
+
+		// Seed team-a and team-b Namespace objects alongside agents.
+		for _, ns := range []string{"team-a", "team-b"} {
+			_, _ = rt.Client.Clientset.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: ns},
+			}, metav1.CreateOptions{})
+		}
+
+		report := rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"})
+		byName := make(map[string]CheckResult, len(report.Checks))
+		for _, c := range report.Checks {
+			byName[c.Name] = c
+		}
+
+		for _, name := range []string{
+			"namespace-access:team-a", "pod-permissions:team-a", "secret-permissions:team-a",
+			"namespace-access:team-b", "pod-permissions:team-b",
+		} {
+			c, ok := byName[name]
+			if !ok {
+				t.Errorf("expected check %q in report", name)
+				continue
+			}
+			if c.Status != "pass" {
+				t.Errorf("check %q status = %q, want pass (msg=%q)", name, c.Status, c.Message)
+			}
+		}
+
+		if c, ok := byName["secret-permissions:team-b"]; !ok {
+			t.Errorf("expected check secret-permissions:team-b in report")
+		} else if c.Status != "fail" {
+			t.Errorf("secret-permissions:team-b status = %q, want fail", c.Status)
+		}
+
+		// Primary namespace must not be duplicated with a suffix.
+		if _, dup := byName["namespace-access:agents"]; dup {
+			t.Errorf("primary namespace should not be duplicated as namespace-access:agents")
+		}
+	})
+}

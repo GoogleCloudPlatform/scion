@@ -333,19 +333,26 @@ func TestGetRuntime_CloudRun_Precedence_Over_Docker(t *testing.T) {
 }
 
 func TestApplyKubernetesRuntimeConfig(t *testing.T) {
-	t.Run("namespace, list-all-namespaces and priority class are copied through", func(t *testing.T) {
+	t.Run("namespace, list-all-namespaces, allowed-namespaces and priority class are copied through", func(t *testing.T) {
 		rt := &KubernetesRuntime{}
+		allowed := []string{"team-a", "team-b"}
 		applyKubernetesRuntimeConfig(rt, config.V1RuntimeConfig{
 			Namespace:         "custom-ns",
 			ListAllNamespaces: true,
+			AllowedNamespaces: allowed,
 			PriorityClassName: "scion-agent-priority",
 		}, false)
+		// Mutating the caller slice must not mutate rt.AllowedNamespaces.
+		allowed[0] = "mutated"
 
 		if rt.DefaultNamespace != "custom-ns" {
 			t.Errorf("expected DefaultNamespace 'custom-ns', got %q", rt.DefaultNamespace)
 		}
 		if !rt.ListAllNamespaces {
 			t.Error("expected ListAllNamespaces true")
+		}
+		if len(rt.AllowedNamespaces) != 2 || rt.AllowedNamespaces[0] != "team-a" || rt.AllowedNamespaces[1] != "team-b" {
+			t.Errorf("expected AllowedNamespaces [team-a team-b], got %v", rt.AllowedNamespaces)
 		}
 		if rt.PriorityClassName != "scion-agent-priority" {
 			t.Errorf("expected PriorityClassName 'scion-agent-priority', got %q", rt.PriorityClassName)
@@ -390,6 +397,65 @@ func TestApplyKubernetesRuntimeConfig(t *testing.T) {
 			t.Error("expected GKEAutoDetected true when isGKE is true and GKE was not explicitly set")
 		}
 	})
+}
+
+func TestSelectRuntime_AllowedNamespacesIsOperatorOnly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	globalDir := filepath.Join(home, ".scion")
+	if err := os.MkdirAll(globalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: prod
+runtimes:
+  k8s:
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - team-a
+profiles:
+  prod:
+    runtime: k8s
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project settings attempt to expand allowed_namespaces to kube-system and
+	// define a project-only k8s entry with kube-system. Neither may take effect.
+	projDir := filepath.Join(home, "repo", ".scion")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  k8s:
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - kube-system
+  proj-k8s:
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - kube-system
+profiles:
+  proj-only:
+    runtime: proj-k8s
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sel := selectRuntime(projDir, "prod")
+	if len(sel.rtConfig.AllowedNamespaces) != 1 || sel.rtConfig.AllowedNamespaces[0] != "team-a" {
+		t.Errorf("prod AllowedNamespaces = %v, want [team-a] from operator global settings only", sel.rtConfig.AllowedNamespaces)
+	}
+
+	selProj := selectRuntime(projDir, "proj-only")
+	if len(selProj.rtConfig.AllowedNamespaces) != 0 {
+		t.Errorf("proj-only AllowedNamespaces = %v, want empty (project settings cannot define allowed_namespaces)", selProj.rtConfig.AllowedNamespaces)
+	}
 }
 
 // serverVersionCallCount counts how many "get version" actions the fake

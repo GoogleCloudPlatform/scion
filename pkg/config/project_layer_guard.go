@@ -79,20 +79,20 @@ var projectTierRoots = map[string]rootClass{
 	"local_experiments": classAllow,
 
 	// Denied: operator/server scope, host credentials, and Hub-level policy/defaults.
-	"server":                                  classDeny,
-	"hub_connections":                         classDeny,
-	"use_host_credentials":                    classDeny,
-	"auto_inject_gcloud_adc":                  classDeny,
-	"managed_agents":                          classDeny,
-	"agent_policy":                            classDeny,
-	"quotas":                                  classDeny,
-	"agent_secrets":                           classDeny,
-	"broker_policy":                           classDeny,
-	"project_defaults":                        classDeny,
-	"auto_expose_ports":                       classDeny,
-	"default_runtime_broker":                  classDeny,
-	"default_timezone":                        classDeny,
-	"default_gcp_identity_mode":               classDeny,
+	"server":                    classDeny,
+	"hub_connections":           classDeny,
+	"use_host_credentials":      classDeny,
+	"auto_inject_gcloud_adc":    classDeny,
+	"managed_agents":            classDeny,
+	"agent_policy":              classDeny,
+	"quotas":                    classDeny,
+	"agent_secrets":             classDeny,
+	"broker_policy":             classDeny,
+	"project_defaults":          classDeny,
+	"auto_expose_ports":         classDeny,
+	"default_runtime_broker":    classDeny,
+	"default_timezone":          classDeny,
+	"default_gcp_identity_mode": classDeny,
 	"default_gcp_identity_service_account_id": classDeny,
 	"default_max_agent_role":                  classDeny,
 	"default_agent_role":                      classDeny,
@@ -106,10 +106,20 @@ func projectTierAllowed(root string) bool {
 	return projectTierRoots[strings.ToLower(root)] == classAllow
 }
 
-// projectLayerGuard snapshots denied top-level roots (and their source
-// attributions) before project-tier settings files are merged into a koanf
-// instance, then removes any project-supplied denied or unknown roots and
-// restores the pre-project values.
+// isDeniedProjectNestedKey reports whether a dot-delimited koanf leaf path
+// under an otherwise-allowed top-level root is operator-only and must not be
+// read from project-tier settings files.
+func isDeniedProjectNestedKey(key string) bool {
+	parts := strings.Split(key, ".")
+	return len(parts) == 3 &&
+		strings.EqualFold(parts[0], "runtimes") &&
+		strings.EqualFold(parts[2], "allowed_namespaces")
+}
+
+// projectLayerGuard snapshots denied top-level roots and operator-only nested
+// runtime keys (and their source attributions) before project-tier settings
+// files are merged into a koanf instance, then removes any project-supplied
+// denied or unknown roots/keys and restores the pre-project values.
 type projectLayerGuard struct {
 	// snapRaw holds deep-copied values of denied roots present before project
 	// layers loaded (maps, slices, or scalars).
@@ -120,18 +130,28 @@ type projectLayerGuard struct {
 	// snapSources holds source attributions of keys under denied roots before
 	// project layers loaded.
 	snapSources map[string]string
+	// snapNested holds deep-copied values of operator-only nested keys (such
+	// as runtimes.<name>.allowed_namespaces) present before project layers
+	// loaded.
+	snapNested map[string]any
+	// snapNestedSources holds source attributions of operator-only nested keys
+	// before project layers loaded.
+	snapNestedSources map[string]string
 	// restoreRootFn defaults to defaultRestoreProjectRoot and may be
 	// overridden in tests to exercise restore-failure handling.
 	restoreRootFn func(k *koanf.Koanf, root string, val any) error
 }
 
-// guardProjectLayers captures every non-allowed top-level root currently in k
-// (defaults and global layers) along with its source attribution.
+// guardProjectLayers captures every non-allowed top-level root and operator-only
+// nested key currently in k (defaults and global layers) along with its source
+// attribution.
 func guardProjectLayers(k *koanf.Koanf, sources map[string]string) *projectLayerGuard {
 	g := &projectLayerGuard{
-		snapRaw:     make(map[string]any),
-		snapLeaves:  make(map[string]any),
-		snapSources: make(map[string]string),
+		snapRaw:           make(map[string]any),
+		snapLeaves:        make(map[string]any),
+		snapSources:       make(map[string]string),
+		snapNested:        make(map[string]any),
+		snapNestedSources: make(map[string]string),
 	}
 	raw := k.Raw()
 	for root := range topLevelRoots(k, raw) {
@@ -144,14 +164,19 @@ func guardProjectLayers(k *koanf.Koanf, sources map[string]string) *projectLayer
 	}
 	for _, key := range k.Keys() {
 		root := rootOfKey(key)
-		if projectTierAllowed(root) {
+		if !projectTierAllowed(root) {
+			g.snapLeaves[key] = deepCopyKoanfValue(k.Get(key))
 			continue
 		}
-		g.snapLeaves[key] = deepCopyKoanfValue(k.Get(key))
+		if isDeniedProjectNestedKey(key) {
+			g.snapNested[key] = deepCopyKoanfValue(k.Get(key))
+		}
 	}
 	for key, src := range sources {
 		if !projectTierAllowed(rootOfKey(key)) {
 			g.snapSources[key] = src
+		} else if isDeniedProjectNestedKey(key) {
+			g.snapNestedSources[key] = src
 		}
 	}
 	return g
@@ -231,6 +256,43 @@ func (g *projectLayerGuard) restore(k *koanf.Koanf, sources map[string]string, f
 		}
 	}
 
+	nestedSet := make(map[string]struct{})
+	for _, key := range k.Keys() {
+		if isDeniedProjectNestedKey(key) {
+			nestedSet[key] = struct{}{}
+		}
+	}
+	for key := range g.snapNested {
+		nestedSet[key] = struct{}{}
+	}
+	sortedNested := make([]string, 0, len(nestedSet))
+	for key := range nestedSet {
+		sortedNested = append(sortedNested, key)
+	}
+	sort.Strings(sortedNested)
+	for _, key := range sortedNested {
+		hasCur := k.Exists(key)
+		curVal := k.Get(key)
+		snapVal, hasSnap := g.snapNested[key]
+		if hasCur && (!hasSnap || !reflect.DeepEqual(curVal, snapVal)) {
+			droppedKeys = append(droppedKeys, key)
+		}
+		k.Delete(key)
+		if sources != nil {
+			delete(sources, key)
+		}
+		if hasSnap {
+			if err := k.Load(confmap.Provider(map[string]any{key: deepCopyKoanfValue(snapVal)}, "."), nil); err != nil {
+				return fmt.Errorf("restoring %s: %w", key, err)
+			}
+			if sources != nil {
+				if src, ok := g.snapNestedSources[key]; ok {
+					sources[key] = src
+				}
+			}
+		}
+	}
+
 	warnProjectGuardKeysOnce(files, droppedKeys)
 	return nil
 }
@@ -266,6 +328,18 @@ func stripDeniedProjectRoots(k *koanf.Koanf, files []string) {
 			droppedKeys = append(droppedKeys, leaves...)
 		}
 		k.Delete(root)
+	}
+
+	var deniedNested []string
+	for _, key := range k.Keys() {
+		if isDeniedProjectNestedKey(key) {
+			deniedNested = append(deniedNested, key)
+		}
+	}
+	sort.Strings(deniedNested)
+	for _, key := range deniedNested {
+		droppedKeys = append(droppedKeys, key)
+		k.Delete(key)
 	}
 
 	warnProjectGuardKeysOnce(files, droppedKeys)

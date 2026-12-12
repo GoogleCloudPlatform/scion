@@ -17,6 +17,7 @@ package runtimebroker
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -70,10 +71,12 @@ func (s *Server) resolveKubernetesBlockIdentity(in startContextInputs, isKuberne
 
 	var ksaName string
 	var configured bool
+	var operatorNamespace string
 	if s.isFlat() {
 		// A flat instance's block ServiceAccount is its own (the instance
 		// snapshot); omitted means the namespace's default ServiceAccount.
 		ksaName, configured = s.flatK8sIdentity.blockAccount()
+		operatorNamespace = s.flatInstanceNamespace()
 	} else {
 		vs, _, err := config.LoadGlobalSettingsWithOverlay()
 		if err != nil {
@@ -83,6 +86,7 @@ func (s *Server) resolveKubernetesBlockIdentity(in startContextInputs, isKuberne
 			}
 		}
 		ksaName, configured = vs.ResolveKubernetesBlockServiceAccountForSelection(sel.ProfileName, sel.RuntimeEntryName)
+		operatorNamespace = resolveAssignNamespace(vs, sel.RuntimeEntryName)
 	}
 	if configured {
 		// settings.yaml can be hand-edited without the schema validator.
@@ -94,8 +98,12 @@ func (s *Server) resolveKubernetesBlockIdentity(in startContextInputs, isKuberne
 	// A request-level serviceAccountName that differs from the block
 	// ServiceAccount is refused rather than silently replaced: the caller
 	// asked for both no GCP identity and a specific Kubernetes identity.
-	// A template-only value is replaced in pkg/agent.
-	if explicitKSA, _ := explicitKubernetesIdentity(in); explicitKSA != "" && explicitKSA != ksaName {
+	// A request-level namespace that differs from the operator runtime
+	// namespace is likewise refused so a block-mode pod cannot escape into
+	// another namespace and inherit that namespace's default or same-named
+	// KSA Workload Identity bindings.
+	explicitKSA, explicitNamespace := explicitKubernetesIdentity(in)
+	if explicitKSA != "" && explicitKSA != ksaName {
 		want := fmt.Sprintf("the block ServiceAccount %q", ksaName)
 		if !configured {
 			want = "the namespace's default ServiceAccount, since no kubernetes_block_service_account is configured"
@@ -105,6 +113,22 @@ func (s *Server) resolveKubernetesBlockIdentity(in startContextInputs, isKuberne
 			Message: fmt.Sprintf(
 				"explicit Kubernetes ServiceAccount %q conflicts with GCP identity mode %q, which runs the pod as %s; remove the explicit serviceAccountName",
 				explicitKSA, store.GCPMetadataModeBlock, want),
+		}
+	}
+	if ns := strings.TrimSpace(explicitNamespace); ns != "" && ns != strings.TrimSpace(operatorNamespace) {
+		if s.isFlat() {
+			return kubernetesBlockIdentity{}, &startContextError{
+				Status: http.StatusBadRequest,
+				Message: fmt.Sprintf(
+					"explicit Kubernetes namespace %q does not match the namespace %q of this flat Runtime Broker instance for GCP identity mode %q; remove the explicit namespace, or select an instance in that namespace",
+					ns, operatorNamespace, store.GCPMetadataModeBlock),
+			}
+		}
+		return kubernetesBlockIdentity{}, &startContextError{
+			Status: http.StatusBadRequest,
+			Message: fmt.Sprintf(
+				"explicit Kubernetes namespace %q does not match the namespace %q from the broker's runtime settings for GCP identity mode %q; remove the explicit namespace, or select a runtime entry that sets it",
+				ns, operatorNamespace, store.GCPMetadataModeBlock),
 		}
 	}
 

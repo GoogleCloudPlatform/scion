@@ -1031,7 +1031,7 @@ func TestList_SingleNamespace(t *testing.T) {
 	}
 }
 
-func TestResolveNamespace_FromAnnotation(t *testing.T) {
+func TestResolveNamespace_UsesAuthoritativePodNamespaceOverAnnotation(t *testing.T) {
 	clientset := k8sfake.NewClientset()
 
 	pod := &corev1.Pod{
@@ -1054,9 +1054,12 @@ func TestResolveNamespace_FromAnnotation(t *testing.T) {
 
 	rt := NewKubernetesRuntime(client)
 
-	ns := rt.resolveNamespace(context.Background(), "test-agent")
-	if ns != "production" {
-		t.Errorf("expected namespace 'production', got %s", ns)
+	ns, err := rt.resolveNamespace(context.Background(), "test-agent")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ns != "default" {
+		t.Errorf("expected authoritative pod.Namespace 'default', got %s", ns)
 	}
 }
 
@@ -1080,7 +1083,10 @@ func TestResolveNamespace_Default(t *testing.T) {
 
 	rt := NewKubernetesRuntime(client)
 
-	ns := rt.resolveNamespace(context.Background(), "test-agent")
+	ns, err := rt.resolveNamespace(context.Background(), "test-agent")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if ns != "default" {
 		t.Errorf("expected namespace 'default', got %s", ns)
 	}
@@ -1105,6 +1111,7 @@ func TestDelete_NamespaceSlashFormat(t *testing.T) {
 	client := k8s.NewTestClient(dynClient, clientset)
 
 	rt := NewKubernetesRuntime(client)
+	rt.AllowedNamespaces = []string{"production"}
 
 	err := rt.Delete(context.Background(), RunRef{ID: "production/test-agent"})
 	if err != nil {

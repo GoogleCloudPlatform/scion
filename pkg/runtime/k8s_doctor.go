@@ -17,6 +17,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	authv1 "k8s.io/api/authorization/v1"
@@ -43,9 +44,9 @@ func (r *KubernetesRuntime) RunDiagnostics(opts DiagnosticOpts) DiagnosticReport
 		Runtime: "kubernetes",
 	}
 
-	namespace := opts.Namespace
+	namespace := strings.TrimSpace(opts.Namespace)
 	if namespace == "" {
-		namespace = r.DefaultNamespace
+		namespace = r.effectiveDefaultNamespace()
 	}
 
 	report.Checks = append(report.Checks, r.checkClusterConnectivity())
@@ -61,6 +62,32 @@ func (r *KubernetesRuntime) RunDiagnostics(opts DiagnosticOpts) DiagnosticReport
 		report.Checks = append(report.Checks, c)
 	}
 	report.Checks = append(report.Checks, r.checkDoctorGCPIdentity(namespace))
+
+	// Verify namespace access and RBAC for any additional operator-configured
+	// allowed_namespaces so missing RoleBindings surface in `scion doctor`.
+	seenAllowed := map[string]struct{}{namespace: {}}
+	for _, rawNS := range r.AllowedNamespaces {
+		allowedNS := strings.TrimSpace(rawNS)
+		if allowedNS == "" {
+			continue
+		}
+		if _, dup := seenAllowed[allowedNS]; dup {
+			continue
+		}
+		seenAllowed[allowedNS] = struct{}{}
+
+		nsCheck := r.checkNamespaceAccess(allowedNS)
+		nsCheck.Name = "namespace-access:" + allowedNS
+		report.Checks = append(report.Checks, nsCheck)
+
+		podCheck := r.checkPodPermissions(allowedNS)
+		podCheck.Name = "pod-permissions:" + allowedNS
+		report.Checks = append(report.Checks, podCheck)
+
+		secCheck := r.checkSecretPermissions(allowedNS)
+		secCheck.Name = "secret-permissions:" + allowedNS
+		report.Checks = append(report.Checks, secCheck)
+	}
 
 	if opts.GKEMode || r.GKEMode {
 		report.Checks = append(report.Checks, r.checkSecretProviderClassCRD())

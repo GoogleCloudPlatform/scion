@@ -361,3 +361,76 @@ func TestBuildStartContext_KubernetesBlockRefusedAfterProjectDirResolution(t *te
 		t.Errorf("expected the project directory/marker to already exist by the time the rejection runs, but %s does not exist", projectDir)
 	}
 }
+
+func TestBuildStartContext_KubernetesBlockExplicitNamespaceRefused(t *testing.T) {
+	cfg := DefaultServerConfig()
+	cfg.StateDir = t.TempDir()
+	srv := newTestServerForStartContextRuntime(t, cfg, "kubernetes")
+	newTestGlobalSettings(t, `schema_version: "1"
+active_profile: local
+profiles:
+    local:
+        runtime: kubernetes
+runtimes:
+    kubernetes:
+        type: kubernetes
+        namespace: scion-block-ns
+        allowed_namespaces:
+            - other-tenant
+        kubernetes_block_service_account: scion-block
+`)
+
+	t.Run("create request with cross-namespace override is refused", func(t *testing.T) {
+		_, err := srv.buildStartContext(context.Background(), startContextInputs{
+			Name: "agent-k8s-block-escape",
+			Config: &CreateAgentConfig{
+				GCPIdentity: &GCPIdentityConfig{MetadataMode: "block"},
+				Kubernetes:  &api.KubernetesConfig{Namespace: "other-tenant"},
+			},
+			HTTPRequest: httptest.NewRequest("POST", "/api/v1/agents", nil),
+			Operation:   opCreate,
+		})
+		if err == nil {
+			t.Fatal("expected block mode to refuse cross-namespace override")
+		}
+		if !strings.Contains(err.Error(), "explicit Kubernetes namespace") {
+			t.Errorf("expected namespace refusal error, got: %v", err)
+		}
+	})
+
+	t.Run("inline config with cross-namespace override is refused", func(t *testing.T) {
+		_, err := srv.buildStartContext(context.Background(), startContextInputs{
+			Name: "agent-k8s-block-inline-escape",
+			Config: &CreateAgentConfig{
+				GCPIdentity: &GCPIdentityConfig{MetadataMode: "block"},
+			},
+			InlineConfig: &api.ScionConfig{
+				Kubernetes: &api.KubernetesConfig{Namespace: "other-tenant"},
+			},
+			HTTPRequest: httptest.NewRequest("POST", "/api/v1/agents", nil),
+			Operation:   opCreate,
+		})
+		if err == nil {
+			t.Fatal("expected block mode to refuse inline cross-namespace override")
+		}
+		if !strings.Contains(err.Error(), "explicit Kubernetes namespace") {
+			t.Errorf("expected namespace refusal error, got: %v", err)
+		}
+	})
+
+	t.Run("explicit namespace matching runtime default namespace is accepted", func(t *testing.T) {
+		sc, err := srv.buildStartContext(context.Background(), startContextInputs{
+			Name: "agent-k8s-block-same-ns",
+			Config: &CreateAgentConfig{
+				GCPIdentity: &GCPIdentityConfig{MetadataMode: "block"},
+				Kubernetes:  &api.KubernetesConfig{Namespace: "scion-block-ns"},
+			},
+			HTTPRequest: httptest.NewRequest("POST", "/api/v1/agents", nil),
+			Operation:   opCreate,
+		})
+		if err != nil {
+			t.Fatalf("expected matching namespace to succeed, got: %v", err)
+		}
+		assertKubernetesBlockContext(t, sc, "scion-block")
+	})
+}
