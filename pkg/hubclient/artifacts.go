@@ -15,12 +15,14 @@
 package hubclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -562,8 +564,8 @@ func (s *artifactService) Publish(ctx context.Context, req *PublishArtifactReque
 	if err != nil {
 		return nil, fmt.Errorf("create publish request: %w", err)
 	}
-	if req.Size >= 0 {
-		httpReq.ContentLength = req.Size
+	if err := applyArtifactBodySize(httpReq, req.Size); err != nil {
+		return nil, fmt.Errorf("prepare publish body: %w", err)
 	}
 	ct := req.ContentType
 	if ct == "" {
@@ -721,6 +723,87 @@ func (c *client) fetchObject(ctx context.Context, signedURL string, customClient
 
 func artifactPath(id string) string { return "/api/v1/artifacts/" + url.PathEscape(id) }
 
+type combinedReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+func artifactNoBodyGetBody() (io.ReadCloser, error) {
+	return http.NoBody, nil
+}
+
+// applyArtifactBodySize configures req.ContentLength from size and converts
+// verified empty bodies to http.NoBody so net/http sends Content-Length: 0 on
+// the wire instead of falling back to Transfer-Encoding: chunked (which Cloud
+// Run's GFE rejects with HTTP 411).
+//
+// When size == 0 with a non-nil body whose length was not inferred by
+// http.NewRequestWithContext (for example, an empty *os.File or io.NopCloser),
+// it checks for EOF before replacing the body so a caller that left Size unset
+// on a non-empty reader never loses bytes. When size < 0 (unknown length), a
+// regular 0-byte *os.File is still normalized to http.NoBody via Stat without
+// blocking, while opaque unknown-length streams clamp req.ContentLength to -1
+// (never forwarding invalid values < -1) without issuing a blocking read.
+func applyArtifactBodySize(req *http.Request, size int64) error {
+	if size > 0 {
+		req.ContentLength = size
+		return nil
+	}
+	if size < 0 {
+		if req.Body == nil || req.Body == http.NoBody {
+			req.Body = http.NoBody
+			req.ContentLength = 0
+			req.TransferEncoding = nil
+			req.GetBody = artifactNoBodyGetBody
+			return nil
+		}
+		if f, ok := req.Body.(*os.File); ok {
+			if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+				_ = f.Close()
+				req.Body = http.NoBody
+				req.ContentLength = 0
+				req.TransferEncoding = nil
+				req.GetBody = artifactNoBodyGetBody
+				return nil
+			}
+		}
+		if req.ContentLength == 0 {
+			req.ContentLength = -1
+		}
+		return nil
+	}
+	// size == 0
+	if req.ContentLength > 0 {
+		return nil
+	}
+	if req.Body == nil || req.Body == http.NoBody {
+		req.Body = http.NoBody
+		req.ContentLength = 0
+		req.TransferEncoding = nil
+		req.GetBody = artifactNoBodyGetBody
+		return nil
+	}
+	var peek [1]byte
+	n, err := io.ReadAtLeast(req.Body, peek[:], 1)
+	if errors.Is(err, io.EOF) && n == 0 {
+		_ = req.Body.Close()
+		req.Body = http.NoBody
+		req.ContentLength = 0
+		req.TransferEncoding = nil
+		req.GetBody = artifactNoBodyGetBody
+		return nil
+	}
+	if err != nil {
+		_ = req.Body.Close()
+		return err
+	}
+	req.Body = combinedReadCloser{
+		Reader: io.MultiReader(bytes.NewReader(peek[:n]), req.Body),
+		Closer: req.Body,
+	}
+	return nil
+}
+
 // longTransport is the client's transport without its whole-exchange
 // timeout. Publishing, uploading, finalizing and reading file bytes can
 // legitimately take longer than that timeout (large files, or the hub
@@ -764,7 +847,9 @@ func (s *artifactService) UploadFile(ctx context.Context, id string, seq int, fi
 	if err != nil {
 		return fmt.Errorf("create upload request: %w", err)
 	}
-	req.ContentLength = size
+	if err := applyArtifactBodySize(req, size); err != nil {
+		return fmt.Errorf("prepare upload body: %w", err)
+	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	if sha256 != "" {
 		req.Header.Set("X-Content-SHA256", sha256)
