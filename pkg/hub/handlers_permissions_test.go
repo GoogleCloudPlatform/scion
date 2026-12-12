@@ -1250,11 +1250,6 @@ func TestPolicyCreate(t *testing.T) {
 	}
 }
 
-func TestPolicyCreateValidation(t *testing.T) {
-	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
-	// Validation is no longer relevant since the endpoint is retired.
-}
-
 func TestPolicyGet(t *testing.T) {
 	// CO1 cutover: Policy API retired — endpoints return 410 Gone.
 	srv, _ := testServer(t)
