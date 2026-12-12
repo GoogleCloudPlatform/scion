@@ -1111,21 +1111,32 @@ func TestCPMAcceptance_InvalidDMKey_Denied(t *testing.T) {
 // =============================================================================
 
 func TestCPMAcceptance_AC5_CrossProject_MessagePersistence_Correct(t *testing.T) {
-	// When a cross-project DM is allowed, verify the message is persisted
-	// with correct provenance fields via the structured message path.
 	f := acceptanceSetup(t)
-	f.dispatcher.reset()
+	for _, tc := range []struct {
+		name          string
+		sender        Identity
+		senderProject *string
+		wantStatus    string
+	}{
+		{"cross-project agent", accAgentIdentity(f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry), &f.projectA, "dispatched"},
+		{"human", NewAuthenticatedUser(f.ownerB.ID, f.ownerB.Email, f.ownerB.DisplayName, "member", "cli"), nil, "delivered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := accPostMessage(t, f, tc.sender, f.hubAgentB, "provenance-check", false)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
-	rr := accPostMessage(t, f,
-		accAgentIdentity(f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry),
-		f.hubAgentB, "provenance-check", false)
-	require.Equal(t, http.StatusOK, rr.Code)
+			var resp MessageDeliveryResponse
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			require.NotEmpty(t, resp.MessageID)
+			assert.Equal(t, tc.wantStatus, resp.Status)
 
-	// Find the persisted message via the delivery response.
-	var resp MessageDeliveryResponse
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	assert.NotEmpty(t, resp.MessageID, "message should have been persisted")
-	assert.Contains(t, resp.Status, "dispatched", "delivery should show truthful dispatch outcome (#1689)")
+			msg, err := f.store.GetMessage(t.Context(), resp.MessageID)
+			require.NoError(t, err)
+			require.NotNil(t, msg)
+			assert.Equal(t, tc.senderProject, msg.SenderProjectID)
+			assert.Equal(t, &f.projectB, msg.RecipientProjectID)
+		})
+	}
 }
 
 // =============================================================================

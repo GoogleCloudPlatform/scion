@@ -127,27 +127,6 @@ func TestTypeReply_InValidTypes(t *testing.T) {
 	}
 }
 
-func TestTypeChat_NotDispatchedToAgent(t *testing.T) {
-	// type:chat audit (a): Messages with recipient "thread:..." or
-	// "user:..." (non-agent-prefixed) are never dispatched to an agent.
-	// The dispatch path in handleBrokerInbound routes by topic
-	// (project+agent slug), not by type. deliverToAgent in
-	// messagebroker.go triggers on agent topics only.
-	//
-	// This test verifies the structural property: a chat message's
-	// recipient prefix is never "agent:", so it never enters the agent
-	// dispatch path.
-	recipients := []string{
-		"thread:topic-uuid-1",
-		"user:alice@example.com",
-	}
-	for _, r := range recipients {
-		if strings.HasPrefix(r, "agent:") {
-			t.Errorf("chat message recipient %q starts with 'agent:' — would be dispatched to an agent", r)
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Store-level tests (extend wave-2 store tests)
 // ---------------------------------------------------------------------------
@@ -1734,6 +1713,8 @@ func TestChatV2_Send_Mention_AgentReceives(t *testing.T) {
 
 func TestChatV2_Send_DM_AgentDM_Routed(t *testing.T) {
 	srv, s, _, proj, _ := setupSendTest(t)
+	dispatcher := &brokerMockDispatcher{}
+	srv.SetDispatcher(dispatcher)
 	ctx := context.Background()
 
 	// Create an agent so resolveProjectFromDMKey can find the project.
@@ -1773,10 +1754,15 @@ func TestChatV2_Send_DM_AgentDM_Routed(t *testing.T) {
 	if resp.SenderID != DevUserID {
 		t.Errorf("senderID = %q, want %q", resp.SenderID, DevUserID)
 	}
+	if sent := dispatcher.getMessages(); len(sent) != 1 || sent[0].agentSlug != agent.Slug {
+		t.Errorf("expected one dispatch to %q, got %+v", agent.Slug, sent)
+	}
 }
 
 func TestChatV2_Send_HumanToHuman_NoDispatch(t *testing.T) {
 	srv, s, wcs, proj, db := setupSendTest(t)
+	dispatcher := &brokerMockDispatcher{}
+	srv.SetDispatcher(dispatcher)
 	ctx := context.Background()
 
 	// Create a topic with no default_agent.
@@ -1804,10 +1790,11 @@ func TestChatV2_Send_HumanToHuman_NoDispatch(t *testing.T) {
 	}
 	// Must be type:chat (never dispatched to an agent).
 	if resp.Type != messages.TypeChat {
-		t.Errorf("human-to-human expected type %q, got %q — agent dispatch may have occurred", messages.TypeChat, resp.Type)
+		t.Errorf("human-to-human expected type %q, got %q", messages.TypeChat, resp.Type)
 	}
-	// No dispatcher set on test server, so if this were agent-routed it would
-	// still succeed but with type "instruction". The type check above covers this.
+	if sent := dispatcher.getMessages(); len(sent) != 0 {
+		t.Errorf("human chat dispatched to agents: %+v", sent)
+	}
 }
 
 func TestChatV2_Send_MaxLength_Rejected(t *testing.T) {
@@ -1982,6 +1969,8 @@ func TestChatV2_Send_AgentDM_MentionTakesPrecedence(t *testing.T) {
 
 func TestChatV2_Send_UserDM_HumanToHuman(t *testing.T) {
 	srv, s, _, proj, _ := setupSendTest(t)
+	dispatcher := &brokerMockDispatcher{}
+	srv.SetDispatcher(dispatcher)
 
 	// Build a user-to-user DM key (canonical order via DMConversationKey).
 	peerID := mustCreateActiveUser(t, s, "dm-peer-user")
@@ -2007,6 +1996,9 @@ func TestChatV2_Send_UserDM_HumanToHuman(t *testing.T) {
 	}
 	if resp.SenderID != DevUserID {
 		t.Errorf("senderID = %q, want %q", resp.SenderID, DevUserID)
+	}
+	if sent := dispatcher.getMessages(); len(sent) != 0 {
+		t.Errorf("human chat dispatched to agents: %+v", sent)
 	}
 }
 

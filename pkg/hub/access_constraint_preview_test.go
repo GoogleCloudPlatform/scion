@@ -590,7 +590,7 @@ func TestPreview_MixedUpdate(t *testing.T) {
 		Purpose:              "original",
 	})
 
-	// Update to target user2 instead, allowing more permissions.
+	// Move the same constraint to user2.
 	draft := &store.AccessConstraint{
 		Name:                 "updated-constraint",
 		SubjectKind:          store.ConstraintSubjectPrincipal,
@@ -609,8 +609,37 @@ func TestPreview_MixedUpdate(t *testing.T) {
 		Actor:        pvTestActor(adminID),
 	})
 	require.NoError(t, err)
-	// User1 regains (constraint removed from them), user2 loses.
+	// Moving the ceiling leaves one user better off and one worse off.
 	assert.Equal(t, ClassificationMixed, result.Classification)
+	require.Len(t, result.AffectedPage.Items, 2)
+	byID := make(map[string]ImpactedPrincipal)
+	for _, ip := range result.AffectedPage.Items {
+		byID[ip.PrincipalID] = ip
+	}
+	assert.Equal(t, "regains", byID[user1ID].ChangeKind)
+	assert.Equal(t, []string{"agent.create"}, byID[user1ID].RegainedPermissions)
+	assert.Empty(t, byID[user1ID].RemovedPermissions)
+	assert.Equal(t, "loses", byID[user2ID].ChangeKind)
+	assert.Equal(t, []string{"agent.create"}, byID[user2ID].RemovedPermissions)
+	assert.Empty(t, byID[user2ID].RegainedPermissions)
+
+	// Changing the ceiling on the same user can both remove and restore permissions.
+	draft.SubjectPrincipalID = pvStrPtr(user1ID)
+	draft.MaximumPermissions = []string{"agent.create"}
+	result, err = ps.GeneratePreview(ctx, PreviewRequest{
+		Operation:    "update",
+		Draft:        draft,
+		ConstraintID: existing.ID,
+		BaseRevision: existing.Revision,
+		Actor:        pvTestActor(adminID),
+	})
+	require.NoError(t, err)
+	require.Len(t, result.AffectedPage.Items, 1)
+	ip := result.AffectedPage.Items[0]
+	assert.Equal(t, user1ID, ip.PrincipalID)
+	assert.Equal(t, "mixed", ip.ChangeKind)
+	assert.Equal(t, []string{"agent.read"}, ip.RemovedPermissions)
+	assert.Equal(t, []string{"agent.create"}, ip.RegainedPermissions)
 }
 
 // ---------------------------------------------------------------------------
@@ -2208,29 +2237,16 @@ func TestPreview_AffectedPrincipalDetail(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Find the target user in affected principals.
-	var targetPrincipal *ImpactedPrincipal
-	for i, ip := range result.AffectedPage.Items {
-		if ip.PrincipalID == userID {
-			targetPrincipal = &result.AffectedPage.Items[i]
-			break
-		}
-	}
-	require.NotNil(t, targetPrincipal, "target user should be in affected principals")
-
-	assert.Equal(t, "user", targetPrincipal.PrincipalType)
-	assert.Equal(t, userID, targetPrincipal.PrincipalID)
-	assert.Equal(t, "loses", targetPrincipal.ChangeKind)
-	assert.GreaterOrEqual(t, targetPrincipal.CurrentPermissionCount, 1)
-	assert.GreaterOrEqual(t, len(targetPrincipal.RemovedPermissions), 1)
-	assert.Equal(t, len(targetPrincipal.RemovedPermissions), targetPrincipal.RemovedPermissionCount)
-
-	// Removed permissions should include agent.create and project.read.
-	removedSet := toSet(targetPrincipal.RemovedPermissions)
-	_, hasAgentCreate := removedSet["agent.create"]
-	_, hasProjectRead := removedSet["project.read"]
-	assert.True(t, hasAgentCreate, "agent.create should be in removed permissions")
-	assert.True(t, hasProjectRead, "project.read should be in removed permissions")
+	require.Len(t, result.AffectedPage.Items, 1)
+	ip := result.AffectedPage.Items[0]
+	assert.Equal(t, "user", ip.PrincipalType)
+	assert.Equal(t, userID, ip.PrincipalID)
+	assert.Equal(t, "loses", ip.ChangeKind)
+	assert.Equal(t, 3, ip.CurrentPermissionCount)
+	assert.Equal(t, 1, ip.ProposedPermissionCount)
+	assert.Equal(t, 2, ip.RemovedPermissionCount)
+	assert.ElementsMatch(t, []string{"agent.create", "project.read"}, ip.RemovedPermissions)
+	assert.Empty(t, ip.RegainedPermissions)
 }
 
 // ---------------------------------------------------------------------------
