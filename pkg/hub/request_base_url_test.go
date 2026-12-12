@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // requestBaseURLWith honours X-Forwarded-Host and X-Forwarded-Proto only from
@@ -120,6 +122,15 @@ func TestProxyBaseURL_PublicURLSchemeAndFallbacks(t *testing.T) {
 			want:      "https://hub.example.com",
 		},
 		{
+			name:      "trusted proxy sends X-Forwarded-Proto https with public_url unset",
+			publicURL: "",
+			trusted:   trusted,
+			remote:    "10.20.3.4:1",
+			host:      "hub-internal:8080",
+			headers:   map[string][]string{"X-Forwarded-Host": {"hub.example.com"}, "X-Forwarded-Proto": {"https"}},
+			want:      "https://hub.example.com",
+		},
+		{
 			name:      "public_url unset keeps request-derived http scheme",
 			publicURL: "",
 			trusted:   trusted,
@@ -164,4 +175,147 @@ func TestProxyBaseURL_PublicURLSchemeAndFallbacks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProxyBaseURL_PublicIngressAndContentCandidates(t *testing.T) {
+	_, proxyNet, err := net.ParseCIDR("10.20.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := []*net.IPNet{proxyNet}
+
+	srv := &Server{
+		config: ServerConfig{
+			HubEndpoint: "https://hub.example.com",
+			ContentURL:  "https://content.example-usercontent.com",
+			PublicIngress: config.PublicIngressConfig{
+				URL: "https://public.example.com",
+			},
+		},
+		transportTrustedNets: trusted,
+	}
+	setPublicIngressExperimentForEndpointsTest(t, srv, true)
+
+	for _, tc := range []struct {
+		name string
+		host string
+		want string
+	}{
+		{name: "public ingress host", host: "public.example.com", want: "https://public.example.com"},
+		{name: "content host", host: "content.example-usercontent.com", want: "https://content.example-usercontent.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/skills/s1/download", nil)
+			r.Host = tc.host
+			r.RemoteAddr = "10.20.3.4:1"
+			r.TLS = nil
+			r.Header.Set("X-Forwarded-Host", tc.host)
+			r.Header.Set("X-Forwarded-Proto", "http")
+			if got := srv.proxyBaseURL(r); got != tc.want {
+				t.Errorf("proxyBaseURL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClearLocalManifestURL(t *testing.T) {
+	if got := clearLocalManifestURL("file:///var/lib/scion/manifest.json"); got != "" {
+		t.Errorf("clearLocalManifestURL(file://...) = %q, want empty", got)
+	}
+	signed := "https://storage.googleapis.com/bucket/manifest.json?X-Goog-Signature=abc"
+	if got := clearLocalManifestURL(signed); got != signed {
+		t.Errorf("clearLocalManifestURL(https://...) = %q, want %q", got, signed)
+	}
+	if got := clearLocalManifestURL(""); got != "" {
+		t.Errorf("clearLocalManifestURL(empty) = %q, want empty", got)
+	}
+}
+
+func TestProxyBaseURL_NeverDowngradesHTTPSAndChecksExplicitPorts(t *testing.T) {
+	_, proxyNet, err := net.ParseCIDR("10.20.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := []*net.IPNet{proxyNet}
+
+	t.Run("HTTPS request is never downgraded by http AgentEndpoint", func(t *testing.T) {
+		srv := &Server{
+			config: ServerConfig{
+				AgentEndpoint: "http://hub.example.com",
+				HubEndpoint:   "https://hub.example.com",
+			},
+			transportTrustedNets: trusted,
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/templates/t1/upload", nil)
+		r.Host = "hub-internal:8080"
+		r.RemoteAddr = "10.20.3.4:1"
+		r.Header.Set("X-Forwarded-Host", "hub.example.com")
+		r.Header.Set("X-Forwarded-Proto", "https")
+		if got := srv.proxyBaseURL(r); got != "https://hub.example.com" {
+			t.Errorf("proxyBaseURL = %q, want %q", got, "https://hub.example.com")
+		}
+	})
+
+	t.Run("direct TLS request is never downgraded by http candidate", func(t *testing.T) {
+		srv := &Server{
+			config: ServerConfig{
+				AgentEndpoint: "http://hub.example.com:80",
+				HubEndpoint:   "http://hub.example.com",
+			},
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/templates/t1/upload", nil)
+		r.Host = "hub.example.com"
+		r.RemoteAddr = "192.0.2.1:1"
+		r.TLS = &tls.ConnectionState{}
+		if got := srv.proxyBaseURL(r); got != "https://hub.example.com" {
+			t.Errorf("proxyBaseURL = %q, want %q", got, "https://hub.example.com")
+		}
+	})
+
+	t.Run("explicit mismatched ports do not upgrade to https", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			publicURL string
+			reqHost   string
+			want      string
+		}{
+			{
+				name:      "explicit port 80 does not match https 443",
+				publicURL: "https://hub.example.com",
+				reqHost:   "hub.example.com:80",
+				want:      "http://hub.example.com:80",
+			},
+			{
+				name:      "explicit port 8080 does not match https 443",
+				publicURL: "https://hub.example.com",
+				reqHost:   "hub.example.com:8080",
+				want:      "http://hub.example.com:8080",
+			},
+			{
+				name:      "implicit http port does not match non-default https 8443",
+				publicURL: "https://hub.example.com:8443",
+				reqHost:   "hub.example.com",
+				want:      "http://hub.example.com",
+			},
+			{
+				name:      "matching explicit non-default port 8443 upgrades",
+				publicURL: "https://hub.example.com:8443",
+				reqHost:   "hub.example.com:8443",
+				want:      "https://hub.example.com:8443",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := &Server{
+					config: ServerConfig{HubEndpoint: tc.publicURL},
+				}
+				r := httptest.NewRequest(http.MethodPost, "/api/v1/templates/t1/upload", nil)
+				r.Host = tc.reqHost
+				r.RemoteAddr = "192.0.2.1:1"
+				r.TLS = nil
+				if got := srv.proxyBaseURL(r); got != tc.want {
+					t.Errorf("proxyBaseURL = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
 }

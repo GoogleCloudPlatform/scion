@@ -35,6 +35,8 @@ A lightweight Go reverse proxy designed to run on Google Cloud Run to front inte
 | `PUBLIC_HOST` | Hostname pinned onto outbound `Host` header in `PROXY_MODE=public` (e.g., `public.example.com`) | — | **Yes** (when `PROXY_MODE=public`) |
 | `CONTENT_HOST` | Optional secondary content hostname in `PROXY_MODE=public` (e.g., `content.example-usercontent.com`); must differ from `PUBLIC_HOST` | — | No |
 | `TRUST_GFE_XFF` | In `PROXY_MODE=public`, preserve Google Front End's rightmost `X-Forwarded-For` client IP so Hub per-IP webhook rate limiting keys on distinct callers | `true` | No |
+| `TRUST_GFE_PROTO` | Honor a single valid `X-Forwarded-Proto` (`http` or `https`) from Google Front End when TLS terminates before the container. **Set `TRUST_GFE_PROTO=false` when running outside Cloud Run or without a trusted TLS-terminating front end.** | `true` | No |
+| `PRESERVE_HOST` | In `PROXY_MODE=iap`, forward the incoming external `Host` header instead of rewriting `Host` to `TARGET_URL` (disallowed in `PROXY_MODE=public`). With the default `PRESERVE_HOST=false`, configure Hub `server.trusted_proxies` (with the Direct VPC Egress subnet) or enable `PRESERVE_HOST=true` + `server.hub.public_url` so the Hub emits public transfer URLs rather than private target IPs. Note: with `PRESERVE_HOST=true` against strict TLS/HTTP2 upstreams, TLS SNI stays the `TARGET_URL` host while the HTTP `Host` header carries the external hostname. | `false` | No |
 
 ## Public Ingress Mode (`PROXY_MODE=public`)
 
@@ -108,6 +110,8 @@ TARGET_URL="http://localhost:8080" PORT=9000 go run .
 
 ## Forwarded headers
 
-The proxy is a trust boundary for the Scion Hub: it removes every `Forwarded` and `X-Forwarded-*` header a client sends and states only what it observed. `X-Forwarded-Proto` is the scheme the proxy served on that connection: `https` only when it terminated TLS itself, otherwise `http`. `X-Forwarded-For` is its immediate peer, and `X-Forwarded-Host` is the host it served.
+The proxy strips `Forwarded` and replaces `X-Forwarded-*` headers before forwarding to the Hub. `X-Forwarded-Host` is set to the incoming host (or pinned in `PROXY_MODE=public`) and `X-Forwarded-For` is set to the immediate peer (or GFE's rightmost client IP in `PROXY_MODE=public` when `TRUST_GFE_XFF=true`).
 
-On Cloud Run the platform front end terminates TLS and the proxy serves plain HTTP, so it reports `http`. The proxy cannot verify the front end's TLS, so a Hub that lists this proxy in `server.trusted_proxies` refuses Runtime Broker registration and join-token minting, join, secret rotation and broker connections that come through it. Agent and web traffic are not affected. Runtime Brokers authenticate with HMAC and normally reach the Hub directly, not through the IAP front door.
+For `X-Forwarded-Proto`: when the proxy terminates TLS itself it always reports `https`. On Cloud Run, Google Front End (GFE) terminates TLS before the container and sets a single `X-Forwarded-Proto` header (`https` for HTTPS requests). With `TRUST_GFE_PROTO=true` (the default), a single valid `http` or `https` value from GFE is forwarded so the Hub generates `https://` external transfer URLs when the proxy subnet is in `server.trusted_proxies`; multiple headers, comma-separated lists, or other schemes are rejected and fall back to `http`. Set `TRUST_GFE_PROTO=false` when running outside Cloud Run without a trusted TLS-terminating front end.
+
+With the default `PRESERVE_HOST=false`, outbound `Host` is rewritten to `TARGET_URL` while the external host is carried in `X-Forwarded-Host`. To ensure the Hub emits public transfer URLs instead of private target IPs, either list the Cloud Run Direct VPC Egress subnet in Hub `server.trusted_proxies` or set `PRESERVE_HOST=true` together with `server.hub.public_url` (noting that against strict TLS/HTTP2 upstreams, SNI remains the `TARGET_URL` host).
