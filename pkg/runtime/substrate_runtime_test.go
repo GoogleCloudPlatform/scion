@@ -544,7 +544,7 @@ func TestSubstrateRun_HappyPath(t *testing.T) {
 	if fa.lastBootstrap.StartCmd == "" {
 		t.Error("bootstrap start_cmd is empty")
 	}
-	if !strings.Contains(fa.lastBootstrap.StartCmd, "tmux new-session") {
+	if !strings.Contains(fa.lastBootstrap.StartCmd, `tmux "$@" new-session`) {
 		t.Errorf("bootstrap start_cmd = %q, want a tmux new-session invocation", fa.lastBootstrap.StartCmd)
 	}
 	if fa.lastBootstrap.ControlToken == "" {

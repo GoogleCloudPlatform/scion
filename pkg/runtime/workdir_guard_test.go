@@ -50,7 +50,7 @@ func TestBuildCommonRunArgs_NoWorkspaceCwdFlag(t *testing.T) {
 		t.Fatalf("buildCommonRunArgs() error = %v", err)
 	}
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "tmux new-session -d -s scion -n agent") {
+	if !strings.Contains(joined, `tmux "$@" new-session -d -s scion -n agent`) {
 		t.Fatalf("buildCommonRunArgs() output changed shape, want the tmux new-session invocation unchanged; got: %s", joined)
 	}
 	if strings.Contains(joined, "new-session -d -s scion -n agent -c ") {
@@ -95,7 +95,7 @@ func TestKubernetesRuntime_BuildPod_NoWorkspaceCwdFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("k8sStartCommand() error = %v", err)
 	}
-	if !strings.Contains(startCmd, "tmux new-session -d -s scion -n agent") {
+	if !strings.Contains(startCmd, `tmux "$@" new-session -d -s scion -n agent`) {
 		t.Fatalf("k8sStartCommand changed shape, want the tmux new-session invocation unchanged; got: %s", startCmd)
 	}
 	if strings.Contains(startCmd, "new-session -d -s scion -n agent -c ") {
