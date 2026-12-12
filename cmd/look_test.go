@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -369,7 +370,7 @@ func TestLookViaHub_TerminalStillStarting(t *testing.T) {
 			name:      "no sessions with active launch step",
 			execBody:  `{"output": "no sessions\n", "exitCode": 1}`,
 			agentBody: `{"id": "a1", "slug": "worker", "phase": "starting", "launch": {"active": true, "step": "starting container"}}`,
-			wantErr:   "terminal for agent 'worker' is still starting (phase: starting, step: starting container) — try again in a moment",
+			wantErr:   "terminal for agent 'worker' is still starting (step: starting container) — try again in a moment",
 		},
 		{
 			name:      "failed to connect to server while provisioning",
@@ -449,4 +450,30 @@ func TestLookViaHub_RealErrorsNotMaskedAsStarting(t *testing.T) {
 			assert.Equal(t, tt.wantErr, err.Error())
 		})
 	}
+}
+
+func TestWaitLookAgentInfo(t *testing.T) {
+	t.Run("ready info wins when context is already done", func(t *testing.T) {
+		infoCh := make(chan lookAgentInfo, 1)
+		want := lookAgentInfo{
+			agent:  &hubclient.Agent{ID: "a1", Slug: "worker", Phase: "starting"},
+			header: "Identity: sa@example.com",
+		}
+		infoCh <- want
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		got := waitLookAgentInfo(infoCh, ctx)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("returns empty info when context is done and channel is empty", func(t *testing.T) {
+		infoCh := make(chan lookAgentInfo, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		got := waitLookAgentInfo(infoCh, ctx)
+		assert.Equal(t, lookAgentInfo{}, got)
+	})
 }

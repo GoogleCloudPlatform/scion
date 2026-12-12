@@ -168,6 +168,11 @@ func waitLookAgentInfo(infoCh <-chan lookAgentInfo, headerCtx context.Context) l
 	select {
 	case info := <-infoCh:
 		return info
+	default:
+	}
+	select {
+	case info := <-infoCh:
+		return info
 	case <-headerCtx.Done():
 		return lookAgentInfo{}
 	}
@@ -305,9 +310,6 @@ func lookStartingDetail(agent *hubclient.Agent) string {
 		parts = append(parts, "phase: "+phase)
 	}
 	if launchActive(agent) && agent.Launch.Step != "" {
-		if len(parts) == 0 && phase != "" && phase != string(state.PhaseRunning) {
-			parts = append(parts, "phase: "+phase)
-		}
 		parts = append(parts, "step: "+agent.Launch.Step)
 	}
 	return strings.Join(parts, ", ")
