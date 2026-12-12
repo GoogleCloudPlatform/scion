@@ -33,7 +33,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	substrateserve "github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
@@ -162,7 +165,18 @@ const maxLogsResponseBodyBytes = substrateserve.MaxLogsBytes*6 + 4096
 // instead keep their source permission bits (§5.4).
 const defaultFileMode = 0o600
 
-// buildBootstrapEnv assembles the full agent env for the bootstrap payload.
+// buildBootstrapEnv assembles the full agent env for the bootstrap payload
+// without runtime-level egress credential placeholders. Prefer
+// buildBootstrapEnvForSubstrate in runtime paths that hold V1SubstrateConfig.
+func buildBootstrapEnv(cfg RunConfig) map[string]string {
+	return buildBootstrapEnvForSubstrate(cfg, config.V1SubstrateConfig{})
+}
+
+// buildBootstrapEnvForSubstrate assembles the full agent env for the bootstrap
+// payload, applying any egress credential placeholder_env overrides configured
+// on sc.EgressRules so real secret values are withheld from /scion/v1/bootstrap
+// while client SDKs receive a non-secret placeholder that triggers header
+// replacement at atenet-egress.
 //
 // substrate-runtime.md §5.3 documents the full env, harness terms included:
 // cfg.Harness.GetEnv() (when a harness is set) and GetTelemetryEnv() (also
@@ -171,7 +185,7 @@ const defaultFileMode = 0o600
 // needs to run at all (model, task and telemetry env are not otherwise
 // present in cfg.Env), plus cfg.Env + ResolvedAuth.EnvVars + env-type
 // ResolvedSecrets.
-func buildBootstrapEnv(cfg RunConfig) map[string]string {
+func buildBootstrapEnvForSubstrate(cfg RunConfig, sc config.V1SubstrateConfig) map[string]string {
 	env := make(map[string]string)
 	withheld := newHookWithheldTracker(cfg)
 	setEnv := func(k, v string, isWithheld bool) {
@@ -262,6 +276,33 @@ func buildBootstrapEnv(cfg RunConfig) map[string]string {
 		setEnv(k, v, false)
 	}
 
+	// Gateway-injected egress credentials (egress_rules[].replace_headers[]
+	// with placeholder_env) replace any raw secret delivered via env,
+	// ResolvedAuth, ResolvedSecrets, or FallbackEnv with a non-secret
+	// placeholder so raw credentials stay outside actor memory while client
+	// SDKs still emit the target header for atenet-egress to replace.
+	//
+	// Evaluate auth-mode suppression against the pre-placeholder env so a
+	// shared Substrate profile's API-key placeholder does not override or break
+	// agents using a non-API-key auth method (for example vertex-ai, OAuth
+	// token, auth-file, or no-auth mode). Even when an API-key placeholder is
+	// suppressed, delete any raw secret that arrived under that key so raw
+	// credentials never enter /scion/v1/bootstrap.
+	if placeholders := substrate.EgressPlaceholderEnv(sc); len(placeholders) > 0 {
+		prePlaceholderEnv := make(map[string]string, len(env))
+		for k, v := range env {
+			prePlaceholderEnv[k] = v
+		}
+		for k, placeholder := range placeholders {
+			if shouldSuppressEgressPlaceholder(k, cfg, prePlaceholderEnv) {
+				delete(env, k)
+				withheld.Delete(k)
+				continue
+			}
+			setEnv(k, placeholder, false)
+		}
+	}
+
 	// A reserved name never reaches the container, whatever its source.
 	dropReservedAgentEnv(env)
 	withheld.DeleteReserved()
@@ -277,6 +318,263 @@ func buildBootstrapEnv(cfg RunConfig) map[string]string {
 		env[envpolicy.HookWithheldEnvVar] = marker
 	}
 	return env
+}
+
+// fallbackHarnessAuthPlaceholderTypes maps well-known harness auth env vars to
+// the auth type that consumes them, used only when cfg.Harness does not expose
+// declarative config.HarnessAuthMetadata (for example builtin harnesses in
+// tests). ContainerScriptHarness instances use their live AuthMetadata() table.
+var fallbackHarnessAuthPlaceholderTypes = map[string]string{
+	"ANTHROPIC_API_KEY":       "api-key",
+	"OPENAI_API_KEY":          "api-key",
+	"CODEX_API_KEY":           "api-key",
+	"GEMINI_API_KEY":          "api-key",
+	"GOOGLE_API_KEY":          "api-key",
+	"XAI_API_KEY":             "api-key",
+	"META_API_KEY":            "api-key",
+	"COPILOT_GITHUB_TOKEN":    "api-key",
+	"CLAUDE_CODE_OAUTH_TOKEN": "oauth-token",
+}
+
+func shouldSuppressEgressPlaceholder(key string, cfg RunConfig, prePlaceholderEnv map[string]string) bool {
+	var authMeta *config.HarnessAuthMetadata
+	if cs, ok := cfg.Harness.(*harness.ContainerScriptHarness); ok {
+		authMeta = cs.AuthMetadata()
+	}
+
+	selectedAuth := prePlaceholderEnv["SCION_HARNESS_SELECTED_AUTH"]
+	if authMeta != nil {
+		declaredKeys := harness.DeclaredAuthEnvKeys(authMeta)
+		if _, isAuthKey := declaredKeys[key]; !isAuthKey {
+			return false
+		}
+		if cfg.NoAuth {
+			return true
+		}
+		if selectedAuth != "" {
+			if _, known := authMeta.Types[selectedAuth]; known {
+				return !authTypeUsesEnvKey(authMeta, selectedAuth, key)
+			}
+			return false
+		}
+		// Auto-detect mode (selectedAuth == ""): if the caller explicitly
+		// supplied this key (to be replaced with the placeholder), keep it.
+		if prePlaceholderEnv[key] != "" {
+			return false
+		}
+		return hasCompetingHarnessAuth(key, cfg, authMeta, prePlaceholderEnv)
+	}
+
+	// Fallback when cfg.Harness has no declarative AuthMetadata.
+	expectedAuthType, isKnown := fallbackHarnessAuthPlaceholderTypes[key]
+	if !isKnown {
+		return false
+	}
+	if cfg.NoAuth {
+		return true
+	}
+	if selectedAuth != "" {
+		return selectedAuth != expectedAuthType
+	}
+	if prePlaceholderEnv[key] != "" {
+		return false
+	}
+	return hasCompetingFallbackAuth(key, cfg, prePlaceholderEnv)
+}
+
+func authTypeUsesEnvKey(authMeta *config.HarnessAuthMetadata, authType, key string) bool {
+	for _, group := range harness.RequiredAuthEnvKeysFromConfig(authMeta, authType) {
+		for _, k := range group {
+			if k == key {
+				return true
+			}
+		}
+	}
+	return authMeta.Autodetect.Env[key] == authType
+}
+
+// hasCompetingHarnessAuth reports whether pre-placeholder env or staged
+// credentials (ResolvedAuth.Files, file-type ResolvedSecrets, or
+// auth-candidates.json / .scion/harness/secrets/ under cfg.HomeDir) already
+// select or satisfy an auth type different from key's own auth type.
+func hasCompetingHarnessAuth(key string, cfg RunConfig, authMeta *config.HarnessAuthMetadata, prePlaceholderEnv map[string]string) bool {
+	presentEnv := make(map[string]struct{}, len(prePlaceholderEnv))
+	for k, v := range prePlaceholderEnv {
+		if v != "" {
+			presentEnv[k] = struct{}{}
+		}
+	}
+	stagedEnv, presentFiles, fileTargets := collectPresentAuthCredentials(cfg, authMeta)
+	for k := range stagedEnv {
+		if k != key {
+			presentEnv[k] = struct{}{}
+		}
+	}
+	if detected := harness.AutoDetectAuthType(authMeta, presentFiles, presentEnv, false); detected != "" && !authTypeUsesEnvKey(authMeta, detected, key) {
+		return true
+	}
+	if satisfied := harness.SatisfiedAuthType(authMeta, presentEnv, presentFiles, nil, fileTargets, false); satisfied != "" && !authTypeUsesEnvKey(authMeta, satisfied, key) {
+		return true
+	}
+	if key == "ANTHROPIC_API_KEY" {
+		var harnessName string
+		if cfg.Harness != nil {
+			harnessName = cfg.Harness.Name()
+		}
+		var resolvedFiles []api.FileMapping
+		if cfg.ResolvedAuth != nil {
+			resolvedFiles = cfg.ResolvedAuth.Files
+		}
+		if _, usesVertex, err := harness.ResolveVertexAIHost(harnessName, prePlaceholderEnv, resolvedFiles); err == nil && usesVertex {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCompetingFallbackAuth(key string, cfg RunConfig, prePlaceholderEnv map[string]string) bool {
+	var harnessName string
+	if cfg.Harness != nil {
+		harnessName = cfg.Harness.Name()
+	}
+	var resolvedFiles []api.FileMapping
+	if cfg.ResolvedAuth != nil {
+		resolvedFiles = cfg.ResolvedAuth.Files
+	}
+	stagedEnv, stagedFiles, _ := collectPresentAuthCredentials(cfg, nil)
+	hasStagedOrMapped := func(secretName, targetSuffix string) bool {
+		if _, ok := stagedFiles[secretName]; ok {
+			return true
+		}
+		for _, f := range resolvedFiles {
+			if strings.HasSuffix(f.ContainerPath, targetSuffix) {
+				return true
+			}
+		}
+		for _, s := range cfg.ResolvedSecrets {
+			if s.Type == "file" && (s.Name == secretName || strings.HasSuffix(s.Target, targetSuffix)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	switch key {
+	case "ANTHROPIC_API_KEY":
+		if _, usesVertex, err := harness.ResolveVertexAIHost(harnessName, prePlaceholderEnv, resolvedFiles); err == nil && usesVertex {
+			return true
+		}
+		if prePlaceholderEnv["CLAUDE_CODE_OAUTH_TOKEN"] != "" {
+			return true
+		}
+		if _, ok := stagedEnv["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
+			return true
+		}
+		if hasStagedOrMapped("CLAUDE_AUTH", "/.claude/.credentials.json") {
+			return true
+		}
+	case "OPENAI_API_KEY", "CODEX_API_KEY":
+		if hasStagedOrMapped("CODEX_AUTH", "/.codex/auth.json") {
+			return true
+		}
+	case "GEMINI_API_KEY", "GOOGLE_API_KEY":
+		hasGCPRegion := prePlaceholderEnv["GOOGLE_CLOUD_REGION"] != "" ||
+			prePlaceholderEnv["GOOGLE_CLOUD_LOCATION"] != "" ||
+			prePlaceholderEnv["CLOUD_ML_REGION"] != ""
+		if prePlaceholderEnv["GOOGLE_CLOUD_PROJECT"] != "" && hasGCPRegion {
+			return true
+		}
+		if hasStagedOrMapped("GEMINI_OAUTH_CREDS", "/.gemini/oauth_creds.json") {
+			return true
+		}
+	}
+	return false
+}
+
+// collectPresentAuthCredentials gathers staged auth env-secret names,
+// file-secret names, and file target paths across cfg.ResolvedAuth.Files,
+// cfg.ResolvedSecrets (Type=="file"), and cfg.HomeDir's staged
+// auth-candidates.json (env_secret_files / file_secret_files) or
+// .scion/harness/secrets/ directory. ApplyAuthSettings strips staged required
+// files from ResolvedAuth.Files before Run (while leaving GoogleAppCredentials
+// / gcloud-adc in ResolvedAuth.Files), so inspecting all three sources catches
+// every competing credential (e.g. CLAUDE_AUTH, CODEX_AUTH, GEMINI_OAUTH_CREDS,
+// AGY_TOKEN, gcloud-adc, and recorded env secrets such as
+// CLAUDE_CODE_OAUTH_TOKEN).
+func collectPresentAuthCredentials(cfg RunConfig, authMeta *config.HarnessAuthMetadata) (stagedEnv map[string]struct{}, fileNames map[string]struct{}, fileTargets []string) {
+	stagedEnv = make(map[string]struct{})
+	fileNames = make(map[string]struct{})
+	for _, s := range cfg.ResolvedSecrets {
+		if s.Type == "file" {
+			if s.Name != "" {
+				fileNames[s.Name] = struct{}{}
+			}
+			if s.Target != "" {
+				fileTargets = append(fileTargets, s.Target)
+			}
+		}
+	}
+	if cfg.ResolvedAuth != nil {
+		for _, f := range cfg.ResolvedAuth.Files {
+			cp := strings.TrimRight(f.ContainerPath, "/")
+			if cp != "" {
+				fileTargets = append(fileTargets, cp)
+			}
+			if authMeta == nil {
+				continue
+			}
+			for _, authType := range authMeta.Types {
+				for _, rf := range authType.RequiredFiles {
+					if rf.Name == "" {
+						continue
+					}
+					suffix := strings.TrimRight(rf.TargetSuffix, "/")
+					if suffix != "" && !strings.HasPrefix(suffix, "/") {
+						suffix = "/" + suffix
+					}
+					if suffix != "" && strings.HasSuffix(cp, suffix) {
+						fileNames[rf.Name] = struct{}{}
+					} else if rf.Field == "GoogleAppCredentials" && strings.HasSuffix(cp, "/application_default_credentials.json") {
+						fileNames[rf.Name] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	if cfg.HomeDir == "" {
+		return stagedEnv, fileNames, fileTargets
+	}
+	candPath := filepath.Join(cfg.HomeDir, ".scion", "harness", "inputs", "auth-candidates.json")
+	if data, err := os.ReadFile(candPath); err == nil {
+		var cand struct {
+			EnvSecretFiles  map[string]string `json:"env_secret_files"`
+			FileSecretFiles map[string]string `json:"file_secret_files"`
+		}
+		if json.Unmarshal(data, &cand) == nil {
+			for name := range cand.EnvSecretFiles {
+				stagedEnv[name] = struct{}{}
+			}
+			for name := range cand.FileSecretFiles {
+				fileNames[name] = struct{}{}
+			}
+		}
+	}
+	var declaredEnv map[string]struct{}
+	if authMeta != nil {
+		declaredEnv = harness.DeclaredAuthEnvKeys(authMeta)
+	}
+	secretsDir := filepath.Join(cfg.HomeDir, ".scion", "harness", "secrets")
+	if entries, err := os.ReadDir(secretsDir); err == nil {
+		for _, e := range entries {
+			if e.Type().IsRegular() {
+				fileNames[e.Name()] = struct{}{}
+				if _, isEnv := declaredEnv[e.Name()]; isEnv {
+					stagedEnv[e.Name()] = struct{}{}
+				}
+			}
+		}
+	}
+	return stagedEnv, fileNames, fileTargets
 }
 
 // substrateSecretCandidates returns every value from cfg that must never
@@ -616,6 +914,17 @@ func dedupeBootstrapFilesByPath(groups ...[]bootstrapFile) []bootstrapFile {
 // chosen); the error on overflow names only the cap and the total size,
 // never any path or content.
 func buildBootstrapFiles(cfg RunConfig) ([]bootstrapFile, error) {
+	return buildBootstrapFilesForSubstrate(cfg, config.V1SubstrateConfig{})
+}
+
+// buildBootstrapFilesForSubstrate assembles the bootstrap files payload and
+// scrubs any staged harness env-secret file (.scion/harness/secrets/<NAME>)
+// whose name matches a configured egress placeholder_env entry: suppressed
+// keys (for example under no-auth or a non-API-key auth mode) are omitted, and
+// active placeholder keys are overwritten with the non-secret placeholder as
+// defense-in-depth so raw secrets never enter /scion/v1/bootstrap even when a
+// caller bypasses broker-side placeholder substitution.
+func buildBootstrapFilesForSubstrate(cfg RunConfig, sc config.V1SubstrateConfig) ([]bootstrapFile, error) {
 	containerHome := util.GetHomeDir(cfg.UnixUsername)
 
 	homeFiles, err := homeBootstrapFiles(cfg.HomeDir, containerHome)
@@ -656,6 +965,29 @@ func buildBootstrapFiles(cfg RunConfig) ([]bootstrapFile, error) {
 	}
 
 	files := dedupeBootstrapFilesByPath(homeFiles, authFiles, secretFiles)
+
+	if placeholders := substrate.EgressPlaceholderEnv(sc); len(placeholders) > 0 {
+		secretsDir := filepath.Clean(filepath.Join(containerHome, ".scion", "harness", "secrets"))
+		var prePlaceholderEnv map[string]string
+		filtered := files[:0]
+		for _, f := range files {
+			if filepath.Clean(filepath.Dir(f.Path)) == secretsDir {
+				base := filepath.Base(f.Path)
+				if placeholder, ok := placeholders[base]; ok {
+					if prePlaceholderEnv == nil {
+						prePlaceholderEnv = buildBootstrapEnv(cfg)
+					}
+					if shouldSuppressEgressPlaceholder(base, cfg, prePlaceholderEnv) {
+						continue
+					}
+					f.ContentB64 = base64.StdEncoding.EncodeToString([]byte(placeholder))
+					f.decodedSize = int64(len(placeholder))
+				}
+			}
+			filtered = append(filtered, f)
+		}
+		files = filtered
+	}
 
 	var total int64
 	for _, f := range files {

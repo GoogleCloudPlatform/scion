@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1773,4 +1774,172 @@ func TestSubstrateResume_EnforcesRunIDAndWrapsNotFound(t *testing.T) {
 			t.Fatalf("Resume() when waitRunning returns NotFound = %v, want ErrNotSuspended", err)
 		}
 	})
+}
+
+// TestSubstrateRunAndResume_DualTrustAndEgressCredentialInjection exercises
+// the full Run -> Suspend -> Resume wire path with dual trust bundles
+// (egress-mitm.ate.dev + system-roots.ate.dev), REQUESTS_CA_BUNDLE/DENO_CERT,
+// mixed https + tls_passthrough egress rules, ate-secret:// header injection,
+// placeholder_env secret suppression in POST /scion/v1/bootstrap, and
+// UpdateActorEgressPolicy reconciliation when replace_headers rotates across
+// suspend/resume.
+func TestSubstrateRunAndResume_DualTrustAndEgressCredentialInjection(t *testing.T) {
+	w := newWireRecorder()
+	actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
+	var storedPolicy *ateapipb.EgressPolicy
+	var createdTemplate *ateapipb.ActorTemplate
+	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
+		ref := req.(*ateapipb.GetActorRequest).GetActor()
+		return &ateapipb.Actor{
+			Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
+			Status:   &ateapipb.ActorStatus{State: actorState},
+		}, nil
+	}
+	w.replies["CreateActorTemplate"] = func(req proto.Message) (proto.Message, error) {
+		createdTemplate = proto.Clone(req.(*ateapipb.CreateActorTemplateRequest).GetActorTemplate()).(*ateapipb.ActorTemplate)
+		out := proto.Clone(createdTemplate).(*ateapipb.ActorTemplate)
+		out.Status = &ateapipb.ActorTemplateStatus{
+			GoldenSnapshotStatus: &ateapipb.GoldenSnapshotStatus{
+				GoldenTag: &ateapipb.ObjectRef{Atespace: "ate-golden", Name: "golden-1"},
+			},
+		}
+		return out, nil
+	}
+	w.replies["CreateActorEgressPolicy"] = func(req proto.Message) (proto.Message, error) {
+		if storedPolicy != nil {
+			return nil, status.Error(codes.AlreadyExists, "exists")
+		}
+		ep := proto.Clone(req.(*ateapipb.CreateActorEgressPolicyRequest).GetEgressPolicy()).(*ateapipb.EgressPolicy)
+		ep.Metadata.Uid = "egress-uid-cred"
+		ep.Metadata.Version = 1
+		storedPolicy = ep
+		return proto.Clone(ep).(*ateapipb.EgressPolicy), nil
+	}
+	w.replies["GetActorEgressPolicy"] = func(proto.Message) (proto.Message, error) {
+		return proto.Clone(storedPolicy).(*ateapipb.EgressPolicy), nil
+	}
+	var updatedPolicy *ateapipb.EgressPolicy
+	w.replies["UpdateActorEgressPolicy"] = func(req proto.Message) (proto.Message, error) {
+		ep := proto.Clone(req.(*ateapipb.UpdateActorEgressPolicyRequest).GetEgressPolicy()).(*ateapipb.EgressPolicy)
+		updatedPolicy = ep
+		storedPolicy = ep
+		return proto.Clone(ep).(*ateapipb.EgressPolicy), nil
+	}
+
+	sc := config.V1SubstrateConfig{
+		EgressTrustBundles:    []string{substrate.EgressMITMTrustBundle, substrate.SystemRootsTrustBundle},
+		EgressDefaultProtocol: substrate.EgressProtocolTLSPassthrough,
+		EgressAllow:           []string{"example.com"},
+		EgressRules: []config.V1SubstrateEgressRule{
+			{
+				Hostnames: []string{"api.anthropic.com"},
+				Protocol:  substrate.EgressProtocolHTTPS,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:         "x-api-key",
+						CredentialURI:  "ate-secret://k8s.io/default/creds/anthropic/v1",
+						PlaceholderEnv: "ANTHROPIC_API_KEY",
+					},
+				},
+			},
+		},
+	}
+	rt, fa := newWireRuntime(t, w, sc)
+	ctx := context.Background()
+
+	const rawKey = "sk-ant-real-key-must-never-reach-bootstrap"
+	cfg := testSubstrateRunConfig()
+	cfg.Env = append(cfg.Env, "ANTHROPIC_API_KEY="+rawKey)
+	cfg.ResolvedSecrets = []api.ResolvedSecret{
+		{Name: "ANTHROPIC_API_KEY", Type: "environment", Target: "ANTHROPIC_API_KEY", Value: rawKey},
+	}
+	cfg.Labels = map[string]string{"scion.name": "test-agent", api.LabelAgentID: "agent-cred", api.LabelRunID: "run-1"}
+	if _, err := rt.Run(ctx, cfg); err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+
+	// 1. Verify ActorTemplate carries both trust bundles and REQUESTS_CA_BUNDLE/DENO_CERT.
+	if createdTemplate == nil {
+		t.Fatal("CreateActorTemplate was not called")
+	}
+	gotBundles := createdTemplate.GetVolumes()[1].GetSystemInfo().GetDataSources()[0].GetTrustBundle().GetNames()
+	if !slices.Equal(gotBundles, []string{"egress-mitm.ate.dev", "system-roots.ate.dev"}) {
+		t.Errorf("template TrustBundle.Names = %v, want dual bundle", gotBundles)
+	}
+	var sawRequests, sawDeno bool
+	for _, ev := range createdTemplate.GetContainers()[0].GetEnv() {
+		if ev.GetName() == "REQUESTS_CA_BUNDLE" && ev.GetValue() == "/run/ate/trust-bundle.pem" {
+			sawRequests = true
+		}
+		if ev.GetName() == "DENO_CERT" && ev.GetValue() == "/run/ate/trust-bundle.pem" {
+			sawDeno = true
+		}
+	}
+	if !sawRequests || !sawDeno {
+		t.Errorf("template Env missing REQUESTS_CA_BUNDLE (%v) or DENO_CERT (%v)", sawRequests, sawDeno)
+	}
+
+	// 2. Verify bootstrap env carries placeholder, never raw secret.
+	fa.mu.Lock()
+	boot := fa.lastBootstrap
+	fa.mu.Unlock()
+	if boot == nil {
+		t.Fatal("POST /scion/v1/bootstrap was not received")
+	}
+	if got := boot.Env["ANTHROPIC_API_KEY"]; got != substrate.DefaultEgressPlaceholderValue {
+		t.Errorf("bootstrap Env[ANTHROPIC_API_KEY] = %q, want %q", got, substrate.DefaultEgressPlaceholderValue)
+	}
+	for k, v := range boot.Env {
+		if strings.Contains(v, rawKey) {
+			t.Errorf("raw secret leaked into bootstrap Env[%q]", k)
+		}
+	}
+
+	// 3. Verify EgressPolicy has https+replace_headers for api.anthropic.com and tls_passthrough for example.com.
+	if storedPolicy == nil {
+		t.Fatal("CreateActorEgressPolicy was not called")
+	}
+	var sawInject, sawPassthrough bool
+	for _, r := range storedPolicy.GetRules() {
+		if h := r.GetHttps(); h != nil && slices.Equal(h.GetHostnames(), []string{"api.anthropic.com"}) {
+			rh := h.GetEffects().GetReplaceHeaders()
+			if len(rh) == 1 && rh[0].GetHeader() == "x-api-key" && rh[0].GetCredentialUri() == "ate-secret://k8s.io/default/creds/anthropic/v1" {
+				sawInject = true
+			}
+		}
+		if tp := r.GetTlsPassthrough(); tp != nil && slices.Contains(tp.GetHostnames(), "example.com") {
+			sawPassthrough = true
+		}
+	}
+	if !sawInject || !sawPassthrough {
+		t.Fatalf("EgressPolicy missing expected rules (inject=%v passthrough=%v): %v", sawInject, sawPassthrough, storedPolicy.GetRules())
+	}
+
+	// 4. Rotate credential_uri and verify runResume reconciles EgressPolicy via UpdateActorEgressPolicy.
+	actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+	fa.mu.Lock()
+	fa.healthzState = healthzRunning
+	fa.mu.Unlock()
+	rt.cfg.EgressRules[0].ReplaceHeaders[0].CredentialURI = "ate-secret://k8s.io/default/creds/anthropic/v2"
+	cfg2 := testSubstrateRunConfig()
+	cfg2.Resume = true
+	cfg2.Labels = map[string]string{"scion.name": "test-agent", api.LabelAgentID: "agent-cred", api.LabelRunID: "run-2"}
+	if _, err := rt.Run(ctx, cfg2); err != nil {
+		t.Fatalf("Run(resume): %v", err)
+	}
+	if updatedPolicy == nil {
+		t.Fatal("UpdateActorEgressPolicy was not called when replace_headers credential_uri rotated")
+	}
+	var sawV2 bool
+	for _, r := range updatedPolicy.GetRules() {
+		if h := r.GetHttps(); h != nil && slices.Equal(h.GetHostnames(), []string{"api.anthropic.com"}) {
+			rh := h.GetEffects().GetReplaceHeaders()
+			if len(rh) == 1 && rh[0].GetCredentialUri() == "ate-secret://k8s.io/default/creds/anthropic/v2" {
+				sawV2 = true
+			}
+		}
+	}
+	if !sawV2 {
+		t.Fatalf("updated EgressPolicy does not contain rotated v2 credential_uri: %v", updatedPolicy.GetRules())
+	}
 }

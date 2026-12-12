@@ -52,6 +52,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
@@ -7383,6 +7384,20 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 	// Phase 1: Auth-aware env key extraction
 	// Resolve harness type and auth_selected_type, then derive required keys.
 	secretInfo := make(map[string]api.SecretKeyInfo)
+	// Resolve the dispatch runtime name and any runtime-supplied egress
+	// credential placeholder env vars once per preflight so Phase 1 (GCP
+	// identity + auth satisfaction) and the final omitRequiredKey filter share
+	// the exact same operator-validated settings view.
+	preflightProfile := ""
+	if req.Config != nil {
+		preflightProfile = req.Config.Profile
+	}
+	dispatchRuntimeName, egressPlaceholders, _ := s.resolveRuntimePreflightForOpts(api.StartOptions{
+		Name:        req.Name,
+		ProjectPath: req.ProjectPath,
+		Profile:     preflightProfile,
+	})
+
 	harnessConfigName := s.resolveHarnessConfigForEnvGather(req, settings)
 	if s.config.Debug {
 		s.envSecretLog.Debug("extractRequiredEnvKeys: harness resolution",
@@ -7564,27 +7579,19 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 		// req.Config.Profile with no saved-profile fallback — there is
 		// nothing to fall back to differently than buildStartContext would.
 		//
-		// resolveRuntimeNameForOpts, not resolveManagerForOpts: this only
-		// needs the resolved runtime's name, not a manager to dispatch
-		// through, and resolveManagerForOpts's settings-differs branch
-		// builds and caches a real client (a Kubernetes or Cloud Run client,
-		// for example) to get one. Calling that here would build the client
-		// a second time (buildStartContext builds its own later) and
-		// overwrite the auxiliary-runtime cache entry with a throwaway one.
-		preflightProfile := ""
-		if req.Config != nil {
-			preflightProfile = req.Config.Profile
-		}
+		// resolveRuntimePreflightForOpts (resolved once above), not
+		// resolveManagerForOpts: this only needs the resolved runtime's name
+		// and placeholder env map, not a manager to dispatch through, and
+		// resolveManagerForOpts's settings-differs branch builds and caches a
+		// real client (a Kubernetes or Cloud Run client, for example) to get
+		// one. Calling that here would build the client a second time
+		// (buildStartContext builds its own later) and overwrite the
+		// auxiliary-runtime cache entry with a throwaway one.
 		//
 		// Its error is not handled here: createAgent checks the same
 		// resolution before calling this function and refuses the create
 		// with it (ptone/scion#4888), so on error this only sees the
 		// default runtime's name, as before.
-		dispatchRuntimeName, _ := s.resolveRuntimeNameForOpts(api.StartOptions{
-			Name:        req.Name,
-			ProjectPath: req.ProjectPath,
-			Profile:     preflightProfile,
-		})
 		effectiveGCPMode := effectiveGCPMetadataMode(isKubernetesRuntimeName(dispatchRuntimeName), req.Config, req.ResolvedEnv)
 		gcpSAAssigned := effectiveGCPMode == store.GCPMetadataModeAssign || effectiveGCPMode == store.GCPMetadataModePassthrough
 
@@ -7597,9 +7604,15 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 		// is safe to call with nil authMeta (returns "").
 		if authType == "" {
 			fileSecretNames := make(map[string]struct{})
+			var fileSecretTargets []string
 			for _, sec := range req.ResolvedSecrets {
 				if sec.Type == "file" {
-					fileSecretNames[sec.Name] = struct{}{}
+					if sec.Name != "" {
+						fileSecretNames[sec.Name] = struct{}{}
+					}
+					if sec.Target != "" {
+						fileSecretTargets = append(fileSecretTargets, sec.Target)
+					}
 				}
 			}
 			// withSettings (requestEnv layered with the resolved settings
@@ -7642,6 +7655,25 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 			// file credential (ptone/scion#4559).
 			if detected := harness.AutoDetectAuthType(authMeta, fileSecretNames, resolvedEnvKeys, gcpSAAssigned); detected != "" {
 				authType = detected
+			} else if satisfied := harness.SatisfiedAuthType(authMeta, resolvedEnvKeys, fileSecretNames, nil, fileSecretTargets, gcpSAAssigned); satisfied != "" {
+				// A caller-supplied declared credential (for example a file
+				// secret listed in required_files but not autodetect.files,
+				// such as antigravity's AGY_TOKEN) already satisfies a real
+				// auth type; keep it instead of letting runtime egress
+				// placeholders hijack auth selection.
+				authType = satisfied
+			} else if len(egressPlaceholders) > 0 {
+				// Only consult runtime-injected egress placeholders when no
+				// real caller credential selected an auth type, matching
+				// pkg/agent/run.go's applyEgressPlaceholderAuth so a shared
+				// Substrate profile's API-key placeholder never overrides a
+				// caller's vertex-ai, oauth-token, or auth-file credentials.
+				for k := range egressPlaceholders {
+					resolvedEnvKeys[k] = struct{}{}
+				}
+				if detected := harness.AutoDetectAuthType(authMeta, fileSecretNames, resolvedEnvKeys, gcpSAAssigned); detected != "" {
+					authType = detected
+				}
 			}
 		}
 
@@ -7671,6 +7703,10 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 				satisfied := false
 				for _, key := range group {
 					if _, ok := secretEnvKeys[key]; ok {
+						satisfied = true
+						break
+					}
+					if _, ok := egressPlaceholders[key]; ok {
 						satisfied = true
 						break
 					}
@@ -7849,8 +7885,17 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 	// Likewise, for an installation-only GitHub token agent, blocked GitHub
 	// token keys (GITHUB_TOKEN, GH_* aliases, SCION_USER_GITHUB_TOKEN) are
 	// never gathered from the caller.
+	// Runtime-supplied egress credential placeholder env keys (resolved once
+	// above) are satisfied by the gateway (atenet-egress) rather than gathered
+	// as raw secrets from the Hub/caller.
 	omitRequiredKey := func(k string) bool {
-		return agent.IsHubOnlyEnvKey(k) || (req.GitHubTokenInstallationOnly && api.IsBlockedInstallationGitHubEnvKey(k))
+		if agent.IsHubOnlyEnvKey(k) || (req.GitHubTokenInstallationOnly && api.IsBlockedInstallationGitHubEnvKey(k)) {
+			return true
+		}
+		if _, isPlaceholder := egressPlaceholders[k]; isPlaceholder && secretInfo[k].Type != "file" {
+			return true
+		}
+		return false
 	}
 	for k := range required {
 		if omitRequiredKey(k) {
@@ -8302,16 +8347,56 @@ func (s *Server) resolveRuntimeForAgent(ctx context.Context, id, projectID strin
 // promised — it only turns a would-be preflight message into a later
 // runtime-error message instead.
 func (s *Server) resolveRuntimeNameForOpts(opts api.StartOptions) (string, error) {
+	name, _, err := s.resolveRuntimePreflightForOpts(opts)
+	return name, err
+}
+
+func (s *Server) resolveRuntimePreflightForOpts(opts api.StartOptions) (string, map[string]string, error) {
 	defRT := s.currentRuntime()
 	if s.isFlat() {
-		return defRT.Name(), nil
+		return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
+	}
+	substratePlaceholders := func(vs *config.VersionedSettings, profile string, rtCfg config.V1RuntimeConfig) map[string]string {
+		if rtCfg.Substrate == nil {
+			return nil
+		}
+		if scionrt.ValidateOperatorOnlySubstrateProfile(vs, profile) != nil {
+			return nil
+		}
+		if substrate.Validate(rtCfg.Substrate) != nil {
+			return nil
+		}
+		return substrate.EgressPlaceholderEnv(*rtCfg.Substrate)
 	}
 	if s.config.ForceRuntime != "" {
+		// Mirror resolveForcedManagerForOpts for per-profile runtimes (such as
+		// substrate): when an explicit profile names a valid config of the
+		// forced runtime type, use that profile's own placeholder env map
+		// rather than the default instance's. When multiple profiles exist for
+		// the forced runtime and the explicit profile cannot be resolved, fail
+		// closed before hydration or env-gather just like
+		// resolveForcedManagerForOpts.
+		if opts.Profile != "" && canonicalRuntimeTypeName(s.config.ForceRuntime) == "substrate" {
+			projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
+			if vs, _, err := s.loadRuntimeSettings(projectDir); err == nil && vs != nil {
+				rtCfg, runtimeType, rerr := vs.ResolveRuntime(opts.Profile)
+				if rerr != nil {
+					if countProfilesForRuntimeType(vs, s.config.ForceRuntime) > 1 {
+						if perr := s.lenientProfileError(opts, profileCreate, projectDir, vs, rerr); perr != nil {
+							return defRT.Name(), nil, perr
+						}
+						return defRT.Name(), nil, fmt.Errorf("%w: agent %q: %w", errProfileUnresolved, opts.Name, rerr)
+					}
+				} else if canonicalRuntimeTypeName(runtimeType) == canonicalRuntimeTypeName(s.config.ForceRuntime) {
+					return runtimeType, substratePlaceholders(vs, opts.Profile, rtCfg), nil
+				}
+			}
+		}
 		if s.config.ForceRuntime == defRT.Name() {
-			return defRT.Name(), nil
+			return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
 		}
 		if aux, ok := s.findAuxiliaryRuntimeByType(s.config.ForceRuntime); ok {
-			return aux.Runtime.Name(), nil
+			return aux.Runtime.Name(), scionrt.RuntimeEgressPlaceholderEnv(aux.Runtime), nil
 		}
 		s.agentLifecycleLog.Warn("ForceRuntime does not match default runtime, falling back to settings resolution", "force", s.config.ForceRuntime, "default", defRT.Name())
 	}
@@ -8324,24 +8409,30 @@ func (s *Server) resolveRuntimeNameForOpts(opts api.StartOptions) (string, error
 	}
 	if vs == nil {
 		if opts.Profile != "" {
-			return defRT.Name(), s.missingSettingsProfileError(opts, projectDir, err)
+			return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), s.missingSettingsProfileError(opts, projectDir, err)
 		}
-		return defRT.Name(), nil
+		return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
 	}
 
 	// ResolveRuntime("") uses vs.ActiveProfile as the fallback.
-	_, runtimeType, err := vs.ResolveRuntime(opts.Profile)
+	rtCfg, runtimeType, err := vs.ResolveRuntime(opts.Profile)
 	if err != nil {
 		// An unresolvable profile on create fails the dispatch, as
 		// resolveManagerForOptsStrict(profileCreate) does, so the caller can
 		// report it before any auth or env check (ptone/scion#4888, ptone/scion#3817).
 		if perr := s.lenientProfileError(opts, profileCreate, projectDir, vs, err); perr != nil {
-			return defRT.Name(), perr
+			return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), perr
 		}
 		// Zero-profile fallback (no requested profile and no active_profile).
-		return defRT.Name(), nil
+		return defRT.Name(), scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
 	}
-	return runtimeType, nil
+	if runtimeType == "substrate" {
+		return runtimeType, substratePlaceholders(vs, opts.Profile, rtCfg), nil
+	}
+	if runtimeType == defRT.Name() && !scionrt.HasPerProfileInstances(defRT) {
+		return runtimeType, scionrt.RuntimeEgressPlaceholderEnv(defRT), nil
+	}
+	return runtimeType, nil, nil
 }
 
 // resolveManagerForOpts returns the appropriate agent.Manager for the given

@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/substratecaps"
 	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
@@ -183,7 +184,7 @@ const substrateDefaultCPULimit = "2"
 // resolves them, so a change to a default never silently reuses an old
 // golden template), the snapshot fidelity and golden-snapshot mode, the
 // container's added capabilities, the entrypoint version, the container's
-// wakeup probe, and the conditional egress_trust_bundle input (appended
+// wakeup probe, and the conditional egress trust bundle inputs (appended
 // only when non-empty) — every template-content input listed in
 // substrate-runtime.md §3. All of these are template content, so changing
 // any of them in settings — or in this runtime's own code — must not
@@ -205,11 +206,17 @@ func substrateTemplateName(imageDigest string, sc config.V1SubstrateConfig, reso
 		substrateWakeupProbeCacheKey(),
 		bootstrapAuthCacheKey(auth),
 	)
-	// EgressTrustBundle is appended as its own hash-input segment ONLY when
-	// set: buildActorTemplate's output genuinely differs (a trust_bundle data
-	// source and five Env vars that were not there before).
-	if sc.EgressTrustBundle != "" {
-		_, _ = fmt.Fprintf(h, "|%s", sc.EgressTrustBundle)
+	// Projected trust bundles (and the exact TrustBundleVarNames env vars set
+	// on the container) are appended as their own hash-input segments ONLY
+	// when trust-bundle projection is enabled: buildActorTemplate's output
+	// genuinely differs (a trust_bundle data source and the CA env vars).
+	// When unset (off), nothing is appended so the content-address remains
+	// unchanged.
+	if trustBundles := substrate.ResolvedEgressTrustBundles(sc); len(trustBundles) > 0 {
+		_, _ = fmt.Fprintf(h, "|%s|%s",
+			strings.Join(trustBundles, ","),
+			strings.Join(substrateenv.TrustBundleVarNames, ","),
+		)
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	return "scion-" + sum[:12]
@@ -333,7 +340,7 @@ const substrateTrustBundleFile = substrateTrustBundleMountPath + "/" + substrate
 // the only Env this function ever sets is cluster-wide public verification
 // config (MintActorJwt issuer/audience/public JWKS or the explicit
 // first-bootstrap-wins opt-in) and the fixed CA-bundle paths when
-// sc.EgressTrustBundle is set.
+// egress_trust_bundle or egress_trust_bundles is set.
 func buildActorTemplate(atespace, templateName, imageDigest string, sc config.V1SubstrateConfig, resources *api.ResourceSpec, auth bootstrapTemplateAuth) (*ateapipb.ActorTemplate, error) {
 	limits, err := substrateTemplateLimits(resources)
 	if err != nil {
@@ -344,24 +351,25 @@ func buildActorTemplate(atespace, templateName, imageDigest string, sc config.V1
 	var containerEnv []*ateapipb.EnvVar
 	var systemInfoSources []*ateapipb.SystemInfoDataSource
 
-	// Egress-gateway trust bundle (opt-in, default off).
-	if sc.EgressTrustBundle != "" {
+	// Egress-gateway trust bundle(s) (opt-in, default off).
+	if trustBundles := substrate.ResolvedEgressTrustBundles(sc); len(trustBundles) > 0 {
 		systemInfoSources = append(systemInfoSources, &ateapipb.SystemInfoDataSource{
 			TrustBundle: &ateapipb.TrustBundleDataSource{
-				Names: []string{sc.EgressTrustBundle},
+				Names: trustBundles,
 				Path:  substrateTrustBundleFileName,
 			},
 		})
-		// NODE_EXTRA_CA_CERTS, GIT_SSL_CAINFO, SSL_CERT_FILE, CURL_CA_BUNDLE,
-		// and SSL_CERT_DIR are all fixed, non-secret paths into the
-		// projected bundle — never per-agent config or a secret. The names
-		// come from substrateenv.TrustBundleVarNames, the single source of
-		// truth shared with pkg/sciontool/substrate's runExec.
+		// Every entry in substrateenv.TrustBundleVarNames is a fixed,
+		// non-secret path into the projected bundle — never per-agent config
+		// or a secret. The names come from substrateenv.TrustBundleVarNames,
+		// the single source of truth shared with pkg/sciontool/substrate's
+		// runExec and pkg/sciontool/initenv.
 		//
-		// SSL_CERT_DIR=/run/ate is set deliberately: it makes the gateway CA
-		// exclusive for Go and Python `ssl`, so a path that bypasses the
-		// gateway fails closed rather than silently trusting public roots
-		// (see deploy/substrate/README.md's egress_trust_bundle section).
+		// SSL_CERT_DIR=/run/ate keeps Go and Python `ssl` scoped to the
+		// projected bundle directory rather than silently falling back to the
+		// image trust store; when system-roots.ate.dev is projected alongside
+		// egress-mitm.ate.dev, trust-bundle.pem includes both MITM and public
+		// WebPKI roots (see deploy/substrate/README.md).
 		for _, name := range substrateenv.TrustBundleVarNames {
 			value := substrateTrustBundleFile
 			if name == "SSL_CERT_DIR" {

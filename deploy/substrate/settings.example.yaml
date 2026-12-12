@@ -101,6 +101,40 @@ runtimes:
       # "egress_trust_bundle: only needed under sdsmint". Leave unset on a
       # plain-gateway install; setting it there breaks every actor.
       # egress_trust_bundle: egress-mitm.ate.dev
+      # Use egress_trust_bundles with both egress-mitm.ate.dev and
+      # system-roots.ate.dev when mixing https (MITM) and tls_passthrough rules:
+      # egress_trust_bundles:
+      #   - egress-mitm.ate.dev
+      #   - system-roots.ate.dev
+      # Optional default protocol for hosts not matched by egress_rules
+      # ("https" or "tls_passthrough"):
+      # egress_default_protocol: tls_passthrough
+      # Optional per-host protocol overrides and atenet-egress credential
+      # injection rules (ate-secret:// or actor_jwt). Setting placeholder_env
+      # suppresses the raw secret from /scion/v1/bootstrap and provides a
+      # non-secret placeholder so SDKs still emit the target header:
+      # egress_rules:
+      #   - hostnames:
+      #       - api.anthropic.com
+      #     protocol: https
+      #     replace_headers:
+      #       - header: x-api-key
+      #         credential_uri: ate-secret://k8s.io/default/scion-creds/anthropic/api-key
+      #         placeholder_env: ANTHROPIC_API_KEY
+      #   - hostnames:
+      #       - api.github.com
+      #     protocol: https
+      #     replace_headers:
+      #       - header: Authorization
+      #         prefix: "Bearer "
+      #         credential_uri: ate-secret://k8s.io/default/scion-creds/github/token
+      #         # Caveat: do NOT set placeholder_env: GITHUB_TOKEN when Scion's
+      #         # GitHub App token refresh is active, or when agents perform
+      #         # git HTTPS operations against github.com via sciontool
+      #         # credential-helper (which uses HTTP Basic auth on github.com,
+      #         # not Bearer auth on api.github.com). Use a dedicated API var
+      #         # or omit placeholder_env for REST-only tools.
+      #         placeholder_env: GITHUB_API_TOKEN
       # Enable outbound WebSocket egress for actors (Conduit agent sessions,
       # port forwarding, and auto-expose). Requires Agent Substrate v1.1.0-rc.2+
       # (WebSocket over HTTP/1.1 in atenet-egress); leave false (default) on

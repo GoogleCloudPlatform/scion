@@ -15,6 +15,8 @@
 package substrate
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1112,4 +1114,491 @@ func TestRegistryAllowCovers(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateEgressTrustBundles_DualAndMutualExclusion(t *testing.T) {
+	if err := ValidateEgressTrustBundle(SystemRootsTrustBundle); err != nil {
+		t.Errorf("ValidateEgressTrustBundle(%q) = %v, want nil", SystemRootsTrustBundle, err)
+	}
+	if err := ValidateEgressTrustBundles([]string{EgressMITMTrustBundle, SystemRootsTrustBundle}); err != nil {
+		t.Errorf("ValidateEgressTrustBundles(dual) = %v, want nil", err)
+	}
+	for _, bad := range [][]string{
+		{""},
+		{"unknown.ate.dev"},
+		{EgressMITMTrustBundle, EgressMITMTrustBundle},
+		{SystemRootsTrustBundle, SystemRootsTrustBundle},
+	} {
+		if err := ValidateEgressTrustBundles(bad); err == nil {
+			t.Errorf("ValidateEgressTrustBundles(%v) = nil, want error", bad)
+		}
+	}
+
+	// Mutually exclusive with EgressTrustBundle.
+	err := Validate(&config.V1SubstrateConfig{
+		EgressTrustBundle:  EgressMITMTrustBundle,
+		EgressTrustBundles: []string{EgressMITMTrustBundle, SystemRootsTrustBundle},
+	})
+	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Errorf("Validate(both trust bundle fields) = %v, want mutual-exclusion error", err)
+	}
+}
+
+func TestResolvedEgressTrustBundles_AutoDualAndExplicit(t *testing.T) {
+	tests := []struct {
+		name string
+		sc   config.V1SubstrateConfig
+		want []string
+	}{
+		{
+			name: "unset returns nil",
+			sc:   config.V1SubstrateConfig{},
+			want: nil,
+		},
+		{
+			name: "pure MITM stays exclusive",
+			sc:   config.V1SubstrateConfig{EgressTrustBundle: EgressMITMTrustBundle},
+			want: []string{EgressMITMTrustBundle},
+		},
+		{
+			name: "legacy MITM + tls_passthrough default auto-adds system-roots",
+			sc: config.V1SubstrateConfig{
+				EgressTrustBundle:     EgressMITMTrustBundle,
+				EgressDefaultProtocol: EgressProtocolTLSPassthrough,
+			},
+			want: []string{EgressMITMTrustBundle, SystemRootsTrustBundle},
+		},
+		{
+			name: "legacy MITM + per-host tls_passthrough auto-adds system-roots",
+			sc: config.V1SubstrateConfig{
+				EgressTrustBundle: EgressMITMTrustBundle,
+				EgressRules: []config.V1SubstrateEgressRule{
+					{Hostnames: []string{"github.com"}, Protocol: EgressProtocolTLSPassthrough},
+				},
+			},
+			want: []string{EgressMITMTrustBundle, SystemRootsTrustBundle},
+		},
+		{
+			name: "explicit egress_trust_bundles preserved",
+			sc: config.V1SubstrateConfig{
+				EgressTrustBundles: []string{EgressMITMTrustBundle, SystemRootsTrustBundle},
+			},
+			want: []string{EgressMITMTrustBundle, SystemRootsTrustBundle},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolvedEgressTrustBundles(tc.sc)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("ResolvedEgressTrustBundles() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateCredentialURI(t *testing.T) {
+	valid := []string{
+		"ate-secret://k8s.io/default/ns1/example-api/token",
+		"ate-secret://k8s.io/default/ns1/example-api/tls.crt",
+		"ate-secret://secretmanager.googleapis.com/projects/my-proj/secrets/my-key/versions/latest",
+		"ate-secret://vault.example.com/kv/data",
+	}
+	for _, uri := range valid {
+		if err := ValidateCredentialURI(uri); err != nil {
+			t.Errorf("ValidateCredentialURI(%q) = %v, want nil", uri, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"https://k8s.io/default/ns1/secret/key",
+		"ATE-SECRET://k8s.io/default/ns1/secret/key",
+		"ate-secret:k8s.io/default/ns1/secret/key",
+		"ate-secret:///default/ns1/secret/key",
+		"ate-secret://k8s.io:50051/default/ns1/secret/key",
+		"ate-secret://k8s.io:/default/ns1/secret/key",
+		"ate-secret://user@k8s.io/default/ns1/secret/key",
+		"ate-secret://@k8s.io/default/ns1/secret/key",
+		"ate-secret://k8s.io/default/ns1/secret/key?cluster=remote",
+		"ate-secret://k8s.io/default/ns1/secret/key?",
+		"ate-secret://k8s.io/default/ns1/secret/key#frag",
+		"ate-secret://k8s.io/default/ns1/secret/key#",
+		"ate-secret://k8s.io/default/ns1/secret/tok%2Fen",
+		"ate-secret://k8s.io/default/ns1/secret/tok%41en",
+		"ate-secret://k8s.io/default/ns1/secret/tok en",
+		"ate-secret://k8s.io/default/ns1/secret/key/",
+		"ate-secret://k8s.io/onlyone",
+		"ate-secret://k8s.io/default//secret/key",
+		"ate-secret://UPPER.IO/default/ns1/secret/key",
+		"ate-secret://k8s.io/default/ns1/secret/key\n",
+	}
+	for _, uri := range invalid {
+		if err := ValidateCredentialURI(uri); err == nil {
+			t.Errorf("ValidateCredentialURI(%q) = nil, want error", uri)
+		}
+	}
+}
+
+func TestValidate_EgressRulesAndProtocolCompatibility(t *testing.T) {
+	validDual := func(rules ...config.V1SubstrateEgressRule) *config.V1SubstrateConfig {
+		return &config.V1SubstrateConfig{
+			EgressTrustBundles:    []string{EgressMITMTrustBundle, SystemRootsTrustBundle},
+			EgressDefaultProtocol: EgressProtocolTLSPassthrough,
+			EgressRules:           rules,
+		}
+	}
+
+	// Valid mixed credential-injection + actor JWT + passthrough config.
+	ok := validDual(
+		config.V1SubstrateEgressRule{
+			Hostnames: []string{"api.anthropic.com"},
+			Protocol:  EgressProtocolHTTPS,
+			ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+				{
+					Header:         "x-api-key",
+					CredentialURI:  "ate-secret://k8s.io/default/creds/anthropic/api-key",
+					PlaceholderEnv: "ANTHROPIC_API_KEY",
+				},
+			},
+		},
+		config.V1SubstrateEgressRule{
+			Hostnames: []string{"api.github.com", "github.com"},
+			ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+				{
+					Header:           "Authorization",
+					Prefix:           "Bearer ",
+					CredentialURI:    "ate-secret://k8s.io/default/creds/github/token",
+					PlaceholderEnv:   "GITHUB_TOKEN",
+					PlaceholderValue: "placeholder-gh",
+				},
+				{
+					Header: "X-Actor-Token",
+					Prefix: "Bearer ",
+					ActorJWT: &config.V1SubstrateActorJWTSource{
+						Audiences:         []string{"https://api.github.com"},
+						ExpirationSeconds: 900,
+					},
+				},
+			},
+		},
+		config.V1SubstrateEgressRule{
+			Hostnames: []string{"registry.npmjs.org"},
+			Protocol:  EgressProtocolTLSPassthrough,
+			Ports:     []int{443, 8443},
+		},
+	)
+	if err := Validate(ok); err != nil {
+		t.Fatalf("Validate(valid mixed config) = %v, want nil", err)
+	}
+
+	// Shared placeholder_env across two rules with identical effective value is valid.
+	sharedPlaceholder := validDual(
+		config.V1SubstrateEgressRule{
+			Hostnames: []string{"api.github.com"},
+			ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+				{Header: "Authorization", Prefix: "Bearer ", CredentialURI: "ate-secret://k8s.io/default/ns/gh/tok", PlaceholderEnv: "GITHUB_TOKEN"},
+			},
+		},
+		config.V1SubstrateEgressRule{
+			Hostnames: []string{"uploads.github.com"},
+			ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+				{Header: "Authorization", Prefix: "Bearer ", CredentialURI: "ate-secret://k8s.io/default/ns/gh/tok", PlaceholderEnv: "GITHUB_TOKEN"},
+			},
+		},
+	)
+	if err := Validate(sharedPlaceholder); err != nil {
+		t.Fatalf("Validate(shared placeholder_env) = %v, want nil", err)
+	}
+
+	// Invalid cases.
+	badCases := []struct {
+		name    string
+		cfg     *config.V1SubstrateConfig
+		wantSub string
+	}{
+		{
+			name: "egress_default_protocol https without MITM trust bundle",
+			cfg: &config.V1SubstrateConfig{
+				EgressDefaultProtocol: EgressProtocolHTTPS,
+			},
+			wantSub: "egress-mitm.ate.dev",
+		},
+		{
+			name: "egress_default_protocol http rejected",
+			cfg: &config.V1SubstrateConfig{
+				EgressDefaultProtocol: "http",
+			},
+			wantSub: "egress_default_protocol",
+		},
+		{
+			name: "explicit egress_trust_bundles missing system-roots when mixing tls_passthrough",
+			cfg: &config.V1SubstrateConfig{
+				EgressTrustBundles:    []string{EgressMITMTrustBundle},
+				EgressDefaultProtocol: EgressProtocolTLSPassthrough,
+			},
+			wantSub: SystemRootsTrustBundle,
+		},
+		{
+			name: "explicit egress_trust_bundles missing system-roots with per-host tls_passthrough",
+			cfg: &config.V1SubstrateConfig{
+				EgressTrustBundles: []string{EgressMITMTrustBundle},
+				EgressRules: []config.V1SubstrateEgressRule{
+					{Hostnames: []string{"registry.npmjs.org"}, Protocol: EgressProtocolTLSPassthrough},
+				},
+			},
+			wantSub: SystemRootsTrustBundle,
+		},
+		{
+			name: "https rule without MITM trust bundle",
+			cfg: &config.V1SubstrateConfig{
+				EgressTrustBundle: SystemRootsTrustBundle,
+				EgressRules: []config.V1SubstrateEgressRule{
+					{Hostnames: []string{"api.anthropic.com"}, Protocol: EgressProtocolHTTPS},
+				},
+			},
+			wantSub: EgressMITMTrustBundle,
+		},
+		{
+			name:    "empty hostnames",
+			cfg:     validDual(config.V1SubstrateEgressRule{Protocol: EgressProtocolHTTPS}),
+			wantSub: "hostnames",
+		},
+		{
+			name:    "in-cluster hostname rejected",
+			cfg:     validDual(config.V1SubstrateEgressRule{Hostnames: []string{"atenet-router.ate-system.svc.cluster.local"}, Protocol: EgressProtocolHTTPS}),
+			wantSub: "hostnames[0]",
+		},
+		{
+			name:    "IP address rejected",
+			cfg:     validDual(config.V1SubstrateEgressRule{Hostnames: []string{"169.254.169.254"}, Protocol: EgressProtocolHTTPS}),
+			wantSub: "hostnames[0]",
+		},
+		{
+			name:    "cleartext http protocol rejected",
+			cfg:     validDual(config.V1SubstrateEgressRule{Hostnames: []string{"api.example.com"}, Protocol: "http"}),
+			wantSub: "cleartext http",
+		},
+		{
+			name: "replace_headers on tls_passthrough rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				Protocol:  EgressProtocolTLSPassthrough,
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "Authorization", CredentialURI: "ate-secret://k8s.io/default/ns/sec/tok"},
+				},
+			}),
+			wantSub: "replace_headers",
+		},
+		{
+			name: "cross-rule host+port tie rejected",
+			cfg: validDual(
+				config.V1SubstrateEgressRule{Hostnames: []string{"api.example.com"}, Protocol: EgressProtocolHTTPS},
+				config.V1SubstrateEgressRule{Hostnames: []string{"API.EXAMPLE.COM."}, Protocol: EgressProtocolTLSPassthrough},
+			),
+			wantSub: "ties with",
+		},
+		{
+			name: "duplicate header case-insensitive rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "Authorization", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a"},
+					{Header: "authorization", CredentialURI: "ate-secret://k8s.io/default/ns/sec/b"},
+				},
+			}),
+			wantSub: "duplicated",
+		},
+		{
+			name: "invalid header name rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: ":authority", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a"},
+				},
+			}),
+			wantSub: "HTTP header name",
+		},
+		{
+			name: "control char in prefix rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "Authorization", Prefix: "Bearer \r\nInjected: yes", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a"},
+				},
+			}),
+			wantSub: "prefix",
+		},
+		{
+			name: "neither credential_uri nor actor_jwt rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "Authorization"},
+				},
+			}),
+			wantSub: "credential_uri or actor_jwt",
+		},
+		{
+			name: "both credential_uri and actor_jwt rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:        "Authorization",
+						CredentialURI: "ate-secret://k8s.io/default/ns/sec/a",
+						ActorJWT:      &config.V1SubstrateActorJWTSource{Audiences: []string{"aud"}, ExpirationSeconds: 600},
+					},
+				},
+			}),
+			wantSub: "not both",
+		},
+		{
+			name: "actor_jwt expiration out of range",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{
+						Header:   "Authorization",
+						ActorJWT: &config.V1SubstrateActorJWTSource{Audiences: []string{"aud"}, ExpirationSeconds: 60},
+					},
+				},
+			}),
+			wantSub: "expiration_seconds",
+		},
+		{
+			name: "placeholder_value without placeholder_env rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "x-api-key", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a", PlaceholderValue: "dummy"},
+				},
+			}),
+			wantSub: "placeholder_value requires placeholder_env",
+		},
+		{
+			name: "SCION_ placeholder_env rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "x-api-key", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a", PlaceholderEnv: "SCION_RUNTIME"},
+				},
+			}),
+			wantSub: "SCION_",
+		},
+		{
+			name: "trust-bundle placeholder_env rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "x-api-key", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a", PlaceholderEnv: "REQUESTS_CA_BUNDLE"},
+				},
+			}),
+			wantSub: "projected egress trust bundle",
+		},
+		{
+			name: "hook-denied placeholder_env rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+					{Header: "x-api-key", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a", PlaceholderEnv: "LD_PRELOAD"},
+				},
+			}),
+			wantSub: "reserved runtime or hook-denied",
+		},
+		{
+			name: "conflicting placeholder_value across rules rejected",
+			cfg: validDual(
+				config.V1SubstrateEgressRule{
+					Hostnames: []string{"api.github.com"},
+					ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+						{Header: "Authorization", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a", PlaceholderEnv: "GITHUB_TOKEN", PlaceholderValue: "val-a"},
+					},
+				},
+				config.V1SubstrateEgressRule{
+					Hostnames: []string{"github.com"},
+					ReplaceHeaders: []config.V1SubstrateCredentialHeader{
+						{Header: "Authorization", CredentialURI: "ate-secret://k8s.io/default/ns/sec/a", PlaceholderEnv: "GITHUB_TOKEN", PlaceholderValue: "val-b"},
+					},
+				},
+			),
+			wantSub: "conflicting placeholder values",
+		},
+		{
+			name: "out-of-range port rejected",
+			cfg: validDual(config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				Ports:     []int{0},
+			}),
+			wantSub: "out of range",
+		},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Validate(tc.cfg)
+			if err == nil {
+				t.Fatalf("Validate(%s) = nil, want error containing %q", tc.name, tc.wantSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("Validate(%s) error = %q, want substring %q", tc.name, err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestValidateEgressRules_LimitsAndCoalescing(t *testing.T) {
+	t.Run("single rule exceeding 256 hostnames rejected", func(t *testing.T) {
+		hosts := make([]string, 257)
+		for i := range hosts {
+			hosts[i] = fmt.Sprintf("h%03d.example.com", i)
+		}
+		cfg := config.V1SubstrateConfig{
+			EgressRules: []config.V1SubstrateEgressRule{
+				{Hostnames: hosts, Protocol: EgressProtocolTLSPassthrough},
+			},
+		}
+		if err := Validate(&cfg); err == nil || !strings.Contains(err.Error(), "256") {
+			t.Fatalf("Validate() = %v, want error mentioning 256 hostnames limit", err)
+		}
+	})
+
+	t.Run("150 separate two-port passthrough rules coalesce to 2 rules and pass", func(t *testing.T) {
+		rules := make([]config.V1SubstrateEgressRule, 150)
+		for i := range rules {
+			rules[i] = config.V1SubstrateEgressRule{
+				Hostnames: []string{fmt.Sprintf("svc%03d.example.com", i)},
+				Protocol:  EgressProtocolTLSPassthrough,
+				Ports:     []int{443, 8443},
+			}
+		}
+		cfg := config.V1SubstrateConfig{EgressRules: rules}
+		if err := Validate(&cfg); err != nil {
+			t.Fatalf("Validate() = %v, want nil (150 rules coalesce to 2 buckets)", err)
+		}
+	})
+
+	t.Run("257 distinct port buckets rejected", func(t *testing.T) {
+		rules := make([]config.V1SubstrateEgressRule, 257)
+		for i := range rules {
+			rules[i] = config.V1SubstrateEgressRule{
+				Hostnames: []string{"api.example.com"},
+				Protocol:  EgressProtocolTLSPassthrough,
+				Ports:     []int{1000 + i},
+			}
+		}
+		cfg := config.V1SubstrateConfig{EgressRules: rules}
+		if err := Validate(&cfg); err == nil || !strings.Contains(err.Error(), "256") {
+			t.Fatalf("Validate() = %v, want error exceeding 256 coalesced rules", err)
+		}
+	})
+
+	t.Run("ResolvedEgressTrustBundles returns canonical sorted order", func(t *testing.T) {
+		got := ResolvedEgressTrustBundles(config.V1SubstrateConfig{
+			EgressTrustBundles: []string{SystemRootsTrustBundle, EgressMITMTrustBundle},
+		})
+		want := []string{EgressMITMTrustBundle, SystemRootsTrustBundle}
+		if !slices.Equal(got, want) {
+			t.Errorf("ResolvedEgressTrustBundles() = %v, want canonical %v", got, want)
+		}
+	})
 }

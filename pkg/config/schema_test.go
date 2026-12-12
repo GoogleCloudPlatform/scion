@@ -17,6 +17,8 @@ package config
 import (
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -1900,6 +1902,128 @@ runtimes:
 	assert.NotEmpty(t, errors, "unknown key in the substrate object should fail validation")
 }
 
+func TestValidateSettings_SubstrateDualTrustAndEgressRulesValid(t *testing.T) {
+	data := []byte(`
+schema_version: "1"
+runtimes:
+  substrate-prod:
+    type: substrate
+    substrate:
+      api_endpoint: "api.ate-system.svc:443"
+      router_endpoint: "https://atenet-router.ate-system.svc"
+      egress_trust_bundles:
+        - egress-mitm.ate.dev
+        - system-roots.ate.dev
+      egress_default_protocol: tls_passthrough
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          protocol: https
+          ports: [443]
+          replace_headers:
+            - header: x-api-key
+              credential_uri: ate-secret://k8s.io/default/scion-creds/anthropic/api-key
+              placeholder_env: ANTHROPIC_API_KEY
+        - hostnames: ["api.example.com"]
+          protocol: https
+          replace_headers:
+            - header: Authorization
+              prefix: "Bearer "
+              actor_jwt:
+                audiences: ["https://api.example.com"]
+                expiration_seconds: 900
+        - hostnames: ["registry.npmjs.org"]
+          protocol: tls_passthrough
+`)
+	errors, err := ValidateSettings(data, "1")
+	require.NoError(t, err)
+	assert.Empty(t, errors, "dual trust bundles and egress_rules should pass schema validation")
+
+	// Also confirm koanf YAML loading preserves all nested fields cleanly.
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), data, 0o644))
+	vs, _, err := loadVersionedSettingsFileOnly(dir)
+	require.NoError(t, err)
+	sub := vs.Runtimes["substrate-prod"].Substrate
+	require.NotNil(t, sub)
+	assert.Equal(t, []string{"egress-mitm.ate.dev", "system-roots.ate.dev"}, sub.EgressTrustBundles)
+	assert.Equal(t, "tls_passthrough", sub.EgressDefaultProtocol)
+	require.Len(t, sub.EgressRules, 3)
+	assert.Equal(t, []string{"api.anthropic.com"}, sub.EgressRules[0].Hostnames)
+	assert.Equal(t, []int{443}, sub.EgressRules[0].Ports)
+	require.Len(t, sub.EgressRules[0].ReplaceHeaders, 1)
+	assert.Equal(t, "ate-secret://k8s.io/default/scion-creds/anthropic/api-key", sub.EgressRules[0].ReplaceHeaders[0].CredentialURI)
+	assert.Equal(t, "ANTHROPIC_API_KEY", sub.EgressRules[0].ReplaceHeaders[0].PlaceholderEnv)
+	require.NotNil(t, sub.EgressRules[1].ReplaceHeaders[0].ActorJWT)
+	assert.Equal(t, int64(900), sub.EgressRules[1].ReplaceHeaders[0].ActorJWT.ExpirationSeconds)
+}
+
+func TestValidateSettings_SubstrateEgressRulesInvalidValues(t *testing.T) {
+	badDocs := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "unknown egress_trust_bundles entry",
+			yaml: `
+schema_version: "1"
+runtimes:
+  substrate-prod:
+    type: substrate
+    substrate:
+      egress_trust_bundles: ["unknown.ate.dev"]
+`,
+		},
+		{
+			name: "invalid egress_default_protocol",
+			yaml: `
+schema_version: "1"
+runtimes:
+  substrate-prod:
+    type: substrate
+    substrate:
+      egress_default_protocol: http
+`,
+		},
+		{
+			name: "egress_rules unknown field",
+			yaml: `
+schema_version: "1"
+runtimes:
+  substrate-prod:
+    type: substrate
+    substrate:
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          unknown_key: true
+`,
+		},
+		{
+			name: "egress_rules actor_jwt expiration below 300",
+			yaml: `
+schema_version: "1"
+runtimes:
+  substrate-prod:
+    type: substrate
+    substrate:
+      egress_rules:
+        - hostnames: ["api.example.com"]
+          replace_headers:
+            - header: Authorization
+              actor_jwt:
+                audiences: ["https://api.example.com"]
+                expiration_seconds: 60
+`,
+		},
+	}
+	for _, tc := range badDocs {
+		t.Run(tc.name, func(t *testing.T) {
+			errors, err := ValidateSettings([]byte(tc.yaml), "1")
+			require.NoError(t, err)
+			assert.NotEmpty(t, errors, "expected schema validation error for %s", tc.name)
+		})
+	}
+}
+
 func TestValidateSettings_KubernetesBlockServiceAccount(t *testing.T) {
 	valid := []byte(`
 schema_version: "1"
@@ -2095,4 +2219,81 @@ func TestValidateSettings_UnknownKeyInsideRef(t *testing.T) {
 	assert.NotContains(t, errs[0].Message, "validation failed")
 	assert.Contains(t, errs[0].Error(), "server/maintenance")
 	assert.Contains(t, errs[0].Error(), "bogus_key")
+}
+
+func TestValidateSettings_SubstrateEgressSchemaConstraints(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "mutually exclusive egress_trust_bundle and egress_trust_bundles",
+			yaml: `
+schema_version: "1"
+runtimes:
+  sub:
+    type: substrate
+    substrate:
+      egress_trust_bundle: egress-mitm.ate.dev
+      egress_trust_bundles:
+        - egress-mitm.ate.dev
+`,
+		},
+		{
+			name: "replace_headers missing both credential_uri and actor_jwt",
+			yaml: `
+schema_version: "1"
+runtimes:
+  sub:
+    type: substrate
+    substrate:
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          replace_headers:
+            - header: x-api-key
+`,
+		},
+		{
+			name: "replace_headers setting both credential_uri and actor_jwt",
+			yaml: `
+schema_version: "1"
+runtimes:
+  sub:
+    type: substrate
+    substrate:
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          replace_headers:
+            - header: Authorization
+              credential_uri: ate-secret://k8s.io/default/ns/sec/k
+              actor_jwt:
+                audiences: ["https://api.anthropic.com"]
+                expiration_seconds: 300
+`,
+		},
+		{
+			name: "placeholder_value without placeholder_env",
+			yaml: `
+schema_version: "1"
+runtimes:
+  sub:
+    type: substrate
+    substrate:
+      egress_rules:
+        - hostnames: ["api.anthropic.com"]
+          replace_headers:
+            - header: x-api-key
+              credential_uri: ate-secret://k8s.io/default/ns/sec/k
+              placeholder_value: dummy
+`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			errs, err := ValidateSettings([]byte(tc.yaml), "1")
+			require.NoError(t, err)
+			assert.NotEmpty(t, errs, "expected schema validation error for %s", tc.name)
+		})
+	}
 }

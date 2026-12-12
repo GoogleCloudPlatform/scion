@@ -108,7 +108,10 @@ fidelity) and resumed onto any free worker. scion maps one agent onto one actor.
 | `worker_selector` | Copied into the ActorTemplate's `workerSelector`, matched against a `WorkerPool`'s own `metadata.labels` (not a Pod label — see `deploy/substrate/README.md`). Map keys in YAML settings files should avoid `.` (dots) because `koanf` splits dot-delimited keys during settings loading before `ValidateOperatorOnlySubstrateProfile` runs. |
 | `snapshot_storage` | Bucket/prefix sent as the ActorTemplate's `snapshot_config.storage_location`, e.g. `gs://bucket/prefix/` (accepted only with Substrate's `PerTemplateSnapshotLocation` preview gate; omit to use the `ate-api` server's `--snapshot-location`). |
 | `egress_allow` | Additional hostnames beyond the hub/git/model/telemetry hosts the runtime always adds (§7). Public FQDNs only — see `ValidateEgressAllow`. |
-| `egress_trust_bundle` | Names a Substrate trust bundle to project into the actor for the sdsmint MITM gateway (§7.1). Only `egress-mitm.ate.dev` is accepted. |
+| `egress_trust_bundle` | Names a single Substrate trust bundle to project into the actor (`egress-mitm.ate.dev` or `system-roots.ate.dev`, §7.1). Mutually exclusive with `egress_trust_bundles`. When set to `egress-mitm.ate.dev` alongside mixed `https` and `tls_passthrough` egress rules, `system-roots.ate.dev` is projected automatically alongside it. |
+| `egress_trust_bundles` | Explicit list of Substrate trust bundle names to project into `TrustBundleDataSource.Names` (e.g. `["egress-mitm.ate.dev", "system-roots.ate.dev"]`, §7.1). Mutually exclusive with `egress_trust_bundle`. |
+| `egress_default_protocol` | Default TLS protocol for public hosts (and `https://` hub endpoints) not matched by an explicit `egress_rules` entry: `https` or `tls_passthrough`. When empty, defaults to `https` if `egress-mitm.ate.dev` is projected, else `tls_passthrough`. |
+| `egress_rules` | Per-host TLS protocol overrides (`https` vs `tls_passthrough`), optional explicit ports (default `[443]`), and optional `atenet-egress` credential header replacement rules (`replace_headers` with `ate-secret://` URIs or `actor_jwt`, plus optional `placeholder_env`/`placeholder_value` to keep raw secrets out of `/scion/v1/bootstrap`, §7.2). Public FQDNs only. |
 | `websocket_egress` | Boolean, default `false`. Opt-in for Substrate v1.1.0-rc.2+ clusters whose `atenet-egress` carries WebSocket over HTTP/1.1: sets `enable_port_forwarding: true` in `POST /scion/v1/bootstrap` so `sciontool` enables Conduit agent sessions, port-forward tunnels, and autoexpose. Leave `false` on Substrate v1.0.x. |
 | `template_ready_timeout` | Bounds how long `Run` waits for a newly created ActorTemplate to become ready. Go duration string; defaults to 10 minutes. |
 | `image_digest_resolution` | Controls how `Run` handles unpinned image references (`""` or `"resolve"`, default: resolve registry-qualified tags to immutable `@sha256:...` digests via OCI Distribution v2; `"strict"`: refuse any unpinned image without contacting a registry). |
@@ -204,10 +207,11 @@ same image/resources/sandbox share one template.
   `memory_bytes`), snapshot fidelity (`SNAPSHOT_FIDELITY_MEMORY`), golden
   snapshot mode (`GOLDEN_SNAPSHOT_MODE_ENABLED`), the container's added
   capabilities, substrate-serve entrypoint version (`substrate-serve/v3`), the
-  container's wakeup probe)`, plus `egress_trust_bundle` appended when
-  non-empty, plus the bootstrap authentication parameters (`bootstrap_auth` mode,
-  and in `actor_jwt` mode the issuer, audience, and `sha256` of the
-  canonicalized public JWKS). Same
+  container's wakeup probe)`, plus the bootstrap authentication parameters
+  (`bootstrap_auth` mode, and in `actor_jwt` mode the issuer, audience, and
+  `sha256` of the canonicalized public JWKS), plus the resolved trust bundle
+  names and `substrateenv.TrustBundleVarNames` appended only when trust-bundle
+  projection is enabled. Same
   inputs always produce the same name, so concurrent `Run`s for the same
   effective template converge on one `CreateActorTemplate` instead of racing to
   create distinct ones. The entrypoint version is folded in so a change to the
@@ -218,22 +222,27 @@ same image/resources/sandbox share one template.
   never silently reuses a stale golden template. Folding the canonical JWKS
   digest into the template name ensures signing key rotation creates a fresh
   template carrying the new public keys rather than reusing a golden snapshot
-  baked with stale keys.
+  baked with stale keys. Resolved trust bundle names and CA env var names are
+  appended only when trust-bundle projection is enabled, since enabling or
+  changing them changes `buildActorTemplate`'s output (the `system-info` volume
+  and container Env — see §7.1), while per-actor `egress_rules` credential URIs
+  that do not change the trust bundle list reuse the existing golden template.
 - **Contents:** one container running the pinned image, command
   `["/usr/local/bin/sciontool", "substrate-serve"]`, `Env` carrying no secrets
   and no per-agent config ever — only cluster-wide public verification settings
   (`SCION_SUBSTRATE_BOOTSTRAP_JWT_ISSUER`, `SCION_SUBSTRATE_BOOTSTRAP_JWT_AUDIENCE`,
   `SCION_SUBSTRATE_BOOTSTRAP_JWT_JWKS` in `actor_jwt` mode, or
   `SCION_SUBSTRATE_BOOTSTRAP_ALLOW_FIRST_WINS=1` in `first_bootstrap_wins` mode)
-  and the fixed CA-bundle paths when `egress_trust_bundle` is set (see §7.1);
-  template-level `resources.limits` (`cpu_millicores` and `memory_bytes`, both
-  required > 0 in Substrate v1, from `cfg.Resources` limits -> requests ->
-  defaults `2`/`4Gi`); one `durableDir` volume at `/workspace`; in `actor_jwt`
-  mode (and/or when `egress_trust_bundle` is set), a read-only `system-info`
-  volume at `/run/ate` projecting per-actor identity metadata
-  (`ActorMetadataDataSource` → `/run/ate/actor/{atespace,name,uid}`, regenerated
-  on every `Run` and `Restore` and never persisted in golden snapshots) and,
-  when `egress_trust_bundle` is set, the gateway trust bundle; `snapshot_config`
+  and the fixed CA-bundle paths when `egress_trust_bundle` or
+  `egress_trust_bundles` is set (see §7.1); template-level `resources.limits`
+  (`cpu_millicores` and `memory_bytes`, both required > 0 in Substrate v1, from
+  `cfg.Resources` limits -> requests -> defaults `2`/`4Gi`); one `durableDir`
+  volume at `/workspace`; in `actor_jwt` mode (and/or when `egress_trust_bundle`
+  or `egress_trust_bundles` is set), a read-only `system-info` volume at
+  `/run/ate` projecting per-actor identity metadata (`ActorMetadataDataSource` →
+  `/run/ate/actor/{atespace,name,uid}`, regenerated on every `Run` and `Restore`
+  and never persisted in golden snapshots) and, when trust-bundle projection is
+  enabled, the gateway trust bundle(s); `snapshot_config`
   (`preferred_fidelity` = `SNAPSHOT_FIDELITY_MEMORY`,
   `golden_snapshot_config.mode` = `GOLDEN_SNAPSHOT_MODE_ENABLED`, optional
   `storage_location` from `snapshot_storage`); `worker_selector` from config
@@ -738,7 +747,8 @@ ActorTemplates, logs, or error strings, on either side of the bootstrap
 hop:
 
 - The ActorTemplate's container `Env` never carries secrets or per-agent
-  config (§3); only fixed CA-bundle paths when `egress_trust_bundle` is set.
+  config (§3); only fixed CA-bundle paths when `egress_trust_bundle` or
+  `egress_trust_bundles` is set.
 - Bootstrap file content is never logged or put in an error, on either the
   broker or the serve side (§5.4). Rejected-path errors (§5.5) name only the
   path, never content. The size-cap error (§5.4) names only the cap and the
@@ -756,11 +766,15 @@ hop:
 `Run` creates a per-actor `EgressPolicy` (`name: "default"`, step 5, §4) using
 Substrate v1's protocol- and port-aware rules (`HttpRule`, `HttpsRule`,
 `TlsPassthroughRule`, each with explicit `Ports` and sorted hostnames, grouped
-by `(protocol, port)` with no duplicate `(host, port)` ties). Public hosts are
-emitted on port `443` as `TlsPassthrough` when `egress_trust_bundle` is unset
-(no gateway CA in the actor) or `Https` (gateway-intercepted) when
-`egress_trust_bundle` is set; the trusted hub endpoint gets an explicit-port
-`Http` rule for `http://` or the public TLS rule on its own port for `https://`.
+by `(protocol, port, effects)` and chunked to `<= 256` hostnames per rule with
+no duplicate `(host, port)` ties). Explicit `egress_rules` entries take
+precedence on their `(hostname, port)` pairs (see §7.2); remaining public hosts
+are emitted on port `443` using `EffectiveDefaultEgressProtocol` (`https` when
+`egress-mitm.ate.dev` is projected unless overridden by
+`egress_default_protocol: tls_passthrough`, else `tls_passthrough`); the
+trusted hub endpoint gets an explicit-port `Http` rule for `http://` or the
+public TLS rule on its own port for `https://` (unless an explicit TLS
+`egress_rules` entry on that port already covers it).
 The allowlist covers:
 
 - the operator-configured hub endpoint host (never a creator/template
@@ -772,8 +786,9 @@ The allowlist covers:
   hostnames, because Cloud-Hypervisor guest `/etc/resolv.conf` does not
   populate Kubernetes `search svc.cluster.local` domains;
 - the git clone host, and the configured telemetry endpoint host — both
-  tenant-derived, and both added **only if an operator `egress_allow` entry
-  covers them** (exact match, or a wildcard entry one label above): a
+  tenant-derived, and both added **only if an operator `egress_allow` or
+  port-443 `egress_rules` entry covers them** (exact match, or a wildcard entry
+  one label above): a
   well-formed public hostname is not by itself trustworthy — a service like
   nip.io/sslip.io resolves an embedded IP octet on request, the cloud
   metadata address included, and a tenant can otherwise simply point their
@@ -818,7 +833,7 @@ The allowlist covers:
   operator-supplied entry is its own coverage).
 
 `egress_allow` is **allowlist-first and validated** (`ValidateEgressAllow`,
-`pkg/config/substrate_egress.go`): only public FQDNs (optionally wildcarded
+`pkg/runtime/substrate/egress.go`): only public FQDNs (optionally wildcarded
 as `*.example.com`) are accepted. Rejected include: any IP address or CIDR;
 catch-alls (`all`, `*`, `0.0.0.0/0`, `::/0`); a hostname whose top-level
 domain isn't a real, ICANN-delegated one (`egressAllowSuffixOK`; also
@@ -836,39 +851,97 @@ rebinding, or a covered hostname later resolving to a private or in-cluster
 address, is not closed by any client-side allowlist — only a post-resolution
 check by the egress proxy itself could close that, and none is added here.
 
-### 7.1 `egress_trust_bundle`: the sdsmint MITM gateway
+### 7.1 `egress_trust_bundle` / `egress_trust_bundles`: the sdsmint MITM gateway and dual trust
 
-Without `egress_trust_bundle`, `buildEgressPolicy` emits `TlsPassthrough` rules
-on port 443 so actors verify origin certificates directly against public roots.
-When the cluster runs the **sdsmint** MITM egress gateway
+Without a projected trust bundle, `buildEgressPolicy` emits `TlsPassthrough`
+rules on port 443 so actors verify origin certificates directly against public
+roots. When the cluster runs the **sdsmint** MITM egress gateway
 (`hack/install-ate.sh --deploy-atenet --experimental-use-sdsmint`), the gateway
-terminates every TLS connection and re-originates it with a per-SNI leaf
-certificate chained to its own CA — an actor validating only public roots
-rejects that certificate and every HTTPS request fails.
+terminates every TLS connection matched by an `HttpsRule` and re-originates it
+with a per-SNI leaf certificate chained to its own CA — an actor validating
+only public roots rejects that certificate and every intercepted HTTPS request
+fails.
 
-`egress_trust_bundle: egress-mitm.ate.dev` (the only egress-MITM trust bundle
-name scion/Substrate supports) is required if and only if the cluster runs
-sdsmint and the actor makes any HTTPS/TLS request. Setting it switches public port-443 egress rules
-from `TlsPassthrough` to `Https` (gateway-intercepted), and makes
-`buildActorTemplate` add a `system-info` volume (`trust_bundle.names:
-["egress-mitm.ate.dev"]`) projecting the gateway's CA to
-`/run/ate/trust-bundle.pem`, and set `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`,
-`SSL_CERT_FILE`, `CURL_CA_BUNDLE` (all pointing at that file) and
-`SSL_CERT_DIR=/run/ate` — the shared variable names live in
-`pkg/substrateenv.TrustBundleVarNames`, so `buildActorTemplate` and the
-serve-side exec path (§5.1, `runExec`'s own credential-drop environment)
-never drift apart. `SSL_CERT_DIR`
-is exclusive for Go and Python `ssl`, and only additive for curl, git and
-Node (see `deploy/substrate/README.md` for the full breakdown). Leaving
-`egress_trust_bundle` empty is byte-identical to today and keeps the
-template's content-address unchanged (§3); setting it on a plain
-(non-sdsmint) install breaks every actor at start, since nothing backs the
-named `ClusterTrustBundle`.
+Substrate supports two built-in trust bundle names: `egress-mitm.ate.dev` (the
+egress gateway's MITM CA) and `system-roots.ate.dev` (Substrate's public WebPKI
+root store). Operators configure either `egress_trust_bundle` (single name) or
+`egress_trust_bundles` (list, mirroring `TrustBundleDataSource.Names`, mutually
+exclusive with `egress_trust_bundle`):
 
-`runExec`'s direct credential drop carries these vars through explicitly
-regardless (see §5.1); unlike the login-shell-based mechanism this replaced,
-nothing here depends on a particular `su` version being present in the
-image.
+- Pure MITM (`egress_trust_bundle: egress-mitm.ate.dev` with no
+  `tls_passthrough` rules): projects `["egress-mitm.ate.dev"]` only, keeping
+  `SSL_CERT_DIR=/run/ate` exclusive to the gateway CA for Go and Python `ssl`.
+- Mixed `https` + `tls_passthrough` (`egress_trust_bundles:
+  ["egress-mitm.ate.dev", "system-roots.ate.dev"]`, or legacy
+  `egress_trust_bundle: egress-mitm.ate.dev` alongside `egress_default_protocol:
+  tls_passthrough` or any `tls_passthrough` entry in `egress_rules`): projects
+  both `egress-mitm.ate.dev` and `system-roots.ate.dev` into
+  `/run/ate/trust-bundle.pem` so both gateway-intercepted `https` hosts and
+  origin-verified `tls_passthrough` hosts validate cleanly. An explicit
+  `egress_trust_bundles` list that includes `egress-mitm.ate.dev` while
+  omitting `system-roots.ate.dev` fails validation closed when mixed with
+  `tls_passthrough` rules.
+
+When trust-bundle projection is enabled, `buildActorTemplate` adds a
+`system-info` volume projecting the resolved bundle names to
+`/run/ate/trust-bundle.pem` and sets `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`,
+`SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `DENO_CERT` (all
+pointing at `/run/ate/trust-bundle.pem`), and `SSL_CERT_DIR=/run/ate`. The
+shared variable names live in `pkg/substrateenv.TrustBundleVarNames`, so
+`buildActorTemplate`, `pkg/sciontool/initenv`, and serve-side `runExec` (§5.1)
+never drift apart. Leaving both `egress_trust_bundle` and
+`egress_trust_bundles` empty is byte-identical to having no trust bundle and
+keeps the template's content-address unchanged (§3).
+
+### 7.2 Per-host protocol selection and `atenet-egress` credential injection (`egress_rules`)
+
+`egress_default_protocol` (`https` or `tls_passthrough`) and `egress_rules` let
+operators select `https` (MITM-intercepted) vs `tls_passthrough` per hostname
+(and optional explicit port list, default `[443]`) and attach
+`HttpRuleEffects.ReplaceHeaders` (`ate-secret://` credential provider URIs or
+`actor_jwt`) to `https` rules so model API keys and GitHub tokens are injected
+by `atenet-egress` instead of copied into actor memory via
+`/scion/v1/bootstrap`:
+
+- Every hostname in `egress_rules` passes the same `NormalizeEgressAllowEntry`
+  public-FQDN validator as `egress_allow`; cleartext `http` is rejected on
+  public `egress_rules`.
+- Explicit `egress_rules` entries take precedence over default port-443 rules
+  (including hardcoded model hosts such as `api.anthropic.com`, derived
+  `vertex-ai` hosts, and `egress_allow` entries) on matching or wildcard-covered
+  `(hostname, port)` pairs without emitting shadowing default rules or
+  duplicate admission ties; duplicate `(hostname, port)` declarations across
+  `egress_rules` fail validation closed.
+- A tenant-derived host covered by a port-443 `egress_rules` entry (exact or
+  wildcard) is accepted without emitting a separate default-protocol rule that
+  would shadow a wildcard rule's protocol or credential-injection effects.
+- `replace_headers` entries validate HTTP header names (RFC 9110 token),
+  control-character-free prefixes, case-insensitive header uniqueness, XOR
+  between `credential_uri` (`ate-secret://<provider-class>/<provider-name>/<tail>`,
+  matching `ateapi` admission) and `actor_jwt` (`audiences` 1..16 unique <=512
+  chars, `expiration_seconds` 300..3600), and reject `tls_passthrough`.
+- Setting `placeholder_env` (and optional `placeholder_value`, default
+  `scion-egress-injected`) on a `replace_headers` entry wires placeholder
+  substitution end-to-end across broker env-gather preflight
+  (`pkg/runtimebroker`), auth resolution and harness secret staging
+  (`pkg/agent/run.go` via `EgressPlaceholderEnvRuntime`), and defense-in-depth
+  sanitization in `buildBootstrapEnvForSubstrate` +
+  `buildBootstrapFilesForSubstrate` (covering env vars and
+  `.scion/harness/secrets/<NAME>`). Raw secrets never enter actor memory,
+  staged harness secret files, or `/scion/v1/bootstrap`, and zero-secret Hub
+  deployments satisfy `CheckStagedAuth` and container-side `provision.py`
+  without overriding explicit or auto-detected non-API-key auth modes (such as
+  `vertex-ai`, `oauth-token`, or `auth-file`) on shared Substrate profiles.
+  Reserved `SCION_*`, trust-bundle, core OS, and hook-denied variable names are
+  rejected.
+- All new fields live on operator-only `V1SubstrateConfig` and are enforced by
+  `ValidateOperatorOnlySubstrateProfile` (§2). Gateway-side `EgressPolicy`
+  updates (including changes to `replace_headers` URIs, headers, prefixes, or
+  `actor_jwt`) reconcile in place across native suspend/resume via
+  `ensureActorEgressPolicy` (`proto.Equal`); adding or changing
+  `placeholder_env` / `placeholder_value` requires a full `stop` and `start`
+  for already-running actor processes to observe the updated environment
+  variable.
 
 ## 8. Privilege drop and rootfs
 
@@ -1329,8 +1402,9 @@ every runtime — not a substrate-specific mechanism:
   digest-pinned `image:` in `profiles.<name>.harness_overrides.<hc>.image` or
   `harness_configs.<hc>.image`, or pass `--image`.
 - **HTTPS egress inspection (`HttpsRule`) requires the sdsmint MITM gateway**
-  and `egress_trust_bundle` (§7.1); without it, public port-443 hosts use
-  `TlsPassthrough` (SNI-filtered without TLS decryption).
+  and `egress-mitm.ate.dev` in `egress_trust_bundle` or `egress_trust_bundles`
+  (§7.1); without it, public port-443 hosts use `TlsPassthrough` (SNI-filtered
+  without TLS decryption).
 - **The every-prefix symlink guard (§5.5) is not a general TOCTOU
   guarantee** — it depends on `substrate-serve` being the sole writer during
   bootstrap.
@@ -1347,9 +1421,11 @@ every runtime — not a substrate-specific mechanism:
 - **Hub `PATCH` (`EditNow`) changes to boot-time fields (`image`, `resources`,
   `env`, `secrets`, `limits`) made while an agent is `suspended` do not apply
   to an in-place memory-restored resume** (`hub.native_suspend`, §4): `EgressPolicy`
-  (`egress_allow`) and `~/.scion/transport-token` + `~/.scion/scion-token` are
-  reconciled in place on resume, whereas changing boot-time VM/container
-  fields requires a full `stop` and `start` to recreate the actor.
+  (`egress_allow`, `egress_rules` gateway-side rules/`replace_headers`) and
+  `~/.scion/transport-token` + `~/.scion/scion-token` are reconciled in place
+  on resume, whereas changing boot-time VM/container fields (including adding
+  or changing `egress_rules[].replace_headers[].placeholder_env` or
+  `placeholder_value`) requires a full `stop` and `start` to recreate the actor.
 
 ## 11. Future work
 

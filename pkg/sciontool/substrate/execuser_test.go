@@ -28,7 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 )
 
-// TestTrustBundleEnvPairs_AllCAVarsSet is test (b): with all 5 candidate
+// TestTrustBundleEnvPairs_AllCAVarsSet is test (b): with all candidate
 // vars set, every one of them is carried through, in
 // substrateenv.TrustBundleVarNames's order.
 func TestTrustBundleEnvPairs_AllCAVarsSet(t *testing.T) {
@@ -37,11 +37,13 @@ func TestTrustBundleEnvPairs_AllCAVarsSet(t *testing.T) {
 		"GIT_SSL_CAINFO=/run/ate/trust-bundle.pem",
 		"SSL_CERT_FILE=/run/ate/trust-bundle.pem",
 		"CURL_CA_BUNDLE=/run/ate/trust-bundle.pem",
+		"REQUESTS_CA_BUNDLE=/run/ate/trust-bundle.pem",
+		"DENO_CERT=/run/ate/trust-bundle.pem",
 		"SSL_CERT_DIR=/run/ate",
 	}
 	got := trustBundleEnvPairs(env)
 	gotNames := namesOf(got)
-	want := "NODE_EXTRA_CA_CERTS,GIT_SSL_CAINFO,SSL_CERT_FILE,CURL_CA_BUNDLE,SSL_CERT_DIR"
+	want := "NODE_EXTRA_CA_CERTS,GIT_SSL_CAINFO,SSL_CERT_FILE,CURL_CA_BUNDLE,REQUESTS_CA_BUNDLE,DENO_CERT,SSL_CERT_DIR"
 	if gotNames != want {
 		t.Errorf("trustBundleEnvPairs names = %q, want %q", gotNames, want)
 	}

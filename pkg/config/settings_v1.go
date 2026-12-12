@@ -3577,30 +3577,44 @@ type V1SubstrateConfig struct {
 	// (substrate-runtime.md §5.2); an entry that reaches either of those
 	// would defeat it.
 	EgressAllow []string `json:"egress_allow,omitempty" yaml:"egress_allow,omitempty" koanf:"egress_allow"`
-	// EgressTrustBundle names a Substrate trust bundle to project into every
-	// actor as a system-info volume, so the actor can validate the egress
-	// gateway's own TLS certificate (docs/guides/egress-trust-bundle.md in
-	// agent-substrate/substrate).
-	//
-	// Required iff the cluster runs the sdsmint egress gateway
-	// (`hack/install-ate.sh --deploy-atenet --experimental-use-sdsmint`) and
-	// the actor makes any HTTPS/TLS request: under sdsmint, the gateway
-	// terminates every TLS connection and re-originates it with a per-SNI
-	// leaf certificate chained to its own CA, which the actor otherwise has
-	// no way to validate. Setting this on a plain (non-sdsmint) install
-	// breaks every actor instead: nothing backs the named
-	// ClusterTrustBundle, so the actor fails to start (see
-	// pkg/runtime/substrate.Validate and buildActorTemplate's doc comment).
+	// EgressTrustBundle names a single Substrate trust bundle to project into
+	// every actor as a system-info volume, so the actor can validate TLS
+	// connections through the egress gateway (docs/guides/egress-trust-bundle.md
+	// in agent-substrate/substrate). Mutually exclusive with EgressTrustBundles.
 	//
 	// Empty (the default) is off, and off is byte-identical to today: no
 	// system-info volume, no mount, no env. Validated by
-	// pkg/runtime/substrate.Validate: when non-empty it must be exactly
-	// "egress-mitm.ate.dev", the only egress-MITM trust bundle name
-	// scion/Substrate supports. Kept as a string validated against a one-name
-	// allowlist, not a bool, deliberately: it mirrors Substrate's own
-	// trustBundle.names, and a future additional name needs only an allowlist
-	// entry here, not a schema change.
+	// pkg/runtime/substrate.Validate against Substrate's built-in trust bundle
+	// allowlist: "egress-mitm.ate.dev" (sdsmint MITM gateway CA) and
+	// "system-roots.ate.dev" (public WebPKI roots). When set to
+	// "egress-mitm.ate.dev" and the runtime mixes https and tls_passthrough
+	// egress rules (via egress_default_protocol or egress_rules),
+	// "system-roots.ate.dev" is automatically projected alongside it so
+	// passthrough connections validate cleanly.
 	EgressTrustBundle string `json:"egress_trust_bundle,omitempty" yaml:"egress_trust_bundle,omitempty" koanf:"egress_trust_bundle"`
+	// EgressTrustBundles names one or more Substrate trust bundles to project
+	// into every actor's system-info TrustBundleDataSource.Names (for example
+	// ["egress-mitm.ate.dev", "system-roots.ate.dev"] when mixing https MITM
+	// rules with tls_passthrough rules). Mutually exclusive with
+	// EgressTrustBundle. Each entry must be in Substrate's built-in allowlist
+	// ("egress-mitm.ate.dev", "system-roots.ate.dev") with no duplicates.
+	EgressTrustBundles []string `json:"egress_trust_bundles,omitempty" yaml:"egress_trust_bundles,omitempty" koanf:"egress_trust_bundles"`
+	// EgressDefaultProtocol selects the default TLS protocol for public hosts
+	// (and https:// hub endpoints) not matched by an explicit egress_rules
+	// entry: "https" (MITM-intercepted at atenet-egress; requires
+	// "egress-mitm.ate.dev" in egress_trust_bundle or egress_trust_bundles) or
+	// "tls_passthrough" (SNI-filtered without decryption). When empty, defaults
+	// to "https" if "egress-mitm.ate.dev" is projected and "tls_passthrough"
+	// otherwise.
+	EgressDefaultProtocol string `json:"egress_default_protocol,omitempty" yaml:"egress_default_protocol,omitempty" koanf:"egress_default_protocol"`
+	// EgressRules configures per-host protocol selection ("https" vs
+	// "tls_passthrough"), optional explicit ports, and optional gateway-side
+	// credential injection (replace_headers with ate-secret:// URIs or actor
+	// JWTs) on Substrate actors. Every hostname is validated with the same
+	// public-FQDN grammar as egress_allow, and rules override the default
+	// protocol for matching (hostname, port) pairs without producing admission
+	// ties.
+	EgressRules []V1SubstrateEgressRule `json:"egress_rules,omitempty" yaml:"egress_rules,omitempty" koanf:"egress_rules"`
 	// TemplateReadyTimeout bounds how long Run waits for a newly created
 	// ActorTemplate to become ready (a Go duration string, e.g. "10m").
 	// Defaults to 10 minutes when empty.
@@ -3684,6 +3698,67 @@ type V1SubstrateConfig struct {
 	// namespace (/var/run/secrets/kubernetes.io/serviceaccount/namespace)
 	// when running in-cluster.
 	StateNamespace string `json:"state_namespace,omitempty" yaml:"state_namespace,omitempty" koanf:"state_namespace"`
+}
+
+// V1SubstrateEgressRule configures per-host TLS protocol selection and optional
+// gateway-side credential injection on a Substrate actor's EgressPolicy.
+type V1SubstrateEgressRule struct {
+	// Hostnames lists public FQDNs (optionally wildcarded as "*.example.com")
+	// governed by this rule. Validated by the same public-FQDN grammar as
+	// egress_allow.
+	Hostnames []string `json:"hostnames,omitempty" yaml:"hostnames,omitempty" koanf:"hostnames"`
+	// Protocol selects "https" (MITM-intercepted at atenet-egress) or
+	// "tls_passthrough" (SNI-filtered without decryption). When omitted,
+	// defaults to "https" if replace_headers is non-empty, otherwise the
+	// runtime's effective default egress protocol.
+	Protocol string `json:"protocol,omitempty" yaml:"protocol,omitempty" koanf:"protocol"`
+	// Ports selects explicit TCP destination ports (1..65535, up to 16 unique
+	// entries). Defaults to [443] when empty.
+	Ports []int `json:"ports,omitempty" yaml:"ports,omitempty" koanf:"ports"`
+	// ReplaceHeaders configures atenet-egress header replacement effects
+	// (ate-secret:// credential URIs or actor JWTs) on matching HTTPS requests.
+	// Rejected when the effective protocol is "tls_passthrough".
+	ReplaceHeaders []V1SubstrateCredentialHeader `json:"replace_headers,omitempty" yaml:"replace_headers,omitempty" koanf:"replace_headers"`
+}
+
+// V1SubstrateCredentialHeader replaces an outbound HTTPS request header at
+// atenet-egress so raw credentials stay outside the actor sandbox. Exactly one
+// of CredentialURI or ActorJWT must be set.
+type V1SubstrateCredentialHeader struct {
+	// Header is the case-insensitive HTTP request header name to replace when
+	// present on an outbound request (e.g. "Authorization", "x-api-key").
+	Header string `json:"header,omitempty" yaml:"header,omitempty" koanf:"header"`
+	// Prefix is prepended verbatim to the resolved credential value (for
+	// example, "Bearer " including the trailing space).
+	Prefix string `json:"prefix,omitempty" yaml:"prefix,omitempty" koanf:"prefix"`
+	// CredentialURI references a secret resolved by a Substrate credential
+	// provider ("ate-secret://<provider-class>/<provider-name>/<tail>").
+	// Mutually exclusive with ActorJWT.
+	CredentialURI string `json:"credential_uri,omitempty" yaml:"credential_uri,omitempty" koanf:"credential_uri"`
+	// ActorJWT asks atenet-egress to mint and inject a Substrate actor identity
+	// JWT for the requesting actor. Mutually exclusive with CredentialURI.
+	ActorJWT *V1SubstrateActorJWTSource `json:"actor_jwt,omitempty" yaml:"actor_jwt,omitempty" koanf:"actor_jwt"`
+	// PlaceholderEnv optionally names an actor environment variable (such as
+	// "ANTHROPIC_API_KEY" or "OPENAI_API_KEY") whose real value is suppressed
+	// from /scion/v1/bootstrap and replaced with a non-secret placeholder so
+	// client SDKs emit the target header for atenet-egress to replace while raw
+	// secret material never enters actor memory.
+	PlaceholderEnv string `json:"placeholder_env,omitempty" yaml:"placeholder_env,omitempty" koanf:"placeholder_env"`
+	// PlaceholderValue optionally overrides the non-secret placeholder written
+	// to PlaceholderEnv (defaults to "scion-egress-injected" when
+	// PlaceholderEnv is set and PlaceholderValue is empty). Rejected when
+	// PlaceholderEnv is empty.
+	PlaceholderValue string `json:"placeholder_value,omitempty" yaml:"placeholder_value,omitempty" koanf:"placeholder_value"`
+}
+
+// V1SubstrateActorJWTSource configures gateway-minted actor JWT injection for
+// a V1SubstrateCredentialHeader.
+type V1SubstrateActorJWTSource struct {
+	// Audiences populate the JWT's aud claim (1..16 distinct non-empty strings,
+	// each up to 512 characters).
+	Audiences []string `json:"audiences,omitempty" yaml:"audiences,omitempty" koanf:"audiences"`
+	// ExpirationSeconds is the minted JWT's lifetime in seconds (300..3600).
+	ExpirationSeconds int64 `json:"expiration_seconds,omitempty" yaml:"expiration_seconds,omitempty" koanf:"expiration_seconds"`
 }
 
 // V1RuntimeConfig extends RuntimeConfig with a Type field.

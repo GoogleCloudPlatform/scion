@@ -66,10 +66,13 @@ scion delete warm-template-check
 
 Re-warm before pointing real traffic at anything that changes the template's
 content-addressed name — a new image digest, resource shape,
-`worker_selector`, `egress_trust_bundle`, `bootstrap_auth`, `actor_jwt_issuer`,
-or an IdP signing-key rotation (which changes the embedded public JWKS digest).
-(In Substrate v1.0.0, sandbox class and `SandboxConfig` live on the
-`WorkerPool` via `cluster/workerpool.yaml` rather than in broker settings.)
+`worker_selector`, `egress_trust_bundle` / `egress_trust_bundles`,
+`egress_default_protocol` / `egress_rules` changes that cause legacy
+`egress_trust_bundle: egress-mitm.ate.dev` to add or drop
+`system-roots.ate.dev`, `bootstrap_auth`, `actor_jwt_issuer`, or an IdP
+signing-key rotation (which changes the embedded public JWKS digest). (In
+Substrate v1.0.0, sandbox class and `SandboxConfig` live on the `WorkerPool`
+via `cluster/workerpool.yaml` rather than in broker settings.)
 
 ## After a broker restart
 

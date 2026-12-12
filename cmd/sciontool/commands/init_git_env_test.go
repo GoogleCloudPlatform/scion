@@ -36,7 +36,7 @@ func TestConfigureGitCommandWithPolicy_FromScratchEnvAndWithheldFiltering(t *tes
 	// Clear trust-bundle and proxy vars first so container environment does not
 	// leak extra entries into the exact comparison.
 	for _, k := range []string{
-		"NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "SSL_CERT_FILE", "CURL_CA_BUNDLE", "SSL_CERT_DIR",
+		"NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "DENO_CERT", "SSL_CERT_DIR",
 		"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy",
 	} {
 		t.Setenv(k, "")

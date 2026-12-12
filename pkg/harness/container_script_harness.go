@@ -122,6 +122,9 @@ func NewContainerScriptHarness(configDirPath string, entry config.HarnessConfigE
 // Name returns the harness type from config.yaml.
 func (c *ContainerScriptHarness) Name() string { return c.entry.Harness }
 
+// AuthMetadata returns the harness config's declared auth metadata, or nil.
+func (c *ContainerScriptHarness) AuthMetadata() *config.HarnessAuthMetadata { return c.entry.Auth }
+
 // DefaultConfigDir returns the harness-native config directory (e.g. .claude).
 func (c *ContainerScriptHarness) DefaultConfigDir() string { return c.entry.ConfigDir }
 

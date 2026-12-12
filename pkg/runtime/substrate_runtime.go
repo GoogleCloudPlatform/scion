@@ -281,9 +281,9 @@ var substrateRuntimeBuilder = newSubstrateRuntimeFromConfig
 
 // substrateRuntimeCacheKey returns a canonical, deterministic string key for
 // cfg. encoding/json sorts map keys and has no other source of
-// nondeterminism for this struct (all fields are booleans, strings, a string
-// map, or a string slice), so two configs with the same field values always
-// produce the same key regardless of construction order.
+// nondeterminism for this struct (all fields are booleans, strings, string maps,
+// slices, or nested egress rule structs), so two configs with the same field
+// values always produce the same key regardless of construction order.
 func substrateRuntimeCacheKey(cfg config.V1SubstrateConfig) (string, error) {
 	b, err := json.Marshal(cfg)
 	if err != nil {
@@ -558,6 +558,17 @@ func (r *SubstrateRuntime) PerProfileInstances() bool { return true }
 
 var _ PerProfileInstancesRuntime = (*SubstrateRuntime)(nil)
 
+// EgressPlaceholderEnv implements EgressPlaceholderEnvRuntime. Returns the
+// non-secret placeholder env map configured across r.cfg.EgressRules so
+// pkg/agent and pkg/runtimebroker can replace raw secrets prior to harness
+// staging (ApplyAuthSettings) and satisfy auth preflight (CheckStagedAuth /
+// env-gather) when secrets live solely in Substrate credential providers.
+func (r *SubstrateRuntime) EgressPlaceholderEnv() map[string]string {
+	return substrate.EgressPlaceholderEnv(r.cfg)
+}
+
+var _ EgressPlaceholderEnvRuntime = (*SubstrateRuntime)(nil)
+
 // SupportsAttach implements AttachCapableRuntime. Substrate supports
 // interactive PTY attach through the broker's DialPTY path (WebSocket to
 // /scion/v1/pty on sciontool substrate-serve via atenet-router) and, when
@@ -623,11 +634,11 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	if isEmptyPerAgentRun(cfg) {
 		return "", errEmptyPerAgentSubstrate
 	}
-	// Fail fast on a misconfigured egress_allow before touching the control
-	// plane at all. NewSubstrateRuntime already validates this at
-	// construction time; this is a defensive re-check in case a
-	// SubstrateRuntime was ever built by another path (e.g. tests) that
-	// skipped it.
+	// Fail fast on a misconfigured substrate block (endpoints, egress_allow,
+	// trust bundles, egress_rules) before touching the control plane at all.
+	// NewSubstrateRuntime already validates this at construction time; this is
+	// a defensive re-check in case a SubstrateRuntime was ever built by another
+	// path (e.g. tests) that skipped it.
 	if err := substrate.Validate(&r.cfg); err != nil {
 		return "", err
 	}
@@ -675,7 +686,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	if err != nil {
 		return "", r.redact(cfg, err)
 	}
-	files, err := buildBootstrapFiles(cfg)
+	files, err := buildBootstrapFilesForSubstrate(cfg, r.cfg)
 	if err != nil {
 		return "", r.redact(cfg, err)
 	}
@@ -766,7 +777,7 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	// Step 5: egress policy. (r.cfg was already validated at the top of
 	// Run; r.cfg is immutable for the lifetime of this call, so revalidating
 	// it here would only ever re-check the same result.)
-	env := buildBootstrapEnv(cfg)
+	env := buildBootstrapEnvForSubstrate(cfg, r.cfg)
 	policy, err := r.egressPolicy(cfg, env, atespace, actorName)
 	if err != nil {
 		cleanup()

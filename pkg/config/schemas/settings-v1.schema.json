@@ -672,8 +672,116 @@
             },
             "egress_trust_bundle": {
               "type": "string",
-              "enum": ["", "egress-mitm.ate.dev"],
-              "description": "Name of a Substrate trust bundle to project into every actor so it can validate the egress gateway's own TLS certificate. Required iff the cluster runs the sdsmint egress gateway and the actor makes any HTTPS/TLS request; setting it on a plain (non-sdsmint) install breaks every actor. Empty (the default) is off. The only value Substrate currently supports is \"egress-mitm.ate.dev\" (see V1SubstrateConfig.EgressTrustBundle and ValidateEgressTrustBundle)."
+              "enum": ["", "egress-mitm.ate.dev", "system-roots.ate.dev"],
+              "description": "Name of a single Substrate trust bundle to project into every actor (\"egress-mitm.ate.dev\" or \"system-roots.ate.dev\"). Mutually exclusive with egress_trust_bundles. Empty (the default) is off. When set to \"egress-mitm.ate.dev\" alongside mixed https and tls_passthrough egress rules, \"system-roots.ate.dev\" is projected automatically alongside it."
+            },
+            "egress_trust_bundles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["egress-mitm.ate.dev", "system-roots.ate.dev"]
+              },
+              "uniqueItems": true,
+              "description": "List of Substrate trust bundle names to project into every actor's system-info TrustBundleDataSource.Names (e.g. [\"egress-mitm.ate.dev\", \"system-roots.ate.dev\"] when mixing https MITM and tls_passthrough egress rules). Mutually exclusive with egress_trust_bundle."
+            },
+            "egress_default_protocol": {
+              "type": "string",
+              "enum": ["", "https", "tls_passthrough"],
+              "description": "Default TLS protocol for public hosts (and https:// hub endpoints) not matched by an explicit egress_rules entry. Empty defaults to \"https\" when \"egress-mitm.ate.dev\" is projected and \"tls_passthrough\" otherwise."
+            },
+            "egress_rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "hostnames": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 256,
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Public FQDNs (optionally wildcarded as \"*.example.com\") governed by this egress rule, validated by the same public-FQDN grammar as egress_allow."
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": ["", "https", "tls_passthrough"],
+                    "description": "TLS handling at atenet-egress: \"https\" (MITM-intercepted; requires \"egress-mitm.ate.dev\" trust bundle) or \"tls_passthrough\" (SNI-filtered without decryption). Empty defaults to \"https\" when replace_headers is set, otherwise the effective default egress protocol."
+                  },
+                  "ports": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "items": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                    "description": "Explicit TCP destination ports (1..65535). Defaults to [443] when omitted."
+                  },
+                  "replace_headers": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "header": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Case-insensitive HTTP request header name to replace when present on outbound requests (e.g. \"Authorization\", \"x-api-key\")."
+                        },
+                        "prefix": {
+                          "type": "string",
+                          "description": "String prepended verbatim to the resolved credential value (e.g. \"Bearer \")."
+                        },
+                        "credential_uri": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Substrate credential provider URI (ate-secret://<provider-class>/<provider-name>/<tail>). Mutually exclusive with actor_jwt."
+                        },
+                        "actor_jwt": {
+                          "type": "object",
+                          "properties": {
+                            "audiences": {
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 16,
+                              "uniqueItems": true,
+                              "items": { "type": "string", "minLength": 1, "maxLength": 512 },
+                              "description": "Audiences bound to the minted actor JWT's aud claim."
+                            },
+                            "expiration_seconds": {
+                              "type": "integer",
+                              "minimum": 300,
+                              "maximum": 3600,
+                              "description": "Lifetime of each minted actor JWT in seconds (300..3600)."
+                            }
+                          },
+                          "required": ["audiences", "expiration_seconds"],
+                          "additionalProperties": false,
+                          "description": "Mint and inject a Substrate actor identity JWT instead of fetching from a credential provider. Mutually exclusive with credential_uri."
+                        },
+                        "placeholder_env": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Optional actor environment variable name whose real secret value is withheld from bootstrap and replaced with a non-secret placeholder so client SDKs emit the target header."
+                        },
+                        "placeholder_value": {
+                          "type": "string",
+                          "description": "Optional non-secret placeholder value written to placeholder_env (defaults to \"scion-egress-injected\"). Requires placeholder_env."
+                        }
+                      },
+                      "required": ["header"],
+                      "oneOf": [
+                        { "required": ["credential_uri"] },
+                        { "required": ["actor_jwt"] }
+                      ],
+                      "dependentRequired": {
+                        "placeholder_value": ["placeholder_env"]
+                      },
+                      "additionalProperties": false
+                    },
+                    "description": "Gateway-side credential header replacement effects applied to matching HTTPS requests (not supported on tls_passthrough)."
+                  }
+                },
+                "required": ["hostnames"],
+                "additionalProperties": false
+              },
+              "description": "Per-host TLS protocol overrides (https vs tls_passthrough) and optional atenet-egress credential injection rules (ate-secret:// or actor_jwt)."
             },
             "template_ready_timeout": { "type": "string", "description": "Go duration string bounding how long Run waits for a new ActorTemplate's golden snapshot. Defaults to 10m." },
             "router_ca_file": { "type": "string", "description": "PEM CA bundle verifying the atenet-router serving certificate. Defaults to the ateapi trust source." },
@@ -709,7 +817,19 @@
               "description": "Kubernetes namespace where the broker persists per-actor state Secrets (agent metadata records, /exec control tokens, and exec error redaction secrets). Defaults to the broker pod's own namespace when running in-cluster."
             }
           },
-          "additionalProperties": false
+          "additionalProperties": false,
+          "not": {
+            "allOf": [
+              {
+                "required": ["egress_trust_bundle"],
+                "properties": { "egress_trust_bundle": { "minLength": 1 } }
+              },
+              {
+                "required": ["egress_trust_bundles"],
+                "properties": { "egress_trust_bundles": { "minItems": 1 } }
+              }
+            ]
+          }
         },
         "safe_to_evict": {
           "type": "boolean",
