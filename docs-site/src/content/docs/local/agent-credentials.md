@@ -382,6 +382,13 @@ Credential capture supports scoping captured credentials to either the **project
     python3 ~/.scion/harness/capture_auth.py --scope project
     ```
 
+:::caution[Project scope shares your captured credential]
+- **Project scope** makes the capturing user's credential available to **all agents in the project**, including agents started by other users (intended for teams sharing a subscription).
+- **User (Profile) scope** stores a personal credential available only to your own agents (and their progeny, if enabled on approval).
+- In the Web UI, the **Capture Auth** dialog defaults to **Project** scope whenever `agent_secrets.user_scope_only` is not enforced. Choose **Profile secret** (`--scope user`) for personal credentials.
+- Sharing a credential across users may be subject to the harness provider's terms of service.
+:::
+
 **Hub admins can restrict this to user scope only.** If the "Restrict agent-written secrets to
 profile scope" setting is on (Admin > Access Settings > Agent & Broker Access, `agent_secrets.user_scope_only`), the hub
 rejects any project-scope write an agent attempts — capture included — with a 403, whatever
