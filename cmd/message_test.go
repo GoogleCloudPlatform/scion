@@ -2522,185 +2522,84 @@ func TestCrossProjectAtAgentDispatch(t *testing.T) {
 	assert.Equal(t, "agent:"+targetAgentSlug, (*sent)[0].StructuredMsg.Recipient)
 }
 
-// TestCrossProjectDetectionLogic verifies the cross-project detection
-// condition in messageCmd.RunE handles both bare agent names and @agent refs.
-func TestCrossProjectDetectionLogic(t *testing.T) {
-	tests := []struct {
-		name           string
-		agentName      string
-		convRefKind    messaging.ReferenceKind
-		agentMode      bool
-		projectChanged bool
-		wantCross      bool
-	}{
-		{
-			name:           "bare agent + agent mode + --project → cross-project",
-			agentName:      "target-agent",
-			agentMode:      true,
-			projectChanged: true,
-			wantCross:      true,
-		},
-		{
-			name:           "@agent ref + agent mode + --project → cross-project",
-			convRefKind:    messaging.RefAgent,
-			agentMode:      true,
-			projectChanged: true,
-			wantCross:      true,
-		},
-		{
-			name:           "conv:uuid ref + agent mode + --project → NOT cross-project",
-			convRefKind:    messaging.RefConversation,
-			agentMode:      true,
-			projectChanged: true,
-			wantCross:      false,
-		},
-		{
-			name:           "@agent ref + human mode + --project → NOT cross-project",
-			convRefKind:    messaging.RefAgent,
-			agentMode:      false,
-			projectChanged: true,
-			wantCross:      false,
-		},
-		{
-			name:           "@agent ref + agent mode + no --project → NOT cross-project",
-			convRefKind:    messaging.RefAgent,
-			agentMode:      true,
-			projectChanged: false,
-			wantCross:      false,
-		},
-		{
-			name:           "no target + agent mode + --project → NOT cross-project",
-			agentMode:      true,
-			projectChanged: true,
-			wantCross:      false,
-		},
-	}
+// Both agent spellings must reach cross-project resolution before ordinary
+// conversation dispatch. Only the resolver can supply the target UUID.
+func TestMessageCmd_RunE_CrossProjectWithoutRaw_ReachesHub(t *testing.T) {
+	const (
+		targetAgentID     = "target-uuid-nonraw"
+		targetAgentSlug   = "target-agent"
+		targetProjectSlug = "other-project"
+	)
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			// Replicate the detection logic from messageCmd.RunE
-			var convRef *messaging.Reference
-			if tc.convRefKind != 0 {
-				convRef = &messaging.Reference{Kind: tc.convRefKind, Value: "test", Raw: "@test"}
-			}
+	for _, target := range []string{targetAgentSlug, "@" + targetAgentSlug} {
+		t.Run(target, func(t *testing.T) {
+			orig := saveMessageTestState()
+			defer orig.restore()
+			server, sent := crossProjectMockServer(t, targetAgentID, targetAgentSlug, "other-project-uuid", targetProjectSlug)
+			defer server.Close()
+			setHermeticHubEnv(t, server)
 
-			hasAgentTarget := tc.agentName != "" || (convRef != nil && convRef.Kind == messaging.RefAgent)
+			cmd := newProjectFlagCommand(t)
+			require.NoError(t, cmd.Flags().Set("project", targetProjectSlug))
+			require.NoError(t, messageCmd.RunE(cmd, []string{target, "hello"}))
 
-			agentEnv := ""
-			if tc.agentMode {
-				agentEnv = "sender-agent"
-			}
-
-			gotCross := hasAgentTarget && agentEnv != "" && tc.projectChanged
-			assert.Equal(t, tc.wantCross, gotCross, "cross-project detection mismatch")
+			require.Len(t, *sent, 1)
+			got := (*sent)[0]
+			assert.Equal(t, targetAgentID, got.AgentName)
+			require.NotNil(t, got.StructuredMsg)
+			assert.Equal(t, "agent:"+targetAgentSlug, got.StructuredMsg.Recipient)
+			assert.Equal(t, "hello", got.StructuredMsg.Msg)
 		})
 	}
 }
 
-// TestCrossProjectDispatchOrder verifies that cross-project @agent dispatch
-// happens BEFORE the generic convRef dispatch, preventing the RefAgent from
-// falling through to sendMessageViaConversation (which scopes to sender's project).
-func TestCrossProjectDispatchOrder(t *testing.T) {
-	orig := saveMessageTestState()
-	defer orig.restore()
-
-	t.Setenv("SCION_AGENT_NAME", "sender-agent")
-
-	targetAgentSlug := "remote-agent"
-	targetProjectSlug := "remote-project"
-
-	server, sent := crossProjectMockServer(t, "remote-uuid", targetAgentSlug, "remote-proj-id", targetProjectSlug)
-	defer server.Close()
-
-	client, err := hubclient.New(server.URL)
-	require.NoError(t, err)
-
-	hubCtx := &HubContext{
-		Client:    client,
-		Endpoint:  server.URL,
-		ProjectID: "local-proj-id",
+func TestMessageCmd_RunE_NonAgentRefsWithProject(t *testing.T) {
+	for _, target := range []string{"#discussion", "@user@example.com"} {
+		t.Run(target, func(t *testing.T) {
+			orig := saveMessageTestState()
+			defer orig.restore()
+			var sends, resolves atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/healthz":
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects":
+					assert.Equal(t, "other-project", r.URL.Query().Get("slug"))
+					_, _ = w.Write([]byte(`{"projects":[{"id":"other-project-id","slug":"other-project"}]}`))
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/other-project-id/agents/sender-agent/outbound-message":
+					sends.Add(1)
+					var msg map[string]any
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&msg))
+					assert.Equal(t, target, msg["conversation_ref"])
+					assert.Equal(t, "hello", msg["msg"])
+					// The sender belongs to its own project, so the outbound
+					// handler cannot find it in the selected project.
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":{"code":"agent_not_found","message":"Agent \"sender-agent\" not found in project"}}`))
+				case r.URL.Path == "/api/v1/messaging/targets/resolve":
+					resolves.Add(1)
+					http.NotFound(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			setHermeticHubEnv(t, server)
+			cmd := newProjectFlagCommand(t)
+			require.NoError(t, cmd.Flags().Set("project", "other-project"))
+			err := messageCmd.RunE(cmd, []string{target, "hello"})
+			require.ErrorContains(t, err, `Agent "sender-agent" not found in project`)
+			assert.EqualValues(t, 1, sends.Load())
+			assert.Zero(t, resolves.Load(), "non-agent refs must skip cross-project agent resolution")
+		})
 	}
-
-	// Simulate the dispatch logic from messageCmd.RunE with crossProjectTarget set
-	crossProjectTarget := targetProjectSlug
-	convRef := &messaging.Reference{Kind: messaging.RefAgent, Value: targetAgentSlug, Raw: "@" + targetAgentSlug}
-
-	// This is the exact dispatch order from the fixed code:
-	// 1. Cross-project @agent intercept (should fire)
-	// 2. Generic convRef dispatch (should NOT fire)
-	if hubCtx != nil && crossProjectTarget != "" {
-		if convRef != nil && convRef.Kind == messaging.RefAgent {
-			err = sendCrossProjectMessage(hubCtx, crossProjectTarget, convRef.Value, "dispatch order test", false, false, nil)
-			require.NoError(t, err)
-			require.Len(t, *sent, 1)
-			assert.Equal(t, "remote-uuid", (*sent)[0].AgentName, "cross-project dispatch should resolve to target UUID")
-			return
-		}
-		// If we reach here for RefAgent, the dispatch order is wrong
-		t.Fatal("RefAgent should have been intercepted by cross-project dispatch")
-	}
-	t.Fatal("should have entered cross-project dispatch block")
 }
 
-// TestCrossProjectMismatchRejection verifies that --project with a non-agent
-// target (e.g. conv:uuid, user:, group[]) does NOT trigger cross-project
-// agent detection, preserving normal behavior for those paths.
-func TestCrossProjectMismatchRejection(t *testing.T) {
-	// conv:uuid should NOT trigger cross-project even with --project
-	convRef := &messaging.Reference{Kind: messaging.RefConversation, Value: "some-uuid", Raw: "conv:some-uuid"}
-	hasAgentTarget := false || (convRef != nil && convRef.Kind == messaging.RefAgent)
-	assert.False(t, hasAgentTarget, "conv:uuid should not be detected as agent target")
-
-	// #thread should NOT trigger cross-project
-	threadRef := &messaging.Reference{Kind: messaging.RefThread, Value: "discussion", Raw: "#discussion"}
-	hasAgentTarget = false || (threadRef != nil && threadRef.Kind == messaging.RefAgent)
-	assert.False(t, hasAgentTarget, "thread ref should not be detected as agent target")
-
-	// @email should NOT trigger cross-project
-	emailRef := &messaging.Reference{Kind: messaging.RefEmail, Value: "user@example.com", Raw: "@user@example.com"}
-	hasAgentTarget = false || (emailRef != nil && emailRef.Kind == messaging.RefAgent)
-	assert.False(t, hasAgentTarget, "email ref should not be detected as agent target")
-}
-
-// TestMessageCmd_RunE_CrossProjectWithoutRaw_ReachesHub asserts positively
-// that an ordinary cross-project send reaches the mock hub's cross-project
-// resolve/send endpoints, rather than merely not erroring for an unrelated
-// reason.
-//
-// The test is hermetic: HOME and the working directory are redirected to
-// scratch dirs (so project-root discovery can't find this container's real
-// .scion project) and SCION_HUB_ENDPOINT points at the mock server, so it
-// cannot reach the ambient hub.
-func TestMessageCmd_RunE_CrossProjectWithoutRaw_ReachesHub(t *testing.T) {
-	orig := saveMessageTestState()
-	defer orig.restore()
-	clearHubContextEnv(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Chdir(t.TempDir())
-
-	targetAgentID := "target-uuid-nonraw"
-	targetAgentSlug := "target-agent"
-	targetProjectID := "other-project-uuid"
-	targetProjectSlug := "other-project"
-
-	server, sent := crossProjectMockServer(t, targetAgentID, targetAgentSlug, targetProjectID, targetProjectSlug)
-	defer server.Close()
-
-	t.Setenv("SCION_HUB_ENDPOINT", server.URL)
-	t.Setenv("SCION_AGENT_NAME", "sender-agent")
-	t.Setenv("SCION_PROJECT", "own-project")
-	t.Setenv("SCION_PROJECT_ID", "own-project-id")
-	t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
-
+func TestMessageCmd_ProjectRequiresRecipient(t *testing.T) {
 	cmd := newProjectFlagCommand(t)
-	require.NoError(t, cmd.Flags().Set("project", targetProjectSlug))
-
-	err := messageCmd.RunE(cmd, []string{targetAgentSlug, "hello"})
-	require.NoError(t, err)
-
-	require.Len(t, *sent, 1, "the cross-project send must reach the mock hub")
-	assert.Equal(t, targetAgentID, (*sent)[0].AgentName)
-	assert.Equal(t, "hello", (*sent)[0].Message)
+	require.NoError(t, cmd.Flags().Set("project", "other-project"))
+	require.ErrorContains(t, messageCmd.Args(cmd, nil), "recipient")
 }
 
 // newCountingHubServer answers /healthz and any other route successfully
@@ -2951,54 +2850,6 @@ func TestMessageCmd_RunE_ConvRefCrossProjectMismatch(t *testing.T) {
 			} else if err != nil {
 				assert.NotContains(t, err.Error(), convErr)
 			}
-		})
-	}
-}
-
-// TestCrossProjectSameProjectBypass verifies that --project matching the
-// agent's own project (by slug or ID) does NOT trigger cross-project
-// detection, preserving normal same-project sending even when CPM is disabled.
-func TestCrossProjectSameProjectBypass(t *testing.T) {
-	tests := []struct {
-		name        string
-		projectFlag string
-		ownSlug     string
-		ownID       string
-		wantCross   bool
-	}{
-		{
-			name:        "slug match → same-project (no cross-project)",
-			projectFlag: "my-project",
-			ownSlug:     "my-project",
-			wantCross:   false,
-		},
-		{
-			name:        "ID match → same-project (no cross-project)",
-			projectFlag: "abc-123-def",
-			ownID:       "abc-123-def",
-			wantCross:   false,
-		},
-		{
-			name:        "different slug → cross-project",
-			projectFlag: "other-project",
-			ownSlug:     "my-project",
-			wantCross:   true,
-		},
-		{
-			name:        "no env vars → cross-project (conservative)",
-			projectFlag: "some-project",
-			ownSlug:     "",
-			ownID:       "",
-			wantCross:   true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			isSameProject := (tc.ownSlug != "" && tc.projectFlag == tc.ownSlug) ||
-				(tc.ownID != "" && tc.projectFlag == tc.ownID)
-			gotCross := !isSameProject
-			assert.Equal(t, tc.wantCross, gotCross)
 		})
 	}
 }

@@ -15,7 +15,6 @@
 package cmd
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -109,61 +108,17 @@ func TestBuildBrokerDaemonArgsForwardsAllFlags(t *testing.T) {
 	)
 }
 
-// TestBrokerRegistrationCapabilities_IncludesEmptyPerAgentWorkspace pins
-// that the broker CLI reports emptyPerAgentWorkspace at join (design #2703
-// P2); the hub's capabilitiesFromStrings parses it.
-func TestBrokerRegistrationCapabilities_IncludesEmptyPerAgentWorkspace(t *testing.T) {
-	if !slices.Contains(brokerRegistrationCapabilities(), "emptyPerAgentWorkspace") {
-		t.Errorf("brokerRegistrationCapabilities() = %v, want it to include emptyPerAgentWorkspace", brokerRegistrationCapabilities())
-	}
-}
-
-// TestBrokerRegistrationCapabilities_IncludesReprovisionEmptyPerAgent pins
-// that the broker CLI reports reprovisionEmptyPerAgent at join
-// (miller79/scion#167). The join replaces the stored capabilities, so
-// without it a same-broker empty-per-agent reincarnate would get a spurious
-// 412 until the next heartbeat.
-func TestBrokerRegistrationCapabilities_IncludesReprovisionEmptyPerAgent(t *testing.T) {
-	if !slices.Contains(brokerRegistrationCapabilities(), "reprovisionEmptyPerAgent") {
-		t.Errorf("brokerRegistrationCapabilities() = %v, want it to include reprovisionEmptyPerAgent", brokerRegistrationCapabilities())
-	}
-}
-
-// TestBrokerRegistrationCapabilities_IncludesAgentMove pins that the broker
-// CLI reports agentMove at join (ptone/scion#2727); the hub refuses a move
-// unless both brokers report it.
-func TestBrokerRegistrationCapabilities_IncludesAgentMove(t *testing.T) {
-	if !slices.Contains(brokerRegistrationCapabilities(), "agentMove") {
-		t.Errorf("brokerRegistrationCapabilities() = %v, want it to include agentMove", brokerRegistrationCapabilities())
-	}
-}
-
-// TestBrokerRegistrationCapabilities_IncludesAgentMoveRecreate pins that
-// the broker CLI reports agentMoveRecreate at join, as its heartbeat does
-// (ptone/scion#5441); the hub refuses a forced move to a broker without it.
-func TestBrokerRegistrationCapabilities_IncludesAgentMoveRecreate(t *testing.T) {
-	if !slices.Contains(brokerRegistrationCapabilities(), "agentMoveRecreate") {
-		t.Errorf("brokerRegistrationCapabilities() = %v, want it to include agentMoveRecreate", brokerRegistrationCapabilities())
-	}
-}
-
-// TestBrokerRegistrationCapabilities_IncludesAsyncLaunch pins that the
-// broker CLI reports asyncLaunch at join, as its heartbeat does
-// (runtimebroker.StaticCapabilities), so the Hub knows it before the first
-// heartbeat (ptone/scion#2918).
-func TestBrokerRegistrationCapabilities_IncludesAsyncLaunch(t *testing.T) {
-	if !slices.Contains(brokerRegistrationCapabilities(), "asyncLaunch") {
-		t.Errorf("brokerRegistrationCapabilities() = %v, want it to include asyncLaunch", brokerRegistrationCapabilities())
-	}
-}
-
-// TestBrokerRegistrationCapabilities_IncludesAsyncStart pins that the
-// broker CLI reports asyncStart at join, as its heartbeat does
-// (runtimebroker.StaticCapabilities): the join replaces the stored
-// capabilities, so without it the Hub would read the broker as lacking
-// async start until the next heartbeat (ptone/scion#4669).
-func TestBrokerRegistrationCapabilities_IncludesAsyncStart(t *testing.T) {
-	if !slices.Contains(brokerRegistrationCapabilities(), "asyncStart") {
-		t.Errorf("brokerRegistrationCapabilities() = %v, want it to include asyncStart", brokerRegistrationCapabilities())
+// Registration replaces the Hub's stored capabilities. The broker needs
+// these at join, before its first heartbeat, even if both lists agree.
+func TestBrokerRegistrationCapabilities(t *testing.T) {
+	got := brokerRegistrationCapabilities()
+	for _, name := range []string{
+		"emptyPerAgentWorkspace", "reprovisionEmptyPerAgent",
+		"agentMove", "agentMoveRecreate",
+		"asyncLaunch", "asyncStart",
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, got, name)
+		})
 	}
 }
