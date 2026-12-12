@@ -26,12 +26,13 @@ var configSchemaCmd = &cobra.Command{
 	Long: `Display the available fields for inline agent configuration files.
 
 These fields can be used in YAML or JSON files passed to --config when
-starting or creating agents. Content fields (system_prompt, agent_instructions)
+starting or creating agents. Content fields (task, system_prompt, agent_instructions)
 support inline text or file:// URIs for file references.
 
 URI conventions:
   file:///absolute/path  — read from absolute file path
   file://relative/path   — read from path relative to the config file
+  file://~/path          — read relative to home directory (task)
   (no prefix)            — treated as inline content`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if isJSONOutput() {
@@ -46,10 +47,11 @@ URI conventions:
 			fmt.Printf("  %-24s %-12s %s\n", f.Name, f.Type, f.Description)
 		}
 		fmt.Println()
-		fmt.Println("Content fields (system_prompt, agent_instructions) support:")
+		fmt.Println("Content fields (task, system_prompt, agent_instructions) support:")
 		fmt.Println("  - Inline text content")
 		fmt.Println("  - file:///absolute/path  (absolute file reference)")
 		fmt.Println("  - file://relative/path   (relative to config file)")
+		fmt.Println("  - file://~/path          (relative to home directory, for task)")
 		return nil
 	},
 }
@@ -67,7 +69,7 @@ func configSchemaFields() []schemaField {
 		{Name: "model", Type: "string", Description: "LLM model to use"},
 		{Name: "user", Type: "string", Description: "Container unix user"},
 		{Name: "auth_selected_type", Type: "string", Description: "Auth method (api-key, oauth-token, auth-file, vertex-ai)"},
-		{Name: "task", Type: "string", Description: "Task prompt for the agent"},
+		{Name: "task", Type: "string", Description: "Task prompt for the agent (inline text or file:// URI)"},
 		{Name: "branch", Type: "string", Description: "Git branch for the agent workspace"},
 		{Name: "system_prompt", Type: "string", Description: "System prompt (inline text or file:// URI)"},
 		{Name: "agent_instructions", Type: "string", Description: "Agent instructions (inline text or file:// URI)"},
