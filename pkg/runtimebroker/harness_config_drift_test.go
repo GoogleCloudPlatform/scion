@@ -17,6 +17,7 @@ package runtimebroker
 import (
 	"bytes"
 	"context"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -24,6 +25,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/harnesses"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
 
@@ -172,6 +175,105 @@ func TestHarnessConfigDrift_NoWarnForTransientFilesOnly(t *testing.T) {
 
 	if driftWarned(logBuf) {
 		t.Errorf("no drift WARN expected when only transient files differ, got log: %s", logBuf.String())
+	}
+}
+
+// Build and test files omitted by seeding (seedSkipFiles / seedSkipPatterns)
+// may exist on the hub-hydrated copy without existing in a seeded local copy;
+// they must not trigger drift, while real changes to seeded files still must.
+func TestHarnessConfigDrift_NoWarnForSeedSkipFilesOnHubSide(t *testing.T) {
+	srv, logBuf, dotScion, hydrated := driftEnv(t)
+	for name, body := range map[string]string{
+		"Dockerfile":                      "FROM scratch\n",
+		"README.md":                       "# harness\n",
+		"cloudbuild.yaml":                 "steps: []\n",
+		"init-firewall.sh":                "#!/bin/sh\n",
+		"nested/__init__.py":              "",
+		"provision_test.py":               "def test_ok(): pass\n",
+		"sub/helper_test.py":              "def test_sub(): pass\n",
+		"home/.config/plugins/a.test.mjs": "test('ok', () => {})\n",
+	} {
+		writeDriftFile(t, filepath.Join(hydrated, filepath.FromSlash(name)), body)
+	}
+	local := writeLocalHC(t, dotScion, map[string]string{
+		"config.yaml":  driftHCBody,
+		"provision.py": "print('v2')\n",
+	})
+
+	srv.warnHarnessConfigDrift("agent-1", "hc", hydrated, "", "")
+	if driftWarned(logBuf) {
+		t.Fatalf("no drift WARN expected when only seed-skipped files exist on hub side, got log: %s", logBuf.String())
+	}
+
+	// A real change to a seeded file must still report drift.
+	writeDriftFile(t, filepath.Join(local, "provision.py"), "print('v3')\n")
+	logBuf.Reset()
+	srv.warnHarnessConfigDrift("agent-1", "hc", hydrated, "", "")
+	if !driftWarned(logBuf) {
+		t.Errorf("expected drift WARN after modifying a seeded file, got log: %s", logBuf.String())
+	}
+}
+
+// A cleanly seeded built-in harness-config must not report drift against the
+// full bundled hub copy (which retains seed-skipped files like Dockerfile and
+// provision_test.py), while modifying or adding a seeded file must report drift.
+func TestHarnessConfigDrift_NoWarnForFreshSeed(t *testing.T) {
+	srv, _, dotScion := dispatchTestEnv(t, false)
+	var logBuf bytes.Buffer
+	srv.agentLifecycleLog = slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	// Materialize the full bundled harness directory as the hub-hydrated copy.
+	hydrated := filepath.Join(t.TempDir(), "cache", "claude")
+	err := fs.WalkDir(harnesses.FS, "claude", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel("claude", p)
+		if err != nil {
+			return err
+		}
+		data, err := fs.ReadFile(harnesses.FS, p)
+		if err != nil {
+			return err
+		}
+		writeDriftFile(t, filepath.Join(hydrated, rel), string(data))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("materialize bundled harness: %v", err)
+	}
+
+	// Seed the broker-local copy through the real seeding path.
+	local := filepath.Join(dotScion, "harness-configs", "claude")
+	if err := config.SeedHarnessConfigFromDir(local, harnesses.FS, "claude", false); err != nil {
+		t.Fatalf("SeedHarnessConfigFromDir: %v", err)
+	}
+
+	srv.warnHarnessConfigDrift("agent-1", "claude", hydrated, "", "")
+	if driftWarned(&logBuf) {
+		t.Fatalf("no drift WARN expected for a freshly seeded harness-config, got log: %s", logBuf.String())
+	}
+
+	// Changing a seeded file must report drift.
+	writeDriftFile(t, filepath.Join(local, "provision.py"), "# local modification\n")
+	logBuf.Reset()
+	srv.warnHarnessConfigDrift("agent-1", "claude", hydrated, "", "")
+	if !driftWarned(&logBuf) {
+		t.Errorf("expected drift WARN after modifying a seeded file, got log: %s", logBuf.String())
+	}
+
+	// Restoring the seeded file and adding an extra non-skipped file must report drift.
+	if err := config.SeedHarnessConfigFromDir(local, harnesses.FS, "claude", true); err != nil {
+		t.Fatalf("re-seed: %v", err)
+	}
+	writeDriftFile(t, filepath.Join(local, "home", ".claude", "extra.json"), "{}\n")
+	logBuf.Reset()
+	srv.warnHarnessConfigDrift("agent-1", "claude", hydrated, "", "")
+	if !driftWarned(&logBuf) {
+		t.Errorf("expected drift WARN after adding an extra seeded file, got log: %s", logBuf.String())
 	}
 }
 

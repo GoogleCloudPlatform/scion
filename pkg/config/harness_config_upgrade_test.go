@@ -386,7 +386,7 @@ func TestUpgradeHarnessConfig_SkipsSeedSkipFiles(t *testing.T) {
 			t.Errorf("dryRun=%v: expected add_file home/.bashrc, got %+v", dryRun, plan.Actions)
 		}
 		for _, a := range plan.Actions {
-			if shouldSkipSeedFile(a.Path) {
+			if IsHarnessConfigSeedSkipFile(a.Path) {
 				t.Errorf("dryRun=%v: unexpected action for skipped file: %+v", dryRun, a)
 			}
 		}

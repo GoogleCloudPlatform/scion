@@ -415,7 +415,7 @@ func activateContainerScriptProvisioner(configData []byte) ([]byte, bool, error)
 
 // syncHarnessConfigSupportFiles adds bundled support files that are missing
 // from targetDir and records them in plan. Build-only and test files matched by
-// shouldSkipSeedFile are skipped (matching seeding) and left alone if already
+// IsHarnessConfigSeedSkipFile are skipped (matching seeding) and left alone if already
 // present. When refreshScripts is set, it also refreshes provisioner-owned
 // scripts (provision.py, scion_harness.py, capture_auth.py) whose content
 // differs from the bundled copy, backing up each one first. A symlinked or
@@ -444,7 +444,7 @@ func syncHarnessConfigSupportFiles(plan *HarnessConfigUpgradePlan, targetDir str
 		if relPath == "config.yaml" || relPath == "scion-agent.yaml" {
 			return nil
 		}
-		if shouldSkipSeedFile(relPath) {
+		if IsHarnessConfigSeedSkipFile(relPath) {
 			return nil
 		}
 		targetPath := mapEmbedFileToHarnessConfigPath(targetDir, homeDir, configDir, relPath)
