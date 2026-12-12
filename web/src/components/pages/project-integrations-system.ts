@@ -336,20 +336,29 @@ export class ScionProjectSystemIntegrationsTab extends LitElement {
         : [];
       this.evalDefaultInstance = (settings.systemOneEvaluationDefaultInstance ?? '').trim();
 
-      if (allowlistRes.ok) {
-        const allowData = (await allowlistRes.json()) as ProjectAllowlistResponse;
-        this.allowlistedInstances = Array.isArray(allowData.instances)
-          ? [...allowData.instances]
-          : [];
-      } else {
-        this.allowlistedInstances = [];
+      if (!allowlistRes.ok) {
+        this.evalLoadError = await extractApiError(
+          allowlistRes,
+          `Failed to load System One allowlist (HTTP ${allowlistRes.status})`
+        );
+        return;
       }
+      const allowData = (await allowlistRes.json()) as ProjectAllowlistResponse;
+      this.allowlistedInstances = Array.isArray(allowData.instances)
+        ? [...allowData.instances]
+        : [];
 
       if (availableRes.ok) {
         const availData = (await availableRes.json()) as ProjectAvailableInstancesResponse;
         this.availableInstances = Array.isArray(availData.instances) ? availData.instances : [];
-      } else {
+      } else if (availableRes.status === 404) {
         this.availableInstances = null;
+      } else {
+        this.evalLoadError = await extractApiError(
+          availableRes,
+          `Failed to load available System One instances (HTTP ${availableRes.status})`
+        );
+        return;
       }
     } catch (err) {
       if (!this.isConnected || seq !== this.loadSeq) return;

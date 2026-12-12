@@ -208,6 +208,14 @@ describe('project-integrations-tabs registry & routing helpers', () => {
     expect(
       legacyProjectIntegrationRedirect('/projects/p-1/settings?tab=system-one-instances')
     ).toBe('/projects/p-1/integrations/system');
+    expect(
+      legacyProjectIntegrationRedirect(
+        '/projects/p-1/settings?tab=system-one-instances&foo=bar#eval'
+      )
+    ).toBe('/projects/p-1/integrations/system?foo=bar#eval');
+    expect(
+      legacyProjectIntegrationRedirect('/projects/p-1/settings', '?tab=system-one-instances#top')
+    ).toBe('/projects/p-1/integrations/system#top');
     expect(legacyProjectIntegrationRedirect('/projects/p-1/settings', '?tab=secrets')).toBeNull();
     expect(legacyProjectIntegrationRedirect('/projects/p-1/settings?tab=env-vars')).toBeNull();
     expect(legacyProjectIntegrationRedirect('/projects/%E0%A4%A/github')).toBeNull();
@@ -1031,5 +1039,180 @@ describe('scion-page-project-integrations shell', () => {
     });
     expect(memberUrls.some((u) => u.includes('/github'))).toBe(false);
     settingsMember.remove();
+  });
+
+  it('surfaces an error instead of wiping allowlisted instances when system-one/instances fails, while tolerating 404 on available-instances', async () => {
+    await import('./project-integrations-system.js');
+
+    // 1. allowlist 500 -> renders load error, hides Save button
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1/settings')) {
+          return Promise.resolve(
+            jsonResponse({
+              systemOneEvaluation: 'users',
+              systemOneEvaluationInstances: ['inst-hub'],
+            })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/instances')) {
+          return Promise.resolve(jsonResponse({ error: 'database unavailable' }, 500));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/available-instances')) {
+          return Promise.resolve(jsonResponse({ projectId: 'proj-int-1', instances: [] }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    const errTab = document.createElement(
+      'scion-project-system-integrations-tab'
+    ) as ScionProjectSystemIntegrationsTab;
+    errTab.projectId = 'proj-int-1';
+    errTab.canEdit = true;
+    document.body.appendChild(errTab);
+
+    await vi.waitFor(() => {
+      expect(errTab.shadowRoot?.querySelector('[role="alert"]')?.textContent).toContain(
+        'database unavailable'
+      );
+    });
+    expect(errTab.shadowRoot?.querySelector('[data-testid="system-one-eval-save"]')).toBeNull();
+    errTab.remove();
+
+    // 2. allowlist 200 + available-instances 404 -> graceful degradation, allowlisted instance remains selectable
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1/settings')) {
+          return Promise.resolve(
+            jsonResponse({
+              systemOneEvaluation: 'users',
+              systemOneEvaluationInstances: ['inst-hub'],
+            })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/instances')) {
+          return Promise.resolve(
+            jsonResponse({ projectId: 'proj-int-1', instances: ['inst-hub'] })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/available-instances')) {
+          return Promise.resolve(jsonResponse({ error: 'not found' }, 404));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    const okTab = document.createElement(
+      'scion-project-system-integrations-tab'
+    ) as ScionProjectSystemIntegrationsTab;
+    okTab.projectId = 'proj-int-1';
+    okTab.canEdit = true;
+    document.body.appendChild(okTab);
+
+    await vi.waitFor(() => {
+      expect(okTab.shadowRoot?.querySelector('[data-eval-instance="inst-hub"]')).not.toBeNull();
+    });
+    expect(okTab.shadowRoot?.querySelector('[data-testid="system-one-eval-save"]')).not.toBeNull();
+    okTab.remove();
+  });
+
+  it('resets cached tabs and reloads data when projectId changes on a mounted shell', async () => {
+    setServerFlags({ [SYSTEM_ONE_FLAG]: false });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(
+            jsonResponse(makeProject({ id: 'proj-int-1', name: 'Project One' }))
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/github')) {
+          return Promise.resolve(
+            jsonResponse(
+              makeGitHubInfo({
+                project_id: 'proj-int-1',
+                remote: { owner: 'Acme', repo: 'one', on_app_host: true },
+              })
+            )
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-2')) {
+          return Promise.resolve(
+            jsonResponse(makeProject({ id: 'proj-int-2', name: 'Project Two' }))
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-2/github')) {
+          return Promise.resolve(
+            jsonResponse(
+              makeGitHubInfo({
+                project_id: 'proj-int-2',
+                remote: { owner: 'Acme', repo: 'two', on_app_host: true },
+              })
+            )
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-int-1/integrations/github');
+    const el = document.createElement(
+      'scion-page-project-integrations'
+    ) as ScionPageProjectIntegrations;
+    el.projectId = 'proj-int-1';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const ghEl = el.shadowRoot?.querySelector(
+        'scion-page-project-github'
+      ) as ScionPageProjectGithub | null;
+      expect(
+        ghEl?.shadowRoot?.querySelector('[data-testid="github-header-repo"]')?.textContent
+      ).toContain('Acme/one');
+    });
+
+    // Switch projectId on the same mounted element
+    window.history.replaceState({}, '', '/projects/proj-int-2/integrations/github');
+    el.projectId = 'proj-int-2';
+
+    await vi.waitFor(() => {
+      const ghEl = el.shadowRoot?.querySelector(
+        'scion-page-project-github'
+      ) as ScionPageProjectGithub | null;
+      expect(
+        ghEl?.shadowRoot?.querySelector('[data-testid="github-header-repo"]')?.textContent
+      ).toContain('Acme/two');
+    });
+  });
+
+  it('renders an error state when GET /api/v1/projects/:id returns null project data', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1')) {
+          return Promise.resolve(jsonResponse(null));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    window.history.replaceState({}, '', '/projects/proj-int-1/integrations');
+    const el = document.createElement(
+      'scion-page-project-integrations'
+    ) as ScionPageProjectIntegrations;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('.error-details')?.textContent).toContain(
+        'Invalid project data received'
+      );
+    });
   });
 });

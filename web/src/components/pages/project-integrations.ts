@@ -24,7 +24,7 @@
  * restricted integration API calls.
  */
 
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import {
@@ -88,6 +88,7 @@ export class ScionPageProjectIntegrations extends LitElement {
   @state() private loadErrors = new Map<string, string>();
 
   private tabElements = new Map<string, HTMLElement>();
+  private loadSeq = 0;
 
   private popstateHandler = (): void => {
     this.syncFromLocation();
@@ -266,6 +267,24 @@ export class ScionPageProjectIntegrations extends LitElement {
     super.disconnectedCallback();
   }
 
+  override updated(changedProperties: PropertyValues): void {
+    super.updated(changedProperties);
+    if (
+      changedProperties.has('projectId') &&
+      changedProperties.get('projectId') !== undefined &&
+      changedProperties.get('projectId') !== this.projectId
+    ) {
+      this.tabElements.clear();
+      this.loadedTabs = new Set();
+      this.loadErrors = new Map();
+      this.project = null;
+      this.githubInfo = null;
+      this.canReadJira = false;
+      this.syncFromLocation();
+      void this.loadData();
+    }
+  }
+
   private get canManageProject(): boolean {
     return canAny(this.project?._capabilities, 'update', 'delete', 'manage');
   }
@@ -335,18 +354,20 @@ export class ScionPageProjectIntegrations extends LitElement {
       return;
     }
 
+    const seq = ++this.loadSeq;
+    const projectId = this.projectId;
     this.loading = true;
     this.error = null;
     this.notFound = false;
     this.permissionDenied = false;
 
     try {
-      const projRes = await apiFetch(`/api/v1/projects/${encodeURIComponent(this.projectId)}`, {
+      const projRes = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}`, {
         authErrors: 'caller',
         suppressAccessDeniedToast: true,
       });
 
-      if (!this.isConnected) return;
+      if (!this.isConnected || seq !== this.loadSeq) return;
 
       if (projRes.status === 404) {
         this.notFound = true;
@@ -354,22 +375,25 @@ export class ScionPageProjectIntegrations extends LitElement {
       }
       if (projRes.status === 403) {
         this.permissionDenied = true;
-        dispatchPageTitle(this, 'Integrations', this.projectId);
+        dispatchPageTitle(this, 'Integrations', projectId);
         return;
       }
       if (!projRes.ok) {
         throw new Error(await extractApiError(projRes, `HTTP ${projRes.status}`));
       }
 
-      const raw = (await projRes.json()) as Project | { project?: Project };
+      const raw = (await projRes.json()) as Project | { project?: Project } | null;
       const project =
         raw && typeof raw === 'object' && 'project' in raw && raw.project
           ? raw.project
-          : (raw as Project);
+          : (raw as Project | null);
+      if (!project || typeof project !== 'object') {
+        throw new Error('Invalid project data received');
+      }
 
       this.project = project;
       seedProjectNavContext(project);
-      dispatchPageTitle(this, 'Integrations', project.name || this.projectId);
+      dispatchPageTitle(this, 'Integrations', project.name || projectId);
 
       // Gate strictly to project owners/admins before issuing any integration API calls.
       if (!canAny(project._capabilities, 'update', 'delete', 'manage')) {
@@ -404,15 +428,17 @@ export class ScionPageProjectIntegrations extends LitElement {
       }
 
       await Promise.all(probes);
-      if (!this.isConnected) return;
+      if (!this.isConnected || seq !== this.loadSeq) return;
 
       this.reconcileActiveTab(true);
       await this.ensureActiveTabLoaded();
     } catch (err) {
-      if (!this.isConnected) return;
+      if (!this.isConnected || seq !== this.loadSeq) return;
       this.error = err instanceof Error ? err.message : 'Failed to load project integrations';
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+      }
     }
   }
 

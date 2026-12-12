@@ -55,11 +55,16 @@ export function legacyProjectIntegrationRedirect(
   const settingsMatch = pathname.match(/^\/projects\/([^/]+)\/settings\/?$/);
   if (settingsMatch && suffix) {
     if (safeDecodeURIComponent(settingsMatch[1]) === null) return null;
-    const queryPart = suffix.split('#', 1)[0];
+    const hashIdx = suffix.indexOf('#');
+    const queryPart = hashIdx >= 0 ? suffix.slice(0, hashIdx) : suffix;
+    const hashPart = hashIdx >= 0 ? suffix.slice(hashIdx) : '';
     if (queryPart.startsWith('?')) {
       const params = new URLSearchParams(queryPart.slice(1));
       if (params.get('tab') === 'system-one-instances') {
-        return `/projects/${settingsMatch[1]}/integrations/system`;
+        params.delete('tab');
+        const remaining = params.toString();
+        const nextQuery = remaining ? `?${remaining}` : '';
+        return `/projects/${settingsMatch[1]}/integrations/system${nextQuery}${hashPart}`;
       }
     }
   }
