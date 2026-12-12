@@ -26,7 +26,7 @@ import { render, type LitElement, type TemplateResult } from 'lit';
 
 import { stateManager } from '../../client/state.js';
 import { resetProjectLabelResolverForTests } from '../../client/project-label.js';
-import { resetServerFlagStateForTests, setFeatureFlag } from '../../utils/feature-flags.js';
+import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
 import type { Project } from '../../shared/types.js';
 import type { Crumb, ScionBreadcrumb } from '../shared/breadcrumb.js';
 import { crumbTuples } from '../../test-utils/crumbs.js';
@@ -641,7 +641,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
     it.each(RESOLVER_PAGES)(
       '$name shows pending ID on cold load, fetches /api/v1/projects/p-1 once, then re-renders resolved name',
       async ({ tag, url }) => {
-          let resolveProjectFetch!: (res: Response) => void;
+        let resolveProjectFetch!: (res: Response) => void;
         apiFetchMock.mockImplementation((input) => {
           if (urlOf(input) === '/api/v1/projects/p-1') {
             return new Promise<Response>((resolve) => {
@@ -691,7 +691,7 @@ describe('project-family breadcrumbs (ptone/scion#8281, #8731)', () => {
     it.each(RESOLVER_PAGES)(
       '$name uses cached project name on warm navigation with zero /api/v1/projects/:id fetches',
       async ({ tag, url }) => {
-          stateManager.seedProjects([makeProject({ id: 'p-1', name: 'Warm Payments' })]);
+        stateManager.seedProjects([makeProject({ id: 'p-1', name: 'Warm Payments' })]);
 
         window.history.replaceState({}, '', url);
         const el = document.createElement(tag) as LitElement;

@@ -22,11 +22,10 @@ The global setup:
    drop-to-shell fallback);
 2. starts a member-level test hub (class test, `--test-mode member`,
    marked database, pinned hub id, private HOME) with the co-located
-   runtime broker and the `hub.artifacts` and
-   `web.artifact_manage_access` experiments on (set through the admin
-   experiments API and read back);
-3. with the hub's own issuer credential, records `hub.artifacts` as read
-   back and issues five member test identities and their single-use web-login
+   runtime broker and the `web.artifact_manage_access` experiment on (set
+   through the admin experiments API and read back);
+3. with the hub's own issuer credential, records `web.artifact_manage_access`
+   as read back and issues five member test identities and their single-use web-login
    codes (the recorded deviation: a local issuer, no workload delegation);
 4. restarts the hub without development sign-in and reads that back: the
    old dev token must be refused.

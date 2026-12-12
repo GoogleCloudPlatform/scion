@@ -7,7 +7,7 @@ An **artifact** is a file or a folder that you or an agent publish to the Hub. I
 
 This guide walks through the common tasks. For every flag, limit, status code and API route, see the [Artifacts reference](/scion/reference/artifacts/).
 
-:::caution[Experimental]
+:::note[Operational setting]
 Artifacts are enabled by default on the Hub (controlled operationally by the Hub's `artifacts.enabled` setting). While artifacts are disabled in the Hub's operational settings, every `/api/v1/artifacts` request and `scion artifact` command answers `404`, and messages sent with `--artifact` lose their references. See [Artifacts are disabled on the Hub](#artifacts-are-disabled-on-the-hub).
 :::
 

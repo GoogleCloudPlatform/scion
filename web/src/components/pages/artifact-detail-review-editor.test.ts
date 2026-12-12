@@ -1156,7 +1156,7 @@ describe('artifact page: graphical review editor experiment', () => {
     const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
     editor.next = 'We {++really ++}ship in Q3.\n';
     window.__SCION_FEATURES__ = {
-        'hub.artifacts_open_review_check': false,
+      'hub.artifacts_open_review_check': false,
       'hub.artifacts_review_drafts': false,
       'web.artifact_review_editor': false,
     };

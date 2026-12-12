@@ -22,9 +22,6 @@
  * the owner, NOT of the home project) and outsider (no project). Rows
  * (R1-xx, the spec's section 8), in order:
  *
- * - R1-00: hub.artifacts off: no Artifacts surfaces, the API answers 404,
- *   and the CLI names the experiment. Then the experiment is enabled
- *   through the admin experiments API.
  * - R1-01: smoke: the owner publishes a markdown file through the web New
  *   artifact dialog. A refused publish STOPS the run with a FINDING (no
  *   scope or role workaround); every later row is then "not run".

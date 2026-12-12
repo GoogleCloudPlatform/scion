@@ -19,10 +19,10 @@
  *    running through the shipped harnesses' no-auth fallback.
  * 2. Starts a throwaway member-level test hub (class test, --test-mode
  *    member, marked database, pinned hub id, private HOME) with the
- *    co-located runtime broker and the hub.artifacts experiment on
+ *    co-located runtime broker and the web.artifact_manage_access experiment on
  *    (startHub sets it through the admin experiments API and reads it back).
  * 3. With the hub's own issuer credential (the dev token, before the
- *    restart): reads hub.artifacts back for the record, then issues the
+ *    restart): reads web.artifact_manage_access back for the record, then issues the
  *    five member test identities and mints each one's single-use web-login
  *    code into a 0600 file in the private state dir.
  *    This is the recorded deviation: a local issuer, no workload

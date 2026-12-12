@@ -648,8 +648,7 @@ export function sortProjectChoices(projects: ProjectChoice[]): ProjectChoice[] {
  * Whether the caller may publish artifacts in project: the list's
  * canCreate, which is the decision publish makes (pkg/artifacts canCreateIn).
  * A list the caller may not read (403, 404) answers false; other failures
- * throw. (A hub with no artifact routes at all also answers 404, but the
- * (artifacts enabled check is handled by the hub.)
+ * throw. (A hub with artifacts disabled also answers 404.)
  */
 export async function canPublishIn(projectId: string, signal?: AbortSignal): Promise<boolean> {
   const params = new URLSearchParams({ mine: '1', scope: projectId, limit: '1' });

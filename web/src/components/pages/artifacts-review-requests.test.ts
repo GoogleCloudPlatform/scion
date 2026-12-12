@@ -195,7 +195,7 @@ describe('artifacts list & project artifact-list: review requests (P1)', () => {
       draftsOn: boolean
     ): Promise<string[]> => {
       window.__SCION_FEATURES__ = {
-          [ARTIFACTS_REVIEW_REQUESTS_FLAG]: requestsOn,
+        [ARTIFACTS_REVIEW_REQUESTS_FLAG]: requestsOn,
         [ARTIFACTS_REVIEW_DRAFTS_FLAG]: draftsOn,
       };
       if (kind === 'global') {

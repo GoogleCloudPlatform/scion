@@ -405,9 +405,8 @@ export class ScionPageProjectDetail extends LitElement {
   private activeFileTab = 'workspace';
 
   /**
-   * Segment of the Files area shown when artifacts are on (experiment
-   * The project's artifacts, its shared dirs, or its
-   * workspace. Artifacts is first and the default.
+   * Segment of the Files area shown: the project's artifacts, its shared dirs,
+   * or its workspace. Artifacts is first and the default.
    */
   @state()
   private filesSegment: 'artifacts' | 'shared' | 'workspace' = 'artifacts';

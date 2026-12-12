@@ -273,8 +273,7 @@ function wakeOfferResponse(): Response {
 }
 
 describe('artifact-detail review wake handling (#8946)', () => {
-  beforeEach(() => {
-  });
+  beforeEach(() => {});
 
   afterEach(() => {
     document.body.innerHTML = '';

@@ -23,7 +23,7 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ArtifactResponse } from '../../client/artifacts.js';
-import { resetServerFlagStateForTests, setFeatureFlag } from '../../utils/feature-flags.js';
+import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import type { ScionPageArtifactDetail } from './artifact-detail.js';
 
