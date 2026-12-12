@@ -413,7 +413,7 @@ func defaultMessageSelfTriggerName(prRef string) string {
 	// Truncate <repo> first while keeping prefix, owner, and -<n> intact.
 	availRepo := maxPresetTriggerNameLen - len(prefix) - len(ownerSlug) - 1 - len(suffix)
 	if availRepo >= 1 {
-		trimmedRepo := strings.TrimRight(repoSlug[:availRepo], "-")
+		trimmedRepo := strings.TrimRight(repoSlug[:min(availRepo, len(repoSlug))], "-")
 		if trimmedRepo != "" {
 			return prefix + ownerSlug + "-" + trimmedRepo + suffix
 		}
@@ -422,7 +422,7 @@ func defaultMessageSelfTriggerName(prRef string) string {
 	// If owner alone leaves no room for repo, truncate owner while preserving -<n>.
 	availOwner := maxPresetTriggerNameLen - len(prefix) - len(suffix)
 	if availOwner >= 1 {
-		trimmedOwner := strings.TrimRight(ownerSlug[:availOwner], "-")
+		trimmedOwner := strings.TrimRight(ownerSlug[:min(availOwner, len(ownerSlug))], "-")
 		if trimmedOwner != "" {
 			return prefix + trimmedOwner + suffix
 		}

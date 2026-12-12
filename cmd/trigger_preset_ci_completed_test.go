@@ -173,6 +173,61 @@ func TestTriggerPresetApply_MessageSelfDefaultName(t *testing.T) {
 	})
 }
 
+func TestDefaultMessageSelfTriggerName_Boundaries(t *testing.T) {
+	cases := []struct {
+		name      string
+		owner     string
+		repo      string
+		prNum     string
+		wantExact string
+	}{
+		// 1-digit suffix "-1" (len 2): availOwner = 123, exact boundary len(ownerSlug) == availOwner-1 (availRepo == 0) is 122
+		{name: "1-digit suffix boundary-1 (availRepo==1)", owner: strings.Repeat("a", 121), repo: "repo", prNum: "1"},
+		{name: "1-digit suffix exact boundary (availRepo==0, len==availOwner-1)", owner: strings.Repeat("a", 122), repo: "repo", prNum: "1"},
+		{name: "1-digit suffix boundary+1 (len==availOwner)", owner: strings.Repeat("a", 123), repo: "repo", prNum: "1"},
+
+		// 2-digit suffix "-42" (len 3): availOwner = 122, exact boundary len(ownerSlug) == availOwner-1 (availRepo == 0) is 121
+		{name: "2-digit suffix boundary-1 (availRepo==1)", owner: strings.Repeat("a", 120), repo: "repo", prNum: "42"},
+		{name: "2-digit suffix exact boundary (availRepo==0, len==availOwner-1)", owner: strings.Repeat("a", 121), repo: "repo", prNum: "42"},
+		{name: "2-digit suffix boundary+1 (len==availOwner)", owner: strings.Repeat("a", 122), repo: "repo", prNum: "42"},
+
+		// 5-digit suffix "-12345" (len 6): availOwner = 119, exact boundary len(ownerSlug) == availOwner-1 (availRepo == 0) is 118
+		{name: "5-digit suffix boundary-1 (availRepo==1)", owner: strings.Repeat("a", 117), repo: "repo", prNum: "12345"},
+		{name: "5-digit suffix exact boundary (availRepo==0, len==availOwner-1)", owner: strings.Repeat("a", 118), repo: "repo", prNum: "12345"},
+		{name: "5-digit suffix boundary+1 (len==availOwner)", owner: strings.Repeat("a", 119), repo: "repo", prNum: "12345"},
+
+		// All-hyphen inputs: slugifyTriggerNamePart trims '-' to "" which falls back to "owner"/"repo"
+		{name: "all-hyphen repo input", owner: "owner", repo: "---", prNum: "5", wantExact: "ci-owner-repo-5"},
+		{name: "all-hyphen owner input", owner: "---", repo: "repo", prNum: "5", wantExact: "ci-owner-repo-5"},
+
+		// Very long owner and repo
+		{name: "very long owner and repo", owner: strings.Repeat("o", 200), repo: strings.Repeat("r", 200), prNum: "42"},
+		{name: "very long owner with hyphen at cut and long repo", owner: strings.Repeat("o", 121) + "-" + strings.Repeat("x", 80), repo: strings.Repeat("r", 200), prNum: "42"},
+
+		// Very long PR numbers
+		{name: "pr number fills fallback within cap", owner: "octo", repo: "repo", prNum: strings.Repeat("9", 124)},
+		{name: "pr number hits exact fallback cap", owner: "octo", repo: "repo", prNum: strings.Repeat("9", 125)},
+		{name: "very long pr number exceeds cap", owner: "octo", repo: "repo", prNum: strings.Repeat("9", 200)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prRef := tc.owner + "/" + tc.repo + "#" + tc.prNum
+			got := defaultMessageSelfTriggerName(prRef)
+			assert.NotEmpty(t, got)
+			assert.LessOrEqual(t, len(got), maxPresetTriggerNameLen)
+			if tc.wantExact != "" {
+				assert.Equal(t, tc.wantExact, got)
+			}
+			suffix := "-" + tc.prNum
+			if len(suffix) <= maxPresetTriggerNameLen {
+				assert.True(t, strings.HasSuffix(got, suffix), "expected suffix %q in %q", suffix, got)
+			}
+			assert.Equal(t, got, defaultMessageSelfTriggerName(prRef), "output must be deterministic")
+		})
+	}
+}
+
 func TestTriggerPresetApply_MessageSelfAndPRSugar(t *testing.T) {
 	t.Run("message-self outside agent context is a usage error", func(t *testing.T) {
 		resetTriggerPresetFlags(t)
