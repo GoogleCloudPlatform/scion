@@ -172,6 +172,7 @@ Rules are **logically AND'd strictly in author order** with short-circuit evalua
 - A rule element that evaluates to `Uncertain`, `Failed`, fails re-compilation, or runs out of the shared per-event evaluation or compile budget (1 second across all candidate triggers and elements of an event) stops evaluation and records a `skipped` fire with a distinguishable reason (`rule uncertain`, `rule evaluation failed`, `rule budget exhausted`, `rule no longer compiles`, or `rule compile budget exhausted`). `Uncertain` and `Failed` never match.
 - Every recorded fire includes `matched_through` (`n/N`) and `decided_dialect` in `scion trigger history` (pass `--verbose` for the content-free per-element trace).
 - **Admitted dialects:** `cel` is admitted for the `trigger` consumer. Model-backed dialects such as `system_one` are refused at authoring (`dialect_not_allowed`) unless explicitly granted for the trigger consumer and allow-listed for the project.
+- **Dry-run validation:** To check `--type` and `--where` / `--where-file` rules before creating a trigger or submitting a rule proposal, run [`scion trigger validate`](/scion/reference/cli/#scion-trigger). It runs the same syntax, schema, element-bound, CEL compilation, and System One envelope/declared-field checks as proposal submission with zero side effects and no provider calls.
 
 ### CEL environment
 
@@ -699,10 +700,12 @@ When the `hub.rule_proposals` [experiment](/scion/reference/experiments/) is ena
 | Self-message CEL-only trigger | **Direct** (carve-out) | Proposal (API only; no carve-out) | **Direct** (carve-out) | **Direct** (carve-out) |
 
 - **Approval, expiry, and staleness:**
+  - **Submission validation:** Submitting a proposal validates `match` rules up front—including System One envelope shape and declared input fields against the trigger content environment—using the same checks as [`scion trigger validate`](/scion/reference/cli/#scion-trigger) (without provider calls; full authoring and authority checks run on approval).
   - **Who approves:** only human users can approve or reject proposals. Approval requires `trigger.create` on the project, plus `trigger.update` for update/pause/resume proposals or `trigger.delete` for delete proposals. On approval, full authoring validation runs as the approving user and the approving user becomes the recorded principal for authority-bearing revisions.
   - **Expiry:** pending proposals expire automatically (default `72h`, configurable via `rule_proposals` operational settings; default per-agent pending cap is `10`). Expired proposals cannot be approved.
   - **Staleness:** approval binds the exact `contentDigest` and (for existing targets) `baseRevision` plus target state digest. If the target trigger changes before approval, the Hub returns `409` and marks the proposal `stale` (the agent must submit a new proposal).
   - **CLI inspection and actions:** list proposals with `scion rule proposals list`, inspect with `scion rule proposals show <id>`, approve/reject as a user with `scion rule proposals approve <id>` / `reject <id>`, or withdraw as the proposing agent with `scion rule proposals withdraw <id>`.
+- **Reading triggers that message you (`hub.triggers_target_agent_read`):** By default, agent callers can only read triggers they hold. When the server-layer `hub.triggers_target_agent_read` [experiment](/scion/reference/experiments/) is enabled (off by default; requires `hub.triggers`), an agent in the same project that is the stored `agentId` target of at least one `message` action on a trigger can run `scion trigger get` and `scion trigger history` read-only on that trigger even when another principal holds it (for example after a human approves a rule proposal). Mutations, `list`, `render`, `simulate`, and trigger events remain restricted to triggers the agent holds.
 
 ## Security Notes
 
