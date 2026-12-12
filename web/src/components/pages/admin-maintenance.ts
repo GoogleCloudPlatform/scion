@@ -57,6 +57,7 @@ import {
   canForceRerun,
   formatRebuildStep,
   hasStartupBlockingFindings,
+  isPreflightBlockedResult,
   isStartupBlockingFinding,
   parseRebuildResult,
   runBanner,
@@ -957,6 +958,15 @@ export class ScionPageAdminMaintenance extends LitElement {
     }
     .force-confirm-dialog {
       --width: min(40rem, calc(100vw - 1.5rem));
+    }
+    .force-confirm-dialog ul {
+      margin: 0;
+      padding-left: 1.25rem;
+    }
+    .force-confirm-dialog li,
+    .force-confirm-dialog code {
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .run-detail-dialog::part(footer),
     .force-confirm-dialog::part(footer) {
@@ -2553,11 +2563,8 @@ export class ScionPageAdminMaintenance extends LitElement {
     const run = this.operationRun('rebuild-server');
     if (run?.status !== 'failed') return null;
     const result = this.parseMigrationResult(run.result);
-    if (!result) return null;
-    if ((result.preflight?.blocking ?? 0) > 0 || Boolean(result.couldNotRun)) {
-      return { run, result };
-    }
-    return null;
+    if (!result || !isPreflightBlockedResult(result)) return null;
+    return { run, result };
   }
 
   /**
@@ -3626,7 +3633,7 @@ export class ScionPageAdminMaintenance extends LitElement {
 
   private renderLastRunError(run: MaintenanceRun) {
     const result = this.parseMigrationResult(run.result);
-    if (result && ((result.preflight?.blocking ?? 0) > 0 || Boolean(result.couldNotRun))) {
+    if (result && isPreflightBlockedResult(result)) {
       return html`
         <div class="preflight-failure-inline">${this.renderPreflightFailurePanel(run, result)}</div>
       `;

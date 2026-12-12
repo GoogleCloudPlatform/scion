@@ -22,6 +22,7 @@ import {
   classifyBannerRow,
   formatRebuildStep,
   hasStartupBlockingFindings,
+  isPreflightBlockedResult,
   isStartupBlockingFinding,
   runBanner,
   type BannerRowId,
@@ -476,6 +477,71 @@ describe('admin-maintenance-banner state table (768 combinations)', () => {
       },
     });
     expect(canForceRerun(startupBlocked, 'r1')).toEqual({ allowed: true, blocksStartup: true });
+  });
+
+  it('distinguishes preflight-blocked runs from post-override install/restart/rollback failures', () => {
+    const blockingReport = {
+      version: 1,
+      checks: ['settings.profiles'],
+      blocking: 1,
+      warnings: 0,
+      findings: [
+        {
+          check: 'settings.profiles',
+          code: 'settings.profiles.missing',
+          severity: 'block' as const,
+          message: 'missing',
+        },
+      ],
+    };
+
+    expect(isPreflightBlockedResult(null)).toBe(false);
+    expect(isPreflightBlockedResult({ error: 'git fetch failed' })).toBe(false);
+    expect(isPreflightBlockedResult({ preflight: blockingReport })).toBe(true);
+    expect(
+      isPreflightBlockedResult({
+        couldNotRun: { kind: 'failed', class: 'db', reason: 'cannot open db' },
+      })
+    ).toBe(true);
+
+    // Forced run rejected because findings changed (forceRejected set, forced unset): still preflight-blocked.
+    expect(
+      isPreflightBlockedResult({
+        rerunOf: 'run-1',
+        forceRejected: 'findings changed',
+        preflight: blockingReport,
+      })
+    ).toBe(true);
+
+    // Forced runs that proceeded past preflight and failed later must not be labeled preflight-blocked.
+    expect(
+      isPreflightBlockedResult({
+        rerunOf: 'run-1',
+        forced: true,
+        overrideApplied: true,
+        preflight: blockingReport,
+        error: 'stage failed',
+      })
+    ).toBe(false);
+    expect(
+      isPreflightBlockedResult({
+        rerunOf: 'run-1',
+        forced: true,
+        overrideApplied: false,
+        preflight: blockingReport,
+        error: 'checkpoint failed',
+      })
+    ).toBe(false);
+    expect(
+      isPreflightBlockedResult({
+        rerunOf: 'run-1',
+        overrideApplied: true,
+        installed: true,
+        aborted: true,
+        preflight: blockingReport,
+        error: 'boot-failure guard rolled back',
+      })
+    ).toBe(false);
   });
 
   it('formats known rebuild steps and returns null for unknown or empty steps', () => {

@@ -497,12 +497,85 @@ describe('admin-maintenance preflight UI (Slice 2b + H2)', () => {
     );
     expect(runningBtn).toBeDefined();
 
-    // Also verify rebuildStep is passed to the Update Card when repoConfigured is true.
+    // Also verify rebuildStep is bound to the Update Card element.
     const updateCard = shadow.querySelector(
       'scion-admin-maintenance-update-card'
     ) as HTMLElement & {
       rebuildStep?: string | null;
     };
     expect(updateCard?.rebuildStep).toBe('Running preflight checks...');
+  });
+
+  it('shows actual error instead of preflight-blocked panel when a forced run fails after overriding preflight', async () => {
+    const postOverrideFail = makeFailedPreflightRun('run-forced-fail', {
+      rerunOf: 'run-fail-1',
+      forced: true,
+      overrideApplied: true,
+      error: 'stage git-0123456789ab: permission denied',
+    });
+
+    // repoConfigured: false -> Routine Operations card shows raw result.error, not preflight-blocked panel.
+    mockDefaultEndpoints([postOverrideFail], undefined, {
+      current: { version: 'git-0123456789ab', isGitBuild: true, commit: testSHA },
+      mode: { effective: 'git', repoConfigured: false },
+      channel: { effective: 'nightly' },
+      installer: { supported: true, strategy: 'sudo-install' },
+      autoUpdate: { enabled: false },
+    });
+    await mountPage();
+
+    let shadow = el.shadowRoot!;
+    expect(shadow.querySelector('.preflight-failure-banner')).toBeNull();
+    expect(shadow.querySelector('.preflight-failure-inline')).toBeNull();
+    expect(shadow.querySelector('.result-log.result-error')?.textContent).toContain(
+      'stage git-0123456789ab: permission denied'
+    );
+
+    // repoConfigured: true -> rollback failure after forced override must not show top-level preflight banner.
+    el.remove();
+    const rollbackFail = makeFailedPreflightRun('run-forced-rollback', {
+      rerunOf: 'run-fail-1',
+      forced: true,
+      overrideApplied: true,
+      installed: true,
+      aborted: true,
+      verification: 'rolled_back',
+      error: 'the new binary did not stay up; rolled back',
+    });
+    mockDefaultEndpoints([rollbackFail], undefined, {
+      current: { version: 'git-0123456789ab', isGitBuild: true, commit: testSHA },
+      mode: { effective: 'git', repoConfigured: true, repoBranch: 'main' },
+      channel: { effective: 'nightly' },
+      installer: { supported: true, strategy: 'sudo-install' },
+      autoUpdate: { enabled: false },
+    });
+    await mountPage();
+
+    shadow = el.shadowRoot!;
+    expect(shadow.querySelector('.preflight-failure-banner')).toBeNull();
+    expect(shadow.querySelector('.preflight-failure-inline')).toBeNull();
+  });
+
+  it('still surfaces preflight-blocked panel when a forced run is rejected due to changed findings', async () => {
+    const forceRejectedRun = makeFailedPreflightRun('run-force-rejected', {
+      rerunOf: 'run-fail-1',
+      forceRejected: 'findings changed',
+      error: 'findings changed since the failed run; review them and re-run',
+    });
+    mockDefaultEndpoints([forceRejectedRun], undefined, {
+      current: { version: 'git-0123456789ab', isGitBuild: true, commit: testSHA },
+      mode: { effective: 'git', repoConfigured: true, repoBranch: 'main' },
+      channel: { effective: 'nightly' },
+      installer: { supported: true, strategy: 'sudo-install' },
+      autoUpdate: { enabled: false },
+    });
+    await mountPage();
+
+    const shadow = el.shadowRoot!;
+    const topBanner = shadow.querySelector('.preflight-failure-banner');
+    expect(topBanner).not.toBeNull();
+    expect(topBanner?.textContent).toContain(
+      'Rebuild blocked by preflight — 1 blocking finding(s)'
+    );
   });
 });

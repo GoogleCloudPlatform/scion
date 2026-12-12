@@ -462,6 +462,20 @@ export function hasStartupBlockingFindings(result: RebuildResult | null): boolea
   );
 }
 
+/**
+ * Whether a failed rebuild-server run was stopped by preflight rather than
+ * failing at a later stage (install, restart, or boot-failure rollback).
+ * Forced runs that proceeded past preflight retain their overridden blocking
+ * findings on the run result and must not be labeled as preflight-blocked;
+ * forced runs rejected because findings changed set forceRejected with forced unset.
+ */
+export function isPreflightBlockedResult(result: RebuildResult | null): boolean {
+  if (!result) return false;
+  const hasBlocks = (result.preflight?.blocking ?? 0) > 0 || Boolean(result.couldNotRun);
+  if (!hasBlocks) return false;
+  return result.forced !== true && result.overrideApplied !== true && !result.installed;
+}
+
 const REBUILD_STEP_LABELS: Record<string, string> = {
   installer_preflight: 'Checking installer...',
   git_checkout: 'Fetching git updates...',

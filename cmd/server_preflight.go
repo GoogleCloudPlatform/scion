@@ -358,7 +358,11 @@ func writePreflightText(w io.Writer, rep preflight.Report) error {
 	fmt.Fprintf(&b, "preflight: %d blocking, %d warning(s), %d info (checks: %s)\n",
 		rep.Blocking, rep.Warnings, info, strings.Join(rep.Checks, ", "))
 	for _, f := range rep.Findings {
-		fmt.Fprintf(&b, "[%s] %s: %s\n", strings.ToUpper(string(f.Severity)), f.Code, f.Message)
+		if f.BlocksStartup {
+			fmt.Fprintf(&b, "[%s] %s (blocks startup): %s\n", strings.ToUpper(string(f.Severity)), f.Code, f.Message)
+		} else {
+			fmt.Fprintf(&b, "[%s] %s: %s\n", strings.ToUpper(string(f.Severity)), f.Code, f.Message)
+		}
 		if len(f.Subjects) > 0 {
 			fmt.Fprintf(&b, "  subjects: %s", strings.Join(f.Subjects, ", "))
 			if more := f.SubjectCount - len(f.Subjects); more > 0 {
