@@ -33,6 +33,7 @@ import { configureReadinessMarks, readinessNavigationStarted } from './readiness
 import { legacyAgentRedirect } from './agent-routes.js';
 import { legacyIntegrationRedirect } from '../components/pages/admin-integrations-tabs.js';
 import { legacyMonitoringRedirect } from '../components/pages/admin-monitoring-tabs.js';
+import { legacyProjectIntegrationRedirect } from '../components/pages/project-integrations-tabs.js';
 import { CHAT_DM_ROUTE, CHAT_SPACE_ROUTE, CHAT_THREAD_ROUTE } from './chat-routes.js';
 import { chatUnread, startChatUnreadIfEligible } from './chat-unread.js';
 import type { TerminalCoordinator } from './terminal-coordinator.js';
@@ -817,10 +818,16 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/project-schedules.js'),
   },
   {
-    // Project GitHub page (shown when remote is on App host and App is configured; renders 404 otherwise).
+    // Project Integrations shell (owner/admin-gated; horizontal top tabs for GitHub, etc.).
+    pattern: /^\/projects\/[^/]+\/integrations(?:\/[^/]+)?$/,
+    tag: 'scion-page-project-integrations',
+    load: () => import('../components/pages/project-integrations.js'),
+  },
+  {
+    // Legacy Project GitHub route (redirected to /projects/:id/integrations/github).
     pattern: /^\/projects\/[^/]+\/github$/,
-    tag: 'scion-page-project-github',
-    load: () => import('../components/pages/project-github.js'),
+    tag: 'scion-page-project-integrations',
+    load: () => import('../components/pages/project-integrations.js'),
   },
   {
     // Project Triggers page (experiment hub.triggers; renders 404 when off).
@@ -1288,8 +1295,12 @@ function startRouteLoads(route: RouteConfig, shellType: ShellType): Promise<unkn
   return Promise.all(loads);
 }
 
-function legacyAdminRedirect(pathname: string): string | null {
-  return legacyIntegrationRedirect(pathname) ?? legacyMonitoringRedirect(pathname);
+function legacyRouteRedirect(pathname: string): string | null {
+  return (
+    legacyIntegrationRedirect(pathname) ??
+    legacyMonitoringRedirect(pathname) ??
+    legacyProjectIntegrationRedirect(pathname)
+  );
 }
 
 /**
@@ -1308,7 +1319,7 @@ function preloadInitialRoute(pathname: string): void {
     return;
   }
   const route = resolveRoute(
-    legacyAgentRedirect(pathname) ?? legacyAdminRedirect(pathname) ?? pathname
+    legacyAgentRedirect(pathname) ?? legacyRouteRedirect(pathname) ?? pathname
   );
   startRouteLoads(route, getShellType(route)).catch(() => undefined);
 }
@@ -1341,8 +1352,10 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
   // matches, so a later client-side navigation never receives it.
   const initialData = takeInitialPageData(path, currentUser);
 
-  // Strip query string and hash for route matching
-  let pathname = path.split('?')[0].split('#')[0];
+  // Strip query string and hash for route matching, preserving them across redirects
+  const suffixIdx = path.search(/[?#]/);
+  const suffix = suffixIdx >= 0 ? path.slice(suffixIdx) : '';
+  let pathname = suffixIdx >= 0 ? path.slice(0, suffixIdx) : path;
   const legacyAgent = pathname.match(legacyTerminalRoute)?.[1];
   if (legacyAgent) {
     pathname = `/terminals/${legacyAgent}`;
@@ -1350,10 +1363,10 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
     window.history.replaceState({}, '', browserPath(path));
     noteShownEntry();
   }
-  const redirected = legacyAgentRedirect(pathname) ?? legacyAdminRedirect(pathname);
+  const redirected = legacyAgentRedirect(pathname) ?? legacyRouteRedirect(pathname);
   if (redirected) {
     pathname = redirected;
-    path = redirected;
+    path = suffix ? `${redirected}${suffix}` : redirected;
     window.history.replaceState({}, '', browserPath(path));
     noteShownEntry();
   }

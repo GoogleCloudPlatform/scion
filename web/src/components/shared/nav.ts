@@ -413,12 +413,17 @@ export class ScionNav extends LitElement {
       return;
     }
 
-    // Only fetch directly from nav when on the GitHub subpage itself; other
-    // project pages (detail, settings) resolve visibility when the project has
-    // a git remote and broadcast via PROJECT_GITHUB_VISIBILITY_EVENT so
-    // hub-managed projects without a remote make zero extra requests.
+    // Only fetch directly from nav when on the Integrations or legacy GitHub
+    // subpage itself and the caller has owner/admin capabilities; other project
+    // pages (detail, settings) resolve visibility when the project has a git
+    // remote and broadcast via PROJECT_GITHUB_VISIBILITY_EVENT so hub-managed
+    // projects without a remote (and non-admin members) make zero extra requests.
     const pathname = this.currentPath.split(/[?#]/, 1)[0];
-    if (!pathname.match(/^\/projects\/[^/]+\/github$/)) {
+    if (!pathname.match(/^\/projects\/[^/]+\/(?:github|integrations(?:\/.*)?)$/)) {
+      return;
+    }
+    const caps = this.projectNavContext?.capabilities;
+    if (!canAny(caps, 'update', 'delete', 'manage')) {
       return;
     }
 
@@ -910,11 +915,11 @@ export class ScionNav extends LitElement {
       },
     ];
 
-    if (this.githubNavProjectId === projectId) {
+    if (canAny(caps, 'update', 'delete', 'manage') && this.githubNavProjectId === projectId) {
       projectItems.push({
-        path: `${base}/github`,
-        label: 'GitHub',
-        icon: 'github',
+        path: `${base}/integrations`,
+        label: 'Integrations',
+        icon: 'plug',
       });
     }
 

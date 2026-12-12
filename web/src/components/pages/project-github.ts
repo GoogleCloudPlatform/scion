@@ -136,6 +136,23 @@ export class ScionPageProjectGithub extends LitElement {
   @property({ type: String })
   projectId = '';
 
+  /**
+   * When true, renders embedded inside `<scion-page-project-integrations>`:
+   * omits the standalone breadcrumb and page H1, skips dispatching the
+   * `'GitHub'` page title, and renders a compact segmented sub-nav instead of
+   * a nested `<sl-tab-group>`.
+   */
+  @property({ type: Boolean })
+  embedded = false;
+
+  /** Optional pre-fetched project summary supplied by the Integrations shell. */
+  @property({ attribute: false })
+  initialProject: ProjectSummary | null = null;
+
+  /** Optional pre-fetched GitHub info supplied by the Integrations shell. */
+  @property({ attribute: false })
+  initialGitHubInfo: ProjectGitHubInfo | null = null;
+
   @state() private project: ProjectSummary | null = null;
   @state() private githubInfo: ProjectGitHubInfo | null = null;
   @state() private loading = true;
@@ -293,6 +310,52 @@ export class ScionPageProjectGithub extends LitElement {
       padding-top: 1rem;
     }
 
+    .segmented-bar {
+      display: inline-flex;
+      flex-wrap: wrap;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      padding: 0.1875rem;
+      gap: 0.1875rem;
+      margin-bottom: 1rem;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--scion-text-secondary);
+      padding: 0.375rem 0.8125rem;
+      border-radius: var(--scion-radius-sm);
+      font-family: inherit;
+      font-weight: 500;
+      font-size: 0.8125rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .seg-btn:hover:not(:disabled) {
+      color: var(--scion-text);
+    }
+
+    .seg-btn.active {
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-weight: 600;
+      box-shadow: var(--scion-shadow-sm);
+    }
+
+    .seg-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .seg-panel-body {
+      padding-top: 0.25rem;
+    }
+
     .loading-state {
       display: flex;
       flex-direction: column;
@@ -339,8 +402,12 @@ export class ScionPageProjectGithub extends LitElement {
     }
   `;
 
+  private isGitHubRoutePathname(pathname: string): boolean {
+    return /\/projects\/[^/]+\/(?:github|integrations(?:\/github)?)\/?$/.test(pathname);
+  }
+
   private boundOnPopState = (): void => {
-    if (!/\/projects\/[^/]+\/github\/?$/.test(window.location.pathname)) return;
+    if (!this.isGitHubRoutePathname(window.location.pathname)) return;
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
     this.requestedTabParam = tabParam;
@@ -376,7 +443,7 @@ export class ScionPageProjectGithub extends LitElement {
   private syncTabInUrl(tabId: string): void {
     try {
       const url = new URL(window.location.href);
-      if (!/\/projects\/[^/]+\/github\/?$/.test(url.pathname)) return;
+      if (!this.isGitHubRoutePathname(url.pathname)) return;
       if (url.searchParams.get('tab') === tabId) return;
       url.searchParams.set('tab', tabId);
       replaceSearch(url.searchParams);
@@ -393,7 +460,18 @@ export class ScionPageProjectGithub extends LitElement {
     this.maybeLoadAutomationTab();
     this.maybeLoadExtraReposSection();
     this.extractRouteParams();
-    void this.loadData();
+    if (this.initialProject && this.initialGitHubInfo) {
+      this.project = this.initialProject;
+      if (!isProjectGitHubVisible(this.initialGitHubInfo)) {
+        this.notFound = true;
+      } else {
+        this.githubInfo = this.initialGitHubInfo;
+        this.activeTab = this.resolveActiveTab(this.initialGitHubInfo, this.requestedTabParam);
+      }
+      this.loading = false;
+    } else {
+      void this.loadData();
+    }
   }
 
   override disconnectedCallback(): void {
@@ -418,7 +496,7 @@ export class ScionPageProjectGithub extends LitElement {
   private extractRouteParams(): void {
     if (!this.projectId) {
       const path = this.pageData?.path || window.location.pathname;
-      const match = path.match(/\/projects\/([^/]+)\/github/);
+      const match = path.match(/\/projects\/([^/]+)\/(?:github|integrations(?:\/github)?)/);
       if (match?.[1]) {
         try {
           this.projectId = decodeURIComponent(match[1]);
@@ -436,7 +514,7 @@ export class ScionPageProjectGithub extends LitElement {
     const builtIn: ProjectGitHubTabExtension[] = [
       {
         id: 'agent-access',
-        label: 'Agent access',
+        label: 'Agent Access',
         order: 20,
         requiresConnection: true,
         render: (ctx) => html`
@@ -540,7 +618,9 @@ export class ScionPageProjectGithub extends LitElement {
 
       this.githubInfo = ghRes.info;
       this.activeTab = this.resolveActiveTab(ghRes.info, this.requestedTabParam);
-      dispatchPageTitle(this, 'GitHub', this.project.name || this.projectId);
+      if (!this.embedded) {
+        dispatchPageTitle(this, 'GitHub', this.project.name || this.projectId);
+      }
     } catch (err) {
       if (!this.isConnected) return;
       this.error = err instanceof Error ? err.message : 'Failed to load GitHub integration';
@@ -674,7 +754,9 @@ export class ScionPageProjectGithub extends LitElement {
                     label="Triggers"
                     .readiness=${effectiveReadiness}
                     linkHref=${showAutomationLink
-                      ? `/projects/${encodeURIComponent(this.projectId)}/github?tab=automation`
+                      ? this.embedded
+                        ? `/projects/${encodeURIComponent(this.projectId)}/integrations/github?tab=automation`
+                        : `/projects/${encodeURIComponent(this.projectId)}/github?tab=automation`
                       : ''}
                     linkLabel=${showAutomationLink ? 'Automation →' : ''}
                     @click=${(e: Event) => this.handleReadinessLinkClick(e)}
@@ -711,6 +793,27 @@ export class ScionPageProjectGithub extends LitElement {
     `;
   }
 
+  private handleSegmentedKeyDown(e: KeyboardEvent, tabs: ProjectGitHubTabExtension[]): void {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const connected = isProjectGitHubConnected(this.githubInfo);
+    const enabledTabs = tabs.filter((t) => connected || t.requiresConnection === false);
+    if (enabledTabs.length <= 1) return;
+    const idx = enabledTabs.findIndex((t) => t.id === this.activeTab);
+    if (idx < 0) return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' ? 1 : -1;
+    const next = enabledTabs[(idx + delta + enabledTabs.length) % enabledTabs.length];
+    if (next) {
+      this.selectTab(next.id);
+      void this.updateComplete.then(() => {
+        const btn = this.shadowRoot?.querySelector<HTMLButtonElement>(
+          `[data-testid="github-tab-${next.id}"]`
+        );
+        btn?.focus();
+      });
+    }
+  }
+
   override render() {
     if (this.notFound) {
       return html`<scion-page-404></scion-page-404>`;
@@ -718,7 +821,9 @@ export class ScionPageProjectGithub extends LitElement {
 
     if (this.loading) {
       return html`
-        <scion-breadcrumb .crumbs=${this.ancestorCrumbs(true)}></scion-breadcrumb>
+        ${this.embedded
+          ? nothing
+          : html`<scion-breadcrumb .crumbs=${this.ancestorCrumbs(true)}></scion-breadcrumb>`}
         <div class="loading-state">
           <sl-spinner></sl-spinner>
           <p>Loading GitHub integration...</p>
@@ -728,7 +833,9 @@ export class ScionPageProjectGithub extends LitElement {
 
     if (this.error || !this.githubInfo) {
       return html`
-        <scion-breadcrumb .crumbs=${this.ancestorCrumbs(false)}></scion-breadcrumb>
+        ${this.embedded
+          ? nothing
+          : html`<scion-breadcrumb .crumbs=${this.ancestorCrumbs(false)}></scion-breadcrumb>`}
         <div class="error-state">
           <sl-icon name="exclamation-triangle"></sl-icon>
           <h2>Failed to Load</h2>
@@ -750,6 +857,59 @@ export class ScionPageProjectGithub extends LitElement {
       info,
       onInfoChanged: (next) => this.handleInfoChanged(next),
     };
+
+    if (this.embedded) {
+      const activeTabDef = tabs.find((t) => t.id === this.activeTab) ?? tabs[0];
+      return html`
+        ${this.renderStatusHeader(info)}
+
+        <div
+          class="segmented-bar"
+          role="tablist"
+          aria-label="GitHub sections"
+          data-testid="github-tabs"
+          @keydown=${(e: KeyboardEvent) => this.handleSegmentedKeyDown(e, tabs)}
+        >
+          ${tabs.map((tab) => {
+            const disabled = !connected && tab.requiresConnection !== false;
+            const isActive = this.activeTab === tab.id;
+            return html`
+              <button
+                type="button"
+                role="tab"
+                class=${isActive ? 'seg-btn active' : 'seg-btn'}
+                aria-selected=${isActive ? 'true' : 'false'}
+                tabindex=${isActive ? '0' : '-1'}
+                data-testid=${`github-tab-${tab.id}`}
+                ?active=${isActive}
+                ?disabled=${disabled}
+                @click=${() => {
+                  if (!disabled) this.selectTab(tab.id);
+                }}
+              >
+                ${tab.label}
+                ${disabled ? html`<span class="tab-disabled-hint">(connect first)</span>` : nothing}
+              </button>
+            `;
+          })}
+        </div>
+
+        <div
+          class="seg-panel-body"
+          role="tabpanel"
+          data-testid=${activeTabDef ? `github-panel-${activeTabDef.id}` : 'github-panel'}
+          @github-trigger-settings-changed=${(
+            e: CustomEvent<{ settings: ProjectGitHubTriggerSettings }>
+          ) => {
+            if (e.detail?.settings) {
+              this.handleTriggerSettingsChanged(e.detail.settings);
+            }
+          }}
+        >
+          ${activeTabDef ? activeTabDef.render(ctx) : nothing}
+        </div>
+      `;
+    }
 
     return html`
       <scion-breadcrumb

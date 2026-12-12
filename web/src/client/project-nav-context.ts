@@ -25,7 +25,7 @@
  * cache on load to avoid duplicate API requests.
  */
 
-import type { Capabilities, Project } from '../shared/types.js';
+import { canAny, type Capabilities, type Project } from '../shared/types.js';
 import { decisionsEnabled } from '../utils/feature-flags.js';
 import { apiFetch } from './api.js';
 import {
@@ -210,8 +210,12 @@ export function ensureProjectNavContext(projectId: string): Promise<ProjectNavCo
       if (project && typeof project.id === 'string' && project.id) {
         stateManager.seedProjects([project]);
         const entry = seedProjectNavContext(project);
-        // Resolve GitHub visibility when deep-linking directly to a sub-page.
-        if (getProjectGitHubVisibility(projectId) === undefined) {
+        // Resolve GitHub visibility when deep-linking directly to a sub-page
+        // for project owners/admins (Integrations is owner/admin-only).
+        if (
+          canAny(project._capabilities, 'update', 'delete', 'manage') &&
+          getProjectGitHubVisibility(projectId) === undefined
+        ) {
           if (project.gitRemote) {
             void fetchProjectGitHub(projectId);
           } else {
