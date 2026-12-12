@@ -464,7 +464,6 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.PortView:                             testAdminPolicyDeny,
 	experiments.AgentBadges:                          testAdminPolicyDeny,
 	experiments.ProfileDisplayName:                   testAdminPolicyDeny,
-	experiments.SSEHiddenTabClose:                    testAdminPolicyDeny,
 	experiments.TerminalKeyBar:                       testAdminPolicyDeny,
 	experiments.AgentsColumnPicker:                   testAdminPolicyDeny,
 	experiments.SecretRotation:                       testAdminPolicyDeny,

@@ -17,6 +17,12 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Experiment graduated: `web.sse_hidden_tab_close`
+
+Hidden-tab live-update stream close (`web.sse_hidden_tab_close`, previously default-ON) has graduated to permanent behavior and is no longer an experiment toggle. Browser tabs hidden for 60 seconds always close their `/events` streams (page, agent feed, and terminal metadata) and reopen and resync when shown again; attached terminal WebSockets stay open.
+
+- **Admin toggle removed:** Administrators can no longer disable hidden-tab stream close from **Admin → Operations Settings → Experiments** or `PUT /api/v1/admin/experiments`. Any Hub that previously stored an explicit `false` override now uses the permanent behavior; stored overrides for the retired name are ignored on read and pruned on the next admin experiment write. No database schema migration or `DowngradeFloor` bump is required.
+
 ## Experiments promoted to default-ON: `hub.runtime_orphan_reconcile`, `hub.conduit_deliver`, `hub.exec_schedules`, `hub.system_one`, and `hub.agent_secrets`
 
 `hub.runtime_orphan_reconcile`, `hub.conduit_deliver`, `hub.exec_schedules`, `hub.system_one`, and `hub.agent_secrets` are now enabled by default. Administrators can still turn any of them off in **Admin → Operations Settings → Experiments** (or via `PUT /api/v1/admin/experiments`). No database schema migration or `DowngradeFloor` bump is required.

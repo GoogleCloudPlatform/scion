@@ -17,8 +17,8 @@
 /**
  * Hidden-tab stream close (ptone/scion#5235) through the three events stream
  * owners: the page's view stream, the agent store's feed and terminal
- * metadata. Each closes after 60 s hidden with web.sse_hidden_tab_close on,
- * and on return reopens and resyncs through its existing recovery path.
+ * metadata. Each closes after 60 s hidden and on return reopens and resyncs
+ * through its existing recovery path.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,11 +66,9 @@ beforeEach(() => {
     configurable: true,
     get: () => visibility,
   });
-  window.__SCION_FEATURES__ = { 'web.sse_hidden_tab_close': true };
 });
 
 afterEach(() => {
-  delete window.__SCION_FEATURES__;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -96,18 +94,6 @@ describe('view stream (StateManager)', () => {
     await settle();
     expect(resync).toHaveBeenCalledTimes(1);
     expect(state.isConnected).toBe(true);
-    state.disconnect();
-  });
-
-  it('stays open while hidden with the experiment off', () => {
-    window.__SCION_FEATURES__ = { 'web.sse_hidden_tab_close': false };
-    const state = new StateManager();
-    state.setScope({ type: 'dashboard' });
-    openStreams()[0]?.open();
-
-    setVisibility('hidden');
-    vi.advanceTimersByTime(10 * 60_000);
-    expect(openStreams()).toHaveLength(1);
     state.disconnect();
   });
 });

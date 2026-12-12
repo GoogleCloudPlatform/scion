@@ -459,11 +459,6 @@ const AgentBadges = "web.agent_badges"
 // auditing, and live-row freshness apply unconditionally.
 const ProfileDisplayName = "web.profile_display_name"
 
-// SSEHiddenTabClose gates closing the web UI's events streams in a tab that
-// has been hidden for 60 s (ptone/scion#5235). It is web-only: the hub
-// serves streams the same way whether or not it is on.
-const SSEHiddenTabClose = "web.sse_hidden_tab_close"
-
 // TerminalKeyBar gates the on-screen touch key bar below the terminal pane on
 // touch-primary devices (ptone/scion#9338). It is web-only and
 // presentation-only: the hub is unaffected whether or not it is on.
@@ -1456,17 +1451,6 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-03-07",
 	},
 	{
-		Name:        SSEHiddenTabClose,
-		Title:       "Close live updates in hidden tabs",
-		Description: "A browser tab hidden for 60 seconds closes its live-update streams (page, agent list and terminal metadata) and reopens them, refreshing what it shows, when it is shown again. Terminal connections stay open. Web only; the hub is unaffected.",
-		Default:     true,
-		Layers:      []Layer{LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#5235",
-		Owner:       "web",
-		ReviewBy:    "2027-01-22",
-	},
-	{
 		Name:        TerminalKeyBar,
 		Title:       "Terminal touch key bar",
 		Description: "Shows an on-screen key bar (Esc, Tab, sticky Ctrl/Alt, arrows, Home/End, PgUp/PgDn and common shell characters) below the terminal on touch-primary devices, with a collapse toggle inside the bar. Web only; the hub is unaffected.",
@@ -2068,6 +2052,8 @@ var compiledRetired = []string{
 	"web.chat_starred_messages",
 	// Graduated: scheduled send in native chat is always on (ptone/scion#9484).
 	"web.chat_scheduled_send",
+	// Graduated: hidden-tab SSE stream close is always on (ptone/scion#11436).
+	"web.sse_hidden_tab_close",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way
