@@ -119,6 +119,7 @@ const (
 	TriggerStatusReasonCreatorDeleted = "creator_deleted"
 	TriggerStatusReasonTargetDeleted  = "target_deleted"
 	TriggerStatusReasonSourceDeleted  = "source_deleted"
+	TriggerStatusReasonPRClosed       = "pr_closed"
 )
 
 // TriggerEvent statuses (§4.3, §6.3).

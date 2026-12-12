@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -358,4 +359,46 @@ func TestBuildTriggerCreateRequestFromPreset_MaxEventAgeSeconds(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, req.MaxEventAgeSeconds)
 	})
+
+	t.Run("json.Number 3600 sets MaxEventAgeSeconds", func(t *testing.T) {
+		req, err := buildTriggerCreateRequestFromPreset("ci-json-num", "", "github", baseCompiled(map[string]any{
+			"pr":                    "octo-org/octo-repo#42",
+			"max_event_age_seconds": json.Number("3600"),
+		}), action)
+		require.NoError(t, err)
+		require.NotNil(t, req.MaxEventAgeSeconds)
+		assert.Equal(t, 3600, *req.MaxEventAgeSeconds)
+	})
+
+	malformedCases := []struct {
+		name string
+		val  any
+	}{
+		{name: "fractional float64 3600.5", val: float64(3600.5)},
+		{name: "zero int", val: 0},
+		{name: "negative int -60", val: -60},
+		{name: "string 3600", val: "3600"},
+		{name: "non-integer json.Number", val: json.Number("3600.5")},
+		{name: "int64 MaxInt32+1", val: int64(math.MaxInt32) + 1},
+		{name: "float64 MaxInt32+1", val: float64(math.MaxInt32 + 1)},
+		{name: "json.Number MaxInt32+1", val: json.Number("2147483648")},
+	}
+	if math.MaxInt > math.MaxInt32 {
+		overMaxInt32 := int64(math.MaxInt32) + 1
+		malformedCases = append(malformedCases, struct {
+			name string
+			val  any
+		}{name: "int MaxInt32+1", val: int(overMaxInt32)})
+	}
+	for _, tc := range malformedCases {
+		t.Run("malformed "+tc.name+" returns error", func(t *testing.T) {
+			req, err := buildTriggerCreateRequestFromPreset("ci-bad", "", "github", baseCompiled(map[string]any{
+				"pr":                    "octo-org/octo-repo#42",
+				"max_event_age_seconds": tc.val,
+			}), action)
+			require.Error(t, err)
+			assert.Nil(t, req)
+			assert.Contains(t, err.Error(), "max_event_age_seconds")
+		})
+	}
 }

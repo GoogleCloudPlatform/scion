@@ -43,6 +43,10 @@ func testDummyAuthorizerB(context.Context, *Server, *store.TriggerEvent) (bool, 
 
 func testDummySettingsHandler(*Server, http.ResponseWriter, *http.Request, string) {}
 
+func testDummyPostEnqueueHookA(context.Context, *Server, *store.TriggerEvent) {}
+
+func testDummyPostEnqueueHookB(context.Context, *Server, *store.TriggerEvent) {}
+
 func TestTriggerSourceHubRegistry_LookupConflictAndTestCleanup(t *testing.T) {
 	_, ok := LookupTriggerSourceHub("unregistered-hub-source-kind")
 	assert.False(t, ok)
@@ -50,6 +54,7 @@ func TestTriggerSourceHubRegistry_LookupConflictAndTestCleanup(t *testing.T) {
 	const kind = "test-hub-registry-kind"
 	reg := TriggerSourceHubRegistration{
 		Authorizer:      testDummyAuthorizerA,
+		PostEnqueueHook: testDummyPostEnqueueHookA,
 		SettingsHandler: testDummySettingsHandler,
 		Dispatch: &TriggerSourceDispatchHooks{
 			DefaultCredentialModeOnAuthoring: "mode_a",
@@ -61,6 +66,7 @@ func TestTriggerSourceHubRegistry_LookupConflictAndTestCleanup(t *testing.T) {
 	got, ok := LookupTriggerSourceHub(kind)
 	require.True(t, ok)
 	assert.NotNil(t, got.Authorizer)
+	assert.NotNil(t, got.PostEnqueueHook)
 	assert.NotNil(t, got.SettingsHandler)
 	require.NotNil(t, got.Dispatch)
 	assert.Equal(t, "mode_a", got.Dispatch.DefaultCredentialModeOnAuthoring)
@@ -75,6 +81,13 @@ func TestTriggerSourceHubRegistry_LookupConflictAndTestCleanup(t *testing.T) {
 	conflictAuth.Authorizer = testDummyAuthorizerB
 	assert.Panics(t, func() {
 		RegisterTriggerSourceHub(kind, conflictAuth)
+	})
+
+	// Conflicting post-enqueue hook panics.
+	conflictPostEnqueue := reg
+	conflictPostEnqueue.PostEnqueueHook = testDummyPostEnqueueHookB
+	assert.Panics(t, func() {
+		RegisterTriggerSourceHub(kind, conflictPostEnqueue)
 	})
 
 	// Conflicting dispatch credential mode panics.
@@ -168,6 +181,7 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 	require.True(t, ok)
 	assert.NotNil(t, reg.Authorizer)
 	assert.NotNil(t, reg.PostEvalHook)
+	assert.NotNil(t, reg.PostEnqueueHook)
 	assert.NotNil(t, reg.Authoring)
 	assert.NotNil(t, reg.AckComment)
 	assert.NotNil(t, reg.Dispatch)

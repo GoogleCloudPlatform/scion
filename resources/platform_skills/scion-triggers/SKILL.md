@@ -392,7 +392,14 @@ GitHub App source (`--github` with `--type github.<event>`, or via
   message waits up to 6h. The Hub GitHub App identity prerequisite and the `1h`
   `max_event_age` staleness bound apply only to dispatch-class delivery
   (`dispatch-agent`, `github.comment`, or hand-authored `offline: "start"`),
-  not to the default `--message-self` queue delivery.
+  not to the default `--message-self` queue delivery. Triggers created from
+  `github.ci_completed` are paused automatically with reason `pr_closed` when
+  their target PR closes (merged or not) and resumed automatically if the PR is
+  reopened (only when paused for `pr_closed`, never overriding a user pause or
+  another system reason). A trigger paused with `pr_closed` whose owning agent
+  has since been deleted is still resumed on reopen; it then fails closed on
+  each fire attempt until you pause or delete it. Delete the trigger yourself
+  when you are done with the PR.
 <!-- /github-app-triggers -->
 <!-- scion:end-experiment -->
 

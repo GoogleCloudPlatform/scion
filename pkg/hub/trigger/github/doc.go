@@ -68,7 +68,9 @@
 //   - github.review_submitted
 //   - github.ci_completed (matches github.check_suite on a required PR subject
 //     with is_pull_request == "true", conclusions, apps_any allowlist, burst
-//     coalescing, and max_event_age_seconds form metadata)
+//     coalescing, and max_event_age_seconds form metadata; triggers from this
+//     preset are paused automatically with reason pr_closed when their PR
+//     closes and resumed on reopen only if paused for pr_closed)
 //
 // # Command Grammar and Bot Senders
 //

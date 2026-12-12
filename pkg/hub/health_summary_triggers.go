@@ -80,7 +80,7 @@ type HealthSummaryTriggers struct {
 	// trigger a user paused is not listed. Null only when PausedUnavailable.
 	Paused []HealthPausedTrigger `json:"paused"`
 	// PausedByReason counts visible hub-paused triggers by normalized reason
-	// code (creator_deleted, target_deleted, source_deleted, other).
+	// code (creator_deleted, target_deleted, source_deleted, pr_closed, other).
 	PausedByReason map[string]int `json:"paused_by_reason"`
 	// PausedUnavailable is true when hub-paused triggers could not be listed.
 	PausedUnavailable bool `json:"paused_unavailable"`
@@ -360,7 +360,8 @@ func healthTriggerReasonCode(reason string) string {
 	switch reason {
 	case store.TriggerStatusReasonCreatorDeleted,
 		store.TriggerStatusReasonTargetDeleted,
-		store.TriggerStatusReasonSourceDeleted:
+		store.TriggerStatusReasonSourceDeleted,
+		store.TriggerStatusReasonPRClosed:
 		return reason
 	default:
 		return healthTriggerReasonOther
@@ -375,6 +376,8 @@ func healthTriggerReasonText(code string) string {
 		return "its target agent was deleted"
 	case store.TriggerStatusReasonSourceDeleted:
 		return "its webhook source was deleted"
+	case store.TriggerStatusReasonPRClosed:
+		return "the pull request it watched was closed"
 	default:
 		return "a reason this hub does not recognize"
 	}

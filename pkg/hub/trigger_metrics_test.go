@@ -190,16 +190,21 @@ func TestTriggerAttention_UnitCases(t *testing.T) {
 		Truncated: true,
 		Paused: []HealthPausedTrigger{
 			{ID: "t3", Name: "old-hook", ProjectID: "p1", ProjectSlug: "alpha", Reason: store.TriggerStatusReasonSourceDeleted},
+			{ID: "t4", Name: "ci-pr-42", ProjectID: "p1", ProjectSlug: "alpha", Reason: store.TriggerStatusReasonPRClosed},
 		},
-		PausedByReason: map[string]int{store.TriggerStatusReasonSourceDeleted: 1},
-		PausedTotal:    1,
+		PausedByReason: map[string]int{
+			store.TriggerStatusReasonSourceDeleted: 1,
+			store.TriggerStatusReasonPRClosed:      1,
+		},
+		PausedTotal: 2,
 	}
 	items := triggerAttention(sec)
-	require.Len(t, items, 4)
+	require.Len(t, items, 5)
 	assert.Equal(t, "Trigger alpha / deploy-hook failed its last fire", items[0].Message)
 	assert.Equal(t, "Trigger pr-hook was refused on its last fire", items[1].Message)
 	assert.Equal(t, "1 more trigger failed its last fire", items[2].Message)
 	assert.Equal(t, "Trigger alpha / old-hook was paused by the hub: its webhook source was deleted", items[3].Message)
+	assert.Equal(t, "Trigger alpha / ci-pr-42 was paused by the hub: the pull request it watched was closed", items[4].Message)
 	for _, it := range items {
 		assert.NotContains(t, it.Message, "raw-secret-err")
 		assert.Equal(t, HealthAttentionWarning, it.Severity)
@@ -209,7 +214,9 @@ func TestTriggerAttention_UnitCases(t *testing.T) {
 	assert.Equal(t, store.TriggerStatusReasonCreatorDeleted, healthTriggerReasonCode(store.TriggerStatusReasonCreatorDeleted))
 	assert.Equal(t, store.TriggerStatusReasonTargetDeleted, healthTriggerReasonCode(store.TriggerStatusReasonTargetDeleted))
 	assert.Equal(t, store.TriggerStatusReasonSourceDeleted, healthTriggerReasonCode(store.TriggerStatusReasonSourceDeleted))
+	assert.Equal(t, store.TriggerStatusReasonPRClosed, healthTriggerReasonCode(store.TriggerStatusReasonPRClosed))
 	assert.Equal(t, healthTriggerReasonOther, healthTriggerReasonCode("arbitrary-free-text"))
+	assert.Equal(t, "the pull request it watched was closed", healthTriggerReasonText(store.TriggerStatusReasonPRClosed))
 }
 
 // TestServerTriggerMetrics_BareServerNilSafe ensures serverTriggerMetrics never

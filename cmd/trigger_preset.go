@@ -656,43 +656,48 @@ func buildTriggerCreateRequestFromPreset(
 			CoalesceWindow: compiled.Subject.CoalesceWindow,
 		}
 	}
-	if secs, ok := presetFormPositiveInt(compiled.Form.Fields, "max_event_age_seconds"); ok {
+	secs, ok, err := presetFormPositiveInt(compiled.Form.Fields, "max_event_age_seconds")
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		req.MaxEventAgeSeconds = &secs
 	}
 	return req, nil
 }
 
-// presetFormPositiveInt extracts a positive whole-number integer from a
-// compiled preset form field (handling both JSON-decoded float64/json.Number
-// and in-memory int/int64 values). Returns (0, false) when absent, non-numeric,
-// fractional, or non-positive.
-func presetFormPositiveInt(fields map[string]any, key string) (int, bool) {
+// presetFormPositiveInt extracts a positive whole-number integer (<= math.MaxInt32)
+// from a compiled preset form field (handling both JSON-decoded float64/json.Number
+// and in-memory int/int64 values). Returns (0, false, nil) when absent or nil,
+// and an error when present with a non-numeric, fractional, non-positive, or
+// out-of-range value.
+func presetFormPositiveInt(fields map[string]any, key string) (int, bool, error) {
 	if len(fields) == 0 {
-		return 0, false
+		return 0, false, nil
 	}
 	raw, exists := fields[key]
 	if !exists || raw == nil {
-		return 0, false
+		return 0, false, nil
 	}
 	switch v := raw.(type) {
 	case int:
-		if v > 0 {
-			return v, true
+		if v > 0 && v <= math.MaxInt32 {
+			return v, true, nil
 		}
 	case int64:
 		if v > 0 && v <= math.MaxInt32 {
-			return int(v), true
+			return int(v), true, nil
 		}
 	case float64:
 		if v > 0 && v <= math.MaxInt32 && math.Trunc(v) == v {
-			return int(v), true
+			return int(v), true, nil
 		}
 	case json.Number:
 		if n, err := v.Int64(); err == nil && n > 0 && n <= math.MaxInt32 {
-			return int(n), true
+			return int(n), true, nil
 		}
 	}
-	return 0, false
+	return 0, false, fmt.Errorf("compiled preset field %q must be a positive integer <= %d (got %T: %v)", key, math.MaxInt32, raw, raw)
 }
 
 func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
