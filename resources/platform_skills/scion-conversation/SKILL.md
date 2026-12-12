@@ -53,9 +53,11 @@ at 60 runes:
 
 - Pass `--full` on `messages` or `catch-up` to print complete untruncated
   message bodies, full sender names, and message IDs in chronological order.
-- Pass `--json` (or `--format json`) to read full JSON payloads (`list`
+- Pass `--json` (or `--format json`) to read full JSON wrapper objects (`list`
   returns `conversations[]`, `total`, and `truncated`; `messages` and
-  `catch-up` return `items[]` with `id`, `sender`, `msg`, and `createdAt`).
+  `catch-up` return `{items, nextCursor, totalCount, truncated}` with `items[]`
+  ordered **newest-first** — unlike text output, which is chronological — and
+  message text under `msg`, alongside `id`, `sender`, and `createdAt`).
   Pass `--limit <n>` or `--all` on `list`, `messages`, or `catch-up` to expand
   or remove the default page limit (a stderr notice reports when output is
   truncated).

@@ -126,7 +126,8 @@ user-facing format. Agent-only messages do not require it.
   for structured options). Keep prose lists for open-ended questions or
   discussion, or resend as ordinary Markdown if a send is refused with
   `experiment_disabled`. Put context, trade-offs, and your recommendation in the
-  message body; keep `question` short and choice labels to a few words:
+  message body; keep `id` to at most 32 characters (`[A-Za-z0-9_-]`, hard limit),
+  `question` short, and choice labels to a few words (soft warning above 40 characters):
 
   ```json
   [{"id": "deploy-target", "question": "Where should the release go first?", "choices": ["Staging", "Canary"], "default": "Staging"}]
@@ -183,6 +184,15 @@ user-facing format. Agent-only messages do not require it.
     gcloud run deploy my-service --region us-central1
     ```
     ````
+  - **Execution-container environment:** approved commands run without a TTY
+    (`stdin` is `/dev/null`), so commands that prompt interactively fail or decline
+    unless you pass their non-interactive confirmation flag (for example `--yes` on
+    human-mode `scion` commands; `--yes` only suppresses the local CLI prompt and
+    never bypasses human command approval or Hub authorization). When a command
+    request runs a GitHub HTTPS `git` push using the approver's `gh` login, pass
+    `-c credential.helper= -c 'credential.helper=!gh auth git-credential'` per
+    command so an inherited or stale git credential helper does not override `gh`
+    (never modify the approver's `~/.gitconfig`).
 <!-- scion:end-experiment -->
 - **Keep details useful.** Avoid dense UUIDs, code line numbers and internal status
   codes unless the user needs them to act. Prefer descriptive Markdown links to

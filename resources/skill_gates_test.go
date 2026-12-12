@@ -390,8 +390,8 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 		"--show-link",
 		"scion message @reviewer",
 		"--artifact scion://artifact/<id>",
-		"`scion artifact share`, `scion artifact grants` and `scion artifact delete` do not exist",
-		`unknown command "share" for "scion artifact"`,
+		"`scion artifact share`, `scion artifact grants`, `scion artifact delete`, and `scion artifact transfer` fail with",
+		`command "scion artifact <subcmd>" is not available in agent mode`,
 		"If its `Scopes:` line lacks `project:artifact:read`, that is the cause",
 		"If its `Experiments:` line lacks `hub.artifacts`",
 	} {
