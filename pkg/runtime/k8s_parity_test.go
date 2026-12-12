@@ -17,11 +17,13 @@ package runtime
 import (
 	"context"
 	"embed"
-	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -30,7 +32,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 )
 
 // EnvHarness returns harness env and telemetry env for testing parity.
@@ -617,99 +621,61 @@ func TestCreateAuthFileSecret(t *testing.T) {
 
 // --- K8s exec user context parity (matches Docker/Podman --user scion) ---
 
-func TestK8sExec_WrapsCommandWithSu(t *testing.T) {
-	// Verify that Exec wraps commands so they run as the scion user,
-	// matching the --user scion flag used by Docker/Podman runtimes.
-	// The wrapper uses ExecAsUserCmd (sh -c with whoami fallback)
-	// instead of a bare `su -` invocation, so it works on container
-	// images whose /etc/pam.d/su lacks pam_rootok.so. ExecAsUserCmd
-	// passes user/cmd as positional shell arguments, so the joined
-	// shell-quoted cmd appears verbatim as the trailing argv entry.
-	cmd := []string{"tmux", "send-keys", "-t", "scion:0", "hello world", "Enter"}
-
-	// Simulate the wrapping logic from Exec.
-	quoted := make([]string, len(cmd))
-	for i, arg := range cmd {
-		quoted[i] = fmt.Sprintf("'%s'", strings.ReplaceAll(arg, "'", "'\"'\"'"))
-	}
-	joined := strings.Join(quoted, " ")
-	wrapped := ExecAsUserCmd("scion", joined)
-
-	if len(wrapped) != 6 || wrapped[0] != "sh" || wrapped[1] != "-c" {
-		t.Fatalf("expected [sh -c <script> <name> <user> <cmd>] wrapper, got: %v", wrapped)
-	}
-
-	// The script must retain a su fallback so legacy
-	// root-entrypoint images keep working.
-	script := wrapped[2]
-	if !strings.Contains(script, `su - "$1" -c "$2"`) {
-		t.Errorf("expected script to retain su fallback, got: %s", script)
-	}
-
-	// User and cmd are passed as positional argv ($1, $2 — $0 is
-	// the script-name label) — both must round-trip through the
-	// helper untouched.
-	if wrapped[4] != "scion" {
-		t.Errorf("expected user at wrapped[4] to be \"scion\", got %q", wrapped[4])
-	}
-	if wrapped[5] != joined {
-		t.Errorf("expected joined cmd at wrapped[5] verbatim, got %q want %q", wrapped[5], joined)
-	}
-	for _, arg := range cmd {
-		if !strings.Contains(wrapped[5], arg) {
-			t.Errorf("joined cmd %q should contain argument %q", wrapped[5], arg)
+func TestK8sExec_Command(t *testing.T) {
+	// Inspect argv on the real client request before the SPDY upgrade.
+	mux := http.NewServeMux()
+	var calls atomic.Int32
+	mux.HandleFunc("POST /api/v1/namespaces/default/pods/test-pod/exec", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		want := ExecAsUserCmd("scion", `'tmux' 'send-keys' '-t' 'scion:0' 'hello world' 'it'"'"'s a test' '' 'Enter'`)
+		if got := r.URL.Query()["command"]; !slices.Equal(got, want) {
+			t.Errorf("pod exec command = %q, want %q", got, want)
 		}
+		http.Error(w, "stop before upgrade", http.StatusBadRequest)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	cfg := &rest.Config{Host: srv.URL}
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &KubernetesRuntime{Client: &k8s.Client{Clientset: clientset, Config: cfg}}
+	cmd := []string{"tmux", "send-keys", "-t", "scion:0", "hello world", "it's a test", "", "Enter"}
+	_, err = rt.Exec(t.Context(), "default/test-pod", cmd)
+	if err == nil {
+		t.Fatal("expected the API server to refuse the upgrade")
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("received %d pod exec requests, want 1", n)
 	}
 }
 
-func TestK8sExec_QuotesSingleQuotesInArgs(t *testing.T) {
-	cmd := []string{"echo", "it's a test"}
-
-	quoted := make([]string, len(cmd))
-	for i, arg := range cmd {
-		quoted[i] = fmt.Sprintf("'%s'", strings.ReplaceAll(arg, "'", "'\"'\"'"))
-	}
-	shellCmd := strings.Join(quoted, " ")
-
-	// The single quote in "it's" should be escaped
-	if !strings.Contains(shellCmd, "'\"'\"'") {
-		t.Errorf("expected escaped single quote in %q", shellCmd)
-	}
-}
-
-func TestK8sAttach_ResolvesUsernameFromAnnotations(t *testing.T) {
-	// Verify that Attach reads the username from scion.username annotation
-	tests := []struct {
+func TestK8sAttachCommand(t *testing.T) {
+	for _, tc := range []struct {
 		name        string
 		annotations map[string]string
 		wantUser    string
 	}{
-		{
-			name:        "uses annotation username",
-			annotations: map[string]string{"scion.username": "myuser"},
-			wantUser:    "myuser",
-		},
-		{
-			name:        "defaults to scion when annotation missing",
-			annotations: map[string]string{},
-			wantUser:    "scion",
-		},
-		{
-			name:        "defaults to scion when annotation empty",
-			annotations: map[string]string{"scion.username": ""},
-			wantUser:    "scion",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Simulate the username resolution logic from Attach
-			username := "scion"
-			if u, ok := tt.annotations["scion.username"]; ok && u != "" {
-				username = u
+		{"configured", map[string]string{"scion.username": "myuser"}, "myuser"},
+		{"missing", nil, "scion"},
+		{"empty", map[string]string{"scion.username": ""}, "scion"},
+		{"invalid", map[string]string{"scion.username": "two words"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := k8sAttachCommand(tc.annotations)
+			if tc.wantUser == "" {
+				if err == nil || got != nil {
+					t.Fatalf("expected invalid username rejection, got %q, %v", got, err)
+				}
+				return
 			}
-			if username != tt.wantUser {
-				t.Errorf("got username %q, want %q", username, tt.wantUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ExecAsUserCmd(tc.wantUser, "tmux attach -t scion")
+			if !slices.Equal(got, want) {
+				t.Errorf("attach command = %q, want %q", got, want)
 			}
 		})
 	}
