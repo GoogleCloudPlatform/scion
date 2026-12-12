@@ -258,4 +258,62 @@ describe('scion-page-artifact-detail standalone PWA mode (ptone/scion#11723)', (
     expect(viewer.shadowRoot!.querySelector('.standalone-shell')).toBeNull();
     expect(window.location.search).toBe('');
   });
+
+  it('does not re-open standalone viewer on reload after closing a ?fullscreen=1 view', async () => {
+    setStandaloneMatchMedia(true);
+    let viewCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/versions')) {
+          return Promise.resolve(new Response(JSON.stringify({ versions: [] }), { status: 200 }));
+        }
+        if (url.endsWith('/view') && method === 'POST') {
+          viewCalls++;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                url: `${VIEW_URL}?n=${viewCalls}`,
+                expiresAt: '2099-01-01T00:00:00Z',
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.includes('/api/v1/artifacts/')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(artifact('index.html', 'text/html')), { status: 200 })
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      })
+    );
+
+    const el = await mount(`/projects/p-1/artifacts/${ID}?fullscreen=1`);
+    const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot).not.toBeNull();
+      expect(viewer.shadowRoot!.querySelector('.standalone-shell')).not.toBeNull();
+    });
+
+    (viewer.shadowRoot!.querySelector('.back-to-scion-btn') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot?.querySelector('.standalone-shell')).toBeNull();
+    });
+    expect(window.location.search).toBe('');
+    // pageData.path still retains the initial ?fullscreen=1 passed by the router.
+    expect(el.pageData?.path).toContain('?fullscreen=1');
+
+    // Triggering a subsequent loadView via Refresh must NOT re-open the standalone viewer.
+    (el.shadowRoot!.querySelector('.header-actions sl-button.refresh') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(viewCalls).toBeGreaterThanOrEqual(2);
+    });
+    await el.updateComplete;
+    await (viewer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(viewer.shadowRoot!.querySelector('.standalone-shell')).toBeNull();
+  });
 });

@@ -682,6 +682,7 @@ export class ScionPageArtifactDetail extends LitElement {
   /** Full-screen in-app artifact view active in standalone mode. */
   @state() private standaloneView: StandaloneArtifactViewTarget | null = null;
   private standaloneOpenGen = 0;
+  private standaloneFullscreenConsumed = false;
   private standaloneQuery: MediaQueryList | null = null;
   private onStandaloneChange = (): void => {
     this.standaloneMode = isStandaloneMode();
@@ -1858,6 +1859,7 @@ export class ScionPageArtifactDetail extends LitElement {
           () => {
             this.viewExpired = true;
             if (this.standaloneView?.kind === 'html') {
+              this.standaloneOpenGen++;
               this.standaloneView = null;
             }
           },
@@ -4100,12 +4102,9 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private wantsStandaloneFullscreen(): boolean {
-    if (!this.standaloneMode) return false;
-    const rawPath = this.pageData?.path ?? '';
-    const qIndex = rawPath.indexOf('?');
-    const search = qIndex >= 0 ? rawPath.slice(qIndex) : window.location.search;
-    if (!search) return false;
-    return new URLSearchParams(search).get('fullscreen') === '1';
+    if (!this.standaloneMode || this.standaloneFullscreenConsumed) return false;
+    if (!window.location.search) return false;
+    return new URLSearchParams(window.location.search).get('fullscreen') === '1';
   }
 
   private async openStandaloneTarget(target: StandaloneArtifactViewTarget): Promise<void> {
@@ -4144,6 +4143,7 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private closeStandaloneView = (): void => {
+    this.standaloneFullscreenConsumed = true;
     this.standaloneOpenGen++;
     this.standaloneView = null;
     if (window.location.search) {
