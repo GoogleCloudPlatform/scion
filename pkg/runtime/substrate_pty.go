@@ -59,11 +59,9 @@ func (r *SubstrateRuntime) DialPTY(ctx context.Context, id string, cols, rows in
 		return nil, err
 	}
 
-	substrateAgentStateMu.Lock()
-	token, ok := substrateControlTokens[id]
-	substrateAgentStateMu.Unlock()
-	if !ok {
-		return nil, fmt.Errorf("substrate: no control token cached for %s (only the broker process that bootstrapped it holds this in memory; lost on that process's restart, or if a different broker process bootstrapped this actor)", id)
+	token, err := r.resolveControlToken(ctx, id)
+	if err != nil {
+		return nil, err
 	}
 
 	cols = clampSubstratePTYDim(cols, substratePTYDefaultCols)
@@ -79,24 +77,31 @@ func (r *SubstrateRuntime) DialPTY(ctx context.Context, id string, cols, rows in
 	conn, resp, err := r.router.DialWebSocket(ctx, atespace, actorName, substrateServePort, path, http.Header{
 		"Authorization": []string{"Bearer " + token},
 	})
+	if err != nil && resp != nil && resp.StatusCode == http.StatusUnauthorized {
+		if refreshed, ok := r.refreshControlTokenAfterUnauthorized(ctx, id, token); ok {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			conn, resp, err = r.router.DialWebSocket(ctx, atespace, actorName, substrateServePort, path, http.Header{
+				"Authorization": []string{"Bearer " + refreshed},
+			})
+		}
+	}
 	if err != nil {
+		redactor := r.newExecCallRedactor(ctx, id)
 		if resp != nil {
 			var body string
 			if resp.Body != nil {
 				raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyReadBytes))
 				_ = resp.Body.Close()
-				rawStr := string(raw)
-				if redact := r.execRedactor(id); redact != nil {
-					rawStr = redact(rawStr)
-				}
-				body = truncateForError(rawStr)
+				body = truncateForError(redactor.redactString(string(raw)))
 			}
 			if resp.StatusCode == http.StatusNotFound {
-				return nil, r.redactExecErr(id, fmt.Errorf("substrate: PTY attach on %s failed (status 404: %s): actor image may predate /scion/v1/pty; upgrade the actor's sciontool image: %w", id, body, ErrPTYUnsupported))
+				return nil, redactor.redactErr(fmt.Errorf("substrate: PTY attach on %s failed (status 404: %s): actor image may predate /scion/v1/pty; upgrade the actor's sciontool image: %w", id, body, ErrPTYUnsupported))
 			}
-			return nil, r.redactExecErr(id, fmt.Errorf("substrate: PTY attach on %s failed: status %d: %s", id, resp.StatusCode, body))
+			return nil, redactor.redactErr(fmt.Errorf("substrate: PTY attach on %s failed: status %d: %s", id, resp.StatusCode, body))
 		}
-		return nil, r.redactExecErr(id, fmt.Errorf("substrate: dial PTY on %s: %w", id, err))
+		return nil, redactor.redactErr(fmt.Errorf("substrate: dial PTY on %s: %w", id, err))
 	}
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()

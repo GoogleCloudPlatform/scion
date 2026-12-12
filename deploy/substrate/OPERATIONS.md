@@ -73,24 +73,41 @@ or an IdP signing-key rotation (which changes the embedded public JWKS digest).
 
 ## After a broker restart
 
-The broker keeps two things only in memory, never persisted: the per-agent
-record used to report an agent's project/slug on `list`, and the control
-token minted at bootstrap for exec/message. A broker restart — a pod
-reschedule, a rolling update, an OOM kill, anything that starts a new
-process — drops both for every actor a *previous* process created. The
-actors themselves, their egress policies, and their workers are untouched on
-the cluster; only this broker's memory of them is gone.
+The broker persists per-actor state — the metadata record (`substrateAgentRecords`),
+the `/exec` bearer token (`substrateControlTokens`), and the exec error redaction
+secret candidates (`substrateExecSecrets`) — atomically as one Kubernetes `Secret`
+per actor (type `scion.dev/substrate-actor-state`, labeled
+`scion.dev/substrate-state=actor`) in `${BROKER_NAMESPACE}` (or
+`runtimes.<name>.substrate.state_namespace` if configured). State is written
+before the one-shot `/scion/v1/bootstrap` call, reloaded on broker startup,
+read through on demand across broker replicas, updated on in-place resume, and
+deleted on actor deletion.
 
-**The invariant: no delete or stop reports success while the actor exists**,
+For actors started after state persistence is enabled, a broker restart, OOM
+kill, rollout, or multi-replica failover preserves `List`, `/exec`, `/logs`,
+`/pty`, `Suspend`, in-place `Resume`, `Stop`, and `Delete` without returning
+`409 agent_identity_unknown`.
+Missing RBAC for `secrets` (`scion-substrate-broker-state` Role in `broker.yaml`,
+or an equivalent Role/RoleBinding in the target namespace when overriding
+`state_namespace`) causes the default substrate runtime to fail construction at
+startup, leaving `/readyz` at `503` until fixed. For least privilege, keep
+`${BROKER_NAMESPACE}` dedicated to the broker or isolate persisted state Secrets
+in a dedicated `state_namespace`.
+
+The record-less-actor fail-closed behavior below still applies to actors that
+have **no persisted state Secret** (for example, actors created before state
+persistence shipped, or actors whose state Secret was manually deleted):
+
+**The invariant: no delete or stop reports success while a record-less actor exists**,
 with two exceptions: an actor already in `ACTOR_STATE_DELETING` (see "A
 pre-restart actor stuck in `DELETING`" below — the `DELETING` exclusion has
 nothing to do with a restart by itself, but can combine with one); and a
-pre-restart actor under a second substrate profile on a different `ateapi`
+record-less actor under a second substrate profile on a different `ateapi`
 endpoint, which isn't probed until that profile's first `Run` (see
 "Record-less-actor probe scope" below — not applicable to a deployment with
 only one substrate profile). Otherwise, concretely:
 
-- **Delete/stop of a pre-restart agent by its slug returns HTTP 409**
+- **Delete/stop of a record-less agent (no persisted state Secret) by its slug returns HTTP 409**
   (`agent_identity_unknown`) instead of the ordinary 404/202, with a generic
   body reporting only how many unidentified actors it holds — the
   runtime-specific scope (for example, the atespace) is not in the body;
@@ -103,13 +120,13 @@ only one substrate profile). Otherwise, concretely:
 - **If the underlying check itself can't run**, delete/stop return an
   explicit 5xx, never the idempotent success a failed check would otherwise
   fall back to.
-- **Exec** on a pre-restart agent fails permanently for that actor — the
-  bootstrap endpoint is one-shot, so a new broker process has no way to
-  re-mint or recover a token an old process already used.
+- **Exec** on a record-less agent fails permanently for that actor — the
+  bootstrap endpoint is one-shot, so without a persisted state Secret a broker
+  process has no way to re-mint or recover the token an old process used.
 - **Message** is accepted and reported as delivered by the hub, but never
   actually delivered — a general gap in how a dispatched message ID reaches
   the broker, not specific to this runtime.
-- Any agent created **after** the restart is unaffected.
+- Any agent with an intact persisted state Secret is unaffected across restarts.
 
 ### Cleaning up a record-less actor
 
@@ -362,12 +379,19 @@ kubectl ate delete actor -a <atespace> <NAME> --any-state
 ### Exec error redaction after a restart
 
 The broker redacts the secret values it placed in an agent's bootstrap
-environment out of exec error text, using a per-agent list of those values
-that it caches in memory when it starts the agent. That cache is not
-persisted. After a broker restart, or for any actor this broker process
-never bootstrapped itself, the cache has no entry for the agent, so an exec
-failure's error text (including the truncated control-server stderr it
-embeds) is written to the **broker's own log** without that redaction.
+environment (and merged across in-place resumes) out of exec error text, using
+a per-agent candidate map persisted in the actor's Kubernetes `Secret`
+(`exec_secrets.json`, filtered to values meeting the redaction length floor and
+bounded to 512 KiB so large file secrets never exceed Kubernetes's 1 MiB Secret
+cap). Across a broker restart or multi-replica handoff, exec error redaction
+continues to scrub persisted bootstrap and rotated secrets.
+
+If an actor has no persisted state Secret (e.g. created before state
+persistence was enabled), or if oversized file blobs were trimmed to stay under
+the 512 KiB Secret budget (logged at WARN), those unpersisted values are not
+redacted after a restart, and an exec failure's error text (including the
+truncated control-server stderr it embeds) is written to the **broker's own
+log** without redacting them.
 
 The list holds only values the broker itself placed in the bootstrap
 environment. Credentials the agent obtains afterwards, such as the refreshed
@@ -388,8 +412,8 @@ The exposure is narrow:
 
 Treat broker logs as sensitive anyway, as you already should: restrict who
 can read them, and don't paste exec failure lines from them into shared
-channels without checking them first. Agents created after the restart are
-redacted normally.
+channels without checking them first. Agents with persisted state Secrets (or
+created after persistence is enabled) are redacted normally.
 
 ## Removing or changing the substrate runtime configuration
 

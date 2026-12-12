@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -106,7 +107,10 @@ func (r *SubstrateRuntime) Suspend(ctx context.Context, ref RunRef) error {
 		if gerr != nil {
 			return fmt.Errorf("substrate: get actor %s: %w", ref.ID, gerr)
 		}
-		if run := recordedRunIDForUID(actor.GetMetadata().GetUid()); run != "" && run != ref.RunID {
+		if err := r.refreshStateByID(ctx, ref.ID); err != nil {
+			return fmt.Errorf("substrate: load persisted actor state for %s: %w", ref.ID, err)
+		}
+		if run := r.recordedRunIDForUID(actor.GetMetadata().GetUid()); run != "" && run != ref.RunID {
 			return fmt.Errorf("substrate: actor %s belongs to run %q, not %q: %w", ref.ID, run, ref.RunID, ErrRunMismatch)
 		}
 	}
@@ -222,7 +226,10 @@ func (r *SubstrateRuntime) Resume(ctx context.Context, ref RunRef) error {
 		return fmt.Errorf("substrate: get actor %s: %w", ref.ID, err)
 	}
 	if ref.RunID != "" {
-		if run := recordedRunIDForUID(actor.GetMetadata().GetUid()); run != "" && run != ref.RunID {
+		if err := r.refreshStateByID(ctx, ref.ID); err != nil {
+			return fmt.Errorf("substrate: load persisted actor state for %s: %w", ref.ID, err)
+		}
+		if run := r.recordedRunIDForUID(actor.GetMetadata().GetUid()); run != "" && run != ref.RunID {
 			return fmt.Errorf("substrate: actor %s belongs to run %q, not %q: %w", ref.ID, run, ref.RunID, ErrRunMismatch)
 		}
 	}
@@ -340,15 +347,18 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 		return "", fmt.Errorf("substrate: actor %s is %s and cannot be resumed; delete it and start the agent again", id, state)
 	}
 	actorUID := existing.GetMetadata().GetUid()
-	recAgentID, hasRec := recordedAgentIDForUID(actorUID)
+	if err := r.refreshStateByID(ctx, id); err != nil {
+		return "", r.redact(cfg, fmt.Errorf("substrate: load persisted actor state for %s: %w", id, err))
+	}
+	recAgentID, hasRec := r.recordedAgentIDForUID(actorUID)
 	if hasRec {
 		wantAgentID := cfg.Labels[api.LabelAgentID]
 		if !sameAgentIDLabel(recAgentID, wantAgentID) {
 			return "", fmt.Errorf("substrate: actor %s belongs to agent_id %q, not %q; refusing to resume across agent identities", id, recAgentID, wantAgentID)
 		}
 	}
-	if (actorUID != "" && !hasRec) || !hasControlToken(id) {
-		return "", r.redact(cfg, fmt.Errorf("substrate: cannot resume actor %s after a broker restart: no actor record or no control token cached in memory; delete the agent and start it again", id))
+	if (actorUID != "" && !hasRec) || !r.hasControlToken(id) {
+		return "", r.redact(cfg, fmt.Errorf("substrate: cannot resume actor %s after a broker restart: no actor record or no control token cached in memory or persisted state; delete the agent and start it again", id))
 	}
 
 	env := buildBootstrapEnv(cfg)
@@ -384,13 +394,18 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 		}
 		return id, nil
 	case healthzRunning:
-		restoreSecrets := stageSubstrateExecSecrets(id, substrateSecretCandidates(cfg))
+		unstageSecrets := r.stageExecSecrets(id, substrateSecretCandidates(cfg))
+		defer unstageSecrets()
 		if err := r.refreshHubCredentials(ctx, cfg, env, id); err != nil {
-			restoreSecrets()
 			resuspend()
 			return "", r.redact(cfg, err)
 		}
-		r.recordAgentStateMergingSecrets(id, actorUID, "", cfg)
+		nextState := r.buildActorState(id, actorUID, "", cfg, true)
+		if _, err := r.savePersistedState(ctx, nextState); err != nil {
+			resuspend()
+			return "", r.redact(cfg, err)
+		}
+		r.stateCache.recordLocalState(nextState, r.storeKey())
 		if cfg.OnMemoryRestored != nil {
 			cfg.OnMemoryRestored()
 		}
@@ -497,6 +512,12 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 			}
 		}
 	}
+	priorState := r.stateCache.snapshotState(id, actorUID)
+	nextState := r.buildActorState(id, actorUID, controlToken, cfg, false)
+	savedVer, err := r.savePersistedState(ctx, nextState)
+	if err != nil {
+		return redactBootstrapError(cfg, nonce, controlToken, err)
+	}
 	if err := postBootstrap(ctx, r.router, atespace, actorName, nonce, bootstrapRequest{
 		Env:                  env,
 		Files:                files,
@@ -517,29 +538,70 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 				Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 				Options: deleteOptionsForUID(actorUID),
 			})
-			substrateAgentStateMu.Lock()
-			delete(substrateControlTokens, id)
-			delete(substrateExecSecrets, id)
-			if actorUID != "" {
-				delete(substrateAgentRecords, actorUID)
+			if _, _, derr := r.deletePersistedState(cleanupCtx, id, substrateDeleteOptions{ActorUID: actorUID}); derr != nil {
+				runtimeLog().Warn("substrate: failed to delete persisted actor state secret after hijack cleanup",
+					"actor", id, "error", derr)
 			}
-			substrateAgentStateMu.Unlock()
+			r.stateCache.deleteLocalState(id, actorUID)
 			r.dropRouterActor(atespace, actorName)
 			return fmt.Errorf("substrate: actor %s was bootstrapped by another caller before this broker's request reached it; deleted as a precaution (%w)", id, errSubstrateResumeHijackedDeleted)
-		}
-		if errors.Is(err, errBootstrapUnauthorized) && substrate.EffectiveBootstrapAuth(r.cfg) == config.SubstrateBootstrapAuthActorJWT {
-			return redactBootstrapError(cfg, nonce, controlToken, fmt.Errorf(
-				"substrate: volume-only resume re-bootstrap for %s rejected (401); if cluster actor JWT signing keys rotated and retired the key baked into this actor's original template, delete and recreate the agent to use a refreshed template: %w",
-				id, err))
 		}
 		var pathErr *bootstrapPathRejectedError
 		if errors.As(err, &pathErr) {
 			runtimeLog().Error("substrate: bootstrap rejected a file path",
 				"atespace", atespace, "actor", actorName, "code", pathErr.code, "path", pathErr.path)
 		}
+		if r.stateStore != nil {
+			// Only roll back nextState when we are certain substrate-serve did
+			// not publish controlToken (a definite pre-commit 4xx response —
+			// including 401 unauthorized — or a healthz probe confirming the
+			// actor is still awaiting-bootstrap). On ambiguous
+			// transport/timeout/5xx errors where the actor may have already
+			// accepted controlToken, keep nextState persisted and cached so
+			// /exec and subsequent resumes are never permanently bricked.
+			canRollback := isBootstrapDefinitelyPreCommitError(err)
+			if !canRollback {
+				probeCtx, probeCancel := context.WithTimeout(context.WithoutCancel(ctx), substrateStateRedactionTimeout)
+				hz, herr := getHealthz(probeCtx, r.router, atespace, actorName)
+				probeCancel()
+				canRollback = herr == nil && hz == healthzAwaitingBootstrap
+			}
+			if !canRollback {
+				r.stateCache.recordLocalState(nextState, r.storeKey())
+			} else {
+				rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				defer cancel()
+				rolledBack, rerr := r.rollbackPersistedState(rollbackCtx, id, savedVer, actorUID, controlToken, priorState)
+				switch {
+				case rerr != nil:
+					runtimeLog().Warn("substrate: failed to roll back persisted actor state after failed re-bootstrap",
+						"actor", id, "error", rerr)
+					// Store still holds nextState; align local cache with store.
+					r.stateCache.recordLocalState(nextState, r.storeKey())
+				case rolledBack:
+					if priorState != nil {
+						r.stateCache.recordLocalState(priorState, r.storeKey())
+					} else {
+						r.stateCache.deleteLocalState(id, actorUID)
+					}
+				default:
+					// Another replica updated or deleted the Secret concurrently;
+					// converge local cache without overwriting it with priorState.
+					if ferr := r.refreshStateByID(rollbackCtx, id); ferr != nil {
+						runtimeLog().Debug("substrate: post-rollback state refresh failed",
+							"actor", id, "error", ferr)
+					}
+				}
+			}
+		}
+		if errors.Is(err, errBootstrapUnauthorized) && substrate.EffectiveBootstrapAuth(r.cfg) == config.SubstrateBootstrapAuthActorJWT {
+			return redactBootstrapError(cfg, nonce, controlToken, fmt.Errorf(
+				"substrate: volume-only resume re-bootstrap for %s rejected (401); if cluster actor JWT signing keys rotated and retired the key baked into this actor's original template, delete and recreate the agent to use a refreshed template: %w",
+				id, err))
+		}
 		return redactBootstrapError(cfg, nonce, controlToken, err)
 	}
-	r.recordAgentState(id, actorUID, controlToken, cfg)
+	r.stateCache.recordLocalState(nextState, r.storeKey())
 	return nil
 }
 
@@ -583,26 +645,37 @@ func (r *SubstrateRuntime) refreshHubCredentials(ctx context.Context, cfg RunCon
 	return nil
 }
 
-func hasControlToken(id string) bool {
-	substrateAgentStateMu.Lock()
-	_, ok := substrateControlTokens[id]
-	substrateAgentStateMu.Unlock()
+func (r *SubstrateRuntime) hasControlToken(id string) bool {
+	_, ok := r.controlTokenFor(id)
 	return ok
 }
 
-func stageSubstrateExecSecrets(id string, secrets map[string]string) (rollback func()) {
-	substrateAgentStateMu.Lock()
-	prev, hadPrev := substrateExecSecrets[id]
-	substrateExecSecrets[id] = mergeSubstrateExecSecrets(prev, secrets)
-	substrateAgentStateMu.Unlock()
-	return func() {
-		substrateAgentStateMu.Lock()
-		if hadPrev {
-			substrateExecSecrets[id] = prev
-		} else {
-			delete(substrateExecSecrets, id)
+func (r *SubstrateRuntime) stageExecSecrets(id string, secrets map[string]string) (unstage func()) {
+	if len(secrets) == 0 {
+		return func() {}
+	}
+	var stageID uint64
+	r.stateCache.withLock(func(v *substrateStateView) {
+		*v.nextStageID++
+		stageID = *v.nextStageID
+		byStage := v.stagedExecSecrets[id]
+		if byStage == nil {
+			byStage = make(map[uint64]map[string]string, 1)
+			v.stagedExecSecrets[id] = byStage
 		}
-		substrateAgentStateMu.Unlock()
+		byStage[stageID] = maps.Clone(secrets)
+	})
+	return func() {
+		r.stateCache.withLock(func(v *substrateStateView) {
+			byStage := v.stagedExecSecrets[id]
+			if byStage == nil {
+				return
+			}
+			delete(byStage, stageID)
+			if len(byStage) == 0 {
+				delete(v.stagedExecSecrets, id)
+			}
+		})
 	}
 }
 
@@ -657,30 +730,32 @@ func isGRPCNotFound(err error) bool {
 	return false
 }
 
-func recordedRunIDForUID(uid string) string {
+func (r *SubstrateRuntime) recordedRunIDForUID(uid string) string {
 	if uid == "" {
 		return ""
 	}
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-	rec := substrateAgentRecords[uid]
-	if rec == nil {
-		return ""
-	}
-	return rec.Labels[api.LabelRunID]
+	var runID string
+	r.stateCache.withLock(func(v *substrateStateView) {
+		if rec := v.agentRecords[uid]; rec != nil {
+			runID = rec.Labels[api.LabelRunID]
+		}
+	})
+	return runID
 }
 
-func recordedAgentIDForUID(uid string) (string, bool) {
+func (r *SubstrateRuntime) recordedAgentIDForUID(uid string) (string, bool) {
 	if uid == "" {
 		return "", false
 	}
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-	rec := substrateAgentRecords[uid]
-	if rec == nil {
-		return "", false
-	}
-	return rec.Labels[api.LabelAgentID], true
+	var agentID string
+	var ok bool
+	r.stateCache.withLock(func(v *substrateStateView) {
+		if rec := v.agentRecords[uid]; rec != nil {
+			agentID = rec.Labels[api.LabelAgentID]
+			ok = true
+		}
+	})
+	return agentID, ok
 }
 
 func sameAgentIDLabel(recorded, want string) bool {

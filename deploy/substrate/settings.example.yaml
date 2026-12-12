@@ -107,6 +107,13 @@ runtimes:
       # Substrate v1.0.x clusters.
       # websocket_egress: true
       template_ready_timeout: 10m
+      # Optional: Kubernetes namespace where per-actor broker state Secrets
+      # (agent metadata records, /exec control tokens, and exec redaction
+      # secrets) are persisted. Defaults to the broker pod's own namespace
+      # when running in-cluster. If set to a dedicated namespace, create the
+      # `scion-substrate-broker-state` Role and RoleBinding in that namespace
+      # (and remove them from the broker's pod namespace for least privilege).
+      # state_namespace: scion-substrate-broker
 
 profiles:
   substrate:

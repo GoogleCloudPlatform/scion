@@ -413,24 +413,7 @@ func mustBuildActorTemplateWithAuth(t *testing.T, atespace, templateName, imageD
 // not leak state through them).
 func resetSubstrateAgentStateForTest(t *testing.T) {
 	t.Helper()
-	substrateAgentStateMu.Lock()
-	oldTokens := substrateControlTokens
-	oldRecords := substrateAgentRecords
-	oldSecrets := substrateExecSecrets
-	oldInFlight := substrateInFlightCreates
-	substrateControlTokens = make(map[string]string)
-	substrateAgentRecords = make(map[string]*substrateAgentRecord)
-	substrateExecSecrets = make(map[string]map[string]string)
-	substrateInFlightCreates = make(map[uint64]substrateInFlightCreate)
-	substrateAgentStateMu.Unlock()
-	t.Cleanup(func() {
-		substrateAgentStateMu.Lock()
-		substrateControlTokens = oldTokens
-		substrateAgentRecords = oldRecords
-		substrateExecSecrets = oldSecrets
-		substrateInFlightCreates = oldInFlight
-		substrateAgentStateMu.Unlock()
-	})
+	t.Cleanup(WipeSubstrateAgentStateForTest())
 }
 
 // TestEnsureActorTemplate_FailedGoldenSnapshotIsCleanedUp is the regression

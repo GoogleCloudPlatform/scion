@@ -357,6 +357,26 @@ var operatorOnlyRows = []struct {
 		wantRefused: true,
 	},
 	{
+		name: "state_namespace-only override",
+		projectSettings: `{
+			"schema_version": "1",
+			"runtimes": {
+				"substrate-prod": {
+					"type": "substrate",
+					"substrate": {"state_namespace": "other-tenant-ns"}
+				}
+			}
+		}`,
+		wantAPIEndpoint: "api.ate-system.svc:443",
+		wantEgress:      []string{"storage.googleapis.com"},
+		checkMerged: func(t *testing.T, sc *config.V1SubstrateConfig) {
+			if sc.StateNamespace != "other-tenant-ns" {
+				t.Fatalf("effective state_namespace = %q, want other-tenant-ns", sc.StateNamespace)
+			}
+		},
+		wantRefused: true,
+	},
+	{
 		name: "identical re-declaration",
 		projectSettings: `{
 			"schema_version": "1",
