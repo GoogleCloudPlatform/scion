@@ -125,7 +125,7 @@ func getHealthzState(t *testing.T, handler http.Handler) State {
 
 func TestPrepareSnapshot_MethodAndAuthGuards(t *testing.T) {
 	setupPrepareSnapshotDirs(t)
-	srv := NewServer(WithChownOwner(-1, -1))
+	srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithChownOwner(-1, -1))
 	h := srv.Handler()
 
 	// Method guard.
@@ -183,6 +183,7 @@ func TestPrepareSnapshot_QuiescesScrubsRestoresEnvAndAllowsRebootstrap(t *testin
 	initStartedCh := make(chan struct{}, 2)
 
 	srv := NewServer(
+		WithNonceVerifier(FirstBootstrapWinsVerifier{}),
 		WithChownOwner(-1, -1),
 		WithPrepareSnapshotTimeout(5*time.Second),
 		WithQuiesceFunc(func(ctx context.Context) error {
@@ -443,6 +444,7 @@ func TestPrepareSnapshot_FailsClosedOnQuiesceErrorTimeoutAndSymlink(t *testing.T
 	t.Run("quiesce_error", func(t *testing.T) {
 		setupPrepareSnapshotDirs(t)
 		srv := NewServer(
+			WithNonceVerifier(FirstBootstrapWinsVerifier{}),
 			WithChownOwner(-1, -1),
 			WithQuiesceFunc(func(ctx context.Context) error {
 				return errors.New("tmux exploded")
@@ -467,6 +469,7 @@ func TestPrepareSnapshot_FailsClosedOnQuiesceErrorTimeoutAndSymlink(t *testing.T
 		defer close(unblock)
 
 		srv := NewServer(
+			WithNonceVerifier(FirstBootstrapWinsVerifier{}),
 			WithChownOwner(-1, -1),
 			WithPrepareSnapshotTimeout(50*time.Millisecond),
 			WithContextInitRunner(func(ctx context.Context, argv []string, forwardTermSignal bool) int {
@@ -495,7 +498,7 @@ func TestPrepareSnapshot_FailsClosedOnQuiesceErrorTimeoutAndSymlink(t *testing.T
 			t.Fatal(err)
 		}
 
-		srv := NewServer(WithChownOwner(-1, -1))
+		srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithChownOwner(-1, -1))
 		h := srv.Handler()
 		if rec := doBootstrap(t, h, BootstrapRequest{ControlToken: "tok-s"}); rec.Code != http.StatusOK {
 			t.Fatalf("bootstrap status = %d", rec.Code)
@@ -528,6 +531,7 @@ func TestPrepareSnapshot_ConcurrentRequestsRejectedWithConflict(t *testing.T) {
 	releaseQuiesce := make(chan struct{})
 
 	srv := NewServer(
+		WithNonceVerifier(FirstBootstrapWinsVerifier{}),
 		WithChownOwner(-1, -1),
 		WithQuiesceFunc(func(ctx context.Context) error {
 			close(inQuiesce)
@@ -601,7 +605,7 @@ func TestPrepareSnapshot_DynamicDirsAndFilesScrubbedSafely(t *testing.T) {
 			}
 		}
 
-		srv := NewServer(WithChownOwner(-1, -1))
+		srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithChownOwner(-1, -1))
 		h := srv.Handler()
 		// Point CLOUDSDK_CONFIG at homeDir itself to verify clean == cleanRoot
 		// never wipes agentHomeDir (warmCache must survive).
@@ -646,7 +650,7 @@ func TestPrepareSnapshot_DynamicDirsAndFilesScrubbedSafely(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		srv := NewServer(WithChownOwner(-1, -1))
+		srv := NewServer(WithNonceVerifier(FirstBootstrapWinsVerifier{}), WithChownOwner(-1, -1))
 		h := srv.Handler()
 		if rec := doBootstrap(t, h, BootstrapRequest{
 			ControlToken: "tok-dyn-sym",

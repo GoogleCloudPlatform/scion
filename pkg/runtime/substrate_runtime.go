@@ -1466,7 +1466,7 @@ func (r *SubstrateRuntime) forgetActorStateIfUID(id, uid string) {
 		if uid != "" {
 			delete(v.agentRecords, uid)
 			delete(v.actorEgressUIDs, uid)
-			delete(substratePreparedActors, uid)
+			delete(v.preparedActors, uid)
 		}
 		if uid == "" || v.actorIDToUID[id] == uid {
 			delete(v.controlTokens, id)
@@ -1612,7 +1612,7 @@ func (r *SubstrateRuntime) evictStaleActorState(ctx context.Context, uid, atespa
 			if rec := v.agentRecords[uid]; rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
 				delete(v.agentRecords, uid)
 				delete(v.actorEgressUIDs, uid)
-				delete(substratePreparedActors, uid)
+				delete(v.preparedActors, uid)
 			}
 		}
 		for _, rec := range v.agentRecords {
@@ -2149,7 +2149,7 @@ func (r *SubstrateRuntime) clearDeletedLocalState(id, atespace, actorName, uid, 
 			for _, recUID := range matchedUIDs {
 				delete(v.agentRecords, recUID)
 				delete(v.actorEgressUIDs, recUID)
-				delete(substratePreparedActors, recUID)
+				delete(v.preparedActors, recUID)
 			}
 			delete(v.controlTokens, id)
 			delete(v.execSecrets, id)
@@ -2170,7 +2170,7 @@ func (r *SubstrateRuntime) clearDeletedLocalState(id, atespace, actorName, uid, 
 			}
 			delete(v.agentRecords, uid)
 			delete(v.actorEgressUIDs, uid)
-			delete(substratePreparedActors, uid)
+			delete(v.preparedActors, uid)
 			var otherOwnerUID string
 			for otherUID, rec := range v.agentRecords {
 				if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
@@ -2198,13 +2198,13 @@ func (r *SubstrateRuntime) clearDeletedLocalState(id, atespace, actorName, uid, 
 			if rec != nil && rec.Atespace == atespace && rec.ActorName == actorName {
 				delete(v.agentRecords, recUID)
 				delete(v.actorEgressUIDs, recUID)
-				delete(substratePreparedActors, recUID)
+				delete(v.preparedActors, recUID)
 			}
 		}
 		if cachedUID := v.actorIDToUID[id]; cachedUID != "" {
 			delete(v.agentRecords, cachedUID)
 			delete(v.actorEgressUIDs, cachedUID)
-			delete(substratePreparedActors, cachedUID)
+			delete(v.preparedActors, cachedUID)
 		}
 		delete(v.controlTokens, id)
 		delete(v.execSecrets, id)
@@ -2958,7 +2958,7 @@ func (r *SubstrateRuntime) redact(cfg RunConfig, err error) error {
 	}
 	msg := redactEnvValues(err.Error(), substrateSecretCandidates(cfg))
 	if errors.Is(err, ErrTagNotFound) {
-		return &redactedSentinelError{msg: msg, sentinel: ErrTagNotFound}
+		return &redactedExecError{msg: msg, cause: ErrTagNotFound}
 	}
 	return errors.New(msg)
 }

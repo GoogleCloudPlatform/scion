@@ -1978,7 +1978,7 @@ func TestSubstrateServePrepareSnapshot_ResetsHubTokenStore(t *testing.T) {
 		return 0
 	}
 
-	srv := newSubstrateServeServer(stubRunInit)
+	srv := newSubstrateServeServer(stubRunInit, substrate.WithNonceVerifier(substrate.FirstBootstrapWinsVerifier{}))
 	bootRec := doSubstrateServeJSON(t, srv, http.MethodPost, "/scion/v1/bootstrap", "any-token", map[string]any{
 		"env":           map[string]string{},
 		"files":         []any{},

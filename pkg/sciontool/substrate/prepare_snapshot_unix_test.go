@@ -47,6 +47,7 @@ func TestPrepareSnapshot_CancelsAndDrainsInFlightExec(t *testing.T) {
 
 		var quiesceCalls atomic.Int32
 		srv := NewServer(
+			WithNonceVerifier(FirstBootstrapWinsVerifier{}),
 			WithChownOwner(-1, -1),
 			WithPrepareSnapshotTimeout(5*time.Second),
 			WithQuiesceFunc(func(ctx context.Context) error {
@@ -116,6 +117,7 @@ func TestPrepareSnapshot_CancelsAndDrainsInFlightExec(t *testing.T) {
 	t.Run("fails_closed_if_in_flight_exec_does_not_drain", func(t *testing.T) {
 		setupPrepareSnapshotDirs(t)
 		srv := NewServer(
+			WithNonceVerifier(FirstBootstrapWinsVerifier{}),
 			WithChownOwner(-1, -1),
 			WithPrepareSnapshotTimeout(50*time.Millisecond),
 		)

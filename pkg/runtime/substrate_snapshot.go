@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -53,7 +52,7 @@ var (
 // satisfies Scion's security invariants (digest-pinned image match,
 // sciontool substrate-serve command, worker_selector, trust bundle, and
 // allowed volumes).
-func (r *SubstrateRuntime) resolveSourceTagForRun(ctx context.Context, cfg RunConfig, targetAtespace, rawRef string) (templateRef, tagRef *ateapipb.ObjectRef, err error) {
+func (r *SubstrateRuntime) resolveSourceTagForRun(ctx context.Context, cfg RunConfig, targetAtespace, rawRef string, bootstrapAuth bootstrapTemplateAuth) (templateRef, tagRef *ateapipb.ObjectRef, err error) {
 	tagAtespace, tagName, err := api.ParseSubstrateTagRef(rawRef, targetAtespace)
 	if err != nil {
 		return nil, nil, fmt.Errorf("substrate: %w", err)
@@ -83,11 +82,11 @@ func (r *SubstrateRuntime) resolveSourceTagForRun(ctx context.Context, cfg RunCo
 		return nil, nil, fmt.Errorf("substrate: source_tag %s/%s has no actor_template_uid", tagAtespace, tagName)
 	}
 
-	matchedTmpl, err := r.findActorTemplateByUID(ctx, tagAtespace, wantTemplateUID, cfg.Image, cfg.Resources)
+	matchedTmpl, err := r.findActorTemplateByUID(ctx, tagAtespace, wantTemplateUID, cfg.Image, cfg.Resources, bootstrapAuth)
 	if err != nil {
 		return nil, nil, fmt.Errorf("substrate: resolve ActorTemplate for source_tag %s/%s: %w", tagAtespace, tagName, err)
 	}
-	if err := r.verifySourceTagTemplate(matchedTmpl, cfg.Image, cfg.Resources); err != nil {
+	if err := r.verifySourceTagTemplate(matchedTmpl, cfg.Image, cfg.Resources, bootstrapAuth); err != nil {
 		return nil, nil, fmt.Errorf("substrate: source_tag %s/%s template %s/%s failed verification: %w",
 			tagAtespace, tagName, tagAtespace, matchedTmpl.GetMetadata().GetName(), err)
 	}
@@ -98,8 +97,8 @@ func (r *SubstrateRuntime) resolveSourceTagForRun(ctx context.Context, cfg RunCo
 // findActorTemplateByUID locates the ActorTemplate in atespace whose UID
 // matches wantUID. It first probes the deterministic content-addressed name
 // (O(1) fast path), then falls back to paginated ListActorTemplates.
-func (r *SubstrateRuntime) findActorTemplateByUID(ctx context.Context, atespace, wantUID, imageDigest string, resources *api.ResourceSpec) (*ateapipb.ActorTemplate, error) {
-	expectedName := substrateTemplateName(imageDigest, r.cfg, resources)
+func (r *SubstrateRuntime) findActorTemplateByUID(ctx context.Context, atespace, wantUID, imageDigest string, resources *api.ResourceSpec, bootstrapAuth bootstrapTemplateAuth) (*ateapipb.ActorTemplate, error) {
+	expectedName := substrateTemplateName(imageDigest, r.cfg, resources, bootstrapAuth)
 	if tmpl, err := r.client.GetActorTemplate(ctx, &ateapipb.GetActorTemplateRequest{
 		ActorTemplate: &ateapipb.ObjectRef{Atespace: atespace, Name: expectedName},
 	}); err == nil && tmpl.GetMetadata().GetUid() == wantUID {
@@ -144,8 +143,8 @@ func (r *SubstrateRuntime) findActorTemplateByUID(ctx context.Context, atespace,
 // drifted cross-atespace template cannot redirect snapshot storage, inject
 // env/mounts/volumes/capabilities, override wakeup probes, or bypass compute
 // limits.
-func (r *SubstrateRuntime) verifySourceTagTemplate(tmpl *ateapipb.ActorTemplate, wantImage string, resources *api.ResourceSpec) error {
-	wantTmpl, err := buildActorTemplate(tmpl.GetMetadata().GetAtespace(), tmpl.GetMetadata().GetName(), wantImage, r.cfg, resources)
+func (r *SubstrateRuntime) verifySourceTagTemplate(tmpl *ateapipb.ActorTemplate, wantImage string, resources *api.ResourceSpec, bootstrapAuth bootstrapTemplateAuth) error {
+	wantTmpl, err := buildActorTemplate(tmpl.GetMetadata().GetAtespace(), tmpl.GetMetadata().GetName(), wantImage, r.cfg, resources, bootstrapAuth)
 	if err != nil {
 		return fmt.Errorf("build expected template: %w", err)
 	}
@@ -189,19 +188,14 @@ func (r *SubstrateRuntime) verifySourceTagTemplate(tmpl *ateapipb.ActorTemplate,
 			gotSnap.GetPreferredFidelity(), wantSnap.GetPreferredFidelity())
 	}
 
-	// Verify container env contains only the expected trust-bundle CA paths
-	// (none when egress_trust_bundle is unset), with no duplicate keys,
-	// preventing an untrusted template from injecting LD_PRELOAD/PATH/secret
-	// env vars into PID 1.
-	wantEnv := make(map[string]string)
-	if r.cfg.EgressTrustBundle != "" {
-		for _, name := range substrateenv.TrustBundleVarNames {
-			value := substrateTrustBundleFile
-			if name == "SSL_CERT_DIR" {
-				value = substrateTrustBundleMountPath
-			}
-			wantEnv[name] = value
-		}
+	// Verify container env matches buildActorTemplate's exact contract
+	// (trust-bundle CA paths when egress_trust_bundle is set, plus bootstrap
+	// auth verification config), with no duplicate keys, preventing an
+	// untrusted template from injecting LD_PRELOAD/PATH/secret env vars or
+	// downgrading bootstrap auth into PID 1.
+	wantEnv := make(map[string]string, len(wantContainer.GetEnv()))
+	for _, ev := range wantContainer.GetEnv() {
+		wantEnv[ev.GetName()] = ev.GetValue()
 	}
 	if len(c.GetEnv()) != len(wantEnv) {
 		return fmt.Errorf("container env does not match expected Scion template environment")
@@ -239,58 +233,35 @@ func (r *SubstrateRuntime) verifySourceTagTemplate(tmpl *ateapipb.ActorTemplate,
 		}
 	}
 
-	wantVolCount := 1
-	if r.cfg.EgressTrustBundle != "" {
-		wantVolCount = 2
+	wantVols := make(map[string]*ateapipb.Volume, len(wantTmpl.GetVolumes()))
+	for _, v := range wantTmpl.GetVolumes() {
+		wantVols[v.GetName()] = v
 	}
-	if len(tmpl.GetVolumes()) != wantVolCount {
-		return fmt.Errorf("unexpected volume count %d in tag template (want %d)", len(tmpl.GetVolumes()), wantVolCount)
+	if len(tmpl.GetVolumes()) != len(wantVols) {
+		return fmt.Errorf("unexpected volume count %d in tag template (want %d)", len(tmpl.GetVolumes()), len(wantVols))
 	}
-	hasWorkspace := false
-	hasTrustBundle := false
+	seenVols := make(map[string]struct{}, len(tmpl.GetVolumes()))
 	for _, v := range tmpl.GetVolumes() {
-		switch v.GetName() {
-		case "workspace":
-			if hasWorkspace {
-				return fmt.Errorf("duplicate workspace volume in tag template")
-			}
-			if v.GetDurableDir() == nil || v.GetExternal() != nil || v.GetImage() != nil || v.GetSystemInfo() != nil {
-				return fmt.Errorf("workspace volume must be exclusively DurableDir")
-			}
-			hasWorkspace = true
-		case "system-info":
-			if r.cfg.EgressTrustBundle == "" {
-				return fmt.Errorf("unexpected system-info volume when egress_trust_bundle is unset")
-			}
-			if hasTrustBundle {
-				return fmt.Errorf("duplicate system-info volume in tag template")
-			}
-			if v.GetSystemInfo() == nil || v.GetDurableDir() != nil || v.GetExternal() != nil || v.GetImage() != nil {
-				return fmt.Errorf("system-info volume must be exclusively SystemInfo")
-			}
-			ds := v.GetSystemInfo().GetDataSources()
-			if len(ds) != 1 || ds[0].GetActorMetadata() != nil || ds[0].GetTrustBundle() == nil ||
-				!slices.Equal(ds[0].GetTrustBundle().GetNames(), []string{r.cfg.EgressTrustBundle}) ||
-				ds[0].GetTrustBundle().GetPath() != substrateTrustBundleFileName {
-				return fmt.Errorf("system-info trust bundle does not match configured egress_trust_bundle %q", r.cfg.EgressTrustBundle)
-			}
-			hasTrustBundle = true
-		default:
-			return fmt.Errorf("unexpected volume %q in tag template", v.GetName())
+		name := v.GetName()
+		if _, dup := seenVols[name]; dup {
+			return fmt.Errorf("duplicate %s volume in tag template", name)
+		}
+		seenVols[name] = struct{}{}
+		wantVol, ok := wantVols[name]
+		if !ok {
+			return fmt.Errorf("unexpected volume %q in tag template", name)
+		}
+		if name == "workspace" && (v.GetDurableDir() == nil || v.GetExternal() != nil || v.GetImage() != nil || v.GetSystemInfo() != nil) {
+			return fmt.Errorf("workspace volume must be exclusively DurableDir")
+		}
+		if !proto.Equal(v, wantVol) {
+			return fmt.Errorf("volume %q in tag template does not match expected Scion volume", name)
 		}
 	}
-	if !hasWorkspace {
-		return fmt.Errorf("template is missing required workspace volume")
-	}
-	if r.cfg.EgressTrustBundle != "" && !hasTrustBundle {
-		return fmt.Errorf("template is missing configured egress_trust_bundle %q", r.cfg.EgressTrustBundle)
-	}
 
-	wantMounts := map[string]string{
-		"/workspace": "workspace",
-	}
-	if r.cfg.EgressTrustBundle != "" {
-		wantMounts[substrateTrustBundleMountPath] = "system-info"
+	wantMounts := make(map[string]string, len(wantContainer.GetVolumeMounts()))
+	for _, m := range wantContainer.GetVolumeMounts() {
+		wantMounts[m.GetMountPath()] = m.GetName()
 	}
 	if len(c.GetVolumeMounts()) != len(wantMounts) {
 		return fmt.Errorf("container volume_mounts do not match expected Scion mounts")
@@ -334,7 +305,10 @@ func (r *SubstrateRuntime) CreateTag(ctx context.Context, ref RunRef, opts Creat
 	}
 	uid := actor.GetMetadata().GetUid()
 	if ref.RunID != "" {
-		if run := recordedRunIDForUID(uid); run != "" && run != ref.RunID {
+		if err := r.refreshStateByID(ctx, id); err != nil {
+			return nil, fmt.Errorf("substrate: load persisted actor state for %s: %w", id, err)
+		}
+		if run := r.recordedRunIDForUID(uid); run != "" && run != ref.RunID {
 			return nil, fmt.Errorf("substrate: actor %s belongs to run %q, not %q: %w", id, run, ref.RunID, ErrRunMismatch)
 		}
 	}
@@ -409,7 +383,7 @@ func (r *SubstrateRuntime) prepareAndSuspendForTag(ctx context.Context, ref RunR
 		return nil
 	}
 
-	if state == ateapipb.ActorState_ACTOR_STATE_SUSPENDED && isActorPrepared(uid) {
+	if state == ateapipb.ActorState_ACTOR_STATE_SUSPENDED && r.isActorPrepared(uid) {
 		return nil
 	}
 
@@ -441,36 +415,36 @@ func (r *SubstrateRuntime) prepareAndSuspendForTag(ctx context.Context, ref RunR
 		return fmt.Errorf("substrate: actor %s is %s and cannot be prepared for snapshot tag", id, state)
 	}
 
+	redactor := r.newExecCallRedactor(ctx, id)
 	hz, err := r.waitForAnyHealthz(ctx, atespace, actorName)
 	if err != nil {
 		resuspendIfWoken()
-		return r.redactExecErr(id, err)
+		return redactor.redactErr(err)
 	}
 	switch hz {
 	case healthzAwaitingBootstrap:
 		// Control server is already clean and awaiting bootstrap.
-		markActorPrepared(uid, true)
+		r.markActorPrepared(uid, true)
 	case healthzRunning, healthzInitFailed:
-		token := controlTokenFor(id)
-		if token == "" {
+		token, err := r.resolveControlToken(ctx, id)
+		if err != nil {
 			resuspendIfWoken()
-			return fmt.Errorf("substrate: actor %s has no cached control token in memory to prepare for snapshot tag; delete and recreate the agent", id)
+			return fmt.Errorf("substrate: actor %s has no cached control token to prepare for snapshot tag; delete and recreate the agent: %w", id, err)
 		}
-		if err := postPrepareSnapshot(ctx, r.router, atespace, actorName, token, r.execRedactor(id)); err != nil {
+		if err := postPrepareSnapshot(ctx, r.router, atespace, actorName, token, redactor.redactString); err != nil {
 			resuspendIfWoken()
-			return r.redactExecErr(id, err)
+			return redactor.redactErr(err)
 		}
 		// prepare-snapshot cleared controlToken inside the actor and returned
 		// it to awaiting-bootstrap: drop the now-invalid cached broker token
 		// and mark the actor prepared immediately so a subsequent resume can
 		// re-bootstrap it even if Suspend retries or fails.
-		substrateAgentStateMu.Lock()
-		delete(substrateControlTokens, id)
-		delete(substrateControlTokenUIDs, id)
-		if uid != "" {
-			substratePreparedActors[uid] = true
-		}
-		substrateAgentStateMu.Unlock()
+		r.stateCache.withLock(func(v *substrateStateView) {
+			delete(v.controlTokens, id)
+			if uid != "" {
+				v.preparedActors[uid] = true
+			}
+		})
 	default:
 		resuspendIfWoken()
 		return fmt.Errorf("substrate: actor %s reported unexpected healthz state %q during snapshot preparation", id, hz)
@@ -482,7 +456,7 @@ func (r *SubstrateRuntime) prepareAndSuspendForTag(ctx context.Context, ref RunR
 		}
 		return err
 	}
-	markActorPrepared(uid, true)
+	r.markActorPrepared(uid, true)
 	return nil
 }
 
@@ -629,7 +603,10 @@ func (r *SubstrateRuntime) Revert(ctx context.Context, ref RunRef) error {
 	}
 	uid := actor.GetMetadata().GetUid()
 	if ref.RunID != "" {
-		if run := recordedRunIDForUID(uid); run != "" && run != ref.RunID {
+		if err := r.refreshStateByID(ctx, id); err != nil {
+			return fmt.Errorf("substrate: load persisted actor state for %s: %w", id, err)
+		}
+		if run := r.recordedRunIDForUID(uid); run != "" && run != ref.RunID {
 			return fmt.Errorf("substrate: actor %s belongs to run %q, not %q: %w", id, run, ref.RunID, ErrRunMismatch)
 		}
 	}
@@ -660,8 +637,8 @@ func (r *SubstrateRuntime) Revert(ctx context.Context, ref RunRef) error {
 	// scrubbed via prepare-snapshot). Keeping prepared=true when no token is
 	// cached preserves runResume's ability to re-bootstrap an actor that was
 	// tagged and then reverted before resuming.
-	if hasControlToken(id) {
-		markActorPrepared(uid, false)
+	if r.hasControlToken(id) {
+		r.markActorPrepared(uid, false)
 	}
 	return nil
 }
@@ -708,30 +685,26 @@ func tagToSnapshotTagInfo(t *ateapipb.Tag) *SnapshotTagInfo {
 	}
 }
 
-func controlTokenFor(id string) string {
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-	return substrateControlTokens[id]
-}
-
-func isActorPrepared(uid string) bool {
+func (r *SubstrateRuntime) isActorPrepared(uid string) bool {
 	if uid == "" {
 		return false
 	}
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-	return substratePreparedActors[uid]
+	var prepared bool
+	r.stateCache.withLock(func(v *substrateStateView) {
+		prepared = v.preparedActors[uid]
+	})
+	return prepared
 }
 
-func markActorPrepared(uid string, prepared bool) {
+func (r *SubstrateRuntime) markActorPrepared(uid string, prepared bool) {
 	if uid == "" {
 		return
 	}
-	substrateAgentStateMu.Lock()
-	defer substrateAgentStateMu.Unlock()
-	if prepared {
-		substratePreparedActors[uid] = true
-	} else {
-		delete(substratePreparedActors, uid)
-	}
+	r.stateCache.withLock(func(v *substrateStateView) {
+		if prepared {
+			v.preparedActors[uid] = true
+		} else {
+			delete(v.preparedActors, uid)
+		}
+	})
 }

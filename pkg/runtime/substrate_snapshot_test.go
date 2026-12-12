@@ -40,6 +40,9 @@ import (
 func newSnapshotTestRuntime(t *testing.T, w *wireRecorder, handler http.Handler, sc config.V1SubstrateConfig) *SubstrateRuntime {
 	t.Helper()
 	t.Cleanup(WipeSubstrateAgentStateForTest())
+	if sc.BootstrapAuth == "" {
+		sc.BootstrapAuth = config.SubstrateBootstrapAuthFirstWins
+	}
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	rt := NewSubstrateRuntimeForTest(w.client(t), substrate.NewRouterClient(srv.URL), nil, sc)
@@ -47,9 +50,11 @@ func newSnapshotTestRuntime(t *testing.T, w *wireRecorder, handler http.Handler,
 	return rt
 }
 
+var testSnapshotBootstrapAuth = bootstrapTemplateAuth{Mode: config.SubstrateBootstrapAuthFirstWins}
+
 func makeValidScionTemplate(t *testing.T, atespace, name, uid, image string, sc config.V1SubstrateConfig, res *api.ResourceSpec) *ateapipb.ActorTemplate {
 	t.Helper()
-	tmpl, err := buildActorTemplate(atespace, name, image, sc, res)
+	tmpl, err := buildActorTemplate(atespace, name, image, sc, res, testSnapshotBootstrapAuth)
 	if err != nil {
 		t.Fatalf("buildActorTemplate: %v", err)
 	}
@@ -67,7 +72,7 @@ func TestSubstrateRuntime_SourceTag_SameAndCrossAtespace(t *testing.T) {
 
 	t.Run("same_atespace_fast_path", func(t *testing.T) {
 		w := newWireRecorder()
-		tmplName := substrateTemplateName(cfg.Image, sc, cfg.Resources)
+		tmplName := substrateTemplateName(cfg.Image, sc, cfg.Resources, testSnapshotBootstrapAuth)
 		tmpl := makeValidScionTemplate(t, projectAtespace, tmplName, "tmpl-uid-1", cfg.Image, sc, cfg.Resources)
 
 		w.replies["CreateAtespace"] = func(proto.Message) (proto.Message, error) {
@@ -174,7 +179,7 @@ func TestSubstrateRuntime_SourceTag_RejectsInvalidAndUnsafeTags(t *testing.T) {
 	cfg := testSubstrateRunConfig()
 	projectAtespace := substrateAtespaceName(cfg.ProjectID)
 	sc := config.V1SubstrateConfig{WorkerSelector: map[string]string{"pool": "agents"}}
-	tmplName := substrateTemplateName(cfg.Image, sc, cfg.Resources)
+	tmplName := substrateTemplateName(cfg.Image, sc, cfg.Resources, testSnapshotBootstrapAuth)
 
 	cases := []struct {
 		name       string
@@ -483,7 +488,7 @@ func TestSubstrateRuntime_SourceTag_FailsFastOnUnpreparedRunningTag(t *testing.T
 	cfg := testSubstrateRunConfig()
 	projectAtespace := substrateAtespaceName(cfg.ProjectID)
 	sc := config.V1SubstrateConfig{}
-	tmplName := substrateTemplateName(cfg.Image, sc, cfg.Resources)
+	tmplName := substrateTemplateName(cfg.Image, sc, cfg.Resources, testSnapshotBootstrapAuth)
 	tmpl := makeValidScionTemplate(t, projectAtespace, tmplName, "uid-1", cfg.Image, sc, cfg.Resources)
 
 	w := newWireRecorder()
@@ -610,7 +615,7 @@ func TestSubstrateRuntime_CreateTag_PrepareSuspendAndTag(t *testing.T) {
 	rt := newSnapshotTestRuntime(t, w, mux, config.V1SubstrateConfig{})
 	cfgWithRun := cfg
 	cfgWithRun.Labels = map[string]string{api.LabelRunID: "run-1"}
-	rt.recordAgentState(actorID, fakeActorUID, "secret-control-tok", cfgWithRun)
+	recordSubstrateAgentStateForTest(rt, actorID, fakeActorUID, "secret-control-tok", cfgWithRun)
 
 	// RunID mismatch fails before any prepare/suspend/tag.
 	_, err := rt.CreateTag(context.Background(), RunRef{ID: actorID, RunID: "run-stale"}, CreateSnapshotTagOptions{Name: "warm-v1"})
@@ -677,10 +682,10 @@ func TestSubstrateRuntime_CreateTag_PrepareSuspendAndTag(t *testing.T) {
 	if rebootstrapTok == "" || rebootstrapTok == "secret-control-tok" {
 		t.Fatalf("expected fresh re-bootstrapped control token, got %q", rebootstrapTok)
 	}
-	if got := controlTokenFor(actorID); got != rebootstrapTok {
+	if got, _ := rt.controlTokenFor(actorID); got != rebootstrapTok {
 		t.Fatalf("cached control token = %q, want %q", got, rebootstrapTok)
 	}
-	if isActorPrepared(fakeActorUID) {
+	if rt.isActorPrepared(fakeActorUID) {
 		t.Fatal("expected prepared flag to clear after successful re-bootstrap")
 	}
 }
@@ -744,7 +749,7 @@ func TestSubstrateRuntime_CreateTag_WakesUnpreparedSuspendedActorAndMapsErrors(t
 		}
 
 		rt := newSnapshotTestRuntime(t, w, mux, config.V1SubstrateConfig{})
-		rt.recordAgentState(actorID, fakeActorUID, "tok-1", cfg)
+		recordSubstrateAgentStateForTest(rt, actorID, fakeActorUID, "tok-1", cfg)
 
 		if _, err := rt.CreateTag(context.Background(), RunRef{ID: actorID}, CreateSnapshotTagOptions{Name: "warm-unprep"}); err != nil {
 			t.Fatalf("CreateTag: %v", err)
@@ -771,7 +776,7 @@ func TestSubstrateRuntime_CreateTag_WakesUnpreparedSuspendedActorAndMapsErrors(t
 			return nil, status.Error(codes.NotFound, "not found")
 		}
 		rt := newSnapshotTestRuntime(t, w, mux, config.V1SubstrateConfig{})
-		rt.recordAgentState(actorID, fakeActorUID, "tok-old", cfg)
+		recordSubstrateAgentStateForTest(rt, actorID, fakeActorUID, "tok-old", cfg)
 
 		_, err := rt.CreateTag(context.Background(), RunRef{ID: actorID}, CreateSnapshotTagOptions{Name: "warm-old"})
 		if !errors.Is(err, errPrepareSnapshotUnsupported) {
@@ -808,7 +813,7 @@ func TestSubstrateRuntime_CreateTag_WakesUnpreparedSuspendedActorAndMapsErrors(t
 			return nil, status.Error(codes.NotFound, "not found")
 		}
 		rt := newSnapshotTestRuntime(t, w, mux, config.V1SubstrateConfig{})
-		rt.recordAgentState(actorID, fakeActorUID, "tok-fail", cfg)
+		recordSubstrateAgentStateForTest(rt, actorID, fakeActorUID, "tok-fail", cfg)
 
 		if _, err := rt.CreateTag(context.Background(), RunRef{ID: actorID}, CreateSnapshotTagOptions{Name: "warm-fail"}); err == nil {
 			t.Fatal("expected prepare failure")
@@ -830,7 +835,7 @@ func TestSubstrateRuntime_CreateTag_WakesUnpreparedSuspendedActorAndMapsErrors(t
 			return &ateapipb.Tag{Metadata: &ateapipb.ResourceMetadata{Atespace: projectAtespace, Name: "dup"}}, nil
 		}
 		rt := newSnapshotTestRuntime(t, w, mux, config.V1SubstrateConfig{})
-		rt.recordAgentState(actorID, fakeActorUID, "tok-live", cfg)
+		recordSubstrateAgentStateForTest(rt, actorID, fakeActorUID, "tok-live", cfg)
 
 		_, err := rt.CreateTag(context.Background(), RunRef{ID: actorID}, CreateSnapshotTagOptions{Name: "dup"})
 		if !errors.Is(err, ErrTagAlreadyExists) {
@@ -977,7 +982,7 @@ func TestSubstrateRuntime_Revert_PollingPreconditionAndResume(t *testing.T) {
 			api.LabelAgentID: "agent-1",
 			api.LabelRunID:   "run-1",
 		}
-		rt.recordAgentState(actorID, fakeActorUID, "old-token", cfgWithLabels)
+		recordSubstrateAgentStateForTest(rt, actorID, fakeActorUID, "old-token", cfgWithLabels)
 
 		// RunID mismatch rejected before RevertActor.
 		if err := rt.Revert(context.Background(), RunRef{ID: actorID, RunID: "run-wrong"}); !errors.Is(err, ErrRunMismatch) {
@@ -1053,7 +1058,7 @@ func TestSubstrateRuntime_SourceTag_BrokerModeExperimentGateOnRuntimeFallback(t 
 	makeRuntime := func(t *testing.T) (*SubstrateRuntime, *wireRecorder) {
 		t.Helper()
 		w := newWireRecorder()
-		tmplName := substrateTemplateName(cfg.Image, sc, cfg.Resources)
+		tmplName := substrateTemplateName(cfg.Image, sc, cfg.Resources, testSnapshotBootstrapAuth)
 		tmpl := makeValidScionTemplate(t, projectAtespace, tmplName, "tmpl-uid-fb", cfg.Image, sc, cfg.Resources)
 		w.replies["CreateAtespace"] = func(proto.Message) (proto.Message, error) {
 			return &ateapipb.Atespace{}, nil
