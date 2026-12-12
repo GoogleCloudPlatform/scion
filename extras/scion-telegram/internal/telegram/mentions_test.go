@@ -214,31 +214,24 @@ func TestResolveTargetAgents_BotMentionOnly(t *testing.T) {
 	assert.False(t, isAll)
 }
 
-func TestResolveTargetAgents_SingleAgentMention(t *testing.T) {
-	msg := &TGMessage{
-		Text: "@reviewer check this PR",
+func TestResolveTargetAgents_PlainText(t *testing.T) {
+	agents := []string{"coder", "reviewer"}
+	for _, tc := range []struct {
+		name, text  string
+		known, want []string
+	}{
+		{"single", "@reviewer check this PR", agents, []string{"reviewer"}},
+		{"multiple", "@coder @reviewer both of you look at this", []string{"coder", "reviewer", "tester"}, []string{"coder", "reviewer"}},
+		{"duplicate", "@coder @coder help me", agents, []string{"coder"}},
+		{"none", "just a regular message", agents, nil},
+		{"unknown", "@stranger hello", agents, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, isAll := resolveTargetAgents(&TGMessage{Text: tc.text}, "ScionHubBot", "coder", tc.known)
+			assert.Equal(t, tc.want, result)
+			assert.False(t, isAll)
+		})
 	}
-	result, isAll := resolveTargetAgents(msg, "ScionHubBot", "coder", []string{"coder", "reviewer"})
-	assert.Equal(t, []string{"reviewer"}, result)
-	assert.False(t, isAll)
-}
-
-func TestResolveTargetAgents_MultipleAgentMentions(t *testing.T) {
-	msg := &TGMessage{
-		Text: "@coder @reviewer both of you look at this",
-	}
-	result, isAll := resolveTargetAgents(msg, "ScionHubBot", "coder", []string{"coder", "reviewer", "tester"})
-	assert.Equal(t, []string{"coder", "reviewer"}, result)
-	assert.False(t, isAll)
-}
-
-func TestResolveTargetAgents_DuplicateMentions(t *testing.T) {
-	msg := &TGMessage{
-		Text: "@coder @coder help me",
-	}
-	result, isAll := resolveTargetAgents(msg, "ScionHubBot", "coder", []string{"coder", "reviewer"})
-	assert.Equal(t, []string{"coder"}, result)
-	assert.False(t, isAll)
 }
 
 func TestResolveTargetAgents_BotPlusExplicitDefault(t *testing.T) {
@@ -261,24 +254,6 @@ func TestResolveTargetAgents_All(t *testing.T) {
 	result, isAll := resolveTargetAgents(msg, "ScionHubBot", "coder", known)
 	assert.Equal(t, known, result)
 	assert.True(t, isAll)
-}
-
-func TestResolveTargetAgents_NoMentions(t *testing.T) {
-	msg := &TGMessage{
-		Text: "just a regular message",
-	}
-	result, isAll := resolveTargetAgents(msg, "ScionHubBot", "coder", []string{"coder", "reviewer"})
-	assert.Nil(t, result)
-	assert.False(t, isAll)
-}
-
-func TestResolveTargetAgents_UnknownMention(t *testing.T) {
-	msg := &TGMessage{
-		Text: "@stranger hello",
-	}
-	result, isAll := resolveTargetAgents(msg, "ScionHubBot", "coder", []string{"coder", "reviewer"})
-	assert.Nil(t, result)
-	assert.False(t, isAll)
 }
 
 func TestResolveTargetAgents_NilMessage(t *testing.T) {
