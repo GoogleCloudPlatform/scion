@@ -258,6 +258,19 @@ func resolveBranch(flag string, inlineCfg *api.ScionConfig) string {
 	return ""
 }
 
+// resolveTask returns the task for a create or start request: the CLI task
+// (from positional arguments and/or --task-file) if given, else the inline
+// config's task, else "".
+func resolveTask(cliTask string, inlineCfg *api.ScionConfig) string {
+	if cliTask != "" {
+		return cliTask
+	}
+	if inlineCfg != nil {
+		return inlineCfg.Task
+	}
+	return ""
+}
+
 // loadInlineConfig loads a ScionConfig from the --config flag path.
 // If path is "-", reads from stdin. Supports YAML and JSON formats.
 // Returns (nil, nil) if no inline config path is set.
@@ -276,7 +289,10 @@ func loadInlineConfig(path string) (*api.ScionConfig, string, error) {
 			return nil, "", fmt.Errorf("failed to read config from stdin: %w", err)
 		}
 		// When reading from stdin, use CWD as the config dir for relative file:// URIs
-		configDir, _ = os.Getwd()
+		configDir, err = os.Getwd()
+		if err != nil {
+			return nil, "", fmt.Errorf("failed to determine working directory for stdin config: %w", err)
+		}
 	} else {
 		absPath, err := filepath.Abs(path)
 		if err != nil {
@@ -313,10 +329,17 @@ func loadInlineConfig(path string) (*api.ScionConfig, string, error) {
 	return &cfg, configDir, nil
 }
 
-// resolveInlineConfigContent resolves file:// URIs in system_prompt and
-// agent_instructions fields of an inline config. The configDir is used
+// resolveInlineConfigContent resolves file:// URIs in task, system_prompt,
+// and agent_instructions fields of an inline config. The configDir is used
 // as the base for relative file:// URIs.
 func resolveInlineConfigContent(cfg *api.ScionConfig, configDir string) error {
+	if cfg.Task != "" {
+		resolved, err := resolveTaskContent(cfg.Task, configDir)
+		if err != nil {
+			return err
+		}
+		cfg.Task = resolved
+	}
 	if cfg.SystemPrompt != "" {
 		resolved, err := api.ResolveContent(cfg.SystemPrompt, configDir)
 		if err != nil {
@@ -884,8 +907,6 @@ func resolveProjectIDByGitRemote(hubCtx *HubContext, failOnAmbiguousGitRemote bo
 }
 
 func RunAgent(cmd *cobra.Command, args []string, resume bool) error {
-	task := strings.Join(args[1:], " ")
-
 	// A target-hub profile refuses the flags that need local state before
 	// anything else (ptone/scion#4240).
 	if err := checkProfileAgentFlags(cmd); err != nil {
@@ -948,7 +969,11 @@ func RunAgent(cmd *cobra.Command, args []string, resume bool) error {
 	if err := validateTaskFileStdin(); err != nil {
 		return err
 	}
-	task, err := applyTaskFile(task, taskFilePath, os.Stdin)
+	task, err := resolvePositionalTask(args[1:])
+	if err != nil {
+		return asUsageError(err)
+	}
+	task, err = applyTaskFile(task, taskFilePath, os.Stdin)
 	if err != nil {
 		return asUsageError(err)
 	}
@@ -972,7 +997,7 @@ func RunAgent(cmd *cobra.Command, args []string, resume bool) error {
 		}
 		// Resolve file:// URIs in content fields
 		if err := resolveInlineConfigContent(inlineCfg, inlineConfigDir); err != nil {
-			return err
+			return asUsageError(err)
 		}
 	}
 
@@ -1189,14 +1214,22 @@ func startAgentViaHub(cmd *cobra.Command, hubCtx *HubContext, agentName, task st
 func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentName, task string, resume bool, inlineCfg *api.ScionConfig, createSecrets []hubclient.AgentSecretInput) error {
 	PrintUsingHub(hubCtx.Endpoint)
 
+	// On start (non-resume), fall back to --config task when no positional or
+	// --task-file task was given, matching resolveBranch. On resume, --config
+	// is not applied to an existing agent (configFlagsNotAppliedToExistingAgent).
+	effectiveTask := task
+	if !resume {
+		effectiveTask = resolveTask(task, inlineCfg)
+	}
+
 	// Warn (without blocking) if a new start prompt references a local file
 	// path that does not exist in the workspace (ptone/scion#10831).
-	if !resume && strings.TrimSpace(task) != "" {
+	if !resume && strings.TrimSpace(effectiveTask) != "" {
 		errOut := io.Writer(os.Stderr)
 		if cmd != nil {
 			errOut = cmd.ErrOrStderr()
 		}
-		warnMissingPromptPaths(errOut, task, resolvePromptCheckScope(hubCtx, projectPath, workspace, runtimeBrokerID))
+		warnMissingPromptPaths(errOut, effectiveTask, resolvePromptCheckScope(hubCtx, projectPath, workspace, runtimeBrokerID))
 	}
 
 	// Get the project ID for this project
@@ -1262,7 +1295,7 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 		HarnessAuth:     harnessAuthFlag,
 		RuntimeBrokerID: runtimeBrokerID,
 		Profile:         profile,
-		Task:            task,
+		Task:            effectiveTask,
 		Branch:          resolveBranch(branch, inlineCfg),
 		Workspace:       workspace,
 		Labels:          parsedLabels,

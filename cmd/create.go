@@ -39,15 +39,14 @@ var createCmd = &cobra.Command{
 The agent will be created from a template.
 
 The agent-name is required as the first argument. All subsequent arguments
-form the task prompt, which will be written to prompt.md. If no task
-arguments are provided, an empty prompt.md is created for later editing.
+form the task prompt (or pass a file:// URI to read the task from a file),
+which will be written to prompt.md. If no task arguments are provided, an
+empty prompt.md is created for later editing.
 
 The agent is provisioned but not started, even when a task is given. Run
 'scion start <agent-name>' to start it.`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		task := strings.TrimSpace(strings.Join(args[1:], " "))
-
 		// A target-hub profile refuses the flags that need local state
 		// before anything else (ptone/scion#4240).
 		if err := checkProfileAgentFlags(cmd); err != nil {
@@ -69,6 +68,13 @@ The agent is provisioned but not started, even when a task is given. Run
 
 		if err := validateTaskFileStdin(); err != nil {
 			return err
+		}
+		task, err := resolvePositionalTask(args[1:])
+		if err != nil {
+			return asUsageError(err)
+		}
+		if len(args) <= 1 || !strings.HasPrefix(strings.TrimSpace(args[1]), "file://") {
+			task = strings.TrimSpace(task)
 		}
 		task, err = applyTaskFile(task, taskFilePath, os.Stdin)
 		if err != nil {
@@ -269,7 +275,7 @@ func loadCreateInlineConfig(cmd *cobra.Command) (*api.ScionConfig, error) {
 			return nil, err
 		}
 		if err := resolveInlineConfigContent(cfg, configDir); err != nil {
-			return nil, err
+			return nil, asUsageError(err)
 		}
 	}
 	return applyModelFlags(cmd, cfg)
@@ -342,7 +348,7 @@ func createAgentViaHubWithSecrets(hubCtx *HubContext, agentName string, task str
 		HarnessAuth:     harnessAuthFlag,
 		RuntimeBrokerID: runtimeBrokerID,
 		Profile:         profile,
-		Task:            task,
+		Task:            resolveTask(task, inlineCfg),
 		Branch:          resolveBranch(branch, inlineCfg),
 		Workspace:       workspace,
 		Labels:          parsedLabels,

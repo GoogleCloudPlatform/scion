@@ -20,7 +20,7 @@ import (
 
 // resumeCmd represents the resume command
 var resumeCmd = &cobra.Command{
-	Use:   "resume <agent-name>",
+	Use:   "resume <agent-name> [task...]",
 	Short: "Resume a suspended, stopped, or halted scion agent",
 	Long: `Resume an existing suspended, stopped, or halted LLM agent.
 For a suspended agent, the agent is re-launched with the harness-specific
@@ -28,8 +28,9 @@ resume flag, preserving its previous session. For a stopped or halted agent,
 it is restarted in place with a fresh harness session.
 
 The agent-name is required as the first argument. Subsequent arguments
-are optional and form a task prompt to be added to the resumed session
-(if supported by the harness).
+are optional and form a task prompt (or a file:// URI to read the task
+from a file) to be added to the resumed session (if supported by the
+harness).
 
 An agent in the error phase (e.g. one whose host crashed mid-run) is refused
 unless --force is given. --force is an error-phase recovery tool only: it acts

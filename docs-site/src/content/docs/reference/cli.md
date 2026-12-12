@@ -133,7 +133,7 @@ flight continue to be started or followed. Note that starting an existing
 
 - **Arguments:**
     - `<agent-name>`: Unique name for the agent instance.
-    - `[task]`: (Optional) The initial instruction/task for the agent. When the target workspace is checkable locally, `scion start` prints a non-blocking warning to stderr if the prompt unambiguously references a file path that does not exist (skipped when targeting a remote workspace or broker whose filesystem differs).
+    - `[task]`: (Optional) The initial instruction/task for the agent, or a `file://` URI (`file:///absolute/path`, `file://relative/path` relative to the current directory, or `file://~/path`) to read the task from a local regular file (UTF-8, non-empty, up to 96 KiB). When the target workspace is checkable locally, `scion start` prints a non-blocking warning to stderr if the prompt unambiguously references a file path that does not exist (skipped when targeting a remote workspace or broker whose filesystem differs).
 - **Flags:**
     - `-b, --branch <string>`: Target branch for the agent workspace.
     - `-t, --type <string>`: Template to use (default "gemini").
@@ -236,7 +236,12 @@ line or a message. Any `[task]` arguments come first, followed by a blank line
 and then the file. The file must be UTF-8 text and not empty or whitespace
 only. The whole task, arguments included, can be at most 96 KiB (98304 bytes).
 The CLI checks this before it contacts the Hub, and anything larger is
-rejected. The Hub forwards the create request to the runtime broker as JSON in
+rejected. Positional `[task]` arguments (resolved relative to the current
+directory) and the `task` field in `--config` files (resolved relative to the
+config file) also accept `file:///absolute/path`, `file://relative/path`, and
+`file://~/path` URIs, matching `system_prompt` and `agent_instructions`; the CLI
+validates (regular file, UTF-8, non-empty, up to 96 KiB) and resolves the file
+locally before sending the task in the create request. The Hub forwards the create request to the runtime broker as JSON in
 a control channel message of at most 1 MiB. Even a task made only of characters
 that JSON escapes to six bytes, such as `<`, `>` and `&`, fits in that message
 with room for the rest of the request. The task goes in the create request like
@@ -280,7 +285,7 @@ failed start.
 
 - **Arguments:**
     - `<agent-name>`: Unique name for the agent instance.
-    - `[task]`: (Optional) The task, written to `prompt.md` for when the agent starts.
+    - `[task]`: (Optional) The task (inline text or a `file://` URI), written to `prompt.md` for when the agent starts.
 - **Flags:**
     - `-t, --type <string>`: Template to use (a single path component, or a template ID).
     - `-i, --image <string>`: Override container image. Custom images must include a `sciontool` binary new enough to support the harness's ready strategy (for example, execution containers started with `--harness shell` require a `sciontool` that supports the `idle` ready strategy).
@@ -370,6 +375,9 @@ refused with a message naming the transition; wait for it to finish and retry.
 
 **Usage:** `scion resume <agent-name> [task] [flags]`
 
+- **Arguments:**
+    - `<agent-name>`: Name of the existing agent to resume.
+    - `[task]`: (Optional) Follow-up task prompt for the resumed session, or a `file://` URI (`file:///absolute/path`, `file://relative/path`, or `file://~/path`) to read the task from a local regular file (UTF-8, non-empty, up to 96 KiB).
 - **Flags:**
     - `-a, --attach`: Attach to the agent immediately.
     - `-f, --force`: Force resume an agent in the `error` phase. This attempts an in-place restart of a crashed or interrupted session, preserving the prior harness conversation state instead of starting fresh.

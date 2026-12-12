@@ -3219,3 +3219,62 @@ func TestBuildCommonRunArgs_GCSFuseQuoting(t *testing.T) {
 		})
 	}
 }
+
+// TestHarnessCmdLine_PreservesMarkdownSpecialChars verifies that a multiline
+// markdown task containing backticks, variables, command substitutions, globs,
+// parentheses, quotes, and backslashes survives both harnessCmdLine and
+// tmuxAgentWindowCmd shell-quoting layers byte-for-byte intact.
+func TestHarnessCmdLine_PreservesMarkdownSpecialChars(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("POSIX /bin/sh test")
+	}
+
+	task := "# Task Spec\n\n" +
+		"Run `go test -run 'Test(Foo|Bar)' ./pkg/*.go` with $TEST_SENTINEL and $(echo INJECTED).\n" +
+		"Check \"double quotes\", 'single quotes', \\backslashes\\, and globs (*.md, ??.txt).\n" +
+		"```bash\necho \"$TEST_SENTINEL\" && ls -la *.go\n```\n"
+
+	line, ok := harnessCmdLine(RunConfig{Harness: &taskArgHarness{}, Task: task}, harnessCmdLineOptions{})
+	if !ok {
+		t.Fatal("harnessCmdLine returned ok=false")
+	}
+
+	dir := t.TempDir()
+	outFile := filepath.Join(dir, "captured-task.txt")
+	exitFile := filepath.Join(dir, "exit-code")
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	harnessScript := fmt.Sprintf("#!/bin/sh\nprintf '%%s' \"$1\" > %s\n", shellQuote(outFile))
+	if err := os.WriteFile(filepath.Join(binDir, "harness"), []byte(harnessScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Put files matching *.go and *.md in the working dir to catch unquoted glob expansion.
+	if err := os.WriteFile(filepath.Join(dir, "canary.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "canary.md"), []byte("# canary\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Execute through the same double-quoted wrapper layer tmuxAgentWindowCmd uses.
+	windowCmd := "/bin/sh -c " + shellQuote(harnessWrapperLine(line, "", exitFile))
+	cmd := exec.Command("/bin/sh", "-c", windowCmd)
+	cmd.Dir = dir
+	cmd.Env = []string{
+		"PATH=" + binDir + ":/usr/bin:/bin",
+		"TEST_SENTINEL=SHOULD_NOT_EXPAND",
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sh -c failed: %v\noutput: %s", err, out)
+	}
+
+	gotBytes, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("reading captured task: %v", err)
+	}
+	if string(gotBytes) != task {
+		t.Errorf("captured task mismatch:\ngot:  %q\nwant: %q", string(gotBytes), task)
+	}
+}

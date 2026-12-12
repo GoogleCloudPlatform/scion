@@ -183,7 +183,7 @@
     },
     "task": {
       "type": "string",
-      "description": "Agent operational parameter: task prompt (creation-time record)."
+      "description": "Agent operational parameter: task prompt (supports file:// URI when passed via CLI --config; creation-time record)."
     },
     "branch": {
       "type": "string",
