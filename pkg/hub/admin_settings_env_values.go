@@ -189,6 +189,7 @@ func hideNeverShownServerKeys(srv *config.V1ServerConfig) {
 	if srv.Hub != nil {
 		hubCopy := *srv.Hub
 		hubCopy.HubClass = ""
+		hubCopy.HA = false
 		hubCopy.TestIdentities = nil
 		hubCopy.GCPProjectID = ""
 		hubCopy.InternalURL = ""

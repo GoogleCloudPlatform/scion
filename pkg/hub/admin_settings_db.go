@@ -2924,6 +2924,9 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 			if hub.HubClass != "" {
 				keys = append(keys, config.HubClassKey)
 			}
+			if hub.HA {
+				keys = append(keys, config.HubHAKey)
+			}
 			if hub.GCPProjectID != "" {
 				keys = append(keys, config.HubGCPProjectIDKey)
 			}

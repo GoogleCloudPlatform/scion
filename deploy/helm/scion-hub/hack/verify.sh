@@ -2283,6 +2283,7 @@ declare -A PROBE_MUTATION=(
   # hub.hubClass is an enum ("" or test). hub.testIdentities.enabled=true needs
   # hub.hubClass: test to render at all (the render guard), so it carries it.
   [hub.hubClass]='--set-string|hub.hubClass=test'
+  [hub.ha]='--set|hub.ha=true'
   [hub.testIdentities.enabled]='--set-string|hub.hubClass=test|--set|hub.testIdentities.enabled=true'
   # gcpsm needs its project to render at all, and the project is refused under
   # local, so the three secrets leaves each carry the backend and project.

@@ -328,6 +328,11 @@ func TestColocatedStoreTopology(t *testing.T) {
 		{"default driver", mk("", "/x/hub.db", "local", ""), no, brokerconvert.TopologySingleSQLite},
 		{"sqlite without a path", mk("sqlite", "", "local", ""), no, brokerconvert.TopologyUndetermined},
 		{"postgres", mk("postgres", "postgres://h/db", "local", ""), no, brokerconvert.TopologySingleExternal},
+		{"server.hub.ha", func() *config.GlobalConfig {
+			c := mk("postgres", "postgres://h/db", "local", "")
+			c.Hub.HA = true
+			return c
+		}(), no, brokerconvert.TopologyReplica},
 		{"cloud run service", mk("sqlite", "/x/hub.db", "local", ""), yes, brokerconvert.TopologyReplica},
 		{"gcs with proxy auth", mk("postgres", "postgres://h/db", "gcs", "proxy"), no, brokerconvert.TopologyReplica},
 		{"unknown driver", mk("mysql", "m://h", "local", ""), no, brokerconvert.TopologyUndetermined},

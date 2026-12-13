@@ -560,3 +560,35 @@ func TestRunRelayRole_StartupFailureMetricsFlushIsBounded(t *testing.T) {
 	assert.True(t, exp.hadShortBound, "startup-failure metrics flush must use a short bounded context")
 	assert.ErrorIs(t, exp.shutdownErr, context.DeadlineExceeded)
 }
+
+func TestRelayServerConfig_RequireSelfCheckHA(t *testing.T) {
+	db := &relaydb.DB{Settings: &relaydb.SettingsReader{}}
+
+	t.Run("hosted with server.hub.ha true enforces RequireSelfCheck", func(t *testing.T) {
+		resetServerFlags()
+		t.Cleanup(resetServerFlags)
+		hostedMode = true
+		t.Setenv("K_SERVICE", "")
+
+		cfg := relayRoleTestConfig()
+		cfg.Database.Driver = "postgres"
+		cfg.Hub.HA = true
+		rcfg, err := relayServerConfig(context.Background(), cfg, db)
+		require.NoError(t, err)
+		assert.True(t, rcfg.RequireSelfCheck)
+	})
+
+	t.Run("hosted single-node postgres without server.hub.ha does not enforce RequireSelfCheck", func(t *testing.T) {
+		resetServerFlags()
+		t.Cleanup(resetServerFlags)
+		hostedMode = true
+		t.Setenv("K_SERVICE", "")
+
+		cfg := relayRoleTestConfig()
+		cfg.Database.Driver = "postgres"
+		cfg.Hub.HA = false
+		rcfg, err := relayServerConfig(context.Background(), cfg, db)
+		require.NoError(t, err)
+		assert.False(t, rcfg.RequireSelfCheck)
+	})
+}

@@ -14,6 +14,7 @@ func validHostedHAConfig() *config.GlobalConfig {
 	cfg := config.DefaultGlobalConfig()
 	cfg.Mode = "hosted"
 	cfg.Hub.HubID = "scion-hub"
+	cfg.Hub.HA = true
 	cfg.Database.Driver = "postgres"
 	cfg.Database.URL = "postgres://scion:secret@localhost/scionhub"
 	cfg.Storage.Provider = "gcs"
@@ -202,6 +203,7 @@ func validHostedHAOAuthConfig() *config.GlobalConfig {
 	cfg := config.DefaultGlobalConfig()
 	cfg.Mode = "hosted"
 	cfg.Hub.HubID = "scion-hub"
+	cfg.Hub.HA = true
 	cfg.Database.Driver = "postgres"
 	cfg.Database.URL = "postgres://scion:secret@localhost/scionhub"
 	cfg.Storage.Provider = "gcs"
@@ -255,10 +257,6 @@ func TestValidateHostedHAPreflightEnforcesUniversalForOAuth(t *testing.T) {
 			name: "sqlite",
 			mutate: func(t *testing.T, cfg *config.GlobalConfig) {
 				cfg.Database.Driver = "sqlite"
-				// Postgres is what marks this deployment HA, so removing it
-				// would also skip preflight entirely. K_SERVICE keeps
-				// isHADeployment true and isolates the driver check.
-				t.Setenv("K_SERVICE", "scion-hub")
 			},
 			wantErr: "requires server.database.driver=postgres",
 		},
@@ -324,9 +322,28 @@ func TestIsHADeployment(t *testing.T) {
 			expected: false,
 		},
 		{
-			name: "postgres triggers HA",
+			name: "single-node postgres without hub.ha is not HA",
 			setup: func(t *testing.T, cfg *config.GlobalConfig) {
 				cfg.Database.Driver = "postgres"
+				cfg.Storage.Provider = "local"
+				cfg.Auth.Mode = "oauth"
+			},
+			expected: false,
+		},
+		{
+			name: "single-node postgres + gcs + oauth without hub.ha is not HA",
+			setup: func(t *testing.T, cfg *config.GlobalConfig) {
+				cfg.Database.Driver = "postgres"
+				cfg.Storage.Provider = "gcs"
+				cfg.Auth.Mode = "oauth"
+			},
+			expected: false,
+		},
+		{
+			name: "hub.ha triggers HA",
+			setup: func(t *testing.T, cfg *config.GlobalConfig) {
+				cfg.Hub.HA = true
+				cfg.Database.Driver = "sqlite"
 				cfg.Storage.Provider = "local"
 				cfg.Auth.Mode = "oauth"
 			},
@@ -392,7 +409,7 @@ func TestIsHADeployment(t *testing.T) {
 //
 // Routes as of this writing:
 //  1. K_SERVICE env var set (Cloud Run)
-//  2. database.driver == "postgres"
+//  2. server.hub.ha == true (cfg.Hub.HA)
 //  3. storage.provider == "gcs" && auth.mode == "proxy"
 //
 // This asserts the route SET, not the route count: each subtest is named for
@@ -426,11 +443,18 @@ func TestIsHADeployment_RouteInventory(t *testing.T) {
 		require.True(t, isHADeployment(cfg), "K_SERVICE set (Cloud Run) must be an HA route")
 	})
 
-	t.Run("postgres_driver", func(t *testing.T) {
+	t.Run("hub_ha", func(t *testing.T) {
+		cfg := baseConfig(t)
+		cfg.Hub.HA = true
+
+		require.True(t, isHADeployment(cfg), "server.hub.ha=true must be an HA route")
+	})
+
+	t.Run("postgres_without_ha", func(t *testing.T) {
 		cfg := baseConfig(t)
 		cfg.Database.Driver = "postgres"
 
-		require.True(t, isHADeployment(cfg), "database.driver=postgres must be an HA route")
+		require.False(t, isHADeployment(cfg), "database.driver=postgres alone must not be an HA route")
 	})
 
 	t.Run("gcs_plus_proxy", func(t *testing.T) {
@@ -519,4 +543,124 @@ func TestValidateHostedHAPreflightAcceptsPlaceholderGCLBAudience(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, logged, "looks like a bootstrap placeholder")
 	require.Contains(t, logged, cfg.Auth.Proxy.IAP.Audience)
+}
+
+func TestValidateHostedHAPreflightSkippedForSingleNodePostgres(t *testing.T) {
+	resetServerFlags()
+	hostedMode = true
+	enableHub = true
+	t.Setenv("K_SERVICE", "")
+	t.Cleanup(resetServerFlags)
+
+	cfg := config.DefaultGlobalConfig()
+	cfg.Mode = "hosted"
+	cfg.Database.Driver = "postgres"
+	cfg.Database.URL = "postgres://scion:secret@localhost:5432/scion?sslmode=disable"
+	cfg.Storage.Provider = "local"
+	cfg.Auth.Mode = "oauth"
+
+	require.False(t, isHADeployment(&cfg))
+	require.NoError(t, validateHostedHAPreflight(&cfg))
+	require.NoError(t, validateServerPreflight(&cfg))
+}
+
+func TestValidateServerPreflight_RequiresPostgresURL(t *testing.T) {
+	t.Run("empty url fails for postgres", func(t *testing.T) {
+		resetServerFlags()
+		enableHub = true
+		t.Cleanup(resetServerFlags)
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Database.Driver = "postgres"
+		cfg.Database.URL = ""
+
+		err := validateServerPreflight(&cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "server.database.url")
+	})
+
+	t.Run("non-empty url passes for postgres", func(t *testing.T) {
+		resetServerFlags()
+		enableHub = true
+		t.Cleanup(resetServerFlags)
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Database.Driver = "postgres"
+		cfg.Database.URL = "postgres://scion:secret@localhost:5432/scion?sslmode=disable"
+
+		require.NoError(t, validateServerPreflight(&cfg))
+	})
+
+	t.Run("empty url allowed for sqlite", func(t *testing.T) {
+		resetServerFlags()
+		enableHub = true
+		t.Cleanup(resetServerFlags)
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Database.Driver = "sqlite"
+		cfg.Database.URL = ""
+
+		require.NoError(t, validateServerPreflight(&cfg))
+	})
+}
+
+func TestValidateHostedBasic_SingleNodePostgresHubIDAdvisory(t *testing.T) {
+	t.Run("warns when single-node postgres has unconfigured hub_id", func(t *testing.T) {
+		resetServerFlags()
+		hostedMode = true
+		enableHub = true
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("SCION_SERVER_HUB_HUBID", "")
+		t.Setenv("SCION_SERVER_SESSION_SECRET", "durable-secret")
+		t.Cleanup(resetServerFlags)
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Database.Driver = "postgres"
+		cfg.Database.URL = "postgres://scion:secret@localhost:5432/scion"
+		cfg.Hub.HubID = ""
+
+		logged := captureLog(t, func() {
+			validateHostedBasic(&cfg)
+		})
+		require.Contains(t, logged, "single-node PostgreSQL hub has no explicit server.hub.hub_id")
+		require.Contains(t, logged, "hub.lifecycle_events")
+	})
+
+	t.Run("no advisory when hub_id is pinned", func(t *testing.T) {
+		resetServerFlags()
+		hostedMode = true
+		enableHub = true
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("SCION_SERVER_SESSION_SECRET", "durable-secret")
+		t.Cleanup(resetServerFlags)
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Database.Driver = "postgres"
+		cfg.Database.URL = "postgres://scion:secret@localhost:5432/scion"
+		cfg.Hub.HubID = "pinned-hub-id"
+
+		logged := captureLog(t, func() {
+			validateHostedBasic(&cfg)
+		})
+		require.NotContains(t, logged, "single-node PostgreSQL hub has no explicit server.hub.hub_id")
+	})
+
+	t.Run("no advisory on sqlite", func(t *testing.T) {
+		resetServerFlags()
+		hostedMode = true
+		enableHub = true
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("SCION_SERVER_HUB_HUBID", "")
+		t.Setenv("SCION_SERVER_SESSION_SECRET", "durable-secret")
+		t.Cleanup(resetServerFlags)
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Database.Driver = "sqlite"
+		cfg.Hub.HubID = ""
+
+		logged := captureLog(t, func() {
+			validateHostedBasic(&cfg)
+		})
+		require.NotContains(t, logged, "single-node PostgreSQL hub has no explicit server.hub.hub_id")
+	})
 }

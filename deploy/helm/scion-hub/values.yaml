@@ -76,9 +76,10 @@ updateStrategy:
   # THE HOSTED HA PREFLIGHT IS A SEPARATE QUESTION AND IT DOES RUN. This
   # paragraph used to end "and the hub's hosted HA preflight does not run at any
   # replica count", which was true at Phase 0 and is false now: the preflight
-  # keys off configuration, not replica count, and a rendered
-  # server.database.driver of postgres turns it on at one replica
-  # (isHADeployment, cmd/server_foreground.go). It is still not a data-safety question - the
+  # keys off configuration (isHADeployment, cmd/server_foreground.go), and the
+  # chart automatically renders server.hub.ha: true when replicaCount > 1 or
+  # when database.driver is postgres with storage.provider gcs (or when hub.ha
+  # is explicitly true). It is still not a data-safety question - the
   # preflight refuses to start, it does not corrupt anything - but "it does not
   # run" was doing work here that it can no longer do. When it runs, the
   # chart supplies every gate it reads from settings.yaml (see database.driver
@@ -230,6 +231,12 @@ hub:
   # default: not a test hub) and "test" are accepted. Required, as "test", by
   # hub.testIdentities.enabled. The class is never writable through the hub API.
   hubClass: ""
+
+  # Explicit hosted HA override rendered as server.hub.ha in settings.yaml.
+  # When null (the default), the chart automatically renders server.hub.ha: true
+  # when replicaCount > 1 or when database.driver is postgres with
+  # storage.provider gcs. Set to true or false to override auto-detection.
+  ha: null
 
   # Hub-issued test identities (POST /api/v1/test-identities), for test hubs
   # only. Off by default. When true the chart renders exactly
@@ -468,6 +475,7 @@ config:
   #   hub.name                           ->  server.hub.hub_name
   #   hub.terminationGracePeriodSeconds  ->  server.hub.conduit.shutdown_grace
   #   rbac.agentNamespace                ->  runtimes.kubernetes.namespace
+  #   replicaCount                       ->  server.hub.ha
   #   runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
   #   runtime.namespace                  ->  runtimes.kubernetes.namespace
   #

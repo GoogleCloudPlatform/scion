@@ -65,6 +65,7 @@ func secretEnvKeys() map[string]any {
 		keys[k] = envSecretSentinel(k)
 	}
 	keys["server.keyring_file_allow_world_readable"] = true
+	keys[config.HubHAKey] = true
 	keys["server.auth.proxy.driver_principals"] = []any{envSecretSentinel("server.auth.proxy.driver_principals")}
 	keys["server.trusted_proxies"] = []any{envSecretSentinel("server.trusted_proxies")}
 	keys[config.AllowedImportSourcesKey] = []any{envSecretSentinel(config.AllowedImportSourcesKey)}

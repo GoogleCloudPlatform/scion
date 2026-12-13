@@ -411,7 +411,7 @@ func TestStartConduit(t *testing.T) {
 	t.Run("hosted HA without the shared secret for signing fails", func(t *testing.T) {
 		resetServerFlags()
 		hostedMode, enableHub = true, true
-		t.Setenv("K_SERVICE", "") // HA via the Postgres driver, not Cloud Run
+		t.Setenv("K_SERVICE", "") // HA via server.hub.ha, not Cloud Run
 		t.Setenv("SCION_SERVER_SESSION_SECRET", "")
 		t.Setenv("SESSION_SECRET", "")
 		// The ring is shared, so the ring check passes and the peer-auth
@@ -420,6 +420,7 @@ func TestStartConduit(t *testing.T) {
 		require.True(t, srv.ConduitGrantRingShared())
 		for _, mode := range []string{config.ConduitPeerAuthOIDC, config.ConduitPeerAuthHMAC} {
 			cfg := &config.GlobalConfig{}
+			cfg.Hub.HA = true
 			cfg.Database.Driver = "postgres"
 			cfg.Hub.Conduit.PeerAuth = mode
 			cfg.Hub.Conduit.PeerServiceAccounts = []string{"hub@p.iam.gserviceaccount.com"}
@@ -456,6 +457,7 @@ func TestStartConduit(t *testing.T) {
 		srv := conduitHubServerWith(t, true, hub.ServerConfig{SharedSigningSecret: "conduit-test-signing-secret-0123456789"})
 		for _, adv := range []string{"https://hub.example.com:9810", "https://scion-hub-abc123-uc.a.run.app"} {
 			cfg := &config.GlobalConfig{}
+			cfg.Hub.HA = true
 			cfg.Database.Driver = "postgres"
 			cfg.Hub.Conduit.PeerAuth = config.ConduitPeerAuthHMAC
 			cfg.Hub.Conduit.InternalListen = "256.0.0.1:1"
@@ -589,20 +591,23 @@ func TestNewCommandBus_ConduitHA(t *testing.T) {
 	tests := []struct {
 		name    string
 		hosted  bool
+		ha      bool
 		conduit bool
 		busErr  error
 		wantErr bool
 		wantBus hub.CommandBus
 	}{
-		{name: "hosted HA, conduit on, bus fails", hosted: true, conduit: true, busErr: errors.New("listen refused"), wantErr: true},
-		{name: "hosted HA, conduit off, bus fails", hosted: true, busErr: errors.New("listen refused"), wantBus: hub.NoopCommandBus{}},
+		{name: "hosted HA, conduit on, bus fails", hosted: true, ha: true, conduit: true, busErr: errors.New("listen refused"), wantErr: true},
+		{name: "hosted HA, conduit off, bus fails", hosted: true, ha: true, busErr: errors.New("listen refused"), wantBus: hub.NoopCommandBus{}},
+		{name: "single-node hosted postgres, conduit on, bus fails", hosted: true, ha: false, conduit: true, busErr: errors.New("listen refused"), wantBus: hub.NoopCommandBus{}},
 		{name: "not hosted, conduit on, bus fails", conduit: true, busErr: errors.New("listen refused"), wantBus: hub.NoopCommandBus{}},
-		{name: "hosted HA, conduit on, bus starts", hosted: true, conduit: true, wantBus: fakeCommandBus{}},
+		{name: "hosted HA, conduit on, bus starts", hosted: true, ha: true, conduit: true, wantBus: fakeCommandBus{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			resetServerFlags()
 			hostedMode, enableHub = tt.hosted, true
+			t.Setenv("K_SERVICE", "")
 			startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger, ...hub.PostgresCommandBusOption) (hub.CommandBus, error) {
 				if tt.busErr != nil {
 					return nil, tt.busErr
@@ -610,6 +615,7 @@ func TestNewCommandBus_ConduitHA(t *testing.T) {
 				return fakeCommandBus{}, nil
 			}
 			cfg := &config.GlobalConfig{}
+			cfg.Hub.HA = tt.ha
 			cfg.Database.Driver = "postgres"
 			bus, err := newCommandBus(context.Background(), cfg, conduitHubServer(t, tt.conduit))
 			if tt.wantErr {

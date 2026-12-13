@@ -2455,7 +2455,7 @@ hack/verify.sh pins both cases.
 {{- range $entry := .Values.hub.extraEnv }}
 {{- $name := toString (dig "name" "" $entry) }}
 {{- if regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS)_" $name }}
-{{- fail (printf "hub.extraEnv may not set %s (SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are refused). Some of these names bind and some are discarded, and both outcomes are wrong here. If it binds - SCION_SERVER_DATABASE_DRIVER and SCION_SERVER_DATABASE_URL both do - applyEnvOverrides applies it AFTER settings.yaml is loaded (pkg/config/hub_config.go) and it wins, so the hub runs a configuration this chart did not render and this chart's guards did not see: set the driver to postgres this way and isHADeployment (cmd/server_foreground.go) becomes true while the chart's HA checks never run, and the hub aborts at the hosted HA preflight. If it is discarded - anything whose koanf tag contains an underscore, such as SCION_SERVER_DATABASE_MAX_OPEN_CONNS - k.Unmarshal drops it with no error, and DetectEnvOverrides (pkg/config/opsettings/koanf.go) still lists it to the admin server-config view as an active override, so it is reported as applied. Configure the database through the rendered settings.yaml at server.database instead. The same holds for SCION_SERVER_SECRETS_BACKEND, which binds to server.secrets.backend after settings.yaml and can select gcpsm with no project, a hub that only logs the backend error and runs with no secret backend; configure it through secrets.backend and secrets.gcpsm, which render server.secrets." $name) }}
+{{- fail (printf "hub.extraEnv may not set %s (SCION_SERVER_DATABASE_*, SCION_SERVER_OIDC_* and SCION_SERVER_SECRETS_* are refused). Some of these names bind and some are discarded, and both outcomes are wrong here. If it binds - SCION_SERVER_DATABASE_DRIVER and SCION_SERVER_DATABASE_URL both do - applyEnvOverrides applies it AFTER settings.yaml is loaded (pkg/config/hub_config.go) and it wins, so the hub runs a configuration this chart did not render and this chart's guards did not see: set the driver to postgres this way and the chart's Cloud SQL, GCS, and effective-HA checks never run, leaving the hub with an unvalidated database configuration at startup. If it is discarded - anything whose koanf tag contains an underscore, such as SCION_SERVER_DATABASE_MAX_OPEN_CONNS - k.Unmarshal drops it with no error, and DetectEnvOverrides (pkg/config/opsettings/koanf.go) still lists it to the admin server-config view as an active override, so it is reported as applied. Configure the database through the rendered settings.yaml at server.database instead. The same holds for SCION_SERVER_SECRETS_BACKEND, which binds to server.secrets.backend after settings.yaml and can select gcpsm with no project, a hub that only logs the backend error and runs with no secret backend; configure it through secrets.backend and secrets.gcpsm, which render server.secrets." $name) }}
 {{- end }}
 {{- /*
 TWO NAMES THAT REACH THE SETTINGS DOCUMENT THROUGH THE KOANF ENV LAYER, refused
@@ -2507,6 +2507,9 @@ Refused in every form, literal or valueFrom, matched case-insensitively.
 */}}
 {{- if eq (upper $name) "SCION_SERVER_HUB_CLASS" }}
 {{- fail "hub.extraEnv may not set SCION_SERVER_HUB_CLASS: it would override server.hub.class, an input of the hub's --test-mode gate, without the chart seeing it. Set the hub class with hub.hubClass (or in your own settings file under config.existingSecret)." }}
+{{- end }}
+{{- if eq (upper $name) "SCION_SERVER_HUB_HA" }}
+{{- fail "hub.extraEnv may not set SCION_SERVER_HUB_HA: it would override server.hub.ha, an input of isHADeployment, without the chart seeing it. Set hub.ha instead (or configure it in your own settings file under config.existingSecret)." }}
 {{- end }}
 {{- if and $.Values.hub.trustedProxies (has (upper $name) (list "SCION_SERVER_TRUSTEDPROXIES" "SCION_SERVER_TRUSTED_PROXIES")) }}
 {{- fail (printf "hub.extraEnv may not set %s when hub.trustedProxies is set: configure trusted proxies in one place (hub.trustedProxies)." $name) }}
@@ -2598,6 +2601,7 @@ the same runtimes.kubernetes.namespace.
   hub.name                           ->  server.hub.hub_name
   hub.terminationGracePeriodSeconds  ->  server.hub.conduit.shutdown_grace
   rbac.agentNamespace                ->  runtimes.kubernetes.namespace
+  replicaCount                       ->  server.hub.ha
   runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
   runtime.namespace                  ->  runtimes.kubernetes.namespace
 {{- end }}
@@ -2614,7 +2618,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2670,6 +2674,7 @@ it; keep that call.
 {{- if $piInline.url }}{{- $inline = append $inline "hub.publicIngress.url" }}{{- end }}
 {{- if $piInline.disabledCategories }}{{- $inline = append $inline "hub.publicIngress.disabledCategories" }}{{- end }}
 {{- if (dig "hubClass" "" .Values.hub) }}{{- $inline = append $inline "hub.hubClass" }}{{- end }}
+{{- if and (hasKey .Values.hub "ha") (not (kindIs "invalid" .Values.hub.ha)) }}{{- $inline = append $inline "hub.ha" }}{{- end }}
 {{- /*
 secrets.backend has a non-empty default, but local is also what renders nothing,
 so any other value was typed. The gcpsm leaves default empty.
@@ -2875,6 +2880,14 @@ file verbatim and checks it against the hub function.
 ^/projects/[^/]+/(locations/[^/]+/services|global/backendServices)/[^/]+$
 {{- end }}
 
+{{- define "scion-hub.effectiveHA" -}}
+{{- if and (hasKey .Values.hub "ha") (not (kindIs "invalid" .Values.hub.ha)) -}}
+{{- if .Values.hub.ha }}true{{- end -}}
+{{- else if or (gt (int .Values.replicaCount) 1) (and (eq (lower (toString .Values.database.driver)) "postgres") (eq (lower (toString .Values.storage.provider)) "gcs")) -}}
+true
+{{- end -}}
+{{- end }}
+
 {{- define "scion-hub.haRoutes" -}}
 {{- $routes := list }}
 {{- range .Values.hub.extraEnv }}
@@ -2885,8 +2898,8 @@ file verbatim and checks it against the hub function.
 {{- end }}
 {{- end }}
 {{- if not .Values.config.existingSecret }}
-{{- if eq (lower (toString .Values.database.driver)) "postgres" }}
-{{- $routes = append $routes "database.driver is postgres (cmd/server_foreground.go, isHADeployment: strings.EqualFold(cfg.Database.Driver, \"postgres\"))" }}
+{{- if include "scion-hub.effectiveHA" . }}
+{{- $routes = append $routes "server.hub.ha is true (cmd/server_foreground.go, isHADeployment: cfg.Hub.HA)" }}
 {{- end }}
 {{- $auth := .Values.auth | default (dict) }}
 {{- if and (eq (lower (toString .Values.storage.provider)) "gcs") (eq (toString $auth.mode) "proxy") }}
@@ -3072,6 +3085,15 @@ source for it is the divergence this check exists to prevent. */}}
 {{- $emittedHubClass := toString (dig "server" "hub" "class" "" $doc) }}
 {{- if ne $emittedHubClass (toString (dig "hubClass" "" $root.Values.hub)) }}
 {{- fail (printf "rendered settings.yaml has server.hub.class: %s, which is not the value of hub.hubClass (%s). Set the hub class with hub.hubClass, not config.extra." (include "scion-hub.diagValue" $emittedHubClass) (include "scion-hub.diagValue" (toString (dig "hubClass" "" $root.Values.hub)))) }}
+{{- end }}
+
+{{- /* server.hub.ha comes from scion-hub.effectiveHA only. config.extra may not
+set or change it, so scion-hub.haRoutes and the hub's isHADeployment cannot
+diverge. */}}
+{{- $wantHubHA := not (empty (include "scion-hub.effectiveHA" $root)) }}
+{{- $emittedHubHA := eq (toString (dig "server" "hub" "ha" false $doc)) "true" }}
+{{- if ne $emittedHubHA $wantHubHA }}
+{{- fail (printf "rendered settings.yaml has server.hub.ha: %v, which disagrees with the chart's effective HA setting (%v). Set hub.ha instead of config.extra.server.hub.ha." $emittedHubHA $wantHubHA) }}
 {{- end }}
 
 {{- /* HA preflight block 1, part 2: the store. */}}
@@ -3371,6 +3393,13 @@ key and an empty one both mean "not a test hub". The schema admits only "" and
 {{- $hub = set $hub "class" "test" }}
 {{- else if (dig "hubClass" "" .Values.hub) }}
 {{- fail (printf "hub.hubClass must be empty or \"test\", got %s." (include "scion-hub.diagValue" (toString .Values.hub.hubClass))) }}
+{{- end }}
+{{- /*
+server.hub.ha from scion-hub.effectiveHA. Omitted when false (the default for
+single-replica SQLite/local renders) so minimal goldens stay byte-identical.
+*/}}
+{{- if include "scion-hub.effectiveHA" . }}
+{{- $hub = set $hub "ha" true }}
 {{- end }}
 {{- /*
 server.hub.admin_emails, the V1ServerHubConfig spelling. Omitted when empty:
@@ -5559,6 +5588,9 @@ settings, or Runtime Broker settings.
     "host" "0.0.0.0"
     "port" (int ($r.port | default 8080))
     "conduit" $conduitOut }}
+{{- if include "scion-hub.effectiveHA" . }}
+{{- $hubOut = set $hubOut "ha" true }}
+{{- end }}
 {{- $gcpProjectId := trim (toString (((.Values.secrets | default (dict)).gcpsm | default (dict)).projectId | default "")) }}
 {{- if $gcpProjectId }}
 {{- $hubOut = set $hubOut "gcp_project_id" $gcpProjectId }}

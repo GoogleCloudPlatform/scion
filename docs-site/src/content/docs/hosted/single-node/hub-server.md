@@ -21,7 +21,7 @@ The Hub is part of the main `scion` binary. You can start it using the `server s
 ```bash
 # Start the Hub, Web Dashboard, and a local Runtime Broker
 
-SCION_SERVER_SESSION_SECRET=\${SCION_SERVER_SESSION_SECRET} scion --global server start --foreground --production --enable-hub --enable-runtime-broker --enable-web --runtime-broker-port 9800 --web-port 8080 --storage-bucket \${SCION_HUB_STORAGE_BUCKET} --auto-provide
+SCION_SERVER_SESSION_SECRET=\${SCION_SERVER_SESSION_SECRET} scion --global server start --foreground --hosted --enable-hub --enable-runtime-broker --enable-web --runtime-broker-port 9800 --web-port 8080 --storage-bucket \${SCION_HUB_STORAGE_BUCKET} --auto-provide
 
 ```
 
@@ -369,7 +369,17 @@ server:
     url: "postgres://user:password@localhost:5432/scion?sslmode=disable"
 ```
 
-Setting `driver: postgres` marks the Hub as an HA deployment. Events and Runtime Broker commands then reach every Hub replica through Postgres `LISTEN/NOTIFY`. In hosted mode (`--hosted`, or server mode `hosted` or its legacy spelling `production` in `settings.yaml` or `SCION_SERVER_MODE`), the Hub then runs the HA startup checks and refuses to start without an explicit `server.hub.hub_id`, a `server.database.url`, GCS storage (`server.storage.provider: gcs` with a bucket) and a durable session secret, plus the IAP settings when `server.auth.mode` is `proxy` (see [Deploy on GCP](/scion/hosted/ha/setup-gcp/)). See [Database (`server.database`)](/scion/reference/server-config/#database-serverdatabase) for the fields.
+Setting `driver: postgres` alone does **not** enable multi-instance HA mode. A hosted Hub treats the deployment differently depending on whether it is a single-node PostgreSQL Hub or a multi-instance HA deployment:
+
+- **Single-node PostgreSQL (`server.hub.ha: false`, the default):**
+  - Local filesystem storage (`~/.scion/storage` or `--storage-dir`) is supported; GCS storage is optional.
+  - Conduit (`hub.conduit`) remains enabled by default without requiring `server.hub.conduit.internal_listen` or peer auth.
+  - PostgreSQL connection-pool defaults and the `search_path` schema-shadowing guard are active, and `server.database.url` must be non-empty.
+  - Postgres `LISTEN/NOTIFY` is attempted for events and broker commands, with graceful fallback to in-process / no-op on error.
+  - An explicit `server.hub.hub_id` (or `SCION_SERVER_HUB_HUBID`) is recommended (the Hub logs a startup advisory if unset); it is required to use GCS storage portably and to enable the `hub.lifecycle_events` observer.
+- **Multi-instance HA:** Triggered when any of three routes is active — `server.hub.ha: true` (`SCION_SERVER_HUB_HA=true`), Cloud Run (`K_SERVICE` set), or `server.storage.provider: gcs` with `server.auth.mode: proxy`. In hosted mode (`--hosted`, or `server.mode: hosted` / `SCION_SERVER_MODE=hosted`), the Hub enforces all HA startup checks and refuses to start without an explicit `server.hub.hub_id`, `server.database.driver: postgres` with a non-empty `server.database.url`, GCS storage (`server.storage.provider: gcs` with a bucket), and a durable session/signing secret (or keyring file), plus the IAP settings when `server.auth.mode` is `proxy` (see [Deploy on GCP](/scion/hosted/ha/setup-gcp/)). Events and Runtime Broker commands fail closed on Postgres `LISTEN/NOTIFY`, and `hub.conduit` defaults off unless explicitly enabled with HA Conduit relay settings.
+
+See [Database (`server.database`)](/scion/reference/server-config/#database-serverdatabase) and [`server.hub.ha`](/scion/reference/server-config/#hub-settings-serverhub) for the fields.
 
 To move an existing SQLite Hub to Postgres, stop the source Hub and run `scion server migrate` against an empty PostgreSQL database:
 
