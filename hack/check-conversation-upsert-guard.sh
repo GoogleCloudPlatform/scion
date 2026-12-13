@@ -104,7 +104,7 @@ rc=0
 # Pattern uses POSIX ERE (-E flag). Do not rewrite with BRE alternation (\|)
 # or word-boundary (\b) — those are GNU extensions that silently match nothing
 # on BSD/macOS grep, causing the guard to report false-clean.
-grep -rEn 'UpsertConversationByExternalRef|\.CreateConversation\(|\.AddParticipant\(' \
+grep -rEn '\.UpsertConversationByExternalRef\(|\.CreateConversation\(|\.AddParticipant\(' \
   --include='*.go' \
   --exclude='*_test.go' \
   . \
@@ -112,7 +112,6 @@ grep -rEn 'UpsertConversationByExternalRef|\.CreateConversation\(|\.AddParticipa
   | grep -v '^./pkg/store/' \
   | grep -v '^./pkg/hub/handlers_conversations\.go' \
   | grep -v '^./pkg/hub/internal/hubstorefakes/' \
-  | grep -v '^./pkg/hub/internal/dryrun/readonly_store\.go' \
   | grep -v '^./cmd/conversation\.go' \
   | grep -v '^./vendor/' \
   >"$tmp" || true
