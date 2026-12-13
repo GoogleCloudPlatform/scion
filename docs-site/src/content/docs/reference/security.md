@@ -115,7 +115,7 @@ In production mode, Scion mandates the use of TLS for all network traffic.
 ### 2.2 WebSocket Security
 
 - **CLI/Agents**: Use standard `Authorization` headers.
-- **Browser/Web**: Since browser WebSocket APIs cannot set custom headers, Scion uses a **Ticket-Based Authentication** system. The client requests a short-lived, single-use ticket via a POST request (authenticated by cookie) and provides it in the WebSocket query string (`?ticket=...`).
+- **Browser/Web**: Browser WebSocket connections authenticate with the same session cookie used for Hub HTTP requests (sent automatically on same-origin upgrades; no query-string ticket or token is used).
 
 ### 2.3 Hub Credential Origin Binding
 

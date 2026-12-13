@@ -788,14 +788,10 @@ func TestProjectUAT_SuperAdminNoMembershipCanMintAndAttach(t *testing.T) {
 	assertAuthorizedPTY(t, rec, "super-admin's exact-permission system authority should admit use-time attach without a project binding: %s", rec.Body.String())
 }
 
-// TestProjectUAT_PTYTicketPathFailsClosed pins that the /pty ticket
-// fallback for browser clients (pty_handlers.go validatePTYTicket) is an
-// unimplemented stub that always returns nil, so a request bearing only a
+// TestProjectUAT_PTYTicketPathFailsClosed pins that /pty does not accept a
+// ?ticket= query parameter for authentication: a request bearing only a
 // ticket query parameter -- no Authorization header, no session cookie --
-// has no identity at all and must fail closed with 401. Ticket
-// storage/redemption is not implemented; this only pins the current
-// fail-closed behavior so a future implementation cannot silently regress
-// to fail-open.
+// has no identity at all and must fail closed with 401.
 func TestProjectUAT_PTYTicketPathFailsClosed(t *testing.T) {
 	srv, s := testServer(t)
 	projectID := tid("uatp-ticket-project")
@@ -807,7 +803,7 @@ func TestProjectUAT_PTYTicketPathFailsClosed(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusUnauthorized, rec.Code,
-		"a request with only an unredeemable ticket parameter must fail closed: %s", rec.Body.String())
+		"a request with only a ticket query parameter must fail closed: %s", rec.Body.String())
 }
 
 // ---------------------------------------------------------------------------

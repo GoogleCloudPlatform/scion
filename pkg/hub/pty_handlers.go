@@ -28,7 +28,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
-	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -70,24 +69,8 @@ func (s *Server) handleAgentPTY(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check authentication - support both Bearer token and ticket parameter
+	// Check authentication (populated by auth middleware from Bearer token or session cookie)
 	identity := GetIdentityFromContext(ctx)
-	if identity == nil {
-		// Check for ticket parameter (for browser clients)
-		ticket := r.URL.Query().Get("ticket")
-		if ticket != "" {
-			// Validate ticket (single-use token)
-			identity = s.validatePTYTicket(ctx, ticket)
-			if identity != nil {
-				// Carry the ticket identity on the request so the authorization
-				// helper below gates the principal this handler authenticated
-				// rather than finding no identity and rejecting the connection.
-				ctx = contextWithIdentity(ctx, identity)
-				r = r.WithContext(ctx)
-			}
-		}
-	}
-
 	if identity == nil {
 		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Authentication required", nil)
 		return
@@ -256,16 +239,6 @@ func extractAgentIDFromPTYPath(path string) string {
 	path = strings.TrimPrefix(path, prefix)
 	path = strings.TrimSuffix(path, suffix)
 	return path
-}
-
-// validatePTYTicket validates a single-use PTY ticket.
-// Returns the identity associated with the ticket, or nil if invalid.
-func (s *Server) validatePTYTicket(ctx context.Context, ticket string) Identity {
-	// For now, tickets are not implemented - return nil
-	// TODO: Implement ticket validation for browser clients
-	_ = ctx
-	_ = ticket
-	return nil
 }
 
 // PTYSession manages a PTY WebSocket session: it bridges the client leaf
@@ -708,19 +681,4 @@ func (s *PTYSession) closeWith(code int, reason string) {
 	)
 	s.writeMu.Unlock()
 	_ = s.conn.Close()
-}
-
-// CreatePTYTicket creates a single-use ticket for PTY access.
-// This is used for browser clients that can't send headers during WebSocket upgrade.
-func (s *Server) CreatePTYTicket(ctx context.Context, userID, agentID string) (string, error) {
-	// Generate a secure random ticket
-	ticket := uuid.New().String()
-
-	// TODO: Store ticket with expiration (e.g., 60 seconds)
-	// For now, this is a placeholder
-	_ = ctx
-	_ = userID
-	_ = agentID
-
-	return ticket, nil
 }

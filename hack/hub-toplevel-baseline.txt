@@ -729,7 +729,7 @@ pkg/hub/proxy_write_guard.go | 1
 pkg/hub/proxyauth.go | 0
 pkg/hub/pty_close_reason.go | 0
 pkg/hub/pty_conduit.go | 9
-pkg/hub/pty_handlers.go | 5
+pkg/hub/pty_handlers.go | 3
 pkg/hub/public_ingress.go | 4
 pkg/hub/public_ingress_routes.go | 0
 pkg/hub/public_url_settings.go | 3
