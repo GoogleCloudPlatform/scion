@@ -1,0 +1,155 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cmd
+
+import (
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/brokerconvert"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/stretchr/testify/assert"
+)
+
+func TestEvaluateDoctorBrokerMigrationReadiness_CleanMigratedHostAndHub(t *testing.T) {
+	hostIn := brokerMigrationHostInput{
+		instances: []config.V1RuntimeBrokerInstanceConfig{
+			{Key: "docker-main", Name: "docker-main", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}},
+		},
+		settings: &config.VersionedSettings{},
+		journal:  &brokerconvert.Journal{RunID: "run-done", State: brokerconvert.JournalApplied},
+	}
+	hubIn := brokerMigrationHubInput{
+		connected: true,
+		brokers: []hubclient.RuntimeBroker{
+			{
+				ID:            "rb-flat-1",
+				Name:          "flat-1",
+				Status:        store.BrokerStatusOnline,
+				RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-1", Type: "docker"},
+			},
+		},
+		agents: []hubclient.Agent{
+			{
+				ID:                  "a-1",
+				Slug:                "worker-1",
+				Phase:               "running",
+				RuntimeBrokerID:     "rb-flat-1",
+				PinnedRuntimeTarget: &api.PinnedRuntimeTarget{ID: "rt-1", Type: "docker", RuntimeBrokerID: "rb-flat-1"},
+			},
+		},
+		projects: []hubclient.Project{
+			{ID: "p-1", Slug: "proj-1", Annotations: map[string]string{}},
+		},
+	}
+
+	res := evaluateDoctorBrokerMigrationReadiness(hostIn, hubIn)
+	assert.Equal(t, doctorBrokerMigrationCheckName, res.Name)
+	assert.Equal(t, "pass", res.Status)
+	assert.Contains(t, res.Message, "0 legacy brokers")
+	assert.Empty(t, res.Remediation)
+}
+
+func TestEvaluateDoctorBrokerMigrationReadiness_HostIssuesAndK8sNote(t *testing.T) {
+	hostIn := brokerMigrationHostInput{
+		settings: &config.VersionedSettings{
+			ActiveProfile: "docker",
+			Runtimes: map[string]config.V1RuntimeConfig{
+				"k8s-prod": {Type: "kubernetes"},
+			},
+			Profiles: map[string]config.V1ProfileConfig{
+				"custom-k8s": {Runtime: "k8s-prod"},
+			},
+		},
+		configuredRuntimes:  map[string]bool{"k8s-prod": true},
+		configuredKnown:     true,
+		journal:             &brokerconvert.Journal{RunID: "run-wip", State: brokerconvert.JournalApplying},
+		unlabeledContainers: []string{"proj-1/legacy-agent [abcdef123456]"},
+		dockerProbed:        true,
+	}
+
+	res := evaluateDoctorBrokerMigrationReadiness(hostIn, brokerMigrationHubInput{})
+	assert.Equal(t, doctorBrokerMigrationCheckName, res.Name)
+	assert.Equal(t, "warn", res.Status)
+	assert.Contains(t, res.Message, "unconverted hosted-profile config")
+	assert.Contains(t, res.Message, `active_profile="docker"`)
+	assert.Contains(t, res.Message, "1 non-default profile(s)")
+	assert.Contains(t, res.Message, "1 runtime entry(ies)")
+	assert.Contains(t, res.Message, "in-progress broker conversion journal detected (state=applying, run=run-wip)")
+	assert.Contains(t, res.Message, "1 legacy/unlabeled Docker container(s)")
+	assert.Contains(t, res.Message, "ownership_unresolved")
+	assert.Contains(t, res.Message, "proj-1/legacy-agent [abcdef123456]")
+	assert.Contains(t, res.Message, "ptone/scion#5778")
+	assert.Contains(t, res.Remediation, "scion runtime-broker convert --plan")
+	assert.Contains(t, res.Remediation, "scion agent reincarnate --broker")
+}
+
+func TestEvaluateDoctorBrokerMigrationReadiness_HubFleetIssues(t *testing.T) {
+	hostIn := brokerMigrationHostInput{
+		instances: []config.V1RuntimeBrokerInstanceConfig{
+			{Key: "docker-main", Name: "docker-main", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}},
+		},
+	}
+	hubIn := brokerMigrationHubInput{
+		connected: true,
+		brokers: []hubclient.RuntimeBroker{
+			{ID: "rb-legacy-on", Name: "legacy-on", Status: store.BrokerStatusOnline},
+			{ID: "rb-legacy-off", Name: "legacy-off", Status: store.BrokerStatusOffline},
+			{
+				ID:            "rb-flat",
+				Name:          "flat-1",
+				Status:        store.BrokerStatusOnline,
+				RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "rt-1", Type: "docker"},
+			},
+		},
+		agents: []hubclient.Agent{
+			// Unpinned active on legacy -> counted
+			{ID: "a-1", Slug: "active-legacy", Phase: "running", RuntimeBrokerID: "rb-legacy-on"},
+			// Unpinned stopped on legacy -> not active, not counted
+			{ID: "a-2", Slug: "stopped-legacy", Phase: "stopped", RuntimeBrokerID: "rb-legacy-on"},
+			// Pinned active on flat -> not counted
+			{
+				ID:                  "a-3",
+				Slug:                "pinned-flat",
+				Phase:               "running",
+				RuntimeBrokerID:     "rb-flat",
+				PinnedRuntimeTarget: &api.PinnedRuntimeTarget{ID: "rt-1", Type: "docker", RuntimeBrokerID: "rb-flat-1"},
+			},
+		},
+		projects: []hubclient.Project{
+			{
+				ID:   "p-1",
+				Slug: "proj-legacy",
+				Annotations: map[string]string{
+					store.AnnotationProjectActiveProfile:                   "docker",
+					store.AnnotationProjectDefaultGCPIdentitySAIDByProfile: `{"docker":"sa-1"}`,
+				},
+			},
+		},
+		hubLegacySections:  []string{"runtimes", "profiles"},
+		hubSettingsChecked: true,
+	}
+
+	res := evaluateDoctorBrokerMigrationReadiness(hostIn, hubIn)
+	assert.Equal(t, "warn", res.Status)
+	assert.Contains(t, res.Message, "2 legacy Runtime Broker(s) remaining (1 online, 1 offline)")
+	assert.Contains(t, res.Message, "1 unpinned active agent(s) still assigned to legacy Runtime Broker(s)")
+	assert.Contains(t, res.Message, "residual legacy project annotations (1 with "+store.AnnotationProjectActiveProfile+", 1 with "+store.AnnotationProjectDefaultGCPIdentitySAIDByProfile+")")
+	assert.Contains(t, res.Message, "legacy hub_settings section(s) present (profiles, runtimes)")
+	assert.Contains(t, res.Remediation, "scion runtime-broker convert --plan")
+	assert.Contains(t, res.Remediation, "scion agent reincarnate --broker")
+}

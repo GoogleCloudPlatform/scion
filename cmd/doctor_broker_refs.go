@@ -34,11 +34,54 @@ const (
 	doctorBrokerRefMaxPages   = 50
 )
 
+// doctorHubInventory caches the paginated Hub broker, agent, and project lists
+// fetched once per doctor run so broker-references and
+// broker-migration-readiness do not duplicate Hub list requests.
+type doctorHubInventory struct {
+	brokers           []hubclient.RuntimeBroker
+	brokersTruncated  bool
+	brokersErr        error
+	agents            []hubclient.Agent
+	agentsTruncated   bool
+	agentsErr         error
+	projects          []hubclient.Project
+	projectsTruncated bool
+	projectsErr       error
+}
+
+func fetchDoctorHubInventory(client hubclient.Client) *doctorHubInventory {
+	if client == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	inv := &doctorHubInventory{}
+	inv.brokers, inv.brokersTruncated, inv.brokersErr = listAllDoctorBrokers(ctx, client)
+	if inv.brokersErr != nil || inv.brokersTruncated {
+		return inv
+	}
+	inv.agents, inv.agentsTruncated, inv.agentsErr = listAllDoctorAgents(ctx, client)
+	if inv.agentsErr != nil {
+		return inv
+	}
+	inv.projects, inv.projectsTruncated, inv.projectsErr = listAllDoctorProjects(ctx, client)
+	return inv
+}
+
 // checkDoctorBrokerReferences is a read-only Hub Health check that detects
 // agents (runtime_broker_id) and projects (default_runtime_broker_id) whose
 // runtime broker reference points at a broker that is no longer registered,
 // reporting each with a suggested remediation hint.
 func checkDoctorBrokerReferences(hubEP string, hubConnected bool, client hubclient.Client) scionruntime.CheckResult {
+	var inv *doctorHubInventory
+	if hubEP != "" && hubConnected && client != nil {
+		inv = fetchDoctorHubInventory(client)
+	}
+	return checkDoctorBrokerReferencesWithInventory(hubEP, hubConnected, client, inv)
+}
+
+func checkDoctorBrokerReferencesWithInventory(hubEP string, hubConnected bool, client hubclient.Client, inv *doctorHubInventory) scionruntime.CheckResult {
 	switch {
 	case hubEP == "":
 		return scionruntime.CheckResult{
@@ -53,7 +96,7 @@ func checkDoctorBrokerReferences(hubEP string, hubConnected bool, client hubclie
 			Status:  "skip",
 			Message: "Skipped (Hub unreachable)",
 		}
-	case client == nil:
+	case client == nil || inv == nil:
 		return scionruntime.CheckResult{
 			Name:    doctorBrokerRefsCheckName,
 			Status:  "skip",
@@ -61,10 +104,7 @@ func checkDoctorBrokerReferences(hubEP string, hubConnected bool, client hubclie
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	brokers, brokersTruncated, err := listAllDoctorBrokers(ctx, client)
+	brokers, brokersTruncated, err := inv.brokers, inv.brokersTruncated, inv.brokersErr
 	if err != nil {
 		if isDoctorForbidden(err) {
 			return scionruntime.CheckResult{
@@ -88,7 +128,7 @@ func checkDoctorBrokerReferences(hubEP string, hubConnected bool, client hubclie
 		}
 	}
 
-	agents, agentsTruncated, err := listAllDoctorAgents(ctx, client)
+	agents, agentsTruncated, err := inv.agents, inv.agentsTruncated, inv.agentsErr
 	if err != nil {
 		if isDoctorForbidden(err) {
 			return scionruntime.CheckResult{
@@ -105,7 +145,7 @@ func checkDoctorBrokerReferences(hubEP string, hubConnected bool, client hubclie
 		}
 	}
 
-	projects, projectsTruncated, err := listAllDoctorProjects(ctx, client)
+	projects, projectsTruncated, err := inv.projects, inv.projectsTruncated, inv.projectsErr
 	if err != nil {
 		if isDoctorForbidden(err) {
 			return scionruntime.CheckResult{

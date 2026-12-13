@@ -642,7 +642,10 @@ func TestServerPreflight_DSNPrecedence(t *testing.T) {
 		newPreflightHub(t)
 		stdout, _, err := runPreflightForTest(t, preflightOptions{})
 		require.NoError(t, err)
-		assert.Equal(t, []string{"settings.profiles.not_applicable"}, reportCodes(decodeReport(t, stdout)))
+		assert.Equal(t, []string{
+			brokerMigrationPreflightCheckName + ".legacy_brokers",
+			"settings.profiles.not_applicable",
+		}, reportCodes(decodeReport(t, stdout)))
 	})
 	t.Run("the ignored variable is named, never its value", func(t *testing.T) {
 		h := newPreflightHub(t)
@@ -719,6 +722,7 @@ func TestServerPreflight_ReportAndExitCodes(t *testing.T) {
 		rep := decodeReport(t, stdout)
 		assert.Equal(t, preflight.ReportVersion, rep.Version)
 		assert.Equal(t, []string{
+			brokerMigrationPreflightCheckName,
 			preflight.BrokerPrivateStatePermissionsCheckName,
 			preflight.BrokerRetiredMarkersCheckName,
 			serverStartupConfigCheckName,
@@ -754,9 +758,11 @@ func TestServerPreflight_ReportAndExitCodes(t *testing.T) {
 		stdout, _, err := runPreflightForTest(t, o)
 		require.NoError(t, err)
 		rep := decodeReport(t, stdout)
-		require.Len(t, rep.Findings, 1)
-		assert.Equal(t, "settings.profiles.not_applicable", rep.Findings[0].Code)
-		assert.Equal(t, preflight.SeverityInfo, rep.Findings[0].Severity)
+		require.Len(t, rep.Findings, 2)
+		assert.Equal(t, brokerMigrationPreflightCheckName+".legacy_brokers", rep.Findings[0].Code)
+		assert.Equal(t, preflight.SeverityWarn, rep.Findings[0].Severity)
+		assert.Equal(t, "settings.profiles.not_applicable", rep.Findings[1].Code)
+		assert.Equal(t, preflight.SeverityInfo, rep.Findings[1].Severity)
 	})
 }
 
