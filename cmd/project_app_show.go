@@ -79,10 +79,29 @@ func runProjectAppShow(ctx context.Context, projects hubclient.ProjectService, p
 	_, _ = fmt.Fprintf(out, "Mount Path:   /scion-volumes/%s (read-only)\n", b.MountName)
 	_, _ = fmt.Fprintf(out, "PATH Append:  %t\n", b.PathOnPATH)
 	_, _ = fmt.Fprintf(out, "Apply State:  %s\n", b.ApplyState)
+	if b.ApplyState == "failed" {
+		_, _ = fmt.Fprintln(out, "Hint:         Last apply failed; run 'scion project app upgrade' or 'scion project app rollback' to repair.")
+	} else if b.ApplyState == "applying" && !b.UpdatedAt.IsZero() && time.Since(b.UpdatedAt) > 10*time.Minute {
+		_, _ = fmt.Fprintln(out, "Warning:      Apply has been in progress for over 10 minutes; run 'scion project app upgrade' or 'scion project app rollback' to recover.")
+	}
 	_, _ = fmt.Fprintf(out, "Revision:     %d\n", b.Revision)
+	if resp.Latest != nil && resp.Latest.Commit != "" {
+		status := "up to date"
+		if b.Commit != "" && resp.Latest.Commit != b.Commit {
+			status = "update available"
+		}
+		checked := ""
+		if !resp.Latest.CheckedAt.IsZero() {
+			checked = ", checked " + resp.Latest.CheckedAt.UTC().Format(time.RFC3339)
+		}
+		_, _ = fmt.Fprintf(out, "Latest:       %s (%s%s)\n", resp.Latest.Commit, status, checked)
+	}
 	if resp.Snapshot != nil {
 		_, _ = fmt.Fprintf(out, "Files:        %d (%d bytes, binaries=%t)\n",
 			resp.Snapshot.FileCount, resp.Snapshot.TotalBytes, resp.Snapshot.HasBinaries)
+	}
+	if len(b.History) > 0 {
+		_, _ = fmt.Fprintf(out, "History:      %d retained snapshot(s)\n", len(b.History))
 	}
 	return nil
 }

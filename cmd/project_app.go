@@ -29,6 +29,9 @@ var projectAppCmd = &cobra.Command{
 
 Examples:
   scion project app show
+  scion project app upgrade
+  scion project app rollback
+  scion project app detach
   scion project app sync
   scion project app sync --watch`,
 }
@@ -36,5 +39,8 @@ Examples:
 func init() {
 	projectCmd.AddCommand(projectAppCmd)
 	projectAppCmd.AddCommand(projectAppShowCmd)
+	projectAppCmd.AddCommand(projectAppUpgradeCmd)
+	projectAppCmd.AddCommand(projectAppRollbackCmd)
+	projectAppCmd.AddCommand(projectAppDetachCmd)
 	projectAppCmd.AddCommand(projectAppSyncCmd)
 }

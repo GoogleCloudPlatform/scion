@@ -79,3 +79,76 @@ func TestProjectService_SyncApp(t *testing.T) {
 		t.Fatalf("unexpected response plan: %+v", resp.Plan)
 	}
 }
+
+func TestProjectService_UpgradeRollbackDetachApp(t *testing.T) {
+	const digest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	var gotUpgrade ProjectAppUpgradeRequest
+	var gotRollback ProjectAppRollbackRequest
+	var gotDetach ProjectAppDetachRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-7/app/upgrade":
+			_ = json.NewDecoder(r.Body).Decode(&gotUpgrade)
+			_ = json.NewEncoder(w).Encode(ProjectAppUpgradeResponse{
+				DryRun:         gotUpgrade.DryRun,
+				SnapshotDigest: digest,
+				SourceCommit:   "cafebabe",
+				Plan:           &ProjectAppUpgradePlan{},
+				Binding:        &ProjectAppBinding{ProjectID: "proj-7", Digest: digest, Revision: 3, ApplyState: "ok"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-7/app/rollback":
+			_ = json.NewDecoder(r.Body).Decode(&gotRollback)
+			_ = json.NewEncoder(w).Encode(ProjectAppUpgradeResponse{
+				DryRun:         gotRollback.DryRun,
+				SnapshotDigest: digest,
+				Plan:           &ProjectAppUpgradePlan{},
+				Binding:        &ProjectAppBinding{ProjectID: "proj-7", Digest: digest, Revision: 4, ApplyState: "ok"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-7/app/detach":
+			_ = json.NewDecoder(r.Body).Decode(&gotDetach)
+			_ = json.NewEncoder(w).Encode(ProjectAppDetachResponse{Detached: true, ProjectID: "proj-7"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatalf("hubclient.New: %v", err)
+	}
+
+	upResp, err := c.Projects().UpgradeApp(context.Background(), "proj-7", &ProjectAppUpgradeRequest{
+		Ref:                          "v0.2.0",
+		ExpectedRevision:             2,
+		ExpectedDigest:               digest,
+		AcknowledgeExecutableContent: true,
+	})
+	if err != nil {
+		t.Fatalf("UpgradeApp: %v", err)
+	}
+	if gotUpgrade.Ref != "v0.2.0" || gotUpgrade.ExpectedDigest != digest || upResp.Binding.Revision != 3 {
+		t.Fatalf("unexpected upgrade round-trip: req=%+v resp=%+v", gotUpgrade, upResp)
+	}
+
+	rbResp, err := c.Projects().RollbackApp(context.Background(), "proj-7", &ProjectAppRollbackRequest{
+		ToDigest:                     digest,
+		ExpectedRevision:             3,
+		AcknowledgeExecutableContent: true,
+	})
+	if err != nil {
+		t.Fatalf("RollbackApp: %v", err)
+	}
+	if gotRollback.ToDigest != digest || rbResp.Binding.Revision != 4 {
+		t.Fatalf("unexpected rollback round-trip: req=%+v resp=%+v", gotRollback, rbResp)
+	}
+
+	dtResp, err := c.Projects().DetachApp(context.Background(), "proj-7", &ProjectAppDetachRequest{ExpectedRevision: 4})
+	if err != nil {
+		t.Fatalf("DetachApp: %v", err)
+	}
+	if gotDetach.ExpectedRevision != 4 || !dtResp.Detached || dtResp.ProjectID != "proj-7" {
+		t.Fatalf("unexpected detach round-trip: req=%+v resp=%+v", gotDetach, dtResp)
+	}
+}
