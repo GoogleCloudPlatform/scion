@@ -37,7 +37,7 @@ export const resourceStyles = css`
     background: var(--scion-surface, #ffffff);
     border: 1px solid var(--scion-border, #e2e8f0);
     border-radius: var(--scion-radius-lg, 0.75rem);
-    overflow: hidden;
+    overflow-x: auto;
   }
 
   table {
