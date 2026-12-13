@@ -20,7 +20,7 @@ GOLANGCI_LINT         ?= $(GOLANGCI_LINT_PATCHED)
 
 .DEFAULT_GOAL := help
 
-.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-fast-ci-shard build-fast-ci-shard fastshard-parity fastshard-selftest test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hangwatch-selftest playwright-install-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-webchat-pkg-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-embeds check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-hub-growth check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution check-trigger-flip check-dispatch-role cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-pi-harness-version check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-check ent-check tidy-check check-entsql-driver-assert
+.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-fast-ci-shard build-fast-ci-shard fastshard-parity fastshard-selftest test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hangwatch-selftest playwright-install-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-webchat-pkg-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-embeds check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-hub-growth check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution check-trigger-flip check-dispatch-role cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-pi-harness-version check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-tools proto-check ent-check tidy-check check-entsql-driver-assert
 
 ## all: Build the web frontend and compile the Go binary (run 'make install' separately to install)
 all: web build
@@ -1367,8 +1367,8 @@ tidy-extras:
 	fi; \
 	echo "All extras modules tidied."
 
-## ci: Run fast CI checks (format check, go.mod tidy check, vet, custom lint checks, tests, build)
-ci: fmt-check tidy-check lint check-custom test-fast build
+## ci: Run fast CI checks (format check, go.mod tidy check, proto check, vet, custom lint checks, tests, build)
+ci: fmt-check tidy-check proto-check lint check-custom test-fast build
 	@echo ""
 	@echo "CI passed."
 
@@ -1381,19 +1381,17 @@ ci: fmt-check tidy-check lint check-custom test-fast build
 ifneq ($(filter ci-full,$(MAKECMDGOALS)),)
 .NOTPARALLEL: ci-full
 endif
-ci-full: fmt-check tidy-check ent-check web web-budget web-typecheck web-lint web-test lint vet-integration vet-integration-extras check-custom check-agent-mutators check-trigger-reattribution check-trigger-flip check-dispatch-role golangci-lint-split-selftest golangci-lint test-fast test-fixture-coverage test-tz-contract build
+ci-full: fmt-check tidy-check ent-check proto-check web web-budget web-typecheck web-lint web-test lint vet-integration vet-integration-extras check-custom check-agent-mutators check-trigger-reattribution check-trigger-flip check-dispatch-role golangci-lint-split-selftest golangci-lint test-fast test-fixture-coverage test-tz-contract build
 	@echo ""
 	@echo "CI (full) passed."
 
-## proto: Generate Go code from .proto files
-proto:
-	@echo "Generating protobuf Go code..."
-	@protoc \
-		--proto_path=proto \
-		--go_out=. --go_opt=module=github.com/GoogleCloudPlatform/scion \
-		--go-grpc_out=. --go-grpc_opt=module=github.com/GoogleCloudPlatform/scion \
-		proto/broker/v1/broker.proto proto/conduit/v1/conduit.proto
-	@echo "Proto generation done."
+## proto-tools: Install pinned protoc and Go protobuf plugins into .build/proto-tools
+proto-tools:
+	@./hack/proto-tools.sh
+
+## proto: Generate Go code from .proto files under proto/ (excludes vendored third_party/ateapipb)
+proto: proto-tools
+	@./hack/check-proto.sh --generate
 
 ## ent-check: Verify generated ent code (pkg/ent) matches pkg/ent/schema
 # Snapshots pkg/ent, go.mod and go.sum before regenerating in place, then fails
@@ -1446,21 +1444,10 @@ tidy-check:
 	echo "go.mod/go.sum are not tidy. Run 'go mod tidy' and commit the result."; \
 	exit 1
 
-## proto-check: Verify generated protobuf code is up to date
+## proto-check: Verify generated protobuf code under proto/ is up to date (excludes vendored third_party/ateapipb)
 proto-check:
-	@echo "Checking protobuf generated code is up to date..."
-	@TMP=$$(mktemp -d) && \
-	protoc \
-		--proto_path=proto \
-		--go_out=$$TMP --go_opt=module=github.com/GoogleCloudPlatform/scion \
-		--go-grpc_out=$$TMP --go-grpc_opt=module=github.com/GoogleCloudPlatform/scion \
-		proto/broker/v1/broker.proto proto/conduit/v1/conduit.proto && \
-	diff $$TMP/proto/broker/v1/broker.pb.go proto/broker/v1/broker.pb.go && \
-	diff $$TMP/proto/broker/v1/broker_grpc.pb.go proto/broker/v1/broker_grpc.pb.go && \
-	diff $$TMP/proto/conduit/v1/conduit.pb.go proto/conduit/v1/conduit.pb.go && \
-	rm -rf $$TMP && \
-	echo "Proto generated code is up to date." || \
-	(rm -rf $$TMP; echo "Proto generated code is out of date. Run 'make proto' to regenerate."; exit 1)
+	@./hack/check-proto.sh --self-test
+	@./hack/check-proto.sh
 
 ## clean: Remove build artifacts
 clean:
