@@ -642,6 +642,60 @@ func TestAddPluginToMessageBrokerTypes_NoSettingsFile(t *testing.T) {
 	}
 }
 
+func TestSetPluginDisabled_PreservesConfigAndToggles(t *testing.T) {
+	globalDir, settingsPath := setupTestHome(t)
+
+	initial := `schema_version: "1"
+server:
+  plugins:
+    broker:
+      telegram:
+        config_file: ~/.scion/scion-telegram.yaml
+        surface: telegram
+`
+	if err := os.WriteFile(settingsPath, []byte(initial), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SetPluginDisabled("telegram", true); err != nil {
+		t.Fatalf("SetPluginDisabled(true) error: %v", err)
+	}
+
+	vs, err := LoadSingleFileVersioned(globalDir)
+	if err != nil {
+		t.Fatalf("LoadSingleFileVersioned() error: %v", err)
+	}
+	entry, ok := vs.Server.Plugins.Broker["telegram"]
+	if !ok {
+		t.Fatal("expected telegram plugin entry to remain in settings.yaml")
+	}
+	if !entry.Disabled {
+		t.Error("expected telegram entry.Disabled = true")
+	}
+	if entry.ConfigFile != "~/.scion/scion-telegram.yaml" {
+		t.Errorf("expected config_file preserved, got %q", entry.ConfigFile)
+	}
+	if entry.Surface != "telegram" {
+		t.Errorf("expected surface preserved, got %q", entry.Surface)
+	}
+
+	// Re-enabling clears disabled while preserving all other fields.
+	if err := SetPluginDisabled("telegram", false); err != nil {
+		t.Fatalf("SetPluginDisabled(false) error: %v", err)
+	}
+	vs, err = LoadSingleFileVersioned(globalDir)
+	if err != nil {
+		t.Fatalf("LoadSingleFileVersioned() after re-enable error: %v", err)
+	}
+	entry = vs.Server.Plugins.Broker["telegram"]
+	if entry.Disabled {
+		t.Error("expected telegram entry.Disabled = false after re-enable")
+	}
+	if entry.ConfigFile != "~/.scion/scion-telegram.yaml" {
+		t.Errorf("expected config_file preserved after re-enable, got %q", entry.ConfigFile)
+	}
+}
+
 func TestIsSecretConfigKey(t *testing.T) {
 	for _, key := range []string{"bot_token", "webhook_secret", "public_key", "app_token", "signing_secret", "signing_key"} {
 		if !IsSecretConfigKey(key) {

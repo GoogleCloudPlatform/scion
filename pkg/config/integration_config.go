@@ -552,6 +552,79 @@ func AddPluginToSettings(pluginName, configFilePath string) error {
 	return writeSettingsFileAtomic(lock, settingsPath, out)
 }
 
+// SetPluginDisabled updates the disabled flag on a broker plugin entry in the
+// global settings.yaml, preserving all other fields on the entry (config_file,
+// path, self_managed, mode, address, surface, config, etc.). When disabled is
+// false, the disabled key is removed so the YAML stays clean.
+func SetPluginDisabled(pluginName string, disabled bool) error {
+	globalDir, err := GetGlobalDir()
+	if err != nil {
+		return fmt.Errorf("resolve global dir: %w", err)
+	}
+
+	settingsPath := filepath.Join(globalDir, "settings.yaml")
+
+	// Held from the read to the write (see LockSettingsDir).
+	lock, err := LockSettingsDir(globalDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+
+	var raw map[string]interface{}
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("read settings file: %w", err)
+		}
+		raw = make(map[string]interface{})
+	} else {
+		if err := unmarshalSettingsYAML(data, &raw); err != nil {
+			return fmt.Errorf("parse settings file: %w", err)
+		}
+		if raw == nil {
+			raw = make(map[string]interface{})
+		}
+	}
+
+	server, _ := raw["server"].(map[string]interface{})
+	if server == nil {
+		server = make(map[string]interface{})
+		raw["server"] = server
+	}
+
+	plugins, _ := server["plugins"].(map[string]interface{})
+	if plugins == nil {
+		plugins = make(map[string]interface{})
+		server["plugins"] = plugins
+	}
+
+	broker, _ := plugins["broker"].(map[string]interface{})
+	if broker == nil {
+		broker = make(map[string]interface{})
+		plugins["broker"] = broker
+	}
+
+	entry, _ := broker[pluginName].(map[string]interface{})
+	if entry == nil {
+		entry = make(map[string]interface{})
+		broker[pluginName] = entry
+	}
+
+	if disabled {
+		entry["disabled"] = true
+	} else {
+		delete(entry, "disabled")
+	}
+
+	out, err := yamlv3.Marshal(raw)
+	if err != nil {
+		return fmt.Errorf("marshal settings: %w", err)
+	}
+
+	return writeSettingsFileAtomic(lock, settingsPath, out)
+}
+
 // AddPluginToMessageBrokerTypes appends pluginName to
 // server.message_broker.types in the global settings.yaml if it is not already
 // present. It also ensures that message_broker.enabled is true. It holds the

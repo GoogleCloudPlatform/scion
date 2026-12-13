@@ -29,6 +29,7 @@ type V1PluginEntryLike struct {
 	SelfManaged bool
 	Address     string
 	Surface     string
+	Disabled    bool
 }
 
 // PluginsConfigFromEntries builds a PluginsConfig from a broker entry map.
@@ -44,6 +45,7 @@ func PluginsConfigFromEntries(brokerEntries map[string]V1PluginEntryLike) Plugin
 			SelfManaged: entry.SelfManaged,
 			Address:     entry.Address,
 			Surface:     entry.Surface,
+			Disabled:    entry.Disabled,
 		}
 	}
 	return cfg

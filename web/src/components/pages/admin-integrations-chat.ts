@@ -55,6 +55,7 @@ interface IntegrationSummary {
   platform: string;
   self_managed: boolean;
   deployment_mode?: string;
+  disabled?: boolean;
   has_secrets: Record<string, boolean>;
   status?: IntegrationStatus;
 }
@@ -64,6 +65,7 @@ interface IntegrationDetail {
   platform: string;
   self_managed: boolean;
   deployment_mode?: string;
+  disabled?: boolean;
   settings: Record<string, string>;
   has_secrets: Record<string, boolean>;
   status?: IntegrationStatus;
@@ -535,6 +537,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
   @state() private saveError: SettingsSaveError | null = null;
   @state() private saving = false;
   @state() private restarting = false;
+  @state() private toggling = false;
   @state() private updating = false;
   @state() private updateRelocation: UpdateRelocationNotice | null = null;
   @state() private updateWarnings: string[] = [];
@@ -1294,6 +1297,31 @@ export class ScionAdminIntegrationsChat extends LitElement {
     }
   }
 
+  private async handleToggleDisabled(disable: boolean): Promise<void> {
+    if (!this.detail) return;
+    const action = disable ? 'disable' : 'enable';
+    this.toggling = true;
+    this.error = null;
+    this.successMessage = null;
+    this.clearUpdateNotices();
+    try {
+      const res = await apiFetch(
+        `/api/v1/admin/integrations/${encodeURIComponent(this.detail.name)}/${action}`,
+        { method: 'POST' }
+      );
+      if (!res.ok) {
+        this.error = await extractApiError(res, `Failed to ${action} integration`);
+        return;
+      }
+      this.successMessage = disable ? 'Integration disabled' : 'Integration enabled';
+      await this.loadDetail(this.detail.name);
+    } catch {
+      this.error = `Failed to ${action} integration`;
+    } finally {
+      this.toggling = false;
+    }
+  }
+
   private navigateTo(path: string): void {
     this.dispatchEvent(
       new CustomEvent('nav-click', { detail: { path }, bubbles: true, composed: true })
@@ -1491,7 +1519,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
                         <td>
                           <span class="platform-name">${this.platformLabel(i.platform)}</span>
                         </td>
-                        <td>${this.renderStatusBadge(i.status)}</td>
+                        <td>${this.renderStatusBadge(i.status, i.disabled)}</td>
                         <td>${this.renderDeploymentModeBadge(i.deployment_mode)}</td>
                       </tr>
                     `
@@ -1572,7 +1600,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
         ${this.platformLabel(d.platform)} · ${this.deploymentModeLabel(d.deployment_mode)}
       </p>
 
-      ${this.renderStatusSection(d.status)} ${this.renderSetupBanner(d)}
+      ${this.renderStatusSection(d.status, d.disabled)} ${this.renderSetupBanner(d)}
       ${this.renderSelfManagedSetupSection(d)} ${this.renderSecretsSection(d)}
       ${this.renderConfigSection(d)} ${this.renderA2AProjectsSection(d)}
       ${this.renderDiscordInviteLink(d)} ${this.renderTeamsSetupSection(d)}
@@ -1580,7 +1608,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
     `;
   }
 
-  private renderStatusSection(status?: IntegrationStatus) {
+  private renderStatusSection(status?: IntegrationStatus, disabled?: boolean) {
     if (!status) {
       return html`
         <div class="section">
@@ -1597,7 +1625,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
         <h3 class="section-title">Status</h3>
         <div class="status-row">
           <span class="status-label">Connection</span>
-          ${this.renderStatusBadge(status)}
+          ${this.renderStatusBadge(status, disabled)}
         </div>
         ${status.health
           ? html`
@@ -2175,8 +2203,8 @@ export class ScionAdminIntegrationsChat extends LitElement {
         return nothing;
     }
 
-    // Only show the setup section when the process is not connected.
-    if (d.status?.connected) return nothing;
+    // Only show the setup section when the process is enabled and not connected.
+    if (d.disabled || d.status?.connected) return nothing;
 
     const startCommand = `${binaryName} -config ${configFile}`;
 
@@ -2307,6 +2335,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
 
   private renderActionsSection() {
     const mode = this.detail?.deployment_mode ?? 'plugin';
+    const isDisabled = Boolean(this.detail?.disabled);
     const showUpdate = this.detail && mode !== 'external';
     const restartLabel = mode === 'external' ? 'Reconnect' : 'Restart';
     return html`
@@ -2320,30 +2349,55 @@ export class ScionAdminIntegrationsChat extends LitElement {
         >
           Save Configuration
         </sl-button>
-        <sl-button
-          variant="default"
-          ?loading=${this.restarting}
-          @click=${() => {
-            void this.handleRestart();
-          }}
-        >
-          <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
-          ${restartLabel}
-        </sl-button>
-        ${showUpdate
+        ${isDisabled
           ? html`
               <sl-button
-                variant="default"
-                ?loading=${this.updating}
+                variant="success"
+                ?loading=${this.toggling}
                 @click=${() => {
-                  void this.handleUpdate();
+                  void this.handleToggleDisabled(false);
                 }}
               >
-                <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
-                Update
+                <sl-icon slot="prefix" name="play-circle"></sl-icon>
+                Enable
               </sl-button>
             `
-          : nothing}
+          : html`
+              <sl-button
+                variant="default"
+                ?loading=${this.restarting}
+                @click=${() => {
+                  void this.handleRestart();
+                }}
+              >
+                <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+                ${restartLabel}
+              </sl-button>
+              ${showUpdate
+                ? html`
+                    <sl-button
+                      variant="default"
+                      ?loading=${this.updating}
+                      @click=${() => {
+                        void this.handleUpdate();
+                      }}
+                    >
+                      <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
+                      Update
+                    </sl-button>
+                  `
+                : nothing}
+              <sl-button
+                variant="default"
+                ?loading=${this.toggling}
+                @click=${() => {
+                  void this.handleToggleDisabled(true);
+                }}
+              >
+                <sl-icon slot="prefix" name="pause-circle"></sl-icon>
+                Disable
+              </sl-button>
+            `}
       </div>
       ${this.updateState ? this.renderUpdateProgress() : nothing}
     `;
@@ -2392,7 +2446,10 @@ export class ScionAdminIntegrationsChat extends LitElement {
 
   // ── Helpers ──
 
-  private renderStatusBadge(status?: IntegrationStatus) {
+  private renderStatusBadge(status?: IntegrationStatus, disabled?: boolean) {
+    if (disabled || status?.health === 'disabled') {
+      return html`<sl-badge variant="neutral">Disabled</sl-badge>`;
+    }
     if (!status) {
       return html`<sl-badge variant="neutral">Unknown</sl-badge>`;
     }

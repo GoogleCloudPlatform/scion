@@ -3470,3 +3470,219 @@ func TestRestartIntegration_ReportsConfigResolutionFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestDisableAndEnableIntegration_Lifecycle(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+	cfgFile := filepath.Join(scionDir, "scion-telegram.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\nwebhook_url: https://example.com\n"), 0o600))
+	require.NoError(t, config.AddPluginToSettings("telegram", cfgFile))
+
+	mgr := newMockIntegrationManager()
+	mgr.plugins["telegram"] = map[string]string{
+		"config_file":  cfgFile,
+		"inbound_mode": "polling",
+	}
+	mgr.brokers = map[string]eventbus.EventBus{
+		"telegram": eventbus.NewInProcessEventBus(slog.Default()),
+	}
+
+	fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+		{Name: "inprocess", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+		{Name: "telegram", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+	}, slog.Default())
+	require.True(t, fanout.HasSpoke("telegram"))
+
+	srv, st := testServer(t)
+	srv.pluginManager = mgr
+	srv.SetMessageBrokerProxy(NewMessageBrokerProxy(fanout, nil, nil, nil, slog.Default()))
+
+	createTestUserWithRole(t, st, tid("toggle-admin"), "toggle-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(tid("toggle-admin"), "toggle-admin@example.com", "Admin", "admin", "cli")
+
+	doReq := func(method, path string, body string) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, path, strings.NewReader(body))
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		r = r.WithContext(integSessionContext(r.Context(), admin))
+		rr := httptest.NewRecorder()
+		if path == "/api/v1/admin/integrations" {
+			srv.handleAdminIntegrations(rr, r)
+		} else {
+			srv.handleAdminIntegrationByName(rr, r)
+		}
+		return rr
+	}
+
+	// 1. Disable the running integration.
+	rr := doReq(http.MethodPost, "/api/v1/admin/integrations/telegram/disable", "")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.False(t, mgr.HasPlugin("broker", "telegram"), "plugin should be unloaded")
+	assert.Equal(t, []string{"telegram"}, mgr.unloadCalls)
+	assert.False(t, fanout.HasSpoke("telegram"), "FanOut spoke should be removed")
+
+	vs, err := config.LoadSingleFileVersioned(scionDir)
+	require.NoError(t, err)
+	assert.True(t, vs.Server.Plugins.Broker["telegram"].Disabled, "settings.yaml should persist disabled=true")
+	assert.Equal(t, cfgFile, vs.Server.Plugins.Broker["telegram"].ConfigFile, "config_file must be preserved")
+
+	// 2. List shows telegram as disabled.
+	rr = doReq(http.MethodGet, "/api/v1/admin/integrations", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	var summaries []IntegrationSummary
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &summaries))
+	require.Len(t, summaries, 1)
+	assert.Equal(t, "telegram", summaries[0].Name)
+	assert.True(t, summaries[0].Disabled)
+	require.NotNil(t, summaries[0].Status)
+	assert.Equal(t, "disabled", summaries[0].Status.Health)
+	assert.False(t, summaries[0].Status.Connected)
+
+	// 3. Detail shows disabled status AND preserved settings.
+	rr = doReq(http.MethodGet, "/api/v1/admin/integrations/telegram", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	var detail IntegrationDetail
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &detail))
+	assert.True(t, detail.Disabled)
+	assert.Equal(t, "polling", detail.Settings["inbound_mode"])
+	assert.Equal(t, "https://example.com", detail.Settings["webhook_url"])
+	require.NotNil(t, detail.Status)
+	assert.Equal(t, "disabled", detail.Status.Health)
+
+	// 4. Health returns disabled status instead of 404.
+	rr = doReq(http.MethodGet, "/api/v1/admin/integrations/telegram/health", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	var health IntegrationStatus
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &health))
+	assert.Equal(t, "disabled", health.Health)
+	assert.False(t, health.Connected)
+
+	// 5. Updating config while disabled saves changes without activating the plugin.
+	rr = doReq(http.MethodPut, "/api/v1/admin/integrations/telegram/config", `{"settings":{"inbound_mode":"webhook"}}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.False(t, mgr.HasPlugin("broker", "telegram"), "config save must not activate a disabled plugin")
+	assert.Empty(t, mgr.loadOneCalls)
+	assert.False(t, fanout.HasSpoke("telegram"))
+
+	// 6. Restart and update are rejected while disabled.
+	rr = doReq(http.MethodPost, "/api/v1/admin/integrations/telegram/restart", "")
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	rr = doReq(http.MethodPost, "/api/v1/admin/integrations/telegram/update", "")
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+
+	// 7. Disabling again is idempotent.
+	rr = doReq(http.MethodPost, "/api/v1/admin/integrations/telegram/disable", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Len(t, mgr.unloadCalls, 1)
+
+	// 8. Re-enable loads the plugin with its preserved + updated config and re-wires the spoke.
+	rr = doReq(http.MethodPost, "/api/v1/admin/integrations/telegram/enable", "")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.True(t, mgr.HasPlugin("broker", "telegram"))
+	require.Equal(t, []string{"telegram"}, mgr.loadOneCalls)
+	require.Len(t, mgr.loadOneEntries, 1)
+	assert.Equal(t, cfgFile, mgr.loadOneEntries[0].ConfigFile)
+	assert.Equal(t, "webhook", mgr.loadOneEntries[0].Config["inbound_mode"])
+	assert.Equal(t, "https://example.com", mgr.loadOneEntries[0].Config["webhook_url"])
+	assert.True(t, fanout.HasSpoke("telegram"), "FanOut spoke should be re-wired on enable")
+
+	vs, err = config.LoadSingleFileVersioned(scionDir)
+	require.NoError(t, err)
+	assert.False(t, vs.Server.Plugins.Broker["telegram"].Disabled, "settings.yaml should clear disabled flag")
+
+	// 9. Enabling again is idempotent and does not reload.
+	rr = doReq(http.MethodPost, "/api/v1/admin/integrations/telegram/enable", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Len(t, mgr.loadOneCalls, 1)
+}
+
+func TestEnableIntegration_RollbackOnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(mgr *mockIntegrationManager)
+	}{
+		{
+			name: "LoadOne failure rolls back disabled flag",
+			setup: func(mgr *mockIntegrationManager) {
+				mgr.loadOneErr = errors.New("plugin start failed")
+			},
+		},
+		{
+			name: "spoke wiring failure unloads plugin and rolls back disabled flag",
+			setup: func(mgr *mockIntegrationManager) {
+				// Leave mgr.brokers nil so GetBroker fails during refreshBrokerSpoke.
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			scionDir := filepath.Join(tmpHome, ".scion")
+			require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+			cfgFile := filepath.Join(scionDir, "scion-discord.yaml")
+			require.NoError(t, os.WriteFile(cfgFile, []byte("guild_id: \"123\"\n"), 0o600))
+			require.NoError(t, config.AddPluginToSettings("discord", cfgFile))
+			require.NoError(t, config.SetPluginDisabled("discord", true))
+
+			mgr := newMockIntegrationManager()
+			tc.setup(mgr)
+
+			fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+				{Name: "inprocess", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+			}, slog.Default())
+
+			srv, st := testServer(t)
+			srv.pluginManager = mgr
+			srv.SetMessageBrokerProxy(NewMessageBrokerProxy(fanout, nil, nil, nil, slog.Default()))
+
+			createTestUserWithRole(t, st, tid("rb-admin"), "rb-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+			admin := NewAuthenticatedUser(tid("rb-admin"), "rb-admin@example.com", "Admin", "admin", "cli")
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/discord/enable", nil)
+			req = req.WithContext(integSessionContext(req.Context(), admin))
+			rr := httptest.NewRecorder()
+			srv.handleAdminIntegrationByName(rr, req)
+
+			require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+			assert.False(t, mgr.HasPlugin("broker", "discord"), "plugin must not remain loaded after rollback")
+			assert.False(t, fanout.HasSpoke("discord"), "spoke must not remain wired after rollback")
+
+			vs, err := config.LoadSingleFileVersioned(scionDir)
+			require.NoError(t, err)
+			assert.True(t, vs.Server.Plugins.Broker["discord"].Disabled, "disabled flag must be rolled back to true")
+		})
+	}
+}
+
+func TestDisableAndEnableIntegration_NotFoundAndMethodNotAllowed(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	srv, st := testServer(t)
+	srv.pluginManager = newMockIntegrationManager()
+	createTestUserWithRole(t, st, tid("nf-admin"), "nf-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(tid("nf-admin"), "nf-admin@example.com", "Admin", "admin", "cli")
+
+	for _, action := range []string{"disable", "enable"} {
+		// Unknown integration -> 404.
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/nonexistent/"+action, nil)
+		req = req.WithContext(integSessionContext(req.Context(), admin))
+		rr := httptest.NewRecorder()
+		srv.handleAdminIntegrationByName(rr, req)
+		assert.Equal(t, http.StatusNotFound, rr.Code, "action=%s", action)
+
+		// Wrong method -> 405.
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/integrations/telegram/"+action, nil)
+		req = req.WithContext(integSessionContext(req.Context(), admin))
+		rr = httptest.NewRecorder()
+		srv.handleAdminIntegrationByName(rr, req)
+		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code, "action=%s", action)
+	}
+}
