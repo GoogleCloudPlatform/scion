@@ -17,6 +17,7 @@ package transfer
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -218,6 +219,85 @@ func TestCollectFiles_WithExcludePatterns(t *testing.T) {
 
 	if files[0].Path != "main.go" {
 		t.Errorf("unexpected file: %s", files[0].Path)
+	}
+}
+
+func TestManifestBuilder_RecursiveExcludePatternGlobs(t *testing.T) {
+	cases := []struct {
+		name     string
+		pattern  string
+		kept     []string
+		excluded []string
+	}{
+		{
+			name:    "directory suffix respects component boundaries",
+			pattern: "**/cache",
+			kept:    []string{"mycache/keep.txt", "nested/mycache/keep.txt"},
+			excluded: []string{
+				"cache/drop.txt",
+				"nested/cache/drop.txt",
+			},
+		},
+		{
+			name:    "wildcard suffix matches root and nested files",
+			pattern: "**/*.log",
+			kept:    []string{"debug.log.txt", "nested/debug.log.txt"},
+			excluded: []string{
+				"debug.log",
+				"nested/debug.log",
+				"a/b/debug.log",
+			},
+		},
+		{
+			name:    "compound suffix glob stays within path components",
+			pattern: "**/logs/*.json",
+			kept: []string{
+				"mylogs/data.json",
+				"nested/logs/deep/data.json",
+				"logs/data.json.txt",
+			},
+			excluded: []string{"logs/data.json", "a/b/logs/data.json"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range append(slices.Clone(tc.kept), tc.excluded...) {
+				file := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(name), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			builder := NewManifestBuilder(dir).WithExcludePatterns([]string{tc.pattern})
+			manifest, err := builder.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			collected, err := CollectFiles(dir, []string{tc.pattern})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := slices.Clone(tc.kept)
+			slices.Sort(want)
+			for label, files := range map[string][]FileInfo{
+				"Build":        manifest.Files,
+				"CollectFiles": collected,
+			} {
+				got := make([]string, len(files))
+				for i, file := range files {
+					got[i] = file.Path
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s paths = %v, want %v", label, got, want)
+				}
+			}
+		})
 	}
 }
 
