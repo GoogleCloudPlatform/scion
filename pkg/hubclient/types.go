@@ -828,10 +828,11 @@ type HarnessConfig struct {
 
 // CloneProjectRequest is the request body for POST /api/v1/projects/{id}/clone.
 type CloneProjectRequest struct {
-	Name       string `json:"name"`                 // required
-	Slug       string `json:"slug,omitempty"`       // optional explicit slug override
-	AsTemplate bool   `json:"asTemplate,omitempty"` // mark clone as template
-	GitRemote  string `json:"gitRemote,omitempty"`  // override source git remote
+	Name        string `json:"name"`                  // required
+	Slug        string `json:"slug,omitempty"`        // optional explicit slug override
+	AsTemplate  bool   `json:"asTemplate,omitempty"`  // mark clone as template
+	GitRemote   string `json:"gitRemote,omitempty"`   // override source git remote
+	GitHubToken string `json:"githubToken,omitempty"` // optional personal git token for an overridden remote
 }
 
 // HarnessConfigData holds harness-specific configuration.

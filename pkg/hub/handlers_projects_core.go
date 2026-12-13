@@ -380,15 +380,12 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.GitHubToken != "" {
-		req.GitHubToken = strings.TrimSpace(req.GitHubToken)
-		if req.GitHubToken == "" {
-			ValidationError(w, "GitHub token must not be blank", nil)
+		token, msg := validateProjectGitHubToken(req.GitHubToken)
+		if msg != "" {
+			ValidationError(w, msg, nil)
 			return
 		}
-		if len(req.GitHubToken) > 500 {
-			ValidationError(w, "GitHub token exceeds maximum length", nil)
-			return
-		}
+		req.GitHubToken = token
 	}
 
 	if msg := validateCloneURLLabelValue(req.Labels); msg != "" {
@@ -565,18 +562,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	// resolveCloneToken can find it during the initial clone.
 	// Only applies to git-backed projects (GitRemote != "").
 	if req.GitHubToken != "" && s.secretBackend != nil && project.GitRemote != "" {
-		tokenInput := &secret.SetSecretInput{
-			Name:          "GITHUB_TOKEN",
-			Value:         req.GitHubToken,
-			SecretType:    secret.TypeEnvironment,
-			Target:        "GITHUB_TOKEN",
-			Scope:         secret.ScopeProject,
-			ScopeID:       project.ID,
-			Description:   "GitHub token for repository access",
-			InjectionMode: "always",
-			CreatedBy:     project.CreatedBy,
-			UpdatedBy:     project.CreatedBy,
-		}
+		tokenInput := projectGitHubTokenSecretInput(project.ID, req.GitHubToken, project.CreatedBy)
 		if _, _, err := s.secretBackend.Set(ctx, tokenInput); err != nil {
 			s.projectsLogger().Error("failed to save GitHub token as project secret",
 				"project_id", project.ID, "error", err)
@@ -689,6 +675,42 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	s.events.PublishProjectCreated(ctx, project)
 
 	writeJSON(w, http.StatusCreated, project)
+}
+
+// maxProjectGitHubTokenLen is the maximum length of a personal git token
+// accepted on project create or project clone.
+const maxProjectGitHubTokenLen = 500
+
+// validateProjectGitHubToken trims and validates a personal git token supplied
+// on project create or project clone. It returns the trimmed token or a
+// constant user-facing validation message that never echoes the token value.
+func validateProjectGitHubToken(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "GitHub token must not be blank"
+	}
+	if len(trimmed) > maxProjectGitHubTokenLen {
+		return "", "GitHub token exceeds maximum length"
+	}
+	return trimmed, ""
+}
+
+// projectGitHubTokenSecretInput builds the secret-store input used by both
+// project create and project clone so personal git tokens are stored
+// identically as project-scoped GITHUB_TOKEN environment secrets.
+func projectGitHubTokenSecretInput(projectID, token, createdBy string) *secret.SetSecretInput {
+	return &secret.SetSecretInput{
+		Name:          "GITHUB_TOKEN",
+		Value:         token,
+		SecretType:    secret.TypeEnvironment,
+		Target:        "GITHUB_TOKEN",
+		Scope:         secret.ScopeProject,
+		ScopeID:       projectID,
+		Description:   "GitHub token for repository access",
+		InjectionMode: "always",
+		CreatedBy:     createdBy,
+		UpdatedBy:     createdBy,
+	}
 }
 
 // createProjectGroup creates the implicit project_agents group for a project.

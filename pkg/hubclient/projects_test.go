@@ -260,3 +260,50 @@ func TestProjectsUpdate_LabelsMergeJSON(t *testing.T) {
 		t.Errorf("removed = (%#v, present=%v), want (nil, true)", removedVal, hasRemoved)
 	}
 }
+
+func TestProjectsClone_GitHubToken(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		token   string
+		wantKey bool
+	}{
+		{name: "omits empty token", token: "", wantKey: false},
+		{name: "sends githubToken when set", token: "ghp_clone_client_tok", wantKey: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/src-1/clone" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode body: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"clone-1","name":"Cloned","slug":"cloned"}`))
+			}))
+			defer server.Close()
+
+			client, err := New(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Projects().Clone(context.Background(), "src-1", CloneProjectRequest{
+				Name:        "Cloned",
+				GitRemote:   "https://github.com/org/private.git",
+				GitHubToken: tc.token,
+			})
+			if err != nil {
+				t.Fatalf("Clone failed: %v", err)
+			}
+			got, ok := body["githubToken"]
+			if ok != tc.wantKey {
+				t.Fatalf("githubToken present = %v, want %v (body %v)", ok, tc.wantKey, body)
+			}
+			if tc.wantKey && got != tc.token {
+				t.Errorf("githubToken = %v, want %q", got, tc.token)
+			}
+		})
+	}
+}
