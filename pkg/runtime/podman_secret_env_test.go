@@ -166,7 +166,10 @@ func TestPodmanRun_PauseProcessStartedWithoutSecretEnv(t *testing.T) {
 			if _, err := (&PodmanRuntime{Command: bin, Rootless: rootless}).Run(context.Background(), cfg); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			want := []string{"unshare clean", "run secret"}
+			// Rootless multi-UID prewarms keep-id layers via "create"/"rm" and
+			// starts the pause process via "unshare" — all without secret env —
+			// before "run" receives the secret env.
+			want := []string{"create clean", "rm clean", "unshare clean", "run secret"}
 			if !rootless {
 				want = []string{"run secret"}
 			}

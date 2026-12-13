@@ -17,9 +17,11 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1395,5 +1397,650 @@ func TestNewPodmanRuntime_ProbesSingleUIDAndPasta(t *testing.T) {
 	}
 	if !strings.Contains(out, "--network pasta:--map-host-loopback,169.254.1.2") {
 		t.Errorf("expected pasta loopback network flag, got: %s", out)
+	}
+}
+
+func TestPodmanRuntime_PrewarmKeepID_Modes(t *testing.T) {
+	t.Run("rootless multi-UID creates and cleans up prewarm container once and caches", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		logFile := filepath.Join(dir, "calls.log")
+		const tempID = "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff"
+		script := fmt.Sprintf(`#!/bin/sh
+echo "$@" >> %q
+if [ "$1" = "create" ]; then
+  echo %q
+  exit 0
+fi
+exit 0
+`, logFile, tempID)
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true, SingleUID: false}
+		if err := rt.PrewarmKeepID(context.Background(), "example.com/scion/agent:v1"); err != nil {
+			t.Fatalf("PrewarmKeepID #1 failed: %v", err)
+		}
+		// Second call for the same image should hit the in-process cache.
+		if err := rt.PrewarmKeepID(context.Background(), "example.com/scion/agent:v1"); err != nil {
+			t.Fatalf("PrewarmKeepID #2 failed: %v", err)
+		}
+
+		raw, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read calls.log: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 podman calls (create + rm -f), got %d:\n%s", len(lines), string(raw))
+		}
+		createFields := strings.Fields(lines[0])
+		var createdName string
+		for i := 0; i+1 < len(createFields); i++ {
+			if createFields[i] == "--name" {
+				createdName = createFields[i+1]
+				break
+			}
+		}
+		if !strings.HasPrefix(createdName, "scion-prewarm-") {
+			t.Fatalf("create call missing controlled --name scion-prewarm-*, got: %q", lines[0])
+		}
+		wantCreate := "create --pull=never --userns=keep-id:uid=1000,gid=1000 --network=none --name " + createdName + " --label scion.prewarm=true --entrypoint /bin/sh -- example.com/scion/agent:v1 -c true"
+		if lines[0] != wantCreate {
+			t.Errorf("create call = %q, want %q", lines[0], wantCreate)
+		}
+		wantRM := "rm -f -- " + createdName
+		if lines[1] != wantRM {
+			t.Errorf("rm call = %q, want %q", lines[1], wantRM)
+		}
+
+		// RemoveImage must invalidate the cache so a later prewarm runs again.
+		if err := rt.RemoveImage(context.Background(), "example.com/scion/agent:v1"); err != nil {
+			t.Fatalf("RemoveImage failed: %v", err)
+		}
+		if err := rt.PrewarmKeepID(context.Background(), "example.com/scion/agent:v1"); err != nil {
+			t.Fatalf("PrewarmKeepID after RemoveImage failed: %v", err)
+		}
+		raw, err = os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read calls.log after RemoveImage: %v", err)
+		}
+		lines = strings.Split(strings.TrimSpace(string(raw)), "\n")
+		// create, rm -f, rmi, create, rm -f = 5 calls
+		if len(lines) != 5 {
+			t.Fatalf("expected 5 calls after RemoveImage + PrewarmKeepID, got %d:\n%s", len(lines), string(raw))
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		rootless  bool
+		singleUID bool
+	}{
+		{name: "rootful is no-op", rootless: false, singleUID: false},
+		{name: "rootless single-UID is no-op", rootless: true, singleUID: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mockPodman := filepath.Join(dir, "mock-podman")
+			logFile := filepath.Join(dir, "calls.log")
+			script := fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %q\nexit 1\n", logFile)
+			if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rt := &PodmanRuntime{Command: mockPodman, Rootless: tc.rootless, SingleUID: tc.singleUID}
+			if err := rt.PrewarmKeepID(context.Background(), "example.com/scion/agent:v1"); err != nil {
+				t.Fatalf("PrewarmKeepID() = %v, want nil", err)
+			}
+			if _, statErr := os.Stat(logFile); !os.IsNotExist(statErr) {
+				t.Errorf("expected no podman invocation for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestPodmanRuntime_PrewarmKeepID_SingleflightAndDetachedCompletion(t *testing.T) {
+	dir := t.TempDir()
+	mockPodman := filepath.Join(dir, "mock-podman")
+	startedFile := filepath.Join(dir, "started")
+	releaseFile := filepath.Join(dir, "release")
+	doneFile := filepath.Join(dir, "done")
+	createLog := filepath.Join(dir, "creates.log")
+	const tempID = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "create" ]; then
+  echo "$@" >> %q
+  touch %q
+  while [ ! -f %q ]; do sleep 0.02; done
+  echo %q
+  exit 0
+fi
+if [ "$1" = "rm" ]; then
+  touch %q
+  exit 0
+fi
+exit 0
+`, createLog, startedFile, releaseFile, tempID, doneFile)
+	if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+
+	// Caller 1 starts prewarming with a short timeout and gives up before release.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer shortCancel()
+
+	var wg sync.WaitGroup
+	var err1, err2 error
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		err1 = rt.PrewarmKeepID(shortCtx, "example.com/scion/large:v1")
+	}()
+
+	// Wait until mock podman create has started.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(startedFile); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(startedFile); err != nil {
+		t.Fatalf("prewarm create did not start in time")
+	}
+	if !rt.IsPreparingKeepID() {
+		t.Errorf("IsPreparingKeepID() = false while create is running, want true")
+	}
+
+	// Caller 2 joins the same in-flight preparation with a longer timeout.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		longCtx, longCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer longCancel()
+		err2 = rt.PrewarmKeepID(longCtx, "example.com/scion/large:v1")
+	}()
+
+	// Let caller 1 time out while podman create is still blocked.
+	time.Sleep(300 * time.Millisecond)
+
+	// Release the mock podman create so the detached preparation finishes.
+	if err := os.WriteFile(releaseFile, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	if !errors.Is(err1, context.DeadlineExceeded) {
+		t.Errorf("caller 1 error = %v, want context.DeadlineExceeded", err1)
+	}
+	if !errors.Is(err1, ErrPodmanKeepIDPreparing) {
+		t.Errorf("caller 1 error = %v, want ErrPodmanKeepIDPreparing", err1)
+	}
+	if !strings.Contains(err1.Error(), "scion runtime-broker prewarm") {
+		t.Errorf("caller 1 error %q missing prewarm command hint", err1.Error())
+	}
+	if err2 != nil {
+		t.Errorf("caller 2 error = %v, want nil (detached prewarm should finish for joined caller)", err2)
+	}
+	if _, err := os.Stat(doneFile); err != nil {
+		t.Errorf("expected temp prewarm container cleanup (rm -f) to complete: %v", err)
+	}
+	if rt.IsPreparingKeepID() {
+		t.Errorf("IsPreparingKeepID() = true after completion, want false")
+	}
+
+	raw, err := os.ReadFile(createLog)
+	if err != nil {
+		t.Fatalf("read creates.log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Errorf("expected singleflight to run exactly 1 podman create, got %d:\n%s", len(lines), string(raw))
+	}
+}
+
+func TestPodmanRuntime_Run_RootlessKeepIDPrewarmAndTimeoutDiagnostics(t *testing.T) {
+	baseCfg := func(img string) RunConfig {
+		return RunConfig{
+			Harness:      &harness.Generic{},
+			Name:         "test-agent",
+			UnixUsername: "scion",
+			Image:        img,
+			Task:         "hello",
+		}
+	}
+
+	t.Run("first Run prewarms once and subsequent Run skips prewarm", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		logFile := filepath.Join(dir, "calls.log")
+		script := fmt.Sprintf(`#!/bin/sh
+echo "$1" >> %q
+echo %q
+`, logFile, mockPodmanID)
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+		if _, err := rt.Run(context.Background(), baseCfg("scion-agent:v1")); err != nil {
+			t.Fatalf("Run #1 failed: %v", err)
+		}
+		if _, err := rt.Run(context.Background(), baseCfg("scion-agent:v1")); err != nil {
+			t.Fatalf("Run #2 failed: %v", err)
+		}
+
+		raw, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		want := []string{"create", "rm", "run", "run"}
+		if strings.Join(lines, ",") != strings.Join(want, ",") {
+			t.Errorf("podman calls = %v, want %v", lines, want)
+		}
+	})
+
+	t.Run("Run falls through to podman run when image is not yet local", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		logFile := filepath.Join(dir, "calls.log")
+		script := fmt.Sprintf(`#!/bin/sh
+echo "$1" >> %q
+if [ "$1" = "create" ]; then
+  echo "Error: scion-agent:unpulled: image not known" >&2
+  exit 125
+fi
+echo %q
+`, logFile, mockPodmanID)
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+		id, err := rt.Run(context.Background(), baseCfg("scion-agent:unpulled"))
+		if err != nil {
+			t.Fatalf("Run() error = %v, want nil", err)
+		}
+		if id != mockPodmanID {
+			t.Fatalf("Run() id = %q, want %q", id, mockPodmanID)
+		}
+	})
+
+	t.Run("Run timeout during podman run includes keep-id prewarm diagnostic", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "create" ]; then
+  echo %q
+  exit 0
+fi
+if [ "$1" = "run" ]; then
+  sleep 5
+  exit 0
+fi
+exit 0
+`, mockPodmanID)
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		_, err := rt.Run(ctx, baseCfg("scion-agent:slow"))
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Run() error = %v, want context.DeadlineExceeded", err)
+		}
+		if !strings.Contains(err.Error(), "keep-id") || !strings.Contains(err.Error(), "scion runtime-broker prewarm") {
+			t.Errorf("Run() timeout error %q missing rootless keep-id prewarm diagnostic", err.Error())
+		}
+	})
+
+	t.Run("PullImage on rootless multi-UID invalidates cache and prewarms", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		logFile := filepath.Join(dir, "calls.log")
+		script := fmt.Sprintf(`#!/bin/sh
+echo "$1" >> %q
+if [ "$1" = "create" ] || [ "$1" = "run" ]; then
+  echo %q
+fi
+exit 0
+`, logFile, mockPodmanID)
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+		if err := rt.PullImage(context.Background(), "scion-agent:pulled"); err != nil {
+			t.Fatalf("PullImage() error = %v", err)
+		}
+		// Subsequent Run should skip prewarm because PullImage already prepared it.
+		if _, err := rt.Run(context.Background(), baseCfg("scion-agent:pulled")); err != nil {
+			t.Fatalf("Run() after PullImage error = %v", err)
+		}
+
+		raw, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		want := []string{"pull", "create", "rm", "run"}
+		if strings.Join(lines, ",") != strings.Join(want, ",") {
+			t.Errorf("podman calls = %v, want %v", lines, want)
+		}
+	})
+}
+
+func TestPodmanRuntime_List_DuringKeepIDPreparation(t *testing.T) {
+	t.Run("short-deadline List fails cleanly without spawning podman ps while prewarming", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		startedFile := filepath.Join(dir, "started")
+		releaseFile := filepath.Join(dir, "release")
+		psFile := filepath.Join(dir, "ps-called")
+		script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "create" ]; then
+  touch %q
+  while [ ! -f %q ]; do sleep 0.02; done
+  echo %q
+  exit 0
+fi
+if [ "$1" = "ps" ]; then
+  touch %q
+  echo '[{"Id":"abc","Names":["agent-1"],"Status":"Up","Image":"img","Labels":{"scion.name":"agent-1"}}]'
+  exit 0
+fi
+exit 0
+`, startedFile, releaseFile, mockPodmanID, psFile)
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+		prepDone := make(chan error, 1)
+		go func() {
+			prepDone <- rt.PrewarmKeepID(context.Background(), "scion-agent:v1")
+		}()
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(startedFile); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// Short-deadline List should abort cleanly without spawning podman ps.
+		shortCtx, shortCancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer shortCancel()
+		_, listErr := rt.List(shortCtx, nil)
+		if !errors.Is(listErr, ErrPodmanKeepIDPreparing) || !errors.Is(listErr, context.DeadlineExceeded) {
+			t.Errorf("List() during prewarm = %v, want ErrPodmanKeepIDPreparing + DeadlineExceeded", listErr)
+		}
+		if _, statErr := os.Stat(psFile); !os.IsNotExist(statErr) {
+			t.Errorf("podman ps must not be spawned when List times out waiting on keep-id preparation")
+		}
+
+		// Longer-deadline List should wait for prewarm to finish and then succeed.
+		listCh := make(chan []api.AgentInfo, 1)
+		listErrCh := make(chan error, 1)
+		go func() {
+			agents, err := rt.List(context.Background(), nil)
+			listCh <- agents
+			listErrCh <- err
+		}()
+
+		// Release prewarm.
+		if err := os.WriteFile(releaseFile, []byte("go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-prepDone; err != nil {
+			t.Fatalf("PrewarmKeepID failed: %v", err)
+		}
+		if err := <-listErrCh; err != nil {
+			t.Fatalf("waiting List() failed: %v", err)
+		}
+		agents := <-listCh
+		if len(agents) != 1 || agents[0].Name != "agent-1" {
+			t.Errorf("waiting List() agents = %+v, want [agent-1]", agents)
+		}
+	})
+
+	t.Run("List filters out temporary scion.prewarm containers", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		jsonOut := `[{"Id":"pre1","Names":["prewarm-tmp"],"Status":"Created","Image":"img","Labels":{"scion.prewarm":"true"}},{"Id":"ag1","Names":["real-agent"],"Status":"Up","Image":"img","Labels":{"scion.name":"real-agent"}}]`
+		script := "#!/bin/sh\necho '" + jsonOut + "'\n"
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+		agents, err := rt.List(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("List() error = %v", err)
+		}
+		if len(agents) != 1 || agents[0].Name != "real-agent" {
+			t.Fatalf("List() = %+v, want only real-agent (prewarm container filtered)", agents)
+		}
+	})
+
+	t.Run("List timeout on rootless keep-id runtime adds storage lock diagnostic and wraps DeadlineExceeded", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		script := "#!/bin/sh\nsleep 5\n"
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_, err := rt.List(ctx, nil)
+		if err == nil {
+			t.Fatal("List() error = nil, want timeout error")
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("List() timeout error = %v, want errors.Is(_, context.DeadlineExceeded)", err)
+		}
+		if !strings.Contains(err.Error(), "keep-id") || !strings.Contains(err.Error(), "storage locks") {
+			t.Errorf("List() timeout error %q missing rootless keep-id storage lock diagnostic", err.Error())
+		}
+	})
+
+	t.Run("List cancellation on rootless keep-id runtime does not blame storage locks", func(t *testing.T) {
+		dir := t.TempDir()
+		mockPodman := filepath.Join(dir, "mock-podman")
+		script := "#!/bin/sh\nsleep 5\n"
+		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			cancel()
+		}()
+		_, err := rt.List(ctx, nil)
+		if err == nil {
+			t.Fatal("List() error = nil, want cancellation error")
+		}
+		if strings.Contains(err.Error(), "storage locks") || strings.Contains(err.Error(), "keep-id") {
+			t.Errorf("List() cancellation error %q must not blame keep-id storage locks", err.Error())
+		}
+	})
+}
+
+func TestPodmanRuntime_PrewarmKeepID_RejectsInvalidImageRefs(t *testing.T) {
+	badRefs := []string{
+		"",
+		"   ",
+		"-f",
+		"--privileged",
+		"example.com/bad image:v1",
+		"example.com/tab\timg:v1",
+		"example.com/nl\nimg:v1",
+		"example.com/ctrl\x00img:v1",
+		" example.com/leading-space:v1",
+	}
+	for _, rootless := range []bool{true, false} {
+		for _, img := range badRefs {
+			t.Run(fmt.Sprintf("rootless=%v/%q", rootless, img), func(t *testing.T) {
+				dir := t.TempDir()
+				mockPodman := filepath.Join(dir, "mock-podman")
+				logFile := filepath.Join(dir, "calls.log")
+				script := fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %q\nexit 0\n", logFile)
+				if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				rt := &PodmanRuntime{Command: mockPodman, Rootless: rootless}
+				if err := rt.PrewarmKeepID(context.Background(), img); err == nil {
+					t.Errorf("PrewarmKeepID(%q) = nil, want validation error", img)
+				}
+				if _, statErr := os.Stat(logFile); !os.IsNotExist(statErr) {
+					t.Errorf("mock podman must not be invoked for invalid image ref %q", img)
+				}
+			})
+		}
+	}
+}
+
+func TestPodmanRuntime_PrewarmKeepID_HonorsLongerCallerDeadline(t *testing.T) {
+	origTimeout := podmanKeepIDPrewarmTimeout
+	podmanKeepIDPrewarmTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { podmanKeepIDPrewarmTimeout = origTimeout })
+
+	dir := t.TempDir()
+	mockPodman := filepath.Join(dir, "mock-podman")
+	script := "#!/bin/sh\nif [ \"$1\" = \"create\" ]; then sleep 0.25; echo " + mockPodmanID + "; exit 0; fi\nexit 0\n"
+	if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := rt.PrewarmKeepID(ctx, "example.com/scion/slow-layer:v1"); err != nil {
+		t.Fatalf("PrewarmKeepID() = %v, want nil (caller deadline 3s must not be truncated to 80ms default)", err)
+	}
+}
+
+func TestPodmanRuntime_PrewarmKeepID_CleansUpControlledNameOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	mockPodman := filepath.Join(dir, "mock-podman")
+	logFile := filepath.Join(dir, "calls.log")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$@" >> %q
+if [ "$1" = "create" ]; then
+  echo "Error: simulated storage failure" >&2
+  exit 125
+fi
+exit 0
+`, logFile)
+	if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+	err := rt.PrewarmKeepID(context.Background(), "example.com/scion/fail:v1")
+	if err == nil {
+		t.Fatal("PrewarmKeepID() = nil, want error")
+	}
+
+	raw, readErr := os.ReadFile(logFile)
+	if readErr != nil {
+		t.Fatalf("read calls.log: %v", readErr)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 calls (failed create + cleanup rm -f), got %d:\n%s", len(lines), string(raw))
+	}
+	createFields := strings.Fields(lines[0])
+	var createdName string
+	for i := 0; i+1 < len(createFields); i++ {
+		if createFields[i] == "--name" {
+			createdName = createFields[i+1]
+			break
+		}
+	}
+	if !strings.HasPrefix(createdName, "scion-prewarm-") {
+		t.Fatalf("create call missing controlled --name, got: %q", lines[0])
+	}
+	if lines[1] != "rm -f -- "+createdName {
+		t.Errorf("cleanup call = %q, want %q", lines[1], "rm -f -- "+createdName)
+	}
+}
+
+func TestPodmanRuntime_PrewarmKeepID_InvalidationDuringInFlightPrewarm(t *testing.T) {
+	dir := t.TempDir()
+	mockPodman := filepath.Join(dir, "mock-podman")
+	startedFile := filepath.Join(dir, "started")
+	releaseFile := filepath.Join(dir, "release")
+	createLog := filepath.Join(dir, "creates.log")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "create" ]; then
+  echo "$@" >> %q
+  if [ ! -f %q ]; then
+    touch %q
+    while [ ! -f %q ]; do sleep 0.02; done
+  fi
+  echo %q
+  exit 0
+fi
+exit 0
+`, createLog, startedFile, startedFile, releaseFile, mockPodmanID)
+	if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := &PodmanRuntime{Command: mockPodman, Rootless: true}
+	const img = "example.com/scion/race:v1"
+
+	done := make(chan error, 1)
+	go func() {
+		done <- rt.PrewarmKeepID(context.Background(), img)
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(startedFile); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(startedFile); err != nil {
+		t.Fatal("initial prewarm create did not start in time")
+	}
+
+	// Invalidate while prewarm #1 is still in flight (e.g., RemoveImage / re-pull).
+	if err := rt.RemoveImage(context.Background(), img); err != nil {
+		t.Fatalf("RemoveImage() error = %v", err)
+	}
+
+	// Let prewarm #1 finish; its stale generation must NOT mark img prepared.
+	if err := os.WriteFile(releaseFile, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("in-flight PrewarmKeepID() error = %v", err)
+	}
+
+	// Next PrewarmKeepID must NOT see a stale cache hit and must run create again.
+	if err := rt.PrewarmKeepID(context.Background(), img); err != nil {
+		t.Fatalf("second PrewarmKeepID() error = %v", err)
+	}
+
+	raw, err := os.ReadFile(createLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Errorf("expected 2 podman create calls (invalidation during flight must prevent stale cache mark), got %d:\n%s", len(lines), string(raw))
 	}
 }

@@ -64,6 +64,7 @@ var brokerMachineLevelCommands = map[string]bool{
 	"status":     true,
 	"hubs":       true,
 	"join":       true,
+	"prewarm":    true,
 	"convert":    true,
 }
 

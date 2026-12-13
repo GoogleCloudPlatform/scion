@@ -16,6 +16,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,11 +31,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -51,12 +55,31 @@ const (
 	// allow_host_loopback=true is enabled.
 	podmanPastaLoopbackAddr = "169.254.1.2"
 	podmanSlirpLoopbackAddr = "10.0.2.2"
+
+	// Rootless multi-UID keep-id mapping and temporary prewarm container label.
+	podmanKeepIDUserNS         = "keep-id:uid=1000,gid=1000"
+	podmanKeepIDPrewarmLabel   = "scion.prewarm"
+	podmanKeepIDCleanupTimeout = 15 * time.Second
 )
+
+// podmanKeepIDPrewarmTimeout bounds the detached context used to prepare
+// ID-mapped image layers for rootless --userns=keep-id. A package var so
+// tests can shorten it.
+var podmanKeepIDPrewarmTimeout = 10 * time.Minute
 
 // ErrPodmanHostGatewayUnsupported is returned (wrapped in a *LaunchFailure)
 // when a container requires --add-host <host>:host-gateway on a Podman version
 // older than 4.7.
 var ErrPodmanHostGatewayUnsupported = errors.New("podman does not support --add-host host-gateway; upgrade to Podman 4.7 or newer")
+
+// ErrPodmanKeepIDPreparing is returned (wrapped) when an operation times out
+// or is cancelled while rootless Podman is preparing ID-mapped image layers
+// for --userns=keep-id and holding exclusive storage locks.
+var ErrPodmanKeepIDPreparing = errors.New("rootless Podman is preparing ID-mapped image layers for --userns=keep-id")
+
+// errPodmanPrewarmImageNotFound is an internal sentinel returned when
+// "podman create --pull=never" reports that the image is not present locally.
+var errPodmanPrewarmImageNotFound = errors.New("image not present locally for keep-id prewarm")
 
 type PodmanRuntime struct {
 	Command  string
@@ -78,6 +101,22 @@ type PodmanRuntime struct {
 	// gitSSHDirs tracks host tmpfs staging directories by container ID/name so
 	// Stop and Delete remove them promptly.
 	gitSSHDirs hostGitSSHTracker
+
+	// Rootless keep-id ID-mapped layer preparation state. On rootless multi-UID
+	// hosts (--userns=keep-id:uid=1000,gid=1000), the first container created
+	// from an image causes Podman to create ID-mapped layer copies while
+	// holding exclusive storage locks (userns.lock, layers.lock, images.lock).
+	// Deduplicating and tracking preparation in-process prevents concurrent
+	// starts from piling up on storage locks, allows preparation to complete
+	// even if one caller times out, and prevents concurrent List calls from
+	// spawning doomed "podman ps" subprocesses that get killed on images.lock.
+	prepMu         sync.Mutex
+	prepExecMu     sync.Mutex
+	prepActive     int
+	prepDoneCh     chan struct{}
+	preparedImages map[string]bool
+	prepGen        map[string]uint64
+	prewarmGroup   singleflight.Group
 }
 
 // NewPodmanRuntime creates a new PodmanRuntime after verifying that the podman
@@ -649,7 +688,7 @@ func (r *PodmanRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 	// Omitting keep-id maps the host user 1:1 to container UID 0, and
 	// sciontool init's unmapped-UID fallback handles /home/scion cleanly.
 	if r.Rootless && !r.SingleUID {
-		newArgs = append(newArgs, "--userns=keep-id:uid=1000,gid=1000")
+		newArgs = append(newArgs, "--userns="+podmanKeepIDUserNS)
 		newArgs = append(newArgs, "-e", "SCION_KEEPID_UID=1000")
 	} else if r.Rootless && r.SingleUID {
 		util.Debugf("podman: single-UID rootless namespace detected; omitting --userns=keep-id and running as mapped container UID 0")
@@ -692,6 +731,20 @@ func (r *PodmanRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 	if err := hooks.checkpoint(ctx, CheckpointStepLaunching); err != nil {
 		return "", err
 	}
+	if r.needsKeepID() && config.Image != "" {
+		if err := r.PrewarmKeepID(ctx, config.Image); err != nil {
+			if ctx.Err() != nil {
+				return "", err
+			}
+			if errors.Is(err, errPodmanPrewarmImageNotFound) {
+				runtimeLog().Debug("Skipping keep-id prewarm: image not yet present locally; podman run will resolve it",
+					"image", config.Image)
+			} else {
+				runtimeLog().Warn("Keep-id layer prewarm failed; falling back to podman run",
+					"image", config.Image, "error", err)
+			}
+		}
+	}
 	if config.MetadataInterception {
 		checkImageNetnsSetupSupport(ctx, r.Command, config.Image)
 	}
@@ -716,6 +769,10 @@ func (r *PodmanRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 			// creating/starting the container. Clean up any partial result
 			// instead of leaking it. See ptone/scion#1886.
 			rollbackCancelledCreate(r.Command, config.Name, config.Labels[api.LabelRunID])
+			if r.needsKeepID() && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return "", fmt.Errorf("podman run timed out on rootless --userns=keep-id runtime (if this is the first launch of %q, ID-mapped layer preparation may have exceeded the launch timeout; prewarm with 'scion runtime-broker prewarm %s'): %w",
+					config.Image, config.Image, ctx.Err())
+			}
 			return "", ctx.Err()
 		}
 		runErr := fmt.Errorf("container run failed: %w (output: %s)", err, out)
@@ -803,10 +860,17 @@ type podmanListOutput struct {
 }
 
 func (r *PodmanRuntime) List(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
+	if err := r.waitKeepIDPrep(ctx); err != nil {
+		return nil, fmt.Errorf("podman ps failed: %w", err)
+	}
+
 	args := []string{"ps", "-a", "--no-trunc", "--format", "json"}
 	cmd := exec.CommandContext(ctx, r.Command, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if r.needsKeepID() && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("podman ps failed (rootless Podman may be holding storage locks during --userns=keep-id ID-mapped layer preparation; prewarm images with 'scion runtime-broker prewarm <image>'): %w: %w", err, ctx.Err())
+		}
 		return nil, fmt.Errorf("podman ps failed: %w", err)
 	}
 
@@ -826,6 +890,10 @@ func (r *PodmanRuntime) List(ctx context.Context, labelFilter map[string]string)
 		labels := c.Labels
 		if labels == nil {
 			labels = make(map[string]string)
+		}
+		// Never surface temporary keep-id prewarm containers as agents.
+		if labels[podmanKeepIDPrewarmLabel] == "true" {
+			continue
 		}
 
 		// Filter by labels if requested
@@ -953,6 +1021,7 @@ func (r *PodmanRuntime) ImageID(ctx context.Context, image string) (string, erro
 }
 
 func (r *PodmanRuntime) RemoveImage(ctx context.Context, image string) error {
+	r.invalidatePreparedImage(image)
 	_, err := runSimpleCommand(ctx, r.Command, "rmi", image)
 	return err
 }
@@ -973,6 +1042,16 @@ func (r *PodmanRuntime) PullImage(ctx context.Context, image string) error {
 			}
 		}
 		return pullErr
+	}
+	r.invalidatePreparedImage(image)
+	if r.needsKeepID() {
+		if err := r.PrewarmKeepID(ctx, image); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			runtimeLog().Warn("Failed to prewarm rootless keep-id layers after pull; first container start will prepare them",
+				"image", image, "error", err)
+		}
 	}
 	return nil
 }
@@ -1048,6 +1127,236 @@ func (r *PodmanRuntime) GetWorkspacePath(ctx context.Context, id string) (string
 	}
 
 	return "", fmt.Errorf("no /workspace mount found for container %s", id)
+}
+
+// ValidatePodmanImageRef validates an image reference before passing it to
+// Podman commands: it rejects empty strings, leading '-' (which container CLIs
+// would interpret as a flag), whitespace, and control characters.
+func ValidatePodmanImageRef(image string) error {
+	if image == "" {
+		return errors.New("image reference must not be empty")
+	}
+	if strings.HasPrefix(image, "-") {
+		return fmt.Errorf("invalid image reference %q: must not start with '-'", image)
+	}
+	for _, r := range image {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("invalid image reference %q: must not contain whitespace or control characters", image)
+		}
+	}
+	return nil
+}
+
+// newPodmanPrewarmContainerName generates a controlled, unique temporary
+// container name for keep-id layer prewarming so cleanup never relies on
+// parsing unvalidated command stdout and also works if podman create fails or
+// times out.
+func newPodmanPrewarmContainerName() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "scion-prewarm-" + hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("scion-prewarm-%d", time.Now().UnixNano())
+}
+
+// isPodmanContainerNotFoundOutput reports whether "podman rm" output indicates
+// the container does not exist (expected when cleaning up after a failed or
+// interrupted "podman create").
+func isPodmanContainerNotFoundOutput(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "no such container") ||
+		strings.Contains(lower, "no container with name or id") ||
+		strings.Contains(lower, "not found")
+}
+
+// needsKeepID reports whether this Podman runtime uses --userns=keep-id
+// (rootless with subordinate UID/GID ranges).
+func (r *PodmanRuntime) needsKeepID() bool {
+	return r.Rootless && !r.SingleUID
+}
+
+// IsPreparingKeepID reports whether this runtime is currently preparing
+// ID-mapped image layers for rootless --userns=keep-id.
+func (r *PodmanRuntime) IsPreparingKeepID() bool {
+	r.prepMu.Lock()
+	active := r.prepActive > 0
+	r.prepMu.Unlock()
+	return active
+}
+
+func (r *PodmanRuntime) isImageKeepIDPrepared(image string) bool {
+	r.prepMu.Lock()
+	ok := r.preparedImages[image]
+	r.prepMu.Unlock()
+	return ok
+}
+
+func (r *PodmanRuntime) imageKeepIDState(image string) (gen uint64, prepared bool) {
+	r.prepMu.Lock()
+	gen = r.prepGen[image]
+	prepared = r.preparedImages[image]
+	r.prepMu.Unlock()
+	return gen, prepared
+}
+
+func (r *PodmanRuntime) markImageKeepIDPreparedIfGen(image string, gen uint64) {
+	r.prepMu.Lock()
+	if r.prepGen[image] == gen {
+		if r.preparedImages == nil {
+			r.preparedImages = make(map[string]bool)
+		}
+		r.preparedImages[image] = true
+	}
+	r.prepMu.Unlock()
+}
+
+func (r *PodmanRuntime) invalidatePreparedImage(image string) {
+	r.prepMu.Lock()
+	delete(r.preparedImages, image)
+	if r.prepGen == nil {
+		r.prepGen = make(map[string]uint64)
+	}
+	r.prepGen[image]++
+	r.prepMu.Unlock()
+	r.prewarmGroup.Forget(image)
+}
+
+func (r *PodmanRuntime) beginKeepIDPrep() {
+	r.prepMu.Lock()
+	if r.prepActive == 0 {
+		r.prepDoneCh = make(chan struct{})
+	}
+	r.prepActive++
+	r.prepMu.Unlock()
+}
+
+func (r *PodmanRuntime) endKeepIDPrep() {
+	r.prepMu.Lock()
+	r.prepActive--
+	if r.prepActive == 0 && r.prepDoneCh != nil {
+		close(r.prepDoneCh)
+		r.prepDoneCh = nil
+	}
+	r.prepMu.Unlock()
+}
+
+func (r *PodmanRuntime) waitKeepIDPrep(ctx context.Context) error {
+	for {
+		r.prepMu.Lock()
+		ch := r.prepDoneCh
+		r.prepMu.Unlock()
+		if ch == nil {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return fmt.Errorf("%w (storage locks held; retry once preparation completes or prewarm with 'scion runtime-broker prewarm <image>'): %w",
+				ErrPodmanKeepIDPreparing, ctx.Err())
+		}
+	}
+}
+
+// PrewarmKeepID prepares ID-mapped image layers in rootless Podman storage for
+// --userns=keep-id:uid=1000,gid=1000 by creating and immediately removing a
+// non-started container. Removing the temporary container deletes only its
+// empty read-write layer while Podman's containers/storage retains the mapped
+// image layers in the image's MappedTopLayers for subsequent launches.
+//
+// Concurrent calls for the same image are coalesced with singleflight, and the
+// underlying "podman create" runs under a detached bounded context (at least
+// podmanKeepIDPrewarmTimeout, extended to match ctx's deadline when longer) so
+// a single caller timing out does not kill preparation and discard partial
+// progress. Invalid image references are always rejected fail-closed; on
+// rootful or single-UID rootless runtimes a valid reference is a no-op.
+func (r *PodmanRuntime) PrewarmKeepID(ctx context.Context, image string) error {
+	if err := ValidatePodmanImageRef(image); err != nil {
+		return err
+	}
+	if !r.needsKeepID() {
+		return nil
+	}
+	if r.isImageKeepIDPrepared(image) {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	ch := r.prewarmGroup.DoChan(image, func() (any, error) {
+		if r.isImageKeepIDPrepared(image) {
+			return nil, nil
+		}
+		r.beginKeepIDPrep()
+		defer r.endKeepIDPrep()
+
+		// Serialize storage-lock-heavy layer mapping across distinct images so
+		// concurrent cold images do not pile up on Podman's images.lock.
+		r.prepExecMu.Lock()
+		defer r.prepExecMu.Unlock()
+
+		gen, prepared := r.imageKeepIDState(image)
+		if prepared {
+			return nil, nil
+		}
+
+		prepTimeout := podmanKeepIDPrewarmTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			if remaining := time.Until(deadline); remaining > prepTimeout {
+				prepTimeout = remaining
+			}
+		}
+		prepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), prepTimeout)
+		defer cancel()
+
+		prewarmName := newPodmanPrewarmContainerName()
+		// Always remove the temporary prewarm container by our controlled name,
+		// on both success and failure/timeout, so no Created container is left
+		// behind. Removing the container deletes only its empty R/W layer while
+		// containers/storage keeps the mapped image layers in MappedTopLayers.
+		defer func() {
+			rmCtx, rmCancel := context.WithTimeout(context.Background(), podmanKeepIDCleanupTimeout)
+			defer rmCancel()
+			if rmOut, rmErr := runSimpleCommand(rmCtx, r.Command, "rm", "-f", "--", prewarmName); rmErr != nil {
+				if !isPodmanContainerNotFoundOutput(rmOut) {
+					runtimeLog().Warn("Failed to remove temporary keep-id prewarm container",
+						"image", image, "container_name", prewarmName, "error", rmErr, "output", strings.TrimSpace(rmOut))
+				}
+			}
+		}()
+
+		out, err := runSimpleCommand(
+			prepCtx,
+			r.Command,
+			"create",
+			"--pull=never",
+			"--userns="+podmanKeepIDUserNS,
+			"--network=none",
+			"--name", prewarmName,
+			"--label", podmanKeepIDPrewarmLabel+"=true",
+			"--entrypoint", "/bin/sh",
+			"--",
+			image,
+			"-c", "true",
+		)
+		if err != nil {
+			if isImageNotFoundOutput(out) {
+				return nil, fmt.Errorf("%w: %s: %w", errPodmanPrewarmImageNotFound, image, err)
+			}
+			return nil, fmt.Errorf("podman keep-id prewarm create failed for %q: %w (output: %s)", image, err, strings.TrimSpace(out))
+		}
+
+		r.markImageKeepIDPreparedIfGen(image, gen)
+		return nil, nil
+	})
+
+	select {
+	case res := <-ch:
+		return res.Err
+	case <-ctx.Done():
+		return fmt.Errorf("%w for image %q (preparation continues in the background; retry shortly or run 'scion runtime-broker prewarm %s'): %w",
+			ErrPodmanKeepIDPreparing, image, image, ctx.Err())
+	}
 }
 
 // podmanRuntimeName names the Podman mode in shared-dir group warnings.
