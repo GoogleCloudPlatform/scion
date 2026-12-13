@@ -1475,8 +1475,17 @@ export function isTextPreviewable(ref: AttachmentRefInfo): boolean {
   if (IMAGE_MIMES.has(ref.mime) || ref.size > PREVIEW_MAX_BYTES) return false;
   const mime = ref.mime.split(';')[0].trim().toLowerCase();
   if (DOWNLOAD_ONLY_ATTACHMENT_MIMES.has(mime)) return false;
-  const ext = extensionOf(ref.name);
-  if (DOWNLOAD_ONLY_ATTACHMENT_EXTENSIONS.has(ext)) return false;
+  const normalizedName = ref.name.replace(/[\s.]+$/, '');
+  const ext = extensionOf(normalizedName);
+  const adsExt = normalizedName.includes(':')
+    ? extensionOf(normalizedName.split(':', 1)[0].replace(/[\s.]+$/, ''))
+    : '';
+  if (
+    DOWNLOAD_ONLY_ATTACHMENT_EXTENSIONS.has(ext) ||
+    DOWNLOAD_ONLY_ATTACHMENT_EXTENSIONS.has(adsExt)
+  ) {
+    return false;
+  }
   if (mime.startsWith('text/') || TEXT_MIMES.has(mime)) return true;
   return TEXT_EXTENSIONS.has(ext);
 }

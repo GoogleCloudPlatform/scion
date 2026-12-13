@@ -156,6 +156,7 @@ func checkAttachmentFiles(paths []string, toAgent bool, budget *int64, maxFileBy
 		if err := checkAttachmentSize(p, info.Size(), maxFileBytes); err != nil {
 			return nil, err
 		}
+		// Verify the file is readable before attempting to upload the batch.
 		if _, err := readAttachmentHead(abs); err != nil {
 			return nil, fmt.Errorf("attachment %q: %w", p, err)
 		}

@@ -617,6 +617,22 @@ describe('scion-chat-message attachment previews', () => {
     expect(apiFetchMock).not.toHaveBeenCalled();
   });
 
+  it('keeps crafted markup filenames (trailing spaces/dots, NTFS ADS, uppercase) download-only even with text/plain MIME', async () => {
+    const el = await mountAttachments([
+      { id: 'att-sp', name: 'report.html ', mime: 'text/plain', size: 128 },
+      { id: 'att-dot', name: 'report.html.', mime: 'text/plain', size: 128 },
+      { id: 'att-ads1', name: 'report.html:stream.txt', mime: 'text/plain', size: 128 },
+      { id: 'att-ads2', name: 'diagram.svg:stream.txt', mime: 'text/plain', size: 128 },
+      { id: 'att-up', name: 'REPORT.HTML', mime: 'text/plain', size: 128 },
+    ]);
+
+    expect(el.shadowRoot?.querySelector('.attachment-images')).toBeNull();
+    expect(el.shadowRoot?.querySelectorAll('.attachment-preview')).toHaveLength(0);
+    const chips = el.shadowRoot?.querySelectorAll('.download-chip');
+    expect(chips).toHaveLength(5);
+    expect(apiFetchMock).not.toHaveBeenCalled();
+  });
+
   it('expands an image into the overlay rather than a new tab', async () => {
     respondWithImage();
     const el = await mountAttachments([
