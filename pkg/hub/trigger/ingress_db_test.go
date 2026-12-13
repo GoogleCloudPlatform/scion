@@ -35,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -543,4 +544,180 @@ func TestIngress_BadSignatureFloodNeverChargesRejectionBucket(t *testing.T) {
 	recThirdUnknown := httptest.NewRecorder()
 	ing.ServeHTTP(recThirdUnknown, reqThirdUnknown)
 	assert.Equal(t, http.StatusTooManyRequests, recThirdUnknown.Code)
+}
+
+func TestIngress_HubTokenDedupScopedBySender(t *testing.T) {
+	ctx := context.Background()
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+	now := time.Date(2026, 12, 13, 15, 30, 0, 0, time.UTC)
+
+	baseQ := durablequeue.NewQueue(cs, durablequeue.WithQueueClock(func() time.Time { return now }))
+	q := &wakeRecordingQueue{Queue: baseQ}
+
+	localStor, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "htdedup-bucket",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	fakeStor := &gcsFakeStorage{Storage: localStor}
+
+	projID := uuid.NewString()
+	require.NoError(t, cs.CreateProject(ctx, &store.Project{
+		ID:   projID,
+		Name: "hubtoken-dedup-proj",
+		Slug: "htdedup-" + projID[:8],
+	}))
+
+	newEp := func(name, authMode, sigMode string, secretVer int) *store.WebhookEndpoint {
+		ep := &store.WebhookEndpoint{
+			ID:                  uuid.NewString(),
+			ProjectID:           projID,
+			Name:                name,
+			OwnerPrincipalKind:  store.DelegationPrincipalUser,
+			OwnerPrincipalID:    uuid.NewString(),
+			OwnerCredentialKind: "session",
+			AuthMode:            authMode,
+			SecretVersion:       secretVer,
+			SignatureMode:       sigMode,
+			MaxBodyBytes:        256 * 1024,
+			Status:              store.WebhookEndpointStatusActive,
+			CreatedBy:           "user-1",
+		}
+		require.NoError(t, cs.CreateWebhookEndpoint(ctx, ep))
+		return ep
+	}
+
+	epHT1 := newEp("ht-ep-1", store.WebhookAuthModeHubToken, store.WebhookSignatureModeScionV1, 0)
+	epHT2 := newEp("ht-ep-2", store.WebhookAuthModeHubToken, store.WebhookSignatureModeScionV1, 0)
+	epHMAC := newEp("hmac-ep", store.WebhookAuthModeHMAC, store.WebhookSignatureModeScionV1, 1)
+
+	const hmacSecret = "aG1hYy1kZWR1cC1yZWdyZXNzaW9uLXNlY3JldC0zMmJ5dGVz"
+	var currentSender string
+
+	ing := trigger.NewIngress(trigger.IngressConfig{
+		Store:      cs,
+		QueueStore: cs,
+		Queue:      q,
+		Storage:    func() storage.Storage { return fakeStor },
+		LoadSecret: func(_ context.Context, _, _ string, _ int) (string, error) {
+			return hmacSecret, nil
+		},
+		AuthorizeHubToken: func(_ *http.Request, _ *store.WebhookEndpoint) trigger.HubTokenAuthResult {
+			return trigger.HubTokenAuthResult{
+				Authenticated: true,
+				Allowed:       true,
+				Sender:        currentSender,
+			}
+		},
+		ClientIP: func(r *http.Request) string { return r.RemoteAddr },
+		Limiter:  trigger.NewIngressLimiter(trigger.LimiterConfig{Now: func() time.Time { return now }}),
+		Enabled:  func() bool { return true },
+		Audit:    &memAuditSink{},
+		Now:      func() time.Time { return now },
+	})
+
+	postHubToken := func(epID, sender, delivery string, body []byte) trigger.IngressAcceptedResponse {
+		t.Helper()
+		currentSender = sender
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/"+epID, bytes.NewReader(body))
+		req.RemoteAddr = "198.51.100.10"
+		req.Header.Set("Content-Type", "application/json")
+		if delivery != "" {
+			req.Header.Set(trigger.HeaderDelivery, delivery)
+		}
+		rec := httptest.NewRecorder()
+		ing.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		var resp trigger.IngressAcceptedResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp
+	}
+
+	smallBody := []byte(`{"ok":true}`)
+
+	// 1. Two distinct authenticated senders reusing the same X-Scion-Delivery on
+	//    a hub_token endpoint both get 202 queued with distinct events.
+	respA := postHubToken(epHT1.ID, "user:alice", "shared-deliv-1", smallBody)
+	assert.Equal(t, trigger.IngressStatusQueued, respA.Status)
+	assert.Equal(t, int64(1), q.wakes.Load())
+
+	respB := postHubToken(epHT1.ID, "agent:bot-1", "shared-deliv-1", smallBody)
+	assert.Equal(t, trigger.IngressStatusQueued, respB.Status)
+	assert.NotEqual(t, respA.EventID, respB.EventID)
+	assert.Equal(t, int64(2), q.wakes.Load())
+
+	evA, err := cs.GetTriggerEvent(ctx, respA.EventID)
+	require.NoError(t, err)
+	assert.Equal(t, "user:alice\x1fshared-deliv-1", evA.DedupKey)
+	assert.Equal(t, "shared-deliv-1", evA.Attributes["delivery"], "attributes.delivery must preserve raw header")
+
+	evB, err := cs.GetTriggerEvent(ctx, respB.EventID)
+	require.NoError(t, err)
+	assert.Equal(t, "agent:bot-1\x1fshared-deliv-1", evB.DedupKey)
+	assert.Equal(t, "shared-deliv-1", evB.Attributes["delivery"])
+
+	// 2. Repeating the same delivery ID from the same sender returns 202 duplicate
+	//    pointing to that sender's own event ID.
+	dupA := postHubToken(epHT1.ID, "user:alice", "shared-deliv-1", smallBody)
+	assert.Equal(t, trigger.IngressStatusDuplicate, dupA.Status)
+	assert.Equal(t, respA.EventID, dupA.EventID)
+	assert.Equal(t, int64(2), q.wakes.Load())
+
+	dupB := postHubToken(epHT1.ID, "agent:bot-1", "shared-deliv-1", smallBody)
+	assert.Equal(t, trigger.IngressStatusDuplicate, dupB.Status)
+	assert.Equal(t, respB.EventID, dupB.EventID)
+	assert.Equal(t, int64(2), q.wakes.Load())
+
+	// 3. Keys remain endpoint-scoped: same sender + same delivery ID on another
+	//    hub_token endpoint in the same project is queued independently.
+	respOtherEp := postHubToken(epHT2.ID, "user:alice", "shared-deliv-1", smallBody)
+	assert.Equal(t, trigger.IngressStatusQueued, respOtherEp.Status)
+	assert.NotEqual(t, respA.EventID, respOtherEp.EventID)
+
+	// 4. Overflow payload (>64 KiB) exercises both the pre-upload advisory dedup
+	//    check and the authoritative in-lock dedup check.
+	overflowBody := []byte(`{"pad":"` + strings.Repeat("x", trigger.MaxPayloadBytes+1024) + `"}`)
+
+	ovA := postHubToken(epHT1.ID, "user:alice", "ov-shared-1", overflowBody)
+	assert.Equal(t, trigger.IngressStatusQueued, ovA.Status)
+	assert.Equal(t, int64(1), fakeStor.uploadCalls.Load())
+
+	// Different sender with the same delivery ID must NOT hit pre-upload dedup.
+	ovB := postHubToken(epHT1.ID, "agent:bot-1", "ov-shared-1", overflowBody)
+	assert.Equal(t, trigger.IngressStatusQueued, ovB.Status)
+	assert.NotEqual(t, ovA.EventID, ovB.EventID)
+	assert.Equal(t, int64(2), fakeStor.uploadCalls.Load())
+
+	// Same sender redelivering hits pre-upload advisory dedup without re-uploading.
+	ovDupA := postHubToken(epHT1.ID, "user:alice", "ov-shared-1", overflowBody)
+	assert.Equal(t, trigger.IngressStatusDuplicate, ovDupA.Status)
+	assert.Equal(t, ovA.EventID, ovDupA.EventID)
+	assert.Equal(t, int64(2), fakeStor.uploadCalls.Load(), "pre-upload dedup must avoid a redundant storage upload")
+
+	// 5. Non-hub_token (HMAC) endpoints keep byte-identical dedup_key semantics.
+	postHMAC := func(delivery string) trigger.IngressAcceptedResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/"+epHMAC.ID, bytes.NewReader(smallBody))
+		req.RemoteAddr = "198.51.100.20"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(trigger.HeaderDelivery, delivery)
+		req.Header.Set(trigger.HeaderSignature, trigger.SignScionV1(hmacSecret, now.Unix(), delivery, "", "", smallBody))
+		rec := httptest.NewRecorder()
+		ing.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		var resp trigger.IngressAcceptedResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp
+	}
+
+	hmacFirst := postHMAC("hmac-deliv-1")
+	assert.Equal(t, trigger.IngressStatusQueued, hmacFirst.Status)
+	evHMAC, err := cs.GetTriggerEvent(ctx, hmacFirst.EventID)
+	require.NoError(t, err)
+	assert.Equal(t, "hmac-deliv-1", evHMAC.DedupKey, "non-hub_token dedup_key must remain byte-identical")
+
+	hmacDup := postHMAC("hmac-deliv-1")
+	assert.Equal(t, trigger.IngressStatusDuplicate, hmacDup.Status)
+	assert.Equal(t, hmacFirst.EventID, hmacDup.EventID)
 }

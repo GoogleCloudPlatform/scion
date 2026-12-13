@@ -248,6 +248,23 @@ func TestWebhookIngress_HubTokenAuthMatrix(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.DelegationPrincipalAgent+":"+boundAg.ID, evBound.Attributes["sender"])
 
+	// 7a. Different authenticated sender reusing member's delivery ID ("ht-uat-ok")
+	//     on the same hub_token endpoint -> 202 queued (dedup is scoped by sender),
+	//     and repeating it from the same sender -> 202 duplicate.
+	recBoundShared := postHook(epID, "", boundTok, "ht-uat-ok", payload)
+	require.Equal(t, http.StatusAccepted, recBoundShared.Code, recBoundShared.Body.String())
+	var accBoundShared trigger.IngressAcceptedResponse
+	require.NoError(t, json.Unmarshal(recBoundShared.Body.Bytes(), &accBoundShared))
+	assert.Equal(t, trigger.IngressStatusQueued, accBoundShared.Status)
+	assert.NotEqual(t, accUAT.EventID, accBoundShared.EventID)
+
+	recBoundSharedDup := postHook(epID, "", boundTok, "ht-uat-ok", payload)
+	require.Equal(t, http.StatusAccepted, recBoundSharedDup.Code, recBoundSharedDup.Body.String())
+	var accBoundSharedDup trigger.IngressAcceptedResponse
+	require.NoError(t, json.Unmarshal(recBoundSharedDup.Body.Bytes(), &accBoundSharedDup))
+	assert.Equal(t, trigger.IngressStatusDuplicate, accBoundSharedDup.Status)
+	assert.Equal(t, accBoundShared.EventID, accBoundSharedDup.EventID)
+
 	// 7b. Owner agent's own token -> 202 queued.
 	recOwnerAg := postHook(ownedEpID, "", boundTok, "ht-owner-ag", payload)
 	require.Equal(t, http.StatusAccepted, recOwnerAg.Code, recOwnerAg.Body.String())

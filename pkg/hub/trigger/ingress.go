@@ -597,6 +597,7 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// unauthenticated caller always receives 401/403 (§8.1 step 7).
 	var (
 		verifiedHdrs VerifiedHeaders
+		authRes      HubTokenAuthResult
 		sigModeAttr  string
 		senderAttr   string
 	)
@@ -616,7 +617,7 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "webhook verification unavailable", nil)
 			return
 		}
-		authRes := h.authorizeHubToken(r, ep)
+		authRes = h.authorizeHubToken(r, ep)
 		if !authRes.Authenticated {
 			h.rejectedBadSig.Add(1)
 			h.recordMetric(IngressResultRejectedAuth)
@@ -829,7 +830,7 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ev, eventAttr, attrOK := buildWebhookTriggerEvent(ep, r.Header, delivery, eventHdr, subjectHdr, clientIP, sigModeAttr, senderAttr, hintErr, body, isOverflow, now, h.newEventID)
+	ev, eventAttr, attrOK := buildWebhookTriggerEvent(ep, authRes, r.Header, delivery, eventHdr, subjectHdr, clientIP, sigModeAttr, senderAttr, hintErr, body, isOverflow, now, h.newEventID)
 	if !attrOK {
 		h.rejectedBadHeader.Add(1)
 		h.recordMetric(IngressResultRejectedBadHeader)
@@ -849,8 +850,8 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Pre-tx non-locking dedup check: an early 202 duplicate avoids a
 		// pointless upload on redelivery. Authoritative dedup still runs
 		// inside LockTriggerQuota below.
-		if delivery != "" {
-			existing, gErr := h.store.GetTriggerEventByDedupKey(ctx, store.TriggerSourceKindWebhook, ep.ID, ev.DedupKey)
+		if dedupKey := webhookDedupKey(ep, authRes, delivery); dedupKey != "" {
+			existing, gErr := h.store.GetTriggerEventByDedupKey(ctx, store.TriggerSourceKindWebhook, ep.ID, dedupKey)
 			if gErr == nil && existing != nil {
 				h.writeDuplicateAccepted(w, ctx, ep, existing.ID, eventAttr, len(body), clientIP)
 				return
@@ -968,8 +969,8 @@ func (h *Ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// §6.2: duplicate redeliveries (when X-Scion-Delivery is present) are
 		// acknowledged with 202 "duplicate" BEFORE the pending-cap and overflow
 		// budget checks so a redelivery at the cap never returns 429.
-		if delivery != "" {
-			existing, gErr := tx.GetTriggerEventByDedupKey(txCtx, store.TriggerSourceKindWebhook, ep.ID, ev.DedupKey)
+		if dedupKey := webhookDedupKey(ep, authRes, delivery); dedupKey != "" {
+			existing, gErr := tx.GetTriggerEventByDedupKey(txCtx, store.TriggerSourceKindWebhook, ep.ID, dedupKey)
 			if gErr == nil && existing != nil {
 				dupEventID = existing.ID
 				return ret(errDuplicateDelivery)
@@ -1181,8 +1182,36 @@ func WebhookEventType(eventHeader string) string {
 	return "webhook.received"
 }
 
+// webhookDedupSeparator separates the authenticated sender from the delivery
+// ID in trigger_events.dedup_key on hub_token endpoints (ptone/scion#9217).
+// ASCII Unit Separator (U+001F) is rejected by isPrintableString in
+// X-Scion-Delivery and is valid UTF-8 in PostgreSQL TEXT/VARCHAR columns
+// (unlike NUL, which PostgreSQL rejects with SQLSTATE 22021).
+const webhookDedupSeparator = "\x1f"
+
+// webhookDedupKey returns the stored trigger_events.dedup_key for a non-empty
+// delivery ID. On hub_token endpoints it scopes the key by the authenticated
+// sender (<sender>\x1f<delivery>) so one authorized principal cannot suppress
+// another principal's delivery by reusing a delivery ID; other auth modes
+// return delivery verbatim. Returns "" when delivery is empty, or when either
+// part contains control characters (defence in depth alongside
+// validateSignedRoutingHeaders).
+func webhookDedupKey(ep *store.WebhookEndpoint, auth HubTokenAuthResult, delivery string) string {
+	if delivery == "" {
+		return ""
+	}
+	if ep != nil && ep.AuthMode == store.WebhookAuthModeHubToken {
+		if !isPrintableString(delivery) || !isPrintableString(auth.Sender) {
+			return ""
+		}
+		return auth.Sender + webhookDedupSeparator + delivery
+	}
+	return delivery
+}
+
 func buildWebhookTriggerEvent(
 	ep *store.WebhookEndpoint,
+	auth HubTokenAuthResult,
 	hdr http.Header,
 	delivery, eventHdr, subjectHdr, clientIP, sigModeAttr, senderAttr, routingHintErr string,
 	body []byte,
@@ -1201,7 +1230,7 @@ func buildWebhookTriggerEvent(
 		subject = subject + "/" + subjectHdr
 	}
 
-	dedupKey := delivery
+	dedupKey := webhookDedupKey(ep, auth, delivery)
 	if dedupKey == "" {
 		dedupKey = uuid.NewString()
 	}

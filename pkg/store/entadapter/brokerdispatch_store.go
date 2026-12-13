@@ -197,12 +197,15 @@ func (s *BrokerDispatchStore) ClaimBrokerDispatch(ctx context.Context, id, hubIn
 //   - op "message": clears the entire args payload (which carries full message
 //     bodies and structured envelopes) so message content never outlives chat
 //     retention or lingers on broker_dispatch rows (ptone/scion#9944).
+//   - op "finalize_env": clears the entire args payload (which carries only
+//     gathered env vars and transient homeFiles) so caller env values are not
+//     retained after finalisation (ptone/scion#9140).
 //   - all other ops: removes only the "homeFiles" key (trigger event bodies).
 //
 // Returns (scrubbed, true) if args should be updated, or (raw, false) when no
 // change is needed.
 func scrubDispatchArgs(op, raw string) (string, bool) {
-	if op == "message" {
+	if op == "message" || op == "finalize_env" {
 		if raw == "" {
 			return "", false
 		}
@@ -243,8 +246,8 @@ func scrubHomeFilesFromDispatchArgs(raw string) (string, bool) {
 // CompleteBrokerDispatch marks a dispatch done and records its result JSON.
 // The update is guarded by state=in_progress (CAS) so a done or failed
 // dispatch cannot be flipped by a stale or duplicate completion call.
-// Sensitive args (message bodies for op "message", HomeFiles for other ops)
-// are scrubbed in the same update via scrubDispatchArgs.
+// Sensitive args (full payload for ops "message" and "finalize_env", HomeFiles
+// for other ops) are scrubbed in the same update via scrubDispatchArgs.
 func (s *BrokerDispatchStore) CompleteBrokerDispatch(ctx context.Context, id, result string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
@@ -286,8 +289,9 @@ func (s *BrokerDispatchStore) CompleteBrokerDispatch(ctx context.Context, id, re
 // is written in the same update, so a reader that sees the failed state also
 // sees its result. The update is guarded by state=in_progress (CAS) so a
 // completed or already-failed dispatch cannot be overwritten by a stale
-// failure call. Sensitive args (message bodies for op "message", HomeFiles for
-// other ops) are scrubbed in the same update via scrubDispatchArgs.
+// failure call. Sensitive args (full payload for ops "message" and
+// "finalize_env", HomeFiles for other ops) are scrubbed in the same update
+// via scrubDispatchArgs.
 func (s *BrokerDispatchStore) FailBrokerDispatch(ctx context.Context, id, errMsg, result string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
@@ -909,8 +913,8 @@ func (s *BrokerDispatchStore) ReapStuckDispatch(ctx context.Context, stuckBefore
 		return 0, 0, mapError(err)
 	}
 
-	// Scrub sensitive args (HomeFiles or op "message" payloads) from any stuck
-	// rows about to be marked failed.
+	// Scrub sensitive args (HomeFiles, op "message", or op "finalize_env"
+	// payloads) from any stuck rows about to be marked failed.
 	hfRows, err := s.client.BrokerDispatch.Query().
 		Where(
 			stuckPred,
@@ -918,6 +922,7 @@ func (s *BrokerDispatchStore) ReapStuckDispatch(ctx context.Context, stuckBefore
 			brokerdispatch.Or(
 				brokerdispatch.ArgsContains(`"homeFiles"`),
 				brokerdispatch.OpEQ("message"),
+				brokerdispatch.OpEQ("finalize_env"),
 			),
 		).
 		Select(brokerdispatch.FieldID, brokerdispatch.FieldOp, brokerdispatch.FieldArgs).
