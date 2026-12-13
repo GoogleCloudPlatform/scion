@@ -143,3 +143,13 @@ func TestMessageHelpPointsToMessagingSkill(t *testing.T) {
 	require.GreaterOrEqual(t, recipients, 0, "messageCmd.Long must keep its Recipients reference")
 	assert.Less(t, pointer, recipients, "the scion-messaging pointer must precede the Recipients reference")
 }
+
+func TestMessageHelpDocumentsBodyMentions(t *testing.T) {
+	long := strings.Join(strings.Fields(messageCmd.Long), " ")
+	assert.Contains(t, long, "Mentions in message body:",
+		"messageCmd.Long must include a body-mentions section")
+	assert.Contains(t, long, "delivers a mention notification",
+		"messageCmd.Long must state that @<agent-name> in the body delivers a mention notification")
+	assert.Contains(t, long, "omit @",
+		"messageCmd.Long must state how to reference an agent without notifying it")
+}

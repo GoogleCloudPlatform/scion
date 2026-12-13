@@ -502,7 +502,7 @@ func (s *Server) resolveOutboundRouting(
 						"reason", resErr.Reason,
 					)
 					writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-						"conversation_ref could not be resolved", nil)
+						"conversation_ref could not be resolved: not a member of this conversation or it does not exist; message the agent by name (@<agent-name>) or user (@<email>) instead", nil)
 				}
 				return nil, resolveErr
 			}

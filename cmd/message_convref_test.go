@@ -1418,3 +1418,115 @@ func TestSendMessageViaConversation_OutboundPath_Deferred(t *testing.T) {
 	assert.Contains(t, output, "agent conv:"+convID+" is reincarnating; message saved to history and will be seen on catch-up")
 	assert.Contains(t, output, "msg-deferred-outbound")
 }
+
+func TestSendMessageViaConversation_ConvNotMemberError(t *testing.T) {
+	convID := "00000000-0000-0000-0000-000000004008"
+	ref := &messaging.Reference{
+		Kind:  messaging.RefConversation,
+		Value: convID,
+		Raw:   "conv:" + convID,
+	}
+
+	tests := []struct {
+		name          string
+		status        int
+		body          string
+		wantSubstr    []string
+		notWantSubstr []string
+		noRepeat      string
+	}{
+		{
+			name:   "legacy hub bare collapsed 400",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"code":"invalid_request","message":"conversation_ref could not be resolved"}}`,
+			wantSubstr: []string{
+				"not a member of this conversation",
+				"@<agent-name>",
+				"conv:" + convID,
+			},
+			noRepeat: "not a member of this conversation",
+		},
+		{
+			name:   "current hub detailed collapsed 400",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"code":"invalid_request","message":"conversation_ref could not be resolved: not a member of this conversation or it does not exist; message the agent by name (@<agent-name>) or user (@<email>) instead"}}`,
+			wantSubstr: []string{
+				"not a member of this conversation",
+				"@<agent-name>",
+				"conv:" + convID,
+			},
+			noRepeat: "not a member of this conversation",
+		},
+		{
+			name:   "narrow-mode group non-participant 403",
+			status: http.StatusForbidden,
+			body:   `{"error":{"code":"message_denied","message":"Message delivery denied","details":{"reason":"sender_not_group_participant","mode":"direct"}}}`,
+			wantSubstr: []string{
+				"not a member of this conversation",
+				"@<agent-name>",
+				"conv:" + convID,
+			},
+			noRepeat: "not a member of this conversation",
+		},
+		{
+			name:   "unrelated 400 stays generic",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"code":"invalid_request","message":"message body is empty"}}`,
+			wantSubstr: []string{
+				"failed to send message to conv:" + convID,
+				"message body is empty",
+			},
+			notWantSubstr: []string{
+				"not a member of this conversation",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := saveMessageTestState()
+			defer orig.restore()
+			t.Setenv("SCION_AGENT_NAME", "test-sender-agent")
+
+			projectID := "proj-convref-not-member"
+			projectPrefix := "/api/v1/projects/" + projectID + "/agents/"
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/healthz" && r.Method == http.MethodGet:
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok"})
+				case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, projectPrefix) && strings.HasSuffix(r.URL.Path, "/outbound-message"):
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			client, err := hubclient.New(server.URL)
+			require.NoError(t, err)
+
+			hubCtx := &HubContext{
+				Client:    client,
+				Endpoint:  server.URL,
+				ProjectID: projectID,
+			}
+
+			err = sendMessageViaConversation(hubCtx, ref, "hello", false, false, nil)
+			require.Error(t, err)
+			msg := err.Error()
+			for _, sub := range tc.wantSubstr {
+				assert.Contains(t, msg, sub)
+			}
+			for _, sub := range tc.notWantSubstr {
+				assert.NotContains(t, msg, sub)
+			}
+			if tc.noRepeat != "" {
+				assert.Equal(t, 1, strings.Count(msg, tc.noRepeat),
+					"error message should not repeat %q: %s", tc.noRepeat, msg)
+			}
+		})
+	}
+}
