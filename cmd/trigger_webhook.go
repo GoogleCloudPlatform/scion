@@ -631,7 +631,7 @@ func printWebhookEndpointDetail(ep *hubclient.WebhookEndpoint) {
 }
 
 // escapeShellDoubleQuoted escapes characters that are special inside POSIX
-// double-quoted shell strings (`\`, `"`, `$`, and `` ` ``).
+// double-quoted shell strings (`\`, `"`, `$`, and “ ` “).
 func escapeShellDoubleQuoted(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(s)
 }
