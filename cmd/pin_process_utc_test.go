@@ -31,14 +31,13 @@ import (
 // store-writing subcommands, including hub secret migrate, which
 // opens the hub database directly.
 var pinProcessUTCAllowedFuncs = map[string]bool{
-	"runServerStart":        true,
-	"runServerMigrate":      true,
-	"runMigrateStorage":     true,
-	"runServerDMMigration":  true,
-	"runServerBackfill":     true,
-	"runRecoverAuthz":       true,
-	"runSecretMigrate":      true,
-	"runSecretMigrateNames": true,
+	"runServerStart":       true,
+	"runServerMigrate":     true,
+	"runMigrateStorage":    true,
+	"runServerDMMigration": true,
+	"runServerBackfill":    true,
+	"runRecoverAuthz":      true,
+	"runSecretMigrate":     true,
 }
 
 // TestPinProcessUTC_CallSitesAreExactlyTheAllowList is a static (AST) test
