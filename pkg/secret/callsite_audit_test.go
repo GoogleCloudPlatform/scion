@@ -377,6 +377,8 @@ var legacyEntryConsumers = map[string]legacyEntryConsumer{
 		"\"\" with a keyring file: NewConduitPeerAuth checks PeerSecret against every ring generation (CheckPeerSecretNotInRing)"},
 	"sessionSecretValue@cmd/server_foreground.go:validateServerPreflight": {1, consumerLegacyOnly,
 		"\"\" with a keyring file: validateConduitPeerSecret compares the peer secret with every ring generation"},
+	"sessionSecretValue@cmd/server_startup_preflight.go:validateStartupConfigWithOptions": {1, consumerLegacyOnly,
+		"read-only startup preflight: \"\" with a keyring file (and cleared once cfg.KeyringFile loads); legacy mode only"},
 
 	// Test admin tier G7: refuses a non-empty SharedSigningSecret, which in
 	// ring mode is the legacy entry (signing_keys_hub_local also refuses the
@@ -399,6 +401,8 @@ var legacyEntryConsumers = map[string]legacyEntryConsumer{
 		"legacy cipher only without a keyring file (the file branch returns first)"},
 	"NewLegacyValueCipher@cmd/server_keyring.go:buildServerValueCipher": {1, consumerLegacyOnly,
 		"legacy cipher only without a keyring file"},
+	"NewLegacyValueCipher@cmd/server_startup_preflight.go:validateStartupConfigWithOptions": {1, consumerLegacyOnly,
+		"read-only startup preflight: legacy cipher only without a keyring file (the keyring branch runs first)"},
 	"SharedSigningSecret@pkg/hub/keyring.go:serverValueCipher": {1, consumerLegacyOnly,
 		"legacy cipher only without a keyring file (cfg.ValueCipher or the file branch returns first)"},
 	"NewLegacyValueCipher@pkg/hub/keyring.go:serverValueCipher": {1, consumerLegacyOnly,
