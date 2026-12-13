@@ -1959,7 +1959,13 @@ func isTriggerFireTerminalStatus(status string) bool {
 	}
 }
 
-func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID, eventID string, firedAt time.Time, status, errMsg string) error {
+func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID, eventID string, firedAt time.Time, status, errMsg string, opts ...store.FireCounterOption) error {
+	var neutralForAutoPause bool
+	for _, o := range opts {
+		if o.NeutralForAutoPause {
+			neutralForAutoPause = true
+		}
+	}
 	tid, err := parseUUID(triggerID)
 	if err != nil {
 		return err
@@ -1991,6 +1997,9 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 			alreadyCounted               bool
 			priorFlushedError            bool
 			priorFlushedConsecutiveError bool
+			hasNonTerminalSibling        bool
+			hasAnyConsecErrorSibling     bool
+			hasAnyFiredSibling           bool
 			unflushedErrStatus           string
 			unflushedErrMsg              string
 			unflushedErrAt               time.Time
@@ -2002,6 +2011,12 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 			terminalUnflushedIDs         []uuid.UUID
 		)
 		for _, row := range rows {
+			if isTriggerFireConsecutiveErrorStatus(row.Status) {
+				hasAnyConsecErrorSibling = true
+			}
+			if row.Status == store.TriggerFireStatusFired {
+				hasAnyFiredSibling = true
+			}
 			if row.CounterFlushed {
 				alreadyCounted = true
 				if isTriggerFireErrorStatus(row.Status) {
@@ -2013,6 +2028,7 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 				continue
 			}
 			if !isTriggerFireTerminalStatus(row.Status) {
+				hasNonTerminalSibling = true
 				continue
 			}
 			terminalUnflushedIDs = append(terminalUnflushedIDs, row.ID)
@@ -2064,19 +2080,31 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 		// Track consecutive-error status (failed|refused) separately from effStatus
 		// so an earlier expired sibling does not mask a later failed/refused sibling,
 		// while error_count and last_fire_* continue to follow effStatus.
+		// Neutral flushes (per-event refusals, Hub-reaped fires) leave consecutive
+		// error counters untouched.
 		consecErrStatus := ""
 		consecErrAt := firedAt.UTC()
-		if isTriggerFireConsecutiveErrorStatus(status) {
-			consecErrStatus = status
-		} else if unflushedConsecErrStatus != "" {
-			consecErrStatus = unflushedConsecErrStatus
-			if consecErrAt.IsZero() {
-				consecErrAt = unflushedConsecErrAt
+		if !neutralForAutoPause {
+			if isTriggerFireConsecutiveErrorStatus(status) {
+				consecErrStatus = status
+			} else if unflushedConsecErrStatus != "" {
+				consecErrStatus = unflushedConsecErrStatus
+				if consecErrAt.IsZero() {
+					consecErrAt = unflushedConsecErrAt
+				}
 			}
 		}
 		if consecErrAt.IsZero() {
 			consecErrAt = effAt
 		}
+
+		// Defer the fired reset until the event is complete: reset only when
+		// there is no non-terminal sibling and no failed/refused sibling.
+		canResetConsec := !neutralForAutoPause &&
+			!hasNonTerminalSibling &&
+			!hasAnyConsecErrorSibling &&
+			!isTriggerFireConsecutiveErrorStatus(effStatus) &&
+			(effStatus == store.TriggerFireStatusFired || hasAnyFiredSibling)
 
 		if !alreadyCounted {
 			counters := c.Trigger.UpdateOneID(tid).AddFireCount(1).SetUpdated(now)
@@ -2088,7 +2116,7 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 				if aErr := applyConsecutiveErrorIncrement(ctx, c, tid, consecErrAt, counters); aErr != nil {
 					return aErr
 				}
-			case effStatus == store.TriggerFireStatusFired:
+			case canResetConsec:
 				counters.SetConsecutiveErrorCount(0).ClearConsecutiveErrorSince()
 			}
 			if uErr := counters.Exec(ctx); uErr != nil {
@@ -2110,7 +2138,8 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 		} else {
 			addError := isTriggerFireErrorStatus(effStatus) && !priorFlushedError
 			addConsecError := consecErrStatus != "" && !priorFlushedConsecutiveError
-			if addError || addConsecError {
+			resetConsec := !addConsecError && canResetConsec
+			if addError || addConsecError || resetConsec {
 				counters := c.Trigger.UpdateOneID(tid).SetUpdated(now)
 				if addError {
 					counters.AddErrorCount(1)
@@ -2119,6 +2148,8 @@ func (s *TriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID,
 					if aErr := applyConsecutiveErrorIncrement(ctx, c, tid, consecErrAt, counters); aErr != nil {
 						return aErr
 					}
+				} else if resetConsec {
+					counters.SetConsecutiveErrorCount(0).ClearConsecutiveErrorSince()
 				}
 				if uErr := counters.Exec(ctx); uErr != nil {
 					return mapError(uErr)
@@ -4408,7 +4439,7 @@ func (s *TriggerStore) ReapExpiredTriggerFiresWithOptions(ctx context.Context, n
 				SetReleasedAt(now.Truncate(time.Microsecond)).
 				Save(ctx)
 			if f.ActionType != store.TriggerActionNotify {
-				_ = s.FlushTriggerEventCounters(ctx, f.TriggerID.String(), f.EventID.String(), now, store.TriggerFireStatusFailed, errMsg)
+				_ = s.FlushTriggerEventCounters(ctx, f.TriggerID.String(), f.EventID.String(), now, store.TriggerFireStatusFailed, errMsg, store.FireCounterOption{NeutralForAutoPause: true})
 			}
 		}
 	}

@@ -1037,6 +1037,10 @@ func TestTriggerAutoPauseExperimentRegistered(t *testing.T) {
 	if !strings.Contains(e.Description, "hub.triggers") {
 		t.Fatalf("description must name hub.triggers: %q", e.Description)
 	}
+	const wantSentence = "Per-event refusals (bot sender, stale replay) and Hub-reaped fires do not count."
+	if !strings.Contains(e.Description, wantSentence) {
+		t.Fatalf("%s description missing %q; got %q", TriggerAutoPause, wantSentence, e.Description)
+	}
 }
 
 // TestTriggerFireReclaimExperimentRegistered pins hub.trigger_fire_reclaim (ptone/scion#10607):
