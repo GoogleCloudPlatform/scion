@@ -789,6 +789,13 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/jira_secrets.go", Function: "deleteJiraHubSecret", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub-scoped Jira ASA internal secret cleanup (fallback when no secretBackend is wired), called only from route-guarded hub.jira.update admin paths", Scope: "pkg/hub/jira_secrets.go"}},
 
 	// -----------------------------------------------------------------------
+	// pkg/hub/internal/notifsecrets/store.go — Hub-scoped notification channel secrets
+	// -----------------------------------------------------------------------
+	{File: "pkg/hub/internal/notifsecrets/store.go", Function: "SetParam", Symbol: "UpsertSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub-scoped internal notification channel secret persistence (fallback when no secretBackend is wired), called only from route-guarded admin server-config PUT paths", Scope: "pkg/hub/internal/notifsecrets/store.go"}},
+	{File: "pkg/hub/internal/notifsecrets/store.go", Function: "LoadParam", Symbol: "GetSecretValue", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub-scoped internal notification channel secret read (fallback when no secretBackend is wired) for ChannelRegistry resolution; never returned to users or agents", Scope: "pkg/hub/internal/notifsecrets/store.go"}},
+	{File: "pkg/hub/internal/notifsecrets/store.go", Function: "DeleteParam", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub-scoped internal notification channel secret orphan/rollback cleanup (fallback when no secretBackend is wired), called only from route-guarded admin server-config PUT paths", Scope: "pkg/hub/internal/notifsecrets/store.go"}},
+
+	// -----------------------------------------------------------------------
 	// pkg/hub/invite_service.go — invite code creation
 	// -----------------------------------------------------------------------
 	{File: "pkg/hub/invite_service.go", Function: "CreateInvite", Symbol: "CreateInviteCode", OperationID: "user.admin.invite"},
