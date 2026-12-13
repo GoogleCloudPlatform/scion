@@ -134,9 +134,12 @@ describe('project-app helpers', () => {
     expect(shortCommit(undefined)).toBe('');
   });
 
-  it('composes SCM source URLs with ref and optional sub-path', () => {
+  it('composes SCM source URLs with /tree/<ref> and optional sub-path', () => {
     expect(buildApplicationSourceUrl('https://github.com/acme/app', 'v1.3.0')).toBe(
-      'https://github.com/acme/app?ref=v1.3.0'
+      'https://github.com/acme/app/tree/v1.3.0'
+    );
+    expect(buildApplicationSourceUrl('https://github.com/acme/app', 'release/v1')).toBe(
+      'https://github.com/acme/app/tree/release/v1'
     );
     expect(
       buildApplicationSourceUrl('https://github.com/acme/app', 'v1.3.0', 'apps/code-review')
@@ -273,6 +276,77 @@ describe('scion-project-app-binding-card', () => {
     expect(card.shadowRoot?.querySelector('[data-app-binding-load-error]')?.textContent).toContain(
       'database unavailable'
     );
+  });
+
+  it('refreshes binding state and revision after a failed upgrade so Retry Upgrade uses the updated revision', async () => {
+    let currentBinding: ProjectAppBinding = { ...SAMPLE_BINDING, revision: 4, applyState: 'ok' };
+    const upgradeBodies: Array<Record<string, unknown>> = [];
+    let failNextApply = true;
+
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/app/upgrade')) {
+        const body = parseJsonBody(init?.body);
+        upgradeBodies.push(body);
+        if (!body.dryRun && failNextApply) {
+          failNextApply = false;
+          currentBinding = { ...currentBinding, revision: 6, applyState: 'failed' };
+          return Promise.resolve(
+            jsonResponse({ error: { message: 'apply failed mid-upgrade' } }, 500)
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({ ...SAMPLE_UPGRADE_DRY_RUN, dryRun: Boolean(body.dryRun) })
+        );
+      }
+      return Promise.resolve(jsonResponse({ binding: currentBinding }));
+    }) as unknown as typeof fetch;
+
+    const card = document.createElement(
+      'scion-project-app-binding-card'
+    ) as ScionProjectAppBindingCard;
+    card.projectId = 'proj-app-1';
+    card.canUpdate = true;
+    document.body.append(card);
+
+    await vi.waitFor(() => {
+      expect(card.shadowRoot?.querySelector('[data-app-upgrade-btn]')).toBeTruthy();
+    });
+
+    (card.shadowRoot?.querySelector('[data-app-upgrade-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const dlg = card.shadowRoot?.querySelector(
+        'scion-project-app-diff-dialog'
+      ) as ScionProjectAppDiffDialog | null;
+      expect(dlg?.shadowRoot?.querySelector('[data-exec-ack-checkbox]')).toBeTruthy();
+    });
+
+    const dialog = card.shadowRoot?.querySelector(
+      'scion-project-app-diff-dialog'
+    ) as ScionProjectAppDiffDialog;
+    const ack = dialog.shadowRoot?.querySelector('[data-exec-ack-checkbox]') as HTMLElement & {
+      checked: boolean;
+    };
+    ack.checked = true;
+    ack.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    (dialog.shadowRoot?.querySelector('[data-confirm-app-diff-btn]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(card.shadowRoot?.querySelector('[data-app-apply-incomplete-banner]')).toBeTruthy();
+    });
+    expect(card.shadowRoot?.querySelector('[data-app-upgrade-btn]')?.textContent).toContain(
+      'Retry Upgrade'
+    );
+
+    // Retry submits with refreshed revision 6
+    (dialog.shadowRoot?.querySelector('[data-confirm-app-diff-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(upgradeBodies.length).toBe(3);
+    });
+    expect(upgradeBodies[1].expectedRevision).toBe(4);
+    expect(upgradeBodies[2].expectedRevision).toBe(6);
   });
 });
 
@@ -480,12 +554,12 @@ describe('scion-project-import-panel (application git mode)', () => {
 
     expect(requests[0].body).toMatchObject({
       dryRun: true,
-      sourceUrl: 'https://github.com/acme/scion-code-review?ref=v1.3.0',
+      sourceUrl: 'https://github.com/acme/scion-code-review/tree/v1.3.0',
       application: { bind: true },
     });
     expect(lastState?.canSubmit).toBe(false);
     expect(lastState?.request).toMatchObject({
-      sourceUrl: 'https://github.com/acme/scion-code-review?ref=v1.3.0',
+      sourceUrl: 'https://github.com/acme/scion-code-review/tree/v1.3.0',
       expectedSourceCommit: 'a1b2c3d4e5f6',
       application: { bind: true },
     });

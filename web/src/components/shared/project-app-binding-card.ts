@@ -485,6 +485,7 @@ export class ScionProjectAppBindingCard extends LitElement {
                 this.diffDialogOpen = false;
               }}
               @app-binding-applied=${() => this.onDiffApplied()}
+              @app-binding-stale=${() => void this.loadBinding()}
             ></scion-project-app-diff-dialog>
           `
         : nothing}

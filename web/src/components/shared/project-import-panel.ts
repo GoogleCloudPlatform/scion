@@ -760,7 +760,15 @@ export class ScionProjectImportPanel extends LitElement {
   }
 
   private invalidateApplicationPlan(): void {
-    if (this.resolvedSourceUrl || this.plan || this.allItems.length > 0 || this.acknowledged) {
+    if (
+      this.resolvedSourceUrl ||
+      this.plan ||
+      this.allItems.length > 0 ||
+      this.acknowledged ||
+      this.loading
+    ) {
+      this.dryRunGeneration++;
+      this.loading = false;
       this.resolvedSourceUrl = '';
       this.plan = null;
       this.allItems = [];

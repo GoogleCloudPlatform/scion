@@ -448,12 +448,12 @@ test.describe('P8.4 Application Web Surfaces', () => {
     await expect.poll(() => importBodies.length).toBe(2);
     expect(importBodies[0]).toMatchObject({
       dryRun: true,
-      sourceUrl: 'https://github.com/acme/scion-code-review?ref=v1.3.0',
+      sourceUrl: 'https://github.com/acme/scion-code-review/tree/v1.3.0',
       application: { bind: true },
     });
     expect(importBodies[1]).toMatchObject({
       dryRun: false,
-      sourceUrl: 'https://github.com/acme/scion-code-review?ref=v1.3.0',
+      sourceUrl: 'https://github.com/acme/scion-code-review/tree/v1.3.0',
       expectedSourceCommit: 'a1b2c3d4e5f6',
       acknowledgeExecutableContent: true,
       application: { bind: true },

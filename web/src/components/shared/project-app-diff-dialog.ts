@@ -483,6 +483,14 @@ export class ScionProjectAppDiffDialog extends LitElement {
     } catch (err) {
       if (gen !== this.planGeneration) return;
       this.error = err instanceof Error ? err.message : 'Failed to compute plan';
+      if (this.error.includes('409') || this.error.toLowerCase().includes('revision')) {
+        this.dispatchEvent(
+          new CustomEvent('app-binding-stale', {
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }
     } finally {
       if (gen === this.planGeneration) {
         this.loading = false;
@@ -535,6 +543,12 @@ export class ScionProjectAppDiffDialog extends LitElement {
       this.requestClose();
     } catch (err) {
       this.error = err instanceof Error ? err.message : `Failed to ${this.mode} application`;
+      this.dispatchEvent(
+        new CustomEvent('app-binding-stale', {
+          bubbles: true,
+          composed: true,
+        })
+      );
     } finally {
       this.applying = false;
     }
@@ -876,6 +890,8 @@ export class ScionProjectAppDiffDialog extends LitElement {
                       .value=${this.targetRef}
                       @sl-input=${(e: Event) => {
                         this.targetRef = (e.target as HTMLElement & { value: string }).value;
+                        this.planGeneration++;
+                        this.loading = false;
                         this.dryRunResult = null;
                         this.acknowledged = false;
                       }}

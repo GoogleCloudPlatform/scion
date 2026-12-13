@@ -180,15 +180,23 @@ export function buildApplicationSourceUrl(repoUrl: string, ref?: string, subPath
       return base;
     }
     const cleanPath = u.pathname.replace(/\/+$/, '').replace(/\.git$/, '');
+    const targetRef = cleanRef || 'main';
+    const encodedRef = targetRef
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
     if (cleanSub) {
-      const targetRef = cleanRef || 'main';
-      u.pathname = `${cleanPath}/tree/${encodeURIComponent(targetRef)}/${cleanSub}`;
+      const encodedSub = cleanSub
+        .split('/')
+        .filter(Boolean)
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      u.pathname = `${cleanPath}/tree/${encodedRef}/${encodedSub}`;
       return u.toString();
     }
-    if (cleanRef) {
-      u.searchParams.set('ref', cleanRef);
-      return u.toString();
-    }
+    u.pathname = `${cleanPath}/tree/${encodedRef}`;
+    return u.toString();
   } catch {
     // Non-URL input (e.g. shorthand); return trimmed base as-is for Hub validation.
   }
