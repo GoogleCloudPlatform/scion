@@ -41,7 +41,11 @@ import '@shoelace-style/shoelace/dist/components/tag/tag.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 
-import { PROJECT_TEMPLATE_BUNDLES_FLAG, setFeatureFlag } from '../../src/utils/feature-flags.js';
+import {
+  PROJECT_APPLICATIONS_FLAG,
+  PROJECT_TEMPLATE_BUNDLES_FLAG,
+  setFeatureFlag,
+} from '../../src/utils/feature-flags.js';
 import '../../src/components/pages/project-detail.js';
 import '../../src/components/pages/project-create.js';
 import '../../src/components/pages/settings.js';
@@ -50,10 +54,12 @@ import type { PageData } from '../../src/shared/types.js';
 const params = new URLSearchParams(window.location.search);
 const page = params.get('page') || 'detail';
 const flagOn = params.get('flag') !== 'off';
+const appFlagOn = params.get('appFlag') === 'on';
 const role = params.get('role') || 'owner';
 const projectId = params.get('projectId') || 'proj-p5-1';
 
 setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, flagOn);
+setFeatureFlag(PROJECT_APPLICATIONS_FLAG, appFlagOn);
 
 // Mirror main.ts SPA navigation listener for nav-click events in the fixture.
 document.addEventListener('nav-click', (e: Event) => {

@@ -100,8 +100,25 @@ export interface ExportManifestResult {
   digest: string;
 }
 
+export interface ApplicationImportOptions {
+  bind?: boolean;
+  sourceKind?: string;
+}
+
+export interface PlannedApplication {
+  mountName: string;
+  pathOnPath: boolean;
+  binFiles?: string[];
+  scriptFiles?: string[];
+  binaryPaths?: string[];
+  hasBinaries?: boolean;
+  fileCount?: number;
+  totalBytes?: number;
+}
+
 export interface ImportRequest {
   dryRun?: boolean;
+  sourceUrl?: string;
   name?: string;
   slug?: string;
   asTemplate?: boolean;
@@ -111,6 +128,8 @@ export interface ImportRequest {
   resolutions?: Record<string, string>;
   acknowledgeExecutableContent?: boolean;
   expectedDigest?: string;
+  expectedSourceCommit?: string;
+  application?: ApplicationImportOptions;
 }
 
 export interface ManifestSummary {
@@ -189,10 +208,12 @@ export interface BundleProjectSpec {
 
 export interface ImportPlan {
   digest: string;
+  snapshotDigest?: string;
   sourceCommit?: string;
   name: string;
   slug: string;
   manifest: ManifestSummary;
+  application?: PlannedApplication;
   readme?: string;
   project?: BundleProjectSpec;
   settings?: Record<string, unknown>;
@@ -208,6 +229,8 @@ export interface ImportPlan {
 export interface ProjectImportResponse {
   project: Project;
   digest: string;
+  snapshotDigest?: string;
+  sourceCommit?: string;
   checklist?: ChecklistItem[];
   warnings?: string[];
 }
@@ -361,6 +384,34 @@ export async function executeImportBundle(
   });
   if (!res.ok) {
     throw new Error(await extractApiError(res, `Failed to import template bundle (${res.status})`));
+  }
+  return (await res.json()) as ProjectImportResponse;
+}
+
+/** Runs a JSON dry-run inspection for a git-backed Scion Application. */
+export async function dryRunImportApplication(req: ImportRequest): Promise<ImportPlan> {
+  const res = await apiFetch('/api/v1/projects/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...req, dryRun: true }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await extractApiError(res, `Failed to inspect application source (${res.status})`)
+    );
+  }
+  return (await res.json()) as ImportPlan;
+}
+
+/** Executes a JSON project creation bound to a git-backed Scion Application. */
+export async function executeImportApplication(req: ImportRequest): Promise<ProjectImportResponse> {
+  const res = await apiFetch('/api/v1/projects/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...req, dryRun: false }),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Failed to install application (${res.status})`));
   }
   return (await res.json()) as ProjectImportResponse;
 }

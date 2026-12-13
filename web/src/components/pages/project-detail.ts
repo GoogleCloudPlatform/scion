@@ -187,6 +187,7 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   agentsColumnPickerEnabled,
   isFeatureEnabled,
+  projectApplicationsEnabled,
   projectTemplateBundlesEnabled,
   tokenBudgetsEnabled,
   tokenomicsPricingEnabled,
@@ -661,14 +662,34 @@ export class ScionPageProjectDetail extends LitElement {
   private templateBundlesFlagEnabled = false;
 
   @state()
+  private applicationsFlagEnabled = false;
+
+  @state()
+  private appBindingCardLoaded = false;
+
+  @state()
   private exportDialogOpen = false;
 
   @state()
   private exportDialogLoaded = false;
 
+  private ensureAppBindingCardLoaded(): void {
+    if (
+      this.applicationsFlagEnabled &&
+      this.templateBundlesFlagEnabled &&
+      !this.appBindingCardLoaded
+    ) {
+      void import('../shared/project-app-binding-card.js').then(() => {
+        this.appBindingCardLoaded = true;
+      });
+    }
+  }
+
   private boundOnFeatureFlagsChanged = (): void => {
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
     this.templateBundlesFlagEnabled = projectTemplateBundlesEnabled();
+    this.applicationsFlagEnabled = projectApplicationsEnabled();
+    this.ensureAppBindingCardLoaded();
     const nextWorkspaceMigration = workspaceMigrationEnabled();
     if (nextWorkspaceMigration !== this.workspaceMigrationFlagEnabled) {
       this.workspaceMigrationFlagEnabled = nextWorkspaceMigration;
@@ -1604,6 +1625,8 @@ export class ScionPageProjectDetail extends LitElement {
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
     this.workspaceMigrationFlagEnabled = workspaceMigrationEnabled();
     this.templateBundlesFlagEnabled = projectTemplateBundlesEnabled();
+    this.applicationsFlagEnabled = projectApplicationsEnabled();
+    this.ensureAppBindingCardLoaded();
 
     // Set SSE scope to this project (receives all agent events within
     // project) before the first load: a drain belongs to the scope
@@ -3855,6 +3878,15 @@ export class ScionPageProjectDetail extends LitElement {
               .projectId=${this.projectId}
               .project=${this.project}
             ></scion-project-import-checklist-banner>
+          `
+        : nothing}
+      ${this.applicationsFlagEnabled && this.templateBundlesFlagEnabled && this.appBindingCardLoaded
+        ? html`
+            <scion-project-app-binding-card
+              .projectId=${this.projectId}
+              .canUpdate=${can(this.project?._capabilities, 'update')}
+              @app-binding-changed=${() => void this.loadData()}
+            ></scion-project-app-binding-card>
           `
         : nothing}
 

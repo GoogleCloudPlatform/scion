@@ -42,11 +42,12 @@ import {
 } from '../../client/git-remote.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
+  projectApplicationsEnabled,
   projectSshKeyEnabled,
   projectTemplateBundlesEnabled,
   scmMultiProviderEnabled,
 } from '../../utils/feature-flags.js';
-import { executeImportBundle } from '../../client/project-bundle.js';
+import { executeImportApplication, executeImportBundle } from '../../client/project-bundle.js';
 import type { ImportPanelStateDetail } from '../shared/project-import-panel.js';
 import { detectScmProvider, scmProviderIcon } from '../../shared/scm.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
@@ -67,6 +68,9 @@ const START_BLANK = 'blank';
 
 /** "Start from" value for importing an exported .scion-project.tgz bundle (P5). */
 const START_EXPORTED_TEMPLATE = 'exported-template';
+
+/** "Start from" value for binding a git-backed Scion Application (P8.4). */
+const START_APPLICATION_GIT = 'application-git';
 
 /** Safety cap on template-list pages followed (see loadTemplates). */
 const MAX_TEMPLATE_PAGES = 20;
@@ -488,12 +492,30 @@ export class ScionPageProjectCreate extends LitElement {
   }
 
   private get selectedTemplate(): ProjectTemplate | null {
-    if (this.startFrom === START_BLANK || this.startFrom === START_EXPORTED_TEMPLATE) return null;
+    if (
+      this.startFrom === START_BLANK ||
+      this.startFrom === START_EXPORTED_TEMPLATE ||
+      this.startFrom === START_APPLICATION_GIT
+    ) {
+      return null;
+    }
     return this.templates.find((t) => t.id === this.startFrom) ?? null;
   }
 
   private get isExportedTemplateMode(): boolean {
     return this.startFrom === START_EXPORTED_TEMPLATE && projectTemplateBundlesEnabled();
+  }
+
+  private get isApplicationGitMode(): boolean {
+    return (
+      this.startFrom === START_APPLICATION_GIT &&
+      projectApplicationsEnabled() &&
+      projectTemplateBundlesEnabled()
+    );
+  }
+
+  private get isImportPanelMode(): boolean {
+    return this.isExportedTemplateMode || this.isApplicationGitMode;
   }
 
   private onLocalPathInput(e: Event): void {
@@ -1063,7 +1085,10 @@ export class ScionPageProjectCreate extends LitElement {
     this.error = null;
     this.importState = null;
     this.seededImportDigest = null;
-    if (this.startFrom === START_EXPORTED_TEMPLATE && !this.importPanelLoaded) {
+    if (
+      (this.startFrom === START_EXPORTED_TEMPLATE || this.startFrom === START_APPLICATION_GIT) &&
+      !this.importPanelLoaded
+    ) {
       void import('../shared/project-import-panel.js').then(() => {
         this.importPanelLoaded = true;
       });
@@ -1205,7 +1230,7 @@ export class ScionPageProjectCreate extends LitElement {
   }
 
   private async handleSubmit(_e: Event): Promise<void> {
-    if (this.isExportedTemplateMode) {
+    if (this.isImportPanelMode) {
       await this.submitFromExportedTemplate();
       return;
     }
@@ -1434,8 +1459,13 @@ export class ScionPageProjectCreate extends LitElement {
 
   private async submitFromExportedTemplate(): Promise<void> {
     const state = this.importState;
-    if (!state?.canSubmit || !state.file || !state.plan) {
-      this.error = state?.blockReason || 'Upload and review a template bundle first.';
+    const isApp = this.isApplicationGitMode;
+    if (!state?.canSubmit || (!isApp && !state.file) || !state.plan) {
+      this.error =
+        state?.blockReason ||
+        (isApp
+          ? 'Enter a git repository URL and review the application plan first.'
+          : 'Upload and review a template bundle first.');
       return;
     }
     this.submitting = true;
@@ -1453,7 +1483,9 @@ export class ScionPageProjectCreate extends LitElement {
       if (this.slugManuallyEdited && this.slug.trim()) {
         req.slug = this.slug.trim();
       }
-      const res = await executeImportBundle(state.file, req);
+      const res = isApp
+        ? await executeImportApplication(req)
+        : await executeImportBundle(state.file!, req);
       const projectId = res.project?.id;
       if (!projectId) {
         throw new Error('No project ID returned by import.');
@@ -1461,8 +1493,16 @@ export class ScionPageProjectCreate extends LitElement {
       dispatchMembershipChanged({ kind: 'project', id: projectId });
       this.navigateToProject(projectId);
     } catch (err) {
-      console.error('Failed to import project template bundle:', err);
-      this.error = err instanceof Error ? err.message : 'Failed to import template bundle.';
+      console.error(
+        isApp ? 'Failed to install application:' : 'Failed to import project template bundle:',
+        err
+      );
+      this.error =
+        err instanceof Error
+          ? err.message
+          : isApp
+            ? 'Failed to install application.'
+            : 'Failed to import template bundle.';
     } finally {
       this.submitting = false;
     }
@@ -1548,11 +1588,13 @@ export class ScionPageProjectCreate extends LitElement {
         >
           <sl-icon
             slot="prefix"
-            name=${this.isExportedTemplateMode
-              ? 'file-earmark-zip'
-              : template
-                ? 'files'
-                : 'file-earmark'}
+            name=${this.isApplicationGitMode
+              ? 'git'
+              : this.isExportedTemplateMode
+                ? 'file-earmark-zip'
+                : template
+                  ? 'files'
+                  : 'file-earmark'}
           ></sl-icon>
           <sl-option value=${START_BLANK}>
             <sl-icon slot="prefix" name="file-earmark"></sl-icon>
@@ -1565,6 +1607,15 @@ export class ScionPageProjectCreate extends LitElement {
                   <sl-icon slot="prefix" name="file-earmark-zip"></sl-icon>
                   From exported template…
                   <span slot="suffix" class="opt-desc">Upload a .scion-project.tgz bundle</span>
+                </sl-option>
+              `
+            : nothing}
+          ${projectApplicationsEnabled() && projectTemplateBundlesEnabled()
+            ? html`
+                <sl-option value=${START_APPLICATION_GIT} data-start-from-application-git>
+                  <sl-icon slot="prefix" name="git"></sl-icon>
+                  From application (git)…
+                  <span slot="suffix" class="opt-desc">Bind a git-versioned Scion Application</span>
                 </sl-option>
               `
             : nothing}
@@ -2070,7 +2121,8 @@ export class ScionPageProjectCreate extends LitElement {
 
   private renderForm(): TemplateResult {
     const template = this.selectedTemplate;
-    const isExported = this.isExportedTemplateMode;
+    const isExported = this.isImportPanelMode;
+    const isAppGit = this.isApplicationGitMode;
     const workspaceTypes = this.availableWorkspaceTypes;
     const submitDisabled = this.submitting || (isExported && !this.importState?.canSubmit);
     return html`
@@ -2104,6 +2156,7 @@ export class ScionPageProjectCreate extends LitElement {
                   ${this.importPanelLoaded
                     ? html`
                         <scion-project-import-panel
+                          .sourceMode=${isAppGit ? 'application' : 'archive'}
                           @import-state-change=${(e: CustomEvent<ImportPanelStateDetail>) =>
                             this.onImportStateChange(e)}
                         ></scion-project-import-panel>
@@ -2129,11 +2182,13 @@ export class ScionPageProjectCreate extends LitElement {
               @click=${(e: Event) => this.handleSubmit(e)}
             >
               <sl-icon slot="prefix" name="folder-plus"></sl-icon>
-              ${isExported
-                ? 'Import Project'
-                : template
-                  ? 'Create from template'
-                  : 'Create Project'}
+              ${isAppGit
+                ? 'Create & Bind Project'
+                : isExported
+                  ? 'Import Project'
+                  : template
+                    ? 'Create from template'
+                    : 'Create Project'}
             </sl-button>
             <a href="/projects" style="text-decoration: none;">
               <sl-button variant="default" ?disabled=${this.submitting}> Cancel </sl-button>

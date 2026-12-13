@@ -631,6 +631,21 @@ export function profileDisplayNameEnabled(): boolean {
 }
 
 /**
+ * Scion Applications (project.applications, ptone/scion#11027):
+ * shows the Application Binding Card and Upgrade/Rollback/Detach dialogs on
+ * project detail, and the "From application (git)…" option in New Project.
+ * Presentation only: the hub enforces project.applications (and
+ * project.template_bundles) on /api/v1/projects/{id}/app* and
+ * /api/v1/projects/import with application.bind (404 while off). Default OFF.
+ */
+export const PROJECT_APPLICATIONS_FLAG = 'project.applications';
+
+/** Whether Scion Application UI surfaces are enabled in this session. */
+export function projectApplicationsEnabled(): boolean {
+  return isFeatureEnabled(PROJECT_APPLICATIONS_FLAG);
+}
+
+/**
  * Project SSH git keys (git.project_ssh_key, ptone/scion#1421):
  * shows the Project -> Settings -> Git access card for SSH deploy keys and
  * pinned known_hosts, and the SSH remote hint on project creation. Presentation
