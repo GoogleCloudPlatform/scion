@@ -1536,6 +1536,7 @@ func (s *Server) handleSkillUpload(w http.ResponseWriter, r *http.Request, skill
 		hubURL := s.proxyBaseURL(r)
 		uploadURLs = rewriteLocalUploadURLs(uploadURLs, hubURL, "skills", skillID)
 		uploadURLs = withSkillVersionUploadQuery(uploadURLs, req.Version)
+		manifestURL = clearLocalManifestURL(manifestURL)
 	}
 
 	writeJSON(w, http.StatusOK, UploadResponse{
@@ -1763,6 +1764,7 @@ func (s *Server) handleSkillDownload(w http.ResponseWriter, r *http.Request, ski
 		hubURL := s.proxyBaseURL(r)
 		downloadURLs = rewriteLocalDownloadURLs(downloadURLs, hubURL, "skills", skillID)
 		downloadURLs = withSkillVersionDownloadQuery(downloadURLs, sv.Version)
+		manifestURL = clearLocalManifestURL(manifestURL)
 	}
 
 	writeJSON(w, http.StatusOK, DownloadResponse{

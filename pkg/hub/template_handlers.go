@@ -1129,6 +1129,7 @@ func (s *Server) handleTemplateDownload(w http.ResponseWriter, r *http.Request, 
 	if stor.Provider() == storage.ProviderLocal {
 		hubURL := s.proxyBaseURL(r)
 		downloadURLs = rewriteLocalTemplateDownloadURLs(downloadURLs, hubURL, id, isBlobLayout(template))
+		manifestURL = clearLocalManifestURL(manifestURL)
 		if GetBrokerIdentityFromContext(ctx) != nil && template.Scope == store.TemplateScopeUser {
 			downloadURLs = appendAgentIDToDownloadURLs(downloadURLs, r.URL.Query().Get(api.AgentIDQueryParam))
 		}

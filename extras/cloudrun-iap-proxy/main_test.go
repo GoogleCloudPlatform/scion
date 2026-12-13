@@ -219,17 +219,23 @@ func TestProxyErrorReturns502(t *testing.T) {
 	}
 }
 
-// No client-supplied forwarding header reaches the backend: the proxy sets
-// X-Forwarded-Proto to the scheme of this connection, X-Forwarded-For to the
-// immediate peer and X-Forwarded-Host to the served host, and drops
-// Forwarded, whatever the client sent.
+// Client-supplied Forwarded, X-Forwarded-For, and X-Forwarded-Host are always
+// replaced by the proxy, and Connection cannot strip the proxy's headers.
+// X-Forwarded-Proto honors a single valid http/https GFE value when
+// TrustGFEProto=true (the default), rejects multi-value/invalid headers, and
+// reflects only the proxy's own TLS connection when TrustGFEProto=false.
 func TestProxyReplacesClientForwardingHeaders(t *testing.T) {
 	for name, tc := range map[string]struct {
-		tls  bool
-		want string
+		trustGFEProto bool
+		tls           bool
+		inProtos      []string
+		want          string
 	}{
-		"plain http connection (Cloud Run)": {want: "http"},
-		"proxy terminated TLS":              {tls: true, want: "https"},
+		"TrustGFEProto=false ignores single client https":        {trustGFEProto: false, inProtos: []string{"https"}, want: "http"},
+		"TrustGFEProto=false proxy terminated TLS":               {trustGFEProto: false, tls: true, inProtos: []string{"http"}, want: "https"},
+		"TrustGFEProto=true honors single GFE https":             {trustGFEProto: true, inProtos: []string{"https"}, want: "https"},
+		"TrustGFEProto=true rejects multi-value XFP (Cloud Run)": {trustGFEProto: true, inProtos: []string{"https", "ftp"}, want: "http"},
+		"TrustGFEProto=true proxy terminated TLS":                {trustGFEProto: true, tls: true, inProtos: []string{"https", "ftp"}, want: "https"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var gotProto, gotForwarded, gotFor, gotHost []string
@@ -251,10 +257,9 @@ func TestProxyReplacesClientForwardingHeaders(t *testing.T) {
 			if tc.tls {
 				req.TLS = &tls.ConnectionState{}
 			}
-			// What a client might send to claim TLS it did not use, or to
-			// contradict the proxy.
-			req.Header.Add("X-Forwarded-Proto", "https")
-			req.Header.Add("X-Forwarded-Proto", "ftp")
+			for _, p := range tc.inProtos {
+				req.Header.Add("X-Forwarded-Proto", p)
+			}
 			req.Header.Set("Forwarded", "for=198.51.100.7;proto=https")
 			req.Header.Set("X-Forwarded-For", "198.51.100.7")
 			req.Header.Set("X-Forwarded-Host", "attacker.example")
@@ -264,7 +269,12 @@ func TestProxyReplacesClientForwardingHeaders(t *testing.T) {
 			req.Host = "hub.example.com"
 			req.RemoteAddr = "203.0.113.9:4321"
 			rr := httptest.NewRecorder()
-			newMux(backendURL).ServeHTTP(rr, req)
+			handler := newMuxWithConfig(&proxyConfig{
+				Mode:          proxyModeIAP,
+				TargetURL:     backendURL,
+				TrustGFEProto: tc.trustGFEProto,
+			})
+			handler.ServeHTTP(rr, req)
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d", rr.Code)
 			}
@@ -585,6 +595,8 @@ func TestPublicProxy_HeaderStripping(t *testing.T) {
 		"Cf-Access-Authenticated-User-Email": "attacker@example.com",
 		"Cookie":                             "scion_session=forged",
 		"Authorization":                      "Bearer scion_pat_forged",
+		"Proxy-Authorization":                "Bearer forged-iap-oidc",
+		"X-Serverless-Authorization":         "Bearer forged-cloudrun-oidc",
 		"X-Forwarded-User-Email":             "attacker@example.com",
 		"X-Forwarded-User-Id":                "99999",
 		"X-Scion-Agent-Token":                "forged-agent-token",
@@ -658,14 +670,15 @@ func TestPublicProxy_ClientIPAndForwarding(t *testing.T) {
 		backendURL, _ := url.Parse(backend.URL)
 
 		handler := newMuxWithConfig(&proxyConfig{
-			Mode:        proxyModePublic,
-			TargetURL:   backendURL,
-			PublicHost:  "public.example.com",
-			TrustGFEXFF: true,
+			Mode:          proxyModePublic,
+			TargetURL:     backendURL,
+			PublicHost:    "public.example.com",
+			TrustGFEXFF:   true,
+			TrustGFEProto: true,
 		})
 
-		// Caller 1 with spoofed leftmost IP; GFE appended real client IP 198.51.100.42.
-		// X-Forwarded-Proto always reflects this proxy's own connection (http when TLS is nil).
+		// Caller 1 with spoofed leftmost IP; GFE appended real client IP 198.51.100.42
+		// and set X-Forwarded-Proto: https, which is honored when TrustGFEProto=true.
 		req1 := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
 		req1.RemoteAddr = "10.128.0.9:50000"
 		req1.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.42")
@@ -679,8 +692,8 @@ func TestPublicProxy_ClientIPAndForwarding(t *testing.T) {
 		if len(gotXFF) != 1 || gotXFF[0] != "198.51.100.42" {
 			t.Errorf("req1 X-Forwarded-For = %q, want [198.51.100.42]", gotXFF)
 		}
-		if len(gotProto) != 1 || gotProto[0] != "http" {
-			t.Errorf("req1 X-Forwarded-Proto = %q, want [http]", gotProto)
+		if len(gotProto) != 1 || gotProto[0] != "https" {
+			t.Errorf("req1 X-Forwarded-Proto = %q, want [https]", gotProto)
 		}
 		if len(gotForwarded) != 0 {
 			t.Errorf("req1 Forwarded = %q, want empty", gotForwarded)
@@ -743,10 +756,11 @@ func TestPublicProxy_ClientIPAndForwarding(t *testing.T) {
 		backendURL, _ := url.Parse(backend.URL)
 
 		handler := newMuxWithConfig(&proxyConfig{
-			Mode:        proxyModePublic,
-			TargetURL:   backendURL,
-			PublicHost:  "public.example.com",
-			TrustGFEXFF: false,
+			Mode:          proxyModePublic,
+			TargetURL:     backendURL,
+			PublicHost:    "public.example.com",
+			TrustGFEXFF:   false,
+			TrustGFEProto: false,
 		})
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
@@ -999,11 +1013,12 @@ func TestProxy_NonCanonicalPathsForwardedUnchanged(t *testing.T) {
 					}
 
 					cfg := &proxyConfig{
-						Mode:        mode,
-						TargetURL:   backendURL,
-						PublicHost:  "public.example.com",
-						ContentHost: "content.example-usercontent.com",
-						TrustGFEXFF: true,
+						Mode:          mode,
+						TargetURL:     backendURL,
+						PublicHost:    "public.example.com",
+						ContentHost:   "content.example-usercontent.com",
+						TrustGFEXFF:   true,
+						TrustGFEProto: true,
 					}
 					handler := newMuxWithConfig(cfg)
 
@@ -1058,8 +1073,8 @@ func TestProxy_NonCanonicalPathsForwardedUnchanged(t *testing.T) {
 					if got := hit.Headers.Values("Forwarded"); len(got) != 0 {
 						t.Errorf("Forwarded leaked: %q", got)
 					}
-					if got := hit.Headers.Values("X-Forwarded-Proto"); len(got) != 1 || got[0] != "http" {
-						t.Errorf("X-Forwarded-Proto = %q, want [http]", got)
+					if got := hit.Headers.Values("X-Forwarded-Proto"); len(got) != 1 || got[0] != "https" {
+						t.Errorf("X-Forwarded-Proto = %q, want [https]", got)
 					}
 
 					if mode == proxyModePublic {
@@ -1225,6 +1240,303 @@ func TestProxy_WireNonCanonicalPaths(t *testing.T) {
 			}
 			if len(gotAuth) != 0 {
 				t.Errorf("Authorization leaked on wire: %q", gotAuth)
+			}
+		})
+	}
+}
+
+func TestProxy_HonorsGFEForwardedProto(t *testing.T) {
+	tests := []struct {
+		name          string
+		mode          string
+		trustGFEProto bool
+		tls           bool
+		headers       map[string][]string
+		wantProto     string
+	}{
+		{
+			name:          "iap mode honors single GFE https",
+			mode:          proxyModeIAP,
+			trustGFEProto: true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"https"}},
+			wantProto:     "https",
+		},
+		{
+			name:          "iap mode honors uppercase trimmed GFE HTTPS",
+			mode:          proxyModeIAP,
+			trustGFEProto: true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {" HTTPS "}},
+			wantProto:     "https",
+		},
+		{
+			name:          "iap mode honors single GFE http",
+			mode:          proxyModeIAP,
+			trustGFEProto: true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"http"}},
+			wantProto:     "http",
+		},
+		{
+			name:          "iap mode rejects comma-separated X-Forwarded-Proto",
+			mode:          proxyModeIAP,
+			trustGFEProto: true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"https, http"}},
+			wantProto:     "http",
+		},
+		{
+			name:          "iap mode rejects multiple X-Forwarded-Proto headers",
+			mode:          proxyModeIAP,
+			trustGFEProto: true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"https", "https"}},
+			wantProto:     "http",
+		},
+		{
+			name:          "iap mode rejects non-http scheme",
+			mode:          proxyModeIAP,
+			trustGFEProto: true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"javascript"}},
+			wantProto:     "http",
+		},
+		{
+			name:          "iap mode TLS connection cannot be downgraded to http",
+			mode:          proxyModeIAP,
+			trustGFEProto: true,
+			tls:           true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"http"}},
+			wantProto:     "https",
+		},
+		{
+			name:          "iap mode TRUST_GFE_PROTO=false ignores X-Forwarded-Proto",
+			mode:          proxyModeIAP,
+			trustGFEProto: false,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"https"}},
+			wantProto:     "http",
+		},
+		{
+			name:          "public mode honors single GFE https when TRUST_GFE_PROTO=true",
+			mode:          proxyModePublic,
+			trustGFEProto: true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"https"}},
+			wantProto:     "https",
+		},
+		{
+			name:          "public mode rejects multiple X-Forwarded-Proto headers",
+			mode:          proxyModePublic,
+			trustGFEProto: true,
+			headers:       map[string][]string{"X-Forwarded-Proto": {"https", "http"}},
+			wantProto:     "http",
+		},
+		{
+			name:          "Connection header cannot strip GFE X-Forwarded-Proto",
+			mode:          proxyModeIAP,
+			trustGFEProto: true,
+			headers: map[string][]string{
+				"X-Forwarded-Proto": {"https"},
+				"Connection":        {"X-Forwarded-Proto, X-Forwarded-Host"},
+			},
+			wantProto: "https",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotProto, gotForwarded []string
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotProto = r.Header.Values("X-Forwarded-Proto")
+				gotForwarded = r.Header.Values("Forwarded")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer backend.Close()
+			backendURL, err := url.Parse(backend.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cfg := &proxyConfig{
+				Mode:          tc.mode,
+				TargetURL:     backendURL,
+				PublicHost:    "public.example.com",
+				TrustGFEXFF:   true,
+				TrustGFEProto: tc.trustGFEProto,
+			}
+			handler := newMuxWithConfig(cfg)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/templates/t1/upload", nil)
+			req.Host = "hub.example.com"
+			req.RemoteAddr = "10.128.0.9:50000"
+			req.TLS = nil
+			if tc.tls {
+				req.TLS = &tls.ConnectionState{}
+			}
+			for k, vals := range tc.headers {
+				for _, v := range vals {
+					req.Header.Add(k, v)
+				}
+			}
+			req.Header.Set("Forwarded", "for=198.51.100.7;proto=https")
+
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rr.Code)
+			}
+			if len(gotProto) != 1 || gotProto[0] != tc.wantProto {
+				t.Errorf("backend X-Forwarded-Proto = %q, want [%q]", gotProto, tc.wantProto)
+			}
+			if len(gotForwarded) != 0 {
+				t.Errorf("backend Forwarded = %q, want empty", gotForwarded)
+			}
+		})
+	}
+}
+
+func TestProxy_DefaultNewMuxHonorsGFEProto(t *testing.T) {
+	var gotProto, gotHost string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotProto = r.Header.Get("X-Forwarded-Proto")
+		gotHost = r.Header.Get("X-Forwarded-Host")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+	backendURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/templates/t1/upload", nil)
+	req.Host = "hub.example.com"
+	req.Header.Set("X-Forwarded-Proto", "https")
+
+	rr := httptest.NewRecorder()
+	newMux(backendURL).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if gotProto != "https" {
+		t.Errorf("X-Forwarded-Proto = %q, want %q", gotProto, "https")
+	}
+	if gotHost != "hub.example.com" {
+		t.Errorf("X-Forwarded-Host = %q, want %q", gotHost, "hub.example.com")
+	}
+}
+
+func TestProxy_PreserveHostInIAPMode(t *testing.T) {
+	var gotHost, gotXFH string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		gotXFH = r.Header.Get("X-Forwarded-Host")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+	backendURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &proxyConfig{
+		Mode:          proxyModeIAP,
+		TargetURL:     backendURL,
+		TrustGFEProto: true,
+		PreserveHost:  true,
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/templates/t1/upload", nil)
+	req.Host = "hub.example.com"
+	req.Header.Set("X-Forwarded-Proto", "https")
+
+	rr := httptest.NewRecorder()
+	newMuxWithConfig(cfg).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if gotHost != "hub.example.com" {
+		t.Errorf("backend r.Host = %q, want %q", gotHost, "hub.example.com")
+	}
+	if gotXFH != "hub.example.com" {
+		t.Errorf("backend X-Forwarded-Host = %q, want %q", gotXFH, "hub.example.com")
+	}
+}
+
+func TestParseProxyConfig_TrustGFEProtoAndPreserveHost(t *testing.T) {
+	tests := []struct {
+		name              string
+		env               map[string]string
+		wantErr           bool
+		wantTrustGFEProto bool
+		wantPreserveHost  bool
+	}{
+		{
+			name:              "iap defaults TrustGFEProto=true PreserveHost=false",
+			env:               map[string]string{"TARGET_URL": "http://10.128.0.10:8080"},
+			wantTrustGFEProto: true,
+			wantPreserveHost:  false,
+		},
+		{
+			name: "iap explicit TRUST_GFE_PROTO=false and PRESERVE_HOST=true",
+			env: map[string]string{
+				"TARGET_URL":      "http://10.128.0.10:8080",
+				"TRUST_GFE_PROTO": "false",
+				"PRESERVE_HOST":   "true",
+			},
+			wantTrustGFEProto: false,
+			wantPreserveHost:  true,
+		},
+		{
+			name: "public defaults TrustGFEProto=true",
+			env: map[string]string{
+				"PROXY_MODE":  "public",
+				"TARGET_URL":  "http://10.128.0.10:8080",
+				"PUBLIC_HOST": "public.example.com",
+			},
+			wantTrustGFEProto: true,
+			wantPreserveHost:  false,
+		},
+		{
+			name: "invalid TRUST_GFE_PROTO fails closed",
+			env: map[string]string{
+				"TARGET_URL":      "http://10.128.0.10:8080",
+				"TRUST_GFE_PROTO": "maybe",
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid PRESERVE_HOST fails closed",
+			env: map[string]string{
+				"TARGET_URL":    "http://10.128.0.10:8080",
+				"PRESERVE_HOST": "maybe",
+			},
+			wantErr: true,
+		},
+		{
+			name: "public mode rejects PRESERVE_HOST=true",
+			env: map[string]string{
+				"PROXY_MODE":    "public",
+				"TARGET_URL":    "http://10.128.0.10:8080",
+				"PUBLIC_HOST":   "public.example.com",
+				"PRESERVE_HOST": "true",
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseProxyConfig(mapGetenv(tc.env))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil (cfg=%+v)", cfg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.TrustGFEProto != tc.wantTrustGFEProto {
+				t.Errorf("TrustGFEProto = %v, want %v", cfg.TrustGFEProto, tc.wantTrustGFEProto)
+			}
+			if cfg.PreserveHost != tc.wantPreserveHost {
+				t.Errorf("PreserveHost = %v, want %v", cfg.PreserveHost, tc.wantPreserveHost)
 			}
 		})
 	}
