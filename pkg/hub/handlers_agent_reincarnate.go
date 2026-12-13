@@ -977,19 +977,6 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 		writeMoveRefusal(w, ref, v)
 		return
 	}
-	// Flat Cloud Run instances do not support per-agent GCP identities (agents
-	// run only as the instance's configured service_account). Evaluated after
-	// move eligibility so Check 0, Check 7 authz, and HostSARecord verdicts
-	// retain precedence.
-	if flatCloudRunBroker(dst) && fresh.GCPIdentity != nil {
-		mode := fresh.GCPIdentity.MetadataMode
-		if mode == store.GCPMetadataModeAssign || (mode == store.GCPMetadataModePassthrough && !fresh.GCPIdentity.RequireLocalRuntime) {
-			ValidationError(w, fmt.Sprintf(
-				"agent %q: flat Cloud Run Runtime Broker %s does not support per-agent GCP identities (mode %q)",
-				agent.Slug, brokerDisplayName(dst), mode), nil)
-			return
-		}
-	}
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, ReincarnateAgentResponse{
 			AgentID:        agent.ID,

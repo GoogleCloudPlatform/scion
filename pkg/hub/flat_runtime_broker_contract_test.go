@@ -32,6 +32,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1262,12 +1264,13 @@ func TestFlatReincarnate_FlatToFlatExportMoveEndToEnd(t *testing.T) {
 //  1. A source-bound broker host service account record reaches
 //     evaluateMoveEligibility instead of failing pre-verdict with 400
 //     validation_error, preserving Check 0 (runtime_target), Check 7 authz
-//     (broker policy / dispatch), and Check 7 HostSARecord (409 conflict with
+//     (dispatch authorization), and Check 7 HostSARecord (409 conflict with
 //     MoveVerdict).
-//  2. Moving an agent with a per-agent GCP identity onto a flat Cloud Run
-//     target is refused after move eligibility on both dry-run and live
-//     requests with 400 validation_error, without shadowing Check 0 experiment
-//     gating.
+//  2. Moving onto a flat Cloud Run target gates on hub.flat_cloudrun_target at
+//     Check 0 (412 experiment_disabled when off) and, when enabled, admits
+//     assign (project-scoped verified SA) and explicit passthrough through
+//     planReincarnateMove (matching create and in-place reincarnate; broker
+//     decides fail-closed).
 func TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck(t *testing.T) {
 	ctx := context.Background()
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
@@ -1354,7 +1357,7 @@ func TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck(t
 	assert.Equal(t, ErrCodeRuntimeTargetMoveUnsupported, code)
 	assertVerdictFailedAt(t, verdict, moveCheckRuntimeTarget)
 
-	// 3. Unauthorized target (broker policy admin_managed_only for a project member) fails at Check 7 with 403 before HostSARecord.
+	// 3. Unauthorized target (caller lacks dispatch authorization via canDispatchToBroker) fails at Check 7 with 403 before HostSARecord.
 	dstAdminOnly := &store.RuntimeBroker{
 		ID:               tid("flat-hsa-admin-dst-" + t.Name()),
 		Name:             "flat-hsa-admin-dst",
@@ -1381,7 +1384,7 @@ func TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck(t
 	assert.Equal(t, ErrCodeForbidden, code)
 	assertVerdictFailedAt(t, verdict, moveCheckAccess)
 
-	// 4. Flat Cloud Run target refuses per-agent GCP identity after move eligibility (and does not shadow Check 0 experiment gate).
+	// 4. Flat Cloud Run target gates on hub.flat_cloudrun_target at Check 0 and admits assign and explicit passthrough when enabled.
 	dstCR := &store.RuntimeBroker{
 		ID:               tid("flat-cr-dst-" + t.Name()),
 		Name:             "flat-cr-dst",
@@ -1436,18 +1439,101 @@ func TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck(t
 	assert.Equal(t, ErrCodeExperimentDisabled, code)
 	assertVerdictFailedAt(t, verdict, moveCheckRuntimeTarget)
 
-	// With hub.flat_cloudrun_target enabled, both dry-run and live moves refuse per-agent GCP identity with 400 validation_error.
+	// With hub.flat_cloudrun_target enabled, dry-run moves with assign and explicit passthrough pass planReincarnateMove.
 	setFlatExperiments(t, f.srv, true, true)
-	for _, dryRun := range []bool{true, false} {
-		rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithAssignSA.ID+"/reincarnate", ReincarnateAgentRequest{
-			DryRun:       dryRun,
-			ForceMove:    true,
-			TargetBroker: dstCR.ID,
-		})
-		requireAPIError(t, rec, http.StatusBadRequest, ErrCodeValidationError)
-		assert.Contains(t, decodeFlatAPIError(t, rec).Message, "flat Cloud Run Runtime Broker")
-		assert.Contains(t, decodeFlatAPIError(t, rec).Message, "does not support per-agent GCP identities")
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithAssignSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		ForceMove:    true,
+		TargetBroker: dstCR.ID,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var assignCRResp ReincarnateAgentResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &assignCRResp))
+	require.NotNil(t, assignCRResp.MoveVerdict)
+	assert.True(t, assignCRResp.MoveVerdict.Eligible)
+	assert.Equal(t, "cloudrun", assignCRResp.MoveVerdict.RuntimeType)
+
+	agentWithPassthrough := f.unpinnedAgentOnWith(t, "flat-cr-passthrough-agent", src.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.PinnedRuntimeBrokerID = src.ID
+		ag.PinnedRuntimeTargetID = src.RuntimeTarget.ID
+		ag.PinnedRuntimeTargetType = src.RuntimeTarget.Type
+		ag.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+			MetadataMode: store.GCPMetadataModePassthrough,
+		}
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, agentWithPassthrough.ID, api.WorkspacePlacementExport))
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithPassthrough.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		ForceMove:    true,
+		TargetBroker: dstCR.ID,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var passthroughCRResp ReincarnateAgentResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &passthroughCRResp))
+	require.NotNil(t, passthroughCRResp.MoveVerdict)
+	assert.True(t, passthroughCRResp.MoveVerdict.Eligible)
+	assert.Equal(t, "cloudrun", passthroughCRResp.MoveVerdict.RuntimeType)
+}
+
+// TestFlatReincarnate_LegacyToFlatMoveDoesNotLeakProfileImageOverride verifies
+// that buildPatchedAppliedConfig resolves Hub settings with
+// ProfileResolutionFlatInstance when moving an unpinned legacy agent onto a
+// flat targetBroker, so profiles.<active_profile>.harness_overrides.<hc>.image
+// never leaks into fresh.Image.
+func TestFlatReincarnate_LegacyToFlatMoveDoesNotLeakProfileImageOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	globalDir := filepath.Join(home, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: legacy-prof
+harness_configs:
+  claude:
+    harness: claude
+    image: base-image:v1
+profiles:
+  legacy-prof:
+    runtime: docker
+    harness_overrides:
+      claude:
+        image: profile-override:v9
+`), 0o644))
+
+	ctx := context.Background()
+	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+	hc := &store.HarnessConfig{
+		ID:      tid("hc-claude-" + t.Name()),
+		Name:    "claude",
+		Slug:    "claude",
+		Harness: "claude",
+		Scope:   store.HarnessConfigScopeGlobal,
+		Status:  store.HarnessConfigStatusActive,
+		Config:  &store.HarnessConfigData{Harness: "claude"},
 	}
+	require.NoError(t, f.s.CreateHarnessConfig(ctx, hc))
+	legacyAgent := f.unpinnedAgentOnWith(t, "legacy-img-override", f.legacy.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.AppliedConfig.HarnessConfig = "claude"
+		ag.AppliedConfig.HarnessConfigID = hc.ID
+		ag.AppliedConfig.Profile = "legacy-prof"
+		ag.AppliedConfig.CreateInputs.HarnessConfig = "claude"
+		ag.AppliedConfig.CreateInputs.Profile = "legacy-prof"
+	})
+
+	// Control: in-place legacy reincarnation sees the active_profile override image.
+	inPlace, _, err := f.srv.buildPatchedAppliedConfig(ctx, legacyAgent, f.project, fixedImageRegistry(""), nil, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "profile-override:v9", inPlace.Image)
+
+	// Legacy -> flat move must NOT inherit the legacy profile's override image.
+	ontoFlat, warnings, err := f.srv.buildPatchedAppliedConfig(ctx, legacyAgent, f.project, fixedImageRegistry(""), nil, nil, f.flat)
+	require.NoError(t, err)
+	assert.Empty(t, ontoFlat.Profile)
+	assert.NotEqual(t, "profile-override:v9", ontoFlat.Image)
+	assert.Equal(t, "base-image:v1", ontoFlat.Image)
+	assert.NotEmpty(t, warnings)
 }
 
 func TestFlatReincarnate_ProfileNotRederived(t *testing.T) {

@@ -380,7 +380,7 @@ func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Age
 	// A pinned (flat) agent never takes Runtime Broker Profile-tier settings:
 	// no profile harness_overrides image and no active_profile fallback, in
 	// either image step below (flat Runtime Brokers contract, section 10).
-	if vs != nil && agent.IsPinned() {
+	if vs != nil && freshAgent.IsPinned() {
 		vs = vs.ForProfileResolution(config.ProfileResolutionFlatInstance)
 	}
 	if explicitDispatchImage(fresh) == "" {
