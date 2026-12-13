@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
@@ -54,6 +55,13 @@ type WebhookEndpointBoundAgent struct {
 type WebhookEndpointRateLimitSpec struct {
 	PerSecond int `json:"perSecond,omitempty"`
 	Burst     int `json:"burst,omitempty"`
+}
+
+// WebhookEndpointTestInfo describes dry-run / live test capabilities and
+// editable sample payloads for a webhook endpoint (returned on GET only).
+type WebhookEndpointTestInfo struct {
+	Live    bool            `json:"live"`
+	Samples []source.Sample `json:"samples"`
 }
 
 // WebhookEndpointResponse is the API representation of a webhook endpoint on
@@ -83,6 +91,7 @@ type WebhookEndpointResponse struct {
 	CreatedBy           string                        `json:"createdBy,omitempty"`
 	CreatedAt           time.Time                     `json:"createdAt"`
 	UpdatedAt           time.Time                     `json:"updatedAt"`
+	Test                *WebhookEndpointTestInfo      `json:"test,omitempty"`
 }
 
 // WebhookEndpointCreatedResponse is returned once on POST /webhook-endpoints.

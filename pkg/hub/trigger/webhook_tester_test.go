@@ -1,0 +1,191 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package trigger
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestWebhookTester_SamplesAndSynthesize(t *testing.T) {
+	ctx := context.Background()
+	tester := WebhookTester{}
+
+	cases := []struct {
+		name         string
+		ep           *store.WebhookEndpoint
+		wantSample   string
+		wantType     string
+		wantSubject  string
+		wantSigAttr  string
+	}{
+		{
+			name: "scion_v1 default",
+			ep: &store.WebhookEndpoint{
+				ID:            "ep-scion",
+				ProjectID:     "proj-1",
+				Name:          "hook-scion",
+				AuthMode:      store.WebhookAuthModeHMAC,
+				SignatureMode: store.WebhookSignatureModeScionV1,
+			},
+			wantSample:  "generic",
+			wantType:    "webhook.received",
+			wantSubject: "webhook:ep-scion",
+			wantSigAttr: store.WebhookSignatureModeScionV1,
+		},
+		{
+			name: "github_v1",
+			ep: &store.WebhookEndpoint{
+				ID:            "ep-gh",
+				ProjectID:     "proj-1",
+				Name:          "hook-gh",
+				AuthMode:      store.WebhookAuthModeHMAC,
+				SignatureMode: store.WebhookSignatureModeGitHubV1,
+			},
+			wantSample:  "issues",
+			wantType:    "webhook.issues",
+			wantSubject: "webhook:ep-gh",
+			wantSigAttr: store.WebhookSignatureModeGitHubV1,
+		},
+		{
+			name: "stripe_v1 default routing hints",
+			ep: &store.WebhookEndpoint{
+				ID:            "ep-stripe",
+				ProjectID:     "proj-1",
+				Name:          "hook-stripe",
+				AuthMode:      store.WebhookAuthModeHMAC,
+				SignatureMode: store.WebhookSignatureModeStripeV1,
+			},
+			wantSample:  "invoice.payment_succeeded",
+			wantType:    "webhook.invoice.payment_succeeded",
+			wantSubject: "webhook:ep-stripe/in_456",
+			wantSigAttr: store.WebhookSignatureModeStripeV1,
+		},
+		{
+			name: "hub_token",
+			ep: &store.WebhookEndpoint{
+				ID:            "ep-tok",
+				ProjectID:     "proj-1",
+				Name:          "hook-tok",
+				AuthMode:      store.WebhookAuthModeHubToken,
+				SignatureMode: store.WebhookSignatureModeScionV1,
+			},
+			wantSample:  "generic",
+			wantType:    "webhook.received",
+			wantSubject: "webhook:ep-tok",
+			wantSigAttr: store.WebhookAuthModeHubToken,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := source.Instance{
+				ProjectID: tc.ep.ProjectID,
+				Kind:      store.TriggerSourceKindWebhook,
+				ID:        tc.ep.ID,
+				Name:      tc.ep.Name,
+				Config:    tc.ep,
+			}
+			assert.False(t, tester.Live(inst), "Live must be false in P10-B")
+
+			samples, err := tester.Samples(ctx, inst)
+			require.NoError(t, err)
+			require.NotEmpty(t, samples)
+			assert.Equal(t, tc.wantSample, samples[0].Name)
+			assert.Equal(t, tc.wantType, samples[0].Type)
+
+			ev, err := tester.Synthesize(ctx, inst, source.Sample{Name: samples[0].Name})
+			require.NoError(t, err)
+			assert.Empty(t, ev.ID)
+			assert.True(t, ev.ReceivedAt.IsZero())
+			assert.Equal(t, store.TriggerSourceKindWebhook, ev.SourceKind)
+			assert.Equal(t, tc.ep.ID, ev.SourceID)
+			assert.Equal(t, tc.wantType, ev.Type)
+			assert.Equal(t, tc.wantSubject, ev.Subject)
+			assert.Equal(t, tc.wantSigAttr, ev.Attributes["signature_mode"])
+			assert.Equal(t, "dry-run", ev.Attributes["remote_ip"])
+		})
+	}
+}
+
+func TestWebhookTester_SynthesizeRoutingHintsAndBounds(t *testing.T) {
+	ctx := context.Background()
+	tester := WebhookTester{}
+	ep := &store.WebhookEndpoint{
+		ID:            "ep-hints",
+		ProjectID:     "proj-1",
+		Name:          "hook-hints",
+		AuthMode:      store.WebhookAuthModeHMAC,
+		SignatureMode: store.WebhookSignatureModeScionV1,
+		RoutingHints: &store.WebhookRoutingHints{
+			TypePath:    "/kind",
+			SubjectPath: "/service/name",
+		},
+	}
+	inst := source.Instance{
+		ProjectID: ep.ProjectID,
+		Kind:      store.TriggerSourceKindWebhook,
+		ID:        ep.ID,
+		Name:      ep.Name,
+		Config:    ep,
+	}
+
+	ev, err := tester.Synthesize(ctx, inst, source.Sample{
+		Payload: json.RawMessage(`{"kind":"deploy.started","service":{"name":"api"}}`),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "webhook.deploy.started", ev.Type)
+	assert.Equal(t, "webhook:ep-hints/api", ev.Subject)
+
+	// Payload > 64 KiB rejected before JSON parse with ErrSimulatePayloadTooLarge.
+	over := []byte(`{"x":"` + strings.Repeat("a", MaxPayloadBytes) + `"}`)
+	_, err = tester.Synthesize(ctx, inst, source.Sample{Payload: over})
+	assert.True(t, errors.Is(err, ErrSimulatePayloadTooLarge), "got %v", err)
+
+	// Malformed JSON and non-object JSON rejected with ErrSimulateInvalidPayload.
+	_, err = tester.Synthesize(ctx, inst, source.Sample{Payload: json.RawMessage(`{bad`)})
+	assert.True(t, errors.Is(err, ErrSimulateInvalidPayload), "got %v", err)
+	_, err = tester.Synthesize(ctx, inst, source.Sample{Payload: json.RawMessage(`[1,2,3]`)})
+	assert.True(t, errors.Is(err, ErrSimulateInvalidPayload), "got %v", err)
+
+	// Unknown sample rejected.
+	_, err = tester.Synthesize(ctx, inst, source.Sample{Name: "no-such-sample"})
+	assert.True(t, errors.Is(err, ErrSimulateUnknownSample), "got %v", err)
+
+	// Invalid type rejected.
+	_, err = tester.Synthesize(ctx, inst, source.Sample{Type: "BAD TYPE!"})
+	assert.True(t, errors.Is(err, ErrSimulateInvalidType), "got %v", err)
+
+	// MergeSyntheticAttributes preserves hub-assigned keys and enforces 8 KiB cap.
+	require.NoError(t, MergeSyntheticAttributes(ev, map[string]string{
+		"custom":        "ok",
+		"endpoint_name": "spoofed",
+	}))
+	assert.Equal(t, "ok", ev.Attributes["custom"])
+	assert.Equal(t, "hook-hints", ev.Attributes["endpoint_name"])
+
+	err = MergeSyntheticAttributes(ev, map[string]string{
+		"huge": strings.Repeat("z", MaxAttributesBytes+10),
+	})
+	assert.True(t, errors.Is(err, ErrSimulateAttributesTooLarge), "got %v", err)
+}

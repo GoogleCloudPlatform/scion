@@ -19,6 +19,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,23 +156,149 @@ func TestTriggerSimulateCmd_JSONAndText(t *testing.T) {
 
 func TestTriggerSimulateCmd_ValidationErrors(t *testing.T) {
 	origEvent := triggerSimulateEventRef
+	origEndpoint := triggerSimulateEndpointRef
+	origSample := triggerSimulateSample
+	origPayloadFile := triggerSimulatePayloadFile
+	origType := triggerSimulateType
+	origSubject := triggerSimulateSubject
 	origFormat := triggerSimulateFormat
 	t.Cleanup(func() {
 		triggerSimulateEventRef = origEvent
+		triggerSimulateEndpointRef = origEndpoint
+		triggerSimulateSample = origSample
+		triggerSimulatePayloadFile = origPayloadFile
+		triggerSimulateType = origType
+		triggerSimulateSubject = origSubject
 		triggerSimulateFormat = origFormat
 	})
 
 	triggerSimulateEventRef = ""
+	triggerSimulateEndpointRef = ""
+	triggerSimulateSample = ""
+	triggerSimulatePayloadFile = ""
+	triggerSimulateType = ""
+	triggerSimulateSubject = ""
 	triggerSimulateFormat = "text"
 	err := runTriggerSimulate(triggerSimulateCmd, nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--event is required")
+	assert.Contains(t, err.Error(), "either --event or --endpoint is required")
 
+	// Mutual exclusion: both --event and --endpoint
 	triggerSimulateEventRef = "22222222-2222-2222-2222-222222222222"
+	triggerSimulateEndpointRef = "33333333-3333-3333-3333-333333333333"
+	err = runTriggerSimulate(triggerSimulateCmd, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "mutually exclusive")
+
+	// Synthetic-only flags with --event
+	triggerSimulateEndpointRef = ""
+	triggerSimulateSample = "generic"
+	err = runTriggerSimulate(triggerSimulateCmd, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "can only be used with --endpoint")
+
+	triggerSimulateSample = ""
 	triggerSimulateFormat = "yaml"
 	err = runTriggerSimulate(triggerSimulateCmd, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid --format")
+}
+
+func TestTriggerSimulateCmd_EndpointAndPayloadFileFlags(t *testing.T) {
+	const (
+		projectID  = "proj-sim-ep"
+		endpointID = "33333333-3333-3333-3333-333333333333"
+	)
+
+	var gotReq hubclient.SimulateTriggersRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/webhook-endpoints/") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.WebhookEndpoint{
+				ID:        endpointID,
+				ProjectID: projectID,
+				Name:      "my-hook",
+			})
+			return
+		}
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, "/api/v1/projects/"+projectID+"/triggers/simulate", r.URL.Path)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotReq))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(hubclient.SimulateTriggersResponse{
+			Event: hubclient.SimulateEventSummary{
+				Type:      "webhook.deploy.started",
+				Subject:   "webhook:" + endpointID + "/api",
+				Source:    hubclient.TriggerSourceSpec{Kind: "webhook", ID: endpointID},
+				Synthetic: true,
+			},
+			Candidates: []hubclient.CandidateTrace{},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	origCtxFn := triggerHubContextFn
+	origEvent := triggerSimulateEventRef
+	origEndpoint := triggerSimulateEndpointRef
+	origSample := triggerSimulateSample
+	origPayloadFile := triggerSimulatePayloadFile
+	origType := triggerSimulateType
+	origSubject := triggerSimulateSubject
+	origTriggers := triggerSimulateTriggers
+	origFormat := triggerSimulateFormat
+	t.Cleanup(func() {
+		triggerHubContextFn = origCtxFn
+		triggerSimulateEventRef = origEvent
+		triggerSimulateEndpointRef = origEndpoint
+		triggerSimulateSample = origSample
+		triggerSimulatePayloadFile = origPayloadFile
+		triggerSimulateType = origType
+		triggerSimulateSubject = origSubject
+		triggerSimulateTriggers = origTriggers
+		triggerSimulateFormat = origFormat
+	})
+
+	triggerHubContextFn = func() (*HubContext, string, context.Context, context.CancelFunc, error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		return &HubContext{Client: client}, projectID, ctx, cancel, nil
+	}
+
+	payloadPath := filepath.Join(t.TempDir(), "payload.json")
+	require.NoError(t, os.WriteFile(payloadPath, []byte(`{"env":"prod","commit":"abc"}`), 0o600))
+
+	triggerSimulateEventRef = ""
+	triggerSimulateEndpointRef = endpointID
+	triggerSimulateSample = "generic"
+	triggerSimulatePayloadFile = payloadPath
+	triggerSimulateType = "deploy.started"
+	triggerSimulateSubject = "api"
+	triggerSimulateTriggers = nil
+	triggerSimulateFormat = "json"
+
+	var runErr error
+	out := captureStdout(t, func() {
+		runErr = runTriggerSimulate(triggerSimulateCmd, nil)
+	})
+	require.NoError(t, runErr)
+	require.NotNil(t, gotReq.Source)
+	assert.Equal(t, "webhook", gotReq.Source.Kind)
+	assert.Equal(t, endpointID, gotReq.Source.ID)
+	assert.Equal(t, "generic", gotReq.Sample)
+	assert.Equal(t, "deploy.started", gotReq.Type)
+	assert.Equal(t, "api", gotReq.Subject)
+	assert.JSONEq(t, `{"env":"prod","commit":"abc"}`, string(gotReq.Payload))
+	assert.Contains(t, out, `"synthetic": true`)
+
+	// Oversized payload file rejected client-side.
+	bigPath := filepath.Join(t.TempDir(), "big.json")
+	require.NoError(t, os.WriteFile(bigPath, []byte(`{"x":"`+strings.Repeat("a", triggerSimulateMaxPayloadFileBytes+10)+`"}`), 0o600))
+	triggerSimulatePayloadFile = bigPath
+	err = runTriggerSimulate(triggerSimulateCmd, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds maximum size")
 }
 
 func TestTriggerSimulateCmd_AgentModeAndWindowsGate(t *testing.T) {

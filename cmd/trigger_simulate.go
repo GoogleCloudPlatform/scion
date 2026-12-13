@@ -15,7 +15,11 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
 
@@ -23,8 +27,15 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const triggerSimulateMaxPayloadFileBytes = 64 * 1024
+
 var (
 	triggerSimulateEventRef      string
+	triggerSimulateEndpointRef   string
+	triggerSimulateSample        string
+	triggerSimulatePayloadFile   string
+	triggerSimulateType          string
+	triggerSimulateSubject       string
 	triggerSimulateTriggers      []string
 	triggerSimulateFormat        string
 	triggerSimulateIncludeValues bool
@@ -32,8 +43,9 @@ var (
 
 var triggerSimulateCmd = &cobra.Command{
 	Use:   "simulate",
-	Short: "Dry-run evaluate project triggers against a stored trigger event",
-	Long: `Dry-run evaluate a project's triggers against a stored trigger event without firing, claiming, or enqueuing any work.
+	Short: "Dry-run evaluate project triggers against a stored or synthetic trigger event",
+	Long: `Dry-run evaluate a project's triggers against a stored trigger event (--event)
+or a synthetic webhook payload (--endpoint) without firing, claiming, or enqueuing any work.
 
 Reports per-candidate match_types results, rule element traces, subject policy
 preview, per-action validation and authority checks, and rate/concurrency limit
@@ -45,8 +57,18 @@ Use --format json (or --json) to output the raw simulate response DTO.`,
 
 func runTriggerSimulate(cmd *cobra.Command, args []string) error {
 	eventRef := strings.TrimSpace(triggerSimulateEventRef)
-	if eventRef == "" {
-		return newUsageError("--event is required")
+	endpointRef := strings.TrimSpace(triggerSimulateEndpointRef)
+	if (eventRef == "") == (endpointRef == "") {
+		if eventRef == "" {
+			return newUsageError("either --event or --endpoint is required")
+		}
+		return newUsageError("--event and --endpoint are mutually exclusive")
+	}
+	if eventRef != "" && (strings.TrimSpace(triggerSimulateSample) != "" ||
+		strings.TrimSpace(triggerSimulatePayloadFile) != "" ||
+		strings.TrimSpace(triggerSimulateType) != "" ||
+		strings.TrimSpace(triggerSimulateSubject) != "") {
+		return newUsageError("--sample, --payload-file, --type, and --subject can only be used with --endpoint")
 	}
 
 	format := strings.ToLower(strings.TrimSpace(triggerSimulateFormat))
@@ -55,15 +77,61 @@ func runTriggerSimulate(cmd *cobra.Command, args []string) error {
 	}
 	wantJSON := format == "json" || isTriggerJSONOutput()
 
+	var rawPayload json.RawMessage
+	if pf := strings.TrimSpace(triggerSimulatePayloadFile); pf != "" {
+		var (
+			data []byte
+			rErr error
+		)
+		if pf == "-" {
+			data, rErr = io.ReadAll(io.LimitReader(os.Stdin, triggerSimulateMaxPayloadFileBytes+1))
+		} else {
+			f, oErr := os.Open(pf)
+			if oErr != nil {
+				return fmt.Errorf("failed to open --payload-file %q: %w", pf, oErr)
+			}
+			data, rErr = io.ReadAll(io.LimitReader(f, triggerSimulateMaxPayloadFileBytes+1))
+			_ = f.Close()
+		}
+		if rErr != nil {
+			return fmt.Errorf("failed to read --payload-file: %w", rErr)
+		}
+		trimmed := bytes.TrimSpace(data)
+		if len(trimmed) > triggerSimulateMaxPayloadFileBytes {
+			return newUsageError("payload exceeds maximum size of %d bytes", triggerSimulateMaxPayloadFileBytes)
+		}
+		if len(trimmed) == 0 || !json.Valid(trimmed) || trimmed[0] != '{' {
+			return newUsageError("payload must be a valid JSON object")
+		}
+		rawPayload = json.RawMessage(trimmed)
+	}
+
 	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
 	if err != nil {
 		return err
 	}
 	defer cancel()
 
-	fullEventID, err := resolveTriggerEventID(ctx, hubCtx, projectID, eventRef)
-	if err != nil {
-		return err
+	simReq := &hubclient.SimulateTriggersRequest{}
+	if eventRef != "" {
+		fullEventID, rErr := resolveTriggerEventID(ctx, hubCtx, projectID, eventRef)
+		if rErr != nil {
+			return rErr
+		}
+		simReq.EventID = fullEventID
+	} else {
+		fullEndpointID, rErr := resolveWebhookEndpointIDOrName(ctx, hubCtx, projectID, endpointRef)
+		if rErr != nil {
+			return rErr
+		}
+		simReq.Source = &hubclient.TriggerSourceSpec{
+			Kind: "webhook",
+			ID:   fullEndpointID,
+		}
+		simReq.Sample = strings.TrimSpace(triggerSimulateSample)
+		simReq.Type = strings.TrimSpace(triggerSimulateType)
+		simReq.Subject = strings.TrimSpace(triggerSimulateSubject)
+		simReq.Payload = rawPayload
 	}
 
 	var triggerIDs []string
@@ -78,11 +146,7 @@ func runTriggerSimulate(cmd *cobra.Command, args []string) error {
 		}
 		triggerIDs = append(triggerIDs, fullID)
 	}
-
-	simReq := &hubclient.SimulateTriggersRequest{
-		EventID:    fullEventID,
-		TriggerIDs: triggerIDs,
-	}
+	simReq.TriggerIDs = triggerIDs
 	if cmd != nil && cmd.Flags().Changed("include-values") {
 		v := triggerSimulateIncludeValues
 		simReq.IncludeValues = &v
@@ -202,7 +266,12 @@ func printTriggerSimulateResult(resp *hubclient.SimulateTriggersResponse) {
 
 func init() {
 	triggerCmd.AddCommand(triggerSimulateCmd)
-	triggerSimulateCmd.Flags().StringVar(&triggerSimulateEventRef, "event", "", "Stored trigger event ID (or unique prefix) to simulate against (required)")
+	triggerSimulateCmd.Flags().StringVar(&triggerSimulateEventRef, "event", "", "Stored trigger event ID (or unique prefix) to simulate against")
+	triggerSimulateCmd.Flags().StringVar(&triggerSimulateEndpointRef, "endpoint", "", "Webhook endpoint ID or name to synthesize a dry-run event against")
+	triggerSimulateCmd.Flags().StringVar(&triggerSimulateSample, "sample", "", "Sample event name offered by the endpoint (used with --endpoint)")
+	triggerSimulateCmd.Flags().StringVar(&triggerSimulatePayloadFile, "payload-file", "", "Path to a JSON payload file (or '-' for stdin, max 64 KiB; used with --endpoint)")
+	triggerSimulateCmd.Flags().StringVar(&triggerSimulateType, "type", "", "Override synthetic event type (used with --endpoint)")
+	triggerSimulateCmd.Flags().StringVar(&triggerSimulateSubject, "subject", "", "Override synthetic event subject (used with --endpoint)")
 	triggerSimulateCmd.Flags().StringArrayVar(&triggerSimulateTriggers, "trigger", nil, "Limit simulation to specific trigger ID or name (repeatable)")
 	triggerSimulateCmd.Flags().StringVar(&triggerSimulateFormat, "format", "text", "Output format: text or json")
 	triggerSimulateCmd.Flags().BoolVar(&triggerSimulateIncludeValues, "include-values", false, "Include event subject/attributes and derived subject values in the response (defaults to true for users, false for agents when omitted)")
