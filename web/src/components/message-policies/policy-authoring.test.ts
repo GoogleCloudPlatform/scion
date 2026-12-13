@@ -1439,4 +1439,39 @@ describe('CAP real-response-shape wiring (GET list + GET single, MOCK/component)
     expect(list.shadowRoot!.querySelector('[data-new-policy-btn]')).toBeNull();
     expect(list.shadowRoot!.querySelector(`[data-policy-edit="${goldenPolicy.id}"]`)).toBeNull();
   });
+
+  it('scopes empty-state decorative icon CSS to direct children so the Create first policy button icon is unaffected', async () => {
+    fetchSpy.mockResolvedValue(
+      jsonResponse({
+        policies: [],
+        coverage: COVERAGE,
+        chain_authoring: W_PRESENT_CHAIN_CAPABILITIES,
+        total_count: 0,
+      })
+    );
+
+    const list = document.createElement('scion-message-policy-list') as ScionMessagePolicyList;
+    list.projectId = 'proj-1';
+    list.canManage = true;
+    document.body.appendChild(list);
+
+    await vi.waitFor(() => {
+      expect(list.shadowRoot!.querySelector('[data-empty-new-policy-btn]')).not.toBeNull();
+    });
+
+    const styles = (list.constructor as typeof ScionMessagePolicyList).styles;
+    const cssText = Array.isArray(styles)
+      ? styles.map((s) => s.cssText).join('\n')
+      : styles.cssText;
+    expect(cssText).toContain('.empty-state > sl-icon');
+    expect(cssText).not.toMatch(/\.empty-state\s+sl-icon\b/);
+
+    const empty = list.shadowRoot!.querySelector('[data-policies-empty]')!;
+    const directIcons = Array.from(empty.querySelectorAll(':scope > sl-icon'));
+    const buttonIcon = empty.querySelector('[data-empty-new-policy-btn] sl-icon');
+    expect(directIcons).toHaveLength(1);
+    expect(directIcons[0].getAttribute('name')).toBe('shield-check');
+    expect(buttonIcon).not.toBeNull();
+    expect(directIcons).not.toContain(buttonIcon);
+  });
 });

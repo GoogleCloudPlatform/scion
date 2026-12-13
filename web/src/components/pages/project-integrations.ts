@@ -199,13 +199,13 @@ export class ScionPageProjectIntegrations extends LitElement {
       border-color: var(--sl-color-danger-200);
     }
 
-    .state-card sl-icon {
+    .state-card > sl-icon {
       font-size: 2.5rem;
       color: var(--scion-text-muted);
       margin-bottom: 0.75rem;
     }
 
-    .state-card.error-card sl-icon {
+    .state-card.error-card > sl-icon {
       color: var(--sl-color-danger-500);
     }
 

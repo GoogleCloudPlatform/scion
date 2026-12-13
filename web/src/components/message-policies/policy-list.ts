@@ -390,14 +390,14 @@ export class ScionMessagePolicyList extends LitElement {
       color: var(--scion-text-muted);
     }
 
-    .empty-state sl-icon,
-    .forbidden-state sl-icon {
+    .empty-state > sl-icon,
+    .forbidden-state > sl-icon {
       font-size: 2.5rem;
       margin-bottom: 0.75rem;
       color: var(--scion-text-muted);
     }
 
-    .forbidden-state sl-icon {
+    .forbidden-state > sl-icon {
       color: var(--scion-status-danger);
     }
 

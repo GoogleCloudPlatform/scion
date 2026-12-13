@@ -1214,5 +1214,21 @@ describe('scion-page-project-integrations shell', () => {
         'Invalid project data received'
       );
     });
+
+    const styles = (el.constructor as typeof ScionPageProjectIntegrations).styles;
+    const cssText = Array.isArray(styles)
+      ? styles.map((s) => s.cssText).join('\n')
+      : styles.cssText;
+    expect(cssText).toContain('.state-card > sl-icon');
+    expect(cssText).toContain('.state-card.error-card > sl-icon');
+    expect(cssText).not.toMatch(/\.state-card\s+sl-icon\b/);
+    expect(cssText).not.toMatch(/\.state-card\.error-card\s+sl-icon\b/);
+
+    const card = el.shadowRoot!.querySelector('.state-card.error-card')!;
+    const directIcons = Array.from(card.querySelectorAll(':scope > sl-icon'));
+    const retryIcon = card.querySelector('sl-button sl-icon');
+    expect(directIcons).toHaveLength(1);
+    expect(retryIcon).not.toBeNull();
+    expect(directIcons).not.toContain(retryIcon);
   });
 });
