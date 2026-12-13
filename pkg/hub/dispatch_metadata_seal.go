@@ -150,7 +150,29 @@ func (d *HTTPAgentDispatcher) sealStartInitFirewall(extras *StartExtras) {
 	extras.InitFirewall = d.sealedInitFirewall()
 }
 
-// sendCreate seals req's resolved env and initFirewall policy and sends the create.
+// sealCreateHubIdentity stamps the Hub's build version token and dispatch
+// capability list onto a create request so every create-shaped dispatch
+// advertises the Hub's live capabilities to the broker.
+func sealCreateHubIdentity(req *RemoteCreateAgentRequest) {
+	if req == nil {
+		return
+	}
+	req.HubVersion = hubBuildToken()
+	req.HubCapabilities = api.CurrentHubCapabilities()
+}
+
+// sealStartHubIdentity stamps the Hub's build version token and dispatch
+// capability list onto start/restart extras.
+func sealStartHubIdentity(extras *StartExtras) {
+	if extras == nil {
+		return
+	}
+	extras.HubVersion = hubBuildToken()
+	extras.HubCapabilities = api.CurrentHubCapabilities()
+}
+
+// sendCreate seals req's resolved env, initFirewall policy, and Hub identity
+// and sends the create.
 func (d *HTTPAgentDispatcher) sendCreate(ctx context.Context, agent *store.Agent, endpoint string, req *RemoteCreateAgentRequest) (*RemoteAgentResponse, error) {
 	if req != nil {
 		if err := d.gateCreateHomeFiles(ctx, agent, req.HomeFiles, req.Reprovision); err != nil {
@@ -159,11 +181,12 @@ func (d *HTTPAgentDispatcher) sendCreate(ctx context.Context, agent *store.Agent
 	}
 	sealCreateRequest(ctx, req)
 	d.sealCreateInitFirewall(req)
+	sealCreateHubIdentity(req)
 	return d.client.CreateAgent(ctx, agent.RuntimeBrokerID, endpoint, req)
 }
 
-// sendCreateWithGather seals req's resolved env and initFirewall policy and
-// sends the create with env gathering.
+// sendCreateWithGather seals req's resolved env, initFirewall policy, and Hub
+// identity and sends the create with env gathering.
 func (d *HTTPAgentDispatcher) sendCreateWithGather(ctx context.Context, agent *store.Agent, endpoint string, req *RemoteCreateAgentRequest) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
 	if req != nil {
 		if err := d.gateCreateHomeFiles(ctx, agent, req.HomeFiles, req.Reprovision); err != nil {
@@ -172,20 +195,25 @@ func (d *HTTPAgentDispatcher) sendCreateWithGather(ctx context.Context, agent *s
 	}
 	sealCreateRequest(ctx, req)
 	d.sealCreateInitFirewall(req)
+	sealCreateHubIdentity(req)
 	return d.client.CreateAgentWithGather(ctx, agent.RuntimeBrokerID, endpoint, req)
 }
 
-// sendStart seals resolvedEnv and initFirewall policy and sends the start.
+// sendStart seals resolvedEnv, initFirewall policy, and Hub identity and sends
+// the start.
 func (d *HTTPAgentDispatcher) sendStart(ctx context.Context, agent *store.Agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, error) {
 	sealDispatchMetadataEnv(ctx, agent, resolvedEnv, &extras.EnvClassifications)
 	d.sealStartInitFirewall(&extras)
+	sealStartHubIdentity(&extras)
 	return d.client.StartAgent(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
 }
 
-// sendRestart seals resolvedEnv and initFirewall policy and sends the restart.
+// sendRestart seals resolvedEnv, initFirewall policy, and Hub identity and
+// sends the restart.
 func (d *HTTPAgentDispatcher) sendRestart(ctx context.Context, agent *store.Agent, endpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, error) {
 	sealDispatchMetadataEnv(ctx, agent, resolvedEnv, &extras.EnvClassifications)
 	d.sealStartInitFirewall(&extras)
+	sealStartHubIdentity(&extras)
 	return d.client.RestartAgent(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, resolvedEnv, extras)
 }
 
