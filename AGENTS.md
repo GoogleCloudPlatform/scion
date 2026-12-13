@@ -28,10 +28,11 @@ Alpha: changing or removing behavior needs no deprecation path.
 - Never compile the whole `pkg/hub` test package (about 12 GiB). `go test`, `go vet` and golangci-lint on `./pkg/hub` all do, and so do `make ci` and `make ci-full`. Use `make test-hub-shard SHARD=K`; `hack/hubshard/hubshard.sh -locate TestName` finds the shard.
 - Scope `golangci-lint` to touched packages: `GOGC=40 golangci-lint run --new-from-rev=main --concurrency=1 ./pkg/foo/...`; lint `./pkg/hub` itself in a separate `--tests=false` run (see `docs-repo/agents/sandbox-go-toolchain.md`).
 - Never open an editor: set `GIT_EDITOR=true` per command (`GIT_EDITOR=true git rebase --continue`), `git merge main --no-edit`, `git commit -m` (the `GIT_EDITOR` environment variable overrides `core.editor`). Never write `core.editor`, `core.hooksPath` or any other key outside the repository git config allow-list (`pkg/util/git_config_policy.go`) into the repository config: brokers refuse to start or resume an agent whose checkout sets one. Pass non-editor options per command (`git -c <key>=<val> <subcommand>`).
-- Local `main` is the source of truth. Don't check it out; use `git diff main...HEAD`, `git show main:path`, `git rebase main`. Use remotes only when asked or for the launch check in "Interim template overrides"; report remote failures instead of working around them.
+- Local `main` is the source of truth. Don't check it out; use `git diff main...HEAD`, `git show main:path`, `git rebase main`. Use remotes only when asked; report remote failures instead of working around them.
 - In worktree-per-agent mode you work under `/repo-root`, not `/workspace`. Scripts use `$PWD` or `git rev-parse --show-toplevel`.
 - Project resolution: `--project`/`--global`, then the project `.scion`, then `scion use` (outside a project), then `~/.scion`.
 - Don't create, delete or touch active agents in this project. Don't commit this repo's `.scion/`.
+- **Stall fallback:** if a worker launched with `--harness antigravity` makes no model progress for 20 minutes or more and a `continue` nudge does not recover it, the agent that started it may start the replacement with `--harness claude --model medium` without asking first, and reports the swap in the workstream. This covers only the harness and model choice: stopping or deleting the stalled agent and preserving its work follow the usual rules. It does not cover an agent that holds children, open human questions or a standing role.
 
 ## Rules
 
@@ -52,27 +53,6 @@ Alpha: changing or removing behavior needs no deprecation path.
 2. Before committing run `make ci`, or `make ci-full` for the local GitHub Actions mirror. `make ci-full` is not exhaustive — `.github/workflows/ci.yml` (and path-filtered workflows under `.github/workflows/`) is the source of truth; in an agent container (or for the full list of off-shard, `image-build/`, `extras/*`, `harnesses/` Python unit tests, web-script, and hand-run suites), follow `docs-repo/agents/sandbox-go-toolchain.md` instead, and report each gate as run (with its result), substituted (what ran instead) or omitted as not needed (why).
 3. Commit as you go. At the end, rebase on `main` (favor main), re-test after conflicts, notify the user. Upstream squash-merges PRs, so move a stacked branch with `git rebase --onto` (`docs-repo/agents/stacked-branches.md`).
 4. Raise adjacent cleanup you notice, with file/function, payoff and blast radius. Don't implement it unprompted.
-
-## Interim template overrides
-
-Mandatory while project-level template configuration overrides are in development: when launching a new agent (`scion start` or `scion create`) from one of the templates below, pass these explicit `--harness` and `--model` flags until the project-template override mechanism replaces this section.
-
-| Template (`-t` / `--type`) | Harness (`--harness`) | Model alias (`--model`) |
-|---|---|---|
-| `developer` | `antigravity` | `large` |
-| `investigator` | `antigravity` | `large` |
-| `coordinator` | `antigravity` | `medium` |
-| `researcher` | `antigravity` | `extra-large` |
-
-- **Check the current flags first:** before each `scion start` or `scion create` from one of these templates, fetch `origin/main` and take the flags from this section as it reads in the fetched commit, not from your checkout or memory. This exception to "Use remotes only when asked" covers only that fetch and read: don't check out, merge, rebase or push with it, and don't move local `main` or your branch. It doesn't authorize starting, restarting or recreating any agent. If the fetch fails, don't launch; report the failure and wait.
-- Pass the named harness configuration to `--harness` (alias for `--harness-config`) and the size alias to `--model`; never pass a model name or alias to `--harness` or `--harness-config`.
-- Applies only when creating or starting new agents from these four templates. Leave other templates unchanged, and do not restart or recreate existing agents solely to apply these overrides.
-- **Stall fallback:** if a worker launched with `--harness antigravity` makes no model progress for 20 minutes or more and a `continue` nudge does not recover it, the agent that started it may start the replacement with `--harness claude --model medium` without asking first, and reports the swap in the workstream. This covers only the harness and model choice: stopping or deleting the stalled agent and preserving its work follow the usual rules. It does not cover an agent that holds children, open human questions or a standing role.
-
-```bash
-scion start <agent-name> -t developer --harness antigravity --model large \
-  "Read your brief at /path/to/brief.md and follow it."
-```
 
 ## Never commit
 
