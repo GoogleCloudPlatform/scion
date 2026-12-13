@@ -81,7 +81,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		ID:        uuid.NewString(),
 		Slug:      "flag-off-worker",
 		Name:      "SENTINEL_NAME_OFF",
-		ProjectID: f.project.ID,
+		ProjectID: f.projectID,
 		Phase:     string(state.PhaseCreated),
 		RunID:     "run-off-1",
 	}
@@ -103,7 +103,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 	}, 5*time.Second, 20*time.Millisecond)
 
 	evsOff, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
-		ProjectID:  f.project.ID,
+		ProjectID:  f.projectID,
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
@@ -137,11 +137,11 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 			},
 		},
 	}
-	rec := doRequestAsUser(t, srv, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/triggers", createBody)
+	rec := doRequestAsUser(t, srv, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", createBody)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var trigResp TriggerResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &trigResp))
-	assert.Equal(t, f.project.ID, trigResp.Source.ID, "source.id must be forced to project_id")
+	assert.Equal(t, f.projectID, trigResp.Source.ID, "source.id must be forced to project_id")
 
 	// Create an agent with sentinel free-text values for A5 content-free canary.
 	const (
@@ -155,7 +155,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		Message:   sentinelMsg,
 		Template:  "developer",
 		Labels:    map[string]string{"team": "triggers"},
-		ProjectID: f.project.ID,
+		ProjectID: f.projectID,
 		Phase:     string(state.PhaseCreated),
 		RunID:     "run-on-1",
 	}
@@ -180,7 +180,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		ID:        uuid.NewString(),
 		Slug:      "err-worker",
 		Name:      "Error Worker",
-		ProjectID: f.project.ID,
+		ProjectID: f.projectID,
 		Phase:     string(state.PhaseCreated),
 		RunID:     "run-err-1",
 	}
@@ -199,7 +199,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 	var evs []store.TriggerEvent
 	require.Eventually(t, func() bool {
 		res, lErr := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
-			ProjectID:  f.project.ID,
+			ProjectID:  f.projectID,
 			SourceKind: store.TriggerSourceKindAgentLifecycle,
 		}, store.ListOptions{Limit: 20})
 		if lErr != nil {
@@ -212,7 +212,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 	typesSeen := map[string]store.TriggerEvent{}
 	for _, ev := range evs {
 		typesSeen[ev.Type] = ev
-		assert.Equal(t, f.project.ID, ev.SourceID)
+		assert.Equal(t, f.projectID, ev.SourceID)
 		assert.Equal(t, string(rulefacts.OriginSystem), ev.Origin)
 		assert.Empty(t, ev.Payload)
 		assert.Empty(t, ev.Facts)
@@ -293,7 +293,7 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 		ID:        uuid.NewString(),
 		Slug:      "trig-only-worker",
 		Name:      "Trigger Only Worker",
-		ProjectID: f.project.ID,
+		ProjectID: f.projectID,
 		Phase:     string(state.PhaseCreated),
 		RunID:     "run-to-1",
 	}
@@ -314,7 +314,7 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 			return false
 		}
 		evs, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
-			ProjectID:  f.project.ID,
+			ProjectID:  f.projectID,
 			SourceKind: store.TriggerSourceKindAgentLifecycle,
 		}, store.ListOptions{Limit: 10})
 		return err == nil && len(evs.Items) == 1 && evs.Items[0].Type == "agent.stopped"
@@ -323,7 +323,7 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 	// A3: redelivering the exact same outbox row via emitLifecycleTriggerEvent
 	// is idempotent (ErrAlreadyExists -> nil) and produces no duplicate event.
 	evsBefore, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
-		ProjectID:  f.project.ID,
+		ProjectID:  f.projectID,
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
@@ -332,11 +332,11 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 		EventID:    evsBefore.Items[0].DedupKey,
 		AgentID:    ag.ID,
 		CreatedAt:  time.Now().UTC(),
-		TriggerExt: []byte(`{"v":1,"stage":"stopped","project_id":"` + f.project.ID + `","transition":"stopped","stop_kind":"stopped"}`),
+		TriggerExt: []byte(`{"v":1,"stage":"stopped","project_id":"` + f.projectID + `","transition":"stopped","stop_kind":"stopped"}`),
 	}
 	require.NoError(t, emitLifecycleTriggerEvent(ctx, srv, dupRow))
 	evsAfter, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
-		ProjectID:  f.project.ID,
+		ProjectID:  f.projectID,
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
@@ -372,13 +372,13 @@ func TestLifecycleTriggers_E2E_CrossProjectRefusedAndSourceIDEnforced(t *testing
 			"payload": map[string]any{"target": f.targetAgent.ID, "body": "hi"},
 		},
 	}
-	rec := doRequestAsUser(t, srv, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/triggers", badBody)
+	rec := doRequestAsUser(t, srv, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", badBody)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.True(t, strings.Contains(rec.Body.String(), "source.id"), rec.Body.String())
 
 	// A6: authorizer refuses a forged cross-project event (ev.SourceID != ev.ProjectID).
 	okAuth, err := authorizeLifecycleEventSource(ctx, srv, &store.TriggerEvent{
-		ProjectID:  f.project.ID,
+		ProjectID:  f.projectID,
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 		SourceID:   otherProj.ID,
 	})
@@ -386,9 +386,9 @@ func TestLifecycleTriggers_E2E_CrossProjectRefusedAndSourceIDEnforced(t *testing
 	assert.False(t, okAuth, "A6: cross-project event must be refused by authorizer")
 
 	okSame, err := authorizeLifecycleEventSource(ctx, srv, &store.TriggerEvent{
-		ProjectID:  f.project.ID,
+		ProjectID:  f.projectID,
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
-		SourceID:   f.project.ID,
+		SourceID:   f.projectID,
 	})
 	require.NoError(t, err)
 	assert.True(t, okSame, "same-project event must be authorized")
@@ -414,11 +414,11 @@ func TestLifecycleTriggers_E2E_DepthCapSkipsTeeKeepsTelemetry(t *testing.T) {
 		EventID:    uuid.NewString(),
 		AgentID:    agID,
 		CreatedAt:  time.Now().UTC(),
-		TriggerExt: []byte(`{"v":1,"stage":"stopped","project_id":"` + f.project.ID + `","transition":"stopped","stop_kind":"stopped","cause":{"trigger_id":"` + uuid.NewString() + `","fire_id":"` + uuid.NewString() + `","depth":4}}`),
+		TriggerExt: []byte(`{"v":1,"stage":"stopped","project_id":"` + f.projectID + `","transition":"stopped","stop_kind":"stopped","cause":{"trigger_id":"` + uuid.NewString() + `","fire_id":"` + uuid.NewString() + `","depth":4}}`),
 	}
 	require.NoError(t, emitLifecycleTriggerEvent(ctx, srv, row))
 	evs, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
-		ProjectID:  f.project.ID,
+		ProjectID:  f.projectID,
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
