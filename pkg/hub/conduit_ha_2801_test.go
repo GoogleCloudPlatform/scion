@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -984,6 +985,205 @@ func TestConduitHA_2801_BrokerDrainAfterGoAwayCrossNode(t *testing.T) {
 		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), `"code":"`+ErrCodeOutcomeUnknown+`"`)
 	})
+
+	t.Run("hub_initiated_drain_emits_no_eligible_draining_and_path_attribution", func(t *testing.T) {
+		env := newConduitHAEnv(t)
+		env.HubA.EnableBrokerRouting(t)
+
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+		metrics, err := NewOTelConduitBrokerRPCMetrics(mp)
+		require.NoError(t, err)
+		env.HubA.Server.SetConduitBrokerRPCMetrics(metrics)
+
+		var logMu sync.Mutex
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		prevOut := log.Writer()
+		prevFlags := log.Flags()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&ha2801SyncLogWriter{mu: &logMu, buf: &logBuf}, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		t.Cleanup(func() {
+			slog.SetDefault(prevLogger)
+			log.SetOutput(prevOut)
+			log.SetFlags(prevFlags)
+		})
+
+		incarnation := "broker-hub-drain-" + uuid.NewString()[:8]
+		inFlightEntered := make(chan struct{}, 1)
+		releaseInFlight := make(chan struct{})
+		t.Cleanup(func() {
+			select {
+			case <-releaseInFlight:
+			default:
+				close(releaseInFlight)
+			}
+		})
+
+		s1Handler := conduit.RPCHandlerFunc(func(ctx context.Context, req *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+			envReq := envelope.RPCToRequest(req)
+			if strings.Contains(string(envReq.Body), "hold-inflight") {
+				select {
+				case inFlightEntered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseInFlight:
+				case <-ctx.Done():
+				}
+			}
+			return envelope.ResponseToRPC(wsprotocol.NewResponseEnvelope(
+				envReq.RequestID, http.StatusOK,
+				map[string]string{"Content-Type": "application/json"},
+				[]byte(`{"output":"ok-over-conduit","exitCode":0}`),
+			))
+		})
+
+		s1, err := conduitHA2801DialBroker(t, env.HubB, env.BrokerID, env.BrokerSecret, incarnation, "", s1Handler)
+		require.NoError(t, err)
+		conduitHA2801WaitLocal(t, env.HubB, env.BrokerID, s1.SessionID)
+
+		// 1. Pre-drain RPC goes over Conduit and emits conduit_routed path attribution.
+		preRec := conduitHA2801DoHTTP(t, env.HubA, env.Owner, http.MethodPost, "/api/v1/agents/"+env.Agent.ID+"/exec", map[string]any{
+			"command": []string{"echo", "pre-drain"},
+		})
+		require.Equal(t, http.StatusOK, preRec.Code, preRec.Body.String())
+		assert.Contains(t, preRec.Body.String(), "ok-over-conduit")
+
+		// 2. Start an in-flight RPC so Hub B's Shutdown keeps s1 open during drain.
+		holdReq := conduitHA2801BuildHTTPReq(t, env.HubA, env.Owner, http.MethodPost, "/api/v1/agents/"+env.Agent.ID+"/exec", map[string]any{
+			"command": []string{"echo", "hold-inflight"},
+		})
+		holdDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() { holdDone <- conduitHA2801ServeHTTP(env.HubA, holdReq) }()
+		select {
+		case <-inFlightEntered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("in-flight RPC never reached s1 on Hub B")
+		}
+
+		// 3. Initiate real hub-side drain on Hub B (marks relay + sessions draining
+		// in Postgres before sending GoAway).
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelShutdown()
+		shutdownDone := make(chan error, 1)
+		go func() { shutdownDone <- env.HubB.Relay().Shutdown(shutdownCtx) }()
+
+		select {
+		case <-s1.Session.GoAwayReceived():
+		case <-time.After(5 * time.Second):
+			t.Fatal("broker session s1 did not receive GoAway from Hub B Shutdown")
+		}
+
+		// 4. Issue RPC to Hub A after s1 is marked draining in PG and before any
+		// replacement connects: must deterministically emit the draining Info log
+		// and increment scion.hub.conduit.broker_rpc_draining_stale_route with
+		// outcome="no_eligible_draining", and attribute the fallback path.
+		_ = conduitHA2801DoHTTP(t, env.HubA, env.Owner, http.MethodPost, "/api/v1/agents/"+env.Agent.ID+"/exec", map[string]any{
+			"command": []string{"echo", "during-hub-drain"},
+		})
+
+		// Release in-flight RPC and let Hub B shutdown finish cleanly.
+		close(releaseInFlight)
+		select {
+		case rec := <-holdDone:
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("in-flight RPC did not complete")
+		}
+		select {
+		case serr := <-shutdownDone:
+			require.NoError(t, serr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Hub B relay Shutdown did not finish")
+		}
+
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		var noEligCount, routedPathCount, fallbackPathCount int64
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				if !ok {
+					continue
+				}
+				switch m.Name {
+				case "scion.hub.conduit.broker_rpc_draining_stale_route":
+					for _, dp := range sum.DataPoints {
+						ov, ook := dp.Attributes.Value("outcome")
+						opv, opok := dp.Attributes.Value("operation")
+						if ook && opok && ov.AsString() == brokerRPCDrainingOutcomeNoEligibleDraining && opv.AsString() == conduit.RPCAgentExec {
+							noEligCount += dp.Value
+						}
+					}
+				case "scion.hub.conduit.broker_rpc_path":
+					for _, dp := range sum.DataPoints {
+						pv, pok := dp.Attributes.Value("path")
+						opv, opok := dp.Attributes.Value("operation")
+						rv, rok := dp.Attributes.Value("fallback_reason")
+						if !pok || !opok || opv.AsString() != conduit.RPCAgentExec {
+							continue
+						}
+						if pv.AsString() == brokerRPCPathConduitRouted {
+							routedPathCount += dp.Value
+						}
+						if rok && rv.AsString() == brokerRPCFallbackNoEligibleDraining {
+							fallbackPathCount += dp.Value
+						}
+					}
+				}
+			}
+		}
+		assert.GreaterOrEqual(t, noEligCount, int64(1), "expected no_eligible_draining counter increment")
+		assert.GreaterOrEqual(t, routedPathCount, int64(2), "expected conduit_routed path counter for pre-drain + in-flight RPCs")
+		assert.GreaterOrEqual(t, fallbackPathCount, int64(1), "expected fallback path counter with fallback_reason=no_eligible_draining")
+
+		logMu.Lock()
+		rawLogs := logBuf.String()
+		logMu.Unlock()
+		var sawDrainingInfo, sawRoutedPath, sawFallbackPath bool
+		for _, line := range strings.Split(strings.TrimSpace(rawLogs), "\n") {
+			if line == "" {
+				continue
+			}
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				continue
+			}
+			switch rec["msg"] {
+			case "Conduit broker RPC resolved to draining session":
+				if rec["outcome"] == brokerRPCDrainingOutcomeNoEligibleDraining {
+					sawDrainingInfo = true
+					assert.Equal(t, "INFO", rec["level"])
+					assert.Equal(t, env.BrokerID, rec["broker_id"])
+					assert.Equal(t, s1.SessionID, rec["session_id"])
+					assert.Equal(t, env.HubB.InstanceID, rec["relay_id"])
+					assert.Equal(t, conduit.RPCAgentExec, rec["operation"])
+				}
+			case "Conduit broker RPC path":
+				if rec["path"] == brokerRPCPathConduitRouted && rec["session_id"] == s1.SessionID && rec["relay_id"] == env.HubB.InstanceID {
+					sawRoutedPath = true
+				}
+				if rec["fallback_reason"] == brokerRPCFallbackNoEligibleDraining {
+					sawFallbackPath = true
+				}
+			}
+		}
+		assert.True(t, sawDrainingInfo, "expected Info log for no_eligible_draining on hub-initiated drain")
+		assert.True(t, sawRoutedPath, "expected conduit_routed path attribution log")
+		assert.True(t, sawFallbackPath, "expected fallback path attribution log with fallback_reason=no_eligible_draining")
+	})
+}
+
+type ha2801SyncLogWriter struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (w *ha2801SyncLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
 }
 
 // TestConduitHA_2801_C17_BrokerIncarnation validates the harness (H) rows for

@@ -27,10 +27,14 @@ import (
 //   - scion.hub.conduit.broker_rpc_fallback (attributes reason:
 //     registry_unavailable or broker_unreadable, and operation)
 //   - scion.hub.conduit.broker_rpc_draining_stale_route (attributes outcome:
-//     reroute or fallback, and operation)
+//     reroute, fallback, or no_eligible_draining, and operation)
+//   - scion.hub.conduit.broker_rpc_path (attributes path: conduit_routed,
+//     legacy_control_channel, or direct_http, operation, and fallback_reason
+//     when path is a fallback)
 type OTelConduitBrokerRPCMetrics struct {
 	total              metric.Int64Counter
 	drainingStaleRoute metric.Int64Counter
+	rpcPath            metric.Int64Counter
 }
 
 // NewOTelConduitBrokerRPCMetrics creates the counters.
@@ -49,7 +53,12 @@ func NewOTelConduitBrokerRPCMetrics(mp metric.MeterProvider) (*OTelConduitBroker
 	if err != nil {
 		return nil, err
 	}
-	return &OTelConduitBrokerRPCMetrics{total: c, drainingStaleRoute: d}, nil
+	p, err := meter.Int64Counter("scion.hub.conduit.broker_rpc_path",
+		metric.WithUnit("{request}"))
+	if err != nil {
+		return nil, err
+	}
+	return &OTelConduitBrokerRPCMetrics{total: c, drainingStaleRoute: d, rpcPath: p}, nil
 }
 
 // RecordBrokerRPCFallback counts one fallback.
@@ -59,10 +68,25 @@ func (m *OTelConduitBrokerRPCMetrics) RecordBrokerRPCFallback(reason, operation 
 }
 
 // RecordBrokerRPCDrainingStaleRoute counts one broker RPC attempt that
-// resolved to a draining session (outcome: "reroute" or "fallback").
+// resolved to a draining session (outcome: "reroute", "fallback", or
+// "no_eligible_draining").
 func (m *OTelConduitBrokerRPCMetrics) RecordBrokerRPCDrainingStaleRoute(outcome, operation string) {
 	m.drainingStaleRoute.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("outcome", outcome), attribute.String("operation", operation)))
+}
+
+// RecordBrokerRPCPath counts one transient broker RPC by the path that served
+// it ("conduit_routed", "legacy_control_channel", or "direct_http") and, on
+// fallback, the reason Conduit did not serve it.
+func (m *OTelConduitBrokerRPCMetrics) RecordBrokerRPCPath(path, operation, fallbackReason string) {
+	attrs := []attribute.KeyValue{
+		attribute.String("path", path),
+		attribute.String("operation", operation),
+	}
+	if fallbackReason != "" {
+		attrs = append(attrs, attribute.String("fallback_reason", fallbackReason))
+	}
+	m.rpcPath.Add(context.Background(), 1, metric.WithAttributes(attrs...))
 }
 
 // SetConduitBrokerRPCMetrics wires the broker RPC counters. Until it is set,
@@ -84,14 +108,47 @@ func (s *Server) recordBrokerRPCFallback(brokerID, op, reason string, err error)
 // recordBrokerRPCDrainingStaleRoute logs at Info and counts a routed broker
 // RPC attempt that hit a draining session and was re-routed or fell back.
 func (s *Server) recordBrokerRPCDrainingStaleRoute(brokerID, sessionID, relayID, op, outcome string) {
-	slog.Info("Conduit broker RPC resolved to draining session",
-		"broker_id", brokerID,
-		"session_id", sessionID,
-		"relay_id", relayID,
-		"operation", op,
-		"outcome", outcome,
-	)
-	if m := s.conduitBrokerRPCMetrics.Load(); m != nil {
+	recordBrokerRPCDrainingStaleRouteEvent(s.conduitBrokerRPCMetrics.Load(), brokerID, sessionID, relayID, op, outcome, true)
+}
+
+// recordBrokerRPCDrainingStaleRouteEvent logs at Info (when logInfo is true)
+// and increments the draining_stale_route counter.
+func recordBrokerRPCDrainingStaleRouteEvent(m *OTelConduitBrokerRPCMetrics, brokerID, sessionID, relayID, op, outcome string, logInfo bool) {
+	if logInfo {
+		slog.Info("Conduit broker RPC resolved to draining session",
+			"broker_id", brokerID,
+			"session_id", sessionID,
+			"relay_id", relayID,
+			"operation", op,
+			"outcome", outcome,
+		)
+	}
+	if m != nil {
 		m.RecordBrokerRPCDrainingStaleRoute(outcome, op)
+	}
+}
+
+// recordBrokerRPCPath logs per-RPC path attribution at Info and increments
+// the scion.hub.conduit.broker_rpc_path counter when metrics are wired.
+func recordBrokerRPCPath(m *OTelConduitBrokerRPCMetrics, brokerID, op, path, sessionID, relayID string, local bool, fallbackReason string) {
+	if path == brokerRPCPathConduitRouted {
+		slog.Info("Conduit broker RPC path",
+			"path", path,
+			"broker_id", brokerID,
+			"operation", op,
+			"session_id", sessionID,
+			"relay_id", relayID,
+			"local", local,
+		)
+	} else {
+		slog.Info("Conduit broker RPC path",
+			"path", path,
+			"broker_id", brokerID,
+			"operation", op,
+			"fallback_reason", fallbackReason,
+		)
+	}
+	if m != nil {
+		m.RecordBrokerRPCPath(path, op, fallbackReason)
 	}
 }

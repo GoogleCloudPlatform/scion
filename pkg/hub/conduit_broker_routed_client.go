@@ -38,80 +38,102 @@ func (c *HybridBrokerClient) SetConduitRouting(t *routedBrokerTunnel) {
 	c.routed = &ControlChannelBrokerClient{manager: t, debug: c.debug}
 }
 
-// routedFor reports whether a request to brokerID may go through the
+// routedCheck reports whether a request to brokerID may go through the
 // Router: routing is configured and enabled, and the broker is not a
-// stateless co-located broker (always served by its local endpoint).
-func (c *HybridBrokerClient) routedFor(brokerID string) bool {
-	return c.routed != nil && !c.isStatelessLocalBroker(brokerID) && c.routed.manager.IsConnected(brokerID)
+// stateless co-located broker (always served by its local endpoint). When
+// false, skipReason explains why Conduit was not used.
+func (c *HybridBrokerClient) routedCheck(brokerID string) (bool, string) {
+	if c.routed == nil || c.routed.manager == nil {
+		return false, brokerRPCFallbackNotConfigured
+	}
+	if c.isStatelessLocalBroker(brokerID) {
+		return false, brokerRPCFallbackStatelessLocal
+	}
+	if !c.routed.manager.IsConnected(brokerID) {
+		return false, brokerRPCFallbackConduitDisabled
+	}
+	return true, ""
 }
 
-func (c *HybridBrokerClient) routedGetAgentLogs(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, tail int) (string, bool, error) {
-	if !c.routedFor(brokerID) {
-		return "", false, nil
+// recordFallbackRPCPath emits per-RPC path attribution for a transient broker
+// RPC served via the legacy control channel or direct HTTP fallback.
+func (c *HybridBrokerClient) recordFallbackRPCPath(brokerID, op, path, fallbackReason string) {
+	if c.routed != nil {
+		if tun, ok := c.routed.manager.(*routedBrokerTunnel); ok && tun != nil {
+			tun.recordPath(brokerID, op, path, "", "", false, fallbackReason)
+			return
+		}
+	}
+	recordBrokerRPCPath(nil, brokerID, op, path, "", "", false, fallbackReason)
+}
+
+func (c *HybridBrokerClient) routedGetAgentLogs(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, tail int) (string, bool, string, error) {
+	if ok, reason := c.routedCheck(brokerID); !ok {
+		return "", false, reason, nil
 	}
 	out, err := c.routed.GetAgentLogs(withBrokerRPC(ctx, conduit.RPCAgentLogs, true), brokerID, brokerEndpoint, agentID, projectID, tail)
 	if routedBrokerFallback(err) {
-		return "", false, nil
+		return "", false, brokerFallbackReason(err), nil
 	}
-	return out, true, err
+	return out, true, "", err
 }
 
-func (c *HybridBrokerClient) routedExecAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, command []string, timeout int) (string, int, bool, error) {
-	if !c.routedFor(brokerID) {
-		return "", 0, false, nil
+func (c *HybridBrokerClient) routedExecAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, command []string, timeout int) (string, int, bool, string, error) {
+	if ok, reason := c.routedCheck(brokerID); !ok {
+		return "", 0, false, reason, nil
 	}
 	out, code, err := c.routed.ExecAgent(withBrokerRPC(ctx, conduit.RPCAgentExec, false), brokerID, brokerEndpoint, agentID, projectID, command, timeout)
 	if routedBrokerFallback(err) {
-		return "", 0, false, nil
+		return "", 0, false, brokerFallbackReason(err), nil
 	}
-	return out, code, true, err
+	return out, code, true, "", err
 }
 
 // routedCleanupProject returns a broker failure (non-2xx) as an error; a
 // 404 means there is nothing left to clean up.
-func (c *HybridBrokerClient) routedCleanupProject(ctx context.Context, brokerID, brokerEndpoint, projectSlug, projectID string) (bool, error) {
-	if !c.routedFor(brokerID) {
-		return false, nil
+func (c *HybridBrokerClient) routedCleanupProject(ctx context.Context, brokerID, brokerEndpoint, projectSlug, projectID string) (bool, string, error) {
+	if ok, reason := c.routedCheck(brokerID); !ok {
+		return false, reason, nil
 	}
 	err := c.routed.CleanupProject(withBrokerRPC(ctx, conduit.RPCProjectCleanup, true), brokerID, brokerEndpoint, projectSlug, projectID)
 	if routedBrokerFallback(err) {
-		return false, nil
+		return false, brokerFallbackReason(err), nil
 	}
 	if isBrokerStatus(err, http.StatusNotFound) {
-		return true, nil
+		return true, "", nil
 	}
-	return true, err
+	return true, "", err
 }
 
-func (c *HybridBrokerClient) routedImageStatus(ctx context.Context, brokerID, shortImage, longImage string) (*BrokerImageStatusResponse, bool, error) {
-	if !c.routedFor(brokerID) {
-		return nil, false, nil
+func (c *HybridBrokerClient) routedImageStatus(ctx context.Context, brokerID, shortImage, longImage string) (*BrokerImageStatusResponse, bool, string, error) {
+	if ok, reason := c.routedCheck(brokerID); !ok {
+		return nil, false, reason, nil
 	}
 	resp, err := c.routed.ImageStatus(withBrokerRPC(ctx, conduit.RPCImageStatus, true), brokerID, shortImage, longImage)
 	if routedBrokerFallback(err) {
-		return nil, false, nil
+		return nil, false, brokerFallbackReason(err), nil
 	}
-	return resp, true, err
+	return resp, true, "", err
 }
 
-func (c *HybridBrokerClient) routedPullImage(ctx context.Context, brokerID, image string) (bool, error) {
-	if !c.routedFor(brokerID) {
-		return false, nil
+func (c *HybridBrokerClient) routedPullImage(ctx context.Context, brokerID, image string) (bool, string, error) {
+	if ok, reason := c.routedCheck(brokerID); !ok {
+		return false, reason, nil
 	}
 	err := c.routed.PullImage(withBrokerRPC(ctx, conduit.RPCImagePull, true), brokerID, image)
 	if routedBrokerFallback(err) {
-		return false, nil
+		return false, brokerFallbackReason(err), nil
 	}
-	return true, err
+	return true, "", err
 }
 
-func (c *HybridBrokerClient) routedDeleteImage(ctx context.Context, brokerID, image string) (bool, error) {
-	if !c.routedFor(brokerID) {
-		return false, nil
+func (c *HybridBrokerClient) routedDeleteImage(ctx context.Context, brokerID, image string) (bool, string, error) {
+	if ok, reason := c.routedCheck(brokerID); !ok {
+		return false, reason, nil
 	}
 	err := c.routed.DeleteImage(withBrokerRPC(ctx, conduit.RPCImageDelete, false), brokerID, image)
 	if routedBrokerFallback(err) {
-		return false, nil
+		return false, brokerFallbackReason(err), nil
 	}
-	return true, err
+	return true, "", err
 }

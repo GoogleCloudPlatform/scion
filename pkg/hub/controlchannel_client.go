@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 	"github.com/google/uuid"
@@ -1065,33 +1066,42 @@ func (c *HybridBrokerClient) CreateAgentWithGather(ctx context.Context, brokerID
 
 // GetAgentLogs retrieves agent.log content, preferring control channel.
 func (c *HybridBrokerClient) GetAgentLogs(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, tail int) (string, error) {
-	if out, done, err := c.routedGetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail); done {
+	out, done, fallbackReason, err := c.routedGetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail)
+	if done {
 		return out, err
 	}
 	if c.useControlChannel(brokerID) {
+		c.recordFallbackRPCPath(brokerID, conduit.RPCAgentLogs, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.GetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail)
 	}
+	c.recordFallbackRPCPath(brokerID, conduit.RPCAgentLogs, brokerRPCPathDirectHTTP, fallbackReason)
 	return c.httpClient.GetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail)
 }
 
 // ExecAgent executes a command in an agent, preferring control channel.
 func (c *HybridBrokerClient) ExecAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, command []string, timeout int) (string, int, error) {
-	if out, code, done, err := c.routedExecAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, command, timeout); done {
+	out, code, done, fallbackReason, err := c.routedExecAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, command, timeout)
+	if done {
 		return out, code, err
 	}
 	if c.useControlChannel(brokerID) {
+		c.recordFallbackRPCPath(brokerID, conduit.RPCAgentExec, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.ExecAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, command, timeout)
 	}
+	c.recordFallbackRPCPath(brokerID, conduit.RPCAgentExec, brokerRPCPathDirectHTTP, fallbackReason)
 	return c.httpClient.ExecAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, command, timeout)
 }
 
 func (c *HybridBrokerClient) CleanupProject(ctx context.Context, brokerID, brokerEndpoint, projectSlug, projectID string) error {
-	if done, err := c.routedCleanupProject(ctx, brokerID, brokerEndpoint, projectSlug, projectID); done {
+	done, fallbackReason, err := c.routedCleanupProject(ctx, brokerID, brokerEndpoint, projectSlug, projectID)
+	if done {
 		return err
 	}
 	if c.useControlChannel(brokerID) {
+		c.recordFallbackRPCPath(brokerID, conduit.RPCProjectCleanup, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.CleanupProject(ctx, brokerID, brokerEndpoint, projectSlug, projectID)
 	}
+	c.recordFallbackRPCPath(brokerID, conduit.RPCProjectCleanup, brokerRPCPathDirectHTTP, fallbackReason)
 	return c.httpClient.CleanupProject(ctx, brokerID, brokerEndpoint, projectSlug, projectID)
 }
 
@@ -1105,12 +1115,15 @@ type brokerImageClient interface {
 
 // ImageStatus queries a broker's local image state, preferring control channel.
 func (c *HybridBrokerClient) ImageStatus(ctx context.Context, brokerID, brokerEndpoint, shortImage, longImage string) (*BrokerImageStatusResponse, error) {
-	if resp, done, err := c.routedImageStatus(ctx, brokerID, shortImage, longImage); done {
+	resp, done, fallbackReason, err := c.routedImageStatus(ctx, brokerID, shortImage, longImage)
+	if done {
 		return resp, err
 	}
 	if c.useControlChannel(brokerID) {
+		c.recordFallbackRPCPath(brokerID, conduit.RPCImageStatus, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.ImageStatus(ctx, brokerID, shortImage, longImage)
 	}
+	c.recordFallbackRPCPath(brokerID, conduit.RPCImageStatus, brokerRPCPathDirectHTTP, fallbackReason)
 	if ic, ok := c.httpClient.(brokerImageClient); ok {
 		return ic.ImageStatus(ctx, brokerID, brokerEndpoint, shortImage, longImage)
 	}
@@ -1119,12 +1132,15 @@ func (c *HybridBrokerClient) ImageStatus(ctx context.Context, brokerID, brokerEn
 
 // PullImage asks a broker to pull an image, preferring control channel.
 func (c *HybridBrokerClient) PullImage(ctx context.Context, brokerID, brokerEndpoint, image string) error {
-	if done, err := c.routedPullImage(ctx, brokerID, image); done {
+	done, fallbackReason, err := c.routedPullImage(ctx, brokerID, image)
+	if done {
 		return err
 	}
 	if c.useControlChannel(brokerID) {
+		c.recordFallbackRPCPath(brokerID, conduit.RPCImagePull, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.PullImage(ctx, brokerID, image)
 	}
+	c.recordFallbackRPCPath(brokerID, conduit.RPCImagePull, brokerRPCPathDirectHTTP, fallbackReason)
 	if ic, ok := c.httpClient.(brokerImageClient); ok {
 		return ic.PullImage(ctx, brokerID, brokerEndpoint, image)
 	}
@@ -1133,12 +1149,15 @@ func (c *HybridBrokerClient) PullImage(ctx context.Context, brokerID, brokerEndp
 
 // DeleteImage asks a broker to remove a local image, preferring control channel.
 func (c *HybridBrokerClient) DeleteImage(ctx context.Context, brokerID, brokerEndpoint, image string) error {
-	if done, err := c.routedDeleteImage(ctx, brokerID, image); done {
+	done, fallbackReason, err := c.routedDeleteImage(ctx, brokerID, image)
+	if done {
 		return err
 	}
 	if c.useControlChannel(brokerID) {
+		c.recordFallbackRPCPath(brokerID, conduit.RPCImageDelete, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.DeleteImage(ctx, brokerID, image)
 	}
+	c.recordFallbackRPCPath(brokerID, conduit.RPCImageDelete, brokerRPCPathDirectHTTP, fallbackReason)
 	if ic, ok := c.httpClient.(brokerImageClient); ok {
 		return ic.DeleteImage(ctx, brokerID, brokerEndpoint, image)
 	}

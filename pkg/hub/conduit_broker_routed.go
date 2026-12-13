@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -117,17 +118,82 @@ type brokerRPCRouter interface {
 	Do(ctx context.Context, req router.Request, fn func(context.Context, router.Resolved) error) error
 }
 
-// Fallback reasons recorded by routedBrokerTunnel.onFallback.
+// Fallback reasons recorded by routedBrokerTunnel.onFallback and per-RPC
+// path attribution.
 const (
 	brokerRPCFallbackRegistryUnavailable = "registry_unavailable"
 	brokerRPCFallbackBrokerUnreadable    = "broker_unreadable"
+	brokerRPCFallbackBrokerNotFound      = "broker_not_found"
+	brokerRPCFallbackNoEligibleDraining  = "no_eligible_draining"
+	brokerRPCFallbackNoSession           = "no_session"
+	brokerRPCFallbackDrainingRefusal     = "draining_refusal"
+	brokerRPCFallbackUnsupported         = "unsupported"
+	brokerRPCFallbackOwnerUnreachable    = "owner_unreachable"
+	brokerRPCFallbackSignError           = "sign_error"
+	brokerRPCFallbackPayloadTooLarge     = "payload_too_large"
+	brokerRPCFallbackConduitDisabled     = "conduit_disabled"
+	brokerRPCFallbackStatelessLocal      = "stateless_local_broker"
+	brokerRPCFallbackNotConfigured       = "conduit_not_configured"
+	brokerRPCFallbackOther               = "other"
 )
 
 // Outcomes recorded when a broker RPC resolves to a draining session.
 const (
-	brokerRPCDrainingOutcomeReroute  = "reroute"
-	brokerRPCDrainingOutcomeFallback = "fallback"
+	brokerRPCDrainingOutcomeReroute            = "reroute"
+	brokerRPCDrainingOutcomeFallback           = "fallback"
+	brokerRPCDrainingOutcomeNoEligibleDraining = "no_eligible_draining"
 )
+
+// Per-RPC path attribution values.
+const (
+	brokerRPCPathConduitRouted        = "conduit_routed"
+	brokerRPCPathLegacyControlChannel = "legacy_control_channel"
+	brokerRPCPathDirectHTTP           = "direct_http"
+)
+
+// defaultDrainingNoEligibleLogInterval bounds duplicate Info logs for
+// no_eligible_draining per (broker_id, session_id) while the OTel counter
+// still increments on every RPC. drainingLogMaxEntries hard-caps the
+// per-tunnel rate-limit map size (expired entries are pruned first, and the
+// map is reset if it is still at capacity).
+const (
+	defaultDrainingNoEligibleLogInterval = time.Second
+	drainingLogMaxEntries                = 64
+)
+
+type drainingLogKey struct {
+	brokerID  string
+	sessionID string
+}
+
+// brokerNotRoutedError wraps errBrokerNotRouted with a structured fallback
+// reason for per-RPC path attribution.
+type brokerNotRoutedError struct {
+	reason string
+	cause  error
+}
+
+func (e *brokerNotRoutedError) Error() string {
+	if e.cause != nil {
+		return fmt.Sprintf("%s (%s): %v", errBrokerNotRouted, e.reason, e.cause)
+	}
+	return fmt.Sprintf("%s (%s)", errBrokerNotRouted, e.reason)
+}
+
+func (e *brokerNotRoutedError) Unwrap() error {
+	if e.cause != nil {
+		return errors.Join(errBrokerNotRouted, e.cause)
+	}
+	return errBrokerNotRouted
+}
+
+func brokerFallbackReason(err error) string {
+	var nr *brokerNotRoutedError
+	if errors.As(err, &nr) && nr.reason != "" {
+		return nr.reason
+	}
+	return brokerRPCFallbackOther
+}
 
 // routedBrokerTunnel is the controlChannelTunnel over the conduit Router.
 // A ControlChannelBrokerClient over it builds, signs and decodes broker
@@ -151,10 +217,24 @@ type routedBrokerTunnel struct {
 	// draining session (outcome: "reroute" on the first draining refusal,
 	// "fallback" on a second).
 	onDrainingStaleRoute func(brokerID, sessionID, relayID, op, outcome string)
+	// onDrainingNoEligible, when set, sees every broker RPC whose routing
+	// found only draining sessions (outcome: "no_eligible_draining").
+	// logInfo reports whether the Info log line passed the per-session
+	// rate limit; metrics are always incremented.
+	onDrainingNoEligible func(brokerID, sessionID, relayID, op string, logInfo bool)
+	// onPath, when set, records per-RPC path attribution (conduit_routed,
+	// legacy_control_channel, or direct_http).
+	onPath func(brokerID, op, path, sessionID, relayID string, local bool, fallbackReason string)
 	// signer, when set, signs each attempt for the session it is sent on
 	// (signForSession). The broker serves only requests signed for the
 	// receiving session.
 	signer brokerRequestSigner
+
+	// Rate-limiting state for no_eligible_draining Info logs.
+	drainingLogInterval time.Duration
+	now                 func() time.Time
+	drainingLogMu       sync.Mutex
+	drainingLogLast     map[drainingLogKey]time.Time
 }
 
 var _ controlChannelTunnel = (*routedBrokerTunnel)(nil)
@@ -208,6 +288,10 @@ type routedAttempt struct {
 	written bool
 	// drainRetried: the one retry after a draining refusal was used.
 	drainRetried bool
+	// fallbackReason records why an attempt asked to fall back.
+	fallbackReason string
+	// lastRes is the most recent resolved session attempted.
+	lastRes router.Resolved
 }
 
 // errRoutedFallback ends Router.Do when nothing was sent and the
@@ -229,19 +313,21 @@ func (e *routedPermanentError) Unwrap() error { return e.err }
 func (t *routedBrokerTunnel) tunnel(ctx context.Context, brokerID string, req *wsprotocol.RequestEnvelope) (*wsprotocol.ResponseEnvelope, error) {
 	spec, ok := brokerRPCFrom(ctx)
 	if !ok {
-		return nil, fmt.Errorf("%w: the request names no broker operation", errBrokerNotRouted)
+		return nil, &brokerNotRoutedError{reason: brokerRPCFallbackOther, cause: errors.New("the request names no broker operation")}
 	}
 	rt := t.routable()
 	if rt == nil {
-		return nil, errBrokerNotRouted
+		return nil, &brokerNotRoutedError{reason: brokerRPCFallbackConduitDisabled}
 	}
 	scope, err := t.execScope(ctx, brokerID)
 	if err != nil {
+		reason := brokerRPCFallbackBrokerNotFound
 		// A broker that is no longer registered is not a hub-side fault.
 		if !errors.Is(err, store.ErrNotFound) {
+			reason = brokerRPCFallbackBrokerUnreadable
 			t.fallback(brokerID, spec.op, brokerRPCFallbackBrokerUnreadable, err)
 		}
-		return nil, fmt.Errorf("%w: reading broker %s: %w", errBrokerNotRouted, brokerID, err)
+		return nil, &brokerNotRoutedError{reason: reason, cause: fmt.Errorf("reading broker %s: %w", brokerID, err)}
 	}
 	if req.Headers == nil {
 		req.Headers = make(map[string]string)
@@ -249,7 +335,7 @@ func (t *routedBrokerTunnel) tunnel(ctx context.Context, brokerID string, req *w
 	addTraceHeaders(ctx, req.Headers)
 	rpc := envelope.RequestToRPC(req)
 	if err := rpcTooLarge(req, rpc); err != nil {
-		return nil, fmt.Errorf("%w: %w", errBrokerNotRouted, err)
+		return nil, &brokerNotRoutedError{reason: brokerRPCFallbackPayloadTooLarge, cause: err}
 	}
 
 	rreq := router.Request{
@@ -261,6 +347,7 @@ func (t *routedBrokerTunnel) tunnel(ctx context.Context, brokerID string, req *w
 	var st routedAttempt
 	var answer *conduitv1.RpcResponse
 	err = rt.Do(ctx, rreq, func(ctx context.Context, res router.Resolved) error {
+		st.lastRes = res
 		r, err := t.attempt(ctx, res, rpc, spec, &st)
 		if err == nil {
 			answer = r
@@ -271,26 +358,50 @@ func (t *routedBrokerTunnel) tunnel(ctx context.Context, brokerID string, req *w
 	case err == nil:
 		// Never forward the session-layer marker to API callers.
 		conduit.StripRefusal(answer.Headers)
+		t.recordPath(brokerID, spec.op, brokerRPCPathConduitRouted, st.lastRes.Record.SessionID, st.lastRes.Record.RelayInstanceID, st.lastRes.Local, "")
 		return envelope.RPCToResponse(answer), nil
 	case errors.Is(err, errRoutedLost):
+		t.recordPath(brokerID, spec.op, brokerRPCPathConduitRouted, st.lastRes.Record.SessionID, st.lastRes.Record.RelayInstanceID, st.lastRes.Local, "")
 		return nil, &brokerOutcomeUnknownError{Operation: spec.op, BrokerID: brokerID, RequestID: req.RequestID, cause: err}
 	case ctx.Err() != nil:
+		if st.lastRes.Session != nil {
+			t.recordPath(brokerID, spec.op, brokerRPCPathConduitRouted, st.lastRes.Record.SessionID, st.lastRes.Record.RelayInstanceID, st.lastRes.Local, "")
+		}
 		return nil, ctx.Err()
 	}
 	var perm *routedPermanentError
 	if errors.As(err, &perm) {
+		if st.lastRes.Session != nil {
+			t.recordPath(brokerID, spec.op, brokerRPCPathConduitRouted, st.lastRes.Record.SessionID, st.lastRes.Record.RelayInstanceID, st.lastRes.Local, "")
+		}
 		return nil, perm.err
 	}
 	if st.written {
 		// An idempotent request reached a session that was lost, and
 		// nothing else served it: the budget is exhausted.
+		t.recordPath(brokerID, spec.op, brokerRPCPathConduitRouted, st.lastRes.Record.SessionID, st.lastRes.Record.RelayInstanceID, st.lastRes.Local, "")
 		return nil, fmt.Errorf("%w: %w", errBrokerRoutedUnavailable, err)
 	}
-	if errors.Is(err, router.ErrRegistryUnavailable) {
+	var noEligDraining *router.NoEligibleDrainingError
+	var reason string
+	switch {
+	case errors.As(err, &noEligDraining):
+		t.drainingNoEligible(brokerID, noEligDraining.Session.SessionID, noEligDraining.Session.RelayInstanceID, spec.op)
+		reason = brokerRPCFallbackNoEligibleDraining
+	case errors.Is(err, router.ErrRegistryUnavailable):
 		// Counted only here, where the fallback actually runs.
 		t.fallback(brokerID, spec.op, brokerRPCFallbackRegistryUnavailable, err)
+		reason = brokerRPCFallbackRegistryUnavailable
+	case errors.Is(err, errRoutedFallback) && st.fallbackReason != "":
+		reason = st.fallbackReason
+	case errors.Is(err, relay.ErrOwnerUnreachable):
+		reason = brokerRPCFallbackOwnerUnreachable
+	case errors.Is(err, router.ErrNoSession):
+		reason = brokerRPCFallbackNoSession
+	default:
+		reason = brokerRPCFallbackOther
 	}
-	return nil, fmt.Errorf("%w: %w", errBrokerNotRouted, err)
+	return nil, &brokerNotRoutedError{reason: reason, cause: err}
 }
 
 // attempt runs one call on a resolved session and classifies its result
@@ -306,6 +417,7 @@ func (t *routedBrokerTunnel) attempt(ctx context.Context, res router.Resolved, r
 		signed, err := t.signForSession(ctx, res.Record.PrincipalID, res.Record.SessionID, rpc)
 		if err != nil {
 			// Nothing was sent.
+			st.fallbackReason = brokerRPCFallbackSignError
 			return nil, fmt.Errorf("%w: %w", errRoutedFallback, err)
 		}
 		rpc = signed
@@ -318,6 +430,7 @@ func (t *routedBrokerTunnel) attempt(ctx context.Context, res router.Resolved, r
 		case conduit.RefusalUnsupported:
 			// The session serves no RPCs although its Hello listed the
 			// operation: nothing ran.
+			st.fallbackReason = brokerRPCFallbackUnsupported
 			return nil, errRoutedFallback
 		case conduit.RefusalDraining:
 			return nil, t.drainingStaleRoute(res, spec, st)
@@ -457,6 +570,7 @@ func (t *routedBrokerTunnel) drainingStaleRoute(res router.Resolved, spec broker
 	outcome := brokerRPCDrainingOutcomeReroute
 	if errors.Is(err, errRoutedFallback) {
 		outcome = brokerRPCDrainingOutcomeFallback
+		st.fallbackReason = brokerRPCFallbackDrainingRefusal
 	}
 	if t.onDrainingStaleRoute != nil {
 		t.onDrainingStaleRoute(res.Record.PrincipalID, res.Record.SessionID, res.Record.RelayInstanceID, spec.op, outcome)
@@ -470,6 +584,68 @@ func (t *routedBrokerTunnel) drainingStaleRoute(res router.Resolved, spec broker
 		)
 	}
 	return err
+}
+
+// drainingNoEligible records that routing found only draining session(s)
+// (registry.ReasonDraining) for a broker RPC. The counter increments on every
+// RPC; the Info log line is rate-limited per (broker_id, session_id) to avoid
+// per-RPC log spam under load.
+func (t *routedBrokerTunnel) drainingNoEligible(brokerID, sessionID, relayID, op string) {
+	logInfo := t.allowNoEligibleDrainingLog(brokerID, sessionID)
+	switch {
+	case t.onDrainingNoEligible != nil:
+		t.onDrainingNoEligible(brokerID, sessionID, relayID, op, logInfo)
+	case t.onDrainingStaleRoute != nil:
+		if logInfo {
+			t.onDrainingStaleRoute(brokerID, sessionID, relayID, op, brokerRPCDrainingOutcomeNoEligibleDraining)
+		}
+	default:
+		recordBrokerRPCDrainingStaleRouteEvent(nil, brokerID, sessionID, relayID, op, brokerRPCDrainingOutcomeNoEligibleDraining, logInfo)
+	}
+}
+
+func (t *routedBrokerTunnel) allowNoEligibleDrainingLog(brokerID, sessionID string) bool {
+	interval := t.drainingLogInterval
+	if interval == 0 {
+		interval = defaultDrainingNoEligibleLogInterval
+	}
+	if interval < 0 {
+		return true
+	}
+	nowFn := t.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	key := drainingLogKey{brokerID: brokerID, sessionID: sessionID}
+	t.drainingLogMu.Lock()
+	defer t.drainingLogMu.Unlock()
+	if t.drainingLogLast == nil {
+		t.drainingLogLast = make(map[drainingLogKey]time.Time)
+	}
+	if prev, ok := t.drainingLogLast[key]; ok && now.Sub(prev) < interval {
+		return false
+	}
+	if len(t.drainingLogLast) >= drainingLogMaxEntries {
+		for k, ts := range t.drainingLogLast {
+			if now.Sub(ts) >= interval {
+				delete(t.drainingLogLast, k)
+			}
+		}
+		if len(t.drainingLogLast) >= drainingLogMaxEntries {
+			clear(t.drainingLogLast)
+		}
+	}
+	t.drainingLogLast[key] = now
+	return true
+}
+
+func (t *routedBrokerTunnel) recordPath(brokerID, op, path, sessionID, relayID string, local bool, fallbackReason string) {
+	if t.onPath != nil {
+		t.onPath(brokerID, op, path, sessionID, relayID, local, fallbackReason)
+		return
+	}
+	recordBrokerRPCPath(nil, brokerID, op, path, sessionID, relayID, local, fallbackReason)
 }
 
 // drained handles a draining session's refusal: the first is retried on a
@@ -510,7 +686,13 @@ func (s *Server) newRoutedBrokerTunnel() *routedBrokerTunnel {
 		},
 		onFallback:           s.recordBrokerRPCFallback,
 		onDrainingStaleRoute: s.recordBrokerRPCDrainingStaleRoute,
-		signer:               &hmacBrokerSigner{store: s.store},
+		onDrainingNoEligible: func(brokerID, sessionID, relayID, op string, logInfo bool) {
+			recordBrokerRPCDrainingStaleRouteEvent(s.conduitBrokerRPCMetrics.Load(), brokerID, sessionID, relayID, op, brokerRPCDrainingOutcomeNoEligibleDraining, logInfo)
+		},
+		onPath: func(brokerID, op, path, sessionID, relayID string, local bool, fallbackReason string) {
+			recordBrokerRPCPath(s.conduitBrokerRPCMetrics.Load(), brokerID, op, path, sessionID, relayID, local, fallbackReason)
+		},
+		signer: &hmacBrokerSigner{store: s.store},
 	}
 	if s.controlChannel != nil {
 		t.timeout = s.controlChannel.config.RequestTimeout
