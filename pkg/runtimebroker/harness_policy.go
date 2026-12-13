@@ -58,7 +58,7 @@ type harnessPolicyInput struct {
 // With allow=true every entry passes, so that case is left to launch.
 //
 // A non-OK decision carries the response (HTTPStatus, Code, Message) and, in
-// Detail, the text for logs and dispatch-attempt records; callers write it
+// Detail, the text for logs; callers write it
 // with writeHarnessPolicyRefusal so every path answers identically.
 func (s *Server) enforceHarnessConfigPolicy(in harnessPolicyInput) harnessPolicyDecision {
 	name, entries, hcDir, ok, err := s.lookupHarnessConfigDirForPolicy(in.Req, in.HydratedTemplatePath, in.HydratedHCPath)

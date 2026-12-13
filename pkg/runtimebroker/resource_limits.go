@@ -32,10 +32,6 @@ func resourceLimitsErrorFrom(err error) (*scionrt.ResourceLimitsError, bool) {
 	return nil, false
 }
 
-// resourceLimitsStatus is the status a start refused for its resource spec
-// answers with: the caller must fix the request.
-const resourceLimitsStatus = http.StatusBadRequest
-
 // resourceLimitsText is the client text for a start refused for its
 // resource spec: "Failed to <op>: " and the error's public message (field
 // names, the caller's quoted values and the platform rule; no runtime

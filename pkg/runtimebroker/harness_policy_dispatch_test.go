@@ -210,18 +210,6 @@ func TestCreateAgentGate_HydrationFailureMapsLikeLaunch(t *testing.T) {
 	if mgr.provisionCalled {
 		t.Error("Provision must not run after a gate hydration failure")
 	}
-	srv.dispatchAttemptsMu.Lock()
-	defer srv.dispatchAttemptsMu.Unlock()
-	var failed bool
-	for _, a := range srv.dispatchAttempts {
-		if a.Status == dispatchAttemptFailed && a.HTTPStatus == http.StatusInternalServerError &&
-			strings.Contains(a.Error, "Failed to hydrate harness-config") {
-			failed = true
-		}
-	}
-	if !failed {
-		t.Error("dispatch attempt was not marked failed with the hydration message")
-	}
 }
 
 // Launch provisions exactly the bundle the gate evaluated: one hydration per

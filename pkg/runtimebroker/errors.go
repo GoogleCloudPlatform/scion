@@ -866,10 +866,7 @@ func skillResolutionFailedWithDetails(w http.ResponseWriter, err *agent.SkillRes
 // writeStartContextError writes the HTTP response for an error returned by
 // buildStartContext, honoring startContextError.Status (e.g. the 400 the
 // Kubernetes/"block" rejection sets, ptone/scion#2328) instead of collapsing
-// every failure into a generic 500. Returns the status code actually
-// written, so a caller that also tracks the dispatch attempt's status (e.g.
-// createAgent's markAttemptFailed) can record the same value instead of
-// hardcoding one.
+// every failure into a generic 500. Returns the status code actually written.
 //
 // A Hub-connectivity failure (IsHubError) keeps its existing, more specific
 // handling — a retryable 503 hub_unreachable, or a redacted 500

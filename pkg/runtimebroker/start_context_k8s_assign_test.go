@@ -974,14 +974,11 @@ func TestStartAgentEndpoint_KubernetesAssignConflictingInlineServiceAccountNameR
 	}
 }
 
-// TestCreateAgentEndpoint_BuildStartContext400RecordedAsAttemptStatus guards
-// handlers.go's createAgent: when buildStartContext rejects the request with
-// a 400 (the same Kubernetes assign conflict as the start-path test above),
-// the recorded dispatch-attempt HTTPStatus must be that 400, not a reversion
-// to an unconditional 500 (M19) — a Hub polling the attempt status by
-// requestId needs the real status to distinguish a client-correctable
-// rejection from a broker-side failure.
-func TestCreateAgentEndpoint_BuildStartContext400RecordedAsAttemptStatus(t *testing.T) {
+// TestCreateAgentEndpoint_BuildStartContext400Status guards handlers.go's
+// createAgent: when buildStartContext rejects the request with a 400 (the
+// same Kubernetes assign conflict as the start-path test above), the HTTP
+// response status must be 400, not a reversion to an unconditional 500 (M19).
+func TestCreateAgentEndpoint_BuildStartContext400Status(t *testing.T) {
 	cfg := testServerConfig()
 	cfg.StateDir = t.TempDir()
 	srv := newTestServerForStartContextRuntime(t, cfg, "kubernetes")
@@ -998,14 +995,6 @@ func TestCreateAgentEndpoint_BuildStartContext400RecordedAsAttemptStatus(t *test
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected status 400 for a conflicting inline ServiceAccountName, got %d: %s", w.Code, w.Body.String())
-	}
-
-	attempt, ok := srv.dispatchAttempts[requestID]
-	if !ok {
-		t.Fatalf("expected a recorded dispatch attempt for requestId %q", requestID)
-	}
-	if attempt.HTTPStatus != http.StatusBadRequest {
-		t.Errorf("expected recorded attempt HTTPStatus=400, got %d", attempt.HTTPStatus)
 	}
 }
 

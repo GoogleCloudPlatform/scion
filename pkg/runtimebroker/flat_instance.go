@@ -139,10 +139,8 @@ func (s *Server) expectedTargetRefusal(expected string, requireExpected bool) *r
 
 // createRuntimeTargetRefusal applies the flat-contract create checks in their
 // frozen order (decode has already passed): target required (flat only),
-// then mismatch, then an explicit profile (flat only). It runs before
-// beginCreateAttempt, so a refusal leaves no attempt record, launch registry
-// entry, project directory or runtime call, and a requestId replay gets the
-// same answer.
+// then mismatch, then an explicit profile (flat only). A refusal leaves no
+// launch registry entry, project directory, or runtime call.
 func (s *Server) createRuntimeTargetRefusal(req *CreateAgentRequest) *runtimeTargetRefusal {
 	if r := s.expectedTargetRefusal(req.ExpectedRuntimeTargetID, true); r != nil {
 		return r

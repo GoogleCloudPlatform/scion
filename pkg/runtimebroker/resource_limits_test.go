@@ -68,22 +68,6 @@ func TestResourceLimitsError_DispatchPathsAnswer400(t *testing.T) {
 			if tc.startAttempted && resp.Error.Details[api.BrokerErrorDetailStartAttempted] != true {
 				t.Errorf("expected %s=true in details, got %v", api.BrokerErrorDetailStartAttempted, resp.Error.Details)
 			}
-			if tc.op == "create agent" {
-				// The hub-facing dispatch attempt is marked failed with the
-				// same 400 and the public message.
-				srv.dispatchAttemptsMu.Lock()
-				var marked bool
-				for _, a := range srv.dispatchAttempts {
-					if a.Status == dispatchAttemptFailed && a.HTTPStatus == http.StatusBadRequest && a.Error == resourceLimitsTestMessage {
-						marked = true
-					}
-				}
-				n := len(srv.dispatchAttempts)
-				srv.dispatchAttemptsMu.Unlock()
-				if !marked {
-					t.Errorf("dispatch attempt (%d recorded) was not marked failed with 400 and the public message", n)
-				}
-			}
 		})
 	}
 }

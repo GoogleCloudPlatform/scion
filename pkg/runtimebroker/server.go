@@ -447,11 +447,6 @@ type Server struct {
 	// Start passes to Shutdown once its ctx ends (ptone/scion#5054).
 	shutdownContext func() (context.Context, context.CancelFunc)
 
-	// dispatchAttempts tracks request-id based create-attempt state for
-	// idempotency and auditability.
-	dispatchAttempts   map[string]*dispatchAttempt
-	dispatchAttemptsMu sync.Mutex
-
 	// launchRegistry is this replica's local bookkeeping for in-flight async
 	// launches (design t1-async-create-v11.md §3.8.1, §7 P1b-1). It is an
 	// optimisation only -- correctness comes from the Hub's answers.
@@ -753,20 +748,6 @@ type auxiliaryRuntime struct {
 	Record  config.RuntimeBuildRecord
 }
 
-type dispatchAttempt struct {
-	RequestID  string
-	Operation  string
-	AgentID    string
-	Status     string
-	HTTPStatus int
-	Error      string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-
-	CreatedResponse *CreateAgentResponse
-	EnvResponse     *EnvRequirementsResponse
-}
-
 // New creates a new Runtime Broker API server. rec is rt's build record;
 // a flat host instance passes the zero value.
 func New(cfg ServerConfig, mgr agent.Manager, rt scionrt.Runtime, rec config.RuntimeBuildRecord) *Server {
@@ -786,7 +767,6 @@ func New(cfg ServerConfig, mgr agent.Manager, rt scionrt.Runtime, rec config.Run
 		startTime:         time.Now(),
 		version:           version.Short(),
 		hubConnections:    make(map[string]*HubConnection),
-		dispatchAttempts:  make(map[string]*dispatchAttempt),
 		auxiliaryRuntimes: make(map[string]auxiliaryRuntime),
 
 		// Defaults to the real profile-resolution path; tests substitute a
@@ -880,11 +860,6 @@ func New(cfg ServerConfig, mgr agent.Manager, rt scionrt.Runtime, rec config.Run
 		}
 	}
 	srv.launchJournal = newLaunchJournal(srv.stateDir, srv.launchInstanceID, srv.agentLifecycleLog)
-	if srv.stateDir != "" {
-		if err := srv.initStateStore(); err != nil {
-			slog.Warn("Failed to initialize runtime broker state store", "error", err, "stateDir", srv.stateDir)
-		}
-	}
 	// Remove attachment spools a crash left behind, before any message is
 	// accepted (ptone/scion#4596).
 	srv.initInboxSpool()

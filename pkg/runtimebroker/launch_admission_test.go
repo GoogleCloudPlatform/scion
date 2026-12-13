@@ -202,9 +202,8 @@ func claimState(req *hubclient.AgentLaunchReport) bool {
 	return req.State == hubclient.AgentLaunchReportStateClaim
 }
 
-// --- B-1: 201 with the echo before Run completes; a replayed RequestID does
-// not launch twice; Preflight's template 404 is synchronous, with no
-// goroutine. ---
+// --- B-1: 201 with the echo before Run completes; Preflight's template 404 is
+// synchronous, with no goroutine. ---
 
 func TestAsyncCreate_AcceptsBeforeStartReturns(t *testing.T) {
 	mgr := newAsyncManager()
@@ -246,39 +245,6 @@ func TestAsyncCreate_AcceptsBeforeStartReturns(t *testing.T) {
 		if r.Report.State == hubclient.AgentLaunchReportStateSucceeded || r.Report.State == hubclient.AgentLaunchReportStateFailed {
 			t.Fatalf("terminal report sent while Start was still blocked: %+v", r.Report)
 		}
-	}
-}
-
-func TestAsyncCreate_RequestIDReplayDoesNotLaunchTwice(t *testing.T) {
-	mgr := newAsyncManager()
-	srv, _ := newAsyncTestServer(t, mgr)
-
-	body := map[string]any{
-		"name": "agent-2", "requestId": "req-1", "asyncLaunch": true, "launchId": "L-2",
-		"launchTimeoutSeconds": 300, "config": map[string]any{"template": "claude"},
-	}
-	w1 := postCreate(t, srv, body)
-	if w1.Code != http.StatusCreated {
-		t.Fatalf("first request: status = %d, body = %s", w1.Code, w1.Body.String())
-	}
-	resp1 := decodeCreateResponse(t, w1)
-
-	w2 := postCreate(t, srv, body)
-	if w2.Code != http.StatusCreated {
-		t.Fatalf("replayed request: status = %d, body = %s", w2.Code, w2.Body.String())
-	}
-	resp2 := decodeCreateResponse(t, w2)
-
-	if resp1.LaunchID != resp2.LaunchID || resp1.LaunchInstanceID != resp2.LaunchInstanceID || !resp2.LaunchPending {
-		t.Fatalf("replay returned a different accepted response: %+v vs %+v", resp1, resp2)
-	}
-
-	if !waitUntil(t, 2*time.Second, func() bool { return mgr.StartCallCount() >= 1 }) {
-		t.Fatal("Start was never called")
-	}
-	time.Sleep(50 * time.Millisecond) // give a wrongly-duplicated launch a chance to call Start again
-	if n := mgr.StartCallCount(); n != 1 {
-		t.Fatalf("expected exactly 1 Start call across both requests, got %d", n)
 	}
 }
 

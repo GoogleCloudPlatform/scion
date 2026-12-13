@@ -458,7 +458,7 @@ profiles:
 	}
 }
 
-func TestCreateAgent_IdempotentByRequestID(t *testing.T) {
+func TestCreateAgent_RepeatedRequestIDDelegatesToManager(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := testServerConfig()
 	cfg.BrokerID = "test-broker-id"
@@ -504,9 +504,9 @@ runtimes:
 	srv := New(cfg, mgr, &runtime.MockRuntime{NameFunc: func() string { return "mock" }}, config.RuntimeBuildRecord{})
 
 	body := fmt.Sprintf(`{
-		"requestId": "req-idempotent-1",
-		"name": "test-agent-idem",
-		"id": "agent-uuid-idem",
+		"requestId": "req-repeated-1",
+		"name": "test-agent-repeat",
+		"id": "agent-uuid-repeat",
 		"projectPath": %q,
 		"config": {"template": "claude"}
 	}`, projectDir)
@@ -521,15 +521,21 @@ runtimes:
 		t.Fatalf("first create: expected startCalls=1, got %d", mgr.StartCalls())
 	}
 
+	// Creation dedupe relies on Manager.Start's runtime-level dedupe rather
+	// than a per-instance requestId cache, so a second create with the same
+	// requestId reaches Manager.Start and does not persist dispatch-attempts.
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
 	req2.Header.Set("Content-Type", "application/json")
 	w2 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w2, req2)
 	if w2.Code != http.StatusCreated {
-		t.Fatalf("second create: expected 201 replay, got %d: %s", w2.Code, w2.Body.String())
+		t.Fatalf("second create: expected 201, got %d: %s", w2.Code, w2.Body.String())
 	}
-	if mgr.StartCalls() != 1 {
-		t.Fatalf("second create should replay without starting again, startCalls=%d", mgr.StartCalls())
+	if mgr.StartCalls() != 2 {
+		t.Fatalf("second create should reach Manager.Start, startCalls=%d", mgr.StartCalls())
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StateDir, "dispatch-attempts")); !os.IsNotExist(err) {
+		t.Fatalf("expected no dispatch-attempts directory in stateDir, stat err=%v", err)
 	}
 }
 

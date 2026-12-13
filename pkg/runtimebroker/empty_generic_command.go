@@ -21,8 +21,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 )
 
-const emptyGenericCommandStatus = http.StatusBadRequest
-
 func genericCommandErrorFrom(err error) (string, bool) {
 	switch {
 	case errors.Is(err, harness.ErrEmptyGenericCommand):
