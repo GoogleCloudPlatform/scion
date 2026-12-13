@@ -19,6 +19,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"log"
 	"log/slog"
 	"strings"
 	"testing"
@@ -35,40 +36,62 @@ func TestArtifactsSettings_AbsentRowUsesDefaults(t *testing.T) {
 }
 
 func TestArtifactsSettings_ExplicitValues(t *testing.T) {
-	got := artifactsOps(t, `{"enabled":false,"max_files":10,"link_default_ttl_hours":24}`).Artifacts()
+	got := artifactsOps(t, `{"max_files":10,"link_default_ttl_hours":24}`).Artifacts()
 	want := opsettings.DefaultArtifactsConfig()
-	want.Enabled = false
 	want.MaxFiles = 10
 	want.RemoteImageMaxCount = 10 // the omitted remote cap follows max_files
 	want.LinkDefaultTTLHours = 24
 	assert.Equal(t, want, got)
 }
 
-// Both an unreadable row and a readable row with an invalid value fail
-// closed: the service is disabled even when the row says enabled.
+// Both an unreadable row and a readable row with an invalid value fall back
+// to MalformedArtifactsConfig (compiled-default limits, remote images off).
 func TestArtifactsSettings_MalformedFailsClosed(t *testing.T) {
 	for name, raw := range map[string]string{
 		"invalid JSON":           `not valid json`,
 		"wrong type":             `{"max_files":"many"}`,
-		"invalid value":          `{"enabled":true,"max_file_bytes":0}`,
-		"file above bundle":      `{"enabled":true,"max_file_bytes":2048,"max_bundle_bytes":1024}`,
-		"default TTL above max":  `{"enabled":true,"link_default_ttl_hours":721}`,
-		"negative retention day": `{"enabled":true,"default_retention_days":-1}`,
+		"invalid value":          `{"max_file_bytes":0}`,
+		"file above bundle":      `{"max_file_bytes":2048,"max_bundle_bytes":1024}`,
+		"default TTL above max":  `{"link_default_ttl_hours":721}`,
+		"negative retention day": `{"default_retention_days":-1}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := artifactsOps(t, raw).Artifacts()
 			assert.Equal(t, opsettings.MalformedArtifactsConfig(), got)
-			assert.False(t, got.Enabled)
+			assert.True(t, got.Malformed)
+			assert.False(t, got.RemoteImagesEnabled)
 		})
 	}
 }
 
 func TestArtifactsSettings_HotReload(t *testing.T) {
 	ops := artifactsOps(t, "")
-	require.True(t, ops.Artifacts().Enabled)
-	_, err := ops.Update(context.Background(), "artifacts", []byte(`{"enabled":false}`), "test", 0, "managed")
+	require.Equal(t, opsettings.ArtifactsDefaultMaxFiles, ops.Artifacts().MaxFiles)
+	_, err := ops.Update(context.Background(), "artifacts", []byte(`{"max_files":42}`), "test", 0, "managed")
 	require.NoError(t, err)
-	assert.False(t, ops.Artifacts().Enabled, "Update must take effect without a restart")
+	assert.Equal(t, 42, ops.Artifacts().MaxFiles, "Update must take effect without a restart")
+}
+
+func TestArtifactsSettings_LegacyEnabledFalseIgnoredAndLoggedOnce(t *testing.T) {
+	var logs bytes.Buffer
+	prevSlog := slog.Default()
+	prevLogWriter, prevLogFlags := log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(prevSlog)
+		log.SetOutput(prevLogWriter)
+		log.SetFlags(prevLogFlags)
+	})
+
+	ops := artifactsOps(t, `{"enabled":false,"max_files":10}`)
+	// Repeated refreshes at the same revision must not repeat the warning.
+	_, err := ops.Refresh(context.Background())
+	require.NoError(t, err)
+
+	got := ops.Artifacts()
+	assert.False(t, got.Malformed)
+	assert.Equal(t, 10, got.MaxFiles)
+	assert.Equal(t, 1, strings.Count(logs.String(), "ignoring retired enabled=false override"), logs.String())
 }
 
 // TestArtifactLimitsCarryRemoteImageSettings: the remote image settings
@@ -100,12 +123,17 @@ func TestArtifactsSettings_InvalidRemoteValueRefusedAndLogged(t *testing.T) {
 
 	var logs bytes.Buffer
 	prev := slog.Default()
+	prevLogWriter, prevLogFlags := log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevLogWriter)
+		log.SetFlags(prevLogFlags)
+	})
 	stored := artifactsOps(t, `{"max_files":10,"remote_image_max_count":11}`)
 	for i := 0; i < 3; i++ {
 		got := stored.Artifacts()
-		assert.True(t, got.Enabled)
+		assert.False(t, got.Malformed)
 		assert.False(t, got.RemoteImagesEnabled)
 	}
 	assert.Equal(t, 1, strings.Count(logs.String(), "remote images are off"), logs.String())

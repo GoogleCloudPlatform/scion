@@ -212,27 +212,13 @@ func enableExperimentForReadyzTest(t *testing.T, srv *Server, name string) {
 // TestReadyz_ArtifactStoreStartupLifecycle verifies ptone/scion#5712:
 //   - /healthz remains 200 OK (liveness) while the artifact store is initializing.
 //   - /readyz returns 503 ("artifact store initializing") while ExpectArtifactStore
-//     is pending and artifacts are enabled, and turns 200 once SetArtifactStore
-//     completes.
+//     is pending, and turns 200 once SetArtifactStore completes.
 //   - During initialization, artifact routes answer 503 with a starting-up
 //     message and Retry-After instead of "artifact storage is not configured".
-//   - When artifacts are disabled, /readyz is not blocked on artifact store init.
-//   - When ArtifactStoreInitFailed is called while artifacts are enabled,
-//     /readyz stays 503 ("artifact store not available") and artifact routes
-//     answer 503 without Retry-After.
+//   - When ArtifactStoreInitFailed is called, /readyz stays 503 ("artifact store
+//     not available") and artifact routes answer 503 without Retry-After.
 func TestReadyz_ArtifactStoreStartupLifecycle(t *testing.T) {
-	t.Run("artifacts disabled does not block readyz", func(t *testing.T) {
-		srv, _ := testServer(t)
-		srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
-		require.False(t, srv.artifactsEnabled())
-
-		srv.ExpectArtifactStore()
-		rec := doRequest(t, srv, http.MethodGet, "/readyz", nil)
-		require.Equal(t, http.StatusOK, rec.Code)
-		assert.Contains(t, rec.Body.String(), `"status":"ready"`)
-	})
-
-	t.Run("artifacts enabled gates readyz and sets Retry-After until initialized", func(t *testing.T) {
+	t.Run("artifacts gates readyz and sets Retry-After until initialized", func(t *testing.T) {
 		srv, _ := testServer(t)
 		blobs, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "hub", LocalPath: t.TempDir()})
 		require.NoError(t, err)

@@ -98,8 +98,8 @@ func TestAdmitMessageArtifacts(t *testing.T) {
 	assert.Zero(t, unchecked)
 	assert.Equal(t, []artifacts.RefView{{Ref: artifacts.FormatRef(own, 0), ID: own}}, views)
 
-	// Feature off: nothing admitted, and the warning says the feature is off.
-	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
+	// Artifact store unconfigured: nothing admitted, and the warning says the feature is off.
+	srv.SetArtifactStore(nil)
 	out, admitted, warning = srv.admitMessageArtifacts(ctx, map[string]string{artifacts.MessageMetadataKey: refsValue(artifacts.MessageRef{ArtifactID: own})}, artifactRecipient{})
 	assert.Empty(t, admitted)
 	assert.Equal(t, artifactRefsDisabled(1), warning)
@@ -287,8 +287,8 @@ func TestMessageArtifacts_ViewsAreReadCheckedPerViewer(t *testing.T) {
 		}
 	}
 
-	// Feature off: no views at all.
-	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
+	// Artifact store unconfigured: no views at all.
+	srv.SetArtifactStore(nil)
 	views, unavailable = srv.messageArtifactViews(ownerCtx, []string{"msg-1"})
 	assert.Nil(t, views)
 	assert.False(t, unavailable)

@@ -270,6 +270,6 @@ expected, not an old CLI.
     token without it gets `404` for every artifact. Usually the user or agent
     that created you does not hold the artifact scopes, so they were left out
     of your token. Report it as for `missing_scope`.
-  - If `scion artifact` still returns `route not found`, artifacts are disabled
-    on this Hub (`artifacts.enabled: false`). Attach files with `--attach` or
-    point to a path under `/scion-volumes/` instead.
+  - If `scion artifact` still returns `route not found`, this is an older Hub
+    where artifacts are disabled. Attach files with `--attach` or point to a
+    path under `/scion-volumes/` instead.

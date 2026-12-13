@@ -7,10 +7,6 @@ An **artifact** is a file or a folder that you or an agent publish to the Hub. I
 
 This guide walks through the common tasks. For every flag, limit, status code and API route, see the [Artifacts reference](/scion/reference/artifacts/).
 
-:::note[Operational setting]
-Artifacts are enabled by default on the Hub (controlled operationally by the Hub's `artifacts.enabled` setting). While artifacts are disabled in the Hub's operational settings, every `/api/v1/artifacts` request and `scion artifact` command answers `404`, and messages sent with `--artifact` lose their references. See [Artifacts are disabled on the Hub](#artifacts-are-disabled-on-the-hub).
-:::
-
 ## Who does what
 
 Each task below says where it can be done:
@@ -370,10 +366,6 @@ A `404` means that the artifact does not exist **or** that you cannot read it. T
 - **Usual cause.** The agent's creator does not hold the artifact scopes, so they were left out of the agent's token. The Hub warns about this when it creates or starts the agent. Recreating the agent from the same parent gives it the same scopes, so that does not help.
 - **Fix.** Once the creator holds the scopes, a Hub super-admin runs `scion reset-auth <agent> --reissue-scopes` (add `--dry-run` first to preview the change), parents before children (see [Reset Auth and Scope Re-issue](/scion/reference/reset-auth/)). Agents created from an access token issued before artifacts existed need to be recreated from a current credential.
 - **Role.** A `readonly` agent can never publish; use a `baseline` or `full` agent.
-
-### Artifacts are disabled on the Hub
-
-If artifacts are disabled in the Hub's operational settings (`artifacts.enabled: false`), every artifact API request and every `scion artifact` command answers `404` (`route not found`), and messages sent with `--artifact` lose their references with a warning. Ask a Hub admin to check the Hub's `artifacts` settings under **Admin → Operations Settings**.
 
 ### A review is refused
 

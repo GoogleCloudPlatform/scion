@@ -2050,7 +2050,7 @@ var compiledRetired = []string{
 	"hub.async_agent_launch",
 	// Graduated: asynchronous agent start is always on (ptone/scion#11436).
 	"hub.async_agent_start",
-	// Graduated: artifacts are always on, controlled operationally by artifacts.enabled (ptone/scion#11436).
+	// Graduated: artifacts are always on (ptone/scion#11436, ptone/scion#11794).
 	"hub.artifacts",
 	// Graduated: automatic sponsor review grants for agent-owned artifacts are always on (ptone/scion#11436).
 	"hub.artifact_sponsor_review_grant",

@@ -288,34 +288,7 @@ func TestIsArtifactViewRequest(t *testing.T) {
 	}
 }
 
-var artifactRequestPaths = []struct{ method, path string }{
-	{http.MethodGet, "/api/v1/artifacts"},
-	{http.MethodPost, "/api/v1/artifacts"},
-	{http.MethodGet, "/api/v1/artifacts/art-1"},
-	{http.MethodDelete, "/api/v1/artifacts/art-1"},
-	{http.MethodGet, "/api/v1/artifacts/art-1/files/index.html"},
-	{http.MethodGet, "/api/v1/artifacts/shared/some-token"},
-	{http.MethodGet, "/api/v1/artifacts/view/some-capability/index.html"},
-}
-
-func serveArtifactRequests(t *testing.T, mux http.Handler, identity Identity) {
-	t.Helper()
-	for _, rq := range artifactRequestPaths {
-		req := httptest.NewRequest(rq.method, rq.path, nil)
-		if identity != nil {
-			req = req.WithContext(contextWithIdentity(req.Context(), identity))
-		}
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s: %s", rq.method, rq.path, rec.Body.String())
-		var body ErrorResponse
-		if assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "%s %s", rq.method, rq.path) {
-			assert.Equal(t, ErrCodeNotFound, body.Error.Code, "%s %s", rq.method, rq.path)
-		}
-	}
-}
-
-// TestArtifactRoutesServedByDefault: by default requests reach the service,
+// TestArtifactRoutesServedByDefault: requests always reach the service,
 // which answers for itself: routes it does not serve stay 404, a wrong method
 // is 405, and the unconfigured service (no store or storage) is 503.
 func TestArtifactRoutesServedByDefault(t *testing.T) {
@@ -344,10 +317,9 @@ func TestArtifactRoutesServedByDefault(t *testing.T) {
 	}
 }
 
-// TestArtifactsSettingsDisabledAnswers404: the artifacts settings section's
-// enabled switch closes every route, for an authenticated caller and an
-// anonymous one alike.
-func TestArtifactsSettingsDisabledAnswers404(t *testing.T) {
+// TestArtifactRoutesIgnoreLegacyEnabledFalse: a stored legacy
+// {"enabled":false} row in hub_settings does not disable artifact routes.
+func TestArtifactRoutesIgnoreLegacyEnabledFalse(t *testing.T) {
 	fakeStore := newFakeHubSettingStore()
 	fakeStore.seed("artifacts", json.RawMessage(`{"enabled":false}`))
 	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
@@ -356,25 +328,12 @@ func TestArtifactsSettingsDisabledAnswers404(t *testing.T) {
 	srv := &Server{config: DefaultServerConfig(), mux: http.NewServeMux()}
 	srv.SetOperationalSettings(ops)
 	srv.registerRoutes()
-	serveArtifactRequests(t, srv.mux, NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web"))
-	serveArtifactRequests(t, srv.mux, nil)
-}
 
-// TestArtifactsGuardViaRegisterRoutes mounts the service the way a
-// standalone host would (RegisterRoutes with the hub's guard) and checks the
-// same 404-while-disabled contract holds for every pattern. An unmounted path
-// would get ServeMux's plain-text 404, which fails the JSON check.
-func TestArtifactsGuardViaRegisterRoutes(t *testing.T) {
-	fakeStore := newFakeHubSettingStore()
-	fakeStore.seed("artifacts", json.RawMessage(`{"enabled":false}`))
-	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
-	_, err := ops.Refresh(context.Background())
-	require.NoError(t, err)
-	srv := &Server{config: DefaultServerConfig()}
-	srv.SetOperationalSettings(ops)
-	mux := http.NewServeMux()
-	artifacts.NewService(newArtifactHost(srv)).RegisterRoutes(mux, srv.artifactsGuard)
-	serveArtifactRequests(t, mux, NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web"))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts?mine=1", nil)
+	req = req.WithContext(contextWithIdentity(req.Context(), NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web")))
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 }
 
 // TestArtifactHostNoEdgeAgentDeniedArtifacts: an agent with no delegation

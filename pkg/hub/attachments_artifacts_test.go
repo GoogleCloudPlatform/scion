@@ -883,32 +883,6 @@ func TestAttachmentArtifacts_FederatedUploadEndToEnd(t *testing.T) {
 	require.ErrorIs(t, err, artifacts.ErrNotFound, "nothing is stored in the artifact service")
 }
 
-// While the artifacts settings section is disabled, stored attachments
-// answer as unknown ids on download and are refused on send like unknown
-// ones; enabled again, they are back.
-func TestAttachmentArtifacts_SettingsSectionDisabled(t *testing.T) {
-	f := newRefFixture(t)
-	enableAttachmentArtifacts(t, f)
-	dm := dmKeyFor(t, "user", f.ua.ID, "user", f.uc.ID)
-	sent := f.uploadAs(t, f.ua, "", "sent.txt", "x")
-	f.sendWith(t, f.ua, dm, sent)
-	unsent := f.uploadAs(t, f.ua, "", "unsent.txt", "y")
-
-	ops := artifactsOps(t, `{"enabled":false}`)
-	f.srv.SetOperationalSettings(ops)
-	require.False(t, f.srv.attachmentArtifactsReady())
-	missing := f.download(t, f.uc, uuid.NewString())
-	requireSameAnswer(t, missing, f.download(t, f.uc, sent))
-	refused := f.unknownAttachmentAnswer(t, f.ua, dm)
-	requireSameAnswer(t, refused, f.attachmentRefusal(t, f.ua, dm, unsent))
-
-	// Enabled again (a fresh settings source with the section at its
-	// default, enabled), the stored attachment reads as before.
-	f.srv.SetOperationalSettings(artifactsOps(t, ""))
-	require.True(t, f.srv.attachmentArtifactsReady())
-	require.Equal(t, http.StatusOK, f.download(t, f.uc, sent).status)
-}
-
 // An attachment whose bind is lost after the message is stored is left out
 // of the message (not in the response, not in history) and reported back to
 // the sender in attachmentWarnings (ptone/scion#6766).

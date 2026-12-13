@@ -627,10 +627,10 @@ func copyArtifactFile(dst io.Writer, src io.Reader, f hubclient.ArtifactFile, mo
 
 // artifactErrorHint explains the hub's deliberately uniform answers. A read
 // of an artifact the caller may not see is 404, exactly like a missing one,
-// so the hint lists the possible causes without telling them apart. When the
-// hub's artifactsGuard rejects the route itself (artifacts disabled), it
-// answers 404 with "route not found", which is distinguishable from a
-// missing-artifact 404 ("not found").
+// so the hint lists the possible causes without telling them apart. When an
+// older hub rejects the route itself (artifacts disabled), it answers 404 with
+// "route not found", which is distinguishable from a missing-artifact 404
+// ("not found").
 func artifactErrorHint(err error, publishing bool) string {
 	var apiErr *apiclient.APIError
 	if !errors.As(err, &apiErr) {
@@ -655,8 +655,8 @@ func artifactErrorHint(err error, publishing bool) string {
 }
 
 // isArtifactRouteNotFound reports whether apiErr is the route-level 404 from
-// the hub's artifactsGuard (NotFound(w, "route") -> "route not found"), as
-// opposed to a resource-level 404 from the artifact service ("not found").
+// an older hub with artifacts disabled (NotFound(w, "route") -> "route not found"),
+// as opposed to a resource-level 404 from the artifact service ("not found").
 func isArtifactRouteNotFound(apiErr *apiclient.APIError) bool {
 	return apiErr.StatusCode == http.StatusNotFound &&
 		apiErr.Code == apiclient.ErrCodeNotFound &&

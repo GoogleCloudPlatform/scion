@@ -835,7 +835,7 @@ func TestBrokerAttachments_TargetBound(t *testing.T) {
 // below the total for one message.
 func TestBrokerAttachmentCheck_DeliveryMaxBytesHonoursPerFileLimit(t *testing.T) {
 	f := newSendFixture(t)
-	f.srv.SetOperationalSettings(artifactsOpsWith(t, `{"enabled":true,"max_file_bytes":1000}`, ""))
+	f.srv.SetOperationalSettings(artifactsOpsWith(t, `{"max_file_bytes":1000}`, ""))
 	require.Equal(t, int64(1000), f.srv.attachmentMaxBytes(context.Background(), true))
 	got := brokerCheckAnswer(t, brokerCheck(t, f.srv, "user:"+f.ua.Email, f.projA.ID, nil))
 	require.Equal(t, brokerUploadsArtifact, got.Uploads)

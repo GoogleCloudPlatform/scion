@@ -90,29 +90,17 @@ func (s *Server) SetArtifactStore(st artifacts.Store) {
 	s.mu.Unlock()
 }
 
-// artifactsEnabled reports whether the artifact service is enabled on this
-// server (the artifacts operational settings section is enabled).
-func (s *Server) artifactsEnabled() bool {
-	return s.artifactsConfig().Enabled
-}
-
 // artifactStoreNotReadyReason returns the /readyz reason when this server
-// expects an artifact store, artifacts are enabled, and the store is not yet
-// ready. Returns "" when /readyz should not be blocked on the artifact store.
+// expects an artifact store and the store is not yet ready. Returns "" when
+// /readyz should not be blocked on the artifact store.
 func (s *Server) artifactStoreNotReadyReason() string {
 	s.mu.RLock()
 	st := s.artifactStoreState
 	s.mu.RUnlock()
 	switch st {
 	case artifactStoreInitializing:
-		if !s.artifactsEnabled() {
-			return ""
-		}
 		return "artifact store initializing"
 	case artifactStoreFailed:
-		if !s.artifactsEnabled() {
-			return ""
-		}
 		return "artifact store not available"
 	default:
 		return ""
@@ -431,9 +419,6 @@ func (s *Server) retireArtifactAttachments(ctx context.Context, st artifacts.Sto
 // rolled back.
 func (s *Server) succeedAgentArtifacts(ctx context.Context, child *store.Agent, trigger string) {
 	if s == nil || child == nil || child.ID == "" || child.ProjectID == "" {
-		return
-	}
-	if !s.artifactsEnabled() {
 		return
 	}
 	st := s.ArtifactStore()

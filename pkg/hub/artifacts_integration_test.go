@@ -165,39 +165,6 @@ func TestArtifactsAgentScopes(t *testing.T) {
 	_ = rc.Close()
 }
 
-// TestArtifactsDisabledAnswers404 checks that every artifact route is
-// 404 while artifacts.enabled is false, with the service fully
-// configured: turning artifacts off hides every route, including for a
-// caller who could otherwise read.
-func TestArtifactsDisabledAnswers404(t *testing.T) {
-	srv, s := testServer(t)
-	enableArtifactsForTest(t, srv)
-	p1 := artifactProject(t, s, "off-p1")
-	_, tok := artifactAgent(t, srv, s, p1.ID, "off-agent", AgentRoleBaseline)
-
-	rec := doRequestWithAgentToken(t, srv, http.MethodGet, "/api/v1/artifacts/00000000-0000-4000-8000-000000000000", nil, tok)
-	require.Equal(t, http.StatusNotFound, rec.Code)
-
-	hub := httptest.NewServer(srv.Handler())
-	t.Cleanup(hub.Close)
-	pub, err := agentClient(t, hub.URL, tok).Artifacts().Publish(context.Background(), &hubclient.PublishArtifactRequest{
-		Name: "a.txt", Content: bytes.NewReader([]byte("a")), Size: 1,
-	})
-	require.NoError(t, err)
-
-	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
-	for _, rq := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/artifacts/" + pub.Artifact.ID},
-		{http.MethodGet, "/api/v1/artifacts/" + pub.Artifact.ID + "/files/a.txt"},
-		{http.MethodGet, "/api/v1/artifacts/" + pub.Artifact.ID + "/versions/1/files/a.txt"},
-		{http.MethodPost, "/api/v1/artifacts?name=b.txt"},
-		{http.MethodGet, "/api/v1/artifacts/shared/token"},
-	} {
-		rec := doRequestWithAgentToken(t, srv, rq.method, rq.path, nil, tok)
-		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s", rq.method, rq.path)
-	}
-}
-
 // TestArtifactWriteScopeDelegation: an agent whose token predates the
 // artifact scopes can still delegate the full role, and an explicitly
 // requested artifact write scope still requires the delegator to hold it.
@@ -841,12 +808,6 @@ func TestArtifactsHTMLViewOnRoutes(t *testing.T) {
 	post := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(post, httptest.NewRequest(http.MethodPost, view.URL, nil))
 	assert.Equal(t, http.StatusUnauthorized, post.Code, "only reads pass without credentials")
-
-	// The view route answers 404 when the artifacts settings section is disabled.
-	srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
-	off := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(off, httptest.NewRequest(http.MethodGet, view.URL, nil))
-	assert.Equal(t, http.StatusNotFound, off.Code, "settings off")
 }
 
 // TestArtifactsPublishExpiresIn exercises publish-time retention (--expires-in)

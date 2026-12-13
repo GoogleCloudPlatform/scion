@@ -602,31 +602,6 @@ func TestArtifactSuccession_CrossProjectKeyCollisionRestoreAndAgentRefusals(t *t
 	}
 }
 
-// TestArtifactSuccession_GateOff (H10): with artifacts disabled via
-// operational settings, deleting C performs no transfer and
-// ResolveOwnerSuccessor answers not-found.
-func TestArtifactSuccession_GateOff(t *testing.T) {
-	sf := newSuccessionFixture(t)
-	ctx := context.Background()
-
-	parent := sf.createChainAgent(t, "parent-h10", sf.home, sf.delegator, nil, state.PhaseRunning)
-	child := sf.createChainAgent(t, "child-h10", sf.home, sf.delegator, parent, state.PhaseRunning)
-	artID := sf.publishArtifactAsAgent(t, child, "", "Gate Off Doc")
-
-	// Disable artifacts via operational settings.
-	sf.srv.SetOperationalSettings(artifactsOps(t, `{"enabled":false}`))
-
-	sf.deleteAgentViaEngine(t, sf.delegator, child.ID, false)
-
-	art, err := sf.st.GetArtifact(ctx, artID)
-	require.NoError(t, err)
-	assert.Equal(t, child.ID, art.OwnerRef, "no transfer when artifacts are disabled")
-
-	_, found, err := newArtifactHost(sf.srv).ResolveOwnerSuccessor(ctx, child.ID)
-	require.NoError(t, err)
-	assert.False(t, found, "ResolveOwnerSuccessor must return not-found when gate is off")
-}
-
 // TestArtifactSuccession_ReconcilerBackstopAndChainedInherit (H11 & H12):
 //   - H11a: soft-delete C with missed tail step -> reapArtifactVersions moves X to P with actor_ref=reconciler.
 //   - H11b: hard-delete C with missed tail step -> X is orphaned (documents OQ-2).

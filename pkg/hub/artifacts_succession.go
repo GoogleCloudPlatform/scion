@@ -174,7 +174,7 @@ var _ artifacts.OwnerSuccessorResolver = (*artifactHost)(nil)
 // (ptone/scion#9846). It serves as the reconciler backstop for soft-deleted
 // agents whose post-delete tail step did not run or did not finish.
 func (h *artifactHost) ResolveOwnerSuccessor(ctx context.Context, agentID string) (artifacts.Succession, bool, error) {
-	if h == nil || h.server == nil || !h.server.artifactsEnabled() {
+	if h == nil || h.server == nil {
 		return artifacts.Succession{}, false, nil
 	}
 	if h.server.store == nil {

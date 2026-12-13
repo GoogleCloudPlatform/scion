@@ -241,7 +241,6 @@ interface V1ServerHubUploadsConfig {
  * Omitted keys use their compiled defaults; null clears a stored key.
  */
 interface ArtifactsSettings {
-  enabled?: boolean | null;
   max_file_bytes?: number | null;
   max_bundle_bytes?: number | null;
   max_files?: number | null;
@@ -794,7 +793,6 @@ const KOANF_KEY_LABELS: Record<string, string> = {
   'agent_limits.max_duration': 'Agent Limit Ceilings: Max Duration',
   // artifacts section
   artifacts: 'Artifacts',
-  'artifacts.enabled': 'Artifacts: Enabled',
   'artifacts.default_retention_days': 'Artifacts: Default Retention (days)',
   'artifacts.gc_grace_hours': 'Artifacts: Blob GC Grace Period (hours)',
   'artifacts.link_default_ttl_hours': 'Artifacts: Default Share Link TTL (hours)',
@@ -1101,13 +1099,6 @@ interface ArtifactFieldSpec {
  */
 const ARTIFACT_FIELDS: readonly ArtifactFieldSpec[] = [
   {
-    key: 'enabled',
-    label: 'Artifact Service',
-    kind: 'bool',
-    defaultLabel: 'Enabled (default)',
-    hint: 'Hub-level operational switch for the artifact service (default enabled).',
-  },
-  {
     key: 'default_retention_days',
     label: 'Default Retention (days)',
     kind: 'int',
@@ -1219,7 +1210,6 @@ const ARTIFACT_FIELDS: readonly ArtifactFieldSpec[] = [
 
 function emptyArtifactsSettings(): Record<ArtifactFieldKey, string> {
   return {
-    enabled: '',
     max_file_bytes: '',
     max_bundle_bytes: '',
     max_files: '',
