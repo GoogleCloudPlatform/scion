@@ -630,15 +630,22 @@ func printWebhookEndpointDetail(ep *hubclient.WebhookEndpoint) {
 	}
 }
 
+// escapeShellDoubleQuoted escapes characters that are special inside POSIX
+// double-quoted shell strings (`\`, `"`, `$`, and `` ` ``).
+func escapeShellDoubleQuoted(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(s)
+}
+
 // buildWebhookSampleCurl builds a ready-to-run sample curl command for a
 // webhook endpoint without embedding any signing secret (uses $SECRET for HMAC
 // modes and $SCION_TOKEN for hub_token). Pinned to
 // pkg/hub/trigger/testdata/webhook-sample-curl-snippets.json.
 func buildWebhookSampleCurl(authMode, signatureMode, hookURL string) string {
+	quotedURL := fmt.Sprintf(`HOOK_URL="%s"`, escapeShellDoubleQuoted(hookURL))
 	if authMode == "hub_token" {
 		return strings.Join([]string{
 			`# export SCION_TOKEN="<your-hub-token>"`,
-			fmt.Sprintf(`HOOK_URL="%s"`, hookURL),
+			quotedURL,
 			`DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
 			`EVENT=""`,
 			`SUBJECT=""`,
@@ -660,7 +667,7 @@ func buildWebhookSampleCurl(authMode, signatureMode, hookURL string) string {
 	case "scion_v1":
 		return strings.Join([]string{
 			`# export SECRET="<your-signing-secret>"`,
-			fmt.Sprintf(`HOOK_URL="%s"`, hookURL),
+			quotedURL,
 			`TS="$(date +%s)"`,
 			`DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
 			`# X-Scion-Event: <name> sets event.type=webhook.<name> (default webhook.received rules then stop matching; use --type webhook.<name>)`,
@@ -680,7 +687,7 @@ func buildWebhookSampleCurl(authMode, signatureMode, hookURL string) string {
 	case "github_v1":
 		return strings.Join([]string{
 			`# export SECRET="<your-signing-secret>"`,
-			fmt.Sprintf(`HOOK_URL="%s"`, hookURL),
+			quotedURL,
 			`DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
 			`BODY='{"action":"opened","repository":{"full_name":"org/repo"}}'`,
 			`SIG="$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')"`,
@@ -694,7 +701,7 @@ func buildWebhookSampleCurl(authMode, signatureMode, hookURL string) string {
 	case "stripe_v1":
 		return strings.Join([]string{
 			`# export SECRET="<your-signing-secret>"`,
-			fmt.Sprintf(`HOOK_URL="%s"`, hookURL),
+			quotedURL,
 			`TS="$(date +%s)"`,
 			`BODY='{"id":"evt_123","type":"invoice.payment_succeeded","data":{"object":{"id":"in_456"}}}'`,
 			`SIG="$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')"`,

@@ -403,6 +403,13 @@ describe('scion-webhook-endpoint-list', () => {
       expect(got).not.toContain('whsec_');
     }
 
+    const trickyUrl = 'https://hub.example.com/hooks/a"$(id)`uname`\\b';
+    const wantEscapedLine = 'HOOK_URL="https://hub.example.com/hooks/a\\"\\$(id)\\`uname\\`\\\\b"';
+    for (const m of modes) {
+      const got = buildSampleWebhookCurlExample(m.auth, m.sig, trickyUrl);
+      expect(got.split('\n')[1]).toBe(wantEscapedLine);
+    }
+
     const writeText = vi.fn().mockResolvedValue(undefined);
     const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', {

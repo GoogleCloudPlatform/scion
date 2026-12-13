@@ -1055,6 +1055,11 @@ const SIGNATURE_MODE_LABELS: Record<(typeof SUPPORTED_SIGNATURE_MODES)[number], 
   stripe_v1: 'stripe_v1 (Stripe webhooks, replay protected)',
 };
 
+/** Escapes characters that are special inside POSIX double-quoted shell strings. */
+function escapeShellDoubleQuoted(value: string): string {
+  return value.replace(/[\\"$`]/g, '\\$&');
+}
+
 /**
  * Builds the scion_v1 curl + openssl sender example matching `cmd/trigger_webhook.go`
  * and `pkg/hub/trigger/signature.go` (`VerifyScionV1SignatureWithWindow`).
@@ -1063,7 +1068,7 @@ const SIGNATURE_MODE_LABELS: Record<(typeof SUPPORTED_SIGNATURE_MODES)[number], 
  */
 export function buildScionV1CurlExample(url: string, secret: string): string {
   return [
-    `HOOK_URL="${url}"`,
+    `HOOK_URL="${escapeShellDoubleQuoted(url)}"`,
     `SECRET="${secret}"`,
     `TS="$(date +%s)"`,
     `DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
@@ -1089,7 +1094,7 @@ export function buildScionV1CurlExample(url: string, secret: string): string {
  */
 export function buildGitHubV1CurlExample(url: string, secret: string): string {
   return [
-    `HOOK_URL="${url}"`,
+    `HOOK_URL="${escapeShellDoubleQuoted(url)}"`,
     `SECRET="${secret}"`,
     `DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
     `BODY='{"action":"opened","repository":{"full_name":"org/repo"}}'`,
@@ -1109,7 +1114,7 @@ export function buildGitHubV1CurlExample(url: string, secret: string): string {
  */
 export function buildStripeV1CurlExample(url: string, secret: string): string {
   return [
-    `HOOK_URL="${url}"`,
+    `HOOK_URL="${escapeShellDoubleQuoted(url)}"`,
     `SECRET="${secret}"`,
     `TS="$(date +%s)"`,
     `BODY='{"id":"evt_123","type":"invoice.payment_succeeded","data":{"object":{"id":"in_456"}}}'`,
@@ -1144,7 +1149,7 @@ export function buildWebhookCurlExample(mode: string, url: string, secret: strin
 export function buildHubTokenCurlExample(url: string): string {
   return [
     `# export SCION_TOKEN="<your-hub-token>"`,
-    `HOOK_URL="${url}"`,
+    `HOOK_URL="${escapeShellDoubleQuoted(url)}"`,
     `DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
     `EVENT=""`,
     `SUBJECT=""`,

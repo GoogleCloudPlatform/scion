@@ -178,3 +178,30 @@ func TestTriggerWebhookGet_PrintsSampleCurl(t *testing.T) {
 	assert.Contains(t, out, `HOOK_URL="https://hub.example.com/api/v1/hooks/ep-get-1"`)
 	assert.Contains(t, out, `X-Scion-Signature: t=${TS},v1=${SIG}`)
 }
+
+func TestBuildWebhookSampleCurl_EscapesHookURL(t *testing.T) {
+	tricky := "https://hub.example.com/hooks/a\"$(id)`uname`\\b"
+	wantLine := `HOOK_URL="https://hub.example.com/hooks/a\"\$(id)\` + "`uname\\" + "`\\\\b\""
+
+	for _, tc := range []struct {
+		auth string
+		sig  string
+	}{
+		{"hmac", "scion_v1"},
+		{"hmac", "github_v1"},
+		{"hmac", "stripe_v1"},
+		{"hub_token", "scion_v1"},
+	} {
+		out := buildWebhookSampleCurl(tc.auth, tc.sig, tricky)
+		lines := strings.Split(out, "\n")
+		require.GreaterOrEqual(t, len(lines), 2)
+		assert.Equal(t, wantLine, lines[1], "mode %s/%s must shell-escape HOOK_URL", tc.auth, tc.sig)
+	}
+
+	if _, err := exec.LookPath("bash"); err == nil {
+		c := exec.Command("bash", "-c", wantLine+"\nprintf '%s' \"$HOOK_URL\"")
+		got, err := c.CombinedOutput()
+		require.NoError(t, err, string(got))
+		assert.Equal(t, tricky, string(got))
+	}
+}
