@@ -112,4 +112,26 @@ describe('scion-env-var-list readonly', () => {
     expect(shadow.textContent).toContain('No Environment Variables');
     expect(shadow.textContent).not.toContain('Add Variable');
   });
+
+  it('renders the table inside .table-container with resourceStyles horizontal scroll', async () => {
+    const el = await createComponent(ENV_VARS, false);
+    const shadow = el.shadowRoot as ShadowRoot;
+
+    const container = shadow.querySelector('.table-container');
+    expect(container).not.toBeNull();
+    expect(container!.querySelector('table')).not.toBeNull();
+
+    const styles = (el.constructor as { styles?: unknown }).styles;
+    const styleList = Array.isArray(styles) ? styles : [styles];
+    const combinedCss = styleList
+      .map((s) => (s && typeof s === 'object' && 'cssText' in s ? String(s.cssText) : ''))
+      .join('\n');
+    expect(combinedCss).toMatch(/\.table-container\s*\{[^}]*overflow-x:\s*auto\s*;/);
+    expect(combinedCss).toMatch(
+      /\.table-container\s*\{[^}]*border-radius:\s*var\(--scion-radius-lg,\s*0\.75rem\)\s*;/
+    );
+
+    expect(shadow.querySelector('td.value-cell')).not.toBeNull();
+    expect(shadow.querySelector('td.description-cell')).not.toBeNull();
+  });
 });
