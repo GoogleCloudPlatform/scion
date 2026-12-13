@@ -149,3 +149,56 @@ func TestResolveBrokerRPCRegistryUnavailable(t *testing.T) {
 		t.Fatalf("Resolve err = %v, want ErrRegistryUnavailable", err)
 	}
 }
+
+// TestResolveBrokerRPC_OnlyDrainingSessionsReturnsNoEligibleDrainingError:
+// when a hub-initiated drain marks a broker's only session(s) draining in the
+// registry before GoAway, Resolve and Do return a *router.NoEligibleDrainingError
+// wrapping router.ErrNoSession with the draining session's ID and relay ID,
+// while leaving routing outcomes unchanged (unlisted capabilities still return
+// bare ErrNoSession, and a non-draining replacement resolves normally).
+func TestResolveBrokerRPC_OnlyDrainingSessionsReturnsNoEligibleDrainingError(t *testing.T) {
+	w := relaytest.NewWorld(t)
+	a := w.StartNode("relay-a", nil)
+	bn := w.StartNode("relay-b", nil)
+	w.SetPrincipal("b", relay.Principal{Kind: registry.PrincipalBroker, ID: brokerID, Incarnation: "inc-1"})
+	_, welcome := bn.MustDial("b", brokerRPCHello("inc-1", "agent_exec", "agent_logs"), echoTarget())
+	rt := newLegacyRouter(t, a, &fakeBrokers{owned: map[string]string{}})
+
+	// Mark relay-b's sessions draining in the registry (as Relay.drain does before GoAway).
+	if _, err := w.Registry.SetRelaySessionsDraining(context.Background(), "relay-b", bn.Relay.Generation()); err != nil {
+		t.Fatalf("SetRelaySessionsDraining: %v", err)
+	}
+
+	// Matching capability -> *NoEligibleDrainingError wrapping ErrNoSession.
+	_, err := rt.Resolve(context.Background(), brokerRPCReq("agent_exec"), nil)
+	if !errors.Is(err, router.ErrNoSession) {
+		t.Fatalf("Resolve err = %v, want errors.Is(_, ErrNoSession)", err)
+	}
+	var noElig *router.NoEligibleDrainingError
+	if !errors.As(err, &noElig) {
+		t.Fatalf("Resolve err = %T (%v), want *router.NoEligibleDrainingError", err, err)
+	}
+	if noElig.Session.SessionID != welcome.GetSessionId() || noElig.Session.RelayInstanceID != "relay-b" || noElig.DrainingCount != 1 {
+		t.Fatalf("NoEligibleDrainingError = %+v, want session=%s relay=relay-b count=1", noElig, welcome.GetSessionId())
+	}
+
+	// Unlisted capability -> bare ErrNoSession (not NoEligibleDrainingError).
+	_, err = rt.Resolve(context.Background(), brokerRPCReq("image_pull"), nil)
+	if !errors.Is(err, router.ErrNoSession) {
+		t.Fatalf("Resolve unlisted err = %v, want ErrNoSession", err)
+	}
+	var unlistedNoElig *router.NoEligibleDrainingError
+	if errors.As(err, &unlistedNoElig) {
+		t.Fatalf("Resolve unlisted returned NoEligibleDrainingError (%+v), want bare ErrNoSession", unlistedNoElig)
+	}
+
+	// Replacement non-draining session on relay-a resolves normally.
+	_, repWelcome := a.MustDial("b", brokerRPCHello("inc-1", "agent_exec", "agent_logs"), echoTarget())
+	res, err := rt.Resolve(context.Background(), brokerRPCReq("agent_exec"), nil)
+	if err != nil {
+		t.Fatalf("Resolve with replacement: %v", err)
+	}
+	if res.Record.SessionID != repWelcome.GetSessionId() {
+		t.Fatalf("resolved session = %s, want replacement %s", res.Record.SessionID, repWelcome.GetSessionId())
+	}
+}

@@ -348,43 +348,81 @@ func checkWant(principalKind string, w Want) (Reason, error) {
 // every session of its generation on shutdown) before it sends GoAway,
 // and draining sessions are filtered out.
 func (r *Registry) Eligible(ctx context.Context, principalKind, principalID string, w Want, now time.Time) ([]SessionRecord, error) {
+	recs, _, err := r.EligibleWithDraining(ctx, principalKind, principalID, w, now)
+	return recs, err
+}
+
+// EligibleWithDraining is Eligible, plus — when no session is eligible —
+// any live sessions excluded solely because they are draining
+// (ReasonDraining, and would otherwise classify as ReasonOK for w),
+// ranked newest-first (connection epoch, then last_seen, then session_id).
+// When at least one session is eligible, draining is nil.
+func (r *Registry) EligibleWithDraining(ctx context.Context, principalKind, principalID string, w Want, now time.Time) (eligible, draining []SessionRecord, err error) {
 	switch principalKind {
 	case PrincipalAgent, PrincipalBroker:
 	default:
-		return nil, fmt.Errorf("%w: %q", ErrNotRoutable, principalKind)
+		return nil, nil, fmt.Errorf("%w: %q", ErrNotRoutable, principalKind)
 	}
 	if _, err := checkWant(principalKind, w); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ps, err := r.store.ListPrincipalSessions(ctx, principalKind, principalID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now = now.UTC()
 	var out []SessionView
+	var drainOut []SessionView
 	for _, v := range ps.Sessions {
-		if r.classify(ps, v, w, now) == ReasonOK {
+		switch r.classify(ps, v, w, now) {
+		case ReasonOK:
 			out = append(out, v)
+		case ReasonDraining:
+			nonDraining := v
+			nonDraining.Session.Draining = false
+			if r.classify(ps, nonDraining, w, now) == ReasonOK {
+				drainOut = append(drainOut, v)
+			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if ad, bd := a.Relay.Draining, b.Relay.Draining; ad != bd {
-			return !ad
+	if len(out) > 0 {
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := out[i], out[j]
+			if ad, bd := a.Relay.Draining, b.Relay.Draining; ad != bd {
+				return !ad
+			}
+			if !a.Session.LastSeen.Equal(b.Session.LastSeen) {
+				return a.Session.LastSeen.After(b.Session.LastSeen)
+			}
+			if a.Session.ConnectionEpoch != b.Session.ConnectionEpoch {
+				return a.Session.ConnectionEpoch > b.Session.ConnectionEpoch
+			}
+			return a.Session.SessionID < b.Session.SessionID
+		})
+		recs := make([]SessionRecord, len(out))
+		for i, v := range out {
+			recs[i] = v.Session
+		}
+		return recs, nil, nil
+	}
+	if len(drainOut) == 0 {
+		return nil, nil, nil
+	}
+	sort.SliceStable(drainOut, func(i, j int) bool {
+		a, b := drainOut[i], drainOut[j]
+		if a.Session.ConnectionEpoch != b.Session.ConnectionEpoch {
+			return a.Session.ConnectionEpoch > b.Session.ConnectionEpoch
 		}
 		if !a.Session.LastSeen.Equal(b.Session.LastSeen) {
 			return a.Session.LastSeen.After(b.Session.LastSeen)
 		}
-		if a.Session.ConnectionEpoch != b.Session.ConnectionEpoch {
-			return a.Session.ConnectionEpoch > b.Session.ConnectionEpoch
-		}
 		return a.Session.SessionID < b.Session.SessionID
 	})
-	recs := make([]SessionRecord, len(out))
-	for i, v := range out {
-		recs[i] = v.Session
+	drecs := make([]SessionRecord, len(drainOut))
+	for i, v := range drainOut {
+		drecs[i] = v.Session
 	}
-	return recs, nil
+	return nil, drecs, nil
 }
 
 // IsAdmissible is the admission fence for StreamOpen and RPC on sessionID.

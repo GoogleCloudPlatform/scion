@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1066,6 +1067,249 @@ func TestRoutedBrokerRPC_DrainingStaleRouteObservability(t *testing.T) {
 		}
 		assert.Equal(t, []string{brokerRPCDrainingOutcomeReroute, brokerRPCDrainingOutcomeFallback}, outcomes)
 	})
+}
+
+// TestRoutedBrokerRPC_NoEligibleDrainingAndPathAttribution verifies:
+// (a) when a hub-initiated drain marks the broker's only session(s) draining
+// in the registry before GoAway, Router.Do returns NoEligibleDrainingError and
+// routedBrokerTunnel deterministically emits the Info log line and increments
+// scion.hub.conduit.broker_rpc_draining_stale_route with outcome="no_eligible_draining",
+// rate-limiting duplicate Info logs per (broker_id, session_id) while counting
+// every RPC;
+// (b) per-RPC path attribution logs and counts "conduit_routed" (with
+// session_id/relay_id) for routed RPCs and "legacy_control_channel"/"direct_http"
+// (with fallback_reason) for fallback RPCs;
+// (c) routing outcomes are unchanged.
+func TestRoutedBrokerRPC_NoEligibleDrainingAndPathAttribution(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	metrics, err := NewOTelConduitBrokerRPCMetrics(mp)
+	require.NoError(t, err)
+
+	readDrainingCounter := func(outcome, op string) int64 {
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		var total int64
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name != "scion.hub.conduit.broker_rpc_draining_stale_route" {
+					continue
+				}
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				require.True(t, ok, "counter data %T", m.Data)
+				for _, dp := range sum.DataPoints {
+					ov, ook := dp.Attributes.Value("outcome")
+					opv, opok := dp.Attributes.Value("operation")
+					if ook && opok && ov.AsString() == outcome && opv.AsString() == op {
+						total += dp.Value
+					}
+				}
+			}
+		}
+		return total
+	}
+	readPathCounter := func(path, op, fallbackReason string) int64 {
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		var total int64
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name != "scion.hub.conduit.broker_rpc_path" {
+					continue
+				}
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				require.True(t, ok, "counter data %T", m.Data)
+				for _, dp := range sum.DataPoints {
+					pv, pok := dp.Attributes.Value("path")
+					opv, opok := dp.Attributes.Value("operation")
+					rv, rok := dp.Attributes.Value("fallback_reason")
+					gotReason := ""
+					if rok {
+						gotReason = rv.AsString()
+					}
+					if pok && opok && pv.AsString() == path && opv.AsString() == op && gotReason == fallbackReason {
+						total += dp.Value
+					}
+				}
+			}
+		}
+		return total
+	}
+
+	var logMu sync.Mutex
+	var logBuf bytes.Buffer
+	syncWriter := &syncBuffer{mu: &logMu, buf: &logBuf}
+	prevLogger := slog.Default()
+	prevOut := log.Writer()
+	prevFlags := log.Flags()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(syncWriter, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() {
+		slog.SetDefault(prevLogger)
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+
+	parseLogs := func() []map[string]any {
+		logMu.Lock()
+		raw := logBuf.String()
+		logMu.Unlock()
+		var out []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+			if line == "" {
+				continue
+			}
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(line), &rec); err == nil {
+				out = append(out, rec)
+			}
+		}
+		return out
+	}
+
+	w := relaytest.NewWorld(t)
+	a := w.StartNode("relay-a", nil)
+	b := w.StartNode("relay-b", nil)
+	const brokerID = "broker-drain-obs"
+	w.SetPrincipal("bobs", relay.Principal{Kind: registry.PrincipalBroker, ID: brokerID, Incarnation: "proc-obs"})
+	hello := &conduitv1.Hello{
+		PrincipalKind: conduitv1.PrincipalKind_PRINCIPAL_KIND_BROKER,
+		PrincipalId:   brokerID,
+		Capabilities:  &conduitv1.Capabilities{Rpc: conduit.BrokerRPCs(), EndpointIncarnation: "proc-obs"},
+	}
+	handler := conduit.RPCHandlerFunc(func(_ context.Context, req *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+		env := envelope.RPCToRequest(req)
+		return envelope.ResponseToRPC(wsprotocol.NewResponseEnvelope(env.RequestID, http.StatusOK, nil, []byte(`{"output":"routed","exitCode":0}`)))
+	})
+	_, welcome := b.MustDial("bobs", hello, conduit.Config{RPCHandler: handler})
+
+	rt, err := router.New(router.Config{Relay: a.Relay, Registry: w.Registry, Store: w.Store, Peers: a.Peers, Now: w.Now, Brokers: noBrokerControlChannel{}})
+	require.NoError(t, err)
+
+	fakeNow := time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)
+	srv := &Server{}
+	srv.SetConduitBrokerRPCMetrics(metrics)
+	legacy := &mockControlChannelTunnel{connected: true, body: []byte(`{"output":"legacy","exitCode":0}`)}
+	httpMock := &mockRuntimeBrokerClient{}
+	client := &HybridBrokerClient{
+		controlChannel: &ControlChannelBrokerClient{manager: legacy, signer: &mockBrokerSigner{}},
+		httpClient:     httpMock,
+	}
+	tun := &routedBrokerTunnel{
+		router:               func() brokerRPCRouter { return rt },
+		enabled:              func() bool { return true },
+		execScope:            func(context.Context, string) (string, error) { return "", nil },
+		onFallback:           srv.recordBrokerRPCFallback,
+		onDrainingStaleRoute: srv.recordBrokerRPCDrainingStaleRoute,
+		onDrainingNoEligible: func(brokerID, sessionID, relayID, op string, logInfo bool) {
+			recordBrokerRPCDrainingStaleRouteEvent(srv.conduitBrokerRPCMetrics.Load(), brokerID, sessionID, relayID, op, brokerRPCDrainingOutcomeNoEligibleDraining, logInfo)
+		},
+		onPath: func(brokerID, op, path, sessionID, relayID string, local bool, fallbackReason string) {
+			recordBrokerRPCPath(srv.conduitBrokerRPCMetrics.Load(), brokerID, op, path, sessionID, relayID, local, fallbackReason)
+		},
+		drainingLogInterval: time.Second,
+		now:                 func() time.Time { return fakeNow },
+	}
+	client.SetConduitRouting(tun)
+
+	// 1. Before drain: RPC routes over Conduit and logs conduit_routed attribution.
+	out, _, err := client.ExecAgent(context.Background(), brokerID, "", "a1", "p1", []string{"true"}, 5)
+	require.NoError(t, err)
+	assert.Equal(t, "routed", out)
+	assert.Equal(t, 0, legacy.calls)
+	assert.Equal(t, int64(1), readPathCounter(brokerRPCPathConduitRouted, conduit.RPCAgentExec, ""))
+	assert.Equal(t, int64(0), readDrainingCounter(brokerRPCDrainingOutcomeNoEligibleDraining, conduit.RPCAgentExec))
+
+	var routedLogged bool
+	for _, rec := range parseLogs() {
+		if rec["msg"] == "Conduit broker RPC path" && rec["path"] == brokerRPCPathConduitRouted {
+			routedLogged = true
+			assert.Equal(t, "INFO", rec["level"])
+			assert.Equal(t, brokerID, rec["broker_id"])
+			assert.Equal(t, conduit.RPCAgentExec, rec["operation"])
+			assert.Equal(t, welcome.GetSessionId(), rec["session_id"])
+			assert.Equal(t, "relay-b", rec["relay_id"])
+			assert.Equal(t, false, rec["local"])
+		}
+	}
+	assert.True(t, routedLogged, "expected Info path attribution log for conduit_routed RPC")
+
+	// 2. Hub-initiated drain marks relay-b's sessions draining in registry before GoAway.
+	require.NoError(t, w.Registry.SetRelayDraining(context.Background(), "relay-b", b.Relay.Generation(), true))
+	_, err = w.Registry.SetRelaySessionsDraining(context.Background(), "relay-b", b.Relay.Generation())
+	require.NoError(t, err)
+
+	// 3. Issue 3 RPCs within the same 1s window: all 3 fall back to legacy,
+	// counter increments 3 times, Info draining log fires once (rate-limited),
+	// and per-RPC path attribution logs 3 times with fallback_reason="no_eligible_draining".
+	logMu.Lock()
+	logBuf.Reset()
+	logMu.Unlock()
+
+	for i := 0; i < 3; i++ {
+		out, _, err = client.ExecAgent(context.Background(), brokerID, "", "a1", "p1", []string{"true"}, 5)
+		require.NoError(t, err)
+		assert.Equal(t, "legacy", out)
+	}
+	assert.Equal(t, 3, legacy.calls)
+	assert.Equal(t, int64(3), readDrainingCounter(brokerRPCDrainingOutcomeNoEligibleDraining, conduit.RPCAgentExec))
+	assert.Equal(t, int64(3), readPathCounter(brokerRPCPathLegacyControlChannel, conduit.RPCAgentExec, brokerRPCFallbackNoEligibleDraining))
+
+	var drainingLogs, fallbackPathLogs int
+	for _, rec := range parseLogs() {
+		switch rec["msg"] {
+		case "Conduit broker RPC resolved to draining session":
+			drainingLogs++
+			assert.Equal(t, "INFO", rec["level"])
+			assert.Equal(t, brokerID, rec["broker_id"])
+			assert.Equal(t, welcome.GetSessionId(), rec["session_id"])
+			assert.Equal(t, "relay-b", rec["relay_id"])
+			assert.Equal(t, conduit.RPCAgentExec, rec["operation"])
+			assert.Equal(t, brokerRPCDrainingOutcomeNoEligibleDraining, rec["outcome"])
+		case "Conduit broker RPC path":
+			if rec["path"] == brokerRPCPathLegacyControlChannel {
+				fallbackPathLogs++
+				assert.Equal(t, "INFO", rec["level"])
+				assert.Equal(t, brokerID, rec["broker_id"])
+				assert.Equal(t, conduit.RPCAgentExec, rec["operation"])
+				assert.Equal(t, brokerRPCFallbackNoEligibleDraining, rec["fallback_reason"])
+			}
+		}
+	}
+	assert.Equal(t, 1, drainingLogs, "draining Info log must be rate-limited within the 1s window")
+	assert.Equal(t, 3, fallbackPathLogs, "per-RPC path attribution must log every fallback RPC")
+
+	// 4. Advance clock past the 1s window: next RPC logs again and increments counter to 4.
+	fakeNow = fakeNow.Add(1500 * time.Millisecond)
+	out, _, err = client.ExecAgent(context.Background(), brokerID, "", "a1", "p1", []string{"true"}, 5)
+	require.NoError(t, err)
+	assert.Equal(t, "legacy", out)
+	assert.Equal(t, int64(4), readDrainingCounter(brokerRPCDrainingOutcomeNoEligibleDraining, conduit.RPCAgentExec))
+
+	drainingLogs = 0
+	for _, rec := range parseLogs() {
+		if rec["msg"] == "Conduit broker RPC resolved to draining session" {
+			drainingLogs++
+		}
+	}
+	assert.Equal(t, 2, drainingLogs, "draining Info log must emit again after rate-limit interval elapses")
+
+	// 5. Direct HTTP fallback attribution when control channel is disconnected.
+	legacy.connected = false
+	_, _, err = client.ExecAgent(context.Background(), brokerID, "http://127.0.0.1:0", "a1", "p1", []string{"true"}, 5)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), readPathCounter(brokerRPCPathDirectHTTP, conduit.RPCAgentExec, brokerRPCFallbackNoEligibleDraining))
+}
+
+type syncBuffer struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
 }
 
 // waitSignal waits for one value on ch.

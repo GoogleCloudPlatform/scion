@@ -49,6 +49,23 @@ var (
 	ErrInvalidRequest = errors.New("conduit router: invalid request")
 )
 
+// NoEligibleDrainingError wraps ErrNoSession when resolution found no
+// eligible session and at least one live session that would otherwise
+// match the request was excluded with registry.ReasonDraining.
+type NoEligibleDrainingError struct {
+	// Session is the newest excluded draining session.
+	Session registry.SessionRecord
+	// DrainingCount is the number of non-excluded draining sessions seen.
+	DrainingCount int
+}
+
+func (e *NoEligibleDrainingError) Error() string {
+	return fmt.Sprintf("%s: %d live session(s) draining (session %s on relay %s)",
+		ErrNoSession, e.DrainingCount, e.Session.SessionID, e.Session.RelayInstanceID)
+}
+
+func (e *NoEligibleDrainingError) Unwrap() error { return ErrNoSession }
+
 // Op classifies the operation; it decides whether AnyExecScope is allowed.
 type Op int
 
@@ -255,8 +272,9 @@ func (r *Router) resolve(ctx context.Context, req Request, exclude exclusions) (
 	if r.cfg.Relay != nil {
 		self = r.cfg.Relay.InstanceID()
 	}
+	var drainingSeen []registry.SessionRecord
 	for _, w := range wants {
-		recs, err := r.cfg.Registry.Eligible(ctx, req.Kind, req.ID, w, r.cfg.Now())
+		recs, draining, err := r.cfg.Registry.EligibleWithDraining(ctx, req.Kind, req.ID, w, r.cfg.Now())
 		if err != nil {
 			if errors.Is(err, registry.ErrIncompleteWant) || errors.Is(err, registry.ErrInvalidInput) || errors.Is(err, registry.ErrNotRoutable) {
 				return Resolved{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
@@ -282,6 +300,19 @@ func (r *Router) resolve(ctx context.Context, req Request, exclude exclusions) (
 				continue
 			}
 			return Resolved{Session: relay.NewRemoteSession(r.cfg.Peers, endpoint, rec, w), Record: rec, Want: w}, nil
+		}
+		if len(drainingSeen) == 0 && len(draining) > 0 {
+			for _, d := range draining {
+				if !exclude.excluded(d) {
+					drainingSeen = append(drainingSeen, d)
+				}
+			}
+		}
+	}
+	if len(drainingSeen) > 0 {
+		return Resolved{}, &NoEligibleDrainingError{
+			Session:       drainingSeen[0],
+			DrainingCount: len(drainingSeen),
 		}
 	}
 	return Resolved{}, ErrNoSession
