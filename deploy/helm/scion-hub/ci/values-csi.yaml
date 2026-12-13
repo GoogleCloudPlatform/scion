@@ -1,0 +1,68 @@
+# CI fixture for scion-hub in external-relay GKE Secret Manager CSI mode (Phase 4):
+# mounts Hub leaf tls.crt, tls.key, ca.crt via secrets-store.csi.k8s.io and
+# projects the shared HMAC peer secret into a namespace-local Kubernetes Secret
+# via SecretProviderClass secretObjects (omitting existingSecret in both places).
+replicaCount: 2
+
+image:
+  repository: us-central1-docker.pkg.dev/example-project/scion/scion-hub-gke
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+hub:
+  hubId: tfha-gke-h3
+  baseUrl: https://hub.example.com
+
+agents:
+  imageRegistry: us-central1-docker.pkg.dev/example-project/scion
+
+auth:
+  mode: proxy
+  existingSecret: tfha-gke-h3-session
+  proxy:
+    iap:
+      audience: /projects/123456789/global/backendServices/987654321
+  transport:
+    mode: iap
+    oidcAudience: /projects/123456789/global/backendServices/987654321
+    platformAuthSa: tfha-gke-h3-transport@example-project.iam.gserviceaccount.com
+
+database:
+  driver: postgres
+  auth: iam
+  name: tfha-gke-h3
+  relayRole: tfha-gke-h3-relay@example-project.iam
+
+cloudsql:
+  enabled: true
+  instanceConnectionName: example-project:us-central1:shared-db
+  privateIp: true
+
+storage:
+  provider: gcs
+  bucket: example-project-tfha-gke-h3-storage
+
+serviceAccount:
+  create: true
+  name: scion-hub
+  gcpServiceAccount: tfha-gke-h3-hub@example-project.iam.gserviceaccount.com
+
+conduit:
+  relayMode: external
+  peerAuth: hmac
+  peerSecretChecksum: 0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e
+  peerSecretCsi:
+    enabled: true
+    secret: projects/example-project/secrets/tfha-gke-h3-conduit-peer/versions/latest
+    secretName: tfha-gke-h3-conduit-peer
+  internalTls:
+    enabled: true
+    port: 9443
+    serverName: tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc
+    allowUnverifiedImage: true
+    csi:
+      enabled: true
+      certSecret: projects/example-project/secrets/tfha-gke-h3-conduit-tls-hub/versions/latest
+      caSecret: projects/example-project/secrets/tfha-gke-h3-conduit-ca/versions/latest
+
+relay:
+  enabled: false

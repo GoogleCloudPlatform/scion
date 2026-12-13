@@ -58,7 +58,7 @@ CHART_DIR="${CHART_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # scanner harvests the password out of that url (see "URL USERINFO" below), so
 # the fixture carries exactly one needle and the scan asserts the password
 # appears in no arg, ConfigMap or annotation.
-NO_MATERIAL=(existing-secret session-existing)
+NO_MATERIAL=(csi existing-secret session-existing)
 
 # Fixtures that FAIL TO RENDER BY DESIGN (schema rejection, negative control).
 # These are skipped at the render step and not counted toward the analysed total.
@@ -91,6 +91,7 @@ RENDER_FAILS=(unknown-key)
 declare -A EXPECTED_NEEDLES=(
   [cloudsql]=1           # session secret
   [cluster-rbac]=1       # session secret
+  [csi]=0                # bring-your-own session Secret + IAM DB auth + CSI TLS/peer; nothing rendered
   [existing-secret]=0    # bring-your-own session Secret; nothing rendered
   [minimal]=1            # the chart-rendered session secret
   [nfs-workspace]=1      # session secret

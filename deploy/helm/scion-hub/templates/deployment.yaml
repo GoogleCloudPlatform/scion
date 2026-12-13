@@ -527,11 +527,26 @@ spec:
             once at startup, so a CA change needs a rolling restart.
             */}}
             {{- if $relayTls }}
+            {{- if $relayTls.csiEnabled }}
+            - name: relay-tls-csi
+              mountPath: {{ $relayTls.certDir | quote }}
+              readOnly: true
+            {{- else }}
             - name: relay-tls
               mountPath: {{ $relayTls.certDir | quote }}
               readOnly: true
             - name: relay-tls-ca
               mountPath: {{ $relayTls.caDir | quote }}
+              readOnly: true
+            {{- if $conduitCfg.peerSecretCsiEnabled }}
+            - name: conduit-peer-csi
+              mountPath: /etc/scion/conduit-csi
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- else if $conduitCfg.peerSecretCsiEnabled }}
+            - name: conduit-peer-csi
+              mountPath: /etc/scion/conduit-csi
               readOnly: true
             {{- end }}
         {{- /*
@@ -602,6 +617,14 @@ spec:
         a non-root uid and Secret volumes are projected root:root.
         */}}
         {{- if $relayTls }}
+        {{- if $relayTls.csiEnabled }}
+        - name: relay-tls-csi
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ $relayTls.spcName | quote }}
+        {{- else }}
         - name: relay-tls
           secret:
             secretName: {{ $relayTls.secret }}
@@ -618,6 +641,22 @@ spec:
             items:
               - key: {{ $relayTls.caKey }}
                 path: ca.crt
+        {{- if $conduitCfg.peerSecretCsiEnabled }}
+        - name: conduit-peer-csi
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "scion-hub.csiSecretProviderClassName" . | quote }}
+        {{- end }}
+        {{- end }}
+        {{- else if $conduitCfg.peerSecretCsiEnabled }}
+        - name: conduit-peer-csi
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "scion-hub.csiSecretProviderClassName" . | quote }}
         {{- end }}
       {{- with .Values.hub.nodeSelector }}
       nodeSelector:

@@ -2618,7 +2618,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2788,6 +2788,11 @@ subpathRoot; change both together.
 {{- if ne (trim (toString ($relayInline.caKey | default "ca.crt"))) "ca.crt" }}{{- $inline = append $inline "conduit.internalTls.caKey" }}{{- end }}
 {{- if trim (toString ($relayInline.serverName | default "")) }}{{- $inline = append $inline "conduit.internalTls.serverName" }}{{- end }}
 {{- if eq (toString ($relayInline.allowUnverifiedImage | default false)) "true" }}{{- $inline = append $inline "conduit.internalTls.allowUnverifiedImage" }}{{- end }}
+{{- $relayCsiInline := $relayInline.csi | default (dict) }}
+{{- if eq (toString ($relayCsiInline.enabled | default false)) "true" }}{{- $inline = append $inline "conduit.internalTls.csi.enabled" }}{{- end }}
+{{- range $f := list "secretProviderClassName" "certSecret" "keySecret" "caSecret" }}
+{{- if trim (toString (index $relayCsiInline $f | default "")) }}{{- $inline = append $inline (printf "conduit.internalTls.csi.%s" $f) }}{{- end }}
+{{- end }}
 {{- $rInline := .Values.relay | default (dict) }}
 {{- $rEnabledStr := toString (ternary "auto" $rInline.enabled (eq (toString $rInline.enabled) "<nil>")) }}
 {{- if ne $rEnabledStr "auto" }}{{- $inline = append $inline "relay.enabled" }}{{- end }}
@@ -4767,6 +4772,24 @@ the certificate and key when they change, without a restart. It reads the CA
 bundle and serverName once at startup, so changing either needs a rolling
 restart.
 */}}
+{{/* SecretProviderClass name for GKE Secret Manager CSI mode. */}}
+{{- define "scion-hub.csiSecretProviderClassName" -}}
+{{- $tlsCsi := ((.Values.conduit | default (dict)).internalTls | default (dict)).csi | default (dict) }}
+{{- $override := trim (toString ($tlsCsi.secretProviderClassName | default "")) }}
+{{- if $override }}
+{{- $override }}
+{{- else }}
+{{- $base := include "scion-hub.fullname" . }}
+{{- $cand := printf "%s-conduit-csi" $base }}
+{{- if le (len $cand) 63 }}
+{{- $cand }}
+{{- else }}
+{{- $digest := sha256sum $cand | trunc 8 }}
+{{- printf "%s-%s-conduit-csi" ($base | trunc 41 | trimSuffix "-") $digest }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{- define "scion-hub.relayTls" -}}
 {{- $c := (.Values.conduit | default (dict)).internalTls | default (dict) }}
 {{- $secret := trim (toString ($c.existingSecret | default "")) }}
@@ -4775,6 +4798,14 @@ restart.
 {{- $serverName := trim (toString ($c.serverName | default "")) }}
 {{- $port := int ($c.port | default 9443) }}
 {{- $allowUnverified := eq (toString ($c.allowUnverifiedImage | default false)) "true" }}
+{{- $csi := $c.csi | default (dict) }}
+{{- $csiOn := eq (toString ($csi.enabled | default false)) "true" }}
+{{- $csiSpcName := trim (toString ($csi.secretProviderClassName | default "")) }}
+{{- $csiCert := trim (toString ($csi.certSecret | default "")) }}
+{{- $csiKey := trim (toString ($csi.keySecret | default "")) }}
+{{- $csiCa := trim (toString ($csi.caSecret | default "")) }}
+{{- $smResRe := "^projects/[^/\\s]+/secrets/[^/\\s]+/versions/[^/\\s]+$" }}
+{{- $k8sNameRe := "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }}
 {{- /*
 enabled is true, false or "auto" (the default). "auto" turns the relay hop on
 when replicaCount is above one: those replicas reach each other's relays, and
@@ -4786,6 +4817,7 @@ operator's own file decides.
 {{- fail (printf "conduit.internalTls.enabled is %s; it must be true, false or \"auto\"." (include "scion-hub.diagValue" $mode)) }}
 {{- end }}
 {{- $conduitVals := .Values.conduit | default (dict) }}
+{{- $peerCsiOn := eq (toString (($conduitVals.peerSecretCsi | default (dict)).enabled | default false)) "true" }}
 {{- $relayMode := trim (toString ($conduitVals.relayMode | default "in_process")) }}
 {{- $relayVals := .Values.relay | default (dict) }}
 {{- $relayEnStr := toString (ternary "auto" $relayVals.enabled (eq (toString $relayVals.enabled) "<nil>")) }}
@@ -4798,6 +4830,11 @@ operator's own file decides.
 {{- if ne $caKey "ca.crt" }}{{- $inert = append $inert "conduit.internalTls.caKey" }}{{- end }}
 {{- if $serverName }}{{- $inert = append $inert "conduit.internalTls.serverName" }}{{- end }}
 {{- if ne $port 9443 }}{{- $inert = append $inert "conduit.internalTls.port" }}{{- end }}
+{{- if $csiOn }}{{- $inert = append $inert "conduit.internalTls.csi.enabled" }}{{- end }}
+{{- if $csiCert }}{{- $inert = append $inert "conduit.internalTls.csi.certSecret" }}{{- end }}
+{{- if $csiKey }}{{- $inert = append $inert "conduit.internalTls.csi.keySecret" }}{{- end }}
+{{- if $csiCa }}{{- $inert = append $inert "conduit.internalTls.csi.caSecret" }}{{- end }}
+{{- if and $csiSpcName (not $peerCsiOn) }}{{- $inert = append $inert "conduit.internalTls.csi.secretProviderClassName" }}{{- end }}
 {{- if $allowUnverified }}
 {{- $extraListen := "" }}
 {{- $extraDoc := .Values.config.extra | default (dict) }}
@@ -4820,21 +4857,50 @@ operator's own file decides.
 {{- if and $inert (eq $mode "false") }}
 {{- fail (printf "%s set while the relay hop is off (conduit.internalTls.enabled is %s, replicaCount is %d). The chart renders no relay listener in that case, so the value would reach nothing. Set conduit.internalTls.enabled: true, or remove it." (join " and " $inert) $mode (int .Values.replicaCount)) }}
 {{- end }}
+{{- if and $csiSpcName $peerCsiOn (not (regexMatch $k8sNameRe $csiSpcName)) }}
+{{- fail (printf "conduit.internalTls.csi.secretProviderClassName is %s; it must be a valid Kubernetes resource name." (include "scion-hub.diagValue" $csiSpcName)) }}
+{{- end }}
+{{- else }}
+{{- if $csiOn }}
+{{- if $secret }}
+{{- fail "conduit.internalTls.existingSecret and conduit.internalTls.csi.enabled are mutually exclusive; omit conduit.internalTls.existingSecret when using Secret Manager CSI mode." }}
+{{- end }}
+{{- if or (not $csiCert) (not (regexMatch $smResRe $csiCert)) }}
+{{- fail (printf "conduit.internalTls.csi.certSecret is %s; it is required in CSI mode and must match projects/<project>/secrets/<id>/versions/<version>." (include "scion-hub.diagValue" $csiCert)) }}
+{{- end }}
+{{- if and $csiKey (not (regexMatch $smResRe $csiKey)) }}
+{{- fail (printf "conduit.internalTls.csi.keySecret is %s; when set it must match projects/<project>/secrets/<id>/versions/<version>." (include "scion-hub.diagValue" $csiKey)) }}
+{{- end }}
+{{- if or (not $csiCa) (not (regexMatch $smResRe $csiCa)) }}
+{{- fail (printf "conduit.internalTls.csi.caSecret is %s; it is required in CSI mode and must match projects/<project>/secrets/<id>/versions/<version>." (include "scion-hub.diagValue" $csiCa)) }}
+{{- end }}
 {{- else }}
 {{- if and (not $secret) (eq $mode "auto") }}
 {{- if gt (int .Values.replicaCount) 1 }}
-{{- fail (printf "replicaCount is %d, and conduit.internalTls.enabled \"auto\" (the default) turns on TLS for the relay hop between hub nodes above one replica. Set conduit.internalTls.existingSecret to a kubernetes.io/tls Secret (tls.crt, tls.key) in the release namespace, for example one issued by cert-manager, or set conduit.internalTls.enabled: false." (int .Values.replicaCount)) }}
+{{- fail (printf "replicaCount is %d, and conduit.internalTls.enabled \"auto\" (the default) turns on TLS for the relay hop between hub nodes above one replica. Set conduit.internalTls.existingSecret to a kubernetes.io/tls Secret (tls.crt, tls.key) in the release namespace (or enable conduit.internalTls.csi.enabled), or set conduit.internalTls.enabled: false." (int .Values.replicaCount)) }}
 {{- else }}
-{{- fail "conduit.relayMode is external (or relay is enabled), and conduit.internalTls.enabled \"auto\" (the default) turns on TLS for the internal hop between hub and relay pods. Set conduit.internalTls.existingSecret to a kubernetes.io/tls Secret (tls.crt, tls.key) in the release namespace." }}
+{{- fail "conduit.relayMode is external (or relay is enabled), and conduit.internalTls.enabled \"auto\" (the default) turns on TLS for the internal hop between hub and relay pods. Set conduit.internalTls.existingSecret to a kubernetes.io/tls Secret (tls.crt, tls.key) in the release namespace, or enable conduit.internalTls.csi.enabled." }}
 {{- end }}
 {{- end }}
 {{- if not $secret }}
-{{- fail "conduit.internalTls.enabled is true, which requires conduit.internalTls.existingSecret: a kubernetes.io/tls Secret (tls.crt, tls.key) in the release namespace, for example one issued by cert-manager. The relay listener serves native TLS from it; the chart never creates certificates." }}
+{{- fail "conduit.internalTls.enabled is true, which requires conduit.internalTls.existingSecret (or conduit.internalTls.csi.enabled): a kubernetes.io/tls Secret (tls.crt, tls.key) in the release namespace, for example one issued by cert-manager. The relay listener serves native TLS from it; the chart never creates certificates." }}
+{{- end }}
+{{- if or $csiCert $csiKey $csiCa }}
+{{- fail "conduit.internalTls.csi.certSecret/keySecret/caSecret may only be set when conduit.internalTls.csi.enabled is true." }}
 {{- end }}
 {{- range $pair := list (list "existingSecret" $secret) (list "caSecret" $caSecret) }}
 {{- $v := index $pair 1 }}
-{{- if and $v (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $v)) }}
+{{- if and $v (not (regexMatch $k8sNameRe $v)) }}
 {{- fail (printf "conduit.internalTls.%s is %s; it must be a Kubernetes Secret name (lower-case letters, digits, '-' and '.')." (index $pair 0) (include "scion-hub.diagValue" $v)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $csiSpcName }}
+{{- if and (not $csiOn) (not $peerCsiOn) }}
+{{- fail "conduit.internalTls.csi.secretProviderClassName may only be set when conduit.internalTls.csi.enabled or conduit.peerSecretCsi.enabled is true." }}
+{{- end }}
+{{- if not (regexMatch $k8sNameRe $csiSpcName) }}
+{{- fail (printf "conduit.internalTls.csi.secretProviderClassName is %s; it must be a valid Kubernetes resource name." (include "scion-hub.diagValue" $csiSpcName)) }}
 {{- end }}
 {{- end }}
 {{- if not (regexMatch "^[-._a-zA-Z0-9]+$" $caKey) }}
@@ -4879,7 +4945,9 @@ operator's own file decides.
     "caKey" $caKey
     "serverName" $serverName
     "certDir" "/etc/scion/relay-tls"
-    "caDir" "/etc/scion/relay-tls-ca" }}
+    "caDir" (ternary "/etc/scion/relay-tls" "/etc/scion/relay-tls-ca" $csiOn)
+    "csiEnabled" $csiOn
+    "spcName" (ternary (include "scion-hub.csiSecretProviderClassName" .) "" $csiOn) }}
 {{- toYaml $out }}
 {{- end }}
 {{- end }}
@@ -5220,13 +5288,45 @@ Called unconditionally from templates/deployment.yaml as well as settings.
 {{- $normPeerSecret := trimSuffix "\n" $rawPeerSecret }}
 {{- $existingPeer := trim (toString ($c.existingPeerSecret | default "")) }}
 {{- $existingPeerKey := trim (toString ($c.existingPeerSecretKey | default "")) }}
+{{- $peerCsi := $c.peerSecretCsi | default (dict) }}
+{{- $peerCsiOn := eq (toString ($peerCsi.enabled | default false)) "true" }}
+{{- $peerCsiSecret := trim (toString ($peerCsi.secret | default "")) }}
+{{- $peerCsiSecretName := trim (toString ($peerCsi.secretName | default "")) }}
+{{- $smResRe := "^projects/[^/\\s]+/secrets/[^/\\s]+/versions/[^/\\s]+$" }}
+{{- $k8sNameRe := "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }}
 {{- if and (ne $rawPeerSecret "") $existingPeer }}
 {{- fail "conduit.peerSecret and conduit.existingPeerSecret are both set. Set one or the other: conduit.existingPeerSecret to reference a Secret you manage, or conduit.peerSecret to render it into the settings Secret." }}
+{{- end }}
+{{- if and $peerCsiOn (or (ne $rawPeerSecret "") $existingPeer) }}
+{{- fail "conduit.peerSecretCsi.enabled is mutually exclusive with conduit.existingPeerSecret and conduit.peerSecret." }}
+{{- end }}
+{{- if $peerCsiOn }}
+{{- if or (not $peerCsiSecret) (not (regexMatch $smResRe $peerCsiSecret)) }}
+{{- fail (printf "conduit.peerSecretCsi.secret is %s; it is required in CSI mode and must match projects/<project>/secrets/<id>/versions/<version>." (include "scion-hub.diagValue" $peerCsiSecret)) }}
+{{- end }}
+{{- if and $peerCsiSecretName (not (regexMatch $k8sNameRe $peerCsiSecretName)) }}
+{{- fail (printf "conduit.peerSecretCsi.secretName is %s; it must be a Kubernetes Secret name (lower-case letters, digits, '-' and '.')." (include "scion-hub.diagValue" $peerCsiSecretName)) }}
+{{- end }}
+{{- if not $peerCsiSecretName }}
+{{- $base := include "scion-hub.fullname" . }}
+{{- $cand := printf "%s-conduit-peer" $base }}
+{{- if le (len $cand) 63 }}
+{{- $peerCsiSecretName = $cand }}
+{{- else }}
+{{- $digest := sha256sum $cand | trunc 8 }}
+{{- $peerCsiSecretName = printf "%s-%s-conduit-peer" ($base | trunc 40 | trimSuffix "-") $digest }}
+{{- end }}
+{{- end }}
+{{- $existingPeer = $peerCsiSecretName }}
+{{- else }}
+{{- if or $peerCsiSecret $peerCsiSecretName }}
+{{- fail "conduit.peerSecretCsi.secret/secretName may only be set when conduit.peerSecretCsi.enabled is true." }}
+{{- end }}
 {{- end }}
 {{- if and $existingPeerKey (not $existingPeer) }}
 {{- fail "conduit.existingPeerSecretKey is set but conduit.existingPeerSecret is not. Set conduit.existingPeerSecret too, or remove conduit.existingPeerSecretKey." }}
 {{- end }}
-{{- if and $existingPeer (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $existingPeer)) }}
+{{- if and $existingPeer (not (regexMatch $k8sNameRe $existingPeer)) }}
 {{- fail (printf "conduit.existingPeerSecret is %s; it must be a Kubernetes Secret name (lower-case letters, digits, '-' and '.')." (include "scion-hub.diagValue" $existingPeer)) }}
 {{- end }}
 {{- if and $existingPeerKey (not (regexMatch "^[-._a-zA-Z0-9]+$" $existingPeerKey)) }}
@@ -5253,14 +5353,15 @@ Called unconditionally from templates/deployment.yaml as well as settings.
 {{- end }}
 {{- $relayOn := eq (include "scion-hub.relayEnabled" .) "true" }}
 {{- if and (or (and (eq $relayMode "external") (not .Values.config.existingSecret)) $relayOn) (eq $normPeerSecret "") (not $existingPeer) }}
-{{- fail "conduit.relayMode is external (or relay is enabled), which requires a shared relay-peer secret: set conduit.existingPeerSecret (preferred) or conduit.peerSecret." }}
+{{- fail "conduit.relayMode is external (or relay is enabled), which requires a shared relay-peer secret: set conduit.existingPeerSecret (preferred), conduit.peerSecretCsi.enabled, or conduit.peerSecret." }}
 {{- end }}
 {{- $out := dict
     "relayMode" $relayMode
     "peerAuth" $peerAuth
     "peerSecret" $normPeerSecret
     "existingPeerSecret" $existingPeer
-    "existingPeerSecretKey" (default "SCION_SERVER_HUB_CONDUIT_PEERSECRET" $existingPeerKey) }}
+    "existingPeerSecretKey" (default "SCION_SERVER_HUB_CONDUIT_PEERSECRET" $existingPeerKey)
+    "peerSecretCsiEnabled" $peerCsiOn }}
 {{- toYaml $out }}
 {{- end }}
 

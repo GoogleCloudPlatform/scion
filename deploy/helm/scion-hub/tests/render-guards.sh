@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=366   # 364 (prior) + 2 (relay-secret-settings server.hub.ha propagation under HA and omission outside HA).
+EXPECTED_TOTAL=376   # 366 (prior) + 10 (Secret Manager CSI mode render + guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2164,6 +2164,73 @@ reject "hub.publicIngress.disabledCategories with config.existingSecret" "inline
   --set 'hub.publicIngress.disabledCategories={oidc}'
 
 unset _pi_def _pi_set _pi_svc _pi_dep
+
+echo "== conduit Secret Manager CSI mode =="
+CSI_TLS_ON=(
+  --set conduit.internalTls.enabled=true
+  --set conduit.internalTls.allowUnverifiedImage=true
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+  --set conduit.internalTls.csi.enabled=true
+  --set-string conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest
+  --set-string conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest
+)
+CSI_PEER_ON=(
+  --set conduit.peerSecretCsi.enabled=true
+  --set-string conduit.peerSecretCsi.secret=projects/p/secrets/peer/versions/latest
+  --set-string conduit.peerSecretCsi.secretName=hub-conduit-peer
+)
+accept "internalTls CSI mode allows omitting existingSecret" "${CSI_TLS_ON[@]}"
+accept "external relay with TLS CSI and peerSecretCsi allows omitting existingPeerSecret" \
+  --set conduit.relayMode=external --set relay.enabled=false "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}"
+reject "internalTls CSI mutually exclusive with existingSecret" "mutually exclusive" \
+  "${CSI_TLS_ON[@]}" --set conduit.internalTls.existingSecret=rg-relay-cert
+reject "internalTls CSI requires certSecret" "conduit.internalTls.csi.certSecret" \
+  --set conduit.internalTls.enabled=true \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set conduit.internalTls.csi.enabled=true \
+  --set-string conduit.internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest
+reject "internalTls CSI requires caSecret" "conduit.internalTls.csi.caSecret" \
+  --set conduit.internalTls.enabled=true \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set conduit.internalTls.csi.enabled=true \
+  --set-string conduit.internalTls.csi.certSecret=projects/p/secrets/hub-tls/versions/latest
+reject "peerSecretCsi mutually exclusive with existingPeerSecret" "mutually exclusive" \
+  "${CSI_PEER_ON[@]}" --set conduit.existingPeerSecret=other-peer
+reject "peerSecretCsi requires secret" "conduit.peerSecretCsi.secret" \
+  --set conduit.peerSecretCsi.enabled=true
+reject "internalTls CSI unknown key rejected by schema" "Additional property unknownKey is not allowed" \
+  --set conduit.internalTls.csi.unknownKey=true
+reject "peerSecretCsi unknown key rejected by schema" "Additional property unknownKey is not allowed" \
+  --set conduit.peerSecretCsi.unknownKey=true
+
+executed=$((executed + 1))
+_csi_out="$(render --set conduit.relayMode=external --set relay.enabled=false "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}")"
+_csi_fail=""
+for _want in \
+  'apiVersion: secrets-store.csi.x-k8s.io/v1' \
+  'kind: SecretProviderClass' \
+  '  provider: gcp' \
+  '      - resourceName: "projects/p/secrets/hub-tls/versions/latest"' \
+  '        path: "tls.crt"' \
+  '        path: "tls.key"' \
+  '      - resourceName: "projects/p/secrets/ca/versions/latest"' \
+  '        path: "ca.crt"' \
+  '      - resourceName: "projects/p/secrets/peer/versions/latest"' \
+  '        path: "peer-secret"' \
+  '    - secretName: hub-conduit-peer' \
+  '            driver: secrets-store.csi.k8s.io' \
+  '          internal_tls_ca_file: /etc/scion/relay-tls/ca.crt'; do
+  printf '%s\n' "$_csi_out" | grep -qxF -- "$_want" || _csi_fail="${_csi_fail} [missing: ${_want# *}]"
+done
+if [ -z "$_csi_fail" ]; then
+  echo "ok    SecretProviderClass renders GCP CSI TLS mount and peer secretObjects"
+else
+  echo "FAIL  SecretProviderClass shape:${_csi_fail}"
+  failed=$((failed + 1))
+fi
+unset _csi_out _csi_fail _want CSI_TLS_ON CSI_PEER_ON
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"
