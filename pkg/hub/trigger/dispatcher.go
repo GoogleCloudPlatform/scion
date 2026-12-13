@@ -1112,8 +1112,19 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						if earliestRetryAt.IsZero() || retryAt.Before(earliestRetryAt) {
 							earliestRetryAt = retryAt
 						}
-					} else if existing != nil && existing.Status == store.TriggerFireStatusFired {
-						fireCount++
+					} else if existing != nil {
+						if existing.Status == store.TriggerFireStatusFired {
+							fireCount++
+						}
+						// ClaimTriggerFireCoalescing only returns existing matched by
+						// EventID ∧ TriggerID ∧ ActionIndex (other events' rows come back
+						// only in superseded); guard EventID defensively.
+						if existing.EventID == ev.ID &&
+							existing.Status != store.TriggerFireStatusCoalescing &&
+							existing.Status != store.TriggerFireStatusDeferred &&
+							existing.Status != store.TriggerFireStatusFiring {
+							notePriorTerminal(existing)
+						}
 					}
 					continue
 				}
@@ -1163,8 +1174,19 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 							if earliestRetryAt.IsZero() || retryAt.Before(earliestRetryAt) {
 								earliestRetryAt = retryAt
 							}
-						} else if existing != nil && existing.Status == store.TriggerFireStatusFired {
-							fireCount++
+						} else if existing != nil {
+							if existing.Status == store.TriggerFireStatusFired {
+								fireCount++
+							}
+							// ClaimTriggerFireCoalescing only returns existing matched by
+							// EventID ∧ TriggerID ∧ ActionIndex (other events' rows come back
+							// only in superseded); guard EventID defensively.
+							if existing.EventID == ev.ID &&
+								existing.Status != store.TriggerFireStatusCoalescing &&
+								existing.Status != store.TriggerFireStatusDeferred &&
+								existing.Status != store.TriggerFireStatusFiring {
+								notePriorTerminal(existing)
+							}
 						}
 						continue
 					}

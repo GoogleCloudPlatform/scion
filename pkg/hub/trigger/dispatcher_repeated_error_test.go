@@ -77,7 +77,8 @@ func (c *repeatedErrorCaptureCore) takeErrCalls() []repeatedErrorCall {
 
 type flushErrorTriggerStore struct {
 	*memTriggerStore
-	flushErr error
+	flushErr            error
+	beforeCoalesceClaim func()
 }
 
 func (s *flushErrorTriggerStore) FlushTriggerEventCounters(ctx context.Context, triggerID, eventID string, firedAt time.Time, status, errMsg string, opts ...store.FireCounterOption) error {
@@ -85,6 +86,15 @@ func (s *flushErrorTriggerStore) FlushTriggerEventCounters(ctx context.Context, 
 		return s.flushErr
 	}
 	return s.memTriggerStore.FlushTriggerEventCounters(ctx, triggerID, eventID, firedAt, status, errMsg, opts...)
+}
+
+func (s *flushErrorTriggerStore) ClaimTriggerFireCoalescing(ctx context.Context, fire *store.TriggerFire, coalesceError string, now, notBefore time.Time) (bool, bool, []store.TriggerFire, *store.TriggerFire, error) {
+	if s.beforeCoalesceClaim != nil {
+		fn := s.beforeCoalesceClaim
+		s.beforeCoalesceClaim = nil
+		fn()
+	}
+	return s.memTriggerStore.ClaimTriggerFireCoalescing(ctx, fire, coalesceError, now, notBefore)
 }
 
 func TestDispatcher_RepeatedErrorPolicySeam(t *testing.T) {
@@ -579,6 +589,184 @@ func TestDispatcher_NeutralRefusalRedelivery(t *testing.T) {
 		got, err := baseStore.GetTrigger(ctx, trID)
 		require.NoError(t, err)
 		assert.Equal(t, k+1, got.ConsecutiveErrorCount, "unflushed counting sibling error must advance ConsecutiveErrorCount to K+1")
+		assert.Equal(t, 1, got.ErrorCount)
+	})
+
+	t.Run("d_coalescing_claim_redelivered_neutral_refusal_with_unflushed_counting_sibling_counts", func(t *testing.T) {
+		const k = 2
+		curNow := now
+		projID := uuid.NewString()
+		trID := uuid.NewString()
+
+		baseStore := newMemTriggerStore()
+		st := &flushErrorTriggerStore{memTriggerStore: baseStore}
+		since := curNow.Add(-time.Minute)
+		require.NoError(t, baseStore.CreateTrigger(ctx, &store.Trigger{
+			ID:                    trID,
+			ProjectID:             projID,
+			Name:                  "redelivery-coalesce-claim",
+			SourceKind:            testSourceKind,
+			SourceID:              "src-1",
+			MatchTypes:            []string{"test.event"},
+			Actions:               []store.TriggerAction{guardedAction, passiveAction},
+			CoalesceWindowSeconds: 30,
+			Status:                store.TriggerStatusActive,
+			ConsecutiveErrorCount: k,
+			ConsecutiveErrorSince: &since,
+		}))
+
+		fc := &fakeCore{}
+		fc.enabled.Store(true)
+		core := &repeatedErrorCaptureCore{fakeCore: fc}
+		core.fireFn = func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "sibling boom"}
+		}
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:  core,
+			Store: st,
+			Now:   func() time.Time { return curNow },
+		})
+		require.NoError(t, err)
+
+		evID, payload := makeEvent(t, baseStore, projID, map[string]string{"stale": "true"})
+
+		// Pass 1: Action 0 records neutral refusal (counter_flushed=false); Action 1 inserts
+		// a coalescing row; FlushTriggerEventCounters fails.
+		st.flushErr = errors.New("transient flush error")
+		res1 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 1}, nil)
+		require.False(t, res1.Done)
+		assert.Empty(t, core.takeErrCalls())
+
+		// Pass 2 (after coalesce window): Action 0 hits !claimedDirect; Action 1 promotes and
+		// fails (status=failed, counter_flushed=false); FlushTriggerEventCounters fails.
+		curNow = curNow.Add(31 * time.Second)
+		res2 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 2}, nil)
+		require.True(t, res2.Done)
+		assert.Empty(t, core.takeErrCalls())
+
+		// Locate Action 1's unflushed failed fire row and reset event to pending for redelivery.
+		var action1FireID string
+		baseStore.mu.Lock()
+		for _, f := range baseStore.byFireID {
+			if f.EventID == evID && f.TriggerID == trID && f.ActionIndex == 1 {
+				action1FireID = f.ID
+				require.Equal(t, store.TriggerFireStatusFailed, f.Status)
+				require.False(t, f.CounterFlushed)
+			}
+		}
+		baseStore.events[evID].Status = store.TriggerEventStatusPending
+		baseStore.mu.Unlock()
+		require.NotEmpty(t, action1FireID)
+
+		// Pass 3: redelivery hits !claimedDirect on Action 0 (hasUnflushedNeutral=true) and
+		// !claimed on Action 1 via ClaimTriggerFireCoalescing (CoalesceWindowSeconds > 0).
+		// Unflushed counting sibling must not be masked.
+		st.flushErr = nil
+		res3 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 3}, nil)
+		require.True(t, res3.Done)
+
+		calls := core.takeErrCalls()
+		require.Len(t, calls, 1, "unflushed counting sibling on coalescing claim path must invoke RepeatedErrorPolicy")
+		assert.Equal(t, trID, calls[0].triggerID)
+		assert.Equal(t, evID, calls[0].eventID)
+		assert.Equal(t, action1FireID, calls[0].fireID)
+
+		got, err := baseStore.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, k+1, got.ConsecutiveErrorCount, "unflushed counting sibling on coalescing claim path must advance ConsecutiveErrorCount to K+1")
+		assert.Equal(t, 1, got.ErrorCount)
+	})
+
+	t.Run("e_coalescing_promote_redelivered_neutral_refusal_with_unflushed_counting_sibling_counts", func(t *testing.T) {
+		const k = 2
+		curNow := now
+		projID := uuid.NewString()
+		trID := uuid.NewString()
+
+		baseStore := newMemTriggerStore()
+		st := &flushErrorTriggerStore{memTriggerStore: baseStore}
+		since := curNow.Add(-time.Minute)
+		require.NoError(t, baseStore.CreateTrigger(ctx, &store.Trigger{
+			ID:                    trID,
+			ProjectID:             projID,
+			Name:                  "redelivery-coalesce-promote",
+			SourceKind:            testSourceKind,
+			SourceID:              "src-1",
+			MatchTypes:            []string{"test.event"},
+			Actions:               []store.TriggerAction{guardedAction, passiveAction},
+			CoalesceWindowSeconds: 30,
+			Status:                store.TriggerStatusActive,
+			ConsecutiveErrorCount: k,
+			ConsecutiveErrorSince: &since,
+		}))
+
+		fc := &fakeCore{}
+		fc.enabled.Store(true)
+		core := &repeatedErrorCaptureCore{fakeCore: fc}
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:  core,
+			Store: st,
+			Now:   func() time.Time { return curNow },
+		})
+		require.NoError(t, err)
+
+		evID, payload := makeEvent(t, baseStore, projID, map[string]string{"stale": "true"})
+
+		// Pass 1: Action 0 records neutral refusal (counter_flushed=false); Action 1 inserts
+		// a coalescing row; FlushTriggerEventCounters fails.
+		st.flushErr = errors.New("transient flush error")
+		res1 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 1}, nil)
+		require.False(t, res1.Done)
+		assert.Empty(t, core.takeErrCalls())
+
+		// Edit trigger to CoalesceWindowSeconds == 0 mid-window so Pass 2 enters the
+		// ClaimTriggerFire -> isCoalescingOrReapedFire -> ClaimTriggerFireCoalescing promote path.
+		var action1FireID string
+		baseStore.mu.Lock()
+		for _, tRow := range baseStore.triggers {
+			if tRow.ID == trID {
+				tRow.CoalesceWindowSeconds = 0
+			}
+		}
+		for _, f := range baseStore.byFireID {
+			if f.EventID == evID && f.TriggerID == trID && f.ActionIndex == 1 {
+				action1FireID = f.ID
+				require.Equal(t, store.TriggerFireStatusCoalescing, f.Status)
+			}
+		}
+		baseStore.mu.Unlock()
+		require.NotEmpty(t, action1FireID)
+
+		// Between ClaimTriggerFire (which observes the coalescing row) and
+		// ClaimTriggerFireCoalescing (promote), simulate another replica finishing
+		// Action 1 to status=failed, counter_flushed=false.
+		st.beforeCoalesceClaim = func() {
+			baseStore.mu.Lock()
+			defer baseStore.mu.Unlock()
+			f := baseStore.byFireID[action1FireID]
+			f.Status = store.TriggerFireStatusFailed
+			f.Error = "concurrent replica boom"
+			f.CounterFlushed = false
+			fin := curNow
+			f.FinishedAt = &fin
+		}
+
+		// Pass 2: Action 0 hits !claimedDirect (hasUnflushedNeutral=true); Action 1 takes
+		// the isCoalescingOrReapedFire promote path and gets !claimed with existing=failed.
+		// Unflushed counting sibling must not be masked.
+		st.flushErr = nil
+		res2 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 2}, nil)
+		require.True(t, res2.Done)
+
+		calls := core.takeErrCalls()
+		require.Len(t, calls, 1, "unflushed counting sibling on promote path must invoke RepeatedErrorPolicy")
+		assert.Equal(t, trID, calls[0].triggerID)
+		assert.Equal(t, evID, calls[0].eventID)
+		assert.Equal(t, action1FireID, calls[0].fireID)
+
+		got, err := baseStore.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, k+1, got.ConsecutiveErrorCount, "unflushed counting sibling on promote path must advance ConsecutiveErrorCount to K+1")
 		assert.Equal(t, 1, got.ErrorCount)
 	})
 }
