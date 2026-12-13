@@ -153,8 +153,13 @@ resource "google_secret_manager_secret_version" "db_dsn" {
 # see configurations/hub-gke/README.md for the optional REVOKE + DROP ROLE
 # cleanup runbook.
 
+locals {
+  relay_iam_mode      = var.enable_relay_user && var.relay_user_type == "CLOUD_IAM_SERVICE_ACCOUNT"
+  relay_password_mode = var.enable_relay_user && var.relay_user_type == "BUILT_IN"
+}
+
 resource "random_password" "relay_db" {
-  count = var.enable_relay_user ? 1 : 0
+  count = local.relay_password_mode ? 1 : 0
 
   length  = 32
   special = false
@@ -169,14 +174,14 @@ resource "google_sql_user" "relay" {
 
   project         = var.project_id
   instance        = var.instance_name
-  name            = "${var.hub_name}-relay"
-  password        = random_password.relay_db[0].result
-  type            = "BUILT_IN"
+  name            = local.relay_iam_mode ? trimsuffix(var.relay_sa_email, ".gserviceaccount.com") : "${var.hub_name}-relay"
+  password        = local.relay_password_mode ? random_password.relay_db[0].result : null
+  type            = var.relay_user_type
   deletion_policy = "ABANDON"
 }
 
 resource "google_secret_manager_secret" "relay_db_password" {
-  count = var.enable_relay_user ? 1 : 0
+  count = local.relay_password_mode ? 1 : 0
 
   project   = var.project_id
   secret_id = "${var.hub_name}-relay-db-password"
@@ -187,7 +192,7 @@ resource "google_secret_manager_secret" "relay_db_password" {
 }
 
 resource "google_secret_manager_secret_version" "relay_db_password" {
-  count = var.enable_relay_user ? 1 : 0
+  count = local.relay_password_mode ? 1 : 0
 
   secret      = google_secret_manager_secret.relay_db_password[0].id
   secret_data = random_password.relay_db[0].result
@@ -198,7 +203,7 @@ resource "google_secret_manager_secret_version" "relay_db_password" {
 }
 
 resource "google_secret_manager_secret" "relay_db_dsn" {
-  count = var.enable_relay_user ? 1 : 0
+  count = local.relay_password_mode ? 1 : 0
 
   project   = var.project_id
   secret_id = "${var.hub_name}-relay-db-dsn"
@@ -209,7 +214,7 @@ resource "google_secret_manager_secret" "relay_db_dsn" {
 }
 
 resource "google_secret_manager_secret_version" "relay_db_dsn" {
-  count = var.enable_relay_user ? 1 : 0
+  count = local.relay_password_mode ? 1 : 0
 
   secret      = google_secret_manager_secret.relay_db_dsn[0].id
   secret_data = "postgres://${google_sql_user.relay[0].name}:${urlencode(random_password.relay_db[0].result)}@/${google_sql_database.this.name}?host=/cloudsql/${var.sql_connection_name}"
