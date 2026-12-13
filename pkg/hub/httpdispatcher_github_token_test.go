@@ -257,7 +257,7 @@ func TestDeliverGitHubToken_MintFailureAlwaysWarnsAndAddsDispatchWarning(t *test
 
 	resolvedEnv := map[string]string{}
 	envCls := map[string]api.EnvKind{}
-	_, _, ownToken := dispatcher.deliverGitHubToken(ctx, &store.Agent{ProjectID: project.ID}, "DispatchAgentStart", resolvedEnv, envCls, nil, nil, false)
+	_, _, ownToken := dispatcher.deliverGitHubToken(ctx, &store.Agent{ProjectID: project.ID}, resolvedEnv, &envCls, nil, nil, "DispatchAgentStart")
 	assert.Empty(t, ownToken)
 	assert.Empty(t, resolvedEnv["GITHUB_TOKEN"])
 	assert.Contains(t, logBuf.String(), "level=WARN")
