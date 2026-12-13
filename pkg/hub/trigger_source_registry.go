@@ -452,7 +452,10 @@ func lifecycleTriggersEnabled(s *Server) bool {
 // agent_lifecycle event is authorized only while hub.lifecycle_triggers (and
 // hub.triggers) is enabled and ev.SourceID == ev.ProjectID.
 func authorizeLifecycleEventSource(_ context.Context, srv *Server, ev *store.TriggerEvent) (bool, error) {
-	if ev == nil || ev.SourceKind != store.TriggerSourceKindAgentLifecycle {
+	if ev == nil {
+		return false, nil
+	}
+	if ev.SourceKind != store.TriggerSourceKindAgentLifecycle {
 		return true, nil
 	}
 	if srv == nil || !lifecycleTriggersEnabled(srv) {
@@ -478,9 +481,14 @@ func authorizeLifecycleTriggerSource(w http.ResponseWriter, srv *Server, project
 		ValidationError(w, "Agent lifecycle triggers require the "+experiments.LifecycleTriggers+" experiment to be enabled", nil)
 		return "", false
 	}
+	projID := strings.TrimSpace(projectID)
+	if projID == "" {
+		ValidationError(w, "project is required for agent_lifecycle triggers", nil)
+		return "", false
+	}
 	id := strings.TrimSpace(reqSourceID)
-	if id == "" || id == projectID {
-		return projectID, true
+	if id == "" || id == projID {
+		return projID, true
 	}
 	ValidationError(w, "source.id for agent_lifecycle triggers must match the project ID or be omitted", nil)
 	return "", false
@@ -509,7 +517,8 @@ func validateAndAuthorizeLifecycleTriggerUpdate(
 }
 
 func reauthorizeLifecycleTriggerStored(w http.ResponseWriter, _ *http.Request, srv *Server, projectID string, tr *store.Trigger) bool {
-	if tr == nil {
+	if tr == nil || strings.TrimSpace(tr.SourceID) == "" {
+		ValidationError(w, "source.id for agent_lifecycle triggers must match the project ID", nil)
 		return false
 	}
 	_, ok := authorizeLifecycleTriggerSource(w, srv, projectID, tr.SourceID)
@@ -517,7 +526,8 @@ func reauthorizeLifecycleTriggerStored(w http.ResponseWriter, _ *http.Request, s
 }
 
 func authorizeLifecycleTriggerResume(w http.ResponseWriter, _ *http.Request, srv *Server, projectID string, tr *store.Trigger) bool {
-	if tr == nil {
+	if tr == nil || strings.TrimSpace(tr.SourceID) == "" {
+		ValidationError(w, "source.id for agent_lifecycle triggers must match the project ID", nil)
 		return false
 	}
 	_, ok := authorizeLifecycleTriggerSource(w, srv, projectID, tr.SourceID)
