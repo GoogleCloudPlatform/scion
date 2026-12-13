@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1428,7 +1427,9 @@ func bearerMatrixHasBoundary(d authzop.BearerDisposition, b authzop.BearerBounda
 // declared in this package's test files.
 func declaredTestFunctions(t *testing.T) map[string]bool {
 	t.Helper()
-	files, err := filepath.Glob("*_test.go")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; collects declared Test functions across pkg/hub and its areas.
+	files, err := globGuardScanDirs(".", "*_test.go")
 	require.NoError(t, err)
 	re := regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
 	out := map[string]bool{}

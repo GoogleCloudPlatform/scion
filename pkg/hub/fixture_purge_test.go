@@ -1100,7 +1100,9 @@ func TestAgentDelete_HeldAgentIsDeletable(t *testing.T) {
 // whose source contains needle.
 func fpNonTestHubFilesContaining(t *testing.T, needle string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards fixture-purge call sites.
+	entries, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	var out []string
 	for _, ent := range entries {

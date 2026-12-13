@@ -1271,6 +1271,61 @@ func TestTruncateUTF8(t *testing.T) {
 	}
 }
 
+// TestSourceScanTextBased checks that sourceScanFindings catches text-based
+// Go source scans (no go/parser or go/packages import: an enumeration call in
+// a function with a Go-source suffix/glob literal), honours scan-covers
+// markers on them, and ignores unrelated os.ReadDir calls in functions that do
+// not touch Go-source literals.
+func TestSourceScanTextBased(t *testing.T) {
+	list := "package hub\n\nvar guardScanSubdirs = []string{\"sub\"}\n"
+	unmarkedGlob := "package hub\n\nimport \"path/filepath\"\n\nfunc scanText() { _, _ = filepath.Glob(\"*.go\") }\n"
+	unmarkedReadDir := "package hub\n\nimport (\n\t\"os\"\n\t\"strings\"\n)\n\nfunc scanText() {\n\tentries, _ := os.ReadDir(\".\")\n\tfor _, e := range entries {\n\t\t_ = strings.HasSuffix(e.Name(), \".go\")\n\t}\n}\n"
+	markedList := "package hub\n\nimport \"path/filepath\"\n\nfunc scanText() {\n\t// pkgmove:scan-covers guardScanSubdirs\n\t// reads Go files through guardScanSubdirs.\n\t_, _ = filepath.Glob(\"*.go\")\n}\n"
+	unrelatedDir := "package hub\n\nimport \"os\"\n\nfunc extTable() []string { return []string{\".go\"} }\nfunc readTmp() { _, _ = os.ReadDir(\".\") }\n"
+
+	for _, tc := range []struct {
+		name    string
+		guard   string
+		wantErr bool
+		want    string
+		notWant string
+	}{
+		{"unmarked_glob", unmarkedGlob, true, "staying test scans Go sources and enumerates files (filepath.Glob)", ""},
+		{"unmarked_readdir", unmarkedReadDir, true, "staying test scans Go sources and enumerates files (os.ReadDir)", ""},
+		{"marked_list", markedList, false, "source-scanning test declares coverage of hub/sub", "source-scanning test does not cover"},
+		{"unrelated_readdir", unrelatedDir, false, "", "source-scanning test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTree(t, dir, map[string]string{
+				"go.mod":              "module example.com/fx\n\ngo 1.26\n",
+				"hub/move.go":         "package hub\n\nfunc Handler() {}\n",
+				"hub/stay.go":         "package hub\n\nconst version = 1\n",
+				"hub/helpers_test.go": list,
+				"hub/guard_test.go":   tc.guard,
+			})
+			var buf bytes.Buffer
+			err := run(&Config{
+				SrcDir: filepath.Join(dir, "hub"), DstDir: filepath.Join(dir, "hub", "sub"),
+				Files: []string{"move.go"}, NoGit: true, DryRun: true, Strict: true, Stdout: &buf,
+			})
+			out := buf.String()
+			switch {
+			case tc.wantErr && !errors.Is(err, errPlan):
+				t.Fatalf("want errPlan, got %v\n%s", err, out)
+			case !tc.wantErr && err != nil:
+				t.Fatalf("want success under -strict, got %v\n%s", err, out)
+			}
+			if tc.want != "" && !strings.Contains(out, tc.want) {
+				t.Errorf("missing %q:\n%s", tc.want, out)
+			}
+			if tc.notWant != "" && strings.Contains(out, tc.notWant) {
+				t.Errorf("unexpected %q:\n%s", tc.notWant, out)
+			}
+		})
+	}
+}
+
 func TestContainsBaseRef(t *testing.T) {
 	for _, tc := range []struct {
 		s    string

@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -88,7 +87,9 @@ func TestAllMintSitesUseCeiledHelper(t *testing.T) {
 	// only in a _test.go file, so production code cannot call it; no
 	// non-test file names it.
 	call := regexp.MustCompile(`\bGenerateAgentToken\(`)
-	files, err := filepath.Glob("*.go")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards GenerateAgentToken production references.
+	files, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	var unexpected []string
 	for _, file := range files {

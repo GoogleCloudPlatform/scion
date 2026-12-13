@@ -48,7 +48,9 @@ func TestConsistencyCheckReturnConsumed(t *testing.T) {
 	)
 
 	hubDir := "."
-	entries, err := os.ReadDir(hubDir)
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards CheckConversationConsistency return checks.
+	entries, err := readGuardScanDirs(hubDir)
 	if err != nil {
 		t.Fatalf("reading hub dir: %v", err)
 	}

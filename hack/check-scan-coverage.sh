@@ -12,14 +12,17 @@
 # claim when it is written, not at the next move.
 #
 # Scope: the *_test.go files of pkg/hub and of every pkg/hub area directory
-# listed in hack/area-dirs.txt (one level deep each) that import go/parser,
-# go/ast or golang.org/x/tools/go/packages. Each move PR adds its directory to
-# that list, so a scanning test moved with an area stays checked
-# (ptone/scion#4275). In them, every enumeration call
+# listed in hack/area-dirs.txt (one level deep each) that either import
+# go/parser, go/ast or golang.org/x/tools/go/packages, or scan Go sources as
+# text (an enumeration call in a function that references a Go-source suffix or
+# glob literal: ".go", "*.go", "_test.go", "*_test.go"), or carry a
+# pkgmove:scan-covers marker. Each move PR adds its directory to that list, so
+# a scanning test moved with an area stays checked (ptone/scion#4275). In them,
+# every enumeration call
 #   filepath.Glob/Walk/WalkDir, os.ReadDir/Getwd, ioutil.ReadDir,
 #   parser.ParseDir, packages.Load, fs.WalkDir/Glob/ReadDir
-# must have, within the $window lines above it and in the same top-level
-# function, one of:
+# (in an AST-importing file, or in a text-scanning function) must have, within
+# the $window lines above it and in the same top-level function, one of:
 #   - a claim that holds for every pkg/hub area, followed by a reason line:
 #       // pkgmove:scan-covers pkg/hub/...
 #       // <why: e.g. recursive walk of pkg/hub, no SkipDir for a subdirectory>
@@ -137,14 +140,16 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # candidate_files <dir>: the *_test.go files in <dir> that import go/parser,
-# go/ast or golang.org/x/tools/go/packages, sorted. Prints nothing (and
-# succeeds) when there are none or <dir> cannot be entered. Runs in a
-# subshell, so the cd does not leak.
+# go/ast or golang.org/x/tools/go/packages, or reference a Go-source suffix/glob
+# literal (".go", "*.go", "_test.go", "*_test.go"), or carry a
+# pkgmove:scan-covers marker, sorted. Prints nothing (and succeeds) when there
+# are none or <dir> cannot be entered. Runs in a subshell, so the cd does not
+# leak.
 candidate_files() (
   if ! cd "$1" 2>/dev/null; then
     exit 0
   fi
-  if ! grep -lE '^[[:space:]]*(import[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*[[:space:]]+)?"(go/parser|go/ast|golang.org/x/tools/go/packages)"' -- *_test.go 2>/dev/null | sort; then
+  if ! grep -lE '^[[:space:]]*(import[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*[[:space:]]+)?"(go/parser|go/ast|golang.org/x/tools/go/packages)"|["`](\*?\.go|\*?_test\.go)["`]|pkgmove:scan-covers' -- *_test.go 2>/dev/null | sort; then
     exit 0
   fi
 )
@@ -176,7 +181,7 @@ scan() {
     done < <(candidate_files "$hub/$d")
   done
   if [[ ${#files[@]} -eq 0 ]]; then
-    echo "$name: no pkg/hub test file imports go/parser, go/ast or go/packages under $hub or its $# listed area dir(s) — NOTHING WAS ANALYSED" >&2
+    echo "$name: no pkg/hub source-scanning test file found under $hub or its $# listed area dir(s) — NOTHING WAS ANALYSED" >&2
     return 4
   fi
 
@@ -200,44 +205,69 @@ scan() {
           split(hl[i], parts, ":")
           if (parts[1] == file) helperfn[parts[2]] = 1
         }
+        astImport = "^[[:space:]]*(import[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*[[:space:]]+)?\"(go/parser|go/ast|golang[.]org/x/tools/go/packages)\""
+        goSrcLit = "[\"`]([*]?[.]go|[*]?_test[.]go)[\"`]"
         enum = "(^|[^A-Za-z0-9_.])(filepath[.](Glob|Walk|WalkDir)|os[.](ReadDir|Getwd)|ioutil[.]ReadDir|parser[.]ParseDir|packages[.]Load|fs[.](WalkDir|Glob|ReadDir))[(]"
         anyclaim = "^[[:space:]]*// pkgmove:scan-covers ([.]/)?(pkg/hub/[.][.][.]|pkg/[.][.][.]|[.][.][.])[[:space:]]*$"
         listclaim = "^[[:space:]]*// pkgmove:scan-covers guardScanSubdirs[[:space:]]*$"
         exempt = "^[[:space:]]*// scan-coverage:exempt[[:space:]]+[^[:space:]]"
         uses = "(^|[^A-Za-z0-9_])(guardScanDirs|mustGuardScanDirs|readGuardScanDirs|globGuardScanDirs|parseNonTestGoFiles)([^A-Za-z0-9_]|$)"
       }
-      # First pass: the functions that use a guardScanSubdirs helper.
+      # First pass: whether the file imports an AST/packages parser, and which
+      # functions use a guardScanSubdirs helper or reference Go-source literals.
       NR == FNR {
+        if ($0 ~ astImport) isAstFile = 1
         if ($0 ~ /^func /) fn1 = header($0)
-        if ($0 !~ /^[[:space:]]*\/\// && $0 ~ uses) usesHelper[fn1 == "" ? "-" : fn1] = 1
+        if ($0 !~ /^[[:space:]]*\/\//) {
+          f1 = (fn1 == "" ? "-" : fn1)
+          if ($0 ~ uses) usesHelper[f1] = 1
+          code1 = $0
+          sub(/[[:space:]]+\/\/.*$/, "", code1)
+          if (code1 ~ goSrcLit) readsGoSrc[f1] = 1
+        }
         if ($0 ~ /^}/) fn1 = ""
         next
       }
-      # Second pass: claims and calls.
-      FNR == 1 { fn = ""; anyAt = -1; listAt = -1; exemptAt = -1; pending = "" }
-      /^func / { fn = header($0); anyAt = -1; listAt = -1; exemptAt = -1; pending = "" }
+      # Second pass: claims, markers and calls.
+      FNR == 1 { fn = ""; anyAt = -1; listAt = -1; exemptAt = -1; pending = ""; pendingAt = -1; pendingFn = "" }
+      /^func / {
+        if (pending != "" && !helperfn["*"]) {
+          printf "pkg/hub/%s:%d: pkgmove:scan-covers marker has no reason line\n", file, pendingAt
+        }
+        fn = header($0); anyAt = -1; listAt = -1; exemptAt = -1; pending = ""; pendingAt = -1; pendingFn = ""
+      }
       {
         # A claim counts once its next line is a reason comment.
         if (pending != "") {
           if ($0 ~ /^[[:space:]]*\/\/[[:space:]]*[^[:space:]]/ && $0 !~ /pkgmove:scan-covers/) {
-            if (pending == "any") anyAt = FNR - 1; else listAt = FNR - 1
+            if (pending == "any") anyAt = pendingAt; else listAt = pendingAt
+          } else if (!helperfn["*"]) {
+            printf "pkg/hub/%s:%d: pkgmove:scan-covers marker has no reason line\n", file, pendingAt
           }
           pending = ""
+          pendingAt = -1
         }
-        if ($0 ~ anyclaim) { pending = "any"; next }
-        if ($0 ~ listclaim) { pending = "list"; next }
+        if ($0 ~ anyclaim) { pending = "any"; pendingAt = FNR; pendingFn = (fn == "" ? "-" : fn); next }
+        if ($0 ~ listclaim) { pending = "list"; pendingAt = FNR; pendingFn = (fn == "" ? "-" : fn); next }
+        if ($0 ~ /^[[:space:]]*\/\/.*pkgmove:scan-covers/) {
+          if (!helperfn["*"] && ($0 ~ /^[[:space:]]*\/\/[[:space:]]*pkgmove:scan-covers/)) {
+            printf "pkg/hub/%s:%d: invalid or per-area pkgmove:scan-covers marker (use \"// pkgmove:scan-covers guardScanSubdirs\" or \"// pkgmove:scan-covers pkg/hub/...\")\n", file, FNR
+          }
+          next
+        }
         if ($0 ~ exempt) { exemptAt = FNR; next }
         if ($0 ~ /^[[:space:]]*\/\//) next
         line = $0
         gsub(/"([^"\\]|\\.)*"/, "\"\"", line)
         gsub(/`[^`]*`/, "``", line)
         sub(/[[:space:]]+\/\/.*$/, "", line)
+        f = (fn == "" ? "-" : fn)
+        if (!isAstFile && !readsGoSrc[f]) next
         while (match(line, enum)) {
           call = substr(line, RSTART, RLENGTH)
           line = substr(line, RSTART + RLENGTH)
           sub(/^[^A-Za-z]/, "", call)
           sub(/[(]$/, "", call)
-          f = (fn == "" ? "-" : fn)
           print file ":" FNR >> calls
           if (helperfn["*"] || helperfn[f]) continue
           if (anyAt >= 0 && FNR - anyAt <= window) {
@@ -254,7 +284,17 @@ scan() {
           printf "pkg/hub/%s:%d: %s in %s has no covering claim in the %d lines above it\n", file, FNR, call, f, window
         }
       }
-      /^}/ { fn = ""; anyAt = -1; listAt = -1; exemptAt = -1 }
+      /^}/ {
+        if (pending != "" && !helperfn["*"]) {
+          printf "pkg/hub/%s:%d: pkgmove:scan-covers marker has no reason line\n", file, pendingAt
+        }
+        fn = ""; anyAt = -1; listAt = -1; exemptAt = -1; pending = ""; pendingAt = -1
+      }
+      END {
+        if (pending != "" && !helperfn["*"]) {
+          printf "pkg/hub/%s:%d: pkgmove:scan-covers marker has no reason line\n", file, pendingAt
+        }
+      }
     ' "$hub/$f" "$hub/$f" >>"$out"
   done
 
@@ -267,7 +307,7 @@ scan() {
   fi
   echo "$name: analysed ${#files[@]} source-scanning test file(s), $ncalls enumeration call(s) under $hub" >&2
   if [[ "$nfind" -gt 0 ]]; then
-    echo "$name: $nfind enumeration call(s) without a covering claim:" >&2
+    echo "$name: $nfind scan-coverage violation(s):" >&2
     sed 's/^/  /' "$out" >&2
     echo >&2
     echo "Route the scan through globGuardScanDirs or readGuardScanDirs (pkg/hub/ast_test_helpers_test.go)" >&2
@@ -414,9 +454,41 @@ import "go/ast"
 
 func parseNonTestGoFiles(dir string) { _, _ = os.ReadDir(dir) }
 EOF
-  # Not candidates: no parser import, and a non-test file.
+  # Not candidates: no parser import and no Go-source scan, and a non-test file.
   printf 'package hub\n\nimport "os"\n\nfunc f() { _, _ = os.ReadDir(".") }\n' >"$hub/noparser_test.go"
   printf 'package hub\n\nimport "go/parser"\n\nfunc f() { _, _ = os.ReadDir(".") }\n' >"$hub/prod.go"
+  # Clean text-based scans (no go/parser import), plus an unrelated os.ReadDir
+  # in another function of a file that mentions ".go" in a data table.
+  cat >"$hub/text_clean_test.go" <<'EOF'
+package hub
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func textViaHelper() {
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; text-based source check.
+	_, _ = globGuardScanDirs(".", "*.go")
+}
+
+func textRecursiveWalk() {
+	// pkgmove:scan-covers pkg/hub/...
+	// recursive walk of pkg/hub for Go source text.
+	_ = filepath.WalkDir(".", func(p string, d os.DirEntry, err error) error {
+		_ = strings.HasSuffix(p, ".go")
+		return nil
+	})
+}
+
+func extTable() []string { return []string{".go"} }
+
+func tempDirRead() {
+	_, _ = os.ReadDir(".")
+}
+EOF
 
   rc=0; out="$(scan "$dir" 2>&1)" || rc=$?
   [[ $rc -eq 0 ]] || { echo "self-test FAIL: clean fixture: rc=$rc (want 0)" >&2; echo "$out" >&2; failed=1; }
@@ -515,22 +587,71 @@ EOF
   local want
   for want in \
     "pkg/hub/bad_test.go:16: filepath.WalkDir in unmarked has no covering claim" \
+    "pkg/hub/bad_test.go:20: pkgmove:scan-covers marker has no reason line" \
     "pkg/hub/bad_test.go:21: filepath.Glob in noReason has no covering claim" \
+    "pkg/hub/bad_test.go:25: invalid or per-area pkgmove:scan-covers marker" \
     "pkg/hub/bad_test.go:27: os.ReadDir in perArea has no covering claim" \
+    "pkg/hub/bad_test.go:31: invalid or per-area pkgmove:scan-covers marker" \
     "pkg/hub/bad_test.go:33: os.ReadDir in directive has no covering claim" \
     "pkg/hub/bad_test.go:39: filepath.Glob in listWithoutHelper: the guardScanSubdirs claim at line 37 holds only for a function that reads through the guardScanSubdirs helpers" \
     "pkg/hub/bad_test.go:44: os.Getwd in exemptNoReason has no covering claim" \
     "pkg/hub/bad_test.go:64: filepath.Walk in tooFar has no covering claim" \
     "pkg/hub/bad_test.go:71: parser.ParseDir in claimOutside has no covering claim" \
     "pkg/hub/bad_test.go:78: filepath.Glob in anyWithHelper: the pkg/hub-wide claim at line 75 does not hold for a function that reads through the guardScanSubdirs helpers" \
+    "pkg/hub/bad_test.go:83: pkgmove:scan-covers marker has no reason line" \
     "pkg/hub/bad_test.go:85: os.ReadDir in listNoReason has no covering claim" \
-    "10 enumeration call(s) without a covering claim"; do
+    "14 scan-coverage violation(s):"; do
     [[ "$out" == *"$want"* ]] || { echo "self-test FAIL: missing \"$want\"" >&2; failed=1; }
   done
   [[ $rc -eq 1 ]] || { echo "self-test FAIL: violations: rc=$rc (want 1)" >&2; failed=1; }
   [[ $failed -eq 0 ]] || echo "$out" >&2
   [[ "$out" != *"bad_test.go:12:"* ]] || { echo "self-test FAIL: the claimed walk in marked was reported" >&2; failed=1; }
   rm "$hub/bad_test.go"
+
+  # Text-based source scans (no go/parser import) and helper-only bad markers.
+  cat >"$hub/text_bad_test.go" <<'EOF'
+package hub
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func textGlobUnmarked() {
+	_, _ = filepath.Glob("*.go")
+}
+
+func textReadDirUnmarked() {
+	entries, _ := os.ReadDir(".")
+	for _, e := range entries {
+		_ = strings.HasSuffix(e.Name(), ".go")
+	}
+}
+
+func helperPerArea() {
+	// pkgmove:scan-covers pkg/hub/apierr
+	// scanned through guardScanSubdirs.
+	_, _ = globGuardScanDirs(".", "*.go")
+}
+
+func helperNoReason() {
+	// pkgmove:scan-covers guardScanSubdirs
+	_, _ = readGuardScanDirs(".")
+}
+EOF
+  rc=0; out="$(scan "$dir" 2>&1)" || rc=$?
+  for want in \
+    "pkg/hub/text_bad_test.go:10: filepath.Glob in textGlobUnmarked has no covering claim" \
+    "pkg/hub/text_bad_test.go:14: os.ReadDir in textReadDirUnmarked has no covering claim" \
+    "pkg/hub/text_bad_test.go:21: invalid or per-area pkgmove:scan-covers marker" \
+    "pkg/hub/text_bad_test.go:27: pkgmove:scan-covers marker has no reason line" \
+    "4 scan-coverage violation(s):"; do
+    [[ "$out" == *"$want"* ]] || { echo "self-test FAIL: text_bad missing \"$want\"" >&2; failed=1; }
+  done
+  [[ $rc -eq 1 ]] || { echo "self-test FAIL: text_bad: rc=$rc (want 1)" >&2; failed=1; }
+  [[ $failed -eq 0 ]] || echo "$out" >&2
+  rm "$hub/text_bad_test.go"
 
   # Area directories (ptone/scion#4275): the MAIN path must read the fixture
   # tree's own hack/area-dirs.txt and scan each listed directory (areas and
@@ -581,7 +702,7 @@ EOF
   done
   want="pkg/hub/${areas[0]}/ast_test_helpers_test.go:5: os.Getwd in g has no covering claim"
   [[ "$out" == *"$want"* ]] || { echo "self-test FAIL: missing \"$want\"" >&2; area_failed=1; }
-  want="$((${#areas[@]} + 1)) enumeration call(s) without a covering claim"
+  want="$((${#areas[@]} + 1)) scan-coverage violation(s):"
   [[ "$out" == *"$want"* ]] || { echo "self-test FAIL: missing \"$want\"" >&2; area_failed=1; }
   [[ $rc -eq 1 ]] || { echo "self-test FAIL: area directories: rc=$rc (want 1)" >&2; area_failed=1; }
   [[ $area_failed -eq 0 ]] || { echo "$out" >&2; failed=1; }

@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -333,7 +332,9 @@ func TestPerfHeadersAllowed_IdentityKinds(t *testing.T) {
 // perftrace_middleware.go sets response headers from them (through
 // HeaderValues, behind perfHeadersAllowed). apibench reads them separately.
 func TestPerfHeaders_SingleChokepoint(t *testing.T) {
-	files, err := filepath.Glob("*.go")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards X-Scion-Perf-* header chokepoints.
+	files, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {

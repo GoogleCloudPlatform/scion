@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -593,7 +592,9 @@ func hubMethodDeclared(t *testing.T, recv, name string) bool {
 // this package.
 func hubDeclarationMatches(t *testing.T, re *regexp.Regexp) bool {
 	t.Helper()
-	files, err := filepath.Glob("*.go")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; checks hub function and method declarations.
+	files, err := globGuardScanDirs(".", "*.go")
 	if err != nil {
 		t.Fatalf("listing package files: %v", err)
 	}
