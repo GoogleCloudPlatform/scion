@@ -40,11 +40,22 @@ type memDB struct {
 	nextQueueSeq int64
 	// agents is the set of live agent rows, for the orphan sweep.
 	agents map[string]bool
+	// triggerFires seeds fired trigger fires for attribution tests.
+	triggerFires []memTriggerFire
 
 	// Fault injection.
-	failInsert   error
-	failQueue    error
-	failComplete error
+	failInsert     error
+	failQueue      error
+	failComplete   error
+	failLatestFire error
+}
+
+type memTriggerFire struct {
+	AgentID     string
+	TriggerID   string
+	FireID      string
+	ParentDepth int
+	FinishedAt  time.Time
 }
 
 func newMemDB() *memDB {
@@ -200,6 +211,30 @@ func (t *memTx) EnqueueDurableItem(ctx context.Context, row store.DurableQueueRo
 }
 
 func (t *memTx) AfterCommit(f func()) { t.hooks = append(t.hooks, f) }
+
+func (t *memTx) LatestTriggerFireForAgent(_ context.Context, agentID string, since time.Time) (*store.TriggerFireAttribution, error) {
+	if t.db.failLatestFire != nil {
+		return nil, t.db.failLatestFire
+	}
+	var best *memTriggerFire
+	for i := range t.db.triggerFires {
+		f := &t.db.triggerFires[i]
+		if f.AgentID != agentID || f.FinishedAt.Before(since) {
+			continue
+		}
+		if best == nil || f.FinishedAt.After(best.FinishedAt) || (f.FinishedAt.Equal(best.FinishedAt) && f.FireID > best.FireID) {
+			best = f
+		}
+	}
+	if best == nil {
+		return nil, nil
+	}
+	return &store.TriggerFireAttribution{
+		TriggerID:   best.TriggerID,
+		FireID:      best.FireID,
+		ParentDepth: best.ParentDepth,
+	}, nil
+}
 
 // --- LifecycleOutboxStore -------------------------------------------------
 

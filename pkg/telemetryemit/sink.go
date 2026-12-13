@@ -71,6 +71,7 @@ const (
 	ReasonPermission      = "permission"
 	ReasonAuth            = "auth"
 	ReasonCircuitOpen     = "circuit_open"
+	ReasonTee             = "tee"
 	ReasonUnknown         = "unknown"
 )
 
@@ -123,14 +124,22 @@ func Classify(err error) (ErrorClass, string) {
 	return ClassTransient, ReasonUnknown
 }
 
+// DiscardSink is a Sink whose Emit always succeeds without delivering anywhere.
+// Used when the lifecycle drainer runs in trigger-only mode with no telemetry
+// sink configured so outbox trimming and lease accounting keep working.
+type DiscardSink struct{}
+
+// Emit implements Sink.
+func (DiscardSink) Emit(context.Context, []byte) error { return nil }
+
 // KindOf names the kind of sink s for the lifecycle_sink_kind gauge
 // (design section 22 item 4, condition b): cloud_logging, stdout, or none
-// for no sink. Any other sink (tests) reports "other", which appears in
-// the sink log line only: the gauge records the three wire kinds, so an
-// "other" sink publishes all three as 0.
+// for no sink (including DiscardSink in trigger-only mode). Any other sink
+// (tests) reports "other", which appears in the sink log line only: the gauge
+// records the three wire kinds, so an "other" sink publishes all three as 0.
 func KindOf(s Sink) string {
 	switch s.(type) {
-	case nil:
+	case nil, DiscardSink, *DiscardSink:
 		return SinkKindNone
 	case *CloudLoggingSink:
 		return SinkKindCloudLogging

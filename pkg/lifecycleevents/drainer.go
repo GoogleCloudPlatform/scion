@@ -90,6 +90,12 @@ type DrainerConfig struct {
 	// the drainer runs only to deliver a backlog left from a time the
 	// observer was installed (review r6 N4).
 	ExitWhenEmpty bool
+
+	// Tee, when non-nil, receives every leased outbox row before Sink.Emit
+	// (ptone/scion#8606). Transient Tee errors retry the row under the lease;
+	// permanent Tee errors are counted with reason "tee" and never block
+	// telemetry delivery to Sink.
+	Tee func(ctx context.Context, row store.LifecycleOutboxRow) error
 }
 
 // Drainer delivers outbox rows to a sink after commit: lease a batch,
@@ -358,24 +364,46 @@ func (d *Drainer) deliver(ctx context.Context, row store.LifecycleOutboxRow) del
 		// Another drainer owns it now (or the store failed): skip.
 		return deliverFailed
 	}
-	if verr := d.cfg.Validate(row.Payload); verr != nil {
-		d.fail(ctx, row, telemetryemit.Permanent(telemetryemit.ReasonInvalidPayload, verr))
-		return deliverFailed
-	}
-	d.cfg.Counters.EmitAttempt()
-	ectx, cancel := context.WithTimeout(ctx, d.cfg.EmitTimeout)
-	err = d.cfg.Sink.Emit(ectx, row.Payload)
-	cancel()
-	if err != nil {
-		class, _ := telemetryemit.Classify(err)
-		d.fail(ctx, row, err)
-		if class == telemetryemit.ClassBlocked {
-			return deliverBlocked
+	if d.cfg.Tee != nil {
+		tctx, tcancel := context.WithTimeout(ctx, d.cfg.EmitTimeout)
+		terr := d.cfg.Tee(tctx, row)
+		tcancel()
+		if terr != nil {
+			class, _ := telemetryemit.Classify(terr)
+			if class == telemetryemit.ClassPermanent {
+				// C2: permanent Tee failures are counted and logged but never
+				// block telemetry delivery or poison the outbox row.
+				d.cfg.Counters.EmitFailure(telemetryemit.ReasonTee)
+				d.cfg.Logger.Warn("lifecycle outbox tee permanent failure; continuing telemetry delivery",
+					"seq", row.Seq, "event_id", row.EventID, "error", sanitizeError(terr))
+			} else {
+				// Transient Tee error (deliverBlocked is for Sink only): retry
+				// under the lease.
+				d.fail(ctx, row, telemetryemit.Transient(telemetryemit.ReasonTee, terr))
+				return deliverFailed
+			}
 		}
-		return deliverFailed
 	}
-	d.unblock()
-	d.cfg.Counters.Delivered()
+	if len(row.Payload) > 0 {
+		if verr := d.cfg.Validate(row.Payload); verr != nil {
+			d.fail(ctx, row, telemetryemit.Permanent(telemetryemit.ReasonInvalidPayload, verr))
+			return deliverFailed
+		}
+		d.cfg.Counters.EmitAttempt()
+		ectx, cancel := context.WithTimeout(ctx, d.cfg.EmitTimeout)
+		err = d.cfg.Sink.Emit(ectx, row.Payload)
+		cancel()
+		if err != nil {
+			class, _ := telemetryemit.Classify(err)
+			d.fail(ctx, row, err)
+			if class == telemetryemit.ClassBlocked {
+				return deliverBlocked
+			}
+			return deliverFailed
+		}
+		d.unblock()
+		d.cfg.Counters.Delivered()
+	}
 	d.mu.Lock()
 	if row.Seq > d.deliveredMax {
 		d.deliveredMax = row.Seq

@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
@@ -55,6 +56,10 @@ type ObserverConfig struct {
 	// (kind analytics.lifecycle_export, dedup_key = event_id) in the same
 	// transaction as the outbox write.
 	AnalyticsExportEnabled func() bool
+	// LifecycleTriggersEnabled, when non-nil and returning true, causes the
+	// observer to populate agent_lifecycle_outbox.trigger_ext for P1 trigger
+	// stages and emit trigger-only outbox rows for stalled transitions.
+	LifecycleTriggersEnabled func() bool
 }
 
 // Observer implements store.AgentWriteObserver: inside the writer's
@@ -214,10 +219,44 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 		n++
 	}
 	observed := o.cfg.Now()
+	triggersOn := o.cfg.LifecycleTriggersEnabled != nil && o.cfg.LifecycleTriggersEnabled()
+	var (
+		causeQueried bool
+		cachedCause  *TriggerCause
+		attrErrCount int
+	)
+	lookupCause := func() *TriggerCause {
+		if causeQueried {
+			return cachedCause
+		}
+		causeQueried = true
+		since := w.Now
+		if since.IsZero() {
+			since = observed
+		}
+		att, aErr := tx.LatestTriggerFireForAgent(ctx, agentID, since.Add(-AttributionWindow))
+		if aErr != nil {
+			// C1: attribution errors never fail the product agent write.
+			o.cfg.Logger.Info("lifecycle: trigger cause attribution failed; emitting without cause",
+				"agent_id", agentID, "error", aErr)
+			attrErrCount++
+			return nil
+		}
+		if att != nil && att.TriggerID != "" && att.FireID != "" {
+			cachedCause = &TriggerCause{
+				TriggerID: att.TriggerID,
+				FireID:    att.FireID,
+				Depth:     att.ParentDepth + 1,
+			}
+		}
+		return cachedCause
+	}
+
 	rows := make([]store.LifecycleOutboxRow, 0, len(plan.Events))
 	rowProjectIDs := make([]string, 0, len(plan.Events))
 	transitions := make([]string, 0, len(plan.Events))
 	var resyncCauses []string
+	emittedStalledTrigger := false
 	for _, p := range plan.Events {
 		rs := rowOf(p.Row)
 		if rs == nil {
@@ -256,11 +295,39 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 			o.buildFailed(tx, w, err)
 			return nil
 		}
+		var triggerExt []byte
+		if triggersOn {
+			if stage := DeriveTriggerStage(p, facts.BeforePhase); stage != "" {
+				if stage == TriggerStageStalled {
+					emittedStalledTrigger = true
+				}
+				ext := TriggerExt{
+					Version:          TriggerExtVersion,
+					Stage:            stage,
+					ProjectID:        rs.row.ProjectID,
+					Transition:       p.Transition,
+					StopKind:         p.StopKind,
+					Activity:         p.Activity,
+					PreviousActivity: p.PreviousActivity,
+					DeleteMode:       p.DeleteMode,
+					ErrorCode:        p.ErrorCode,
+					Cause:            lookupCause(),
+				}
+				if encoded, mErr := MarshalTriggerExt(ext); mErr != nil {
+					o.cfg.Logger.Info("lifecycle: trigger_ext marshal failed; emitting without trigger_ext",
+						"agent_id", agentID, "stage", stage, "error", mErr)
+					attrErrCount++
+				} else {
+					triggerExt = encoded
+				}
+			}
+		}
 		rows = append(rows, store.LifecycleOutboxRow{
 			EventID:            ev.EventID,
 			AgentID:            agentID,
 			TransitionRevision: rev,
 			Payload:            payload,
+			TriggerExt:         triggerExt,
 			CreatedAt:          observed,
 			NextAttemptAt:      observed,
 		})
@@ -268,6 +335,45 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 		transitions = append(transitions, p.Transition)
 		if p.Transition == telemetrycontract.TransitionResynced {
 			resyncCauses = append(resyncCauses, p.Cause)
+		}
+	}
+
+	// R2-A: when hub.lifecycle_triggers is on and a running agent transitions
+	// into activity=stalled, append a trigger-only outbox row (empty Payload)
+	// so Cloud Logging telemetry output and transition_revision stay untouched.
+	if triggersOn && !emittedStalledTrigger && after != nil &&
+		facts.Op == store.AgentWriteStatus &&
+		groupOf(facts.AfterPhase) == groupRun &&
+		facts.AfterActivity == string(state.ActivityStalled) &&
+		facts.BeforeActivity != string(state.ActivityStalled) {
+		prev := ""
+		if state.Activity(facts.BeforeActivity).IsValid() {
+			prev = facts.BeforeActivity
+		}
+		ext := TriggerExt{
+			Version:          TriggerExtVersion,
+			Stage:            TriggerStageStalled,
+			ProjectID:        after.row.ProjectID,
+			Transition:       telemetrycontract.TransitionActivityChanged,
+			Activity:         string(state.ActivityStalled),
+			PreviousActivity: prev,
+			Cause:            lookupCause(),
+		}
+		if encoded, mErr := MarshalTriggerExt(ext); mErr != nil {
+			o.cfg.Logger.Info("lifecycle: stalled trigger_ext marshal failed",
+				"agent_id", agentID, "error", mErr)
+			attrErrCount++
+		} else {
+			rows = append(rows, store.LifecycleOutboxRow{
+				EventID:            o.cfg.NewEventID(),
+				AgentID:            agentID,
+				TransitionRevision: rev,
+				Payload:            nil,
+				TriggerExt:         encoded,
+				CreatedAt:          observed,
+				NextAttemptAt:      observed,
+			})
+			rowProjectIDs = append(rowProjectIDs, after.row.ProjectID)
 		}
 	}
 
@@ -334,6 +440,9 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 		}
 		if o.cfg.AnalyticsExportEnabled != nil && o.cfg.AnalyticsExportEnabled() {
 			for i, r := range rows {
+				if len(r.Payload) == 0 {
+					continue
+				}
 				_, err := tx.EnqueueDurableItem(ctx, store.DurableQueueRow{
 					Kind:          store.DurableQueueKindAnalyticsLifecycleExport,
 					DedupKey:      r.EventID,
@@ -375,6 +484,15 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 				counters.UnconfirmedStart()
 				logger.Info("lifecycle: start outcome unconfirmed; no event until it settles",
 					"agent_id", agent, "run_id", runID, "at", now)
+			}
+		})
+	}
+	if attrErrCount > 0 {
+		counters := o.cfg.Counters
+		count := attrErrCount
+		tx.AfterCommit(func() {
+			for range count {
+				counters.BuildFailure("trigger_attribution")
 			}
 		})
 	}
