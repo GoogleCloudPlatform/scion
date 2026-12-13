@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -483,6 +484,7 @@ var runEnforceTokenFileOwnerChecks = hub.EnforceTokenFileOwnerChecks
 // This is the exact logic `sciontool init -- <cmd>` runs; it is exported
 // so other subcommands can reuse it instead of forking a copy.
 func RunInit(args []string, opts InitRunOptions) int {
+	resetInitStartupWarnings()
 	// initStart times sciontool init's own startup sequence, for start-time
 	// attribution (dispatch -> pod ready -> init -> harness). See the
 	// elapsed_ms log lines below.
@@ -4946,20 +4948,72 @@ func configureSharedWorkspaceGitWithPolicy(agentHome string, uid, gid int, requi
 	// (api.EnvGitTokenRemote, which the broker relays from the hub's project
 	// record): credential.https://<host>.helper. It is never scoped to the
 	// clone-url label or the shared workspace's own origin, which agents can
-	// write. An unscoped credential.helper (written by an earlier version) is
-	// removed first; without a recorded remote no helper is configured.
-	// Replacing all values keeps this idempotent when provisioning already
-	// wrote the same key. A failed removal fails closed, as gitCloneWorkspace
-	// does: no helper is written and the error is returned, because the
-	// unscoped helper would still offer the token to every host.
-	if err := gitConfig(true, "--unset-all", "credential.helper"); err != nil {
-		return fmt.Errorf("failed to remove an unscoped git credential helper: %w", err)
-	}
-	if scope, ok := provision.TokenRemoteCredentialScope(os.Getenv(api.EnvGitTokenRemote)); ok {
-		runGitConfig("--replace-all", "credential."+scope+".helper", credentialHelper)
-		runGitConfig("--replace-all", "credential."+scope+".useHttpPath", "true")
+	// write.
+	//
+	// Three-case skew-safe reconciliation (ptone/scion#6858):
+	//   1. Valid scoped remote: strip unscoped and stale Scion helpers, write
+	//      scoped helper + useHttpPath=true.
+	//   2. Capable broker (or non-empty invalid remote) with no valid scope:
+	//      fail closed — strip unscoped and Scion helpers, log WARN, record
+	//      startup warning.
+	//   3. Older broker (!git-token-remote) with unset SCION_GIT_TOKEN_REMOTE:
+	//      non-destructive fallback — preserve existing git credential helpers,
+	//      log WARN, record startup warning.
+	brokerSupportsGitTokenRemote := api.HasEnvCapability(os.Getenv(api.EnvBrokerCapabilities), api.BrokerImageCapGitTokenRemote)
+	tokenRemote := os.Getenv(api.EnvGitTokenRemote)
+	scope, scoped := provision.TokenRemoteCredentialScope(tokenRemote)
+
+	if !brokerSupportsGitTokenRemote && tokenRemote == "" {
+		log.Warn(startupWarnGitCredPreserved)
+		recordInitStartupWarning(startupWarnGitCredPreserved)
 	} else {
-		log.Warn("No recorded git remote for the shared workspace; no git credential helper configured")
+		// A failed removal fails closed, as gitCloneWorkspace does: no helper
+		// is written and the error is returned, because the unscoped helper
+		// would still offer the token to every host.
+		if err := gitConfig(true, "--unset-all", "credential.helper"); err != nil {
+			return fmt.Errorf("failed to remove an unscoped git credential helper: %w", err)
+		}
+		// Strip stale Scion-managed scoped helpers.
+		listCtx, listCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		listCmd, listErr := newInitGitCommandContext(listCtx, "config", "--file", gitconfigPath, "--null", "--get-regexp", `^credential\..+\.helper$`)
+		if listErr != nil {
+			listCancel()
+			return fmt.Errorf("failed to resolve a trusted git binary: %w", listErr)
+		}
+		configureCmd(listCmd)
+		out, outErr := procreap.OutputManaged(listCmd)
+		listCancel()
+		if outErr != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(outErr, &exitErr) || exitErr.ExitCode() != 1 {
+				return fmt.Errorf("failed to list git credential helpers: %w", outErr)
+			}
+			out = nil
+		}
+		ours := []string{"!sciontool credential-helper", provision.GitTokenCredentialHelper}
+		for _, entry := range strings.Split(string(out), "\x00") {
+			key, value, ok := strings.Cut(entry, "\n")
+			if !ok || !slices.Contains(ours, value) {
+				continue
+			}
+			if err := gitConfig(true, "--unset-all", "--fixed-value", key, value); err != nil {
+				return fmt.Errorf("failed to remove a scoped git credential helper: %w", err)
+			}
+			if usePathPrefix, trimmed := strings.CutSuffix(key, ".helper"); trimmed {
+				if err := gitConfig(true, "--unset-all", usePathPrefix+".useHttpPath"); err != nil {
+					return fmt.Errorf("failed to remove a scoped git credential useHttpPath: %w", err)
+				}
+			}
+		}
+
+		if scoped {
+			runGitConfig("--replace-all", "credential."+scope+".helper", credentialHelper)
+			runGitConfig("--replace-all", "credential."+scope+".useHttpPath", "true")
+			log.Info("Configured scoped git credential helper for shared workspace (scope=%s)", scope)
+		} else {
+			log.Warn(startupWarnGitCredCleared)
+			recordInitStartupWarning(startupWarnGitCredCleared)
+		}
 	}
 
 	// Configure git identity for the agent
@@ -5437,7 +5491,58 @@ func cloneUserIDs(uid, gid int) (int, int) {
 // the token. Every git call runs a trusted git binary from rootexec's fixed
 // search path (never $PATH), as configureSharedWorkspaceGit does, through
 // setupGitCmd. Any failure is returned, so the caller fails closed.
+const (
+	startupWarnGitCredCleared   = "Git credential helper cleared: no authorized git token remote for this workspace"
+	startupWarnGitCredPreserved = "Broker did not advertise git-token-remote and SCION_GIT_TOKEN_REMOTE is unset; preserved existing git credential config"
+)
+
+var (
+	initStartupWarningsMu sync.Mutex
+	initStartupWarnings   []string
+)
+
+func resetInitStartupWarnings() {
+	initStartupWarningsMu.Lock()
+	defer initStartupWarningsMu.Unlock()
+	initStartupWarnings = nil
+}
+
+func recordInitStartupWarning(msg string) {
+	if msg == "" {
+		return
+	}
+	initStartupWarningsMu.Lock()
+	defer initStartupWarningsMu.Unlock()
+	if !slices.Contains(initStartupWarnings, msg) {
+		initStartupWarnings = append(initStartupWarnings, msg)
+	}
+}
+
+func getInitStartupWarnings() []string {
+	initStartupWarningsMu.Lock()
+	defer initStartupWarningsMu.Unlock()
+	if len(initStartupWarnings) == 0 {
+		return nil
+	}
+	out := make([]string, len(initStartupWarnings))
+	copy(out, initStartupWarnings)
+	return out
+}
+
 func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec.Cmd), offerToken bool) error {
+	brokerSupportsGitTokenRemote := api.HasEnvCapability(os.Getenv(api.EnvBrokerCapabilities), api.BrokerImageCapGitTokenRemote)
+	tokenRemote := os.Getenv(api.EnvGitTokenRemote)
+	scope, scoped := provision.TokenRemoteCredentialScope(tokenRemote)
+
+	// Case 3: Older broker/hub omitted both git-token-remote capability and
+	// SCION_GIT_TOKEN_REMOTE -> non-destructive fallback: preserve existing
+	// working git credential config, log WARN, and record startup warning.
+	if !brokerSupportsGitTokenRemote && tokenRemote == "" {
+		log.Warn(startupWarnGitCredPreserved)
+		recordInitStartupWarning(startupWarnGitCredPreserved)
+		return nil
+	}
+
 	gitPath, err := rootexec.Resolve("git")
 	if err != nil {
 		return fmt.Errorf("failed to resolve a trusted git binary for the credential helper: %w", err)
@@ -5494,10 +5599,14 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 		}
 	}
 
-	scope, scoped := provision.TokenRemoteCredentialScope(os.Getenv(api.EnvGitTokenRemote))
 	if !offerToken || !scoped {
+		// Case 2: Capable broker (or intermediate broker with mismatched/invalid
+		// SCION_GIT_TOKEN_REMOTE) positively signalled no authorized token.
+		log.Warn(startupWarnGitCredCleared)
+		recordInitStartupWarning(startupWarnGitCredCleared)
 		return nil
 	}
+	// Case 1: Valid scoped remote -> write scoped helper + useHttpPath=true.
 	credentialHelper := provision.GitTokenCredentialHelper
 	if hub.IsGitHubAppEnabled() {
 		credentialHelper = "!sciontool credential-helper"
@@ -5514,6 +5623,7 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 	if err := procreap.RunManaged(usePathCmd); err != nil {
 		return fmt.Errorf("failed to configure git credential useHttpPath: %w", err)
 	}
+	log.Info("Configured scoped git credential helper for clone workspace (scope=%s)", scope)
 	return nil
 }
 

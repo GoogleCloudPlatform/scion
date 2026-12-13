@@ -421,6 +421,7 @@ func TestConfigureSharedWorkspaceGit_HelperScopedToTokenRemote(t *testing.T) {
 			if err := os.WriteFile(gitconfigPath, []byte("[credential]\n\thelper = !old-helper\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			t.Setenv(api.EnvBrokerCapabilities, api.BrokerImageCapGitTokenRemote)
 			t.Setenv(api.EnvGitTokenRemote, tc.remote)
 			if err := configureSharedWorkspaceGit(agentHome, 0, 0, false); err != nil {
 				t.Fatalf("configureSharedWorkspaceGit: %v", err)
