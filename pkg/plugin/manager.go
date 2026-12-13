@@ -220,6 +220,9 @@ func (m *Manager) LoadOne(pluginType, name string, entry PluginEntry, pluginsDir
 			return fmt.Errorf("plugin %s/%s: %w", pluginType, name, err)
 		}
 	}
+	lock := m.restartLock(pluginType + ":" + name)
+	lock.Lock()
+	defer lock.Unlock()
 	if pluginsDir != "" {
 		m.mu.Lock()
 		m.pluginsDir = pluginsDir

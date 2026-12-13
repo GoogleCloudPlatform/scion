@@ -1802,6 +1802,8 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/admin/integrations/{name}/health":  {"name": f.integrationName},
 		"/api/v1/admin/integrations/{name}/config":  {"name": f.integrationName},
 		"/api/v1/admin/integrations/{name}/restart": {"name": f.integrationName},
+		"/api/v1/admin/integrations/{name}/disable": {"name": f.integrationName},
+		"/api/v1/admin/integrations/{name}/enable":  {"name": f.integrationName},
 		"/api/v1/admin/integrations/{name}/update":  {"name": f.integrationName},
 
 		// --- lifecycle hooks family ---

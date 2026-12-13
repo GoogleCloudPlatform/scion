@@ -224,6 +224,18 @@ func lookupKnownPlugin(name string) *KnownPlugin {
 // pluginBuildMu guards concurrent build operations per plugin name.
 var pluginBuildMu sync.Map
 
+// integrationLifecycleMu serializes runtime lifecycle operations (disable,
+// enable, restart, config update) per integration name so settings.yaml,
+// pluginManager state, and FanOutEventBus spokes stay consistent.
+var integrationLifecycleMu sync.Map
+
+func lockIntegrationLifecycle(name string) func() {
+	mu, _ := integrationLifecycleMu.LoadOrStore(name, &sync.Mutex{})
+	m := mu.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
+
 // --- Route dispatchers ---
 
 // handleAdminIntegrations dispatches GET /api/v1/admin/integrations.
@@ -305,12 +317,20 @@ func (s *Server) handleAdminIntegrationByName(w http.ResponseWriter, r *http.Req
 		}
 		s.handleRestartIntegration(w, r, name)
 	case "disable":
+		if actionSub != "" {
+			NotFound(w, "integration endpoint")
+			return
+		}
 		if r.Method != http.MethodPost {
 			MethodNotAllowed(w, http.MethodPost)
 			return
 		}
 		handleDisableIntegration(s, w, r, name)
 	case "enable":
+		if actionSub != "" {
+			NotFound(w, "integration endpoint")
+			return
+		}
 		if r.Method != http.MethodPost {
 			MethodNotAllowed(w, http.MethodPost)
 			return
@@ -538,6 +558,8 @@ func (s *Server) handleUpdateIntegrationConfig(w http.ResponseWriter, r *http.Re
 		NotFound(w, "integration")
 		return
 	}
+
+	defer lockIntegrationLifecycle(name)()
 
 	loaded := mgr.HasPlugin("broker", name)
 	var settingsEntry *config.V1PluginEntry
@@ -768,6 +790,8 @@ func (s *Server) handleRestartIntegration(w http.ResponseWriter, r *http.Request
 	s.mu.RLock()
 	mgr := s.pluginManager
 	s.mu.RUnlock()
+
+	defer lockIntegrationLifecycle(name)()
 
 	if mgr == nil || !mgr.HasPlugin("broker", name) {
 		if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
@@ -2304,6 +2328,8 @@ func handleDisableIntegration(s *Server, w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	defer lockIntegrationLifecycle(name)()
+
 	loaded := mgr.HasPlugin(plugin.PluginTypeBroker, name)
 	entry := installedPluginSettingsEntry(name)
 	if !loaded && entry == nil {
@@ -2342,14 +2368,12 @@ func handleDisableIntegration(s *Server, w http.ResponseWriter, r *http.Request,
 	}
 
 	// Remove the FanOut spoke first so no new messages are dispatched while
-	// the plugin shuts down, then stop and unload the plugin.
+	// the plugin shuts down, then stop and unload the plugin (idempotent).
 	removeBrokerSpoke(s, name)
-	if loaded {
-		if err := mgr.UnloadPlugin(plugin.PluginTypeBroker, name); err != nil {
-			slog.Error("Failed to unload integration during disable", "plugin", name, "error", err)
-			InternalError(w)
-			return
-		}
+	if err := mgr.UnloadPlugin(plugin.PluginTypeBroker, name); err != nil {
+		slog.Error("Failed to unload integration during disable", "plugin", name, "error", err)
+		InternalError(w)
+		return
 	}
 
 	slog.Info("Disabled integration at runtime", "plugin", name)
@@ -2373,6 +2397,8 @@ func handleEnableIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 		NotFound(w, "integration")
 		return
 	}
+
+	defer lockIntegrationLifecycle(name)()
 
 	loaded := mgr.HasPlugin(plugin.PluginTypeBroker, name)
 	entry := installedPluginSettingsEntry(name)

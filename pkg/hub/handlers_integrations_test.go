@@ -27,7 +27,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/pgprovider"
@@ -3684,5 +3686,132 @@ func TestDisableAndEnableIntegration_NotFoundAndMethodNotAllowed(t *testing.T) {
 		rr = httptest.NewRecorder()
 		srv.handleAdminIntegrationByName(rr, req)
 		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code, "action=%s", action)
+
+		// Trailing path segment -> 404.
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/telegram/"+action+"/extra", nil)
+		req = req.WithContext(integSessionContext(req.Context(), admin))
+		rr = httptest.NewRecorder()
+		srv.handleAdminIntegrationByName(rr, req)
+		assert.Equal(t, http.StatusNotFound, rr.Code, "action=%s trailing segment", action)
 	}
+}
+
+type blockingLoadIntegrationManager struct {
+	*mockIntegrationManager
+	mu          sync.Mutex
+	loadEntered chan struct{}
+	releaseLoad chan struct{}
+	enterOnce   sync.Once
+}
+
+func (b *blockingLoadIntegrationManager) HasPlugin(pluginType, name string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mockIntegrationManager.HasPlugin(pluginType, name)
+}
+
+func (b *blockingLoadIntegrationManager) GetPluginConfigFile(pluginType, name string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mockIntegrationManager.GetPluginConfigFile(pluginType, name)
+}
+
+func (b *blockingLoadIntegrationManager) LoadOne(pluginType, name string, entry plugin.PluginEntry, pluginsDir string) error {
+	b.enterOnce.Do(func() { close(b.loadEntered) })
+	<-b.releaseLoad
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mockIntegrationManager.LoadOne(pluginType, name, entry, pluginsDir)
+}
+
+func (b *blockingLoadIntegrationManager) UnloadPlugin(pluginType, name string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mockIntegrationManager.UnloadPlugin(pluginType, name)
+}
+
+func (b *blockingLoadIntegrationManager) GetBroker(name string) (eventbus.EventBus, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mockIntegrationManager.GetBroker(name)
+}
+
+func (b *blockingLoadIntegrationManager) BrokerInfo(name string) (string, string, []string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mockIntegrationManager.BrokerInfo(name)
+}
+
+func TestDisableAndEnableIntegration_ConcurrentSerialized(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+	cfgFile := filepath.Join(scionDir, "scion-telegram.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\n"), 0o600))
+	require.NoError(t, config.AddPluginToSettings("telegram", cfgFile))
+	require.NoError(t, config.SetPluginDisabled("telegram", true))
+
+	base := newMockIntegrationManager()
+	base.brokers = map[string]eventbus.EventBus{
+		"telegram": eventbus.NewInProcessEventBus(slog.Default()),
+	}
+	mgr := &blockingLoadIntegrationManager{
+		mockIntegrationManager: base,
+		loadEntered:            make(chan struct{}),
+		releaseLoad:            make(chan struct{}),
+	}
+
+	fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+		{Name: "inprocess", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+	}, slog.Default())
+
+	srv, st := testServer(t)
+	srv.pluginManager = mgr
+	srv.SetMessageBrokerProxy(NewMessageBrokerProxy(fanout, nil, nil, nil, slog.Default()))
+
+	createTestUserWithRole(t, st, tid("conc-admin"), "conc-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(tid("conc-admin"), "conc-admin@example.com", "Admin", "admin", "cli")
+
+	enableDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/telegram/enable", nil)
+		req = req.WithContext(integSessionContext(req.Context(), admin))
+		rr := httptest.NewRecorder()
+		srv.handleAdminIntegrationByName(rr, req)
+		enableDone <- rr.Code
+	}()
+
+	// Wait until enable has cleared disabled on disk and is blocked in LoadOne.
+	<-mgr.loadEntered
+
+	disableDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/telegram/disable", nil)
+		req = req.WithContext(integSessionContext(req.Context(), admin))
+		rr := httptest.NewRecorder()
+		srv.handleAdminIntegrationByName(rr, req)
+		disableDone <- rr.Code
+	}()
+
+	// Allow disable to reach the lifecycle lock before releasing LoadOne.
+	select {
+	case code := <-disableDone:
+		close(mgr.releaseLoad)
+		<-enableDone
+		t.Fatalf("disable completed (HTTP %d) while enable's LoadOne was still in flight — missing per-integration serialization", code)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(mgr.releaseLoad)
+	require.Equal(t, http.StatusOK, <-enableDone)
+	require.Equal(t, http.StatusOK, <-disableDone)
+
+	// Final state must agree across settings.yaml, pluginManager, and FanOutEventBus.
+	vs, err := config.LoadSingleFileVersioned(scionDir)
+	require.NoError(t, err)
+	assert.True(t, vs.Server.Plugins.Broker["telegram"].Disabled, "settings.yaml must reflect final disable")
+	assert.False(t, mgr.HasPlugin("broker", "telegram"), "plugin must not remain loaded after serialized disable")
+	assert.False(t, fanout.HasSpoke("telegram"), "FanOut spoke must not remain wired after serialized disable")
 }
