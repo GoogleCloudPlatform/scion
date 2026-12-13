@@ -358,12 +358,17 @@ func TestServerTriggerCore_AuthorizeEventSourceFailsClosedWithoutAuthorizer(t *t
 
 func TestLifecycleTriggerSourceAuthorization_FailClosed(t *testing.T) {
 	ctx := context.Background()
-	reg, err := experiments.NewRegistry([]experiments.Experiment{
-		{Name: experiments.Triggers, Default: true},
-		{Name: experiments.LifecycleTriggers, Default: true},
-	}, nil)
+	srv := &Server{}
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == experiments.Triggers || e.Name == experiments.LifecycleTriggers {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
 	require.NoError(t, err)
-	srv := &Server{experiments: reg}
+	srv.experiments = reg
 
 	const projID = "11111111-1111-4111-8111-111111111111"
 	const otherProjID = "22222222-2222-4222-8222-222222222222"
