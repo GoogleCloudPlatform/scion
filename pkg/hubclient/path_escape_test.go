@@ -291,6 +291,10 @@ func TestPathEscape_Projects(t *testing.T) {
 			func(ctx context.Context, c Client, id string) { _, _ = p(c).Get(ctx, id) }},
 		{"Update", "/api/v1/projects/{id}",
 			func(ctx context.Context, c Client, id string) { _, _ = p(c).Update(ctx, id, &UpdateProjectRequest{}) }},
+		{"UpdateGitRemote", "/api/v1/projects/{id}/git-remote",
+			func(ctx context.Context, c Client, id string) {
+				_, _ = p(c).UpdateGitRemote(ctx, id, &UpdateProjectGitRemoteRequest{GitRemote: "https://github.com/acme/repo.git"})
+			}},
 		{"Delete", "/api/v1/projects/{id}",
 			func(ctx context.Context, c Client, id string) {
 				_ = p(c).Delete(ctx, id, &DeleteProjectOptions{Force: true})

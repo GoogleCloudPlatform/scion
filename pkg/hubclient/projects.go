@@ -44,6 +44,11 @@ type ProjectService interface {
 	// Update updates project metadata.
 	Update(ctx context.Context, projectID string, req *UpdateProjectRequest) (*Project, error)
 
+	// UpdateGitRemote updates a git-backed project's git remote (and optionally
+	// its default branch), or runs a dry-run impact preflight when req.DryRun is true
+	// (PUT /api/v1/projects/{id}/git-remote).
+	UpdateGitRemote(ctx context.Context, projectID string, req *UpdateProjectGitRemoteRequest) (*UpdateProjectGitRemoteResponse, error)
+
 	// Delete removes a project and its agent records. Without opts.Force
 	// the hub refuses (409) while the project has agents not yet deleted.
 	Delete(ctx context.Context, projectID string, opts *DeleteProjectOptions) error
@@ -321,6 +326,86 @@ type UpdateProjectRequest struct {
 	DefaultRuntimeBrokerID string             `json:"defaultRuntimeBrokerId,omitempty"`
 }
 
+// UpdateProjectGitRemoteRequest is the request for PUT /api/v1/projects/{id}/git-remote.
+type UpdateProjectGitRemoteRequest struct {
+	GitRemote            string  `json:"gitRemote"`
+	DefaultBranch        *string `json:"defaultBranch,omitempty"`
+	DryRun               bool    `json:"dryRun,omitempty"`
+	ReconcileAgents      *bool   `json:"reconcileAgents,omitempty"`
+	GitHubInstallationID *int64  `json:"githubInstallationId,omitempty"`
+}
+
+// RemoteSnapshot describes a project's git remote configuration before or after an update.
+type RemoteSnapshot struct {
+	GitRemote     string `json:"gitRemote"`
+	CloneURL      string `json:"cloneUrl"`
+	SourceURL     string `json:"sourceUrl"`
+	DefaultBranch string `json:"defaultBranch"`
+	Provider      string `json:"provider"`
+	Transport     string `json:"transport"`
+}
+
+// GitHubInstallationSummary summarizes a GitHub App installation candidate.
+type GitHubInstallationSummary struct {
+	InstallationID int64  `json:"installationId"`
+	AccountLogin   string `json:"accountLogin"`
+	AccountType    string `json:"accountType,omitempty"`
+}
+
+// GitHubAppRemoteImpact summarizes GitHub App impact for a git remote update.
+type GitHubAppRemoteImpact struct {
+	PreviouslyAssociated   bool                        `json:"previouslyAssociated"`
+	PreviousInstallationID *int64                      `json:"previousInstallationId"`
+	WillUnbind             bool                        `json:"willUnbind"`
+	AutoAssociateCandidate *GitHubInstallationSummary  `json:"autoAssociateCandidate"`
+	BindableInstallations  []GitHubInstallationSummary `json:"bindableInstallations"`
+	ExtraReposCleared      []string                    `json:"extraReposCleared"`
+	ActiveTriggerCount     int                         `json:"activeTriggerCount"`
+	NewInstallationID      *int64                      `json:"newInstallationId"`
+}
+
+// SCMRemoteImpact summarizes multi-provider HTTPS secret metadata and SSH host-key status.
+type SCMRemoteImpact struct {
+	Provider           string   `json:"provider"`
+	Transport          string   `json:"transport"`
+	MatchingSecretKeys []string `json:"matchingSecretKeys"`
+	ExpectedSecretKeys []string `json:"expectedSecretKeys"`
+	SSHKeyConfigured   bool     `json:"sshKeyConfigured"`
+	SSHHost            string   `json:"sshHost"`
+	SSHPort            int      `json:"sshPort"`
+	SSHHostPinned      bool     `json:"sshHostPinned"`
+}
+
+// AgentRemoteImpact summarizes how existing project agents are affected.
+type AgentRemoteImpact struct {
+	Total             int `json:"total"`
+	Running           int `json:"running"`
+	MatchingOldRemote int `json:"matchingOldRemote"`
+	Reconciled        int `json:"reconciled"`
+	Stale             int `json:"stale"`
+}
+
+// WorkspaceRemoteImpact summarizes workspace sharing mode and actionable warnings.
+type WorkspaceRemoteImpact struct {
+	SharingMode       string   `json:"sharingMode"`
+	ProjectType       string   `json:"projectType"`
+	LocalCheckoutPath string   `json:"localCheckoutPath"`
+	Warnings          []string `json:"warnings"`
+}
+
+// UpdateProjectGitRemoteResponse is the response from PUT /api/v1/projects/{id}/git-remote.
+type UpdateProjectGitRemoteResponse struct {
+	Applied    bool                  `json:"applied"`
+	ChangeKind string                `json:"changeKind"`
+	Previous   RemoteSnapshot        `json:"previous"`
+	Next       RemoteSnapshot        `json:"next"`
+	GitHubApp  GitHubAppRemoteImpact `json:"githubApp"`
+	SCM        SCMRemoteImpact       `json:"scm"`
+	Agents     AgentRemoteImpact     `json:"agents"`
+	Workspace  WorkspaceRemoteImpact `json:"workspace"`
+	Project    *Project              `json:"project,omitempty"`
+}
+
 // ListProvidersResponse is the response from listing project providers.
 type ListProvidersResponse struct {
 	Providers []ProjectProvider `json:"providers"`
@@ -438,6 +523,15 @@ func (s *projectService) Update(ctx context.Context, projectID string, req *Upda
 		return nil, err
 	}
 	return apiclient.DecodeRequired[Project](resp)
+}
+
+// UpdateGitRemote updates a git-backed project's git remote (or runs a dry-run preflight).
+func (s *projectService) UpdateGitRemote(ctx context.Context, projectID string, req *UpdateProjectGitRemoteRequest) (*UpdateProjectGitRemoteResponse, error) {
+	resp, err := s.c.put(ctx, "/api/v1/projects/"+url.PathEscape(projectID)+"/git-remote", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[UpdateProjectGitRemoteResponse](resp)
 }
 
 // DeleteProjectOptions configures project deletion.
