@@ -1189,6 +1189,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		writeTokenBoundaryError(w, err)
 		return
 	}
+	resolvedBoundary, _ := resolveTokenBoundary(boundary, req.ProjectID)
 
 	key, token, err := s.uatService.CreateTokenWithParams(r.Context(), CreateTokenParams{
 		UserID: user.ID(), Name: req.Name, Boundary: boundary, ProjectID: req.ProjectID, Scopes: req.Scopes, ExpiresAt: req.ExpiresAt,
@@ -1212,6 +1213,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrUATScopeEmpty):
 			ValidationError(w, err.Error(), nil)
 		case errors.Is(err, ErrUATScopeViolation):
+			msg := err.Error()
 			var details map[string]interface{}
 			var violation *UATScopeViolationError
 			if errors.As(err, &violation) {
@@ -1219,10 +1221,21 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 					"selector": violation.Selector,
 					"reason":   string(violation.Reason),
 				}
+				if violation.Reason == MintDenialFlatRoleInsufficient &&
+					resolvedBoundary.Kind == BoundaryKindProject &&
+					isHubOrSystemAdmin(r.Context(), s.authzService, user.ID()) {
+					if member, _, mErr := s.authzService.ProjectMembershipEvidence(r.Context(), principalContextForIdentity(user), resolvedBoundary.ProjectID); mErr == nil && !member {
+						msg = fmt.Sprintf("%s; %s", msg, uatAdminProjectRoleHint)
+					}
+				}
 			}
-			writeError(w, http.StatusForbidden, "scope_violation", err.Error(), details)
+			writeError(w, http.StatusForbidden, "scope_violation", msg, details)
 		case errors.Is(err, ErrUATProjectForbidden):
-			writeError(w, http.StatusForbidden, ErrCodeForbidden, "forbidden", nil)
+			msg := "forbidden"
+			if resolvedBoundary.Kind == BoundaryKindProject && isHubOrSystemAdmin(r.Context(), s.authzService, user.ID()) {
+				msg = "forbidden: " + uatAdminProjectRoleHint
+			}
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, msg, nil)
 		case errors.Is(err, ErrUATTestIdentityDenied):
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, err.Error(),
 				map[string]interface{}{"reason": "test_identity_cannot_create_tokens"})
@@ -1336,6 +1349,20 @@ func tokenToResponse(t store.UserAccessToken) TokenResponse {
 		resp.Labels = t.Labels
 	}
 	return resp
+}
+
+// uatAdminProjectRoleHint is included in project-token 403 responses for Hub
+// admins who lack an explicit project-scoped role binding.
+const uatAdminProjectRoleHint = "add yourself a project role to create a token for this project"
+
+// isHubOrSystemAdmin reports whether userID holds an active system-scoped
+// super-admin or hub-admin role binding. Returns false on nil authz or lookup
+// failure (fail closed).
+func isHubOrSystemAdmin(ctx context.Context, authz *AuthzService, userID string) bool {
+	if authz == nil || userID == "" {
+		return false
+	}
+	return authz.IsSystemAdmin(ctx, userID) || authz.IsHubAdmin(ctx, userID)
 }
 
 // tokenCreateBoundary returns the explicit boundary named by req, or the
