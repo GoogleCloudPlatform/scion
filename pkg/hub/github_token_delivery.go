@@ -699,10 +699,9 @@ func (d *HTTPAgentDispatcher) deliverGitHubToken(
 
 	token, expiry, mintErr := d.githubAppMinter.MintGitHubAppTokenForProject(ctx, mintProject)
 	if mintErr != nil {
-		if d.debug || installationOnly {
-			d.log.Warn(operation+": GitHub App token minting failed",
-				"error", mintErr, "project_id", agent.ProjectID, "installation_only", installationOnly)
-		}
+		d.log.Warn(operation+": GitHub App token minting failed",
+			"error", mintErr, "project_id", agent.ProjectID, "installation_only", installationOnly)
+		addDispatchWarnings(ctx, "GitHub App token minting failed for project; git push and gh CLI may lack credentials")
 		return resolvedSecrets, asNeededKeys, ""
 	}
 	if token == "" {

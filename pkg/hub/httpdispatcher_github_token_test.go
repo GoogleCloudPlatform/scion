@@ -17,6 +17,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -211,4 +212,55 @@ func TestApplyStartExtras_GitHubInstallationID(t *testing.T) {
 	applyStartExtras(withoutID, StartExtras{})
 	_, present := withoutID["githubInstallationId"]
 	assert.False(t, present, "zero GitHubInstallationID must be omitted from wire payload")
+}
+
+type failingGitHubAppMinter struct {
+	err error
+}
+
+func (m *failingGitHubAppMinter) MintGitHubAppTokenForProject(_ context.Context, _ *store.Project) (string, string, error) {
+	return "", "", m.err
+}
+
+func (m *failingGitHubAppMinter) AuthorizeGitHubTokenSourceProject(context.Context, *store.Agent, *store.Project) error {
+	return nil
+}
+
+func (m *failingGitHubAppMinter) IsGitHubAppConfigured() bool {
+	return true
+}
+
+func TestDeliverGitHubToken_MintFailureAlwaysWarnsAndAddsDispatchWarning(t *testing.T) {
+	ctx, warnCollector := withDispatchWarnings(t.Context())
+	st := createTestStore(t)
+	installID := int64(77777)
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: installID,
+		AccountLogin:   "warn-org",
+		AccountType:    "Organization",
+		AppID:          1,
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	project := &store.Project{
+		ID:                   tid("github-mint-fail"),
+		Name:                 "mint-fail",
+		Slug:                 "mint-fail",
+		GitHubInstallationID: &installID,
+	}
+	require.NoError(t, st.CreateProject(ctx, project))
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// debug=false and installationOnly=false: must still log Warn and record dispatch warning.
+	dispatcher := NewHTTPAgentDispatcherWithClient(st, &mockRuntimeBrokerClient{}, false, logger)
+	dispatcher.SetGitHubAppMinter(&failingGitHubAppMinter{err: errors.New("installation suspended")})
+
+	resolvedEnv := map[string]string{}
+	envCls := map[string]api.EnvKind{}
+	_, _, ownToken := dispatcher.deliverGitHubToken(ctx, &store.Agent{ProjectID: project.ID}, "DispatchAgentStart", resolvedEnv, envCls, nil, nil, false)
+	assert.Empty(t, ownToken)
+	assert.Empty(t, resolvedEnv["GITHUB_TOKEN"])
+	assert.Contains(t, logBuf.String(), "level=WARN")
+	assert.Contains(t, logBuf.String(), "GitHub App token minting failed")
+	assert.Contains(t, warnCollector.Warnings(), "GitHub App token minting failed for project; git push and gh CLI may lack credentials")
 }
