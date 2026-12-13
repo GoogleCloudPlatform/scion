@@ -343,6 +343,60 @@ func bodyRewindable(req *http.Request) bool {
 	return req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
 }
 
+// isMutatingBodyMethod reports whether method is an HTTP method for which
+// proxies such as Cloud Run's Google Front End require an explicit
+// Content-Length: 0 header when sending an empty body (avoiding HTTP 411
+// Length Required).
+func isMutatingBodyMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		return true
+	default:
+		return false
+	}
+}
+
+func noBodyGetBody() (io.ReadCloser, error) {
+	return http.NoBody, nil
+}
+
+// normalizeEmptyMutatingRequest ensures empty-body POST, PUT, and PATCH
+// requests explicitly carry http.NoBody, ContentLength 0, and no
+// Transfer-Encoding so net/http always emits Content-Length: 0 on the wire
+// (both HTTP/1.1 and HTTP/2) rather than omitting it or falling back to
+// chunked transfer encoding.
+func normalizeEmptyMutatingRequest(req *http.Request) {
+	if !isMutatingBodyMethod(req.Method) {
+		return
+	}
+	if req.Body == nil {
+		if req.ContentLength != 0 {
+			// Preserve inconsistent (Body==nil, ContentLength!=0) so net/http
+			// reports the caller's error rather than masking it.
+			return
+		}
+		req.Body = http.NoBody
+		req.ContentLength = 0
+		req.TransferEncoding = nil
+		if req.GetBody == nil {
+			req.GetBody = noBodyGetBody
+		}
+		return
+	}
+	if req.Body == http.NoBody {
+		if req.ContentLength != 0 && req.ContentLength != -1 {
+			// Preserve mismatched positive or invalid (< -1) ContentLength so
+			// net/http reports the caller's error rather than masking it.
+			return
+		}
+		req.ContentLength = 0
+		req.TransferEncoding = nil
+		if req.GetBody == nil {
+			req.GetBody = noBodyGetBody
+		}
+	}
+}
+
 // prepare applies the headers and authentication every send path (Do and
 // DoNoRetry) needs before handing req to an *http.Client.
 func (t *Transport) prepare(req *http.Request) error {
@@ -352,6 +406,7 @@ func (t *Transport) prepare(req *http.Request) error {
 	if req.Header == nil {
 		req.Header = make(http.Header)
 	}
+	normalizeEmptyMutatingRequest(req)
 	if t.UserAgent != "" {
 		req.Header.Set("User-Agent", t.UserAgent)
 	}
@@ -556,6 +611,7 @@ func (rt *authRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	if clone.Header == nil {
 		clone.Header = make(http.Header)
 	}
+	normalizeEmptyMutatingRequest(clone)
 	if rt.ua != "" && clone.Header.Get("User-Agent") == "" {
 		clone.Header.Set("User-Agent", rt.ua)
 	}
@@ -700,6 +756,8 @@ func (t *Transport) doJSONVia(ctx context.Context, send func(context.Context, *h
 			return nil, fmt.Errorf("failed to marshal body: %w", err)
 		}
 		bodyReader = bytes.NewReader(jsonBody)
+	} else if isMutatingBodyMethod(method) {
+		bodyReader = http.NoBody
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, t.buildURL(path, nil), bodyReader)
