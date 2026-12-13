@@ -18,9 +18,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import {
   defaultBundleFilename,
+  dryRunImportBundleFromUrl,
+  executeImportBundle,
+  executeImportBundleFromUrl,
+  shortCommit,
   shortDigest,
   validateBundleSlug,
+  validateImportSourceUrl,
   type ChecklistItem,
+  type ImportPlan,
 } from '../../client/project-bundle.js';
 import {
   buildChecklistItemHref,
@@ -29,6 +35,8 @@ import {
 } from './project-import-checklist-banner.js';
 import './bundle-item-tree.js';
 import type { ScionBundleItemTree, BundleTreeItem } from './bundle-item-tree.js';
+import './project-import-panel.js';
+import type { ImportPanelStateDetail, ScionProjectImportPanel } from './project-import-panel.js';
 import type { Project } from '../../shared/types.js';
 
 describe('project-bundle helpers', () => {
@@ -308,5 +316,301 @@ describe('project-settings checklist deep-link prefill', () => {
 
     // One-shot query params were stripped from the URL
     expect(window.location.search).not.toContain('addSecret');
+  });
+});
+
+describe('remote URL bundle import helpers and client', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('validates remote bundle sourceUrl values and formats short commit SHAs', () => {
+    expect(validateImportSourceUrl('https://github.com/org/repo/tree/main/bundle')).toBeNull();
+    expect(validateImportSourceUrl('http://example.com/team.scion-project.tgz')).toBeNull();
+    expect(validateImportSourceUrl(':gcs:my-bucket/templates/web-dev')).toBeNull();
+
+    expect(validateImportSourceUrl('')).toBe('Enter a remote bundle URL.');
+    expect(validateImportSourceUrl('   ')).toBe('Enter a remote bundle URL.');
+    expect(validateImportSourceUrl('https://github.com/org/repo\nfoo')).toContain('control');
+    expect(validateImportSourceUrl('/local/path/bundle.tgz')).toContain('https://');
+    expect(validateImportSourceUrl('file:///etc/passwd')).toContain('https://');
+    expect(validateImportSourceUrl('https://')).toContain('valid');
+    expect(validateImportSourceUrl(':')).toContain('rclone');
+
+    expect(shortCommit('abcdef0123456789abcdef0123456789abcdef01')).toBe('abcdef012345');
+    expect(shortCommit('')).toBe('');
+    expect(shortCommit(undefined)).toBe('');
+  });
+
+  it('sends JSON payloads for URL dry-run and real import, and strips URL fields from multipart uploads', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, init });
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            digest: 'sha256:111122223333',
+            sourceCommit: 'deadbeef00112233445566778899aabbccddeeff',
+            project: { id: 'p-1', name: 'Demo', slug: 'demo' },
+            items: [],
+            manifest: { apiVersion: 'scion.dev/v1alpha1', name: 'demo', templateCount: 0 },
+            name: 'Demo',
+            slug: 'demo',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    await dryRunImportBundleFromUrl('  https://github.com/org/repo/tree/main/bundle  ', {
+      asTemplate: true,
+    });
+    expect(calls[0].url).toBe('/api/v1/projects/import');
+    expect((calls[0].init?.headers as Record<string, string>)['Content-Type']).toBe(
+      'application/json'
+    );
+    expect(JSON.parse(calls[0].init?.body as string)).toEqual({
+      asTemplate: true,
+      sourceUrl: 'https://github.com/org/repo/tree/main/bundle',
+      dryRun: true,
+    });
+
+    await executeImportBundleFromUrl('https://github.com/org/repo/tree/main/bundle', {
+      expectedDigest: 'sha256:111122223333',
+      expectedSourceCommit: 'deadbeef00112233445566778899aabbccddeeff',
+    });
+    expect(JSON.parse(calls[1].init?.body as string)).toEqual({
+      sourceUrl: 'https://github.com/org/repo/tree/main/bundle',
+      dryRun: false,
+      expectedDigest: 'sha256:111122223333',
+      expectedSourceCommit: 'deadbeef00112233445566778899aabbccddeeff',
+    });
+
+    const file = new File([new Uint8Array([0x1f, 0x8b])], 'demo.scion-project.tgz', {
+      type: 'application/gzip',
+    });
+    await executeImportBundle(file, {
+      sourceUrl: 'https://should-not-leak.example.com',
+      expectedSourceCommit: 'should-not-leak',
+      expectedDigest: 'sha256:111122223333',
+    });
+    const form = calls[2].init?.body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    expect(JSON.parse(form.get('request') as string)).toEqual({
+      dryRun: false,
+      expectedDigest: 'sha256:111122223333',
+    });
+  });
+});
+
+describe('scion-project-import-panel remote URL mode', () => {
+  const originalFetch = globalThis.fetch;
+  let el: ScionProjectImportPanel;
+  let lastState: ImportPanelStateDetail | null;
+
+  const makePlan = (overrides: Partial<ImportPlan> = {}): ImportPlan => ({
+    digest: 'sha256:abcdef0123456789',
+    sourceCommit: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b',
+    name: 'Remote Team',
+    slug: 'remote-team',
+    manifest: {
+      apiVersion: 'scion.dev/v1alpha1',
+      name: 'remote-team',
+      displayName: 'Remote Team',
+      version: '1.0.0',
+      templateCount: 1,
+    },
+    project: {
+      workspace: { mode: 'git', gitRemote: 'https://github.com/org/app.git' },
+    },
+    items: [{ id: 'template/coder', kind: 'template', slug: 'coder', mode: 'full' }],
+    conflicts: [],
+    acknowledgements: [],
+    warnings: [],
+    ...overrides,
+  });
+
+  const switchSourceMode = async (mode: 'file' | 'url') => {
+    const group = el.shadowRoot?.querySelector('[data-import-source-mode]') as HTMLElement & {
+      value: string;
+    };
+    group.value = mode;
+    group.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+  };
+
+  const setUrlAndInspect = async (url: string) => {
+    const input = el.shadowRoot?.querySelector('[data-bundle-url-input]') as HTMLElement & {
+      value: string;
+    };
+    input.value = url;
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    const inspectBtn = el.shadowRoot?.querySelector('[data-bundle-url-inspect]') as HTMLElement;
+    inspectBtn.click();
+  };
+
+  beforeEach(() => {
+    lastState = null;
+    el = document.createElement('scion-project-import-panel') as ScionProjectImportPanel;
+    el.addEventListener('import-state-change', (e: Event) => {
+      lastState = (e as CustomEvent<ImportPanelStateDetail>).detail;
+    });
+    document.body.appendChild(el);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    el.remove();
+  });
+
+  it('runs JSON dry-run for sourceUrl and pins expectedSourceCommit and expectedDigest', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementation((_input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(JSON.parse(init?.body as string) as Record<string, unknown>);
+        return Promise.resolve(
+          new Response(JSON.stringify(makePlan()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }) as typeof fetch;
+
+    await el.updateComplete;
+    await switchSourceMode('url');
+
+    expect(el.shadowRoot?.querySelector('[data-bundle-url-input]')).toBeTruthy();
+    expect(el.shadowRoot?.querySelector('[data-bundle-dropzone]')).toBeNull();
+    expect(lastState?.canSubmit).toBe(false);
+
+    const url = 'https://github.com/org/templates/tree/main/remote-team';
+    await setUrlAndInspect(url);
+
+    await vi.waitFor(() => {
+      expect(lastState?.canSubmit).toBe(true);
+    });
+
+    expect(requests).toEqual([{ dryRun: true, sourceUrl: url }]);
+    expect(lastState?.file).toBeNull();
+    expect(lastState?.sourceUrl).toBe(url);
+    expect(lastState?.request).toMatchObject({
+      sourceUrl: url,
+      expectedDigest: 'sha256:abcdef0123456789',
+      expectedSourceCommit: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b',
+    });
+    expect(el.shadowRoot?.querySelector('[data-bundle-source-commit]')?.textContent).toContain(
+      '9f86d081884c'
+    );
+  });
+
+  it('omits expectedSourceCommit when dry-run returns no sourceCommit (non-SCM URL)', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(makePlan({ sourceCommit: undefined })), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ) as typeof fetch;
+
+    await el.updateComplete;
+    await switchSourceMode('url');
+    await setUrlAndInspect('https://releases.example.com/remote-team.scion-project.tgz');
+
+    await vi.waitFor(() => {
+      expect(lastState?.canSubmit).toBe(true);
+    });
+
+    expect(lastState?.request.expectedDigest).toBe('sha256:abcdef0123456789');
+    expect(lastState?.request.expectedSourceCommit).toBeUndefined();
+    expect(el.shadowRoot?.querySelector('[data-bundle-source-commit]')).toBeNull();
+  });
+
+  it('validates URL locally before fetching and surfaces backend errors cleanly', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'invalid_request',
+            message: 'import source host "evil.example.com" is not allowed by Hub policy',
+          },
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    await el.updateComplete;
+    await switchSourceMode('url');
+    await setUrlAndInspect('not-a-valid-url');
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(el.shadowRoot?.querySelector('[data-bundle-url-error]')?.textContent).toContain(
+      'https://'
+    );
+    expect(lastState?.canSubmit).toBe(false);
+
+    await setUrlAndInspect('https://evil.example.com/bundle.tgz');
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('sl-alert[variant="danger"]')?.textContent).toContain(
+        'not allowed by Hub policy'
+      );
+    });
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.sourceUrl).toBeNull();
+  });
+
+  it('isolates state when editing an inspected URL or switching between URL and file modes', async () => {
+    globalThis.fetch = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(makePlan()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    ) as typeof fetch;
+
+    await el.updateComplete;
+    await switchSourceMode('url');
+    await setUrlAndInspect('https://github.com/org/templates/tree/main/remote-team');
+
+    await vi.waitFor(() => {
+      expect(lastState?.canSubmit).toBe(true);
+    });
+
+    // Editing URL invalidates stale inspection plan
+    const input = el.shadowRoot?.querySelector('[data-bundle-url-input]') as HTMLElement & {
+      value: string;
+    };
+    input.value = 'https://github.com/org/templates/tree/main/other-bundle';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.plan).toBeNull();
+    expect(lastState?.sourceUrl).toBeNull();
+    expect(lastState?.request.sourceUrl).toBeUndefined();
+    expect(lastState?.request.expectedSourceCommit).toBeUndefined();
+
+    // Re-inspect then switch to file mode -> URL state and commit pin are cleared
+    await setUrlAndInspect('https://github.com/org/templates/tree/main/other-bundle');
+    await vi.waitFor(() => {
+      expect(lastState?.canSubmit).toBe(true);
+    });
+
+    await switchSourceMode('file');
+    expect(el.shadowRoot?.querySelector('[data-bundle-dropzone]')).toBeTruthy();
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.file).toBeNull();
+    expect(lastState?.sourceUrl).toBeNull();
+    expect(lastState?.plan).toBeNull();
+    expect(lastState?.request.sourceUrl).toBeUndefined();
+    expect(lastState?.request.expectedSourceCommit).toBeUndefined();
   });
 });

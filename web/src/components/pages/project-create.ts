@@ -47,7 +47,11 @@ import {
   projectTemplateBundlesEnabled,
   scmMultiProviderEnabled,
 } from '../../utils/feature-flags.js';
-import { executeImportApplication, executeImportBundle } from '../../client/project-bundle.js';
+import {
+  executeImportApplication,
+  executeImportBundle,
+  executeImportBundleFromUrl,
+} from '../../client/project-bundle.js';
 import type { ImportPanelStateDetail } from '../shared/project-import-panel.js';
 import { detectScmProvider, scmProviderIcon } from '../../shared/scm.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
@@ -1460,12 +1464,13 @@ export class ScionPageProjectCreate extends LitElement {
   private async submitFromExportedTemplate(): Promise<void> {
     const state = this.importState;
     const isApp = this.isApplicationGitMode;
-    if (!state?.canSubmit || (!isApp && !state.file) || !state.plan) {
+    const hasBundleSource = Boolean(state?.file || state?.sourceUrl);
+    if (!state?.canSubmit || (!isApp && !hasBundleSource) || !state.plan) {
       this.error =
         state?.blockReason ||
         (isApp
           ? 'Enter a git repository URL and review the application plan first.'
-          : 'Upload and review a template bundle first.');
+          : 'Select and inspect a template bundle first.');
       return;
     }
     this.submitting = true;
@@ -1476,6 +1481,7 @@ export class ScionPageProjectCreate extends LitElement {
         ...state.request,
         dryRun: false,
         expectedDigest: state.plan.digest,
+        ...(state.plan.sourceCommit ? { expectedSourceCommit: state.plan.sourceCommit } : {}),
       };
       if (this.name.trim()) {
         req.name = this.name.trim();
@@ -1485,7 +1491,9 @@ export class ScionPageProjectCreate extends LitElement {
       }
       const res = isApp
         ? await executeImportApplication(req)
-        : await executeImportBundle(state.file!, req);
+        : state.file
+          ? await executeImportBundle(state.file, req)
+          : await executeImportBundleFromUrl(state.sourceUrl!, req);
       const projectId = res.project?.id;
       if (!projectId) {
         throw new Error('No project ID returned by import.');

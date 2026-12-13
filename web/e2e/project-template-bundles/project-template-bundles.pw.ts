@@ -16,6 +16,18 @@ import { test, expect, type Page, type Route } from '@playwright/test';
 
 const PROJECT_ID = 'proj-p5-1';
 const BUNDLE_DIGEST = 'sha256:3fa19c08e4b29999888877776666555544443333222211110000aaaa';
+const REMOTE_SOURCE_URL = 'https://github.com/example/templates/tree/main/web-dev-team';
+const REMOTE_SOURCE_COMMIT = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+function parseImportRequest(route: Route): Record<string, unknown> {
+  const ct = route.request().headers()['content-type'] || '';
+  const raw = route.request().postData() || '';
+  if (ct.includes('application/json')) {
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  }
+  const jsonMatch = /name="request"\r?\n\r?\n([^\r\n]+)/.exec(raw);
+  return jsonMatch?.[1] ? (JSON.parse(jsonMatch[1]) as Record<string, unknown>) : {};
+}
 
 interface DetailMockOptions {
   isAdmin?: boolean;
@@ -218,7 +230,8 @@ async function installDetailMocks(page: Page, opts: DetailMockOptions = {}): Pro
 
 async function installCreateMocks(
   page: Page,
-  onRealImport?: (req: Record<string, unknown>) => void
+  onRealImport?: (req: Record<string, unknown>) => void,
+  onDryRun?: (req: Record<string, unknown>) => void
 ): Promise<void> {
   await page.route('**/events**', async (route) => {
     await route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': ok\n\n' });
@@ -242,11 +255,25 @@ async function installCreateMocks(
     }
 
     if (path === '/api/v1/projects/import' && method === 'POST') {
-      const raw = route.request().postData() || '';
-      const jsonMatch = /name="request"\r?\n\r?\n([^\r\n]+)/.exec(raw);
-      const parsed = jsonMatch?.[1] ? (JSON.parse(jsonMatch[1]) as Record<string, unknown>) : {};
+      const parsed = parseImportRequest(route);
+      const sourceUrl = typeof parsed.sourceUrl === 'string' ? parsed.sourceUrl : '';
+
+      if (sourceUrl.includes('disallowed.example.com')) {
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: {
+              code: 'invalid_request',
+              message: 'import source host "disallowed.example.com" is not allowed by Hub policy',
+            },
+          }),
+        });
+        return;
+      }
 
       if (parsed.dryRun) {
+        onDryRun?.(parsed);
         // Mirror pkg/hub/projecttransfer/planner.go faithfully:
         // - reject unknown IDs in selection.exclude with 422
         // - omit excluded items from plan.items and plan.conflicts
@@ -303,6 +330,7 @@ async function installCreateMocks(
           contentType: 'application/json',
           body: JSON.stringify({
             digest: BUNDLE_DIGEST,
+            ...(sourceUrl ? { sourceCommit: REMOTE_SOURCE_COMMIT } : {}),
             name: 'Web Dev Team',
             slug: 'web-dev-team',
             manifest: {
@@ -363,6 +391,7 @@ async function installCreateMocks(
         body: JSON.stringify({
           project: { id: 'proj-imported-99', name: 'Acme Web', slug: 'acme-web' },
           digest: BUNDLE_DIGEST,
+          ...(sourceUrl ? { sourceCommit: REMOTE_SOURCE_COMMIT } : {}),
           checklist: [{ kind: 'secret', key: 'OPENAI_API_KEY', secretType: 'environment' }],
         }),
       });
@@ -537,6 +566,81 @@ test.describe('P5 Project Template Bundles — User Persona E2E', () => {
     await expect(page).toHaveURL(/\/projects\/proj-imported-99$/);
   });
 
+  test('P7: New project remote URL import previews sourceUrl, handles disallowed host error, and pins expectedSourceCommit + expectedDigest', async ({
+    page,
+  }) => {
+    let capturedDryRun: Record<string, unknown> | null = null;
+    let capturedImport: Record<string, unknown> | null = null;
+    await installCreateMocks(
+      page,
+      (req) => {
+        capturedImport = req;
+      },
+      (req) => {
+        capturedDryRun = req;
+      }
+    );
+
+    await page.goto('/e2e/project-template-bundles/fixture.html?page=create', {
+      waitUntil: 'domcontentloaded',
+    });
+
+    // Pick "From exported template…"
+    const startFrom = page.locator('#startFrom');
+    await expect(startFrom).toBeVisible();
+    await startFrom.click();
+    await page.locator('[data-start-from-exported-template]').click();
+
+    // Switch to "Import from URL"
+    await page.locator('[data-import-source-url]').click();
+    const urlInput = page.locator('[data-bundle-url-input] input');
+    await expect(urlInput).toBeVisible();
+
+    // Disallowed host shows Hub error cleanly and keeps submit disabled
+    await urlInput.fill('https://disallowed.example.com/bundle.tgz');
+    await page.locator('[data-bundle-url-inspect]').click();
+    await expect(
+      page.locator('scion-project-import-panel sl-alert[variant="danger"]')
+    ).toContainText('not allowed by Hub policy');
+    const submitBtn = page.locator('[data-create-project-submit]');
+    await expect(submitBtn).toHaveAttribute('disabled', '');
+
+    // Valid remote SCM URL dry-run previews bundle and shows commit badge
+    await urlInput.fill(REMOTE_SOURCE_URL);
+    await page.locator('[data-bundle-url-inspect]').click();
+
+    await expect(page.locator('[data-import-inspection-panel]')).toBeVisible();
+    await expect.poll(() => capturedDryRun).not.toBeNull();
+    expect(capturedDryRun).toMatchObject({
+      dryRun: true,
+      sourceUrl: REMOTE_SOURCE_URL,
+    });
+    await expect(page.locator('[data-bundle-source-commit]')).toContainText('4b825dc642cb');
+    await expect(page.locator('[data-bundle-digest]')).toContainText('sha256:3fa19c08e4b2');
+
+    // Submit remains gated until executable content is acknowledged
+    await expect(submitBtn).toHaveAttribute('disabled', '');
+    await page.locator('[data-conflict-skip-btn="harness-config/claude"]').click();
+    await page.locator('[data-ack-executable-checkbox]').click();
+    await expect(submitBtn).not.toHaveAttribute('disabled', '');
+
+    // Confirm import sends JSON with sourceUrl, expectedDigest, and expectedSourceCommit
+    await submitBtn.click();
+    await expect.poll(() => capturedImport).not.toBeNull();
+    expect(capturedImport).toMatchObject({
+      dryRun: false,
+      sourceUrl: REMOTE_SOURCE_URL,
+      expectedDigest: BUNDLE_DIGEST,
+      expectedSourceCommit: REMOTE_SOURCE_COMMIT,
+      acknowledgeExecutableContent: true,
+      resolutions: {
+        'template/default': 'rename:default-2',
+        'harness-config/claude': 'skip',
+      },
+    });
+    await expect(page).toHaveURL(/\/projects\/proj-imported-99$/);
+  });
+
   test('Post-import checklist banner: deep-links, localStorage dismiss, and auto-hide when satisfied', async ({
     page,
   }) => {
@@ -702,9 +806,8 @@ async function installHubTemplatesMocks(
     }
 
     if (path === '/api/v1/projects/import' && method === 'POST') {
-      const raw = route.request().postData() || '';
-      const jsonMatch = /name="request"\r?\n\r?\n([^\r\n]+)/.exec(raw);
-      const parsed = jsonMatch?.[1] ? (JSON.parse(jsonMatch[1]) as Record<string, unknown>) : {};
+      const parsed = parseImportRequest(route);
+      const sourceUrl = typeof parsed.sourceUrl === 'string' ? parsed.sourceUrl : '';
 
       if (parsed.dryRun) {
         onDryRun?.(parsed);
@@ -713,6 +816,7 @@ async function installHubTemplatesMocks(
           contentType: 'application/json',
           body: JSON.stringify({
             digest: BUNDLE_DIGEST,
+            ...(sourceUrl ? { sourceCommit: REMOTE_SOURCE_COMMIT } : {}),
             name: 'Imported Hub Template',
             slug: 'imported-hub-template',
             manifest: {
@@ -770,6 +874,7 @@ async function installHubTemplatesMocks(
         body: JSON.stringify({
           project: created,
           digest: BUNDLE_DIGEST,
+          ...(sourceUrl ? { sourceCommit: REMOTE_SOURCE_COMMIT } : {}),
         }),
       });
       return;
@@ -963,6 +1068,63 @@ test.describe('P6 Project Template Bundles — Admin Persona (Hub Templates View
       dryRun: false,
       asTemplate: true,
       expectedDigest: BUNDLE_DIGEST,
+      acknowledgeExecutableContent: true,
+      name: 'Imported Hub Template',
+    });
+
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.template-row', { hasText: 'Imported Hub Template' })).toBeVisible();
+  });
+
+  test('P7: Import Template dialog supports remote URL with asTemplate=true and pins expectedSourceCommit + expectedDigest', async ({
+    page,
+  }) => {
+    let capturedDryRun: Record<string, unknown> | null = null;
+    let capturedRealImport: Record<string, unknown> | null = null;
+    await installHubTemplatesMocks(page, {
+      onDryRun: (req) => {
+        capturedDryRun = req;
+      },
+      onRealImport: (req) => {
+        capturedRealImport = req;
+      },
+    });
+
+    await page.goto(
+      '/e2e/project-template-bundles/fixture.html?page=settings&tab=project-templates&role=admin',
+      { waitUntil: 'domcontentloaded' }
+    );
+
+    await page.locator('[data-import-template-btn]').click();
+    const dialog = page.locator('[data-import-template-dialog]');
+    await expect(dialog).toBeVisible();
+
+    await dialog.locator('[data-import-source-url]').click();
+    await dialog.locator('[data-bundle-url-input] input').fill(REMOTE_SOURCE_URL);
+    await dialog.locator('[data-bundle-url-inspect]').click();
+
+    await expect(dialog.locator('[data-import-inspection-panel]')).toBeVisible();
+    await expect.poll(() => capturedDryRun).not.toBeNull();
+    expect(capturedDryRun).toMatchObject({
+      dryRun: true,
+      asTemplate: true,
+      sourceUrl: REMOTE_SOURCE_URL,
+    });
+    await expect(dialog.locator('[data-bundle-source-commit]')).toContainText('4b825dc642cb');
+
+    const submitBtn = dialog.locator('[data-import-template-submit]');
+    await expect(submitBtn).toHaveAttribute('disabled', '');
+    await dialog.locator('[data-ack-executable-checkbox]').click();
+    await expect(submitBtn).not.toHaveAttribute('disabled', '');
+
+    await submitBtn.click();
+    await expect.poll(() => capturedRealImport).not.toBeNull();
+    expect(capturedRealImport).toMatchObject({
+      dryRun: false,
+      asTemplate: true,
+      sourceUrl: REMOTE_SOURCE_URL,
+      expectedDigest: BUNDLE_DIGEST,
+      expectedSourceCommit: REMOTE_SOURCE_COMMIT,
       acknowledgeExecutableContent: true,
       name: 'Imported Hub Template',
     });
