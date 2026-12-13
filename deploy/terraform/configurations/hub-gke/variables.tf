@@ -263,3 +263,23 @@ variable "enable_relay_db_user" {
     error_message = "enable_relay_db_user = true requires conduit_relay_mode = \"external\" (in_process mode runs no separate relay pods, so a dedicated relay DB user and secrets would go unused)."
   }
 }
+
+variable "conduit_peer_secret_rotation" {
+  description = "Opaque rotation token for the shared HMAC Conduit peer secret. Changing this value rotates the peer secret and updates scion.dev/conduit-peer-checksum on both Hub and Relay pods."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "relay_image_digest" {
+  description = "Optional image digest override for separate Conduit Relay pods (defaults to var.hub_image_digest so Hub and Relay stay pinned to the same image)."
+  type        = string
+  default     = null
+}
+
+variable "allow_relay_version_skew" {
+  description = "Acknowledge an intentional image digest difference between Hub and Relay pods."
+  type        = bool
+  default     = false
+  nullable    = false
+}

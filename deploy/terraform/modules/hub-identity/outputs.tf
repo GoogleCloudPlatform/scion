@@ -52,6 +52,7 @@ output "relay_iam_grants" {
     google_project_iam_member.relay_cloudsql_client[*].id,
     google_project_iam_member.relay_cloudsql_instance_user[*].id,
     google_project_iam_member.relay_logging_log_writer[*].id,
+    google_project_iam_member.relay_monitoring_metric_writer[*].id,
   )
 }
 

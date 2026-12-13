@@ -743,6 +743,25 @@ run "test_identities_enabled_reaches_the_chart" {
 
 # --- Multi-replica HA + Separate Conduit Relay ---
 
+run "in_process_default_unchanged_creates_zero_pki_or_relay_resources" {
+  command = plan
+
+  assert {
+    condition = (
+      output.conduit_server_name == null &&
+      output.relay_chart_values == null &&
+      output.relay_release_name == null &&
+      module.conduit_pki.hub_tls_secret_name == null &&
+      module.conduit_pki.relay_tls_secret_name == null &&
+      module.conduit_pki.peer_secret_name == null &&
+      length(module.relay_gke) == 0 &&
+      !contains(keys(output.chart_values), "conduit") &&
+      !contains(keys(output.chart_values), "relay")
+    )
+    error_message = "default in_process single-replica hub must create zero conduit-pki or relay-gke resources and leave scion-hub chart_values unchanged."
+  }
+}
+
 run "external_relay_ha_plans_clean_with_least_privilege_identity" {
   command = plan
 
@@ -758,18 +777,43 @@ run "external_relay_ha_plans_clean_with_least_privilege_identity" {
   assert {
     condition = (
       module.hub_identity.relay_workload_identity_member == "serviceAccount:tfha-test-project.svc.id.goog[tfha-gke-h3-system/scion-relay]" &&
-      length(module.hub_identity.relay_iam_grants) == 3 &&
+      length(module.hub_identity.relay_iam_grants) == 4 &&
       module.cloudsql_database.relay_db_user == "tfha-gke-h3-relay" &&
       output.chart_values.replicaCount == 2 &&
       output.chart_values.hub.pdb.enabled == true &&
       output.chart_values.conduit.relayMode == "external" &&
       output.chart_values.conduit.peerAuth == "hmac" &&
-      output.chart_values.relay.enabled == true &&
-      output.chart_values.relay.replicaCount == 2 &&
-      output.chart_values.relay.pdb.enabled == true &&
-      output.chart_values.relay.database.user == "tfha-gke-h3-relay"
+      output.chart_values.conduit.internalTls.existingSecret == "tfha-gke-h3-conduit-tls-hub" &&
+      output.chart_values.database.relayRole == "tfha-gke-h3-relay" &&
+      output.chart_values.relay.enabled == false &&
+      length(module.relay_gke) == 1 &&
+      output.relay_release_name == "tfha-gke-h3-scion-relay" &&
+      output.relay_chart_values.replicaCount == 2 &&
+      output.relay_chart_values.pdb.enabled == true &&
+      output.relay_chart_values.database.user == "tfha-gke-h3-relay" &&
+      output.relay_chart_values.internalTls.existingSecret == "tfha-gke-h3-conduit-tls-relay"
     )
-    error_message = "external relay HA plan must create <hub>-relay GSA + SQL user and wire hub_replica_count, conduit_relay_mode=external, peerAuth=hmac and relay.database.user."
+    error_message = "external relay HA plan must wire conduit-pki (2 distinct leaves), hub-gke (relay.enabled=false + database.relayRole), and relay-gke (<hub>-scion-relay)."
+  }
+
+  # Four names agree: conduit-pki Hub & Relay leaf SANs, Hub internalTls.serverName,
+  # Relay internalTls.serverName, and Relay hubInternalUrl host all match conduit_server_name.
+  assert {
+    condition = (
+      output.conduit_server_name == "tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc" &&
+      contains(module.conduit_pki.hub_leaf_dns_names, output.conduit_server_name) &&
+      contains(module.conduit_pki.relay_leaf_dns_names, output.conduit_server_name) &&
+      output.chart_values.conduit.internalTls.serverName == output.conduit_server_name &&
+      output.relay_chart_values.internalTls.serverName == output.conduit_server_name &&
+      output.relay_chart_values.hubInternalUrl == "https://${output.conduit_server_name}:9443"
+    )
+    error_message = "conduit-pki leaf SANs, Hub serverName, Relay serverName, and Relay hubInternalUrl must all agree on conduit_server_name."
+  }
+
+  # Hub-before-relay ordering via boot_prerequisites.hub_release_revision.
+  assert {
+    condition     = contains(module.relay_gke[0].boot_prerequisites_keys, "hub_release_revision")
+    error_message = "relay-gke boot_prerequisites must carry hub_release_revision for strict hub-before-relay ordering."
   }
 }
 
@@ -781,10 +825,13 @@ run "external_relay_ha_outputs_pass_through" {
 
   plan_options {
     target = [
+      kubernetes_namespace_v1.system,
+      module.conduit_pki,
       module.hub_identity,
       module.cloudsql_database,
       module.agent_runtime_k8s,
       module.hub_gke,
+      module.relay_gke,
       module.hub_lb.google_compute_backend_service.this,
     ]
   }
@@ -809,10 +856,10 @@ run "external_relay_ha_outputs_pass_through" {
   assert {
     condition = (
       output.relay_sa_email == "tfha-gke-h3-relay@tfha-test-project.iam.gserviceaccount.com" &&
-      output.chart_values.relay.serviceAccount.gcpServiceAccount == "tfha-gke-h3-relay@tfha-test-project.iam.gserviceaccount.com" &&
-      output.chart_values.relay.serviceAccount.name == "scion-relay"
+      output.relay_chart_values.serviceAccount.gcpServiceAccount == "tfha-gke-h3-relay@tfha-test-project.iam.gserviceaccount.com" &&
+      output.relay_chart_values.serviceAccount.name == "scion-relay"
     )
-    error_message = "external relay HA apply must pass the computed <hub>-relay GSA email through to output.relay_sa_email and relay.serviceAccount.gcpServiceAccount."
+    error_message = "external relay HA apply must pass the computed <hub>-relay GSA email through to output.relay_sa_email and relay_chart_values.serviceAccount.gcpServiceAccount."
   }
 }
 

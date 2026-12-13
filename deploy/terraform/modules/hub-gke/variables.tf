@@ -426,8 +426,53 @@ variable "relay_db_user" {
 }
 
 variable "relay_db_password" {
-  description = "Optional Postgres password for relay_db_user (sensitive), passed via set_sensitive as relay.database.password when relay_db_user is non-null."
+  description = "Optional Postgres password for relay_db_user (sensitive), passed via set_sensitive as relay.database.password when manage_inline_relay is true and relay_db_user is non-null."
   type        = string
   default     = null
   sensitive   = true
+}
+
+variable "create_namespace" {
+  description = "Create kubernetes_namespace_v1.system inside this module (true by default for standalone callers; set false when the calling configuration hoists the namespace to avoid cycles with modules/conduit-pki)."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "namespace" {
+  description = "Caller-supplied Kubernetes namespace (pass kubernetes_namespace_v1.system.metadata[0].name when create_namespace is false)."
+  type        = string
+  default     = null
+}
+
+variable "conduit_tls_secret_name" {
+  description = "External Hub leaf TLS Secret name from modules/conduit-pki (<hub>-conduit-tls-hub). When non-null, this module skips inline TLS resource creation."
+  type        = string
+  default     = null
+}
+
+variable "conduit_peer_secret_name" {
+  description = "External HMAC peer Secret name from modules/conduit-pki (<hub>-conduit-peer). When non-null, this module skips inline peer-secret creation."
+  type        = string
+  default     = null
+}
+
+variable "conduit_peer_secret_checksum" {
+  description = "Plan-time-known rotation token hash from modules/conduit-pki, passed to conduit.peerSecretChecksum so Hub pods roll on peer-secret rotation."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "conduit_server_name" {
+  description = "Optional override for conduit.internalTls.serverName so the calling configuration can act as the single source of truth across conduit-pki, hub-gke, and relay-gke."
+  type        = string
+  default     = null
+}
+
+variable "manage_inline_relay" {
+  description = "When conduit_relay_mode == \"external\", true keeps legacy inline relay pods inside scion-hub; false (default) passes relay.enabled = false and database.relayRole so modules/relay-gke manages the separate scion-relay release."
+  type        = bool
+  default     = false
+  nullable    = false
 }

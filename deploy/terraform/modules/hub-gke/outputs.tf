@@ -10,7 +10,7 @@ output "neg_annotation" {
 
 output "namespace" {
   description = "The hub's own namespace (<hub_name>-system), where the release, the NEG Service and the session secret live."
-  value       = kubernetes_namespace_v1.system.metadata[0].name
+  value       = local.system_namespace
 }
 
 output "ksa" {
@@ -41,4 +41,9 @@ output "hub_installed" {
 output "chart_values" {
   description = "Every non-secret value handed to the chart (the DB password is not here; it goes through set_sensitive)."
   value       = local.chart_values
+}
+
+output "hub_release_revision" {
+  description = "Helm release revision of helm_release.hub (null when hub_installed is false). Passed into modules/relay-gke boot_prerequisites so Hub migrations and relay_role grants always finish before relays roll."
+  value       = one(helm_release.hub[*].metadata.revision)
 }

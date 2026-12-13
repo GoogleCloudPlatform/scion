@@ -14,10 +14,11 @@
 #   4. helm_release.hub (this module), which needs iap_audience
 
 locals {
-  namespace    = "${var.hub_name}-system"
-  release_name = var.hub_name
-  neg_name     = "${var.hub_name}-hub-neg"
-  chart_path   = coalesce(var.chart_path, "${path.module}/../../../helm/scion-hub")
+  namespace        = coalesce(var.namespace, "${var.hub_name}-system")
+  system_namespace = var.create_namespace ? kubernetes_namespace_v1.standalone_system[0].metadata[0].name : local.namespace
+  release_name     = var.hub_name
+  neg_name         = "${var.hub_name}-hub-neg"
+  chart_path       = coalesce(var.chart_path, "${path.module}/../../../helm/scion-hub")
 
   # The chart's selector labels: a tested, stable contract of the chart
   # (scion-hub.selectorLabels). name is the chart name (no nameOverride is
@@ -33,8 +34,9 @@ locals {
 
   hub_installed = var.iap_oauth_client_id != null
 
-  conduit_external_relay  = var.conduit_relay_mode == "external"
-  conduit_hop_tls_enabled = var.hub_replica_count > 1 || local.conduit_external_relay
+  conduit_external_relay    = var.conduit_relay_mode == "external"
+  conduit_hop_tls_enabled   = var.hub_replica_count > 1 || local.conduit_external_relay
+  create_inline_conduit_tls = local.hub_installed && local.conduit_hop_tls_enabled && var.conduit_tls_secret_name == null
 
   # Mirrors scion-hub.fullname for release name = var.hub_name (3..16 chars, so
   # never hits the >63-char truncation branch). Used as the leaf cert SAN and
@@ -46,9 +48,9 @@ locals {
     ? local.release_name
     : "${local.release_name}-scion-hub"
   )
-  conduit_tls_server_name  = "${local.chart_fullname}-relay.${local.namespace}.svc"
-  conduit_tls_secret_name  = "${var.hub_name}-conduit-tls"
-  conduit_peer_secret_name = "${var.hub_name}-conduit-peer"
+  conduit_tls_server_name  = coalesce(var.conduit_server_name, "${local.chart_fullname}-relay.${local.namespace}.svc")
+  conduit_tls_secret_name  = coalesce(var.conduit_tls_secret_name, "${var.hub_name}-conduit-tls")
+  conduit_peer_secret_name = coalesce(var.conduit_peer_secret_name, "${var.hub_name}-conduit-peer")
   conduit_peer_secret_key  = "SCION_SERVER_HUB_CONDUIT_PEERSECRET"
 
   # Same rules as hub-cloudrun's artifacts bucket: noncurrent ARCHIVED
@@ -152,12 +154,17 @@ locals {
         imageRegistry = var.image_registry
       }
 
-      database = {
-        driver = "postgres"
-        auth   = "password"
-        name   = var.db_name
-        user   = var.db_user
-      }
+      database = merge(
+        {
+          driver = "postgres"
+          auth   = "password"
+          name   = var.db_name
+          user   = var.db_user
+        },
+        local.conduit_external_relay && !var.manage_inline_relay && var.relay_db_user != null ? {
+          relayRole = var.relay_db_user
+        } : {},
+      )
 
       cloudsql = {
         enabled                = true
@@ -240,19 +247,29 @@ locals {
       }
     } : {},
     local.conduit_external_relay ? {
-      conduit = {
-        relayMode          = "external"
-        peerAuth           = "hmac"
-        existingPeerSecret = local.conduit_peer_secret_name
-        internalTls = {
-          enabled              = true
-          existingSecret       = local.conduit_tls_secret_name
-          serverName           = local.conduit_tls_server_name
-          allowUnverifiedImage = true # hub-gke pins image.digest, which the chart cannot version-check
-        }
+      conduit = merge(
+        {
+          relayMode          = "external"
+          peerAuth           = "hmac"
+          existingPeerSecret = local.conduit_peer_secret_name
+          internalTls = {
+            enabled              = true
+            existingSecret       = local.conduit_tls_secret_name
+            serverName           = local.conduit_tls_server_name
+            allowUnverifiedImage = true # hub-gke pins image.digest, which the chart cannot version-check
+          }
+        },
+        var.conduit_peer_secret_checksum != "" ? {
+          peerSecretChecksum = var.conduit_peer_secret_checksum
+        } : {},
+      )
+    } : {},
+    local.conduit_external_relay && !var.manage_inline_relay ? {
+      relay = {
+        enabled = false
       }
     } : {},
-    local.conduit_external_relay ? {
+    local.conduit_external_relay && var.manage_inline_relay ? {
       relay = merge(
         {
           enabled      = true
@@ -289,9 +306,13 @@ locals {
   session_secret_name = "${var.hub_name}-session"
 }
 
-# --- Namespace ---
+# --- Namespace (standalone callers only) ---
+# configurations/hub-gke hoists kubernetes_namespace_v1.system to the root
+# (with a moved block from module.hub_gke.kubernetes_namespace_v1.system) to
+# keep the namespace -> conduit_pki -> hub_gke -> relay_gke DAG acyclic.
+resource "kubernetes_namespace_v1" "standalone_system" {
+  count = var.create_namespace ? 1 : 0
 
-resource "kubernetes_namespace_v1" "system" {
   metadata {
     name = local.namespace
   }
@@ -316,7 +337,7 @@ resource "kubernetes_namespace_v1" "system" {
 resource "kubernetes_service_v1" "neg" {
   metadata {
     name      = "${var.hub_name}-neg"
-    namespace = kubernetes_namespace_v1.system.metadata[0].name
+    namespace = local.system_namespace
 
     annotations = {
       "cloud.google.com/neg" = jsonencode({
@@ -360,7 +381,7 @@ resource "kubernetes_secret_v1" "session" {
 
   metadata {
     name      = local.session_secret_name
-    namespace = kubernetes_namespace_v1.system.metadata[0].name
+    namespace = local.system_namespace
   }
 
   data = {
@@ -377,14 +398,14 @@ resource "kubernetes_secret_v1" "session" {
 # conduit.internalTls.serverName and the chart's internal Service), signed by a
 # per-hub CA stored alongside tls.crt/tls.key in kubernetes_secret_v1.conduit_tls.
 resource "tls_private_key" "conduit_ca" {
-  count = local.hub_installed && local.conduit_hop_tls_enabled ? 1 : 0
+  count = local.create_inline_conduit_tls ? 1 : 0
 
   algorithm   = "ECDSA"
   ecdsa_curve = "P256"
 }
 
 resource "tls_self_signed_cert" "conduit_ca" {
-  count = local.hub_installed && local.conduit_hop_tls_enabled ? 1 : 0
+  count = local.create_inline_conduit_tls ? 1 : 0
 
   private_key_pem   = tls_private_key.conduit_ca[0].private_key_pem
   is_ca_certificate = true
@@ -403,14 +424,14 @@ resource "tls_self_signed_cert" "conduit_ca" {
 }
 
 resource "tls_private_key" "conduit_leaf" {
-  count = local.hub_installed && local.conduit_hop_tls_enabled ? 1 : 0
+  count = local.create_inline_conduit_tls ? 1 : 0
 
   algorithm   = "ECDSA"
   ecdsa_curve = "P256"
 }
 
 resource "tls_cert_request" "conduit_leaf" {
-  count = local.hub_installed && local.conduit_hop_tls_enabled ? 1 : 0
+  count = local.create_inline_conduit_tls ? 1 : 0
 
   private_key_pem = tls_private_key.conduit_leaf[0].private_key_pem
 
@@ -425,7 +446,7 @@ resource "tls_cert_request" "conduit_leaf" {
 }
 
 resource "tls_locally_signed_cert" "conduit_leaf" {
-  count = local.hub_installed && local.conduit_hop_tls_enabled ? 1 : 0
+  count = local.create_inline_conduit_tls ? 1 : 0
 
   cert_request_pem   = tls_cert_request.conduit_leaf[0].cert_request_pem
   ca_private_key_pem = tls_private_key.conduit_ca[0].private_key_pem
@@ -443,11 +464,11 @@ resource "tls_locally_signed_cert" "conduit_leaf" {
 }
 
 resource "kubernetes_secret_v1" "conduit_tls" {
-  count = local.hub_installed && local.conduit_hop_tls_enabled ? 1 : 0
+  count = local.create_inline_conduit_tls ? 1 : 0
 
   metadata {
     name      = local.conduit_tls_secret_name
-    namespace = kubernetes_namespace_v1.system.metadata[0].name
+    namespace = local.system_namespace
   }
 
   data = {
@@ -457,30 +478,6 @@ resource "kubernetes_secret_v1" "conduit_tls" {
   }
 
   type = "kubernetes.io/tls"
-}
-
-# Shared relay-peer HMAC secret for external relay mode (48 octets, distinct
-# from the 64-octet session secret).
-resource "random_password" "conduit_peer" {
-  count = local.hub_installed && local.conduit_external_relay ? 1 : 0
-
-  length  = 48
-  special = false
-}
-
-resource "kubernetes_secret_v1" "conduit_peer" {
-  count = local.hub_installed && local.conduit_external_relay ? 1 : 0
-
-  metadata {
-    name      = local.conduit_peer_secret_name
-    namespace = kubernetes_namespace_v1.system.metadata[0].name
-  }
-
-  data = {
-    (local.conduit_peer_secret_key) = random_password.conduit_peer[0].result
-  }
-
-  type = "Opaque"
 }
 
 # --- Artifacts bucket ---
@@ -538,7 +535,7 @@ resource "helm_release" "hub" {
   count = local.hub_installed ? 1 : 0
 
   name      = local.release_name
-  namespace = kubernetes_namespace_v1.system.metadata[0].name
+  namespace = local.system_namespace
   chart     = local.chart_path
 
   values = [yamlencode(local.chart_values)]
@@ -551,7 +548,7 @@ resource "helm_release" "hub" {
         type  = "string"
       },
     ],
-    local.conduit_external_relay && var.relay_db_user != null ? [
+    local.conduit_external_relay && var.manage_inline_relay && var.relay_db_user != null ? [
       {
         name  = "relay.database.password"
         value = var.relay_db_password
@@ -566,7 +563,6 @@ resource "helm_release" "hub" {
   depends_on = [
     kubernetes_secret_v1.session,
     kubernetes_secret_v1.conduit_tls,
-    kubernetes_secret_v1.conduit_peer,
     google_storage_bucket_iam_member.hub_object_admin,
     terraform_data.boot_prerequisites,
   ]

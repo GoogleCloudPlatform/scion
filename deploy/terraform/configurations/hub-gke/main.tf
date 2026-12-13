@@ -97,7 +97,19 @@ locals {
     name      = "scion-relay"
   }
 
-  external_relay = var.conduit_relay_mode == "external"
+  external_relay          = var.conduit_relay_mode == "external"
+  conduit_hop_tls_enabled = var.hub_replica_count > 1 || local.external_relay
+
+  # Single source of truth for the internal Conduit hop TLS server_name, matching
+  # scion-hub's _helpers.tpl (<fullname>-relay.<namespace>.svc). Passed identically
+  # to conduit-pki (leaf SANs), hub-gke (conduit.internalTls.serverName), and
+  # relay-gke (hubInternalUrl and internalTls.serverName).
+  hub_chart_fullname = (
+    strcontains(local.hub_id, "scion-hub") && !endswith(local.hub_id, "-scion-hub")
+    ? local.hub_id
+    : "${local.hub_id}-scion-hub"
+  )
+  conduit_server_name = "${local.hub_chart_fullname}-relay.${local.hub_ksa.namespace}.svc"
 
   # Every zone the cluster's nodes may run in. There is deliberately no
   # override: a subset would leave pods in unattached zones (README, "NEG zones").
@@ -232,12 +244,50 @@ data "http" "shared_health_check" {
   }
 }
 
+# Hoisted from modules/hub-gke so the DAG stays acyclic:
+#   namespace -> conduit_pki -> hub_gke -> relay_gke
+# The moved block preserves existing namespaces with zero destroy/recreate.
+resource "kubernetes_namespace_v1" "system" {
+  metadata {
+    name = local.hub_ksa.namespace
+  }
+}
+
+moved {
+  from = module.hub_gke.kubernetes_namespace_v1.system
+  to   = kubernetes_namespace_v1.system
+}
+
+moved {
+  from = module.hub_gke.random_password.conduit_peer[0]
+  to   = module.conduit_pki.random_password.peer[0]
+}
+
+moved {
+  from = module.hub_gke.kubernetes_secret_v1.conduit_peer[0]
+  to   = module.conduit_pki.kubernetes_secret_v1.peer[0]
+}
+
+module "conduit_pki" {
+  source = "../../modules/conduit-pki"
+
+  mode                 = "terraform"
+  hub_name             = local.hub_id
+  namespace            = kubernetes_namespace_v1.system.metadata[0].name
+  enable_hop_tls       = local.conduit_hop_tls_enabled && var.iap_oauth_client_id != null
+  enable_peer_secret   = local.external_relay && var.iap_oauth_client_id != null
+  server_name          = local.conduit_hop_tls_enabled ? local.conduit_server_name : ""
+  peer_secret_rotation = var.conduit_peer_secret_rotation
+}
+
 module "hub_gke" {
   source = "../../modules/hub-gke"
 
-  project_id = var.project_id
-  region     = var.region
-  hub_name   = local.hub_id
+  project_id       = var.project_id
+  region           = var.region
+  hub_name         = local.hub_id
+  create_namespace = false
+  namespace        = kubernetes_namespace_v1.system.metadata[0].name
 
   # Front-door contract: public_url, iap_audience, and optional public_ingress_url.
   public_url         = module.hub_lb.public_url
@@ -289,31 +339,74 @@ module "hub_gke" {
   hub_run_as_uid = var.nfs_uid
   hub_run_as_gid = var.nfs_gid
 
-  hub_replica_count   = var.hub_replica_count
-  conduit_relay_mode  = var.conduit_relay_mode
-  relay_replica_count = var.relay_replica_count
-  enable_hub_pdb      = var.enable_hub_pdb
-  enable_relay_pdb    = var.enable_relay_pdb
-  relay_sa_email      = module.hub_identity.relay_sa_email
-  relay_ksa_name      = local.relay_ksa.name
-  relay_db_user       = var.enable_relay_db_user ? module.cloudsql_database.relay_db_user : null
-  relay_db_password   = var.enable_relay_db_user ? module.cloudsql_database.relay_db_password : null
+  hub_replica_count            = var.hub_replica_count
+  conduit_relay_mode           = var.conduit_relay_mode
+  relay_replica_count          = var.relay_replica_count
+  enable_hub_pdb               = var.enable_hub_pdb
+  enable_relay_pdb             = var.enable_relay_pdb
+  relay_sa_email               = module.hub_identity.relay_sa_email
+  relay_ksa_name               = local.relay_ksa.name
+  relay_db_user                = var.enable_relay_db_user ? module.cloudsql_database.relay_db_user : null
+  relay_db_password            = null
+  conduit_tls_secret_name      = module.conduit_pki.hub_tls_secret_name
+  conduit_peer_secret_name     = module.conduit_pki.peer_secret_name
+  conduit_peer_secret_checksum = module.conduit_pki.peer_secret_checksum != null ? module.conduit_pki.peer_secret_checksum : ""
+  conduit_server_name          = local.conduit_hop_tls_enabled ? local.conduit_server_name : null
+  manage_inline_relay          = false
 
   # Real resource attributes only (see hub-gke's variable). The hub pod
   # reaches Secret Manager, Cloud SQL and GCS as the hub GSA through
-  # Workload Identity, and in external relay mode the relay pods reach Cloud
-  # SQL through the dedicated <hub>-relay GSA, so the release waits for those
-  # grants to exist.
-  boot_prerequisites = merge(
-    {
-      hub_workload_identity = module.hub_identity.hub_workload_identity_member
-      hub_iam_grants        = join(",", module.hub_identity.hub_iam_grants)
-    },
-    local.external_relay ? {
-      relay_workload_identity = module.hub_identity.relay_workload_identity_member
-      relay_iam_grants        = join(",", module.hub_identity.relay_iam_grants)
-    } : {},
-  )
+  # Workload Identity, so helm_release.hub waits for those grants to exist.
+  boot_prerequisites = {
+    hub_workload_identity = module.hub_identity.hub_workload_identity_member
+    hub_iam_grants        = join(",", module.hub_identity.hub_iam_grants)
+  }
+}
+
+module "relay_gke" {
+  source = "../../modules/relay-gke"
+  count  = local.external_relay && var.iap_oauth_client_id != null ? 1 : 0
+
+  project_id       = var.project_id
+  hub_name         = local.hub_id
+  namespace        = kubernetes_namespace_v1.system.metadata[0].name
+  image_repository = "${module.shared_lookup.shared.artifact_registry.repo_url}/scion-hub-gke"
+  image_digest     = coalesce(var.relay_image_digest, var.hub_image_digest)
+  hub_image_digest = var.hub_image_digest
+
+  allow_version_skew = var.allow_relay_version_skew
+  replicas           = var.relay_replica_count
+  enable_pdb         = var.enable_relay_pdb
+
+  hub_internal_url     = "https://${local.conduit_server_name}:9443"
+  public_url           = module.hub_lb.public_url
+  server_name          = local.conduit_server_name
+  tls_secret_name      = module.conduit_pki.relay_tls_secret_name
+  peer_secret_name     = module.conduit_pki.peer_secret_name
+  peer_secret_key      = module.conduit_pki.peer_secret_key
+  peer_secret_checksum = module.conduit_pki.peer_secret_checksum
+
+  relay_sa_email = module.hub_identity.relay_sa_email
+  relay_ksa_name = local.relay_ksa.name
+
+  sql_connection_name  = module.shared_lookup.shared.sql.connection_name
+  db_name              = module.cloudsql_database.db_name
+  db_auth              = "password"
+  db_user              = var.enable_relay_db_user ? module.cloudsql_database.relay_db_user : module.cloudsql_database.db_user
+  db_password          = var.enable_relay_db_user ? module.cloudsql_database.relay_db_password : module.cloudsql_database.db_password
+  db_password_rotation = var.db_password_rotation
+
+  hub_replica_count      = var.hub_replica_count
+  lb_backend_timeout_sec = module.hub_lb.backend_service.timeout_sec
+
+  # Strict hub-before-relay ordering: helm_release.relay waits for
+  # helm_release.hub (which runs AutoMigrate + ApplyRelayRoleGrants before
+  # /readyz returns 200) plus the relay GSA's Workload Identity & IAM grants.
+  boot_prerequisites = {
+    hub_release_revision    = tostring(module.hub_gke.hub_release_revision)
+    relay_workload_identity = module.hub_identity.relay_workload_identity_member
+    relay_iam_grants        = join(",", module.hub_identity.relay_iam_grants)
+  }
 }
 
 # Optional test-runner identities, off by default. The backend service name
