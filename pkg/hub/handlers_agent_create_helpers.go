@@ -2755,7 +2755,9 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 			decision := s.authzService.CheckAccess(ctx, identity, projectResource(project), ActionUpdate)
 			if !decision.Allowed {
 				logAuthzDenial(nil, identity, projectResource(project), ActionUpdate, decision.Reason)
-				writeForbiddenStructured(w, "", projectResource(project).Type, ActionUpdate)
+				writeForbiddenStructured(w, fmt.Sprintf(
+					"Runtime Broker %s is not linked to project %s, and you don't have permission to link it. Ask a project owner or broker admin to add it in Project Settings → Brokers.",
+					broker.ID, project.ID), projectResource(project).Type, ActionUpdate)
 				return "", store.ErrNotFound
 			}
 

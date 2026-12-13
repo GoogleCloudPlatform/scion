@@ -41,6 +41,7 @@ import type {
 import { can, canAny } from '../../shared/types.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
 import { brokerPolicyStyles, renderPolicyBlockedTag } from '../shared/broker-policy-badges.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import '../shared/breadcrumb.js';
 import { readSettingsSaveError, type SettingsConflict } from '../../shared/settings-save-errors.js';
@@ -662,6 +663,27 @@ export class ScionPageProjectSettings extends LitElement {
   @state()
   private brokersError: string | null = null;
 
+  // Add Broker modal state
+  @state()
+  private addBrokerModalOpen = false;
+
+  @state()
+  private candidateBrokers: RuntimeBroker[] = [];
+
+  @state()
+  private candidateBrokersLoading = false;
+
+  @state()
+  private candidateBrokersError: string | null = null;
+
+  @state()
+  private linkingBrokerId: string | null = null;
+
+  @state()
+  private linkBrokerError: string | null = null;
+
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   // Access boundary state
   @state()
   private boundaryGroups: BoundarySummaryGroup[] = [];
@@ -689,6 +711,7 @@ export class ScionPageProjectSettings extends LitElement {
 
   static override styles = [
     brokerPolicyStyles,
+    keyboardSafeDialogStyles,
     css`
       :host {
         display: block;
@@ -1304,6 +1327,96 @@ export class ScionPageProjectSettings extends LitElement {
         font-size: 2rem;
         margin-bottom: 0.5rem;
         display: block;
+      }
+
+      .brokers-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-bottom: 1rem;
+      }
+
+      .brokers-header-text {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .brokers-description {
+        margin: 0;
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+      }
+
+      .brokers-non-owner-hint {
+        margin: 0.375rem 0 0 0;
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+      }
+
+      .empty-brokers-action {
+        margin-top: 0.75rem;
+      }
+
+      .add-broker-dialog::part(panel) {
+        max-width: 36rem;
+        width: 100%;
+      }
+
+      .add-broker-error {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.625rem 0.75rem;
+        margin-bottom: 0.75rem;
+        font-size: 0.8125rem;
+        color: var(--sl-color-danger-700);
+        background: var(--sl-color-danger-50);
+        border: 1px solid var(--sl-color-danger-200);
+        border-radius: var(--scion-radius);
+      }
+
+      .add-broker-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
+
+      .add-broker-row {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.75rem 1rem;
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+      }
+
+      .add-broker-row.disabled {
+        opacity: 0.7;
+      }
+
+      .add-broker-target-badge {
+        font-size: 0.6875rem;
+        padding: 0.125rem 0.5rem;
+        border-radius: var(--scion-radius-full);
+        background: var(--scion-surface);
+        color: var(--scion-text-muted);
+        border: 1px solid var(--scion-border);
+        white-space: nowrap;
+      }
+
+      .add-broker-disabled-hint {
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+        margin-top: 0.25rem;
+      }
+
+      .add-broker-empty {
+        text-align: center;
+        padding: 1.5rem 1rem;
+        color: var(--scion-text-muted);
+        font-size: 0.875rem;
       }
     `,
   ];
@@ -5201,6 +5314,225 @@ export class ScionPageProjectSettings extends LitElement {
     return formatRelative(dateString);
   }
 
+  private isBrokerLinkable(broker: RuntimeBroker): boolean {
+    return can(broker._capabilities, 'update') && broker.policyEligible !== false;
+  }
+
+  private sortCandidateBrokers(brokers: RuntimeBroker[]): RuntimeBroker[] {
+    const rank = (b: RuntimeBroker): number => {
+      if (this.isBrokerLinkable(b)) {
+        return b.status === 'online' ? 0 : 1;
+      }
+      return 2;
+    };
+    return [...brokers].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  private candidateBrokerTargetType(broker: RuntimeBroker): string {
+    if (broker.runtimeTarget?.type) {
+      return broker.runtimeTarget.type;
+    }
+    if (broker.profiles && broker.profiles.length > 0) {
+      const types = Array.from(new Set(broker.profiles.map((p) => p.type).filter(Boolean)));
+      return types.join(', ');
+    }
+    return '';
+  }
+
+  private candidateBrokerDisabledReason(broker: RuntimeBroker): string {
+    if (broker.policyEligible === false) {
+      return 'Blocked by broker policy';
+    }
+    if (!can(broker._capabilities, 'update')) {
+      return 'Requires broker owner or admin permission to link';
+    }
+    return '';
+  }
+
+  private openAddBrokerModal(): void {
+    this.addBrokerModalOpen = true;
+    this.linkBrokerError = null;
+    this.candidateBrokersError = null;
+    void this.loadCandidateBrokers();
+  }
+
+  private closeAddBrokerModal(): void {
+    this.addBrokerModalOpen = false;
+    this.linkBrokerError = null;
+    this.candidateBrokersError = null;
+  }
+
+  private async loadCandidateBrokers(): Promise<void> {
+    this.candidateBrokersLoading = true;
+    this.candidateBrokersError = null;
+    try {
+      const response = await apiFetch('/api/v1/runtime-brokers');
+      if (!response.ok) {
+        throw new Error(await extractApiError(response, 'Failed to load runtime brokers'));
+      }
+      const data = (await response.json()) as { brokers?: RuntimeBroker[] };
+      const linkedIds = new Set(this.brokers.map((b) => b.id));
+      const unlinked = (data.brokers || []).filter((b) => !linkedIds.has(b.id));
+      this.candidateBrokers = this.sortCandidateBrokers(unlinked);
+    } catch (err) {
+      this.candidateBrokersError =
+        err instanceof Error ? err.message : 'Failed to load runtime brokers';
+    } finally {
+      this.candidateBrokersLoading = false;
+    }
+  }
+
+  private async refreshProject(): Promise<void> {
+    try {
+      const response = await apiFetch(`/api/v1/projects/${this.projectId}`);
+      if (!response.ok) return;
+      const updated = (await response.json()) as Project;
+      const caps = updated._capabilities ?? this.project?._capabilities;
+      this.project = caps ? { ...updated, _capabilities: caps } : updated;
+    } catch {
+      // Non-fatal: the linked broker list has already refreshed.
+    }
+  }
+
+  private async handleLinkBroker(brokerId: string): Promise<void> {
+    this.linkingBrokerId = brokerId;
+    this.linkBrokerError = null;
+    try {
+      const response = await apiFetch(`/api/v1/projects/${this.projectId}/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brokerId }),
+      });
+      if (!response.ok) {
+        this.linkBrokerError = await extractApiError(response, 'Failed to link runtime broker');
+        return;
+      }
+      this.candidateBrokers = this.candidateBrokers.filter((b) => b.id !== brokerId);
+      this.addBrokerModalOpen = false;
+      await Promise.all([this.loadBrokers(), this.refreshProject()]);
+    } catch (err) {
+      this.linkBrokerError = err instanceof Error ? err.message : 'Failed to link runtime broker';
+    } finally {
+      this.linkingBrokerId = null;
+    }
+  }
+
+  private renderAddBrokerModal() {
+    return html`
+      <sl-dialog
+        class="add-broker-dialog"
+        label="Add Runtime Broker"
+        data-testid="add-broker-dialog"
+        ?open=${this.addBrokerModalOpen}
+        @sl-after-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.closeAddBrokerModal();
+        }}
+      >
+        ${this.linkBrokerError
+          ? html`
+              <div class="add-broker-error" role="alert" data-testid="add-broker-link-error">
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                <span>${this.linkBrokerError}</span>
+              </div>
+            `
+          : nothing}
+        ${this.candidateBrokersLoading
+          ? html`<div class="add-broker-empty"><sl-spinner></sl-spinner></div>`
+          : this.candidateBrokersError
+            ? html`
+                <div class="add-broker-error" role="alert" data-testid="add-broker-load-error">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <span>${this.candidateBrokersError}</span>
+                </div>
+              `
+            : this.candidateBrokers.length === 0
+              ? html`
+                  <div class="add-broker-empty" data-testid="add-broker-empty">
+                    No additional Runtime Brokers are available to link.
+                  </div>
+                `
+              : html`
+                  <div class="add-broker-list" data-testid="add-broker-list">
+                    ${this.candidateBrokers.map((broker) => this.renderCandidateBrokerRow(broker))}
+                  </div>
+                `}
+        <sl-button slot="footer" variant="default" @click=${() => this.closeAddBrokerModal()}>
+          Close
+        </sl-button>
+      </sl-dialog>
+    `;
+  }
+
+  private renderCandidateBrokerRow(broker: RuntimeBroker) {
+    const linkable = this.isBrokerLinkable(broker);
+    const targetType = this.candidateBrokerTargetType(broker);
+    const disabledReason = this.candidateBrokerDisabledReason(broker);
+    const isLinking = this.linkingBrokerId === broker.id;
+
+    return html`
+      <div
+        class="add-broker-row ${linkable ? '' : 'disabled'}"
+        data-testid="add-broker-row"
+        data-broker-id=${broker.id}
+        data-linkable=${linkable ? 'true' : 'false'}
+      >
+        <span class="broker-status-dot ${broker.status}"></span>
+        <div class="broker-info">
+          <div class="broker-name-row">
+            <span class="broker-name">${broker.name}</span>
+            ${targetType
+              ? html`<span class="add-broker-target-badge" data-testid="add-broker-target-type"
+                  >${targetType}</span
+                >`
+              : nothing}
+            ${renderPolicyBlockedTag(broker)}
+          </div>
+          <div class="broker-meta-row">
+            <span>${broker.status}</span>
+            ${broker.version ? html`<span>v${broker.version}</span>` : nothing}
+          </div>
+          ${!linkable && disabledReason
+            ? html`<div class="add-broker-disabled-hint" data-testid="add-broker-disabled-hint">
+                ${disabledReason}
+              </div>`
+            : nothing}
+        </div>
+        <div class="broker-actions">
+          ${linkable
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  data-testid="link-broker-button"
+                  ?loading=${isLinking}
+                  ?disabled=${this.linkingBrokerId !== null}
+                  @click=${() => this.handleLinkBroker(broker.id)}
+                >
+                  Link
+                </sl-button>
+              `
+            : html`
+                <sl-tooltip content=${disabledReason}>
+                  <sl-button
+                    size="small"
+                    variant="default"
+                    data-testid="link-broker-button"
+                    disabled
+                  >
+                    Link
+                  </sl-button>
+                </sl-tooltip>
+              `}
+        </div>
+      </div>
+    `;
+  }
+
   private renderBrokersContent() {
     if (this.brokersLoading) {
       return html`<div class="empty-brokers"><sl-spinner></sl-spinner></div>`;
@@ -5215,15 +5547,56 @@ export class ScionPageProjectSettings extends LitElement {
       `;
     }
 
+    const canEdit = canAny(this.project?._capabilities, 'update', 'manage');
+
     return html`
-      <p style="margin: 0 0 1rem 0; font-size: 0.8125rem; color: var(--scion-text-muted, #64748b);">
-        Runtime Brokers provide access to container runtime environments.
-      </p>
+      <div class="brokers-header">
+        <div class="brokers-header-text">
+          <p class="brokers-description">
+            Runtime Brokers provide access to container runtime environments.
+          </p>
+          ${!canEdit
+            ? html`
+                <p class="brokers-non-owner-hint" data-testid="brokers-non-owner-hint">
+                  Ask a project owner to add or remove Runtime Brokers.
+                </p>
+              `
+            : nothing}
+        </div>
+        ${canEdit
+          ? html`
+              <sl-button
+                variant="primary"
+                size="small"
+                data-testid="add-broker-button"
+                @click=${() => this.openAddBrokerModal()}
+              >
+                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                Add Broker
+              </sl-button>
+            `
+          : nothing}
+      </div>
       ${this.brokers.length === 0
         ? html`
-            <div class="empty-brokers">
+            <div class="empty-brokers" data-testid="empty-brokers">
               <sl-icon name="hdd-rack"></sl-icon>
               <p>No runtime brokers are registered for this project.</p>
+              ${canEdit
+                ? html`
+                    <div class="empty-brokers-action">
+                      <sl-button
+                        variant="primary"
+                        size="small"
+                        data-testid="empty-add-broker-button"
+                        @click=${() => this.openAddBrokerModal()}
+                      >
+                        <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                        Add Broker
+                      </sl-button>
+                    </div>
+                  `
+                : nothing}
             </div>
           `
         : html`
@@ -5231,6 +5604,7 @@ export class ScionPageProjectSettings extends LitElement {
               ${this.brokers.map((broker) => this.renderBrokerItem(broker))}
             </div>
           `}
+      ${canEdit ? this.renderAddBrokerModal() : nothing}
     `;
   }
 

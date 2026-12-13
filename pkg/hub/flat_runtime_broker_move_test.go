@@ -1328,8 +1328,10 @@ func TestFlatMove_UnlinkedFlatTarget_AuthzPrecedenceAndDefensiveLinkRefusal(t *t
 		TargetBroker: unlinkedDst.ID,
 	})
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-	code, _, verdict := decodeMoveRefusal(t, rec)
+	code, msg, verdict := decodeMoveRefusal(t, rec)
 	assert.Equal(t, ErrCodeRuntimeBrokerNotLinked, code)
+	assert.Contains(t, msg, "Project Settings → Brokers")
+	assert.Contains(t, msg, "ask a project owner / broker admin to link it before moving agents onto it.")
 	assertVerdictFailedAt(t, verdict, moveCheckAccess)
 	details := decodeFlatAPIError(t, rec).Details
 	assert.Equal(t, unlinkedDst.ID, details["runtimeBrokerId"])
