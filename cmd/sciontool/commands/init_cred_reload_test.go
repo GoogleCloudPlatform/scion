@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/handlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/metadata"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
@@ -892,5 +893,88 @@ func TestCredentialReload_CurrentValueIsNoOpWithoutVerifiedTime(t *testing.T) {
 	case <-changed:
 		t.Fatal("waiting loops were woken for the credential in use")
 	default:
+	}
+}
+
+// Reset-auth invokes metadata server recovery after adopting the new credential,
+// and skips it when a candidate credential is not adopted.
+func TestAuthReset_MetadataServerRecoveryWiring(t *testing.T) {
+	h := newResetHarness(t)
+	metaSrv := metadata.New(metadata.Config{
+		Mode:      "block",
+		Port:      0,
+		ProjectID: "test-project",
+	})
+	h.r.metadataServer = metaSrv
+
+	var resetCalls int
+	var tokenAtReset string
+	origReset := runMetadataServerReset
+	t.Cleanup(func() { runMetadataServerReset = origReset })
+	runMetadataServerReset = func(s *metadata.Server) error {
+		if s != metaSrv {
+			t.Fatalf("runMetadataServerReset received unexpected server pointer")
+		}
+		resetCalls++
+		tokenAtReset = h.client.GetToken()
+		return nil
+	}
+
+	// Refused file-change credential must not touch the metadata server.
+	h.write(testCredentialFor(t, "wrong-agent", "wrong", h.now))
+	h.r.reset(authResetFileChange)
+	if resetCalls != 0 {
+		t.Fatalf("resetCalls = %d after refused credential, want 0", resetCalls)
+	}
+
+	// Valid SIGUSR2 reset adopts the new token first, then resets the metadata server.
+	h.write(h.newTok)
+	h.r.reset(authResetSignal)
+	if resetCalls != 1 {
+		t.Fatalf("resetCalls = %d after SIGUSR2 reset, want 1", resetCalls)
+	}
+	if tokenAtReset != h.newTok {
+		t.Fatal("metadata server reset ran before hubClient adopted the new token")
+	}
+}
+
+// Running reset-auth against a healthy metadata server leaves it serving on
+// the same address without disruption.
+func TestAuthReset_HealthyMetadataServerUnaffected(t *testing.T) {
+	h := newResetHarness(t)
+	metaSrv := metadata.New(metadata.Config{
+		Mode:      "block",
+		Port:      0,
+		ProjectID: "test-project",
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := metaSrv.Start(ctx); err != nil {
+		t.Fatalf("start metadata server: %v", err)
+	}
+	defer metaSrv.Stop()
+
+	addrBefore := metaSrv.Addr()
+	if addrBefore == "" {
+		t.Fatal("expected non-empty bound address")
+	}
+
+	h.r.metadataServer = metaSrv
+	h.write(h.newTok)
+	h.r.reset(authResetSignal)
+
+	if !h.usingCredential(h.newTok) {
+		t.Fatal("reset-auth did not adopt new credential")
+	}
+	if got := metaSrv.Addr(); got != addrBefore {
+		t.Fatalf("healthy metadata server address changed from %q to %q", addrBefore, got)
+	}
+	resp, err := http.Get("http://" + addrBefore + "/")
+	if err != nil {
+		t.Fatalf("GET healthy metadata server after reset-auth: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 }

@@ -2048,6 +2048,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// run it on this goroutine (the wait loop below), one at a time.
 	authReset := &authResetter{
 		hubClient:          hubClient,
+		metadataServer:     metadataServer,
 		tokenRefreshCancel: &tokenRefreshCancel,
 		tokenRefreshDone:   &tokenRefreshDone,
 		statusHandler:      statusHandler,
@@ -2914,6 +2915,7 @@ func (s authResetSource) String() string {
 // client's credential and the token refresh loop.
 type authResetter struct {
 	hubClient          *hub.Client
+	metadataServer     *metadata.Server
 	tokenRefreshCancel *context.CancelFunc
 	tokenRefreshDone   *<-chan struct{}
 	statusHandler      *handlers.StatusHandler
@@ -3147,6 +3149,15 @@ func (r *authResetter) reset(source authResetSource) {
 		log.Error("AUTH_RESET: Failed to adopt transport token file: %v", err)
 	} else if adopted {
 		log.TaggedInfo("AUTH_RESET", "Transport token reloaded")
+	}
+
+	// If the in-container metadata server entered the abandoned state after
+	// exhausting automatic restarts, recover it now that fresh credentials are
+	// in place. A healthy metadata server is left undisturbed.
+	if r.metadataServer != nil {
+		if err := runMetadataServerReset(r.metadataServer); err != nil {
+			log.Error("AUTH_RESET: Failed to recover abandoned metadata server: %v", err)
+		}
 	}
 
 	// Clear any AUTH_LOST message from agent-info.json.
@@ -3599,6 +3610,12 @@ var runReadServicesYAML = readServicesYAML
 // leaves this at its default; only a test replaces it.
 var runMetadataServerStart = func(ctx context.Context, s *metadata.Server) error {
 	return s.Start(ctx)
+}
+
+// runMetadataServerReset is (*metadata.Server).ResetIfAbandoned's call site as
+// a seam, matching runMetadataServerStart and runMetadataServerStop.
+var runMetadataServerReset = func(s *metadata.Server) error {
+	return s.ResetIfAbandoned()
 }
 
 // childStartupCheckWindow is how long RunInit waits after starting the
