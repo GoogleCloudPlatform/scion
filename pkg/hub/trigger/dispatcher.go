@@ -871,16 +871,16 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				s == store.TriggerFireStatusRefused
 		}
 		var (
-			trigRecordedCount     int
-			trigAggStatus         string
-			trigAggErr            string
-			trigAggTime           time.Time
-			hasNonNeutralConsec   bool
-			nonNeutralErrStatus   string
-			nonNeutralErrFireID   string
-			hasUnflushedTerminal  bool
-			unflushedErrStatus    string
-			unflushedErrFireID    string
+			trigRecordedCount    int
+			trigAggStatus        string
+			trigAggErr           string
+			trigAggTime          time.Time
+			hasNonNeutralConsec  bool
+			nonNeutralErrStatus  string
+			nonNeutralErrFireID  string
+			hasUnflushedTerminal bool
+			unflushedErrStatus   string
+			unflushedErrFireID   string
 		)
 		notePriorTerminal := func(existing *store.TriggerFire) {
 			if existing != nil && !existing.CounterFlushed {
