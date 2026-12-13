@@ -213,7 +213,7 @@ func runProjectSetRemote(
 			return err
 		}
 		if !confirmed {
-			fmt.Fprintln(sio.out, "Aborted.")
+			_, _ = fmt.Fprintln(sio.out, "Aborted.")
 			return nil
 		}
 	}
@@ -237,7 +237,7 @@ func writeSetRemoteJSON(w io.Writer, v any) error {
 }
 
 func promptSetRemoteConfirm(in io.Reader, errOut io.Writer, prompt string) (bool, error) {
-	fmt.Fprint(errOut, prompt)
+	_, _ = fmt.Fprint(errOut, prompt)
 	reader := bufio.NewReader(in)
 	line, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -249,59 +249,59 @@ func promptSetRemoteConfirm(in io.Reader, errOut io.Writer, prompt string) (bool
 
 func printSetRemoteImpact(w io.Writer, resp *hubclient.UpdateProjectGitRemoteResponse, dryRun bool) {
 	if dryRun {
-		fmt.Fprintf(w, "Dry-run preview (change: %s)\n", resp.ChangeKind)
+		_, _ = fmt.Fprintf(w, "Dry-run preview (change: %s)\n", resp.ChangeKind)
 	} else {
-		fmt.Fprintf(w, "Git remote updated (change: %s)\n", resp.ChangeKind)
+		_, _ = fmt.Fprintf(w, "Git remote updated (change: %s)\n", resp.ChangeKind)
 	}
-	fmt.Fprintf(w, "  Remote:   %s -> %s\n", resp.Previous.GitRemote, resp.Next.GitRemote)
-	fmt.Fprintf(w, "  Clone:    %s -> %s\n", resp.Previous.CloneURL, resp.Next.CloneURL)
+	_, _ = fmt.Fprintf(w, "  Remote:   %s -> %s\n", resp.Previous.GitRemote, resp.Next.GitRemote)
+	_, _ = fmt.Fprintf(w, "  Clone:    %s -> %s\n", resp.Previous.CloneURL, resp.Next.CloneURL)
 	if resp.Previous.DefaultBranch != resp.Next.DefaultBranch {
-		fmt.Fprintf(w, "  Branch:   %s -> %s\n", resp.Previous.DefaultBranch, resp.Next.DefaultBranch)
+		_, _ = fmt.Fprintf(w, "  Branch:   %s -> %s\n", resp.Previous.DefaultBranch, resp.Next.DefaultBranch)
 	}
 	if resp.Next.Provider != "" {
-		fmt.Fprintf(w, "  Provider: %s (%s)\n", resp.Next.Provider, resp.Next.Transport)
+		_, _ = fmt.Fprintf(w, "  Provider: %s (%s)\n", resp.Next.Provider, resp.Next.Transport)
 	} else {
-		fmt.Fprintf(w, "  Transport: %s\n", resp.Next.Transport)
+		_, _ = fmt.Fprintf(w, "  Transport: %s\n", resp.Next.Transport)
 	}
 
 	if resp.GitHubApp.WillUnbind {
 		if resp.GitHubApp.PreviousInstallationID != nil {
-			fmt.Fprintf(w, "  GitHub App: unbinding installation #%d\n", *resp.GitHubApp.PreviousInstallationID)
+			_, _ = fmt.Fprintf(w, "  GitHub App: unbinding installation #%d\n", *resp.GitHubApp.PreviousInstallationID)
 		} else {
-			fmt.Fprintln(w, "  GitHub App: unbinding existing installation")
+			_, _ = fmt.Fprintln(w, "  GitHub App: unbinding existing installation")
 		}
 	}
 	if len(resp.GitHubApp.ExtraReposCleared) > 0 {
-		fmt.Fprintf(w, "  Extra repos cleared: %s\n", strings.Join(resp.GitHubApp.ExtraReposCleared, ", "))
+		_, _ = fmt.Fprintf(w, "  Extra repos cleared: %s\n", strings.Join(resp.GitHubApp.ExtraReposCleared, ", "))
 	}
 	if resp.GitHubApp.ActiveTriggerCount > 0 && resp.GitHubApp.WillUnbind {
-		fmt.Fprintf(w, "  GitHub triggers: %d active trigger(s) will pause until re-associated\n", resp.GitHubApp.ActiveTriggerCount)
+		_, _ = fmt.Fprintf(w, "  GitHub triggers: %d active trigger(s) will pause until re-associated\n", resp.GitHubApp.ActiveTriggerCount)
 	}
 	if resp.GitHubApp.NewInstallationID != nil {
-		fmt.Fprintf(w, "  GitHub App: associated with installation #%d\n", *resp.GitHubApp.NewInstallationID)
+		_, _ = fmt.Fprintf(w, "  GitHub App: associated with installation #%d\n", *resp.GitHubApp.NewInstallationID)
 	} else if dryRun && resp.GitHubApp.AutoAssociateCandidate != nil {
-		fmt.Fprintf(w, "  GitHub App: will auto-associate with installation #%d (%s)\n",
+		_, _ = fmt.Fprintf(w, "  GitHub App: will auto-associate with installation #%d (%s)\n",
 			resp.GitHubApp.AutoAssociateCandidate.InstallationID, resp.GitHubApp.AutoAssociateCandidate.AccountLogin)
 	}
 
 	if resp.SCM.Transport == "ssh" {
 		if resp.SCM.SSHHost != "" {
-			fmt.Fprintf(w, "  SSH: key configured=%v, host=%s:%d pinned=%v\n",
+			_, _ = fmt.Fprintf(w, "  SSH: key configured=%v, host=%s:%d pinned=%v\n",
 				resp.SCM.SSHKeyConfigured, resp.SCM.SSHHost, resp.SCM.SSHPort, resp.SCM.SSHHostPinned)
 		}
 	} else if len(resp.SCM.MatchingSecretKeys) > 0 {
-		fmt.Fprintf(w, "  HTTPS secrets matched: %s\n", strings.Join(resp.SCM.MatchingSecretKeys, ", "))
+		_, _ = fmt.Fprintf(w, "  HTTPS secrets matched: %s\n", strings.Join(resp.SCM.MatchingSecretKeys, ", "))
 	} else if len(resp.SCM.ExpectedSecretKeys) > 0 && resp.GitHubApp.NewInstallationID == nil {
-		fmt.Fprintf(w, "  HTTPS secrets: none matched (expected one of: %s)\n", strings.Join(resp.SCM.ExpectedSecretKeys, ", "))
+		_, _ = fmt.Fprintf(w, "  HTTPS secrets: none matched (expected one of: %s)\n", strings.Join(resp.SCM.ExpectedSecretKeys, ", "))
 	}
 
 	if resp.Agents.Total > 0 {
-		fmt.Fprintf(w, "  Agents: %d total (%d running, %d matching old remote, %d reconciled, %d stale)\n",
+		_, _ = fmt.Fprintf(w, "  Agents: %d total (%d running, %d matching old remote, %d reconciled, %d stale)\n",
 			resp.Agents.Total, resp.Agents.Running, resp.Agents.MatchingOldRemote, resp.Agents.Reconciled, resp.Agents.Stale)
 	}
 
 	for _, warn := range resp.Workspace.Warnings {
-		fmt.Fprintf(w, "  Warning: %s\n", warn)
+		_, _ = fmt.Fprintf(w, "  Warning: %s\n", warn)
 	}
 }
 
@@ -324,9 +324,9 @@ func printSetRemoteNextSteps(w io.Writer, resp *hubclient.UpdateProjectGitRemote
 		steps = append(steps, fmt.Sprintf("Configure HTTPS credential secret: scion hub secret set %s <token>", resp.SCM.ExpectedSecretKeys[len(resp.SCM.ExpectedSecretKeys)-1]))
 	}
 	if len(steps) > 0 {
-		fmt.Fprintln(w, "\nNext steps:")
+		_, _ = fmt.Fprintln(w, "\nNext steps:")
 		for _, s := range steps {
-			fmt.Fprintf(w, "  - %s\n", s)
+			_, _ = fmt.Fprintf(w, "  - %s\n", s)
 		}
 	}
 }

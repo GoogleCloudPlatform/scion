@@ -114,16 +114,16 @@ func TestProjectGitRemote_EligibilityAndValidation(t *testing.T) {
 
 	// 4. Active workspace migration -> 409 Conflict.
 	mig := &store.ProjectWorkspaceMigration{
-		ID:                  tid("mig-active"),
-		ProjectID:           proj.ID,
-		State:               store.WorkspaceMigrationStateRunning,
-		FromMode:            store.WorkspaceModeShared,
-		ToMode:              store.WorkspaceModePerAgent,
-		GitRemote:           "github.com/acme/widgets",
-		PreserveAsSharedDir: "legacy-workspace",
-		RequestedBy:         DevUserID,
-		Created:             time.Now().UTC(),
-		Updated:             time.Now().UTC(),
+		ID:          tid("mig-active"),
+		ProjectID:   proj.ID,
+		State:       store.WorkspaceMigrationStateMoving,
+		FromMode:    store.WorkspaceModeShared,
+		ToMode:      store.WorkspaceModePerAgent,
+		GitRemote:   "github.com/acme/widgets",
+		PreserveAs:  "legacy-workspace",
+		InitiatorID: DevUserID,
+		CreatedAt:   time.Now().UTC(),
+		UpdatedAt:   time.Now().UTC(),
 	}
 	require.NoError(t, s.CreateProjectWorkspaceMigration(ctx, mig))
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+proj.ID+"/git-remote", projectremote.UpdateProjectGitRemoteRequest{
@@ -137,14 +137,14 @@ func TestProjectGitRemote_TransitionsDryRunAndGitHubAppMatrix(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed two GitHub installations: acme (1001) and otherorg (1002).
-	require.NoError(t, s.UpsertGitHubInstallation(ctx, &store.GitHubInstallation{
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
 		InstallationID: 1001,
 		AccountLogin:   "acme",
 		AccountType:    "Organization",
 		Status:         store.GitHubInstallationStatusActive,
 		Repositories:   []string{"acme/widgets", "acme/gadgets", "acme/shared-lib"},
 	}))
-	require.NoError(t, s.UpsertGitHubInstallation(ctx, &store.GitHubInstallation{
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
 		InstallationID: 1002,
 		AccountLogin:   "otherorg",
 		AccountType:    "Organization",
@@ -299,7 +299,7 @@ func TestProjectGitRemote_NonAdminCannotPassGitHubInstallationID(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 
-	require.NoError(t, s.UpsertGitHubInstallation(ctx, &store.GitHubInstallation{
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
 		InstallationID: 2001,
 		AccountLogin:   "acme",
 		AccountType:    "Organization",
@@ -339,7 +339,7 @@ func TestProjectGitRemote_AutoAssociateConcurrentGuard(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 
-	require.NoError(t, s.UpsertGitHubInstallation(ctx, &store.GitHubInstallation{
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
 		InstallationID: 3001,
 		AccountLogin:   "acme",
 		AccountType:    "Organization",
@@ -371,10 +371,9 @@ func TestProjectGitRemote_AutoAssociateConcurrentGuard(t *testing.T) {
 
 func TestProjectGitRemote_SCMSecretsSSHAndAgentReconciliation(t *testing.T) {
 	srv, s := testServer(t)
-	srv.config.Experiments = map[string]bool{
-		experiments.SCMMultiProvider: true,
-		experiments.ProjectSSHKey:    true,
-	}
+	srv.SetSecretBackend(secret.NewLocalBackend(s, "test-hub-id", "test-secret"))
+	setServerExperimentDefault(t, srv, experiments.SCMMultiProvider, true)
+	setServerExperimentDefault(t, srv, experiments.ProjectSSHKey, true)
 	ctx := context.Background()
 
 	proj := &store.Project{
@@ -395,14 +394,14 @@ func TestProjectGitRemote_SCMSecretsSSHAndAgentReconciliation(t *testing.T) {
 	// Store project secrets (verify values are never returned, keys are matched, old secrets kept).
 	const tokenSentinel = "glpat-NEVER-RETURN-VALUE"
 	_, _, err := srv.secretBackend.Set(ctx, &secret.SetSecretInput{
-		Key:     "GITLAB_TOKEN",
+		Name:    "GITLAB_TOKEN",
 		Value:   tokenSentinel,
 		Scope:   secret.ScopeProject,
 		ScopeID: proj.ID,
 	})
 	require.NoError(t, err)
 	_, _, err = srv.secretBackend.Set(ctx, &secret.SetSecretInput{
-		Key:     "GITHUB_TOKEN",
+		Name:    "GITHUB_TOKEN",
 		Value:   "ghp-old-kept",
 		Scope:   secret.ScopeProject,
 		ScopeID: proj.ID,

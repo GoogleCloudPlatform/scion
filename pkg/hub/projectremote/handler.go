@@ -227,12 +227,26 @@ func (h *Handlers) HandleGitRemote(w http.ResponseWriter, r *http.Request, proje
 			}
 		}
 
+		var (
+			extraReposChanged bool
+			prevExtraRepos    []store.GitHubExtraRepo
+			nextExtraRepos    []store.GitHubExtraRepo
+		)
 		if !latestSameRepo {
-			if err := h.applyGitHubRemoteTransition(latest, newNorm, ghHost, req.GitHubInstallationID, adminBoundBy); err != nil {
+			prevExtraRepos = latest.GitHubExtraRepos
+			var err error
+			nextExtraRepos, extraReposChanged, err = h.applyGitHubRemoteTransition(latest, newNorm, ghHost, req.GitHubInstallationID, adminBoundBy)
+			if err != nil {
 				return err
 			}
 		} else if req.GitHubInstallationID != nil {
 			if err := h.stampAdminGitHubBinding(latest, newNorm, *req.GitHubInstallationID, adminBoundBy); err != nil {
+				return err
+			}
+		}
+
+		if extraReposChanged {
+			if _, err := tx.UpdateProjectGitHubExtraRepos(ctx, latest.ID, store.HashGitHubExtraRepos(prevExtraRepos), nextExtraRepos); err != nil {
 				return err
 			}
 		}
@@ -381,7 +395,7 @@ func (h *Handlers) applyGitHubRemoteTransition(
 	newNorm, ghHost string,
 	adminInstallID *int64,
 	adminBoundBy string,
-) error {
+) ([]store.GitHubExtraRepo, bool, error) {
 	prevInstallID := project.GitHubInstallationID
 
 	// Unconditionally delete any prior admin binding annotation when the repo changes.
@@ -389,7 +403,7 @@ func (h *Handlers) applyGitHubRemoteTransition(
 
 	if adminInstallID != nil {
 		if err := h.stampAdminGitHubBinding(project, newNorm, *adminInstallID, adminBoundBy); err != nil {
-			return err
+			return nil, false, err
 		}
 		// Retain extra repos only if re-binding to the exact same installation ID,
 		// minus any entry colliding with the new primary owner/repo.
@@ -406,17 +420,20 @@ func (h *Handlers) applyGitHubRemoteTransition(
 				}
 				kept = append(kept, er)
 			}
+			changed := len(kept) != len(project.GitHubExtraRepos)
 			project.GitHubExtraRepos = kept
-		} else {
-			project.GitHubExtraRepos = nil
+			return kept, changed, nil
 		}
-		return nil
+		changed := len(project.GitHubExtraRepos) > 0
+		project.GitHubExtraRepos = nil
+		return nil, changed, nil
 	}
 
+	changed := len(project.GitHubExtraRepos) > 0
 	project.GitHubInstallationID = nil
 	project.GitHubAppStatus = nil
 	project.GitHubExtraRepos = nil
-	return nil
+	return nil, changed, nil
 }
 
 func (h *Handlers) stampAdminGitHubBinding(

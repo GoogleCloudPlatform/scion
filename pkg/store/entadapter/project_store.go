@@ -544,45 +544,55 @@ func (s *ProjectStore) UpdateProjectGitHubExtraRepos(ctx context.Context, projec
 		return "", err
 	}
 
+	run := func(client *ent.Client) (string, error) {
+		q := client.Project.Query().Where(project.IDEQ(uid))
+		if client.Driver().Dialect() == dialect.Postgres {
+			q = q.ForUpdate()
+		}
+		row, err := q.Only(ctx)
+		if err != nil {
+			return "", mapError(err)
+		}
+		if err := checkNoActiveWorkspaceMigration(ctx, client, uid); err != nil {
+			return "", err
+		}
+
+		var current []store.GitHubExtraRepo
+		if row.GithubExtraRepos != "" {
+			unmarshalRawJSON(row.GithubExtraRepos, &current)
+		}
+		if store.HashGitHubExtraRepos(current) != expectedVersion {
+			return "", store.ErrVersionConflict
+		}
+
+		update := client.Project.UpdateOneID(uid)
+		if len(repos) > 0 {
+			update.SetGithubExtraRepos(marshalRawJSON(repos))
+		} else {
+			update.ClearGithubExtraRepos()
+		}
+		if err := update.Exec(ctx); err != nil {
+			return "", mapError(err)
+		}
+		return store.HashGitHubExtraRepos(repos), nil
+	}
+
+	if s.inTx {
+		return run(s.client)
+	}
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return "", mapError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	q := tx.Project.Query().Where(project.IDEQ(uid))
-	if s.client.Driver().Dialect() == dialect.Postgres {
-		q = q.ForUpdate()
-	}
-	row, err := q.Only(ctx)
+	ver, err := run(tx.Client())
 	if err != nil {
-		return "", mapError(err)
-	}
-	if err := checkNoActiveWorkspaceMigration(ctx, tx.Client(), uid); err != nil {
 		return "", err
-	}
-
-	var current []store.GitHubExtraRepo
-	if row.GithubExtraRepos != "" {
-		unmarshalRawJSON(row.GithubExtraRepos, &current)
-	}
-	if store.HashGitHubExtraRepos(current) != expectedVersion {
-		return "", store.ErrVersionConflict
-	}
-
-	update := tx.Project.UpdateOneID(uid)
-	if len(repos) > 0 {
-		update.SetGithubExtraRepos(marshalRawJSON(repos))
-	} else {
-		update.ClearGithubExtraRepos()
-	}
-	if err := update.Exec(ctx); err != nil {
-		return "", mapError(err)
 	}
 	if err := tx.Commit(); err != nil {
 		return "", mapError(err)
 	}
-	return store.HashGitHubExtraRepos(repos), nil
+	return ver, nil
 }
 
 // MarkProjectGitHubExtraReposRemoved sets RemovedFromInstallationAt on any
