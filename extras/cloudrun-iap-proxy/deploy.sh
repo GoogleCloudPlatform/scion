@@ -27,6 +27,7 @@ TARGET_URL="${TARGET_URL:-}"
 VPC_NETWORK="${VPC_NETWORK:-default}"
 VPC_SUBNET="${VPC_SUBNET:-default}"
 ALLOW_UNAUTHENTICATED="${ALLOW_UNAUTHENTICATED:-true}"
+TIMEOUT="${TIMEOUT:-3600}"
 
 usage() {
     echo "Usage: TARGET_URL=<target-url> [PROJECT_ID=<project-id>] [REGION=<region>] [SERVICE_NAME=<service-name>] $0"
@@ -39,6 +40,7 @@ usage() {
     echo "  VPC_NETWORK           VPC network for Direct VPC Egress (default: '${VPC_NETWORK}')"
     echo "  VPC_SUBNET            VPC subnetwork for Direct VPC Egress (default: '${VPC_SUBNET}')"
     echo "  ALLOW_UNAUTHENTICATED Allow unauthenticated invocation (default: '${ALLOW_UNAUTHENTICATED}')"
+    echo "  TIMEOUT               Cloud Run request timeout in seconds (default: '${TIMEOUT}')"
     exit 1
 }
 
@@ -59,6 +61,7 @@ echo "Service Name: ${SERVICE_NAME}"
 echo "Target URL:   ${TARGET_URL}"
 echo "VPC Network:  ${VPC_NETWORK}"
 echo "VPC Subnet:   ${VPC_SUBNET}"
+echo "Timeout:      ${TIMEOUT}s"
 
 AUTH_FLAG="--allow-unauthenticated"
 if [[ "${ALLOW_UNAUTHENTICATED}" == "false" ]]; then
@@ -75,7 +78,8 @@ gcloud run deploy "${SERVICE_NAME}" \
     --subnet="${VPC_SUBNET}" \
     --vpc-egress=all-traffic \
     ${AUTH_FLAG} \
-    --port=8080
+    --port=8080 \
+    --timeout="${TIMEOUT}"
 
 URL=$(gcloud run services describe "${SERVICE_NAME}" --project="${PROJECT_ID}" --region="${REGION}" --format="value(status.url)")
 

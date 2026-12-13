@@ -374,6 +374,17 @@ test_proxy_hardening_proxy_deploy_uses_proxy_sa_not_hub_sa() {
     "the proxy must never be deployed with the hub VM's own service account"
 }
 
+test_proxy_hardening_proxy_deploy_sets_60m_timeout() {
+  fresh_gcloud_state
+  run_deploy_create_through_phase4 "$(proxy_hardening_config_json "$HUB")"
+  local log deploy_line
+  log="$(gcloud_log)"
+
+  deploy_line="$(echo "$log" | grep "^beta run deploy ${PROXY_SERVICE} " | head -1)"
+  assert_contains "$deploy_line" "--timeout=3600" \
+    "the proxy deploy must set an explicit 60-minute (3600s) Cloud Run request timeout"
+}
+
 # =====================================================================
 # Phase 4: IAP service agent invoker grant
 # =====================================================================

@@ -10,6 +10,7 @@ A lightweight Go reverse proxy designed to run on Google Cloud Run to front inte
   - `X-Goog-Authenticated-User-Id`
 - **Host Header Rewriting:** Sets `req.Host` to the target host to properly route to virtual hosts on the backend.
 - **HTTP/2 (H2C) Support:** Uses `golang.org/x/net/http2/h2c` to support HTTP/2 cleartext multiplexing on Cloud Run, crucial for high-concurrency event streams and Server-Sent Events (SSE).
+- **Mode-Appropriate Timeouts:** In default IAP mode (`PROXY_MODE=iap`), sets `ReadHeaderTimeout=10s`, `ReadTimeout=60m`, `WriteTimeout=60m`, and `IdleTimeout=120s` to match Cloud Run's 60-minute (`--timeout=3600`) request timeout for long-lived WebSocket and SSE sessions.
 - **Health Check Endpoint:** Provides `/proxy-healthz` for Cloud Run and external uptime checks without proxying back to the target service.
 - **Direct VPC Egress Ready:** Easily deployed with Cloud Run Direct VPC Egress to reach internal compute instances on private RFC 1918 IPs.
 
@@ -91,7 +92,8 @@ gcloud run deploy scion-hub-iap-proxy \
     --subnet="default" \
     --vpc-egress="all-traffic" \
     --allow-unauthenticated \
-    --port=8080
+    --port=8080 \
+    --timeout=3600
 ```
 
 ## Development and Testing

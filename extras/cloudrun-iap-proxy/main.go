@@ -425,13 +425,16 @@ func newMuxWithConfig(cfg *proxyConfig) http.Handler {
 }
 
 // newHTTPServer builds the http.Server with mode-appropriate timeouts.
+// In IAP mode, ReadTimeout and WriteTimeout are set to 60 minutes to align with
+// Cloud Run's 3600s request timeout ceiling for long-lived WebSocket and SSE
+// connections.
 func newHTTPServer(addr string, handler http.Handler, cfg *proxyConfig) *http.Server {
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Minute,
-		WriteTimeout:      30 * time.Minute,
+		ReadTimeout:       60 * time.Minute,
+		WriteTimeout:      60 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 	}
 	if cfg.Mode == proxyModePublic {

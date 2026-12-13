@@ -801,11 +801,14 @@ func TestNewHTTPServer_Timeouts(t *testing.T) {
 	if iapSrv.ReadHeaderTimeout != 10*time.Second {
 		t.Errorf("iap ReadHeaderTimeout = %v, want 10s", iapSrv.ReadHeaderTimeout)
 	}
-	if iapSrv.ReadTimeout != 30*time.Minute {
-		t.Errorf("iap ReadTimeout = %v, want 30m", iapSrv.ReadTimeout)
+	if iapSrv.ReadTimeout != 60*time.Minute {
+		t.Errorf("iap ReadTimeout = %v, want 60m", iapSrv.ReadTimeout)
 	}
-	if iapSrv.WriteTimeout != 30*time.Minute {
-		t.Errorf("iap WriteTimeout = %v, want 30m", iapSrv.WriteTimeout)
+	if iapSrv.WriteTimeout != 60*time.Minute {
+		t.Errorf("iap WriteTimeout = %v, want 60m", iapSrv.WriteTimeout)
+	}
+	if iapSrv.IdleTimeout != 120*time.Second {
+		t.Errorf("iap IdleTimeout = %v, want 120s", iapSrv.IdleTimeout)
 	}
 }
 
