@@ -1,0 +1,376 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Hub API client and shared types for portable project template bundles
+ * (ptone/scion#1174, P5/P6).
+ */
+
+import { apiFetch, extractApiError } from './api.js';
+import type { Project } from '../shared/types.js';
+
+export type BundleItemMode = 'full' | 'declaration' | 'excluded';
+
+export interface BundleSelection {
+  include?: string[];
+  exclude?: string[];
+}
+
+export interface BundleAuthor {
+  name: string;
+  url?: string;
+}
+
+export interface BundleRequirements {
+  minScionVersion?: string;
+  globalTemplates?: string[];
+  globalHarnessConfigs?: string[];
+  skills?: string[];
+  profiles?: string[];
+  integrations?: string[];
+}
+
+export interface InventoryItem {
+  id: string;
+  kind: string;
+  slug: string;
+  name?: string;
+  description?: string;
+  mode: BundleItemMode;
+  defaultSelected: boolean;
+  selected: boolean;
+  reason?: string;
+  warnings?: string[];
+  dependsOn?: string[];
+  fileCount?: number;
+}
+
+export interface ExportMetadataDefaults {
+  name: string;
+  displayName?: string;
+  description?: string;
+}
+
+export interface ExportInventory {
+  items: InventoryItem[];
+  requirements?: BundleRequirements;
+  metadataDefaults: ExportMetadataDefaults;
+  warnings?: string[];
+}
+
+export interface ExportMetadataOverride {
+  name?: string;
+  displayName?: string;
+  version?: string;
+  description?: string;
+  authors?: BundleAuthor[];
+  license?: string;
+  homepage?: string;
+  tags?: string[];
+  integrations?: string[];
+}
+
+export interface ExportProjectRequest {
+  metadata?: ExportMetadataOverride;
+  selection?: BundleSelection;
+  manifestOnly?: boolean;
+}
+
+export interface ExportArchiveResult {
+  blob: Blob;
+  filename: string;
+  digest: string;
+}
+
+export interface ExportManifestResult {
+  yaml: string;
+  digest: string;
+}
+
+export interface ImportRequest {
+  dryRun?: boolean;
+  name?: string;
+  slug?: string;
+  asTemplate?: boolean;
+  gitRemote?: string;
+  workspaceMode?: string;
+  selection?: BundleSelection;
+  resolutions?: Record<string, string>;
+  acknowledgeExecutableContent?: boolean;
+  expectedDigest?: string;
+}
+
+export interface ManifestSummary {
+  apiVersion: string;
+  name: string;
+  displayName?: string;
+  version?: string;
+  description?: string;
+  authors?: BundleAuthor[];
+  license?: string;
+  homepage?: string;
+  tags?: string[];
+  templateCount: number;
+  harnessConfigCount?: number;
+  skillCount?: number;
+  skillInjectionCount?: number;
+  envVarCount?: number;
+  requiredSecretCount?: number;
+  hasPreStartHook?: boolean;
+}
+
+export interface PlanItem {
+  id: string;
+  kind: string;
+  slug: string;
+  name?: string;
+  description?: string;
+  mode?: string;
+  fileCount?: number;
+}
+
+export interface PlanAcknowledgement {
+  itemId: string;
+  kind: string;
+  title: string;
+  description?: string;
+  script?: string;
+  sha256?: string;
+  files?: string[];
+}
+
+export interface ChecklistItem {
+  kind: string;
+  key: string;
+  secretType?: string;
+  target?: string;
+  description?: string;
+  alternativeEnvKeys?: string[];
+}
+
+export interface PlanConflict {
+  itemId: string;
+  kind: string;
+  slug: string;
+  reason: string;
+  options?: string[];
+}
+
+export interface PlanViolation {
+  itemId?: string;
+  code: string;
+  message: string;
+}
+
+export interface BundleWorkspaceSpec {
+  mode?: string;
+  gitRemote?: string;
+  defaultBranch?: string;
+}
+
+export interface BundleProjectSpec {
+  workspace?: BundleWorkspaceSpec;
+  sharedDirs?: Array<{ name: string; readOnly?: boolean; inWorkspace?: boolean }>;
+  labels?: Record<string, string>;
+}
+
+export interface ImportPlan {
+  digest: string;
+  sourceCommit?: string;
+  name: string;
+  slug: string;
+  manifest: ManifestSummary;
+  readme?: string;
+  project?: BundleProjectSpec;
+  settings?: Record<string, unknown>;
+  requirements?: BundleRequirements;
+  items: PlanItem[];
+  acknowledgements?: PlanAcknowledgement[];
+  checklist?: ChecklistItem[];
+  conflicts?: PlanConflict[];
+  warnings?: string[];
+  violations?: PlanViolation[];
+}
+
+export interface ProjectImportResponse {
+  project: Project;
+  digest: string;
+  checklist?: ChecklistItem[];
+  warnings?: string[];
+}
+
+export interface ProjectImportChecklistResponse {
+  checklist: ChecklistItem[];
+}
+
+/** Provenance annotation keys written by the Hub import executor. */
+export const BUNDLE_PROVENANCE_ANNOTATIONS = {
+  name: 'scion.io/bundle-name',
+  version: 'scion.io/bundle-version',
+  digest: 'scion.io/bundle-digest',
+  source: 'scion.io/bundle-source',
+  importedAt: 'scion.io/bundle-imported-at',
+  requirements: 'scion.io/bundle-requirements',
+} as const;
+
+const BUNDLE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+export const MAX_BUNDLE_SLUG_LENGTH = 63;
+
+/** Validates a bundle metadata.name or conflict-rename slug. */
+export function validateBundleSlug(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return 'Name is required.';
+  }
+  if (trimmed.length > MAX_BUNDLE_SLUG_LENGTH) {
+    return `Must be at most ${MAX_BUNDLE_SLUG_LENGTH} characters.`;
+  }
+  if (!BUNDLE_SLUG_RE.test(trimmed)) {
+    return 'Use lowercase letters, digits, and hyphens only (must start and end with a letter or digit).';
+  }
+  return null;
+}
+
+/** Formats a sha256 digest as `sha256:<first 12 hex>` for display. */
+export function shortDigest(digest: string | undefined): string {
+  if (!digest) return '';
+  const clean = digest.startsWith('sha256:') ? digest.slice('sha256:'.length) : digest;
+  return `sha256:${clean.slice(0, 12)}`;
+}
+
+/** Builds a default download filename matching the Hub's bundleExportFilename. */
+export function defaultBundleFilename(name: string, version?: string): string {
+  const base = name.trim() || 'project';
+  const ver = (version ?? '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
+  return ver ? `${base}-${ver}.scion-project.tgz` : `${base}.scion-project.tgz`;
+}
+
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const quoted = /filename="([^"]+)"/i.exec(header);
+  if (quoted?.[1]) return quoted[1];
+  const bare = /filename=([^\s;]+)/i.exec(header);
+  return bare?.[1] ?? null;
+}
+
+/** Fetches the export inventory for a project, optionally filtered by selection. */
+export async function fetchExportInventory(
+  projectId: string,
+  selection?: BundleSelection
+): Promise<ExportInventory> {
+  const params = new URLSearchParams();
+  if (selection?.include) {
+    for (const id of selection.include) {
+      params.append('include', id);
+    }
+  }
+  if (selection?.exclude) {
+    for (const id of selection.exclude) {
+      params.append('exclude', id);
+    }
+  }
+  const qs = params.toString();
+  const url = `/api/v1/projects/${encodeURIComponent(projectId)}/export-inventory${qs ? `?${qs}` : ''}`;
+  const res = await apiFetch(url);
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Failed to load export inventory (${res.status})`));
+  }
+  return (await res.json()) as ExportInventory;
+}
+
+/** Downloads a `.scion-project.tgz` archive from POST /api/v1/projects/{id}/export. */
+export async function exportProjectArchive(
+  projectId: string,
+  req: ExportProjectRequest
+): Promise<ExportArchiveResult> {
+  const res = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...req, manifestOnly: false }),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Failed to export project (${res.status})`));
+  }
+  const blob = await res.blob();
+  const digest = res.headers.get('X-Scion-Bundle-Digest') ?? '';
+  const filename =
+    parseContentDispositionFilename(res.headers.get('Content-Disposition')) ??
+    defaultBundleFilename(req.metadata?.name ?? 'project', req.metadata?.version);
+  return { blob, filename, digest };
+}
+
+/** Fetches the read-only YAML manifest preview via manifestOnly: true. */
+export async function exportProjectManifest(
+  projectId: string,
+  req: ExportProjectRequest
+): Promise<ExportManifestResult> {
+  const res = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...req, manifestOnly: true }),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Failed to render manifest (${res.status})`));
+  }
+  const yaml = await res.text();
+  const digest = res.headers.get('X-Scion-Bundle-Digest') ?? '';
+  return { yaml, digest };
+}
+
+/** Runs a dry-run inspection against POST /api/v1/projects/import. */
+export async function dryRunImportBundle(file: File, req: ImportRequest): Promise<ImportPlan> {
+  const form = new FormData();
+  form.append('request', JSON.stringify({ ...req, dryRun: true }));
+  form.append('bundle', file, file.name);
+  const res = await apiFetch('/api/v1/projects/import', {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(
+      await extractApiError(res, `Failed to inspect template bundle (${res.status})`)
+    );
+  }
+  return (await res.json()) as ImportPlan;
+}
+
+/** Executes a real import against POST /api/v1/projects/import. */
+export async function executeImportBundle(
+  file: File,
+  req: ImportRequest
+): Promise<ProjectImportResponse> {
+  const form = new FormData();
+  form.append('request', JSON.stringify({ ...req, dryRun: false }));
+  form.append('bundle', file, file.name);
+  const res = await apiFetch('/api/v1/projects/import', {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Failed to import template bundle (${res.status})`));
+  }
+  return (await res.json()) as ProjectImportResponse;
+}
+
+/** Fetches the stateless post-import checklist for an imported project. */
+export async function fetchImportChecklist(projectId: string): Promise<ChecklistItem[]> {
+  const res = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/import-checklist`);
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Failed to load setup checklist (${res.status})`));
+  }
+  const data = (await res.json()) as ProjectImportChecklistResponse;
+  return Array.isArray(data.checklist) ? data.checklist : [];
+}

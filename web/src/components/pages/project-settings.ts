@@ -377,6 +377,19 @@ export class ScionPageProjectSettings extends LitElement {
   @state()
   private openTransferOnLoad = false;
 
+  private pendingSecretPrefill: {
+    key: string;
+    type?: string;
+    target?: string;
+    description?: string;
+  } | null = null;
+
+  private pendingEnvVarPrefill: {
+    key: string;
+    description?: string;
+    sensitive: boolean;
+  } | null = null;
+
   @state()
   private deleteLoading = false;
 
@@ -1330,6 +1343,45 @@ export class ScionPageProjectSettings extends LitElement {
         params.delete('transfer');
         replaceSearch(params);
       }
+      // Deep-link prefill from post-import setup checklist banner (ptone/scion#1174).
+      // Deferred until loadProject() finishes and mounts the resource lists.
+      const addSecret = params.get('addSecret');
+      if (addSecret) {
+        this.activeResourcesTab = 'secrets';
+        const secretType = params.get('secretType') || undefined;
+        const secretTarget = params.get('secretTarget') || undefined;
+        const secretDesc = params.get('secretDesc') || undefined;
+        params.delete('addSecret');
+        params.delete('secretType');
+        params.delete('secretTarget');
+        params.delete('secretDesc');
+        replaceSearch(params);
+        const prefill: {
+          key: string;
+          type?: string;
+          target?: string;
+          description?: string;
+        } = { key: addSecret };
+        if (secretType) prefill.type = secretType;
+        if (secretTarget) prefill.target = secretTarget;
+        if (secretDesc) prefill.description = secretDesc;
+        this.pendingSecretPrefill = prefill;
+      }
+      const addEnvVar = params.get('addEnvVar');
+      if (addEnvVar) {
+        this.activeResourcesTab = 'env-vars';
+        const envDesc = params.get('envDesc') || undefined;
+        params.delete('addEnvVar');
+        params.delete('envDesc');
+        replaceSearch(params);
+        const prefill: {
+          key: string;
+          description?: string;
+          sensitive: boolean;
+        } = { key: addEnvVar, sensitive: true };
+        if (envDesc) prefill.description = envDesc;
+        this.pendingEnvVarPrefill = prefill;
+      }
     }
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
     void this.loadProject();
@@ -1409,6 +1461,42 @@ export class ScionPageProjectSettings extends LitElement {
       this.error = err instanceof Error ? err.message : 'Failed to load project';
     } finally {
       this.loading = false;
+      if (this.project && (this.pendingSecretPrefill || this.pendingEnvVarPrefill)) {
+        void this.applyPendingChecklistPrefill();
+      }
+    }
+  }
+
+  private async applyPendingChecklistPrefill(): Promise<void> {
+    await this.updateComplete;
+    if (this.pendingSecretPrefill) {
+      const prefill = this.pendingSecretPrefill;
+      this.pendingSecretPrefill = null;
+      const list = this.shadowRoot?.querySelector('scion-secret-list') as
+        | (HTMLElement & {
+            openCreateDialogWithPrefill?: (p: {
+              key?: string;
+              type?: string;
+              target?: string;
+              description?: string;
+            }) => void;
+          })
+        | null;
+      list?.openCreateDialogWithPrefill?.(prefill);
+    }
+    if (this.pendingEnvVarPrefill) {
+      const prefill = this.pendingEnvVarPrefill;
+      this.pendingEnvVarPrefill = null;
+      const list = this.shadowRoot?.querySelector('scion-env-var-list') as
+        | (HTMLElement & {
+            openCreateDialogWithPrefill?: (p: {
+              key?: string;
+              description?: string;
+              sensitive?: boolean;
+            }) => void;
+          })
+        | null;
+      list?.openCreateDialogWithPrefill?.(prefill);
     }
   }
 

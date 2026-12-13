@@ -637,6 +637,21 @@ export function projectSshKeyEnabled(): boolean {
 }
 
 /**
+ * Project template bundles (project.template_bundles, ptone/scion#1174):
+ * shows the Export Template wizard on project detail, the "From exported
+ * template…" inspection panel on New Project, and the post-import setup
+ * checklist banner. Presentation only: the hub enforces project.template_bundles
+ * on /api/v1/projects/{id}/export*, /api/v1/projects/import, and
+ * /api/v1/projects/{id}/import-checklist (404 while off). Default OFF.
+ */
+export const PROJECT_TEMPLATE_BUNDLES_FLAG = 'project.template_bundles';
+
+/** Whether project template bundle UI surfaces are enabled in this session. */
+export function projectTemplateBundlesEnabled(): boolean {
+  return isFeatureEnabled(PROJECT_TEMPLATE_BUNDLES_FLAG);
+}
+
+/**
  * Project per-template overrides (hub.project_template_overrides, ptone/scion#7880):
  * shows the Template Overrides editor on Project Settings and resolves per-template
  * override placeholders on Create Agent. Presentation only: the hub enforces

@@ -43,8 +43,11 @@ import {
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
   projectSshKeyEnabled,
+  projectTemplateBundlesEnabled,
   scmMultiProviderEnabled,
 } from '../../utils/feature-flags.js';
+import { executeImportBundle } from '../../client/project-bundle.js';
+import type { ImportPanelStateDetail } from '../shared/project-import-panel.js';
 import { detectScmProvider, scmProviderIcon } from '../../shared/scm.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
 import { current, projectsRoot } from '../../client/crumbs.js';
@@ -61,6 +64,9 @@ type GitWorkspaceMode = 'per-agent' | 'shared' | 'worktree-per-agent';
 
 /** "Start from" value meaning no template. Template options use the project ID. */
 const START_BLANK = 'blank';
+
+/** "Start from" value for importing an exported .scion-project.tgz bundle (P5). */
+const START_EXPORTED_TEMPLATE = 'exported-template';
 
 /** Safety cap on template-list pages followed (see loadTemplates). */
 const MAX_TEMPLATE_PAGES = 20;
@@ -330,9 +336,17 @@ export class ScionPageProjectCreate extends LitElement {
   @state()
   private branch = 'main';
 
-  /** "Start from": START_BLANK or the ID of the selected project template. */
+  /** "Start from": START_BLANK, START_EXPORTED_TEMPLATE, or the ID of the selected project template. */
   @state()
   private startFrom = START_BLANK;
+
+  @state()
+  private importPanelLoaded = false;
+
+  @state()
+  private importState: ImportPanelStateDetail | null = null;
+
+  private seededImportDigest: string | null = null;
 
   @state()
   private mode: WorkspaceType = 'shared';
@@ -474,8 +488,12 @@ export class ScionPageProjectCreate extends LitElement {
   }
 
   private get selectedTemplate(): ProjectTemplate | null {
-    if (this.startFrom === START_BLANK) return null;
+    if (this.startFrom === START_BLANK || this.startFrom === START_EXPORTED_TEMPLATE) return null;
     return this.templates.find((t) => t.id === this.startFrom) ?? null;
+  }
+
+  private get isExportedTemplateMode(): boolean {
+    return this.startFrom === START_EXPORTED_TEMPLATE && projectTemplateBundlesEnabled();
   }
 
   private onLocalPathInput(e: Event): void {
@@ -638,6 +656,16 @@ export class ScionPageProjectCreate extends LitElement {
       border-radius: var(--scion-radius-lg, 0.75rem);
       padding: 1.5rem;
       max-width: 640px;
+    }
+
+    .form-card.wide {
+      max-width: 820px;
+    }
+
+    .import-block-reason {
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-error-text);
+      font-weight: 500;
     }
 
     .form-field {
@@ -1033,6 +1061,30 @@ export class ScionPageProjectCreate extends LitElement {
     this.templateGitRemoteError = null;
     this.slugError = null;
     this.error = null;
+    this.importState = null;
+    this.seededImportDigest = null;
+    if (this.startFrom === START_EXPORTED_TEMPLATE && !this.importPanelLoaded) {
+      void import('../shared/project-import-panel.js').then(() => {
+        this.importPanelLoaded = true;
+      });
+    }
+  }
+
+  private onImportStateChange(e: CustomEvent<ImportPanelStateDetail>): void {
+    this.importState = e.detail;
+    const plan = e.detail.plan;
+    if (plan && plan.digest !== this.seededImportDigest) {
+      this.seededImportDigest = plan.digest;
+      if (!this.name.trim()) {
+        const suggestedName = plan.name || plan.manifest.displayName || plan.manifest.name;
+        if (suggestedName) {
+          this.name = suggestedName;
+        }
+      }
+      if (!this.slugManuallyEdited && this.name.trim()) {
+        this.slug = plan.slug || this.slugify(this.name);
+      }
+    }
   }
 
   private onTemplateGitRemoteInput(e: Event): void {
@@ -1153,6 +1205,11 @@ export class ScionPageProjectCreate extends LitElement {
   }
 
   private async handleSubmit(_e: Event): Promise<void> {
+    if (this.isExportedTemplateMode) {
+      await this.submitFromExportedTemplate();
+      return;
+    }
+
     if (!this.name.trim()) {
       this.error = 'Project name is required.';
       return;
@@ -1375,6 +1432,42 @@ export class ScionPageProjectCreate extends LitElement {
     }
   }
 
+  private async submitFromExportedTemplate(): Promise<void> {
+    const state = this.importState;
+    if (!state?.canSubmit || !state.file || !state.plan) {
+      this.error = state?.blockReason || 'Upload and review a template bundle first.';
+      return;
+    }
+    this.submitting = true;
+    this.error = null;
+    this.slugError = null;
+    try {
+      const req: Parameters<typeof executeImportBundle>[1] = {
+        ...state.request,
+        dryRun: false,
+        expectedDigest: state.plan.digest,
+      };
+      if (this.name.trim()) {
+        req.name = this.name.trim();
+      }
+      if (this.slugManuallyEdited && this.slug.trim()) {
+        req.slug = this.slug.trim();
+      }
+      const res = await executeImportBundle(state.file, req);
+      const projectId = res.project?.id;
+      if (!projectId) {
+        throw new Error('No project ID returned by import.');
+      }
+      dispatchMembershipChanged({ kind: 'project', id: projectId });
+      this.navigateToProject(projectId);
+    } catch (err) {
+      console.error('Failed to import project template bundle:', err);
+      this.error = err instanceof Error ? err.message : 'Failed to import template bundle.';
+    } finally {
+      this.submitting = false;
+    }
+  }
+
   override render() {
     return html`
       <scion-breadcrumb
@@ -1453,12 +1546,28 @@ export class ScionPageProjectCreate extends LitElement {
           .value=${this.startFrom}
           @sl-change=${(e: Event) => this.onStartFromChange(e)}
         >
-          <sl-icon slot="prefix" name=${template ? 'files' : 'file-earmark'}></sl-icon>
+          <sl-icon
+            slot="prefix"
+            name=${this.isExportedTemplateMode
+              ? 'file-earmark-zip'
+              : template
+                ? 'files'
+                : 'file-earmark'}
+          ></sl-icon>
           <sl-option value=${START_BLANK}>
             <sl-icon slot="prefix" name="file-earmark"></sl-icon>
             Blank
             <span slot="suffix" class="opt-desc">Configure everything yourself</span>
           </sl-option>
+          ${projectTemplateBundlesEnabled()
+            ? html`
+                <sl-option value=${START_EXPORTED_TEMPLATE} data-start-from-exported-template>
+                  <sl-icon slot="prefix" name="file-earmark-zip"></sl-icon>
+                  From exported template…
+                  <span slot="suffix" class="opt-desc">Upload a .scion-project.tgz bundle</span>
+                </sl-option>
+              `
+            : nothing}
           ${this.templates.length > 0
             ? html`
                 <sl-divider></sl-divider>
@@ -1961,9 +2070,11 @@ export class ScionPageProjectCreate extends LitElement {
 
   private renderForm(): TemplateResult {
     const template = this.selectedTemplate;
+    const isExported = this.isExportedTemplateMode;
     const workspaceTypes = this.availableWorkspaceTypes;
+    const submitDisabled = this.submitting || (isExported && !this.importState?.canSubmit);
     return html`
-      <div class="form-card">
+      <div class="form-card ${isExported ? 'wide' : ''}">
         ${this.error
           ? html`
               <div class="error-banner">
@@ -1986,28 +2097,52 @@ export class ScionPageProjectCreate extends LitElement {
           </div>
 
           ${this.renderStartFrom(template)}
-          ${template
+          ${isExported
             ? html`
-                ${this.renderTemplateSummary(template)}
-                ${templateWorkspaceType(template) === 'git'
-                  ? this.renderGitRemoteOverride(template)
-                  : nothing}
                 ${this.renderSlugField()}
+                <div class="form-field">
+                  ${this.importPanelLoaded
+                    ? html`
+                        <scion-project-import-panel
+                          @import-state-change=${(e: CustomEvent<ImportPanelStateDetail>) =>
+                            this.onImportStateChange(e)}
+                        ></scion-project-import-panel>
+                      `
+                    : html`<div class="capability-loading"><sl-spinner></sl-spinner></div>`}
+                </div>
               `
-            : this.renderBlankFields(workspaceTypes)}
+            : template
+              ? html`
+                  ${this.renderTemplateSummary(template)}
+                  ${templateWorkspaceType(template) === 'git'
+                    ? this.renderGitRemoteOverride(template)
+                    : nothing}
+                  ${this.renderSlugField()}
+                `
+              : this.renderBlankFields(workspaceTypes)}
           <div class="form-actions">
             <sl-button
               variant="primary"
+              data-create-project-submit
               ?loading=${this.submitting}
-              ?disabled=${this.submitting}
+              ?disabled=${submitDisabled}
               @click=${(e: Event) => this.handleSubmit(e)}
             >
               <sl-icon slot="prefix" name="folder-plus"></sl-icon>
-              ${template ? 'Create from template' : 'Create Project'}
+              ${isExported
+                ? 'Import Project'
+                : template
+                  ? 'Create from template'
+                  : 'Create Project'}
             </sl-button>
             <a href="/projects" style="text-decoration: none;">
               <sl-button variant="default" ?disabled=${this.submitting}> Cancel </sl-button>
             </a>
+            ${isExported && this.importState?.blockReason
+              ? html`<span class="import-block-reason" data-import-block-reason
+                  >${this.importState.blockReason}</span
+                >`
+              : nothing}
           </div>
         </div>
       </div>

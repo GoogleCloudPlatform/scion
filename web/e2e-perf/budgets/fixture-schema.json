@@ -83,6 +83,7 @@
         "experiments.hub.workspace_migration:boolean",
         "experiments.lifecycle.idle_suspend:boolean",
         "experiments.lifecycle.never_suspend:boolean",
+        "experiments.project.template_bundles:boolean",
         "experiments.scm.multi_provider:boolean",
         "experiments.tokenomics.pricing:boolean",
         "experiments.tokenomics.token_budgets:boolean",

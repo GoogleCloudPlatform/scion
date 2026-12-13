@@ -100,11 +100,20 @@ export class ScionEnvVarList extends LitElement {
   }
 
   private openCreateDialog(): void {
+    this.openCreateDialogWithPrefill();
+  }
+
+  /** Opens the Create Env Var dialog prefilled from a deep-link (e.g. post-import checklist). */
+  public openCreateDialogWithPrefill(prefill?: {
+    key?: string;
+    description?: string;
+    sensitive?: boolean;
+  }): void {
     this.dialogMode = 'create';
-    this.dialogKey = '';
+    this.dialogKey = prefill?.key ?? '';
     this.dialogValue = '';
-    this.dialogDescription = '';
-    this.dialogSensitive = false;
+    this.dialogDescription = prefill?.description ?? '';
+    this.dialogSensitive = prefill?.sensitive ?? false;
     this.dialogSecret = false;
     this.dialogInjectionMode = 'as_needed';
     this.dialogAllowProgeny = false;

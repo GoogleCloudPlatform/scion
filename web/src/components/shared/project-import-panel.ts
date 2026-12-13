@@ -1,0 +1,1099 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Reusable project template bundle inspection panel (<scion-project-import-panel>).
+ *
+ * Used by New Project ("From exported template…") and reusable by Hub Templates
+ * Import dialog (P6) with `asTemplate: true`.
+ *
+ * Enforces security controls S8 (expanded pre-start hook script + sha256 directly
+ * above required acknowledgement checkbox), S9 (executable & instruction content
+ * acknowledgement), and S13 (sanitized markdown README via getMarkdownRenderer).
+ */
+
+import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+
+import {
+  dryRunImportBundle,
+  shortDigest,
+  validateBundleSlug,
+  type ImportPlan,
+  type ImportRequest,
+  type PlanAcknowledgement,
+  type PlanConflict,
+  type PlanItem,
+} from '../../client/project-bundle.js';
+import { getMarkdownRenderer } from '../../utils/markdown.js';
+import './bundle-item-tree.js';
+
+export interface ImportPanelStateDetail {
+  canSubmit: boolean;
+  blockReason: string | null;
+  file: File | null;
+  plan: ImportPlan | null;
+  request: ImportRequest;
+}
+
+interface ConflictChoice {
+  action: 'rename' | 'skip';
+  renameTo: string;
+  error: string | null;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function workspaceModeLabel(mode: string | undefined): string {
+  switch (mode) {
+    case 'git':
+      return 'Git Repository';
+    case 'shared':
+      return 'Shared workspace directory';
+    case 'empty-per-agent':
+      return 'Empty directory per agent';
+    case 'unspecified':
+    case '':
+    case undefined:
+      return 'Unspecified (choose below)';
+    default:
+      return mode;
+  }
+}
+
+@customElement('scion-project-import-panel')
+export class ScionProjectImportPanel extends LitElement {
+  @property({ type: Boolean }) asTemplate = false;
+
+  @state() private file: File | null = null;
+  @state() private dragOver = false;
+  @state() private loading = false;
+  @state() private error: string | null = null;
+  @state() private plan: ImportPlan | null = null;
+  @state() private allItems: PlanItem[] = [];
+
+  @state() private excludedIds: string[] = [];
+  @state() private conflictChoices: Record<string, ConflictChoice> = {};
+  @state() private acknowledged = false;
+  @state() private gitRemoteOverride = '';
+  @state() private workspaceModeChoice = 'git';
+  @state() private readmeOpen = false;
+
+  private dryRunGeneration = 0;
+  private renderedReadmeSource = '';
+
+  static override styles = css`
+    :host {
+      display: block;
+    }
+
+    .dropzone {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 1rem 1.25rem;
+      border: 1.5px dashed var(--scion-border-hover);
+      border-radius: var(--scion-radius);
+      background: var(--scion-bg-subtle);
+      cursor: pointer;
+      transition:
+        border-color var(--scion-transition-fast),
+        background var(--scion-transition-fast);
+      margin-bottom: 1rem;
+    }
+
+    .dropzone.drag-over,
+    .dropzone.has-file {
+      border-color: var(--scion-primary);
+      background: var(--scion-primary-tint);
+    }
+
+    .dropzone-left {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      min-width: 0;
+    }
+
+    .dz-icon {
+      width: 2.25rem;
+      height: 2.25rem;
+      border-radius: var(--scion-radius);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.125rem;
+      flex-shrink: 0;
+    }
+
+    .dz-title {
+      font-size: var(--scion-font-size-sm);
+      font-weight: 600;
+      color: var(--scion-text);
+      word-break: break-word;
+    }
+
+    .dz-sub {
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text-muted);
+      margin-top: 0.125rem;
+    }
+
+    .file-input-hidden {
+      display: none;
+    }
+
+    .mono {
+      font-family: var(--scion-font-mono);
+    }
+
+    .loading-box {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 1.25rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      color: var(--scion-text-muted);
+      font-size: var(--scion-font-size-sm);
+    }
+
+    .sections {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .section-card {
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      padding: 0.875rem 1rem;
+      background: var(--scion-surface);
+    }
+
+    .section-card.meta-card {
+      background: var(--scion-bg-subtle);
+    }
+
+    .section-card.exec-card {
+      border-color: var(--scion-error-border);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.625rem;
+    }
+
+    .section-head h3 {
+      margin: 0;
+      font-size: var(--scion-font-size-sm);
+      font-weight: 700;
+      color: var(--scion-text);
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .section-head.warn-head h3 {
+      color: var(--scion-warning-text);
+    }
+
+    .section-head.danger-head h3 {
+      color: var(--scion-error-text);
+    }
+
+    .meta-title-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .meta-title {
+      font-size: var(--scion-font-size-base);
+      font-weight: 700;
+      color: var(--scion-text);
+    }
+
+    .meta-sub {
+      margin-top: 0.25rem;
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text-secondary);
+    }
+
+    .readme-content {
+      padding: 0.625rem 0.75rem;
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      font-size: var(--scion-font-size-xs);
+      line-height: 1.55;
+      color: var(--scion-text-secondary);
+      overflow-x: auto;
+    }
+
+    .readme-content :first-child {
+      margin-top: 0;
+    }
+
+    .readme-content :last-child {
+      margin-bottom: 0;
+    }
+
+    .conflict-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+    }
+
+    .conflict-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      padding: 0.625rem 0.75rem;
+      border-radius: var(--scion-radius);
+      background: var(--scion-warning-bg);
+      border: 1px solid var(--scion-warning-border);
+    }
+
+    .conflict-info {
+      min-width: 12rem;
+      flex: 1 1 12rem;
+    }
+
+    .conflict-id {
+      font-family: var(--scion-font-mono);
+      font-size: var(--scion-font-size-xs);
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .conflict-reason {
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-warning-text);
+      margin-top: 0.125rem;
+    }
+
+    .conflict-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .rename-input {
+      width: 11rem;
+    }
+
+    .field-error {
+      color: var(--scion-error-text);
+      font-size: var(--scion-font-size-xs);
+      margin-top: 0.25rem;
+    }
+
+    .exec-other-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .hook-box {
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      overflow: hidden;
+      margin-bottom: 0.75rem;
+    }
+
+    .hook-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      background: var(--scion-bg-subtle);
+      border-bottom: 1px solid var(--scion-border);
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text);
+    }
+
+    .hook-script {
+      margin: 0;
+      padding: 0.75rem 1rem;
+      background: var(--scion-bg);
+      color: var(--scion-text);
+      font-family: var(--scion-font-mono);
+      font-size: var(--scion-font-size-xs);
+      line-height: 1.5;
+      max-height: 14rem;
+      overflow: auto;
+      white-space: pre;
+    }
+
+    .ack-box {
+      padding: 0.75rem;
+      border-radius: var(--scion-radius);
+      background: var(--scion-error-bg);
+      border: 1px solid var(--scion-error-border);
+    }
+
+    .ack-hint {
+      margin: 0.25rem 0 0 1.625rem;
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-error-text);
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.875rem;
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 0.25rem 0.75rem;
+      margin: 0 0 0.75rem 0;
+      font-size: var(--scion-font-size-xs);
+    }
+
+    .kv-grid dt {
+      color: var(--scion-text-muted);
+      font-weight: 500;
+    }
+
+    .kv-grid dd {
+      margin: 0;
+      color: var(--scion-text);
+      font-weight: 600;
+    }
+
+    .warn-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .warn-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      padding: 0.5rem 0.625rem;
+      border-radius: var(--scion-radius);
+      background: var(--scion-warning-bg);
+      border: 1px solid var(--scion-warning-border);
+      color: var(--scion-warning-text);
+      font-size: var(--scion-font-size-xs);
+      line-height: 1.4;
+    }
+
+    .hint {
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text-muted);
+      margin-top: 0.25rem;
+    }
+
+    @media (max-width: 640px) {
+      .two-col {
+        grid-template-columns: 1fr;
+      }
+    }
+  `;
+
+  override updated(changed: PropertyValues): void {
+    super.updated(changed);
+    if (this.plan?.readme && this.readmeOpen && this.renderedReadmeSource !== this.plan.readme) {
+      void this.renderSanitizedReadme(this.plan.readme);
+    }
+  }
+
+  private async renderSanitizedReadme(markdown: string): Promise<void> {
+    const renderer = await getMarkdownRenderer();
+    const host = this.shadowRoot?.querySelector('[data-readme-host]');
+    if (!host) return;
+    const inert = renderer.renderInertFragment(markdown, { sameOriginImagesOnly: true });
+    const adopted = document.adoptNode(inert);
+    host.replaceChildren(adopted);
+    this.renderedReadmeSource = markdown;
+  }
+
+  private buildResolutionsMap(): Record<string, string> {
+    const out: Record<string, string> = {};
+    const activeConflictIds = new Set((this.plan?.conflicts ?? []).map((c) => c.itemId));
+    for (const [itemId, choice] of Object.entries(this.conflictChoices)) {
+      if (!activeConflictIds.has(itemId)) continue;
+      if (choice.action === 'skip') {
+        out[itemId] = 'skip';
+      } else if (choice.action === 'rename' && choice.renameTo.trim()) {
+        out[itemId] = `rename:${choice.renameTo.trim()}`;
+      }
+    }
+    return out;
+  }
+
+  private buildImportRequest(): ImportRequest {
+    const req: ImportRequest = {};
+    if (this.asTemplate) req.asTemplate = true;
+    if (this.acknowledged) req.acknowledgeExecutableContent = true;
+    if (this.plan?.digest) req.expectedDigest = this.plan.digest;
+    if (this.excludedIds.length > 0) {
+      req.selection = { exclude: [...this.excludedIds] };
+    }
+    const resolutions = this.buildResolutionsMap();
+    if (Object.keys(resolutions).length > 0) {
+      req.resolutions = resolutions;
+    }
+    if (this.gitRemoteOverride.trim()) {
+      req.gitRemote = this.gitRemoteOverride.trim();
+    }
+    const bundleWsMode = this.plan?.project?.workspace?.mode;
+    if (!bundleWsMode || bundleWsMode === 'unspecified') {
+      req.workspaceMode = this.workspaceModeChoice;
+    }
+    return req;
+  }
+
+  private computeSubmitGate(): { canSubmit: boolean; blockReason: string | null } {
+    if (!this.file) {
+      return { canSubmit: false, blockReason: 'Upload a .scion-project.tgz bundle first.' };
+    }
+    if (this.loading) {
+      return { canSubmit: false, blockReason: 'Inspecting bundle…' };
+    }
+    if (this.error || !this.plan) {
+      return { canSubmit: false, blockReason: this.error || 'Bundle inspection failed.' };
+    }
+    if ((this.plan.violations?.length ?? 0) > 0) {
+      return {
+        canSubmit: false,
+        blockReason: 'Resolve or deselect items with policy violations before importing.',
+      };
+    }
+    for (const conflict of this.plan.conflicts ?? []) {
+      const choice = this.conflictChoices[conflict.itemId];
+      if (!choice) {
+        return {
+          canSubmit: false,
+          blockReason: `Choose rename or skip for conflict ${conflict.itemId}.`,
+        };
+      }
+      if (choice.action === 'rename') {
+        const slugErr = validateBundleSlug(choice.renameTo);
+        if (slugErr) {
+          return {
+            canSubmit: false,
+            blockReason: `Invalid rename slug for ${conflict.itemId}: ${slugErr}`,
+          };
+        }
+      }
+    }
+    if ((this.plan.acknowledgements?.length ?? 0) > 0 && !this.acknowledged) {
+      return {
+        canSubmit: false,
+        blockReason: 'Acknowledge executable content to continue.',
+      };
+    }
+    return { canSubmit: true, blockReason: null };
+  }
+
+  private emitState(): void {
+    const { canSubmit, blockReason } = this.computeSubmitGate();
+    this.dispatchEvent(
+      new CustomEvent<ImportPanelStateDetail>('import-state-change', {
+        detail: {
+          canSubmit,
+          blockReason,
+          file: this.file,
+          plan: this.plan,
+          request: this.buildImportRequest(),
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private async runDryRun(resetChoices: boolean): Promise<void> {
+    if (!this.file) return;
+    const gen = ++this.dryRunGeneration;
+    this.loading = true;
+    this.error = null;
+    this.emitState();
+
+    try {
+      const req: ImportRequest = {
+        dryRun: true,
+      };
+      if (this.asTemplate) req.asTemplate = true;
+      if (!resetChoices && this.excludedIds.length > 0) {
+        req.selection = { exclude: [...this.excludedIds] };
+      }
+
+      const plan = await dryRunImportBundle(this.file, req);
+      if (gen !== this.dryRunGeneration) return;
+
+      this.plan = plan;
+      this.renderedReadmeSource = '';
+
+      if (resetChoices) {
+        this.allItems = [...plan.items];
+        this.excludedIds = [];
+        this.acknowledged = false;
+        this.gitRemoteOverride = '';
+        this.readmeOpen = Boolean(plan.readme);
+        const initialConflicts: Record<string, ConflictChoice> = {};
+        for (const c of plan.conflicts ?? []) {
+          initialConflicts[c.itemId] = {
+            action: 'rename',
+            renameTo: `${c.slug}-2`,
+            error: null,
+          };
+        }
+        this.conflictChoices = initialConflicts;
+      } else {
+        // Ensure any newly surfaced conflicts have a default choice
+        const nextConflicts = { ...this.conflictChoices };
+        for (const c of plan.conflicts ?? []) {
+          if (!nextConflicts[c.itemId]) {
+            nextConflicts[c.itemId] = {
+              action: 'rename',
+              renameTo: `${c.slug}-2`,
+              error: null,
+            };
+          }
+        }
+        this.conflictChoices = nextConflicts;
+      }
+    } catch (err) {
+      if (gen !== this.dryRunGeneration) return;
+      this.error = err instanceof Error ? err.message : 'Failed to inspect template bundle.';
+      if (resetChoices) {
+        this.plan = null;
+        this.allItems = [];
+      }
+    } finally {
+      if (gen === this.dryRunGeneration) {
+        this.loading = false;
+        this.emitState();
+      }
+    }
+  }
+
+  private handleFilePicked(file: File | null): void {
+    if (!file) return;
+    this.file = file;
+    void this.runDryRun(true);
+  }
+
+  private onFileInputChange(e: Event): void {
+    const input = e.target as HTMLInputElement;
+    const picked = input.files?.[0] ?? null;
+    this.handleFilePicked(picked);
+  }
+
+  private onDrop(e: DragEvent): void {
+    e.preventDefault();
+    this.dragOver = false;
+    const dropped = e.dataTransfer?.files?.[0] ?? null;
+    this.handleFilePicked(dropped);
+  }
+
+  private triggerFilePicker(): void {
+    const input = this.shadowRoot?.querySelector('input[type="file"]') as HTMLInputElement | null;
+    input?.click();
+  }
+
+  private onSelectionChange(e: CustomEvent<{ excludedIds: string[] }>): void {
+    this.excludedIds = e.detail.excludedIds;
+    void this.runDryRun(false);
+  }
+
+  private setConflictAction(conflict: PlanConflict, action: 'rename' | 'skip'): void {
+    const prev = this.conflictChoices[conflict.itemId];
+    const renameTo = prev?.renameTo || `${conflict.slug}-2`;
+    this.conflictChoices = {
+      ...this.conflictChoices,
+      [conflict.itemId]: {
+        action,
+        renameTo,
+        error: action === 'rename' ? validateBundleSlug(renameTo) : null,
+      },
+    };
+    this.emitState();
+  }
+
+  private setConflictRename(conflict: PlanConflict, value: string): void {
+    this.conflictChoices = {
+      ...this.conflictChoices,
+      [conflict.itemId]: {
+        action: 'rename',
+        renameTo: value,
+        error: validateBundleSlug(value),
+      },
+    };
+    this.emitState();
+  }
+
+  private renderDropZone(): TemplateResult {
+    return html`
+      <div
+        class="dropzone ${this.dragOver ? 'drag-over' : ''} ${this.file ? 'has-file' : ''}"
+        data-bundle-dropzone
+        @dragover=${(e: DragEvent) => {
+          e.preventDefault();
+          this.dragOver = true;
+        }}
+        @dragleave=${() => {
+          this.dragOver = false;
+        }}
+        @drop=${(e: DragEvent) => this.onDrop(e)}
+        @click=${() => this.triggerFilePicker()}
+      >
+        <input
+          class="file-input-hidden"
+          type="file"
+          accept=".tgz,.tar.gz,application/gzip,application/x-gzip"
+          data-bundle-file-input
+          @change=${(e: Event) => this.onFileInputChange(e)}
+        />
+        <div class="dropzone-left">
+          <span class="dz-icon">
+            <sl-icon name=${this.file ? 'file-earmark-zip' : 'upload'}></sl-icon>
+          </span>
+          <div>
+            ${this.file
+              ? html`
+                  <div class="dz-title mono">${this.file.name}</div>
+                  <div class="dz-sub">
+                    ${formatBytes(this.file.size)} · Drop another <code>.tgz</code> file to replace
+                  </div>
+                `
+              : html`
+                  <div class="dz-title">Drop a <code>.scion-project.tgz</code> bundle here</div>
+                  <div class="dz-sub">or click to browse your computer</div>
+                `}
+          </div>
+        </div>
+        <sl-button
+          size="small"
+          type="button"
+          @click=${(e: Event) => {
+            e.stopPropagation();
+            this.triggerFilePicker();
+          }}
+        >
+          ${this.file ? 'Change file' : 'Choose file'}
+        </sl-button>
+      </div>
+    `;
+  }
+
+  private renderMetadataCard(plan: ImportPlan): TemplateResult {
+    const m = plan.manifest;
+    const authors = (m.authors ?? []).map((a) => a.name).filter(Boolean);
+    return html`
+      <div class="section-card meta-card" data-import-metadata>
+        <div class="section-head">
+          <div>
+            <div class="meta-title-row">
+              <span class="meta-title">${m.displayName || m.name}</span>
+              ${m.version
+                ? html`<sl-badge variant="primary" pill class="mono">v${m.version}</sl-badge>`
+                : nothing}
+              <sl-badge variant="neutral" pill class="mono" data-bundle-digest>
+                ${shortDigest(plan.digest)}
+              </sl-badge>
+            </div>
+            <div class="meta-sub">
+              ${authors.length > 0 ? html`By <strong>${authors.join(', ')}</strong> · ` : nothing}
+              ${m.license ? html`${m.license} · ` : nothing}
+              ${m.tags?.length
+                ? html`Tags: <span class="mono">${m.tags.join(', ')}</span>`
+                : nothing}
+            </div>
+          </div>
+          <sl-badge variant="success" pill>
+            <sl-icon name="check-circle" style="margin-right: 0.25rem;"></sl-icon>
+            Valid bundle
+          </sl-badge>
+        </div>
+
+        ${m.description
+          ? html`<div class="hint" style="margin-bottom: 0.5rem;">${m.description}</div>`
+          : nothing}
+        ${plan.readme
+          ? html`
+              <sl-details
+                summary="README.md"
+                ?open=${this.readmeOpen}
+                data-readme-details
+                @sl-show=${(e: Event) => {
+                  if (e.target !== e.currentTarget) return;
+                  this.readmeOpen = true;
+                }}
+                @sl-hide=${(e: Event) => {
+                  if (e.target !== e.currentTarget) return;
+                  this.readmeOpen = false;
+                }}
+              >
+                <div class="readme-content" data-readme-host></div>
+              </sl-details>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
+  private renderConflictsSection(conflicts: PlanConflict[]): TemplateResult | typeof nothing {
+    if (conflicts.length === 0) return nothing;
+    return html`
+      <div class="section-card" data-import-conflicts>
+        <div class="section-head warn-head">
+          <h3>
+            <sl-icon name="exclamation-triangle"></sl-icon>
+            Conflicts
+            <sl-badge variant="warning" pill>${conflicts.length}</sl-badge>
+          </h3>
+          <span class="hint" style="margin: 0;"
+            >Global-shadowing items must be renamed or skipped</span
+          >
+        </div>
+        <div class="conflict-list">
+          ${conflicts.map((c) => {
+            const choice = this.conflictChoices[c.itemId] ?? {
+              action: 'rename' as const,
+              renameTo: `${c.slug}-2`,
+              error: null,
+            };
+            return html`
+              <div class="conflict-row" data-conflict-row=${c.itemId}>
+                <div class="conflict-info">
+                  <div class="conflict-id">${c.itemId}</div>
+                  <div class="conflict-reason">${c.reason}</div>
+                </div>
+                <div class="conflict-controls">
+                  <sl-button-group>
+                    <sl-button
+                      size="small"
+                      variant=${choice.action === 'rename' ? 'primary' : 'default'}
+                      data-conflict-rename-btn=${c.itemId}
+                      @click=${() => this.setConflictAction(c, 'rename')}
+                    >
+                      Rename
+                    </sl-button>
+                    <sl-button
+                      size="small"
+                      variant=${choice.action === 'skip' ? 'primary' : 'default'}
+                      data-conflict-skip-btn=${c.itemId}
+                      @click=${() => this.setConflictAction(c, 'skip')}
+                    >
+                      Skip
+                    </sl-button>
+                  </sl-button-group>
+                  ${choice.action === 'rename'
+                    ? html`
+                        <div>
+                          <sl-input
+                            class="rename-input"
+                            size="small"
+                            placeholder="new-slug"
+                            .value=${choice.renameTo}
+                            data-conflict-rename-input=${c.itemId}
+                            @sl-input=${(e: Event) =>
+                              this.setConflictRename(
+                                c,
+                                (e.target as HTMLElement & { value: string }).value
+                              )}
+                          ></sl-input>
+                          ${choice.error
+                            ? html`<div class="field-error">${choice.error}</div>`
+                            : nothing}
+                        </div>
+                      `
+                    : html`<span class="hint" style="margin: 0;"
+                        >Will be omitted from import</span
+                      >`}
+                </div>
+              </div>
+            `;
+          })}
+        </div>
+      </div>
+    `;
+  }
+
+  private renderExecutableSection(acks: PlanAcknowledgement[]): TemplateResult | typeof nothing {
+    if (acks.length === 0) return nothing;
+    const hooks = acks.filter((a) => a.kind === 'pre_start_hook');
+    const others = acks.filter((a) => a.kind !== 'pre_start_hook');
+
+    return html`
+      <div class="section-card exec-card" data-import-executable>
+        <div class="section-head danger-head">
+          <h3>
+            <sl-icon name="shield-exclamation"></sl-icon>
+            Executable &amp; Instruction Content
+          </h3>
+          <sl-badge variant="danger" pill>Review required</sl-badge>
+        </div>
+
+        ${others.length > 0
+          ? html`
+              <div class="exec-other-list">
+                ${others.map(
+                  (a) => html`
+                    <sl-details
+                      summary="${a.title}${a.files?.length ? ` (${a.files.length} files)` : ''}"
+                    >
+                      ${a.description
+                        ? html`<div class="hint" style="margin-top:0;">${a.description}</div>`
+                        : nothing}
+                      ${a.files?.length
+                        ? html`<ul
+                            class="mono"
+                            style="margin:0.375rem 0 0 1rem; padding:0; font-size:0.75rem;"
+                          >
+                            ${a.files.map((f) => html`<li>${f}</li>`)}
+                          </ul>`
+                        : nothing}
+                    </sl-details>
+                  `
+                )}
+              </div>
+            `
+          : nothing}
+        ${hooks.map(
+          (hook) => html`
+            <div class="hook-box" data-pre-start-hook-preview>
+              <div class="hook-header">
+                <span>
+                  <sl-icon name="terminal"></sl-icon>
+                  <strong>Pre-start hook (imported active):</strong> ${hook.title}
+                </span>
+                ${hook.sha256
+                  ? html`<sl-badge variant="neutral" pill class="mono">
+                      ${shortDigest(hook.sha256)}
+                    </sl-badge>`
+                  : nothing}
+              </div>
+              <pre class="hook-script">${hook.script || '(empty script)'}</pre>
+            </div>
+          `
+        )}
+
+        <div class="ack-box">
+          <sl-checkbox
+            ?checked=${this.acknowledged}
+            data-ack-executable-checkbox
+            @sl-change=${(e: Event) => {
+              this.acknowledged = (e.target as HTMLElement & { checked: boolean }).checked;
+              this.emitState();
+            }}
+          >
+            <strong>I have reviewed the scripts and instructions in this template</strong>
+          </sl-checkbox>
+          <div class="ack-hint">
+            Required before creating the project. Once imported, agents in this project run this
+            content with the project's credentials.
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderWorkspaceAndRequirements(plan: ImportPlan): TemplateResult {
+    const ws = plan.project?.workspace;
+    const isUnspecified = !ws?.mode || ws.mode === 'unspecified';
+    const isGit = ws?.mode === 'git' || (isUnspecified && this.workspaceModeChoice === 'git');
+    const warnings = plan.warnings ?? [];
+
+    return html`
+      <div class="two-col">
+        <div class="section-card">
+          <div class="section-head">
+            <h3>Workspace</h3>
+            <sl-badge variant="neutral" pill>
+              <sl-icon name="lock" style="margin-right: 0.25rem;"></sl-icon>
+              ${isUnspecified ? 'Choose mode' : 'From bundle'}
+            </sl-badge>
+          </div>
+          ${isUnspecified
+            ? html`
+                <sl-select
+                  label="Workspace Mode"
+                  size="small"
+                  .value=${this.workspaceModeChoice}
+                  data-import-workspace-mode
+                  @sl-change=${(e: Event) => {
+                    this.workspaceModeChoice = (e.target as HTMLElement & { value: string }).value;
+                    this.emitState();
+                  }}
+                >
+                  <sl-option value="git">Git Repository</sl-option>
+                  <sl-option value="shared">Shared workspace directory</sl-option>
+                  <sl-option value="empty-per-agent">Empty directory per agent</sl-option>
+                </sl-select>
+              `
+            : html`
+                <dl class="kv-grid">
+                  <dt>Mode</dt>
+                  <dd>${workspaceModeLabel(ws?.mode)}</dd>
+                  ${ws?.defaultBranch
+                    ? html`<dt>Default branch</dt>
+                        <dd class="mono">${ws.defaultBranch}</dd>`
+                    : nothing}
+                </dl>
+              `}
+          ${isGit
+            ? html`
+                <div style="margin-top: 0.625rem;">
+                  <sl-input
+                    label="Git Remote URL (optional override)"
+                    size="small"
+                    clearable
+                    placeholder=${ws?.gitRemote || 'https://github.com/org/repo.git'}
+                    .value=${this.gitRemoteOverride}
+                    data-import-git-remote
+                    @sl-input=${(e: Event) => {
+                      this.gitRemoteOverride = (e.target as HTMLElement & { value: string }).value;
+                      this.emitState();
+                    }}
+                    @sl-clear=${() => {
+                      this.gitRemoteOverride = '';
+                      this.emitState();
+                    }}
+                  ></sl-input>
+                  <div class="hint">
+                    ${ws?.gitRemote
+                      ? html`Leave blank to use bundle default (<span class="mono"
+                            >${ws.gitRemote}</span
+                          >).`
+                      : 'Optional repository URL for the imported project.'}
+                  </div>
+                </div>
+              `
+            : nothing}
+        </div>
+
+        <div class="section-card">
+          <div class="section-head">
+            <h3>Requirements &amp; Warnings</h3>
+            ${warnings.length > 0
+              ? html`<sl-badge variant="warning" pill>${warnings.length}</sl-badge>`
+              : html`<sl-badge variant="success" pill>Ready</sl-badge>`}
+          </div>
+          ${warnings.length > 0
+            ? html`
+                <div class="warn-stack">
+                  ${warnings.map(
+                    (w) => html`
+                      <div class="warn-note">
+                        <sl-icon name="exclamation-triangle"></sl-icon>
+                        <span>${w}</span>
+                      </div>
+                    `
+                  )}
+                </div>
+              `
+            : html`<div class="hint">All declared Hub requirements are satisfied.</div>`}
+        </div>
+      </div>
+    `;
+  }
+
+  override render(): TemplateResult {
+    return html`
+      ${this.renderDropZone()}
+      ${this.loading
+        ? html`<div class="loading-box"><sl-spinner></sl-spinner> Inspecting template bundle…</div>`
+        : nothing}
+      ${this.error
+        ? html`
+            <sl-alert variant="danger" open style="margin-bottom: 1rem;">
+              <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+              ${this.error}
+            </sl-alert>
+          `
+        : nothing}
+      ${this.plan
+        ? html`
+            <div class="sections" data-import-inspection-panel>
+              ${(this.plan.violations?.length ?? 0) > 0
+                ? html`
+                    <sl-alert variant="danger" open data-import-violations>
+                      <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+                      <strong>Policy violations prevent import:</strong>
+                      <ul style="margin: 0.375rem 0 0 1.25rem; padding: 0;">
+                        ${this.plan.violations!.map(
+                          (v) =>
+                            html`<li>
+                              ${v.itemId ? html`<code>${v.itemId}</code>: ` : nothing}${v.message}
+                            </li>`
+                        )}
+                      </ul>
+                    </sl-alert>
+                  `
+                : nothing}
+              ${this.renderMetadataCard(this.plan)}
+
+              <div class="section-card">
+                <div class="section-head">
+                  <h3>Contents to Import</h3>
+                  <span class="hint" style="margin: 0;">
+                    ${this.allItems.length - this.excludedIds.length} of ${this.allItems.length}
+                    items selected
+                  </span>
+                </div>
+                <scion-bundle-item-tree
+                  mode="import"
+                  .items=${this.allItems}
+                  .excludedIds=${this.excludedIds}
+                  .warnings=${this.plan.warnings ?? []}
+                  @selection-change=${(e: CustomEvent<{ excludedIds: string[] }>) =>
+                    this.onSelectionChange(e)}
+                ></scion-bundle-item-tree>
+              </div>
+
+              ${this.renderConflictsSection(this.plan.conflicts ?? [])}
+              ${this.renderExecutableSection(this.plan.acknowledgements ?? [])}
+              ${this.renderWorkspaceAndRequirements(this.plan)}
+            </div>
+          `
+        : nothing}
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'scion-project-import-panel': ScionProjectImportPanel;
+  }
+}
