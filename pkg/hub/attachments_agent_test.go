@@ -93,12 +93,19 @@ func TestAgentAttachmentRelPath(t *testing.T) {
 
 func TestAttachmentMimeForName(t *testing.T) {
 	tests := map[string]string{
-		"shot.PNG":   "image/png",
-		"notes.md":   "text/markdown",
-		"main.go":    "text/plain",
-		"widget.ts":  "text/plain", // not video/mp2t, whatever /etc/mime.types says
-		"data.blob":  "application/octet-stream",
-		"report.pdf": "application/pdf",
+		"shot.PNG":      "image/png",
+		"notes.md":      "text/markdown",
+		"main.go":       "text/plain",
+		"widget.ts":     "text/plain", // not video/mp2t, whatever /etc/mime.types says
+		"data.blob":     "application/octet-stream",
+		"report.pdf":    "application/pdf",
+		"report.html":   "text/html",
+		"page.htm ":     "text/html",
+		"ssi.shtml":     "text/html",
+		"doc.xhtml":     "application/xhtml+xml",
+		"archive.mhtml": "multipart/related",
+		"snapshot.mht":  "multipart/related",
+		"diagram.svg":   "image/svg+xml",
 	}
 	for name, want := range tests {
 		if got := attachmentMimeForName(name); got != want {
@@ -150,18 +157,46 @@ func TestIngestAgentAttachments(t *testing.T) {
 	}
 }
 
-// The agent path never calls ClassifyAttachment, so the markup refusal only
-// reaches it through SanitizeFilename. Before that, an agent could publish an
-// .html file into a chat and the hub would store it as text/html.
-func TestIngestAgentAttachments_RefusesMarkup(t *testing.T) {
+// Agent staged-path attachments accept markup extensions with their canonical
+// download-only MIME types (ptone/scion#1098), while still refusing dangerous
+// executable extensions.
+func TestIngestAgentAttachments_AcceptsMarkupAsDownloadOnly(t *testing.T) {
 	srv, _, project, sharedDir := agentAttachmentServer(t)
 
-	for _, name := range []string{"evil.html", "diagram.svg", "page.htm "} {
-		staged := stageAgentFile(t, sharedDir, name, `<img src=x onerror=alert(1)>`)
-		refs, _ := srv.ingestAgentAttachments(context.Background(), project.ID, "agent-1", []string{staged})
-		if len(refs) != 0 {
-			t.Errorf("%q was published as %+v; markup extensions are refused on both paths", name, refs)
+	cases := []struct {
+		name     string
+		wantMime string
+	}{
+		{"report.html", "text/html"},
+		{"diagram.svg", "image/svg+xml"},
+		{"page.htm ", "text/html"},
+		{"doc.xhtml", "application/xhtml+xml"},
+		{"ssi.shtml", "text/html"},
+		{"archive.mhtml", "multipart/related"},
+		{"snapshot.mht", "multipart/related"},
+	}
+	for _, tc := range cases {
+		staged := stageAgentFile(t, sharedDir, tc.name, `<img src=x onerror=alert(1)>`)
+		refs, warnings := srv.ingestAgentAttachments(context.Background(), project.ID, "agent-1", []string{staged})
+		if len(warnings) != 0 {
+			t.Errorf("%q: unexpected warnings: %+v", tc.name, warnings)
 		}
+		if len(refs) != 1 {
+			t.Fatalf("%q: got %d refs, want 1", tc.name, len(refs))
+		}
+		if refs[0].MimeType != tc.wantMime {
+			t.Errorf("%q: mime = %q, want %q", tc.name, refs[0].MimeType, tc.wantMime)
+		}
+		if IsImageMime(refs[0].MimeType) {
+			t.Errorf("%q: mime %q must not be inline image", tc.name, refs[0].MimeType)
+		}
+	}
+
+	// Dangerous extensions remain refused.
+	stagedExe := stageAgentFile(t, sharedDir, "evil.hta", `<script>alert(1)</script>`)
+	refs, warnings := srv.ingestAgentAttachments(context.Background(), project.ID, "agent-1", []string{stagedExe})
+	if len(refs) != 0 || len(warnings) != 1 {
+		t.Errorf("evil.hta: refs=%+v warnings=%+v, want refused", refs, warnings)
 	}
 }
 

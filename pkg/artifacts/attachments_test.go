@@ -780,3 +780,67 @@ func TestServeAttachment_ForceDownloadParam(t *testing.T) {
 		})
 	}
 }
+
+// TestServeAttachment_MarkupAlwaysDownloadOnly verifies that HTML, SVG, and
+// related markup attachments are always served with Content-Disposition:
+// attachment, X-Content-Type-Options: nosniff, and sandbox CSP on both local
+// streaming and object-storage signed-URL redirects, even without ?download=1
+// (ptone/scion#1098).
+func TestServeAttachment_MarkupAlwaysDownloadOnly(t *testing.T) {
+	for _, objStore := range []bool{false, true} {
+		mode := "local"
+		if objStore {
+			mode = "object_store"
+		}
+		t.Run(mode, func(t *testing.T) {
+			f := newAttachmentFixture(t, objStore)
+			for _, tc := range []struct {
+				name string
+				mime string
+				body []byte
+			}{
+				{"report.html", "text/html", []byte("<!DOCTYPE html><html><script>alert(1)</script></html>")},
+				{"page.htm", "text/html", []byte("<html><body>hi</body></html>")},
+				{"doc.xhtml", "application/xhtml+xml", []byte(`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"/>`)},
+				{"ssi.shtml", "text/html", []byte(`<!--#echo var="DATE_LOCAL"-->`)},
+				{"archive.mhtml", "multipart/related", []byte("MIME-Version: 1.0\r\n")},
+				{"snap.mht", "multipart/related", []byte("From: <Saved>\r\n")},
+				{"diagram.svg", "image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`)},
+			} {
+				id := f.upload(userU, tc.name, tc.mime, tc.body)
+				base := "/api/v1/chat/attachments/" + id
+				wantStatus := http.StatusOK
+				if objStore {
+					wantStatus = http.StatusFound
+				}
+				out, rec := f.serve(&userU, base, id)
+				if out != ServeWritten || rec.Code != wantStatus {
+					t.Fatalf("%s: outcome %v status %d, want ServeWritten/%d", tc.name, out, rec.Code, wantStatus)
+				}
+				wantAttach := "attachment; filename=" + tc.name
+				if got := rec.Header().Get("Content-Disposition"); got != wantAttach {
+					t.Errorf("%s: Content-Disposition = %q, want %q", tc.name, got, wantAttach)
+				}
+				if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+					t.Errorf("%s: X-Content-Type-Options = %q, want nosniff", tc.name, got)
+				}
+				if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+					t.Errorf("%s: Referrer-Policy = %q, want no-referrer", tc.name, got)
+				}
+				if objStore {
+					rs := f.blobs.(*redirectingStorage)
+					rs.mu.Lock()
+					gotSigned := rs.last.ResponseContentDisposition
+					rs.mu.Unlock()
+					if gotSigned != wantAttach {
+						t.Errorf("%s: signed URL ResponseContentDisposition = %q, want %q", tc.name, gotSigned, wantAttach)
+					}
+				} else {
+					if got := rec.Header().Get("Content-Security-Policy"); got != fileCSP {
+						t.Errorf("%s: Content-Security-Policy = %q, want %q", tc.name, got, fileCSP)
+					}
+				}
+			}
+		})
+	}
+}

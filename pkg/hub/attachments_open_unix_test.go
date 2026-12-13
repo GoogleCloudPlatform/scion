@@ -150,12 +150,12 @@ func TestIngestAgentAttachments_OpenRegularPolicy(t *testing.T) {
 		srv, _, project, sharedDir := agentAttachmentServer(t)
 		dir := filepath.Join(sharedDir, ".attachments", "sender", "msg1")
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "subdir"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "page.html"), []byte("<p>hi</p>"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "script.exe"), []byte("MZ"), 0o644))
 
 		paths := []string{
 			"/scion-volumes/" + attachmentSharedDirName + "/.attachments/sender/msg1/missing.txt",
 			"/scion-volumes/" + attachmentSharedDirName + "/.attachments/sender/msg1/subdir",
-			"/scion-volumes/" + attachmentSharedDirName + "/.attachments/sender/msg1/page.html",
+			"/scion-volumes/" + attachmentSharedDirName + "/.attachments/sender/msg1/script.exe",
 		}
 		wantReasons := []string{
 			attachmentWarnNotFound,

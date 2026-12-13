@@ -589,6 +589,34 @@ describe('scion-chat-message attachment previews', () => {
     expect(apiFetchMock).not.toHaveBeenCalled();
   });
 
+  it('keeps .html, .svg, and related markup attachments strictly download-only (never inline)', async () => {
+    const el = await mountAttachments([
+      { id: 'att-html', name: 'report.html', mime: 'text/html', size: 256 },
+      { id: 'att-htm', name: 'page.htm', mime: 'text/html', size: 128 },
+      { id: 'att-xhtml', name: 'doc.xhtml', mime: 'application/xhtml+xml', size: 128 },
+      { id: 'att-shtml', name: 'ssi.shtml', mime: 'text/html', size: 128 },
+      { id: 'att-mhtml', name: 'archive.mhtml', mime: 'multipart/related', size: 512 },
+      { id: 'att-mht', name: 'snap.mht', mime: 'multipart/related', size: 512 },
+      { id: 'att-svg', name: 'diagram.svg', mime: 'image/svg+xml', size: 300 },
+    ]);
+
+    expect(el.shadowRoot?.querySelector('.attachment-images')).toBeNull();
+    expect(el.shadowRoot?.querySelectorAll('img.attachment-image')).toHaveLength(0);
+    expect(el.shadowRoot?.querySelectorAll('.attachment-preview')).toHaveLength(0);
+    const chips = el.shadowRoot?.querySelectorAll('.download-chip');
+    expect(chips).toHaveLength(7);
+    expect(Array.from(chips ?? []).map((c) => c.getAttribute('href'))).toEqual([
+      '/api/v1/chat/attachments/att-html?download=1',
+      '/api/v1/chat/attachments/att-htm?download=1',
+      '/api/v1/chat/attachments/att-xhtml?download=1',
+      '/api/v1/chat/attachments/att-shtml?download=1',
+      '/api/v1/chat/attachments/att-mhtml?download=1',
+      '/api/v1/chat/attachments/att-mht?download=1',
+      '/api/v1/chat/attachments/att-svg?download=1',
+    ]);
+    expect(apiFetchMock).not.toHaveBeenCalled();
+  });
+
   it('expands an image into the overlay rather than a new tab', async () => {
     respondWithImage();
     const el = await mountAttachments([

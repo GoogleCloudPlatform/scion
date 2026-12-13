@@ -322,9 +322,9 @@ func TestChatUploads_DisallowedMediaTypeRefusedAtFirstChunk(t *testing.T) {
 	env := newChatUploadEnv(t, true, true)
 	ctx := context.Background()
 
-	// 1. Disallowed extension (.html) refused at start.
+	// 1. Disallowed executable extension (.exe) refused at start.
 	badExtRec := chatUploadJSONReq(t, env.srv, env.token, http.MethodPost, "/api/v1/chat/attachments/uploads",
-		UploadStartRequest{Name: "evil.html", Size: 64})
+		UploadStartRequest{Name: "evil.exe", Size: 64})
 	require.Equal(t, http.StatusBadRequest, badExtRec.Code, "body: %s", badExtRec.Body.String())
 
 	// 2. Neutral filename whose first bytes sniff as text/html is refused at
@@ -354,6 +354,59 @@ func TestChatUploads_DisallowedMediaTypeRefusedAtFirstChunk(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), afterSess.Received)
 	assert.True(t, beforeSess.IdleExpiresAt.Equal(afterSess.IdleExpiresAt), "refused chunk must not extend idle_expires_at")
+}
+
+// TestChatUploads_MarkupAcceptedAsDownloadOnly verifies resumable uploads of
+// .html and .svg succeed through start -> chunk -> finalize and download
+// strictly with Content-Disposition: attachment, nosniff, and sandbox CSP
+// (ptone/scion#1098).
+func TestChatUploads_MarkupAcceptedAsDownloadOnly(t *testing.T) {
+	env := newChatUploadEnv(t, true, true)
+
+	cases := []struct {
+		name     string
+		body     []byte
+		wantMime string
+	}{
+		{"report.html", []byte("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>"), "text/html"},
+		{"diagram.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`), "image/svg+xml"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			startRec := chatUploadJSONReq(t, env.srv, env.token, http.MethodPost, "/api/v1/chat/attachments/uploads",
+				UploadStartRequest{Name: tc.name, Size: int64(len(tc.body))})
+			require.Equal(t, http.StatusCreated, startRec.Code, "start body: %s", startRec.Body.String())
+			var started UploadStartResponse
+			require.NoError(t, json.Unmarshal(startRec.Body.Bytes(), &started))
+
+			chunkRec := chatUploadChunkReq(t, env.srv, env.token,
+				"/api/v1/chat/attachments/uploads/"+started.ID+"?offset=0", tc.body)
+			require.Equal(t, http.StatusOK, chunkRec.Code, "chunk body: %s", chunkRec.Body.String())
+
+			finRec := chatUploadJSONReq(t, env.srv, env.token, http.MethodPost,
+				"/api/v1/chat/attachments/uploads/"+started.ID+"/finalize",
+				UploadFinalizeRequest{SHA256: sha256Hex(tc.body)})
+			require.Equal(t, http.StatusOK, finRec.Code, "finalize body: %s", finRec.Body.String())
+
+			var fin UploadFinalizeResponse
+			require.NoError(t, json.Unmarshal(finRec.Body.Bytes(), &fin))
+			var att attachmentUploadResult
+			require.NoError(t, json.Unmarshal(fin.Result, &att))
+			assert.Equal(t, tc.name, att.Name)
+			assert.Equal(t, tc.wantMime, att.MimeType)
+
+			dlReq := httptest.NewRequest(http.MethodGet, "/api/v1/chat/attachments/"+att.ID+"?stream=1", nil)
+			dlReq.Header.Set("Authorization", "Bearer "+env.token)
+			dlRec := httptest.NewRecorder()
+			env.srv.Handler().ServeHTTP(dlRec, dlReq)
+			require.Equal(t, http.StatusOK, dlRec.Code, "download body: %s", dlRec.Body.String())
+			assert.Equal(t, "nosniff", dlRec.Header().Get("X-Content-Type-Options"))
+			assert.Contains(t, dlRec.Header().Get("Content-Disposition"), "attachment")
+			assert.NotContains(t, dlRec.Header().Get("Content-Disposition"), "inline")
+			assert.Contains(t, dlRec.Header().Get("Content-Security-Policy"), "sandbox")
+			assert.Equal(t, tc.body, dlRec.Body.Bytes())
+		})
+	}
 }
 
 func TestChatUploads_ArtifactAttachmentsRequiredAndUnsupportedStorage(t *testing.T) {

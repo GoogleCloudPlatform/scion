@@ -38,9 +38,9 @@ import (
 // out with nosniff and, for non-images, an attachment disposition.
 //
 // Deliberately absent: .js and every other entry of DangerousExtensions, and
-// the markup extensions of refusedMarkupExtensions. .jsx is here and .js is
-// not, because the blocklist is about what a browser will run when a file
-// escapes the download path, and .jsx is not that file.
+// the markup extensions of markupAttachmentMimes (which are download-only).
+// .jsx is here and .js is not, because the blocklist is about what a browser
+// will run when a file escapes the download path, and .jsx is not that file.
 var textLikeExtensions = map[string]bool{
 	".json": true, ".yaml": true, ".yml": true, ".toml": true,
 	".ini": true, ".cfg": true, ".env": true, ".log": true,
@@ -53,34 +53,47 @@ var textLikeExtensions = map[string]bool{
 	".h": true, ".hpp": true, ".cs": true,
 }
 
-// refusedMarkupExtensions are refused on the extension alone, whatever their
-// bytes sniff as.
+// markupAttachmentMimes maps accepted markup extensions to their canonical
+// download-only MIME types (ptone/scion#1098).
 //
-// The allowlist keeps out the sniffed type text/html. It does not keep out
-// .html files: http.DetectContentType answers text/html for seventeen fixed tag
-// signatures, and <img>, <svg> and <video> are not among them, so a document
-// built from those sniffs as text/plain. Before this check, an .html file
-// containing <img src=x onerror=…> was accepted and stored as text — inert,
-// because the download path sends nosniff and an attachment disposition and the
-// preview goes to a text sink, but inert only for as long as all three of those
-// hold at once.
+// Every entry here is deliberately absent from IsImageMime (legacy download)
+// and pkg/artifacts's inlineSafe (artifact-backed download), so downloads
+// always go out with Content-Disposition: attachment,
+// X-Content-Type-Options: nosniff, and a sandbox CSP. Classifying by
+// extension ensures that a markup file whose leading bytes sniff as text/plain
+// (for example `<img src=x onerror=...>` in an `.html` file) is never stored
+// as text/plain — which pkg/artifacts would otherwise serve inline — and that
+// valid HTML documents that sniff as text/html are accepted under their
+// markup extension while non-markup files carrying sniffed text/html remain
+// refused by DangerousMimeTypes.
 //
-// None of these is in textLikeExtensions, so refusing them removes nothing the
-// change set out to accept; and main already refused them in practice, since a
-// browser declares text/html or image/svg+xml for these files and the old gate
-// checked that declaration against the same allowlist. This restores that
-// parity rather than tightening past it.
-//
-// .hta is not here: it is in DangerousExtensions, with the executables it
+// .hta is NOT here: it stays in DangerousExtensions with the executables it
 // belongs to.
-//
-// Enforced in SanitizeFilename as well as here, so the agent --attach path
-// refuses these too — it never calls ClassifyAttachment. The check stays in
-// both places because ClassifyAttachment is also usable on its own, and the
-// two maps should not disagree about which files exist.
-var refusedMarkupExtensions = map[string]bool{
-	".html": true, ".htm": true, ".xhtml": true, ".shtml": true,
-	".mhtml": true, ".mht": true, ".svg": true,
+var markupAttachmentMimes = map[string]string{
+	".html":  "text/html",
+	".htm":   "text/html",
+	".shtml": "text/html",
+	".xhtml": "application/xhtml+xml",
+	".mhtml": "multipart/related",
+	".mht":   "multipart/related",
+	".svg":   "image/svg+xml",
+}
+
+// markupAttachmentMime returns the canonical download-only MIME type when
+// filename has an accepted markup extension, checking both the full normalized
+// name and (for NTFS alternate data stream spellings like "a.html:stream.txt")
+// the stream-stripped name so a markup file can never fall through to
+// text/plain.
+func markupAttachmentMime(filename string) (string, bool) {
+	if mt, ok := markupAttachmentMimes[normalizeAttachmentExt(filename)]; ok {
+		return mt, true
+	}
+	if strings.Contains(filename, ":") {
+		if mt, ok := markupAttachmentMimes[attachmentExt(filename)]; ok {
+			return mt, true
+		}
+	}
+	return "", false
 }
 
 // contentSniffLen is how much of a file http.DetectContentType reads. Passing
@@ -95,6 +108,12 @@ const contentSniffLen = 512
 func ClassifyAttachment(filename string, head []byte) (string, error) {
 	if ext, refused := refusedAttachmentExt(filename); refused {
 		return "", fmt.Errorf("files with a %s extension are not accepted", ext)
+	}
+	// Accepted markup extensions always get their canonical download-only MIME
+	// type so they are never downgraded to text/plain (inline-safe in
+	// pkg/artifacts) and are never refused by the text/html sniff check below.
+	if mt, ok := markupAttachmentMime(filename); ok {
+		return mt, nil
 	}
 	// Use the full-name extension (without stripping ":" stream suffixes) for
 	// text-like MIME classification so POSIX filenames with a colon in the stem

@@ -70,19 +70,22 @@ var agentAttachmentMimes = map[string]string{
 	".yaml": "application/x-yaml",
 	".yml":  "application/x-yaml",
 
-	".go":  "text/plain",
-	".py":  "text/plain",
-	".rs":  "text/plain",
-	".ts":  "text/plain",
-	".tsx": "text/plain",
-	".jsx": "text/plain",
-	".sql": "text/plain",
-	// Unreachable while SanitizeFilename refuses markup extensions: an .html
-	// attachment never gets this far. Kept so the mapping is already right if
-	// #1098 re-admits the type.
-	".html": "text/html",
-	".css":  "text/css",
-	".xml":  "text/xml",
+	".go":    "text/plain",
+	".py":    "text/plain",
+	".rs":    "text/plain",
+	".ts":    "text/plain",
+	".tsx":   "text/plain",
+	".jsx":   "text/plain",
+	".sql":   "text/plain",
+	".html":  "text/html",
+	".htm":   "text/html",
+	".shtml": "text/html",
+	".xhtml": "application/xhtml+xml",
+	".mhtml": "multipart/related",
+	".mht":   "multipart/related",
+	".svg":   "image/svg+xml",
+	".css":   "text/css",
+	".xml":   "text/xml",
 
 	".pdf": "application/pdf",
 	".zip": "application/zip",
@@ -90,6 +93,11 @@ var agentAttachmentMimes = map[string]string{
 
 // attachmentMimeForName guesses a MIME type from a filename.
 func attachmentMimeForName(name string) string {
+	// Check normalized markup extensions first so trailing spaces/dots or ADS
+	// spellings still resolve to their canonical download-only MIME type.
+	if m, ok := markupAttachmentMime(name); ok {
+		return m
+	}
 	ext := strings.ToLower(filepath.Ext(name))
 	if m, ok := agentAttachmentMimes[ext]; ok {
 		return m

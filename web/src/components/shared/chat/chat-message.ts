@@ -366,6 +366,27 @@ const TEXT_MIMES = new Set([
 ]);
 
 /**
+ * Markup MIME types and extensions that are strictly download-only
+ * (ptone/scion#1098): never rendered as inline images or inline text previews.
+ */
+const DOWNLOAD_ONLY_ATTACHMENT_MIMES = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'multipart/related',
+]);
+
+const DOWNLOAD_ONLY_ATTACHMENT_EXTENSIONS = new Set([
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.shtml',
+  '.mhtml',
+  '.mht',
+  '.svg',
+]);
+
+/**
  * Extensions treated as text even when the MIME type does not say so — a
  * browser labels plenty of code files `application/octet-stream`.
  */
@@ -377,7 +398,6 @@ const TEXT_EXTENSIONS = new Set([
   '.csv',
   '.env',
   '.go',
-  '.html',
   '.ini',
   '.js',
   '.json',
@@ -1454,8 +1474,11 @@ function isMarkdownFile(name: string): boolean {
 export function isTextPreviewable(ref: AttachmentRefInfo): boolean {
   if (IMAGE_MIMES.has(ref.mime) || ref.size > PREVIEW_MAX_BYTES) return false;
   const mime = ref.mime.split(';')[0].trim().toLowerCase();
+  if (DOWNLOAD_ONLY_ATTACHMENT_MIMES.has(mime)) return false;
+  const ext = extensionOf(ref.name);
+  if (DOWNLOAD_ONLY_ATTACHMENT_EXTENSIONS.has(ext)) return false;
   if (mime.startsWith('text/') || TEXT_MIMES.has(mime)) return true;
-  return TEXT_EXTENSIONS.has(extensionOf(ref.name));
+  return TEXT_EXTENSIONS.has(ext);
 }
 
 /** First `max` lines of `text`, used for the collapsed slice. */

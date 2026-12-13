@@ -27,7 +27,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
@@ -612,9 +611,9 @@ var errBrokerAttachmentOverBudget = errors.New("attachment over the size limit")
 
 // checkBrokerAttachmentFile checks one file of a broker upload by its name
 // and first bytes (head, at most contentSniffLen): the sanitized name, no
-// two files under one name or one delivered (reduced) name, no HTML or SVG,
-// and a classifiable type. It returns the sanitized name and the MIME type,
-// or an attachmentRejection. It records the name in batch.
+// two files under one name or one delivered (reduced) name, and a classifiable
+// type. It returns the sanitized name and the MIME type, or an
+// attachmentRejection. It records the name in batch.
 func checkBrokerAttachmentFile(batch *brokerAttachmentBatch, name string, head []byte) (string, string, error) {
 	safeName, err := SanitizeFilename(name)
 	if err != nil {
@@ -627,9 +626,6 @@ func checkBrokerAttachmentFile(batch *brokerAttachmentBatch, name string, head [
 	reduced := strings.ToLower(reduceAttachmentName(safeName))
 	if first, ok := batch.reduced[reduced]; ok {
 		return "", "", rejectAttachment("two attachments, %q and %q, are delivered under one file name; rename one", first, safeName)
-	}
-	if messaging.IsHTMLOrSVG(safeName, head) {
-		return "", "", rejectAttachment("HTML and SVG files are not accepted as attachments")
 	}
 	mimeType, err := ClassifyAttachment(safeName, head)
 	if err != nil {
