@@ -268,17 +268,10 @@ func expectFlatRefusal(t *testing.T, w *httptest.ResponseRecorder, status int, c
 	return e
 }
 
-// expectNoCreateSideEffects asserts a refusal happened before
-// beginCreateAttempt: no dispatch-attempt record or file, no launch registry
-// entry, no project directory or marker, no runtime call.
-func expectNoCreateSideEffects(t *testing.T, f *flatInstanceFixture, requestID string) {
+// expectNoCreateSideEffects asserts a refusal left no launch registry entry,
+// no project directory or marker, and no runtime call.
+func expectNoCreateSideEffects(t *testing.T, f *flatInstanceFixture, _ string) {
 	t.Helper()
-	if _, ok := f.srv.dispatchAttempts[requestID]; ok {
-		t.Error("a dispatch attempt was recorded")
-	}
-	if _, err := os.Stat(f.srv.dispatchAttemptPath(requestID)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("dispatch attempt file exists (stat err %v)", err)
-	}
 	f.srv.launchRegistry.mu.Lock()
 	n := len(f.srv.launchRegistry.records)
 	f.srv.launchRegistry.mu.Unlock()
@@ -577,9 +570,6 @@ func TestLegacyInstanceCreate_NonEmptyExpectedTargetRejected(t *testing.T) {
 	}
 	if e.Details["expectedRuntimeTargetId"] != "some-target" {
 		t.Fatalf("details = %v", e.Details)
-	}
-	if _, ok := srv.dispatchAttempts[reqID]; ok {
-		t.Error("refusal must precede the dispatch attempt")
 	}
 	mgr.mu.Lock()
 	starts := mgr.startCalls

@@ -138,14 +138,6 @@ func TestUserSafeErrors_PolicyPreflightHydration_RedactsAndLogsWarn(t *testing.T
 		t.Errorf("response body leaked internal sentinel: %s", body)
 	}
 
-	srv.dispatchAttemptsMu.Lock()
-	for _, a := range srv.dispatchAttempts {
-		if strings.Contains(a.Error, userSafeErrorSentinel) {
-			t.Errorf("dispatch attempt error leaked internal sentinel: %q", a.Error)
-		}
-	}
-	srv.dispatchAttemptsMu.Unlock()
-
 	logged := logBuf.String()
 	if !strings.Contains(logged, "level=WARN") {
 		t.Errorf("expected WARN log record, got: %s", logged)
@@ -436,7 +428,7 @@ func TestUserSafeErrors_RegistrationAndRuntimeSelection_RedactsAndLogsWarn(t *te
 			invoke: func(srv *Server, w *httptest.ResponseRecorder) {
 				srv.writeCreateRegistrationError(w, testSpan, CreateAgentRequest{
 					ID: "agent-reg-1", ProjectID: "proj-1", Name: "agent-reg-1", Slug: "agent-reg-1",
-				}, rawErr, func(int, string) {})
+				}, rawErr)
 			},
 			wantStatus:  http.StatusInternalServerError,
 			wantCode:    ErrCodeRuntimeError,

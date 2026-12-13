@@ -57,7 +57,7 @@ const minAsyncLaunchTimeoutSeconds = 20
 // needs (the resolved hub connection name, opts, the request body already
 // decoded into req) is plain data copied out here, in this synchronous
 // handler goroutine, before go runLaunch starts (design §7 P1b-1 B-6).
-func (s *Server) beginAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx context.Context, req CreateAgentRequest, opts api.StartOptions, mgr agent.Manager, runtimeName string, ss *syncStart, owned *ownedStart, attempt *dispatchAttempt, markAttemptFailed func(int, string), span trace.Span, receivedAt time.Time) bool {
+func (s *Server) beginAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx context.Context, req CreateAgentRequest, opts api.StartOptions, mgr agent.Manager, runtimeName string, ss *syncStart, owned *ownedStart, span trace.Span, receivedAt time.Time) bool {
 	// The GCS download itself runs in runLaunch (design §3.1), but its
 	// directory check only reads the filesystem, so an invalid workspace
 	// directory is answered here with the same 400 the synchronous path
@@ -71,13 +71,11 @@ func (s *Server) beginAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx co
 		signed, modeErr := selectWorkspaceDownloadMode(req)
 		if modeErr != nil {
 			span.SetStatus(codes.Error, modeErr.Error())
-			markAttemptFailed(http.StatusUnprocessableEntity, "workspace download mode not supported")
 			writeWorkspaceDownloadModeUnsupported(w)
 			return false
 		}
-		if _, attemptMsg, httpMessage, err := s.resolveGCSWorkspaceDir(req); errors.Is(err, errInvalidWorkspaceDir) {
+		if _, _, httpMessage, err := s.resolveGCSWorkspaceDir(req); errors.Is(err, errInvalidWorkspaceDir) {
 			span.SetStatus(codes.Error, err.Error())
-			markAttemptFailed(http.StatusBadRequest, attemptMsg)
 			BadRequest(w, httpMessage)
 			return false
 		}
@@ -86,7 +84,6 @@ func (s *Server) beginAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx co
 		// only fail (ptone/scion#3422).
 		if !signed && s.workspaceStorageBucket(req) == "" {
 			span.SetStatus(codes.Error, errWorkspaceStorageUnconfigured.Error())
-			markAttemptFailed(http.StatusUnprocessableEntity, "storage bucket not configured")
 			writeWorkspaceStorageUnconfigured(w)
 			return false
 		}
@@ -99,31 +96,26 @@ func (s *Server) beginAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx co
 	if err := mgr.Preflight(ctx, opts); err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		if d, ok := harnessPolicyRefusalFrom(err); ok {
-			markAttemptFailed(d.HTTPStatus, d.detail())
 			s.writeHarnessPolicyRefusal(w, d, "create agent", req.ID, nil)
 			return false
 		}
 		if re, ok := hostedConfigRefusalFrom(err); ok {
-			markAttemptFailed(http.StatusBadRequest, re.Error())
 			writeHostedConfigRefusalDetails(w, re, nil)
 			return false
 		}
 		if genericCmdMsg, ok := genericCommandErrorFrom(err); ok {
-			markAttemptFailed(emptyGenericCommandStatus, genericCmdMsg)
 			s.agentLifecycleLog.Warn("Agent create failed: preflight: invalid generic command",
 				"agent_id", req.ID, "project_id", req.ProjectID, "run_id", opts.RunID, "error", err)
 			writeGenericCommandRefused(w, opCreateAgent, genericCmdMsg, nil)
 			return false
 		}
 		if tpe, ok := templatePreflightErrorFrom(err); ok {
-			markAttemptFailed(http.StatusUnprocessableEntity, tpe.PublicMessage())
 			s.agentLifecycleLog.Warn("Agent create failed: preflight: invalid template config",
 				"agent_id", req.ID, "project_id", req.ProjectID, "run_id", opts.RunID, "field", tpe.Field, "error", err)
 			writeTemplatePreflightError(w, opCreateAgent, tpe, nil)
 			return false
 		}
 		if errors.Is(err, config.ErrHarnessConfigNotFound) || errors.Is(err, config.ErrTemplateNotFound) {
-			markAttemptFailed(http.StatusNotFound, "failed to create agent")
 			// Names the resource without err's own text, which can carry
 			// broker paths (ptone/scion#3113); the full error is logged.
 			s.agentLifecycleLog.Warn("Agent create failed: preflight: template or harness-config not found",
@@ -131,7 +123,6 @@ func (s *Server) beginAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx co
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, notFoundMessage(opCreateAgent, err, opts.TemplateName), nil)
 			return false
 		}
-		markAttemptFailed(http.StatusInternalServerError, "failed to create agent")
 		// Fixed text, as the synchronous create gives for a Manager.Start
 		// failure (ptone/scion#3113): the raw error can carry runtime
 		// detail. The full error reaches only the broker log.
@@ -165,21 +156,8 @@ func (s *Server) beginAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx co
 		status:         http.StatusCreated,
 		runtimeName:    runtimeName,
 		lc:             lc,
-		onDrainRefused: func() {
-			markAttemptFailed(http.StatusServiceUnavailable, api.BrokerErrCodeBrokerDraining)
-		},
 		writeCancelled: func() {
-			s.writeCreateRegistrationError(w, span, req, errCreateStartCancelled, markAttemptFailed)
-		},
-		onAccepted: func(resp *CreateAgentResponse) {
-			// Complete the dispatch attempt as succeeded with the accepted
-			// response, so a same-replica RequestID replay returns it
-			// without launching twice (design §3.8.2 step 2; B-1).
-			if attempt != nil {
-				s.dispatchAttemptsMu.Lock()
-				s.completeAttempt(attempt, dispatchAttemptSucceeded, http.StatusCreated, resp, nil, "")
-				s.dispatchAttemptsMu.Unlock()
-			}
+			s.writeCreateRegistrationError(w, span, req, errCreateStartCancelled)
 		},
 	})
 }
@@ -207,15 +185,9 @@ type asyncAdmission struct {
 	status      int
 	runtimeName string
 	lc          launchCtx
-	// onDrainRefused, when set, runs before the broker_draining 503 is
-	// written.
-	onDrainRefused func()
 	// writeCancelled writes the refusal for a registration that a stop,
 	// delete or newer start cancelled before the transfer.
 	writeCancelled func()
-	// onAccepted, when set, runs with the accepted response just before it
-	// is written.
-	onAccepted func(resp *CreateAgentResponse)
 }
 
 // acceptAsyncLaunch is the kind-agnostic tail of an async launch's
@@ -273,9 +245,6 @@ func (s *Server) acceptAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx c
 	// the launch is accepted; once tracked, the drain cancels it instead.
 	if !s.trackAsyncLaunch(rec) {
 		cancel()
-		if a.onDrainRefused != nil {
-			a.onDrainRefused()
-		}
 		writeBrokerDraining(w, a.op)
 		return false
 	}
@@ -317,9 +286,6 @@ func (s *Server) acceptAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx c
 		LaunchPending:    true,
 		LaunchID:         a.launchID,
 		LaunchInstanceID: s.launchInstanceID,
-	}
-	if a.onAccepted != nil {
-		a.onAccepted(&resp)
 	}
 	writeJSON(w, a.status, resp)
 

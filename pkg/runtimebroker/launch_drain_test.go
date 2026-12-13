@@ -159,12 +159,6 @@ func TestBrokerDraining_RefusesCreateStartRestart(t *testing.T) {
 			"name": "agent-d2", "requestId": "req-d2", "asyncLaunch": true, "launchId": "L-d2",
 			"launchTimeoutSeconds": 300, "config": map[string]any{"template": "claude"},
 		}))
-		srv.dispatchAttemptsMu.Lock()
-		_, hasAttempt := srv.dispatchAttempts["req-d2"]
-		srv.dispatchAttemptsMu.Unlock()
-		if hasAttempt {
-			t.Fatal("a refused create left a dispatch attempt")
-		}
 	})
 	t.Run("start", func(t *testing.T) {
 		assertDraining(t, serve(http.MethodPost, "/api/v1/agents/agent-d3/start", `{}`))

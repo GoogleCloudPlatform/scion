@@ -374,28 +374,23 @@ func (s *Server) recancelLocalLaunch(key launchKey, agentID, runID string, woken
 // handOff): 400 for an invalid slug, a retryable 503 prior_start_in_progress
 // (with Retry-After) when an earlier start of the name did not finish within
 // the wait, and 409 start_cancelled when the registration was cancelled
-// first. The dispatch attempt is marked failed with the same status, so a
-// RequestID replay runs the create again rather than replaying the refusal.
-func (s *Server) writeCreateRegistrationError(w http.ResponseWriter, span trace.Span, req CreateAgentRequest, err error, markAttemptFailed func(int, string)) {
+// first.
+func (s *Server) writeCreateRegistrationError(w http.ResponseWriter, span trace.Span, req CreateAgentRequest, err error) {
 	s.agentLifecycleLog.Warn("Agent create refused before start",
 		"agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID,
 		"name", req.Name, "slug", req.Slug, "error", err)
 	span.SetStatus(codes.Error, err.Error())
 	switch {
 	case errors.Is(err, errInvalidLaunchSlug):
-		markAttemptFailed(http.StatusBadRequest, "invalid slug")
 		ValidationError(w, "invalid slug", nil)
 	case errors.Is(err, errCreateSupersedeTimeout):
-		markAttemptFailed(http.StatusServiceUnavailable, api.BrokerErrCodePriorStartInProgress)
 		w.Header().Set("Retry-After", createSupersedeRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, api.BrokerErrCodePriorStartInProgress,
 			"Failed to create agent: "+err.Error()+"; retry shortly", nil)
 	case errors.Is(err, errCreateStartCancelled):
-		markAttemptFailed(http.StatusConflict, api.BrokerErrCodeStartCancelled)
 		writeError(w, http.StatusConflict, api.BrokerErrCodeStartCancelled,
 			"Failed to create agent: "+err.Error()+" (stopped, deleted, or superseded by a newer start of the same name)", nil)
 	default:
-		markAttemptFailed(http.StatusInternalServerError, "failed to create agent")
 		RuntimeError(w, runtimeOpError(opCreateAgent, err).Error())
 	}
 }

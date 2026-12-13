@@ -1156,8 +1156,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// No volume in the request may reach a Runtime Broker control path or use
-	// an unsupported volume type for the target runtime; refused before
-	// beginCreateAttempt, so the refusal has no side effect.
+	// an unsupported volume type for the target runtime; refused early so the
+	// refusal has no side effect.
 	{
 		var cfgVols, inlineVols []api.VolumeMount
 		if req.Config != nil {
@@ -1206,16 +1206,16 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Flat Runtime Broker target checks (target required, mismatch,
-	// explicit profile) run after decode and validation and before
-	// beginCreateAttempt, so a refusal has no side effect.
+	// explicit profile) run after decode and validation so a refusal has no
+	// side effect.
 	if refusal := s.createRuntimeTargetRefusal(&req); refusal != nil {
 		span.SetStatus(codes.Error, refusal.code)
 		refusal.write(w)
 		return
 	}
 
-	// Refused while the broker drains for shutdown, before the dispatch
-	// attempt, the registration and any file work (design wave 3 §1 C-e).
+	// Refused while the broker drains for shutdown, before registration and
+	// any file work (design wave 3 §1 C-e).
 	if s.refuseIfDraining(w, "create", req.ID) {
 		return
 	}
@@ -1255,59 +1255,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		attemptKey = req.Name
 	}
 
-	var attempt *dispatchAttempt
-	if req.RequestID != "" {
-		s.dispatchAttemptsMu.Lock()
-		newAttempt, existingAttempt := s.beginCreateAttempt(req.RequestID, attemptKey)
-		if existingAttempt != nil {
-			switch existingAttempt.Status {
-			case dispatchAttemptSucceeded:
-				if existingAttempt.CreatedResponse != nil {
-					status := existingAttempt.HTTPStatus
-					if status == 0 {
-						status = http.StatusCreated
-					}
-					respCopy := *existingAttempt.CreatedResponse
-					s.dispatchAttemptsMu.Unlock()
-					writeJSON(w, status, respCopy)
-					return
-				}
-				if existingAttempt.EnvResponse != nil {
-					respCopy := *existingAttempt.EnvResponse
-					s.dispatchAttemptsMu.Unlock()
-					writeJSON(w, http.StatusAccepted, respCopy)
-					return
-				}
-			case dispatchAttemptInProgress:
-				s.dispatchAttemptsMu.Unlock()
-				// The running attempt may be resetting the home.
-				homeReset.markUnknown()
-				writeError(w, http.StatusConflict, ErrCodeConflict, "create request already in progress", map[string]interface{}{
-					"requestId": req.RequestID,
-				})
-				return
-			case dispatchAttemptFailed:
-				existingAttempt.Status = dispatchAttemptInProgress
-				existingAttempt.Error = ""
-				existingAttempt.UpdatedAt = time.Now()
-				s.completeAttempt(existingAttempt, dispatchAttemptInProgress, 0, nil, nil, "")
-				attempt = existingAttempt
-			}
-		} else {
-			attempt = newAttempt
-		}
-		s.dispatchAttemptsMu.Unlock()
-	}
-
-	markAttemptFailed := func(httpStatus int, message string) {
-		if attempt == nil {
-			return
-		}
-		s.dispatchAttemptsMu.Lock()
-		s.completeAttempt(attempt, dispatchAttemptFailed, httpStatus, nil, nil, message)
-		s.dispatchAttemptsMu.Unlock()
-	}
-
 	// Debug log incoming request
 	if s.config.Debug {
 		s.agentLifecycleLog.Debug("Creating agent", "agent_id", req.ID, "project_id", req.ProjectID, "name", req.Name, "slug", req.Slug)
@@ -1344,8 +1291,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		if msg := globalDirProjectConflict(req.ProjectPath, req.ProjectID, hubGlobalProject); msg != "" {
 			sce := &startContextError{Status: http.StatusConflict, Message: msg}
 			span.SetStatus(codes.Error, startContextSpanText(sce))
-			status := s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
-			markAttemptFailed(status, sce.Error())
+			s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 			return
 		}
 	}
@@ -1360,8 +1306,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if sharedErr != nil {
 		span.SetStatus(codes.Error, startContextSpanText(sharedErr))
-		status := s.writeStartContextError(w, sharedErr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
-		markAttemptFailed(status, sharedErr.Error())
+		s.writeStartContextError(w, sharedErr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 		return
 	}
 	if sharedLayout {
@@ -1383,7 +1328,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if checkErr != nil {
 			sce := s.workspaceConfigStartContextError(checkErr, req.Name)
-			markAttemptFailed(sce.Status, "hub-managed workspace configuration check failed")
 			span.SetStatus(codes.Error, "hub-managed workspace configuration check failed")
 			writeError(w, sce.Status, ErrCodeConflict, sce.Message, nil)
 			return
@@ -1394,7 +1338,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if req.ProjectSlug != "" && req.ProjectPath == "" {
 		globalDir, err := config.GetGlobalDir()
 		if err != nil {
-			markAttemptFailed(http.StatusInternalServerError, "failed to resolve global dir")
 			span.SetStatus(codes.Error, err.Error())
 			// Fixed text only; the cause stays in the broker log
 			// (ptone/scion#3496).
@@ -1424,7 +1367,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if checkErr != nil {
 			sce := s.workspaceConfigStartContextError(checkErr, req.Name)
-			markAttemptFailed(sce.Status, "hub-managed workspace configuration check failed")
 			span.SetStatus(codes.Error, "hub-managed workspace configuration check failed")
 			writeError(w, sce.Status, ErrCodeConflict, sce.Message, nil)
 			return
@@ -1439,7 +1381,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if checkErr != nil {
 			sce := s.workspaceConfigStartContextError(checkErr, req.Name)
-			markAttemptFailed(sce.Status, "hub-managed workspace configuration check failed")
 			span.SetStatus(codes.Error, "hub-managed workspace configuration check failed")
 			writeError(w, sce.Status, ErrCodeConflict, sce.Message, nil)
 			return
@@ -1479,21 +1420,18 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				s.agentLifecycleLog.Warn("project re-link: the re-link also failed; returning the workspace record conflict", "agent", req.Name, "relink_error", err.Error())
 			}
 			sce := s.workspaceConfigStartContextError(checkErr, req.Name)
-			markAttemptFailed(sce.Status, "hub-managed workspace configuration check failed")
 			span.SetStatus(codes.Error, "hub-managed workspace configuration check failed")
 			writeError(w, sce.Status, ErrCodeConflict, sce.Message, nil)
 			return
 		}
 		if err != nil {
 			sce := projectRelinkStartContextError(err)
-			markAttemptFailed(sce.Status, "shared-workspace project re-link failed")
 			span.SetStatus(codes.Error, "shared-workspace project re-link failed")
 			writeError(w, sce.Status, ErrCodeConflict, sce.Message, nil)
 			return
 		}
 		if err := verifySharedProjectIdentity(req.ProjectPath, req.ProjectID); err != nil {
 			sce := s.projectIdentityStartContextError(err, req.Name)
-			markAttemptFailed(sce.Status, "shared-workspace project identity check failed")
 			span.SetStatus(codes.Error, "shared-workspace project identity check failed")
 			writeError(w, sce.Status, ErrCodeConflict, sce.Message, nil)
 			return
@@ -1506,8 +1444,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// hydration (ptone/scion#7865).
 	if sce := s.createCloudRunWorktreePerAgentRefusal(req); sce != nil {
 		span.SetStatus(codes.Error, startContextSpanText(sce))
-		status := s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
-		markAttemptFailed(status, sce.Error())
+		s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 		return
 	}
 	// Likewise refuse worktree-per-agent on shared (NFS) project storage for
@@ -1515,8 +1452,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// env-gather, hydration, or worktree provisioning (ptone/scion#8646).
 	if sce := s.createLocalContainerNFSWorktreePerAgentRefusal(req); sce != nil {
 		span.SetStatus(codes.Error, startContextSpanText(sce))
-		status := s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
-		markAttemptFailed(status, sce.Error())
+		s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 		return
 	}
 
@@ -1534,8 +1470,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Profile:     createRequestProfile(req),
 	}); perr != nil {
 		span.SetStatus(codes.Error, perr.Error())
-		status := s.writeStartContextError(w, perr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
-		markAttemptFailed(status, perr.Error())
+		s.writeStartContextError(w, perr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 		return
 	}
 
@@ -1589,7 +1524,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 						IsHubError:  true,
 						OriginalErr: err,
 					}
-					markAttemptFailed(http.StatusInternalServerError, sce.Message)
 					span.SetStatus(codes.Error, startContextSpanText(sce))
 					s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 					return
@@ -1728,11 +1662,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 					SecretInfo:   respSecretInfo,
 					Alternatives: respAlternatives,
 				}
-				if attempt != nil {
-					s.dispatchAttemptsMu.Lock()
-					s.completeAttempt(attempt, dispatchAttemptSucceeded, http.StatusAccepted, nil, &resp, "")
-					s.dispatchAttemptsMu.Unlock()
-				}
 				writeJSON(w, http.StatusAccepted, resp)
 				return
 			}
@@ -1787,7 +1716,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 					IsHubError:  true,
 					OriginalErr: err,
 				}
-				markAttemptFailed(http.StatusInternalServerError, sce.Message)
 				span.SetStatus(codes.Error, startContextSpanText(sce))
 				s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 			}
@@ -1814,7 +1742,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		HydratedTemplatePath: hydratedTemplatePath,
 		HydratedHCPath:       hydratedHCPath,
 	}); !d.OK {
-		markAttemptFailed(d.HTTPStatus, d.detail())
 		span.SetStatus(codes.Error, d.detail())
 		s.writeHarnessPolicyRefusal(w, d, "create agent", req.ID, nil)
 		return
@@ -1828,7 +1755,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		nfsProfile = req.Config.Profile
 	}
 	if err := s.checkNFSForDispatch(r.Context(), req.Name, req.ProjectPath, req.ProjectSlug, nfsProfile); err != nil {
-		markAttemptFailed(http.StatusServiceUnavailable, "NFS mount check failed: "+err.Error())
 		span.SetStatus(codes.Error, "NFS workspace storage is not available: "+err.Error())
 		writeError(w, http.StatusServiceUnavailable, "nfs_unavailable",
 			"NFS workspace storage is not available: "+err.Error(), nil)
@@ -1848,10 +1774,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// tryProvisionWorktree off the reprovision path entirely.
 	if req.Reprovision && req.WorkspaceMode == store.WorkspaceModeWorktreePerAgent {
 		const msg = "reprovision refused: worktree-per-agent workspaces are not supported by reincarnate"
-		// O-a (review p1b-r2): use the same dispatch-attempt message as the
-		// sibling A4.2 refusal below, so dispatch-attempt consumers can match
-		// one string regardless of which precondition refused the request.
-		markAttemptFailed(http.StatusConflict, "reprovision refused")
 		span.SetStatus(codes.Error, msg)
 		Conflict(w, "Failed to provision agent: "+msg)
 		return
@@ -1884,7 +1806,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if !provisionOK {
 		s.agentLifecycleLog.Info("Agent create refused: a removal of the agent's retained files is in progress",
 			"agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID, "slug", purgeKeySlug)
-		markAttemptFailed(http.StatusConflict, api.BrokerErrCodeRetainedPurgeInProgress)
 		span.SetStatus(codes.Error, "retained purge in progress")
 		RetainedPurgeInProgress(w, "create")
 		return
@@ -1893,7 +1814,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 
 	ss, ssErr := s.beginCreateRegistration(ctx, req)
 	if ssErr != nil {
-		s.writeCreateRegistrationError(w, span, req, ssErr, markAttemptFailed)
+		s.writeCreateRegistrationError(w, span, req, ssErr)
 		return
 	}
 	var unbindStart, finishTracked func()
@@ -1986,14 +1907,12 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if d, refused := harnessPolicyRefusalFrom(err); refused {
-			markAttemptFailed(d.HTTPStatus, d.detail())
 			span.SetStatus(codes.Error, d.detail())
 			s.writeHarnessPolicyRefusal(w, d, "create agent", req.ID, nil)
 			return
 		}
 		span.SetStatus(codes.Error, startContextSpanText(err))
-		status := s.writeStartContextError(w, err, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
-		markAttemptFailed(status, err.Error())
+		s.writeStartContextError(w, err, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 		return
 	}
 	opts := sc.Opts
@@ -2027,8 +1946,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if perr != nil {
 			span.SetStatus(codes.Error, perr.Error())
-			status := s.writeStartContextError(w, perr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
-			markAttemptFailed(status, perr.Error())
+			s.writeStartContextError(w, perr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 			return
 		}
 		opts.ResolvedPlacement, opts.PlacementResolved = rp, true
@@ -2084,7 +2002,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		default:
 			// runLaunch completes the ownership mirror only for an accepted
 			// launch; a refused one leaves it to the deferred release.
-			ownedHandoff = s.beginAsyncLaunch(w, r, ctx, req, opts, sc.Manager, sc.RuntimeType, ss, sc.ownedStart, attempt, markAttemptFailed, span, createStart)
+			ownedHandoff = s.beginAsyncLaunch(w, r, ctx, req, opts, sc.Manager, sc.RuntimeType, ss, sc.ownedStart, span, createStart)
 			if ownedHandoff {
 				ownedAbandon.handOff()
 			}
@@ -2098,7 +2016,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// wait gives, rather than a generic failure at Manager.Start. (The async
 	// path checks the same at handOff.)
 	if ss != nil && ss.cancelled() {
-		s.writeCreateRegistrationError(w, span, req, errCreateStartCancelled, markAttemptFailed)
+		s.writeCreateRegistrationError(w, span, req, errCreateStartCancelled)
 		return
 	}
 
@@ -2112,31 +2030,27 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// create never downloads twice.
 	var bootstrapSkipped bootstrapOutcome
 	if req.WorkspaceStoragePath != "" {
-		var attemptMsg, httpMessage string
+		var httpMessage string
 		var dlErr error
 		ownedAbandon.markWriting()
 		if testHookCreateBeforeWorkspaceDownload != nil {
 			testHookCreateBeforeWorkspaceDownload(opts)
 		}
-		opts, attemptMsg, httpMessage, dlErr = s.downloadWorkspaceFromGCS(context.WithValue(ctx, bootstrapOutcomeKey{}, &bootstrapSkipped), req, opts)
+		opts, _, httpMessage, dlErr = s.downloadWorkspaceFromGCS(context.WithValue(ctx, bootstrapOutcomeKey{}, &bootstrapSkipped), req, opts)
 		if dlErr != nil {
 			span.SetStatus(codes.Error, dlErr.Error())
 			if errors.Is(dlErr, errInvalidWorkspaceDir) {
-				markAttemptFailed(http.StatusBadRequest, attemptMsg)
 				BadRequest(w, httpMessage)
 				return
 			}
 			if errors.Is(dlErr, errWorkspaceStorageUnconfigured) {
-				markAttemptFailed(http.StatusUnprocessableEntity, attemptMsg)
 				writeWorkspaceStorageUnconfigured(w)
 				return
 			}
 			if errors.Is(dlErr, errWorkspaceDownloadModeUnsupported) {
-				markAttemptFailed(http.StatusUnprocessableEntity, attemptMsg)
 				writeWorkspaceDownloadModeUnsupported(w)
 				return
 			}
-			markAttemptFailed(http.StatusInternalServerError, attemptMsg)
 			writeRuntimeErrorWithCause(w, httpMessage, dlErr)
 			return
 		}
@@ -2158,7 +2072,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				"agent_id", req.ID, "project_id", req.ProjectID,
 				"name", req.Name, "slug", req.Slug, "error", sanitizeFailureCause(err.Error()))
 			span.SetStatus(codes.Error, err.Error())
-			markAttemptFailed(http.StatusInternalServerError, "failed to create agent")
 			RuntimeError(w, runtimeOpError(opCreateAgent, err).Error())
 			return
 		}
@@ -2171,7 +2084,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			testHookSyncCreateBeforeBind(req)
 		}
 		if ss.cancelled() {
-			s.writeCreateRegistrationError(w, span, req, errCreateStartCancelled, markAttemptFailed)
+			s.writeCreateRegistrationError(w, span, req, errCreateStartCancelled)
 			return
 		}
 		if req.ProvisionOnly {
@@ -2221,7 +2134,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		var cfg *api.ScionConfig
 		var err error
 		if (req.MoveReincarnationID != "") != (req.ExpectExistingNFSWorkspace == agent.MoveWorkspaceFreshAgentDir) || req.Reprovision && req.MoveReincarnationID != "" {
-			markAttemptFailed(http.StatusBadRequest, "invalid forced move provision")
 			BadRequest(w, "a forced move's provision needs both the fresh-agent-dir expectation and the move reincarnation ID, on a provision that is not a reprovision")
 			return
 		}
@@ -2234,14 +2146,12 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			opts.WorkspaceSource = req.WorkspaceSource
 			checker, ok := sc.Manager.(moveWorkspaceAbsenceChecker)
 			if !ok {
-				markAttemptFailed(http.StatusConflict, "moved agent workspace not confirmed")
 				writeError(w, http.StatusConflict, api.BrokerErrCodeMoveTargetNotFresh, "this broker cannot confirm that a moved agent has no files here", nil)
 				return
 			}
 			if paths, chkErr := checker.CheckMoveWorkspaceAbsent(ctx, opts); chkErr != nil {
 				s.agentLifecycleLog.Warn("Agent move: refusing to recreate the agent over files on this broker",
 					"agent_id", req.ID, "project_id", req.ProjectID, "paths", paths, "error", chkErr)
-				markAttemptFailed(http.StatusConflict, "moved agent has files on this broker")
 				span.SetStatus(codes.Error, "moved agent has files on this broker")
 				// Fixed text: the paths are logged above, never returned
 				// (ptone/scion#3113).
@@ -2255,14 +2165,12 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		} else if req.ExpectExistingNFSWorkspace != "" {
 			checker, ok := sc.Manager.(nfsMoveWorkspaceChecker)
 			if !ok {
-				markAttemptFailed(http.StatusConflict, "moved agent workspace not confirmed")
 				Conflict(w, "this broker cannot confirm a moved agent's NFS workspace")
 				return
 			}
 			if path, chkErr := checker.CheckNFSMoveWorkspace(opts.ProjectPath, req.ProjectID, opts.Name, req.ExpectExistingNFSWorkspace); chkErr != nil {
 				s.agentLifecycleLog.Warn("Agent move: the agent's workspace is not on this broker's NFS export; refusing to provision",
 					"agent_id", req.ID, "project_id", req.ProjectID, "path", path, "error", chkErr)
-				markAttemptFailed(http.StatusConflict, "moved agent workspace missing")
 				span.SetStatus(codes.Error, chkErr.Error())
 				Conflict(w, "Failed to provision moved agent: "+chkErr.Error())
 				return
@@ -2290,13 +2198,11 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 					"agent_id", req.ID, "project_id", req.ProjectID, "run_id", opts.RunID)
 			}
 			if d, ok := harnessPolicyRefusalFrom(err); ok {
-				markAttemptFailed(d.HTTPStatus, d.detail())
 				span.SetStatus(codes.Error, d.detail())
 				s.writeHarnessPolicyRefusal(w, d, "provision agent", req.ID, nil)
 				return
 			}
 			if workspaceNotPermittedFrom(err) {
-				markAttemptFailed(http.StatusBadRequest, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
 				span.SetStatus(codes.Error, api.LaunchCodeWorkspaceNotPermitted)
 				writeWorkspaceNotPermitted(w, nil)
 				return
@@ -2307,24 +2213,20 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			// callers — and the reincarnate worker's failure message — can tell
 			// "refused to run" apart from an actual provisioning error.
 			if errors.Is(err, agent.ErrReprovisionRefused) {
-				markAttemptFailed(http.StatusConflict, "reprovision refused")
 				span.SetStatus(codes.Error, spanErrorText(err))
 				Conflict(w, "Failed to provision agent: "+err.Error())
 				return
 			}
 			span.SetStatus(codes.Error, spanErrorText(err))
 			if errors.Is(err, agent.ErrProjectPathNotInitialized) {
-				markAttemptFailed(http.StatusConflict, err.Error())
 				writeError(w, http.StatusConflict, ErrCodeProjectPathNotInitialized, err.Error(), nil)
 				return
 			}
 			if config.IsAgentStateConflict(err) {
-				markAttemptFailed(http.StatusConflict, "failed to provision agent")
 				writeError(w, http.StatusConflict, ErrCodeConflict, "Failed to provision agent: "+err.Error(), nil)
 				return
 			}
 			if errors.Is(err, config.ErrHarnessConfigNotFound) || errors.Is(err, config.ErrTemplateNotFound) {
-				markAttemptFailed(http.StatusNotFound, "failed to provision agent")
 				// Names the resource without err's own text, which can carry
 				// broker paths (ptone/scion#3113); the full error is logged.
 				s.agentLifecycleLog.Warn("Agent provision failed: template or harness-config not found", append([]any{
@@ -2339,28 +2241,23 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			// blanket 500/502, so the caller gets an actionable response (#2546).
 			var skillErr *agent.SkillResolutionError
 			if errors.As(err, &skillErr) {
-				markAttemptFailed(skillResolutionHTTPStatus(skillErr.Code), "failed to provision agent")
 				SkillResolutionFailed(w, skillErr, provisionSkill.ref)
 				return
 			}
 			// An unusable harness-config provisioner is a configuration
 			// error the caller must fix (ptone/scion#611).
 			if ue, ok := unusableProvisionerFrom(err); ok {
-				markAttemptFailed(http.StatusUnprocessableEntity, ue.PublicMessage())
 				s.writeUnusableProvisioner(w, ue, "provision agent", req.ID, nil)
 				return
 			}
 			if re, ok := hostedConfigRefusalFrom(err); ok {
-				markAttemptFailed(http.StatusBadRequest, re.Error())
 				writeHostedConfigRefusalDetails(w, re, nil)
 				return
 			}
 			if tpe, ok := templatePreflightErrorFrom(err); ok {
-				markAttemptFailed(http.StatusUnprocessableEntity, tpe.PublicMessage())
 				writeTemplatePreflightError(w, "provision agent", tpe, nil)
 				return
 			}
-			markAttemptFailed(http.StatusInternalServerError, "failed to provision agent")
 			s.writeRuntimeOpError(w, ctx, "provision agent", err, "agent_id", req.ID)
 			return
 		}
@@ -2407,11 +2304,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			// attempt of the same reset) and composed a fresh one.
 			HomeReset: req.Reprovision && req.ResetHome,
 		}
-		if attempt != nil {
-			s.dispatchAttemptsMu.Lock()
-			s.completeAttempt(attempt, dispatchAttemptSucceeded, http.StatusCreated, &resp, nil, "")
-			s.dispatchAttemptsMu.Unlock()
-		}
 		writeJSON(w, http.StatusCreated, resp)
 		return
 	}
@@ -2445,46 +2337,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		imageDigestErr, isImageDigestRefusal := imageDigestErrorFrom(err)
 		genericCmdMsg, isGenericCmdErr := genericCommandErrorFrom(err)
 		templatePreflightErr, isTemplatePreflightErr := templatePreflightErrorFrom(err)
-		switch {
-		case isPolicyErr:
-			markAttemptFailed(policyDecision.HTTPStatus, policyDecision.detail())
-		case isUnusable:
-			markAttemptFailed(http.StatusUnprocessableEntity, unusableErr.PublicMessage())
-		case isHostedRefusal:
-			markAttemptFailed(http.StatusBadRequest, hostedErr.Error())
-		case isAgentPolicyRefusal:
-			markAttemptFailed(agentPolicyRefusedStatus, agentPolicyErr.PublicMessage())
-		case isHostNetRefusal:
-			markAttemptFailed(agentPolicyRefusedStatus, hostNetRefusalMsg)
-		case isWorkspaceNotPermitted:
-			markAttemptFailed(http.StatusBadRequest, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
-		case isStorageRefusal:
-			markAttemptFailed(http.StatusUnprocessableEntity, storageErr.PublicMessage())
-		case isResourceRefusal:
-			markAttemptFailed(resourceLimitsStatus, resourceErr.PublicMessage())
-		case isImageDigestRefusal:
-			markAttemptFailed(imageDigestHTTPStatus(imageDigestErr), imageDigestErr.PublicMessage())
-		case isGenericCmdErr:
-			markAttemptFailed(emptyGenericCommandStatus, genericCmdMsg)
-		case isTemplatePreflightErr:
-			markAttemptFailed(http.StatusUnprocessableEntity, templatePreflightErr.PublicMessage())
-		case notFoundErr:
-			markAttemptFailed(http.StatusNotFound, "failed to create agent")
-		case isSkillErr:
-			markAttemptFailed(skillResolutionHTTPStatus(skillErr.Code), "failed to create agent")
-		case errors.Is(err, agent.ErrProjectPathNotInitialized):
-			markAttemptFailed(http.StatusConflict, err.Error())
-		case config.IsAgentStateConflict(err):
-			markAttemptFailed(http.StatusConflict, "failed to create agent")
-		case errors.Is(err, agent.ErrProjectShareNotMounted):
-			markAttemptFailed(http.StatusServiceUnavailable, projectShareNotMountedText(err))
-		case errors.Is(err, scionrt.ErrImageLacksNetnsSetup):
-			markAttemptFailed(http.StatusUnprocessableEntity, launchFailureText[api.LaunchCodeImageLacksNetnsSetup])
-		case errors.Is(err, agent.ErrInvalidMaxDuration):
-			markAttemptFailed(http.StatusUnprocessableEntity, launchFailureText[api.LaunchCodeInvalidMaxDuration])
-		default:
-			markAttemptFailed(http.StatusInternalServerError, "failed to create agent")
-		}
 
 		createSkill := skillFailureFrom(err, opts.RunID)
 		s.agentLifecycleLog.Error("Agent create failed", append(append([]any{
@@ -2640,11 +2492,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if (bootstrapSkipsExistingWorkspace(req) || bootstrapSkipped.skipped) && resp.Agent != nil {
 		resp.Agent.Warnings = append(resp.Agent.Warnings, bootstrapSkippedWarning)
-	}
-	if attempt != nil {
-		s.dispatchAttemptsMu.Lock()
-		s.completeAttempt(attempt, dispatchAttemptSucceeded, http.StatusCreated, &resp, nil, "")
-		s.dispatchAttemptsMu.Unlock()
 	}
 
 	writeJSON(w, http.StatusCreated, resp)

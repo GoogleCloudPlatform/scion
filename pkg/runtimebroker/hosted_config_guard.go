@@ -114,9 +114,8 @@ func writeWorkspaceNotPermitted(w http.ResponseWriter, details map[string]interf
 }
 
 // hostedWorkspaceValidationProjectPath derives the target project's root path
-// for early hosted explicit-workspace validation before beginCreateAttempt or
-// any filesystem side effects. It fails closed whenever the target project is
-// missing or ambiguous.
+// for early hosted explicit-workspace validation before any filesystem side
+// effects. It fails closed whenever the target project is missing or ambiguous.
 func (s *Server) hostedWorkspaceValidationProjectPath(req CreateAgentRequest) (string, error) {
 	if req.ProjectPath != "" {
 		return req.ProjectPath, nil

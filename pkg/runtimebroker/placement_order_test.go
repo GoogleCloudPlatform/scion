@@ -194,17 +194,6 @@ func TestPlacementOrder_AsyncCreateRefused_O4(t *testing.T) {
 	if n := len(rtb.getLaunchReports()); n != 0 {
 		t.Errorf("a refused create sent %d launch reports", n)
 	}
-	f.srv.dispatchAttemptsMu.Lock()
-	defer f.srv.dispatchAttemptsMu.Unlock()
-	var failed bool
-	for _, a := range f.srv.dispatchAttempts {
-		if a.Status == dispatchAttemptFailed && a.HTTPStatus == http.StatusBadRequest && strings.Contains(a.Error, cause) {
-			failed = true
-		}
-	}
-	if !failed {
-		t.Error("the dispatch attempt was not marked failed with the fixed cause")
-	}
 }
 
 // O5: a restart through the agent runtime's restart endpoint whose placement

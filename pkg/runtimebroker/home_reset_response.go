@@ -36,7 +36,6 @@ import (
 type homeResetErrorWriter struct {
 	http.ResponseWriter
 	applied   bool
-	unknown   bool
 	status    int
 	buffering bool
 	buf       bytes.Buffer
@@ -50,15 +49,6 @@ func newHomeResetErrorWriter(w http.ResponseWriter) *homeResetErrorWriter {
 func (w *homeResetErrorWriter) markApplied() {
 	if w != nil {
 		w.applied = true
-	}
-}
-
-// markUnknown records that this answer cannot say whether the home was
-// moved (another attempt of the same request is still running): the
-// detail is left out, so the hub treats the answer as a reset. Safe on nil.
-func (w *homeResetErrorWriter) markUnknown() {
-	if w != nil {
-		w.unknown = true
 	}
 }
 
@@ -87,7 +77,7 @@ func (w *homeResetErrorWriter) finish() {
 	w.buffering = false
 	body := w.buf.Bytes()
 	var resp ErrorResponse
-	if err := json.Unmarshal(body, &resp); err == nil && !w.unknown {
+	if err := json.Unmarshal(body, &resp); err == nil {
 		if resp.Error.Details == nil {
 			resp.Error.Details = map[string]interface{}{}
 		}

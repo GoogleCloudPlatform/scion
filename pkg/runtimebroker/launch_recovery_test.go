@@ -434,64 +434,6 @@ func TestRecoveryTerminalTTL(t *testing.T) {
 	}
 }
 
-// TestRecoverLaunches_DispatchAttemptReplay is C-T6: after a crash, the
-// restarted broker replays the persisted 201 for the dead launch's request
-// ID without launching it again, and recovery still reports the launch
-// failed{broker_restarted} under the dead instance.
-func TestRecoverLaunches_DispatchAttemptReplay(t *testing.T) {
-	mgr1 := newAsyncManager()
-	mgr1.startBlock = make(chan struct{})
-	srv1, _ := newAsyncTestServer(t, mgr1)
-	t.Cleanup(func() {
-		// Let the first process's launch finish before its temp dirs go.
-		close(mgr1.startBlock)
-		waitUntil(t, 5*time.Second, func() bool {
-			srv1.launchRegistry.mu.Lock()
-			defer srv1.launchRegistry.mu.Unlock()
-			return len(srv1.launchRegistry.records) == 0
-		})
-	})
-	body := map[string]any{
-		"name": "agent-6", "requestId": "req-6", "asyncLaunch": true, "launchId": "L-6",
-		"launchTimeoutSeconds": 300, "config": map[string]any{"template": "claude"},
-	}
-	w1 := postCreate(t, srv1, body)
-	if w1.Code != http.StatusCreated {
-		t.Fatalf("first create: %d %s", w1.Code, w1.Body.String())
-	}
-	resp1 := decodeCreateResponse(t, w1)
-	if !waitUntil(t, 2*time.Second, func() bool { return mgr1.StartCallCount() == 1 }) {
-		t.Fatal("first launch never started")
-	}
-	srv1.launchJournal.Close() // the process dies: its lock is released
-
-	cfg := srv1.config
-	cfg.StateDir = srv1.stateDir
-	mgr2 := newAsyncManager()
-	srv2 := New(cfg, mgr2, &runtime.MockRuntime{NameFunc: func() string { return "mock" }}, config.RuntimeBuildRecord{})
-	rtb2 := &mockRuntimeBrokerService{launchReportFunc: appliedReports}
-	srv2.hubMu.Lock()
-	srv2.hubConnections["hub-a"] = &HubConnection{Name: "hub-a", BrokerID: "broker-on-a", HubClient: &stubBrokerHubClient{brokers: rtb2}}
-	srv2.hubMu.Unlock()
-
-	w2 := postCreate(t, srv2, body)
-	if w2.Code != http.StatusCreated {
-		t.Fatalf("replayed create: %d %s", w2.Code, w2.Body.String())
-	}
-	if resp2 := decodeCreateResponse(t, w2); resp2.LaunchID != resp1.LaunchID || resp2.LaunchInstanceID != resp1.LaunchInstanceID {
-		t.Fatalf("replay returned a different accepted response: %+v vs %+v", resp2, resp1)
-	}
-	if mgr2.StartCallCount() != 0 {
-		t.Fatal("the replay launched again")
-	}
-
-	runRecovery(t, srv2)
-	reports := terminalReports(rtb2)
-	if len(reports) != 1 || reports[0].LaunchID != "L-6" || reports[0].ErrorCode != api.LaunchCodeBrokerRestarted || reports[0].InstanceID != srv1.launchInstanceID {
-		t.Fatalf("expected failed{broker_restarted} for L-6 under the dead instance, got %+v", reports)
-	}
-}
-
 // TestRecoverLaunches_ResolvesRuntimeByIdentity covers R1 of the C1 review
 // (design wave 3 §1 C-c step 2): with two runtimes of one type (two
 // Kubernetes clusters), recovery cleans up on the one the launch ran on,

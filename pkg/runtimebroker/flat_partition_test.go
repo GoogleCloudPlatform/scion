@@ -537,20 +537,3 @@ func TestFlatPartition_SingletonReplacementOnOneScope(t *testing.T) {
 		t.Fatalf("C recorded %d agents (%v); A's objects must not be adopted", len(recs), err)
 	}
 }
-
-// TestFlatPartition_DispatchAttemptsArePerInstance: a request ID A has
-// recorded is unknown to B (separate state roots), and A still knows it
-// after a restart.
-func TestFlatPartition_DispatchAttemptsArePerInstance(t *testing.T) {
-	f := newPartitionFixture(t)
-	if a, _ := f.a.srv.beginCreateAttempt("req-1", "agent-a9"); a == nil {
-		t.Fatal("A did not record the attempt")
-	}
-	if _, prior := f.b.srv.beginCreateAttempt("req-1", "agent-b9"); prior != nil {
-		t.Fatalf("B sees A's attempt: %+v", prior)
-	}
-	a2 := newPartitionInstance(t, f.d, "docker-a", f.a.stateDir)
-	if _, prior := a2.srv.beginCreateAttempt("req-1", "agent-a9"); prior == nil {
-		t.Fatal("A lost its attempt across a restart")
-	}
-}
