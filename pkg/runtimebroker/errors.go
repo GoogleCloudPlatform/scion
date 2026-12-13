@@ -70,8 +70,12 @@ const (
 	ErrCodeRuntimeError              = "runtime_error"
 	ErrCodeRuntimeUnavailable        = "runtime_unavailable"
 	ErrCodeHubUnreachable            = "hub_unreachable"
-	ErrCodeTemplateError             = "template_error"
-	ErrCodeSkillResolution           = api.BrokerErrCodeSkillResolution
+	// ErrCodeHubVersionSkew marks a dispatch refused with 412 Precondition
+	// Failed because the Hub omitted a security-critical field (such as
+	// EnvClassifications for SCION_AUTH_TOKEN) due to version skew.
+	ErrCodeHubVersionSkew  = "hub_version_skew"
+	ErrCodeTemplateError   = "template_error"
+	ErrCodeSkillResolution = api.BrokerErrCodeSkillResolution
 
 	// ErrCodeWorkspaceStorageUnconfigured marks a create whose workspace was
 	// uploaded to bucket storage (workspaceStoragePath set) when neither the

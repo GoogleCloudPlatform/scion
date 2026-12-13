@@ -72,16 +72,28 @@ func TestStartResumeRestartHubCredential(t *testing.T) {
 				if strings.Contains(w.Body.String(), credential) {
 					t.Errorf("response body carries the credential value")
 				}
+				if !classified {
+					if w.Code != http.StatusPreconditionFailed {
+						t.Fatalf("status = %d, want 412 (hub_version_skew): %s", w.Code, w.Body.String())
+					}
+					var errResp ErrorResponse
+					if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+						t.Fatalf("decode error body: %v", err)
+					}
+					if errResp.Error.Code != ErrCodeHubVersionSkew {
+						t.Errorf("error code = %q, want %q", errResp.Error.Code, ErrCodeHubVersionSkew)
+					}
+					if mgr.StartCalls() != 0 {
+						t.Fatalf("Manager.Start calls = %d, want 0 on version-skew refusal", mgr.StartCalls())
+					}
+					return
+				}
 				if mgr.StartCalls() != 1 {
 					t.Fatalf("Manager.Start calls = %d, want 1 (status %d: %s)", mgr.StartCalls(), w.Code, w.Body.String())
 				}
 				opts := mgr.LastStartOpts()
-				if classified {
-					if opts.HubIssuedToken != credential {
-						t.Errorf("HubIssuedToken not the classified credential (len %d)", len(opts.HubIssuedToken))
-					}
-				} else if opts.HubIssuedToken != "" {
-					t.Errorf("HubIssuedToken set (len %d) without the hub's classification", len(opts.HubIssuedToken))
+				if opts.HubIssuedToken != credential {
+					t.Errorf("HubIssuedToken not the classified credential (len %d)", len(opts.HubIssuedToken))
 				}
 				if _, ok := opts.Env["SCION_AUTH_TOKEN"]; ok {
 					t.Errorf("the credential reached the agent env as a plain value")

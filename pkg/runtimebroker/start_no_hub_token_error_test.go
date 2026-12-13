@@ -137,7 +137,8 @@ func TestStartWithoutHubIssuedTokenStartsNoContainer(t *testing.T) {
 			name string
 			body map[string]any
 			// started: the control case (a hub-issued token).
-			started bool
+			started  bool
+			wantSkew bool
 		}{
 			{name: "no token", body: map[string]any{"hubEndpoint": lifecycleHubEndpoint}},
 			{name: "resolved env token classified plain", body: map[string]any{
@@ -145,7 +146,7 @@ func TestStartWithoutHubIssuedTokenStartsNoContainer(t *testing.T) {
 				"resolvedEnv":        map[string]string{"SCION_AUTH_TOKEN": fakeCreatorToken},
 				"envClassifications": map[string]api.EnvKind{"SCION_AUTH_TOKEN": api.EnvKindPlain},
 			}},
-			{name: "resolved env token without classifications", body: map[string]any{
+			{name: "resolved env token without classifications", wantSkew: true, body: map[string]any{
 				"hubEndpoint": lifecycleHubEndpoint,
 				"resolvedEnv": map[string]string{"SCION_AUTH_TOKEN": fakeCreatorToken},
 			}},
@@ -188,9 +189,6 @@ func TestStartWithoutHubIssuedTokenStartsNoContainer(t *testing.T) {
 				if runs != 0 {
 					t.Errorf("container starts = %d, want 0", runs)
 				}
-				if w.Code != http.StatusInternalServerError {
-					t.Fatalf("status %d, want 500: %s", w.Code, w.Body.String())
-				}
 				var body struct {
 					Error struct {
 						Code    string `json:"code"`
@@ -199,6 +197,21 @@ func TestStartWithoutHubIssuedTokenStartsNoContainer(t *testing.T) {
 				}
 				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 					t.Fatalf("decode body: %v", err)
+				}
+				if tc.wantSkew {
+					if w.Code != http.StatusPreconditionFailed {
+						t.Fatalf("status %d, want 412: %s", w.Code, w.Body.String())
+					}
+					if body.Error.Code != ErrCodeHubVersionSkew {
+						t.Errorf("code %q, want %q", body.Error.Code, ErrCodeHubVersionSkew)
+					}
+					if !strings.Contains(body.Error.Message, "version skew") {
+						t.Errorf("message %q does not name version skew", body.Error.Message)
+					}
+					return
+				}
+				if w.Code != http.StatusInternalServerError {
+					t.Fatalf("status %d, want 500: %s", w.Code, w.Body.String())
 				}
 				if body.Error.Code != ErrCodeRuntimeError {
 					t.Errorf("code %q, want %q", body.Error.Code, ErrCodeRuntimeError)

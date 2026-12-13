@@ -17,6 +17,7 @@ package runtimebroker
 import (
 	"context"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -62,10 +63,11 @@ func TestBuildStartContext_AgentTokenIsHubIssuedOnly(t *testing.T) {
 		conns  []func() *HubConnection
 		header string
 		// cfg adjusts the broker config (ContainerHubEndpoint is preset).
-		cfg     func(*ServerConfig)
-		in      startContextInputs
-		wantTok string // the env's SCION_AUTH_TOKEN; "" means unset
-		wantEnv map[string]string
+		cfg          func(*ServerConfig)
+		in           startContextInputs
+		wantTok      string // the env's SCION_AUTH_TOKEN; "" means unset
+		wantEnv      map[string]string
+		wantSkewCode string
 	}{
 		{
 			name:    "co-located dispatch, bridge-rewritten endpoint, no hub-issued token",
@@ -156,11 +158,11 @@ func TestBuildStartContext_AgentTokenIsHubIssuedOnly(t *testing.T) {
 			wantEnv: map[string]string{"SCION_HUB_ENDPOINT": remoteHub, "SCION_HUB_URL": remoteHub},
 		},
 		{
-			name:    "resolved env token without classifications, no hub-issued token: dropped",
-			conns:   []func() *HubConnection{remote},
-			header:  "remote",
-			in:      startContextInputs{HubEndpoint: remoteHub, ResolvedEnv: map[string]string{"SCION_AUTH_TOKEN": creatorToken}},
-			wantEnv: map[string]string{"SCION_HUB_ENDPOINT": remoteHub, "SCION_HUB_URL": remoteHub},
+			name:         "resolved env token without classifications, no hub-issued token: 412 hub_version_skew",
+			conns:        []func() *HubConnection{remote},
+			header:       "remote",
+			in:           startContextInputs{HubEndpoint: remoteHub, ResolvedEnv: map[string]string{"SCION_AUTH_TOKEN": creatorToken}},
+			wantSkewCode: ErrCodeHubVersionSkew,
 		},
 		{
 			name:   "hub-issued AgentToken and a creator Config.Env token: only the hub-issued one",
@@ -210,6 +212,22 @@ func TestBuildStartContext_AgentTokenIsHubIssuedOnly(t *testing.T) {
 			in.HTTPRequest = r
 			in.Operation = opCreate
 			sc, err := srv.buildStartContext(context.Background(), in)
+			if tt.wantSkewCode != "" {
+				if err == nil {
+					t.Fatalf("buildStartContext succeeded, want %s refusal", tt.wantSkewCode)
+				}
+				sce, ok := err.(*startContextError)
+				if !ok {
+					t.Fatalf("err = %T (%v), want *startContextError", err, err)
+				}
+				if sce.Status != http.StatusPreconditionFailed || sce.Code != tt.wantSkewCode {
+					t.Fatalf("startContextError = (%d, %q), want (412, %q)", sce.Status, sce.Code, tt.wantSkewCode)
+				}
+				if strings.Contains(sce.Message, creatorToken) {
+					t.Error("error message leaked token value")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("buildStartContext: %v", err)
 			}
