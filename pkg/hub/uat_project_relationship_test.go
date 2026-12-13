@@ -1712,3 +1712,157 @@ func TestProjectUAT_CreateTokenMissingIdentityIsForbidden(t *testing.T) {
 		})
 	}
 }
+
+// TestTokenCreate_HubAdminWithoutProjectRole403Message verifies that a Hub
+// admin (hub-admin or super-admin) without an explicit project-scoped role
+// binding is still refused when minting a project-scoped PAT, and receives a
+// 403 message instructing them to add themselves a project role to create a
+// token for that project. Oracle resistance (real vs nonexistent project
+// returning byte-identical responses) and the plain "forbidden" response for
+// ordinary non-members are preserved.
+func TestTokenCreate_HubAdminWithoutProjectRole403Message(t *testing.T) {
+	const wantHint = "add yourself a project role to create a token for this project"
+
+	t.Run("hub_admin_without_project_role_project_forbidden", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		projectID := tid("uatp-admin-hint-ha-proj")
+		ownerID := tid("uatp-admin-hint-ha-owner")
+		adminID := tid("uatp-admin-hint-ha-admin")
+		createRS1Project(t, s, projectID, ownerID)
+		createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleHubAdmin)
+
+		admin, err := s.GetUser(ctx, adminID)
+		require.NoError(t, err)
+
+		// Shorthand projectId form.
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name": "ha-proj-tok", "projectId": projectID, "scopes": []string{"agent:read"},
+		})
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, ErrCodeForbidden, resp.Error.Code)
+		assert.Contains(t, resp.Error.Message, wantHint)
+		assert.Nil(t, resp.Error.Details)
+
+		// Explicit project boundary form.
+		recExplicit := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name":     "ha-proj-tok-explicit",
+			"boundary": map[string]string{"kind": "project", "projectId": projectID},
+			"scopes":   []string{"agent:read"},
+		})
+		require.Equal(t, http.StatusForbidden, recExplicit.Code, recExplicit.Body.String())
+		assert.JSONEq(t, rec.Body.String(), recExplicit.Body.String())
+
+		// Nonexistent project returns the byte-identical body (oracle resistance).
+		recMissing := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name": "ha-missing-tok", "projectId": tid("uatp-admin-hint-ha-missing"), "scopes": []string{"agent:read"},
+		})
+		require.Equal(t, http.StatusForbidden, recMissing.Code, recMissing.Body.String())
+		assert.JSONEq(t, rec.Body.String(), recMissing.Body.String())
+	})
+
+	t.Run("super_admin_without_project_role_flat_scope_violation", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		projectID := tid("uatp-admin-hint-sa-proj")
+		ownerID := tid("uatp-admin-hint-sa-owner")
+		adminID := tid("uatp-admin-hint-sa-admin")
+		createRS1Project(t, s, projectID, ownerID)
+		createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleSuperAdmin)
+
+		admin, err := s.GetUser(ctx, adminID)
+		require.NoError(t, err)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name": "sa-proj-tok", "projectId": projectID, "scopes": []string{"agent:read"},
+		})
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "scope_violation", resp.Error.Code)
+		assert.Contains(t, resp.Error.Message, wantHint)
+		require.NotNil(t, resp.Error.Details)
+		assert.Equal(t, "agent:read", resp.Error.Details["selector"])
+		assert.Equal(t, string(MintDenialFlatRoleInsufficient), resp.Error.Details["reason"])
+
+		// Nonexistent project returns the byte-identical body (oracle resistance).
+		recMissing := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name": "sa-missing-tok", "projectId": tid("uatp-admin-hint-sa-missing"), "scopes": []string{"agent:read"},
+		})
+		require.Equal(t, http.StatusForbidden, recMissing.Code, recMissing.Body.String())
+		assert.JSONEq(t, rec.Body.String(), recMissing.Body.String())
+	})
+
+	t.Run("hub_admin_without_project_role_flat_scope_violation", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		projectID := tid("uatp-admin-hint-ha-flat-proj")
+		ownerID := tid("uatp-admin-hint-ha-flat-owner")
+		adminID := tid("uatp-admin-hint-ha-flat-admin")
+		createRS1Project(t, s, projectID, ownerID)
+		createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleHubAdmin)
+
+		admin, err := s.GetUser(ctx, adminID)
+		require.NoError(t, err)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name": "ha-flat-tok", "projectId": projectID, "scopes": []string{"project:read"},
+		})
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "scope_violation", resp.Error.Code)
+		assert.Contains(t, resp.Error.Message, wantHint)
+		require.NotNil(t, resp.Error.Details)
+		assert.Equal(t, "project:read", resp.Error.Details["selector"])
+		assert.Equal(t, string(MintDenialFlatRoleInsufficient), resp.Error.Details["reason"])
+	})
+
+	t.Run("super_admin_with_project_role_insufficient_scope_omits_role_hint", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		projectID := tid("uatp-admin-hint-sa-viewer-proj")
+		ownerID := tid("uatp-admin-hint-sa-viewer-owner")
+		adminID := tid("uatp-admin-hint-sa-viewer-admin")
+		createRS1Project(t, s, projectID, ownerID)
+		createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleSuperAdmin)
+		rs4AddProjectRole(t, s, adminID, projectID, store.ProjectRoleViewer)
+
+		admin, err := s.GetUser(ctx, adminID)
+		require.NoError(t, err)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name": "sa-viewer-tok", "projectId": projectID, "scopes": []string{"agent:delete"},
+		})
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "scope_violation", resp.Error.Code)
+		assert.NotContains(t, resp.Error.Message, wantHint)
+	})
+
+	t.Run("super_admin_after_adding_project_role_can_mint", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		projectID := tid("uatp-admin-hint-sa-ok-proj")
+		ownerID := tid("uatp-admin-hint-sa-ok-owner")
+		adminID := tid("uatp-admin-hint-sa-ok-admin")
+		createRS1Project(t, s, projectID, ownerID)
+		createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleSuperAdmin)
+		rs4AddProjectRole(t, s, adminID, projectID, store.ProjectRoleOwner)
+
+		admin, err := s.GetUser(ctx, adminID)
+		require.NoError(t, err)
+
+		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name": "sa-owner-tok", "projectId": projectID, "scopes": []string{"agent:read"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
+}
