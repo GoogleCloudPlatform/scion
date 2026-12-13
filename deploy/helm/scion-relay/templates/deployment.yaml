@@ -36,6 +36,8 @@ limitations under the License.
 {{- end }}
 {{- $imageCheck := include "scion-relay.relayImageCheck" . }}
 {{- $tls := .Values.internalTls }}
+{{- $tlsCsiOn := eq (toString (($tls.csi | default dict).enabled | default false)) "true" }}
+{{- $peerCsiOn := eq (toString ((.Values.peerSecret.csi | default dict).enabled | default false)) "true" }}
 {{- $caSecret := default $tls.existingSecret (trim (toString ($tls.caSecret | default ""))) }}
 {{- $peerChecksum := trim (toString (.Values.peerSecret.checksum | default "")) }}
 {{- $otelEndpoint := trim (toString (.Values.observability.otelEndpoint | default "")) }}
@@ -105,7 +107,7 @@ spec:
             - name: SCION_SERVER_HUB_CONDUIT_PEERSECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.peerSecret.existingSecret }}
+                  name: {{ include "scion-relay.peerSecretName" . }}
                   key: {{ .Values.peerSecret.key | default "SCION_SERVER_HUB_CONDUIT_PEERSECRET" }}
             {{- if $otelEndpoint }}
             - name: SCION_OTEL_ENDPOINT
@@ -181,12 +183,23 @@ spec:
               mountPath: {{ printf "%s/settings.yaml" (include "scion-relay.scionDir" .) | quote }}
               subPath: settings.yaml
               readOnly: true
+            {{- if $tlsCsiOn }}
+            - name: relay-tls-csi
+              mountPath: {{ $tls.certDir | quote }}
+              readOnly: true
+            {{- else }}
             - name: relay-tls
               mountPath: {{ $tls.certDir | quote }}
               readOnly: true
             - name: relay-tls-ca
               mountPath: {{ $tls.caDir | quote }}
               readOnly: true
+            {{- if $peerCsiOn }}
+            - name: conduit-peer-csi
+              mountPath: /var/run/scion/conduit-csi
+              readOnly: true
+            {{- end }}
+            {{- end }}
         {{- if not .Values.cloudsql.nativeSidecar }}
         {{- include "scion-relay.cloudsqlProxyContainer" . | nindent 8 }}
         {{- end }}
@@ -200,6 +213,14 @@ spec:
             items:
               - key: settings.yaml
                 path: settings.yaml
+        {{- if $tlsCsiOn }}
+        - name: relay-tls-csi
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "scion-relay.csiSecretProviderClassName" . | quote }}
+        {{- else }}
         - name: relay-tls
           secret:
             secretName: {{ $tls.existingSecret }}
@@ -216,6 +237,15 @@ spec:
             items:
               - key: {{ $tls.caKey | default "ca.crt" }}
                 path: ca.crt
+        {{- if $peerCsiOn }}
+        - name: conduit-peer-csi
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "scion-relay.csiSecretProviderClassName" . | quote }}
+        {{- end }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -68,6 +68,15 @@ internalTls:
   certDir: /var/run/scion/conduit-tls
   caDir: /var/run/scion/conduit-ca
   allowUnverifiedImage: false
+  # Optional GKE Secret Manager CSI mode (provider: gcp). When enabled, mounts
+  # tls.crt, tls.key, and ca.crt via secrets-store.csi.k8s.io instead of
+  # existingSecret/caSecret.
+  csi:
+    enabled: false
+    secretProviderClassName: ""
+    certSecret: ""
+    keySecret: ""
+    caSecret: ""
 
 # Shared HMAC relay-peer secret (delivered via SCION_SERVER_HUB_CONDUIT_PEERSECRET secretKeyRef).
 peerSecret:
@@ -76,6 +85,13 @@ peerSecret:
   # Plan-time-known rotation token hash (never the secret bytes). Placed on
   # pod annotation scion.dev/conduit-peer-checksum to trigger rolling restarts.
   checksum: ""
+  # Optional GKE Secret Manager CSI mode (provider: gcp). When enabled, uses
+  # SecretProviderClass secretObjects to project the Secret Manager peer secret
+  # into a namespace-local Kubernetes Secret consumed via secretKeyRef.
+  csi:
+    enabled: false
+    secret: ""
+    secretName: ""
 
 # Observability (OTel metrics export via Cloud Monitoring / OTLP gRPC; no /metrics endpoint).
 observability:

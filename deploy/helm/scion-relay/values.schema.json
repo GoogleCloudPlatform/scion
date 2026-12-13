@@ -51,7 +51,18 @@
         "serverName": { "type": "string" },
         "certDir": { "type": "string", "minLength": 1 },
         "caDir": { "type": "string", "minLength": 1 },
-        "allowUnverifiedImage": { "type": "boolean" }
+        "allowUnverifiedImage": { "type": "boolean" },
+        "csi": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "secretProviderClassName": { "type": "string" },
+            "certSecret": { "type": "string" },
+            "keySecret": { "type": "string" },
+            "caSecret": { "type": "string" }
+          }
+        }
       }
     },
     "peerSecret": {
@@ -60,7 +71,16 @@
       "properties": {
         "existingSecret": { "type": "string" },
         "key": { "type": "string", "minLength": 1 },
-        "checksum": { "type": "string" }
+        "checksum": { "type": "string" },
+        "csi": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "secret": { "type": "string" },
+            "secretName": { "type": "string" }
+          }
+        }
       }
     },
     "observability": {

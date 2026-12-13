@@ -57,7 +57,7 @@ expect_fail() {
 }
 
 echo "=== 1. Helm lint --strict ==="
-for vf in "${CHART_DIR}/ci/values-minimal.yaml" "${CHART_DIR}/ci/values-terraform-relay-gke.yaml"; do
+for vf in "${CHART_DIR}/ci/values-minimal.yaml" "${CHART_DIR}/ci/values-terraform-relay-gke.yaml" "${CHART_DIR}/ci/values-csi.yaml"; do
   if helm lint --strict "${CHART_DIR}" -f "${vf}" >/dev/null; then
     pass "helm lint --strict $(basename "${vf}")"
   else
@@ -208,6 +208,58 @@ fi
 
 expect_fail "schema: unknown key under networkPolicy rejected" "additionalProperties|not allowed" --set networkPolicy.unknownField=true
 
+# SecretProviderClass is opt-in (default false).
+if grep -q '^kind: SecretProviderClass$' "${MIN_OUT}" || grep -q '^kind: SecretProviderClass$' "${TF_OUT}"; then
+  fail "SecretProviderClass rendered when CSI mode is disabled"
+else
+  pass "SecretProviderClass omitted by default (CSI disabled)"
+fi
+
+echo "=== 4c. Secret Manager CSI render + kubeconform -strict (design.md §3.4 Mode 3) ==="
+CSI_OUT="${TMP_DIR}/render-csi.yaml"
+if helm template tfha-gke-h3-scion-relay "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-csi.yaml" \
+     --namespace ci-test >"${CSI_OUT}" \
+   && kubeconform -strict -skip SecretProviderClass -summary "${CSI_OUT}"; then
+  pass "CSI fixture render + kubeconform -strict (skipping SecretProviderClass CRD)"
+else
+  fail "CSI fixture render + kubeconform -strict"
+fi
+
+SPC_DOC="${TMP_DIR}/spc-only.yaml"
+awk '/^---$/{if(doc ~ /kind: SecretProviderClass/) print doc; doc=""; next} {doc = doc $0 "\n"} END{if(doc ~ /kind: SecretProviderClass/) print doc}' "${CSI_OUT}" >"${SPC_DOC}"
+
+if grep -q '^apiVersion: secrets-store.csi.x-k8s.io/v1$' "${SPC_DOC}" \
+   && grep -q '^kind: SecretProviderClass$' "${SPC_DOC}" \
+   && grep -q 'provider: gcp' "${SPC_DOC}" \
+   && grep -q 'projects/example-project/secrets/tfha-gke-h3-conduit-tls-relay/versions/latest' "${SPC_DOC}" \
+   && grep -q 'projects/example-project/secrets/tfha-gke-h3-conduit-ca/versions/latest' "${SPC_DOC}" \
+   && grep -q 'projects/example-project/secrets/tfha-gke-h3-conduit-peer/versions/latest' "${SPC_DOC}" \
+   && grep -q 'path: "tls.crt"' "${SPC_DOC}" \
+   && grep -q 'path: "tls.key"' "${SPC_DOC}" \
+   && grep -q 'path: "ca.crt"' "${SPC_DOC}" \
+   && grep -q 'path: "peer-secret"' "${SPC_DOC}" \
+   && grep -q 'secretName: tfha-gke-h3-conduit-peer' "${SPC_DOC}" \
+   && grep -q 'objectName: peer-secret' "${SPC_DOC}" \
+   && grep -q 'key: SCION_SERVER_HUB_CONDUIT_PEERSECRET' "${SPC_DOC}"; then
+  pass "SecretProviderClass renders GCP provider, TLS files, and peer secretObjects"
+else
+  fail "SecretProviderClass document did not match expected CSI spec"
+fi
+
+if grep -q 'driver: secrets-store.csi.k8s.io' "${CSI_OUT}" \
+   && grep -q 'secretProviderClass: "tfha-gke-h3-scion-relay-conduit-csi"' "${CSI_OUT}" \
+   && grep -q 'name: tfha-gke-h3-conduit-peer' "${CSI_OUT}" \
+   && grep -q 'internal_tls_ca_file: /var/run/scion/conduit-tls/ca.crt' "${CSI_OUT}" \
+   && ! grep -q 'name: relay-tls-ca$' "${CSI_OUT}"; then
+  pass "CSI Deployment mounts secrets-store.csi.k8s.io volume, points internal_tls_ca_file at certDir, and refs synced peer Secret"
+else
+  fail "CSI Deployment volume or settings mismatch"
+fi
+
+expect_fail "schema: unknown key under internalTls.csi rejected" "additionalProperties|not allowed" --set internalTls.csi.unknownField=true
+expect_fail "schema: unknown key under peerSecret.csi rejected" "additionalProperties|not allowed" --set peerSecret.csi.unknownField=true
+
 echo "=== 5. Render guards (design.md §3.2) ==="
 expect_fail "guard 1a: missing hubInternalUrl" "hubInternalUrl" --set hubInternalUrl=""
 expect_fail "guard 1b: non-https hubInternalUrl" "hubInternalUrl" --set hubInternalUrl="http://hub:9443"
@@ -230,6 +282,24 @@ expect_fail "guard 10d: mid-string token in args" "inline token" --set 'args[0]=
 expect_fail "guard 11a: known-old image tag < 0.2.0" "below the minimum relay TLS release" --set image.tag=0.1.0
 expect_fail "guard 11b: digest without allowUnverifiedImage" "allowUnverifiedImage" --set image.digest=sha256:feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface --set internalTls.allowUnverifiedImage=false
 expect_fail "guard liveness without startup" "probes.liveness.enabled" --set probes.startup.enabled=false --set probes.liveness.enabled=true
+expect_fail "guard csi: internalTls.existingSecret mutually exclusive with internalTls.csi.enabled" "mutually exclusive" \
+  --set internalTls.csi.enabled=true \
+  --set internalTls.csi.certSecret=projects/p/secrets/s/versions/latest \
+  --set internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest
+expect_fail "guard csi: internalTls.csi.enabled requires certSecret" "internalTls.csi.certSecret" \
+  --set internalTls.existingSecret="" \
+  --set internalTls.csi.enabled=true \
+  --set internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest
+expect_fail "guard csi: internalTls.csi.enabled requires caSecret" "internalTls.csi.caSecret" \
+  --set internalTls.existingSecret="" \
+  --set internalTls.csi.enabled=true \
+  --set internalTls.csi.certSecret=projects/p/secrets/s/versions/latest
+expect_fail "guard csi: peerSecret.existingSecret mutually exclusive with peerSecret.csi.enabled" "mutually exclusive" \
+  --set peerSecret.csi.enabled=true \
+  --set peerSecret.csi.secret=projects/p/secrets/peer/versions/latest
+expect_fail "guard csi: peerSecret.csi.enabled requires secret" "peerSecret.csi.secret" \
+  --set peerSecret.existingSecret="" \
+  --set peerSecret.csi.enabled=true
 
 echo "=== Summary: ${PASS} passed, ${FAIL} failed ==="
 if [[ "${FAIL}" -gt 0 ]]; then
