@@ -412,15 +412,22 @@ func TestDEF142_AC3_NotParticipant_IncludesMemberErrorAndRemedy(t *testing.T) {
 		"hello to foreign dm", "conv:"+dmConv.ID)
 	require.Equal(t, http.StatusBadRequest, rrNotMember.Code)
 
-	body := rrNotMember.Body.String()
-	assert.Contains(t, body, "not a member of this conversation")
-	assert.Contains(t, body, "@<agent-name>")
+	var errResp struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rrNotMember.Body.Bytes(), &errResp))
+	assert.Equal(t, ErrCodeInvalidRequest, errResp.Error.Code)
+	assert.Contains(t, errResp.Error.Message, "not a member of this conversation")
+	assert.Contains(t, errResp.Error.Message, "@<agent-name>")
 
 	// Anti-oracle parity: a nonexistent UUID still gets the exact same body.
 	rrMissing := postOutboundWithRef(t, srv, project.ID, agent.ID, user.Email,
 		"hello to missing conv", "conv:00000000-dead-beef-0000-000000000042")
 	require.Equal(t, http.StatusBadRequest, rrMissing.Code)
-	assert.Equal(t, rrMissing.Body.String(), body)
+	assert.Equal(t, rrMissing.Body.String(), rrNotMember.Body.String())
 }
 
 // ---------------------------------------------------------------------------
