@@ -748,6 +748,7 @@ func (a *AuthzService) WithStore(tx store.Store) *AuthzService {
 	svc.DecisionAuditSampleRate = a.DecisionAuditSampleRate
 	svc.legacyDeliveryLog = a.legacyDeliveryLog
 	svc.sourceResolver = a.sourceResolver
+	svc.readOnly = a.readOnly
 	return svc
 }
 
