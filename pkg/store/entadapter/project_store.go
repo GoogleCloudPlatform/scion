@@ -1658,6 +1658,86 @@ func (s *ProjectStore) UpdateRuntimeBroker(ctx context.Context, b *store.Runtime
 	return store.ErrVersionConflict
 }
 
+// PatchRuntimeBroker applies a column-scoped update to an existing runtime
+// broker inside a lock_version compare-and-set loop so concurrent writers
+// (such as re-registration or heartbeat refreshes) are never overwritten by
+// a stale full-row snapshot (ptone/scion#5848).
+func (s *ProjectStore) PatchRuntimeBroker(ctx context.Context, id string, patch store.RuntimeBrokerFieldUpdate) error {
+	uid, err := parseGetID(id)
+	if err != nil {
+		return err
+	}
+	if patch.Name == nil &&
+		patch.Slug == nil &&
+		patch.Version == nil &&
+		patch.Status == nil &&
+		patch.ConnectionState == nil &&
+		patch.Capabilities == nil &&
+		!patch.SetProfiles &&
+		patch.AutoProvide == nil &&
+		patch.MergeLabels == nil {
+		return nil
+	}
+	for attempt := 0; attempt < maxCASRetries; attempt++ {
+		cur, err := s.client.RuntimeBroker.Get(ctx, uid)
+		if err != nil {
+			return mapError(err)
+		}
+		now := time.Now()
+		update := s.client.RuntimeBroker.Update().
+			Where(runtimebroker.IDEQ(uid), runtimebroker.LockVersionEQ(cur.LockVersion)).
+			SetUpdated(now).
+			AddLockVersion(1)
+		if patch.Name != nil {
+			update.SetName(*patch.Name)
+		}
+		if patch.Slug != nil {
+			update.SetSlug(*patch.Slug)
+		}
+		if patch.Version != nil {
+			update.SetVersion(*patch.Version)
+		}
+		if patch.Status != nil {
+			update.SetStatus(*patch.Status)
+		}
+		if patch.ConnectionState != nil {
+			update.SetConnectionState(*patch.ConnectionState)
+		}
+		if patch.Capabilities != nil {
+			update.SetCapabilities(marshalRawJSON(patch.Capabilities))
+		}
+		if patch.SetProfiles {
+			profiles := patch.Profiles
+			if cur.RuntimeTargetID != nil && *cur.RuntimeTargetID != "" {
+				if len(profiles) > 0 {
+					slog.Warn(store.FlatRuntimeBrokerProfilesDroppedMessage,
+						"broker_id", id, "profiles", len(profiles), "default_profile", "")
+				}
+				profiles = nil
+			}
+			update.SetRuntimes(marshalRawJSON(profiles))
+		}
+		if patch.AutoProvide != nil {
+			update.SetAutoProvide(*patch.AutoProvide)
+		}
+		if patch.MergeLabels != nil {
+			curLabels := make(map[string]string, len(cur.Labels))
+			for k, v := range cur.Labels {
+				curLabels[k] = v
+			}
+			update.SetLabels(patch.MergeLabels(curLabels))
+		}
+		affected, err := update.Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if affected == 1 {
+			return nil
+		}
+	}
+	return store.ErrVersionConflict
+}
+
 // RefreshRuntimeBrokerState applies refresh to a fresh read of the broker
 // and writes back only the heartbeat-refreshed columns, conditioned on the
 // lock_version it read. Unlike UpdateRuntimeBroker, which writes the
@@ -1679,8 +1759,12 @@ func (s *ProjectStore) RefreshRuntimeBrokerState(ctx context.Context, id string,
 			return nil
 		}
 		profiles, defaultProfile := b.Profiles, b.DefaultProfile
-		if b.IsFlat() {
+		if cur.RuntimeTargetID != nil && *cur.RuntimeTargetID != "" {
 			// Profiles never persist on a flat row (see UpdateRuntimeBroker).
+			if len(profiles) > 0 || defaultProfile != "" {
+				slog.Warn(store.FlatRuntimeBrokerProfilesDroppedMessage,
+					"broker_id", b.ID, "profiles", len(profiles), "default_profile", defaultProfile)
+			}
 			profiles, defaultProfile = nil, ""
 		}
 		affected, err := s.client.RuntimeBroker.Update().

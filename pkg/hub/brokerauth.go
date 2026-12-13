@@ -708,7 +708,15 @@ func (s *BrokerAuthService) createBrokerRegistration(ctx context.Context, req Cr
 		if err := hostSAClaimWriteAllowed(priorHostSA, hostSAClaimOf(existingBroker), hostSA); err != nil {
 			return nil, err
 		}
-		if err := s.store.UpdateRuntimeBroker(ctx, existingBroker); err != nil {
+		autoProvide := req.AutoProvide
+		if err := s.store.PatchRuntimeBroker(ctx, existingBroker.ID, store.RuntimeBrokerFieldUpdate{
+			AutoProvide: &autoProvide,
+			MergeLabels: func(current map[string]string) map[string]string {
+				merged, k := mergeRegistrationLabels(current, req.Labels)
+				kept = k
+				return merged
+			},
+		}); err != nil {
 			return nil, fmt.Errorf("failed to update existing broker: %w", err)
 		}
 		if req.AdminManaged {

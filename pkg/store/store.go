@@ -2375,8 +2375,18 @@ type RuntimeBrokerStore interface {
 	SetRuntimeBrokerConversionPlan(ctx context.Context, brokerID string, p *api.ConversionPlanPresentation, hash string, observedAt time.Time) (PresentationOutcome, error)
 
 	// UpdateRuntimeBroker updates an existing runtime broker.
+	// Callers doing partial read-modify-writes should use PatchRuntimeBroker
+	// (or RefreshRuntimeBrokerState for heartbeats) so concurrent writers are
+	// not overwritten with a stale full-row snapshot.
 	// Returns ErrNotFound if the broker doesn't exist.
 	UpdateRuntimeBroker(ctx context.Context, broker *RuntimeBroker) error
+
+	// PatchRuntimeBroker applies a column-scoped update to an existing runtime
+	// broker using a lock_version compare-and-set loop. Only columns specified
+	// in patch are written; every other column preserves concurrent writes.
+	// Returns ErrNotFound if the broker doesn't exist and ErrVersionConflict
+	// when retries are exhausted.
+	PatchRuntimeBroker(ctx context.Context, id string, patch RuntimeBrokerFieldUpdate) error
 
 	// RefreshRuntimeBrokerState is the heartbeat's write. It reads the
 	// broker, calls refresh on that copy and, when refresh reports a
