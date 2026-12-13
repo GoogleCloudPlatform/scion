@@ -1139,7 +1139,7 @@ func TestRoutedBrokerRPC_NoEligibleDrainingAndPathAttribution(t *testing.T) {
 
 	var logMu sync.Mutex
 	var logBuf bytes.Buffer
-	syncWriter := &syncBuffer{mu: &logMu, buf: &logBuf}
+	syncWriter := &brokerRPCSyncBuf{mu: &logMu, buf: &logBuf}
 	prevLogger := slog.Default()
 	prevOut := log.Writer()
 	prevFlags := log.Flags()
@@ -1301,12 +1301,12 @@ func TestRoutedBrokerRPC_NoEligibleDrainingAndPathAttribution(t *testing.T) {
 	assert.Equal(t, int64(1), readPathCounter(brokerRPCPathDirectHTTP, conduit.RPCAgentExec, brokerRPCFallbackNoEligibleDraining))
 }
 
-type syncBuffer struct {
+type brokerRPCSyncBuf struct {
 	mu  *sync.Mutex
 	buf *bytes.Buffer
 }
 
-func (b *syncBuffer) Write(p []byte) (int, error) {
+func (b *brokerRPCSyncBuf) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)

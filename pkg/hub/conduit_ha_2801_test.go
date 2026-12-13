@@ -1002,7 +1002,7 @@ func TestConduitHA_2801_BrokerDrainAfterGoAwayCrossNode(t *testing.T) {
 		prevLogger := slog.Default()
 		prevOut := log.Writer()
 		prevFlags := log.Flags()
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&syncLogWriter{mu: &logMu, buf: &logBuf}, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&ha2801SyncLogWriter{mu: &logMu, buf: &logBuf}, &slog.HandlerOptions{Level: slog.LevelInfo})))
 		t.Cleanup(func() {
 			slog.SetDefault(prevLogger)
 			log.SetOutput(prevOut)
@@ -1175,12 +1175,12 @@ func TestConduitHA_2801_BrokerDrainAfterGoAwayCrossNode(t *testing.T) {
 	})
 }
 
-type syncLogWriter struct {
+type ha2801SyncLogWriter struct {
 	mu  *sync.Mutex
 	buf *bytes.Buffer
 }
 
-func (w *syncLogWriter) Write(p []byte) (int, error) {
+func (w *ha2801SyncLogWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.buf.Write(p)
