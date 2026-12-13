@@ -59,6 +59,13 @@ variable "sql_max_connections" {
   default     = 200
 }
 
+variable "sql_enable_iam_authentication" {
+  description = "Enable Cloud SQL IAM database authentication (cloudsql.iam_authentication = on) on the shared PostgreSQL instance. Required for CLOUD_IAM_SERVICE_ACCOUNT relay DB users."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 variable "filestore_tier" {
   description = "Filestore service tier."
   type        = string
