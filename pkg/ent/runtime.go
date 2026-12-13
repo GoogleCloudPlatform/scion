@@ -5019,12 +5019,16 @@ func init() {
 	triggerDescErrorCount := triggerFields[30].Descriptor()
 	// trigger.DefaultErrorCount holds the default value on creation for the error_count field.
 	trigger.DefaultErrorCount = triggerDescErrorCount.Default.(int)
+	// triggerDescConsecutiveErrorCount is the schema descriptor for consecutive_error_count field.
+	triggerDescConsecutiveErrorCount := triggerFields[31].Descriptor()
+	// trigger.DefaultConsecutiveErrorCount holds the default value on creation for the consecutive_error_count field.
+	trigger.DefaultConsecutiveErrorCount = triggerDescConsecutiveErrorCount.Default.(int)
 	// triggerDescCreated is the schema descriptor for created field.
-	triggerDescCreated := triggerFields[32].Descriptor()
+	triggerDescCreated := triggerFields[34].Descriptor()
 	// trigger.DefaultCreated holds the default value on creation for the created field.
 	trigger.DefaultCreated = triggerDescCreated.Default.(func() time.Time)
 	// triggerDescUpdated is the schema descriptor for updated field.
-	triggerDescUpdated := triggerFields[33].Descriptor()
+	triggerDescUpdated := triggerFields[35].Descriptor()
 	// trigger.DefaultUpdated holds the default value on creation for the updated field.
 	trigger.DefaultUpdated = triggerDescUpdated.Default.(func() time.Time)
 	// trigger.UpdateDefaultUpdated holds the default value on update for the updated field.

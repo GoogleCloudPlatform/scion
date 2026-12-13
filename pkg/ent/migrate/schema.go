@@ -5070,6 +5070,8 @@ var (
 		{Name: "last_fire_error", Type: field.TypeString, Nullable: true},
 		{Name: "fire_count", Type: field.TypeInt, Default: 0},
 		{Name: "error_count", Type: field.TypeInt, Default: 0},
+		{Name: "consecutive_error_count", Type: field.TypeInt, Default: 0},
+		{Name: "consecutive_error_since", Type: field.TypeTime, Nullable: true},
 		{Name: "created_by", Type: field.TypeString, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 		{Name: "updated", Type: field.TypeTime},

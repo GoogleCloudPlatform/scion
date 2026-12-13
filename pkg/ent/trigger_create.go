@@ -622,6 +622,34 @@ func (_c *TriggerCreate) SetNillableErrorCount(v *int) *TriggerCreate {
 	return _c
 }
 
+// SetConsecutiveErrorCount sets the "consecutive_error_count" field.
+func (_c *TriggerCreate) SetConsecutiveErrorCount(v int) *TriggerCreate {
+	_c.mutation.SetConsecutiveErrorCount(v)
+	return _c
+}
+
+// SetNillableConsecutiveErrorCount sets the "consecutive_error_count" field if the given value is not nil.
+func (_c *TriggerCreate) SetNillableConsecutiveErrorCount(v *int) *TriggerCreate {
+	if v != nil {
+		_c.SetConsecutiveErrorCount(*v)
+	}
+	return _c
+}
+
+// SetConsecutiveErrorSince sets the "consecutive_error_since" field.
+func (_c *TriggerCreate) SetConsecutiveErrorSince(v time.Time) *TriggerCreate {
+	_c.mutation.SetConsecutiveErrorSince(v)
+	return _c
+}
+
+// SetNillableConsecutiveErrorSince sets the "consecutive_error_since" field if the given value is not nil.
+func (_c *TriggerCreate) SetNillableConsecutiveErrorSince(v *time.Time) *TriggerCreate {
+	if v != nil {
+		_c.SetConsecutiveErrorSince(*v)
+	}
+	return _c
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_c *TriggerCreate) SetCreatedBy(v string) *TriggerCreate {
 	_c.mutation.SetCreatedBy(v)
@@ -805,6 +833,10 @@ func (_c *TriggerCreate) defaults() {
 		v := trigger.DefaultErrorCount
 		_c.mutation.SetErrorCount(v)
 	}
+	if _, ok := _c.mutation.ConsecutiveErrorCount(); !ok {
+		v := trigger.DefaultConsecutiveErrorCount
+		_c.mutation.SetConsecutiveErrorCount(v)
+	}
 	if _, ok := _c.mutation.Created(); !ok {
 		v := trigger.DefaultCreated()
 		_c.mutation.SetCreated(v)
@@ -916,6 +948,9 @@ func (_c *TriggerCreate) check() error {
 	}
 	if _, ok := _c.mutation.ErrorCount(); !ok {
 		return &ValidationError{Name: "error_count", err: errors.New(`ent: missing required field "Trigger.error_count"`)}
+	}
+	if _, ok := _c.mutation.ConsecutiveErrorCount(); !ok {
+		return &ValidationError{Name: "consecutive_error_count", err: errors.New(`ent: missing required field "Trigger.consecutive_error_count"`)}
 	}
 	if _, ok := _c.mutation.Created(); !ok {
 		return &ValidationError{Name: "created", err: errors.New(`ent: missing required field "Trigger.created"`)}
@@ -1138,6 +1173,14 @@ func (_c *TriggerCreate) createSpec() (*Trigger, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ErrorCount(); ok {
 		_spec.SetField(trigger.FieldErrorCount, field.TypeInt, value)
 		_node.ErrorCount = value
+	}
+	if value, ok := _c.mutation.ConsecutiveErrorCount(); ok {
+		_spec.SetField(trigger.FieldConsecutiveErrorCount, field.TypeInt, value)
+		_node.ConsecutiveErrorCount = value
+	}
+	if value, ok := _c.mutation.ConsecutiveErrorSince(); ok {
+		_spec.SetField(trigger.FieldConsecutiveErrorSince, field.TypeTime, value)
+		_node.ConsecutiveErrorSince = &value
 	}
 	if value, ok := _c.mutation.CreatedBy(); ok {
 		_spec.SetField(trigger.FieldCreatedBy, field.TypeString, value)
@@ -1872,6 +1915,42 @@ func (u *TriggerUpsert) UpdateErrorCount() *TriggerUpsert {
 // AddErrorCount adds v to the "error_count" field.
 func (u *TriggerUpsert) AddErrorCount(v int) *TriggerUpsert {
 	u.Add(trigger.FieldErrorCount, v)
+	return u
+}
+
+// SetConsecutiveErrorCount sets the "consecutive_error_count" field.
+func (u *TriggerUpsert) SetConsecutiveErrorCount(v int) *TriggerUpsert {
+	u.Set(trigger.FieldConsecutiveErrorCount, v)
+	return u
+}
+
+// UpdateConsecutiveErrorCount sets the "consecutive_error_count" field to the value that was provided on create.
+func (u *TriggerUpsert) UpdateConsecutiveErrorCount() *TriggerUpsert {
+	u.SetExcluded(trigger.FieldConsecutiveErrorCount)
+	return u
+}
+
+// AddConsecutiveErrorCount adds v to the "consecutive_error_count" field.
+func (u *TriggerUpsert) AddConsecutiveErrorCount(v int) *TriggerUpsert {
+	u.Add(trigger.FieldConsecutiveErrorCount, v)
+	return u
+}
+
+// SetConsecutiveErrorSince sets the "consecutive_error_since" field.
+func (u *TriggerUpsert) SetConsecutiveErrorSince(v time.Time) *TriggerUpsert {
+	u.Set(trigger.FieldConsecutiveErrorSince, v)
+	return u
+}
+
+// UpdateConsecutiveErrorSince sets the "consecutive_error_since" field to the value that was provided on create.
+func (u *TriggerUpsert) UpdateConsecutiveErrorSince() *TriggerUpsert {
+	u.SetExcluded(trigger.FieldConsecutiveErrorSince)
+	return u
+}
+
+// ClearConsecutiveErrorSince clears the value of the "consecutive_error_since" field.
+func (u *TriggerUpsert) ClearConsecutiveErrorSince() *TriggerUpsert {
+	u.SetNull(trigger.FieldConsecutiveErrorSince)
 	return u
 }
 
@@ -2743,6 +2822,48 @@ func (u *TriggerUpsertOne) AddErrorCount(v int) *TriggerUpsertOne {
 func (u *TriggerUpsertOne) UpdateErrorCount() *TriggerUpsertOne {
 	return u.Update(func(s *TriggerUpsert) {
 		s.UpdateErrorCount()
+	})
+}
+
+// SetConsecutiveErrorCount sets the "consecutive_error_count" field.
+func (u *TriggerUpsertOne) SetConsecutiveErrorCount(v int) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetConsecutiveErrorCount(v)
+	})
+}
+
+// AddConsecutiveErrorCount adds v to the "consecutive_error_count" field.
+func (u *TriggerUpsertOne) AddConsecutiveErrorCount(v int) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.AddConsecutiveErrorCount(v)
+	})
+}
+
+// UpdateConsecutiveErrorCount sets the "consecutive_error_count" field to the value that was provided on create.
+func (u *TriggerUpsertOne) UpdateConsecutiveErrorCount() *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateConsecutiveErrorCount()
+	})
+}
+
+// SetConsecutiveErrorSince sets the "consecutive_error_since" field.
+func (u *TriggerUpsertOne) SetConsecutiveErrorSince(v time.Time) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetConsecutiveErrorSince(v)
+	})
+}
+
+// UpdateConsecutiveErrorSince sets the "consecutive_error_since" field to the value that was provided on create.
+func (u *TriggerUpsertOne) UpdateConsecutiveErrorSince() *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateConsecutiveErrorSince()
+	})
+}
+
+// ClearConsecutiveErrorSince clears the value of the "consecutive_error_since" field.
+func (u *TriggerUpsertOne) ClearConsecutiveErrorSince() *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.ClearConsecutiveErrorSince()
 	})
 }
 
@@ -3786,6 +3907,48 @@ func (u *TriggerUpsertBulk) AddErrorCount(v int) *TriggerUpsertBulk {
 func (u *TriggerUpsertBulk) UpdateErrorCount() *TriggerUpsertBulk {
 	return u.Update(func(s *TriggerUpsert) {
 		s.UpdateErrorCount()
+	})
+}
+
+// SetConsecutiveErrorCount sets the "consecutive_error_count" field.
+func (u *TriggerUpsertBulk) SetConsecutiveErrorCount(v int) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetConsecutiveErrorCount(v)
+	})
+}
+
+// AddConsecutiveErrorCount adds v to the "consecutive_error_count" field.
+func (u *TriggerUpsertBulk) AddConsecutiveErrorCount(v int) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.AddConsecutiveErrorCount(v)
+	})
+}
+
+// UpdateConsecutiveErrorCount sets the "consecutive_error_count" field to the value that was provided on create.
+func (u *TriggerUpsertBulk) UpdateConsecutiveErrorCount() *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateConsecutiveErrorCount()
+	})
+}
+
+// SetConsecutiveErrorSince sets the "consecutive_error_since" field.
+func (u *TriggerUpsertBulk) SetConsecutiveErrorSince(v time.Time) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetConsecutiveErrorSince(v)
+	})
+}
+
+// UpdateConsecutiveErrorSince sets the "consecutive_error_since" field to the value that was provided on create.
+func (u *TriggerUpsertBulk) UpdateConsecutiveErrorSince() *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateConsecutiveErrorSince()
+	})
+}
+
+// ClearConsecutiveErrorSince clears the value of the "consecutive_error_since" field.
+func (u *TriggerUpsertBulk) ClearConsecutiveErrorSince() *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.ClearConsecutiveErrorSince()
 	})
 }
 

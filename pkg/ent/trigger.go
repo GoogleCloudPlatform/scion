@@ -108,6 +108,10 @@ type Trigger struct {
 	FireCount int `json:"fire_count,omitempty"`
 	// ErrorCount holds the value of the "error_count" field.
 	ErrorCount int `json:"error_count,omitempty"`
+	// ConsecutiveErrorCount holds the value of the "consecutive_error_count" field.
+	ConsecutiveErrorCount int `json:"consecutive_error_count,omitempty"`
+	// ConsecutiveErrorSince holds the value of the "consecutive_error_since" field.
+	ConsecutiveErrorSince *time.Time `json:"consecutive_error_since,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
 	CreatedBy string `json:"created_by,omitempty"`
 	// Created holds the value of the "created" field.
@@ -126,11 +130,11 @@ func (*Trigger) scanValues(columns []string) ([]any, error) {
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case trigger.FieldIncludeAgentMessages:
 			values[i] = new(sql.NullBool)
-		case trigger.FieldAttributionVersion, trigger.FieldAuthorizationRevision, trigger.FieldAuthorityCeilingVersion, trigger.FieldCoalesceWindowSeconds, trigger.FieldMaxFiresPerMinute, trigger.FieldMaxConcurrentDispatches, trigger.FieldMaxEventAgeSeconds, trigger.FieldRevision, trigger.FieldFireCount, trigger.FieldErrorCount:
+		case trigger.FieldAttributionVersion, trigger.FieldAuthorizationRevision, trigger.FieldAuthorityCeilingVersion, trigger.FieldCoalesceWindowSeconds, trigger.FieldMaxFiresPerMinute, trigger.FieldMaxConcurrentDispatches, trigger.FieldMaxEventAgeSeconds, trigger.FieldRevision, trigger.FieldFireCount, trigger.FieldErrorCount, trigger.FieldConsecutiveErrorCount:
 			values[i] = new(sql.NullInt64)
 		case trigger.FieldInitiatorPrincipalKind, trigger.FieldInitiatorPrincipalID, trigger.FieldInitiatorCredentialKind, trigger.FieldInitiatorCredentialID, trigger.FieldInitiatorCredentialSnapshot, trigger.FieldAuthorityCeilingKind, trigger.FieldAuthorityCeilingPermissionIds, trigger.FieldAuthorityCeilingBoundaryKind, trigger.FieldAuthorityCeilingBoundaryProjectID, trigger.FieldName, trigger.FieldDescription, trigger.FieldSourceKind, trigger.FieldSourceID, trigger.FieldMatchTypes, trigger.FieldMatchDialect, trigger.FieldMatchRule, trigger.FieldMatchRules, trigger.FieldMatchForm, trigger.FieldActionType, trigger.FieldActionPayload, trigger.FieldActions, trigger.FieldSubjectDialect, trigger.FieldSubjectRule, trigger.FieldSubjectMode, trigger.FieldNotify, trigger.FieldStatus, trigger.FieldStatusReason, trigger.FieldLastFireStatus, trigger.FieldLastFireError, trigger.FieldCreatedBy:
 			values[i] = new(sql.NullString)
-		case trigger.FieldAuthorityCeilingSourceExpiresAt, trigger.FieldLastFireAt, trigger.FieldCreated, trigger.FieldUpdated:
+		case trigger.FieldAuthorityCeilingSourceExpiresAt, trigger.FieldLastFireAt, trigger.FieldConsecutiveErrorSince, trigger.FieldCreated, trigger.FieldUpdated:
 			values[i] = new(sql.NullTime)
 		case trigger.FieldID, trigger.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -437,6 +441,19 @@ func (_m *Trigger) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.ErrorCount = int(value.Int64)
 			}
+		case trigger.FieldConsecutiveErrorCount:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field consecutive_error_count", values[i])
+			} else if value.Valid {
+				_m.ConsecutiveErrorCount = int(value.Int64)
+			}
+		case trigger.FieldConsecutiveErrorSince:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field consecutive_error_since", values[i])
+			} else if value.Valid {
+				_m.ConsecutiveErrorSince = new(time.Time)
+				*_m.ConsecutiveErrorSince = value.Time
+			}
 		case trigger.FieldCreatedBy:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field created_by", values[i])
@@ -649,6 +666,14 @@ func (_m *Trigger) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("error_count=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ErrorCount))
+	builder.WriteString(", ")
+	builder.WriteString("consecutive_error_count=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ConsecutiveErrorCount))
+	builder.WriteString(", ")
+	if v := _m.ConsecutiveErrorSince; v != nil {
+		builder.WriteString("consecutive_error_since=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_by=")
 	builder.WriteString(_m.CreatedBy)

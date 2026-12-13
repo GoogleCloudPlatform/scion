@@ -149244,6 +149244,9 @@ type TriggerMutation struct {
 	addfire_count                         *int
 	error_count                           *int
 	adderror_count                        *int
+	consecutive_error_count               *int
+	addconsecutive_error_count            *int
+	consecutive_error_since               *time.Time
 	created_by                            *string
 	created                               *time.Time
 	updated                               *time.Time
@@ -151413,6 +151416,111 @@ func (m *TriggerMutation) ResetErrorCount() {
 	m.adderror_count = nil
 }
 
+// SetConsecutiveErrorCount sets the "consecutive_error_count" field.
+func (m *TriggerMutation) SetConsecutiveErrorCount(i int) {
+	m.consecutive_error_count = &i
+	m.addconsecutive_error_count = nil
+}
+
+// ConsecutiveErrorCount returns the value of the "consecutive_error_count" field in the mutation.
+func (m *TriggerMutation) ConsecutiveErrorCount() (r int, exists bool) {
+	v := m.consecutive_error_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsecutiveErrorCount returns the old "consecutive_error_count" field's value of the Trigger entity.
+// If the Trigger object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerMutation) OldConsecutiveErrorCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsecutiveErrorCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsecutiveErrorCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsecutiveErrorCount: %w", err)
+	}
+	return oldValue.ConsecutiveErrorCount, nil
+}
+
+// AddConsecutiveErrorCount adds i to the "consecutive_error_count" field.
+func (m *TriggerMutation) AddConsecutiveErrorCount(i int) {
+	if m.addconsecutive_error_count != nil {
+		*m.addconsecutive_error_count += i
+	} else {
+		m.addconsecutive_error_count = &i
+	}
+}
+
+// AddedConsecutiveErrorCount returns the value that was added to the "consecutive_error_count" field in this mutation.
+func (m *TriggerMutation) AddedConsecutiveErrorCount() (r int, exists bool) {
+	v := m.addconsecutive_error_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetConsecutiveErrorCount resets all changes to the "consecutive_error_count" field.
+func (m *TriggerMutation) ResetConsecutiveErrorCount() {
+	m.consecutive_error_count = nil
+	m.addconsecutive_error_count = nil
+}
+
+// SetConsecutiveErrorSince sets the "consecutive_error_since" field.
+func (m *TriggerMutation) SetConsecutiveErrorSince(t time.Time) {
+	m.consecutive_error_since = &t
+}
+
+// ConsecutiveErrorSince returns the value of the "consecutive_error_since" field in the mutation.
+func (m *TriggerMutation) ConsecutiveErrorSince() (r time.Time, exists bool) {
+	v := m.consecutive_error_since
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsecutiveErrorSince returns the old "consecutive_error_since" field's value of the Trigger entity.
+// If the Trigger object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerMutation) OldConsecutiveErrorSince(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsecutiveErrorSince is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsecutiveErrorSince requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsecutiveErrorSince: %w", err)
+	}
+	return oldValue.ConsecutiveErrorSince, nil
+}
+
+// ClearConsecutiveErrorSince clears the value of the "consecutive_error_since" field.
+func (m *TriggerMutation) ClearConsecutiveErrorSince() {
+	m.consecutive_error_since = nil
+	m.clearedFields[trigger.FieldConsecutiveErrorSince] = struct{}{}
+}
+
+// ConsecutiveErrorSinceCleared returns if the "consecutive_error_since" field was cleared in this mutation.
+func (m *TriggerMutation) ConsecutiveErrorSinceCleared() bool {
+	_, ok := m.clearedFields[trigger.FieldConsecutiveErrorSince]
+	return ok
+}
+
+// ResetConsecutiveErrorSince resets all changes to the "consecutive_error_since" field.
+func (m *TriggerMutation) ResetConsecutiveErrorSince() {
+	m.consecutive_error_since = nil
+	delete(m.clearedFields, trigger.FieldConsecutiveErrorSince)
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (m *TriggerMutation) SetCreatedBy(s string) {
 	m.created_by = &s
@@ -151568,7 +151676,7 @@ func (m *TriggerMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerMutation) Fields() []string {
-	fields := make([]string, 0, 48)
+	fields := make([]string, 0, 50)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, trigger.FieldInitiatorPrincipalKind)
 	}
@@ -151704,6 +151812,12 @@ func (m *TriggerMutation) Fields() []string {
 	if m.error_count != nil {
 		fields = append(fields, trigger.FieldErrorCount)
 	}
+	if m.consecutive_error_count != nil {
+		fields = append(fields, trigger.FieldConsecutiveErrorCount)
+	}
+	if m.consecutive_error_since != nil {
+		fields = append(fields, trigger.FieldConsecutiveErrorSince)
+	}
 	if m.created_by != nil {
 		fields = append(fields, trigger.FieldCreatedBy)
 	}
@@ -151811,6 +151925,10 @@ func (m *TriggerMutation) Field(name string) (ent.Value, bool) {
 		return m.FireCount()
 	case trigger.FieldErrorCount:
 		return m.ErrorCount()
+	case trigger.FieldConsecutiveErrorCount:
+		return m.ConsecutiveErrorCount()
+	case trigger.FieldConsecutiveErrorSince:
+		return m.ConsecutiveErrorSince()
 	case trigger.FieldCreatedBy:
 		return m.CreatedBy()
 	case trigger.FieldCreated:
@@ -151916,6 +152034,10 @@ func (m *TriggerMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldFireCount(ctx)
 	case trigger.FieldErrorCount:
 		return m.OldErrorCount(ctx)
+	case trigger.FieldConsecutiveErrorCount:
+		return m.OldConsecutiveErrorCount(ctx)
+	case trigger.FieldConsecutiveErrorSince:
+		return m.OldConsecutiveErrorSince(ctx)
 	case trigger.FieldCreatedBy:
 		return m.OldCreatedBy(ctx)
 	case trigger.FieldCreated:
@@ -152246,6 +152368,20 @@ func (m *TriggerMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetErrorCount(v)
 		return nil
+	case trigger.FieldConsecutiveErrorCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsecutiveErrorCount(v)
+		return nil
+	case trigger.FieldConsecutiveErrorSince:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsecutiveErrorSince(v)
+		return nil
 	case trigger.FieldCreatedBy:
 		v, ok := value.(string)
 		if !ok {
@@ -152305,6 +152441,9 @@ func (m *TriggerMutation) AddedFields() []string {
 	if m.adderror_count != nil {
 		fields = append(fields, trigger.FieldErrorCount)
 	}
+	if m.addconsecutive_error_count != nil {
+		fields = append(fields, trigger.FieldConsecutiveErrorCount)
+	}
 	return fields
 }
 
@@ -152333,6 +152472,8 @@ func (m *TriggerMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedFireCount()
 	case trigger.FieldErrorCount:
 		return m.AddedErrorCount()
+	case trigger.FieldConsecutiveErrorCount:
+		return m.AddedConsecutiveErrorCount()
 	}
 	return nil, false
 }
@@ -152412,6 +152553,13 @@ func (m *TriggerMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddErrorCount(v)
 		return nil
+	case trigger.FieldConsecutiveErrorCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddConsecutiveErrorCount(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Trigger numeric field %s", name)
 }
@@ -152473,6 +152621,9 @@ func (m *TriggerMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(trigger.FieldLastFireError) {
 		fields = append(fields, trigger.FieldLastFireError)
+	}
+	if m.FieldCleared(trigger.FieldConsecutiveErrorSince) {
+		fields = append(fields, trigger.FieldConsecutiveErrorSince)
 	}
 	if m.FieldCleared(trigger.FieldCreatedBy) {
 		fields = append(fields, trigger.FieldCreatedBy)
@@ -152544,6 +152695,9 @@ func (m *TriggerMutation) ClearField(name string) error {
 		return nil
 	case trigger.FieldLastFireError:
 		m.ClearLastFireError()
+		return nil
+	case trigger.FieldConsecutiveErrorSince:
+		m.ClearConsecutiveErrorSince()
 		return nil
 	case trigger.FieldCreatedBy:
 		m.ClearCreatedBy()
@@ -152690,6 +152844,12 @@ func (m *TriggerMutation) ResetField(name string) error {
 		return nil
 	case trigger.FieldErrorCount:
 		m.ResetErrorCount()
+		return nil
+	case trigger.FieldConsecutiveErrorCount:
+		m.ResetConsecutiveErrorCount()
+		return nil
+	case trigger.FieldConsecutiveErrorSince:
+		m.ResetConsecutiveErrorSince()
 		return nil
 	case trigger.FieldCreatedBy:
 		m.ResetCreatedBy()

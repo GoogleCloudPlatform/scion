@@ -280,6 +280,16 @@ func ErrorCount(v int) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldErrorCount, v))
 }
 
+// ConsecutiveErrorCount applies equality check predicate on the "consecutive_error_count" field. It's identical to ConsecutiveErrorCountEQ.
+func ConsecutiveErrorCount(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldConsecutiveErrorCount, v))
+}
+
+// ConsecutiveErrorSince applies equality check predicate on the "consecutive_error_since" field. It's identical to ConsecutiveErrorSinceEQ.
+func ConsecutiveErrorSince(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldConsecutiveErrorSince, v))
+}
+
 // CreatedBy applies equality check predicate on the "created_by" field. It's identical to CreatedByEQ.
 func CreatedBy(v string) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldCreatedBy, v))
@@ -2968,6 +2978,96 @@ func ErrorCountLT(v int) predicate.Trigger {
 // ErrorCountLTE applies the LTE predicate on the "error_count" field.
 func ErrorCountLTE(v int) predicate.Trigger {
 	return predicate.Trigger(sql.FieldLTE(FieldErrorCount, v))
+}
+
+// ConsecutiveErrorCountEQ applies the EQ predicate on the "consecutive_error_count" field.
+func ConsecutiveErrorCountEQ(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldConsecutiveErrorCount, v))
+}
+
+// ConsecutiveErrorCountNEQ applies the NEQ predicate on the "consecutive_error_count" field.
+func ConsecutiveErrorCountNEQ(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNEQ(FieldConsecutiveErrorCount, v))
+}
+
+// ConsecutiveErrorCountIn applies the In predicate on the "consecutive_error_count" field.
+func ConsecutiveErrorCountIn(vs ...int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldIn(FieldConsecutiveErrorCount, vs...))
+}
+
+// ConsecutiveErrorCountNotIn applies the NotIn predicate on the "consecutive_error_count" field.
+func ConsecutiveErrorCountNotIn(vs ...int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNotIn(FieldConsecutiveErrorCount, vs...))
+}
+
+// ConsecutiveErrorCountGT applies the GT predicate on the "consecutive_error_count" field.
+func ConsecutiveErrorCountGT(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGT(FieldConsecutiveErrorCount, v))
+}
+
+// ConsecutiveErrorCountGTE applies the GTE predicate on the "consecutive_error_count" field.
+func ConsecutiveErrorCountGTE(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGTE(FieldConsecutiveErrorCount, v))
+}
+
+// ConsecutiveErrorCountLT applies the LT predicate on the "consecutive_error_count" field.
+func ConsecutiveErrorCountLT(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLT(FieldConsecutiveErrorCount, v))
+}
+
+// ConsecutiveErrorCountLTE applies the LTE predicate on the "consecutive_error_count" field.
+func ConsecutiveErrorCountLTE(v int) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLTE(FieldConsecutiveErrorCount, v))
+}
+
+// ConsecutiveErrorSinceEQ applies the EQ predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceEQ(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldConsecutiveErrorSince, v))
+}
+
+// ConsecutiveErrorSinceNEQ applies the NEQ predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceNEQ(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNEQ(FieldConsecutiveErrorSince, v))
+}
+
+// ConsecutiveErrorSinceIn applies the In predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceIn(vs ...time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldIn(FieldConsecutiveErrorSince, vs...))
+}
+
+// ConsecutiveErrorSinceNotIn applies the NotIn predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceNotIn(vs ...time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNotIn(FieldConsecutiveErrorSince, vs...))
+}
+
+// ConsecutiveErrorSinceGT applies the GT predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceGT(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGT(FieldConsecutiveErrorSince, v))
+}
+
+// ConsecutiveErrorSinceGTE applies the GTE predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceGTE(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGTE(FieldConsecutiveErrorSince, v))
+}
+
+// ConsecutiveErrorSinceLT applies the LT predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceLT(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLT(FieldConsecutiveErrorSince, v))
+}
+
+// ConsecutiveErrorSinceLTE applies the LTE predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceLTE(v time.Time) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLTE(FieldConsecutiveErrorSince, v))
+}
+
+// ConsecutiveErrorSinceIsNil applies the IsNil predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceIsNil() predicate.Trigger {
+	return predicate.Trigger(sql.FieldIsNull(FieldConsecutiveErrorSince))
+}
+
+// ConsecutiveErrorSinceNotNil applies the NotNil predicate on the "consecutive_error_since" field.
+func ConsecutiveErrorSinceNotNil() predicate.Trigger {
+	return predicate.Trigger(sql.FieldNotNull(FieldConsecutiveErrorSince))
 }
 
 // CreatedByEQ applies the EQ predicate on the "created_by" field.

@@ -315,6 +315,12 @@ type FireOutcomeNotifier interface {
 	NotifyFireOutcome(ctx context.Context, tr *store.Trigger, fire *store.TriggerFire, outcome hubfire.FireOutcome)
 }
 
+// RepeatedErrorPolicy is an optional interface Core implementations may satisfy
+// to react to a persisted error outcome after counters were flushed, outside any tx.
+type RepeatedErrorPolicy interface {
+	AfterErrorOutcome(ctx context.Context, triggerID, eventID, fireID string)
+}
+
 type triggerActionKey struct {
 	triggerID   string
 	actionIndex int
@@ -864,15 +870,22 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			trigRecordedCount    int
 			trigAggStatus        string
 			trigAggErr           string
+			trigAggFireID        string
 			trigAggTime          time.Time
 			hasUnflushedTerminal bool
+			unflushedErrStatus   string
+			unflushedErrFireID   string
 		)
 		notePriorTerminal := func(existing *store.TriggerFire) {
 			if existing != nil && !existing.CounterFlushed {
 				hasUnflushedTerminal = true
+				if unflushedErrStatus == "" && (existing.Status == store.TriggerFireStatusFailed || existing.Status == store.TriggerFireStatusRefused) {
+					unflushedErrStatus = existing.Status
+					unflushedErrFireID = existing.ID
+				}
 			}
 		}
-		recordTrigOutcome := func(status, errMsg string, at time.Time) {
+		recordTrigOutcome := func(status, errMsg, fireID string, at time.Time) {
 			trigRecordedCount++
 			if at.After(trigAggTime) {
 				trigAggTime = at
@@ -881,14 +894,17 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			case trigAggStatus == "":
 				trigAggStatus = status
 				trigAggErr = errMsg
+				trigAggFireID = fireID
 			case isErrStatus(status):
 				if !isErrStatus(trigAggStatus) {
 					trigAggStatus = status
 					trigAggErr = errMsg
+					trigAggFireID = fireID
 				}
 			case status == store.TriggerFireStatusFired && !isErrStatus(trigAggStatus):
 				trigAggStatus = status
 				trigAggErr = ""
+				trigAggFireID = fireID
 			}
 		}
 		flushTrigCounters := func() {
@@ -900,7 +916,15 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			if rErr := d.store.FlushTriggerEventCounters(writeCtx, tr.ID, ev.ID, trigAggTime, trigAggStatus, trigAggErr); rErr != nil {
 				d.logger.Warn("trigger: failed to update trigger fire counters",
 					"triggerID", tr.ID, "eventID", ev.ID, "error", rErr)
+				return
 			}
+			policyStatus := trigAggStatus
+			policyFireID := trigAggFireID
+			if policyStatus != store.TriggerFireStatusFailed && policyStatus != store.TriggerFireStatusRefused && unflushedErrStatus != "" {
+				policyStatus = unflushedErrStatus
+				policyFireID = unflushedErrFireID
+			}
+			d.afterErrorOutcome(writeCtx, tr.ID, ev.ID, policyFireID, policyStatus)
 		}
 
 		// Shared per-(trigger, event) rate-limit decision so all sibling actions
@@ -943,7 +967,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
 					}
 					if claimedDirect {
-						recordTrigOutcome(store.TriggerFireStatusRefused, ErrFireStaleEvent, d.now().UTC())
+						recordTrigOutcome(store.TriggerFireStatusRefused, ErrFireStaleEvent, "", d.now().UTC())
 					} else {
 						hasUnflushedTerminal = true
 					}
@@ -970,7 +994,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
 					}
 					if claimedDirect {
-						recordTrigOutcome(status, reason, d.now().UTC())
+						recordTrigOutcome(status, reason, "", d.now().UTC())
 					} else {
 						hasUnflushedTerminal = true
 					}
@@ -1143,7 +1167,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					continue
 				}
 				if skippedBusy {
-					recordTrigOutcome(store.TriggerFireStatusSkipped, ErrFireSubjectBusy, claimNow)
+					recordTrigOutcome(store.TriggerFireStatusSkipped, ErrFireSubjectBusy, "", claimNow)
 					if d.fireAudit != nil {
 						writeCtx, cancelWrite := storeWriteContext(ctx)
 						d.fireAudit.RecordFire(writeCtx, FireAuditRecord{
@@ -1425,7 +1449,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				if statusStr == store.TriggerFireStatusFired {
 					fireCount++
 				}
-				recordTrigOutcome(statusStr, out.Error, finishedAt)
+				recordTrigOutcome(statusStr, out.Error, fire.ID, finishedAt)
 				if d.fireAudit != nil {
 					d.fireAudit.RecordFire(writeCtx, FireAuditRecord{
 						ProjectID:        tr.ProjectID,
@@ -1886,6 +1910,8 @@ func (d *Dispatcher) recordActionDirectFire(
 			if rErr := d.store.FlushTriggerEventCounters(ctx, tr.ID, ev.ID, now, status, errMsg); rErr != nil {
 				d.logger.Warn("trigger: failed to record direct fire counter",
 					"triggerID", tr.ID, "fireID", fire.ID, "error", rErr)
+			} else {
+				d.afterErrorOutcome(ctx, tr.ID, ev.ID, fire.ID, status)
 			}
 		}
 		if d.fireAudit != nil {
@@ -1919,6 +1945,20 @@ func (d *Dispatcher) notifyFireOutcome(ctx context.Context, tr *store.Trigger, f
 		Status: hubfire.FireStatus(status),
 		Error:  errMsg,
 	})
+}
+
+func (d *Dispatcher) afterErrorOutcome(ctx context.Context, triggerID, eventID, fireID, status string) {
+	if d == nil || d.core == nil {
+		return
+	}
+	if status != store.TriggerFireStatusFailed && status != store.TriggerFireStatusRefused {
+		return
+	}
+	policy, ok := d.core.(RepeatedErrorPolicy)
+	if !ok {
+		return
+	}
+	policy.AfterErrorOutcome(ctx, triggerID, eventID, fireID)
 }
 
 func normalizeFireStatus(st hubfire.FireStatus, errMsg string) string {

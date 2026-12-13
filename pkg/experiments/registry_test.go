@@ -1021,6 +1021,24 @@ func TestTriggersExperimentRegistered(t *testing.T) {
 	}
 }
 
+// TestTriggerAutoPauseExperimentRegistered pins hub.trigger_auto_pause (ptone/scion#8587):
+// server-layer only, alpha, default off, and names its requirement on hub.triggers.
+func TestTriggerAutoPauseExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup(TriggerAutoPause)
+	if !ok {
+		t.Fatalf("%s is not registered", TriggerAutoPause)
+	}
+	if e.Default {
+		t.Fatalf("%s must default to off", TriggerAutoPause)
+	}
+	if len(e.Layers) != 1 || e.Layers[0] != LayerServer {
+		t.Fatalf("%s must be server-layer only, got %v", TriggerAutoPause, e.Layers)
+	}
+	if !strings.Contains(e.Description, "hub.triggers") {
+		t.Fatalf("description must name hub.triggers: %q", e.Description)
+	}
+}
+
 // TestTriggerFireReclaimExperimentRegistered pins hub.trigger_fire_reclaim (ptone/scion#10607):
 // server-layer only, alpha, default off, and names its requirement on hub.triggers.
 func TestTriggerFireReclaimExperimentRegistered(t *testing.T) {

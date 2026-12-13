@@ -111,6 +111,11 @@ func (Trigger) Fields() []ent.Field {
 			Default(0),
 		field.Int("error_count").
 			Default(0),
+		field.Int("consecutive_error_count").
+			Default(0),
+		field.Time("consecutive_error_since").
+			Optional().
+			Nillable(),
 		field.String("created_by").
 			Optional(),
 		field.Time("created").

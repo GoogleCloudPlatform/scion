@@ -104,6 +104,10 @@ const (
 	FieldFireCount = "fire_count"
 	// FieldErrorCount holds the string denoting the error_count field in the database.
 	FieldErrorCount = "error_count"
+	// FieldConsecutiveErrorCount holds the string denoting the consecutive_error_count field in the database.
+	FieldConsecutiveErrorCount = "consecutive_error_count"
+	// FieldConsecutiveErrorSince holds the string denoting the consecutive_error_since field in the database.
+	FieldConsecutiveErrorSince = "consecutive_error_since"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
 	FieldCreatedBy = "created_by"
 	// FieldCreated holds the string denoting the created field in the database.
@@ -162,6 +166,8 @@ var Columns = []string{
 	FieldLastFireError,
 	FieldFireCount,
 	FieldErrorCount,
+	FieldConsecutiveErrorCount,
+	FieldConsecutiveErrorSince,
 	FieldCreatedBy,
 	FieldCreated,
 	FieldUpdated,
@@ -230,6 +236,8 @@ var (
 	DefaultFireCount int
 	// DefaultErrorCount holds the default value on creation for the "error_count" field.
 	DefaultErrorCount int
+	// DefaultConsecutiveErrorCount holds the default value on creation for the "consecutive_error_count" field.
+	DefaultConsecutiveErrorCount int
 	// DefaultCreated holds the default value on creation for the "created" field.
 	DefaultCreated func() time.Time
 	// DefaultUpdated holds the default value on creation for the "updated" field.
@@ -471,6 +479,16 @@ func ByFireCount(opts ...sql.OrderTermOption) OrderOption {
 // ByErrorCount orders the results by the error_count field.
 func ByErrorCount(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldErrorCount, opts...).ToFunc()
+}
+
+// ByConsecutiveErrorCount orders the results by the consecutive_error_count field.
+func ByConsecutiveErrorCount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldConsecutiveErrorCount, opts...).ToFunc()
+}
+
+// ByConsecutiveErrorSince orders the results by the consecutive_error_since field.
+func ByConsecutiveErrorSince(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldConsecutiveErrorSince, opts...).ToFunc()
 }
 
 // ByCreatedBy orders the results by the created_by field.

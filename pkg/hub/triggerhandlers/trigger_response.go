@@ -234,6 +234,8 @@ type TriggerResponse struct {
 	LastFireError           string               `json:"lastFireError,omitempty"`
 	FireCount               int                  `json:"fireCount"`
 	ErrorCount              int                  `json:"errorCount"`
+	ConsecutiveErrorCount   int                  `json:"consecutiveErrorCount"`
+	ConsecutiveErrorSince   *time.Time           `json:"consecutiveErrorSince,omitempty"`
 	Warnings                []TriggerLintWarning `json:"warnings,omitempty"`
 	CreatedBy               string               `json:"createdBy,omitempty"`
 	CreatedAt               time.Time            `json:"createdAt"`
@@ -574,6 +576,8 @@ func BuildTriggerResponse(rev TriggerRevealer, tr store.Trigger) TriggerResponse
 		LastFireError:           tr.LastFireError,
 		FireCount:               tr.FireCount,
 		ErrorCount:              tr.ErrorCount,
+		ConsecutiveErrorCount:   tr.ConsecutiveErrorCount,
+		ConsecutiveErrorSince:   tr.ConsecutiveErrorSince,
 		CreatedBy:               tr.CreatedBy,
 		CreatedAt:               tr.CreatedAt,
 		UpdatedAt:               tr.UpdatedAt,

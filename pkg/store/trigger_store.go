@@ -120,6 +120,13 @@ const (
 	TriggerStatusReasonTargetDeleted  = "target_deleted"
 	TriggerStatusReasonSourceDeleted  = "source_deleted"
 	TriggerStatusReasonPRClosed       = "pr_closed"
+	TriggerStatusReasonRepeatedErrors = "repeated_errors"
+
+	// TriggerAutoPauseWindow is the rolling window over which consecutive
+	// failed or refused fire outcomes accumulate before resetting to 1
+	// (ptone/scion#8587). Kept as a single constant so the default can be
+	// tuned in one place.
+	TriggerAutoPauseWindow = time.Hour
 )
 
 // TriggerEvent statuses (§4.3, §6.3).
@@ -362,6 +369,8 @@ type Trigger struct {
 	LastFireError           string               `json:"lastFireError,omitempty"`
 	FireCount               int                  `json:"fireCount"`
 	ErrorCount              int                  `json:"errorCount"`
+	ConsecutiveErrorCount   int                  `json:"consecutiveErrorCount"`
+	ConsecutiveErrorSince   *time.Time           `json:"consecutiveErrorSince,omitempty"`
 	CreatedBy               string               `json:"createdBy,omitempty"`
 	CreatedAt               time.Time            `json:"createdAt"`
 	UpdatedAt               time.Time            `json:"updatedAt"`

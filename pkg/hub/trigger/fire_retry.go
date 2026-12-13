@@ -796,6 +796,8 @@ func (d *Dispatcher) recordWaitingFireTerminal(
 			d.logger.Warn("trigger: failed to update trigger counters for waiting fire",
 				"triggerID", fire.TriggerID, "fireID", fire.ID, "error", rErr)
 		}
+	} else {
+		d.afterErrorOutcome(ctx, fire.TriggerID, fire.EventID, fire.ID, status)
 	}
 	if d.fireAudit != nil {
 		dv := ""

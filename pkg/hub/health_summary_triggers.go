@@ -361,7 +361,8 @@ func healthTriggerReasonCode(reason string) string {
 	case store.TriggerStatusReasonCreatorDeleted,
 		store.TriggerStatusReasonTargetDeleted,
 		store.TriggerStatusReasonSourceDeleted,
-		store.TriggerStatusReasonPRClosed:
+		store.TriggerStatusReasonPRClosed,
+		store.TriggerStatusReasonRepeatedErrors:
 		return reason
 	default:
 		return healthTriggerReasonOther
@@ -378,6 +379,8 @@ func healthTriggerReasonText(code string) string {
 		return "its webhook source was deleted"
 	case store.TriggerStatusReasonPRClosed:
 		return "the pull request it watched was closed"
+	case store.TriggerStatusReasonRepeatedErrors:
+		return "it failed or was refused repeatedly"
 	default:
 		return "a reason this hub does not recognize"
 	}

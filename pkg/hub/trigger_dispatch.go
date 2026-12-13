@@ -150,6 +150,7 @@ var (
 	_ trigger.PreFireRefuser           = serverTriggerCore{}
 	_ trigger.RetryTargetChecker       = serverTriggerCore{}
 	_ trigger.FireOutcomeNotifier      = serverTriggerCore{}
+	_ trigger.RepeatedErrorPolicy      = serverTriggerCore{}
 )
 
 // CheckRecordedAuthority implements trigger.RecordedAuthorityChecker for System

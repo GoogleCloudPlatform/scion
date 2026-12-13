@@ -764,6 +764,13 @@ const Triggers = "hub.triggers"
 // decision card for users holding trigger.create in the project.
 const RuleProposals = "hub.rule_proposals"
 
+// TriggerAutoPause gates automatic pausing of active triggers after repeated
+// consecutive failed or refused fire outcomes within the rolling error window
+// (ptone/scion#8587). Server-layer only, default off, and requires hub.triggers.
+// Consecutive error counters are maintained regardless so enabling the flag
+// acts on recent history immediately.
+const TriggerAutoPause = "hub.trigger_auto_pause"
+
 // TriggerFireReclaim enables pre-delivery marker reclaim of expired-lease
 // offline-retry trigger fires (ptone/scion#10607). Server-layer only, default
 // off; flip on only after all Hub replicas are upgraded, and disable before
@@ -1737,6 +1744,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#7961",
 		Owner:       "triggers",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        TriggerAutoPause,
+		Title:       "Trigger repeated-error auto-pause",
+		Description: "Automatically pauses an active trigger with status_reason=repeated_errors after consecutive failed or refused fire outcomes reach the threshold within the rolling error window. Server-layer only, default off, and requires hub.triggers. Consecutive error counters are maintained regardless so enabling the flag acts on recent history.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#8587",
+		Owner:       "triggers",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        TriggerFireReclaim,

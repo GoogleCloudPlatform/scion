@@ -797,6 +797,47 @@ func (_u *TriggerUpdate) AddErrorCount(v int) *TriggerUpdate {
 	return _u
 }
 
+// SetConsecutiveErrorCount sets the "consecutive_error_count" field.
+func (_u *TriggerUpdate) SetConsecutiveErrorCount(v int) *TriggerUpdate {
+	_u.mutation.ResetConsecutiveErrorCount()
+	_u.mutation.SetConsecutiveErrorCount(v)
+	return _u
+}
+
+// SetNillableConsecutiveErrorCount sets the "consecutive_error_count" field if the given value is not nil.
+func (_u *TriggerUpdate) SetNillableConsecutiveErrorCount(v *int) *TriggerUpdate {
+	if v != nil {
+		_u.SetConsecutiveErrorCount(*v)
+	}
+	return _u
+}
+
+// AddConsecutiveErrorCount adds value to the "consecutive_error_count" field.
+func (_u *TriggerUpdate) AddConsecutiveErrorCount(v int) *TriggerUpdate {
+	_u.mutation.AddConsecutiveErrorCount(v)
+	return _u
+}
+
+// SetConsecutiveErrorSince sets the "consecutive_error_since" field.
+func (_u *TriggerUpdate) SetConsecutiveErrorSince(v time.Time) *TriggerUpdate {
+	_u.mutation.SetConsecutiveErrorSince(v)
+	return _u
+}
+
+// SetNillableConsecutiveErrorSince sets the "consecutive_error_since" field if the given value is not nil.
+func (_u *TriggerUpdate) SetNillableConsecutiveErrorSince(v *time.Time) *TriggerUpdate {
+	if v != nil {
+		_u.SetConsecutiveErrorSince(*v)
+	}
+	return _u
+}
+
+// ClearConsecutiveErrorSince clears the value of the "consecutive_error_since" field.
+func (_u *TriggerUpdate) ClearConsecutiveErrorSince() *TriggerUpdate {
+	_u.mutation.ClearConsecutiveErrorSince()
+	return _u
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_u *TriggerUpdate) SetCreatedBy(v string) *TriggerUpdate {
 	_u.mutation.SetCreatedBy(v)
@@ -1108,6 +1149,18 @@ func (_u *TriggerUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedErrorCount(); ok {
 		_spec.AddField(trigger.FieldErrorCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ConsecutiveErrorCount(); ok {
+		_spec.SetField(trigger.FieldConsecutiveErrorCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedConsecutiveErrorCount(); ok {
+		_spec.AddField(trigger.FieldConsecutiveErrorCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ConsecutiveErrorSince(); ok {
+		_spec.SetField(trigger.FieldConsecutiveErrorSince, field.TypeTime, value)
+	}
+	if _u.mutation.ConsecutiveErrorSinceCleared() {
+		_spec.ClearField(trigger.FieldConsecutiveErrorSince, field.TypeTime)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(trigger.FieldCreatedBy, field.TypeString, value)
@@ -1906,6 +1959,47 @@ func (_u *TriggerUpdateOne) AddErrorCount(v int) *TriggerUpdateOne {
 	return _u
 }
 
+// SetConsecutiveErrorCount sets the "consecutive_error_count" field.
+func (_u *TriggerUpdateOne) SetConsecutiveErrorCount(v int) *TriggerUpdateOne {
+	_u.mutation.ResetConsecutiveErrorCount()
+	_u.mutation.SetConsecutiveErrorCount(v)
+	return _u
+}
+
+// SetNillableConsecutiveErrorCount sets the "consecutive_error_count" field if the given value is not nil.
+func (_u *TriggerUpdateOne) SetNillableConsecutiveErrorCount(v *int) *TriggerUpdateOne {
+	if v != nil {
+		_u.SetConsecutiveErrorCount(*v)
+	}
+	return _u
+}
+
+// AddConsecutiveErrorCount adds value to the "consecutive_error_count" field.
+func (_u *TriggerUpdateOne) AddConsecutiveErrorCount(v int) *TriggerUpdateOne {
+	_u.mutation.AddConsecutiveErrorCount(v)
+	return _u
+}
+
+// SetConsecutiveErrorSince sets the "consecutive_error_since" field.
+func (_u *TriggerUpdateOne) SetConsecutiveErrorSince(v time.Time) *TriggerUpdateOne {
+	_u.mutation.SetConsecutiveErrorSince(v)
+	return _u
+}
+
+// SetNillableConsecutiveErrorSince sets the "consecutive_error_since" field if the given value is not nil.
+func (_u *TriggerUpdateOne) SetNillableConsecutiveErrorSince(v *time.Time) *TriggerUpdateOne {
+	if v != nil {
+		_u.SetConsecutiveErrorSince(*v)
+	}
+	return _u
+}
+
+// ClearConsecutiveErrorSince clears the value of the "consecutive_error_since" field.
+func (_u *TriggerUpdateOne) ClearConsecutiveErrorSince() *TriggerUpdateOne {
+	_u.mutation.ClearConsecutiveErrorSince()
+	return _u
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_u *TriggerUpdateOne) SetCreatedBy(v string) *TriggerUpdateOne {
 	_u.mutation.SetCreatedBy(v)
@@ -2247,6 +2341,18 @@ func (_u *TriggerUpdateOne) sqlSave(ctx context.Context) (_node *Trigger, err er
 	}
 	if value, ok := _u.mutation.AddedErrorCount(); ok {
 		_spec.AddField(trigger.FieldErrorCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ConsecutiveErrorCount(); ok {
+		_spec.SetField(trigger.FieldConsecutiveErrorCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedConsecutiveErrorCount(); ok {
+		_spec.AddField(trigger.FieldConsecutiveErrorCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ConsecutiveErrorSince(); ok {
+		_spec.SetField(trigger.FieldConsecutiveErrorSince, field.TypeTime, value)
+	}
+	if _u.mutation.ConsecutiveErrorSinceCleared() {
+		_spec.ClearField(trigger.FieldConsecutiveErrorSince, field.TypeTime)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(trigger.FieldCreatedBy, field.TypeString, value)

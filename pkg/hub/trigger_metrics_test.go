@@ -215,8 +215,10 @@ func TestTriggerAttention_UnitCases(t *testing.T) {
 	assert.Equal(t, store.TriggerStatusReasonTargetDeleted, healthTriggerReasonCode(store.TriggerStatusReasonTargetDeleted))
 	assert.Equal(t, store.TriggerStatusReasonSourceDeleted, healthTriggerReasonCode(store.TriggerStatusReasonSourceDeleted))
 	assert.Equal(t, store.TriggerStatusReasonPRClosed, healthTriggerReasonCode(store.TriggerStatusReasonPRClosed))
+	assert.Equal(t, store.TriggerStatusReasonRepeatedErrors, healthTriggerReasonCode(store.TriggerStatusReasonRepeatedErrors))
 	assert.Equal(t, healthTriggerReasonOther, healthTriggerReasonCode("arbitrary-free-text"))
 	assert.Equal(t, "the pull request it watched was closed", healthTriggerReasonText(store.TriggerStatusReasonPRClosed))
+	assert.Equal(t, "it failed or was refused repeatedly", healthTriggerReasonText(store.TriggerStatusReasonRepeatedErrors))
 }
 
 // TestServerTriggerMetrics_BareServerNilSafe ensures serverTriggerMetrics never

@@ -27,8 +27,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -116,6 +118,16 @@ func DefaultFireNotifyOutcomes() []hubfire.FireStatus {
 // single (fire_id, "notify") pair.
 func TriggerNotifyDerivedEventID(fireID string) string {
 	return uuid.NewSHA1(triggerNotifyEventNamespace, []byte(fireID+"\x00notify")).String()
+}
+
+// AfterErrorOutcome implements trigger.RepeatedErrorPolicy, pausing active
+// triggers that reach the consecutive-error threshold when hub.trigger_auto_pause
+// is enabled (ptone/scion#8587).
+func (c serverTriggerCore) AfterErrorOutcome(ctx context.Context, triggerID, eventID, fireID string) {
+	if c.srv == nil || !c.srv.experimentEnabled(experiments.TriggerAutoPause) {
+		return
+	}
+	c.srv.triggerSvc().PauseTriggerForRepeatedErrors(ctx, triggerID, triggerhandlers.TriggerAutoPauseThreshold, nil)
 }
 
 // fireNotifyCooldownWindow returns the fixed-window bucket index
