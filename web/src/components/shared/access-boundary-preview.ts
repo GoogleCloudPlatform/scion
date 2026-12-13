@@ -376,7 +376,7 @@ export class ScionAccessBoundaryPreview extends LitElement {
         padding: 2rem;
       }
 
-      .error-state sl-icon {
+      .error-state > sl-icon {
         font-size: 2rem;
         color: var(--sl-color-danger-500, #ef4444);
         margin-bottom: 0.5rem;

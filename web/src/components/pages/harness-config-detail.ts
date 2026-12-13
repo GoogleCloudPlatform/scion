@@ -520,7 +520,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
       padding: 3rem;
       color: var(--sl-color-neutral-500);
     }
-    .error-state sl-icon {
+    .error-state > sl-icon {
       font-size: 2rem;
       color: var(--sl-color-danger-500);
       margin-bottom: 0.5rem;

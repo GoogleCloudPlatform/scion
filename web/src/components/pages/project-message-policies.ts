@@ -143,7 +143,7 @@ export class ScionPageProjectMessagePolicies extends LitElement {
       border-radius: var(--scion-radius-lg);
     }
 
-    .error-state sl-icon {
+    .error-state > sl-icon {
       font-size: 3rem;
       color: var(--scion-status-danger);
       margin-bottom: 1rem;
