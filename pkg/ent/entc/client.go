@@ -621,7 +621,7 @@ func OpenPostgres(dsn string, pool PoolConfig, opts ...ent.Option) (*ent.Client,
 // never perform one (e.g. `hub secret migrate --dry-run`) fails
 // loudly at the database itself instead of relying solely on the caller
 // never issuing one. This is defense in depth on top of that caller
-// discipline — an application-level read-only call (e.g. --dry-run)
+// discipline — an application-level read-only call (e.g. a dry-run planning path)
 // choosing to write due to a bug elsewhere still hits this and fails,
 // rather than silently succeeding.
 //
