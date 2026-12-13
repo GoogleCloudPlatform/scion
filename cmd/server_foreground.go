@@ -1755,12 +1755,12 @@ func hostedHAGuardsRequired(cfg *config.GlobalConfig) bool {
 }
 
 // isHADeployment returns true when the configuration indicates a multi-instance
-// (Cloud Run / HA) deployment rather than a single-instance GCE VM.
+// (Cloud Run / HA) deployment rather than a single-instance VM.
 func isHADeployment(cfg *config.GlobalConfig) bool {
 	if cloudrunenv.IsService() {
 		return true
 	}
-	if strings.EqualFold(cfg.Database.Driver, "postgres") {
+	if cfg.Hub.HA {
 		return true
 	}
 	if strings.EqualFold(cfg.Storage.Provider, "gcs") && cfg.Auth.Mode == "proxy" {
@@ -1845,6 +1845,9 @@ func scheduleMaxActivePerProjectSetting(cfg *config.GlobalConfig) int {
 func validateHostedBasic(cfg *config.GlobalConfig) {
 	if !hostedMode || cfg == nil || (!enableHub && !enableWeb) {
 		return
+	}
+	if enableHub && strings.EqualFold(cfg.Database.Driver, "postgres") && !isHADeployment(cfg) && cfg.Hub.IsHubIDUnconfigured() {
+		log.Println("Warning: single-node PostgreSQL hub has no explicit server.hub.hub_id; using persisted hub-id file. Set server.hub.hub_id (or SCION_SERVER_HUB_HUBID) for GCS storage stability and to enable hub.lifecycle_events.")
 	}
 	// A keyring file supplies durable keys to every replica: no session
 	// secret is expected.
@@ -1968,6 +1971,9 @@ func validateHostedHAPreflight(cfg *config.GlobalConfig) error {
 func validateServerPreflight(cfg *config.GlobalConfig) error {
 	if !enableHub || cfg == nil {
 		return nil
+	}
+	if strings.EqualFold(cfg.Database.Driver, "postgres") && strings.TrimSpace(cfg.Database.URL) == "" {
+		return fmt.Errorf("server.database.driver=postgres requires a non-empty server.database.url")
 	}
 	normalized, err := config.ValidateAgentEndpoint(cfg.Hub.AgentEndpoint)
 	if err != nil {

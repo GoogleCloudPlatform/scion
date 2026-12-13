@@ -27,6 +27,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	scionplugin "github.com/GoogleCloudPlatform/scion/pkg/plugin"
@@ -167,6 +168,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				logBuf := captureConduitSlog(t)
 
 				cfg := &config.GlobalConfig{}
+				cfg.Hub.HA = true
 				cfg.Database.Driver = tt.driver
 				cfg.Hub.Conduit.InternalAdvertise = tt.advertise
 				srv := conduitHubServerWithExperimentsRaw(t, tt.sc, "")
@@ -201,6 +203,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 		}
 
 		cfg := &config.GlobalConfig{}
+		cfg.Hub.HA = true
 		cfg.Database.Driver = "postgres"
 		srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, "")
 
@@ -222,6 +225,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 			logBuf := captureConduitSlog(t)
 
 			cfg := &config.GlobalConfig{}
+			cfg.Hub.HA = true
 			cfg.Database.Driver = "postgres"
 			srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{}, `{"overrides":{"hub.conduit":true}}`)
 			configureConduitDeploymentDefault(cfg, srv, hubEndpoint, true)
@@ -263,6 +267,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 			t.Setenv("SCION_SERVER_SESSION_SECRET", signingSecret)
 
 			cfg := &config.GlobalConfig{}
+			cfg.Hub.HA = true
 			cfg.Database.Driver = "postgres"
 			cfg.Hub.Conduit.PeerAuth = config.ConduitPeerAuthHMAC
 			cfg.Hub.Conduit.InternalAdvertise = "https://hub.example.com:9810"
@@ -290,6 +295,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 			}
 
 			cfg := &config.GlobalConfig{}
+			cfg.Hub.HA = true
 			cfg.Database.Driver = "postgres"
 			srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, `{"overrides":{"hub.conduit":true}}`)
 
@@ -313,6 +319,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 
 				cfg := &config.GlobalConfig{}
 				if hosted {
+					cfg.Hub.HA = true
 					cfg.Database.Driver = "postgres"
 				}
 				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{}, `{"overrides":{"hub.conduit":false}}`)
@@ -344,6 +351,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 
 				cfg := &config.GlobalConfig{}
 				if hosted {
+					cfg.Hub.HA = true
 					cfg.Database.Driver = "postgres"
 				}
 				// Valid JSON so SQLite UpsertHubSetting accepts it, but schema-invalid
@@ -424,6 +432,7 @@ func TestConduitDeploymentDefault_NotResolvedBeforeSetter(t *testing.T) {
 
 		st := newTestStore(t)
 		cfg := config.DefaultGlobalConfig()
+		cfg.Hub.HA = true
 		cfg.Database.Driver = "postgres"
 		cfg.Auth.Enabled = false
 		endpoints := hub.HubEndpoints{
@@ -455,5 +464,48 @@ func TestConduitDeploymentDefault_NotResolvedBeforeSetter(t *testing.T) {
 		})
 		_, err = st.GetHubSetting(ctx, "experiments")
 		assert.ErrorIs(t, err, store.ErrNotFound)
+	})
+
+	t.Run("g_single_node_hosted_postgres_defaults_conduit_on_without_internal_listen", func(t *testing.T) {
+		resetServerFlags()
+		hostedMode, enableHub = true, true
+		t.Setenv("K_SERVICE", "")
+		logBuf := captureConduitSlog(t)
+
+		origStartRelay := conduitStartHubRelay
+		t.Cleanup(func() { conduitStartHubRelay = origStartRelay })
+		var gotOpts hub.ConduitRelayOptions
+		var startCalled bool
+		conduitStartHubRelay = func(_ context.Context, _ *hub.Server, opts hub.ConduitRelayOptions) error {
+			startCalled = true
+			gotOpts = opts
+			return nil
+		}
+
+		cfg := config.DefaultGlobalConfig()
+		cfg.Mode = "hosted"
+		cfg.Database.Driver = "postgres"
+		cfg.Database.URL = "postgres://scion:secret@localhost:5432/scion?sslmode=disable"
+		cfg.Storage.Provider = "local"
+		cfg.Auth.Mode = "oauth"
+		// Single-node Postgres: server.hub.ha is false and internal_listen is unset.
+		srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{}, "")
+
+		configureConduitDeploymentDefault(&cfg, srv, hubEndpoint, false)
+		assert.True(t, srv.ConduitEnabled(), "single-node hosted Postgres must keep hub.conduit enabled by default")
+		assert.NotContains(t, logBuf.String(), "conduit_default_off_reason")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		t.Cleanup(func() { cancel(); wg.Wait() })
+		require.NoError(t, startConduit(ctx, newTestShutdown(cancel), &cfg, srv, hubEndpoint, &wg, make(chan error, 1)),
+			"single-node hosted Postgres must start Conduit without internal_listen or RequireSelfCheck failure")
+		require.True(t, startCalled, "conduit relay must be started")
+		assert.False(t, gotOpts.RequireHA, "single-node hosted Postgres must pass RequireHA=false")
+		assert.Empty(t, gotOpts.InternalEndpoint)
+		_, isNoPeerAuth := gotOpts.PeerAuth.(relay.NoPeerAuth)
+		assert.True(t, isNoPeerAuth, "single-node hosted Postgres without internal_listen must use relay.NoPeerAuth")
+		assert.Contains(t, logBuf.String(), "peer_auth=none")
+		assert.Contains(t, logBuf.String(), "hosted_ha=false")
 	})
 }
