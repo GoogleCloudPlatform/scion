@@ -128,7 +128,13 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 	// jira_source_registration.go). Chat registration does not alter GitHub's
 	// policy, ordering relative to webhook, or hooks.
 	assert.Equal(t,
-		[]string{store.TriggerSourceKindWebhook, store.TriggerSourceKindChat, store.TriggerSourceKindGitHub, store.TriggerSourceKindJira},
+		[]string{
+			store.TriggerSourceKindWebhook,
+			store.TriggerSourceKindChat,
+			store.TriggerSourceKindGitHub,
+			store.TriggerSourceKindJira,
+			store.TriggerSourceKindAgentLifecycle,
+		},
 		trigger.SupportedAuthoringSourceKinds(),
 	)
 
@@ -189,6 +195,35 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 	assert.NotNil(t, reg.Presets.Catalog)
 	assert.NotNil(t, reg.Presets.Compile)
 	assert.NotNil(t, reg.SettingsHandler)
+}
+
+func TestLifecycleTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
+	assert.NotPanics(t, registerLifecycleTriggerSource)
+
+	policy, ok := trigger.LookupSourceKind(store.TriggerSourceKindAgentLifecycle)
+	require.True(t, ok)
+	assert.Equal(t, experiments.LifecycleTriggers, policy.ExperimentName)
+	assert.Equal(t, []string{experiments.Triggers, experiments.LifecycleTriggers}, policy.RequiredExperiments)
+	assert.True(t, policy.RequiresAssociationAuth)
+	assert.False(t, policy.MatchesAnySourceID)
+	assert.True(t, policy.ReplayProtected)
+	assert.True(t, policy.AuthoringSupported)
+	assert.Equal(t, store.TriggerSourceKindAgentLifecycle, policy.MetricsLabel)
+	assert.Equal(t, "Agent lifecycle", policy.DisplayName)
+	assert.Equal(t, "Agent", policy.FrameSourceLabel)
+	assert.True(t, policy.AgentCallerSelfTargetOnly)
+
+	reg, ok := LookupTriggerSourceHub(store.TriggerSourceKindAgentLifecycle)
+	require.True(t, ok)
+	assert.NotNil(t, reg.Authorizer)
+	require.NotNil(t, reg.Authoring)
+	assert.NotNil(t, reg.Authoring.ValidateCreate)
+	assert.NotNil(t, reg.Authoring.AuthorizeCreate)
+	assert.NotNil(t, reg.Authoring.ValidateAndAuthorizeUpdate)
+	assert.NotNil(t, reg.Authoring.ReauthorizeStored)
+	assert.NotNil(t, reg.Authoring.AuthorizeResume)
+	assert.NotNil(t, reg.Authoring.SourceLimitMessage)
+	assert.Nil(t, reg.Presets, "presets are deferred to P2")
 }
 
 func TestTriggerSourceEventSink_ValidationErrors(t *testing.T) {

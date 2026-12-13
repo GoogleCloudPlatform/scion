@@ -65,7 +65,13 @@ const (
 	CandidateReasonInitiatorNotAuthorized = AuditReasonInitiatorNotAuthorized
 	CandidateReasonSourceKindDisabled     = "source_kind_disabled"
 	CandidateReasonAgentMessagesExcluded  = "agent_messages_excluded"
+	CandidateReasonSelfCause              = "self_cause"
 )
+
+// ErrFireSelfCause is the content-free skip reason stored on trigger_fires rows
+// when a trigger is skipped because its own fire caused the lifecycle event
+// (ptone/scion#8606 D3).
+const ErrFireSelfCause = "event caused by this trigger"
 
 // Closed CandidateSubjectTrace.Preview values.
 const (
@@ -497,6 +503,19 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 		if baseEvent.SourceKind == store.TriggerSourceKindChat && baseEvent.Origin != "user" && baseEvent.Origin != "bridge" && !tr.IncludeAgentMessages {
 			cand.Outcome = CandidateOutcomeNoMatch
 			cand.Reason = CandidateReasonAgentMessagesExcluded
+			results = append(results, cand)
+			continue
+		}
+
+		// Loop protection (ptone/scion#8606 D3, C4): a trigger never fires on an
+		// event whose cause_trigger_id matches its own ID. Skipped before
+		// SourceAuthorizer, enrichment, and rule evaluation as a neutral outcome.
+		if causeTriggerID := strings.TrimSpace(baseEvent.Attributes["cause_trigger_id"]); causeTriggerID != "" && causeTriggerID == tr.ID {
+			cand.Outcome = CandidateOutcomeSkipped
+			cand.Reason = CandidateReasonSelfCause
+			cand.FireSubject = deriveFireSubject(baseEvent.Subject)
+			cand.SkipReason = ErrFireSelfCause
+			cand.AuditReason = CandidateReasonSelfCause
 			results = append(results, cand)
 			continue
 		}
