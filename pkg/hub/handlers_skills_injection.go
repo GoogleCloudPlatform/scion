@@ -78,22 +78,15 @@ func (s *Server) listProjectInjectedSkills(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	identity := GetIdentityFromContext(ctx)
-	if identity == nil {
-		Unauthorized(w)
-		return
-	}
-
-	// Read access check. Only UserIdentity callers (web users) are permitted;
-	// agent/broker tokens are rejected by the else-guard below.
-	if userIdent, ok := identity.(UserIdentity); ok {
-		decision := s.authzService.CheckAccess(ctx, userIdent, projectResource(project), ActionRead)
-		if !decision.Allowed {
-			Forbidden(w)
+	// Project isolation runs before the authorization check so a cross-project
+	// agent caller keeps its 404 and is not told the project exists.
+	if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
+		if project.ID != agentIdent.ProjectID() {
+			NotFound(w, "Project")
 			return
 		}
-	} else {
-		Forbidden(w)
+	}
+	if !s.authorize(w, r, projectResource(project), ActionRead) {
 		return
 	}
 

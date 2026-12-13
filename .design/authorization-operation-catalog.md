@@ -6571,9 +6571,9 @@
 |------|--------|---------|
 | http_route | GET | `/api/v1/projects/{id}/injected-skills` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`, `scoped_uat`
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
