@@ -43,7 +43,8 @@ type fakeDoctorHub struct {
 	summaryBody   string // response body for the health summary
 	brokersBody   string
 	agentsBody    string
-	listCalls     atomic.Int32 // broker and agent list calls (the D3/D4 fallback)
+	projectsBody  string
+	listCalls     atomic.Int32 // broker and agent list calls (D3/D4 fallback and broker-references)
 }
 
 func (f *fakeDoctorHub) serve(t *testing.T) *httptest.Server {
@@ -66,10 +67,24 @@ func (f *fakeDoctorHub) serve(t *testing.T) *httptest.Server {
 			_, _ = io.WriteString(w, f.summaryBody)
 		case "/api/v1/runtime-brokers":
 			f.listCalls.Add(1)
-			_, _ = io.WriteString(w, f.brokersBody)
+			body := f.brokersBody
+			if body == "" {
+				body = `{"brokers":[]}`
+			}
+			_, _ = io.WriteString(w, body)
 		case "/api/v1/agents":
 			f.listCalls.Add(1)
-			_, _ = io.WriteString(w, f.agentsBody)
+			body := f.agentsBody
+			if body == "" {
+				body = `{"agents":[]}`
+			}
+			_, _ = io.WriteString(w, body)
+		case "/api/v1/projects":
+			body := f.projectsBody
+			if body == "" {
+				body = `{"projects":[]}`
+			}
+			_, _ = io.WriteString(w, body)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -291,7 +306,7 @@ func TestDoctorHubChecks_SummaryReplacesListChecks(t *testing.T) {
 	ph := r.hubChecks(srv.URL, newDoctorTestClient(t, srv.URL), "")
 	r.platformHealthSection(ph)
 
-	assert.Zero(t, f.listCalls.Load(), "the broker and agent lists are not read when the summary is readable")
+	assert.Equal(t, int32(2), f.listCalls.Load(), "only broker-references reads the broker and agent lists when the summary is readable (D3/D4 fallback skipped)")
 	assert.Equal(t, "skip", findCheck(t, r.HubChecks, "broker-connectivity").Status)
 	assert.Equal(t, "skip", findCheck(t, r.HubChecks, "agent-health").Status)
 	assert.Equal(t, "warn", r.PlatformHealth[0].Status)
@@ -420,7 +435,7 @@ func TestDoctorHubChecks_ForbiddenFallsBackToListChecks(t *testing.T) {
 	assert.Contains(t, r.PlatformHealth[0].Remediation, "hub_health:read")
 	assert.Nil(t, r.HealthSummary)
 
-	assert.Equal(t, int32(2), f.listCalls.Load())
+	assert.Equal(t, int32(4), f.listCalls.Load())
 	d3 := findCheck(t, r.HubChecks, "broker-connectivity")
 	assert.Equal(t, "1/2 broker(s) online", d3.Message)
 
@@ -458,7 +473,7 @@ func TestDoctorHubChecks_UnavailableShowsFixedMessage(t *testing.T) {
 	require.Len(t, r.PlatformHealth, 1)
 	assert.Equal(t, "warn", r.PlatformHealth[0].Status)
 	assert.Equal(t, doctorHealthSummaryUnavailable, r.PlatformHealth[0].Message)
-	assert.Equal(t, int32(2), f.listCalls.Load(), "the list checks run as a fallback")
+	assert.Equal(t, int32(4), f.listCalls.Load(), "the list checks run as a fallback alongside broker-references")
 	assert.NoError(t, r.finish())
 }
 

@@ -590,6 +590,7 @@ func TestDoctorHubChecks_ErrorTextHiddenAtEverySite(t *testing.T) {
 			for check, prefix := range map[string]string{
 				"hub-auth":            "Authentication failed: ",
 				"broker-connectivity": "Failed to query brokers: ",
+				"broker-references":   "Failed to query runtime brokers: ",
 				"gcp-sa-mappings":     "Could not list the project's GCP service accounts: ",
 				"agent-health":        "Failed to query agents: ",
 			} {

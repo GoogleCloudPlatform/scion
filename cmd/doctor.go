@@ -120,11 +120,11 @@ inside an agent container, use "sciontool doctor".
 
 Sections:
   General          git and tmux on this machine.
-  Hub Health       Hub reachability (/healthz), authentication, linked
-                   project service accounts, and local settings checks
-                   (NFS mounts, Kubernetes profiles, the server hub
-                   endpoint on server hosts, telemetry, images, broker
-                   credentials).
+  Hub Health       Hub reachability (/healthz), authentication, orphaned
+                   broker references, linked project service accounts, and
+                   local settings checks (NFS mounts, Kubernetes profiles,
+                   the server hub endpoint on server hosts, telemetry,
+                   images, broker credentials).
   Platform Health  The Hub's health summary, the same data as the web
                    health dashboard: the overall status, every item that
                    needs attention (problems first), and a line each for
@@ -722,6 +722,10 @@ func (r *doctorReport) runHubChecks(hubEP string, client hubclient.Client, linke
 		// D4: Agent Health (fallback)
 		r.add(&r.HubChecks, checkDoctorAgentHealth(hubEP, hubConnected, client))
 	}
+
+	// Orphaned broker references (read-only): agents and projects whose
+	// runtime broker reference points at a broker that is no longer registered.
+	r.add(&r.HubChecks, checkDoctorBrokerReferences(hubEP, hubConnected, client))
 
 	// D9: GCP service account mappings (warning only): registered GSAs of
 	// the linked project that no Kubernetes broker profile maps.
