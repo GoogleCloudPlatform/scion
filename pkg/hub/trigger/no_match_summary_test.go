@@ -16,6 +16,7 @@ package trigger
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
@@ -166,8 +168,6 @@ func TestBuildNoMatchSummary_HardCap2KiB_DropsRejectedByThenTail(t *testing.T) {
 	require.LessOrEqual(t, len(fullRaw), 2048)
 
 	// Cap just below full size so dropping rejected_by alone fits all 5 candidates.
-	var noRej SummaryProbe
-	require.NoError(t, json.Unmarshal(fullRaw, &noRej))
 	noRejCap := len(fullRaw) - 10
 	step1Raw, ok := BuildNoMatchSummary(cands, 5, noRejCap)
 	require.True(t, ok)
@@ -192,19 +192,22 @@ func TestBuildNoMatchSummary_HardCap2KiB_DropsRejectedByThenTail(t *testing.T) {
 	assert.Equal(t, cands[0].Trigger.ID, step2.Candidates[0].TriggerID, "head candidates must be preserved")
 }
 
-type SummaryProbe = NoMatchSummary
-
 func TestBuildNoMatchSummary_ContentFreeCanary(t *testing.T) {
 	const (
-		canaryTriggerName   = "CANARY_TRIGGER_NAME_9780"
-		canarySubjectVal    = "CANARY_SUBJECT_VALUE_9780"
-		canaryProvenanceStr = "CANARY_PROVENANCE_STR_9780"
-		canaryProvenanceKey = "CANARY_PROVENANCE_KEY_9780"
-		canaryProvenanceVal = "CANARY_PROVENANCE_VAL_9780"
-		canaryActionNote    = "CANARY_ACTION_NOTE_9780"
-		canarySkipReason    = "CANARY_SKIP_REASON_9780"
-		canaryAuditReason   = "CANARY_AUDIT_REASON_9780"
-		canaryRuleTraceJSON = "CANARY_RULE_TRACE_JSON_9780"
+		canaryTriggerName    = "CANARY_TRIGGER_NAME_9780"
+		canarySubjectVal     = "CANARY_SUBJECT_VALUE_9780"
+		canaryProvenanceStr  = "CANARY_PROVENANCE_STR_9780"
+		canaryProvenanceKey  = "CANARY_PROVENANCE_KEY_9780"
+		canaryProvenanceVal  = "CANARY_PROVENANCE_VAL_9780"
+		canaryActionNote     = "CANARY_ACTION_NOTE_9780"
+		canarySkipReason     = "CANARY_SKIP_REASON_9780"
+		canaryAuditReason    = "CANARY_AUDIT_REASON_9780"
+		canaryRuleTraceJSON  = "CANARY_RULE_TRACE_JSON_9780"
+		canaryTriggerObjName = "CANARY_TRIGGER_OBJ_NAME_9780"
+		canaryTriggerObjDesc = "CANARY_TRIGGER_OBJ_DESC_9780"
+		canaryEvalErr        = "CANARY_EVAL_ERR_9780"
+		canaryFireSubject    = "CANARY_FIRE_SUBJECT_9780"
+		canaryResolvedActPay = "CANARY_RESOLVED_ACTION_PAYLOAD_9780"
 	)
 
 	cands := []CandidateTrace{
@@ -238,6 +241,10 @@ func TestBuildNoMatchSummary_ContentFreeCanary(t *testing.T) {
 			Actions: []CandidateActionTrace{
 				{Index: 0, Type: "message", Validate: ActionCheckOK, Note: canaryActionNote},
 			},
+			TriggerObj:    &store.Trigger{Name: canaryTriggerObjName, Description: canaryTriggerObjDesc},
+			EvalErr:       errors.New(canaryEvalErr),
+			FireSubject:   canaryFireSubject,
+			ResolvedActs:  []store.TriggerAction{{Type: store.TriggerActionMessage, Payload: `{"message":"` + canaryResolvedActPay + `"}`}},
 			RuleTraceJSON: canaryRuleTraceJSON,
 			SkipReason:    canarySkipReason,
 			AuditReason:   canaryAuditReason,
@@ -258,6 +265,11 @@ func TestBuildNoMatchSummary_ContentFreeCanary(t *testing.T) {
 		canarySkipReason,
 		canaryAuditReason,
 		canaryRuleTraceJSON,
+		canaryTriggerObjName,
+		canaryTriggerObjDesc,
+		canaryEvalErr,
+		canaryFireSubject,
+		canaryResolvedActPay,
 		"hiddenCount",
 	} {
 		assert.NotContains(t, s, canary, "serialized no_match_summary must never contain %q", canary)

@@ -173,14 +173,61 @@ func TestGetTriggerEvent_NoMatch_AgentSeesOnlyHeldAndTargetReadableWithHiddenCou
 func TestGetTriggerEvent_NoMatch_AgentHidesDeletedOrCrossProjectTrigger(t *testing.T) {
 	f := setupTriggersTestFixture(t)
 	f.deps.experiments[experiments.TriggerNoMatchTrace] = true
+	f.deps.experiments[experiments.TriggersTargetAgentRead] = true
 	ep := f.seedWebhookEndpoint(t, f.agentAAuth, "nm-agent-del-ep")
+
+	ctx := context.Background()
+	epOther := &store.WebhookEndpoint{
+		ID:                  api.NewUUID(),
+		ProjectID:           f.otherProjID,
+		Name:                "nm-other-proj-ep",
+		OwnerPrincipalKind:  store.DelegationPrincipalUser,
+		OwnerPrincipalID:    f.owner.ID,
+		OwnerCredentialKind: store.InitiatorCredentialKindSession,
+		SecretVersion:       1,
+		SignatureMode:       store.WebhookSignatureModeScionV1,
+		Status:              store.WebhookEndpointStatusActive,
+		CreatedBy:           f.owner.ID,
+	}
+	require.NoError(t, f.store.CreateWebhookEndpoint(ctx, epOther))
+
+	// Seed a real trigger in a second project that would otherwise be readable
+	// by agentA (authored by and targeting agentA) if the project check were absent.
+	trCrossProj := &store.Trigger{
+		ID:             api.NewUUID(),
+		ProjectID:      f.otherProjID,
+		Name:           "nm-cross-project-tr",
+		SourceKind:     store.TriggerSourceKindWebhook,
+		SourceID:       epOther.ID,
+		MatchTypes:     []string{"webhook.received"},
+		MatchDialect:   store.TriggerDialectCEL,
+		ActionType:     store.TriggerActionMessage,
+		ActionPayload:  `{"agentId":"` + f.agentA.ID + `","agentName":"` + f.agentA.Slug + `","message":"hi"}`,
+		SubjectDialect: store.TriggerDialectCEL,
+		SubjectMode:    store.TriggerSubjectModeNew,
+		Status:         store.TriggerStatusActive,
+		CreatedBy:      f.agentA.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AttributionVersion:      1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    f.agentA.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+			AuthorizationRevision:   1,
+		},
+		AuthorityCeiling: store.EffectCeiling{
+			Version: 1,
+			Kind:    store.EffectCeilingPrincipal,
+		},
+	}
+	require.NoError(t, f.store.CreateTrigger(ctx, trCrossProj))
 
 	deletedID := api.NewUUID()
 	rawSummary, err := json.Marshal(trigger.NoMatchSummary{
 		Version:   1,
-		Evaluated: 1,
+		Evaluated: 2,
 		Candidates: []trigger.NoMatchCandidate{
 			{TriggerID: deletedID, Revision: 1, Outcome: trigger.CandidateOutcomeNoMatch, Reason: trigger.CandidateReasonTypes},
+			{TriggerID: trCrossProj.ID, Revision: 1, Outcome: trigger.CandidateOutcomeNoMatch, Reason: trigger.CandidateReasonTypes},
 		},
 	})
 	require.NoError(t, err)
@@ -188,11 +235,14 @@ func TestGetTriggerEvent_NoMatch_AgentHidesDeletedOrCrossProjectTrigger(t *testi
 
 	rec := f.doTriggerEvents(t, f.agentAAuth, evID, http.MethodGet, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), deletedID)
+	assert.NotContains(t, rec.Body.String(), trCrossProj.ID)
+
 	var detail TriggerEventDetailResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &detail))
 	require.NotNil(t, detail.NoMatch)
 	assert.Empty(t, detail.NoMatch.Candidates)
-	assert.Equal(t, 1, detail.NoMatch.HiddenCount)
+	assert.Equal(t, 2, detail.NoMatch.HiddenCount)
 }
 
 func TestGetTriggerEvent_NoMatch_CorruptJSONOmittedGracefully(t *testing.T) {

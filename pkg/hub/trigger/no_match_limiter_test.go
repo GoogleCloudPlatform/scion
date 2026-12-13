@@ -16,6 +16,8 @@ package trigger
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,4 +77,70 @@ func TestNoMatchLimiter_SweepsExpiredAndFailsClosedAtCap(t *testing.T) {
 	tAfter := t0.Add(10*time.Minute + time.Second)
 	assert.True(t, lim.Allow("proj-1", "webhook", "ep-new-admitted", tAfter))
 	assert.Len(t, lim.entries, 1, "expired entries should have been swept")
+}
+
+func TestNoMatchLimiter_ConcurrentAllow(t *testing.T) {
+	const (
+		capEntries        = 16
+		sharedKeyCount    = 2
+		sharedGoroutines  = 8
+		callsPerSharedG   = 20 // 160 total calls per shared key (> 60 limit)
+		distinctKeyCount  = 32 // exceeds capEntries to exercise fail-closed cap concurrently
+		callsPerDistinctK = 4
+	)
+
+	lim := newNoMatchLimiter(DefaultNoMatchSummaryLimitPerWindow, DefaultNoMatchSummaryWindow, capEntries)
+	now := time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)
+
+	sharedAllowed := make([]atomic.Int64, sharedKeyCount)
+	distinctAllowed := make([]atomic.Int64, distinctKeyCount)
+
+	var wg sync.WaitGroup
+	for k := 0; k < sharedKeyCount; k++ {
+		sourceID := fmt.Sprintf("shared-%d", k)
+		for g := 0; g < sharedGoroutines; g++ {
+			wg.Add(1)
+			go func(idx int, ep string) {
+				defer wg.Done()
+				for i := 0; i < callsPerSharedG; i++ {
+					if lim.Allow("proj-1", "webhook", ep, now) {
+						sharedAllowed[idx].Add(1)
+					}
+				}
+			}(k, sourceID)
+		}
+	}
+	for k := 0; k < distinctKeyCount; k++ {
+		sourceID := fmt.Sprintf("distinct-%d", k)
+		wg.Add(1)
+		go func(idx int, ep string) {
+			defer wg.Done()
+			for i := 0; i < callsPerDistinctK; i++ {
+				if lim.Allow("proj-1", "webhook", ep, now) {
+					distinctAllowed[idx].Add(1)
+				}
+			}
+		}(k, sourceID)
+	}
+	wg.Wait()
+
+	var totalAllowed int64
+	for k := range sharedAllowed {
+		n := sharedAllowed[k].Load()
+		assert.LessOrEqual(t, n, int64(DefaultNoMatchSummaryLimitPerWindow),
+			"shared key %d allowed count must not exceed 60", k)
+		totalAllowed += n
+	}
+	for k := range distinctAllowed {
+		n := distinctAllowed[k].Load()
+		assert.LessOrEqual(t, n, int64(DefaultNoMatchSummaryLimitPerWindow),
+			"distinct key %d allowed count must not exceed 60", k)
+		totalAllowed += n
+	}
+	assert.Positive(t, totalAllowed, "at least some calls must be allowed")
+
+	lim.mu.Lock()
+	entryCount := len(lim.entries)
+	lim.mu.Unlock()
+	assert.LessOrEqual(t, entryCount, capEntries, "limiter map must not exceed its cap")
 }
