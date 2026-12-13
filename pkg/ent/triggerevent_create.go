@@ -240,6 +240,20 @@ func (_c *TriggerEventCreate) SetNillableFireCount(v *int) *TriggerEventCreate {
 	return _c
 }
 
+// SetNoMatchSummary sets the "no_match_summary" field.
+func (_c *TriggerEventCreate) SetNoMatchSummary(v string) *TriggerEventCreate {
+	_c.mutation.SetNoMatchSummary(v)
+	return _c
+}
+
+// SetNillableNoMatchSummary sets the "no_match_summary" field if the given value is not nil.
+func (_c *TriggerEventCreate) SetNillableNoMatchSummary(v *string) *TriggerEventCreate {
+	if v != nil {
+		_c.SetNoMatchSummary(*v)
+	}
+	return _c
+}
+
 // SetError sets the "error" field.
 func (_c *TriggerEventCreate) SetError(v string) *TriggerEventCreate {
 	_c.mutation.SetError(v)
@@ -595,6 +609,10 @@ func (_c *TriggerEventCreate) createSpec() (*TriggerEvent, *sqlgraph.CreateSpec)
 		_spec.SetField(triggerevent.FieldFireCount, field.TypeInt, value)
 		_node.FireCount = value
 	}
+	if value, ok := _c.mutation.NoMatchSummary(); ok {
+		_spec.SetField(triggerevent.FieldNoMatchSummary, field.TypeString, value)
+		_node.NoMatchSummary = &value
+	}
 	if value, ok := _c.mutation.Error(); ok {
 		_spec.SetField(triggerevent.FieldError, field.TypeString, value)
 		_node.Error = value
@@ -728,6 +746,24 @@ func (u *TriggerEventUpsert) UpdateFireCount() *TriggerEventUpsert {
 // AddFireCount adds v to the "fire_count" field.
 func (u *TriggerEventUpsert) AddFireCount(v int) *TriggerEventUpsert {
 	u.Add(triggerevent.FieldFireCount, v)
+	return u
+}
+
+// SetNoMatchSummary sets the "no_match_summary" field.
+func (u *TriggerEventUpsert) SetNoMatchSummary(v string) *TriggerEventUpsert {
+	u.Set(triggerevent.FieldNoMatchSummary, v)
+	return u
+}
+
+// UpdateNoMatchSummary sets the "no_match_summary" field to the value that was provided on create.
+func (u *TriggerEventUpsert) UpdateNoMatchSummary() *TriggerEventUpsert {
+	u.SetExcluded(triggerevent.FieldNoMatchSummary)
+	return u
+}
+
+// ClearNoMatchSummary clears the value of the "no_match_summary" field.
+func (u *TriggerEventUpsert) ClearNoMatchSummary() *TriggerEventUpsert {
+	u.SetNull(triggerevent.FieldNoMatchSummary)
 	return u
 }
 
@@ -944,6 +980,27 @@ func (u *TriggerEventUpsertOne) AddFireCount(v int) *TriggerEventUpsertOne {
 func (u *TriggerEventUpsertOne) UpdateFireCount() *TriggerEventUpsertOne {
 	return u.Update(func(s *TriggerEventUpsert) {
 		s.UpdateFireCount()
+	})
+}
+
+// SetNoMatchSummary sets the "no_match_summary" field.
+func (u *TriggerEventUpsertOne) SetNoMatchSummary(v string) *TriggerEventUpsertOne {
+	return u.Update(func(s *TriggerEventUpsert) {
+		s.SetNoMatchSummary(v)
+	})
+}
+
+// UpdateNoMatchSummary sets the "no_match_summary" field to the value that was provided on create.
+func (u *TriggerEventUpsertOne) UpdateNoMatchSummary() *TriggerEventUpsertOne {
+	return u.Update(func(s *TriggerEventUpsert) {
+		s.UpdateNoMatchSummary()
+	})
+}
+
+// ClearNoMatchSummary clears the value of the "no_match_summary" field.
+func (u *TriggerEventUpsertOne) ClearNoMatchSummary() *TriggerEventUpsertOne {
+	return u.Update(func(s *TriggerEventUpsert) {
+		s.ClearNoMatchSummary()
 	})
 }
 
@@ -1333,6 +1390,27 @@ func (u *TriggerEventUpsertBulk) AddFireCount(v int) *TriggerEventUpsertBulk {
 func (u *TriggerEventUpsertBulk) UpdateFireCount() *TriggerEventUpsertBulk {
 	return u.Update(func(s *TriggerEventUpsert) {
 		s.UpdateFireCount()
+	})
+}
+
+// SetNoMatchSummary sets the "no_match_summary" field.
+func (u *TriggerEventUpsertBulk) SetNoMatchSummary(v string) *TriggerEventUpsertBulk {
+	return u.Update(func(s *TriggerEventUpsert) {
+		s.SetNoMatchSummary(v)
+	})
+}
+
+// UpdateNoMatchSummary sets the "no_match_summary" field to the value that was provided on create.
+func (u *TriggerEventUpsertBulk) UpdateNoMatchSummary() *TriggerEventUpsertBulk {
+	return u.Update(func(s *TriggerEventUpsert) {
+		s.UpdateNoMatchSummary()
+	})
+}
+
+// ClearNoMatchSummary clears the value of the "no_match_summary" field.
+func (u *TriggerEventUpsertBulk) ClearNoMatchSummary() *TriggerEventUpsertBulk {
+	return u.Update(func(s *TriggerEventUpsert) {
+		s.ClearNoMatchSummary()
 	})
 }
 

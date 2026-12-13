@@ -90,6 +90,9 @@ func (TriggerEvent) Fields() []ent.Field {
 			Default(0),
 		field.Int("fire_count").
 			Default(0),
+		field.Text("no_match_summary").
+			Optional().
+			Nillable(),
 		field.String("error").
 			Optional(),
 		field.Time("processed_at").

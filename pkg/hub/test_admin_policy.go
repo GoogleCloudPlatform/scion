@@ -498,6 +498,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.TriggerAutoPause:                     testAdminPolicyDeny,
 	experiments.TriggerFireReclaim:                   testAdminPolicyDeny,
 	experiments.TriggersTargetAgentRead:              testAdminPolicyDeny,
+	experiments.TriggerNoMatchTrace:                  testAdminPolicyDeny,
 	experiments.MessagePolicies:                      testAdminPolicyDeny,
 	experiments.EffectivePermissions:                 testAdminPolicyDeny,
 	experiments.AdminManagedBrokers:                  testAdminPolicyDeny,
