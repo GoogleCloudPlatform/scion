@@ -18,8 +18,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -198,4 +200,87 @@ func TestWebhookTester_SynthesizeRoutingHintsAndBounds(t *testing.T) {
 		"huge": strings.Repeat("z", MaxAttributesBytes+10),
 	})
 	assert.True(t, errors.Is(err, ErrSimulateAttributesTooLarge), "got %v", err)
+}
+
+func TestMergeSyntheticAttributes_StripsLiveAndReservedHubKeys(t *testing.T) {
+	ctx := context.Background()
+	ep := &store.WebhookEndpoint{
+		ID:            "ep-reserved",
+		ProjectID:     "550e8400-e29b-41d4-a716-446655440000",
+		Name:          "hook-reserved",
+		AuthMode:      store.WebhookAuthModeHMAC,
+		SignatureMode: store.WebhookSignatureModeScionV1,
+	}
+
+	// Build a live ingress event with every optional hub-assigned attribute
+	// populated so the test enumerates the real keys produced by live ingress.
+	hdr := make(http.Header)
+	hdr.Set("Content-Type", "application/json")
+	liveEv, _, attrOK := buildWebhookTriggerEvent(
+		ep,
+		HubTokenAuthResult{},
+		hdr,
+		"deliv-1",
+		"received",
+		"subj",
+		"127.0.0.1",
+		store.WebhookSignatureModeScionV1,
+		"sender-identity",
+		"routing-hint-err",
+		[]byte(`{"ok":true}`),
+		true, // populate payload_ref
+		time.Now().UTC(),
+		func() string { return "660e8400-e29b-41d4-a716-446655440000" },
+	)
+	require.True(t, attrOK)
+	require.NotEmpty(t, liveEv.Attributes)
+
+	// Every key populated by buildWebhookTriggerEvent must be in ReservedWebhookAttributeKeys.
+	reservedSet := make(map[string]bool, len(ReservedWebhookAttributeKeys()))
+	for _, k := range ReservedWebhookAttributeKeys() {
+		reservedSet[k] = true
+	}
+	for k := range liveEv.Attributes {
+		assert.True(t, reservedSet[k], "live ingress attribute key %q missing from ReservedWebhookAttributeKeys()", k)
+	}
+
+	// Synthesize a dry-run event and attempt to set/override every live-built
+	// key plus every key in ReservedWebhookAttributeKeys via caller attributes.
+	tester := WebhookTester{}
+	inst := source.Instance{
+		ProjectID: ep.ProjectID,
+		Kind:      store.TriggerSourceKindWebhook,
+		ID:        ep.ID,
+		Name:      ep.Name,
+		Config:    ep,
+	}
+	synthEv, err := tester.Synthesize(ctx, inst, source.Sample{Payload: json.RawMessage(`{"ok":true}`)})
+	require.NoError(t, err)
+
+	origAttrs := make(map[string]string, len(synthEv.Attributes))
+	for k, v := range synthEv.Attributes {
+		origAttrs[k] = v
+	}
+
+	callerAttrs := map[string]string{"custom": "allowed"}
+	for k := range liveEv.Attributes {
+		callerAttrs[k] = "caller-override-" + k
+	}
+	for _, k := range ReservedWebhookAttributeKeys() {
+		callerAttrs[k] = "caller-override-" + k
+	}
+
+	require.NoError(t, MergeSyntheticAttributes(synthEv, callerAttrs))
+	assert.Equal(t, "allowed", synthEv.Attributes["custom"])
+
+	for k := range reservedSet {
+		origVal, wasPresent := origAttrs[k]
+		gotVal, nowPresent := synthEv.Attributes[k]
+		if wasPresent {
+			assert.True(t, nowPresent, "hub-assigned key %q was dropped", k)
+			assert.Equal(t, origVal, gotVal, "hub-assigned key %q was overwritten by caller", k)
+		} else {
+			assert.False(t, nowPresent, "omitted reserved key %q must not be injected by caller", k)
+		}
+	}
 }

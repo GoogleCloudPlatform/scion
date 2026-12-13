@@ -221,6 +221,7 @@ func (WebhookTester) Synthesize(_ context.Context, inst source.Instance, s sourc
 
 	ev, _, attrOK := buildWebhookTriggerEvent(
 		ep,
+		HubTokenAuthResult{},
 		hdr,
 		resolved.Delivery,
 		resolved.Event,
@@ -250,34 +251,20 @@ func (WebhookTester) Live(_ source.Instance) bool {
 	return false
 }
 
-// reservedWebhookAttributeKeys are hub-assigned webhook attribute keys that
-// caller-supplied synthetic attributes must never set or override, even when
-// omitted from a synthetic event.
-var reservedWebhookAttributeKeys = map[string]bool{
-	"endpoint_name":      true,
-	"event":              true,
-	"delivery":           true,
-	"subject":            true,
-	"signature_mode":     true,
-	"content_type":       true,
-	"payload_bytes":      true,
-	"remote_ip":          true,
-	"sender":             true,
-	"routing_hint_error": true,
-	"payload_ref":        true,
-	"test":               true,
-	"test_by":            true,
-}
-
 // MergeSyntheticAttributes merges optional caller-supplied attributes into ev
-// without setting or overwriting hub-reserved keys, enforcing MaxAttributesBytes (8 KiB).
+// without setting or overwriting hub-reserved keys derived from
+// ReservedWebhookAttributeKeys, enforcing MaxAttributesBytes (8 KiB).
 func MergeSyntheticAttributes(ev *hubfire.FireEvent, extra map[string]string) error {
 	if ev == nil || len(extra) == 0 {
 		return nil
 	}
+	reserved := make(map[string]struct{}, len(ReservedWebhookAttributeKeys()))
+	for _, k := range ReservedWebhookAttributeKeys() {
+		reserved[k] = struct{}{}
+	}
 	merged := make(map[string]string, len(ev.Attributes)+len(extra))
 	for k, v := range extra {
-		if reservedWebhookAttributeKeys[k] {
+		if _, isReserved := reserved[k]; isReserved {
 			continue
 		}
 		merged[k] = v
