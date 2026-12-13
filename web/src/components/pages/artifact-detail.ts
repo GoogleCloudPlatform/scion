@@ -68,6 +68,7 @@ import {
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
   ARTIFACTS_REVIEW_MENTIONS_FLAG,
   ARTIFACTS_REVIEW_REQUESTS_FLAG,
+  CODE_SPAN_MENTIONS_FLAG,
   isFeatureEnabled,
 } from '../../utils/feature-flags.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
@@ -93,6 +94,7 @@ import {
   artifactOriginOf,
   artifactPagePath,
   baseName,
+  checkArtifactMentions,
   deleteReviewDraft,
   discardReasonText,
   dismissReviewRequest,
@@ -126,6 +128,7 @@ import type {
   ArtifactVersion,
   CarriedReviewDraft,
   DiscardedVersion,
+  FinalizeGrant,
   PendingPublish,
   PublishFile,
   ReviewDeliveryInfo,
@@ -144,6 +147,7 @@ import {
   countCritic,
   criticToolBlocked,
   criticToolEdit,
+  diffNewCriticComments,
   projectCritic,
 } from '../../utils/critic.js';
 import type { CriticCounts, CriticTool } from '../../utils/critic.js';
@@ -166,6 +170,9 @@ import '../shared/artifact-move-dialog.js';
 import '../shared/artifact-transfer-dialog.js';
 import '../shared/artifact-share-dialog.js';
 import '../shared/artifact-request-review-dialog.js';
+import '../shared/artifact-review-submit-dialog.js';
+import type { ScionReviewSubmitDialog } from '../shared/artifact-review-submit-dialog.js';
+import { extractProseMentionTokens } from '../shared/chat/prose-mentions.js';
 import {
   canRequestArtifactReview,
   capabilitiesFrom,
@@ -2982,6 +2989,8 @@ export class ScionPageArtifactDetail extends LitElement {
     await this.draftController.saveNow();
   }
 
+  @query('scion-review-submit-dialog') private reviewSubmitDialog?: ScionReviewSubmitDialog;
+
   private async saveReview(): Promise<void> {
     const v = this.data?.version;
     const f = this.entry;
@@ -2996,6 +3005,42 @@ export class ScionPageArtifactDetail extends LitElement {
         await draftCtrl.quiesce();
         if (!this.reviewing || this.draftController !== draftCtrl) return;
       }
+
+      let submitGrants: FinalizeGrant[] | undefined;
+      let suppressMentionNotifications = false;
+      if (this.reviewMentionsEnabled) {
+        const newComments = diffNewCriticComments(this.text ?? '', this.reviewText);
+        const codeSpanMentions = isFeatureEnabled(CODE_SPAN_MENTIONS_FLAG);
+        const seenHandles = new Set<string>();
+        const handles: string[] = [];
+        for (const comment of newComments) {
+          for (const token of extractProseMentionTokens(comment, { codeSpanMentions })) {
+            const lower = token.toLowerCase();
+            if (!seenHandles.has(lower)) {
+              seenHandles.add(lower);
+              handles.push(token);
+            }
+          }
+        }
+        if (handles.length > 0) {
+          const check = await checkArtifactMentions(this.artifactId, { handles });
+          if (check.recipients.length > 0 || check.unresolved.length > 0) {
+            const dialog = this.reviewSubmitDialog;
+            if (dialog) {
+              const choice = await dialog.prompt(check);
+              if (!choice) {
+                if (draftCtrl && this.draftController === draftCtrl) {
+                  draftCtrl.resumeFromQuiesce();
+                }
+                return;
+              }
+              if (choice.grants.length > 0) submitGrants = choice.grants;
+              suppressMentionNotifications = choice.suppressMentionNotifications;
+            }
+          }
+        }
+      }
+
       const files: PublishFile[] = v.files
         .filter((x) => !isRemoteFile(x))
         .map((x) =>
@@ -3011,6 +3056,8 @@ export class ScionPageArtifactDetail extends LitElement {
         note: this.reviewNote.trim() || undefined,
         files,
         resume: this.reviewPending,
+        grants: submitGrants,
+        suppressMentionNotifications,
       };
       const offerWake = this.data?.artifact.ownerKind === 'agent';
       let finalized: ArtifactResponse;
@@ -3779,6 +3826,9 @@ export class ScionPageArtifactDetail extends LitElement {
           ></scion-artifact-request-review-dialog>`
         : nothing}
       ${this.renderDraftDialogs()} ${this.renderDismissRequestDialog()}
+      ${this.reviewMentionsEnabled
+        ? html`<scion-review-submit-dialog></scion-review-submit-dialog>`
+        : nothing}
       <scion-chat-file-preview
         .target=${this.previewFile}
         .currentUserId=${this.pageData?.user?.id ?? ''}

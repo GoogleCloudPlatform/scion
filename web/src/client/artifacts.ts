@@ -812,6 +812,67 @@ export interface PublishRequest {
    * before delivering the review notice.
    */
   wake?: boolean | undefined;
+  /**
+   * Optional explicit grant-at-submit selections applied before mention
+   * notifications are evaluated on review finalize (ptone/scion#5114).
+   */
+  grants?: FinalizeGrant[] | undefined;
+  /**
+   * For a review finalize, suppress mention notifications only ("Send without
+   * notifying"). The artifact owner still receives the normal review summary.
+   */
+  suppressMentionNotifications?: boolean | undefined;
+}
+
+/** One explicit grant-at-submit selection sent on review finalize. */
+export interface FinalizeGrant {
+  kind: 'user' | 'agent';
+  ref: string;
+  permission: 'read' | 'review';
+}
+
+/** One typed principal target for POST /api/v1/artifacts/{id}/mentions/check. */
+export interface MentionPrincipalRef {
+  kind: 'user' | 'agent';
+  ref: string;
+}
+
+/** One resolved recipient returned by POST /api/v1/artifacts/{id}/mentions/check. */
+export interface MentionsCheckRecipient {
+  handle?: string;
+  kind: 'user' | 'agent';
+  ref: string;
+  displayName: string;
+  accountStatus?: string;
+  status: 'will_notify' | 'no_access';
+  canRead: boolean;
+  canGrant?: boolean;
+  allowedGrantPermissions?: Array<'read' | 'review'>;
+  defaultGrantPermission?: 'read' | 'review';
+}
+
+/** Response of POST /api/v1/artifacts/{id}/mentions/check. */
+export interface MentionsCheckResponse {
+  canGrant: boolean;
+  recipients: MentionsCheckRecipient[];
+  unresolved: string[];
+  truncated: boolean;
+}
+
+/**
+ * Checks read access and same-project grant-at-submit eligibility for
+ * mentioned handles and/or typed principals before submitting a review.
+ */
+export async function checkArtifactMentions(
+  id: string,
+  req: { handles?: string[]; principals?: MentionPrincipalRef[] }
+): Promise<MentionsCheckResponse> {
+  const res = await apiFetch(`${artifactPath(id)}/mentions/check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return okJSON<MentionsCheckResponse>(res);
 }
 
 /** A pending version that a failed publish left behind. */
@@ -1053,11 +1114,19 @@ export async function publishFiles(req: PublishRequest): Promise<ArtifactRespons
   }
   let res: Response;
   try {
-    const finalizeBody: { base?: number | undefined; offer_wake?: boolean; wake?: boolean } = {
+    const finalizeBody: {
+      base?: number | undefined;
+      offer_wake?: boolean;
+      wake?: boolean;
+      grants?: FinalizeGrant[];
+      suppress_mention_notifications?: boolean;
+    } = {
       base: req.base,
     };
     if (req.offerWake) finalizeBody.offer_wake = true;
     if (req.wake) finalizeBody.wake = true;
+    if (req.grants && req.grants.length > 0) finalizeBody.grants = req.grants;
+    if (req.suppressMentionNotifications) finalizeBody.suppress_mention_notifications = true;
     res = await apiFetch(
       `${artifactPath(id)}/versions/${seq}/finalize`,
       req.kind === 'review'

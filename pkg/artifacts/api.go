@@ -267,6 +267,20 @@ type FinalizeRequest struct {
 	// or failed wake never discards the review; the outcome is reported in
 	// ArtifactResponse.ReviewDelivery.
 	Wake bool `json:"wake,omitempty"`
+	// Grants optionally applies explicit grant-at-submit selections on a
+	// review finalize before mention notifications are evaluated. Requires
+	// canManage/canShare on a project-scoped artifact and same-project targets.
+	Grants []FinalizeGrant `json:"grants,omitempty"`
+	// SuppressMentionNotifications, on a review finalize, suppresses mention
+	// notifications only ("Send without notifying"). The artifact owner still
+	// receives the normal review summary/notice.
+	SuppressMentionNotifications bool `json:"suppress_mention_notifications,omitempty"`
+	// SkipMentionNotifications is an alias for SuppressMentionNotifications.
+	SkipMentionNotifications bool `json:"skipMentionNotifications,omitempty"`
+}
+
+func (r FinalizeRequest) suppressesMentionNotifications() bool {
+	return r.SuppressMentionNotifications || r.SkipMentionNotifications
 }
 
 // ManifestFile is one file of a version manifest.

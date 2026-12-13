@@ -24,6 +24,7 @@ import {
   criticToolBlocked,
   criticToolEdit,
   criticToSentinels,
+  diffNewCriticComments,
   normalizeCritic,
   onlyMarksChanged,
   parseCritic,
@@ -558,5 +559,36 @@ describe('criticToolBlocked and code', () => {
     it('enumerates the table', () => {
       expect(count).toBe(436);
     });
+  });
+});
+
+describe('diffNewCriticComments', () => {
+  it('returns only new or changed CriticMarkup comments relative to base', () => {
+    const v1 = 'Hello @alice world.\nSecond paragraph.\n';
+    const v2 =
+      'Hello @alice {++@bob ++}world.{>>Hey @alice check this<<}\n' +
+      'Second paragraph.`{>>@ignored-in-code<<}`\n';
+    expect(diffNewCriticComments(v1, v2)).toEqual(['Hey @alice check this']);
+
+    // Review of a review: carried-over comment is excluded; new comment is returned.
+    const v3 =
+      'Hello @alice {++@bob ++}world.{>>Hey @alice check this<<}\n' +
+      'Second paragraph.{>>Looping in @carol<<}\n';
+    expect(diffNewCriticComments(v2, v3)).toEqual(['Looping in @carol']);
+
+    // Editing an existing comment returns the edited comment.
+    const v3Edited =
+      'Hello @alice {++@bob ++}world.{>>Hey @alice and @dave check this<<}\n' +
+      'Second paragraph.\n';
+    expect(diffNewCriticComments(v2, v3Edited)).toEqual(['Hey @alice and @dave check this']);
+
+    // Duplicate comment text added at a second location yields 1 new comment.
+    const v3Dup =
+      'Hello @alice {++@bob ++}world.{>>Hey @alice check this<<}\n' +
+      'Second paragraph.{>>Hey @alice check this<<}\n';
+    expect(diffNewCriticComments(v2, v3Dup)).toEqual(['Hey @alice check this']);
+
+    // Deleting an old comment yields 0 new comments.
+    expect(diffNewCriticComments(v2, v1)).toEqual([]);
   });
 });

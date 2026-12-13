@@ -150,7 +150,7 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 	if !isSelfReview {
 		delivery, ownerNotified, skipPrincipals = notifyArtifactReviewOwner(ctx, s, w, n)
 	}
-	if s.experimentEnabled(experiments.ArtifactsReviewMentions) && n.BaseSeq > 0 {
+	if !n.SuppressMentionNotifications && s.experimentEnabled(experiments.ArtifactsReviewMentions) && n.BaseSeq > 0 {
 		dispatchArtifactReviewMentions(ctx, s, n, ownerNotified, skipPrincipals)
 	}
 	return delivery
@@ -929,6 +929,17 @@ func (d *artifactMentionDeps) CanPrincipalRead(ctx context.Context, artifactID, 
 	return d.svc.PrincipalCanRead(ctx, artifactID, kind, ref)
 }
 
+func (d *artifactMentionDeps) IsUserInProject(ctx context.Context, userID, projectID string) (bool, error) {
+	if d.s == nil || userID == "" || projectID == "" {
+		return false, nil
+	}
+	mem := d.s.CheckEffectiveMembership(ctx, userID, projectID)
+	if mem.Err != nil {
+		return false, mem.Err
+	}
+	return mem.IsMember, nil
+}
+
 func (d *artifactMentionDeps) ReviewerLabel(ctx context.Context, kind, ref string) string {
 	return d.s.reviewerLabel(ctx, kind, ref)
 }
@@ -1034,5 +1045,120 @@ func artifactNoticeAutoWakeItem(s *Server, artifactID, agentID, text, noticeKind
 			slog.WarnContext(ctx, "artifacts: auto-wake failed for "+noticeKind,
 				"artifact_id", artifactID, "agent_id", agentID, "code", dmErr.Code, "error", dmErr.Message)
 		},
+	}
+}
+
+// checkArtifactMentions bridges POST /api/v1/artifacts/{id}/mentions/check into
+// pkg/hub/artifactmentions.Check without adding new *Server methods.
+func checkArtifactMentions(
+	ctx context.Context,
+	s *Server,
+	svc *artifacts.Service,
+	in artifacts.MentionsCheckInput,
+) artifacts.MentionsCheckResponse {
+	if s == nil || svc == nil || in.Artifact == nil {
+		return artifacts.MentionsCheckResponse{
+			Recipients: []artifacts.MentionsCheckRecipient{},
+			Unresolved: []string{},
+		}
+	}
+	principals := make([]artifactmentions.PrincipalRef, len(in.Principals))
+	for i, p := range in.Principals {
+		principals[i] = artifactmentions.PrincipalRef{Kind: p.Kind, Ref: p.Ref}
+	}
+	res := artifactmentions.Check(ctx, &artifactMentionDeps{s: s, svc: svc}, artifactmentions.CheckInput{
+		ArtifactID:     in.Artifact.ID,
+		ScopeKind:      in.Artifact.ScopeKind,
+		ScopeRef:       in.Artifact.ScopeRef,
+		CallerKind:     in.CallerKind,
+		CallerRef:      in.CallerRef,
+		CallerCanGrant: in.CallerCanGrant,
+		Handles:        in.Handles,
+		Principals:     principals,
+	})
+	recipients := make([]artifacts.MentionsCheckRecipient, len(res.Recipients))
+	for i, r := range res.Recipients {
+		recipients[i] = artifacts.MentionsCheckRecipient{
+			Handle:                  r.Handle,
+			Kind:                    r.Kind,
+			Ref:                     r.Ref,
+			DisplayName:             r.DisplayName,
+			AccountStatus:           r.AccountStatus,
+			Status:                  r.Status,
+			CanRead:                 r.CanRead,
+			CanGrant:                r.CanGrant,
+			AllowedGrantPermissions: r.AllowedGrantPermissions,
+			DefaultGrantPermission:  r.DefaultGrantPermission,
+		}
+	}
+	return artifacts.MentionsCheckResponse{
+		CanGrant:   res.CanGrant,
+		Recipients: recipients,
+		Unresolved: res.Unresolved,
+		Truncated:  res.Truncated,
+	}
+}
+
+// isSameProjectMentionTarget verifies that a grant-at-submit target is
+// caller-readable, active/non-deleted, and belongs to projectID.
+func isSameProjectMentionTarget(ctx context.Context, s *Server, projectID, kind, ref string) (bool, error) {
+	if s == nil || s.store == nil || !canonicalUUID(projectID) || ref == "" {
+		return false, nil
+	}
+	caller := GetIdentityFromContext(ctx)
+	_, callerIsAgent := caller.(*agentIdentityWrapper)
+	if isNilIdentity(caller) && s.authzService != nil {
+		return false, nil
+	}
+
+	switch kind {
+	case artifacts.PrincipalKindUser:
+		u, err := s.store.GetUser(ctx, ref)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if u == nil || !userAccountActiveOrInvited(u) {
+			return false, nil
+		}
+		if s.authzService != nil && !callerIsAgent {
+			var res Resource
+			if _, isToken := caller.(*ScopedUserIdentity); isToken {
+				res = hubScopedResource("user", u.ID)
+			} else {
+				res = userResource(u)
+			}
+			if !s.authzService.CheckAccess(ctx, caller, res, ActionRead).Allowed {
+				return false, nil
+			}
+		}
+		mem := s.CheckEffectiveMembership(ctx, u.ID, projectID)
+		if mem.Err != nil {
+			return false, mem.Err
+		}
+		return mem.IsMember, nil
+
+	case artifacts.PrincipalKindAgent:
+		a, err := s.store.GetAgent(ctx, ref)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if a == nil || !a.DeletedAt.IsZero() || a.ProjectID != projectID {
+			return false, nil
+		}
+		if s.authzService != nil && !callerIsAgent {
+			if !s.authzService.CheckAccess(ctx, caller, agentResource(a), ActionRead).Allowed {
+				return false, nil
+			}
+		}
+		return true, nil
+
+	default:
+		return false, nil
 	}
 }

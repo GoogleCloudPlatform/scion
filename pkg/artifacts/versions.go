@@ -833,6 +833,10 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 			`finalizing a review needs the version it was started from: send {"base": <seq>}`)
 		return
 	}
+	validatedGrants, grantActor, grantAuthority, ok := s.validateFinalizeGrants(w, r, b, a, v, freq.Grants)
+	if !ok {
+		return
+	}
 	files, err := b.store.ListFiles(ctx, v.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "artifacts: list files failed", "error", err)
@@ -969,7 +973,8 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 	}
 	var delivery *ReviewDeliveryInfo
 	if ready.Kind == VersionKindReview {
-		delivery = s.notifyReviewWithDelivery(ctx, w, updated, ready, base, access, freq.Wake)
+		s.applyFinalizeGrants(r, b, updated, validatedGrants, grantActor, grantAuthority)
+		delivery = s.notifyReviewWithDelivery(ctx, w, updated, ready, base, access, freq.Wake, freq.suppressesMentionNotifications())
 		if ready.CreatedByKind == PrincipalKindUser && ready.CreatedByRef != "" {
 			if finEffects.FulfilledRequestID != "" {
 				if notifier, ok := s.host.(ReviewRequestNotifier); ok {
@@ -987,7 +992,7 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 }
 
 // maxFinalizeBodyBytes caps the JSON body of a finalize request.
-const maxFinalizeBodyBytes = 4 << 10
+const maxFinalizeBodyBytes = 16 << 10
 
 // decodeFinalize reads the optional finalize body. An empty body is an
 // empty request. ok=false means the response was written.

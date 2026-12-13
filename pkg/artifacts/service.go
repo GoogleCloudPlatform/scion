@@ -90,6 +90,11 @@ type Service struct {
 	// transferNotifier, when set, sends best-effort system messages to the
 	// new owner (and a live former owner) after an ownership transfer.
 	transferNotifier func(context.Context, TransferNotice) TransferNoticeResult
+	// mentionsChecker, when set, serves POST /api/v1/artifacts/{id}/mentions/check.
+	mentionsChecker func(context.Context, MentionsCheckInput) MentionsCheckResponse
+	// sameProjectTargetChecker, when set, verifies whether a grant-at-submit
+	// target is caller-readable, active/non-deleted, and belongs to projectID.
+	sameProjectTargetChecker func(ctx context.Context, projectID, kind, ref string) (bool, error)
 
 	// htmlNotice remembers, by entry digest, whether an HTML entry
 	// references remote images (see entryHasRemoteImages).
@@ -242,6 +247,11 @@ type ReviewNotice struct {
 	// Wake is true when the caller explicitly requested waking a suspended
 	// owning agent (after confirming a wake offer) on review finalize.
 	Wake bool
+	// SuppressMentionNotifications is true when the reviewer chose "Send
+	// without notifying" on review finalize. Mention notifications are
+	// suppressed while the artifact owner still receives the normal review
+	// summary/notice.
+	SuppressMentionNotifications bool
 }
 
 // ReviewWakeOffer describes a user-suspended owning agent that the caller is
@@ -297,7 +307,7 @@ func (s *Service) offerReviewWake(ctx context.Context, a *Artifact, v *Version) 
 // notifyReview tells the review notifier about review version v of a,
 // finalized by a caller with access.
 func (s *Service) notifyReview(ctx context.Context, a *Artifact, v *Version, access writeAccess) {
-	_ = s.notifyReviewWithDelivery(ctx, nil, a, v, 0, access, false)
+	_ = s.notifyReviewWithDelivery(ctx, nil, a, v, 0, access, false, false)
 }
 
 // notifyReviewWithDelivery tells the review notifier about review version v
@@ -305,7 +315,7 @@ func (s *Service) notifyReview(ctx context.Context, a *Artifact, v *Version, acc
 // Owner self-reviews are still passed to the host notifier (with
 // SubmitAuthorized == false) so mention notifications can be dispatched while
 // the host skips owner-summary/owner-agent notices.
-func (s *Service) notifyReviewWithDelivery(ctx context.Context, w http.ResponseWriter, a *Artifact, v *Version, baseSeq int, access writeAccess, wake bool) *ReviewDeliveryInfo {
+func (s *Service) notifyReviewWithDelivery(ctx context.Context, w http.ResponseWriter, a *Artifact, v *Version, baseSeq int, access writeAccess, wake, suppressMentionNotifications bool) *ReviewDeliveryInfo {
 	s.mu.RLock()
 	deliveryFn := s.reviewDeliveryNotifier
 	fn := s.reviewNotifier
@@ -319,9 +329,10 @@ func (s *Service) notifyReviewWithDelivery(ctx context.Context, w http.ResponseW
 		OwnerKind: a.OwnerKind, OwnerRef: a.OwnerRef,
 		SponsorRef:   a.SponsorRef,
 		ReviewerKind: v.CreatedByKind, ReviewerRef: v.CreatedByRef,
-		Note:             v.Note,
-		SubmitAuthorized: !isSelf && access.allowsKind(VersionKindReview) && access != accessOwner,
-		Wake:             wake,
+		Note:                         v.Note,
+		SubmitAuthorized:             !isSelf && access.allowsKind(VersionKindReview) && access != accessOwner,
+		Wake:                         wake,
+		SuppressMentionNotifications: suppressMentionNotifications,
 	}
 	if deliveryFn != nil {
 		return deliveryFn(context.WithoutCancel(ctx), w, notice)
@@ -700,6 +711,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleDismissReviewRequest(w, r, id)
+	case len(segs) == 3 && segs[1] == mentionsSegment && segs[2] == "check":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleMentionsCheck(w, r, id)
 	case len(segs) == 2 && segs[1] == "versions":
 		switch {
 		case isRead(r.Method):
