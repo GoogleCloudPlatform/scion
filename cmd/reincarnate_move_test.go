@@ -259,9 +259,81 @@ func TestReincarnateHelp_BrokerParagraph(t *testing.T) {
 		"refused before anything changes",
 		"dispatch unless the broker auto-provides",
 		"already serves its project",
+		"Flat Runtime Brokers support flat-to-flat and legacy-to-flat moves",
 		"Patch flags other than --harness combine with --broker",
 		`"Moving an Agent to Another Runtime Broker"`,
 	} {
 		assert.Contains(t, long, want)
 	}
+}
+
+func TestPrintMoveVerdict_FlatTargetEligible(t *testing.T) {
+	v := &hubclient.MoveVerdict{
+		Eligible:     true,
+		SourceBroker: hubclient.MoveBrokerRef{ID: "id-1", Name: "flat-src"},
+		TargetBroker: hubclient.MoveBrokerRef{ID: "id-2", Name: "flat-dst"},
+		Profile:      "",
+		RuntimeType:  "kubernetes",
+		TransferMode: moveTransferModeExport,
+		Checks: []hubclient.MoveCheck{
+			{Name: "runtime_target", Result: "passed", Message: "target Runtime Broker flat-dst serves flat runtime target kubernetes; the agent will be re-pinned on move"},
+			{Name: "target_profile", Result: "passed", Message: "target Runtime Broker flat-dst serves runtime target type kubernetes (no Runtime Broker Profile)"},
+		},
+	}
+
+	var out bytes.Buffer
+	printMoveVerdict(&out, v)
+	text := out.String()
+	assert.Contains(t, text, "Move eligibility: flat-src (id-1) -> flat-dst (id-2)\n")
+	assert.Contains(t, text, "  Target runtime:              kubernetes\n")
+	assert.NotContains(t, text, "Target profile:")
+	assert.NotContains(t, text, `""`)
+	assert.Contains(t, text, "Transfer mode:")
+	assert.Contains(t, text, "runtime_target:")
+	assert.Contains(t, text, "target_profile:")
+}
+
+func TestPrintMoveVerdict_FlatTargetRefused(t *testing.T) {
+	var gotReq hubclient.ReincarnateAgentRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/reincarnate") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&gotReq)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"error":{"code":"runtime_broker_not_linked","message":"Runtime Broker flat-dst is not linked to project proj-1; link it explicitly before moving agents onto it",
+			"details":{"runtimeBrokerId":"id-2","projectId":"proj-1","verdict":{"eligible":false,
+				"sourceBroker":{"id":"id-1","name":"flat-src"},"targetBroker":{"id":"id-2","name":"flat-dst"},
+				"profile":"","runtimeType":"docker",
+				"checks":[{"name":"runtime_target","result":"passed"},
+					{"name":"target_profile","result":"passed","message":"target Runtime Broker flat-dst serves runtime target type docker (no Runtime Broker Profile)"},
+					{"name":"access","result":"failed","message":"Runtime Broker flat-dst is not linked to project proj-1; link it explicitly before moving agents onto it"},
+					{"name":"capability","result":"not_evaluated"}]}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	_, err = client.ProjectAgents("proj-1").Reincarnate(context.Background(), "agent-1",
+		&hubclient.ReincarnateAgentRequest{DryRun: true, TargetBroker: "flat-dst"})
+	require.Error(t, err)
+	assert.Equal(t, "flat-dst", gotReq.TargetBroker)
+
+	v := moveVerdictFromError(err)
+	require.NotNil(t, v)
+	assert.Empty(t, v.Profile)
+	assert.Equal(t, "docker", v.RuntimeType)
+
+	var out bytes.Buffer
+	printMoveVerdict(&out, v)
+	text := out.String()
+	assert.Contains(t, text, "Move eligibility: flat-src (id-1) -> flat-dst (id-2)\n")
+	assert.Contains(t, text, "  Target runtime:              docker\n")
+	assert.NotContains(t, text, "Target profile:")
+	assert.NotContains(t, text, `""`)
+	assert.Contains(t, text, "access:")
+	assert.Contains(t, text, "failed - Runtime Broker flat-dst is not linked to project proj-1")
+	assert.Contains(t, text, "not_evaluated")
 }
