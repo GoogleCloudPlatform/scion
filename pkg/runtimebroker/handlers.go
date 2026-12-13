@@ -4953,21 +4953,7 @@ func dropHubManagedSkills(refs []api.SkillReference) []api.SkillReference {
 // the one the dedupe keeps. So the later version wins and the list does not
 // grow when a newer version is appended.
 func dedupeSkillReferences(refs []api.SkillReference) []api.SkillReference {
-	if len(refs) < 2 {
-		return refs
-	}
-	type key struct{ uri, as string }
-	last := make(map[key]int, len(refs))
-	for i, ref := range refs {
-		last[key{api.SkillBaseURI(ref.URI), ref.As}] = i
-	}
-	out := make([]api.SkillReference, 0, len(last))
-	for i, ref := range refs {
-		if last[key{api.SkillBaseURI(ref.URI), ref.As}] == i {
-			out = append(out, ref)
-		}
-	}
-	return out
+	return api.DedupeSkillReferences(refs)
 }
 
 // isContainerStopTolerable returns true if the error from stopping a container

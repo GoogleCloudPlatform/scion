@@ -2402,6 +2402,30 @@ func TestMergeScionConfig_Skills(t *testing.T) {
 			t.Errorf("expected As field preserved, got %q", got.Skills[0].As)
 		}
 	})
+
+	t.Run("duplicate base URI in override replaces template entry", func(t *testing.T) {
+		base := &api.ScionConfig{
+			Skills: []api.SkillReference{
+				{URI: "gh://org/repo/review@v1", Scope: "template"},
+				{URI: "skill://scion/global/other@1.0", Scope: "template"},
+			},
+		}
+		override := &api.ScionConfig{
+			Skills: []api.SkillReference{
+				{URI: "gh://org/repo/review@v2", Optional: true},
+			},
+		}
+		got := MergeScionConfig(base, override)
+		if len(got.Skills) != 2 {
+			t.Fatalf("expected 2 skills after dedupe, got %d: %+v", len(got.Skills), got.Skills)
+		}
+		if got.Skills[0].URI != "skill://scion/global/other@1.0" {
+			t.Errorf("first skill = %q, want other@1.0", got.Skills[0].URI)
+		}
+		if got.Skills[1].URI != "gh://org/repo/review@v2" || !got.Skills[1].Optional || got.Skills[1].Scope != "template" {
+			t.Errorf("second skill = %+v, want review@v2 optional template-scoped", got.Skills[1])
+		}
+	})
 }
 
 // thinkingLevelPtr returns a pointer to i. api.ScionConfig.ThinkingLevel is a

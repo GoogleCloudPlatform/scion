@@ -141,17 +141,17 @@ func resetHubStartGlobals(t *testing.T) {
 	t.Helper()
 	origNoAuth, origAttach, origForce := noAuth, attach, forceResume
 	origTemplate, origImage, origBroker := templateName, agentImage, runtimeBrokerID
-	origHC, origHA, origLabels := harnessConfigFlag, harnessAuthFlag, labelFlags
+	origHC, origHA, origLabels, origSkills := harnessConfigFlag, harnessAuthFlag, labelFlags, skillFlags
 	origRole, origMM, origFormat := agentRoleFlag, messageModeFlag, outputFormat
 	t.Cleanup(func() {
 		noAuth, attach, forceResume = origNoAuth, origAttach, origForce
 		templateName, agentImage, runtimeBrokerID = origTemplate, origImage, origBroker
-		harnessConfigFlag, harnessAuthFlag, labelFlags = origHC, origHA, origLabels
+		harnessConfigFlag, harnessAuthFlag, labelFlags, skillFlags = origHC, origHA, origLabels, origSkills
 		agentRoleFlag, messageModeFlag, outputFormat = origRole, origMM, origFormat
 	})
 	noAuth, attach, forceResume = false, false, false
 	templateName, agentImage, runtimeBrokerID = "", "", ""
-	harnessConfigFlag, harnessAuthFlag, labelFlags = "", "", nil
+	harnessConfigFlag, harnessAuthFlag, labelFlags, skillFlags = "", "", nil, nil
 	agentRoleFlag, messageModeFlag, outputFormat = "", "", ""
 }
 

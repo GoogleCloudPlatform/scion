@@ -1564,7 +1564,9 @@ func MergeScionConfig(base, override *api.ScionConfig) *api.ScionConfig {
 		}
 	}
 
-	// Skills: append (deferred override semantics per #230).
+	// Skills: append (deferred override semantics per #230), then dedupe by
+	// (base URI, As) so an explicit override skill replaces an earlier template
+	// entry for the same skill (last wins).
 	// Annotate override skills with "template" scope for destination-name
 	// collision resolution on the local (non-hub) provisioning path.
 	// Copy the slice to avoid mutating the caller's config.
@@ -1576,7 +1578,7 @@ func MergeScionConfig(base, override *api.ScionConfig) *api.ScionConfig {
 				annotated[i].Scope = "template"
 			}
 		}
-		result.Skills = append(result.Skills, annotated...)
+		result.Skills = api.DedupeSkillReferences(append(result.Skills, annotated...))
 	}
 
 	// AgentPlugins: append, annotate "template" scope, then dedupe by path
