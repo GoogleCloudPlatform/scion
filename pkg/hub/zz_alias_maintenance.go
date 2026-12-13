@@ -27,7 +27,6 @@ type (
 	BinaryUpdateOptions              = maintenance.BinaryUpdateOptions
 	BuildHarnessConfigImageExecutor  = maintenance.BuildHarnessConfigImageExecutor
 	BuildHarnessConfigImageOptions   = maintenance.BuildHarnessConfigImageOptions
-	CloudBuildHarnessConfigExecutor  = maintenance.CloudBuildHarnessConfigExecutor
 	MaintenanceExecutor              = maintenance.MaintenanceExecutor
 	PullImagesExecutor               = maintenance.PullImagesExecutor
 	PullImagesOptions                = maintenance.PullImagesOptions

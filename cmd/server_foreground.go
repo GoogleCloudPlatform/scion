@@ -3598,6 +3598,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		SchedulerMaxConcurrency:       cfg.Scheduler.MaxConcurrency, // *int: nil = use default, *0 = unlimited
 		MoveBundle:                    cfg.Reincarnate.MoveBundle,
 		Workstation:                   !hostedMode,
+		HA:                            hostedHAGuardsRequired(cfg),
 		ConfigPath:                    serverConfigPath,
 		StartClaim: hub.StartClaimSettings{
 			LeaseTTL:              cfg.Hub.StartClaimLeaseTTL,

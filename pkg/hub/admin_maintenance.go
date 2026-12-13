@@ -454,6 +454,9 @@ func (s *Server) resolveMaintenanceExecutor(key string) (MaintenanceExecutor, er
 		log.Debug("Resolved rebuild-container-binaries executor", "repo_path", mc.RepoPath)
 		return NewRebuildContainerBinariesExecutor(mc.RepoPath), nil
 	case "build-harness-config-image":
+		if s.config.HA {
+			return nil, fmt.Errorf("container image builds are disabled on HA hubs; harness-config images are built and pushed by operator CI/CD")
+		}
 		log.Debug("Resolved build-harness-config-image executor",
 			"runtime_bin", mc.RuntimeBin, "registry", config.RedactImageRegistry(s.maintenanceImageRegistry()), "tag", mc.ImageTag)
 		return NewBuildHarnessConfigImageExecutor(BuildHarnessConfigImageOptions{
@@ -462,7 +465,6 @@ func (s *Server) resolveMaintenanceExecutor(key string) (MaintenanceExecutor, er
 			RuntimeBin: mc.RuntimeBin,
 			Registry:   s.maintenanceImageRegistry(),
 			Tag:        mc.ImageTag,
-			GCPProject: s.config.GCPProjectID,
 			ObjectPath: harnessConfigFileObjectPath,
 		}), nil
 	case "update-binary":
@@ -516,6 +518,12 @@ func (s *Server) executeOperation(w http.ResponseWriter, r *http.Request, key st
 	if op.Category != store.MaintenanceCategoryOperation {
 		log.Debug("Rejected: operation is a migration", maintenanceLogAttrs(key, "category", op.Category)...)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "This is a migration; use the migrations endpoint", nil)
+		return
+	}
+
+	if key == "build-harness-config-image" && s.config.HA {
+		log.Debug("Rejected: container image builds are disabled on HA hubs", maintenanceLogAttrs(key)...)
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Container image builds are disabled on HA hubs; harness-config images are built and pushed by operator CI/CD.", nil)
 		return
 	}
 
@@ -1048,6 +1056,8 @@ func (s *Server) maintenanceOperationApplicable(key string) bool {
 		return s.workspaceBackendShared()
 	case entadapter.PassthroughTranslationReviewKey:
 		return s.saAssignCheckModeValue() == SAAssignCheckEnforce
+	case "build-harness-config-image":
+		return !s.config.HA
 	case "pull-images":
 		if s.maintenanceImageRegistry() == "" {
 			return false

@@ -68,3 +68,82 @@ func TestBuildHubServerConfig_StartupServerSettings(t *testing.T) {
 		assert.Equal(t, "local", hubCfg.StartupServerSettings.Storage.Provider)
 	}
 }
+
+func TestBuildHubServerConfig_HA(t *testing.T) {
+	origHosted := hostedMode
+	origEnableHub := enableHub
+	t.Cleanup(func() {
+		hostedMode = origHosted
+		enableHub = origEnableHub
+	})
+
+	tests := []struct {
+		name     string
+		hosted   bool
+		hub      bool
+		kService string
+		cfg      func() *config.GlobalConfig
+		wantHA   bool
+	}{
+		{
+			name:   "workstation mode never sets HA even with cfg.Hub.HA",
+			hosted: false,
+			hub:    true,
+			cfg: func() *config.GlobalConfig {
+				c := &config.GlobalConfig{}
+				c.Hub.HA = true
+				return c
+			},
+			wantHA: false,
+		},
+		{
+			name:   "hosted single-node leaves HA false",
+			hosted: true,
+			hub:    true,
+			cfg:    func() *config.GlobalConfig { return &config.GlobalConfig{} },
+			wantHA: false,
+		},
+		{
+			name:   "hosted with cfg.Hub.HA sets HA true",
+			hosted: true,
+			hub:    true,
+			cfg: func() *config.GlobalConfig {
+				c := &config.GlobalConfig{}
+				c.Hub.HA = true
+				return c
+			},
+			wantHA: true,
+		},
+		{
+			name:     "hosted on Cloud Run sets HA true",
+			hosted:   true,
+			hub:      true,
+			kService: "scion-hub",
+			cfg:      func() *config.GlobalConfig { return &config.GlobalConfig{} },
+			wantHA:   true,
+		},
+		{
+			name:   "hosted with gcs storage and proxy auth sets HA true",
+			hosted: true,
+			hub:    true,
+			cfg: func() *config.GlobalConfig {
+				c := &config.GlobalConfig{}
+				c.Storage.Provider = "gcs"
+				c.Auth.Mode = "proxy"
+				return c
+			},
+			wantHA: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hostedMode = tc.hosted
+			enableHub = tc.hub
+			t.Setenv("K_SERVICE", tc.kService)
+
+			hubCfg := buildHubServerConfig(tc.cfg(), "https://hub.example.com", "", nil, false, "", nil)
+			assert.Equal(t, tc.wantHA, hubCfg.HA)
+		})
+	}
+}
