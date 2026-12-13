@@ -206,6 +206,34 @@ func (_c *NotificationCreate) SetNillableExcerpt(v *string) *NotificationCreate 
 	return _c
 }
 
+// SetVersionSeq sets the "version_seq" field.
+func (_c *NotificationCreate) SetVersionSeq(v int) *NotificationCreate {
+	_c.mutation.SetVersionSeq(v)
+	return _c
+}
+
+// SetNillableVersionSeq sets the "version_seq" field if the given value is not nil.
+func (_c *NotificationCreate) SetNillableVersionSeq(v *int) *NotificationCreate {
+	if v != nil {
+		_c.SetVersionSeq(*v)
+	}
+	return _c
+}
+
+// SetCommentIndex sets the "comment_index" field.
+func (_c *NotificationCreate) SetCommentIndex(v int) *NotificationCreate {
+	_c.mutation.SetCommentIndex(v)
+	return _c
+}
+
+// SetNillableCommentIndex sets the "comment_index" field if the given value is not nil.
+func (_c *NotificationCreate) SetNillableCommentIndex(v *int) *NotificationCreate {
+	if v != nil {
+		_c.SetCommentIndex(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *NotificationCreate) SetCreated(v time.Time) *NotificationCreate {
 	_c.mutation.SetCreated(v)
@@ -497,6 +525,14 @@ func (_c *NotificationCreate) createSpec() (*Notification, *sqlgraph.CreateSpec)
 		_spec.SetField(notification.FieldExcerpt, field.TypeString, value)
 		_node.Excerpt = value
 	}
+	if value, ok := _c.mutation.VersionSeq(); ok {
+		_spec.SetField(notification.FieldVersionSeq, field.TypeInt, value)
+		_node.VersionSeq = &value
+	}
+	if value, ok := _c.mutation.CommentIndex(); ok {
+		_spec.SetField(notification.FieldCommentIndex, field.TypeInt, value)
+		_node.CommentIndex = &value
+	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(notification.FieldCreated, field.TypeTime, value)
 		_node.Created = value
@@ -766,6 +802,54 @@ func (u *NotificationUpsert) SetExcerpt(v string) *NotificationUpsert {
 // UpdateExcerpt sets the "excerpt" field to the value that was provided on create.
 func (u *NotificationUpsert) UpdateExcerpt() *NotificationUpsert {
 	u.SetExcluded(notification.FieldExcerpt)
+	return u
+}
+
+// SetVersionSeq sets the "version_seq" field.
+func (u *NotificationUpsert) SetVersionSeq(v int) *NotificationUpsert {
+	u.Set(notification.FieldVersionSeq, v)
+	return u
+}
+
+// UpdateVersionSeq sets the "version_seq" field to the value that was provided on create.
+func (u *NotificationUpsert) UpdateVersionSeq() *NotificationUpsert {
+	u.SetExcluded(notification.FieldVersionSeq)
+	return u
+}
+
+// AddVersionSeq adds v to the "version_seq" field.
+func (u *NotificationUpsert) AddVersionSeq(v int) *NotificationUpsert {
+	u.Add(notification.FieldVersionSeq, v)
+	return u
+}
+
+// ClearVersionSeq clears the value of the "version_seq" field.
+func (u *NotificationUpsert) ClearVersionSeq() *NotificationUpsert {
+	u.SetNull(notification.FieldVersionSeq)
+	return u
+}
+
+// SetCommentIndex sets the "comment_index" field.
+func (u *NotificationUpsert) SetCommentIndex(v int) *NotificationUpsert {
+	u.Set(notification.FieldCommentIndex, v)
+	return u
+}
+
+// UpdateCommentIndex sets the "comment_index" field to the value that was provided on create.
+func (u *NotificationUpsert) UpdateCommentIndex() *NotificationUpsert {
+	u.SetExcluded(notification.FieldCommentIndex)
+	return u
+}
+
+// AddCommentIndex adds v to the "comment_index" field.
+func (u *NotificationUpsert) AddCommentIndex(v int) *NotificationUpsert {
+	u.Add(notification.FieldCommentIndex, v)
+	return u
+}
+
+// ClearCommentIndex clears the value of the "comment_index" field.
+func (u *NotificationUpsert) ClearCommentIndex() *NotificationUpsert {
+	u.SetNull(notification.FieldCommentIndex)
 	return u
 }
 
@@ -1069,6 +1153,62 @@ func (u *NotificationUpsertOne) SetExcerpt(v string) *NotificationUpsertOne {
 func (u *NotificationUpsertOne) UpdateExcerpt() *NotificationUpsertOne {
 	return u.Update(func(s *NotificationUpsert) {
 		s.UpdateExcerpt()
+	})
+}
+
+// SetVersionSeq sets the "version_seq" field.
+func (u *NotificationUpsertOne) SetVersionSeq(v int) *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.SetVersionSeq(v)
+	})
+}
+
+// AddVersionSeq adds v to the "version_seq" field.
+func (u *NotificationUpsertOne) AddVersionSeq(v int) *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.AddVersionSeq(v)
+	})
+}
+
+// UpdateVersionSeq sets the "version_seq" field to the value that was provided on create.
+func (u *NotificationUpsertOne) UpdateVersionSeq() *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.UpdateVersionSeq()
+	})
+}
+
+// ClearVersionSeq clears the value of the "version_seq" field.
+func (u *NotificationUpsertOne) ClearVersionSeq() *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.ClearVersionSeq()
+	})
+}
+
+// SetCommentIndex sets the "comment_index" field.
+func (u *NotificationUpsertOne) SetCommentIndex(v int) *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.SetCommentIndex(v)
+	})
+}
+
+// AddCommentIndex adds v to the "comment_index" field.
+func (u *NotificationUpsertOne) AddCommentIndex(v int) *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.AddCommentIndex(v)
+	})
+}
+
+// UpdateCommentIndex sets the "comment_index" field to the value that was provided on create.
+func (u *NotificationUpsertOne) UpdateCommentIndex() *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.UpdateCommentIndex()
+	})
+}
+
+// ClearCommentIndex clears the value of the "comment_index" field.
+func (u *NotificationUpsertOne) ClearCommentIndex() *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.ClearCommentIndex()
 	})
 }
 
@@ -1539,6 +1679,62 @@ func (u *NotificationUpsertBulk) SetExcerpt(v string) *NotificationUpsertBulk {
 func (u *NotificationUpsertBulk) UpdateExcerpt() *NotificationUpsertBulk {
 	return u.Update(func(s *NotificationUpsert) {
 		s.UpdateExcerpt()
+	})
+}
+
+// SetVersionSeq sets the "version_seq" field.
+func (u *NotificationUpsertBulk) SetVersionSeq(v int) *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.SetVersionSeq(v)
+	})
+}
+
+// AddVersionSeq adds v to the "version_seq" field.
+func (u *NotificationUpsertBulk) AddVersionSeq(v int) *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.AddVersionSeq(v)
+	})
+}
+
+// UpdateVersionSeq sets the "version_seq" field to the value that was provided on create.
+func (u *NotificationUpsertBulk) UpdateVersionSeq() *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.UpdateVersionSeq()
+	})
+}
+
+// ClearVersionSeq clears the value of the "version_seq" field.
+func (u *NotificationUpsertBulk) ClearVersionSeq() *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.ClearVersionSeq()
+	})
+}
+
+// SetCommentIndex sets the "comment_index" field.
+func (u *NotificationUpsertBulk) SetCommentIndex(v int) *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.SetCommentIndex(v)
+	})
+}
+
+// AddCommentIndex adds v to the "comment_index" field.
+func (u *NotificationUpsertBulk) AddCommentIndex(v int) *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.AddCommentIndex(v)
+	})
+}
+
+// UpdateCommentIndex sets the "comment_index" field to the value that was provided on create.
+func (u *NotificationUpsertBulk) UpdateCommentIndex() *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.UpdateCommentIndex()
+	})
+}
+
+// ClearCommentIndex clears the value of the "comment_index" field.
+func (u *NotificationUpsertBulk) ClearCommentIndex() *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.ClearCommentIndex()
 	})
 }
 

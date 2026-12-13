@@ -113,47 +113,48 @@ func (s *Server) notifyArtifactReviewSummary(ctx context.Context, n artifacts.Re
 //     and excerpt cap as user-owner review summaries (#6853).
 //   - Every failure is logged and skipped: it never changes the finalize
 //     response, so the reviewer cannot learn whether a steward exists.
-func (s *Server) notifyArtifactReviewSteward(ctx context.Context, n artifacts.ReviewNotice) {
+func (s *Server) notifyArtifactReviewSteward(ctx context.Context, n artifacts.ReviewNotice) string {
 	if s == nil || s.store == nil || s.authzService == nil {
-		return
+		return ""
 	}
 	if n.OwnerKind != artifacts.PrincipalKindAgent || n.OwnerRef == "" || !n.SubmitAuthorized {
-		return
+		return ""
 	}
 	if n.ScopeKind != artifacts.ScopeKindProject || !canonicalUUID(n.ScopeRef) {
-		return
+		return ""
 	}
 	stewardID := n.SponsorRef
 	if stewardID == "" {
-		return
+		return ""
 	}
 	if n.ReviewerKind == artifacts.PrincipalKindUser && n.ReviewerRef == stewardID {
-		return
+		return ""
 	}
 	log := slog.With("artifact_id", n.ArtifactID, "seq", n.Seq)
 	if !canonicalUUID(n.ArtifactID) {
 		log.WarnContext(ctx, "artifacts: steward review summary skipped: artifact id is not a canonical UUID")
-		return
+		return ""
 	}
 	if !s.recordedDelegator(ctx, stewardID, stewardID, n.ScopeRef) {
-		return
+		return ""
 	}
 	canRead, err := s.sponsorReadsHomeThroughRole(ctx, stewardID, n.ScopeRef)
 	if err != nil {
 		log.WarnContext(ctx, "artifacts: steward review summary skipped: access check failed", "error", err)
-		return
+		return ""
 	}
 	if !canRead {
-		return
+		return ""
 	}
 	notif := buildStewardReviewSummaryNotification(n, stewardID, s.reviewerLabel(ctx, n.ReviewerKind, n.ReviewerRef))
 	if err := s.store.CreateNotification(ctx, notif); err != nil {
 		log.ErrorContext(ctx, "artifacts: steward review summary notification not stored", "error", err)
-		return
+		return ""
 	}
 	if s.events != nil {
 		s.events.PublishUserNotification(ctx, notif)
 	}
+	return stewardID
 }
 
 // buildReviewSummaryNotification is the notification for review notice n,

@@ -148,6 +148,8 @@ func entNotifToStore(e *ent.Notification) *store.Notification {
 		ResourceType: e.ResourceType,
 		ResourceID:   e.ResourceID,
 		Excerpt:      e.Excerpt,
+		VersionSeq:   e.VersionSeq,
+		CommentIndex: e.CommentIndex,
 	}
 }
 
@@ -428,6 +430,8 @@ func (s *NotificationStore) CreateNotification(ctx context.Context, notif *store
 		SetResourceType(notif.ResourceType).
 		SetResourceID(notif.ResourceID).
 		SetExcerpt(notif.Excerpt).
+		SetNillableVersionSeq(notif.VersionSeq).
+		SetNillableCommentIndex(notif.CommentIndex).
 		Save(ctx)
 	if err != nil {
 		return mapError(err)

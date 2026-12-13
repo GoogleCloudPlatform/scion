@@ -580,6 +580,13 @@ const ArtifactsTransfer = "hub.artifacts_transfer"
 // 404, request fields are absent, and the requested filters match nothing.
 const ArtifactsReviewRequests = "hub.artifacts_review_requests"
 
+// ArtifactsReviewMentions gates @mentions in artifact review comments
+// (ptone/scion#5114): in-dialog mention autocomplete, comment-only mention
+// extraction on review finalize, and mention notifications to readable users
+// and agents. While it is off, mention autocomplete is hidden and finalize
+// does not dispatch mention notifications.
+const ArtifactsReviewMentions = "hub.artifacts_review_mentions"
+
 // UserDeleteForceCascade gates the forced user delete (ptone/scion#2143):
 // DELETE /api/v1/users/{id}?force=true, which revokes the user's authority,
 // records a deletion tombstone and stops the user's agents, the GET
@@ -1500,6 +1507,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#9296",
 		Owner:       "artifacts",
 		ReviewBy:    "2027-05-25",
+	},
+	{
+		Name:        ArtifactsReviewMentions,
+		Title:       "Artifact review @mentions",
+		Description: "Enables @mentions inside Markdown artifact review comments with in-dialog autocomplete and submit-time notifications to readable mentioned users and agents. While off, autocomplete is hidden and review finalize does not send mention notifications.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#5114",
+		Owner:       "artifacts",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        UserDeleteForceCascade,

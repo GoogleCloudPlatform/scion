@@ -59,6 +59,8 @@ export class ScionArtifactMarkdownFrame extends LitElement {
   @property({ type: String }) sideNote = '';
   /** Style the side note as an empty-state placeholder. */
   @property({ type: Boolean }) sideNoteEmpty = false;
+  /** Optional comment anchor fragment (e.g. "comment-2") to scroll into view. */
+  @property({ type: String }) targetFragment = '';
 
   @state() private srcdoc = '';
   @state() private error: string | null = null;
@@ -105,6 +107,8 @@ export class ScionArtifactMarkdownFrame extends LitElement {
       changed.has('sideNoteEmpty')
     ) {
       void this.build();
+    } else if (changed.has('targetFragment')) {
+      this.scrollToTargetFragment();
     }
   }
 
@@ -180,7 +184,20 @@ export class ScionArtifactMarkdownFrame extends LitElement {
       this.resizeObserver = new ResizeObserver(fit);
       this.resizeObserver.observe(doc.documentElement);
     }
+    this.scrollToTargetFragment();
   };
+
+  private scrollToTargetFragment(): void {
+    const frag = this.targetFragment.replace(/^#/, '');
+    if (!/^comment-[1-9]\d*$/.test(frag)) return;
+    const doc = this.frame?.contentDocument;
+    if (!doc) return;
+    const el = doc.getElementById(frag);
+    if (!el) return;
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
 
   override render(): TemplateResult {
     if (this.error) {

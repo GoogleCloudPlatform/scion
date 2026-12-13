@@ -48,6 +48,10 @@ const (
 	FieldResourceID = "resource_id"
 	// FieldExcerpt holds the string denoting the excerpt field in the database.
 	FieldExcerpt = "excerpt"
+	// FieldVersionSeq holds the string denoting the version_seq field in the database.
+	FieldVersionSeq = "version_seq"
+	// FieldCommentIndex holds the string denoting the comment_index field in the database.
+	FieldCommentIndex = "comment_index"
 	// FieldCreated holds the string denoting the created field in the database.
 	FieldCreated = "created"
 	// Table holds the table name of the notification in the database.
@@ -74,6 +78,8 @@ var Columns = []string{
 	FieldResourceType,
 	FieldResourceID,
 	FieldExcerpt,
+	FieldVersionSeq,
+	FieldCommentIndex,
 	FieldCreated,
 }
 
@@ -213,6 +219,16 @@ func ByResourceID(opts ...sql.OrderTermOption) OrderOption {
 // ByExcerpt orders the results by the excerpt field.
 func ByExcerpt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldExcerpt, opts...).ToFunc()
+}
+
+// ByVersionSeq orders the results by the version_seq field.
+func ByVersionSeq(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldVersionSeq, opts...).ToFunc()
+}
+
+// ByCommentIndex orders the results by the comment_index field.
+func ByCommentIndex(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCommentIndex, opts...).ToFunc()
 }
 
 // ByCreated orders the results by the created field.

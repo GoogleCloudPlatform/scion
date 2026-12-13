@@ -52,6 +52,10 @@ type Notification struct {
 	ResourceID string `json:"resource_id,omitempty"`
 	// Excerpt holds the value of the "excerpt" field.
 	Excerpt string `json:"excerpt,omitempty"`
+	// VersionSeq holds the value of the "version_seq" field.
+	VersionSeq *int `json:"version_seq,omitempty"`
+	// CommentIndex holds the value of the "comment_index" field.
+	CommentIndex *int `json:"comment_index,omitempty"`
 	// Created holds the value of the "created" field.
 	Created      time.Time `json:"created,omitempty"`
 	selectValues sql.SelectValues
@@ -64,7 +68,7 @@ func (*Notification) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case notification.FieldDispatched, notification.FieldAcknowledged:
 			values[i] = new(sql.NullBool)
-		case notification.FieldDispatchAttempts:
+		case notification.FieldDispatchAttempts, notification.FieldVersionSeq, notification.FieldCommentIndex:
 			values[i] = new(sql.NullInt64)
 		case notification.FieldSubscriberType, notification.FieldSubscriberID, notification.FieldStatus, notification.FieldMessage, notification.FieldDispatchOutcome, notification.FieldDispatchReason, notification.FieldKind, notification.FieldResourceType, notification.FieldResourceID, notification.FieldExcerpt:
 			values[i] = new(sql.NullString)
@@ -196,6 +200,20 @@ func (_m *Notification) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.Excerpt = value.String
 			}
+		case notification.FieldVersionSeq:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field version_seq", values[i])
+			} else if value.Valid {
+				_m.VersionSeq = new(int)
+				*_m.VersionSeq = int(value.Int64)
+			}
+		case notification.FieldCommentIndex:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field comment_index", values[i])
+			} else if value.Valid {
+				_m.CommentIndex = new(int)
+				*_m.CommentIndex = int(value.Int64)
+			}
 		case notification.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -290,6 +308,16 @@ func (_m *Notification) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("excerpt=")
 	builder.WriteString(_m.Excerpt)
+	builder.WriteString(", ")
+	if v := _m.VersionSeq; v != nil {
+		builder.WriteString("version_seq=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.CommentIndex; v != nil {
+		builder.WriteString("comment_index=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created=")
 	builder.WriteString(_m.Created.Format(time.ANSIC))

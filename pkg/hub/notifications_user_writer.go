@@ -44,6 +44,7 @@ const userNoticeWriteTimeout = 5 * time.Second
 var userNoticeKinds = map[string]string{
 	store.NotificationKindArtifactGrant:         store.NotificationResourceArtifact,
 	store.NotificationKindArtifactReviewRequest: store.NotificationResourceArtifact,
+	store.NotificationKindArtifactReviewMention: store.NotificationResourceArtifact,
 	store.NotificationKindDecisionsWaiting:      store.NotificationResourceDecisions,
 	store.NotificationKindTriggerFireFailed:     store.NotificationResourceTrigger,
 	store.NotificationKindBudgetThreshold:       store.NotificationResourceBudget,
@@ -59,6 +60,8 @@ type userNotice struct {
 	ProjectID, SubscriberUserID, AgentID   string // ProjectID or AgentID "" -> nil UUID
 	Message                                string // from the per-kind template only
 	Excerpt                                string // optional cleaned excerpt
+	VersionSeq                             *int   // optional artifact version seq
+	CommentIndex                           *int   // optional 1-based comment anchor index
 }
 
 // errUserNoticeInvalid refuses a notice outside the writer's closed set.
@@ -93,6 +96,8 @@ func (s *Server) writeUserNotification(ctx context.Context, n userNotice) error 
 		ResourceType:   n.ResourceType,
 		ResourceID:     n.ResourceID,
 		Excerpt:        n.Excerpt,
+		VersionSeq:     n.VersionSeq,
+		CommentIndex:   n.CommentIndex,
 	}
 	if err := s.store.CreateNotification(ctx, notif); err != nil {
 		return err

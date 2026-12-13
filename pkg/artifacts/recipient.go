@@ -116,6 +116,42 @@ func (s *Service) RecipientMayNotRead(ctx context.Context, refs []MessageRef, ki
 	return count, nil
 }
 
+// PrincipalCanRead reports whether the named principal (kind, ref) may read
+// artifactID under the single read rule (canReadWithAt). It is strictly
+// non-access-granting and fails closed (false, nil) for unknown, deleted, or
+// inactive principals, malformed IDs, or missing artifacts; it returns a
+// non-nil error only on transient store or policy lookup failures.
+func (s *Service) PrincipalCanRead(ctx context.Context, artifactID, kind, ref string) (bool, error) {
+	if !canonicalID(artifactID) || kind == "" || ref == "" {
+		return false, nil
+	}
+	auth, ok := s.host.(RecipientAuthority)
+	if !ok {
+		return false, nil
+	}
+	b, ok := s.backend()
+	if !ok || b.store == nil {
+		return false, nil
+	}
+	subject, err := auth.ResolveRecipient(ctx, kind, ref)
+	if err != nil {
+		return false, err
+	}
+	if subject == nil {
+		return false, nil
+	}
+	a, err := b.store.GetArtifact(ctx, artifactID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return principalCanRead(ctx, subject, a, kind, ref, s.now(), func() ([]Grant, error) {
+		return b.store.ListGrants(ctx, a.ID)
+	})
+}
+
 // recipientCanRead is canReadWith for the resolved principal (kind, ref),
 // with the artifact's grants loaded like canReadErr loads them. Any failure,
 // of a lookup here or of a question subject answered, is returned as the

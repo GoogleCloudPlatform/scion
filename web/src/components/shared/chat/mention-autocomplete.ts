@@ -133,6 +133,15 @@ export class ScionMentionAutocomplete extends LitElement {
   @property({ type: Array })
   members: MentionMember[] = [];
 
+  /**
+   * Dropdown placement mode:
+   * - `'above'` (default): opens upward relative to the host (chat composer).
+   * - `'below'`: opens downward using fixed viewport positioning (dialog-safe).
+   * - `'auto'`: uses fixed viewport positioning, opening below when space
+   *   allows and flipping above otherwise (never clipped by `<sl-dialog>`).
+   */
+  @property({ type: String }) placement: 'above' | 'below' | 'auto' = 'above';
+
   /** Whether the autocomplete is currently active. */
   @state() active = false;
 
@@ -301,12 +310,45 @@ export class ScionMentionAutocomplete extends LitElement {
   private updateDropdownPosition(): void {
     const dropdown = this.shadowRoot?.querySelector<HTMLElement>('.dropdown');
     if (!dropdown) return;
-    const anchorTop = this.getBoundingClientRect().top;
+    const rect = this.getBoundingClientRect();
     const vv = window.visualViewport;
-    const vvBottom = vv && vv.height > 0 ? vv.offsetTop + vv.height : Infinity;
+    const vvTop = vv ? vv.offsetTop : 0;
+    const vvHeight = vv && vv.height > 0 ? vv.height : window.innerHeight || 600;
+    const vvWidth = vv && vv.width > 0 ? vv.width : window.innerWidth || 800;
+    const vvBottom = vvTop + vvHeight;
+
+    if (this.placement !== 'above') {
+      dropdown.style.position = 'fixed';
+      dropdown.style.zIndex = '1000';
+      const spaceBelow = Math.max(0, vvBottom - rect.bottom - DROPDOWN_GAP_PX - 8);
+      const spaceAbove = Math.max(0, rect.top - vvTop - DROPDOWN_GAP_PX - 8);
+      const placeBelow =
+        this.placement === 'below' || spaceBelow >= 160 || spaceBelow >= spaceAbove;
+      const clampedLeft = Math.max(
+        8,
+        Math.min(rect.left + this.dropdownLeft, Math.max(8, vvWidth - 288))
+      );
+      dropdown.style.left = `${clampedLeft}px`;
+      if (placeBelow) {
+        dropdown.style.top = `${rect.bottom + DROPDOWN_GAP_PX}px`;
+        dropdown.style.bottom = 'auto';
+        dropdown.style.maxHeight = `${Math.max(80, Math.min(280, spaceBelow))}px`;
+      } else {
+        dropdown.style.top = 'auto';
+        dropdown.style.bottom = `${Math.max(8, vvBottom - rect.top + DROPDOWN_GAP_PX)}px`;
+        dropdown.style.maxHeight = `${Math.max(80, Math.min(280, spaceAbove))}px`;
+      }
+      return;
+    }
+
+    dropdown.style.position = '';
+    dropdown.style.top = '';
+    dropdown.style.zIndex = '';
+    const anchorTop = rect.top;
     const effectiveAnchorTop = Math.min(anchorTop, vvBottom);
     const extraLift = Math.max(0, anchorTop - effectiveAnchorTop);
     dropdown.style.bottom = `calc(100% + ${DROPDOWN_GAP_PX + extraLift}px)`;
+    dropdown.style.left = `${this.dropdownLeft}px`;
     dropdown.style.maxHeight = `${dropdownMaxHeight(effectiveAnchorTop, clipTopAbove(this))}px`;
   }
 
@@ -474,6 +516,7 @@ export class ScionMentionAutocomplete extends LitElement {
 
       case 'Escape':
         e.preventDefault();
+        e.stopPropagation();
         this.dismiss(true);
         return true;
 

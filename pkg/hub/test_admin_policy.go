@@ -482,6 +482,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ArtifactsReviewDrafts:                testAdminPolicyDeny,
 	experiments.ArtifactsTransfer:                    testAdminPolicyDeny,
 	experiments.ArtifactsReviewRequests:              testAdminPolicyDeny,
+	experiments.ArtifactsReviewMentions:              testAdminPolicyDeny,
 	experiments.ProjectSelfLeave:                     testAdminPolicyDeny,
 	experiments.WelcomeProject:                       testAdminPolicyDeny,
 	experiments.SystemOne:                            testAdminPolicyDeny,

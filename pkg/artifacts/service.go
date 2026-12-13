@@ -216,10 +216,13 @@ func NewService(host Host) *Service {
 type ReviewNotice struct {
 	ArtifactID string
 	Seq        int
-	ScopeKind  string
-	ScopeRef   string
-	OwnerKind  string
-	OwnerRef   string
+	// BaseSeq is the version sequence this review was checked against (0 when
+	// unknown). Used by the host to diff new/changed CriticMarkup comments.
+	BaseSeq   int
+	ScopeKind string
+	ScopeRef  string
+	OwnerKind string
+	OwnerRef  string
 	// SponsorRef is the artifact's recorded delegating user (Artifact.SponsorRef,
 	// ptone/scion#6028), passed so the hub can route review notices to the
 	// steward when an owning agent has been deleted (ptone/scion#7135).
@@ -294,26 +297,30 @@ func (s *Service) offerReviewWake(ctx context.Context, a *Artifact, v *Version) 
 // notifyReview tells the review notifier about review version v of a,
 // finalized by a caller with access.
 func (s *Service) notifyReview(ctx context.Context, a *Artifact, v *Version, access writeAccess) {
-	_ = s.notifyReviewWithDelivery(ctx, nil, a, v, access, false)
+	_ = s.notifyReviewWithDelivery(ctx, nil, a, v, 0, access, false)
 }
 
 // notifyReviewWithDelivery tells the review notifier about review version v
 // of a and returns optional delivery/wake metadata for the finalize response.
-func (s *Service) notifyReviewWithDelivery(ctx context.Context, w http.ResponseWriter, a *Artifact, v *Version, access writeAccess, wake bool) *ReviewDeliveryInfo {
+// Owner self-reviews are still passed to the host notifier (with
+// SubmitAuthorized == false) so mention notifications can be dispatched while
+// the host skips owner-summary/owner-agent notices.
+func (s *Service) notifyReviewWithDelivery(ctx context.Context, w http.ResponseWriter, a *Artifact, v *Version, baseSeq int, access writeAccess, wake bool) *ReviewDeliveryInfo {
 	s.mu.RLock()
 	deliveryFn := s.reviewDeliveryNotifier
 	fn := s.reviewNotifier
 	s.mu.RUnlock()
-	if (deliveryFn == nil && fn == nil) || (v.CreatedByKind == a.OwnerKind && v.CreatedByRef == a.OwnerRef) {
+	if deliveryFn == nil && fn == nil {
 		return nil
 	}
+	isSelf := v.CreatedByKind == a.OwnerKind && v.CreatedByRef == a.OwnerRef
 	notice := ReviewNotice{
-		ArtifactID: a.ID, Seq: v.Seq, ScopeKind: a.ScopeKind, ScopeRef: a.ScopeRef,
+		ArtifactID: a.ID, Seq: v.Seq, BaseSeq: baseSeq, ScopeKind: a.ScopeKind, ScopeRef: a.ScopeRef,
 		OwnerKind: a.OwnerKind, OwnerRef: a.OwnerRef,
 		SponsorRef:   a.SponsorRef,
 		ReviewerKind: v.CreatedByKind, ReviewerRef: v.CreatedByRef,
 		Note:             v.Note,
-		SubmitAuthorized: access.allowsKind(VersionKindReview) && access != accessOwner,
+		SubmitAuthorized: !isSelf && access.allowsKind(VersionKindReview) && access != accessOwner,
 		Wake:             wake,
 	}
 	if deliveryFn != nil {

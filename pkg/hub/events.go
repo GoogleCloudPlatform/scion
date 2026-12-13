@@ -491,8 +491,12 @@ type UserNotificationEvent struct {
 	ResourceID   string `json:"resourceId,omitempty"`
 	// Excerpt is the notification's text from another principal
 	// (store.Notification.Excerpt), on this event only for the same
-	// reason; empty and omitted for every kind but the review summary.
+	// reason; empty and omitted for every kind but review summaries/mentions.
 	Excerpt string `json:"excerpt,omitempty"`
+	// VersionSeq and CommentIndex are optional deep-link coordinates for
+	// artifact review mention notifications.
+	VersionSeq   *int `json:"versionSeq,omitempty"`
+	CommentIndex *int `json:"commentIndex,omitempty"`
 	// Acknowledged is true when an in-place hub notice transitions to
 	// acknowledged (for example decisions_waiting clearing at N = 0 or
 	// updating quietly after Mark read). Omitted when false so existing
@@ -1422,6 +1426,8 @@ func (p *eventBuilder) PublishUserNotification(_ context.Context, notif *store.N
 		ResourceType: notif.ResourceType,
 		ResourceID:   notif.ResourceID,
 		Excerpt:      notif.Excerpt,
+		VersionSeq:   notif.VersionSeq,
+		CommentIndex: notif.CommentIndex,
 		Acknowledged: notif.Acknowledged,
 	}
 	p.sink("user."+notif.SubscriberID+".notification", evt)

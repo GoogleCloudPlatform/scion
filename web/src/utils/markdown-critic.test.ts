@@ -45,7 +45,7 @@ describe('markdown renderer with CriticMarkup', () => {
     const input = seen.inputs.at(-1) ?? '';
     expect(input).toContain('<ins class=critic-ins>b</ins>');
     expect(input).toContain('<del class=critic-del>c</del>');
-    expect(input).toContain('<span class=critic-note>');
+    expect(input).toContain('<span class=critic-note id=comment-1>');
     expect(input).not.toMatch(/[\uE000-\uE007]/);
     expect(out.startsWith('<!--sanitized-->')).toBe(true);
   });

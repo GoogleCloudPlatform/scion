@@ -140,6 +140,16 @@ func Excerpt(v string) predicate.Notification {
 	return predicate.Notification(sql.FieldEQ(FieldExcerpt, v))
 }
 
+// VersionSeq applies equality check predicate on the "version_seq" field. It's identical to VersionSeqEQ.
+func VersionSeq(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldEQ(FieldVersionSeq, v))
+}
+
+// CommentIndex applies equality check predicate on the "comment_index" field. It's identical to CommentIndexEQ.
+func CommentIndex(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldEQ(FieldCommentIndex, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.Notification {
 	return predicate.Notification(sql.FieldEQ(FieldCreated, v))
@@ -1023,6 +1033,106 @@ func ExcerptEqualFold(v string) predicate.Notification {
 // ExcerptContainsFold applies the ContainsFold predicate on the "excerpt" field.
 func ExcerptContainsFold(v string) predicate.Notification {
 	return predicate.Notification(sql.FieldContainsFold(FieldExcerpt, v))
+}
+
+// VersionSeqEQ applies the EQ predicate on the "version_seq" field.
+func VersionSeqEQ(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldEQ(FieldVersionSeq, v))
+}
+
+// VersionSeqNEQ applies the NEQ predicate on the "version_seq" field.
+func VersionSeqNEQ(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldNEQ(FieldVersionSeq, v))
+}
+
+// VersionSeqIn applies the In predicate on the "version_seq" field.
+func VersionSeqIn(vs ...int) predicate.Notification {
+	return predicate.Notification(sql.FieldIn(FieldVersionSeq, vs...))
+}
+
+// VersionSeqNotIn applies the NotIn predicate on the "version_seq" field.
+func VersionSeqNotIn(vs ...int) predicate.Notification {
+	return predicate.Notification(sql.FieldNotIn(FieldVersionSeq, vs...))
+}
+
+// VersionSeqGT applies the GT predicate on the "version_seq" field.
+func VersionSeqGT(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldGT(FieldVersionSeq, v))
+}
+
+// VersionSeqGTE applies the GTE predicate on the "version_seq" field.
+func VersionSeqGTE(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldGTE(FieldVersionSeq, v))
+}
+
+// VersionSeqLT applies the LT predicate on the "version_seq" field.
+func VersionSeqLT(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldLT(FieldVersionSeq, v))
+}
+
+// VersionSeqLTE applies the LTE predicate on the "version_seq" field.
+func VersionSeqLTE(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldLTE(FieldVersionSeq, v))
+}
+
+// VersionSeqIsNil applies the IsNil predicate on the "version_seq" field.
+func VersionSeqIsNil() predicate.Notification {
+	return predicate.Notification(sql.FieldIsNull(FieldVersionSeq))
+}
+
+// VersionSeqNotNil applies the NotNil predicate on the "version_seq" field.
+func VersionSeqNotNil() predicate.Notification {
+	return predicate.Notification(sql.FieldNotNull(FieldVersionSeq))
+}
+
+// CommentIndexEQ applies the EQ predicate on the "comment_index" field.
+func CommentIndexEQ(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldEQ(FieldCommentIndex, v))
+}
+
+// CommentIndexNEQ applies the NEQ predicate on the "comment_index" field.
+func CommentIndexNEQ(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldNEQ(FieldCommentIndex, v))
+}
+
+// CommentIndexIn applies the In predicate on the "comment_index" field.
+func CommentIndexIn(vs ...int) predicate.Notification {
+	return predicate.Notification(sql.FieldIn(FieldCommentIndex, vs...))
+}
+
+// CommentIndexNotIn applies the NotIn predicate on the "comment_index" field.
+func CommentIndexNotIn(vs ...int) predicate.Notification {
+	return predicate.Notification(sql.FieldNotIn(FieldCommentIndex, vs...))
+}
+
+// CommentIndexGT applies the GT predicate on the "comment_index" field.
+func CommentIndexGT(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldGT(FieldCommentIndex, v))
+}
+
+// CommentIndexGTE applies the GTE predicate on the "comment_index" field.
+func CommentIndexGTE(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldGTE(FieldCommentIndex, v))
+}
+
+// CommentIndexLT applies the LT predicate on the "comment_index" field.
+func CommentIndexLT(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldLT(FieldCommentIndex, v))
+}
+
+// CommentIndexLTE applies the LTE predicate on the "comment_index" field.
+func CommentIndexLTE(v int) predicate.Notification {
+	return predicate.Notification(sql.FieldLTE(FieldCommentIndex, v))
+}
+
+// CommentIndexIsNil applies the IsNil predicate on the "comment_index" field.
+func CommentIndexIsNil() predicate.Notification {
+	return predicate.Notification(sql.FieldIsNull(FieldCommentIndex))
+}
+
+// CommentIndexNotNil applies the NotNil predicate on the "comment_index" field.
+func CommentIndexNotNil() predicate.Notification {
+	return predicate.Notification(sql.FieldNotNull(FieldCommentIndex))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

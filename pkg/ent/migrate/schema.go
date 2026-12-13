@@ -3247,6 +3247,8 @@ var (
 		{Name: "resource_type", Type: field.TypeString, Default: ""},
 		{Name: "resource_id", Type: field.TypeString, Default: ""},
 		{Name: "excerpt", Type: field.TypeString, Default: ""},
+		{Name: "version_seq", Type: field.TypeInt, Nullable: true},
+		{Name: "comment_index", Type: field.TypeInt, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 	}
 	// NotificationsTable holds the schema information for the "notifications" table.
@@ -3268,7 +3270,7 @@ var (
 			{
 				Name:    "notification_subscriber_type_created",
 				Unique:  false,
-				Columns: []*schema.Column{NotificationsColumns[4], NotificationsColumns[18]},
+				Columns: []*schema.Column{NotificationsColumns[4], NotificationsColumns[20]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatched = false",
 				},

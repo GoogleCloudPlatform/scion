@@ -969,7 +969,7 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 	}
 	var delivery *ReviewDeliveryInfo
 	if ready.Kind == VersionKindReview {
-		delivery = s.notifyReviewWithDelivery(ctx, w, updated, ready, access, freq.Wake)
+		delivery = s.notifyReviewWithDelivery(ctx, w, updated, ready, base, access, freq.Wake)
 		if ready.CreatedByKind == PrincipalKindUser && ready.CreatedByRef != "" {
 			if finEffects.FulfilledRequestID != "" {
 				if notifier, ok := s.host.(ReviewRequestNotifier); ok {
