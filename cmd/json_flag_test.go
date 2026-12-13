@@ -53,8 +53,10 @@ func TestResolveOutputFormat_JSONAlias(t *testing.T) {
 	fakeServer := &cobra.Command{Use: "server"}
 	fakeServerStatus := &cobra.Command{Use: "status"}
 	fakeServerStart := &cobra.Command{Use: "start"}
+	fakeList := &cobra.Command{Use: "list"}
+	fakeStatus := &cobra.Command{Use: "status"}
 	fakeServer.AddCommand(fakeServerStatus, fakeServerStart)
-	fakeRoot.AddCommand(fakeAttach, fakeLogs, fakeLook, fakeServer)
+	fakeRoot.AddCommand(fakeAttach, fakeLogs, fakeLook, fakeServer, fakeList, fakeStatus)
 
 	t.Run("--json sets outputFormat to json", func(t *testing.T) {
 		outputFormat, outputJSONFlag = "", true
@@ -106,6 +108,50 @@ func TestResolveOutputFormat_JSONAlias(t *testing.T) {
 		assert.Empty(t, outputFormat)
 		assert.False(t, outputJSONFlag)
 		assert.False(t, isJSONOutput())
+	})
+
+	t.Run("--format tree allowed on scion list", func(t *testing.T) {
+		outputFormat, outputJSONFlag = "tree", false
+		require.NoError(t, resolveOutputFormat(fakeList))
+		assert.Equal(t, "tree", outputFormat)
+		assert.False(t, outputJSONFlag)
+		assert.False(t, isJSONOutput())
+	})
+
+	t.Run("--format tree --json allowed on scion list", func(t *testing.T) {
+		outputFormat, outputJSONFlag = "tree", true
+		require.NoError(t, resolveOutputFormat(fakeList))
+		assert.Equal(t, "tree", outputFormat)
+		assert.True(t, outputJSONFlag)
+		assert.True(t, isJSONOutput())
+	})
+
+	t.Run("--format plain --json refused on scion list", func(t *testing.T) {
+		outputFormat, outputJSONFlag = "plain", true
+		err := resolveOutputFormat(fakeList)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "cannot use --json with --format plain")
+	})
+
+	t.Run("invalid --format on scion list lists tree in allowed formats", func(t *testing.T) {
+		outputFormat, outputJSONFlag = "yaml", false
+		err := resolveOutputFormat(fakeList)
+		require.Error(t, err)
+		assert.Equal(t, "invalid format: yaml (allowed: json, plain, tree)", err.Error())
+	})
+
+	t.Run("--format tree rejected on non-list commands", func(t *testing.T) {
+		for _, c := range []*cobra.Command{fakeStatus, versionCmd} {
+			outputFormat, outputJSONFlag = "tree", false
+			err := resolveOutputFormat(c)
+			require.Error(t, err, "expected error for %s", c.CommandPath())
+			assert.Equal(t, "invalid format: tree (allowed: json, plain)", err.Error())
+
+			outputFormat, outputJSONFlag = "tree", true
+			err = resolveOutputFormat(c)
+			require.Error(t, err, "expected error for %s with --json", c.CommandPath())
+			assert.Equal(t, "invalid format: tree (allowed: json, plain)", err.Error())
+		}
 	})
 }
 

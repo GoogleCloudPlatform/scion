@@ -73,6 +73,11 @@ var listCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
 	Short:   "List running scion agents",
+	Long: `List scion agents in the current project (or across all projects with --all).
+
+Use --format tree to display the parent-child creation hierarchy as an indented
+tree, or --format tree --json for nested JSON with embedded children arrays.
+Combine with --descendants, --ancestors, or --lineage to inspect a sub-tree.`,
 	// Args rejects positional arguments so that `scion list --descendants foo`
 	// fails loudly instead of silently dropping "foo": --descendants has a
 	// NoOptDefVal, so without "=" the flag consumes no value and "foo"
@@ -300,7 +305,7 @@ func listAgentsViaHub(hubCtx *HubContext) error {
 
 	// The table has no identity column, so only JSON output pays for the
 	// service account lookups that supply display names.
-	if outputFormat == "json" {
+	if isJSONOutput() {
 		fillGCPIdentityDisplayNames(ctx, hubCtx.Client, agents)
 	}
 
@@ -704,6 +709,7 @@ func hubAgentToAgentInfo(a hubclient.Agent) api.AgentInfo {
 		DeletedAt:           a.DeletedAt,
 		CreatedBy:           a.CreatedBy,
 		OwnerID:             a.OwnerID,
+		Ancestry:            a.Ancestry,
 		StateVersion:        a.StateVersion,
 		ProvisionedOnly:     a.ProvisionedOnly,
 		ExitCode:            a.ExitCode,
@@ -942,6 +948,69 @@ func sortAgentsByField(agents []api.AgentInfo) {
 	})
 }
 
+// agentListRow holds formatted display columns shared between table and tree
+// views of scion list.
+type agentListRow struct {
+	phase           string
+	containerStatus string
+	harnessConfig   string
+	lastActivity    string
+	broker          string
+	decisions       string
+	labels          string
+}
+
+// formatAgentListRow computes the display strings for a single agent row so
+// table and tree views stay in sync on phase annotations, activity, and labels.
+func formatAgentListRow(a api.AgentInfo) agentListRow {
+	phase := a.Phase
+	if phase == "" {
+		phase = "unknown"
+	}
+	if phase == string(state.PhaseStopped) && state.Activity(a.Activity).IsTerminal() {
+		phase = a.Activity
+	} else if phase == string(state.PhaseSuspended) && state.Activity(a.Activity).IsRetainedOnSuspend() {
+		phase = phase + " · " + state.Activity(a.Activity).DisplayLabel()
+	}
+	phase = exitReasonPhaseLabel(phase, a.ExitReason)
+	phase = suspendedPhaseLabel(phase, a.SuspendReason)
+	phase = provisionedPhaseLabel(phase, a.ProvisionedOnly)
+	phase = authorityPhaseLabel(phase, a.Authority)
+	phase = neverSuspendPhaseLabel(phase, a.SuspendPolicy)
+	phase = deletionPhaseLabel(phase, a.DeletionState, a.DeletionCode)
+
+	containerStatus := a.ContainerStatus
+	if containerStatus == "created" && a.ID == "" {
+		containerStatus = "none"
+	}
+	harnessConfig := a.HarnessConfig
+	if harnessConfig == "" {
+		harnessConfig = "-"
+	}
+	activityTime := agentActivityTime(a)
+	displayAgent := a
+	if a.Phase == string(state.PhaseSuspended) && !state.Activity(a.Activity).IsRetainedOnSuspend() {
+		displayAgent.Activity = ""
+	}
+	lastActivity := formatAgentLastActivity(displayAgent, activityTime)
+
+	// Use broker name if available, otherwise fall back to ID
+	broker := a.RuntimeBrokerName
+	if broker == "" {
+		broker = a.RuntimeBrokerID
+	}
+
+	return agentListRow{
+		phase:           phase,
+		containerStatus: containerStatus,
+		harnessConfig:   harnessConfig,
+		lastActivity:    lastActivity,
+		broker:          broker,
+		decisions:       formatAgentDecisions(a.Decisions),
+		labels:          formatListLabels(a.Labels),
+	}
+}
+
 // displayAgents displays agents in the requested format.
 func displayAgents(agents []api.AgentInfo, all bool) error {
 	if listRunning {
@@ -958,18 +1027,37 @@ func displayAgents(agents []api.AgentInfo, all bool) error {
 	// Apply --phase, --activity, --template filters
 	agents = filterAgentsByFlags(agents)
 
+	if outputFormat == "tree" {
+		if isJSONOutput() {
+			roots := buildAgentForest(agents, listTreeComparator())
+			return writeJSONTo(os.Stdout, roots)
+		}
+		if len(agents) == 0 {
+			if all {
+				fmt.Println("No active agents found across any projects.")
+			} else {
+				fmt.Println("No active agents found in the current project.")
+			}
+			return nil
+		}
+		roots := buildAgentForest(agents, listTreeComparator())
+		if err := renderAgentTree(os.Stdout, roots, all); err != nil {
+			return err
+		}
+		if hint := provisionedOnlyListHint(agents, all); hint != "" {
+			// stderr, so scripts that parse the output on stdout are unaffected.
+			fmt.Fprintln(os.Stderr)
+			fmt.Fprintln(os.Stderr, hint)
+		}
+		return nil
+	}
+
 	if sortField != "" {
 		sortAgentsByField(agents)
 	} else if sortByTime {
 		sort.Slice(agents, func(i, j int) bool {
-			ti := agents[i].LastActivityEvent
-			if ti.IsZero() {
-				ti = agents[i].LastSeen
-			}
-			tj := agents[j].LastActivityEvent
-			if tj.IsZero() {
-				tj = agents[j].LastSeen
-			}
+			ti := agentActivityTime(agents[i])
+			tj := agentActivityTime(agents[j])
 			return ti.After(tj)
 		})
 	}
@@ -995,46 +1083,8 @@ func displayAgents(agents []api.AgentInfo, all bool) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "NAME\tTEMPLATE\tHARNESS-CFG\tRUNTIME\tPROJECT\tBROKER\tPHASE\tCONTAINER\tLAST ACTIVITY\tDECISIONS\tLABELS")
 	for _, a := range agents {
-		phase := a.Phase
-		if phase == "" {
-			phase = "unknown"
-		}
-		if phase == string(state.PhaseStopped) && state.Activity(a.Activity).IsTerminal() {
-			phase = a.Activity
-		} else if phase == string(state.PhaseSuspended) && state.Activity(a.Activity).IsRetainedOnSuspend() {
-			phase = phase + " · " + state.Activity(a.Activity).DisplayLabel()
-		}
-		phase = exitReasonPhaseLabel(phase, a.ExitReason)
-		phase = suspendedPhaseLabel(phase, a.SuspendReason)
-		phase = provisionedPhaseLabel(phase, a.ProvisionedOnly)
-		phase = authorityPhaseLabel(phase, a.Authority)
-		phase = neverSuspendPhaseLabel(phase, a.SuspendPolicy)
-		phase = deletionPhaseLabel(phase, a.DeletionState, a.DeletionCode)
-		containerStatus := a.ContainerStatus
-		if containerStatus == "created" && a.ID == "" {
-			containerStatus = "none"
-		}
-		harnessConfig := a.HarnessConfig
-		if harnessConfig == "" {
-			harnessConfig = "-"
-		}
-		activityTime := a.LastActivityEvent
-		if activityTime.IsZero() {
-			activityTime = a.LastSeen
-		}
-		displayAgent := a
-		if a.Phase == string(state.PhaseSuspended) && !state.Activity(a.Activity).IsRetainedOnSuspend() {
-			displayAgent.Activity = ""
-		}
-		lastActivity := formatAgentLastActivity(displayAgent, activityTime)
-		// Use broker name if available, otherwise fall back to ID
-		broker := a.RuntimeBrokerName
-		if broker == "" {
-			broker = a.RuntimeBrokerID
-		}
-		decisionsCol := formatAgentDecisions(a.Decisions)
-		labelsCol := formatListLabels(a.Labels)
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, a.Template, harnessConfig, a.Runtime, a.Project, broker, phase, containerStatus, lastActivity, decisionsCol, labelsCol)
+		row := formatAgentListRow(a)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, a.Template, row.harnessConfig, a.Runtime, a.Project, row.broker, row.phase, row.containerStatus, row.lastActivity, row.decisions, row.labels)
 	}
 	_ = w.Flush()
 	if hint := provisionedOnlyListHint(agents, all); hint != "" {

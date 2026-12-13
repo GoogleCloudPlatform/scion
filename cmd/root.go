@@ -543,7 +543,7 @@ func init() {
 
 	rootCmd.PersistentFlags().BoolVar(&globalMode, "global", false, "Use the global project (equivalent to --project global)")
 	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "Configuration profile to use (for legacy profile-based Runtime Brokers; select flat Runtime Brokers with --broker)")
-	rootCmd.PersistentFlags().StringVar(&outputFormat, "format", "", "Output format (e.g., json)")
+	rootCmd.PersistentFlags().StringVar(&outputFormat, "format", "", "Output format (json, plain; scion list also supports tree)")
 	rootCmd.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "Output in JSON format (alias for --format json)")
 
 	// Hub integration flags
