@@ -953,3 +953,111 @@ func TestArtifactReviewMentions_GrantAtSubmitEdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, fullV1, artAfter.CurrentSeq, "pending review version must not commit when MaxGrantsPerArtifact is exceeded")
 }
+
+// TestArtifactReviewMentions_CrossProjectAgentCannotEnumerateOrNotify verifies
+// that an agent from another project holding a write grant on an artifact
+// cannot enumerate home-project users/agents via POST .../mentions/check and
+// cannot dispatch mention notifications on finalize.
+func TestArtifactReviewMentions_CrossProjectAgentCannotEnumerateOrNotify(t *testing.T) {
+	srv, st := testServer(t)
+	artStore, _ := enableArtifactsForTest(t, srv)
+	dispatcher := &recordingDispatcher{}
+	srv.SetDispatcher(dispatcher)
+	setArtifactReviewMentionsExperiment(t, srv, true)
+
+	ctx := context.Background()
+	homeProj := artifactProject(t, st, "am-xagent-home")
+	otherProj := artifactProject(t, st, "am-xagent-other")
+
+	owner := &store.User{
+		ID: tid("amx-owner"), Email: "amx-owner@test.example", DisplayName: "Home Owner",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+	}
+	require.NoError(t, st.CreateUser(ctx, owner))
+	ensureHubMembership(ctx, st, owner.ID)
+	grantProjectRole(t, st, owner.ID, homeProj.ID, store.ProjectRoleOwner)
+
+	homeMember := &store.User{
+		ID: tid("amx-member"), Email: "amx-member@test.example", DisplayName: "Home Member",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+	}
+	require.NoError(t, st.CreateUser(ctx, homeMember))
+	ensureHubMembership(ctx, st, homeMember.ID)
+	grantProjectRole(t, st, homeMember.ID, homeProj.ID, store.ProjectRoleMember)
+
+	homeBot, _ := artifactAgent(t, srv, st, homeProj.ID, "home-target-bot", AgentRoleBaseline)
+	crossBot, crossTok := artifactAgent(t, srv, st, otherProj.ID, "cross-writer-bot", AgentRoleBaseline)
+
+	artID, v1 := httpPublishArtifactVersion(t, srv, owner, homeProj.ID, "", artifacts.VersionKindPublish, 0, "Cross-agent spec.\n")
+	require.Equal(t, 1, v1)
+
+	_, err := artStore.PutGrant(ctx, &artifacts.Grant{
+		ID: uuid.NewString(), ArtifactID: artID,
+		SubjectKind: artifacts.SubjectPrincipal,
+		SubjectRef:  artifacts.PrincipalRef(artifacts.PrincipalKindAgent, crossBot.ID),
+		Permission:  artifacts.GrantWrite, CreatedAt: time.Now(),
+	}, artifacts.MaxGrantsPerArtifact, false, &artifacts.Actor{Kind: artifacts.PrincipalKindUser, Ref: owner.ID, Authority: artifacts.AuthorityOwner})
+	require.NoError(t, err)
+
+	doCrossAgentReq := func(method, path string, body []byte, contentType string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		req.Header.Set("X-Scion-Agent-Token", crossTok)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. POST /mentions/check as cross-project agent: must not resolve home-project users or agents.
+	checkBody, err := json.Marshal(map[string]any{
+		"handles": []string{"home-member", "home-target-bot"},
+		"principals": []map[string]string{
+			{"kind": "user", "ref": homeMember.ID},
+			{"kind": "agent", "ref": homeBot.ID},
+		},
+	})
+	require.NoError(t, err)
+	checkRec := doCrossAgentReq(http.MethodPost, "/api/v1/artifacts/"+artID+"/mentions/check", checkBody, "application/json")
+	require.Equal(t, http.StatusOK, checkRec.Code, checkRec.Body.String())
+
+	var checkResp artifacts.MentionsCheckResponse
+	require.NoError(t, json.Unmarshal(checkRec.Body.Bytes(), &checkResp))
+	assert.Empty(t, checkResp.Recipients, "cross-project agent must not resolve home-project users or agents")
+	assert.Len(t, checkResp.Unresolved, 4, "all home-project handles and principals must remain unresolved")
+
+	// 2. Finalizing a review mentioning home-project user & agent must dispatch zero mention notifications.
+	reviewDoc := "Cross-agent spec.{>>Ping @home-member and @home-target-bot<<}\n"
+	sum := sha256.Sum256([]byte(reviewDoc))
+	digest := hex.EncodeToString(sum[:])
+
+	verPayload, err := json.Marshal(artifacts.CreateVersionRequest{
+		Kind:  artifacts.VersionKindReview,
+		Entry: "doc.md",
+		Files: []artifacts.ManifestFile{
+			{Path: "doc.md", Size: int64(len(reviewDoc)), SHA256: digest, MediaType: "text/markdown"},
+		},
+	})
+	require.NoError(t, err)
+	verRec := doCrossAgentReq(http.MethodPost, "/api/v1/artifacts/"+artID+"/versions", verPayload, "application/json")
+	require.Equal(t, http.StatusCreated, verRec.Code, verRec.Body.String())
+	var verResp artifacts.ArtifactResponse
+	require.NoError(t, json.Unmarshal(verRec.Body.Bytes(), &verResp))
+
+	putRec := doCrossAgentReq(http.MethodPut, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/files/doc.md", artID, verResp.Version.Seq), []byte(reviewDoc), "text/markdown")
+	require.Equal(t, http.StatusNoContent, putRec.Code, putRec.Body.String())
+
+	finBody, err := json.Marshal(map[string]any{"base": v1})
+	require.NoError(t, err)
+	finRec := doCrossAgentReq(http.MethodPost, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/finalize", artID, verResp.Version.Seq), finBody, "application/json")
+	require.Equal(t, http.StatusOK, finRec.Code, finRec.Body.String())
+
+	memberNotifs, err := st.GetNotifications(ctx, store.SubscriberTypeUser, homeMember.ID, false)
+	require.NoError(t, err)
+	assert.Empty(t, memberNotifs, "cross-project agent must not dispatch mention notifications to home-project users")
+
+	botMsgs, err := st.ListMessages(ctx, store.MessageFilter{RecipientID: homeBot.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, botMsgs.Items, "cross-project agent must not dispatch mention messages to home-project agents")
+}

@@ -723,9 +723,10 @@ func (d *artifactMentionDeps) ListReadableUsers(ctx context.Context, reviewerKin
 		return nil, nil
 	}
 	// Agent reviewers: restrict to active/invited users bound to the artifact's
-	// home project so agents cannot resolve or spam arbitrary hub users.
+	// home project, and only when the calling agent belongs to that same project.
 	if reviewerKind == artifacts.PrincipalKindAgent {
-		if !canonicalUUID(homeScope) {
+		caller, ok := GetIdentityFromContext(ctx).(*agentIdentityWrapper)
+		if !ok || caller == nil || !canonicalUUID(homeScope) || caller.ProjectID() != homeScope {
 			return nil, nil
 		}
 		bindings, err := d.s.store.ListRoleBindingsForScope(ctx, store.RoleScopeProject, homeScope)
@@ -838,10 +839,11 @@ func (d *artifactMentionDeps) ListReadableAgents(ctx context.Context, reviewerKi
 	}
 	// Agent reviewers (including delegated agents whose route capabilities are
 	// scoped to the artifact target): restrict to non-deleted agents in the
-	// artifact's home project so sibling agents can be mentioned without
-	// exposing cross-project agents.
+	// artifact's home project, and only when the calling agent belongs to that
+	// same project.
 	if reviewerKind == artifacts.PrincipalKindAgent {
-		if !canonicalUUID(homeScope) {
+		caller, ok := GetIdentityFromContext(ctx).(*agentIdentityWrapper)
+		if !ok || caller == nil || !canonicalUUID(homeScope) || caller.ProjectID() != homeScope {
 			return nil, nil
 		}
 		var out []artifactmentions.AgentCandidate
