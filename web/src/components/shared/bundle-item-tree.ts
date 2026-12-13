@@ -352,8 +352,10 @@ export class ScionBundleItemTree extends LitElement {
         }
       }
     }
+    const escaped = item.id.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const idBoundaryRe = new RegExp(`(^|[^a-zA-Z0-9_\\-/])${escaped}([^a-zA-Z0-9_\\-/]|$)`);
     for (const w of this.warnings) {
-      if (w.includes(item.id) && !seen.has(w)) {
+      if (idBoundaryRe.test(w) && !seen.has(w)) {
         seen.add(w);
         msgs.push(w);
       }

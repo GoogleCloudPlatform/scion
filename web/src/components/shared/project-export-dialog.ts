@@ -491,7 +491,12 @@ export class ScionProjectExportDialog extends LitElement {
       }
     } catch (err) {
       if (gen !== this.loadGeneration) return;
-      this.error = err instanceof Error ? err.message : 'Failed to load export inventory.';
+      const msg = err instanceof Error ? err.message : 'Failed to load export inventory.';
+      if (prefillMetadata) {
+        this.error = msg;
+      } else {
+        showToast(msg, 'danger');
+      }
     } finally {
       if (gen === this.loadGeneration) {
         this.loading = false;

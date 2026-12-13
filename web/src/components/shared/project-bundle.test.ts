@@ -149,6 +149,34 @@ describe('scion-bundle-item-tree', () => {
       'GCP service accounts are specific to this Hub'
     );
   });
+
+  it('matches server warnings using item ID boundaries (no substring false positives)', async () => {
+    el.items = [
+      {
+        id: 'template/coder',
+        kind: 'template',
+        slug: 'coder',
+        mode: 'full',
+        defaultSelected: true,
+      },
+      {
+        id: 'template/coder-reviewer',
+        kind: 'template',
+        slug: 'coder-reviewer',
+        mode: 'full',
+        defaultSelected: true,
+      },
+    ];
+    el.excludedIds = ['template/coder', 'template/coder-reviewer'];
+    el.warnings = ['Unchecking template/coder-reviewer clears setting/reviewTemplate.'];
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-dep-warning="template/coder"]')).toBeNull();
+    const reviewerWarn = el.shadowRoot?.querySelector(
+      '[data-dep-warning="template/coder-reviewer"]'
+    );
+    expect(reviewerWarn?.textContent).toContain('setting/reviewTemplate');
+  });
 });
 
 describe('scion-project-import-checklist-banner', () => {

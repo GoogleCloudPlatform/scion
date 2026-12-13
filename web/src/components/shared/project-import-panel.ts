@@ -595,8 +595,8 @@ export class ScionProjectImportPanel extends LitElement {
     } catch (err) {
       if (gen !== this.dryRunGeneration) return;
       this.error = err instanceof Error ? err.message : 'Failed to inspect template bundle.';
-      this.plan = null;
       if (resetChoices) {
+        this.plan = null;
         this.allItems = [];
       }
     } finally {
@@ -758,9 +758,6 @@ export class ScionProjectImportPanel extends LitElement {
                 @sl-show=${(e: Event) => {
                   if (e.target !== e.currentTarget) return;
                   this.readmeOpen = true;
-                  void this.updateComplete.then(() => {
-                    if (this.plan?.readme) void this.renderSanitizedReadme(this.plan.readme);
-                  });
                 }}
                 @sl-hide=${(e: Event) => {
                   if (e.target !== e.currentTarget) return;
