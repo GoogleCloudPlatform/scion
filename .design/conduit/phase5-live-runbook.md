@@ -293,8 +293,8 @@ reason, under "CI only" after the checklist.
    ```
 
    Then run `scion ssh --hub HUB_URL P2/A3 scion unexpose 8000`. The
-   held stdio tunnel exits 7 within one recheck interval (60s at the
-   default) with `Error: tunnel closed by policy (authz_expired)`. The
+   held stdio tunnel exits 5 within one recheck interval (60s at the
+   default) with `Error: tunnel closed: not permitted (forbidden)`. The
    listener tunnel to `A3` (port 18003) refuses its next connection, and
    exits 5. The `A2` tunnel still answers `200`.
 4. Stop `A2` (`scion stop --hub HUB_URL --project P1 A2`) and run
