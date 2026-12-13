@@ -157,6 +157,7 @@ type Deps interface {
 	// only if the project's stored GitRemote still equals expectedNewRemote and remains unbound.
 	// Returns the associated installation ID (or nil) and the refreshed project (if updated).
 	AutoAssociateGitHubInstallation(ctx context.Context, projectID, expectedNewRemote string) (*int64, *store.Project)
+	CountActiveGitHubTriggers(ctx context.Context, projectID string) (int, error)
 
 	// SCM & SSH inspection helpers (metadata only; never returns secret values).
 	ListProjectSecretKeys(ctx context.Context, projectID string) ([]string, error)

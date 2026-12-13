@@ -480,11 +480,7 @@ func (h *Handlers) analyzeGitHubImpact(
 		impact.PreviousInstallationID = &v
 	}
 
-	if count, err := st.CountTriggers(ctx, store.TriggerFilter{
-		ProjectID:  project.ID,
-		SourceKind: store.TriggerSourceKindGitHub,
-		Status:     store.TriggerStatusActive,
-	}); err == nil {
+	if count, err := h.deps.CountActiveGitHubTriggers(ctx, project.ID); err == nil {
 		impact.ActiveTriggerCount = count
 	}
 

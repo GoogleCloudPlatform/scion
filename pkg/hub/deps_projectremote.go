@@ -148,6 +148,10 @@ func (d projectRemoteDeps) AutoAssociateGitHubInstallation(ctx context.Context, 
 	return associatedID, refreshed
 }
 
+func (d projectRemoteDeps) CountActiveGitHubTriggers(ctx context.Context, projectID string) (int, error) {
+	return countActiveGitHubTriggers(ctx, d.s.store, projectID)
+}
+
 func (d projectRemoteDeps) ListProjectSecretKeys(ctx context.Context, projectID string) ([]string, error) {
 	if d.s.secretBackend == nil {
 		return nil, nil
