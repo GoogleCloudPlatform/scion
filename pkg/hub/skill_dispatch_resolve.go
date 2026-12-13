@@ -365,8 +365,7 @@ func (s *Server) preResolveAgentSkillsAsIdentity(ctx context.Context, agent *sto
 // child it is the chain's root user, not the immediate parent agent that
 // OwnerID/CreatedBy record.
 //
-// This deliberately does not fall back to CreatedBy the way
-// resolveOriginUserID (authorize_message.go) does: an agent with no recorded
+// This deliberately does not fall back to CreatedBy: an agent with no recorded
 // Ancestry gets no user-scope alias at all here, rather than one keyed off
 // the wrong principal.
 func dispatchSkillAliasUserID(agent *store.Agent) string {

@@ -375,9 +375,8 @@ func TestPM1_MembershipViaRoleBinding(t *testing.T) {
 	require.NoError(t, s.CreateProject(ctx, project))
 
 	// Without a role binding, user should not be a project member.
-	isMember, err := s.IsProjectMember(ctx, project.ID, user.ID)
-	require.NoError(t, err)
-	assert.False(t, isMember, "user without role binding should not be a project member")
+	_, err := s.GetProjectMembership(ctx, project.ID, user.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "user without role binding should not be a project member")
 
 	// Add a project-member role binding.
 	memberRole, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
@@ -393,9 +392,9 @@ func TestPM1_MembershipViaRoleBinding(t *testing.T) {
 	require.NoError(t, err)
 
 	// Now user should be a project member.
-	isMember, err = s.IsProjectMember(ctx, project.ID, user.ID)
+	membership, err := s.GetProjectMembership(ctx, project.ID, user.ID)
 	require.NoError(t, err)
-	assert.True(t, isMember, "user with role binding should be a project member")
+	assert.Equal(t, store.ProjectRoleMember, membership.Role, "user with role binding should be a project member")
 }
 
 // TestPM1_ProjectCreation_RollsBackOnBindingFailure verifies that project

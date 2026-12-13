@@ -311,45 +311,6 @@ func TestProjectMembership_KeyedByProjectID(t *testing.T) {
 	assert.True(t, decision.Allowed, "project owner via role binding should be allowed; reason=%q", decision.Reason)
 }
 
-func TestProjectMembership_IsProjectMember(t *testing.T) {
-	_, s := testServer(t)
-	ctx := context.Background()
-
-	projectID := tid("ipm-project")
-	userID := tid("ipm-user")
-
-	// Create user and project so store validation passes (R5).
-	require.NoError(t, s.CreateUser(ctx, &store.User{
-		ID: userID, Email: "ipm-user@test.com", DisplayName: "IPM User",
-		Role: store.UserRoleMember, Status: "active",
-	}))
-	require.NoError(t, s.CreateProject(ctx, &store.Project{
-		ID: projectID, Name: "IPM Project", Slug: "ipm-project",
-	}))
-
-	// Before adding binding, should not be a member
-	isMember, err := s.IsProjectMember(ctx, projectID, userID)
-	require.NoError(t, err)
-	assert.False(t, isMember)
-
-	// Add a project member binding
-	memberRD, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
-	require.NoError(t, err)
-	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
-		RoleDefinitionID: memberRD.ID,
-		PrincipalType:    store.RoleBindingPrincipalUser,
-		PrincipalID:      userID,
-		ScopeType:        store.RoleScopeProject,
-		ScopeID:          projectID,
-	})
-	require.NoError(t, err)
-
-	// Now should be a member
-	isMember, err = s.IsProjectMember(ctx, projectID, userID)
-	require.NoError(t, err)
-	assert.True(t, isMember)
-}
-
 func TestProjectMembership_ListProjectMembers(t *testing.T) {
 	_, s := testServer(t)
 	ctx := context.Background()

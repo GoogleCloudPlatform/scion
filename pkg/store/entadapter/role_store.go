@@ -1288,26 +1288,6 @@ func (r *RoleStore) ListProjectMembers(ctx context.Context, projectID string) ([
 	return result, nil
 }
 
-// IsProjectMember returns true if the user has any project-scoped role binding
-// for the given project whose activation window contains the current time
-// (roleBindingActiveAt) and whose role confers membership
-// (confersMembership).
-func (r *RoleStore) IsProjectMember(ctx context.Context, projectID, userID string) (bool, error) {
-	rbs, err := r.client.RoleBinding.Query().
-		Where(
-			rolebinding.PrincipalTypeEQ(rolebinding.PrincipalTypeUser),
-			rolebinding.PrincipalIDEQ(userID),
-			rolebinding.ScopeTypeEQ(rolebinding.ScopeTypeProject),
-			rolebinding.ScopeIDEQ(projectID),
-			confersMembership(),
-		).
-		All(ctx)
-	if err != nil {
-		return false, mapError(err)
-	}
-	return len(r.activeRoleBindings(rbs)) > 0, nil
-}
-
 // roleRank returns a numeric ranking for role bindings based on the role
 // definition name. Higher rank = more privilege.
 func roleRank(rb *ent.RoleBinding) int {

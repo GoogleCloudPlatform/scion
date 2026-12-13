@@ -265,11 +265,6 @@ func (s *Server) evaluateAgentMessageForSender(ctx context.Context, agentIdent A
 	return svc.EvaluateAgentMessageForSender(ctx, agentIdent, senderAgent, targetAgent)
 }
 
-func (s *Server) EvaluateCrossProjectReadAccess(ctx context.Context, readerAgent, peerAgent *store.Agent) (bool, string) {
-	svc := s.authorizeSvc()
-	return svc.EvaluateCrossProjectReadAccess(ctx, readerAgent, peerAgent)
-}
-
 func (s *Server) isProjectOwner(ctx context.Context, userID, projectID string) bool {
 	svc := s.authorizeSvc()
 	return svc.IsProjectOwner(ctx, userID, projectID)

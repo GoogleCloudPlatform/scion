@@ -5477,18 +5477,13 @@ type RoleStore interface {
 
 	// GetProjectMembership returns the project membership for a user in a project.
 	// Returns ErrNotFound if the user is not a member of the project.
-	// The project membership reads (this, ListProjectMembers and
-	// IsProjectMember) count only active bindings of roles that confer
-	// membership (RoleDefinition.ConfersProjectMembership): a visitor is
-	// not a member.
+	// The project membership reads (this and ListProjectMembers) count only
+	// active bindings of roles that confer membership
+	// (RoleDefinition.ConfersProjectMembership): a visitor is not a member.
 	GetProjectMembership(ctx context.Context, projectID, userID string) (*ProjectMembership, error)
 
 	// ListProjectMembers returns all members of a project via role bindings.
 	ListProjectMembers(ctx context.Context, projectID string) ([]*ProjectMembership, error)
-
-	// IsProjectMember returns true if the user has any active project-scoped
-	// role binding for the given project of a role that confers membership.
-	IsProjectMember(ctx context.Context, projectID, userID string) (bool, error)
 }
 
 // =============================================================================

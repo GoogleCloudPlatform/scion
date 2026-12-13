@@ -1300,7 +1300,7 @@ func taRawUnknownKindUser(t *testing.T, s store.Store, role string) string {
 // --- Review fixes: decide helpers, activation, grant paths, kind skew ---------
 
 // R1: the decide helpers that read project roles directly
-// (isProjectOwnerOrAdmin, isActiveMember, isProjectOwner) and the hub-member
+// (isProjectOwnerOrAdmin, isProjectOwner) and the hub-member
 // relationship check go through the clamps and the activation filter: an
 // admin-kind identity that owns a project holds nothing there once its kind
 // is off, and an expired human owner binding does not count.
@@ -1316,7 +1316,6 @@ func TestTestAdmin_DecideHelpersHonourTierAndActivation(t *testing.T) {
 	check := func(want bool, why string) {
 		t.Helper()
 		assert.Equal(t, want, srv.authzService.IsProjectOwnerOrAdmin(ctx, adminID, projectID), "isProjectOwnerOrAdmin: %s", why)
-		assert.Equal(t, want, srv.isActiveMember(ctx, adminID, projectID), "isActiveMember: %s", why)
 		assert.Equal(t, want, srv.isProjectOwner(ctx, adminID, projectID), "isProjectOwner: %s", why)
 		gotHubMember, err := srv.authzService.IsCurrentHubMember(ctx, adminID)
 		require.NoError(t, err, "isCurrentHubMember: %s", why)
@@ -1339,7 +1338,6 @@ func TestTestAdmin_DecideHelpersHonourTierAndActivation(t *testing.T) {
 		PrincipalID: human.ID, ScopeType: store.RoleScopeProject, ScopeID: projectID, ExpiresAt: &past, CreatedBy: "test"})
 	require.NoError(t, err)
 	assert.False(t, srv.authzService.IsProjectOwnerOrAdmin(ctx, human.ID, projectID))
-	assert.False(t, srv.isActiveMember(ctx, human.ID, projectID))
 	assert.False(t, srv.isProjectOwner(ctx, human.ID, projectID))
 }
 

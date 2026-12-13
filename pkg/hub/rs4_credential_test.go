@@ -1514,7 +1514,7 @@ func TestRS4_CrossProjectMembershipDenied(t *testing.T) {
 // ---------------------------------------------------------------------------
 // O1: Document TOCTOU acceptability
 // ---------------------------------------------------------------------------
-// The authorization checks (IsProjectMember, getProjectScopedPermissions) run
+// The authorization checks (CheckEffectiveMembership, getProjectScopedPermissions) run
 // outside the WithTx block. Between authorization and commit, membership or
 // permissions could theoretically be revoked. This is acceptable because:
 //

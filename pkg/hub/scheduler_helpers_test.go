@@ -691,7 +691,7 @@ func (m *mockScheduledEventStore) ListRoleBindingsForPrincipals(_ context.Contex
 
 // ListRoleBindingsForPrincipal returns the principal's bindings, like
 // ListRoleBindingsForPrincipals for one principal (the project-role
-// reads of isProjectOwner and isActiveMember use it).
+// reads of isProjectOwner use it).
 func (m *mockScheduledEventStore) ListRoleBindingsForPrincipal(_ context.Context, principalType, principalID string) ([]*store.RoleBinding, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -235,12 +235,6 @@ func TestAuthorizeService_NilDepsFailClosed(t *testing.T) {
 			msgDec := tc.svc.EvaluateAgentMessage(ctx, agentIdent, agent)
 			assert.False(t, msgDec.Allowed)
 
-			readOK, _ := tc.svc.EvaluateCrossProjectReadAccess(ctx,
-				&store.Agent{ID: "a-1", ProjectID: "p-1", MessageMode: store.MessageModeHub},
-				&store.Agent{ID: "a-2", ProjectID: "p-2", MessageMode: store.MessageModeProject},
-			)
-			assert.False(t, readOK)
-
 			grantDec := tc.svc.AuthorizeMessageModeGrant(ctx, agentIdent, "p-1", store.MessageModeHub)
 			assert.False(t, grantDec.Allowed)
 
