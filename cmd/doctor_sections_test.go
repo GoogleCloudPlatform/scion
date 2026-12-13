@@ -34,10 +34,11 @@ import (
 
 // recordingDoctorHub serves doctor's Hub endpoints and records every request path.
 type recordingDoctorHub struct {
-	healthzBody string
-	summaryBody string
-	brokersBody string
-	agentsBody  string
+	healthzBody  string
+	summaryBody  string
+	brokersBody  string
+	agentsBody   string
+	projectsBody string
 
 	mu    sync.Mutex
 	paths []string
@@ -72,6 +73,12 @@ func (h *recordingDoctorHub) serve(t *testing.T) *httptest.Server {
 			body := h.agentsBody
 			if body == "" {
 				body = `{"agents":[]}`
+			}
+			_, _ = io.WriteString(w, body)
+		case "/api/v1/projects":
+			body := h.projectsBody
+			if body == "" {
+				body = `{"projects":[]}`
 			}
 			_, _ = io.WriteString(w, body)
 		default:
