@@ -852,7 +852,8 @@ test.describe('leaving /terminals with the palette open', () => {
     await expect(page.locator('html')).not.toHaveClass(/\bsl-scroll-lock\b/);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     let reached = false;
-    for (let i = 0; i < 6 && !reached; i++) {
+    // The full-width header now precedes the nav in tab order.
+    for (let i = 0; i < 10 && !reached; i++) {
       await page.keyboard.press('Tab');
       reached = await focusInNav(page);
     }
@@ -873,7 +874,7 @@ test.describe('leaving /terminals with the palette open', () => {
   test('with Back', async ({ page }) => {
     await setup(page, { [agentA]: fixture(agentA, 'Alice-bot') });
     await page.goto('/projects');
-    await expect(page.getByRole('link', { name: 'Home' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Overview' })).toBeVisible();
     await navClick(page, `/terminals/${agentA}`);
     await openPaletteOnTerminal(page);
 

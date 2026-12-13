@@ -35,6 +35,7 @@ describe('SPA branding surfaces (logo, collapsed rail, attribution, copy)', () =
 
   it('renders stock Scion mark without attribution on <scion-nav> when unbranded', async () => {
     const nav = document.createElement('scion-nav') as ScionNav;
+    nav.drawer = true;
     document.body.appendChild(nav);
     await nav.updateComplete;
 
@@ -57,6 +58,7 @@ describe('SPA branding surfaces (logo, collapsed rail, attribution, copy)', () =
     });
 
     const nav = document.createElement('scion-nav') as ScionNav;
+    nav.drawer = true;
     document.body.appendChild(nav);
     await nav.updateComplete;
 
@@ -95,7 +97,7 @@ describe('SPA branding surfaces (logo, collapsed rail, attribution, copy)', () =
     ).toBe('/brand/favicon?v=12345678');
   });
 
-  it('renders custom logo + Chat badge in <scion-header> chat view with no attribution', async () => {
+  it('renders custom logo in <scion-header> chat view with no attribution', async () => {
     applyBranding({
       name: 'Acme Cloud',
       shortName: 'Acme',
@@ -114,7 +116,7 @@ describe('SPA branding surfaces (logo, collapsed rail, attribution, copy)', () =
         ?.querySelector<HTMLImageElement>('img.header-brand-logo')
         ?.getAttribute('src')
     ).toBe('https://cdn.example.com/acme-light.svg');
-    expect(header.shadowRoot?.querySelector('.chat-brand-badge')?.textContent).toBe('Chat');
+    expect(header.shadowRoot?.querySelector('.chat-brand-badge')).toBeNull();
     expect(header.shadowRoot?.textContent).not.toContain('Powered by Scion');
   });
 

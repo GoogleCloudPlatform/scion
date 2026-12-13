@@ -450,7 +450,16 @@ export class TerminalWorkspaceRoot {
     this.header.user = user;
     this.header.currentPath = this.currentPath;
     this.header.pageTitle = this.terminalViewerTitle();
-    this.header.showMobileMenu = false;
+    this.header.showMobileMenu = true;
+    this.header.railLabel = 'sessions';
+    this.header.addEventListener('mobile-menu-toggle', () => {
+      if (this.drawerMode) {
+        this.setDrawerOpen(false);
+        return;
+      }
+      this.header.railCollapsed = !this.header.railCollapsed;
+      this.shell.classList.toggle('rail-hidden', this.header.railCollapsed);
+    });
     window.addEventListener(BRANDING_UPDATED_EVENT, this.handleBrandingUpdated);
 
     this.shell.className = 'terminal-workspace-shell';
@@ -1735,6 +1744,7 @@ export class TerminalWorkspaceRoot {
       return;
     }
     const drawerMode = isNarrow && paneShown;
+    this.header.showMobileMenu = !isNarrow || drawerMode;
     if (drawerMode !== this.drawerMode) {
       this.drawerMode = drawerMode;
       // The slide animates only a toggle, never the switch into drawer mode
@@ -2524,7 +2534,8 @@ export class TerminalWorkspaceRoot {
          strips when scion-header lives in light DOM (not inside a shadow
          root like app-shell / chat-shell). */
       #terminal-workspace > scion-header {
-        padding-inline: 1.5rem;
+        box-sizing: content-box;
+        padding: env(safe-area-inset-top, 0px) max(1.5rem, env(safe-area-inset-right, 0px)) 0 max(1.5rem,env(safe-area-inset-left, 0px));
       }
       /* The header in the phone drawer (applyPhoneChrome). The rail owns the
          top and left safe-area insets, so zero the header's own insets here to
@@ -2563,6 +2574,10 @@ export class TerminalWorkspaceRoot {
         display: grid;
         grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
         grid-template-rows: minmax(0, 1fr);
+      }
+      @media (min-width: 761px) {
+        .terminal-workspace-shell.rail-hidden { grid-template-columns: minmax(0, 1fr); }
+        .rail-hidden > .terminal-rail { display: none; }
       }
       .terminal-rail {
         min-width: 0;

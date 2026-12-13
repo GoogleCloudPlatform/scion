@@ -81,7 +81,7 @@ async function flush(): Promise<void> {
 function overviewLinks(el: ScionNav): string[] {
   const sections = Array.from(el.shadowRoot!.querySelectorAll('.nav-section'));
   const overview = sections.find(
-    (s) => s.querySelector('.nav-section-title')?.textContent === 'Overview'
+    (s) => s.querySelector('.nav-section-title')?.textContent === 'Workspace'
   )!;
   return Array.from(overview.querySelectorAll('a.nav-link')).map((a) => a.getAttribute('href')!);
 }

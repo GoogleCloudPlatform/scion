@@ -378,7 +378,7 @@ export class ScionPageHome extends LitElement {
         if (!this.isConnected || stateManager.currentScope?.type !== 'dashboard') return;
         const projects = Array.isArray(data) ? data : data.projects || [];
         this.projects = projects;
-        stateManager.seedProjects(projects);
+        stateManager.seedProjects(projects, true);
         const caps = Array.isArray(data) ? undefined : data._capabilities;
         this.projectScopeCapabilities = caps;
         if (caps) {

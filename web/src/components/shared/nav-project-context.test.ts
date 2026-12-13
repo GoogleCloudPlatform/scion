@@ -16,7 +16,7 @@
 
 /**
  * Tests for the Console & Project Navigation Redesign (ptone/scion#10990):
- * - Home label rename (Dashboard -> Home)
+ * - Separate workspace and project Overview links
  * - In-place MANAGEMENT <-> PROJECT sidebar swap on /projects/:id/* routes
  * - In-sidebar `← All Projects` exit link and active project name (expanded & collapsed)
  * - Feature-flag and capability gating of project nav items
@@ -137,7 +137,7 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renames Dashboard to Home with house icon and aria-current="page" on /', async () => {
+  it('renders Overview with house icon and aria-current="page" on /', async () => {
     const nav = document.createElement('scion-nav') as ScionNav;
     nav.user = TEST_USER;
     nav.currentPath = '/';
@@ -145,13 +145,13 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     await nav.updateComplete;
 
     const homeLink = nav.shadowRoot!.querySelector('a.nav-link[href="/"]');
-    expect(homeLink?.querySelector('.nav-link-text')?.textContent?.trim()).toBe('Home');
+    expect(homeLink?.querySelector('.nav-link-text')?.textContent?.trim()).toBe('Overview');
     expect(homeLink?.querySelector('sl-icon')?.getAttribute('name')).toBe('house');
     expect(homeLink?.classList.contains('active')).toBe(true);
     expect(homeLink?.getAttribute('aria-current')).toBe('page');
   });
 
-  it('swaps MANAGEMENT for PROJECT on /projects/:id and all /projects/:id/* sub-routes, and restores on non-project routes', async () => {
+  it('swaps Orchestration for PROJECT on /projects/:id and all /projects/:id/* sub-routes, and restores on non-project routes', async () => {
     seedProjectNavContext(makeProject());
     const nav = document.createElement('scion-nav') as ScionNav;
     nav.user = TEST_USER;
@@ -159,19 +159,19 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     document.body.appendChild(nav);
     await nav.updateComplete;
 
-    // Outside project: Management present, Project absent
-    expect(sectionTitles(nav)).toContain('Management');
+    // Outside project: Orchestration present, Project absent
+    expect(sectionTitles(nav)).toContain('Orchestration');
     expect(nav.shadowRoot!.querySelector('[data-testid="nav-project-section"]')).toBeNull();
 
-    // Non-project routes keep Management
+    // Non-project routes keep Orchestration
     for (const nonProjectPath of ['/projects', '/projects/new', '/agents', '/admin/users']) {
       nav.currentPath = nonProjectPath;
       await nav.updateComplete;
-      expect(sectionTitles(nav)).toContain('Management');
+      expect(sectionTitles(nav)).toContain('Orchestration');
       expect(nav.shadowRoot!.querySelector('[data-testid="nav-project-section"]')).toBeNull();
     }
 
-    // Inside project and sub-routes: Management replaced by Project
+    // Inside project and sub-routes: Orchestration replaced by Project
     for (const projectPath of [
       '/projects/proj-alpha',
       '/projects/proj-alpha/decisions',
@@ -185,14 +185,14 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     ]) {
       nav.currentPath = projectPath;
       await nav.updateComplete;
-      expect(sectionTitles(nav)).not.toContain('Management');
+      expect(sectionTitles(nav)).not.toContain('Orchestration');
       expect(nav.shadowRoot!.querySelector('[data-testid="nav-project-section"]')).not.toBeNull();
     }
 
-    // Returning to / restores Management
+    // Returning to / restores Orchestration
     nav.currentPath = '/';
     await nav.updateComplete;
-    expect(sectionTitles(nav)).toContain('Management');
+    expect(sectionTitles(nav)).toContain('Orchestration');
     expect(nav.shadowRoot!.querySelector('[data-testid="nav-project-section"]')).toBeNull();
   });
 
@@ -206,6 +206,10 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     await nav.updateComplete;
 
     const overviewOnRoot = nav.shadowRoot!.querySelector('a.nav-link[href="/projects/proj-alpha"]');
+    expect(overviewOnRoot?.getAttribute('aria-label')).toBe('Project overview');
+    expect(nav.shadowRoot!.querySelector('a[href="/"]')?.getAttribute('aria-label')).toBe(
+      'Workspace overview'
+    );
     expect(overviewOnRoot?.classList.contains('active')).toBe(true);
     expect(overviewOnRoot?.getAttribute('aria-current')).toBe('page');
 

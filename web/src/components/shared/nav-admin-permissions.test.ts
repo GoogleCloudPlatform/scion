@@ -16,7 +16,7 @@
 
 /**
  * Tests for sidebar Admin sub-groups, Directory presentation for non-admins,
- * Hub Resources placement in Management, collapsed rail hairlines, and
+ * Hub Resources placement in Orchestration, collapsed rail hairlines, and
  * permission-based visibility.
  */
 
@@ -67,7 +67,7 @@ function sectionByTitle(el: ScionNav, title: string): Element | undefined {
 }
 
 function managementLinks(el: ScionNav): string[] {
-  const section = sectionByTitle(el, 'Management');
+  const section = sectionByTitle(el, 'Orchestration');
   if (!section) return [];
   return Array.from(section.querySelectorAll('a.nav-link')).map((a) => a.getAttribute('href')!);
 }
@@ -115,7 +115,7 @@ const HUB_ADMIN_PERMISSIONS = [
 /** Built-in hub-member / hub-viewer system permissions. */
 const MEMBER_PERMISSIONS = ['template.list', 'user.read', 'group.list', 'role.read', 'quota.read'];
 
-describe('sidebar Admin sub-groups, Directory, and Management', () => {
+describe('sidebar Admin sub-groups, Directory, and Orchestration', () => {
   beforeAll(async () => {
     vi.stubGlobal(
       'fetch',
@@ -142,7 +142,7 @@ describe('sidebar Admin sub-groups, Directory, and Management', () => {
     resetServerFlagStateForTests();
   });
 
-  it('renders three Admin sub-groups in §3.1 order for super-admin (default flags) and puts Hub Resources last in Management', async () => {
+  it('renders three Admin sub-groups in §3.1 order for super-admin (default flags) and puts Hub Resources last in Orchestration', async () => {
     adminStatusBody = { isAdmin: true, isSuperAdmin: true, permissions: [] };
     const el = await mount({ id: 'u-admin', role: 'admin' });
 
@@ -259,7 +259,7 @@ describe('sidebar Admin sub-groups, Directory, and Management', () => {
       },
     ],
   ])(
-    'shows flat Directory (Users, Groups, Roles, Quotas) and Hub Resources in Management for %s',
+    'shows flat Directory (Users, Groups, Roles, Quotas) and Hub Resources in Orchestration for %s',
     async (_label, status) => {
       adminStatusBody = status;
       const el = await mount({ id: 'u-dir', role: 'member' });
@@ -382,14 +382,14 @@ describe('sidebar Admin sub-groups, Directory, and Management', () => {
     }
   });
 
-  it('highlights Hub Resources in Management when on /settings/templates/:id', async () => {
+  it('highlights Hub Resources in Orchestration when on /settings/templates/:id', async () => {
     adminStatusBody = { isAdmin: false, isSuperAdmin: false, permissions: MEMBER_PERMISSIONS };
     const el = await mount(
       { id: 'u-tpl', role: 'member' },
       { currentPath: '/settings/templates/tpl-123' }
     );
 
-    const mgmt = sectionByTitle(el, 'Management')!;
+    const mgmt = sectionByTitle(el, 'Orchestration')!;
     const hubResourcesLink = mgmt.querySelector('a[href="/settings"]');
     expect(hubResourcesLink).not.toBeNull();
     expect(hubResourcesLink!.classList.contains('active')).toBe(true);

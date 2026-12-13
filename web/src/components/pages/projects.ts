@@ -273,10 +273,8 @@ export class ScionPageProjects extends LitElement {
     this.error = null;
 
     try {
-      const url =
-        this.projectScope !== 'all'
-          ? `/api/v1/projects?scope=${this.projectScope}`
-          : '/api/v1/projects';
+      const scope = this.projectScope;
+      const url = scope !== 'all' ? `/api/v1/projects?scope=${scope}` : '/api/v1/projects';
       const response = await apiFetch(url);
 
       if (!response.ok) {
@@ -288,6 +286,7 @@ export class ScionPageProjects extends LitElement {
       const data = (await response.json()) as
         | { projects?: Project[]; _capabilities?: Capabilities }
         | Project[];
+      if (!this.isConnected || scope !== this.projectScope) return;
       if (Array.isArray(data)) {
         this.projects = data;
         this.scopeCapabilities = undefined;
@@ -301,7 +300,7 @@ export class ScionPageProjects extends LitElement {
 
       // Seed stateManager so SSE delta merging has full baseline data
       // and so other pages sharing the same scope can reuse capabilities.
-      stateManager.seedProjects(this.projects);
+      stateManager.seedProjects(this.projects, scope === 'all');
       if (this.scopeCapabilities) {
         stateManager.seedScopeCapabilities('project', this.scopeCapabilities);
         // Hub-scope (not per-filter), so the next page's create-project

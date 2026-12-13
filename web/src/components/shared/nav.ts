@@ -24,6 +24,7 @@ import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { can, canAny, type Capabilities, type User } from '../../shared/types.js';
+import { stateManager } from '../../client/state.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import {
   fetchProjectGitHub,
@@ -106,9 +107,9 @@ interface AdminGroup {
  */
 const NAV_SECTIONS: NavSection[] = [
   {
-    title: 'Overview',
+    title: 'Workspace',
     items: [
-      { path: '/', label: 'Home', icon: 'house', exact: true },
+      { path: '/', label: 'Overview', icon: 'house', exact: true },
       {
         path: '/profile/inbox',
         label: 'Inbox',
@@ -119,7 +120,7 @@ const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
-    title: 'Management',
+    title: 'Orchestration',
     items: [
       { path: '/projects', label: 'Projects', icon: 'folder' },
       { path: '/agents', label: 'Agents', icon: 'cpu' },
@@ -252,10 +253,10 @@ export class ScionNav extends LitElement {
   collapsed = false;
 
   /**
-   * Hide the collapse toggle (e.g. inside mobile drawer)
+   * Show the brand inside a mobile drawer
    */
   @property({ type: Boolean })
-  hideCollapse = false;
+  drawer = false;
 
   /**
    * The current user's admin status including per-resource permissions.
@@ -318,8 +319,25 @@ export class ScionNav extends LitElement {
     }
   };
 
+  @state() private totals = stateManager.dashboardCounts;
+  private readonly refreshTotals = (): void => {
+    const next = stateManager.dashboardCounts;
+    if (next.projects !== this.totals.projects || next.agents !== this.totals.agents)
+      this.totals = next;
+  };
+  private readonly countEvents = [
+    'dashboard-counts',
+    'agents-updated',
+    'projects-updated',
+    'scope-changed',
+  ] as const;
+
+  @property() version = '';
+
   override connectedCallback(): void {
     super.connectedCallback();
+    this.refreshTotals();
+    for (const event of this.countEvents) stateManager.addEventListener(event, this.refreshTotals);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     window.addEventListener(INBOX_SUMMARY_CHANGED_EVENT, this.onInboxSummaryChanged);
     window.addEventListener(PROJECT_GITHUB_VISIBILITY_EVENT, this.onProjectGitHubVisibility);
@@ -338,6 +356,8 @@ export class ScionNav extends LitElement {
     this.unsubscribeProjectDecisions?.();
     this.unsubscribeProjectDecisions = null;
     this.projectNavCheckId = null;
+    for (const event of this.countEvents)
+      stateManager.removeEventListener(event, this.refreshTotals);
     super.disconnectedCallback();
   }
 
@@ -505,19 +525,6 @@ export class ScionNav extends LitElement {
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      opacity: 1;
-      transition: opacity var(--scion-transition-normal, 250ms ease);
-    }
-
-    :host([collapsed]) .logo {
-      justify-content: center;
-      padding: 1.25rem 0.5rem;
-    }
-
-    :host([collapsed]) .logo-text {
-      opacity: 0;
-      width: 0;
-      pointer-events: none;
     }
 
     .logo-text h1 {
@@ -610,10 +617,8 @@ export class ScionNav extends LitElement {
     }
 
     .nav-section-title {
-      font-size: 0.6875rem;
+      font-size: 0.75rem;
       font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
       color: var(--scion-text-muted, #64748b);
       margin-bottom: 0.5rem;
       padding: 0 0.75rem;
@@ -700,13 +705,22 @@ export class ScionNav extends LitElement {
       background: var(--scion-bg-subtle, #f1f5f9);
     }
 
-    .nav-link.active {
-      background: var(--scion-primary, #3b82f6);
-      color: var(--scion-primary-text, #ffffff);
+    :host(:not([collapsed])) .nav-link {
+      margin-left: -0.75rem;
+      padding-left: 1.5rem;
+      border-radius: 0 var(--scion-radius-full) var(--scion-radius-full) 0;
     }
-
+    .nav-link:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: -2px;
+    }
+    .nav-link.active {
+      background: color-mix(in srgb, var(--scion-primary) 15%, transparent);
+      color: var(--scion-text);
+      font-weight: 600;
+    }
     .nav-link.active:hover {
-      background: var(--scion-primary-hover, #2563eb);
+      background: color-mix(in srgb, var(--scion-primary) 22%, transparent);
     }
 
     .nav-link sl-icon {
@@ -728,6 +742,18 @@ export class ScionNav extends LitElement {
       pointer-events: none;
     }
 
+    .nav-total {
+      margin-left: auto;
+      color: var(--scion-text-muted);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.8125rem;
+    }
+    .version {
+      padding: 0.5rem 1.5rem;
+      color: var(--scion-text-muted);
+      font-size: 0.6875rem;
+      overflow-wrap: anywhere;
+    }
     .nav-badge {
       margin-left: auto;
       min-width: 1.25rem;
@@ -742,11 +768,6 @@ export class ScionNav extends LitElement {
       color: var(--sl-color-primary-700, #1d4ed8);
     }
 
-    .nav-link.active .nav-badge {
-      background: color-mix(in srgb, var(--scion-primary-text, #ffffff) 22%, transparent);
-      color: var(--scion-primary-text, #ffffff);
-    }
-
     :host([collapsed]) .nav-badge {
       position: absolute;
       top: 0.125rem;
@@ -756,53 +777,6 @@ export class ScionNav extends LitElement {
       padding: 0 0.25rem;
       font-size: 0.625rem;
       line-height: 1rem;
-    }
-
-    /* Collapse toggle */
-    .collapse-toggle {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.75rem;
-      margin: 0.5rem;
-      padding: 0.5rem;
-      border: 1px solid var(--scion-border, #e2e8f0);
-      border-radius: var(--scion-radius, 0.5rem);
-      background: transparent;
-      color: var(--scion-text-muted, #64748b);
-      cursor: pointer;
-      font-size: 0.875rem;
-      font-weight: 500;
-      transition: all 0.15s ease;
-    }
-
-    .collapse-toggle:hover {
-      background: var(--scion-bg-subtle, #f1f5f9);
-      color: var(--scion-text, #1e293b);
-    }
-
-    .collapse-toggle sl-icon {
-      font-size: 1.125rem;
-      flex-shrink: 0;
-      transition: transform var(--scion-transition-normal, 250ms ease);
-    }
-
-    :host([collapsed]) .collapse-toggle sl-icon {
-      transform: rotate(180deg);
-    }
-
-    .collapse-toggle-text {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      opacity: 1;
-      transition: opacity var(--scion-transition-normal, 250ms ease);
-    }
-
-    :host([collapsed]) .collapse-toggle-text {
-      opacity: 0;
-      width: 0;
-      pointer-events: none;
     }
 
     .sidebar-attribution {
@@ -818,9 +792,10 @@ export class ScionNav extends LitElement {
       display: none;
     }
 
-    /* Smooth width transition */
-    :host {
-      transition: width var(--scion-transition-normal, 250ms ease);
+    @media (prefers-reduced-motion: no-preference) {
+      :host {
+        transition: width var(--scion-transition-normal, 250ms ease);
+      }
     }
   `;
 
@@ -1000,12 +975,14 @@ export class ScionNav extends LitElement {
     const managementSection = NAV_SECTIONS[1];
 
     return html`
-      <div class="logo">
-        ${renderSidebarBrand({
-          collapsed: this.collapsed,
-          subtitleFallback: 'Agent Orchestration',
-        })}
-      </div>
+      ${this.drawer
+        ? html`<div class="logo">
+            ${renderSidebarBrand({
+              collapsed: this.collapsed,
+              subtitleFallback: 'Agent Orchestration',
+            })}
+          </div>`
+        : nothing}
 
       <nav class="nav-container" aria-label="Main">
         <div class="nav-section">
@@ -1032,25 +1009,27 @@ export class ScionNav extends LitElement {
       </nav>
 
       ${renderAttribution('sidebar-attribution')}
-      ${this.hideCollapse
-        ? ''
-        : html`
-            <button
-              class="collapse-toggle"
-              @click=${(): void => this.handleCollapseToggle()}
-              aria-label=${this.collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              title=${this.collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            >
-              <sl-icon name="chevron-left"></sl-icon>
-              <span class="collapse-toggle-text">Collapse</span>
-            </button>
-          `}
+      ${this.version && !this.collapsed
+        ? html`<div class="version">${this.version}</div>`
+        : nothing}
     `;
   }
 
   private renderNavItem(item: NavItem): TemplateResult {
+    const total =
+      item.path === '/projects'
+        ? this.totals.projects
+        : item.path === '/agents'
+          ? this.totals.agents
+          : undefined;
     const badge = item.badge?.() ?? null;
-    const tooltipContent = badge ? `${item.label} (${badge})` : item.label;
+    const overview =
+      item.label === 'Overview'
+        ? item.path === '/'
+          ? 'Workspace overview'
+          : 'Project overview'
+        : undefined;
+    const tooltipContent = badge ? `${item.label} (${badge})` : (overview ?? item.label);
     const active = this.isActive(item);
     return html`
       <li class="nav-item">
@@ -1065,11 +1044,14 @@ export class ScionNav extends LitElement {
             href="${item.path}"
             class="nav-link ${active ? 'active' : ''}"
             aria-current=${active ? 'page' : nothing}
-            aria-label=${badge ? `${item.label} (${badge} waiting)` : nothing}
+            aria-label=${badge ? `${item.label} (${badge} waiting)` : (overview ?? nothing)}
             @click=${(e: Event) => this.handleNavClick(e, item.path)}
           >
             <sl-icon name="${item.icon}"></sl-icon>
             <span class="nav-link-text">${item.label}</span>
+            ${total !== undefined && !this.collapsed
+              ? html`<span class="nav-total">${total}</span>`
+              : nothing}
             ${badge
               ? html`<span class="nav-badge" data-nav-badge aria-hidden="true">${badge}</span>`
               : nothing}
@@ -1089,15 +1071,6 @@ export class ScionNav extends LitElement {
       return pathname === target;
     }
     return pathname === target || pathname.startsWith(`${target}/`);
-  }
-
-  private handleCollapseToggle(): void {
-    this.dispatchEvent(
-      new CustomEvent('sidebar-toggle', {
-        bubbles: true,
-        composed: true,
-      })
-    );
   }
 
   private handleNavClick(e: Event, path: string): void {

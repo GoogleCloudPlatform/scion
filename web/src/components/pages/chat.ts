@@ -1469,7 +1469,7 @@ export class ScionPageChat extends LitElement {
       max-width: 320px;
       border-right: 1px solid var(--scion-border, #e2e8f0);
       background: var(--scion-surface, #ffffff);
-      display: flex;
+      display: var(--chat-rail-display, flex);
       flex-direction: column;
       overflow: hidden;
     }
@@ -5527,6 +5527,10 @@ export class ScionPageChat extends LitElement {
    * when an entry beneath shows the target, and the panel follows on
    * `popstate`. See chat-panel-history.
    */
+  toggleConversationList(): void {
+    this.goToPanel(this.mobilePanel === 'left' && this.v2Conversation ? 'center' : 'left');
+  }
+
   private goToPanel(target: ChatPanel): void {
     this.clearRouteOpenPanel();
     if (target === this.mobilePanel) return;
