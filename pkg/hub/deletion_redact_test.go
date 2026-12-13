@@ -828,12 +828,8 @@ func TestSSEHandler_AgentStatusDeletionGenericForAdminSession(t *testing.T) {
 // caller with callerSeesDeletionDetail or a variable, never with the
 // literal true.
 func TestDeletionViewOnlyBuiltThroughRedaction(t *testing.T) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards ComputeAgentDeletion and deletionViewForCaller sites.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards ComputeAgentDeletion and deletionViewForCaller sites.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards ComputeAgentDeletion and deletionViewForCaller sites.
 	entries, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	fset := token.NewFileSet()

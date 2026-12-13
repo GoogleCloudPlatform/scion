@@ -453,12 +453,8 @@ func identCalls(fn *ast.FuncDecl) map[string]int {
 func walkPkgHubFuncs(t *testing.T, visit func(file string, fn *ast.FuncDecl, fset *token.FileSet)) {
 	t.Helper()
 	fset := token.NewFileSet()
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards test-admin authority census sites.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards test-admin authority census sites.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards test-admin authority census sites.
 	entries, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	for _, e := range entries {

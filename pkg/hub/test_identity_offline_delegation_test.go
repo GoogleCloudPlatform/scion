@@ -976,12 +976,8 @@ func (dlUserReadFaultStore) GetUser(context.Context, string) (*store.User, error
 // and OfflineGateFacts.adminScope is assigned once, in
 // authz_offline_delegation.go:NewOfflineGateFacts (p2a review N1 + audit L1).
 func TestPrincipalStatusGate_OfflineExemptionSingleSite(t *testing.T) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards offlineGrantorStatusExempt references and offlineGatePassed/adminScope assignments.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards offlineGrantorStatusExempt references and offlineGatePassed/adminScope assignments.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards offlineGrantorStatusExempt references and offlineGatePassed/adminScope assignments.
 	names, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	require.NotEmpty(t, names)

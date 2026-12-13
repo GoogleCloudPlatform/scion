@@ -91,12 +91,8 @@ func stringConsts(f *ast.File) map[string]string {
 // path).
 func parseGoDir(t *testing.T, fset *token.FileSet, dir string, withGuardSubdirs bool) map[string]*ast.File {
 	t.Helper()
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards Resource type literals (pkg/hub only; pkg/hub/permissions is parsed alone).
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards Resource type literals (pkg/hub only; pkg/hub/permissions is parsed alone).
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards Resource type literals (pkg/hub only; pkg/hub/permissions is parsed alone).
 	read := os.ReadDir
 	if withGuardSubdirs {
 		read = readGuardScanDirs

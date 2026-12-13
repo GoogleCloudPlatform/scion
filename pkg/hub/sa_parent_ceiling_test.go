@@ -798,12 +798,8 @@ func TestSAParentCeiling_UseHasNoAgentScopeAndNoSeededRole(t *testing.T) {
 // 10 in decideStoredAgentServiceAccountUse, so the audited use decision,
 // the mint and the proxy can never apply different parent rules.
 func TestSAParentCeiling_ReachedOnlyThroughDecide(t *testing.T) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards EvaluateServiceAccountParentCeiling callers.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards EvaluateServiceAccountParentCeiling callers.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards EvaluateServiceAccountParentCeiling callers.
 	entries, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	for _, e := range entries {

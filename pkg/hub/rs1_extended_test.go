@@ -145,12 +145,8 @@ func TestRS1_AST_BypassPathsDocumented(t *testing.T) {
 }
 
 func scanRS1BypassPaths(hubDir string, exemptFiles map[string]string) (unexemptViolations, staleExempt []string, err error) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards Create/DeleteRoleBinding call sites.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards Create/DeleteRoleBinding call sites.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards Create/DeleteRoleBinding call sites.
 	entries, err := readGuardScanDirs(hubDir)
 	if err != nil {
 		return nil, nil, err

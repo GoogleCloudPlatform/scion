@@ -353,12 +353,8 @@ func TestConduitScopeOfTestUnsetInProduction(t *testing.T) {
 	assert.Nil(t, srv.conduitAuthorizeActionTestHook)
 	assert.Nil(t, srv.conduitRouteCanRenewTest)
 
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards assignments of the conduit test seams.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards assignments of the conduit test seams.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards assignments of the conduit test seams.
 	files, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	for _, name := range files {
@@ -434,12 +430,8 @@ func TestConduitGrantRequestCallersSetOrigin(t *testing.T) {
 	}
 	got := map[string][]string{}
 	calls := 0
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards conduitGrantRequest callers.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards conduitGrantRequest callers.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards conduitGrantRequest callers.
 	files, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	for _, name := range files {

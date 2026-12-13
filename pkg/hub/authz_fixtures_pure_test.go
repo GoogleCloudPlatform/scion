@@ -755,12 +755,8 @@ func (s *faultStore) wrap(inner store.Store) *hubstorefakes.HookStore {
 func parseHubProduction(t *testing.T) (*token.FileSet, []*ast.File) {
 	t.Helper()
 	fset := token.NewFileSet()
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards provenance-chain and scope-ceiling callers.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards provenance-chain and scope-ceiling callers.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards provenance-chain and scope-ceiling callers.
 	paths, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	var files []*ast.File

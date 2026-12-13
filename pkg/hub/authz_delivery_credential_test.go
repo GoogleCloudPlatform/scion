@@ -636,12 +636,8 @@ func TestHubDelivery_PermissionSetMatchesDeliverRegistry(t *testing.T) {
 // for the subdirectories).
 func hubPackageSyntax(t *testing.T) map[string]*ast.File {
 	t.Helper()
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards hubDeliveryIdentity construction and context setters in functions that handle it.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards hubDeliveryIdentity construction and context setters in functions that handle it.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards hubDeliveryIdentity construction and context setters in functions that handle it.
 	names, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	require.NotEmpty(t, names)

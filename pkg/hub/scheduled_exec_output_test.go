@@ -77,6 +77,7 @@ func TestExecOutputReaders(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards GetScheduledExecRunOutput, GetActionRunOutput and loadSharedCommandRunOutputTail callers.
 	files, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	for _, name := range files {
