@@ -371,6 +371,7 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"broker_policy.admin_managed_only":                 testAdminPolicyDeny,
 	"default_template":                                 testAdminPolicyDeny,
 	"default_harness_config":                           testAdminPolicyDeny,
+	"default_harness_auth":                             testAdminPolicyDeny,
 	"default_max_turns":                                testAdminPolicyDeny,
 	"default_max_model_calls":                          testAdminPolicyDeny,
 	"default_max_duration":                             testAdminPolicyDeny,

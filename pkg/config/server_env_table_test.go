@@ -203,7 +203,7 @@ func TestServerEnvTable_ExcludedKeys(t *testing.T) {
 		assert.False(t, ok, "%s is excluded but has a table entry", k)
 	}
 	sort.Strings(keys)
-	assert.Equal(t, []string{"default_harness_auth", "roles"}, keys)
+	assert.Equal(t, []string{"roles"}, keys)
 }
 
 // TestServerEnvTable_OutsideKoanfFieldsFromEnv: Layer-0 koanf:"-" settings

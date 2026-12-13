@@ -118,6 +118,7 @@ var serverEnvTopLevelKeys = []string{
 	"default_agent_role",
 	"default_gcp_identity_mode",
 	"default_gcp_identity_service_account_id",
+	"default_harness_auth",
 	"default_harness_config",
 	"default_installation_agent_role",
 	"default_max_agent_role",
@@ -144,8 +145,6 @@ var serverEnvExtraKeys = map[string]string{}
 // ServerEnvExcludedKeys documents settings that no SCION_SERVER_* name sets,
 // with the reason. None of them is in the table.
 var ServerEnvExcludedKeys = map[string]string{
-	"default_harness_auth": "client settings overlay key (SCION_DEFAULT_HARNESS_AUTH); no opsettings registry " +
-		"section owns it, so the hub has no setting for a SCION_SERVER_ name to set",
 	"roles": "not implemented as a setting: the settings schema and the opsettings registry have no roles key",
 }
 

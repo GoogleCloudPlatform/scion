@@ -327,6 +327,7 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	// Agent defaults
 	resp.DefaultTemplate = snap.DefaultTemplate
 	resp.DefaultHarnessConfig = snap.DefaultHarnessConfig
+	resp.DefaultHarnessAuth = snap.DefaultHarnessAuth
 	// image_registry is not the snapshot value (a seeded row holds another
 	// replica's bootstrap under HA): applyRunningValuesForUnsetKeys sets it
 	// from shownImageRegistry.
@@ -336,6 +337,8 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	resp.DefaultResources = snap.DefaultResources
 	resp.DefaultModel = snap.DefaultModel
 	resp.DefaultThinkingLevel = snap.DefaultThinkingLevel
+	resp.DefaultMaxAgentRole = snap.DefaultMaxAgentRole
+	resp.DefaultAgentRole = snap.DefaultAgentRole
 	resp.DefaultRuntimeBroker = snap.DefaultRuntimeBroker
 	resp.DefaultTimezone = snap.DefaultTimezone
 	resp.DefaultGCPIdentityMode = snap.DefaultGCPIdentityMode
@@ -2727,6 +2730,9 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 	if req.DefaultHarnessConfig != nil {
 		keys = append(keys, "default_harness_config")
 	}
+	if req.DefaultHarnessAuth != nil {
+		keys = append(keys, "default_harness_auth")
+	}
 	if req.ImageRegistry != nil {
 		keys = append(keys, "image_registry")
 	}
@@ -2750,6 +2756,12 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 	}
 	if req.DefaultThinkingLevel != nil {
 		keys = append(keys, "default_thinking_level")
+	}
+	if req.DefaultMaxAgentRole != nil {
+		keys = append(keys, "default_max_agent_role")
+	}
+	if req.DefaultAgentRole != nil {
+		keys = append(keys, "default_agent_role")
 	}
 	if req.DefaultRuntimeBroker != nil {
 		keys = append(keys, "default_runtime_broker")
@@ -3328,6 +3340,9 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 		if req.DefaultHarnessConfig != nil {
 			d.DefaultHarnessConfig = *req.DefaultHarnessConfig
 		}
+		if req.DefaultHarnessAuth != nil {
+			d.DefaultHarnessAuth = *req.DefaultHarnessAuth
+		}
 		if req.DefaultMaxTurns != nil {
 			d.DefaultMaxTurns = *req.DefaultMaxTurns
 		}
@@ -3347,6 +3362,12 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 		// clear: the PUT handlers reject it (rejectInvalidThinkingLevel).
 		if req.DefaultThinkingLevel != nil {
 			d.DefaultThinkingLevel = req.DefaultThinkingLevel
+		}
+		if req.DefaultMaxAgentRole != nil {
+			d.DefaultMaxAgentRole = *req.DefaultMaxAgentRole
+		}
+		if req.DefaultAgentRole != nil {
+			d.DefaultAgentRole = *req.DefaultAgentRole
 		}
 		if req.DefaultRuntimeBroker != nil {
 			d.DefaultRuntimeBroker = *req.DefaultRuntimeBroker
@@ -3978,6 +3999,7 @@ var serverConfigTokenKeys = map[string]settingsTokenClass{
 	"default_gcp_identity_service_account_id": settingsTokenRefused, // cloud identity agents run with
 	"default_template":                        settingsTokenRefused, // code agents run with
 	"default_harness_config":                  settingsTokenRefused, // harness code and image agents run with
+	"default_harness_auth":                    settingsTokenRefused, // authentication type agents run with
 	"default_runtime_broker":                  settingsTokenRefused, // broker and credentials agents run with
 	"default_max_turns":                       settingsTokenConfiguration,
 	"default_max_model_calls":                 settingsTokenConfiguration,

@@ -312,7 +312,7 @@ func extractSubtreeExcluding(k *koanf.Koanf, prefix string, excludePaths []strin
 
 func extractAgentDefaults(k *koanf.Koanf) (json.RawMessage, error) {
 	doc := make(map[string]interface{})
-	fields := []string{"default_template", "default_harness_config", "default_max_turns",
+	fields := []string{"default_template", "default_harness_config", "default_harness_auth", "default_max_turns",
 		"default_max_model_calls", "default_max_duration", "default_resources",
 		"default_model", "default_thinking_level",
 		"default_max_agent_role", "default_agent_role", "default_installation_agent_role",

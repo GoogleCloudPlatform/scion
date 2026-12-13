@@ -51,6 +51,7 @@ type ServerConfigResponse struct {
 	ActiveProfile        string                               `json:"active_profile,omitempty"`
 	DefaultTemplate      string                               `json:"default_template,omitempty"`
 	DefaultHarnessConfig string                               `json:"default_harness_config,omitempty"`
+	DefaultHarnessAuth   string                               `json:"default_harness_auth,omitempty"`
 	ImageRegistry        string                               `json:"image_registry,omitempty"`
 	WorkspacePath        string                               `json:"workspace_path,omitempty"`
 	Server               *config.V1ServerConfig               `json:"server,omitempty"`
@@ -169,6 +170,7 @@ type ServerConfigUpdateRequest struct {
 	ActiveProfile        *string                              `json:"active_profile,omitempty"`
 	DefaultTemplate      *string                              `json:"default_template,omitempty"`
 	DefaultHarnessConfig *string                              `json:"default_harness_config,omitempty"`
+	DefaultHarnessAuth   *string                              `json:"default_harness_auth,omitempty"`
 	ImageRegistry        *string                              `json:"image_registry,omitempty"`
 	WorkspacePath        *string                              `json:"workspace_path,omitempty"`
 	Server               *config.V1ServerConfig               `json:"server,omitempty"`
@@ -1213,6 +1215,7 @@ func applySettingsUpdatesFromBody(raw map[string]interface{}, req *ServerConfigU
 	setOrDeleteString(raw, "active_profile", req.ActiveProfile)
 	setOrDeleteString(raw, "default_template", req.DefaultTemplate)
 	setOrDeleteString(raw, "default_harness_config", req.DefaultHarnessConfig)
+	setOrDeleteString(raw, "default_harness_auth", req.DefaultHarnessAuth)
 	setOrDeleteString(raw, "image_registry", req.ImageRegistry)
 	setOrDeleteString(raw, "workspace_path", req.WorkspacePath)
 

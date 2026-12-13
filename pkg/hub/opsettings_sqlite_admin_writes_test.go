@@ -297,7 +297,7 @@ func TestSQLite_PutServerConfig_UnpersistedKeysRejected(t *testing.T) {
 		{"unknown nested key", `{"server":{"hub":{"bogus":1}}}`, []string{"server.hub.bogus"}},
 		{"mixed with a Layer-1 key", `{"quotas":{"enforce_broker_quotas":false},"auto_inject_gcloud_adc":true}`, []string{"auto_inject_gcloud_adc"}},
 		{"unmapped server field, nested key reported once", `{"server":{"scheduler":{"enabled":true}}}`, []string{"server.scheduler"}},
-		{"agent role the handler does not write", `{"default_agent_role":"agent-role-readonly"}`, []string{"default_agent_role"}},
+		{"agent role the handler does not write", `{"default_installation_agent_role":"readonly"}`, []string{"default_installation_agent_role"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -370,7 +370,7 @@ func TestSQLite_PutServerConfig_EchoAccepted(t *testing.T) {
 		t.Errorf("echo of GET-only fields: expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
 
-	if rr := putServerConfig(t, srv, `{"default_harness_auth":"","quotas":{"enforce_broker_quotas":false}}`); rr.Code != http.StatusUnprocessableEntity {
+	if rr := putServerConfig(t, srv, `{"bogus_unknown_key":"","quotas":{"enforce_broker_quotas":false}}`); rr.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("zero-valued unknown key: expected 422, got %d: %s", rr.Code, rr.Body.String())
 	}
 	if _, doc := hubSettingDocMap(t, st, "quotas"); doc["enforce_broker_quotas"] != true {
@@ -424,5 +424,88 @@ func TestSQLite_Propagation_PutSurvivesEchoAndRefresh(t *testing.T) {
 	}
 	if snap := ops.Snapshot(); snap.EnforceBrokerQuotas == nil || *snap.EnforceBrokerQuotas {
 		t.Errorf("snapshot EnforceBrokerQuotas = %v, want false", snap.EnforceBrokerQuotas)
+	}
+}
+
+func TestSQLite_AgentDefaults_RolesAndHarnessAuth_RoundTripAndApply(t *testing.T) {
+	tempSettingsHome(t)
+	srv, st, _ := newSQLiteOpsServer(t, nil, nil)
+
+	getConfig := func() map[string]any {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		srv.handleAdminServerConfig(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET: %d %s", rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode GET: %v", err)
+		}
+		return out
+	}
+
+	// 1. Set all three keys via PUT.
+	if rr := putServerConfig(t, srv, `{"default_agent_role":"readonly","default_max_agent_role":"baseline","default_harness_auth":"api-key"}`); rr.Code != http.StatusOK {
+		t.Fatalf("PUT set: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// DB row, GET response, and live hubAgentDefaults() all reflect the values.
+	_, doc := hubSettingDocMap(t, st, "agent_defaults")
+	if doc["default_agent_role"] != "readonly" || doc["default_max_agent_role"] != "baseline" || doc["default_harness_auth"] != "api-key" {
+		t.Fatalf("DB agent_defaults doc = %v, want readonly/baseline/api-key", doc)
+	}
+	view := getConfig()
+	if view["default_agent_role"] != "readonly" || view["default_max_agent_role"] != "baseline" || view["default_harness_auth"] != "api-key" {
+		t.Fatalf("GET view = role:%v max:%v auth:%v", view["default_agent_role"], view["default_max_agent_role"], view["default_harness_auth"])
+	}
+	live := srv.hubAgentDefaults()
+	if live.DefaultAgentRole != "readonly" || live.DefaultMaxAgentRole != "baseline" || live.DefaultHarnessAuth != "api-key" {
+		t.Fatalf("hubAgentDefaults() = %+v, want readonly/baseline/api-key", live)
+	}
+
+	// 2. An unrelated agent_defaults PUT must preserve all three keys.
+	if rr := putServerConfig(t, srv, `{"default_model":"m1"}`); rr.Code != http.StatusOK {
+		t.Fatalf("PUT unrelated: %d %s", rr.Code, rr.Body.String())
+	}
+	_, doc = hubSettingDocMap(t, st, "agent_defaults")
+	if doc["default_agent_role"] != "readonly" || doc["default_max_agent_role"] != "baseline" || doc["default_harness_auth"] != "api-key" || doc["default_model"] != "m1" {
+		t.Fatalf("DB doc after unrelated PUT = %v", doc)
+	}
+
+	// 3. Invalid enum values are rejected with 422 without changing stored/live values.
+	for _, bad := range []string{
+		`{"default_agent_role":"superadmin"}`,
+		`{"default_max_agent_role":"superadmin"}`,
+		`{"default_harness_auth":"bogus-auth"}`,
+	} {
+		if rr := putServerConfig(t, srv, bad); rr.Code != http.StatusUnprocessableEntity {
+			t.Errorf("PUT %s: expected 422, got %d: %s", bad, rr.Code, rr.Body.String())
+		}
+	}
+	live = srv.hubAgentDefaults()
+	if live.DefaultAgentRole != "readonly" || live.DefaultMaxAgentRole != "baseline" || live.DefaultHarnessAuth != "api-key" {
+		t.Fatalf("hubAgentDefaults() changed after invalid PUTs: %+v", live)
+	}
+
+	// 4. Clearing via "" removes them from DB, GET, and hubAgentDefaults().
+	if rr := putServerConfig(t, srv, `{"default_agent_role":"","default_max_agent_role":"","default_harness_auth":""}`); rr.Code != http.StatusOK {
+		t.Fatalf("PUT clear: %d %s", rr.Code, rr.Body.String())
+	}
+	_, doc = hubSettingDocMap(t, st, "agent_defaults")
+	for _, k := range []string{"default_agent_role", "default_max_agent_role", "default_harness_auth"} {
+		if _, exists := doc[k]; exists {
+			t.Errorf("DB doc still contains %s after clear: %v", k, doc)
+		}
+	}
+	view = getConfig()
+	for _, k := range []string{"default_agent_role", "default_max_agent_role", "default_harness_auth"} {
+		if _, exists := view[k]; exists {
+			t.Errorf("GET view still contains %s after clear: %v", k, view[k])
+		}
+	}
+	live = srv.hubAgentDefaults()
+	if live.DefaultAgentRole != "" || live.DefaultMaxAgentRole != "" || live.DefaultHarnessAuth != "" {
+		t.Fatalf("hubAgentDefaults() after clear = %+v, want empty role/auth fields", live)
 	}
 }

@@ -99,10 +99,13 @@ const SCHEMA_RESPONSE = {
       koanf_paths: [
         'default_template',
         'default_harness_config',
+        'default_harness_auth',
         'default_max_turns',
         'default_max_model_calls',
         'default_max_duration',
         'default_resources',
+        'default_max_agent_role',
+        'default_agent_role',
         'default_timezone',
       ],
     },
@@ -1340,14 +1343,19 @@ describe('scion-page-admin-server-config', () => {
     });
   });
 
-  describe('agent-default fields the hub cannot save (ptone/scion#3067)', () => {
+  describe('agent-default role and harness-auth fields (ptone/scion#3067)', () => {
     for (const tier of [
       { settings_tier: 'db' },
       { settings_tier: 'db', layer0_editable: true },
       { settings_tier: 'file' },
     ]) {
-      it(`are not sent and not editable (${JSON.stringify(tier)})`, async () => {
-        const config = makeBaseConfig({ ...tier, default_agent_role: 'full' });
+      it(`sends role and harness-auth defaults while keeping installation role unsavable (${JSON.stringify(tier)})`, async () => {
+        const config = makeBaseConfig({
+          ...tier,
+          default_agent_role: 'readonly',
+          default_max_agent_role: 'baseline',
+          default_harness_auth: 'api-key',
+        });
         let captured: Record<string, unknown> | null = null;
         element = await createComponent(
           createFetchHandler(config, {
@@ -1363,10 +1371,10 @@ describe('scion-page-admin-server-config', () => {
         (buttons.find((b) => b.textContent?.trim() === 'Save & Reload') as HTMLElement).click();
         await new Promise((resolve) => setTimeout(resolve, 300));
         expect(captured).not.toBeNull();
-        expect(captured!).not.toHaveProperty('default_agent_role');
-        expect(captured!).not.toHaveProperty('default_max_agent_role');
+        expect(captured!).toHaveProperty('default_agent_role', 'readonly');
+        expect(captured!).toHaveProperty('default_max_agent_role', 'baseline');
+        expect(captured!).toHaveProperty('default_harness_auth', 'api-key');
         expect(captured!).not.toHaveProperty('default_installation_agent_role');
-        expect(captured!).not.toHaveProperty('default_harness_auth');
       });
     }
   });
@@ -2078,8 +2086,9 @@ describe('scion-page-admin-server-config', () => {
     const clearable: Array<[string, string]> = [
       ['active_profile', 'activeProfile'],
       ['default_template', 'defaultTemplate'],
-      // default_harness_auth and the agent role defaults are not sent at all
-      // until ptone/scion#3067 is fixed (see the #3067 describe block).
+      ['default_harness_auth', 'defaultHarnessAuth'],
+      ['default_agent_role', 'defaultAgentRole'],
+      ['default_max_agent_role', 'defaultMaxAgentRole'],
       ['image_registry', 'imageRegistry'],
       ['workspace_path', 'workspacePath'],
       ['default_runtime_broker', 'defaultRuntimeBroker'],
@@ -5816,11 +5825,14 @@ describe('scion-page-admin-server-config', () => {
       const expected = {
         default_template: 'gemini',
         default_harness_config: '',
+        default_harness_auth: '',
         image_registry: 'ghcr.io/test',
         default_max_turns: 0,
         default_max_model_calls: 0,
         default_max_duration: '',
         default_resources: null,
+        default_max_agent_role: '',
+        default_agent_role: '',
         default_timezone: '',
         server: {
           hub: {
@@ -5931,6 +5943,7 @@ describe('scion-page-admin-server-config', () => {
         workspace_path: '/srv/workspace',
         default_template: 'gemini',
         default_harness_config: 'gemini',
+        default_harness_auth: 'api-key',
         image_registry: 'ghcr.io/test',
         default_max_turns: 10,
         default_max_model_calls: 20,
@@ -5942,6 +5955,8 @@ describe('scion-page-admin-server-config', () => {
         },
         default_model: 'large',
         default_thinking_level: 2,
+        default_max_agent_role: 'baseline',
+        default_agent_role: 'readonly',
         default_runtime_broker: 'broker-1',
         default_timezone: 'Europe/Paris',
         default_gcp_identity_mode: 'assign',
@@ -6058,6 +6073,7 @@ describe('scion-page-admin-server-config', () => {
         },
         expected: '',
       },
+      default_harness_auth: { clear: (el) => (el.defaultHarnessAuth = ''), expected: '' },
       image_registry: { clear: (el) => (el.imageRegistry = ''), expected: '' },
       default_max_turns: { clear: (el) => (el.defaultMaxTurns = 0), expected: 0 },
       default_max_model_calls: { clear: (el) => (el.defaultMaxModelCalls = 0), expected: 0 },
@@ -6080,6 +6096,8 @@ describe('scion-page-admin-server-config', () => {
         expected: '',
       },
       default_thinking_level: { clear: (el) => (el.defaultThinkingLevel = null), expected: null },
+      default_max_agent_role: { clear: (el) => (el.defaultMaxAgentRole = ''), expected: '' },
+      default_agent_role: { clear: (el) => (el.defaultAgentRole = ''), expected: '' },
       default_runtime_broker: { clear: (el) => (el.defaultRuntimeBroker = ''), expected: '' },
       default_timezone: { clear: (el) => (el.defaultTimezone = ''), expected: '' },
       default_gcp_identity_mode: { clear: (el) => (el.defaultGCPIdentityMode = ''), expected: '' },
