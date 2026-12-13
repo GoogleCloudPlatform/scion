@@ -383,22 +383,16 @@ func TestChatUploads_MarkupAcceptedAsDownloadOnly(t *testing.T) {
 				"/api/v1/chat/attachments/uploads/"+started.ID+"?offset=0", tc.body)
 			require.Equal(t, http.StatusOK, chunkRec.Code, "chunk body: %s", chunkRec.Body.String())
 
-			finRec := chatUploadJSONReq(t, env.srv, env.token, http.MethodPost,
-				"/api/v1/chat/attachments/uploads/"+started.ID+"/finalize",
-				UploadFinalizeRequest{SHA256: sha256Hex(tc.body)})
-			require.Equal(t, http.StatusOK, finRec.Code, "finalize body: %s", finRec.Body.String())
+			compRec := chatUploadJSONReq(t, env.srv, env.token, http.MethodPost,
+				"/api/v1/chat/attachments/uploads/"+started.ID+"/complete", nil)
+			require.Equal(t, http.StatusOK, compRec.Code, "complete body: %s", compRec.Body.String())
 
-			var fin UploadFinalizeResponse
-			require.NoError(t, json.Unmarshal(finRec.Body.Bytes(), &fin))
 			var att attachmentUploadResult
-			require.NoError(t, json.Unmarshal(fin.Result, &att))
+			require.NoError(t, json.Unmarshal(compRec.Body.Bytes(), &att))
 			assert.Equal(t, tc.name, att.Name)
 			assert.Equal(t, tc.wantMime, att.MimeType)
 
-			dlReq := httptest.NewRequest(http.MethodGet, "/api/v1/chat/attachments/"+att.ID+"?stream=1", nil)
-			dlReq.Header.Set("Authorization", "Bearer "+env.token)
-			dlRec := httptest.NewRecorder()
-			env.srv.Handler().ServeHTTP(dlRec, dlReq)
+			dlRec := chatUploadJSONReq(t, env.srv, env.token, http.MethodGet, att.URL+"?stream=1", nil)
 			require.Equal(t, http.StatusOK, dlRec.Code, "download body: %s", dlRec.Body.String())
 			assert.Equal(t, "nosniff", dlRec.Header().Get("X-Content-Type-Options"))
 			assert.Contains(t, dlRec.Header().Get("Content-Disposition"), "attachment")
