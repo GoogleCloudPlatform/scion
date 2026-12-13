@@ -180,7 +180,6 @@ func buildTestTree() *cobra.Command {
 	hubSecret.AddCommand(&cobra.Command{Use: "set"})
 	hubSecret.AddCommand(&cobra.Command{Use: "get"})
 	hubSecret.AddCommand(&cobra.Command{Use: "migrate"})
-	hubSecret.AddCommand(&cobra.Command{Use: "migrate-names"})
 	hub.AddCommand(hubSecret)
 
 	hubNotif := &cobra.Command{Use: "notifications"}
@@ -481,45 +480,6 @@ func TestAgentAllowedList(t *testing.T) {
 	for _, path := range notAllowed {
 		assert.False(t, agentAllowed[path], "agentAllowed should NOT contain %s", path)
 	}
-}
-
-// TestHubSecretMigrateNamesCmd_DeniedInAgentMode pins the CLI mode for the
-// ptone/scion#2152 rename/migration command: human mode only. Agent mode
-// denies it because hub.secret is absent from agentAllowed (only the
-// target-hub profile commands of the hub subtree are allowed; an allow-list).
-func TestHubSecretMigrateNamesCmd_DeniedInAgentMode(t *testing.T) {
-	t.Setenv("SCION_CLI_MODE", "agent")
-	root := buildTestTree()
-	applyModeRestrictions(root, resolveMode())
-	remaining := collectCommandNames(root)
-	assert.NotContains(t, remaining, "hub.secret.migrate-names",
-		"hub secret migrate-names must be denied in agent mode")
-
-	// Human mode (the default) keeps it.
-	t.Setenv("SCION_CLI_MODE", "human")
-	root = buildTestTree()
-	applyModeRestrictions(root, resolveMode())
-	remaining = collectCommandNames(root)
-	assert.Contains(t, remaining, "hub.secret.migrate-names")
-}
-
-// TestHubSecretMigrateNamesCmd_DeniedAgainstRealTree runs the same assertion
-// against the real command tree (rootCmd), so it also fails if the new
-// command's registration path ever changes shape (e.g. moved to a different
-// parent).
-func TestHubSecretMigrateNamesCmd_DeniedAgainstRealTree(t *testing.T) {
-	real := resolveCommandPath(rootCmd, "hub.secret.migrate-names")
-	require.NotNil(t, real, "hub secret migrate-names must exist in the real command tree")
-
-	root := &cobra.Command{Use: "scion"}
-	hubReal := resolveCommandPath(rootCmd, "hub")
-	require.NotNil(t, hubReal)
-	root.AddCommand(cloneCommandShape(hubReal))
-
-	t.Setenv("SCION_CLI_MODE", "agent")
-	applyModeRestrictions(root, resolveMode())
-	assert.Nil(t, resolveCommandPath(root, "hub.secret.migrate-names"),
-		"hub secret migrate-names must be denied in agent mode")
 }
 
 func TestResolveModeEnvOverridesSettings(t *testing.T) {

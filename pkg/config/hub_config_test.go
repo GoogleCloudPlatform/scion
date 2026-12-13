@@ -1387,7 +1387,7 @@ func TestResolveHubIDFromEnv_WorkstationFallback(t *testing.T) {
 
 // TestResolveHubIDFromEnvReadOnly covers ResolveHubIDFromEnvReadOnly
 // directly (ptone/scion#2152 round-5 review nit 5): previously it was only
-// exercised indirectly through cmd's migrate-names tests.
+// exercised indirectly through cmd's hub secret migrate tests.
 func TestResolveHubIDFromEnvReadOnly(t *testing.T) {
 	cases := []struct {
 		name          string

@@ -42,7 +42,7 @@ func checkGCPProjectFlag(cmd *cobra.Command, args []string) error {
 // gcpProjectArgs wraps a command's positional-args validator with
 // checkGCPProjectFlag. It is wired as Args (not PreRunE) on `project
 // service-accounts add` (cmd/project_service_accounts.go) and `hub secret
-// migrate` / `migrate-names`: root's PersistentPreRunE enforces required
+// migrate`: root's PersistentPreRunE enforces required
 // flags before any PreRunE runs (ptone/scion#2859), so the hint must be
 // returned in cobra's Args phase, which runs first, to beat the generic
 // required-flag error. Being an argument/flag error, it keeps the usage

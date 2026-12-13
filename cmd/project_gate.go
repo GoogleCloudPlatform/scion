@@ -85,11 +85,10 @@ func commandRequiresProject(cmd *cobra.Command) bool {
 	case "init":
 		// Both top-level init and project init don't require existing project
 		return false
-	case "migrate-names", "migrate":
-		// hub secret migrate-names (GCP SM name migration) and hub secret
-		// migrate (DB -> GCP SM value migration) operate directly against
-		// the Hub DB and GCP Secret Manager; neither reads or resolves
-		// the current directory's scion project (ptone/scion#2396).
+	case "migrate":
+		// hub secret migrate (DB -> GCP SM value migration) operates directly
+		// against the Hub DB and GCP Secret Manager; it never reads or
+		// resolves the current directory's scion project (ptone/scion#2396).
 		if parentName == "secret" && commandInSubtree(cmd, "hub") {
 			return false
 		}

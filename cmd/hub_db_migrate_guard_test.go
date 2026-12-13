@@ -87,9 +87,9 @@ func shadowGuardCommands() []shadowGuardCommand {
 			},
 		},
 		{
-			name: "hub secret migrate-names",
+			name: "hub secret migrate",
 			run: func(t *testing.T, dsn string, allowShadowed bool) error {
-				cs, err := openMigrateNamesStore(context.Background(), pgConfig(dsn, allowShadowed), false)
+				cs, err := openSecretMigrateStore(context.Background(), pgConfig(dsn, allowShadowed), false)
 				if cs != nil {
 					_ = cs.Close()
 				}

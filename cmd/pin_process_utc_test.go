@@ -28,7 +28,7 @@ import (
 // call the pinProcessUTC seam, as the first statement of their body.
 // runServerStart covers `scion server start` (foreground and daemon) and
 // `scion runtime-broker start --foreground`. The rest are offline
-// store-writing subcommands, including hub secret migrate-names, which
+// store-writing subcommands, including hub secret migrate, which
 // opens the hub database directly.
 var pinProcessUTCAllowedFuncs = map[string]bool{
 	"runServerStart":        true,

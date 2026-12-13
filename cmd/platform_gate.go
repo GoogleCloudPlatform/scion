@@ -354,12 +354,11 @@ var windowsAllowed = map[string]bool{
 	"hub.scim.tokens.create": true,
 	"hub.scim.tokens.revoke": true,
 	"hub.scim.tokens.delete": true,
-	// hub.secret.migrate and hub.secret.migrate-names are deliberately
-	// absent: they are hub-server-host admin tools that open the local hub
-	// database read-write (schema migration, WAL) and can write a foreign-key
-	// snapshot next to it (pkg/store/entadapter/timestamp_normalize.go). Those
-	// local files are not written through the private-file primitives, so
-	// they stay gated.
+	// hub.secret.migrate is deliberately absent: it is a hub-server-host admin
+	// tool that opens the local hub database read-write (schema migration, WAL)
+	// and can write a foreign-key snapshot next to it
+	// (pkg/store/entadapter/timestamp_normalize.go). Those local files are not
+	// written through the private-file primitives, so it stays gated.
 	"hub.test-identity":                 true,
 	"hub.test-identity.issue":           true,
 	"hub.test-identity.token":           true,

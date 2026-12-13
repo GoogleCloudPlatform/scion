@@ -218,7 +218,7 @@ The unsupported commands fall into these groups:
 - **The server and the Runtime Broker** (`server`, `runtime-broker`): running a Hub or a broker on Windows is out of scope.
 - **Agent-mode commands** (`whoami`, `expose`, `unexpose`): these run inside agent containers and read in-container token files.
 - **Agent lifecycle and workspace commands** such as `start`, `create`, `stop`, `suspend`, `resume`, `delete`, `attach`, `logs`, `look`, `sync`, `init`, `templates` and `doctor`: they have not been checked for Windows file handling. Run them from a Linux or macOS machine.
-- **Hub database tools** (`hub secret migrate`, `hub secret migrate-names`): these run on the Hub's host and open its local database.
+- **Hub database tools** (`hub secret migrate`): these run on the Hub's host and open its local database.
 
 ## How private files are protected
 

@@ -236,8 +236,7 @@ type SecretBackend interface {
 	// FetchValues, which resolves a specific recorded metadata version and
 	// never falls back to a by-name lookup when the record is missing or
 	// mismatched (a matched GCP record with no stored ref is read by its
-	// computed name — hub-prefixed, then legacy with a WARN; see
-	// GCPBackend.FetchValues).
+	// hub-prefixed computed name; see GCPBackend.FetchValues).
 	//
 	// A new caller must be written using one of the receiver names
 	// TestSecretBackendGet_CallersAreHubInternal (backend_test.go) matches —

@@ -431,7 +431,7 @@ MEMBERSHIP_LOSS_POSTGRES_TESTS := TestMembershipLossProcessor_vs_ProjectDelete_P
 # The cmd run covers the PostgreSQL search_path shadow guard in every
 # standalone command that migrates the hub database (server migrate,
 # server backfill, server migrate-dm-keys, server recover-authz,
-# server test-infra mark, hub secret migrate-names; ptone/scion#4432):
+# server test-infra mark, hub secret migrate; ptone/scion#4432):
 # TestMaintenanceCommandsSchemaShadowGuard_Postgres. Each case uses its own
 # throwaway schemas. Any skip fails the target, and the test must print its
 # own PASS line.
