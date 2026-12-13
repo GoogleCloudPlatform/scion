@@ -594,6 +594,16 @@
           "default": false,
           "description": "Kubernetes only. List agents across all namespaces instead of only this entry's namespace."
         },
+        "allowed_namespaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+          },
+          "description": "Kubernetes only. Opt-in allowlist of additional namespaces (DNS-1123 labels) that per-agent kubernetes.namespace overrides or namespace labels may target. The runtime's own default namespace is always allowed; any other namespace is rejected unless listed here."
+        },
         "cloudrun": {
           "type": "object",
           "description": "Cloud Run settings when type is \"cloudrun\".",

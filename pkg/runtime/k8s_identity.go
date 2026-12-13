@@ -43,9 +43,9 @@ func (r *KubernetesRuntime) ResolveKubernetesIdentity(ctx context.Context, confi
 	if r == nil {
 		return nil
 	}
-	namespace := r.runNamespace(config.Labels)
-	if namespace == "" {
-		namespace = "default"
+	namespace, err := r.resolveRunNamespace(config)
+	if err != nil {
+		return nil
 	}
 	ksaName := "default"
 	if config.Kubernetes != nil && config.Kubernetes.ServiceAccountName != "" {

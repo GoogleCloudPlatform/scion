@@ -351,8 +351,9 @@ runtimes:
 // that test uses four profiles with four distinct identities, so it passes
 // even without a sort — order only matters when several profiles collapse
 // to ONE identity. This test uses two profiles that resolve to the same
-// (context, namespace) but to distinguishable *KubernetesRuntime instances
-// (different ListAllNamespaces), and asserts the lexicographically-first
+// Kubernetes runtime identity (same context, namespace, ListAllNamespaces,
+// and AllowedNamespaces) but to distinguishable *KubernetesRuntime instances
+// (different PriorityClassName), and asserts the lexicographically-first
 // profile's instance is the one kept, every run.
 func TestDiscoverAuxiliaryRuntimes_CollapsedIdentityKeepsSortedFirstProfile(t *testing.T) {
 	projectDir := t.TempDir()
@@ -374,9 +375,9 @@ runtimes:
 `)
 
 	instanceA := fakeKubernetesRuntime("cluster-x", "ns-x")
-	instanceA.ListAllNamespaces = true
+	instanceA.PriorityClassName = "priority-a"
 	instanceB := fakeKubernetesRuntime("cluster-x", "ns-x")
-	instanceB.ListAllNamespaces = false
+	instanceB.PriorityClassName = "priority-b"
 
 	for i := 0; i < 10; i++ {
 		srv := newDiscoveryTestServer(t, "docker")
@@ -398,8 +399,8 @@ runtimes:
 		// "aux-a" sorts before "aux-b", so instanceA (registered from
 		// aux-a) must be the one that wins, every run.
 		gotK8s, ok := got.(*runtime.KubernetesRuntime)
-		if !ok || !gotK8s.ListAllNamespaces {
-			t.Fatalf("run %d: expected the lexicographically-first profile's instance (aux-a, ListAllNamespaces=true) to be registered", i)
+		if !ok || gotK8s.PriorityClassName != "priority-a" {
+			t.Fatalf("run %d: expected the lexicographically-first profile's instance (aux-a, PriorityClassName=priority-a) to be registered", i)
 		}
 	}
 }

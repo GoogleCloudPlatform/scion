@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -2503,6 +2504,27 @@ func (s *Server) applyLateAuxResult(ctx context.Context, c auxProfileCandidate, 
 //     not made here.
 //   - Apple container, Cloud Run Sandbox: no per-instance config exists at
 //     all today.
+//
+// canonicalAllowedNamespaces returns a sorted, deduplicated slice of trimmed
+// non-empty namespace names for comparing and keying Kubernetes runtime
+// identities.
+func canonicalAllowedNamespaces(namespaces []string) []string {
+	if len(namespaces) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(namespaces))
+	for _, raw := range namespaces {
+		if ns := strings.TrimSpace(raw); ns != "" {
+			out = append(out, ns)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
 func auxiliaryRuntimeIdentity(rt scionrt.Runtime) string {
 	switch r := rt.(type) {
 	case *scionrt.KubernetesRuntime:
@@ -2510,7 +2532,14 @@ func auxiliaryRuntimeIdentity(rt scionrt.Runtime) string {
 		if r.Client != nil {
 			ctx = r.Client.CurrentContext
 		}
-		return fmt.Sprintf("%s|context=%s|namespace=%s", rt.Name(), ctx, r.DefaultNamespace)
+		id := fmt.Sprintf("%s|context=%s|namespace=%s", rt.Name(), ctx, r.DefaultNamespace)
+		if r.ListAllNamespaces {
+			id += "|list_all=true"
+		}
+		if allowed := canonicalAllowedNamespaces(r.AllowedNamespaces); len(allowed) > 0 {
+			id += "|allowed=" + strings.Join(allowed, ",")
+		}
+		return id
 	case *scionrt.SubstrateRuntime:
 		if ep := r.APIEndpoint(); ep != "" {
 			return fmt.Sprintf("%s|api=%s", rt.Name(), ep)
@@ -2602,7 +2631,13 @@ func runtimeMatchesProfile(def scionrt.Runtime, runtimeType string, rtConfig con
 	if namespace == "" {
 		namespace = scionrt.DefaultKubernetesNamespace()
 	}
-	return namespace == defaultK8s.DefaultNamespace
+	if namespace != defaultK8s.DefaultNamespace {
+		return false
+	}
+	if rtConfig.ListAllNamespaces != defaultK8s.ListAllNamespaces {
+		return false
+	}
+	return slices.Equal(canonicalAllowedNamespaces(rtConfig.AllowedNamespaces), canonicalAllowedNamespaces(defaultK8s.AllowedNamespaces))
 }
 
 // ErrAgentListUnavailable wraps a runtime.List failure encountered while

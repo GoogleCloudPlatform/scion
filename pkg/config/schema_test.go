@@ -1611,6 +1611,52 @@ runtimes:
 	assert.Empty(t, errors, "an empty priority_class_name means unset and must pass validation")
 }
 
+func TestValidateSettings_RuntimeAllowedNamespaces(t *testing.T) {
+	t.Run("valid allowed_namespaces passes", func(t *testing.T) {
+		data := []byte(`
+schema_version: "1"
+runtimes:
+  k8s:
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - team-a
+      - team-b
+`)
+		errs, err := ValidateSettings(data, "1")
+		require.NoError(t, err)
+		assert.Empty(t, errs)
+	})
+
+	t.Run("invalid DNS-1123 label rejected", func(t *testing.T) {
+		data := []byte(`
+schema_version: "1"
+runtimes:
+  k8s:
+    type: kubernetes
+    allowed_namespaces:
+      - Bad_Namespace
+`)
+		errs, err := ValidateSettings(data, "1")
+		require.NoError(t, err)
+		assert.NotEmpty(t, errs)
+	})
+
+	t.Run("empty string element rejected", func(t *testing.T) {
+		data := []byte(`
+schema_version: "1"
+runtimes:
+  k8s:
+    type: kubernetes
+    allowed_namespaces:
+      - ""
+`)
+		errs, err := ValidateSettings(data, "1")
+		require.NoError(t, err)
+		assert.NotEmpty(t, errs)
+	})
+}
+
 func TestValidateSettings_KubernetesServiceAccountMappings(t *testing.T) {
 	data := []byte(`
 schema_version: "1"
@@ -2094,6 +2140,7 @@ profiles:
 // Kubernetes service account settings. Each key exists only on
 // V1RuntimeConfig, not on the legacy RuntimeConfig.
 var v1OnlyRuntimeKeyValues = map[string]string{
+	"allowed_namespaces":                  "[team-a, team-b]",
 	"priority_class_name":                 "scion-agents",
 	"runtime_class_name":                  "gvisor",
 	"node_selector":                       "{pool: agents}",

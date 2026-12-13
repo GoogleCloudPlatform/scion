@@ -89,7 +89,8 @@ func runUntilPodCreated(t *testing.T, rt *KubernetesRuntime, clientset *k8sfake.
 
 	// The claims the pod mounts exist and are Bound, so the claim check
 	// before the pod passes.
-	seedConfigClaims(t, clientset, rt.runNamespace(config.Labels), config)
+	seedNS, _ := rt.runNamespace(config)
+	seedConfigClaims(t, clientset, seedNS, config)
 
 	_, _ = rt.Run(ctx, config)
 
