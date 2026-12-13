@@ -132,11 +132,9 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 			},
 		},
 		"action": map[string]any{
-			"type": store.TriggerActionMessage,
-			"payload": map[string]any{
-				"target": f.targetAgent.ID,
-				"body":   "agent stopped notice",
-			},
+			"type":    store.TriggerActionMessage,
+			"agentId": f.targetAgent.ID,
+			"message": "agent stopped notice",
 		},
 	}
 	rec := doRequestAsUser(t, srv, f.owner, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", createBody)
@@ -377,7 +375,8 @@ func TestLifecycleTriggers_E2E_CrossProjectRefusedAndSourceIDEnforced(t *testing
 		},
 		"action": map[string]any{
 			"type":    store.TriggerActionMessage,
-			"payload": map[string]any{"target": f.targetAgent.ID, "body": "hi"},
+			"agentId": f.targetAgent.ID,
+			"message": "hi",
 		},
 	}
 	rec := doRequestAsUser(t, srv, f.owner, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", badBody)
