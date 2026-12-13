@@ -78,8 +78,12 @@ export class ScionTriggerPreviewDialog extends LitElement {
   @state() private eventSubject = '';
   @state() private payloadText = '{}';
   @state() private running = false;
+  @state() private rateLimited = false;
   @state() private error: string | null = null;
   @state() private result: SimulateTriggersResponse | null = null;
+
+  private loadSamplesToken = 0;
+  private rateLimitTimer: number | null = null;
 
   static override styles = [
     keyboardSafeDialogStyles,
@@ -131,8 +135,27 @@ export class ScionTriggerPreviewDialog extends LitElement {
     `,
   ];
 
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.loadSamplesToken++;
+    if (this.rateLimitTimer !== null) {
+      window.clearTimeout(this.rateLimitTimer);
+      this.rateLimitTimer = null;
+    }
+    this.rateLimited = false;
+  }
+
   protected override updated(changed: PropertyValues): void {
-    if (changed.has('open') && this.open) {
+    if (changed.has('open')) {
+      if (this.open) {
+        this.error = null;
+        this.result = null;
+        void this.loadSamples();
+      } else {
+        this.loadSamplesToken++;
+        this.loadingSamples = false;
+      }
+    } else if (this.open && (changed.has('sourceId') || changed.has('projectId'))) {
       this.error = null;
       this.result = null;
       void this.loadSamples();
@@ -140,10 +163,12 @@ export class ScionTriggerPreviewDialog extends LitElement {
   }
 
   private async loadSamples(): Promise<void> {
+    const token = ++this.loadSamplesToken;
     if (!this.projectId || !this.sourceId || this.sourceKind !== 'webhook') {
       this.samples = [];
       this.selectedSample = '';
       this.payloadText = '{}';
+      this.loadingSamples = false;
       return;
     }
     this.loadingSamples = true;
@@ -152,12 +177,16 @@ export class ScionTriggerPreviewDialog extends LitElement {
       const res = await apiFetch(
         `/api/v1/projects/${encodeURIComponent(this.projectId)}/webhook-endpoints/${encodeURIComponent(this.sourceId)}`
       );
+      if (token !== this.loadSamplesToken || !this.open) return;
       if (!res.ok) {
-        this.error = await extractApiError(res, 'Failed to load endpoint samples');
+        const msg = await extractApiError(res, 'Failed to load endpoint samples');
+        if (token !== this.loadSamplesToken || !this.open) return;
+        this.error = msg;
         this.samples = [];
         return;
       }
       const ep = (await res.json()) as WebhookEndpoint;
+      if (token !== this.loadSamplesToken || !this.open) return;
       const samples = ep.test?.samples ?? [];
       this.samples = samples;
       if (samples.length > 0) {
@@ -169,10 +198,13 @@ export class ScionTriggerPreviewDialog extends LitElement {
         this.payloadText = '{\n  "status": "ok"\n}';
       }
     } catch (err) {
+      if (token !== this.loadSamplesToken || !this.open) return;
       this.error = err instanceof Error ? err.message : 'Failed to load endpoint samples';
       this.samples = [];
     } finally {
-      this.loadingSamples = false;
+      if (token === this.loadSamplesToken) {
+        this.loadingSamples = false;
+      }
     }
   }
 
@@ -248,6 +280,18 @@ export class ScionTriggerPreviewDialog extends LitElement {
         }
       );
       if (!res.ok) {
+        if (res.status === 429) {
+          this.error = 'Too many previews. Please wait a moment and try again.';
+          this.rateLimited = true;
+          if (this.rateLimitTimer !== null) {
+            window.clearTimeout(this.rateLimitTimer);
+          }
+          this.rateLimitTimer = window.setTimeout(() => {
+            this.rateLimited = false;
+            this.rateLimitTimer = null;
+          }, 1000);
+          return;
+        }
         this.error = await extractApiError(res, 'Dry-run preview failed');
         return;
       }
@@ -289,7 +333,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
             ? html`
                 <sl-alert variant="warning" open data-unsaved-changes-note>
                   <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                  Preview evaluates the saved rule revision. Save your edits to test uncommitted
+                  Preview evaluates the saved rule revision. Save any edits first to test updated
                   rule changes.
                 </sl-alert>
               `
@@ -384,7 +428,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
           slot="footer"
           variant="primary"
           ?loading=${this.running}
-          ?disabled=${this.running || this.loadingSamples}
+          ?disabled=${this.running || this.loadingSamples || this.rateLimited}
           data-run-preview
           @click=${() => this.runPreview()}
         >

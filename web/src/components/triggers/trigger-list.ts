@@ -1647,6 +1647,7 @@ export class ScionTriggerList extends LitElement {
         .sourceId=${this.testRuleTarget?.source.id ?? ''}
         .triggerIds=${this.testRuleTarget ? [this.testRuleTarget.id] : []}
         .triggerName=${this.testRuleTarget?.name ?? ''}
+        ?unsavedChanges=${Boolean(this.testRuleTarget)}
         ?open=${Boolean(this.testRuleTarget)}
         @preview-closed=${() => {
           this.testRuleTarget = null;

@@ -15,16 +15,10 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { html } from 'lit';
 
 import { apiFetch } from '../../client/api.js';
 import './trigger-preview-dialog.js';
 import type { ScionTriggerPreviewDialog } from './trigger-preview-dialog.js';
-import {
-  clearSourceExtensionsForTests,
-  getSourceTest,
-  registerSourceTest,
-} from './source-extensions.js';
 
 vi.mock('../../client/api.js', () => ({
   apiFetch: vi.fn(),
@@ -52,7 +46,6 @@ describe('scion-trigger-preview-dialog', () => {
 
   beforeEach(() => {
     mockedApiFetch.mockReset();
-    clearSourceExtensionsForTests();
     el = document.createElement('scion-trigger-preview-dialog') as ScionTriggerPreviewDialog;
     el.projectId = 'proj-1';
     el.sourceKind = 'webhook';
@@ -63,7 +56,7 @@ describe('scion-trigger-preview-dialog', () => {
 
   afterEach(() => {
     el.remove();
-    clearSourceExtensionsForTests();
+    vi.restoreAllMocks();
   });
 
   it('loads endpoint samples on open, posts synthetic simulate, and renders match trace', async () => {
@@ -212,13 +205,150 @@ describe('scion-trigger-preview-dialog', () => {
     expect(errEl?.textContent).toContain('JSON object');
   });
 
-  it('registers and resolves SourceTestRegistration via source-extensions', () => {
-    registerSourceTest('webhook', {
-      live: false,
-      render: () => html`<div>webhook test</div>`,
+  it.each([
+    {
+      status: 413,
+      serverMsg: 'Payload exceeds maximum size of 65536 bytes',
+      wantText: 'Payload exceeds maximum size of 65536 bytes',
+    },
+    {
+      status: 400,
+      serverMsg: 'Invalid synthetic event payload',
+      wantText: 'Invalid synthetic event payload',
+    },
+    {
+      status: 429,
+      serverMsg: 'Rate limit exceeded',
+      wantText: 'Too many previews. Please wait a moment and try again.',
+    },
+    {
+      status: 404,
+      serverMsg: 'Webhook endpoint not found',
+      wantText: 'Webhook endpoint not found',
+    },
+  ])(
+    'handles HTTP $status from simulate without echoing payload sentinel to error, console, or toasts',
+    async ({ status, serverMsg, wantText }) => {
+      const sentinel = 'CANARY_PAYLOAD_SENTINEL_9790_NEVER_ECHO';
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const toastSpy = vi.fn();
+      window.addEventListener('scion-toast', toastSpy);
+
+      try {
+        mockedApiFetch
+          .mockResolvedValueOnce(jsonResponse({ id: 'ep-1', test: { live: false, samples: [] } }))
+          .mockResolvedValueOnce(jsonResponse({ error: { message: serverMsg } }, status));
+
+        el.open = true;
+        await el.updateComplete;
+        await vi.waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(1));
+        await el.updateComplete;
+
+        const textarea = el.shadowRoot?.querySelector(
+          '[data-preview-payload]'
+        ) as HTMLTextAreaElement;
+        textarea.value = JSON.stringify({ secret: sentinel });
+        textarea.dispatchEvent(new Event('sl-input'));
+        await el.updateComplete;
+
+        const runBtn = el.shadowRoot?.querySelector('[data-run-preview]') as HTMLElement & {
+          disabled?: boolean;
+        };
+        runBtn.click();
+
+        await vi.waitFor(async () => {
+          await el.updateComplete;
+          const errEl = el.shadowRoot?.querySelector('[data-preview-error]');
+          expect(errEl?.textContent).toContain(wantText);
+        });
+
+        const errText = el.shadowRoot?.querySelector('[data-preview-error]')?.textContent ?? '';
+        expect(errText).not.toContain(sentinel);
+
+        if (status === 429) {
+          expect(runBtn.hasAttribute('disabled')).toBe(true);
+        }
+
+        for (const spy of [consoleErrorSpy, consoleWarnSpy, consoleLogSpy]) {
+          for (const call of spy.mock.calls) {
+            expect(call.map(String).join(' ')).not.toContain(sentinel);
+          }
+        }
+        expect(toastSpy).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener('scion-toast', toastSpy);
+      }
+    }
+  );
+
+  it('ignores stale loadSamples responses when reopened for another endpoint', async () => {
+    let resolveFirst!: (res: Response) => void;
+    let resolveSecond!: (res: Response) => void;
+    const firstPromise = new Promise<Response>((r) => {
+      resolveFirst = r;
     });
-    const reg = getSourceTest('webhook');
-    expect(reg).toBeDefined();
-    expect(reg?.live).toBe(false);
+    const secondPromise = new Promise<Response>((r) => {
+      resolveSecond = r;
+    });
+
+    mockedApiFetch.mockReturnValueOnce(firstPromise).mockReturnValueOnce(secondPromise);
+
+    el.sourceId = 'ep-first';
+    el.open = true;
+    await el.updateComplete;
+    await vi.waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(1));
+
+    // Switch to a second endpoint before the first GET resolves.
+    el.sourceId = 'ep-second';
+    await el.updateComplete;
+    await vi.waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(2));
+
+    // Second response arrives first.
+    resolveSecond(
+      jsonResponse({
+        id: 'ep-second',
+        test: {
+          live: false,
+          samples: [
+            {
+              name: 'second-sample',
+              title: 'Second Sample',
+              type: 'webhook.second',
+              payload: { from: 'second' },
+            },
+          ],
+        },
+      })
+    );
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      const typeInput = el.shadowRoot?.querySelector('[data-preview-type]') as HTMLInputElement;
+      expect(typeInput?.value).toBe('webhook.second');
+    });
+
+    // Stale first response arrives later and must not overwrite the second endpoint's state.
+    resolveFirst(
+      jsonResponse({
+        id: 'ep-first',
+        test: {
+          live: false,
+          samples: [
+            {
+              name: 'first-sample',
+              title: 'First Sample',
+              type: 'webhook.first',
+              payload: { from: 'first' },
+            },
+          ],
+        },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    await el.updateComplete;
+
+    const typeInput = el.shadowRoot?.querySelector('[data-preview-type]') as HTMLInputElement;
+    expect(typeInput?.value).toBe('webhook.second');
   });
 });

@@ -839,38 +839,6 @@ export function probeRegisteredSourceKinds(): void {
   }
 }
 
-export interface SourceTestContext {
-  projectId: string;
-  sourceKind: string;
-  sourceId: string;
-  sourceName?: string;
-  triggerIds?: readonly string[];
-}
-
-export interface SourceTestRegistration {
-  /** Provider-owned availability gate. */
-  isEnabled?: () => boolean;
-  /** Whether live test sends are supported for this source kind. */
-  live: boolean;
-  /** Optional lazy loader invoked once before rendering. */
-  load?: () => Promise<unknown>;
-  /** Renders the source's test/preview panel. */
-  render: (ctx: SourceTestContext) => TemplateResult | typeof nothing;
-}
-
-const sourceTests = new Map<string, SourceTestRegistration>();
-
-export function registerSourceTest(sourceKind: string, reg: SourceTestRegistration): void {
-  sourceTests.set(sourceKind, reg);
-}
-
-export function getSourceTest(sourceKind: string): SourceTestRegistration | undefined {
-  const reg = sourceTests.get(sourceKind);
-  if (!reg) return undefined;
-  if (reg.isEnabled && !reg.isEnabled()) return undefined;
-  return reg;
-}
-
 /**
  * @internal test-only: clears all registered source extensions.
  */
@@ -882,5 +850,4 @@ export function clearSourceExtensionsForTests(): void {
   eventColumns.clear();
   eventDetails.clear();
   actionEditors.clear();
-  sourceTests.clear();
 }

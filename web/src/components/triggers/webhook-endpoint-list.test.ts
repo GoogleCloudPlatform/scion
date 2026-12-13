@@ -457,6 +457,22 @@ describe('scion-webhook-endpoint-list', () => {
         'HOOK_URL="https://hub.example/api/v1/hooks/ep-row-1"'
       );
       expect(writeText.mock.calls[0][0]).not.toContain('whsec_');
+      await el.updateComplete;
+      const liveRegion = el.shadowRoot?.querySelector('[data-copy-curl-status]');
+      expect(liveRegion?.getAttribute('aria-live')).toBe('polite');
+      expect(liveRegion?.textContent).toContain('Copied sample curl');
+
+      // Clipboard rejection shows failure icon and announces error in aria-live region.
+      writeText.mockRejectedValueOnce(new Error('clipboard blocked'));
+      (el.shadowRoot?.querySelector('[data-copy-curl-endpoint="ep-row-1"]') as HTMLElement).click();
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        const btn = el.shadowRoot?.querySelector('[data-copy-curl-endpoint="ep-row-1"]');
+        expect(btn?.getAttribute('name')).toBe('exclamation-triangle');
+        expect(el.shadowRoot?.querySelector('[data-copy-curl-status]')?.textContent).toContain(
+          'Failed to copy sample curl'
+        );
+      });
     } finally {
       if (origClipboard) {
         Object.defineProperty(navigator, 'clipboard', origClipboard);

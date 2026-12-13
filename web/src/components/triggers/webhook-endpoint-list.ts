@@ -96,6 +96,9 @@ export class ScionWebhookEndpointList extends LitElement {
   // Dry-run Preview dialog state
   @state() private previewTarget: WebhookEndpoint | null = null;
   @state() private copiedRowCurlId: string | null = null;
+  @state() private copyErrorRowCurlId: string | null = null;
+  @state() private copyStatusMessage = '';
+  private copyStatusTimer: number | null = null;
 
   static override styles = [
     resourceStyles,
@@ -195,6 +198,18 @@ export class ScionWebhookEndpointList extends LitElement {
         padding-left: 1.25rem;
         font-size: 0.875rem;
       }
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
     `,
   ];
 
@@ -213,6 +228,10 @@ export class ScionWebhookEndpointList extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (this.copyStatusTimer !== null) {
+      window.clearTimeout(this.copyStatusTimer);
+      this.copyStatusTimer = null;
+    }
     this.clearSecretState();
   }
 
@@ -604,8 +623,14 @@ export class ScionWebhookEndpointList extends LitElement {
                             }}
                           ></sl-icon-button>
                           <sl-icon-button
-                            name=${this.copiedRowCurlId === ep.id ? 'check' : 'terminal'}
-                            label="Copy sample curl"
+                            name=${this.copiedRowCurlId === ep.id
+                              ? 'check'
+                              : this.copyErrorRowCurlId === ep.id
+                                ? 'exclamation-triangle'
+                                : 'terminal'}
+                            label=${this.copyErrorRowCurlId === ep.id
+                              ? 'Copy sample curl failed'
+                              : 'Copy sample curl'}
                             data-copy-curl-endpoint=${ep.id}
                             @click=${() => this.copyRowSampleCurl(ep)}
                           ></sl-icon-button>
@@ -651,6 +676,9 @@ export class ScionWebhookEndpointList extends LitElement {
           `}
       ${this.renderFormDialog()} ${this.renderSecretDialog()} ${this.renderRotateDialog()}
       ${this.renderDeleteDialog()}
+      <span class="sr-only" role="status" aria-live="polite" data-copy-curl-status>
+        ${this.copyStatusMessage}
+      </span>
       <scion-trigger-preview-dialog
         .projectId=${this.projectId}
         sourceKind="webhook"
@@ -664,19 +692,41 @@ export class ScionWebhookEndpointList extends LitElement {
     `;
   }
 
+  private scheduleCopyStatusReset(epId: string): void {
+    if (this.copyStatusTimer !== null) {
+      window.clearTimeout(this.copyStatusTimer);
+    }
+    this.copyStatusTimer = window.setTimeout(() => {
+      if (this.copiedRowCurlId === epId) {
+        this.copiedRowCurlId = null;
+      }
+      if (this.copyErrorRowCurlId === epId) {
+        this.copyErrorRowCurlId = null;
+      }
+      this.copyStatusTimer = null;
+    }, 2000);
+  }
+
   private async copyRowSampleCurl(ep: WebhookEndpoint): Promise<void> {
     const snippet = buildSampleWebhookCurlExample(ep.auth, ep.signatureMode, ep.url);
-    if (!snippet) return;
+    if (!snippet) {
+      this.copiedRowCurlId = null;
+      this.copyErrorRowCurlId = ep.id;
+      this.copyStatusMessage = `Could not build sample curl for ${ep.name}`;
+      this.scheduleCopyStatusReset(ep.id);
+      return;
+    }
     try {
       await navigator.clipboard.writeText(snippet);
+      this.copyErrorRowCurlId = null;
       this.copiedRowCurlId = ep.id;
-      window.setTimeout(() => {
-        if (this.copiedRowCurlId === ep.id) {
-          this.copiedRowCurlId = null;
-        }
-      }, 2000);
+      this.copyStatusMessage = `Copied sample curl for ${ep.name}`;
+      this.scheduleCopyStatusReset(ep.id);
     } catch {
-      // Clipboard API unavailable in restricted contexts.
+      this.copiedRowCurlId = null;
+      this.copyErrorRowCurlId = ep.id;
+      this.copyStatusMessage = `Failed to copy sample curl for ${ep.name}`;
+      this.scheduleCopyStatusReset(ep.id);
     }
   }
 
