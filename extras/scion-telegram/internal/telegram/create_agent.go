@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -37,6 +38,10 @@ import (
 // createAgentTimeout bounds a create: the hub dispatches container
 // create+start synchronously, which routinely takes 30-120s.
 const createAgentTimeout = 5 * time.Minute
+
+// errAgentExists is returned when the hub answers a create with 200: the
+// agent name is taken (an existing agent was resumed or a create is in flight).
+var errAgentExists = errors.New("an agent with this name already exists (resumed or still being created) - use a different name")
 
 const newUsage = "Usage: /new <name> [template=<template>] <task> (in a group linked to a project)\n" +
 	"or /new <project> <name> [template=<template>] <task> (in a direct message).\n" +
@@ -99,8 +104,11 @@ func (c *httpHubClient) CreateAgent(ctx context.Context, projectID string, req C
 		}
 		return &result.Agent, nil
 	case http.StatusOK:
-		// The hub resumed an existing agent of that name instead of creating one.
-		return nil, fmt.Errorf("an agent with this name already exists and was resumed - use a different name")
+		// The hub did not create a new agent: it resumed an existing one or a
+		// create of that name is in flight. Drain the body so the connection
+		// can be reused.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil, errAgentExists
 	default:
 		return nil, newHubError("create agent", resp)
 	}
@@ -166,7 +174,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			return
 		}
 		for _, p := range projects {
-			if fields[1] == p.Slug || fields[1] == p.Name || fields[1] == p.ID {
+			if strings.EqualFold(fields[1], p.Slug) || strings.EqualFold(fields[1], p.Name) || fields[1] == p.ID {
 				projectID, projectSlug = p.ID, p.Slug
 				break
 			}
@@ -176,7 +184,11 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			for _, p := range projects {
 				names = append(names, p.Slug)
 			}
-			h.reply(chatID, fmt.Sprintf("No project %q among yours: %s", fields[1], strings.Join(names, ", ")))
+			if len(names) == 0 {
+				h.reply(chatID, truncateMessage(fmt.Sprintf("No project %q: you have no projects in Scion (%s).", fields[1], mapping.ScionEmail)))
+				return
+			}
+			h.reply(chatID, truncateMessage(fmt.Sprintf("No project %q among yours: %s", fields[1], strings.Join(names, ", "))))
 			return
 		}
 		text = fields[0] + " " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), fields[0])), fields[1]))
@@ -217,31 +229,33 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 	h.reply(chatID, fmt.Sprintf("⏳ Creating agent %s in %s as %s…", slug, projectSlug, mapping.ScionEmail))
 
 	// Creating can take minutes; do not block the update loop.
+	// The goroutine is tracked (see startBackground) so a reconfigure or
+	// Close does not close the store under it, and Close cancels it.
+	done := h.startBackground()
 	go func() {
-		cctx, ccancel := context.WithTimeout(context.Background(), createAgentTimeout)
+		defer done()
+		cctx, ccancel := context.WithTimeout(h.bgCtx, createAgentTimeout)
 		defer ccancel()
-		// Remember the creator's DM first, so the agent's first messages go there.
-		if err := rememberDMConversation(cctx, h.store, mapping.TelegramUserID, projectID, slug); err != nil {
-			h.log.Warn("Failed to save DM conversation context", "error", err)
-		}
 		agent, err := creator.CreateAgent(cctx, projectID, CreateAgentRequest{Name: slug, Template: template, Task: task, Profile: profile, Notify: true}, principal)
 		var he *HubError
 		if errors.As(err, &he) && he.Code == "start_outcome_unknown" {
 			// The hub stopped waiting for the broker; the agent usually comes up anyway.
 			h.log.Warn("Agent start outcome unknown", "slug", slug, "project_id", projectID, "error", err)
+			h.rememberCreated(cctx, mapping.TelegramUserID, projectID, slug)
 			h.reply(chatID, fmt.Sprintf("⏳ Agent %s in %s is still starting. You will get a message when its state changes.", slug, projectSlug))
 			return
 		}
 		if err != nil {
 			h.log.Error("Failed to create agent", "slug", slug, "project_id", projectID, "error", err)
-			h.reply(chatID, "❌ "+hubErrorText(err, mapping.ScionEmail, projectSlug, "Failed to create agent "+slug+": "+err.Error()))
+			h.reply(chatID, truncateMessage("❌ "+createErrorText(err, mapping.ScionEmail, projectSlug, slug)))
 			return
 		}
-		done := fmt.Sprintf("✅ Agent %s created in %s.\n%s/agents/%s",
+		h.rememberCreated(cctx, mapping.TelegramUserID, projectID, slug)
+		created := fmt.Sprintf("✅ Agent %s created in %s.\n%s/agents/%s",
 			agent.Slug, projectSlug, strings.TrimRight(h.hubClient.HubBaseURL(), "/"), agent.ID)
-		h.reply(chatID, done)
+		h.reply(chatID, created)
 		if dm, err := strconv.ParseInt(mapping.TelegramUserID, 10, 64); err == nil && dm != chatID {
-			h.reply(dm, done+"\nIt will write to you here. Reply to its messages to answer.")
+			h.reply(dm, created+"\nIt will write to you here. Reply to its messages to answer.")
 		}
 	}()
 }
@@ -253,6 +267,11 @@ func (h *CommandHandler) handleProjects(msg *TGMessage) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
+	if isGroupChat(chatID) {
+		// The list names every project the caller can see: not for a group.
+		h.reply(chatID, "Use /projects in a direct message.")
+		return
+	}
 	mapping, principal, ok := h.requireLinkedSender(ctx, msg)
 	if !ok {
 		return
@@ -276,7 +295,54 @@ func (h *CommandHandler) handleProjects(msg *TGMessage) {
 		}
 		b.WriteString("\n")
 	}
-	h.reply(chatID, strings.TrimRight(b.String(), "\n"))
+	h.reply(chatID, truncateMessage(strings.TrimRight(b.String(), "\n")))
+}
+
+// rememberCreated makes the creator's DM the chat for the new agent's
+// messages and their current DM target. It runs only once the hub accepted the
+// create (201 or start_outcome_unknown), so a failed create does not
+// misroute the user's next DM. A new agent has no conversation context, so
+// until then agent messages already fall back to the user's DM.
+func (h *CommandHandler) rememberCreated(ctx context.Context, telegramUserID, projectID, slug string) {
+	if h.rememberDM == nil {
+		return
+	}
+	if err := h.rememberDM(ctx, h.store, telegramUserID, projectID, slug); err != nil {
+		h.log.Warn("Failed to save DM conversation context", "error", err)
+	}
+}
+
+// createErrorText is the chat text for a failed create. Hub 4xx errors carry
+// the hub's own message; anything else (5xx, transport, decoding) gets a
+// generic text so internal hub URLs and host errors are not echoed to chats.
+func createErrorText(err error, email, project, slug string) string {
+	if errors.Is(err, errAgentExists) {
+		return fmt.Sprintf("An agent named %s already exists in %s. Choose a different name.", slug, project)
+	}
+	generic := "Failed to create agent " + slug + ". Please try again later."
+	var he *HubError
+	if !errors.As(err, &he) {
+		return generic
+	}
+	if he.isStaleLink() {
+		return staleLinkText
+	}
+	if he.isForbidden() && he.Code == "forbidden" {
+		// The hub's create denial carries no denied_action, so hubErrorText
+		// has nothing to say; the cause is still the missing permission.
+		if t := hubErrorText(err, email, project, ""); t != "" {
+			return t
+		}
+		account := "Your Scion account"
+		if email != "" {
+			account = fmt.Sprintf("Your Scion account (%s)", email)
+		}
+		return fmt.Sprintf("%s doesn't have permission to create agents in %s. Ask a project owner.", account, project)
+	}
+	if he.StatusCode >= 400 && he.StatusCode < 500 && he.Message != "" {
+		return he.Message
+	}
+	return generic
 }
 
 // newAgentDefaultsEnv names the optional environment variable that sets the
