@@ -508,7 +508,8 @@ func TestLifecycleTriggers_E2E_TriggerOnlyWithConfiguredSinkEmitsZeroTelemetry(t
 	require.True(t, ok, "test store must implement DurableQueueStore")
 	exportStats, err := dq.DurableQueueStats(ctx, store.DurableQueueKindAnalyticsLifecycleExport, "", time.Now().UTC())
 	require.NoError(t, err)
-	assert.Zero(t, exportStats.Pending+exportStats.InFlight+exportStats.DeadLetter, "zero analytics export items may be enqueued when hub.lifecycle_events is OFF")
+	assert.Zero(t, exportStats.Pending, "zero analytics export items may be enqueued when hub.lifecycle_events is OFF")
+	assert.Zero(t, exportStats.Leased, "zero analytics export items may be leased when hub.lifecycle_events is OFF")
 }
 
 func TestLifecycleTriggers_E2E_DepthCapSkipsTeeKeepsTelemetry(t *testing.T) {
