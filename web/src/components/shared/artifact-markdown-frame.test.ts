@@ -151,4 +151,115 @@ describe('artifact markdown frame: CriticMarkup', () => {
     expect(roundedDoc).toContain('border-radius:0.375rem;border:1px solid');
     expect(roundedDoc).toContain('border-radius:0.75rem;padding:1rem');
   });
+
+  it('updates preview iframe theme when document theme toggles between dark and light', async () => {
+    const root = document.documentElement;
+    const prevTheme = root.getAttribute('data-theme');
+    const prevDarkClass = root.classList.contains('sl-theme-dark');
+
+    const el = document.createElement(
+      'scion-artifact-markdown-frame'
+    ) as ScionArtifactMarkdownFrame;
+    const applyTokens = (dark: boolean): void => {
+      // HappyDOM caches descendant stylesheet custom properties when only an
+      // ancestor attribute changes, so update the host's custom properties
+      // alongside the root theme attributes; the rebuild itself is triggered
+      // solely by the MutationObserver on document.documentElement.
+      el.style.setProperty('--scion-surface', dark ? '#1e293b' : '#ffffff');
+      el.style.setProperty('--scion-text', dark ? '#f1f5f9' : '#1e293b');
+      root.setAttribute('data-theme', dark ? 'dark' : 'light');
+      root.classList.toggle('sl-theme-dark', dark);
+    };
+
+    try {
+      // Start in dark mode
+      applyTokens(true);
+
+      el.content = '# Heading\n\nBody text.';
+      el.artifactId = 'a';
+      el.seq = 1;
+      el.entryPath = 'design.md';
+      document.body.appendChild(el);
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+
+      const darkDoc = el.shadowRoot!.querySelector('iframe')!.srcdoc;
+      expect(darkDoc).toContain('color-scheme:dark;background:#1e293b;color:#f1f5f9');
+
+      // Toggle to light mode
+      applyTokens(false);
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+
+      const lightDoc = el.shadowRoot!.querySelector('iframe')!.srcdoc;
+      expect(lightDoc).toContain('color-scheme:light;background:#ffffff;color:#1e293b');
+
+      // Toggle back to dark mode
+      applyTokens(true);
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+
+      const darkAgainDoc = el.shadowRoot!.querySelector('iframe')!.srcdoc;
+      expect(darkAgainDoc).toContain('color-scheme:dark;background:#1e293b;color:#f1f5f9');
+    } finally {
+      el.remove();
+      if (prevTheme === null) root.removeAttribute('data-theme');
+      else root.setAttribute('data-theme', prevTheme);
+      root.classList.toggle('sl-theme-dark', prevDarkClass);
+    }
+  });
+
+  it('rebuilds preview iframe theme when prefers-color-scheme media query changes', async () => {
+    const listeners = new Set<() => void>();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: false,
+        media: query,
+        addEventListener: (_ev: string, fn: () => void) => listeners.add(fn),
+        removeEventListener: (_ev: string, fn: () => void) => listeners.delete(fn),
+      }) as unknown as MediaQueryList) as typeof window.matchMedia;
+
+    const el = document.createElement(
+      'scion-artifact-markdown-frame'
+    ) as ScionArtifactMarkdownFrame;
+    try {
+      el.style.setProperty('--scion-surface', '#ffffff');
+      el.style.setProperty('--scion-text', '#1e293b');
+      el.content = 'Hello';
+      el.artifactId = 'a';
+      el.seq = 1;
+      el.entryPath = 'design.md';
+      document.body.appendChild(el);
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+      expect(el.shadowRoot!.querySelector('iframe')!.srcdoc).toContain(
+        'color-scheme:light;background:#ffffff;color:#1e293b'
+      );
+
+      el.style.setProperty('color-scheme', 'dark');
+      el.style.setProperty('--scion-surface', '#1e293b');
+      el.style.setProperty('--scion-text', '#f1f5f9');
+      for (const fn of listeners) fn();
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+      expect(el.shadowRoot!.querySelector('iframe')!.srcdoc).toContain(
+        'color-scheme:dark;background:#1e293b;color:#f1f5f9'
+      );
+    } finally {
+      el.remove();
+      window.matchMedia = origMatchMedia;
+    }
+    expect(listeners.size).toBe(0);
+  });
 });

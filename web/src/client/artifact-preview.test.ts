@@ -327,6 +327,21 @@ describe('previewDocument', () => {
     expect(injected).toContain('border-radius:0.25rem;border:1px solid');
     expect(injected).toContain('border-radius:12px;padding:1rem');
   });
+  it('sets color-scheme from the theme and rejects invalid values', () => {
+    const light = previewDocument('<p>hi</p>');
+    expect(light).toContain('color-scheme:light;background:#ffffff;color:#1e293b');
+    const dark = previewDocument('<p>hi</p>', {
+      colorScheme: 'dark',
+      surface: '#1e293b',
+      text: '#f1f5f9',
+    });
+    expect(dark).toContain('color-scheme:dark;background:#1e293b;color:#f1f5f9');
+    const injected = previewDocument('<p>hi</p>', {
+      colorScheme: 'dark;}</style><script>',
+    });
+    expect(injected).not.toContain('<script>');
+    expect(injected).toContain('color-scheme:light;background:#ffffff;color:#1e293b');
+  });
 });
 
 /**
