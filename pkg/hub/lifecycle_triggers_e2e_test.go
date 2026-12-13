@@ -31,7 +31,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
-	"github.com/GoogleCloudPlatform/scion/pkg/lifecycleevents"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
@@ -145,19 +144,25 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 
 	// Create an agent with sentinel free-text values for A5 content-free canary.
 	const (
-		sentinelName = "CANARY_AGENT_DISPLAY_NAME_8606"
-		sentinelMsg  = "CANARY_STATUS_MESSAGE_8606"
+		sentinelName         = "CANARY_AGENT_DISPLAY_NAME_8606"
+		sentinelMsg          = "CANARY_STATUS_MESSAGE_8606"
+		sentinelAnnotation   = "CANARY_ANNOTATION_VALUE_8606"
+		sentinelAncestorUser = "CANARY_ANCESTOR_PRINCIPAL_8606"
 	)
+	sentinelOwnerID := uuid.NewString()
 	agOn := &store.Agent{
-		ID:        uuid.NewString(),
-		Slug:      "canary-worker",
-		Name:      sentinelName,
-		Message:   sentinelMsg,
-		Template:  "developer",
-		Labels:    map[string]string{"team": "triggers"},
-		ProjectID: f.projectID,
-		Phase:     string(state.PhaseCreated),
-		RunID:     "run-on-1",
+		ID:          uuid.NewString(),
+		Slug:        "canary-worker",
+		Name:        sentinelName,
+		Message:     sentinelMsg,
+		OwnerID:     sentinelOwnerID,
+		Ancestry:    []string{sentinelAncestorUser},
+		Annotations: map[string]string{"scion.dev/canary": sentinelAnnotation},
+		Template:    "developer",
+		Labels:      map[string]string{"team": "triggers"},
+		ProjectID:   f.projectID,
+		Phase:       string(state.PhaseCreated),
+		RunID:       "run-on-1",
 	}
 	require.NoError(t, s.CreateAgent(ctx, agOn))
 	_, err = s.SetAgentRunID(ctx, agOn.ID, "run-on-1", nil)
@@ -167,8 +172,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		Activity:   string(state.ActivityWorking),
 		StartWrite: true,
 	}))
-	// 1) Stall via MarkStalledAgents (R2-A).
-	now := time.Now().UTC()
+	// 1) Stall transition -> agent.stalled.
 	require.NoError(t, s.UpdateAgentStatus(ctx, agOn.ID, store.AgentStatusUpdate{
 		Activity: string(state.ActivityStalled),
 	}))
@@ -224,6 +228,9 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		require.NoError(t, mErr)
 		assert.NotContains(t, string(raw), sentinelName, "A5: agent.Name must never appear in trigger event bytes")
 		assert.NotContains(t, string(raw), sentinelMsg, "A5: agent.Message must never appear in trigger event bytes")
+		assert.NotContains(t, string(raw), sentinelAnnotation, "A5: agent.Annotations must never appear in trigger event bytes")
+		assert.NotContains(t, string(raw), sentinelOwnerID, "A5: agent.OwnerID must never appear in trigger event bytes")
+		assert.NotContains(t, string(raw), sentinelAncestorUser, "A5: non-parent agent.Ancestry entries must never appear in trigger event bytes")
 	}
 	require.Contains(t, typesSeen, "agent.stalled")
 	require.Contains(t, typesSeen, "agent.stopped")
@@ -265,7 +272,6 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 	require.NoError(t, err)
 	require.Len(t, evalErr.Candidates, 1)
 	assert.Equal(t, trigger.CandidateOutcomeNoMatch, evalErr.Candidates[0].Outcome)
-	_ = now
 }
 
 func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
@@ -401,6 +407,102 @@ func TestLifecycleTriggers_E2E_CrossProjectRefusedAndSourceIDEnforced(t *testing
 	assert.True(t, okSame, "same-project event must be authorized")
 }
 
+func TestLifecycleTriggers_E2E_TriggerOnlyWithConfiguredSinkEmitsZeroTelemetry(t *testing.T) {
+	ctx := context.Background()
+	f := setupTriggersTestFixture(t)
+	srv := f.srv
+	s := f.store
+	ls, ok := s.(lifecycleEventStore)
+	require.True(t, ok)
+
+	// Non-nil telemetry sink configured on Server (as cmd/server_lifecycle_sink.go
+	// wires at startup), with hub.lifecycle_events OFF and hub.lifecycle_triggers ON.
+	srv.config.HubIDPinned = true
+	sink := telemetryemit.NewMemorySink()
+	counters := telemetryemit.NewMemoryCounters()
+	srv.SetLifecycleEventsSink(sink, counters)
+	setLifecycleExperimentsForTest(t, srv, map[string]bool{
+		experiments.Triggers:          true,
+		experiments.LifecycleEvents:   false,
+		experiments.LifecycleTriggers: true,
+	})
+	_ = srv.startLifecycleEvents(ctx)
+	t.Cleanup(func() { srv.stopLifecycleEvents(ctx) })
+
+	// Agent 1: create -> start -> stall -> stop.
+	ag1 := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "trig-sink-worker-1",
+		Name:      "Trigger Sink Worker 1",
+		ProjectID: f.projectID,
+		Phase:     string(state.PhaseCreated),
+		RunID:     "run-sink-1",
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag1))
+	_, err := s.SetAgentRunID(ctx, ag1.ID, "run-sink-1", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseRunning),
+		Activity:   string(state.ActivityWorking),
+		StartWrite: true,
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{
+		Activity: string(state.ActivityStalled),
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{
+		Phase:   string(state.PhaseStopped),
+		IfRunID: "run-sink-1",
+	}))
+
+	// Agent 2: create -> start -> error.
+	ag2 := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "trig-sink-worker-2",
+		Name:      "Trigger Sink Worker 2",
+		ProjectID: f.projectID,
+		Phase:     string(state.PhaseCreated),
+		RunID:     "run-sink-2",
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag2))
+	_, err = s.SetAgentRunID(ctx, ag2.ID, "run-sink-2", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag2.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseRunning),
+		Activity:   string(state.ActivityWorking),
+		StartWrite: true,
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag2.ID, store.AgentStatusUpdate{
+		Phase:   string(state.PhaseError),
+		IfRunID: "run-sink-2",
+	}))
+
+	var evs []store.TriggerEvent
+	require.Eventually(t, func() bool {
+		st, stErr := ls.LifecycleOutboxStats(ctx)
+		if stErr != nil || st.Pending != 0 {
+			return false
+		}
+		res, lErr := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
+			ProjectID:  f.projectID,
+			SourceKind: store.TriggerSourceKindAgentLifecycle,
+		}, store.ListOptions{Limit: 20})
+		if lErr != nil {
+			return false
+		}
+		evs = res.Items
+		return len(evs) == 3
+	}, 5*time.Second, 25*time.Millisecond)
+
+	seenTypes := map[string]bool{}
+	for _, ev := range evs {
+		seenTypes[ev.Type] = true
+	}
+	assert.True(t, seenTypes["agent.stalled"], "expected agent.stalled trigger event")
+	assert.True(t, seenTypes["agent.stopped"], "expected agent.stopped trigger event")
+	assert.True(t, seenTypes["agent.errored"], "expected agent.errored trigger event")
+	assert.Empty(t, sink.Delivered(), "zero telemetry rows may be delivered when hub.lifecycle_events is OFF")
+}
+
 func TestLifecycleTriggers_E2E_DepthCapSkipsTeeKeepsTelemetry(t *testing.T) {
 	ctx := context.Background()
 	f := setupTriggersTestFixture(t)
@@ -409,27 +511,91 @@ func TestLifecycleTriggers_E2E_DepthCapSkipsTeeKeepsTelemetry(t *testing.T) {
 	ls, ok := s.(lifecycleEventStore)
 	require.True(t, ok)
 
+	srv.config.HubIDPinned = true
+	sink := telemetryemit.NewMemorySink()
+	counters := telemetryemit.NewMemoryCounters()
+	srv.SetLifecycleEventsSink(sink, counters)
 	setLifecycleExperimentsForTest(t, srv, map[string]bool{
 		experiments.Triggers:          true,
+		experiments.LifecycleEvents:   true,
 		experiments.LifecycleTriggers: true,
 	})
+	_ = srv.startLifecycleEvents(ctx)
+	t.Cleanup(func() { srv.stopLifecycleEvents(ctx) })
 
-	// Depth-4 row must be skipped by emitLifecycleTriggerEvent while telemetry
-	// sink still receives the payload.
-	agID := uuid.NewString()
-	row := store.LifecycleOutboxRow{
-		EventID:    uuid.NewString(),
-		AgentID:    agID,
-		CreatedAt:  time.Now().UTC(),
-		TriggerExt: []byte(`{"v":1,"stage":"stopped","project_id":"` + f.projectID + `","transition":"stopped","stop_kind":"stopped","cause":{"trigger_id":"` + uuid.NewString() + `","fire_id":"` + uuid.NewString() + `","depth":4}}`),
+	ag := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "depth-cap-worker",
+		Name:      "Depth Cap Worker",
+		ProjectID: f.projectID,
+		Phase:     string(state.PhaseCreated),
+		RunID:     "run-depth-1",
 	}
-	require.NoError(t, emitLifecycleTriggerEvent(ctx, srv, row))
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err := s.SetAgentRunID(ctx, ag.ID, "run-depth-1", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseRunning),
+		Activity:   string(state.ActivityWorking),
+		StartWrite: true,
+	}))
+	require.Eventually(t, func() bool {
+		st, stErr := ls.LifecycleOutboxStats(ctx)
+		return stErr == nil && st.Pending == 0 && len(sink.Delivered()) == 2
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Seed a fired trigger fire at parent depth = MaxTriggerCauseDepth (3) so the
+	// subsequent stop transition is attributed with depth 4 (> MaxTriggerCauseDepth).
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	parentEvID := uuid.NewString()
+	require.NoError(t, s.CreateTriggerEvent(ctx, &store.TriggerEvent{
+		ID:         parentEvID,
+		ProjectID:  f.projectID,
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   f.projectID,
+		Type:       "webhook.test",
+		Subject:    "agent:" + ag.ID,
+		DedupKey:   "depth-parent-" + parentEvID,
+		OccurredAt: now,
+		ReceivedAt: now,
+		Attributes: map[string]string{"cause_depth": "3"},
+		Status:     store.TriggerEventStatusPending,
+		CreatedAt:  now,
+	}))
+	fin := now
+	claimed, _, err := s.ClaimTriggerFire(ctx, &store.TriggerFire{
+		ID:            uuid.NewString(),
+		ProjectID:     f.projectID,
+		TriggerID:     uuid.NewString(),
+		EventID:       parentEvID,
+		Subject:       "agent:" + ag.ID,
+		ActionType:    store.TriggerActionMessage,
+		ActionIndex:   0,
+		Status:        store.TriggerFireStatusFired,
+		TargetAgentID: ag.ID,
+		LeaseUntil:    now.Add(time.Minute),
+		StartedAt:     now.Add(-time.Second),
+		FinishedAt:    &fin,
+		CreatedAt:     now.Add(-time.Second),
+	})
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	// Stop the agent -> outbox row has telemetry payload + depth-4 trigger_ext.
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+		Phase:   string(state.PhaseStopped),
+		IfRunID: "run-depth-1",
+	}))
+
+	require.Eventually(t, func() bool {
+		st, stErr := ls.LifecycleOutboxStats(ctx)
+		return stErr == nil && st.Pending == 0 && len(sink.Delivered()) == 3
+	}, 5*time.Second, 25*time.Millisecond)
+
 	evs, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{
 		ProjectID:  f.projectID,
 		SourceKind: store.TriggerSourceKindAgentLifecycle,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	assert.Empty(t, evs.Items, "A7: depth-4 row must not emit a trigger event")
-	_ = ls
-	_ = lifecycleevents.MaxTriggerCauseDepth
+	assert.Empty(t, evs.Items, "depth-4 row must not emit a trigger event while telemetry still delivers")
 }
