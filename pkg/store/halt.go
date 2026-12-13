@@ -101,3 +101,15 @@ func IsTerminalPhase(phase string) bool {
 func PhaseAtRest(phase string) bool {
 	return IsTerminalPhase(phase) || state.Phase(phase) == state.PhaseSuspended
 }
+
+// IsGenericShutdownMessage reports whether msg is empty or one of the
+// boilerplate shutdown strings emitted by sciontool/hooks during graceful
+// container teardown ("Agent shutting down", "Agent stopped", "Session ended").
+func IsGenericShutdownMessage(msg string) bool {
+	switch msg {
+	case "", "Agent shutting down", "Agent stopped", "Session ended":
+		return true
+	default:
+		return false
+	}
+}

@@ -2004,6 +2004,13 @@ type AgentStatusUpdate struct {
 	// before the hub's post-stop status write ran. Internal to the hub —
 	// json:"-".
 	RetainedActivity string `json:"-"`
+	// RetainedMessage, when non-empty on a Phase=suspended update, supplies
+	// the pre-stop status message to preserve if a container or runtime
+	// shutdown report overwrote current.Message with a generic shutdown
+	// message ("Agent shutting down", "Agent stopped", "Session ended")
+	// before the hub's post-stop status write ran. Internal to the hub —
+	// json:"-".
+	RetainedMessage string `json:"-"`
 	// IfNoStartClaim, when true, makes the update conditional on no start
 	// claim (or active idle-suspend claim) being held on the locked row;
 	// otherwise UpdateAgentStatus returns ErrClaimPredicate and writes nothing.

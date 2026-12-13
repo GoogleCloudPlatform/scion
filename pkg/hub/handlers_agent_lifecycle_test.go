@@ -403,7 +403,7 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 		"IfNoStartClaim": true, "IfNoActiveIdleClaim": true, "IfAutoWakeReason": true, "StartWrite": true, "SkipContainerStatusIfDeleteHeld": true, "GuardReincarnation": true,
 		"ContainerStatusIf": true, "RuntimeStateIf": true,
 		"ReportSource": true, "ReportRunID": true, "ReportAgentToken": true, "Restore": true, "Result": true,
-		"SuspendReason": true, "RetainedActivity": true, "BackgroundLivenessCaps": true, "PreserveLastSeen": true}
+		"SuspendReason": true, "RetainedActivity": true, "RetainedMessage": true, "BackgroundLivenessCaps": true, "PreserveLastSeen": true}
 
 	typ := reflect.TypeOf(store.AgentStatusUpdate{})
 	for i := 0; i < typ.NumField(); i++ {
@@ -701,4 +701,28 @@ func TestUpdateAgentStatus_RecoversStoppedPhaseOnSameRunActiveHook(t *testing.T)
 		require.NoError(t, err)
 		assert.Equal(t, string(state.PhaseStopped), got.Phase)
 	})
+}
+
+func TestGuardAgentPhaseTransition_SuspendedDropsGenericShutdownMessage(t *testing.T) {
+	suspended := &store.Agent{
+		Phase:   string(state.PhaseSuspended),
+		Message: "Waiting for PR review",
+	}
+	for _, msg := range []string{"Agent shutting down", "Agent stopped", "Session ended"} {
+		su := store.AgentStatusUpdate{
+			Phase:   string(state.PhaseStopped),
+			Message: msg,
+		}
+		guardAgentPhaseTransition(suspended, &su)
+		assert.Empty(t, su.Phase)
+		assert.Empty(t, su.Message, "generic shutdown message %q must be dropped for suspended agent with retained message", msg)
+	}
+
+	// Non-generic message is left alone.
+	su := store.AgentStatusUpdate{
+		Phase:   string(state.PhaseStopped),
+		Message: "custom note",
+	}
+	guardAgentPhaseTransition(suspended, &su)
+	assert.Equal(t, "custom note", su.Message)
 }

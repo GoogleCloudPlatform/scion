@@ -165,11 +165,16 @@ func (d substrateSnapshotsDeps) FinalizeSuspendedAfterSnapshotOp(ctx context.Con
 	newPhase := string(state.PhaseSuspended)
 	suspendReason := string(suspendReasonForCaller(ctx, agent.ID))
 	clearRemnants := opName == "revert"
+	preStopMessage := ""
+	if !clearRemnants {
+		preStopMessage = agent.Message
+	}
 	recorded, err := d.s.recordStopStatus(ctx, agent.ID, stopRunID, opName, store.AgentStatusUpdate{
 		Phase:                 newPhase,
 		ContainerStatus:       "stopped",
 		Activity:              "",
 		RetainedActivity:      preStopRetained,
+		RetainedMessage:       preStopMessage,
 		SuspendReason:         suspendReason,
 		ClearTerminalRemnants: clearRemnants,
 	})

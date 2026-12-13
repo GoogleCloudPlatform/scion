@@ -2273,15 +2273,22 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			//     teardown, while a live status ("running", "Up ...") is held
 			//     unless run intent is running, matching
 			//     heartbeatContainerStatusHeld (ptone/scion#3607).
-			//   - Other harmless fields (Message, ConnectionState,
-			//     RuntimeState, TaskSummary, CurrentTurns, CurrentModelCalls,
-			//     StartedAt, LiveWork timestamps, LastSeen, Updated) still
-			//     apply, matching haltedStickyDrop and Guard 0.
+			//   - Other harmless fields (ConnectionState, RuntimeState,
+			//     TaskSummary, CurrentTurns, CurrentModelCalls, StartedAt,
+			//     LiveWork timestamps, LastSeen, Updated) still apply,
+			//     matching haltedStickyDrop and Guard 0. Generic shutdown
+			//     messages ("Agent shutting down", "Agent stopped",
+			//     "Session ended") are dropped when the suspended row
+			//     already holds a non-generic pre-suspend message so late
+			//     container teardown reports do not hide it.
 			statusOwned = false
 			su.Phase = ""
 			su.Activity = ""
 			su.ExitReason = ""
 			su.ExitCode = nil
+			if store.IsGenericShutdownMessage(su.Message) && !store.IsGenericShutdownMessage(current.Message) {
+				su.Message = ""
+			}
 			if !runIntentRunning(current) && containerStatusIsLive(su.ContainerStatus) {
 				su.ContainerStatus = ""
 			}
@@ -2591,8 +2598,26 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		}
 	}
 
+	// While an auto-suspend claim is held on the row, generic container
+	// shutdown reports ("Agent shutting down", "Agent stopped", "Session ended")
+	// must not overwrite a meaningful pre-suspend status message (so both normal
+	// commits and later sweep recovery keep the agent's reported reason).
+	if isAgentReport(su) && !su.Restore && current.IdleSuspendClaimUntil != nil &&
+		(su.Phase == string(state.PhaseStopping) || su.Phase == string(state.PhaseStopped)) &&
+		store.IsGenericShutdownMessage(su.Message) && !store.IsGenericShutdownMessage(current.Message) {
+		su.Message = ""
+	}
+
 	if su.Message != "" {
 		upd.SetMessage(su.Message)
+	} else if !su.Restore && !su.ClearTerminalRemnants &&
+		strings.EqualFold(su.Phase, string(state.PhaseSuspended)) &&
+		store.IsGenericShutdownMessage(current.Message) {
+		if !store.IsGenericShutdownMessage(su.RetainedMessage) {
+			upd.SetMessage(su.RetainedMessage)
+		} else if current.Message != "" {
+			upd.SetMessage("")
+		}
 	} else if su.ClearMessageIf != "" && current.Message == su.ClearMessageIf {
 		upd.SetMessage("")
 	} else if current.Message == state.StalledNoHookActivityHint &&

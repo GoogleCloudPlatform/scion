@@ -1732,3 +1732,202 @@ func TestAgentStore_ClaimStalledSuspend_AndDeliveryHandshake(t *testing.T) {
 		assert.Empty(t, after.AutoSuspendClaimReason)
 	})
 }
+
+func TestUpdateAgentStatus_RetainsPreStopMessageOnSuspend(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	seedRunning := func(slug, activity, msg string) *store.Agent {
+		t.Helper()
+		a := &store.Agent{
+			ID:        uuid.NewString(),
+			Slug:      slug,
+			Name:      slug,
+			ProjectID: projectID,
+			Phase:     string(state.PhaseRunning),
+			Activity:  activity,
+			Message:   msg,
+		}
+		require.NoError(t, s.CreateAgent(ctx, a))
+		_, err := s.SetRunIntent(ctx, a.ID, store.RunIntentRunning)
+		require.NoError(t, err)
+		runID := "run-" + slug
+		_, err = s.SetAgentRunID(ctx, a.ID, runID, nil)
+		require.NoError(t, err)
+		idleSince := time.Now().UTC().Add(-20 * time.Minute).Truncate(time.Microsecond)
+		_, err = s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetActivitySince(idleSince).
+			SetLastSeen(time.Now().UTC().Add(-15 * time.Second)).
+			Save(ctx)
+		require.NoError(t, err)
+		fresh, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		return fresh
+	}
+
+	postContainerShutdown := func(a *store.Agent) {
+		t.Helper()
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:              string(state.PhaseStopping),
+			Message:            "Agent shutting down",
+			ReportSource:       store.StatusReportSourceAgent,
+			ReportRunID:        a.RunID,
+			ReportAgentToken:   true,
+			GuardReincarnation: true,
+		}))
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:              string(state.PhaseStopped),
+			Message:            "Agent stopped",
+			ExitReason:         string(state.ExitReasonSignaled),
+			ReportSource:       store.StatusReportSourceAgent,
+			ReportRunID:        a.RunID,
+			ReportAgentToken:   true,
+			GuardReincarnation: true,
+		}))
+	}
+
+	t.Run("idle suspend keeps pre-stop status message across container shutdown reports", func(t *testing.T) {
+		a := seedRunning("idle-keep-msg", string(state.ActivityIdle), "Waiting for PR review")
+		_, _, claimUntil, err := s.ClaimIdleSuspend(ctx, a.ID, store.IdleSuspendCondition{
+			RunID:            a.RunID,
+			Activity:         a.Activity,
+			ActivitySince:    *a.ActivitySince,
+			IdleSuspendAfter: 15 * time.Minute,
+			HeartbeatRecency: 2 * time.Minute,
+			ClaimTTL:         30 * time.Second,
+		})
+		require.NoError(t, err)
+
+		postContainerShutdown(a)
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:               string(state.PhaseSuspended),
+			RetainedActivity:    string(state.ActivityIdle),
+			RetainedMessage:     "Waiting for PR review",
+			SuspendReason:       string(state.SuspendReasonIdle),
+			IfRunID:             a.RunID,
+			IfIdleSuspendCommit: &claimUntil,
+		}))
+		require.NoError(t, s.ClearIdleSuspendClaim(ctx, a.ID))
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseSuspended), got.Phase)
+		assert.Equal(t, string(state.SuspendReasonIdle), got.SuspendReason)
+		assert.Equal(t, "Waiting for PR review", got.Message)
+	})
+
+	t.Run("idle suspend without prior message clears generic Agent stopped", func(t *testing.T) {
+		a := seedRunning("idle-no-msg", string(state.ActivityIdle), "")
+		_, _, claimUntil, err := s.ClaimIdleSuspend(ctx, a.ID, store.IdleSuspendCondition{
+			RunID:            a.RunID,
+			Activity:         a.Activity,
+			ActivitySince:    *a.ActivitySince,
+			IdleSuspendAfter: 15 * time.Minute,
+			HeartbeatRecency: 2 * time.Minute,
+			ClaimTTL:         30 * time.Second,
+		})
+		require.NoError(t, err)
+
+		postContainerShutdown(a)
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:               string(state.PhaseSuspended),
+			RetainedActivity:    string(state.ActivityIdle),
+			RetainedMessage:     "",
+			SuspendReason:       string(state.SuspendReasonIdle),
+			IfRunID:             a.RunID,
+			IfIdleSuspendCommit: &claimUntil,
+		}))
+		require.NoError(t, s.ClearIdleSuspendClaim(ctx, a.ID))
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseSuspended), got.Phase)
+		assert.Empty(t, got.Message)
+	})
+
+	t.Run("user suspend restores RetainedMessage after container shutdown reports", func(t *testing.T) {
+		a := seedRunning("user-keep-msg", string(state.ActivityBlocked), "Blocked on design decision")
+		postContainerShutdown(a)
+
+		// Without an auto-suspend claim, the container's shutdown report wrote "Agent stopped".
+		mid, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Agent stopped", mid.Message)
+
+		// The hub's post-stop suspend write restores RetainedMessage.
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:           string(state.PhaseSuspended),
+			RetainedMessage: "Blocked on design decision",
+			SuspendReason:   string(state.SuspendReasonUser),
+		}))
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseSuspended), got.Phase)
+		assert.Equal(t, string(state.SuspendReasonUser), got.SuspendReason)
+		assert.Equal(t, "Blocked on design decision", got.Message)
+	})
+
+	t.Run("normal user stop keeps Agent stopped", func(t *testing.T) {
+		a := seedRunning("user-stop-msg", string(state.ActivityIdle), "Waiting for PR review")
+		postContainerShutdown(a)
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:           string(state.PhaseStopped),
+			ContainerStatus: "stopped",
+		}))
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStopped), got.Phase)
+		assert.Equal(t, "Agent stopped", got.Message)
+	})
+
+	t.Run("crash message during shutdown is preserved and not overwritten by RetainedMessage", func(t *testing.T) {
+		a := seedRunning("crash-msg", string(state.ActivityIdle), "Waiting for PR review")
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:              string(state.PhaseError),
+			Message:            "Agent crashed with exit code 1",
+			ReportSource:       store.StatusReportSourceAgent,
+			ReportRunID:        a.RunID,
+			ReportAgentToken:   true,
+			GuardReincarnation: true,
+		}))
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseError), got.Phase)
+		assert.Equal(t, "Agent crashed with exit code 1", got.Message)
+	})
+
+	t.Run("idle suspend recovery keeps pre-stop status message after expired claim", func(t *testing.T) {
+		a := seedRunning("idle-recover-msg", string(state.ActivityIdle), "Waiting for CI")
+		_, _, claimUntil, err := s.ClaimIdleSuspend(ctx, a.ID, store.IdleSuspendCondition{
+			RunID:            a.RunID,
+			Activity:         a.Activity,
+			ActivitySince:    *a.ActivitySince,
+			IdleSuspendAfter: 15 * time.Minute,
+			HeartbeatRecency: 2 * time.Minute,
+			ClaimTTL:         50 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		postContainerShutdown(a)
+		time.Sleep(80 * time.Millisecond)
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:                string(state.PhaseSuspended),
+			RetainedActivity:     string(state.ActivityIdle),
+			SuspendReason:        string(state.SuspendReasonIdle),
+			IfRunID:              a.RunID,
+			IfIdleSuspendRecover: &claimUntil,
+		}))
+
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseSuspended), got.Phase)
+		assert.Equal(t, "Waiting for CI", got.Message)
+	})
+}
