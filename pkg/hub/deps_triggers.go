@@ -422,9 +422,14 @@ func (d triggerDeps) SetTriggerSimulateRateWindow(dur time.Duration) {
 	d.s.triggers.mu.Unlock()
 }
 
-const maxTriggerSimulateRateEntries = 1000
+const (
+	maxTriggerSimulateRateEntries       = 1000
+	maxTriggerSimulatePerProjectPerWin  = 10
+	triggerSimulateSlotPrefix           = "s\x00"
+	triggerSimulateProjectCeilingPrefix = "c\x00"
+)
 
-func (d triggerDeps) AllowTriggerSimulate(projectID string) bool {
+func (d triggerDeps) AllowTriggerSimulate(projectID, principalID string) bool {
 	if d.s == nil {
 		return false
 	}
@@ -443,22 +448,63 @@ func (d triggerDeps) AllowTriggerSimulate(projectID string) bool {
 	}
 	now := time.Now()
 	if d.s.triggers.simulateLastAt == nil {
-		d.s.triggers.simulateLastAt = make(map[string]time.Time)
+		d.s.triggers.simulateLastAt = make(map[string]triggerSimulateRateEntry)
 	}
-	if last, ok := d.s.triggers.simulateLastAt[projectID]; ok && now.Sub(last) < win {
+
+	slotKey := triggerSimulateSlotPrefix + projectID
+	if principalID != "" {
+		slotKey = triggerSimulateSlotPrefix + projectID + "\x00" + principalID
+	}
+	ceilingKey := triggerSimulateProjectCeilingPrefix + projectID
+
+	slot, slotExists := d.s.triggers.simulateLastAt[slotKey]
+	if slotExists && now.Sub(slot.windowStart) < win {
 		return false
 	}
-	if _, exists := d.s.triggers.simulateLastAt[projectID]; !exists && len(d.s.triggers.simulateLastAt) >= maxTriggerSimulateRateEntries {
-		for k, ts := range d.s.triggers.simulateLastAt {
-			if now.Sub(ts) >= win {
+	ceiling, ceilingExists := d.s.triggers.simulateLastAt[ceilingKey]
+	ceilingActive := ceilingExists && now.Sub(ceiling.windowStart) < win
+	if ceilingActive && ceiling.count >= maxTriggerSimulatePerProjectPerWin {
+		return false
+	}
+
+	needed := 0
+	if !slotExists {
+		needed++
+	}
+	if !ceilingExists {
+		needed++
+	}
+	if needed > 0 && len(d.s.triggers.simulateLastAt)+needed > maxTriggerSimulateRateEntries {
+		for k, e := range d.s.triggers.simulateLastAt {
+			if now.Sub(e.windowStart) >= win {
 				delete(d.s.triggers.simulateLastAt, k)
 			}
 		}
-		if len(d.s.triggers.simulateLastAt) >= maxTriggerSimulateRateEntries {
+		_, slotExists = d.s.triggers.simulateLastAt[slotKey]
+		ceiling, ceilingExists = d.s.triggers.simulateLastAt[ceilingKey]
+		ceilingActive = ceilingExists && now.Sub(ceiling.windowStart) < win
+		needed = 0
+		if !slotExists {
+			needed++
+		}
+		if !ceilingExists {
+			needed++
+		}
+		if len(d.s.triggers.simulateLastAt)+needed > maxTriggerSimulateRateEntries {
 			return false
 		}
 	}
-	d.s.triggers.simulateLastAt[projectID] = now
+
+	d.s.triggers.simulateLastAt[slotKey] = triggerSimulateRateEntry{windowStart: now}
+	if ceilingActive {
+		ceiling.count++
+		d.s.triggers.simulateLastAt[ceilingKey] = ceiling
+	} else {
+		d.s.triggers.simulateLastAt[ceilingKey] = triggerSimulateRateEntry{
+			windowStart: now,
+			count:       1,
+		}
+	}
 	return true
 }
 
@@ -981,10 +1027,10 @@ func (s *Server) SetTriggerSimulateAuditSink(sink trigger.SimulateAuditSink) {
 	s.triggerSvc().SetTriggerSimulateAuditSink(sink)
 }
 
-// SetTriggerSimulateRateWindow overrides the per-project replica rate window
-// for POST /triggers/simulate (test helper). Zero uses the 250ms default; a
-// negative duration disables the cap for tests that issue rapid sequential
-// simulate calls against the same project.
+// SetTriggerSimulateRateWindow overrides the dry-run replica rate window for
+// POST /triggers/simulate and POST /triggers/validate (test helper). Zero uses
+// the 250ms default; a negative duration disables the cap for tests that issue
+// rapid sequential calls against the same project.
 func (s *Server) SetTriggerSimulateRateWindow(d time.Duration) {
 	s.triggerSvc().SetTriggerSimulateRateWindow(d)
 }

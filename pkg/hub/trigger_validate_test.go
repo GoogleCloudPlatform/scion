@@ -279,7 +279,7 @@ func TestTriggerValidate(t *testing.T) {
 
 	t.Run("rate_limiter_inherited_from_simulate", func(t *testing.T) {
 		f := setupTriggersTestFixture(t)
-		f.srv.SetTriggerSimulateRateWindow(250 * time.Millisecond)
+		f.srv.SetTriggerSimulateRateWindow(time.Minute)
 		t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
 
 		payload := triggerhandlers.ValidateTriggerMatchRequest{
@@ -291,13 +291,32 @@ func TestTriggerValidate(t *testing.T) {
 			},
 		}
 
+		// Principal 1 (member): first call succeeds.
 		rec1 := f.doTrigger(t, f.memberAuth, "validate", http.MethodPost, payload)
 		require.Equal(t, http.StatusOK, rec1.Code, "first call should succeed: %s", rec1.Body.String())
 
+		// Principal 2 (owner) in the same project: allowed within the same window.
+		recOther := f.doTrigger(t, f.ownerAuth, "validate", http.MethodPost, payload)
+		require.Equal(t, http.StatusOK, recOther.Code, "second principal in same project should succeed: %s", recOther.Body.String())
+
+		// Principal 1 (member) immediate repeat: rate-limited (429), no principal ID in text.
 		rec2 := f.doTrigger(t, f.memberAuth, "validate", http.MethodPost, payload)
-		require.Equal(t, http.StatusTooManyRequests, rec2.Code, "second immediate call must be rate limited: %s", rec2.Body.String())
+		require.Equal(t, http.StatusTooManyRequests, rec2.Code, "second immediate call for same principal must be rate limited: %s", rec2.Body.String())
 		assert.Equal(t, "1", rec2.Header().Get("Retry-After"))
 		assert.Contains(t, rec2.Body.String(), "rate_limited")
+		assert.Contains(t, rec2.Body.String(), "trigger validate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
+		assert.NotContains(t, rec2.Body.String(), f.memberAuth.ID(), "429 text must never contain principal ID")
+
+		// Validate and simulate share ONE dry-run slot per (project, principal):
+		// owner already consumed their slot on validate above, so simulate returns 429.
+		recSim := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, triggerhandlers.SimulateTriggersRequest{
+			EventID: "non-existent-event-id",
+		})
+		require.Equal(t, http.StatusTooManyRequests, recSim.Code, "simulate must share dry-run slot with validate for same principal: %s", recSim.Body.String())
+		assert.Equal(t, "1", recSim.Header().Get("Retry-After"))
+		assert.Contains(t, recSim.Body.String(), "rate_limited")
+		assert.Contains(t, recSim.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
+		assert.NotContains(t, recSim.Body.String(), f.ownerAuth.ID())
 	})
 
 	t.Run("authz_matrix_and_cross_project", func(t *testing.T) {

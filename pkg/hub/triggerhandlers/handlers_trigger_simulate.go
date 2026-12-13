@@ -84,10 +84,10 @@ func (svc Service) triggerSimulateAudit() trigger.SimulateAuditSink {
 
 const DefaultTriggerSimulateRateWindow = 250 * time.Millisecond
 
-// SetTriggerSimulateRateWindow overrides the per-project replica rate window
-// for POST /triggers/simulate (test helper). Zero uses the 250ms default; a
-// negative duration disables the cap for tests that issue rapid sequential
-// simulate calls against the same project.
+// SetTriggerSimulateRateWindow overrides the dry-run rate window for
+// POST /triggers/simulate and POST /triggers/validate (test helper). Zero uses
+// the 250ms default; a negative duration disables the cap for tests that issue
+// rapid sequential calls against the same project.
 func (svc Service) SetTriggerSimulateRateWindow(d time.Duration) {
 	if svc.d == nil {
 		return
@@ -95,13 +95,20 @@ func (svc Service) SetTriggerSimulateRateWindow(d time.Duration) {
 	svc.d.SetTriggerSimulateRateWindow(d)
 }
 
-// allowTriggerSimulate enforces the design §3.3 hard cap of one simulate
-// request per 250 ms per project per replica.
-func (svc Service) allowTriggerSimulate(projectID string) bool {
+// allowTriggerSimulate enforces the dry-run rate limit for simulate and
+// validate: one request per 250 ms per (project, principal) plus a per-project
+// fixed-window ceiling (10 requests per 250 ms) per replica. The principal ID
+// comes strictly from the authenticated identity in ctx (user ID, agent ID, or
+// UAT subject ID); an empty principal falls back to the project-only slot.
+func (svc Service) allowTriggerSimulate(ctx context.Context, projectID string) bool {
 	if svc.d == nil {
 		return false
 	}
-	return svc.d.AllowTriggerSimulate(projectID)
+	var principalID string
+	if id := svc.identityFromContext(ctx); id != nil {
+		principalID = id.ID()
+	}
+	return svc.d.AllowTriggerSimulate(projectID, principalID)
 }
 
 // SimulateTriggers handles POST /api/v1/projects/{projectId}/triggers/simulate.
@@ -121,10 +128,10 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 	}
 	ctx := r.Context()
 
-	if !svc.allowTriggerSimulate(projectID) {
+	if !svc.allowTriggerSimulate(ctx, projectID) {
 		w.Header().Set("Retry-After", "1")
 		apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited,
-			"trigger simulate rate limit exceeded (max 1 request per 250ms per project)", nil)
+			"trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)", nil)
 		return
 	}
 

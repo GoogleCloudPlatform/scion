@@ -41,6 +41,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
+// triggerSimulateRateEntry records either a single-request (project, principal)
+// / project-only slot timestamp or a fixed-window per-project ceiling counter.
+type triggerSimulateRateEntry struct {
+	windowStart time.Time
+	count       int
+}
+
 // triggerRuntime holds the hub's shared trigger.event and trigger.fire_retry
 // durablequeue handles, agent-status nudge subscriber, and background drainer
 // lifecycle state. The zero value is ready to use.
@@ -50,8 +57,8 @@ type triggerRuntime struct {
 	ruleMetrics          *trigger.OTelRuleEvalMetrics
 	templateRefusalAudit trigger.TemplateRefusalAuditSink
 	simulateAudit        trigger.SimulateAuditSink
-	simulateLastAt       map[string]time.Time // per-project 250ms simulate rate cap (§3.3)
-	simulateRateWindow   time.Duration        // zero uses defaultTriggerSimulateRateWindow (250ms); negative disables in tests
+	simulateLastAt       map[string]triggerSimulateRateEntry // per-(project, principal) 250ms slot + per-project fixed-window ceiling (§3.3)
+	simulateRateWindow   time.Duration                       // zero uses defaultTriggerSimulateRateWindow (250ms); negative disables in tests
 	drainer              *durablequeue.Drainer
 	retryDrainer         *durablequeue.Drainer
 	cancel               context.CancelFunc

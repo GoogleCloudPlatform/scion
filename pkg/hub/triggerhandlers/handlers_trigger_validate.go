@@ -44,8 +44,9 @@ type ValidateTriggerMatchResponse struct {
 // Security invariant (dry-run side-effect-free):
 //   - Requires trigger.read on the project (enforced by HandleTriggers).
 //   - Request body is capped by MaxTriggerRequestBodyBytes.
-//   - Shares the per-project dry-run rate limiter with simulate
-//     (AllowTriggerSimulate, 1 request per 250ms per project per replica).
+//   - Shares the dry-run rate limiter with simulate
+//     (AllowTriggerSimulate: 1 request per 250ms per (project, principal)
+//     plus a 10-request per-project fixed-window ceiling per replica).
 //   - Zero side effects: never writes to the store, never creates proposals,
 //     decision cards, or triggers, never emits audit records, never invalidates
 //     or populates the runtime compile cache (CELDialect.Compile bypasses the
@@ -61,10 +62,10 @@ func (svc Service) ValidateTriggerMatch(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	if !svc.allowTriggerSimulate(projectID) {
+	if !svc.allowTriggerSimulate(r.Context(), projectID) {
 		w.Header().Set("Retry-After", "1")
 		apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited,
-			"trigger validate rate limit exceeded (max 1 request per 250ms per project)", nil)
+			"trigger validate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)", nil)
 		return
 	}
 

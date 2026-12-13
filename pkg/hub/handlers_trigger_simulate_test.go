@@ -2139,3 +2139,283 @@ func (p *spySimulateEventPublisher) Subscribe(_ ...string) (<-chan Event, func()
 	return ch, func() {}
 }
 func (p *spySimulateEventPublisher) Close() {}
+
+// TestTriggerSimulate_RateLimitByProjectAndPrincipal verifies ptone/scion#10295:
+// the trigger simulate/validate rate limit is keyed by (project, principal),
+// where principal is the authenticated caller's stable identity (user, agent,
+// or UAT subject) rather than project-only or display name.
+func TestTriggerSimulate_RateLimitByProjectAndPrincipal(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+
+	// Use a generous window so slow containers cannot race the rate cap.
+	f.srv.SetTriggerSimulateRateWindow(time.Minute)
+	t.Cleanup(func() { f.srv.SetTriggerSimulateRateWindow(0) })
+
+	// Create a webhook endpoint + stored event in primary project (f.projectID).
+	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{
+		Name: "rl-sim-hook",
+	})
+	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
+	var ep WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+
+	now := time.Now().UTC().Truncate(time.Second)
+	ev := &store.TriggerEvent{
+		ID:           api.NewUUID(),
+		ProjectID:    f.projectID,
+		SourceKind:   store.TriggerSourceKindWebhook,
+		SourceID:     ep.ID,
+		Type:         "deploy.started",
+		Subject:      "svc/rl",
+		DedupKey:     "rl-sim-dedup-1",
+		OccurredAt:   now,
+		ReceivedAt:   now,
+		Attributes:   map[string]string{"endpoint_name": ep.Name},
+		Payload:      `{"env":"prod"}`,
+		PayloadBytes: 14,
+		Status:       store.TriggerEventStatusProcessed,
+		CreatedAt:    now,
+	}
+	require.NoError(t, f.store.CreateTriggerEvent(ctx, ev))
+
+	// Create an agent-owned endpoint + stored event so f.agentAAuth has read visibility.
+	agentEpRec := f.doWebhookEndpoint(t, f.agentAAuth, "", http.MethodPost, CreateWebhookEndpointRequest{
+		Name: "rl-agent-sim-hook",
+	})
+	require.Equal(t, http.StatusCreated, agentEpRec.Code, agentEpRec.Body.String())
+	var agentEp WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(agentEpRec.Body.Bytes(), &agentEp))
+
+	agentEv := &store.TriggerEvent{
+		ID:           api.NewUUID(),
+		ProjectID:    f.projectID,
+		SourceKind:   store.TriggerSourceKindWebhook,
+		SourceID:     agentEp.ID,
+		Type:         "webhook.received",
+		Subject:      "agent-rl",
+		DedupKey:     "rl-sim-dedup-agent",
+		OccurredAt:   now,
+		ReceivedAt:   now,
+		Attributes:   map[string]string{"endpoint_name": agentEp.Name},
+		Payload:      `{"ok":true}`,
+		PayloadBytes: 11,
+		Status:       store.TriggerEventStatusProcessed,
+		CreatedAt:    now,
+	}
+	require.NoError(t, f.store.CreateTriggerEvent(ctx, agentEv))
+
+	// Create an endpoint + stored event in f.otherProjID (where f.ownerAuth is owner).
+	doOtherWebhook := func(id Identity, method, subPath string, body any) *httptest.ResponseRecorder {
+		path := "/api/v1/projects/" + f.otherProjID + "/webhook-endpoints"
+		if subPath != "" {
+			path += "/" + subPath
+		}
+		req := authoredRequest(t, id, method, path, body)
+		rec := httptest.NewRecorder()
+		f.srv.handleWebhookEndpoints(rec, req, f.otherProjID, subPath)
+		return rec
+	}
+	doOtherTrigger := func(id Identity, method, subPath string, body any) *httptest.ResponseRecorder {
+		path := "/api/v1/projects/" + f.otherProjID + "/triggers"
+		if subPath != "" {
+			path += "/" + subPath
+		}
+		req := authoredRequest(t, id, method, path, body)
+		rec := httptest.NewRecorder()
+		f.srv.handleTriggers(rec, req, f.otherProjID, subPath)
+		return rec
+	}
+
+	otherEpRec := doOtherWebhook(f.ownerAuth, http.MethodPost, "", CreateWebhookEndpointRequest{
+		Name: "rl-other-hook",
+	})
+	require.Equal(t, http.StatusCreated, otherEpRec.Code, otherEpRec.Body.String())
+	var otherEp WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(otherEpRec.Body.Bytes(), &otherEp))
+
+	otherEv := &store.TriggerEvent{
+		ID:           api.NewUUID(),
+		ProjectID:    f.otherProjID,
+		SourceKind:   store.TriggerSourceKindWebhook,
+		SourceID:     otherEp.ID,
+		Type:         "deploy.started",
+		Subject:      "svc/other",
+		DedupKey:     "rl-sim-dedup-other",
+		OccurredAt:   now,
+		ReceivedAt:   now,
+		Attributes:   map[string]string{"endpoint_name": otherEp.Name},
+		Payload:      `{"env":"prod"}`,
+		PayloadBytes: 14,
+		Status:       store.TriggerEventStatusProcessed,
+		CreatedAt:    now,
+	}
+	require.NoError(t, f.store.CreateTriggerEvent(ctx, otherEv))
+
+	t.Run("two_principals_same_project_both_allowed_same_principal_limited", func(t *testing.T) {
+		f.srv.SetTriggerSimulateRateWindow(time.Minute)
+
+		// Principal 1 (member): first call allowed.
+		rec1 := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusOK, rec1.Code, "member first simulate should succeed: %s", rec1.Body.String())
+
+		// Principal 2 (owner) in the same project: allowed within the same window.
+		rec2 := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusOK, rec2.Code, "owner simulate in same project must not be blocked by member: %s", rec2.Body.String())
+
+		// Principal 3 (agent) in the same project: also allowed within the same window.
+		rec3 := f.doTrigger(t, f.agentAAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: agentEv.ID})
+		require.Equal(t, http.StatusOK, rec3.Code, "agent simulate in same project must not be blocked by users: %s", rec3.Body.String())
+
+		// Same principal (member): second immediate call is rate-limited (429).
+		recMemberAgain := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusTooManyRequests, recMemberAgain.Code, recMemberAgain.Body.String())
+		assert.Equal(t, "1", recMemberAgain.Header().Get("Retry-After"))
+		assert.Contains(t, recMemberAgain.Body.String(), ErrCodeRateLimited)
+		assert.Contains(t, recMemberAgain.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
+		assert.NotContains(t, recMemberAgain.Body.String(), f.memberAuth.ID(), "429 text must never leak principal ID")
+		assert.NotContains(t, recMemberAgain.Body.String(), f.ownerAuth.ID(), "429 text must never leak other principal ID")
+
+		// Same principal (agent): second immediate call is rate-limited (429).
+		recAgentAgain := f.doTrigger(t, f.agentAAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: agentEv.ID})
+		require.Equal(t, http.StatusTooManyRequests, recAgentAgain.Code, recAgentAgain.Body.String())
+		assert.Equal(t, "1", recAgentAgain.Header().Get("Retry-After"))
+		assert.Contains(t, recAgentAgain.Body.String(), ErrCodeRateLimited)
+		assert.Contains(t, recAgentAgain.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
+		assert.NotContains(t, recAgentAgain.Body.String(), f.agentAAuth.ID(), "429 text must never leak agent principal ID")
+
+		// Spoofed headers or query parameters must not bypass the authenticated principal's slot.
+		recSpoof := f.doTriggerWithHeaders(t, f.memberAuth, "simulate?principal=other-user", http.MethodPost,
+			SimulateTriggersRequest{EventID: ev.ID},
+			map[string]string{"X-User-ID": "spoofed-user", "X-Principal-ID": "spoofed-principal"})
+		require.Equal(t, http.StatusTooManyRequests, recSpoof.Code, "spoofed header/query must not bypass principal rate limit: %s", recSpoof.Body.String())
+		assert.NotContains(t, recSpoof.Body.String(), f.memberAuth.ID())
+		assert.NotContains(t, recSpoof.Body.String(), "spoofed-user")
+	})
+
+	t.Run("uat_subject_shares_slot_with_underlying_user_not_other_users", func(t *testing.T) {
+		f.srv.SetTriggerSimulateRateWindow(time.Minute)
+
+		memberUAT := NewScopedUserIdentityWithCeiling(
+			f.memberAuth, f.projectID, []string{string(store.UATScopeProjectRead)}, "uat-member-1",
+			permissions.FrozenPermissionCeiling{
+				Version:       permissions.CeilingVersionV1,
+				PermissionIDs: []string{"trigger.read"},
+			},
+		)
+		ownerUAT := NewScopedUserIdentityWithCeiling(
+			f.ownerAuth, f.projectID, []string{string(store.UATScopeProjectRead)}, "uat-owner-1",
+			permissions.FrozenPermissionCeiling{
+				Version:       permissions.CeilingVersionV1,
+				PermissionIDs: []string{"trigger.read"},
+			},
+		)
+
+		// Member simulates via UAT -> allowed.
+		rec1 := f.doTrigger(t, memberUAT, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+
+		// Same member simulating directly (or via UAT) within window -> 429 (same UAT subject).
+		rec2 := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusTooManyRequests, rec2.Code, "user must share rate slot with their own UAT subject: %s", rec2.Body.String())
+
+		// Different UAT subject (owner) in same project -> allowed.
+		rec3 := f.doTrigger(t, ownerUAT, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusOK, rec3.Code, "different UAT subject must have its own slot: %s", rec3.Body.String())
+	})
+
+	t.Run("same_principal_different_projects_not_cross_limited", func(t *testing.T) {
+		f.srv.SetTriggerSimulateRateWindow(time.Minute)
+
+		// Owner simulates in primary project -> allowed.
+		rec1 := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+
+		// Same owner immediately simulates in other project -> allowed (independent project key).
+		rec2 := doOtherTrigger(f.ownerAuth, http.MethodPost, "simulate", SimulateTriggersRequest{EventID: otherEv.ID})
+		require.Equal(t, http.StatusOK, rec2.Code, "same principal in another project must not be cross-limited: %s", rec2.Body.String())
+
+		// Same owner repeating in other project -> 429.
+		rec3 := doOtherTrigger(f.ownerAuth, http.MethodPost, "simulate", SimulateTriggersRequest{EventID: otherEv.ID})
+		require.Equal(t, http.StatusTooManyRequests, rec3.Code, rec3.Body.String())
+	})
+
+	t.Run("same_display_name_distinct_ids_not_cross_limited", func(t *testing.T) {
+		f.srv.SetTriggerSimulateRateWindow(time.Minute)
+
+		// Create a second member with the exact same DisplayName as f.memberAuth.
+		dupUser := &store.User{
+			ID:          api.NewUUID(),
+			Email:       "dup-display@triggers.example.com",
+			DisplayName: f.memberAuth.DisplayName(),
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     now,
+		}
+		require.NoError(t, f.store.CreateUser(ctx, dupUser))
+		rd, err := f.store.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+		require.NoError(t, err)
+		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      dupUser.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedBy:        f.owner.ID,
+			CreatedAt:        now,
+		})
+		require.NoError(t, err)
+		dupAuth := NewAuthenticatedUser(dupUser.ID, dupUser.Email, dupUser.DisplayName, dupUser.Role, "api")
+
+		rec1 := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+
+		rec2 := f.doTrigger(t, dupAuth, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusOK, rec2.Code, "distinct user IDs sharing a display name must have independent slots: %s", rec2.Body.String())
+	})
+
+	t.Run("per_project_ceiling_11th_principal_returns_429_per_project", func(t *testing.T) {
+		f.srv.SetTriggerSimulateRateWindow(time.Minute)
+
+		rd, err := f.store.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+		require.NoError(t, err)
+
+		var principals []UserIdentity
+		for i := 1; i <= maxTriggerSimulatePerProjectPerWin+1; i++ {
+			u := &store.User{
+				ID:          api.NewUUID(),
+				Email:       fmt.Sprintf("ceil-user-%02d@triggers.example.com", i),
+				DisplayName: fmt.Sprintf("Ceil User %02d", i),
+				Role:        store.UserRoleMember,
+				Status:      "active",
+				Created:     now,
+			}
+			require.NoError(t, f.store.CreateUser(ctx, u))
+			_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+				RoleDefinitionID: rd.ID,
+				PrincipalType:    store.RoleBindingPrincipalUser,
+				PrincipalID:      u.ID,
+				ScopeType:        store.RoleScopeProject,
+				ScopeID:          f.projectID,
+				CreatedBy:        f.owner.ID,
+				CreatedAt:        now,
+			})
+			require.NoError(t, err)
+			principals = append(principals, NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, "api"))
+		}
+
+		for i := 0; i < maxTriggerSimulatePerProjectPerWin; i++ {
+			rec := f.doTrigger(t, principals[i], "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+			require.Equal(t, http.StatusOK, rec.Code, "principal %d within ceiling should succeed: %s", i+1, rec.Body.String())
+		}
+
+		// 11th distinct principal in the same project within the same window -> 429 per project.
+		eleventh := principals[maxTriggerSimulatePerProjectPerWin]
+		rec11 := f.doTrigger(t, eleventh, "simulate", http.MethodPost, SimulateTriggersRequest{EventID: ev.ID})
+		require.Equal(t, http.StatusTooManyRequests, rec11.Code, "11th request in window must hit per-project ceiling: %s", rec11.Body.String())
+		assert.Equal(t, "1", rec11.Header().Get("Retry-After"))
+		assert.Contains(t, rec11.Body.String(), ErrCodeRateLimited)
+		assert.Contains(t, rec11.Body.String(), "trigger simulate rate limit exceeded (1 request per 250ms per caller, 10 per 250ms per project)")
+		assert.NotContains(t, rec11.Body.String(), eleventh.ID(), "429 ceiling response must not contain principal ID")
+	})
+}

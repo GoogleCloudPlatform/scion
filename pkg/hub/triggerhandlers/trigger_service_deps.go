@@ -218,7 +218,7 @@ type Deps interface {
 	SetTriggerSimulateAuditSink(sink trigger.SimulateAuditSink)
 	TriggerSimulateAudit() trigger.SimulateAuditSink
 	SetTriggerSimulateRateWindow(d time.Duration)
-	AllowTriggerSimulate(projectID string) bool
+	AllowTriggerSimulate(projectID, principalID string) bool
 	TriggerPreFireRefuser() trigger.PreFireRefuser
 	AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error)
 	NeedsTriggerEventEnrichment(ev *hubfire.FireEvent) bool
