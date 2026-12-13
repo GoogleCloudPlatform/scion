@@ -6458,13 +6458,31 @@ func telemetryGCPProjectFromSettings(cfg *config.GlobalConfig) string {
 }
 
 // telemetryGCPProjectFromSecret reads the scion-telemetry-gcp-credentials hub
-// secret and extracts the project_id from the SA key JSON.
+// secret from a database-backed, agent-deliverable metadata record and extracts
+// the project_id from the SA key JSON. Using GetMeta + FetchValues keeps the
+// Hub database as the source of truth so a Secret Manager entry with no DB
+// record — or a non-deliverable hub record that agents cannot use — does not
+// cause the metrics dashboard to report telemetry export as configured.
 func telemetryGCPProjectFromSecret(ctx context.Context, sb secret.SecretBackend, hubID string) string {
-	sw, err := sb.Get(ctx, "scion-telemetry-gcp-credentials", secret.ScopeHub, hubID)
-	if err != nil || sw == nil || sw.Value == "" {
+	if sb == nil {
 		return ""
 	}
-	return gcputil.ParseProjectID([]byte(sw.Value))
+	meta, err := sb.GetMeta(ctx, "scion-telemetry-gcp-credentials", secret.ScopeHub, hubID)
+	if err != nil || meta == nil {
+		return ""
+	}
+	if meta.SecretType != store.SecretTypeFile || !secret.HubSecretDeliverable(*meta) {
+		return ""
+	}
+	results, err := sb.FetchValues(ctx, []secret.SecretMeta{*meta})
+	if err != nil {
+		return ""
+	}
+	res, ok := results[meta.ID]
+	if !ok || res.Err != nil || res.Value == "" {
+		return ""
+	}
+	return gcputil.ParseProjectID([]byte(res.Value))
 }
 
 // hubExitSequence flushes telemetry providers in reverse registration order.

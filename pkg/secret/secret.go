@@ -226,7 +226,7 @@ type SecretBackend interface {
 	// rather than a specific recorded metadata version. It exists for the
 	// fixed set of hub-internal callers that read a value directly, outside
 	// the material-selection flow: hub infrastructure secrets (signing keys,
-	// OIDC keys, telemetry credentials), hub-side git clone credentials that
+	// OIDC keys), hub-side git clone credentials that
 	// are never delivered to an agent, and the agent material paths that
 	// have not yet switched to FetchValues. On the GCP backend, when no Hub
 	// database record exists, Get still falls back to a Secret Manager

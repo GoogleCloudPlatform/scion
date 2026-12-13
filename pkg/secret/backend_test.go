@@ -958,7 +958,7 @@ var hubInternalGetCallers = map[string]int{
 	filepath.Join("pkg", "hub", "material_runtime.go"):              1, // pending FetchValues migration: agent runtime material read (fetchAuthorizedValue)
 	filepath.Join("pkg", "hub", "noauth_delivery.go"):               1, // pending FetchValues migration: NoAuth create GITHUB_TOKEN (noAuthCreateGitToken, project and owner scope)
 	filepath.Join("pkg", "secretmigration", "secretmigration.go"):   1, // hub secret migration helper
-	filepath.Join("cmd", "server_foreground.go"):                    3, // hub startup: signing keys + telemetry credentials
+	filepath.Join("cmd", "server_foreground.go"):                    2, // hub startup: broker plugin secrets
 }
 
 // repoRootFromWD walks up from the current working directory (the package
