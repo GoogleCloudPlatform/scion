@@ -17,6 +17,12 @@ package config
 // HubClassKey is the settings key of the hub class (HubServerConfig.HubClass).
 const HubClassKey = "server.hub.class"
 
+// HubHAKey is the settings key of the explicit multi-instance HA deployment
+// flag (HubServerConfig.HA). Like HubClassKey it is set only in the settings
+// file or the environment (SCION_SERVER_HUB_HA): the server-config API refuses
+// it in every mode.
+const HubHAKey = "server.hub.ha"
+
 // HubGCPProjectIDKey is the settings key of the hub's GCP project
 // (HubServerConfig.GCPProjectID). It selects the service-account minting
 // project, so like HubClassKey it is set only in the settings file or the

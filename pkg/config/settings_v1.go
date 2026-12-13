@@ -2024,6 +2024,9 @@ type V1ServerHubConfig struct {
 	// HubClass is server.hub.class (see HubServerConfig.HubClass). It is
 	// file/env only: the server-config API refuses it in every mode.
 	HubClass string `json:"class,omitempty" yaml:"class,omitempty" koanf:"class"`
+	// HA is server.hub.ha (see HubServerConfig.HA). It is file/env only:
+	// the server-config API refuses it in every mode.
+	HA bool `json:"ha,omitempty" yaml:"ha,omitempty" koanf:"ha"`
 	// TestIdentities is server.hub.test_identities (see
 	// HubServerConfig.TestIdentities). It is file/env only: the
 	// server-config API refuses it in every mode.
@@ -5493,6 +5496,9 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Hub.HubClass != "" {
 			gc.Hub.HubClass = v1.Hub.HubClass
 		}
+		if v1.Hub.HA {
+			gc.Hub.HA = true
+		}
 		if v1.Hub.GCPProjectID != "" {
 			gc.Hub.GCPProjectID = v1.Hub.GCPProjectID
 		}
@@ -6214,6 +6220,7 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 		InternalURL:            gc.Hub.InternalURL,
 		MonitoringDashboardURL: gc.Hub.MonitoringDashboardURL,
 		HubClass:               gc.Hub.HubClass,
+		HA:                     gc.Hub.HA,
 		GCPProjectID:           gc.Hub.GCPProjectID,
 		ReadTimeout:            gc.Hub.ReadTimeout.String(),
 		WriteTimeout:           gc.Hub.WriteTimeout.String(),

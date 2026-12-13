@@ -149,6 +149,13 @@ type HubServerConfig struct {
 	// (see pkg/hub neverAPIWritableSettingsKeys).
 	HubClass string `json:"class,omitempty" yaml:"class,omitempty" koanf:"class"`
 
+	// HA is server.hub.ha (HubHAKey): explicitly marks this hub as a
+	// multi-instance HA deployment, enabling hosted-HA startup guards and
+	// Conduit HA requirements regardless of database driver. Read once at
+	// startup from the settings file or environment (SCION_SERVER_HUB_HA);
+	// default false, never writable through the settings API in any mode.
+	HA bool `json:"ha,omitempty" yaml:"ha,omitempty" koanf:"ha"`
+
 	// TestIdentities is server.hub.test_identities: startup-only settings of
 	// hub-issued test identities, such as the workload issuer allowlist
 	// (ptone/scion#4240, phase X2). Like HubClass it is never writable
