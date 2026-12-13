@@ -369,6 +369,9 @@ export class ScionNav extends LitElement {
 
   private syncProjectNavContext(): void {
     const projectId = projectIdFromNavPath(this.currentPath);
+    if (projectId && decisionsEnabled()) {
+      void ensureProjectNavDecisionsCount(projectId, true);
+    }
     if (projectId === this.projectNavCheckId) return;
     this.projectNavCheckId = projectId;
     this.unsubscribeProjectDecisions?.();
@@ -396,9 +399,6 @@ export class ScionNav extends LitElement {
           this.projectNavContext = ctx;
         }
       });
-    }
-    if (decisionsEnabled()) {
-      void ensureProjectNavDecisionsCount(projectId);
     }
   }
 

@@ -57,20 +57,17 @@ const decisionRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let sseListening = false;
 
 function displayNameFromProject(project: Pick<Project, 'name' | 'slug'>): string {
-  const name = typeof project.name === 'string' ? project.name.trim() : '';
-  if (name) return name;
-  const slug = typeof project.slug === 'string' ? project.slug.trim() : '';
-  return slug;
+  return (
+    (typeof project.name === 'string' && project.name.trim()) ||
+    (typeof project.slug === 'string' && project.slug.trim()) ||
+    ''
+  );
 }
 
 function capabilitiesEqual(a?: Capabilities, b?: Capabilities): boolean {
   const actionsA = a?.actions ?? [];
   const actionsB = b?.actions ?? [];
-  if (actionsA.length !== actionsB.length) return false;
-  for (let i = 0; i < actionsA.length; i++) {
-    if (actionsA[i] !== actionsB[i]) return false;
-  }
-  return true;
+  return actionsA.length === actionsB.length && actionsA.every((v, i) => v === actionsB[i]);
 }
 
 function emitContextChanged(ctx: ProjectNavContext): void {
@@ -197,32 +194,29 @@ export function ensureProjectNavContext(projectId: string): Promise<ProjectNavCo
         authErrors: 'caller',
         suppressAccessDeniedToast: true,
       });
-      if (!res.ok) {
-        const entry = getOrCreateEntry(projectId);
-        entry.loaded = true;
-        return entry;
-      }
-      const raw = (await res.json()) as Project | { project?: Project };
-      const project =
-        raw && typeof raw === 'object' && 'project' in raw && raw.project
-          ? raw.project
-          : (raw as Project);
-      if (project && typeof project.id === 'string' && project.id) {
-        stateManager.seedProjects([project]);
-        const entry = seedProjectNavContext(project);
-        // Resolve GitHub visibility when deep-linking directly to a sub-page
-        // for project owners/admins (Integrations is owner/admin-only).
-        if (
-          canAny(project._capabilities, 'update', 'delete', 'manage') &&
-          getProjectGitHubVisibility(projectId) === undefined
-        ) {
-          if (project.gitRemote) {
-            void fetchProjectGitHub(projectId);
-          } else {
-            setProjectGitHubVisibility(projectId, false);
+      if (res.ok) {
+        const raw = (await res.json()) as Project | { project?: Project };
+        const project =
+          raw && typeof raw === 'object' && 'project' in raw && raw.project
+            ? raw.project
+            : (raw as Project);
+        if (project && typeof project.id === 'string' && project.id) {
+          stateManager.seedProjects([project]);
+          const entry = seedProjectNavContext(project);
+          // Resolve GitHub visibility when deep-linking directly to a sub-page
+          // for project owners/admins (Integrations is owner/admin-only).
+          if (
+            canAny(project._capabilities, 'update', 'delete', 'manage') &&
+            getProjectGitHubVisibility(projectId) === undefined
+          ) {
+            if (project.gitRemote) {
+              void fetchProjectGitHub(projectId);
+            } else {
+              setProjectGitHubVisibility(projectId, false);
+            }
           }
+          return entry;
         }
-        return entry;
       }
       const entry = getOrCreateEntry(projectId);
       entry.loaded = true;
@@ -261,15 +255,19 @@ export function ensureProjectNavDecisionsCount(projectId: string, force = false)
         `/api/v1/projects/${encodeURIComponent(projectId)}/decisions?tab=pending&limit=0`,
         { suppressAccessDeniedToast: true }
       );
-      if (!res.ok) {
-        return contextCache.get(projectId)?.waitingOnYouDecisionsCount ?? 0;
-      }
+      if (!res.ok) throw new Error();
       const data = (await res.json()) as { counts?: { waitingOnYou?: number } } | null;
       const count = typeof data?.counts?.waitingOnYou === 'number' ? data.counts.waitingOnYou : 0;
       setProjectNavDecisionsCount(projectId, count);
       return count;
     } catch {
-      return contextCache.get(projectId)?.waitingOnYouDecisionsCount ?? 0;
+      const entry = contextCache.get(projectId);
+      if (entry && (entry.waitingOnYouDecisionsCount !== 0 || entry.decisionsLoaded)) {
+        entry.waitingOnYouDecisionsCount = 0;
+        entry.decisionsLoaded = false;
+        emitContextChanged(entry);
+      }
+      return 0;
     } finally {
       inflightDecisionFetches.delete(projectId);
     }
@@ -324,23 +322,27 @@ const onChatMessageReceived = (e: Event): void => {
   handleDecisionEvent(data?.projectId);
 };
 
+const onSseResync = (): void => {
+  handleDecisionEvent();
+};
+
+const SSE_LISTENERS: ReadonlyArray<
+  readonly [Parameters<typeof stateManager.addEventListener>[0], EventListener]
+> = [
+  ['decision-updated', onDecisionUpdated],
+  ['chat-message-received', onChatMessageReceived],
+  ['connected', onSseResync],
+  ['agents-resync', onSseResync],
+];
+
 function syncSseListeners(): void {
-  let hasAny = false;
-  for (const count of decisionWatchers.values()) {
-    if (count > 0) {
-      hasAny = true;
-      break;
-    }
+  const hasAny = decisionWatchers.size > 0;
+  if (hasAny === sseListening) return;
+  const op = hasAny ? 'addEventListener' : 'removeEventListener';
+  for (const [ev, fn] of SSE_LISTENERS) {
+    stateManager[op](ev, fn);
   }
-  if (hasAny && !sseListening) {
-    stateManager.addEventListener('decision-updated', onDecisionUpdated);
-    stateManager.addEventListener('chat-message-received', onChatMessageReceived);
-    sseListening = true;
-  } else if (!hasAny && sseListening) {
-    stateManager.removeEventListener('decision-updated', onDecisionUpdated);
-    stateManager.removeEventListener('chat-message-received', onChatMessageReceived);
-    sseListening = false;
-  }
+  sseListening = hasAny;
 }
 
 /**

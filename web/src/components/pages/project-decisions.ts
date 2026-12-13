@@ -33,6 +33,7 @@ import { apiFetch, extractApiError } from '../../client/api.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
+import { setProjectNavDecisionsCount } from '../../client/project-nav-context.js';
 import '../shared/breadcrumb.js';
 import type { PreviewTarget } from '../shared/chat/chat-file-preview.js';
 import type { DecisionArtifactOpenDetail } from '../shared/chat/chat-decisions.js';
@@ -121,6 +122,9 @@ export class ScionPageProjectDecisions extends LitElement {
     onBoot: (): Promise<void> => this.loadProjectSummary(),
     matchesProject: (projectId): boolean => !projectId || projectId === this.projectId,
     resolvePromptProjectId: (): string => this.projectId,
+    onCountsUpdated: (counts): void => {
+      setProjectNavDecisionsCount(this.projectId, counts.waitingOnYou);
+    },
     fetchPending: ({ cursor, limit, filter, signal }): Promise<ProjectPendingDecisionsResponse> =>
       fetchProjectPendingDecisions(this.projectId, {
         cursor,
