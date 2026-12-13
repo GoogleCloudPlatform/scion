@@ -16,6 +16,10 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../../utils/toast.js', () => ({
+  showToast: vi.fn(),
+}));
+
 import type { Project } from '../../shared/types.js';
 import type {
   ProjectRemoteUpdatedDetail,
