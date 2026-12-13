@@ -15,14 +15,21 @@
 package cmd
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerconvert"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEvaluateDoctorBrokerMigrationReadiness_CleanMigratedHostAndHub(t *testing.T) {
@@ -152,4 +159,88 @@ func TestEvaluateDoctorBrokerMigrationReadiness_HubFleetIssues(t *testing.T) {
 	assert.Contains(t, res.Message, "legacy hub_settings section(s) present (profiles, runtimes)")
 	assert.Contains(t, res.Remediation, "scion runtime-broker convert --plan")
 	assert.Contains(t, res.Remediation, "scion agent reincarnate --broker")
+}
+
+func TestIsNonEmptyJSONObject(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"empty", "", false},
+		{"null", "null", false},
+		{"empty object", "{}", false},
+		{"whitespace empty object", " { } ", false},
+		{"empty array", "[]", false},
+		{"non-empty array", `[1,2]`, false},
+		{"string", `"foo"`, false},
+		{"number", `42`, false},
+		{"non-empty object", `{"a":1}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isNonEmptyJSONObject(json.RawMessage(tc.raw)))
+		})
+	}
+}
+
+func TestFetchDoctorHubInventory_ContinuesAfterBrokerOrAgentError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/runtime-brokers":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":{"code":"forbidden","message":"denied"}}`)
+		case "/api/v1/agents":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":{"code":"forbidden","message":"denied"}}`)
+		case "/api/v1/projects":
+			_, _ = fmt.Fprintf(w, `{"projects":[{"id":"p-1","slug":"legacy-proj","annotations":{%q:"docker"}}]}`, store.AnnotationProjectActiveProfile)
+		case "/api/v1/admin/server-config":
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client := newDoctorTestClient(t, srv.URL)
+	inv := fetchDoctorHubInventory(client)
+	require.NotNil(t, inv)
+	require.Error(t, inv.brokersErr)
+	require.Error(t, inv.agentsErr)
+	require.NoError(t, inv.projectsErr)
+	require.Len(t, inv.projects, 1)
+
+	// broker-references still returns skip on forbidden brokers.
+	refs := checkDoctorBrokerReferencesWithInventory(srv.URL, true, client, inv)
+	assert.Equal(t, "skip", refs.Status)
+
+	// broker-migration-readiness still detects the residual project annotation
+	// rather than silently assuming 0 projects.
+	hubIn := collectDoctorBrokerMigrationHubInput(srv.URL, client, inv)
+	res := evaluateDoctorBrokerMigrationReadiness(brokerMigrationHostInput{
+		instances: []config.V1RuntimeBrokerInstanceConfig{
+			{Key: "docker-main", Name: "docker-main", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}},
+		},
+	}, hubIn)
+	assert.Equal(t, "warn", res.Status)
+	assert.Contains(t, res.Message, "residual legacy project annotations (1 with "+store.AnnotationProjectActiveProfile)
+}
+
+func TestEvaluateDoctorBrokerMigrationReadiness_HubForbiddenDoesNotClaimZeroFleet(t *testing.T) {
+	res := evaluateDoctorBrokerMigrationReadiness(
+		brokerMigrationHostInput{
+			instances: []config.V1RuntimeBrokerInstanceConfig{
+				{Key: "docker-main", Name: "docker-main", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}},
+			},
+		},
+		brokerMigrationHubInput{
+			connected:  true,
+			brokersErr: &apiclient.APIError{StatusCode: http.StatusForbidden, Message: "forbidden"},
+		},
+	)
+	assert.Equal(t, "pass", res.Status)
+	assert.Contains(t, res.Message, "Hub fleet check incomplete: insufficient permissions")
+	assert.NotContains(t, res.Message, "0 legacy brokers")
 }

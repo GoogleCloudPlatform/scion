@@ -159,13 +159,9 @@ func collectDoctorBrokerMigrationHubInput(hubEP string, client hubclient.Client,
 }
 
 func isNonEmptyJSONObject(raw json.RawMessage) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
-		return false
-	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return true
+		return false
 	}
 	return len(m) > 0
 }
@@ -268,10 +264,13 @@ func evaluateDoctorBrokerMigrationReadiness(hostIn brokerMigrationHostInput, hub
 	}
 
 	// 5. Hub / fleet-side checks (when connected to a Hub).
+	hubPermissionLimited := false
 	if hubIn.connected {
 		legacyBrokerIDs := make(map[string]struct{})
 		if hubIn.brokersErr != nil {
-			if !isDoctorForbidden(hubIn.brokersErr) {
+			if isDoctorForbidden(hubIn.brokersErr) {
+				hubPermissionLimited = true
+			} else {
 				warnings = append(warnings, fmt.Sprintf("hub: could not list runtime brokers (%s)", doctorHubError(hubIn.hubEP, hubIn.brokersErr)))
 			}
 		} else {
@@ -297,7 +296,9 @@ func evaluateDoctorBrokerMigrationReadiness(hostIn brokerMigrationHostInput, hub
 		}
 
 		if hubIn.agentsErr != nil {
-			if !isDoctorForbidden(hubIn.agentsErr) {
+			if isDoctorForbidden(hubIn.agentsErr) {
+				hubPermissionLimited = true
+			} else {
 				warnings = append(warnings, fmt.Sprintf("hub: could not list agents (%s)", doctorHubError(hubIn.hubEP, hubIn.agentsErr)))
 			}
 		} else if len(legacyBrokerIDs) > 0 {
@@ -323,7 +324,9 @@ func evaluateDoctorBrokerMigrationReadiness(hostIn brokerMigrationHostInput, hub
 		}
 
 		if hubIn.projectsErr != nil {
-			if !isDoctorForbidden(hubIn.projectsErr) {
+			if isDoctorForbidden(hubIn.projectsErr) {
+				hubPermissionLimited = true
+			} else {
 				warnings = append(warnings, fmt.Sprintf("hub: could not list projects (%s)", doctorHubError(hubIn.hubEP, hubIn.projectsErr)))
 			}
 		} else {
@@ -374,7 +377,11 @@ func evaluateDoctorBrokerMigrationReadiness(hostIn brokerMigrationHostInput, hub
 
 	msg := "Host is ready for flat Runtime Broker cutover (no legacy host config, in-progress journal, or unlabeled Docker containers detected)"
 	if hubIn.connected {
-		msg = "Host and Hub fleet are ready for flat Runtime Broker cutover (0 legacy brokers, 0 unpinned legacy agents, no residual legacy config)"
+		if hubPermissionLimited {
+			msg = "Host is ready for flat Runtime Broker cutover (Hub fleet check incomplete: insufficient permissions to list all Hub resources)"
+		} else {
+			msg = "Host and Hub fleet are ready for flat Runtime Broker cutover (0 legacy brokers, 0 unpinned legacy agents, no residual legacy config)"
+		}
 	}
 	if len(notes) > 0 {
 		msg += "; " + strings.Join(notes, "; ")

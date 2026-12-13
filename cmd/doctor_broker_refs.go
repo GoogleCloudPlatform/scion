@@ -58,13 +58,7 @@ func fetchDoctorHubInventory(client hubclient.Client) *doctorHubInventory {
 
 	inv := &doctorHubInventory{}
 	inv.brokers, inv.brokersTruncated, inv.brokersErr = listAllDoctorBrokers(ctx, client)
-	if inv.brokersErr != nil || inv.brokersTruncated {
-		return inv
-	}
 	inv.agents, inv.agentsTruncated, inv.agentsErr = listAllDoctorAgents(ctx, client)
-	if inv.agentsErr != nil {
-		return inv
-	}
 	inv.projects, inv.projectsTruncated, inv.projectsErr = listAllDoctorProjects(ctx, client)
 	return inv
 }
