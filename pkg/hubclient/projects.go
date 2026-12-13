@@ -66,6 +66,18 @@ type ProjectService interface {
 	// projectID (GET /api/v1/projects/{id}/app).
 	GetApp(ctx context.Context, projectID string) (*ProjectAppResponse, error)
 
+	// UpgradeApp previews (dryRun=true) or applies an upgrade of the project's
+	// bound Scion Application (POST /api/v1/projects/{id}/app/upgrade).
+	UpgradeApp(ctx context.Context, projectID string, req *ProjectAppUpgradeRequest) (*ProjectAppUpgradeResponse, error)
+
+	// RollbackApp previews (dryRun=true) or restores a retained application
+	// snapshot from binding history (POST /api/v1/projects/{id}/app/rollback).
+	RollbackApp(ctx context.Context, projectID string, req *ProjectAppRollbackRequest) (*ProjectAppUpgradeResponse, error)
+
+	// DetachApp detaches the bound Scion Application from projectID and clears
+	// app-managed markers (POST /api/v1/projects/{id}/app/detach).
+	DetachApp(ctx context.Context, projectID string, req *ProjectAppDetachRequest) (*ProjectAppDetachResponse, error)
+
 	// SyncApp re-snapshots a workstation-local (source_kind=local) Scion
 	// Application from disk (POST /api/v1/projects/{id}/app/sync).
 	SyncApp(ctx context.Context, projectID string, req *ProjectAppSyncRequest) (*ProjectAppSyncResponse, error)
@@ -756,24 +768,44 @@ func (s *projectService) AssignableRoles(ctx context.Context, projectID string) 
 	return out.Items, nil
 }
 
+// ProjectAppBindingHistoryEntry records one retained previous snapshot in
+// ProjectAppBinding.History (rollback targets).
+type ProjectAppBindingHistoryEntry struct {
+	Digest  string    `json:"digest"`
+	Commit  string    `json:"commit,omitempty"`
+	Ref     string    `json:"ref,omitempty"`
+	Version string    `json:"version,omitempty"`
+	At      time.Time `json:"at"`
+	By      string    `json:"by,omitempty"`
+}
+
+// ProjectAppLatest reports the latest upstream commit resolved for a bound
+// SCM application's tracked ref (design-app.md §4.4).
+type ProjectAppLatest struct {
+	Commit    string    `json:"commit"`
+	CheckedAt time.Time `json:"checkedAt"`
+}
+
 // ProjectAppBinding represents a project's bound Scion Application.
 type ProjectAppBinding struct {
-	ID         string    `json:"id"`
-	ProjectID  string    `json:"projectId"`
-	SourceKind string    `json:"sourceKind"`
-	SourceURL  string    `json:"sourceUrl,omitempty"`
-	Ref        string    `json:"ref,omitempty"`
-	Commit     string    `json:"commit,omitempty"`
-	Digest     string    `json:"digest"`
-	Name       string    `json:"name"`
-	Version    string    `json:"version,omitempty"`
-	MountName  string    `json:"mountName"`
-	PathOnPATH bool      `json:"pathOnPath"`
-	ApplyState string    `json:"applyState"`
-	Revision   int64     `json:"revision"`
-	CreatedAt  time.Time `json:"createdAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
-	UpdatedBy  string    `json:"updatedBy,omitempty"`
+	ID             string                          `json:"id"`
+	ProjectID      string                          `json:"projectId"`
+	SourceKind     string                          `json:"sourceKind"`
+	SourceURL      string                          `json:"sourceUrl,omitempty"`
+	Ref            string                          `json:"ref,omitempty"`
+	Commit         string                          `json:"commit,omitempty"`
+	Digest         string                          `json:"digest"`
+	Name           string                          `json:"name"`
+	Version        string                          `json:"version,omitempty"`
+	MountName      string                          `json:"mountName"`
+	PathOnPATH     bool                            `json:"pathOnPath"`
+	DefaultsDigest string                          `json:"defaultsDigest,omitempty"`
+	ApplyState     string                          `json:"applyState"`
+	History        []ProjectAppBindingHistoryEntry `json:"history,omitempty"`
+	Revision       int64                           `json:"revision"`
+	CreatedAt      time.Time                       `json:"createdAt"`
+	UpdatedAt      time.Time                       `json:"updatedAt"`
+	UpdatedBy      string                          `json:"updatedBy,omitempty"`
 }
 
 // AppSnapshotSummary represents metadata for a stored application snapshot.
@@ -794,6 +826,7 @@ type AppSnapshotSummary struct {
 type ProjectAppResponse struct {
 	Binding  *ProjectAppBinding  `json:"binding"`
 	Snapshot *AppSnapshotSummary `json:"snapshot,omitempty"`
+	Latest   *ProjectAppLatest   `json:"latest,omitempty"`
 }
 
 // GetApp returns the bound Scion Application for projectID.

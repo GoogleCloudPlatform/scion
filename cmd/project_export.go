@@ -40,6 +40,7 @@ var (
 	exportProjectVersion      string
 	exportProjectDescription  string
 	exportProjectManifestOnly bool
+	exportProjectAppMode      string
 )
 
 var projectExportCmd = &cobra.Command{
@@ -96,6 +97,7 @@ Requires Hub connectivity and project owner/admin access.`,
 			Version:      exportProjectVersion,
 			Description:  exportProjectDescription,
 			ManifestOnly: exportProjectManifestOnly,
+			AppMode:      strings.TrimSpace(exportProjectAppMode),
 			JSONOut:      isJSONOutput(),
 			Out:          cmd.OutOrStdout(),
 		})
@@ -111,6 +113,7 @@ type projectExportOptions struct {
 	Version      string
 	Description  string
 	ManifestOnly bool
+	AppMode      string
 	JSONOut      bool
 	Out          io.Writer
 }
@@ -175,11 +178,12 @@ func runProjectExport(ctx context.Context, projects hubclient.ProjectService, so
 	}
 
 	var req *hubclient.ExportProjectBundleRequest
-	if meta != nil || sel != nil || opts.ManifestOnly {
+	if meta != nil || sel != nil || opts.ManifestOnly || opts.AppMode != "" {
 		req = &hubclient.ExportProjectBundleRequest{
 			Metadata:     meta,
 			Selection:    sel,
 			ManifestOnly: opts.ManifestOnly,
+			AppMode:      opts.AppMode,
 		}
 	}
 
@@ -321,5 +325,6 @@ func init() {
 	projectExportCmd.Flags().StringVar(&exportProjectVersion, "version", "", "Override bundle metadata version")
 	projectExportCmd.Flags().StringVar(&exportProjectDescription, "description", "", "Override bundle metadata description")
 	projectExportCmd.Flags().BoolVar(&exportProjectManifestOnly, "manifest-only", false, "Export only the scion-project.yaml manifest (no archive)")
+	projectExportCmd.Flags().StringVar(&exportProjectAppMode, "app-mode", "", "Export mode for app-bound projects: reference (default) or inline")
 	projectCmd.AddCommand(projectExportCmd)
 }

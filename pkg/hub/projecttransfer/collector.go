@@ -77,6 +77,16 @@ type CollectResult struct {
 	Warnings []string
 }
 
+const (
+	// AppModeReference exports a bound project as a v1alpha2 reference bundle
+	// carrying application.source and excluding app-managed rows (design-app.md §4.9).
+	AppModeReference = "reference"
+
+	// AppModeInline exports all rows (including app-managed rows) as an ordinary
+	// v1alpha1 snapshot bundle with no application binding.
+	AppModeInline = "inline"
+)
+
 // Collector gathers a project's portable resources into a bundle manifest and
 // file list across all v1 resource kinds (§5.1).
 type Collector struct {
@@ -86,6 +96,10 @@ type Collector struct {
 	// subset (shared with project_clone.go's filterPortableProjectLabels).
 	// When nil, defaultFilterPortableLabels is used.
 	FilterLabels func(map[string]string) map[string]string
+	// AppBinding and AppMode configure reference vs inline export for projects
+	// bound to a Scion Application (design-app.md §4.9).
+	AppBinding *store.ProjectAppBinding
+	AppMode    string
 }
 
 // Collect reads the source project and all portable v1 resources via src.
@@ -160,6 +174,8 @@ func (c *Collector) evaluateExport(
 		inv.Items = append(inv.Items, item)
 	}
 
+	isAppReference := c.AppBinding != nil && c.AppMode == AppModeReference
+
 	m := &projectbundle.Manifest{
 		APIVersion: projectbundle.APIVersionV1Alpha1,
 		Kind:       projectbundle.KindProjectTemplateBundle,
@@ -171,6 +187,20 @@ func (c *Collector) evaluateExport(
 		Generator: &projectbundle.Generator{
 			ScionVersion: c.ScionVersion,
 		},
+	}
+	if isAppReference {
+		m.APIVersion = projectbundle.APIVersionV1Alpha2
+		pathOnPATH := c.AppBinding.PathOnPATH
+		m.Application = &projectbundle.Application{
+			MountName: c.AppBinding.MountName,
+			Path:      &pathOnPATH,
+			Source: &projectbundle.ApplicationSource{
+				URL:    c.AppBinding.SourceURL,
+				Ref:    c.AppBinding.Ref,
+				Commit: c.AppBinding.Commit,
+				Digest: c.AppBinding.Digest,
+			},
+		}
 	}
 
 	var (
@@ -242,23 +272,46 @@ func (c *Collector) evaluateExport(
 		var filtered projectbundle.ProjectSpec
 		hasAny := false
 		if projSpec.Workspace != nil {
-			selected := matcher.isSelected("project/workspace", true)
-			item := InventoryItem{
-				ID:              "project/workspace",
-				Kind:            "project",
-				Slug:            "workspace",
-				Name:            "Workspace",
-				Mode:            ItemModeFull,
-				DefaultSelected: true,
-				Selected:        selected,
+			ws := *projSpec.Workspace
+			if isAppReference {
+				// AC-6 / X §5.1: workspace gitRemote and defaultBranch are
+				// instance-only and never appear in a reference export. Git-only
+				// workspace modes ("git", "worktree-per-agent") require a
+				// gitRemote on import, so omit them along with gitRemote.
+				ws.GitRemote = ""
+				ws.DefaultBranch = ""
+				if ws.Mode == "git" || ws.Mode == "worktree-per-agent" {
+					ws.Mode = ""
+				}
 			}
-			if project.Labels != nil && project.Labels[store.LabelWorkspaceMode] == "linked" {
-				item.Warnings = append(item.Warnings, "linked workspace mode is exported as unspecified")
-			}
-			addItem(item)
-			if selected {
-				filtered.Workspace = projSpec.Workspace
-				hasAny = true
+			if ws.Mode == "" && ws.GitRemote == "" && ws.DefaultBranch == "" {
+				addItem(InventoryItem{
+					ID:     "project/workspace",
+					Kind:   "project",
+					Slug:   "workspace",
+					Name:   "Workspace",
+					Mode:   ItemModeExcluded,
+					Reason: "workspace git remote and default branch are instance-only in reference exports",
+				})
+			} else {
+				selected := matcher.isSelected("project/workspace", true)
+				item := InventoryItem{
+					ID:              "project/workspace",
+					Kind:            "project",
+					Slug:            "workspace",
+					Name:            "Workspace",
+					Mode:            ItemModeFull,
+					DefaultSelected: true,
+					Selected:        selected,
+				}
+				if project.Labels != nil && project.Labels[store.LabelWorkspaceMode] == "linked" {
+					item.Warnings = append(item.Warnings, "linked workspace mode is exported as unspecified")
+				}
+				addItem(item)
+				if selected {
+					filtered.Workspace = &ws
+					hasAny = true
+				}
 			}
 		}
 		if len(projSpec.SharedDirs) > 0 {
@@ -278,19 +331,32 @@ func (c *Collector) evaluateExport(
 			}
 		}
 		if len(projSpec.Labels) > 0 {
-			selected := matcher.isSelected("project/labels", true)
-			addItem(InventoryItem{
-				ID:              "project/labels",
-				Kind:            "project",
-				Slug:            "labels",
-				Name:            "Custom labels",
-				Mode:            ItemModeFull,
-				DefaultSelected: true,
-				Selected:        selected,
-			})
-			if selected {
-				filtered.Labels = projSpec.Labels
-				hasAny = true
+			if isAppReference {
+				// AC-6 / X §5.1 / Q12: custom labels are instance state and
+				// never appear in a reference export.
+				addItem(InventoryItem{
+					ID:     "project/labels",
+					Kind:   "project",
+					Slug:   "labels",
+					Name:   "Custom labels",
+					Mode:   ItemModeExcluded,
+					Reason: "custom labels are instance-only in reference exports",
+				})
+			} else {
+				selected := matcher.isSelected("project/labels", true)
+				addItem(InventoryItem{
+					ID:              "project/labels",
+					Kind:            "project",
+					Slug:            "labels",
+					Name:            "Custom labels",
+					Mode:            ItemModeFull,
+					DefaultSelected: true,
+					Selected:        selected,
+				})
+				if selected {
+					filtered.Labels = projSpec.Labels
+					hasAny = true
+				}
 			}
 		}
 		if hasAny {
@@ -351,6 +417,22 @@ func (c *Collector) evaluateExport(
 		tmplDisplay := tmpl.Name
 		if tmplDisplay == "" {
 			tmplDisplay = tmpl.Slug
+		}
+		if isAppReference && tmpl.ManagedBy == store.ManagedByApp {
+			bundledTemplates[tmpl.Slug] = true
+			if tmpl.Name != "" {
+				bundledTemplates[tmpl.Name] = true
+			}
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "template",
+				Slug:        tmpl.Slug,
+				Name:        tmplDisplay,
+				Description: tmpl.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "managed by bound application (exported by reference)",
+			})
+			continue
 		}
 		if tmpl.Status != store.TemplateStatusActive {
 			reason := fmt.Sprintf("template status is %q (only active templates are exported)", tmpl.Status)
@@ -484,6 +566,22 @@ func (c *Collector) evaluateExport(
 		if hcDisplay == "" {
 			hcDisplay = hc.Slug
 		}
+		if isAppReference && hc.ManagedBy == store.ManagedByApp {
+			bundledHCs[hc.Slug] = true
+			if hc.Name != "" {
+				bundledHCs[hc.Name] = true
+			}
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "harness-config",
+				Slug:        hc.Slug,
+				Name:        hcDisplay,
+				Description: hc.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "managed by bound application (exported by reference)",
+			})
+			continue
+		}
 		if hc.Status != store.HarnessConfigStatusActive {
 			reason := fmt.Sprintf("harness config status is %q (only active harness configs are exported)", hc.Status)
 			addItem(InventoryItem{
@@ -612,6 +710,18 @@ func (c *Collector) evaluateExport(
 	var candidateInjections []candidateInjection
 	excludedInjSeq := 0
 	for _, si := range injections {
+		if isAppReference && si.ManagedBy == store.ManagedByApp {
+			excludedInjSeq++
+			addItem(InventoryItem{
+				ID:     fmt.Sprintf("skill-injection/app-managed-%d", excludedInjSeq),
+				Kind:   "skill-injection",
+				Slug:   si.SkillURI,
+				Name:   si.SkillURI,
+				Mode:   ItemModeExcluded,
+				Reason: "managed by bound application (exported by reference)",
+			})
+			continue
+		}
 		rewritten, external, warn := rewriteSkillInjectionForExport(si.SkillURI, project)
 		if warn != "" {
 			excludedInjSeq++
@@ -680,6 +790,18 @@ func (c *Collector) evaluateExport(
 		skDisplay := sk.Name
 		if skDisplay == "" {
 			skDisplay = sk.Slug
+		}
+		if isAppReference && sk.ManagedBy == store.ManagedByApp {
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "skill",
+				Slug:        sk.Slug,
+				Name:        skDisplay,
+				Description: sk.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "managed by bound application (exported by reference)",
+			})
+			continue
 		}
 		versions, err := src.ListSkillVersions(ctx, sk.ID)
 		if err != nil {
@@ -866,6 +988,18 @@ func (c *Collector) evaluateExport(
 	})
 	for _, ev := range envVars {
 		itemID := "env/" + ev.Key
+		if isAppReference && ev.ManagedBy == store.ManagedByApp {
+			addItem(InventoryItem{
+				ID:          itemID,
+				Kind:        "env",
+				Slug:        ev.Key,
+				Name:        ev.Key,
+				Description: ev.Description,
+				Mode:        ItemModeExcluded,
+				Reason:      "managed by bound application (exported by reference)",
+			})
+			continue
+		}
 		if isReservedEnvKey(ev.Key) {
 			addItem(InventoryItem{
 				ID:          itemID,
@@ -1041,32 +1175,44 @@ func (c *Collector) evaluateExport(
 		if hookDisplay == "" {
 			hookDisplay = hookSlug
 		}
-		selected := matcher.isSelected(hookID, true)
-		addItem(InventoryItem{
-			ID:              hookID,
-			Kind:            "hook",
-			Slug:            hookSlug,
-			Name:            hookDisplay,
-			Description:     hook.Description,
-			Mode:            ItemModeFull,
-			DefaultSelected: true,
-			Selected:        selected,
-			FileCount:       1,
-		})
-		if selected {
-			hookPath := "hooks/pre-start/" + hookSlug + ".sh"
-			m.PreStartHook = &projectbundle.PreStartHookEntry{
+		if isAppReference && hook.ManagedBy == store.ManagedByApp {
+			addItem(InventoryItem{
+				ID:          hookID,
+				Kind:        "hook",
 				Slug:        hookSlug,
-				Name:        hook.Name,
+				Name:        hookDisplay,
 				Description: hook.Description,
-				Path:        hookPath,
-			}
-			if readBlobs {
-				files = append(files, projectbundle.FileContent{
-					Path: hookPath,
-					Data: []byte(hook.Script),
-					Mode: 0o755,
-				})
+				Mode:        ItemModeExcluded,
+				Reason:      "managed by bound application (exported by reference)",
+			})
+		} else {
+			selected := matcher.isSelected(hookID, true)
+			addItem(InventoryItem{
+				ID:              hookID,
+				Kind:            "hook",
+				Slug:            hookSlug,
+				Name:            hookDisplay,
+				Description:     hook.Description,
+				Mode:            ItemModeFull,
+				DefaultSelected: true,
+				Selected:        selected,
+				FileCount:       1,
+			})
+			if selected {
+				hookPath := "hooks/pre-start/" + hookSlug + ".sh"
+				m.PreStartHook = &projectbundle.PreStartHookEntry{
+					Slug:        hookSlug,
+					Name:        hook.Name,
+					Description: hook.Description,
+					Path:        hookPath,
+				}
+				if readBlobs {
+					files = append(files, projectbundle.FileContent{
+						Path: hookPath,
+						Data: []byte(hook.Script),
+						Mode: 0o755,
+					})
+				}
 			}
 		}
 	}

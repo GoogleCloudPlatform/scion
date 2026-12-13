@@ -362,6 +362,10 @@ func decodeSourceManifest(data []byte, l Limits, root *os.Root) (*Manifest, erro
 		return nil, newError(ErrCodeInvalidBundle, ManifestFilename,
 			"manifest files index is forbidden in source mode", nil)
 	}
+	if m.Application != nil && m.Application.Source != nil {
+		return nil, newError(ErrCodeInvalidBundle, ManifestFilename,
+			"application.source is forbidden in source mode", nil)
+	}
 	if m.Project != nil && m.Project.Workspace != nil {
 		if m.Project.Workspace.GitRemote != "" {
 			return nil, newError(ErrCodeInvalidBundle, ManifestFilename,

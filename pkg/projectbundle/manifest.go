@@ -97,6 +97,15 @@ type Metadata struct {
 	ExportedAt  *time.Time `yaml:"exportedAt,omitempty" json:"exportedAt,omitempty"`
 }
 
+// ApplicationSource records the pinned upstream source of a referenced Scion
+// Application inside a reference-exported bundle (design-app.md §4.9).
+type ApplicationSource struct {
+	URL    string `yaml:"url" json:"url"`
+	Ref    string `yaml:"ref,omitempty" json:"ref,omitempty"`
+	Commit string `yaml:"commit" json:"commit"`
+	Digest string `yaml:"digest" json:"digest"`
+}
+
 // Application declares Scion Application metadata on a v1alpha2 manifest.
 type Application struct {
 	// MountName is the slug mounted at /scion-volumes/<mountName>. Defaults to metadata.name.
@@ -105,6 +114,9 @@ type Application struct {
 	Path *bool `yaml:"path,omitempty" json:"path,omitempty"`
 	// Platforms is an advisory list of target platforms (e.g. "linux/amd64").
 	Platforms []string `yaml:"platforms,omitempty" json:"platforms,omitempty"`
+	// Source is populated in reference-exported bundles (appMode=reference)
+	// and points to the pinned upstream SCM application source (design-app.md §4.9).
+	Source *ApplicationSource `yaml:"source,omitempty" json:"source,omitempty"`
 }
 
 // EffectiveMountName returns MountName if set, otherwise metadataName.

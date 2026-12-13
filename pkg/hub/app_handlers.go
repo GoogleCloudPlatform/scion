@@ -28,6 +28,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -60,16 +63,19 @@ const (
 )
 
 // appInstallOptions carries application-binding inputs from handleProjectImport
-// into executeProjectImport when req.Application.Bind is true.
+// into executeProjectImport when req.Application.Bind is true or when importing
+// a v1alpha2 reference-exported bundle (manifest.Application.Source != nil).
 type appInstallOptions struct {
-	ManagedBy    string
-	SourceKind   string
-	Snapshot     *appsnapshot.BuildResult
-	SourceURL    string // sanitized
-	SourceRef    string
-	SourceCommit string
-	MountName    string
-	PathOnPATH   bool
+	ManagedBy       string
+	SourceKind      string
+	Snapshot        *appsnapshot.BuildResult
+	SourceURL       string // sanitized
+	SourceRef       string
+	SourceCommit    string
+	MountName       string
+	PathOnPATH      bool
+	ReferenceBundle *projectbundle.Bundle
+	ReferencePlan   *projecttransfer.ImportPlan
 }
 
 // applicationsEnabled reports whether Scion Applications are enabled on this
@@ -113,6 +119,7 @@ func refuseAppManaged(w http.ResponseWriter, managedBy string) bool {
 type ProjectAppResponse struct {
 	Binding  *store.ProjectAppBinding `json:"binding"`
 	Snapshot *store.AppSnapshot       `json:"snapshot,omitempty"`
+	Latest   *appbinding.LatestInfo   `json:"latest,omitempty"`
 }
 
 // handleProjectApp serves /api/v1/projects/{id}/app and its sub-actions
@@ -182,6 +189,29 @@ func (s *Server) handleProjectApp(w http.ResponseWriter, r *http.Request, projec
 	if snap, snapErr := s.store.GetAppSnapshot(ctx, binding.Digest); snapErr == nil {
 		resp.Snapshot = snap
 	}
+	resolver := s.appDriftResolver
+	if resolver == nil {
+		resolver = func(driftCtx context.Context, sourceURL, _ string) (scmfetch.Fetcher, scmfetch.Source, scmfetch.Credential, error) {
+			if !s.workstation {
+				if _, err := s.checkImportSource(sourceURL); err != nil {
+					return nil, scmfetch.Source{}, scmfetch.Credential{}, err
+				}
+			}
+			reg := s.getImportSCMRegistry(s.templateDriftLimits())
+			fetcher, src, err := reg.ForURL(sourceURL)
+			if err != nil {
+				return nil, scmfetch.Source{}, scmfetch.Credential{}, err
+			}
+			cred := s.scmCredential(driftCtx, scmCredRequest{
+				Repo:    src.Repo,
+				Scope:   store.TemplateScopeProject,
+				ScopeID: project.ID,
+				Quiet:   true,
+			})
+			return fetcher, src, cred, nil
+		}
+	}
+	resp.Latest = s.appDrift.Check(ctx, binding, resolver)
 	writeJSON(w, http.StatusOK, resp)
 }
 

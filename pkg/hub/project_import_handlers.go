@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -144,6 +145,8 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	var (
 		req          projecttransfer.ImportRequest
 		bundle       *projectbundle.Bundle
+		refBundle    *projectbundle.Bundle
+		refFetched   string
 		sourceIdx    projectbundle.Index
 		hasSourceIdx bool
 		fetchedDir   string
@@ -157,8 +160,14 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		if bundle != nil {
 			_ = bundle.Close()
 		}
+		if refBundle != nil {
+			_ = refBundle.Close()
+		}
 		if fetchedDir != "" {
 			_ = os.RemoveAll(fetchedDir)
+		}
+		if refFetched != "" {
+			_ = os.RemoveAll(refFetched)
 		}
 	}()
 
@@ -465,6 +474,147 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			MountName:    mountName,
 			PathOnPATH:   bundle.Manifest.Application.PathEnabled(),
 		}
+	} else if bundle.Manifest.Application != nil && bundle.Manifest.Application.Source != nil {
+		// Reference-exported bundle (design-app.md §4.9): fetch the referenced
+		// SCM application at its pinned commit, verify its snapshot digest,
+		// plan the app install, and combine it with the user-owned overlay.
+		if !s.applicationsEnabled() {
+			NotFound(w, "route")
+			return
+		}
+		appSrc := bundle.Manifest.Application.Source
+		refURL := strings.TrimSpace(appSrc.URL)
+		if s.workstation {
+			if !config.IsRemoteURI(refURL) {
+				BadRequest(w, "application.source.url must be a remote URI")
+				return
+			}
+		} else if s.refuseImportSource(w, refURL) {
+			return
+		}
+		fetchURL, urlErr := withSourceURLRef(refURL, appSrc.Ref, appSrc.Commit)
+		if urlErr != nil {
+			ValidationError(w, urlErr.Error(), map[string]interface{}{"field": "application.source.url"})
+			return
+		}
+		fetched, fetchErr := s.fetchSCMForAppUpgrade(ctx, store.TemplateScopeProject, "", refURL, appSrc.Ref, appSrc.Commit, fetchURL)
+		if fetchErr != nil {
+			s.writeRemoteProjectImportFetchError(w, fetchErr)
+			return
+		}
+		refFetched = fetched.Path
+		if fetched.Commit == "" || fetched.Commit != appSrc.Commit {
+			writeError(w, http.StatusConflict, projectbundle.ErrCodeIntegrityMismatch,
+				"Referenced application source commit does not match manifest application.source.commit",
+				map[string]interface{}{
+					"expectedSourceCommit": escapeBundleControlChars(appSrc.Commit),
+					"actualSourceCommit":   escapeBundleControlChars(fetched.Commit),
+				})
+			return
+		}
+		rb, rIdx, readErr := projectbundle.ReadSourceDir(refFetched, projectbundle.DefaultSourceLimits())
+		if readErr != nil {
+			if writeBundleError(w, readErr) {
+				return
+			}
+			BadRequest(w, "Failed to read referenced application source from remote repository")
+			return
+		}
+		refBundle = rb
+		if refBundle.Manifest.Application == nil {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+				"Referenced application source does not declare a v1alpha2 application section", nil)
+			return
+		}
+		snapRes, snapErr := s.appBindingService().PlanSnapshot(refBundle, rIdx)
+		if snapErr != nil {
+			slog.Error("project import: failed to plan referenced application snapshot", "error", snapErr)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to build referenced application snapshot", nil)
+			return
+		}
+		if snapRes.Digest != appSrc.Digest {
+			writeError(w, http.StatusConflict, projectbundle.ErrCodeIntegrityMismatch,
+				"Referenced application snapshot digest does not match manifest application.source.digest",
+				map[string]interface{}{
+					"expectedDigest": escapeBundleControlChars(appSrc.Digest),
+					"actualDigest":   snapRes.Digest,
+				})
+			return
+		}
+		refReq := projecttransfer.ImportRequest{
+			Name:        req.Name,
+			Slug:        req.Slug,
+			DryRun:      req.DryRun,
+			Resolutions: req.Resolutions,
+		}
+		refPlan, refPlanErr := projecttransfer.Plan(refBundle, refReq, facts)
+		if refPlanErr != nil {
+			writeErrorFromErr(w, refPlanErr, "")
+			return
+		}
+		refSettings := s.validateImportPlan(ctx, refBundle, refPlan)
+
+		mountName := bundle.Manifest.Application.EffectiveMountName(refBundle.Manifest.Metadata.Name)
+		if refBundle.Manifest.Application.MountName != "" && bundle.Manifest.Application.MountName == "" {
+			mountName = refBundle.Manifest.Application.MountName
+		}
+		var effectiveSharedDirs []api.SharedDir
+		if plan.Project != nil {
+			effectiveSharedDirs = append(effectiveSharedDirs, plan.Project.SharedDirs...)
+		}
+		if refPlan.Project != nil {
+			effectiveSharedDirs = append(effectiveSharedDirs, refPlan.Project.SharedDirs...)
+		}
+		if len(effectiveSharedDirs) == 0 {
+			effectiveSharedDirs = s.defaultProjectSharedDirs()
+		}
+		if appbinding.HasMountNameCollision(mountName, effectiveSharedDirs) {
+			writeError(w, http.StatusConflict, ErrCodeAppMountNameConflict,
+				"Application mountName \""+mountName+"\" collides with a project shared directory of the same name",
+				map[string]interface{}{"mountName": mountName})
+			return
+		}
+
+		// Merge referenced app plan into outer plan for dry-run preview & validation.
+		sourceCommit = fetched.Commit
+		plan.SourceCommit = sourceCommit
+		plan.SnapshotDigest = snapRes.Digest
+		if refPlan.Application != nil {
+			appSummary := *refPlan.Application
+			appSummary.MountName = mountName
+			appSummary.BinaryPaths = snapRes.BinaryPaths
+			appSummary.HasBinaries = snapRes.HasBinaries
+			appSummary.FileCount = snapRes.FileCount
+			appSummary.TotalBytes = snapRes.TotalBytes
+			plan.Application = &appSummary
+		}
+		plan.Conflicts = append(plan.Conflicts, refPlan.Conflicts...)
+		plan.Violations = append(plan.Violations, refPlan.Violations...)
+		plan.Acknowledgements = append(plan.Acknowledgements, refPlan.Acknowledgements...)
+		plan.Checklist = append(plan.Checklist, refPlan.Checklist...)
+		plan.Warnings = append(plan.Warnings, refPlan.Warnings...)
+		if refSettings != nil {
+			// Overlay user bundle settings on top of app defaults.
+			merged := *refSettings
+			if importedSettings != nil {
+				mergeProjectSettingsOverlay(&merged, importedSettings)
+			}
+			importedSettings = &merged
+		}
+
+		appInstall = &appInstallOptions{
+			ManagedBy:       store.ManagedByApp,
+			SourceKind:      store.AppSourceKindSCM,
+			Snapshot:        snapRes,
+			SourceURL:       util.StripGitURLCredentials(refURL),
+			SourceRef:       appSrc.Ref,
+			SourceCommit:    fetched.Commit,
+			MountName:       mountName,
+			PathOnPATH:      refBundle.Manifest.Application.PathEnabled(),
+			ReferenceBundle: refBundle,
+			ReferencePlan:   refPlan,
+		}
 	}
 
 	if req.DryRun {
@@ -491,7 +641,9 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	// Importing a pre-start hook requires the exact same authorization gate as
 	// direct hook creation (interactive session credential + hub-scope
 	// project.manage_pre_start_hooks; no scoped access tokens, C1).
-	if plan.PreStartHook != nil {
+	hasPreStartHook := plan.PreStartHook != nil ||
+		(appInstall != nil && appInstall.ReferencePlan != nil && appInstall.ReferencePlan.PreStartHook != nil)
+	if hasPreStartHook {
 		if !s.authorizePreStartHookWrite(w, ctx, Resource{Type: "project", ID: "hub"}) {
 			return
 		}
@@ -672,6 +824,20 @@ func (s *Server) authorizeProjectBundleImport(ctx context.Context, w http.Respon
 	}
 
 	return userIdent, nil
+}
+
+// mergeProjectSettingsOverlay overlays non-zero portable fields from overlay
+// onto dst (used when importing a reference bundle whose user-owned settings
+// override the referenced application's defaults).
+func mergeProjectSettingsOverlay(dst, overlay *hubclient.ProjectSettings) {
+	if dst == nil || overlay == nil {
+		return
+	}
+	raw, err := json.Marshal(overlay)
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(raw, dst)
 }
 
 func writeBundleError(w http.ResponseWriter, err error) bool {

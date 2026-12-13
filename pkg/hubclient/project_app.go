@@ -82,6 +82,42 @@ type ProjectAppUpgradePlan struct {
 	AffectedAgents    []string                           `json:"affectedAgents,omitempty"`
 }
 
+// ProjectAppUpgradeRequest is the JSON request body for
+// POST /api/v1/projects/{id}/app/upgrade.
+type ProjectAppUpgradeRequest struct {
+	Ref                          string            `json:"ref,omitempty"`
+	DryRun                       bool              `json:"dryRun,omitempty"`
+	ExpectedRevision             int64             `json:"expectedRevision,omitempty"`
+	ExpectedDigest               string            `json:"expectedDigest,omitempty"`
+	AcknowledgeExecutableContent bool              `json:"acknowledgeExecutableContent,omitempty"`
+	Resolutions                  map[string]string `json:"resolutions,omitempty"`
+}
+
+// ProjectAppRollbackRequest is the JSON request body for
+// POST /api/v1/projects/{id}/app/rollback.
+type ProjectAppRollbackRequest struct {
+	ToDigest                     string `json:"toDigest,omitempty"`
+	DryRun                       bool   `json:"dryRun,omitempty"`
+	ExpectedRevision             int64  `json:"expectedRevision,omitempty"`
+	AcknowledgeExecutableContent bool   `json:"acknowledgeExecutableContent,omitempty"`
+}
+
+// ProjectAppDetachRequest is the JSON request body for
+// POST /api/v1/projects/{id}/app/detach.
+type ProjectAppDetachRequest struct {
+	ExpectedRevision int64 `json:"expectedRevision,omitempty"`
+}
+
+// ProjectAppDetachResponse is the JSON response for
+// POST /api/v1/projects/{id}/app/detach.
+type ProjectAppDetachResponse struct {
+	Detached  bool   `json:"detached"`
+	ProjectID string `json:"projectId"`
+}
+
+// ProjectAppUpgradeResponse is the JSON response for upgrade and rollback.
+type ProjectAppUpgradeResponse = ProjectAppSyncResponse
+
 // ProjectAppSyncResponse is the JSON response for POST /api/v1/projects/{id}/app/sync.
 type ProjectAppSyncResponse struct {
 	DryRun         bool                   `json:"dryRun,omitempty"`
@@ -90,6 +126,45 @@ type ProjectAppSyncResponse struct {
 	SourceCommit   string                 `json:"sourceCommit,omitempty"`
 	Plan           *ProjectAppUpgradePlan `json:"plan"`
 	Binding        *ProjectAppBinding     `json:"binding,omitempty"`
+}
+
+// UpgradeApp previews or applies an upgrade of the project's bound Scion
+// Application via POST /api/v1/projects/{id}/app/upgrade.
+func (s *projectService) UpgradeApp(ctx context.Context, projectID string, req *ProjectAppUpgradeRequest) (*ProjectAppUpgradeResponse, error) {
+	if req == nil {
+		req = &ProjectAppUpgradeRequest{}
+	}
+	resp, err := s.c.post(ctx, "/api/v1/projects/"+url.PathEscape(projectID)+"/app/upgrade", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectAppUpgradeResponse](resp)
+}
+
+// RollbackApp previews or applies a rollback to a retained snapshot via
+// POST /api/v1/projects/{id}/app/rollback.
+func (s *projectService) RollbackApp(ctx context.Context, projectID string, req *ProjectAppRollbackRequest) (*ProjectAppUpgradeResponse, error) {
+	if req == nil {
+		req = &ProjectAppRollbackRequest{}
+	}
+	resp, err := s.c.post(ctx, "/api/v1/projects/"+url.PathEscape(projectID)+"/app/rollback", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectAppUpgradeResponse](resp)
+}
+
+// DetachApp detaches the bound Scion Application from projectID via
+// POST /api/v1/projects/{id}/app/detach.
+func (s *projectService) DetachApp(ctx context.Context, projectID string, req *ProjectAppDetachRequest) (*ProjectAppDetachResponse, error) {
+	if req == nil {
+		req = &ProjectAppDetachRequest{}
+	}
+	resp, err := s.c.post(ctx, "/api/v1/projects/"+url.PathEscape(projectID)+"/app/detach", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectAppDetachResponse](resp)
 }
 
 // SyncApp re-snapshots a workstation-local (source_kind=local) Scion Application

@@ -98,6 +98,7 @@ var requestPathSites = []requestPathSite{
 	{"agent_run_scope.go", "runScopeRequestFrom", "URL.Path", 1, "classification only: classPath picks the run-scope route class and is never logged (the logged path is logging.RequestPath)"},
 	{"app_handlers.go", "Server.handleAppSnapshots", "URL.Path", 1, "routing: extracts the snapshot digest (a content hash) from the path; it is never logged"},
 	{"app_handlers.go", "Server.handleAppSnapshots", "URL(bare)", 3, "not a request URL: rewrites local-storage file:// blob download URLs to Hub HTTP proxy URLs"},
+	{"project_import_handlers.go", "Server.handleProjectImport", "URL(bare)", 1, "not a request URL: referenced application.source.url from a reference-exported bundle manifest; validated and fetched through the import source guard, never logged"},
 	{"attachment_delivery.go", "Server.handleAttachmentDelivery", "URL.Path", 1, "routing: extracts the delivery capability token from the path; a refusal never logs it"},
 	{"attachment_delivery.go", "attachmentDelivery.Issue", "URL(bare)", 1, "not a request URL: the capability path a wire attachment carries to the broker"},
 	{"attachments_agent_upload.go", "Server.chatAttachmentRoute", "URL.Path", 1, "comparison: admits agents only on the upload collection path"},

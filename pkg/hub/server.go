@@ -60,6 +60,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -3432,6 +3433,11 @@ type Server struct {
 	// batch memo with singleflight coalescing for template reimports and drift
 	// checks (template_batch_memo.go).
 	templateBatch templateBatchMemo
+
+	// appDrift holds the 10-minute on-demand drift cache for bound Scion
+	// Applications (GET /api/v1/projects/{id}/app, design-app.md §4.4).
+	appDrift         appbinding.DriftChecker
+	appDriftResolver appbinding.DriftResolver // optional test seam
 
 	// welcome holds the welcome project flow's previews and test seams
 	// (welcome_project.go).

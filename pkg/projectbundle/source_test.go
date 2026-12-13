@@ -138,6 +138,21 @@ project:
 `,
 			wantErr: "defaultBranch is forbidden in source mode",
 		},
+		{
+			name: "application.source forbidden in source mode",
+			manifest: `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: bad-app
+application:
+  source:
+    url: https://github.com/org/app/tree/main
+    ref: main
+    commit: 0123456789abcdef0123456789abcdef01234567
+    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+`,
+			wantErr: "application.source is forbidden in source mode",
+		},
 	}
 
 	for _, tc := range cases {
@@ -154,5 +169,46 @@ project:
 				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestApplicationSource_ArchiveRoundTripAndValidation(t *testing.T) {
+	validDigest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	m := &Manifest{
+		APIVersion: APIVersionV1Alpha2,
+		Kind:       KindProjectTemplateBundle,
+		Metadata:   Metadata{Name: "ref-project", Version: "1.0.0"},
+		Application: &Application{
+			MountName: "my-app",
+			Source: &ApplicationSource{
+				URL:    "https://github.com/org/my-app/tree/v1.0.0",
+				Ref:    "v1.0.0",
+				Commit: "0123456789abcdef0123456789abcdef01234567",
+				Digest: validDigest,
+			},
+		},
+	}
+
+	limits := Limits{}
+	yamlBytes, _, err := RenderManifestYAML(m, nil, limits)
+	if err != nil {
+		t.Fatalf("RenderManifestYAML: %v", err)
+	}
+	parsed, err := DecodeManifest(yamlBytes, limits)
+	if err != nil {
+		t.Fatalf("DecodeManifestYAML: %v", err)
+	}
+	if parsed.APIVersion != APIVersionV1Alpha2 || parsed.Application == nil || parsed.Application.Source == nil {
+		t.Fatalf("expected v1alpha2 application.source, got %+v", parsed)
+	}
+	if parsed.Application.Source.Digest != validDigest {
+		t.Fatalf("digest = %q, want %q", parsed.Application.Source.Digest, validDigest)
+	}
+
+	// Reject embedded credentials in application.source.url.
+	badCred := *m.Application.Source
+	badCred.URL = "https://user:secret@github.com/org/my-app/tree/main"
+	if err := validateApplicationSource(&badCred); err == nil || !strings.Contains(err.Error(), "credentials") {
+		t.Fatalf("expected credential error, got: %v", err)
 	}
 }
