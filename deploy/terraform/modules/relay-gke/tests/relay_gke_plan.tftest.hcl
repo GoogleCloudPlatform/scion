@@ -18,34 +18,36 @@ variables {
   relay_sa_email       = "tfha-gke-h3-relay@example-project.iam.gserviceaccount.com"
   sql_connection_name  = "example-project:us-central1:tfha-pg"
   db_name              = "tfha_gke_h3"
-  db_auth              = "password"
-  db_user              = "tfha-gke-h3-relay"
-  db_password          = "placeholder-not-a-real-relay-password"
-  db_password_rotation = "2026-10-06"
+  db_user              = "tfha-gke-h3-relay@example-project.iam"
   hub_replica_count    = 2
   boot_prerequisites = {
     hub_release_revision    = "1"
     relay_workload_identity = "serviceAccount:example-project.svc.id.goog[tfha-gke-h3-system/scion-relay]"
     relay_iam_grants        = "grant-1,grant-2"
+    relay_db_user           = "tfha-gke-h3-relay@example-project.iam"
   }
 }
 
-run "chart_ci_fixture_matches_chart_values" {
+run "chart_ci_iam_fixture_matches_chart_values" {
   command = plan
 
   assert {
+    condition     = var.db_auth == "iam"
+    error_message = "db_auth must default to \"iam\"."
+  }
+
+  assert {
     condition = (
-      yamlencode(output.chart_values) == yamlencode(merge(
-        yamldecode(file("${path.module}/../../../helm/scion-relay/ci/values-terraform-relay-gke.yaml")),
-        {
-          database = {
-            for k, v in yamldecode(file("${path.module}/../../../helm/scion-relay/ci/values-terraform-relay-gke.yaml")).database :
-            k => v if k != "password"
-          }
-        }
-      ))
+      yamlencode(output.chart_values) == yamlencode(
+        yamldecode(file("${path.module}/../../../helm/scion-relay/ci/values-iam.yaml"))
+      )
     )
-    error_message = "modules/relay-gke chart_values drifted from deploy/helm/scion-relay/ci/values-terraform-relay-gke.yaml (minus database.password)"
+    error_message = "modules/relay-gke default IAM chart_values drifted from deploy/helm/scion-relay/ci/values-iam.yaml"
+  }
+
+  assert {
+    condition     = length(helm_release.relay.set_sensitive) == 0
+    error_message = "IAM auth must not pass set_sensitive database.password"
   }
 
   assert {
@@ -59,18 +61,48 @@ run "chart_ci_fixture_matches_chart_values" {
   }
 }
 
-run "iam_auth_omits_set_sensitive_password" {
+run "chart_ci_password_fixture_matches_chart_values" {
   command = plan
 
   variables {
-    db_auth     = "iam"
-    db_user     = "tfha-gke-h3-relay@example-project.iam"
-    db_password = null
+    db_auth              = "password"
+    db_user              = "tfha-gke-h3-relay"
+    db_password          = "placeholder-not-a-real-relay-password"
+    db_password_rotation = "2026-10-06"
   }
 
   assert {
-    condition     = length(helm_release.relay.set_sensitive) == 0
-    error_message = "IAM auth must not pass set_sensitive database.password"
+    condition = (
+      yamlencode(output.chart_values) == yamlencode(merge(
+        yamldecode(file("${path.module}/../../../helm/scion-relay/ci/values-terraform-relay-gke.yaml")),
+        {
+          database = {
+            for k, v in yamldecode(file("${path.module}/../../../helm/scion-relay/ci/values-terraform-relay-gke.yaml")).database :
+            k => v if k != "password"
+          }
+        }
+      ))
+    )
+    error_message = "modules/relay-gke password chart_values drifted from deploy/helm/scion-relay/ci/values-terraform-relay-gke.yaml (minus database.password)"
+  }
+
+  assert {
+    condition     = length(helm_release.relay.set_sensitive) == 1
+    error_message = "password auth must pass set_sensitive database.password"
+  }
+}
+
+run "iam_auth_ignores_db_password_rotation_annotation" {
+  command = plan
+
+  variables {
+    db_auth              = "iam"
+    db_password_rotation = "2026-10-06"
+  }
+
+  assert {
+    condition     = !contains(keys(output.chart_values), "podAnnotations")
+    error_message = "IAM auth must not set scion.dev/db-password-rotation podAnnotation."
   }
 }
 

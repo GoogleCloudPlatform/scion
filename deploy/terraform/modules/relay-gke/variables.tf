@@ -158,9 +158,9 @@ variable "db_name" {
 }
 
 variable "db_auth" {
-  description = "Database authentication mode: \"iam\" or \"password\"."
+  description = "Database authentication mode: \"iam\" (default, Cloud SQL IAM auth via --auto-iam-authn) or \"password\" (legacy BUILT_IN password fallback)."
   type        = string
-  default     = "password"
+  default     = "iam"
   nullable    = false
 
   validation {
