@@ -483,9 +483,47 @@ func TestReadOnlyStore_DoesNotEmbedStore(t *testing.T) {
 	}
 }
 
+// failOnCallStore is a non-nil store.Store whose embedded nil interface panics
+// immediately if any method is invoked on it. Wrapping it in ReadOnlyStore
+// proves that fail-closed methods return ErrReadOnly without touching inner
+// (defeating guarded delegates that only pass when inner == nil) and that
+// allow-listed read methods actually delegate to inner.
+type failOnCallStore struct {
+	store.Store
+}
+
+func callStoreMethod(rm reflect.Value, args []reflect.Value) (res []reflect.Value, calledInner bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			calledInner = true
+		}
+	}()
+	return rm.Call(args), false
+}
+
+func zeroArgsForMethod(mt reflect.Type, ctxType reflect.Type) []reflect.Value {
+	numIn := mt.NumIn()
+	if mt.IsVariadic() {
+		numIn--
+	}
+	args := make([]reflect.Value, numIn)
+	for j := 0; j < numIn; j++ {
+		pt := mt.In(j)
+		if pt.Implements(ctxType) {
+			args[j] = reflect.ValueOf(context.Background())
+		} else {
+			args[j] = reflect.Zero(pt)
+		}
+	}
+	return args
+}
+
 func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 	storeIface := reflect.TypeOf((*store.Store)(nil)).Elem()
-	roVal := reflect.ValueOf(&ReadOnlyStore{inner: nil})
+	inner := &failOnCallStore{}
+	roWithInner := &ReadOnlyStore{inner: inner}
+	roVal := reflect.ValueOf(roWithInner)
+	roNilInnerVal := reflect.ValueOf(&ReadOnlyStore{inner: nil})
 
 	// Every allow-listed method must exist on store.Store (no stale entries).
 	for name := range allowedReadMethods {
@@ -500,41 +538,57 @@ func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 	}
 
 	// Close must be a safe no-op returning nil without touching inner.
-	if err := (&ReadOnlyStore{inner: nil}).Close(); err != nil {
+	closeRes, closeCalledInner := callStoreMethod(roVal.MethodByName("Close"), nil)
+	if closeCalledInner {
+		t.Fatal("Close() must not delegate to inner store")
+	}
+	if err, _ := closeRes[0].Interface().(error); err != nil {
 		t.Fatalf("Close() = %v, want nil", err)
 	}
 
 	errType := reflect.TypeOf((*error)(nil)).Elem()
 	ctxType := reflect.TypeOf((*context.Context)(nil)).Elem()
 	checkedWrites := 0
+	checkedReads := 0
 
 	for i := 0; i < storeIface.NumMethod(); i++ {
 		m := storeIface.Method(i)
-		if m.Name == "Close" || allowedReadMethods[m.Name] {
+		if m.Name == "Close" {
 			continue
 		}
-		checkedWrites++
 
 		rm := roVal.MethodByName(m.Name)
 		if !rm.IsValid() {
 			t.Fatalf("ReadOnlyStore missing method %s", m.Name)
 		}
 		mt := rm.Type()
-		numIn := mt.NumIn()
-		if mt.IsVariadic() {
-			numIn--
-		}
-		args := make([]reflect.Value, numIn)
-		for j := 0; j < numIn; j++ {
-			pt := mt.In(j)
-			if pt.Implements(ctxType) {
-				args[j] = reflect.ValueOf(context.Background())
-			} else {
-				args[j] = reflect.Zero(pt)
+		args := zeroArgsForMethod(mt, ctxType)
+
+		if allowedReadMethods[m.Name] {
+			checkedReads++
+			_, calledInner := callStoreMethod(rm, args)
+			if !calledInner {
+				t.Errorf("allow-listed read %s did not delegate to inner store", m.Name)
 			}
+			// With nil inner, allow-listed reads must fail closed with ErrReadOnly.
+			nilRes, nilPanicked := callStoreMethod(roNilInnerVal.MethodByName(m.Name), args)
+			if nilPanicked {
+				t.Errorf("allow-listed read %s panicked with nil inner", m.Name)
+			} else if len(nilRes) > 0 && mt.Out(len(nilRes)-1).Implements(errType) {
+				errVal, _ := nilRes[len(nilRes)-1].Interface().(error)
+				if !errors.Is(errVal, ErrReadOnly) {
+					t.Errorf("allow-listed read %s with nil inner returned %v, want ErrReadOnly", m.Name, errVal)
+				}
+			}
+			continue
 		}
 
-		res := rm.Call(args)
+		checkedWrites++
+		res, calledInner := callStoreMethod(rm, args)
+		if calledInner {
+			t.Errorf("%s delegated to inner store (must fail closed with ErrReadOnly)", m.Name)
+			continue
+		}
 		if len(res) == 0 || !mt.Out(len(res)-1).Implements(errType) {
 			t.Fatalf("%s does not return error", m.Name)
 		}
@@ -546,5 +600,8 @@ func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 
 	if checkedWrites == 0 {
 		t.Fatal("expected non-zero write methods checked on store.Store")
+	}
+	if checkedReads != len(allowedReadMethods) {
+		t.Fatalf("checked %d allow-listed reads, want %d", checkedReads, len(allowedReadMethods))
 	}
 }
