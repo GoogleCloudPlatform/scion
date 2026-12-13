@@ -192,7 +192,7 @@ export class ScionPageProjectTriggers extends LitElement {
       border-radius: var(--scion-radius-lg);
     }
 
-    .error-state sl-icon {
+    .error-state > sl-icon {
       font-size: 3rem;
       color: var(--sl-color-danger-500);
       margin-bottom: 1rem;
