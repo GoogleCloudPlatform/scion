@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CHART_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+
+if ! command -v helm >/dev/null 2>&1; then
+  echo "META-FAILURE: helm not found on PATH" >&2
+  exit 2
+fi
+if ! command -v kubeconform >/dev/null 2>&1; then
+  echo "META-FAILURE: kubeconform not found on PATH" >&2
+  exit 2
+fi
+
+PASS=0
+FAIL=0
+
+pass() {
+  PASS=$((PASS + 1))
+  echo "PASS: $1"
+}
+
+fail() {
+  FAIL=$((FAIL + 1))
+  echo "FAIL: $1" >&2
+}
+
+expect_fail() {
+  local label="$1"
+  local pattern="$2"
+  shift 2
+  local errfile="${TMP_DIR}/err.txt"
+  if helm template ci-guard "${CHART_DIR}" -f "${CHART_DIR}/ci/values-minimal.yaml" --namespace ci-test "$@" >"${TMP_DIR}/out.yaml" 2>"${errfile}"; then
+    fail "${label} (expected render failure, but succeeded)"
+  elif grep -qiE "${pattern}" "${errfile}"; then
+    pass "${label}"
+  else
+    fail "${label} (failed, but error did not match /${pattern}/: $(head -n 3 "${errfile}"))"
+  fi
+}
+
+echo "=== 1. Helm lint --strict ==="
+for vf in "${CHART_DIR}/ci/values-minimal.yaml" "${CHART_DIR}/ci/values-terraform-relay-gke.yaml"; do
+  if helm lint --strict "${CHART_DIR}" -f "${vf}" >/dev/null; then
+    pass "helm lint --strict $(basename "${vf}")"
+  else
+    fail "helm lint --strict $(basename "${vf}")"
+  fi
+done
+
+echo "=== 2. Helm template + kubeconform -strict ==="
+for pair in \
+  "ci-minimal:ci/values-minimal.yaml" \
+  "tfha-gke-h3-scion-relay:ci/values-terraform-relay-gke.yaml" \
+  "aaaaaaaaa-bbbbbbbbb-ccccccccc-ddddddddd-eeeeeeeee-fff:ci/values-minimal.yaml"; do
+  rel="${pair%%:*}"
+  vf="${pair#*:}"
+  out="${TMP_DIR}/render-${rel}.yaml"
+  if helm template "${rel}" "${CHART_DIR}" -f "${CHART_DIR}/${vf}" --namespace ci-test >"${out}" \
+     && kubeconform -strict -summary "${out}"; then
+    pass "template + kubeconform (${rel} / ${vf})"
+  else
+    fail "template + kubeconform (${rel} / ${vf})"
+  fi
+done
+
+echo "=== 3. Schema rejection of unknown key ==="
+if helm template ci-schema "${CHART_DIR}" -f "${CHART_DIR}/ci/values-unknown-key.yaml" --namespace ci-test >/dev/null 2>"${TMP_DIR}/schema.err"; then
+  fail "values.schema.json did not reject _ciNegativeControl"
+else
+  pass "values.schema.json rejected unknown key _ciNegativeControl"
+fi
+
+echo "=== 4. Rendered manifest invariants ==="
+TF_OUT="${TMP_DIR}/render-tfha-gke-h3-scion-relay.yaml"
+if grep -q 'maxUnavailable: 0' "${TF_OUT}" && grep -q 'maxSurge: 1' "${TF_OUT}"; then
+  pass "RollingUpdate maxUnavailable: 0, maxSurge: 1"
+else
+  fail "RollingUpdate strategy missing maxUnavailable: 0 / maxSurge: 1"
+fi
+
+if grep -q 'scion.dev/conduit-peer-checksum: "5279f55b900988783392e9548158a8029172185c1b8532a656674284795d741a"' "${TF_OUT}"; then
+  pass "pod annotation scion.dev/conduit-peer-checksum rendered"
+else
+  fail "pod annotation scion.dev/conduit-peer-checksum missing"
+fi
+
+if grep -q 'shutdown_grace: 25s' "${TF_OUT}" && grep -q 'terminationGracePeriodSeconds: 45' "${TF_OUT}"; then
+  pass "default shutdown_grace (25s) and terminationGracePeriodSeconds (45)"
+else
+  fail "shutdown_grace or terminationGracePeriodSeconds mismatch"
+fi
+
+if grep -q 'metrics_enabled: true' "${TF_OUT}" && grep -q 'gcp_project_id: example-project' "${TF_OUT}"; then
+  pass "observability.metrics_enabled and gcp_project_id rendered in settings.yaml"
+else
+  fail "observability settings missing from settings.yaml"
+fi
+
+if grep -q 'trusted_proxies: \[\]' "${TF_OUT}"; then
+  pass "trusted_proxies: [] rendered"
+else
+  fail "trusted_proxies: [] missing"
+fi
+
+# Settings isolation: no hub session secret, OAuth, GCS, or Secret Manager backend.
+if grep -qE 'session_secret|oauth|storage:|gcpsm|secret_manager' "${TF_OUT}"; then
+  fail "relay settings leaked hub-only config keys"
+else
+  pass "relay settings isolated (no session/oauth/storage/gcpsm keys)"
+fi
+
+# Password redaction in checksum/relay-settings: changing password alone must NOT change checksum.
+PW1_OUT="${TMP_DIR}/pw1.yaml"
+PW2_OUT="${TMP_DIR}/pw2.yaml"
+helm template tfha-gke-h3-scion-relay "${CHART_DIR}" -f "${CHART_DIR}/ci/values-terraform-relay-gke.yaml" --set database.password=first-pw-12345 --namespace ci-test >"${PW1_OUT}"
+helm template tfha-gke-h3-scion-relay "${CHART_DIR}" -f "${CHART_DIR}/ci/values-terraform-relay-gke.yaml" --set database.password=second-pw-67890 --namespace ci-test >"${PW2_OUT}"
+CS1="$(grep 'checksum/relay-settings:' "${PW1_OUT}")"
+CS2="$(grep 'checksum/relay-settings:' "${PW2_OUT}")"
+if [[ -n "${CS1}" && "${CS1}" == "${CS2}" ]]; then
+  pass "checksum/relay-settings redacts database.password"
+else
+  fail "checksum/relay-settings changed when only database.password changed (${CS1} vs ${CS2})"
+fi
+
+# IAM auth passes --auto-iam-authn to cloud-sql-proxy.
+MIN_OUT="${TMP_DIR}/render-ci-minimal.yaml"
+if grep -q -- '--auto-iam-authn' "${MIN_OUT}"; then
+  pass "IAM auth passes --auto-iam-authn to cloud-sql-proxy"
+else
+  fail "IAM auth missing --auto-iam-authn"
+fi
+
+echo "=== 5. Render guards (design.md §3.2) ==="
+expect_fail "guard 1a: missing hubInternalUrl" "hubInternalUrl" --set hubInternalUrl=""
+expect_fail "guard 1b: non-https hubInternalUrl" "hubInternalUrl" --set hubInternalUrl="http://hub:9443"
+expect_fail "guard 2a: missing publicUrl" "publicUrl" --set publicUrl=""
+expect_fail "guard 2b: non-https publicUrl" "publicUrl" --set publicUrl="http://example.com"
+expect_fail "guard 3a: missing internalTls.existingSecret" "internalTls.existingSecret" --set internalTls.existingSecret=""
+expect_fail "guard 3b: missing internalTls.serverName" "internalTls.serverName" --set internalTls.serverName=""
+expect_fail "guard 4: missing peerSecret.existingSecret" "peerSecret.existingSecret" --set peerSecret.existingSecret=""
+expect_fail "guard 5a: database.driver != postgres" "database.driver" --set database.driver="sqlite"
+expect_fail "guard 5b: cloudsql.enabled != true" "cloudsql.enabled" --set cloudsql.enabled=false
+expect_fail "guard 6a: iam auth with non-empty password" "database.password" --set database.auth=iam --set database.password=oops
+expect_fail "guard 6b: password auth with empty password" "database.password" --set database.auth=password --set database.password=""
+expect_fail "guard 7: replicaCount < 1" "replicaCount" --set replicaCount=0
+expect_fail "guard 8: TGPS < shutdownGraceSeconds + 15" "terminationGracePeriodSeconds" --set shutdownGraceSeconds=35 --set terminationGracePeriodSeconds=45
+expect_fail "guard 9: port collision (port == internalTls.port)" "claimed by both" --set port=9443 --set internalTls.port=9443
+expect_fail "guard 10a: credential leak in podAnnotations" "credential|private key|token" --set podAnnotations.my_password=abc
+expect_fail "guard 10b: reserved SCION_SERVER_SESSION_SECRET in extraEnv" "extraEnv may not set" --set 'extraEnv[0].name=SCION_SERVER_SESSION_SECRET' --set 'extraEnv[0].value=x'
+expect_fail "guard 11a: known-old image tag < 0.2.0" "below the minimum relay TLS release" --set image.tag=0.1.0
+expect_fail "guard 11b: digest without allowUnverifiedImage" "allowUnverifiedImage" --set image.digest=sha256:feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface --set internalTls.allowUnverifiedImage=false
+expect_fail "guard liveness without startup" "probes.liveness.enabled" --set probes.startup.enabled=false --set probes.liveness.enabled=true
+
+echo "=== Summary: ${PASS} passed, ${FAIL} failed ==="
+if [[ "${FAIL}" -gt 0 ]]; then
+  exit 1
+fi

@@ -1,0 +1,165 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Default values for scion-relay.
+# Separate Conduit Relay pods (--role relay) deployed independently of scion-hub
+# so Hub schema migrations and relay_role grants always complete before relays roll.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Number of relay replicas. Must be >= 1; >= 2 recommended for HA.
+replicaCount: 2
+
+image:
+  repository: ""
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# Hub identity (rendered on pod annotation scion.dev/hub-id).
+hubId: ""
+
+# Home directory inside the relay container; settings.yaml mounts at <home>/.scion/settings.yaml.
+home: /home/scion
+
+# Public HTTP port serving /healthz probes (and /api/v1/conduit when direct-dialed).
+port: 8080
+
+# Required: HTTPS URL of the Hub's internal Conduit relay Service
+# (for example https://<hub>-scion-hub-relay.<ns>.svc:9443).
+hubInternalUrl: ""
+
+# Required: HTTPS public URL recorded as relay_instances.public_endpoint.
+publicUrl: ""
+
+# Trusted proxy CIDRs for public /api/v1/conduit requests. Default [] trusts no proxy.
+trustedProxies: []
+
+# Conduit relay graceful shutdown budget (server.hub.conduit.shutdown_grace).
+# --role relay sets relayShutdownTimeout = shutdown_grace + 10s, so the chart
+# enforces terminationGracePeriodSeconds >= shutdownGraceSeconds + 15 (>= 5s margin).
+shutdownGraceSeconds: 25
+terminationGracePeriodSeconds: 45
+
+# Optional Conduit session lifetime cap in seconds (server.hub.conduit.lifetime_cap).
+# Set to 0 or null to use the binary default (3500s).
+lifetimeCapSeconds: 3500
+
+# Internal hop TLS configuration (required; non-loopback plaintext is refused).
+internalTls:
+  port: 9443
+  existingSecret: ""
+  caSecret: ""
+  caKey: ca.crt
+  serverName: ""
+  certDir: /var/run/scion/conduit-tls
+  caDir: /var/run/scion/conduit-ca
+  allowUnverifiedImage: false
+
+# Shared HMAC relay-peer secret (delivered via SCION_SERVER_HUB_CONDUIT_PEERSECRET secretKeyRef).
+peerSecret:
+  existingSecret: ""
+  key: SCION_SERVER_HUB_CONDUIT_PEERSECRET
+  # Plan-time-known rotation token hash (never the secret bytes). Placed on
+  # pod annotation scion.dev/conduit-peer-checksum to trigger rolling restarts.
+  checksum: ""
+
+# Observability (OTel metrics export via Cloud Monitoring / OTLP gRPC; no /metrics endpoint).
+observability:
+  metricsEnabled: true
+  gcpProjectId: ""
+  otelEndpoint: ""
+
+# PostgreSQL database configuration (always via cloud-sql-proxy sidecar).
+database:
+  driver: postgres
+  auth: password
+  name: ""
+  user: ""
+  password: ""
+  maxOpenConns: 10
+  maxIdleConns: 5
+  connMaxLifetime: 30m
+  connMaxIdleTime: 5m
+
+# Cloud SQL Auth Proxy sidecar (required for postgres).
+cloudsql:
+  enabled: true
+  instanceConnectionName: ""
+  privateIp: true
+  port: 5432
+  healthCheckPort: 9090
+  nativeSidecar: true
+  image:
+    repository: gcr.io/cloud-sql-connectors/cloud-sql-proxy
+    tag: 2.15.2-alpine
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+serviceAccount:
+  create: true
+  name: scion-relay
+  gcpServiceAccount: ""
+  annotations: {}
+
+pdb:
+  enabled: false
+  minAvailable: null
+  maxUnavailable: null
+
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+
+probes:
+  startup:
+    enabled: true
+    periodSeconds: 5
+    failureThreshold: 60
+    timeoutSeconds: 3
+  readiness:
+    periodSeconds: 10
+    failureThreshold: 3
+    timeoutSeconds: 3
+  liveness:
+    enabled: false
+    periodSeconds: 15
+    failureThreshold: 3
+    timeoutSeconds: 3
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
+
+args: []
+extraEnv: []
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Default spreads across zones and nodes (ScheduleAnyway) when empty; set to an
+# explicit list to override.
+topologySpreadConstraints: []
