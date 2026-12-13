@@ -696,7 +696,9 @@ func TestGitHubExtraRepos_NeverInEnvOrDisk(t *testing.T) {
 	// referenced in its definition file, the HTTP refresh-token handler, and
 	// github_credential.go (opted in only by Hub-side gh:// skill resolution)
 	// so no launch/env/file delivery path can silently start calling it.
-	entries, err := os.ReadDir(".")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards MintGitHubAppExtraReadToken production callers.
+	entries, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	allowedCallFiles := map[string]bool{
 		"handlers_github_extra_repos.go": true,

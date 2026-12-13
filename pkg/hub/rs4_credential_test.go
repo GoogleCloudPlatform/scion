@@ -963,12 +963,8 @@ func TestRS4_AST_MutationCallSites(t *testing.T) {
 		"DeleteUserAccessToken",
 	}
 
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards user access token create/revoke/delete calls.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards user access token create/revoke/delete calls.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards user access token create/revoke/delete calls.
 	entries, err := readGuardScanDirs(hubDir)
 	require.NoError(t, err)
 

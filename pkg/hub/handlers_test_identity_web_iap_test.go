@@ -960,7 +960,9 @@ func TestTIWebIAP_NonProxyHubRefusesDriverBoundSession(t *testing.T) {
 // (marker, expiry, driver) to admit a session, and every consumer in web.go
 // goes through classifyTestIdentitySession.
 func TestTIWebIAP_EveryConsumerUsesTheClassifier(t *testing.T) {
-	files, err := os.ReadDir(".")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards test-identity web session classifier consumers.
+	files, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	allowed := map[string]bool{
 		"handlers_test_identity_web.go": true, // the classifier, redeem and the session helpers

@@ -1873,16 +1873,43 @@ func (a *analysis) testdataFindings() {
 }
 
 // sourceScanFindings reports test files of the source package (staying or
-// moved, including external tests) that parse Go sources and enumerate files
-// from the package directory. Such guard tests (forbidden literals,
-// enumeration and call-site checks) silently stop covering the moved files,
-// or cover the wrong set after moving, and still pass.
+// moved, including external tests) that parse Go sources or scan Go source
+// files as text (a function with both an enumeration call and a Go-source
+// suffix/glob literal such as ".go" or "*.go") from the package directory.
+// Such guard tests (forbidden literals, enumeration and call-site checks)
+// silently stop covering the moved files, or cover the wrong set after moving,
+// and still pass.
 func (a *analysis) sourceScanFindings() {
 	parsers := map[string]bool{"go/parser": true, "golang.org/x/tools/go/packages": true}
 	enumerators := map[string]bool{
 		"os.ReadDir": true, "os.Getwd": true, "ioutil.ReadDir": true, "filepath.Glob": true,
 		"filepath.WalkDir": true, "filepath.Walk": true, "parser.ParseDir": true, "packages.Load": true,
 		"fs.WalkDir": true, "fs.Glob": true, "fs.ReadDir": true,
+	}
+	goSrcLits := map[string]bool{
+		".go": true, "*.go": true, "_test.go": true, "*_test.go": true,
+	}
+	collectEnums := func(node ast.Node) ([]string, bool) {
+		var calls []string
+		hasGoLit := false
+		ast.Inspect(node, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+					if id, ok := sel.X.(*ast.Ident); ok && enumerators[id.Name+"."+sel.Sel.Name] {
+						calls = append(calls, id.Name+"."+sel.Sel.Name)
+					}
+				}
+			case *ast.BasicLit:
+				if x.Kind == token.STRING {
+					if s, err := strconv.Unquote(x.Value); err == nil && goSrcLits[s] {
+						hasGoLit = true
+					}
+				}
+			}
+			return true
+		})
+		return calls, hasGoLit
 	}
 	// targetSub is the target relative to the source directory, the form of
 	// a guardScanSubdirs entry ("" when the target is not below it). The list
@@ -1903,20 +1930,21 @@ func (a *analysis) sourceScanFindings() {
 				usesParser = true
 			}
 		}
-		if !usesParser {
-			continue
-		}
 		var calls []string
-		ast.Inspect(f.AST, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-					if x, ok := sel.X.(*ast.Ident); ok && enumerators[x.Name+"."+sel.Sel.Name] {
-						calls = append(calls, x.Name+"."+sel.Sel.Name)
-					}
+		if usesParser {
+			calls, _ = collectEnums(f.AST)
+		} else {
+			for _, decl := range f.AST.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
+				}
+				fnCalls, hasGoLit := collectEnums(fn.Body)
+				if hasGoLit && len(fnCalls) > 0 {
+					calls = append(calls, fnCalls...)
 				}
 			}
-			return true
-		})
+		}
 		if len(calls) == 0 {
 			continue
 		}
@@ -1976,9 +2004,13 @@ func (a *analysis) sourceScanFindings() {
 		if len(notes) > 0 {
 			note = " (" + strings.Join(notes, "; ") + ")"
 		}
+		kind := "parses Go sources"
+		if !usesParser {
+			kind = "scans Go sources"
+		}
 		a.plan.add(levelHigh, "source-scanning test does not cover the target", a.rel(f.Path),
-			"%s test parses Go sources and enumerates files (%s); after the move it no longer scans the moved files in %s (or scans the wrong set) and still passes - extend the scan to cover both directories%s",
-			side, enum, target, note)
+			"%s test %s and enumerates files (%s); after the move it no longer scans the moved files in %s (or scans the wrong set) and still passes - extend the scan to cover both directories%s",
+			side, kind, enum, target, note)
 	}
 }
 

@@ -586,7 +586,9 @@ func TestProfileReferences_MoveOntoColocatedBroker(t *testing.T) {
 // Every pkg/hub provider link goes through
 // linkProjectProvider, so none can skip the placement hook.
 func TestProfileReferences_EveryProviderLinkIsHooked(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards AddProjectProvider call sites.
+	entries, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	for _, e := range entries {
 		name := e.Name()

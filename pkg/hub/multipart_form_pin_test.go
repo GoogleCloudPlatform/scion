@@ -77,12 +77,8 @@ var implicitMultipartParsers = map[string]bool{
 // method on another type is checked too (conservative), and a ParseForm is
 // accepted only on a *http.Request parameter of the enclosing function.
 func TestMultipartFormSourcePin(t *testing.T) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards multipart form parsing and cleanup.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards multipart form parsing and cleanup.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards multipart form parsing and cleanup.
 	files, err := globGuardScanDirs(".", "*.go")
 	if err != nil {
 		t.Fatalf("glob: %v", err)

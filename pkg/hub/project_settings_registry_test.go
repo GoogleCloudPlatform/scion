@@ -380,12 +380,8 @@ func TestScanForStrayProjectSettingConsts_SelectsFilesRegardlessOfBuildTags(t *t
 // filtering them out of the file set instead would look equivalent while
 // quietly changing which files the source-file and parse checks can see.
 func scanForStrayProjectSettingConsts(dir string) (strays []string, sourceFileConsts int, err error) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards projectSetting constants.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards projectSetting constants.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards projectSetting constants.
 	entries, err := readGuardScanDirs(dir)
 	if err != nil {
 		return nil, 0, fmt.Errorf("reading %s: %w", dir, err)

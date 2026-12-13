@@ -209,12 +209,8 @@ func selectorCallNames(fd *ast.FuncDecl) map[string]int {
 func parseHubFuncs(t *testing.T) map[string]map[string]int {
 	t.Helper()
 	fset := token.NewFileSet()
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards DispatchAgent lifecycle callers.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards DispatchAgent lifecycle callers.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards DispatchAgent lifecycle callers.
 	files, err := globGuardScanDirs(".", "*.go")
 	if err != nil {
 		t.Fatalf("list package files: %v", err)

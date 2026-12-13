@@ -36,12 +36,8 @@ var postgresEventPublisherTestHooks = map[string]bool{
 // PostgresEventPublisher test hook, as an assignment or as a
 // composite-literal key, so every hook is nil outside tests.
 func TestPostgresEventPublisher_TestHooksSetOnlyInTests(t *testing.T) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards PostgresEventPublisher test hook assignments.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards PostgresEventPublisher test hook assignments.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards PostgresEventPublisher test hook assignments.
 	entries, err := readGuardScanDirs(".")
 	if err != nil {
 		t.Fatal(err)

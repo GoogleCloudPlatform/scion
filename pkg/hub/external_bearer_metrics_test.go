@@ -556,7 +556,9 @@ func TestExternalBearerMetrics_LabelTypesOnlyConstructedAsConstants(t *testing.T
 		"GoogleValidatorCacheResult(",
 		"GEExchangeOutcome(",
 	}
-	files, err := filepath.Glob("*.go")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards external bearer metric label type conversions.
+	files, err := globGuardScanDirs(".", "*.go")
 	if err != nil {
 		t.Fatalf("glob: %v", err)
 	}

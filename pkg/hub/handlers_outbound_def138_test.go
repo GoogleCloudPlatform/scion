@@ -214,7 +214,9 @@ func TestDEF138_AC3_NoMemoryBasedConversationRouting(t *testing.T) {
 	// channel affinity (delivery routing) but must NOT influence conversation
 	// identity.
 	hubDir := "."
-	entries, err := os.ReadDir(hubDir)
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards GetLastChannel conversation-routing independence.
+	entries, err := readGuardScanDirs(hubDir)
 	require.NoError(t, err)
 
 	// The conversation resolution block is between "conversation routing rules"

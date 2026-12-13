@@ -165,12 +165,8 @@ func hubPkgSymbolSites(t *testing.T, importPath, symbol string) map[stripSiteKey
 func forEachHubFile(t *testing.T, fn func(name string, fset *token.FileSet, f *ast.File)) {
 	t.Helper()
 	dir := findHubDir(t)
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards message artifact admission and credential context uses.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards message artifact admission and credential context uses.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards message artifact admission and credential context uses.
 	entries, err := readGuardScanDirs(dir)
 	if err != nil {
 		t.Fatal(err)

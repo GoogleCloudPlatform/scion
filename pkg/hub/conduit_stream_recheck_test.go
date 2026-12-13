@@ -662,12 +662,8 @@ func TestRelayStreamRecheck_NoRenewalPathIsUnavailable(t *testing.T) {
 // existing guardScanSubdirs directory.
 func productionFiles(t *testing.T) map[string]*ast.File {
 	t.Helper()
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards the conduit stream renewer, track-site and renewal-principal pins.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards the conduit stream renewer, track-site and renewal-principal pins.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards the conduit stream renewer, track-site and renewal-principal pins.
 	names, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	out := map[string]*ast.File{}

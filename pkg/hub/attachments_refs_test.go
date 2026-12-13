@@ -42,12 +42,8 @@ import (
 // and it is in newArtifactAttachmentRef; no assignment outside that function
 // has a selector .artifact on its left-hand side.
 func TestArtifactAttachmentRef_OnlyConstructorSetsFlag(t *testing.T) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards AttachmentRef.artifact writes.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards AttachmentRef.artifact writes.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards AttachmentRef.artifact writes.
 	paths, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	fset := token.NewFileSet()
@@ -256,12 +252,8 @@ func hubCallerFuncs(t *testing.T, names ...string) map[string][]string {
 	for _, n := range names {
 		want[n] = true
 	}
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards the attachment read-decision and delivery call sites.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards the attachment read-decision and delivery call sites.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards the attachment read-decision and delivery call sites.
 	paths, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	fset := token.NewFileSet()
@@ -374,12 +366,8 @@ type renderSite struct {
 // variable the function assigns such a literal.
 func renderSites(t *testing.T) []renderSite {
 	t.Helper()
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards RenderDeliveryText call sites.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards RenderDeliveryText call sites.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards RenderDeliveryText call sites.
 	paths, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	fset := token.NewFileSet()
@@ -474,12 +462,8 @@ func TestRenderSites_ApplyAttachmentPlan(t *testing.T) {
 // list, in pkg/hub and its guardScanSubdirs subpackages, never set
 // AttachmentDeliveries.
 func TestNeverCarriesSites_NoDeliveries(t *testing.T) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards never-carries render sites.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards never-carries render sites.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards never-carries render sites.
 	paths, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	fset := token.NewFileSet()

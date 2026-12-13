@@ -526,12 +526,8 @@ func artifactPermissionUses(t *testing.T, constants map[string]string, skipHubFu
 		path        string
 		inArtifacts bool
 	}{{filepath.Join("..", "artifacts"), true}, {".", false}} {
-		// pkgmove:scan-covers pkg/hub/apierr
+		// pkgmove:scan-covers guardScanSubdirs
 		// scanned through guardScanSubdirs; guards artifact permission ID literals (for "." only; ../artifacts is read alone).
-		// pkgmove:scan-covers pkg/hub/internal/principal
-		// scanned through guardScanSubdirs; guards artifact permission ID literals (for "." only; ../artifacts is read alone).
-		// pkgmove:scan-covers pkg/hub/maintenance
-		// scanned through guardScanSubdirs once it exists; guards artifact permission ID literals (for "." only; ../artifacts is read alone).
 		read := os.ReadDir
 		if dir.path == "." {
 			read = readGuardScanDirs

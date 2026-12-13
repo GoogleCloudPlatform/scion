@@ -52,12 +52,8 @@ func TestTemplateResourceLiterals_AllUseCanonicalConstructor(t *testing.T) {
 	fset := token.NewFileSet()
 	total := 0
 
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; guards template Resource literals.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards template Resource literals.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards template Resource literals.
 	entries, err := readGuardScanDirs(dir)
 	if err != nil {
 		t.Fatalf("failed to read %s: %v", dir, err)

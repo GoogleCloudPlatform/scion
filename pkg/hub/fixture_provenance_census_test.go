@@ -54,6 +54,8 @@ func fixtureCensusScan(t *testing.T, re *regexp.Regexp) []fixtureCensusMatch {
 	t.Helper()
 	root := fixtureCensusRepoRoot(t)
 	var out []fixtureCensusMatch
+	// pkgmove:scan-covers ./...
+	// recursive walk of the repo root; skips only .git, pkg/ent, web, docs-site, dot dirs, node_modules, vendor and testdata.
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

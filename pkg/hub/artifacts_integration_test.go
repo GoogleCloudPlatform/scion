@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -429,7 +428,9 @@ func TestArtifactsPreArtifactCeilingTokenOnRoutes(t *testing.T) {
 // the hub constructs in process for its own decisions therefore never reach
 // artifacts.Host.
 func TestArtifactServiceReachableOnlyThroughHTTPAuth(t *testing.T) {
-	files, err := filepath.Glob("*.go")
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards artifact service construction and mux.ServeHTTP.
+	files, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	builds := map[string]int{}
 	handlerCalls := map[string]int{}

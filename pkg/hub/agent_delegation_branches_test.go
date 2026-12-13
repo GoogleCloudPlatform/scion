@@ -44,12 +44,8 @@ import (
 // operations. So no handler admits the delegated kind without a catalog
 // entry, and no catalog entry lacks a handler branch.
 func TestAgentDelegationHandlerBranches_MatchCatalog(t *testing.T) {
-	// pkgmove:scan-covers pkg/hub/apierr
+	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs; finds admitDelegatedHandler calls and operation constants.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; finds admitDelegatedHandler calls and operation constants.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; finds admitDelegatedHandler calls and operation constants.
 	files, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	fset := token.NewFileSet()

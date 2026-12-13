@@ -125,26 +125,22 @@ func TestBypassCensus(t *testing.T) {
 		allowCounts[key]++
 	}
 
-	// pkg/hub is the current package directory in test context. The
-	// principal types (IsUnscopedLocalPlatformAdmin among them) live in
-	// pkg/hub/internal/principal, so that directory is scanned too, with its
-	// files named by path relative to pkg/hub.
+	// pkg/hub is the current package directory in test context. Scan pkg/hub
+	// and every guardScanSubdirs area so moved files stay in the census, with
+	// files named by slash path relative to pkg/hub.
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; guards admin bypass patterns across pkg/hub and its areas.
+	entries, err := readGuardScanDirs(".")
+	if err != nil {
+		t.Fatalf("failed to read guard scan dirs: %v", err)
+	}
 	var names []string
-	for _, dir := range []string{".", "internal/principal", "internal/authz", "internal/authorize"} {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatalf("failed to read %s: %v", dir, err)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			if dir != "." {
-				name = dir + "/" + name
-			}
-			names = append(names, name)
-		}
+		names = append(names, name)
 	}
 
 	var violations []string
