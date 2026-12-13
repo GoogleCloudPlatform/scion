@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+export { legacyMonitoringRedirect } from '../../client/admin-legacy-routes.js';
+
 export type MonitoringTabId = 'health' | 'metrics' | 'diagnostics';
 
 export interface MonitoringTabContext {
@@ -66,23 +68,6 @@ const MONITORING_TAB_IDS = new Set<string>(MONITORING_TABS.map((t) => t.id));
 
 export function isMonitoringTabId(segment: string): segment is MonitoringTabId {
   return MONITORING_TAB_IDS.has(segment);
-}
-
-const LEGACY_MONITORING_REDIRECTS: Record<string, string> = {
-  '/health': '/admin/monitoring/health',
-  '/admin/health': '/admin/monitoring/health',
-  '/metrics': '/admin/monitoring/metrics',
-  '/admin/metrics': '/admin/monitoring/metrics',
-  '/admin/diagnostics': '/admin/monitoring/diagnostics',
-};
-
-/**
- * Client-side redirect helper for legacy Health, Metrics, and Diagnostics URLs.
- * Note: server-side GET /health remains an unauthenticated JSON health check
- * (pkg/hub/web.go); this redirect applies only inside the SPA client router.
- */
-export function legacyMonitoringRedirect(pathname: string): string | null {
-  return LEGACY_MONITORING_REDIRECTS[pathname] ?? null;
 }
 
 function safeDecodeURIComponent(value: string): string | null {

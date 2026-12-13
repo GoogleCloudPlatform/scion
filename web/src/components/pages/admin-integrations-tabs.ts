@@ -15,10 +15,23 @@
  */
 
 import {
+  INTEGRATION_TAB_IDS,
+  isIntegrationTabId,
+  legacyIntegrationRedirect,
+  type IntegrationTabId,
+} from '../../client/admin-legacy-routes.js';
+import {
   jiraIntegrationEnabled,
   scimProvisioningEnabled,
   scmMultiProviderEnabled,
 } from '../../utils/feature-flags.js';
+
+export {
+  INTEGRATION_TAB_IDS,
+  isIntegrationTabId,
+  legacyIntegrationRedirect,
+  type IntegrationTabId,
+};
 
 export interface IntegrationTabContext {
   canReadIntegrations: boolean;
@@ -30,7 +43,7 @@ export interface IntegrationTabContext {
 }
 
 export interface IntegrationTab {
-  id: string;
+  id: IntegrationTabId;
   label: string;
   icon: string;
   tag: string;
@@ -99,39 +112,12 @@ export const INTEGRATION_TABS: readonly IntegrationTab[] = [
   },
 ];
 
-export const INTEGRATION_TAB_IDS = new Set(INTEGRATION_TABS.map((t) => t.id));
-
-export function isIntegrationTabId(segment: string): boolean {
-  return INTEGRATION_TAB_IDS.has(segment);
-}
-
 function safeDecodeURIComponent(value: string): string | null {
   try {
     return decodeURIComponent(value);
   } catch {
     return null;
   }
-}
-
-/**
- * Legacy redirect helper:
- * - /admin/skill-registries[/:id] -> /admin/integrations/skill-registries[/:id]
- * - /admin/integrations/{name} where {name} is not a registered tab id -> /admin/integrations/chat/{name}
- */
-export function legacyIntegrationRedirect(pathname: string): string | null {
-  if (pathname === '/admin/skill-registries') {
-    return '/admin/integrations/skill-registries';
-  }
-  const skillRegMatch = pathname.match(/^\/admin\/skill-registries\/([^/]+)$/);
-  if (skillRegMatch) {
-    if (safeDecodeURIComponent(skillRegMatch[1]) === null) return null;
-    return `/admin/integrations/skill-registries/${skillRegMatch[1]}`;
-  }
-  const match = pathname.match(/^\/admin\/integrations\/([^/]+)$/);
-  if (!match) return null;
-  const segment = safeDecodeURIComponent(match[1]);
-  if (segment === null || isIntegrationTabId(segment)) return null;
-  return `/admin/integrations/chat/${match[1]}`;
 }
 
 /**

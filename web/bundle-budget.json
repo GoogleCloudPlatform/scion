@@ -122,6 +122,12 @@
       "roots": ["src/client/main.ts"],
       "pathPattern": "src/(components/shared/notification-tray\\.ts|client/chat-notifications\\.ts|utils/audio\\.ts)$",
       "allow": []
+    },
+    {
+      "$comment": "Admin Integrations and Monitoring tab registries (and their lazy tab loaders) stay outside the initial entry bundle; main.ts imports legacy redirects from client/admin-legacy-routes.ts.",
+      "roots": ["src/client/main.ts"],
+      "pathPattern": "src/components/pages/admin-(integrations|monitoring)-tabs\\.ts$",
+      "allow": []
     }
   ]
 }
