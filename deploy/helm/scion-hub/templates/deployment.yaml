@@ -19,6 +19,9 @@ limitations under the License.
 {{- if hasKey $podAnnotations "scion.io/hub-id" }}
 {{- fail "hub.podAnnotations may not set scion.io/hub-id: it is rendered from hub.hubId and a second source for the hub's identity is exactly the divergence the explicit hub ID exists to prevent." }}
 {{- end }}
+{{- if hasKey $podAnnotations "scion.dev/conduit-peer-checksum" }}
+{{- fail "hub.podAnnotations may not set scion.dev/conduit-peer-checksum: it is rendered from conduit.peerSecretChecksum." }}
+{{- end }}
 {{- range $k := keys (include "scion-hub.selectorLabels" . | fromYaml) }}
 {{- if hasKey $podLabels $k }}
 {{- fail (printf "hub.podLabels may not set %s: it is a selector label, and a Deployment's selector is immutable after creation, so overriding it here produces a Deployment that either fails to update or adopts no pods." $k) }}

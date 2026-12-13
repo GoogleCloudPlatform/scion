@@ -762,6 +762,30 @@ run "in_process_default_unchanged_creates_zero_pki_or_relay_resources" {
   }
 }
 
+run "multi_replica_in_process_keeps_inline_tls_and_zero_conduit_pki" {
+  command = plan
+
+  variables {
+    conduit_relay_mode = "in_process"
+    hub_replica_count  = 2
+    enable_hub_pdb     = true
+  }
+
+  assert {
+    condition = (
+      module.conduit_pki.hub_tls_secret_name == null &&
+      module.conduit_pki.relay_tls_secret_name == null &&
+      module.conduit_pki.peer_secret_name == null &&
+      length(module.relay_gke) == 0 &&
+      output.chart_values.replicaCount == 2 &&
+      output.chart_values.conduit.internalTls.existingSecret == "tfha-gke-h3-conduit-tls" &&
+      output.chart_values.conduit.internalTls.serverName == "tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc" &&
+      !contains(keys(output.chart_values), "relay")
+    )
+    error_message = "multi-replica in_process hub must create zero conduit-pki resources and keep the inline <hub>-conduit-tls path unchanged."
+  }
+}
+
 run "external_relay_ha_plans_clean_with_least_privilege_identity" {
   command = plan
 

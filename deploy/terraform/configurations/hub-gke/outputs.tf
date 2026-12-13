@@ -142,8 +142,8 @@ output "hub_release_revision" {
 }
 
 output "conduit_server_name" {
-  description = "Single-source-of-truth internal Conduit TLS server_name shared by conduit-pki, hub-gke, and relay-gke (null when single-replica in_process)."
-  value       = local.conduit_hop_tls_enabled ? local.conduit_server_name : null
+  description = "Single-source-of-truth internal Conduit TLS server_name shared by conduit-pki, hub-gke, and relay-gke in external relay mode (null in in_process mode)."
+  value       = local.external_relay ? local.conduit_server_name : null
 }
 
 output "health_check_firewall" {

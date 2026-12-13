@@ -120,6 +120,12 @@ else
   fail "trusted_proxies: [] missing"
 fi
 
+if [[ $(grep -c 'defaultMode: 0440' "${TF_OUT}") -ge 2 ]]; then
+  pass "relay-settings and relay-tls Secret volumes use defaultMode: 0440"
+else
+  fail "relay-settings and relay-tls Secret volumes missing defaultMode: 0440"
+fi
+
 # Settings isolation: no hub session secret, OAuth, GCS, or Secret Manager backend.
 if grep -qE 'session_secret|oauth|storage:|gcpsm|secret_manager' "${TF_OUT}"; then
   fail "relay settings leaked hub-only config keys"
@@ -165,6 +171,8 @@ expect_fail "guard 8: TGPS < shutdownGraceSeconds + 15" "terminationGracePeriodS
 expect_fail "guard 9: port collision (port == internalTls.port)" "claimed by both" --set port=9443 --set internalTls.port=9443
 expect_fail "guard 10a: credential leak in podAnnotations" "credential|private key|token" --set podAnnotations.my_password=abc
 expect_fail "guard 10b: reserved SCION_SERVER_SESSION_SECRET in extraEnv" "extraEnv may not set" --set 'extraEnv[0].name=SCION_SERVER_SESSION_SECRET' --set 'extraEnv[0].value=x'
+expect_fail "guard 10c: token in peerSecret.checksum" "inline token" --set peerSecret.checksum=ghp_1234567890abcdef
+expect_fail "guard 10d: mid-string token in args" "inline token" --set 'args[0]=--flag=ghp_1234567890abcdef'
 expect_fail "guard 11a: known-old image tag < 0.2.0" "below the minimum relay TLS release" --set image.tag=0.1.0
 expect_fail "guard 11b: digest without allowUnverifiedImage" "allowUnverifiedImage" --set image.digest=sha256:feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface --set internalTls.allowUnverifiedImage=false
 expect_fail "guard liveness without startup" "probes.liveness.enabled" --set probes.startup.enabled=false --set probes.liveness.enabled=true

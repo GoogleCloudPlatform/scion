@@ -155,7 +155,7 @@ passwords, and embedded credentials in non-secret chart values.
 {{- if regexMatch "-----BEGIN [A-Z ]*PRIVATE KEY-----" $v -}}
 {{- fail (printf "%s contains a PEM private key; mount TLS keys from a Kubernetes Secret instead." .source) -}}
 {{- end -}}
-{{- if regexMatch "(?i)^(ghp_|gho_|github_pat_|AIza[0-9A-Za-z_-]{30}|sk-[A-Za-z0-9]{20}|ya29\\.)" $v -}}
+{{- if regexMatch "(?i)(^|[^A-Za-z0-9_])(ghp_|gho_|github_pat_|AIza[0-9A-Za-z_-]{30}|sk-[A-Za-z0-9]{20}|ya29\\.|AKIA[0-9A-Z]{16})" $v -}}
 {{- fail (printf "%s appears to contain an inline token or API key." .source) -}}
 {{- end -}}
 {{- if regexMatch "(?i)://[^/@\\s]+:[^/@\\s]+@" $v -}}
@@ -182,7 +182,13 @@ passwords, and embedded credentials in non-secret chart values.
 
 {{- define "scion-relay.assertNoCredentialsInValues" -}}
 {{- range $k, $v := .Values -}}
-{{- if not (has $k (list "database" "peerSecret")) -}}
+{{- if eq $k "database" -}}
+{{- range $dk, $dv := $v -}}
+{{- if ne $dk "password" -}}
+{{- include "scion-relay.assertNoCredentialTree" (dict "value" $dv "source" (printf "database.%s" $dk)) -}}
+{{- end -}}
+{{- end -}}
+{{- else -}}
 {{- include "scion-relay.assertNoCredentialTree" (dict "value" $v "source" $k) -}}
 {{- end -}}
 {{- end -}}

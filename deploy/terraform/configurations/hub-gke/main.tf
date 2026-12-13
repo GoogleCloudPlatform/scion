@@ -97,8 +97,7 @@ locals {
     name      = "scion-relay"
   }
 
-  external_relay          = var.conduit_relay_mode == "external"
-  conduit_hop_tls_enabled = var.hub_replica_count > 1 || local.external_relay
+  external_relay = var.conduit_relay_mode == "external"
 
   # Single source of truth for the internal Conduit hop TLS server_name, matching
   # scion-hub's _helpers.tpl (<fullname>-relay.<namespace>.svc). Passed identically
@@ -274,9 +273,9 @@ module "conduit_pki" {
   mode                 = "terraform"
   hub_name             = local.hub_id
   namespace            = kubernetes_namespace_v1.system.metadata[0].name
-  enable_hop_tls       = local.conduit_hop_tls_enabled && var.iap_oauth_client_id != null
+  enable_hop_tls       = local.external_relay && var.iap_oauth_client_id != null
   enable_peer_secret   = local.external_relay && var.iap_oauth_client_id != null
-  server_name          = local.conduit_hop_tls_enabled ? local.conduit_server_name : ""
+  server_name          = local.external_relay ? local.conduit_server_name : ""
   peer_secret_rotation = var.conduit_peer_secret_rotation
 }
 
@@ -348,10 +347,10 @@ module "hub_gke" {
   relay_ksa_name               = local.relay_ksa.name
   relay_db_user                = var.enable_relay_db_user ? module.cloudsql_database.relay_db_user : null
   relay_db_password            = null
-  conduit_tls_secret_name      = module.conduit_pki.hub_tls_secret_name
-  conduit_peer_secret_name     = module.conduit_pki.peer_secret_name
-  conduit_peer_secret_checksum = module.conduit_pki.peer_secret_checksum != null ? module.conduit_pki.peer_secret_checksum : ""
-  conduit_server_name          = local.conduit_hop_tls_enabled ? local.conduit_server_name : null
+  conduit_tls_secret_name      = local.external_relay ? module.conduit_pki.hub_tls_secret_name : null
+  conduit_peer_secret_name     = local.external_relay ? module.conduit_pki.peer_secret_name : null
+  conduit_peer_secret_checksum = local.external_relay && module.conduit_pki.peer_secret_checksum != null ? module.conduit_pki.peer_secret_checksum : ""
+  conduit_server_name          = local.external_relay ? local.conduit_server_name : null
   manage_inline_relay          = false
 
   # Real resource attributes only (see hub-gke's variable). The hub pod
@@ -397,6 +396,8 @@ module "relay_gke" {
   db_password_rotation = var.db_password_rotation
 
   hub_replica_count      = var.hub_replica_count
+  hub_db_max_open_conns  = try(module.hub_gke.chart_values.database.maxOpenConns, 25)
+  max_connections_budget = var.max_connections_budget
   lb_backend_timeout_sec = module.hub_lb.backend_service.timeout_sec
 
   # Strict hub-before-relay ordering: helm_release.relay waits for

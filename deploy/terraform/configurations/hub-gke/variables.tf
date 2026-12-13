@@ -283,3 +283,15 @@ variable "allow_relay_version_skew" {
   default     = false
   nullable    = false
 }
+
+variable "max_connections_budget" {
+  description = "Per-hub PostgreSQL connection budget checked by relay-gke's connection_budget check (hub_replica_count * hub_db_max_open_conns + relay_replica_count * (relay_db_max_open_conns + 1))."
+  type        = number
+  default     = 100
+  nullable    = false
+
+  validation {
+    condition     = var.max_connections_budget >= 1 && floor(var.max_connections_budget) == var.max_connections_budget
+    error_message = "max_connections_budget must be an integer >= 1."
+  }
+}

@@ -196,14 +196,14 @@ spec:
         - name: relay-settings
           secret:
             secretName: {{ include "scion-relay.settingsSecretName" . }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: settings.yaml
                 path: settings.yaml
         - name: relay-tls
           secret:
             secretName: {{ $tls.existingSecret }}
-            defaultMode: 0444
+            defaultMode: 0440
             items:
               - key: tls.crt
                 path: tls.crt
