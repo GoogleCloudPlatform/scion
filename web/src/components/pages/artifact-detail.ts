@@ -52,7 +52,12 @@ import { apiFetch, extractApiError } from '../../client/api.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectLabelNow, resolveProjectLabel } from '../../client/project-label.js';
-import { addLeaveGuard, navigateTo, stripBasePath } from '../../client/navigation.js';
+import {
+  addLeaveGuard,
+  navigateTo,
+  replaceSearch,
+  stripBasePath,
+} from '../../client/navigation.js';
 import { ACCOUNT_TEARDOWN_EVENT } from '../../utils/auth.js';
 import {
   ARTIFACT_MANAGE_ACCESS_FLAG,
@@ -150,6 +155,8 @@ import {
   renderUntrustedViewFrame,
   untrustedViewFrameStyles,
 } from '../shared/untrusted-view-frame.js';
+import { isStandaloneMode, STANDALONE_DISPLAY_QUERY } from '../../client/viewport.js';
+import type { StandaloneArtifactViewTarget } from '../shared/artifact-standalone-view.js';
 import '../shared/detail-header.js';
 import '../shared/artifact-publish-dialog.js';
 import '../shared/artifact-move-dialog.js';
@@ -669,6 +676,16 @@ export class ScionPageArtifactDetail extends LitElement {
   /** The file currently open in the shared file viewer from the Files tab. */
   @state() private previewFile: ArtifactPreviewTarget | null = null;
   private previewOpenGen = 0;
+  /** Whether the app is running as an installed standalone PWA (ptone/scion#11723). */
+  @state() private standaloneMode = false;
+  /** Full-screen in-app artifact view active in standalone mode. */
+  @state() private standaloneView: StandaloneArtifactViewTarget | null = null;
+  private standaloneOpenGen = 0;
+  private standaloneFullscreenConsumed = false;
+  private standaloneQuery: MediaQueryList | null = null;
+  private onStandaloneChange = (): void => {
+    this.standaloneMode = isStandaloneMode();
+  };
   /**
    * The hub's cross-project sharing setting, from the grants response (read
    * only for a caller who manages the artifact). The hub refuses every move
@@ -1541,6 +1558,7 @@ export class ScionPageArtifactDetail extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.standaloneMode = isStandaloneMode();
     // Comment notes go in a margin when the viewport is at least 1100px
     // wide, under their reference otherwise (approved mock).
     if (typeof window.matchMedia === 'function') {
@@ -1550,6 +1568,8 @@ export class ScionPageArtifactDetail extends LitElement {
       this.wideReviewQuery = window.matchMedia(WIDE_REVIEW_NOTES_QUERY);
       this.wideReviewViewport = this.wideReviewQuery.matches;
       this.wideReviewQuery.addEventListener?.('change', this.onWideReviewChange);
+      this.standaloneQuery = window.matchMedia(STANDALONE_DISPLAY_QUERY);
+      this.standaloneQuery.addEventListener?.('change', this.onStandaloneChange);
     }
     const pagePath = this.pageData?.path || window.location.pathname + window.location.search;
     this.origin = artifactOriginOf(pagePath);
@@ -1618,6 +1638,8 @@ export class ScionPageArtifactDetail extends LitElement {
     this.viewExpired = false;
     this.previewOpenGen++;
     this.previewFile = null;
+    this.standaloneOpenGen++;
+    this.standaloneView = null;
     this.crossProjectSharing = false;
     this.savedDraft = null;
     if (this.viewTimer) clearTimeout(this.viewTimer);
@@ -1661,6 +1683,14 @@ export class ScionPageArtifactDetail extends LitElement {
       }
       if (kind === 'html' && version && gen === this.loadGen) {
         void this.loadView(version.seq);
+      } else if (
+        gen === this.loadGen &&
+        version &&
+        this.entry &&
+        isInlineType(this.entry.mediaType) &&
+        this.wantsStandaloneFullscreen()
+      ) {
+        this.openStandaloneRaw(version.seq, this.entry);
       }
       if (gen === this.loadGen && this.graphicalReview && this.canReview && !this.preloaded) {
         this.preloaded = true;
@@ -1815,6 +1845,9 @@ export class ScionPageArtifactDetail extends LitElement {
       this.view = view;
       this.viewExpired = false;
       this.viewError = null;
+      if (this.entry && this.wantsStandaloneFullscreen()) {
+        this.openStandaloneHtml(this.entry);
+      }
       // The view URL stops working when it expires: say so then, and mint a
       // new one only when the reader asks, so a page in use is not reloaded.
       const left = Date.parse(view.expiresAt) - Date.now();
@@ -1824,6 +1857,10 @@ export class ScionPageArtifactDetail extends LitElement {
         this.viewTimer = setTimeout(
           () => {
             this.viewExpired = true;
+            if (this.standaloneView?.kind === 'html') {
+              this.standaloneOpenGen++;
+              this.standaloneView = null;
+            }
           },
           Math.max(0, left)
         );
@@ -1853,6 +1890,8 @@ export class ScionPageArtifactDetail extends LitElement {
     this.wideQuery = null;
     this.wideReviewQuery?.removeEventListener?.('change', this.onWideReviewChange);
     this.wideReviewQuery = null;
+    this.standaloneQuery?.removeEventListener?.('change', this.onStandaloneChange);
+    this.standaloneQuery = null;
     this.stickyObserver?.disconnect();
     this.stickyObserver = null;
     this.stickyObserved = null;
@@ -3661,6 +3700,10 @@ export class ScionPageArtifactDetail extends LitElement {
           this.previewFile = null;
         }}
       ></scion-chat-file-preview>
+      <scion-artifact-standalone-view
+        .target=${this.standaloneView}
+        @standalone-view-close=${this.closeStandaloneView}
+      ></scion-artifact-standalone-view>
     `;
   }
 
@@ -4057,24 +4100,91 @@ export class ScionPageArtifactDetail extends LitElement {
     `;
   }
 
+  private wantsStandaloneFullscreen(): boolean {
+    if (!this.standaloneMode || this.standaloneFullscreenConsumed) return false;
+    if (!window.location.search) return false;
+    return new URLSearchParams(window.location.search).get('fullscreen') === '1';
+  }
+
+  private async openStandaloneTarget(target: StandaloneArtifactViewTarget): Promise<void> {
+    const gen = this.loadGen;
+    const openGen = ++this.standaloneOpenGen;
+    try {
+      await import('../shared/artifact-standalone-view.js');
+    } catch {
+      return;
+    }
+    if (gen !== this.loadGen || openGen !== this.standaloneOpenGen) return;
+    this.standaloneView = target;
+  }
+
+  private openStandaloneRaw(seq: number, f: ArtifactFile): void {
+    void this.openStandaloneTarget({
+      kind: 'raw',
+      title: this.data?.artifact.title ?? f.path,
+      path: f.path,
+      rawUrl: artifactFileUrl(this.artifactId, seq, f.path),
+      streamUrl: artifactFileUrl(this.artifactId, seq, f.path, true),
+      mediaType: f.mediaType,
+    });
+  }
+
+  private openStandaloneHtml(f: ArtifactFile): void {
+    if (!this.view || !this.data) return;
+    const owner = this.label(this.data.artifact.ownerKind, this.data.artifact.ownerRef);
+    void this.openStandaloneTarget({
+      kind: 'html',
+      title: this.data.artifact.title,
+      path: f.path,
+      url: this.view.url,
+      owner,
+    });
+  }
+
+  private closeStandaloneView = (): void => {
+    this.standaloneFullscreenConsumed = true;
+    this.standaloneOpenGen++;
+    this.standaloneView = null;
+    if (window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('fullscreen')) {
+        params.delete('fullscreen');
+        replaceSearch(params);
+      }
+    }
+  };
+
   private entryAction(f: ArtifactFile, seq: number): TemplateResult {
     const href = artifactFileUrl(this.artifactId, seq, f.path);
-    // Inline types open in a new tab (on an object-storage hub the
-    // redirect is cross-origin, so download= would be ignored anyway);
-    // attachment types download under their base name.
-    return isInlineType(f.mediaType)
-      ? html`<sl-button size="small" href=${href} target="_blank" rel="noopener noreferrer">
+    // Inline types open in a new tab on normal browsers (on an object-storage
+    // hub the redirect is cross-origin, so download= would be ignored anyway);
+    // in standalone PWA mode they open in-app with a Back control so the user
+    // is never stranded in a chrome-less window (ptone/scion#11723).
+    // Attachment types download under their base name.
+    if (isInlineType(f.mediaType)) {
+      if (this.standaloneMode) {
+        return html`<sl-button
+          size="small"
+          class="standalone-open-raw"
+          @click=${(): void => this.openStandaloneRaw(seq, f)}
+        >
           <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
           Open raw
-        </sl-button>`
-      : html`<sl-button
-          size="small"
-          href=${artifactDownloadUrl(this.artifactId, seq, f.path)}
-          download=${baseName(f.path)}
-        >
-          <sl-icon slot="prefix" name="download"></sl-icon>
-          Download
         </sl-button>`;
+      }
+      return html`<sl-button size="small" href=${href} target="_blank" rel="noopener noreferrer">
+        <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+        Open raw
+      </sl-button>`;
+    }
+    return html`<sl-button
+      size="small"
+      href=${artifactDownloadUrl(this.artifactId, seq, f.path)}
+      download=${baseName(f.path)}
+    >
+      <sl-icon slot="prefix" name="download"></sl-icon>
+      Download
+    </sl-button>`;
   }
 
   private renderEntry(): TemplateResult {
@@ -4143,6 +4253,10 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private fullScreen = (): void => {
+    if (this.standaloneMode && this.entry) {
+      this.openStandaloneHtml(this.entry);
+      return;
+    }
     void this.untrustedFrame?.requestFullscreen?.();
   };
 
@@ -4180,19 +4294,28 @@ export class ScionPageArtifactDetail extends LitElement {
         ${this.viewExpired
           ? nothing
           : html`<span class="buttons">
-              <sl-button size="small" @click=${this.fullScreen}>
-                <sl-icon slot="prefix" name="arrows-fullscreen"></sl-icon>
-                Full screen
-              </sl-button>
-              <sl-button
-                size="small"
-                href=${this.view.url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                Open in new tab
-              </sl-button>
+              ${this.standaloneMode
+                ? html`<sl-button
+                    size="small"
+                    class="standalone-open-view"
+                    @click=${(): void => this.openStandaloneHtml(f)}
+                  >
+                    <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                    Open in full view
+                  </sl-button>`
+                : html`<sl-button size="small" @click=${this.fullScreen}>
+                      <sl-icon slot="prefix" name="arrows-fullscreen"></sl-icon>
+                      Full screen
+                    </sl-button>
+                    <sl-button
+                      size="small"
+                      href=${this.view.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                      Open in new tab
+                    </sl-button>`}
             </span>`}
       </div>
       ${renderUntrustedViewFrame({ url: this.view.url, title: this.data!.artifact.title, owner })}
@@ -4295,13 +4418,20 @@ export class ScionPageArtifactDetail extends LitElement {
                         disabled
                       ></sl-icon-button>`}
                   ${isInlineType(x.mediaType)
-                    ? html`<sl-icon-button
-                        name="box-arrow-up-right"
-                        label=${`Open raw ${x.path}`}
-                        href=${href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      ></sl-icon-button>`
+                    ? this.standaloneMode
+                      ? html`<sl-icon-button
+                          name="box-arrow-up-right"
+                          class="standalone-open-raw-file"
+                          label=${`Open raw ${x.path}`}
+                          @click=${(): void => this.openStandaloneRaw(v.seq, x)}
+                        ></sl-icon-button>`
+                      : html`<sl-icon-button
+                          name="box-arrow-up-right"
+                          label=${`Open raw ${x.path}`}
+                          href=${href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        ></sl-icon-button>`
                     : nothing}
                   <sl-icon-button
                     name="download"

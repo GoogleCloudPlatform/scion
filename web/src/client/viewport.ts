@@ -201,7 +201,7 @@ export function isPlausibleViewportHeight(height: number): boolean {
 }
 
 /** Whether the page is running as an installed / home-screen standalone app. */
-function isStandaloneMode(win: Window): boolean {
+export function isStandaloneMode(win: Window = window): boolean {
   if (win.matchMedia?.(STANDALONE_DISPLAY_QUERY)?.matches === true) return true;
   const nav = win.navigator as (Navigator & { standalone?: boolean }) | undefined;
   return nav?.standalone === true;
