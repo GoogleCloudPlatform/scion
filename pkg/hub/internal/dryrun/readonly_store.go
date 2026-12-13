@@ -447,11 +447,8 @@ func (r *ReadOnlyStore) CountActiveReservationsByScope(p0 context.Context, p1 st
 	return r.inner.CountActiveReservationsByScope(p0, p1, p2)
 }
 
-func (r *ReadOnlyStore) CountActiveSCIMTokens(p0 context.Context, p1 time.Time) (int, error) {
-	if r == nil || r.inner == nil {
-		return 0, ErrReadOnly
-	}
-	return r.inner.CountActiveSCIMTokens(p0, p1)
+func (r *ReadOnlyStore) CountActiveSCIMTokens(_ context.Context, _ time.Time) (int, error) {
+	return 0, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) CountAgentDecisionsByAgentIDs(p0 context.Context, p1 []string) (map[string]store.AgentDecisionCounts, error) {
@@ -1813,11 +1810,8 @@ func (r *ReadOnlyStore) GetBrokerProjects(p0 context.Context, p1 string) ([]stor
 	return r.inner.GetBrokerProjects(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetBrokerSecret(p0 context.Context, p1 string) (*store.BrokerSecret, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetBrokerSecret(p0, p1)
+func (r *ReadOnlyStore) GetBrokerSecret(_ context.Context, _ string) (*store.BrokerSecret, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetBrokerSettings(p0 context.Context, p1 string) (*store.BrokerSettingsRecord, error) {
@@ -2240,18 +2234,12 @@ func (r *ReadOnlyStore) GetJiraServiceAccountByName(p0 context.Context, p1 strin
 	return r.inner.GetJiraServiceAccountByName(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetJoinToken(p0 context.Context, p1 string) (*store.BrokerJoinToken, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetJoinToken(p0, p1)
+func (r *ReadOnlyStore) GetJoinToken(_ context.Context, _ string) (*store.BrokerJoinToken, error) {
+	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) GetJoinTokenByBrokerID(p0 context.Context, p1 string) (*store.BrokerJoinToken, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetJoinTokenByBrokerID(p0, p1)
+func (r *ReadOnlyStore) GetJoinTokenByBrokerID(_ context.Context, _ string) (*store.BrokerJoinToken, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetLastNotification(p0 context.Context, p1 string, p2 string) (*store.Notification, error) {
@@ -2636,18 +2624,12 @@ func (r *ReadOnlyStore) GetRuntimeBrokerByName(p0 context.Context, p1 string) (*
 	return r.inner.GetRuntimeBrokerByName(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetSCIMToken(p0 context.Context, p1 string) (*store.SCIMToken, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetSCIMToken(p0, p1)
+func (r *ReadOnlyStore) GetSCIMToken(_ context.Context, _ string) (*store.SCIMToken, error) {
+	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) GetSCIMTokenByHash(p0 context.Context, p1 string) (*store.SCIMToken, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetSCIMTokenByHash(p0, p1)
+func (r *ReadOnlyStore) GetSCIMTokenByHash(_ context.Context, _ string) (*store.SCIMToken, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetSchedule(p0 context.Context, p1 string) (*store.Schedule, error) {
@@ -4131,11 +4113,8 @@ func (r *ReadOnlyStore) ListRuntimeOrphans(p0 context.Context, p1 store.RuntimeO
 	return r.inner.ListRuntimeOrphans(p0, p1)
 }
 
-func (r *ReadOnlyStore) ListSCIMTokens(p0 context.Context, p1 bool, p2 store.ListOptions) (*store.ListResult[store.SCIMToken], error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListSCIMTokens(p0, p1, p2)
+func (r *ReadOnlyStore) ListSCIMTokens(_ context.Context, _ bool, _ store.ListOptions) (*store.ListResult[store.SCIMToken], error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ListScheduledEvents(p0 context.Context, p1 store.ScheduledEventFilter, p2 store.ListOptions) (*store.ListResult[store.ScheduledEvent], error) {

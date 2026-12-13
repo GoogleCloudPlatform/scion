@@ -249,7 +249,7 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		fireEv = trigger.FireEventFromStored(ev, nil)
 	}
 
-	candidates, ok := svc.LoadSimulateCandidates(w, r, projectID, ev, req.TriggerIDs)
+	candidates, ok := svc.loadSimulateCandidatesWithStore(w, r, roStore, projectID, ev, req.TriggerIDs)
 	if !ok {
 		return
 	}
@@ -516,6 +516,26 @@ func (svc Service) LoadSimulateCandidates(
 		apierr.InternalError(w)
 		return nil, false
 	}
+	return svc.loadSimulateCandidatesWithStore(w, r, dryrun.NewReadOnlyStore(st), projectID, ev, triggerIDs)
+}
+
+func (svc Service) loadSimulateCandidatesWithStore(
+	w http.ResponseWriter,
+	r *http.Request,
+	roStore *dryrun.ReadOnlyStore,
+	projectID string,
+	ev *store.TriggerEvent,
+	triggerIDs []string,
+) ([]*store.Trigger, bool) {
+	if svc.d == nil {
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return nil, false
+	}
+	if roStore == nil {
+		apierr.InternalError(w)
+		return nil, false
+	}
+	st := roStore
 	ctx := r.Context()
 
 	if len(triggerIDs) > 0 {
@@ -527,8 +547,17 @@ func (svc Service) LoadSimulateCandidates(
 				continue
 			}
 			seen[tid] = true
-			tr, ok := svc.loadTriggerForProject(w, r, projectID, tid)
-			if !ok {
+			tr, err := roStore.GetTrigger(ctx, tid)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+					apierr.NotFound(w, "Trigger")
+					return nil, false
+				}
+				apierr.WriteErrorFromErr(w, err, "")
+				return nil, false
+			}
+			if tr.ProjectID != projectID {
+				apierr.NotFound(w, "Trigger")
 				return nil, false
 			}
 			if !svc.d.AuthorizeTriggerRow(w, r, projectID, authzkernel.ActionRead, tr) {

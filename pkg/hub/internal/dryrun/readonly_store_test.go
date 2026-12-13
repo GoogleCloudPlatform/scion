@@ -33,7 +33,6 @@ var allowedReadMethods = map[string]bool{
 	"CountActiveAgentDelegationGrants":                 true,
 	"CountActiveReservations":                          true,
 	"CountActiveReservationsByScope":                   true,
-	"CountActiveSCIMTokens":                            true,
 	"CountAgentDecisionsByAgentIDs":                    true,
 	"CountAgents":                                      true,
 	"CountAgentsByPhaseIDs":                            true,
@@ -99,7 +98,6 @@ var allowedReadMethods = map[string]bool{
 	"GetAppSnapshot":                                   true,
 	"GetBrokerDispatch":                                true,
 	"GetBrokerProjects":                                true,
-	"GetBrokerSecret":                                  true,
 	"GetBrokerSettings":                                true,
 	"GetChatTriggerBinding":                            true,
 	"GetChatTriggerBindingByConversation":              true,
@@ -160,8 +158,6 @@ var allowedReadMethods = map[string]bool{
 	"GetJiraServiceAccount":                            true,
 	"GetJiraServiceAccountByAccountID":                 true,
 	"GetJiraServiceAccountByName":                      true,
-	"GetJoinToken":                                     true,
-	"GetJoinTokenByBrokerID":                           true,
 	"GetLastNotification":                              true,
 	"GetLastNotificationStatus":                        true,
 	"GetLatestProjectWorkspaceMigration":               true,
@@ -216,8 +212,6 @@ var allowedReadMethods = map[string]bool{
 	"GetRunUsageSourceSummary":                         true,
 	"GetRuntimeBroker":                                 true,
 	"GetRuntimeBrokerByName":                           true,
-	"GetSCIMToken":                                     true,
-	"GetSCIMTokenByHash":                               true,
 	"GetSchedule":                                      true,
 	"GetScheduledEvent":                                true,
 	"GetScheduledExecRun":                              true,
@@ -421,7 +415,6 @@ var allowedReadMethods = map[string]bool{
 	"ListRunAttributionsByAgent":                       true,
 	"ListRuntimeBrokers":                               true,
 	"ListRuntimeOrphans":                               true,
-	"ListSCIMTokens":                                   true,
 	"ListScheduledEvents":                              true,
 	"ListScheduledExecRunsByEvent":                     true,
 	"ListScheduledExecRunsByFire":                      true,
@@ -532,9 +525,21 @@ func TestReadOnlyStore_WriteMethodsFailClosed(t *testing.T) {
 		}
 	}
 
-	// Explicitly verify locking read GetProjectForUpdate is NOT allow-listed.
-	if allowedReadMethods["GetProjectForUpdate"] {
-		t.Fatal("GetProjectForUpdate acquires a row lock and must not be allow-listed")
+	// Explicitly verify locking reads and credential-bearing reads are NOT allow-listed.
+	for _, forbidden := range []string{
+		"GetProjectForUpdate",
+		"CountActiveSCIMTokens",
+		"GetSecretValue",
+		"GetBrokerSecret",
+		"GetJoinToken",
+		"GetJoinTokenByBrokerID",
+		"GetSCIMToken",
+		"GetSCIMTokenByHash",
+		"ListSCIMTokens",
+	} {
+		if allowedReadMethods[forbidden] {
+			t.Fatalf("%s must not be allow-listed in ReadOnlyStore", forbidden)
+		}
 	}
 
 	// Close must be a safe no-op returning nil without touching inner.
