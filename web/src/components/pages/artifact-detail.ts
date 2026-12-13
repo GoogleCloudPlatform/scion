@@ -3023,7 +3023,9 @@ export class ScionPageArtifactDetail extends LitElement {
           }
         }
         if (handles.length > 0) {
-          const check = await checkArtifactMentions(this.artifactId, { handles });
+          const check = await checkArtifactMentions(this.artifactId, {
+            handles: handles.slice(0, 50),
+          });
           if (check.recipients.length > 0 || check.unresolved.length > 0) {
             const dialog = this.reviewSubmitDialog;
             if (dialog) {

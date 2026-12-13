@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -213,11 +214,14 @@ type validatedFinalizeGrant struct {
 
 // validateFinalizeGrants enforces all grant-at-submit invariants before
 // ClaimFinalize:
+//   - gated by hub.artifacts_review_mentions or hub.artifacts_html_reviews;
 //   - only allowed on review versions;
 //   - caller must hold adminAuthorityWith (canManage / canShare);
 //   - artifact must be project-scoped (no unhomed grant-at-submit);
 //   - permission is "read" (default) or "review" (users only);
-//   - every target must pass sameProjectTargetChecker (same project, caller-readable, active/non-deleted).
+//   - every target must pass sameProjectTargetChecker (same project, caller-readable, active/non-deleted);
+//   - never downgrades an existing unexpired equal-or-higher principal grant;
+//   - pre-checks MaxGrantsPerArtifact before committing the review version.
 func (s *Service) validateFinalizeGrants(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -230,6 +234,10 @@ func (s *Service) validateFinalizeGrants(
 		return nil, nil, "", true
 	}
 	ctx := r.Context()
+	if !s.featureEnabled(ctx, FeatureReviewMentions) && !s.featureEnabled(ctx, FeatureHTMLReviews) {
+		writeError(w, http.StatusNotFound, "experiment_disabled", "artifact review mentions are not enabled")
+		return nil, nil, "", false
+	}
 	if v.Kind != VersionKindReview {
 		writeError(w, http.StatusBadRequest, "bad_request", "grant-at-submit applies only to review versions")
 		return nil, nil, "", false
@@ -238,8 +246,13 @@ func (s *Service) validateFinalizeGrants(
 		writeError(w, http.StatusBadRequest, "bad_request", "too many grants in one review finalize request")
 		return nil, nil, "", false
 	}
+	existingGrants, err := b.store.ListGrants(ctx, a.ID)
+	if err != nil {
+		writeGrantsReadFailed(w, r, err)
+		return nil, nil, "", false
+	}
 	authority, err := s.adminAuthorityWith(ctx, a, func() ([]Grant, error) {
-		return b.store.ListGrants(ctx, a.ID)
+		return existingGrants, nil
 	})
 	if err != nil {
 		writeGrantsReadFailed(w, r, err)
@@ -260,9 +273,17 @@ func (s *Service) validateFinalizeGrants(
 	s.mu.RUnlock()
 
 	actor := s.callerActor(ctx, a, authority)
+	now := s.now()
+	existingBySubject := make(map[string]Grant, len(existingGrants))
+	for _, eg := range existingGrants {
+		if eg.SubjectKind == SubjectPrincipal {
+			existingBySubject[eg.SubjectRef] = eg
+		}
+	}
 
 	seen := make(map[string]bool, len(grants))
 	validated := make([]validatedFinalizeGrant, 0, len(grants))
+	netNew := 0
 	for _, g := range grants {
 		tk := strings.TrimSpace(g.Kind)
 		tr := strings.TrimSpace(g.Ref)
@@ -303,20 +324,36 @@ func (s *Service) validateFinalizeGrants(
 			writeError(w, http.StatusForbidden, "forbidden", "grant-at-submit is restricted to members and agents in the artifact's project")
 			return nil, nil, "", false
 		}
+		if ex, exists := existingBySubject[subjRef]; exists {
+			unexpired := ex.ExpiresAt == nil || now.Before(*ex.ExpiresAt)
+			if unexpired && grantRank(ex.Permission) >= grantRank(perm) {
+				continue
+			}
+		} else {
+			netNew++
+		}
 		validated = append(validated, validatedFinalizeGrant{
 			subjectRef: subjRef,
 			permission: perm,
 		})
 	}
+	if len(existingGrants)+netNew > MaxGrantsPerArtifact {
+		writeError(w, http.StatusConflict, "too_many_grants",
+			"the artifact already has "+strconv.Itoa(MaxGrantsPerArtifact)+" grants; remove one first")
+		return nil, nil, "", false
+	}
 	return validated, actor, authority, true
 }
 
 // applyFinalizeGrants persists the validated grant-at-submit selections with
-// notify=false before mention notifications are evaluated.
+// notify=false before mention notifications are evaluated. It verifies the
+// artifact did not move to another project concurrently and never downgrades
+// an existing unexpired equal-or-higher grant.
 func (s *Service) applyFinalizeGrants(
 	r *http.Request,
 	b backend,
 	a *Artifact,
+	origScopeRef string,
 	grants []validatedFinalizeGrant,
 	actor *Actor,
 	authority string,
@@ -324,9 +361,27 @@ func (s *Service) applyFinalizeGrants(
 	if len(grants) == 0 {
 		return
 	}
+	if a == nil || a.ScopeKind != ScopeKindProject || a.ScopeRef == "" || a.ScopeRef != origScopeRef {
+		return
+	}
 	ctx := r.Context()
+	now := s.now()
+	currentBySubject := make(map[string]Grant)
+	if currentGrants, err := b.store.ListGrants(ctx, a.ID); err == nil {
+		for _, cg := range currentGrants {
+			if cg.SubjectKind == SubjectPrincipal {
+				currentBySubject[cg.SubjectRef] = cg
+			}
+		}
+	}
 	crossScope := s.crossScopeAllowed(ctx)
 	for _, vg := range grants {
+		if ex, exists := currentBySubject[vg.subjectRef]; exists {
+			unexpired := ex.ExpiresAt == nil || now.Before(*ex.ExpiresAt)
+			if unexpired && grantRank(ex.Permission) >= grantRank(vg.permission) {
+				continue
+			}
+		}
 		g := &Grant{
 			ID:           uuid.NewString(),
 			ArtifactID:   a.ID,

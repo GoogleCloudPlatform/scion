@@ -2628,6 +2628,26 @@ var projectOperations = []OperationSpec{
 			Pin:        "TestArtifactsReviewRequestsOnRoutes"},
 	},
 	{
+		ID:          "artifact.review.mentions.check",
+		Domain:      "artifact",
+		Description: "Pre-submit @mention access and same-project grant-at-submit eligibility check for artifact reviews (ptone/scion#5114, ptone/scion#11659); 404 while both hub.artifacts_review_mentions and hub.artifacts_html_reviews are off, requires review write access on the artifact, rate limited per principal (LimitMentionsCheck)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/mentions/check", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "artifact-home-project",
+		BasePermission:   "artifact.create",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialResourceNotFound, DenialForbidden, "experiment_disabled", "rate_limited"},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestArtifactReviewMentions_CheckEndpoint"},
+		},
+		Bearer: artifactVersionBearer,
+	},
+	{
 		ID:          "artifact.version.upload",
 		Domain:      "artifact",
 		Description: "Upload one manifest file of a pending version; only the principal that started the version may upload to it",

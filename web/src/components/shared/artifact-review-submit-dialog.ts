@@ -62,6 +62,13 @@ export class ScionReviewSubmitDialog extends LitElement {
 
   private pendingResolve: ((result: ReviewSubmitDialogResult | null) => void) | null = null;
 
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (this.pendingResolve) {
+      this.finish(null);
+    }
+  }
+
   static override styles = [
     keyboardSafeDialogStyles,
     css`

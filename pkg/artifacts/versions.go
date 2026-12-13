@@ -973,7 +973,7 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 	}
 	var delivery *ReviewDeliveryInfo
 	if ready.Kind == VersionKindReview {
-		s.applyFinalizeGrants(r, b, updated, validatedGrants, grantActor, grantAuthority)
+		s.applyFinalizeGrants(r, b, updated, a.ScopeRef, validatedGrants, grantActor, grantAuthority)
 		delivery = s.notifyReviewWithDelivery(ctx, w, updated, ready, base, access, freq.Wake, freq.suppressesMentionNotifications())
 		if ready.CreatedByKind == PrincipalKindUser && ready.CreatedByRef != "" {
 			if finEffects.FulfilledRequestID != "" {

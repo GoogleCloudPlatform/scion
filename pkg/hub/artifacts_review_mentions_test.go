@@ -796,3 +796,160 @@ func TestArtifactReviewMentions_GrantAtSubmitAndSuppressNotifications(t *testing
 	require.NoError(t, err)
 	assert.Greater(t, len(ownerNotifsAfter), ownerCountBefore, "artifact owner must still receive review summary with skipMentionNotifications")
 }
+
+// TestArtifactReviewMentions_GrantAtSubmitEdgeCases verifies:
+//   - finalize with grants returns 404 experiment_disabled when mention
+//     experiments are off, while finalize without grants still succeeds;
+//   - finalize with grants never downgrades an existing unexpired higher-rank
+//     grant (write/admin preserved when read/review is requested);
+//   - finalize with a net-new grant when the artifact is already at
+//     MaxGrantsPerArtifact returns 409 too_many_grants without committing the
+//     pending review version.
+func TestArtifactReviewMentions_GrantAtSubmitEdgeCases(t *testing.T) {
+	srv, st := testServer(t)
+	artStore, _ := enableArtifactsForTest(t, srv)
+	ctx := context.Background()
+
+	proj := artifactProject(t, st, "am-edge-proj")
+
+	mkUser := func(id, email, name string) *store.User {
+		u := &store.User{
+			ID: tid(id), Email: email, DisplayName: name,
+			Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+		}
+		require.NoError(t, st.CreateUser(ctx, u))
+		ensureHubMembership(ctx, st, u.ID)
+		return u
+	}
+
+	owner := mkUser("ame-owner", "ame-owner@test.example", "Edge Owner")
+	grantProjectRole(t, st, owner.ID, proj.ID, store.ProjectRoleOwner)
+
+	sameProjNoRead := mkUser("ame-sameno", "ame-sameno@test.example", "Edge SameNo")
+	grantCustomNoArtifactReadRole(t, st, sameProjNoRead.ID, proj.ID)
+
+	writerUser := mkUser("ame-writer", "ame-writer@test.example", "Edge Writer")
+	grantProjectRole(t, st, writerUser.ID, proj.ID, store.ProjectRoleMember)
+
+	adminUser := mkUser("ame-admin", "ame-admin@test.example", "Edge Admin")
+	grantProjectRole(t, st, adminUser.ID, proj.ID, store.ProjectRoleMember)
+
+	artID, v1 := httpPublishArtifactVersion(t, srv, owner, proj.ID, "", artifacts.VersionKindPublish, 0, "Edge spec.\n")
+	require.Equal(t, 1, v1)
+
+	ownerActor := &artifacts.Actor{Kind: artifacts.PrincipalKindUser, Ref: owner.ID, Authority: artifacts.AuthorityOwner}
+	for _, g := range []struct {
+		uid  string
+		perm string
+	}{
+		{writerUser.ID, artifacts.GrantWrite},
+		{adminUser.ID, artifacts.GrantAdmin},
+	} {
+		_, err := artStore.PutGrant(ctx, &artifacts.Grant{
+			ID: uuid.NewString(), ArtifactID: artID,
+			SubjectKind: artifacts.SubjectPrincipal,
+			SubjectRef:  artifacts.PrincipalRef(artifacts.PrincipalKindUser, g.uid),
+			Permission:  g.perm, CreatedAt: time.Now(),
+		}, artifacts.MaxGrantsPerArtifact, false, ownerActor)
+		require.NoError(t, err)
+	}
+
+	ownerTok, _, _, err := srv.userTokenService.GenerateTokenPair(owner.ID, owner.Email, owner.DisplayName, owner.Role, ClientTypeCLI)
+	require.NoError(t, err)
+	finalizeAsOwner := func(targetArtID string, seq int, body map[string]any) *httptest.ResponseRecorder {
+		raw, merr := json.Marshal(body)
+		require.NoError(t, merr)
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/finalize", targetArtID, seq), bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+ownerTok)
+		r := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(r, req)
+		return r
+	}
+
+	// 1. Experiment OFF: finalize with grants -> 404 experiment_disabled, no grant written;
+	//    finalize without grants on the same pending version -> 200 OK.
+	setArtifactReviewMentionsExperiment(t, srv, false)
+	rec, pendingSeq := httpPublishArtifactReviewWithFinalize(t, srv, owner, artID,
+		"Edge spec.{>>@ame-sameno check<<}\n",
+		map[string]any{
+			"base":   v1,
+			"grants": []map[string]string{{"kind": "user", "ref": sameProjNoRead.ID, "permission": "read"}},
+		},
+	)
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "experiment_disabled")
+
+	grants, err := artStore.ListGrants(ctx, artID)
+	require.NoError(t, err)
+	for _, g := range grants {
+		assert.NotEqual(t, artifacts.PrincipalRef(artifacts.PrincipalKindUser, sameProjNoRead.ID), g.SubjectRef,
+			"experiment-disabled finalize must not write any grant")
+	}
+
+	rec = finalizeAsOwner(artID, pendingSeq, map[string]any{"base": v1})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	v2 := pendingSeq
+
+	// 2. Non-downgrade: enable experiment and finalize with lower permissions for
+	//    writerUser (write -> read) and adminUser (admin -> review); higher grants
+	//    must remain intact.
+	setArtifactReviewMentionsExperiment(t, srv, true)
+	rec, v3 := httpPublishArtifactReviewWithFinalize(t, srv, owner, artID,
+		"Edge spec.{>>@ame-sameno check<<}{>>@ame-writer @ame-admin review<<}\n",
+		map[string]any{
+			"base": v2,
+			"grants": []map[string]string{
+				{"kind": "user", "ref": writerUser.ID, "permission": "read"},
+				{"kind": "user", "ref": adminUser.ID, "permission": "review"},
+			},
+		},
+	)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Greater(t, v3, v2)
+
+	grants, err = artStore.ListGrants(ctx, artID)
+	require.NoError(t, err)
+	permByRef := make(map[string]string, len(grants))
+	for _, g := range grants {
+		if g.SubjectKind == artifacts.SubjectPrincipal {
+			permByRef[g.SubjectRef] = g.Permission
+		}
+	}
+	assert.Equal(t, artifacts.GrantWrite, permByRef[artifacts.PrincipalRef(artifacts.PrincipalKindUser, writerUser.ID)],
+		"grant-at-submit must never downgrade an existing write grant")
+	assert.Equal(t, artifacts.GrantAdmin, permByRef[artifacts.PrincipalRef(artifacts.PrincipalKindUser, adminUser.ID)],
+		"grant-at-submit must never downgrade an existing admin grant")
+
+	// 3. MaxGrantsPerArtifact pre-check: fill a fresh artifact to MaxGrantsPerArtifact,
+	//    then attempt finalize with a net-new grant -> 409 too_many_grants and
+	//    pending review version is NOT committed.
+	fullArtID, fullV1 := httpPublishArtifactVersion(t, srv, owner, proj.ID, "", artifacts.VersionKindPublish, 0, "Full grants spec.\n")
+	require.Equal(t, 1, fullV1)
+
+	existingFull, err := artStore.ListGrants(ctx, fullArtID)
+	require.NoError(t, err)
+	for i := len(existingFull); i < artifacts.MaxGrantsPerArtifact; i++ {
+		_, err = artStore.PutGrant(ctx, &artifacts.Grant{
+			ID: uuid.NewString(), ArtifactID: fullArtID,
+			SubjectKind: artifacts.SubjectPrincipal,
+			SubjectRef:  artifacts.PrincipalRef(artifacts.PrincipalKindUser, uuid.NewString()),
+			Permission:  artifacts.GrantRead, CreatedAt: time.Now(),
+		}, artifacts.MaxGrantsPerArtifact, false, ownerActor)
+		require.NoError(t, err)
+	}
+
+	rec, _ = httpPublishArtifactReviewWithFinalize(t, srv, owner, fullArtID,
+		"Full grants spec.{>>@ame-sameno check<<}\n",
+		map[string]any{
+			"base":   fullV1,
+			"grants": []map[string]string{{"kind": "user", "ref": sameProjNoRead.ID, "permission": "read"}},
+		},
+	)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "too_many_grants")
+
+	artAfter, err := artStore.GetArtifact(ctx, fullArtID)
+	require.NoError(t, err)
+	assert.Equal(t, fullV1, artAfter.CurrentSeq, "pending review version must not commit when MaxGrantsPerArtifact is exceeded")
+}
