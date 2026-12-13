@@ -667,6 +667,15 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 
 	// Create component handlers.
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
+	b.gen.commands.rememberDM = b.rememberDMConversation
+	// Background creates hold the generation like any handler, so the store
+	// stays open until they finish. Called from a handler that already holds
+	// the generation, so the count is never zero here.
+	gen := b.gen
+	b.gen.commands.track = func() func() {
+		gen.active.Add(1)
+		return gen.active.Done
+	}
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = func(telegramUserID string) {
@@ -841,7 +850,6 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 		{Command: "agents", Description: "List agents in the linked project"},
 		{Command: "restart", Description: "Restart an agent: /restart <agent>"},
 		{Command: "new", Description: "Create an agent: /new <name> [template=<t>] <task>"},
-		{Command: "projects", Description: "List the projects you can use"},
 		{Command: "default", Description: "Set the default agent"},
 		{Command: "settings", Description: "Configure group settings (observer mode, notifications)"},
 		{Command: "unlink", Description: "Unlink this group from its project"},
@@ -2127,6 +2135,11 @@ func (b *TelegramBrokerV2) Close() error {
 
 	// Handlers still running must finish before the store is closed.
 	if gen != nil {
+		// Cancel creates in flight; they would otherwise hold the store open
+		// for up to createAgentTimeout.
+		if gen.commands != nil {
+			gen.commands.Shutdown()
+		}
 		waitForHandlers(gen, b.log, "the store and send queue")
 	}
 

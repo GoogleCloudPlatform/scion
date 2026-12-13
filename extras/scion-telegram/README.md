@@ -160,7 +160,6 @@ The hub will discover and launch `scion-plugin-telegram` as a managed subprocess
 | `/agents` | List agents in the linked project with real-time state |
 | `/restart <agent>` | Restart an agent as your linked Scion account; its workspace is kept and its tools reconnect |
 | `/new <name> [template=<t>] <task>` | Create an agent in the linked project as your linked Scion account; the agent talks to you in a direct message |
-| `/projects` | List the projects you can use |
 | `/default` | Set or clear the default agent for unaddressed messages |
 | `/settings` | Configure group settings (see below) |
 | `/unlink` | Unlink this group from its project |
