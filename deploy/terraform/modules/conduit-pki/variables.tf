@@ -1,12 +1,12 @@
 variable "mode" {
-  description = "PKI provisioning mode: \"terraform\" (per-hub ECDSA P-256 CA, separate Hub and Relay leaf Secrets, and HMAC peer Secret) or \"existing_secret\" (operator-managed Kubernetes Secrets; Terraform creates zero key/secret resources)."
+  description = "PKI provisioning mode: \"terraform\" (per-hub ECDSA P-256 CA, separate Hub and Relay leaf Secrets, and HMAC peer Secret), \"existing_secret\" (operator-managed Kubernetes Secrets; Terraform creates zero key/secret resources), or \"secret_manager\" (Secret Manager secret shells + per-secret secretAccessor IAM for GKE Secret Manager CSI; zero key bytes in Terraform state)."
   type        = string
   default     = "terraform"
   nullable    = false
 
   validation {
-    condition     = contains(["terraform", "existing_secret"], var.mode)
-    error_message = "mode must be \"terraform\" or \"existing_secret\"."
+    condition     = contains(["terraform", "existing_secret", "secret_manager"], var.mode)
+    error_message = "mode must be \"terraform\", \"existing_secret\", or \"secret_manager\"."
   }
 }
 
@@ -22,8 +22,8 @@ variable "existing_secrets" {
   default = null
 
   validation {
-    condition     = var.mode != "terraform" || var.existing_secrets == null
-    error_message = "existing_secrets must be null when mode is \"terraform\"."
+    condition     = var.mode == "existing_secret" || var.existing_secrets == null
+    error_message = "existing_secrets must be null unless mode is \"existing_secret\"."
   }
 
   validation {
@@ -121,8 +121,80 @@ variable "server_name" {
 }
 
 variable "peer_secret_rotation" {
-  description = "Opaque rotation token for the HMAC peer secret. Changing this value rotates random_password.peer and updates peer_secret_checksum (triggering rolling restarts of Hub and Relay pods)."
+  description = "Opaque rotation token for the HMAC peer secret. Changing this value rotates random_password.peer (in terraform mode) and updates peer_secret_checksum (triggering rolling restarts of Hub and Relay pods)."
   type        = string
   default     = ""
   nullable    = false
+}
+
+variable "secret_manager" {
+  description = "Google Cloud Secret Manager CSI configuration when mode = \"secret_manager\". Creates (create_secrets = true, default) or references (create_secrets = false) Secret Manager secret shells (<hub>-conduit-ca, <hub>-conduit-tls-hub, <hub>-conduit-tls-relay, <hub>-conduit-peer) and binds per-secret roles/secretmanager.secretAccessor to Hub and Relay GSAs without storing key bytes in Terraform state."
+  type = object({
+    project_id            = string
+    hub_sa_email          = string
+    relay_sa_email        = optional(string)
+    create_secrets        = optional(bool, true)
+    ca_secret_id          = optional(string)
+    hub_tls_secret_id     = optional(string)
+    relay_tls_secret_id   = optional(string)
+    peer_secret_id        = optional(string)
+    peer_secret_key       = optional(string, "SCION_SERVER_HUB_CONDUIT_PEERSECRET")
+    replication_locations = optional(list(string), [])
+    ca_version            = optional(string, "latest")
+    hub_tls_version       = optional(string, "latest")
+    relay_tls_version     = optional(string, "latest")
+    peer_version          = optional(string, "latest")
+  })
+  default = null
+
+  validation {
+    condition     = var.mode == "secret_manager" || var.secret_manager == null
+    error_message = "secret_manager must be null unless mode is \"secret_manager\"."
+  }
+
+  validation {
+    condition = (
+      var.mode != "secret_manager" ||
+      !var.enable_hop_tls ||
+      (
+        var.secret_manager != null &&
+        try(length(trimspace(var.secret_manager.project_id)), 0) > 0 &&
+        try(length(trimspace(var.secret_manager.hub_sa_email)), 0) > 0
+      )
+    )
+    error_message = "secret_manager.project_id and secret_manager.hub_sa_email are required when mode is \"secret_manager\" and enable_hop_tls is true."
+  }
+
+  validation {
+    condition = (
+      var.mode != "secret_manager" ||
+      !var.enable_peer_secret ||
+      (
+        var.secret_manager != null &&
+        try(length(trimspace(var.secret_manager.relay_sa_email)), 0) > 0
+      )
+    )
+    error_message = "secret_manager.relay_sa_email is required when mode is \"secret_manager\" and enable_peer_secret is true."
+  }
+
+  validation {
+    condition = (
+      var.secret_manager == null
+      ? true
+      : alltrue([
+        for v in [
+          var.secret_manager.ca_secret_id,
+          var.secret_manager.hub_tls_secret_id,
+          var.secret_manager.relay_tls_secret_id,
+          var.secret_manager.peer_secret_id,
+          var.secret_manager.peer_secret_key,
+          var.secret_manager.ca_version,
+          var.secret_manager.hub_tls_version,
+          var.secret_manager.relay_tls_version,
+          var.secret_manager.peer_version,
+        ] : (v == null ? true : length(trimspace(v)) > 0)
+      ])
+    )
+    error_message = "Optional secret_manager secret IDs, key, and versions must be non-empty when set."
+  }
 }
