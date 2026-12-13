@@ -31,6 +31,15 @@
 
 set -euo pipefail
 
+# Track temporary directories for reliable cleanup on normal exit and set -e aborts.
+CLEANUP_DIRS=()
+cleanup() {
+  if [[ "${#CLEANUP_DIRS[@]}" -gt 0 ]]; then
+    rm -rf "${CLEANUP_DIRS[@]}"
+  fi
+}
+trap cleanup EXIT
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -159,8 +168,7 @@ run_proto_check() {
   echo "Checking protobuf generated code is up to date..."
   local tmp_root tmp_gen tmp_orig
   tmp_root="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp_root'" RETURN
+  CLEANUP_DIRS+=("$tmp_root")
   tmp_gen="$tmp_root/gen"
   tmp_orig="$tmp_root/orig"
   mkdir -p "$tmp_gen/proto" "$tmp_orig/proto"
@@ -189,6 +197,7 @@ run_proto_check() {
   fi
 
   echo "Proto generated code is up to date."
+  rm -rf "$tmp_root"
   return 0
 }
 
@@ -203,8 +212,7 @@ run_self_test() {
 
   local st_root
   st_root="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$st_root'" RETURN
+  CLEANUP_DIRS+=("$st_root")
 
   # Fixture repository with one owned proto under proto/ and a deliberately
   # stale vendored proto under third_party/ateapipb/.

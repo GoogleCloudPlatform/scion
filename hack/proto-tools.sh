@@ -74,8 +74,16 @@ proto_tools_sha256_check() {
   fi
 }
 
+_PROTO_TOOLS_TMP=""
+_proto_tools_cleanup() {
+  if [[ -n "${_PROTO_TOOLS_TMP:-}" ]]; then
+    rm -rf "$_PROTO_TOOLS_TMP"
+    _PROTO_TOOLS_TMP=""
+  fi
+}
+
 proto_tools_install() {
-  local repo_root dest os arch platform sha256 url tmp
+  local repo_root dest os arch platform sha256 url
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   dest="${1:-${PROTO_TOOLS_DIR:-$repo_root/.build/proto-tools}}"
 
@@ -113,18 +121,18 @@ proto_tools_install() {
   done
 
   mkdir -p "$dest/bin" "$dest/include"
-  tmp="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" RETURN
+  _PROTO_TOOLS_TMP="$(mktemp -d)"
+  trap '_proto_tools_cleanup' EXIT
 
   url="https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-${platform}.zip"
   echo "proto-tools: downloading protoc v${PROTOC_VERSION} (${platform})..." >&2
-  curl -fsSL -o "$tmp/protoc.zip" "$url"
-  proto_tools_sha256_check "$sha256" "$tmp/protoc.zip"
-  unzip -q -o "$tmp/protoc.zip" -d "$tmp/protoc"
-  install -m 0755 "$tmp/protoc/bin/protoc" "$dest/bin/protoc"
+  curl -fsSL -o "$_PROTO_TOOLS_TMP/protoc.zip" "$url"
+  proto_tools_sha256_check "$sha256" "$_PROTO_TOOLS_TMP/protoc.zip"
+  unzip -q -o "$_PROTO_TOOLS_TMP/protoc.zip" -d "$_PROTO_TOOLS_TMP/protoc"
+  install -m 0755 "$_PROTO_TOOLS_TMP/protoc/bin/protoc" "$dest/bin/protoc"
   rm -rf "$dest/include/google"
-  cp -R "$tmp/protoc/include/google" "$dest/include/google"
+  cp -R "$_PROTO_TOOLS_TMP/protoc/include/google" "$dest/include/google"
+  _proto_tools_cleanup
 
   echo "proto-tools: installing protoc-gen-go ${PROTOC_GEN_GO_VERSION} and protoc-gen-go-grpc ${PROTOC_GEN_GO_GRPC_VERSION}..." >&2
   GOBIN="$dest/bin" go install "google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}"
