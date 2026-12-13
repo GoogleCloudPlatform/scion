@@ -101,3 +101,7 @@ walks you through machine setup, runtime detection, harness selection, and your 
 - [Triggers & Webhooks](/scion/hosted/user/triggers/) — automate agent work from signed webhooks and GitHub App events (experimental).
 - [Observability](/scion/hosted/single-node/observability/) — OpenTelemetry forwarding, logs, and metrics across agents and the Hub.
 - [Security Architecture](/scion/reference/security/) — overview of isolation, SSO, RBAC, cloud workload identity, secrets, and audit logging.
+
+---
+
+<sub>Scion is an open-source agent orchestration project and is not affiliated with the [SCION](https://www.scion.org/) network technology project.</sub>

@@ -177,3 +177,7 @@ This is not an officially supported Google product. This project is not eligible
 ## License
 
 Apache License, Version 2.0. See [LICENSE](LICENSE).
+
+---
+
+<sub>Scion is an open-source agent orchestration project and is not affiliated with the [SCION](https://www.scion.org/) network technology project.</sub>
