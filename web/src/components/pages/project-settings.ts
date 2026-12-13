@@ -1330,6 +1330,69 @@ export class ScionPageProjectSettings extends LitElement {
         params.delete('transfer');
         replaceSearch(params);
       }
+      // Deep-link prefill from post-import setup checklist banner (ptone/scion#1174).
+      const addSecret = params.get('addSecret');
+      if (addSecret) {
+        this.activeConfigTab = 'resources';
+        this.activeResourcesTab = 'secrets';
+        const secretType = params.get('secretType') || undefined;
+        const secretTarget = params.get('secretTarget') || undefined;
+        const secretDesc = params.get('secretDesc') || undefined;
+        params.delete('addSecret');
+        params.delete('secretType');
+        params.delete('secretTarget');
+        params.delete('secretDesc');
+        replaceSearch(params);
+        void this.updateComplete.then(() => {
+          const list = this.shadowRoot?.querySelector('scion-secret-list') as
+            | (HTMLElement & {
+                openCreateDialogWithPrefill?: (p: {
+                  key?: string;
+                  type?: string;
+                  target?: string;
+                  description?: string;
+                }) => void;
+              })
+            | null;
+          const prefill: {
+            key?: string;
+            type?: string;
+            target?: string;
+            description?: string;
+          } = { key: addSecret };
+          if (secretType) prefill.type = secretType;
+          if (secretTarget) prefill.target = secretTarget;
+          if (secretDesc) prefill.description = secretDesc;
+          list?.openCreateDialogWithPrefill?.(prefill);
+        });
+      }
+      const addEnvVar = params.get('addEnvVar');
+      if (addEnvVar) {
+        this.activeConfigTab = 'resources';
+        this.activeResourcesTab = 'env-vars';
+        const envDesc = params.get('envDesc') || undefined;
+        params.delete('addEnvVar');
+        params.delete('envDesc');
+        replaceSearch(params);
+        void this.updateComplete.then(() => {
+          const list = this.shadowRoot?.querySelector('scion-env-var-list') as
+            | (HTMLElement & {
+                openCreateDialogWithPrefill?: (p: {
+                  key?: string;
+                  description?: string;
+                  sensitive?: boolean;
+                }) => void;
+              })
+            | null;
+          const prefill: {
+            key?: string;
+            description?: string;
+            sensitive?: boolean;
+          } = { key: addEnvVar, sensitive: true };
+          if (envDesc) prefill.description = envDesc;
+          list?.openCreateDialogWithPrefill?.(prefill);
+        });
+      }
     }
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
     void this.loadProject();

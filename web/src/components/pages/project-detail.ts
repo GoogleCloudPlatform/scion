@@ -187,11 +187,13 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   agentsColumnPickerEnabled,
   isFeatureEnabled,
+  projectTemplateBundlesEnabled,
   tokenBudgetsEnabled,
   tokenomicsPricingEnabled,
   usageLedgerEnabled,
   workspaceMigrationEnabled,
 } from '../../utils/feature-flags.js';
+import '../shared/project-import-checklist-banner.js';
 import {
   BUDGET_UNIT_USD_MICROS,
   budgetStateDisplay,
@@ -655,8 +657,18 @@ export class ScionPageProjectDetail extends LitElement {
   @state()
   private projectBudgets: UsageBudgetEntry[] = [];
 
+  @state()
+  private templateBundlesFlagEnabled = false;
+
+  @state()
+  private exportDialogOpen = false;
+
+  @state()
+  private exportDialogLoaded = false;
+
   private boundOnFeatureFlagsChanged = (): void => {
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
+    this.templateBundlesFlagEnabled = projectTemplateBundlesEnabled();
     const nextWorkspaceMigration = workspaceMigrationEnabled();
     if (nextWorkspaceMigration !== this.workspaceMigrationFlagEnabled) {
       this.workspaceMigrationFlagEnabled = nextWorkspaceMigration;
@@ -1591,6 +1603,7 @@ export class ScionPageProjectDetail extends LitElement {
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
     this.workspaceMigrationFlagEnabled = workspaceMigrationEnabled();
+    this.templateBundlesFlagEnabled = projectTemplateBundlesEnabled();
 
     // Set SSE scope to this project (receives all agent events within
     // project) before the first load: a drain belongs to the scope
@@ -3531,6 +3544,14 @@ export class ScionPageProjectDetail extends LitElement {
     this.cloneDialogOpen = true;
   }
 
+  private async openExportDialog(): Promise<void> {
+    if (!this.exportDialogLoaded) {
+      await import('../shared/project-export-dialog.js');
+      this.exportDialogLoaded = true;
+    }
+    this.exportDialogOpen = true;
+  }
+
   private async handleCloneProject(): Promise<void> {
     if (!this.cloneName.trim()) {
       this.cloneError = 'Project name is required.';
@@ -3743,16 +3764,28 @@ export class ScionPageProjectDetail extends LitElement {
               `
             : nothing}
           ${(() => {
-            const canClone =
-              can(this.project?._capabilities, 'update') &&
-              can(this.hubProjectCapabilities, 'create');
+            const canUpdate = can(this.project?._capabilities, 'update');
+            const canClone = canUpdate && can(this.hubProjectCapabilities, 'create');
+            const canExport = canUpdate && this.templateBundlesFlagEnabled;
             const canCreateTemplate = canClone && this.adminStatus?.isAdmin === true;
             const canMigrate = canMigrateProjectWorkspace(
               this.project,
               this.workspaceMigrationFlagEnabled
             );
-            if (!canClone && !canMigrate) return nothing;
-            if (canClone && !canCreateTemplate && !canMigrate) {
+            if (!canClone && !canExport && !canMigrate) return nothing;
+            if (canExport && !canClone && !canMigrate) {
+              return html`
+                <sl-button
+                  size="small"
+                  data-export-template-btn
+                  @click=${() => void this.openExportDialog()}
+                >
+                  <sl-icon slot="prefix" name="box-arrow-up"></sl-icon>
+                  Export Template
+                </sl-button>
+              `;
+            }
+            if (canClone && !canExport && !canCreateTemplate && !canMigrate) {
               return html`
                 <sl-button size="small" @click=${() => this.openCloneDialog()}>
                   <sl-icon slot="prefix" name="copy"></sl-icon>
@@ -3763,8 +3796,11 @@ export class ScionPageProjectDetail extends LitElement {
             return html`
               <sl-dropdown data-clone-actions-dropdown>
                 <sl-button slot="trigger" size="small" caret>
-                  <sl-icon slot="prefix" name=${canClone ? 'copy' : 'git'}></sl-icon>
-                  ${canClone ? 'Clone' : 'Migrate'}
+                  <sl-icon
+                    slot="prefix"
+                    name=${canClone ? 'copy' : canExport ? 'box-arrow-up' : 'git'}
+                  ></sl-icon>
+                  ${canClone ? 'Clone' : canExport ? 'Export Template' : 'Migrate'}
                 </sl-button>
                 <sl-menu>
                   ${canClone
@@ -3772,6 +3808,17 @@ export class ScionPageProjectDetail extends LitElement {
                         <sl-menu-item @click=${() => this.openCloneDialog()}>
                           <sl-icon slot="prefix" name="copy"></sl-icon>
                           Clone Project
+                        </sl-menu-item>
+                      `
+                    : nothing}
+                  ${canExport
+                    ? html`
+                        <sl-menu-item
+                          data-export-template-item
+                          @click=${() => void this.openExportDialog()}
+                        >
+                          <sl-icon slot="prefix" name="box-arrow-up"></sl-icon>
+                          Export Template
                         </sl-menu-item>
                       `
                     : nothing}
@@ -3801,6 +3848,15 @@ export class ScionPageProjectDetail extends LitElement {
           ${this.renderHeaderOverflow()}
         </div>
       </scion-detail-header>
+
+      ${this.templateBundlesFlagEnabled
+        ? html`
+            <scion-project-import-checklist-banner
+              .projectId=${this.projectId}
+              .project=${this.project}
+            ></scion-project-import-checklist-banner>
+          `
+        : nothing}
 
       <div class="stats-row">
         <div class="stat">
@@ -4175,6 +4231,18 @@ export class ScionPageProjectDetail extends LitElement {
           : this.renderFilesSectionPlaceholder()
         : ''}
       ${this.renderCloneDialog()} ${this.renderTemplateDialog()}
+      ${this.exportDialogLoaded && this.templateBundlesFlagEnabled
+        ? html`
+            <scion-project-export-dialog
+              ?open=${this.exportDialogOpen}
+              .projectId=${this.projectId}
+              .projectName=${this.project?.name || ''}
+              @dialog-close=${() => {
+                this.exportDialogOpen = false;
+              }}
+            ></scion-project-export-dialog>
+          `
+        : nothing}
       ${this.workspaceMigrationFlagEnabled
         ? html`
             <scion-workspace-migration-dialog

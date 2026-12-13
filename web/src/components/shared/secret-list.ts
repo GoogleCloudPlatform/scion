@@ -281,14 +281,28 @@ export class ScionSecretList extends LitElement {
   }
 
   private openCreateDialog(): void {
+    this.openCreateDialogWithPrefill();
+  }
+
+  /** Opens the Create Secret dialog prefilled from a deep-link (e.g. post-import checklist). */
+  public openCreateDialogWithPrefill(prefill?: {
+    key?: string;
+    type?: SecretType;
+    target?: string;
+    description?: string;
+  }): void {
     if (this.readonly) return;
+    const type: SecretType =
+      prefill?.type === 'file' || prefill?.type === 'on_demand' || prefill?.type === 'environment'
+        ? prefill.type
+        : 'environment';
     this.dialogMode = 'create';
-    this.dialogKey = '';
+    this.dialogKey = prefill?.key ?? '';
     this.dialogValue = '';
-    this.dialogDescription = '';
-    this.dialogType = 'environment';
-    this.dialogInitialType = 'environment';
-    this.dialogTarget = '';
+    this.dialogDescription = prefill?.description ?? '';
+    this.dialogType = type;
+    this.dialogInitialType = type;
+    this.dialogTarget = prefill?.target ?? '';
     this.dialogInjectionMode = this.scope === 'agent' ? 'always' : 'as_needed';
     this.dialogAllowProgeny = false;
     this.dialogError = null;

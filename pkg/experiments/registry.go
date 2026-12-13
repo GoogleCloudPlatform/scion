@@ -1913,9 +1913,9 @@ var compiled = []Experiment{
 	{
 		Name:        ProjectTemplateBundles,
 		Title:       "Project template bundles",
-		Description: "Enables exporting projects as portable .scion-project.tgz template bundles and importing them as new projects or Hub project templates (ptone/scion#1174). While off, export and import endpoints answer 404.",
+		Description: "Enables exporting projects as portable .scion-project.tgz template bundles and importing them as new projects or Hub project templates (ptone/scion#1174). Gates the project export wizard, new-project import inspection panel, and post-import checklist banner (LayerWeb) as well as export and import endpoints (LayerServer). While off, export and import endpoints answer 404.",
 		Default:     false,
-		Layers:      []Layer{LayerServer},
+		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#1174",
 		Owner:       "@ptone",
