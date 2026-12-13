@@ -31,6 +31,7 @@ import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
 import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
+import './trigger-preview-dialog.js';
 import type {
   ListWebhookEndpointsResponse,
   ProjectAgentOption,
@@ -91,6 +92,9 @@ export class ScionWebhookEndpointList extends LitElement {
   // Delete confirm dialog state
   @state() private deleteTarget: WebhookEndpoint | null = null;
   @state() private deleting = false;
+
+  // Dry-run Preview dialog state
+  @state() private previewTarget: WebhookEndpoint | null = null;
 
   static override styles = [
     resourceStyles,
@@ -591,6 +595,14 @@ export class ScionWebhookEndpointList extends LitElement {
                         </td>
                         <td class="actions-cell">
                           <sl-icon-button
+                            name="lightning-charge"
+                            label="Preview test event"
+                            data-preview-endpoint=${ep.id}
+                            @click=${() => {
+                              this.previewTarget = ep;
+                            }}
+                          ></sl-icon-button>
+                          <sl-icon-button
                             name="pencil"
                             label="Edit endpoint"
                             data-edit-endpoint=${ep.id}
@@ -632,6 +644,16 @@ export class ScionWebhookEndpointList extends LitElement {
           `}
       ${this.renderFormDialog()} ${this.renderSecretDialog()} ${this.renderRotateDialog()}
       ${this.renderDeleteDialog()}
+      <scion-trigger-preview-dialog
+        .projectId=${this.projectId}
+        sourceKind="webhook"
+        .sourceId=${this.previewTarget?.id ?? ''}
+        .sourceName=${this.previewTarget?.name ?? ''}
+        ?open=${Boolean(this.previewTarget)}
+        @preview-closed=${() => {
+          this.previewTarget = null;
+        }}
+      ></scion-trigger-preview-dialog>
     `;
   }
 

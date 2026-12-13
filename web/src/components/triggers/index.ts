@@ -57,3 +57,4 @@ export {
   adaptCandidateToStepTrace,
   capCandidates,
 } from './trigger-match-trace.js';
+export { ScionTriggerPreviewDialog } from './trigger-preview-dialog.js';
