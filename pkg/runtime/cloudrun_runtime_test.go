@@ -653,7 +653,7 @@ func TestBuildCloudRunInstance_HarnessCommand(t *testing.T) {
 			t.Errorf("Container.Args[0:2] = %v, want [/bin/sh -c]", c.Args[:2])
 		}
 		tmuxCmd := c.Args[2]
-		if !strings.Contains(tmuxCmd, "tmux new-session") {
+		if !strings.Contains(tmuxCmd, `tmux "$@" new-session`) {
 			t.Errorf("tmux wrapper missing from Args: %s", tmuxCmd)
 		}
 		if !strings.Contains(tmuxCmd, "claude") {

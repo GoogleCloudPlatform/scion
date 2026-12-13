@@ -17,7 +17,6 @@ package commands
 import (
 	"os"
 	"sort"
-	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/limits"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
@@ -72,8 +71,10 @@ func injectTmuxResourceBanner(childArgs []string, banner string) []string {
 	if banner == "" || !canInjectTmuxNotice(childArgs) {
 		return childArgs
 	}
-	idx := strings.Index(childArgs[2], tmuxAgentWindowShPrefix)
-	insertAt := idx + len(tmuxAgentWindowShPrefix)
+	insertAt, ok := tmuxAgentWindowShInsertOffset(childArgs[2])
+	if !ok {
+		return childArgs
+	}
 	escaped := escapeForDoubleQuotedInSingleQuotes(banner)
 	prefix := `printf "%s\n" "` + escaped + `"; `
 

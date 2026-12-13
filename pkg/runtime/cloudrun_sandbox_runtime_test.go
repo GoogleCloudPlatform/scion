@@ -1026,7 +1026,7 @@ func TestBuildEntrypoint_WithHarness(t *testing.T) {
 	cmd := entrypoint[2]
 	for _, pattern := range []string{
 		"sciontool init",
-		"tmux new-session -d -s scion -n agent",
+		`tmux "$@" new-session -d -s scion -n agent`,
 		"new-window -t scion -n shell",
 		"select-window -t scion:agent",
 		"while tmux has-session -t scion",

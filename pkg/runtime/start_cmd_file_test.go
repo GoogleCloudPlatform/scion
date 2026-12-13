@@ -72,7 +72,7 @@ func TestBuildCommonRunArgs_FUSEWritesPrivateStartCmdFile(t *testing.T) {
 		t.Fatalf("read written start-cmd file: %v", err)
 	}
 	content := string(data)
-	if !strings.Contains(content, "tmux new-session -d -s scion -n agent") {
+	if !strings.Contains(content, `tmux "$@" new-session -d -s scion -n agent`) {
 		t.Errorf("start-cmd file missing tmux invocation: %q", content)
 	}
 	if !strings.Contains(content, "$(id)") || !strings.Contains(content, "`uname`") {
@@ -185,7 +185,7 @@ func TestKubernetesRuntime_Run_WritesPrivateStartCmdFile(t *testing.T) {
 	if string(gotBytes) != capturedStartCmd {
 		t.Errorf("written file differs from streamed stdin")
 	}
-	if !strings.Contains(string(gotBytes), "tmux new-session -d -s scion -n agent") || !strings.Contains(string(gotBytes), "$(id)") {
+	if !strings.Contains(string(gotBytes), `tmux "$@" new-session -d -s scion -n agent`) || !strings.Contains(string(gotBytes), "$(id)") {
 		t.Errorf("unexpected start-cmd content: %q", string(gotBytes))
 	}
 	if goruntime.GOOS != "windows" {

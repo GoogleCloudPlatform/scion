@@ -1750,10 +1750,11 @@ func envArgs(env map[string]string) []string {
 //
 //	sciontool init -- sh -c '<tmux-command>'
 //
-// The tmux command follows the pattern from common.go:469-482, adapted for
+// The tmux command is built by buildTmuxStartCmd (common.go), adapted for
 // sandboxes which have no TTY (sandbox run --detach does not allocate one):
 //
-//	tmux new-session -d -s scion -n agent <agent-window-cmd> \;
+//	if [ -n "${HOME:-}" ] && [ -f "$HOME/.tmux.conf" ] && [ -r "$HOME/.tmux.conf" ]; then set -- -f "$HOME/.tmux.conf"; elif [ -n "${HOME:-}" ] && [ -e "$HOME/.tmux.conf" ]; then set -- -f /dev/null; else set --; fi;
+//	tmux "$@" new-session -d -s scion -n agent <agent-window-cmd> \;
 //	    set-option -g window-size latest \;
 //	    new-window -t scion -n shell \;
 //	    select-window -t scion:agent;

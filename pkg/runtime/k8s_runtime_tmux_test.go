@@ -143,7 +143,7 @@ func TestKubernetesRuntime_Run_Tmux(t *testing.T) {
 	if err != nil {
 		t.Fatalf("k8sStartCommand: %v", err)
 	}
-	if !strings.Contains(startCmd, "tmux new-session -d -s scion -n agent") {
+	if !strings.Contains(startCmd, `tmux "$@" new-session -d -s scion -n agent`) {
 		t.Errorf("Expected tmux new-session with agent window, got: %s", startCmd)
 	}
 	if !strings.Contains(startCmd, "new-window -t scion -n shell") {
