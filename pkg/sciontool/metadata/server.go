@@ -292,9 +292,12 @@ type Server struct {
 	stopped   bool
 	stopOnce  sync.Once
 
-	healthMu     sync.Mutex
-	restartCount int
-	abandoned    bool
+	healthMu         sync.Mutex
+	runCtx           context.Context
+	healthLoopActive bool
+	healthLoopGen    uint64
+	restartCount     int
+	abandoned        bool
 
 	shutdownToken     string
 	shutdownTokenPath string
@@ -643,7 +646,10 @@ func (s *Server) Start(ctx context.Context) error {
 		go s.proactiveRefreshLoop(ctx)
 	}
 
-	go s.healthCheckLoop(ctx)
+	s.healthMu.Lock()
+	s.runCtx = ctx
+	s.startHealthCheckLoopLocked(ctx)
+	s.healthMu.Unlock()
 
 	go func() {
 		<-ctx.Done()
@@ -861,7 +867,26 @@ func (s *Server) isAbandoned() bool {
 	return s.abandoned
 }
 
-func (s *Server) healthCheckLoop(ctx context.Context) {
+func (s *Server) startHealthCheckLoopLocked(ctx context.Context) {
+	if s.healthLoopActive || ctx == nil {
+		return
+	}
+	s.healthLoopActive = true
+	s.healthLoopGen++
+	gen := s.healthLoopGen
+	go func() {
+		defer func() {
+			s.healthMu.Lock()
+			if s.healthLoopGen == gen {
+				s.healthLoopActive = false
+			}
+			s.healthMu.Unlock()
+		}()
+		s.healthCheckLoop(ctx, gen)
+	}()
+}
+
+func (s *Server) healthCheckLoop(ctx context.Context, gen uint64) {
 	select {
 	case <-time.After(5 * time.Second):
 	case <-ctx.Done():
@@ -878,9 +903,15 @@ func (s *Server) healthCheckLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if s.isAbandoned() {
+			s.healthMu.Lock()
+			if s.abandoned {
+				if s.healthLoopGen == gen {
+					s.healthLoopActive = false
+				}
+				s.healthMu.Unlock()
 				return
 			}
+			s.healthMu.Unlock()
 			if s.probeHealth() {
 				consecutiveFailures = 0
 				continue
@@ -903,6 +934,45 @@ func (s *Server) healthCheckLoop(ctx context.Context) {
 	}
 }
 
+// ResetIfAbandoned recovers the metadata server when it has entered the
+// abandoned state after exhausting automatic restarts. It restarts the HTTP
+// listener, clears the abandoned flag, restart counter, cached credentials,
+// and backoff windows, and ensures the health-check loop is running again.
+//
+// When the server is not abandoned, ResetIfAbandoned is a no-op so a healthy
+// server is left undisturbed.
+func (s *Server) ResetIfAbandoned() error {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+
+	if !s.abandoned {
+		return nil
+	}
+
+	if err := s.rebindHTTPLocked("auth reset recovery"); err != nil {
+		return err
+	}
+
+	s.abandoned = false
+	s.restartCount = 0
+
+	s.mu.Lock()
+	s.cachedToken = nil
+	s.mu.Unlock()
+
+	s.idTokenMu.Lock()
+	clear(s.cachedIDTokens)
+	s.idTokenMu.Unlock()
+
+	s.accessRefusal.succeeded()
+	s.idRefusal.succeeded()
+	s.rateLimit.succeeded()
+
+	s.startHealthCheckLoopLocked(s.runCtx)
+	log.Info("Metadata server recovered from abandoned state")
+	return nil
+}
+
 func (s *Server) restartHTTP(ctx context.Context) error {
 	s.healthMu.Lock()
 	defer s.healthMu.Unlock()
@@ -918,6 +988,31 @@ func (s *Server) restartHTTP(ctx context.Context) error {
 		return fmt.Errorf("restart limit reached")
 	}
 
+	restartAttempt := s.restartCount
+	if err := s.rebindHTTPLocked(fmt.Sprintf("attempt %d/%d", restartAttempt, maxRestarts)); err != nil {
+		return err
+	}
+
+	go func() {
+		select {
+		case <-time.After(60 * time.Second):
+			s.healthMu.Lock()
+			if s.restartCount == restartAttempt {
+				s.restartCount = 0
+				log.Debug("Metadata server restart counter reset (stable for 60s)")
+			}
+			s.healthMu.Unlock()
+		case <-ctx.Done():
+		}
+	}()
+
+	return nil
+}
+
+// rebindHTTPLocked tears down the current HTTP server/listener (if any), binds
+// a fresh listener on the server's address, starts serving, and verifies the
+// immediate health probe. Caller must hold s.healthMu.
+func (s *Server) rebindHTTPLocked(reason string) error {
 	s.lnMu.Lock()
 	oldSrv, oldLn, oldDone := s.srv, s.ln, s.serveDone
 	s.lnMu.Unlock()
@@ -965,12 +1060,10 @@ func (s *Server) restartHTTP(ctx context.Context) error {
 	s.serveWG.Add(1)
 	s.lnMu.Unlock()
 
-	restartAttempt := s.restartCount
 	go func() {
 		defer s.serveWG.Done()
 		defer close(serveDone)
-		log.Info("Metadata server restarted on %s (attempt %d/%d)",
-			addr, restartAttempt, maxRestarts)
+		log.Info("Metadata server restarted on %s (%s)", addr, reason)
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Error("Metadata server error after restart: %v", err)
 		}
@@ -980,19 +1073,6 @@ func (s *Server) restartHTTP(ctx context.Context) error {
 	if !s.probeHealth() {
 		return fmt.Errorf("restarted server failed immediate health check")
 	}
-
-	go func() {
-		select {
-		case <-time.After(60 * time.Second):
-			s.healthMu.Lock()
-			if s.restartCount == restartAttempt {
-				s.restartCount = 0
-				log.Debug("Metadata server restart counter reset (stable for 60s)")
-			}
-			s.healthMu.Unlock()
-		case <-ctx.Done():
-		}
-	}()
 
 	return nil
 }

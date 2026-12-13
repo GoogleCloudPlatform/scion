@@ -19,8 +19,10 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1388,5 +1390,325 @@ func TestBindAddress_CustomBindWorks(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+}
+
+func TestMetadataServer_ResetIfAbandoned_RecoversAndReprovidesCredentials(t *testing.T) {
+	port := freePort(t)
+	var currentToken atomic.Value
+	currentToken.Store("gcp-token-before-abandon")
+	var fetchCount atomic.Int32
+
+	srv := New(Config{
+		Mode:      modeAssign,
+		Port:      port,
+		SAEmail:   "agent@test-project.iam.gserviceaccount.com",
+		ProjectID: "test-project",
+		FetchGCPToken: func(_ context.Context, _ []string) (*GCPAccessTokenResponse, error) {
+			fetchCount.Add(1)
+			return &GCPAccessTokenResponse{
+				AccessToken: currentToken.Load().(string),
+				ExpiresIn:   3600,
+				TokenType:   "Bearer",
+			}, nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	time.Sleep(50 * time.Millisecond)
+
+	fetchToken := func() GCPAccessTokenResponse {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet,
+			fmt.Sprintf("http://127.0.0.1:%d/computeMetadata/v1/instance/service-accounts/default/token", port), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Metadata-Flavor", "Google")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET token: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(body))
+		}
+		var tok GCPAccessTokenResponse
+		if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil {
+			t.Fatalf("decode token: %v", err)
+		}
+		return tok
+	}
+
+	// Populate the token cache before abandoning.
+	if got := fetchToken(); got.AccessToken != "gcp-token-before-abandon" {
+		t.Fatalf("initial token = %q, want gcp-token-before-abandon", got.AccessToken)
+	}
+
+	// Exhaust automatic restarts so the server enters the abandoned state.
+	for i := 0; i < maxRestarts; i++ {
+		_ = srv.currentSrv().Close()
+		time.Sleep(50 * time.Millisecond)
+		if err := srv.restartHTTP(ctx); err != nil {
+			t.Fatalf("restart %d should succeed: %v", i+1, err)
+		}
+	}
+	_ = srv.currentSrv().Close()
+	time.Sleep(50 * time.Millisecond)
+	if err := srv.restartHTTP(ctx); err == nil {
+		t.Fatal("expected restart limit error")
+	}
+	if !srv.isAbandoned() {
+		t.Fatal("expected server to be abandoned")
+	}
+	if srv.probeHealth() {
+		t.Fatal("expected abandoned server to fail health probe")
+	}
+
+	// Simulate the health-check loop having exited on seeing abandoned=true,
+	// and an active rate-limit window from before recovery.
+	srv.healthMu.Lock()
+	srv.healthLoopActive = false
+	srv.healthMu.Unlock()
+	srv.rateLimit.limited(time.Now(), 30*time.Second)
+
+	// Switch to a fresh credential and recover via ResetIfAbandoned.
+	currentToken.Store("gcp-token-after-reset")
+	beforeFetches := fetchCount.Load()
+
+	if err := srv.ResetIfAbandoned(); err != nil {
+		t.Fatalf("ResetIfAbandoned failed: %v", err)
+	}
+
+	if srv.isAbandoned() {
+		t.Fatal("expected abandoned flag to be cleared")
+	}
+	srv.healthMu.Lock()
+	gotCount := srv.restartCount
+	gotLoopActive := srv.healthLoopActive
+	srv.healthMu.Unlock()
+	if gotCount != 0 {
+		t.Fatalf("restartCount = %d, want 0", gotCount)
+	}
+	if !gotLoopActive {
+		t.Fatal("expected health check loop to be restarted")
+	}
+	if !srv.probeHealth() {
+		t.Fatal("expected server to be healthy after recovery")
+	}
+
+	// Token request must re-fetch fresh credentials (stale cache and rate limit cleared).
+	if got := fetchToken(); got.AccessToken != "gcp-token-after-reset" {
+		t.Fatalf("post-recovery token = %q, want gcp-token-after-reset", got.AccessToken)
+	}
+	if fetchCount.Load() <= beforeFetches {
+		t.Fatal("expected fresh Hub token fetch after recovery")
+	}
+
+	// Automatic restarts work again with a fresh budget.
+	_ = srv.currentSrv().Close()
+	time.Sleep(50 * time.Millisecond)
+	if err := srv.restartHTTP(ctx); err != nil {
+		t.Fatalf("restartHTTP after recovery should succeed: %v", err)
+	}
+}
+
+func TestMetadataServer_ResetIfAbandoned_HealthyUnaffected(t *testing.T) {
+	port := freePort(t)
+	var fetchCount atomic.Int32
+	srv := New(Config{
+		Mode:      modeAssign,
+		Port:      port,
+		SAEmail:   "agent@test-project.iam.gserviceaccount.com",
+		ProjectID: "test-project",
+		FetchGCPToken: func(_ context.Context, _ []string) (*GCPAccessTokenResponse, error) {
+			fetchCount.Add(1)
+			return &GCPAccessTokenResponse{
+				AccessToken: "gcp-cached-token",
+				ExpiresIn:   3600,
+				TokenType:   "Bearer",
+			}, nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	time.Sleep(50 * time.Millisecond)
+
+	// Prime the token cache.
+	req, _ := http.NewRequest(http.MethodGet,
+		fmt.Sprintf("http://127.0.0.1:%d/computeMetadata/v1/instance/service-accounts/default/token", port), nil)
+	req.Header.Set("Metadata-Flavor", "Google")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	srv.lnMu.Lock()
+	origSrv := srv.srv
+	origLn := srv.ln
+	srv.lnMu.Unlock()
+	srv.healthMu.Lock()
+	origGen := srv.healthLoopGen
+	srv.healthMu.Unlock()
+
+	if err := srv.ResetIfAbandoned(); err != nil {
+		t.Fatalf("ResetIfAbandoned on healthy server failed: %v", err)
+	}
+
+	srv.lnMu.Lock()
+	afterSrv := srv.srv
+	afterLn := srv.ln
+	srv.lnMu.Unlock()
+	srv.healthMu.Lock()
+	afterGen := srv.healthLoopGen
+	srv.healthMu.Unlock()
+
+	if afterSrv != origSrv || afterLn != origLn {
+		t.Fatal("ResetIfAbandoned replaced listener/server on a healthy metadata server")
+	}
+	if afterGen != origGen {
+		t.Fatalf("healthLoopGen changed from %d to %d on a healthy server", origGen, afterGen)
+	}
+
+	// Cached token is still served without re-fetching.
+	req2, _ := http.NewRequest(http.MethodGet,
+		fmt.Sprintf("http://127.0.0.1:%d/computeMetadata/v1/instance/service-accounts/default/token", port), nil)
+	req2.Header.Set("Metadata-Flavor", "Google")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if fetchCount.Load() != 1 {
+		t.Fatalf("fetchCount = %d, want 1 (healthy cache should be undisturbed)", fetchCount.Load())
+	}
+}
+
+func TestMetadataServer_ResetIfAbandoned_FailureKeepsAbandoned(t *testing.T) {
+	port := freePort(t)
+	srv := New(Config{
+		Mode:      modeBlock,
+		Port:      port,
+		ProjectID: "test-project",
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	time.Sleep(50 * time.Millisecond)
+
+	// Mark abandoned and close listener.
+	_ = srv.currentSrv().Close()
+	time.Sleep(50 * time.Millisecond)
+	srv.healthMu.Lock()
+	srv.abandoned = true
+	srv.restartCount = maxRestarts + 1
+	srv.healthMu.Unlock()
+
+	// Inject a transient listen failure.
+	origListen := listenTCP
+	t.Cleanup(func() { listenTCP = origListen })
+	listenTCP = func(_, _ string) (net.Listener, error) {
+		return nil, errors.New("transient bind error")
+	}
+
+	if err := srv.ResetIfAbandoned(); err == nil {
+		t.Fatal("expected error when listenTCP fails")
+	}
+	if !srv.isAbandoned() {
+		t.Fatal("server must remain abandoned after failed recovery so a retry can succeed")
+	}
+
+	// Restore listenTCP and retry: recovery now succeeds.
+	listenTCP = origListen
+	if err := srv.ResetIfAbandoned(); err != nil {
+		t.Fatalf("retry ResetIfAbandoned failed: %v", err)
+	}
+	if srv.isAbandoned() {
+		t.Fatal("expected abandoned to be cleared on retry")
+	}
+	if !srv.probeHealth() {
+		t.Fatal("expected healthy server after retry")
+	}
+}
+
+func TestMetadataServer_ResetIfAbandoned_AfterStop(t *testing.T) {
+	port := freePort(t)
+	srv := New(Config{
+		Mode:      modeBlock,
+		Port:      port,
+		ProjectID: "test-project",
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	srv.healthMu.Lock()
+	srv.abandoned = true
+	srv.healthMu.Unlock()
+
+	srv.Stop()
+
+	err := srv.ResetIfAbandoned()
+	if !errors.Is(err, errRestartAfterStop) {
+		t.Fatalf("ResetIfAbandoned after Stop: got %v, want %v", err, errRestartAfterStop)
+	}
+	if !srv.isAbandoned() {
+		t.Fatal("stopped server should remain abandoned")
+	}
+}
+
+func TestMetadataServer_NoRestartEndpointRegistered(t *testing.T) {
+	port := freePort(t)
+	srv := New(Config{
+		Mode:      modeBlock,
+		Port:      port,
+		ProjectID: "test-project",
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	time.Sleep(50 * time.Millisecond)
+
+	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/_scion/restart", port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Metadata-Flavor", "Google")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /_scion/restart: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST /_scion/restart status = %d, want 404 (no restart endpoint should be registered)", resp.StatusCode)
 	}
 }
