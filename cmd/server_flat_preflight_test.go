@@ -60,12 +60,14 @@ func TestFlatOwnershipPreflight(t *testing.T) {
 
 	unlabeled := func(context.Context, map[string]string) ([]api.AgentInfo, error) {
 		return []api.AgentInfo{
-			{Name: "old-agent", Labels: map[string]string{"scion.project_id": "proj-1"}},
+			{Name: "old-agent", ContainerID: "abcdef1234567890", Labels: map[string]string{"scion.project_id": "proj-1"}},
 		}, nil
 	}
 	err := flatOwnershipPreflight(ctx, preflightCandidate(unlabeled))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "proj-1/old-agent")
+	assert.Contains(t, err.Error(), "proj-1/old-agent [abcdef123456]")
+	assert.Contains(t, err.Error(), "scion agent reincarnate --broker")
+	assert.Contains(t, err.Error(), "scion runtime-broker convert --plan")
 
 	failing := func(context.Context, map[string]string) ([]api.AgentInfo, error) {
 		return nil, errors.New("permission denied")
