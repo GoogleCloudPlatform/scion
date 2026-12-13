@@ -759,6 +759,17 @@ export class ScionProjectImportPanel extends LitElement {
     this.emitState();
   }
 
+  private invalidateApplicationPlan(): void {
+    if (this.resolvedSourceUrl || this.plan || this.allItems.length > 0 || this.acknowledged) {
+      this.resolvedSourceUrl = '';
+      this.plan = null;
+      this.allItems = [];
+      this.acknowledged = false;
+      this.error = null;
+      this.emitState();
+    }
+  }
+
   private handleFetchApplication(): void {
     const trimmed = this.repoUrl.trim();
     if (!trimmed) {
@@ -796,6 +807,7 @@ export class ScionProjectImportPanel extends LitElement {
             data-app-repo-url
             @sl-input=${(e: Event) => {
               this.repoUrl = (e.target as HTMLElement & { value: string }).value;
+              this.invalidateApplicationPlan();
             }}
           ></sl-input>
           <sl-input
@@ -806,6 +818,7 @@ export class ScionProjectImportPanel extends LitElement {
             data-app-source-ref
             @sl-input=${(e: Event) => {
               this.sourceRef = (e.target as HTMLElement & { value: string }).value;
+              this.invalidateApplicationPlan();
             }}
           ></sl-input>
           <sl-input
@@ -816,6 +829,7 @@ export class ScionProjectImportPanel extends LitElement {
             data-app-source-subpath
             @sl-input=${(e: Event) => {
               this.subPath = (e.target as HTMLElement & { value: string }).value;
+              this.invalidateApplicationPlan();
             }}
           ></sl-input>
           <sl-button

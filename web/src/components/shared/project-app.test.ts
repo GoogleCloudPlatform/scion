@@ -254,6 +254,26 @@ describe('scion-project-app-binding-card', () => {
     const detachCall = calls.find((c) => c.url.endsWith('/app/detach'))!;
     expect(parseJsonBody(detachCall.init?.body)).toEqual({ expectedRevision: 4 });
   });
+
+  it('renders an inline error alert when loading the binding fails with a non-404 status', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: { message: 'database unavailable' } }, 500))
+    ) as unknown as typeof fetch;
+
+    const card = document.createElement(
+      'scion-project-app-binding-card'
+    ) as ScionProjectAppBindingCard;
+    card.projectId = 'proj-app-1';
+    card.canUpdate = true;
+    document.body.append(card);
+
+    await vi.waitFor(() => {
+      expect(card.shadowRoot?.querySelector('[data-app-binding-load-error]')).toBeTruthy();
+    });
+    expect(card.shadowRoot?.querySelector('[data-app-binding-load-error]')?.textContent).toContain(
+      'database unavailable'
+    );
+  });
 });
 
 describe('scion-project-app-diff-dialog', () => {
@@ -330,6 +350,47 @@ describe('scion-project-app-diff-dialog', () => {
       expectedDigest: SAMPLE_UPGRADE_DRY_RUN.snapshotDigest,
       acknowledgeExecutableContent: true,
     });
+  });
+
+  it('invalidates the stale dry-run plan when Target Ref is edited', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ ...SAMPLE_UPGRADE_DRY_RUN, dryRun: true }))
+    ) as unknown as typeof fetch;
+
+    const dialog = document.createElement(
+      'scion-project-app-diff-dialog'
+    ) as ScionProjectAppDiffDialog;
+    dialog.projectId = 'proj-app-1';
+    dialog.binding = SAMPLE_BINDING;
+    dialog.mode = 'upgrade';
+    dialog.open = true;
+    document.body.append(dialog);
+
+    await vi.waitFor(() => {
+      expect(dialog.shadowRoot?.querySelector('[data-executable-changes-section]')).toBeTruthy();
+    });
+
+    const ackCheckbox = dialog.shadowRoot?.querySelector(
+      '[data-exec-ack-checkbox]'
+    ) as HTMLElement & { checked: boolean };
+    ackCheckbox.checked = true;
+    ackCheckbox.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    const confirmBtn = dialog.shadowRoot?.querySelector(
+      '[data-confirm-app-diff-btn]'
+    ) as HTMLElement;
+    expect(confirmBtn.hasAttribute('disabled')).toBe(false);
+
+    const refInput = dialog.shadowRoot?.querySelector('[data-upgrade-ref-input]') as HTMLElement & {
+      value: string;
+    };
+    refInput.value = 'v2.0.0';
+    refInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    expect(dialog.shadowRoot?.querySelector('[data-executable-changes-section]')).toBeNull();
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
   });
 });
 
@@ -428,5 +489,14 @@ describe('scion-project-import-panel (application git mode)', () => {
       expectedSourceCommit: 'a1b2c3d4e5f6',
       application: { bind: true },
     });
+
+    // Editing ref invalidates the stale resolved URL and dry-run plan
+    refInput.value = 'v2.0.0';
+    refInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await panel.updateComplete;
+
+    expect(panel.shadowRoot?.querySelector('[data-app-snapshot-summary]')).toBeNull();
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.plan).toBeNull();
   });
 });

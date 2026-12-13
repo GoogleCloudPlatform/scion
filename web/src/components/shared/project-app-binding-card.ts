@@ -318,7 +318,12 @@ export class ScionProjectAppBindingCard extends LitElement {
 
   override render() {
     if (this.loadError) {
-      return nothing;
+      return html`
+        <sl-alert variant="danger" open style="margin-bottom: 1.25rem;" data-app-binding-load-error>
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          <strong>Failed to load application binding:</strong> ${this.loadError}
+        </sl-alert>
+      `;
     }
     if (!this.binding) {
       return nothing;

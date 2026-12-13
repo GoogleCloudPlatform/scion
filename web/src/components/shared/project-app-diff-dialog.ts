@@ -876,6 +876,8 @@ export class ScionProjectAppDiffDialog extends LitElement {
                       .value=${this.targetRef}
                       @sl-input=${(e: Event) => {
                         this.targetRef = (e.target as HTMLElement & { value: string }).value;
+                        this.dryRunResult = null;
+                        this.acknowledged = false;
                       }}
                       data-upgrade-ref-input
                     ></sl-input>
