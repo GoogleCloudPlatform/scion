@@ -1,12 +1,69 @@
 variable "mode" {
-  description = "PKI provisioning mode. Phase 1 implements \"terraform\" (per-hub ECDSA P-256 CA, separate Hub and Relay leaf Secrets, and HMAC peer Secret)."
+  description = "PKI provisioning mode: \"terraform\" (per-hub ECDSA P-256 CA, separate Hub and Relay leaf Secrets, and HMAC peer Secret) or \"existing_secret\" (operator-managed Kubernetes Secrets; Terraform creates zero key/secret resources)."
   type        = string
   default     = "terraform"
   nullable    = false
 
   validation {
-    condition     = contains(["terraform"], var.mode)
-    error_message = "mode must be \"terraform\"."
+    condition     = contains(["terraform", "existing_secret"], var.mode)
+    error_message = "mode must be \"terraform\" or \"existing_secret\"."
+  }
+}
+
+variable "existing_secrets" {
+  description = "Operator-managed Kubernetes Secret names when mode = \"existing_secret\". hub_tls_secret is required when enable_hop_tls is true; relay_tls_secret and peer_secret are required when enable_peer_secret is true; ca_secret is optional (null means ca.crt is bundled in the leaf TLS Secret); peer_secret_key defaults to SCION_SERVER_HUB_CONDUIT_PEERSECRET."
+  type = object({
+    hub_tls_secret   = optional(string)
+    relay_tls_secret = optional(string)
+    ca_secret        = optional(string)
+    peer_secret      = optional(string)
+    peer_secret_key  = optional(string, "SCION_SERVER_HUB_CONDUIT_PEERSECRET")
+  })
+  default = null
+
+  validation {
+    condition     = var.mode != "terraform" || var.existing_secrets == null
+    error_message = "existing_secrets must be null when mode is \"terraform\"."
+  }
+
+  validation {
+    condition = (
+      var.mode != "existing_secret" ||
+      !var.enable_hop_tls ||
+      (var.existing_secrets != null && try(length(trimspace(var.existing_secrets.hub_tls_secret)), 0) > 0)
+    )
+    error_message = "existing_secrets.hub_tls_secret is required when mode is \"existing_secret\" and enable_hop_tls is true."
+  }
+
+  validation {
+    condition = (
+      var.mode != "existing_secret" ||
+      !var.enable_peer_secret ||
+      (
+        var.existing_secrets != null &&
+        try(length(trimspace(var.existing_secrets.relay_tls_secret)), 0) > 0 &&
+        try(length(trimspace(var.existing_secrets.peer_secret)), 0) > 0
+      )
+    )
+    error_message = "existing_secrets.relay_tls_secret and existing_secrets.peer_secret are required when mode is \"existing_secret\" and enable_peer_secret is true."
+  }
+
+  validation {
+    condition = (
+      var.existing_secrets == null
+      ? true
+      : (var.existing_secrets.ca_secret == null ? true : length(trimspace(var.existing_secrets.ca_secret)) > 0)
+    )
+    error_message = "existing_secrets.ca_secret must be null or a non-empty Secret name."
+  }
+
+  validation {
+    condition = (
+      var.existing_secrets == null
+      ? true
+      : (var.existing_secrets.peer_secret_key == null ? true : length(trimspace(var.existing_secrets.peer_secret_key)) > 0)
+    )
+    error_message = "existing_secrets.peer_secret_key must be non-empty when set."
   }
 }
 
