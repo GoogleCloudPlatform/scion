@@ -721,6 +721,7 @@ func TestServerPreflight_ReportAndExitCodes(t *testing.T) {
 		assert.Equal(t, []string{
 			preflight.BrokerPrivateStatePermissionsCheckName,
 			preflight.BrokerRetiredMarkersCheckName,
+			serverStartupConfigCheckName,
 			preflight.Layer1ServerEnvCheckName,
 			preflight.ProfilesCheckName,
 			preflight.TransportProxyCheckName,

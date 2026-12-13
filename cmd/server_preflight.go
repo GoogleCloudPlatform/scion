@@ -51,6 +51,7 @@ var (
 	preflightDBFlag            string
 	preflightConfigPath        string
 	preflightSettingsOnly      bool
+	preflightHosted            bool
 )
 
 var serverPreflightCmd = &cobra.Command{
@@ -83,6 +84,8 @@ migration runs. The command writes no file. Put flags after
 		return runServerPreflight(cmd.Context(), preflightOptions{
 			executor:     cmd.Flags().Changed("colocated-broker-id"),
 			settingsOnly: preflightSettingsOnly,
+			hosted:       preflightHosted,
+			hostedSet:    cmd.Flags().Changed("hosted"),
 			brokerID:     preflightColocatedBrokerID,
 			dbFlag:       preflightDBFlag,
 			configPath:   preflightConfigPath,
@@ -101,6 +104,7 @@ func init() {
 	f.StringVar(&preflightDBFlag, "db", "", "Database DSN for a run by hand (ignored with --colocated-broker-id)")
 	f.StringVarP(&preflightConfigPath, "config", "c", "", "Path to the server configuration file the hub was started with")
 	f.BoolVar(&preflightSettingsOnly, "settings-only", false, "Run only settings checks that require no database")
+	f.BoolVar(&preflightHosted, "hosted", false, "Validate startup config as a hosted deployment (overrides server.mode / SCION_SERVER_MODE)")
 }
 
 // isNoWriteCommand reports whether cmd is "scion server preflight" or
@@ -144,6 +148,8 @@ func applyNoWriteGuard(cmd *cobra.Command) {
 type preflightOptions struct {
 	executor     bool // --colocated-broker-id given
 	settingsOnly bool // --settings-only given
+	hosted       bool // --hosted value
+	hostedSet    bool // --hosted flag explicitly passed
 	brokerID     string
 	dbFlag       string
 	configPath   string
@@ -190,7 +196,9 @@ func preflightRun(ctx context.Context, o preflightOptions) (preflight.Report, er
 			GlobalDir:        globalDir,
 			ServerConfigPath: o.configPath,
 		}
-		return preflight.NewSettingsRegistry().RunAll(ctx, env), nil
+		reg := preflight.NewSettingsRegistry()
+		reg.Register(serverStartupConfigCheck(o, nil))
+		return reg.RunAll(ctx, env), nil
 	}
 	if o.executor && o.envDSN == "" {
 		return preflight.Report{}, fmt.Errorf("%s is required when --colocated-broker-id is given", preflightDBEnv)
@@ -236,7 +244,12 @@ func preflightRun(ctx context.Context, o preflightOptions) (preflight.Report, er
 		ColocatedBrokerID: o.brokerID,
 		DB:                newPreflightReader(tx.Client(), o.brokerID), // every read inside the one snapshot
 	}
-	return preflight.NewDefaultRegistry().RunAll(ctx, env), nil
+	preflightCfg := *cfg
+	preflightCfg.Database.Driver = driver
+	preflightCfg.Database.URL = dsn
+	reg := preflight.NewDefaultRegistry()
+	reg.Register(serverStartupConfigCheck(o, &preflightCfg))
+	return reg.RunAll(ctx, env), nil
 }
 
 // resolvePreflightDSN returns the driver and DSN to open. Executor-invoked,

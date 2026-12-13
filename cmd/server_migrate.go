@@ -17,17 +17,24 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/internal/writesonread"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/preflight"
 	"github.com/GoogleCloudPlatform/scion/pkg/servermigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/spf13/cobra"
 )
+
+const migrateSchemaShadowCheckName = "database.schema_shadowing"
 
 var (
 	migrateFrom               string
@@ -37,6 +44,17 @@ var (
 	migrateBatchSize          int
 	migrateIgnoreSourceTables []string
 	migrateSourceRunningOK    bool
+	migratePreflight          bool
+	migratePreflightOnly      bool
+	migrateHosted             bool
+)
+
+// Test seams for read-only PostgreSQL preflight checks in server migrate.
+var (
+	openMigratePreflightPostgres = func(dsn string) (*ent.Client, error) {
+		return entc.OpenPostgresReadOnly(dsn, preflightPostgresPool())
+	}
+	checkMigrateSchemaShadowing = entadapter.CheckSchemaShadowing
 )
 
 // serverMigrateCmd copies all Hub state (Ent node tables, M2M join tables,
@@ -72,6 +90,12 @@ By default the source SQLite file is left untouched (--keep-source). Pass
 successful, verified migration.
 
 Examples:
+  # Dry-run target settings.yaml and PostgreSQL search_path before stopping the live Hub.
+  scion server migrate --preflight-only \
+    --to "postgres://scion:secret@db.example.com:5432/scion?sslmode=require" \
+    --config ~/.scion/settings.yaml \
+    --hosted
+
   # Copy into an empty PostgreSQL database; leaves SQLite in place.
   scion server migrate \
     --from sqlite:///var/lib/scion/hub.db \
@@ -93,7 +117,7 @@ Examples:
 func init() {
 	serverCmd.AddCommand(serverMigrateCmd)
 
-	serverMigrateCmd.Flags().StringVar(&migrateFrom, "from", "", "Source SQLite DSN (e.g. sqlite:///path/to/hub.db) [required]")
+	serverMigrateCmd.Flags().StringVar(&migrateFrom, "from", "", "Source SQLite DSN (e.g. sqlite:///path/to/hub.db) [required unless --preflight-only]")
 	serverMigrateCmd.Flags().StringVar(&migrateTo, "to", "", "Destination PostgreSQL DSN (e.g. postgres://user:pass@host:5432/db?sslmode=require) [required]")
 	serverMigrateCmd.Flags().BoolVar(&migrateKeepSource, "keep-source", true, "Leave the source SQLite file untouched (default)")
 	serverMigrateCmd.Flags().BoolVar(&migrateDropSource, "drop-source", false, "Delete the source SQLite file after a successful migration (explicit cutover)")
@@ -101,8 +125,10 @@ func init() {
 	serverMigrateCmd.Flags().StringArrayVar(&migrateIgnoreSourceTables, "ignore-source-table", nil, "Acknowledge and skip an unclassified table in the source SQLite database (repeatable)")
 	serverMigrateCmd.Flags().BoolVar(&migrateSourceRunningOK, "source-running-ok", false, "Allow migrating even if hub_instances shows a live source Hub heartbeat")
 	serverMigrateCmd.Flags().StringVarP(&serverConfigPath, "config", "c", "", "Path to server configuration file")
+	serverMigrateCmd.Flags().BoolVar(&migratePreflight, "preflight", false, "Validate target Hub startup configuration before copying data (enabled automatically when --config is set)")
+	serverMigrateCmd.Flags().BoolVar(&migratePreflightOnly, "preflight-only", false, "Dry-run target startup-config validation and PostgreSQL connectivity/search_path checks without copying data")
+	serverMigrateCmd.Flags().BoolVar(&migrateHosted, "hosted", false, "Validate target startup config as a hosted deployment (overrides server.mode / SCION_SERVER_MODE)")
 
-	_ = serverMigrateCmd.MarkFlagRequired("from")
 	_ = serverMigrateCmd.MarkFlagRequired("to")
 }
 
@@ -116,27 +142,52 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 		statusOut = cmd.ErrOrStderr()
 	}
 
+	if migratePreflightOnly {
+		writesonread.Set()
+	}
+
 	if migrateBatchSize < 0 {
 		return newUsageError("batch size must be non-negative, got %d", migrateBatchSize)
 	}
 
-	srcDSN, srcPath, err := parseSQLiteSourceDSN(migrateFrom)
-	if err != nil {
-		return err
+	var srcDSN, srcPath string
+	var err error
+	if !migratePreflightOnly || migrateFrom != "" {
+		srcDSN, srcPath, err = parseSQLiteSourceDSN(migrateFrom)
+		if err != nil {
+			return err
+		}
 	}
 	dstDSN, err := parsePostgresDestDSN(migrateTo)
 	if err != nil {
 		return err
 	}
 
-	allowShadowed, err := serverMigrateAllowShadowedSchema()
+	cfg, err := config.LoadGlobalConfig(serverConfigPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("loading server config: %w", err)
 	}
-	relayRole, err := serverMigrateRelayRole()
-	if err != nil {
-		return err
+
+	runPreflight := migratePreflightOnly || migratePreflight || (!cmd.Flags().Changed("preflight") && serverConfigPath != "")
+	if runPreflight {
+		hosted := resolvePreflightHostedMode(migrateHosted, cmd.Flags().Changed("hosted"), cfg)
+		if migratePreflightOnly {
+			return runServerMigratePreflightOnly(ctx, cfg, dstDSN, hosted, out, isJSONOutput())
+		}
+		rep := buildMigratePreflightReport([]string{serverStartupConfigCheckName}, migrateTargetStartupFindings(cfg, dstDSN, hosted))
+		if rep.Blocking > 0 {
+			if isJSONOutput() {
+				return writePreflightReport(out, rep, "json")
+			}
+			return writePreflightReport(statusOut, rep, "")
+		}
+		if rep.Warnings > 0 {
+			_ = writePreflightText(statusOut, rep)
+		}
 	}
+
+	allowShadowed := cfg.Database.AllowShadowedSchema
+	relayRole := cfg.Database.RelayRole
 
 	_, _ = fmt.Fprintf(statusOut, "Opening source (read-only): %s\n", srcPath)
 	src, err := entc.OpenSQLiteReadOnly(srcDSN)
@@ -184,6 +235,75 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 	}
 
 	return nil
+}
+
+// migrateTargetStartupFindings validates cfg as a target PostgreSQL Hub config
+// using dstDSN without mutating cfg.
+func migrateTargetStartupFindings(cfg *config.GlobalConfig, dstDSN string, hosted bool) []preflight.Finding {
+	targetCfg := *cfg
+	targetCfg.Database.Driver = "postgres"
+	targetCfg.Database.URL = dstDSN
+	return validateStartupConfigForPreflight(&targetCfg, hosted)
+}
+
+// runServerMigratePreflightOnly validates target startup configuration and
+// runs a read-only PostgreSQL connectivity + search_path shadow check without
+// creating tables, copying data, or writing files.
+func runServerMigratePreflightOnly(ctx context.Context, cfg *config.GlobalConfig, dstDSN string, hosted bool, out io.Writer, jsonOut bool) error {
+	findings := migrateTargetStartupFindings(cfg, dstDSN, hosted)
+
+	dst, err := openMigratePreflightPostgres(dstDSN)
+	if err != nil {
+		return fmt.Errorf("opening destination postgres read only: %s", config.RedactDSNIn(err.Error(), "postgres", dstDSN))
+	}
+	defer func() {
+		if dst != nil {
+			_ = dst.Close()
+		}
+	}()
+
+	if err := checkMigrateSchemaShadowing(ctx, dst, cfg.Database.AllowShadowedSchema, slog.Default()); err != nil {
+		var shadow *entadapter.SchemaShadowError
+		if errors.As(err, &shadow) {
+			findings = append(findings, preflight.Finding{
+				Check:         migrateSchemaShadowCheckName,
+				Code:          migrateSchemaShadowCheckName + ".shadowed",
+				Severity:      preflight.SeverityBlock,
+				Message:       fmt.Sprintf("PostgreSQL schema %q, which has no hub tables, is ahead of schema %q on the search_path", shadow.CurrentSchema, shadow.ShadowedSchema),
+				Remediation:   "fix the PostgreSQL search_path or set server.database.allow_shadowed_schema: true",
+				BlocksStartup: true,
+			})
+		} else {
+			return fmt.Errorf("checking the PostgreSQL search_path: %s", config.RedactDSNIn(err.Error(), "postgres", dstDSN))
+		}
+	}
+
+	rep := buildMigratePreflightReport([]string{migrateSchemaShadowCheckName, serverStartupConfigCheckName}, findings)
+	format := ""
+	if jsonOut {
+		format = "json"
+	}
+	return writePreflightReport(out, rep, format)
+}
+
+func buildMigratePreflightReport(checks []string, findings []preflight.Finding) preflight.Report {
+	if findings == nil {
+		findings = []preflight.Finding{}
+	}
+	rep := preflight.Report{
+		Version:  preflight.ReportVersion,
+		Checks:   checks,
+		Findings: findings,
+	}
+	for _, f := range findings {
+		switch f.Severity {
+		case preflight.SeverityBlock:
+			rep.Blocking++
+		case preflight.SeverityWarn:
+			rep.Warnings++
+		}
+	}
+	return rep
 }
 
 func buildServerMigrateOptions(statusOut io.Writer) servermigrate.Options {

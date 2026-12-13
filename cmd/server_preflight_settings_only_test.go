@@ -94,6 +94,7 @@ func TestServerPreflight_SettingsOnly_NoDatabase(t *testing.T) {
 		assert.Equal(t, []string{
 			preflight.BrokerPrivateStatePermissionsCheckName,
 			preflight.BrokerRetiredMarkersCheckName,
+			serverStartupConfigCheckName,
 			preflight.Layer1ServerEnvCheckName,
 			preflight.TransportProxyCheckName,
 		}, rep.Checks)
