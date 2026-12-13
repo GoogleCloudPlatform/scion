@@ -401,7 +401,7 @@ func TestShellAgentReincarnate_L3_PinsProfile(t *testing.T) {
 		Profile:       "",
 	}
 
-	fresh, _, err := srv.buildPatchedAppliedConfig(context.Background(), shellAgent, project, fixedImageRegistry(""), nil, nil)
+	fresh, _, err := srv.buildPatchedAppliedConfig(context.Background(), shellAgent, project, fixedImageRegistry(""), nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "original-profile", fresh.Profile, "shell reincarnate must pin old.Profile rather than adopting project active profile")
 }

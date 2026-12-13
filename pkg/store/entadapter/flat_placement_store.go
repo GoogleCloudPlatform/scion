@@ -116,6 +116,46 @@ func (s *AgentStore) SetAgentPinnedRuntimeTarget(ctx context.Context, agentID st
 	return s.GetAgent(ctx, agentID)
 }
 
+// RestoreUnpinnedAgentPlacement implements store.AgentStore.
+func (s *AgentStore) RestoreUnpinnedAgentPlacement(ctx context.Context, agentID string, expected store.PinnedPlacement, legacyBrokerID string) (*store.Agent, error) {
+	uid, err := parseUUID(agentID)
+	if err != nil {
+		return nil, err
+	}
+	if expected.RuntimeBrokerID == "" || expected.RuntimeTargetID == "" || expected.RuntimeTargetType == "" || legacyBrokerID == "" {
+		return nil, fmt.Errorf("%w: expected pinned placement and legacy broker ID must be non-empty", store.ErrInvalidPinnedPlacement)
+	}
+
+	affected, err := s.client.Agent.Update().
+		Where(
+			agent.IDEQ(uid),
+			agent.RuntimeBrokerIDEQ(expected.RuntimeBrokerID),
+			agent.PinnedRuntimeBrokerIDEQ(expected.RuntimeBrokerID),
+			agent.PinnedRuntimeTargetIDEQ(expected.RuntimeTargetID),
+			agent.PinnedRuntimeTargetTypeEQ(expected.RuntimeTargetType),
+		).
+		SetRuntimeBrokerID(legacyBrokerID).
+		ClearPinnedRuntimeBrokerID().
+		ClearPinnedRuntimeTargetID().
+		SetPinnedRuntimeTargetType("").
+		AddStateVersion(1).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if affected == 0 {
+		exists, err := s.client.Agent.Query().Where(agent.IDEQ(uid)).Exist(ctx)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		if !exists {
+			return nil, store.ErrNotFound
+		}
+		return nil, store.ErrPinnedPlacementChanged
+	}
+	return s.GetAgent(ctx, agentID)
+}
+
 // GetLegacyRuntimeBrokerByName implements store.ProjectStore.
 func (s *ProjectStore) GetLegacyRuntimeBrokerByName(ctx context.Context, name string) (*store.RuntimeBroker, error) {
 	b, err := s.client.RuntimeBroker.Query().

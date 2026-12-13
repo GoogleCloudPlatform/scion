@@ -66,7 +66,7 @@ import (
 // AppliedConfig, or a workspace storage timeout from deriveAgentConfig,
 // which wraps errWorkspaceStorageUnavailable).
 func (s *Server) buildFreshAppliedConfig(ctx context.Context, agent *store.Agent, project *store.Project, imageRegistry string) (*store.AgentAppliedConfig, []string, error) {
-	return s.buildPatchedAppliedConfig(ctx, agent, project, fixedImageRegistry(imageRegistry), nil, nil)
+	return s.buildPatchedAppliedConfig(ctx, agent, project, fixedImageRegistry(imageRegistry), nil, nil, nil)
 }
 
 // imageRegistryResolver returns the registry the hub rewrites an agent's
@@ -95,7 +95,7 @@ func fixedImageRegistry(registry string) imageRegistryResolver {
 // resolveRegistry and resolveTag (nil = no tag) are called once the new
 // generation's profile is settled, so the stored image is rewritten for
 // that profile and the target broker.
-func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Agent, project *store.Project, resolveRegistry imageRegistryResolver, resolveTag imageTagResolver, patch *reincarnatePatch) (*store.AgentAppliedConfig, []string, error) {
+func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Agent, project *store.Project, resolveRegistry imageRegistryResolver, resolveTag imageTagResolver, patch *reincarnatePatch, targetBroker *store.RuntimeBroker) (*store.AgentAppliedConfig, []string, error) {
 	old := agent.AppliedConfig
 	if old == nil {
 		return nil, nil, fmt.Errorf("agent %s has no applied config", agent.ID)
@@ -272,6 +272,26 @@ func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Age
 		fresh.NoAuth = true
 	}
 
+	if targetBroker != nil && targetBroker.IsFlat() {
+		droppedProfile := fresh.Profile
+		if droppedProfile == "" && fresh.CreateInputs != nil {
+			droppedProfile = fresh.CreateInputs.Profile
+		}
+		if droppedProfile == "" {
+			droppedProfile = old.Profile
+		}
+		fresh.Profile = ""
+		if fresh.CreateInputs != nil && fresh.CreateInputs.Profile != "" {
+			fresh.CreateInputs = cloneCreateInputs(fresh.CreateInputs)
+			fresh.CreateInputs.Profile = ""
+		}
+		if droppedProfile != "" {
+			warnings = append(warnings, fmt.Sprintf(
+				"previous Runtime Broker Profile %q was dropped: target Runtime Broker %s serves a single runtime target (%s)",
+				droppedProfile, brokerDisplayName(targetBroker), targetBroker.RuntimeTarget.Type))
+		}
+	}
+
 	freshAgent := &store.Agent{
 		ID:            agent.ID,
 		ProjectID:     agent.ProjectID,
@@ -281,9 +301,16 @@ func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Age
 		AppliedConfig: fresh,
 		// The pin is kept across generations; a pinned (flat) agent does
 		// not re-derive a default Runtime Broker Profile.
+		RuntimeBrokerID:         agent.RuntimeBrokerID,
 		PinnedRuntimeBrokerID:   agent.PinnedRuntimeBrokerID,
 		PinnedRuntimeTargetID:   agent.PinnedRuntimeTargetID,
 		PinnedRuntimeTargetType: agent.PinnedRuntimeTargetType,
+	}
+	if targetBroker != nil && targetBroker.IsFlat() {
+		freshAgent.RuntimeBrokerID = targetBroker.ID
+		freshAgent.PinnedRuntimeBrokerID = targetBroker.ID
+		freshAgent.PinnedRuntimeTargetID = targetBroker.RuntimeTarget.ID
+		freshAgent.PinnedRuntimeTargetType = targetBroker.RuntimeTarget.Type
 	}
 	// deriveAgentConfig — not resolveDerivedConfig directly — replays the
 	// FULL create pipeline (applyProjectDefaults, then applyHubAgentDefaults,
@@ -353,7 +380,7 @@ func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Age
 	// A pinned (flat) agent never takes Runtime Broker Profile-tier settings:
 	// no profile harness_overrides image and no active_profile fallback, in
 	// either image step below (flat Runtime Brokers contract, section 10).
-	if vs != nil && agent.IsPinned() {
+	if vs != nil && freshAgent.IsPinned() {
 		vs = vs.ForProfileResolution(config.ProfileResolutionFlatInstance)
 	}
 	if explicitDispatchImage(fresh) == "" {

@@ -46,6 +46,10 @@ type AgentReincarnation struct {
 	SourceBrokerID string `json:"source_broker_id,omitempty"`
 	// TargetBrokerID holds the value of the "target_broker_id" field.
 	TargetBrokerID string `json:"target_broker_id,omitempty"`
+	// SourcePinnedRuntimeTargetID holds the value of the "source_pinned_runtime_target_id" field.
+	SourcePinnedRuntimeTargetID string `json:"source_pinned_runtime_target_id,omitempty"`
+	// SourcePinnedRuntimeTargetType holds the value of the "source_pinned_runtime_target_type" field.
+	SourcePinnedRuntimeTargetType string `json:"source_pinned_runtime_target_type,omitempty"`
 	// SourceCleanup holds the value of the "source_cleanup" field.
 	SourceCleanup string `json:"source_cleanup,omitempty"`
 	// TransferMode holds the value of the "transfer_mode" field.
@@ -64,7 +68,7 @@ func (*AgentReincarnation) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case agentreincarnation.FieldFromGeneration, agentreincarnation.FieldToGeneration:
 			values[i] = new(sql.NullInt64)
-		case agentreincarnation.FieldAgentID, agentreincarnation.FieldRequestedBy, agentreincarnation.FieldState, agentreincarnation.FieldError, agentreincarnation.FieldPreviousAppliedConfig, agentreincarnation.FieldNewAppliedConfig, agentreincarnation.FieldHandoff, agentreincarnation.FieldSourceBrokerID, agentreincarnation.FieldTargetBrokerID, agentreincarnation.FieldSourceCleanup, agentreincarnation.FieldTransferMode:
+		case agentreincarnation.FieldAgentID, agentreincarnation.FieldRequestedBy, agentreincarnation.FieldState, agentreincarnation.FieldError, agentreincarnation.FieldPreviousAppliedConfig, agentreincarnation.FieldNewAppliedConfig, agentreincarnation.FieldHandoff, agentreincarnation.FieldSourceBrokerID, agentreincarnation.FieldTargetBrokerID, agentreincarnation.FieldSourcePinnedRuntimeTargetID, agentreincarnation.FieldSourcePinnedRuntimeTargetType, agentreincarnation.FieldSourceCleanup, agentreincarnation.FieldTransferMode:
 			values[i] = new(sql.NullString)
 		case agentreincarnation.FieldRequestedAt, agentreincarnation.FieldUpdatedAt, agentreincarnation.FieldCompletedAt:
 			values[i] = new(sql.NullTime)
@@ -176,6 +180,18 @@ func (_m *AgentReincarnation) assignValues(columns []string, values []any) error
 			} else if value.Valid {
 				_m.TargetBrokerID = value.String
 			}
+		case agentreincarnation.FieldSourcePinnedRuntimeTargetID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field source_pinned_runtime_target_id", values[i])
+			} else if value.Valid {
+				_m.SourcePinnedRuntimeTargetID = value.String
+			}
+		case agentreincarnation.FieldSourcePinnedRuntimeTargetType:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field source_pinned_runtime_target_type", values[i])
+			} else if value.Valid {
+				_m.SourcePinnedRuntimeTargetType = value.String
+			}
 		case agentreincarnation.FieldSourceCleanup:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field source_cleanup", values[i])
@@ -273,6 +289,12 @@ func (_m *AgentReincarnation) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("target_broker_id=")
 	builder.WriteString(_m.TargetBrokerID)
+	builder.WriteString(", ")
+	builder.WriteString("source_pinned_runtime_target_id=")
+	builder.WriteString(_m.SourcePinnedRuntimeTargetID)
+	builder.WriteString(", ")
+	builder.WriteString("source_pinned_runtime_target_type=")
+	builder.WriteString(_m.SourcePinnedRuntimeTargetType)
 	builder.WriteString(", ")
 	builder.WriteString("source_cleanup=")
 	builder.WriteString(_m.SourceCleanup)

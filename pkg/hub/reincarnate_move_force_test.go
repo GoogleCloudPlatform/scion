@@ -332,9 +332,16 @@ func TestEvaluateMoveEligibility_ForceKeepsOtherChecks(t *testing.T) {
 		code       string
 		msgContain string
 	}{
-		{"pinned agent", func(in *moveEligibilityInput) {
+		{"flat to legacy move", func(in *moveEligibilityInput) {
+			in.Src.RuntimeTarget = &api.RuntimeTargetDescriptor{ID: "rt-1", Type: "docker"}
+			in.Agent.RuntimeBrokerID = in.Src.ID
+			in.Agent.PinnedRuntimeBrokerID = in.Src.ID
 			in.Agent.PinnedRuntimeTargetID = "rt-1"
-		}, moveCheckRuntimeTarget, http.StatusConflict, ErrCodeRuntimeTargetMoveUnsupported, "not movable"},
+			in.Agent.PinnedRuntimeTargetType = "docker"
+		}, moveCheckRuntimeTarget, http.StatusConflict, ErrCodeRuntimeTargetMoveUnsupported, "not supported"},
+		{"stale pinned agent", func(in *moveEligibilityInput) {
+			in.Agent.PinnedRuntimeTargetID = "rt-1"
+		}, moveCheckRuntimeTarget, http.StatusConflict, ErrCodeRuntimeTargetPinStale, "saved placement is inconsistent"},
 		{"workspace mode", func(in *moveEligibilityInput) {
 			in.WorkspaceModeError = "reincarnate does not yet support worktree-per-agent workspaces"
 		}, moveCheckWorkspaceMode, http.StatusBadRequest, ErrCodeValidationError, "worktree-per-agent"},

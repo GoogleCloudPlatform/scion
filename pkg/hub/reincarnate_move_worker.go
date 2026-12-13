@@ -32,7 +32,12 @@ import (
 type reincarnationMove struct {
 	SourceBrokerID string
 	TargetBrokerID string
-	ProjectID      string
+	// SourcePlacement and TargetPlacement snapshot the source and target flat
+	// Runtime Broker placements (zero TargetPlacement when the target is a
+	// legacy broker; unpinned SourcePlacement when moving legacy -> flat).
+	SourcePlacement store.PinnedPlacement
+	TargetPlacement store.PinnedPlacement
+	ProjectID       string
 	// SelfMove is true when the agent asked to move itself: the target
 	// already serves the project and no provider link is ever created.
 	SelfMove bool
@@ -141,19 +146,22 @@ func (s *Server) recheckMoveEligibility(ctx context.Context, agentID string, mv 
 	}
 	allowed := func(*store.RuntimeBroker) bool { return true }
 	v, ref := evaluateMoveEligibility(moveEligibilityInput{
-		Agent:                   a,
-		Src:                     src,
-		Dst:                     dst,
-		WorkspaceModeError:      gate.workspaceModeErr,
-		CloneMode:               gate.cloneMode,
-		Profile:                 mv.Profile,
-		SelfMove:                mv.SelfMove,
-		Force:                   mv.Force,
-		EmptyPerAgent:           project.IsEmptyPerAgent(),
-		WorkspaceMode:           string(project.SharingMode()),
-		GitRemote:               project.GitRemote,
-		BundleExperimentEnabled: s.experimentEnabled(experiments.AgentMoveBundle),
-		BundleStorageError:      moveBundleStorageCheck(s.GetStorage()),
+		Agent:                     a,
+		Src:                       src,
+		Dst:                       dst,
+		WorkspaceModeError:        gate.workspaceModeErr,
+		CloneMode:                 gate.cloneMode,
+		Profile:                   mv.Profile,
+		SelfMove:                  mv.SelfMove,
+		Force:                     mv.Force,
+		EmptyPerAgent:             project.IsEmptyPerAgent(),
+		WorkspaceMode:             string(project.SharingMode()),
+		GitRemote:                 project.GitRemote,
+		BundleExperimentEnabled:   s.experimentEnabled(experiments.AgentMoveBundle),
+		BundleStorageError:        moveBundleStorageCheck(s.GetStorage()),
+		ProjectID:                 mv.ProjectID,
+		FlatRuntimeBrokersEnabled: s.experimentEnabled(experiments.FlatRuntimeBrokers),
+		FlatCloudRunTargetEnabled: s.experimentEnabled(experiments.FlatCloudRunTarget),
 		Probes: moveProbes{
 			Reachable:        func(b *store.RuntimeBroker) bool { return s.brokerRecordReachable(ctx, b) },
 			PolicyRefused:    func(b *store.RuntimeBroker) bool { return s.brokerPolicyRefuses(b) },
@@ -192,6 +200,24 @@ func (s *Server) recheckMoveEligibility(ctx context.Context, agentID string, mv 
 func withBroker(a *store.Agent, brokerID string) *store.Agent {
 	c := *a
 	c.RuntimeBrokerID = brokerID
+	return &c
+}
+
+// withPlacement returns a copy of a with its runtime broker and pin columns
+// set to p, so placementBackstop sees a target-consistent placement during
+// flat move target cleanup.
+func withPlacement(a *store.Agent, p store.PinnedPlacement) *store.Agent {
+	c := *a
+	c.RuntimeBrokerID = p.RuntimeBrokerID
+	if p.RuntimeTargetID != "" {
+		c.PinnedRuntimeBrokerID = p.RuntimeBrokerID
+		c.PinnedRuntimeTargetID = p.RuntimeTargetID
+		c.PinnedRuntimeTargetType = p.RuntimeTargetType
+	} else {
+		c.PinnedRuntimeBrokerID = ""
+		c.PinnedRuntimeTargetID = ""
+		c.PinnedRuntimeTargetType = ""
+	}
 	return &c
 }
 
@@ -259,12 +285,17 @@ func (s *Server) linkMoveTargetProvider(ctx context.Context, mv *reincarnationMo
 		return nil
 	}
 	if s.brokerServesProject(ctx, mv.TargetBrokerID, mv.ProjectID) {
-		s.onColocatedPlacement(ctx, mv.ProjectID, mv.TargetBrokerID, mv.Profile)
+		if mv.TargetPlacement.RuntimeTargetID == "" {
+			s.onColocatedPlacement(ctx, mv.ProjectID, mv.TargetBrokerID, mv.Profile)
+		}
 		return nil
 	}
 	dst, err := s.store.GetRuntimeBroker(ctx, mv.TargetBrokerID)
 	if err != nil {
 		return err
+	}
+	if dst.IsFlat() {
+		return fmt.Errorf("%s: Runtime Broker %s is not linked to project %s", ErrCodeRuntimeBrokerNotLinked, brokerDisplayName(dst), mv.ProjectID)
 	}
 	if s.brokerPolicyRefuses(dst) {
 		logAuthzDenial(nil, GetIdentityFromContext(ctx), brokerResource(dst), Action(brokerPolicyOpMove), brokerPolicyDenialReason)
@@ -337,10 +368,14 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 			"agent_id", agentID, "reincarnation_id", reincarnationID, "target_broker_id", mv.TargetBrokerID)
 		return rollbackMoveFenceLost
 	}
+	targetAgent := withBroker(cur, mv.TargetBrokerID)
+	if mv.TargetPlacement.RuntimeTargetID != "" {
+		targetAgent = withPlacement(cur, mv.TargetPlacement)
+	}
 	if targetUntouched {
 		s.agentLifecycleLog.Info("move rollback: the target broker created nothing for the agent; nothing to remove there",
 			"agent_id", agentID, "target_broker_id", mv.TargetBrokerID)
-	} else if err := rollbackMoveTarget(ctx, md, withBroker(cur, mv.TargetBrokerID), mv, src.RunID, reincarnationID); isMoveMarkerMismatch(err) {
+	} else if err := rollbackMoveTarget(ctx, md, targetAgent, mv, src.RunID, reincarnationID); isMoveMarkerMismatch(err) {
 		// The target found files for the agent that this move did not
 		// create, and removed nothing: not a rollback failure.
 		s.agentLifecycleLog.Info("move rollback: target cleanup skipped: target files not created by this move",
@@ -358,12 +393,24 @@ func (s *Server) rollbackMove(ctx context.Context, md agentMoveDispatcher, agent
 		return rollbackMoveSoftDeleted
 	}
 	srcID, srcRuntime := mv.SourceBrokerID, src.Runtime
-	if _, err := s.updateReincarnationStep(ctx, agentID, reincarnationStepUpdate{
+	restoreUpd := reincarnationStepUpdate{
 		reincarnationState: cur.ReincarnationState,
-		runtimeBrokerID:    &srcID,
 		runtime:            &srcRuntime,
 		fence:              fence,
-	}, reincarnationStepMaxAttempts+3); err != nil {
+	}
+	if mv.TargetPlacement.RuntimeTargetID != "" {
+		srcPlacement := mv.SourcePlacement
+		if srcPlacement.RuntimeBrokerID == "" {
+			srcPlacement.RuntimeBrokerID = mv.SourceBrokerID
+		}
+		restoreUpd.placementTransition = &reincarnationPlacementTransition{
+			next:     srcPlacement,
+			clearPin: srcPlacement.RuntimeTargetID == "",
+		}
+	} else {
+		restoreUpd.runtimeBrokerID = &srcID
+	}
+	if _, err := s.updateReincarnationStep(ctx, agentID, restoreUpd, reincarnationStepMaxAttempts+3); err != nil {
 		if errors.Is(err, errReincarnationFenceLost) {
 			s.agentLifecycleLog.Warn("move rollback: lost ownership fence after target cleanup; aborting rollback without modifying agent",
 				"agent_id", agentID, "reincarnation_id", reincarnationID, "source_broker_id", mv.SourceBrokerID)

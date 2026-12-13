@@ -32,6 +32,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1005,8 +1007,55 @@ func TestFlatReincarnate_MoveRefusedBeforeMoveWork(t *testing.T) {
 }
 
 func TestFlatReincarnate_MoveDryRunReportsPinnedIneligible(t *testing.T) {
+	ctx := context.Background()
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
-	a := f.pinnedAgentWith(t, "move-dry", string(state.PhaseRunning), reincarnationEligible)
+	// Configure a git-backed (non-linked) project, shared NFS export, and
+	// AgentMove capability so eligibility depends solely on the flat runtime
+	// target contract.
+	f.project.GitRemote = "https://example.com/flat-move.git"
+	require.NoError(t, f.s.UpdateProject(ctx, f.project))
+	require.NoError(t, f.s.RemoveProjectProvider(ctx, f.project.ID, f.legacy.ID))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: f.legacy.ID, BrokerName: f.legacy.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	f.legacy.WorkspaceStorage = moveFixtureStorage()
+	f.legacy.Capabilities = &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true}
+	f.legacy.Profiles = moveFixtureProfiles()
+	f.legacy.DefaultProfile = "k8s"
+	require.NoError(t, f.s.UpdateRuntimeBroker(ctx, f.legacy))
+
+	flatK8s1 := &store.RuntimeBroker{
+		ID:               tid("flat-k8s-1-" + t.Name()),
+		Name:             "flat-k8s-1",
+		Slug:             "flat-k8s-1",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-k8s-1.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-k8s-1-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s 1"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, flatK8s1))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: flatK8s1.ID, BrokerName: flatK8s1.Name, Status: store.BrokerStatusOnline,
+	}))
+	flatK8s2 := &store.RuntimeBroker{
+		ID:               tid("flat-k8s-2-" + t.Name()),
+		Name:             "flat-k8s-2",
+		Slug:             "flat-k8s-2",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-k8s-2.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-k8s-2-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s 2"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, flatK8s2))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: flatK8s2.ID, BrokerName: flatK8s2.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	// Flat -> legacy remains refused at Check 0 with 409 runtime_target_move_unsupported.
+	a := f.pinnedAgentWith(t, "move-dry-flat-legacy", string(state.PhaseRunning), reincarnationEligible)
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reincarnate", ReincarnateAgentRequest{DryRun: true, TargetBroker: f.legacy.ID})
 	d := requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMoveUnsupported)
 	verdictJSON, err := json.Marshal(d["verdict"])
@@ -1014,24 +1063,480 @@ func TestFlatReincarnate_MoveDryRunReportsPinnedIneligible(t *testing.T) {
 	var verdict MoveVerdict
 	require.NoError(t, json.Unmarshal(verdictJSON, &verdict))
 	require.NotEmpty(t, verdict.Checks)
-	assert.Equal(t, "runtime_target", verdict.Checks[0].Name, "runtime_target is the first check")
+	assert.Equal(t, moveCheckRuntimeTarget, verdict.Checks[0].Name, "runtime_target is the first check")
 	assert.Equal(t, MoveCheckFailed, verdict.Checks[0].Result)
 	for _, c := range verdict.Checks[1:] {
 		assert.Equal(t, MoveCheckNotEvaluated, c.Result, "check %s", c.Name)
 	}
 
-	// Moving a legacy agent onto a flat Runtime Broker is ineligible too.
-	l := f.unpinnedAgentOnWith(t, "move-onto-flat", f.legacy.ID, string(state.PhaseRunning), reincarnationEligible)
-	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+l.ID+"/reincarnate", ReincarnateAgentRequest{DryRun: true, TargetBroker: f.flat.ID})
-	requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMoveUnsupported)
+	// Legacy -> flat is eligible on dry-run (drops inherited profile, sets runtimeType from target).
+	l := f.unpinnedAgentOnWith(t, "move-onto-flat", f.legacy.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.AppliedConfig.Profile = "k8s"
+		ag.AppliedConfig.CreateInputs.Profile = "k8s"
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, l.ID, api.WorkspacePlacementExport))
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+l.ID+"/reincarnate", ReincarnateAgentRequest{DryRun: true, TargetBroker: flatK8s1.ID})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var legacyResp ReincarnateAgentResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &legacyResp))
+	require.NotNil(t, legacyResp.MoveVerdict)
+	assert.True(t, legacyResp.MoveVerdict.Eligible)
+	assert.Equal(t, MoveTransferModeExport, legacyResp.MoveVerdict.TransferMode)
+	assert.Empty(t, legacyResp.MoveVerdict.Profile)
+	assert.Equal(t, "kubernetes", legacyResp.MoveVerdict.RuntimeType)
+	assert.Equal(t, MoveCheckPassed, legacyResp.MoveVerdict.Checks[0].Result)
+	assert.NotEmpty(t, legacyResp.Plan.Warnings, "dropping inherited legacy profile must emit a plan warning")
+
+	// Flat -> flat is eligible on dry-run.
+	p := f.unpinnedAgentOnWith(t, "move-flat-to-flat", flatK8s1.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.PinnedRuntimeBrokerID = flatK8s1.ID
+		ag.PinnedRuntimeTargetID = flatK8s1.RuntimeTarget.ID
+		ag.PinnedRuntimeTargetType = flatK8s1.RuntimeTarget.Type
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, p.ID, api.WorkspacePlacementExport))
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+p.ID+"/reincarnate", ReincarnateAgentRequest{DryRun: true, TargetBroker: flatK8s2.ID})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var flatResp ReincarnateAgentResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &flatResp))
+	require.NotNil(t, flatResp.MoveVerdict)
+	assert.True(t, flatResp.MoveVerdict.Eligible)
+	assert.Equal(t, MoveTransferModeExport, flatResp.MoveVerdict.TransferMode)
+	assert.Empty(t, flatResp.MoveVerdict.Profile)
+	assert.Equal(t, "kubernetes", flatResp.MoveVerdict.RuntimeType)
+	assert.Equal(t, MoveCheckPassed, flatResp.MoveVerdict.Checks[0].Result)
 }
 
 func TestFlatReincarnate_DryRunMoveOfStalePinGetsPlanAnswer(t *testing.T) {
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 	a := f.stalePinnedAgentWith(t, "stale-move-dry", string(state.PhaseRunning), reincarnationEligible)
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reincarnate", ReincarnateAgentRequest{DryRun: true, TargetBroker: f.flat.ID})
-	requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMoveUnsupported)
-	assert.NotEqual(t, ErrCodeRuntimeTargetPinStale, decodeFlatAPIError(t, rec).Code)
+	d := requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetPinStale)
+	verdictJSON, err := json.Marshal(d["verdict"])
+	require.NoError(t, err)
+	var verdict MoveVerdict
+	require.NoError(t, json.Unmarshal(verdictJSON, &verdict))
+	require.NotEmpty(t, verdict.Checks)
+	assert.Equal(t, moveCheckRuntimeTarget, verdict.Checks[0].Name)
+	assert.Equal(t, MoveCheckFailed, verdict.Checks[0].Result)
+	for _, c := range verdict.Checks[1:] {
+		assert.Equal(t, MoveCheckNotEvaluated, c.Result, "check %s", c.Name)
+	}
+}
+
+// TestFlatReincarnate_FlatToFlatExportMoveEndToEnd proves a flat -> flat
+// export move succeeds end-to-end through the real HTTPAgentDispatcher:
+// dry-run reports MoveVerdict with profile="" and runtimeType=dst.RuntimeTarget.Type,
+// live move sends expectedRuntimeTargetId==dst.RuntimeTarget.ID on provision and
+// start, atomically re-pins the agent row to dst, records source pin metadata on
+// the reincarnation record, and runs local-only source cleanup with src's pin.
+func TestFlatReincarnate_FlatToFlatExportMoveEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+	f.project.GitRemote = "https://example.com/flat-e2e.git"
+	require.NoError(t, f.s.UpdateProject(ctx, f.project))
+
+	src := &store.RuntimeBroker{
+		ID:               tid("flat-e2e-src-" + t.Name()),
+		Name:             "flat-e2e-src",
+		Slug:             "flat-e2e-src",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-e2e-src.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-e2e-src-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s Src"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, src))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: src.ID, BrokerName: src.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	dst := &store.RuntimeBroker{
+		ID:               tid("flat-e2e-dst-" + t.Name()),
+		Name:             "flat-e2e-dst",
+		Slug:             "flat-e2e-dst",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-e2e-dst.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-e2e-dst-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s Dst"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, dst))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: dst.ID, BrokerName: dst.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	a := f.unpinnedAgentOnWith(t, "flat-e2e-agent", src.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.PinnedRuntimeBrokerID = src.ID
+		ag.PinnedRuntimeTargetID = src.RuntimeTarget.ID
+		ag.PinnedRuntimeTargetType = src.RuntimeTarget.Type
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, a.ID, api.WorkspacePlacementExport))
+	_, err := f.s.SetAgentRunID(ctx, a.ID, "run-src-1", nil)
+	require.NoError(t, err)
+
+	// 1. Dry-run returns eligible MoveVerdict with profile="" and runtimeType="kubernetes".
+	dryRec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		TargetBroker: dst.ID,
+	})
+	require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+	var dryResp ReincarnateAgentResponse
+	require.NoError(t, json.Unmarshal(dryRec.Body.Bytes(), &dryResp))
+	require.NotNil(t, dryResp.MoveVerdict)
+	assert.True(t, dryResp.MoveVerdict.Eligible)
+	assert.Equal(t, MoveTransferModeExport, dryResp.MoveVerdict.TransferMode)
+	assert.Empty(t, dryResp.MoveVerdict.Profile)
+	assert.Equal(t, dst.RuntimeTarget.Type, dryResp.MoveVerdict.RuntimeType)
+
+	// 2. Live move executes end-to-end.
+	liveRec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reincarnate", ReincarnateAgentRequest{
+		Handoff:      "moving flat to flat",
+		TargetBroker: dst.ID,
+	})
+	require.Equal(t, http.StatusAccepted, liveRec.Code, liveRec.Body.String())
+	var liveResp ReincarnateAgentResponse
+	require.NoError(t, json.Unmarshal(liveRec.Body.Bytes(), &liveResp))
+	require.NotEmpty(t, liveResp.ReincarnationID)
+
+	var after *store.Agent
+	require.Eventually(t, func() bool {
+		cur, err := f.s.GetAgent(ctx, a.ID)
+		if err != nil {
+			return false
+		}
+		after = cur
+		return cur.Generation > a.Generation && cur.ReincarnationState == store.ReincarnationStateNone
+	}, 10*time.Second, 20*time.Millisecond, "flat -> flat export move completes")
+
+	// Wait for source cleanup to record its outcome on the reincarnation record.
+	var recRow *store.AgentReincarnation
+	require.Eventually(t, func() bool {
+		r, err := f.s.GetAgentReincarnation(ctx, liveResp.ReincarnationID)
+		if err != nil {
+			return false
+		}
+		recRow = r
+		return r.State == store.AgentReincarnationStateCompleted && r.SourceCleanup == store.SourceCleanupDone
+	}, 10*time.Second, 20*time.Millisecond, "source local-only cleanup completes")
+
+	// Agent row is atomically re-pinned to dst.
+	assert.Equal(t, dst.ID, after.RuntimeBrokerID)
+	assert.Equal(t, dst.ID, after.PinnedRuntimeBrokerID)
+	assert.Equal(t, dst.RuntimeTarget.ID, after.PinnedRuntimeTargetID)
+	assert.Equal(t, dst.RuntimeTarget.Type, after.PinnedRuntimeTargetType)
+	assert.True(t, after.PinValid())
+	require.NotNil(t, after.AppliedConfig)
+	assert.Empty(t, after.AppliedConfig.Profile)
+
+	// Reincarnation record persisted source pin snapshot for stale-sweep safety.
+	assert.Equal(t, src.ID, recRow.SourceBrokerID)
+	assert.Equal(t, dst.ID, recRow.TargetBrokerID)
+	assert.Equal(t, src.RuntimeTarget.ID, recRow.SourcePinnedRuntimeTargetID)
+	assert.Equal(t, src.RuntimeTarget.Type, recRow.SourcePinnedRuntimeTargetType)
+
+	// Provision and start on dst carried dst's expectedRuntimeTargetId and empty profile.
+	require.True(t, f.client.createCalled, "dst provision ran")
+	require.NotNil(t, f.client.lastCreateReq)
+	assert.True(t, f.client.lastCreateReq.ProvisionOnly)
+	assert.Equal(t, dst.RuntimeTarget.ID, f.client.lastCreateReq.ExpectedRuntimeTargetID)
+	if f.client.lastCreateReq.Config != nil {
+		assert.Empty(t, f.client.lastCreateReq.Config.Profile)
+	}
+	require.True(t, f.client.startCalled, "dst start ran")
+	assert.Equal(t, dst.RuntimeTarget.ID, f.client.lastStartExtras.ExpectedRuntimeTargetID)
+
+	// Source local-only delete ran on src with src's runID.
+	require.True(t, f.client.deleteCalled, "src local-only cleanup ran")
+	assert.True(t, f.client.lastDeleteOpts.localOnly)
+	assert.True(t, f.client.lastDeleteOpts.deleteFiles)
+	assert.Equal(t, "run-src-1", f.client.lastDeleteOpts.runID)
+	assert.Equal(t, src.ID, f.client.lastBrokerID)
+}
+
+// TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck
+// verifies that:
+//  1. A source-bound broker host service account record reaches
+//     evaluateMoveEligibility instead of failing pre-verdict with 400
+//     validation_error, preserving Check 0 (runtime_target), Check 7 authz
+//     (dispatch authorization), and Check 7 HostSARecord (409 conflict with
+//     MoveVerdict).
+//  2. Moving onto a flat Cloud Run target gates on hub.flat_cloudrun_target at
+//     Check 0 (412 experiment_disabled when off) and, when enabled, admits
+//     assign (project-scoped verified SA) and explicit passthrough through
+//     planReincarnateMove (matching create and in-place reincarnate; broker
+//     decides fail-closed).
+func TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck(t *testing.T) {
+	const crHostSA = "cr-instance@cr-project.iam.gserviceaccount.com"
+	ctx := context.Background()
+	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+	enforceSAAssign(f.srv, store.NewFakeCallerPermissionChecker().AllowTarget(crHostSA))
+	f.project.GitRemote = "https://example.com/flat-host-sa.git"
+	require.NoError(t, f.s.UpdateProject(ctx, f.project))
+
+	src := &store.RuntimeBroker{
+		ID:               tid("flat-hsa-src-" + t.Name()),
+		Name:             "flat-hsa-src",
+		Slug:             "flat-hsa-src",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-hsa-src.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-hsa-src-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s Src"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, src))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: src.ID, BrokerName: src.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	dst := &store.RuntimeBroker{
+		ID:               tid("flat-hsa-dst-" + t.Name()),
+		Name:             "flat-hsa-dst",
+		Slug:             "flat-hsa-dst",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-hsa-dst.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-hsa-dst-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s Dst"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, dst))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: dst.ID, BrokerName: dst.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	hostSA := &store.GCPServiceAccount{
+		ID:                 tid("flat-hsa-rec-" + t.Name()),
+		Scope:              store.ScopeHub,
+		ScopeID:            src.ID,
+		Email:              "broker-host@hsa-project.iam.gserviceaccount.com",
+		ProjectID:          "hsa-project",
+		Verified:           true,
+		VerifiedAt:         time.Now(),
+		VerificationStatus: store.GCPVerificationVerified,
+		CreatedBy:          hostSATranslationCreator,
+		CreatedAt:          time.Now(),
+	}
+	require.NoError(t, f.s.CreateGCPServiceAccount(ctx, hostSA))
+
+	agentWithHostSA := f.unpinnedAgentOnWith(t, "flat-hsa-agent", src.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.PinnedRuntimeBrokerID = src.ID
+		ag.PinnedRuntimeTargetID = src.RuntimeTarget.ID
+		ag.PinnedRuntimeTargetType = src.RuntimeTarget.Type
+		ag.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+			MetadataMode:        store.GCPMetadataModeAssign,
+			ServiceAccountID:    hostSA.ID,
+			ServiceAccountEmail: hostSA.Email,
+			ProjectID:           hostSA.ProjectID,
+		}
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, agentWithHostSA.ID, api.WorkspacePlacementExport))
+
+	// 1. Flat -> flat move with src-bound host SA fails at Check 7 (access / HostSARecord) with 409 + MoveVerdict.
+	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithHostSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		TargetBroker: dst.ID,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	code, _, verdict := decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeConflict, code)
+	assertVerdictFailedAt(t, verdict, moveCheckAccess)
+
+	// 2. Flat -> legacy move with src-bound host SA fails at Check 0 (runtime_target) with 409 runtime_target_move_unsupported.
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithHostSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		TargetBroker: f.legacy.ID,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	code, _, verdict = decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeRuntimeTargetMoveUnsupported, code)
+	assertVerdictFailedAt(t, verdict, moveCheckRuntimeTarget)
+
+	// 3. Unauthorized target (caller lacks dispatch authorization via canDispatchToBroker) fails at Check 7 with 403 before HostSARecord.
+	dstAdminOnly := &store.RuntimeBroker{
+		ID:               tid("flat-hsa-admin-dst-" + t.Name()),
+		Name:             "flat-hsa-admin-dst",
+		Slug:             "flat-hsa-admin-dst",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-hsa-admin-dst.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-hsa-admin-dst-target-" + t.Name()), Type: "kubernetes", DisplayName: "Flat K8s Admin"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, dstAdminOnly))
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: dstAdminOnly.ID, BrokerName: dstAdminOnly.Name, Status: store.BrokerStatusOnline,
+	}))
+	member := flatMemberUser(t, f.s, f.project.ID, "flat-hsa-member-"+tidSlugSafe(t.Name()))
+	agentWithHostSA.OwnerID = member.ID
+	require.NoError(t, f.s.UpdateAgent(ctx, agentWithHostSA))
+	rec = doRequestAsUser(t, f.srv, member, http.MethodPost, "/api/v1/agents/"+agentWithHostSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		TargetBroker: dstAdminOnly.ID,
+	})
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	code, _, verdict = decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeForbidden, code)
+	assertVerdictFailedAt(t, verdict, moveCheckAccess)
+
+	// 4. Flat Cloud Run target gates on hub.flat_cloudrun_target at Check 0 and admits assign and explicit passthrough when enabled.
+	dstCR := &store.RuntimeBroker{
+		ID:               tid("flat-cr-dst-" + t.Name()),
+		Name:             "flat-cr-dst",
+		Slug:             "flat-cr-dst",
+		Status:           store.BrokerStatusOnline,
+		Endpoint:         "http://flat-cr-dst.invalid",
+		Capabilities:     &store.BrokerCapabilities{Reprovision: true, Sync: true, AgentMove: true, AgentMoveRecreate: true},
+		WorkspaceStorage: moveFixtureStorage(),
+		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-cr-dst-target-" + t.Name()), Type: "cloudrun", DisplayName: "Flat Cloud Run"},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, dstCR))
+	_, err := f.s.SetRuntimeBrokerGCPHost(ctx, dstCR.ID, crHostSA, "cr-project")
+	require.NoError(t, err)
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: f.project.ID, BrokerID: dstCR.ID, BrokerName: dstCR.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	projSA := &store.GCPServiceAccount{
+		ID:                 tid("flat-proj-sa-" + t.Name()),
+		Scope:              store.ScopeProject,
+		ScopeID:            f.project.ID,
+		Email:              "agent-sa@cr-project.iam.gserviceaccount.com",
+		ProjectID:          "cr-project",
+		Verified:           true,
+		VerifiedAt:         time.Now(),
+		VerificationStatus: store.GCPVerificationVerified,
+		CreatedAt:          time.Now(),
+	}
+	require.NoError(t, f.s.CreateGCPServiceAccount(ctx, projSA))
+
+	agentWithAssignSA := f.unpinnedAgentOnWith(t, "flat-cr-assign-agent", src.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.PinnedRuntimeBrokerID = src.ID
+		ag.PinnedRuntimeTargetID = src.RuntimeTarget.ID
+		ag.PinnedRuntimeTargetType = src.RuntimeTarget.Type
+		ag.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+			MetadataMode:        store.GCPMetadataModeAssign,
+			ServiceAccountID:    projSA.ID,
+			ServiceAccountEmail: projSA.Email,
+			ProjectID:           projSA.ProjectID,
+		}
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, agentWithAssignSA.ID, api.WorkspacePlacementExport))
+
+	// With hub.flat_cloudrun_target off, Check 0 fails with 412 experiment_disabled.
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithAssignSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		ForceMove:    true,
+		TargetBroker: dstCR.ID,
+	})
+	require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
+	code, _, verdict = decodeMoveRefusal(t, rec)
+	assert.Equal(t, ErrCodeExperimentDisabled, code)
+	assertVerdictFailedAt(t, verdict, moveCheckRuntimeTarget)
+
+	// With hub.flat_cloudrun_target enabled, dry-run moves with assign and explicit passthrough pass planReincarnateMove.
+	setFlatExperiments(t, f.srv, true, true)
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithAssignSA.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		ForceMove:    true,
+		TargetBroker: dstCR.ID,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var assignCRResp ReincarnateAgentResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &assignCRResp))
+	require.NotNil(t, assignCRResp.MoveVerdict)
+	assert.True(t, assignCRResp.MoveVerdict.Eligible)
+	assert.Equal(t, "cloudrun", assignCRResp.MoveVerdict.RuntimeType)
+
+	agentWithPassthrough := f.unpinnedAgentOnWith(t, "flat-cr-passthrough-agent", src.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.Runtime = "kubernetes"
+		ag.PinnedRuntimeBrokerID = src.ID
+		ag.PinnedRuntimeTargetID = src.RuntimeTarget.ID
+		ag.PinnedRuntimeTargetType = src.RuntimeTarget.Type
+		ag.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+			MetadataMode: store.GCPMetadataModePassthrough,
+		}
+	})
+	require.NoError(t, f.s.SetAgentWorkspacePlacement(ctx, agentWithPassthrough.ID, api.WorkspacePlacementExport))
+	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentWithPassthrough.ID+"/reincarnate", ReincarnateAgentRequest{
+		DryRun:       true,
+		ForceMove:    true,
+		TargetBroker: dstCR.ID,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var passthroughCRResp ReincarnateAgentResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &passthroughCRResp))
+	require.NotNil(t, passthroughCRResp.MoveVerdict)
+	assert.True(t, passthroughCRResp.MoveVerdict.Eligible)
+	assert.Equal(t, "cloudrun", passthroughCRResp.MoveVerdict.RuntimeType)
+}
+
+// TestFlatReincarnate_LegacyToFlatMoveDoesNotLeakProfileImageOverride verifies
+// that buildPatchedAppliedConfig resolves Hub settings with
+// ProfileResolutionFlatInstance when moving an unpinned legacy agent onto a
+// flat targetBroker, so profiles.<active_profile>.harness_overrides.<hc>.image
+// never leaks into fresh.Image.
+func TestFlatReincarnate_LegacyToFlatMoveDoesNotLeakProfileImageOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	globalDir := filepath.Join(home, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: legacy-prof
+harness_configs:
+  claude:
+    harness: claude
+    image: base-image:v1
+profiles:
+  legacy-prof:
+    runtime: docker
+    harness_overrides:
+      claude:
+        image: profile-override:v9
+`), 0o644))
+
+	ctx := context.Background()
+	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+	hc := &store.HarnessConfig{
+		ID:      tid("hc-claude-" + t.Name()),
+		Name:    "claude",
+		Slug:    "claude",
+		Harness: "claude",
+		Scope:   store.HarnessConfigScopeGlobal,
+		Status:  store.HarnessConfigStatusActive,
+		Config:  &store.HarnessConfigData{Harness: "claude"},
+	}
+	require.NoError(t, f.s.CreateHarnessConfig(ctx, hc))
+	legacyAgent := f.unpinnedAgentOnWith(t, "legacy-img-override", f.legacy.ID, string(state.PhaseRunning), func(ag *store.Agent) {
+		reincarnationEligible(ag)
+		ag.AppliedConfig.HarnessConfig = "claude"
+		ag.AppliedConfig.HarnessConfigID = hc.ID
+		ag.AppliedConfig.Profile = "legacy-prof"
+		ag.AppliedConfig.CreateInputs.HarnessConfig = "claude"
+		ag.AppliedConfig.CreateInputs.Profile = "legacy-prof"
+	})
+
+	// Control: in-place legacy reincarnation sees the active_profile override image.
+	inPlace, _, err := f.srv.buildPatchedAppliedConfig(ctx, legacyAgent, f.project, fixedImageRegistry(""), nil, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "profile-override:v9", inPlace.Image)
+
+	// Legacy -> flat move must NOT inherit the legacy profile's override image.
+	ontoFlat, warnings, err := f.srv.buildPatchedAppliedConfig(ctx, legacyAgent, f.project, fixedImageRegistry(""), nil, nil, f.flat)
+	require.NoError(t, err)
+	assert.Empty(t, ontoFlat.Profile)
+	assert.NotEqual(t, "profile-override:v9", ontoFlat.Image)
+	assert.Equal(t, "base-image:v1", ontoFlat.Image)
+	assert.NotEmpty(t, warnings)
 }
 
 func TestFlatReincarnate_ProfileNotRederived(t *testing.T) {

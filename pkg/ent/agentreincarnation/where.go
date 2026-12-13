@@ -120,6 +120,16 @@ func TargetBrokerID(v string) predicate.AgentReincarnation {
 	return predicate.AgentReincarnation(sql.FieldEQ(FieldTargetBrokerID, v))
 }
 
+// SourcePinnedRuntimeTargetID applies equality check predicate on the "source_pinned_runtime_target_id" field. It's identical to SourcePinnedRuntimeTargetIDEQ.
+func SourcePinnedRuntimeTargetID(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldEQ(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetType applies equality check predicate on the "source_pinned_runtime_target_type" field. It's identical to SourcePinnedRuntimeTargetTypeEQ.
+func SourcePinnedRuntimeTargetType(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldEQ(FieldSourcePinnedRuntimeTargetType, v))
+}
+
 // SourceCleanup applies equality check predicate on the "source_cleanup" field. It's identical to SourceCleanupEQ.
 func SourceCleanup(v string) predicate.AgentReincarnation {
 	return predicate.AgentReincarnation(sql.FieldEQ(FieldSourceCleanup, v))
@@ -953,6 +963,156 @@ func TargetBrokerIDEqualFold(v string) predicate.AgentReincarnation {
 // TargetBrokerIDContainsFold applies the ContainsFold predicate on the "target_broker_id" field.
 func TargetBrokerIDContainsFold(v string) predicate.AgentReincarnation {
 	return predicate.AgentReincarnation(sql.FieldContainsFold(FieldTargetBrokerID, v))
+}
+
+// SourcePinnedRuntimeTargetIDEQ applies the EQ predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDEQ(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldEQ(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDNEQ applies the NEQ predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDNEQ(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldNEQ(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDIn applies the In predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDIn(vs ...string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldIn(FieldSourcePinnedRuntimeTargetID, vs...))
+}
+
+// SourcePinnedRuntimeTargetIDNotIn applies the NotIn predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDNotIn(vs ...string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldNotIn(FieldSourcePinnedRuntimeTargetID, vs...))
+}
+
+// SourcePinnedRuntimeTargetIDGT applies the GT predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDGT(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldGT(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDGTE applies the GTE predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDGTE(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldGTE(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDLT applies the LT predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDLT(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldLT(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDLTE applies the LTE predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDLTE(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldLTE(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDContains applies the Contains predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDContains(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldContains(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDHasPrefix applies the HasPrefix predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDHasPrefix(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldHasPrefix(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDHasSuffix applies the HasSuffix predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDHasSuffix(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldHasSuffix(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDIsNil applies the IsNil predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDIsNil() predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldIsNull(FieldSourcePinnedRuntimeTargetID))
+}
+
+// SourcePinnedRuntimeTargetIDNotNil applies the NotNil predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDNotNil() predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldNotNull(FieldSourcePinnedRuntimeTargetID))
+}
+
+// SourcePinnedRuntimeTargetIDEqualFold applies the EqualFold predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDEqualFold(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldEqualFold(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetIDContainsFold applies the ContainsFold predicate on the "source_pinned_runtime_target_id" field.
+func SourcePinnedRuntimeTargetIDContainsFold(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldContainsFold(FieldSourcePinnedRuntimeTargetID, v))
+}
+
+// SourcePinnedRuntimeTargetTypeEQ applies the EQ predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeEQ(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldEQ(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeNEQ applies the NEQ predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeNEQ(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldNEQ(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeIn applies the In predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeIn(vs ...string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldIn(FieldSourcePinnedRuntimeTargetType, vs...))
+}
+
+// SourcePinnedRuntimeTargetTypeNotIn applies the NotIn predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeNotIn(vs ...string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldNotIn(FieldSourcePinnedRuntimeTargetType, vs...))
+}
+
+// SourcePinnedRuntimeTargetTypeGT applies the GT predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeGT(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldGT(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeGTE applies the GTE predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeGTE(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldGTE(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeLT applies the LT predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeLT(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldLT(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeLTE applies the LTE predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeLTE(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldLTE(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeContains applies the Contains predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeContains(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldContains(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeHasPrefix applies the HasPrefix predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeHasPrefix(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldHasPrefix(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeHasSuffix applies the HasSuffix predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeHasSuffix(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldHasSuffix(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeIsNil applies the IsNil predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeIsNil() predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldIsNull(FieldSourcePinnedRuntimeTargetType))
+}
+
+// SourcePinnedRuntimeTargetTypeNotNil applies the NotNil predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeNotNil() predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldNotNull(FieldSourcePinnedRuntimeTargetType))
+}
+
+// SourcePinnedRuntimeTargetTypeEqualFold applies the EqualFold predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeEqualFold(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldEqualFold(FieldSourcePinnedRuntimeTargetType, v))
+}
+
+// SourcePinnedRuntimeTargetTypeContainsFold applies the ContainsFold predicate on the "source_pinned_runtime_target_type" field.
+func SourcePinnedRuntimeTargetTypeContainsFold(v string) predicate.AgentReincarnation {
+	return predicate.AgentReincarnation(sql.FieldContainsFold(FieldSourcePinnedRuntimeTargetType, v))
 }
 
 // SourceCleanupEQ applies the EQ predicate on the "source_cleanup" field.

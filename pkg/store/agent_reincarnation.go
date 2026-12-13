@@ -68,6 +68,12 @@ type MoveRestore struct {
 	// transaction via RevertAgentRunID (preserving the closed set of ent
 	// SetRunID writers). FailSoftDeletedAgentReincarnation does not write it.
 	RestoreRunID string
+	// RestorePin, when true, restores the three pinned_* columns atomically
+	// alongside RuntimeBrokerID: setting them from PinnedPlacement when
+	// PinnedPlacement.RuntimeTargetID != "", or clearing them to NULL/"" when
+	// PinnedPlacement.RuntimeTargetID == "" (legacy -> flat rollback).
+	RestorePin      bool
+	PinnedPlacement PinnedPlacement
 }
 
 // AgentReincarnation is one row of `scion reincarnate` history: the durable
@@ -110,6 +116,12 @@ type AgentReincarnation struct {
 	// to. Empty for a plain reincarnation.
 	SourceBrokerID string `json:"sourceBrokerId,omitempty"`
 	TargetBrokerID string `json:"targetBrokerId,omitempty"`
+	// SourcePinnedRuntimeTargetID and SourcePinnedRuntimeTargetType snapshot
+	// the source agent's flat Runtime Broker pin at creation time when moving
+	// from a flat Runtime Broker. Empty for a plain reincarnation or a move
+	// from an unpinned legacy Runtime Broker.
+	SourcePinnedRuntimeTargetID   string `json:"sourcePinnedRuntimeTargetId,omitempty"`
+	SourcePinnedRuntimeTargetType string `json:"sourcePinnedRuntimeTargetType,omitempty"`
 	// SourceCleanup is the outcome of a completed move's best-effort
 	// localOnly delete on the source broker: SourceCleanupDone or
 	// "failed:<reason>"; "" until attempted. Written only by

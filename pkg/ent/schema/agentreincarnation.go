@@ -91,6 +91,16 @@ func (AgentReincarnation) Fields() []ent.Field {
 		field.String("target_broker_id").
 			Optional().
 			Immutable(),
+		// source_pinned_runtime_target_id and source_pinned_runtime_target_type
+		// snapshot the source agent's flat Runtime Broker pin at move creation
+		// time so stale-reincarnation sweeps can restore the exact source
+		// placement (pinned for flat -> flat, unpinned for legacy -> flat).
+		field.String("source_pinned_runtime_target_id").
+			Optional().
+			Immutable(),
+		field.String("source_pinned_runtime_target_type").
+			Optional().
+			Immutable(),
 		// source_cleanup is the outcome of a completed move's best-effort
 		// localOnly delete on the source broker: "done" or
 		// "failed:<reason>"; "" until attempted.

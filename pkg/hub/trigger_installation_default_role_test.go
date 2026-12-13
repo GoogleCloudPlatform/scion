@@ -773,7 +773,7 @@ func TestInstallationAgentDefaultRole_StoredRoleAuthorityAuditReincarnationAndLe
 	// 3. Reincarnation preserves baseline even while project default is full.
 	proj, err := f.store.GetProject(ctx, f.proj.ID)
 	require.NoError(t, err)
-	freshCfg, _, err := f.srv.buildPatchedAppliedConfig(ctx, dispatched, proj, func(string) string { return "" }, nil, nil)
+	freshCfg, _, err := f.srv.buildPatchedAppliedConfig(ctx, dispatched, proj, func(string) string { return "" }, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, string(AgentRoleBaseline), freshCfg.AgentRole)
 	assert.Equal(t, DispatchAgentGitHubTokenInstallation, freshCfg.GitHubTokenPreference)

@@ -196,6 +196,34 @@ func (_c *AgentReincarnationCreate) SetNillableTargetBrokerID(v *string) *AgentR
 	return _c
 }
 
+// SetSourcePinnedRuntimeTargetID sets the "source_pinned_runtime_target_id" field.
+func (_c *AgentReincarnationCreate) SetSourcePinnedRuntimeTargetID(v string) *AgentReincarnationCreate {
+	_c.mutation.SetSourcePinnedRuntimeTargetID(v)
+	return _c
+}
+
+// SetNillableSourcePinnedRuntimeTargetID sets the "source_pinned_runtime_target_id" field if the given value is not nil.
+func (_c *AgentReincarnationCreate) SetNillableSourcePinnedRuntimeTargetID(v *string) *AgentReincarnationCreate {
+	if v != nil {
+		_c.SetSourcePinnedRuntimeTargetID(*v)
+	}
+	return _c
+}
+
+// SetSourcePinnedRuntimeTargetType sets the "source_pinned_runtime_target_type" field.
+func (_c *AgentReincarnationCreate) SetSourcePinnedRuntimeTargetType(v string) *AgentReincarnationCreate {
+	_c.mutation.SetSourcePinnedRuntimeTargetType(v)
+	return _c
+}
+
+// SetNillableSourcePinnedRuntimeTargetType sets the "source_pinned_runtime_target_type" field if the given value is not nil.
+func (_c *AgentReincarnationCreate) SetNillableSourcePinnedRuntimeTargetType(v *string) *AgentReincarnationCreate {
+	if v != nil {
+		_c.SetSourcePinnedRuntimeTargetType(*v)
+	}
+	return _c
+}
+
 // SetSourceCleanup sets the "source_cleanup" field.
 func (_c *AgentReincarnationCreate) SetSourceCleanup(v string) *AgentReincarnationCreate {
 	_c.mutation.SetSourceCleanup(v)
@@ -426,6 +454,14 @@ func (_c *AgentReincarnationCreate) createSpec() (*AgentReincarnation, *sqlgraph
 	if value, ok := _c.mutation.TargetBrokerID(); ok {
 		_spec.SetField(agentreincarnation.FieldTargetBrokerID, field.TypeString, value)
 		_node.TargetBrokerID = value
+	}
+	if value, ok := _c.mutation.SourcePinnedRuntimeTargetID(); ok {
+		_spec.SetField(agentreincarnation.FieldSourcePinnedRuntimeTargetID, field.TypeString, value)
+		_node.SourcePinnedRuntimeTargetID = value
+	}
+	if value, ok := _c.mutation.SourcePinnedRuntimeTargetType(); ok {
+		_spec.SetField(agentreincarnation.FieldSourcePinnedRuntimeTargetType, field.TypeString, value)
+		_node.SourcePinnedRuntimeTargetType = value
 	}
 	if value, ok := _c.mutation.SourceCleanup(); ok {
 		_spec.SetField(agentreincarnation.FieldSourceCleanup, field.TypeString, value)
@@ -675,6 +711,12 @@ func (u *AgentReincarnationUpsertOne) UpdateNewValues() *AgentReincarnationUpser
 		}
 		if _, exists := u.create.mutation.TargetBrokerID(); exists {
 			s.SetIgnore(agentreincarnation.FieldTargetBrokerID)
+		}
+		if _, exists := u.create.mutation.SourcePinnedRuntimeTargetID(); exists {
+			s.SetIgnore(agentreincarnation.FieldSourcePinnedRuntimeTargetID)
+		}
+		if _, exists := u.create.mutation.SourcePinnedRuntimeTargetType(); exists {
+			s.SetIgnore(agentreincarnation.FieldSourcePinnedRuntimeTargetType)
 		}
 		if _, exists := u.create.mutation.TransferMode(); exists {
 			s.SetIgnore(agentreincarnation.FieldTransferMode)
@@ -1088,6 +1130,12 @@ func (u *AgentReincarnationUpsertBulk) UpdateNewValues() *AgentReincarnationUpse
 			}
 			if _, exists := b.mutation.TargetBrokerID(); exists {
 				s.SetIgnore(agentreincarnation.FieldTargetBrokerID)
+			}
+			if _, exists := b.mutation.SourcePinnedRuntimeTargetID(); exists {
+				s.SetIgnore(agentreincarnation.FieldSourcePinnedRuntimeTargetID)
+			}
+			if _, exists := b.mutation.SourcePinnedRuntimeTargetType(); exists {
+				s.SetIgnore(agentreincarnation.FieldSourcePinnedRuntimeTargetType)
 			}
 			if _, exists := b.mutation.TransferMode(); exists {
 				s.SetIgnore(agentreincarnation.FieldTransferMode)

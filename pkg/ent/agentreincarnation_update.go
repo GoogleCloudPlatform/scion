@@ -299,6 +299,12 @@ func (_u *AgentReincarnationUpdate) sqlSave(ctx context.Context) (_node int, err
 	if _u.mutation.TargetBrokerIDCleared() {
 		_spec.ClearField(agentreincarnation.FieldTargetBrokerID, field.TypeString)
 	}
+	if _u.mutation.SourcePinnedRuntimeTargetIDCleared() {
+		_spec.ClearField(agentreincarnation.FieldSourcePinnedRuntimeTargetID, field.TypeString)
+	}
+	if _u.mutation.SourcePinnedRuntimeTargetTypeCleared() {
+		_spec.ClearField(agentreincarnation.FieldSourcePinnedRuntimeTargetType, field.TypeString)
+	}
 	if value, ok := _u.mutation.SourceCleanup(); ok {
 		_spec.SetField(agentreincarnation.FieldSourceCleanup, field.TypeString, value)
 	}
@@ -631,6 +637,12 @@ func (_u *AgentReincarnationUpdateOne) sqlSave(ctx context.Context) (_node *Agen
 	}
 	if _u.mutation.TargetBrokerIDCleared() {
 		_spec.ClearField(agentreincarnation.FieldTargetBrokerID, field.TypeString)
+	}
+	if _u.mutation.SourcePinnedRuntimeTargetIDCleared() {
+		_spec.ClearField(agentreincarnation.FieldSourcePinnedRuntimeTargetID, field.TypeString)
+	}
+	if _u.mutation.SourcePinnedRuntimeTargetTypeCleared() {
+		_spec.ClearField(agentreincarnation.FieldSourcePinnedRuntimeTargetType, field.TypeString)
 	}
 	if value, ok := _u.mutation.SourceCleanup(); ok {
 		_spec.SetField(agentreincarnation.FieldSourceCleanup, field.TypeString, value)

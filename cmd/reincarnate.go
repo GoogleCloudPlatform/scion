@@ -179,7 +179,9 @@ failing check (a broker you cannot see is reported as not found). Add
 --dry-run to see every check. Targeting a broker that does not serve the
 project yet needs project update, plus broker read and dispatch unless the
 broker auto-provides; an agent can move itself only to a broker that
-already serves its project. Patch flags other than --harness combine with
+already serves its project. Flat Runtime Brokers support flat-to-flat and
+legacy-to-flat moves (not flat-to-legacy) and must already be linked to
+the project. Patch flags other than --harness combine with
 --broker. See "Moving an Agent to Another Runtime Broker" in the
 multi-broker docs.
 
@@ -665,8 +667,9 @@ func moveVerdictFromError(err error) *hubclient.MoveVerdict {
 }
 
 // printMoveVerdict renders a move eligibility verdict: the brokers, the
-// resolved target profile, the transfer mode, each check's result, and what
-// the move keeps, carries, recreates and loses.
+// resolved target profile (or target runtime for a flat Runtime Broker),
+// the transfer mode, each check's result, and what the move keeps, carries,
+// recreates and loses.
 func printMoveVerdict(w io.Writer, v *hubclient.MoveVerdict) {
 	ref := func(b hubclient.MoveBrokerRef) string {
 		if b.Name != "" {
@@ -677,6 +680,8 @@ func printMoveVerdict(w io.Writer, v *hubclient.MoveVerdict) {
 	_, _ = fmt.Fprintf(w, "Move eligibility: %s -> %s\n", ref(v.SourceBroker), ref(v.TargetBroker))
 	if v.Profile != "" {
 		_, _ = fmt.Fprintf(w, "  %-28s %s (%s)\n", "Target profile:", v.Profile, valueOrNone(v.RuntimeType))
+	} else if v.RuntimeType != "" {
+		_, _ = fmt.Fprintf(w, "  %-28s %s\n", "Target runtime:", v.RuntimeType)
 	}
 	switch v.TransferMode {
 	case "":

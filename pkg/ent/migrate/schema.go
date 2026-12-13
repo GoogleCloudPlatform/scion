@@ -750,6 +750,8 @@ var (
 		{Name: "handoff", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "source_broker_id", Type: field.TypeString, Nullable: true},
 		{Name: "target_broker_id", Type: field.TypeString, Nullable: true},
+		{Name: "source_pinned_runtime_target_id", Type: field.TypeString, Nullable: true},
+		{Name: "source_pinned_runtime_target_type", Type: field.TypeString, Nullable: true},
 		{Name: "source_cleanup", Type: field.TypeString, Nullable: true},
 		{Name: "transfer_mode", Type: field.TypeString, Nullable: true},
 		{Name: "home_reset", Type: field.TypeBool, Nullable: true},

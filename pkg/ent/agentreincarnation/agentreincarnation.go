@@ -43,6 +43,10 @@ const (
 	FieldSourceBrokerID = "source_broker_id"
 	// FieldTargetBrokerID holds the string denoting the target_broker_id field in the database.
 	FieldTargetBrokerID = "target_broker_id"
+	// FieldSourcePinnedRuntimeTargetID holds the string denoting the source_pinned_runtime_target_id field in the database.
+	FieldSourcePinnedRuntimeTargetID = "source_pinned_runtime_target_id"
+	// FieldSourcePinnedRuntimeTargetType holds the string denoting the source_pinned_runtime_target_type field in the database.
+	FieldSourcePinnedRuntimeTargetType = "source_pinned_runtime_target_type"
 	// FieldSourceCleanup holds the string denoting the source_cleanup field in the database.
 	FieldSourceCleanup = "source_cleanup"
 	// FieldTransferMode holds the string denoting the transfer_mode field in the database.
@@ -70,6 +74,8 @@ var Columns = []string{
 	FieldHandoff,
 	FieldSourceBrokerID,
 	FieldTargetBrokerID,
+	FieldSourcePinnedRuntimeTargetID,
+	FieldSourcePinnedRuntimeTargetType,
 	FieldSourceCleanup,
 	FieldTransferMode,
 	FieldHomeReset,
@@ -204,6 +210,16 @@ func BySourceBrokerID(opts ...sql.OrderTermOption) OrderOption {
 // ByTargetBrokerID orders the results by the target_broker_id field.
 func ByTargetBrokerID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldTargetBrokerID, opts...).ToFunc()
+}
+
+// BySourcePinnedRuntimeTargetID orders the results by the source_pinned_runtime_target_id field.
+func BySourcePinnedRuntimeTargetID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSourcePinnedRuntimeTargetID, opts...).ToFunc()
+}
+
+// BySourcePinnedRuntimeTargetType orders the results by the source_pinned_runtime_target_type field.
+func BySourcePinnedRuntimeTargetType(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSourcePinnedRuntimeTargetType, opts...).ToFunc()
 }
 
 // BySourceCleanup orders the results by the source_cleanup field.

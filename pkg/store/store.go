@@ -1264,6 +1264,16 @@ type AgentStore interface {
 	// returns ErrPinnedPlacementChanged; a missing agent ErrNotFound.
 	SetAgentPinnedRuntimeTarget(ctx context.Context, agentID string, expected, next PinnedPlacement) (*Agent, error)
 
+	// RestoreUnpinnedAgentPlacement atomically reverts an agent's placement from
+	// expected (a pinned flat placement written by an in-flight legacy -> flat
+	// move) back to an unpinned legacy Runtime Broker, clearing all three
+	// pinned_* columns and bumping state_version by 1.
+	//
+	// This method exists solely for rolling back an incomplete legacy -> flat
+	// move (live rollback and stale-reincarnation sweep). It must never be
+	// called by forward lifecycle or move paths.
+	RestoreUnpinnedAgentPlacement(ctx context.Context, agentID string, expected PinnedPlacement, legacyBrokerID string) (*Agent, error)
+
 	// AggregateAgentHealth returns lightweight health-oriented counts and lists
 	// for the health-summary endpoint without fetching full agent records.
 	// This avoids the O(N) deserialization cost of ListAgents on large installations.

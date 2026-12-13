@@ -1172,7 +1172,7 @@ check. It runs before the workspace and capability checks (`400`, `412`), so exp
 permissions, limits, and operator notes are in
 [Moving an Agent to Another Runtime Broker](/scion/hosted/ha/multi-broker/#moving-an-agent-to-another-runtime-broker).
 
-The CLI first sends the same request as a dry run. The Hub runs the export eligibility checks first (`runtime_target`, `workspace_mode`, `workspace_storage_reported`, `same_export`, `workspace_on_export`, `workspace_recreatable`, `target_profile`, `target_health`, `access`, `capability`, and `capacity`), then evaluates `bundle` (adding `bundle_experiment`, `workspace_bundleable`, `bundle_storage`, and `bundle_source`) if export failed on a waivable check, and finally `recreate` if `--force` was passed and `bundle` did not apply. The first failing check decides the answer, with `400`, `403`, `409`, `412`,
+The CLI first sends the same request as a dry run. The Hub runs the export eligibility checks first (`runtime_target`, `workspace_mode`, `workspace_storage_reported`, `same_export`, `workspace_on_export`, `workspace_recreatable`, `target_profile`, `target_health`, `access`, `capability`, and `capacity`), then evaluates `bundle` (adding `bundle_experiment`, `workspace_bundleable`, `bundle_storage`, and `bundle_source`) if export failed on a waivable check, and finally `recreate` if `--force` was passed and `bundle` did not apply. The first failing check decides the answer, with `400`, `403`, `409`, `412`, `422`,
 `429`, or `503`, and the CLI prints the transfer mode of an eligible move (`export`, `bundle`, or `recreate`), every check (`passed`, `failed`, `not_evaluated`, or `waived`), and the move's `consequences` (`kept`, `carried`, `recreated`, and `lost`). When `bundle` did not apply on a waivable export failure, the CLI prints `bundle transfer unavailable: <reason>`, and when a forced move onto the target would apply, it prints a hint pointing at `--dry-run --force` and `--force`. A refused move
 stops there, before anything changes. With `--dry-run` (or `--dry-run --force`) the CLI only prints the verdict and plan.
 
@@ -1194,6 +1194,8 @@ support `--broker`, upgrade the Hub.
 A self-migration with `--broker` follows the same contract as any self-migration: the CLI prints that
 the container will be stopped shortly, and does not set a status such as `blocked`. An agent can move itself
 only to a Runtime Broker that already serves its project.
+
+**Flat Runtime Brokers:** `--broker` supports **flat → flat** and **legacy → flat** moves across `export`, `bundle`, and `recreate` modes, gated on `hub.flat_runtime_brokers` (plus `hub.flat_cloudrun_target` for Cloud Run targets). **Flat → legacy** moves are refused (`409 runtime_target_move_unsupported`), and flat targets must already be explicitly linked to the project via `scion runtime-broker provide` (`422 runtime_broker_not_linked` otherwise; moves never auto-link a flat Runtime Broker). On a legacy → flat move, any inherited Runtime Broker Profile is dropped with a plan warning.
 
 ### `scion exec-container`
 
