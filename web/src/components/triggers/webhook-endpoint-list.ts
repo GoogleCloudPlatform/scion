@@ -95,6 +95,7 @@ export class ScionWebhookEndpointList extends LitElement {
 
   // Dry-run Preview dialog state
   @state() private previewTarget: WebhookEndpoint | null = null;
+  @state() private copiedRowCurlId: string | null = null;
 
   static override styles = [
     resourceStyles,
@@ -603,6 +604,12 @@ export class ScionWebhookEndpointList extends LitElement {
                             }}
                           ></sl-icon-button>
                           <sl-icon-button
+                            name=${this.copiedRowCurlId === ep.id ? 'check' : 'terminal'}
+                            label="Copy sample curl"
+                            data-copy-curl-endpoint=${ep.id}
+                            @click=${() => this.copyRowSampleCurl(ep)}
+                          ></sl-icon-button>
+                          <sl-icon-button
                             name="pencil"
                             label="Edit endpoint"
                             data-edit-endpoint=${ep.id}
@@ -655,6 +662,22 @@ export class ScionWebhookEndpointList extends LitElement {
         }}
       ></scion-trigger-preview-dialog>
     `;
+  }
+
+  private async copyRowSampleCurl(ep: WebhookEndpoint): Promise<void> {
+    const snippet = buildSampleWebhookCurlExample(ep.auth, ep.signatureMode, ep.url);
+    if (!snippet) return;
+    try {
+      await navigator.clipboard.writeText(snippet);
+      this.copiedRowCurlId = ep.id;
+      window.setTimeout(() => {
+        if (this.copiedRowCurlId === ep.id) {
+          this.copiedRowCurlId = null;
+        }
+      }, 2000);
+    } catch {
+      // Clipboard API unavailable in restricted contexts.
+    }
   }
 
   private renderFormDialog() {
@@ -1113,6 +1136,49 @@ export function buildWebhookCurlExample(mode: string, url: string, secret: strin
     default:
       return '';
   }
+}
+
+/**
+ * Builds the hub_token sample curl command using `$SCION_TOKEN` (no embedded token).
+ */
+export function buildHubTokenCurlExample(url: string): string {
+  return [
+    `# export SCION_TOKEN="<your-hub-token>"`,
+    `HOOK_URL="${url}"`,
+    `DELIVERY="$(uuidgen 2>/dev/null || date +%s%N)"`,
+    `EVENT=""`,
+    `SUBJECT=""`,
+    `BODY='{"status":"ok","commit":"abc1234"}'`,
+    `curl -fsS -X POST "$HOOK_URL" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -H "Authorization: Bearer \${SCION_TOKEN}" \\`,
+    `  -H "X-Scion-Delivery: \${DELIVERY}" \\`,
+    `  -H "X-Scion-Event: \${EVENT}" \\`,
+    `  -H "X-Scion-Subject: \${SUBJECT}" \\`,
+    `  --data-raw "$BODY"`,
+  ].join('\n');
+}
+
+/**
+ * Builds the sample curl command for an endpoint row without embedding any secret
+ * (`$SECRET` for HMAC modes, `$SCION_TOKEN` for `hub_token`). Pinned to
+ * `pkg/hub/trigger/testdata/webhook-sample-curl-snippets.json`.
+ */
+export function buildSampleWebhookCurlExample(
+  authMode: string,
+  signatureMode: string,
+  url: string
+): string {
+  if (authMode === 'hub_token') {
+    return buildHubTokenCurlExample(url);
+  }
+  const mode = signatureMode || 'scion_v1';
+  const creation = buildWebhookCurlExample(mode, url, '__PLACEHOLDER__');
+  if (!creation) return '';
+  const lines = creation.split('\n');
+  // Replace [HOOK_URL, SECRET="__PLACEHOLDER__", ...rest] with
+  // [# export SECRET="<your-signing-secret>", HOOK_URL, ...rest].
+  return [`# export SECRET="<your-signing-secret>"`, lines[0], ...lines.slice(2)].join('\n');
 }
 
 declare global {
