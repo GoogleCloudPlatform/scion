@@ -66,6 +66,7 @@ database:
   name: tfha_gke_h3
   user: tfha-gke-h3
   password: placeholder-not-a-real-password
+  relayRole: tfha-gke-h3-relay
 
 cloudsql:
   enabled: true
@@ -107,23 +108,12 @@ conduit:
   relayMode: external
   peerAuth: hmac
   existingPeerSecret: tfha-gke-h3-conduit-peer
+  peerSecretChecksum: 0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e
   internalTls:
     enabled: true
-    existingSecret: tfha-gke-h3-conduit-tls
+    existingSecret: tfha-gke-h3-conduit-tls-hub
     serverName: tfha-gke-h3-scion-hub-relay.tfha-gke-h3-system.svc
     allowUnverifiedImage: true
 
 relay:
-  enabled: true
-  replicaCount: 3
-  serviceAccount:
-    create: true
-    name: scion-relay
-    gcpServiceAccount: tfha-gke-h3-relay@example-project.iam.gserviceaccount.com
-  pdb:
-    enabled: true
-  database:
-    user: tfha-gke-h3-relay
-    password: placeholder-not-a-real-relay-password
-  podAnnotations:
-    scion.dev/db-password-rotation: "2026-10-06"
+  enabled: false

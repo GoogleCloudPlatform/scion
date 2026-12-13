@@ -79,6 +79,10 @@ spec:
       annotations:
         scion.dev/hub-id: {{ $hubId | quote }}
         checksum/relay-settings: {{ include "scion-hub.relaySettingsChecksum" . }}
+        {{- $peerChecksum := trim (toString ((.Values.conduit | default dict).peerSecretChecksum | default "")) }}
+        {{- if $peerChecksum }}
+        scion.dev/conduit-peer-checksum: {{ $peerChecksum | quote }}
+        {{- end }}
         {{- with $podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

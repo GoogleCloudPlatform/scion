@@ -1100,21 +1100,24 @@ fi
 grace_relay_def="$WORK/grace-relay-default.yaml"
 grace_relay_60="$WORK/grace-relay-60.yaml"
 if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
-    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" >"$grace_relay_def" 2>>"$_tcerr" \
+    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password >"$grace_relay_def" 2>>"$_tcerr" \
     && "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
     -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
     --set relay.terminationGracePeriodSeconds=60 >"$grace_relay_60" 2>>"$_tcerr" \
     && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^      terminationGracePeriodSeconds: 45$') -eq 1 ]] \
-    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^          shutdown_grace: 35s$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^          shutdown_grace: 30s$') -eq 1 ]] \
     && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^      terminationGracePeriodSeconds: 60$') -eq 1 ]] \
-    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^          shutdown_grace: 50s$') -eq 1 ]]; then
-  pass "separate relay full manifest renders terminationGracePeriodSeconds and shutdown_grace (45 -> 35s, 60 -> 50s)"
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^          shutdown_grace: 45s$') -eq 1 ]]; then
+  pass "separate relay full manifest renders terminationGracePeriodSeconds and shutdown_grace (45 -> 30s, 60 -> 45s)"
 else
-  fail "separate relay full manifest did not render matching terminationGracePeriodSeconds and shutdown_grace (45 -> 35s, 60 -> 50s)"
+  fail "separate relay full manifest did not render matching terminationGracePeriodSeconds and shutdown_grace (45 -> 30s, 60 -> 45s)"
 fi
 grace_relay_env="$WORK/grace-relay-env-override.yaml"
 if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
     -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
     --set 'relay.extraEnv[0].name=SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE' \
     --set 'relay.extraEnv[0].value=20s' >"$grace_relay_env" 2>>"$_tcerr" \
     && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_env" | grep -cE '^            - name: SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE$') -eq 1 ]] \
@@ -5293,7 +5296,7 @@ step "terraform hub-gke combination fixtures (single, multi in_process, external
 declare -A TF_COMBO_DOCS=(
   [terraform-hub-gke]=7
   [terraform-hub-gke-multi]=8
-  [terraform-hub-gke-external]=13
+  [terraform-hub-gke-external]=9
 )
 for tfname in terraform-hub-gke terraform-hub-gke-multi terraform-hub-gke-external; do
   if "$HELM" lint --strict "$CHART_DIR" --values "$CHART_DIR/ci/values-$tfname.yaml" >/dev/null 2>&1; then
@@ -5319,15 +5322,16 @@ for tfname in terraform-hub-gke terraform-hub-gke-multi terraform-hub-gke-extern
 done
 _tf_ext_hub_sec="$("$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace tfha-gke-h3-system \
   --values "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" -s templates/secret-settings.yaml 2>&1)"
-_tf_ext_rel_sec="$("$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace tfha-gke-h3-system \
-  --values "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" -s templates/relay-secret-settings.yaml 2>&1)"
+_tf_ext_hub_dep="$("$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace tfha-gke-h3-system \
+  --values "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" -s templates/deployment.yaml 2>&1)"
 if grep -qE '^[[:space:]]+relay_role: tfha-gke-h3-relay$' <<<"$_tf_ext_hub_sec" \
-  && ! grep -qF 'relay_role:' <<<"$_tf_ext_rel_sec"; then
-  pass "terraform-hub-gke-external renders server.database.relay_role in Hub settings.yaml only"
+  && grep -qF 'scion.dev/conduit-peer-checksum: "0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e"' <<<"$_tf_ext_hub_dep" \
+  && ! grep -qF '# Source: scion-hub/templates/relay-deployment.yaml' "$WORK/terraform-hub-gke-external.yaml"; then
+  pass "terraform-hub-gke-external renders server.database.relay_role and conduit-peer-checksum on Hub with relay.enabled=false"
 else
-  fail "terraform-hub-gke-external missing server.database.relay_role in Hub settings.yaml (or leaked to relay settings)"
+  fail "terraform-hub-gke-external missing server.database.relay_role / conduit-peer-checksum or unexpectedly rendered inline relay"
 fi
-unset _tf_ext_hub_sec _tf_ext_rel_sec
+unset _tf_ext_hub_sec _tf_ext_hub_dep
 
 # --------------------------------------------------------------------------
 printf '\n'

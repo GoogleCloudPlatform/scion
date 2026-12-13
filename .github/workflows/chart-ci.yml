@@ -29,10 +29,12 @@ on:
     branches: [ main ]
     paths:
       - 'deploy/helm/scion-hub/**'
+      - 'deploy/helm/scion-relay/**'
       - '.github/workflows/chart-ci.yml'
   pull_request:
     paths:
       - 'deploy/helm/scion-hub/**'
+      - 'deploy/helm/scion-relay/**'
       - '.github/workflows/chart-ci.yml'
 
 # One run per PR: a new push cancels the superseded run. Outside pull_request the
@@ -82,6 +84,12 @@ jobs:
       - name: Helm lint (NFS workspace values)
         run: helm lint --strict deploy/helm/scion-hub -f deploy/helm/scion-hub/ci/values-nfs-workspace.yaml
 
+      - name: Helm lint scion-relay (minimal values)
+        run: helm lint --strict deploy/helm/scion-relay -f deploy/helm/scion-relay/ci/values-minimal.yaml
+
+      - name: Helm lint scion-relay (Terraform relay-gke values)
+        run: helm lint --strict deploy/helm/scion-relay -f deploy/helm/scion-relay/ci/values-terraform-relay-gke.yaml
+
   helm-template:
     name: Helm Template (${{ matrix.name }})
     if: ${{ (github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion' }}
@@ -120,6 +128,20 @@ jobs:
             # 53 characters (Helm max): fullname = 53 + "-" + "scion-hub" = 63,
             # exactly at the trunc 63 boundary in _helpers.tpl.
             release-name: aaaaaaaaa-bbbbbbbbb-ccccccccc-ddddddddd-eeeeeeeee-fff
+          - name: relay-minimal
+            chart-dir: deploy/helm/scion-relay
+            values-file: ci/values-minimal.yaml
+            release-name: ci-minimal-scion-relay
+          # The values deploy/terraform/modules/relay-gke generates (its
+          # chart_values), kept equal by modules/relay-gke's terraform test.
+          - name: terraform-relay-gke
+            chart-dir: deploy/helm/scion-relay
+            values-file: ci/values-terraform-relay-gke.yaml
+            release-name: tfha-gke-h3-scion-relay
+          - name: relay-long-release-name
+            chart-dir: deploy/helm/scion-relay
+            values-file: ci/values-minimal.yaml
+            release-name: aaaaaaaaa-bbbbbbbbb-ccccccccc-ddddddddd-eeeeeeeee-fff
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -143,7 +165,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          CHART_DIR="deploy/helm/scion-hub"
+          CHART_DIR="${{ matrix.chart-dir || 'deploy/helm/scion-hub' }}"
           VALUES_FILE="${CHART_DIR}/${{ matrix.values-file }}"
           RELEASE_NAME="${{ matrix.release-name }}"
 
@@ -188,21 +210,21 @@ jobs:
         run: |
           set -euo pipefail
 
-          CHART_DIR="deploy/helm/scion-hub"
+          for CHART_DIR in deploy/helm/scion-hub deploy/helm/scion-relay; do
+            # This MUST fail. If it succeeds, the schema is not enforcing
+            # additionalProperties: false and unknown keys pass silently.
+            if helm template ci-schema "${CHART_DIR}" \
+              -f "${CHART_DIR}/ci/values-unknown-key.yaml" \
+              --namespace ci-test 2>/tmp/schema-error.txt; then
+              echo "::error::${CHART_DIR}: Schema validation did not reject unknown key '_ciNegativeControl'."
+              echo "values.schema.json declares additionalProperties: false at the root,"
+              echo "so helm template with an unknown key MUST fail. It did not."
+              exit 1
+            fi
 
-          # This MUST fail. If it succeeds, the schema is not enforcing
-          # additionalProperties: false and unknown keys pass silently.
-          if helm template ci-schema "${CHART_DIR}" \
-            -f "${CHART_DIR}/ci/values-unknown-key.yaml" \
-            --namespace ci-test 2>/tmp/schema-error.txt; then
-            echo "::error::Schema validation did not reject unknown key '_ciNegativeControl'."
-            echo "values.schema.json declares additionalProperties: false at the root,"
-            echo "so helm template with an unknown key MUST fail. It did not."
-            exit 1
-          fi
-
-          echo "Schema correctly rejected unknown key. Error:"
-          head -5 /tmp/schema-error.txt
+            echo "${CHART_DIR}: Schema correctly rejected unknown key. Error:"
+            head -5 /tmp/schema-error.txt
+          done
 
   yamllint:
     name: YAML Lint
@@ -237,4 +259,7 @@ jobs:
           ) \
             deploy/helm/scion-hub/Chart.yaml \
             deploy/helm/scion-hub/values.yaml \
-            deploy/helm/scion-hub/ci/*.yaml
+            deploy/helm/scion-hub/ci/*.yaml \
+            deploy/helm/scion-relay/Chart.yaml \
+            deploy/helm/scion-relay/values.yaml \
+            deploy/helm/scion-relay/ci/*.yaml

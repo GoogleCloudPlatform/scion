@@ -593,6 +593,12 @@ database:
   name: ""
   user: ""
 
+  # Explicit PostgreSQL role name rendered as server.database.relay_role in Hub
+  # settings.yaml so Hub auto-grants table privileges during AutoMigrate even
+  # when relay.enabled is false (split scion-relay chart). Takes precedence over
+  # relay.database.user when non-empty.
+  relayRole: ""
+
   # Only under auth: password, and only ever inside the settings Secret.
   #
   # It is interpolated into server.database.url in the rendered settings.yaml,
@@ -906,6 +912,11 @@ conduit:
   # checksum/settings annotations. Rotating this value alone requires an
   # explicit `kubectl rollout restart` of the hub and relay Deployments.
   peerSecret: ""
+
+  # Plan-time-known rotation token hash (never the secret bytes). When non-empty,
+  # rendered as pod annotation scion.dev/conduit-peer-checksum on Hub (and inline
+  # relay) pods so rotating the peer secret triggers a rolling restart.
+  peerSecretChecksum: ""
 
   internalTls:
     enabled: auto
@@ -1351,9 +1362,10 @@ relay:
   topologySpreadConstraints: []
   # Seconds the kubelet waits after SIGTERM before killing a relay pod. The
   # chart also renders server.hub.conduit.shutdown_grace in the relay settings
-  # Secret as (relay.terminationGracePeriodSeconds - 10)s (35s at the default
-  # 45, clamped to 1s when <= 10), unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE
-  # is set in relay.extraEnv.
+  # Secret as (relay.terminationGracePeriodSeconds - 15)s (30s at the default
+  # 45, clamped to 1s when <= 15), unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE
+  # is set in relay.extraEnv, leaving at least a 5s margin above
+  # relayShutdownTimeout (grace + 10s).
   terminationGracePeriodSeconds: 45
 
   # HTTP probes on the relay Deployment target the relay role's health endpoint

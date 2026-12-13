@@ -32,18 +32,20 @@ on:
     branches: [ main ]
     paths:
       - 'deploy/terraform/**'
-      # modules/hub-gke's terraform test compares chart_values with these fixtures.
+      # modules/hub-gke and modules/relay-gke terraform tests compare chart_values with these fixtures.
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke.yaml'
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke-multi.yaml'
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke-external.yaml'
+      - 'deploy/helm/scion-relay/ci/values-terraform-relay-gke.yaml'
       - '.github/workflows/terraform-ci.yml'
   pull_request:
     paths:
       - 'deploy/terraform/**'
-      # modules/hub-gke's terraform test compares chart_values with these fixtures.
+      # modules/hub-gke and modules/relay-gke terraform tests compare chart_values with these fixtures.
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke.yaml'
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke-multi.yaml'
       - 'deploy/helm/scion-hub/ci/values-terraform-hub-gke-external.yaml'
+      - 'deploy/helm/scion-relay/ci/values-terraform-relay-gke.yaml'
       - '.github/workflows/terraform-ci.yml'
 
 # One run per PR: a new push cancels the superseded run. Outside pull_request the

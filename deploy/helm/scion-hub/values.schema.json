@@ -538,6 +538,10 @@
           "type": "string",
           "description": "Only under auth password, and only ever inside the settings Secret - it is interpolated into server.database.url in the rendered settings.yaml and reaches no ConfigMap, annotation or argv. Use config.existingSecret to keep it out of Helm values entirely."
         },
+        "relayRole": {
+          "type": "string",
+          "description": "Explicit PostgreSQL role name rendered as server.database.relay_role in Hub settings.yaml so Hub auto-grants table privileges during AutoMigrate even when relay.enabled is false (split scion-relay chart). Takes precedence over relay.database.user when non-empty."
+        },
         "maxOpenConns": {
           "type": "integer",
           "minimum": 2,
@@ -743,6 +747,10 @@
           "type": "string",
           "description": "Inline relay-peer secret rendered into the settings Secret(s) and redacted from checksum annotations. Mutually exclusive with conduit.existingPeerSecret."
         },
+        "peerSecretChecksum": {
+          "type": "string",
+          "description": "Plan-time-known rotation token hash (never the secret bytes). Rendered as pod annotation scion.dev/conduit-peer-checksum to roll pods on peer-secret rotation."
+        },
         "internalTls": {
           "type": "object",
           "additionalProperties": false,
@@ -943,7 +951,7 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Seconds the kubelet waits after SIGTERM before it kills a relay pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace in the relay settings Secret as max(1, relay.terminationGracePeriodSeconds - 10)s (35s at the default 45) unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE is set in relay.extraEnv."
+          "description": "Seconds the kubelet waits after SIGTERM before it kills a relay pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace in the relay settings Secret as max(1, relay.terminationGracePeriodSeconds - 15)s (30s at the default 45) unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE is set in relay.extraEnv."
         },
         "probes": {
           "type": "object",

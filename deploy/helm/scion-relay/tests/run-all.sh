@@ -96,7 +96,7 @@ else
   fail "RollingUpdate strategy missing maxUnavailable: 0 / maxSurge: 1"
 fi
 
-if grep -q 'scion.dev/conduit-peer-checksum: "5279f55b900988783392e9548158a8029172185c1b8532a656674284795d741a"' "${TF_OUT}"; then
+if grep -q 'scion.dev/conduit-peer-checksum: "0270da4daac514f30bece5788a87ad7b800f59476d0d7e6f70d4b61fbc4f5e9e"' "${TF_OUT}"; then
   pass "pod annotation scion.dev/conduit-peer-checksum rendered"
 else
   fail "pod annotation scion.dev/conduit-peer-checksum missing"

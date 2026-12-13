@@ -226,6 +226,10 @@ spec:
         {{- if not .Values.config.existingSecret }}
         checksum/settings: {{ include "scion-hub.settingsChecksum" . }}
         {{- end }}
+        {{- $peerChecksum := trim (toString ((.Values.conduit | default dict).peerSecretChecksum | default "")) }}
+        {{- if $peerChecksum }}
+        scion.dev/conduit-peer-checksum: {{ $peerChecksum | quote }}
+        {{- end }}
         {{- with $podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

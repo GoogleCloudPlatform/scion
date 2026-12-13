@@ -3472,7 +3472,8 @@ HA preflight as configured.
 {{- $relayOnForDb := eq (include "scion-hub.relayEnabled" .) "true" }}
 {{- if or (eq (toString $conduitForDb.relayMode) "external") $relayOnForDb }}
 {{- $hubDbUser := include "scion-hub.databaseUser" . }}
-{{- $relayDbUser := include "scion-hub.relayDatabaseUser" . }}
+{{- $explicitRelayRole := trim (toString (.Values.database.relayRole | default "")) }}
+{{- $relayDbUser := ternary $explicitRelayRole (include "scion-hub.relayDatabaseUser" .) (ne $explicitRelayRole "") }}
 {{- if and $relayDbUser (ne $relayDbUser $hubDbUser) }}
 {{- $database = set $database "relay_role" $relayDbUser }}
 {{- end }}
@@ -5582,7 +5583,7 @@ settings, or Runtime Broker settings.
 {{- end }}
 {{- if not $hasRelayEnvShutdownGrace }}
 {{- $relayGraceSecs := int (default 45 $r.terminationGracePeriodSeconds) }}
-{{- $conduitOut = set $conduitOut "shutdown_grace" (include "scion-hub.shutdownGrace" $relayGraceSecs) }}
+{{- $conduitOut = set $conduitOut "shutdown_grace" (include "scion-hub.relayShutdownGrace" $relayGraceSecs) }}
 {{- end }}
 {{- $hubOut := dict
     "host" "0.0.0.0"
@@ -5645,6 +5646,19 @@ still fits inside terminationGracePeriodSeconds (schema minimum is 1).
 {{- define "scion-hub.shutdownGrace" -}}
 {{- $grace := int . -}}
 {{- $margin := 10 -}}
+{{- $budget := max 1 (sub $grace $margin) -}}
+{{- printf "%ds" $budget -}}
+{{- end }}
+
+{{/*
+Compute server.hub.conduit.shutdown_grace for inline --role relay pods.
+cmd/server_relay.go sets relayShutdownTimeout = shutdown_grace + 10s, so
+subtracting 15s from terminationGracePeriodSeconds leaves at least a 5s margin
+before kubelet sends SIGKILL (30s at default TGPS = 45).
+*/}}
+{{- define "scion-hub.relayShutdownGrace" -}}
+{{- $grace := int . -}}
+{{- $margin := 15 -}}
 {{- $budget := max 1 (sub $grace $margin) -}}
 {{- printf "%ds" $budget -}}
 {{- end }}
