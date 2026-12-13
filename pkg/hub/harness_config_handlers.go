@@ -74,10 +74,11 @@ func isNodeBoundBroker(broker *store.RuntimeBroker) bool {
 }
 
 type AggregatedImageStatusResponse struct {
-	Image        string               `json:"image"`
-	Registry     *RegistryImageStatus `json:"registry"`
-	Brokers      []BrokerImageEntry   `json:"brokers"`
-	ProxyBrokers []ProxyBrokerEntry   `json:"proxy_brokers,omitempty"`
+	Image               string               `json:"image"`
+	Registry            *RegistryImageStatus `json:"registry"`
+	Brokers             []BrokerImageEntry   `json:"brokers"`
+	ProxyBrokers        []ProxyBrokerEntry   `json:"proxy_brokers,omitempty"`
+	ImageBuildsDisabled bool                 `json:"image_builds_disabled,omitempty"`
 }
 
 type RegistryImageStatus struct {
@@ -1856,15 +1857,17 @@ func (s *Server) handleHarnessConfigImageStatus(w http.ResponseWriter, r *http.R
 		if mgr := s.getImageManager(); mgr != nil {
 			entry := s.buildLocalImageEntry(ctx, mgr, shortImage, longImage, registryStatus)
 			writeJSON(w, http.StatusOK, AggregatedImageStatusResponse{
-				Image:    image,
-				Registry: &registryStatus,
-				Brokers:  []BrokerImageEntry{entry},
+				Image:               image,
+				Registry:            &registryStatus,
+				Brokers:             []BrokerImageEntry{entry},
+				ImageBuildsDisabled: s.config.HA,
 			})
 			return
 		}
 		writeJSON(w, http.StatusOK, AggregatedImageStatusResponse{
-			Image:    image,
-			Registry: &registryStatus,
+			Image:               image,
+			Registry:            &registryStatus,
+			ImageBuildsDisabled: s.config.HA,
 		})
 		return
 	}
@@ -1960,10 +1963,11 @@ func (s *Server) handleHarnessConfigImageStatus(w http.ResponseWriter, r *http.R
 	}
 
 	resp := AggregatedImageStatusResponse{
-		Image:        image,
-		Registry:     &registryStatus,
-		Brokers:      brokerEntries,
-		ProxyBrokers: proxyEntries,
+		Image:               image,
+		Registry:            &registryStatus,
+		Brokers:             brokerEntries,
+		ProxyBrokers:        proxyEntries,
+		ImageBuildsDisabled: s.config.HA,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

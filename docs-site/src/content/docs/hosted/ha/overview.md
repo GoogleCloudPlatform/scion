@@ -58,11 +58,16 @@ lowest cost, use [Single-node hosted](/scion/hosted/single-node/overview/) inste
 | State & durability | External DB + object storage; highly available | Single-volume; non-HA |
 | Downtime on restart/redeploy | No | Yes |
 | Typical realization | Cloud Run (min-instances ≥ 2) + Cloud SQL | One VM or one Cloud Run instance + SQLite |
+| Harness-config image builds | Disabled in-app; built and pushed by operator CI/CD | Local container runtime on the Hub host |
 | Cost & complexity | Higher | Low |
 | Tenancy | Single- or multi-user | Single- or multi-user |
 
 The two tiers are distinguished purely by the **availability tier** dimension — see
 [Choosing a Mode](/scion/choosing-a-mode/) for the full picture.
+
+## Container images on HA hubs
+
+HA hubs disable end-user container image builds (`build-harness-config-image` returns `403 Forbidden` and the Web UI hides **Build Image** controls) because replicas do not share a local container daemon. Operators build and push harness-config images out of band via CI/CD to the hub's configured `image_registry` (`{registry}/{image}:{tag}`). See [Custom Images](/scion/local/custom-images/) and [`deploy/cd/README.md`](https://github.com/GoogleCloudPlatform/scion/blob/main/deploy/cd/README.md) for build pipelines.
 
 ## Next steps
 

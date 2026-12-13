@@ -527,7 +527,6 @@ type OnboardingStatus struct {
 	EmbeddedBrokerID    string `json:"embeddedBrokerID,omitempty"`
 	ImageRegistry       string `json:"imageRegistry,omitempty"`
 	BuildAvailable      bool   `json:"buildAvailable"`
-	CloudBuildAvailable bool   `json:"cloudBuildAvailable"`
 	GCPProjectID        string `json:"gcpProjectId,omitempty"`
 	GitVersion          string `json:"gitVersion,omitempty"`
 	GitVersionOK        bool   `json:"gitVersionOK"`
@@ -665,8 +664,6 @@ func (s *Server) computeOnboardingStatus(ctx context.Context) OnboardingStatus {
 	// BuildAvailable: true only if the build script can be resolved
 	status.BuildAvailable = resolveBuildScript() != ""
 
-	// CloudBuildAvailable: true when a GCP project is configured
-	status.CloudBuildAvailable = s.config.GCPProjectID != ""
 	if s.config.GCPProjectID != "" {
 		status.GCPProjectID = s.config.GCPProjectID
 	}

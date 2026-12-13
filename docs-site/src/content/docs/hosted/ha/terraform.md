@@ -18,7 +18,7 @@ expensive, fixed-cost pieces of the stack:
 - One Filestore share (each hub gets its own subdirectory)
 - One GKE Autopilot cluster (each hub gets its own namespace, RBAC, and
   Workload Identity binding)
-- One Artifact Registry repository
+- One Artifact Registry repository (where operator CI/CD — such as [`deploy/cd/cloudbuild-gke-cd.yaml`](https://github.com/GoogleCloudPlatform/scion/blob/main/deploy/cd/cloudbuild-gke-cd.yaml) — builds and pushes harness-config images; in-app end-user image builds are disabled on HA hubs)
 
 The module set is split into two Terraform roots: `shared-infra`, applied
 once per project, and `hub`, applied once per hub on top of it. Hubs sharing

@@ -680,3 +680,89 @@ func TestCheckImage_BareImagePulledFromRemoteRegistry_ReportsLocal(t *testing.T)
 		t.Errorf("registry probed %d times for an image present locally, want 0", n)
 	}
 }
+
+func TestImageStatusHandler_ImageBuildsDisabledOnHA(t *testing.T) {
+	tests := []struct {
+		name              string
+		ha                bool
+		withBrokerClient  bool
+		withImageManager  bool
+		wantDisabledField bool
+	}{
+		{
+			name:              "single-node without broker client omits image_builds_disabled",
+			ha:                false,
+			withBrokerClient:  false,
+			withImageManager:  false,
+			wantDisabledField: false,
+		},
+		{
+			name:              "HA without broker client sets image_builds_disabled",
+			ha:                true,
+			withBrokerClient:  false,
+			withImageManager:  false,
+			wantDisabledField: true,
+		},
+		{
+			name:              "HA with local image manager sets image_builds_disabled",
+			ha:                true,
+			withBrokerClient:  false,
+			withImageManager:  true,
+			wantDisabledField: true,
+		},
+		{
+			name:              "single-node with broker client omits image_builds_disabled",
+			ha:                false,
+			withBrokerClient:  true,
+			withImageManager:  false,
+			wantDisabledField: false,
+		},
+		{
+			name:              "HA with broker client sets image_builds_disabled",
+			ha:                true,
+			withBrokerClient:  true,
+			withImageManager:  false,
+			wantDisabledField: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, db := setupImageStatusTest(t)
+			srv.config.HA = tc.ha
+			hc := createTestHarnessConfig(t, db, "hc-ha", "my-image:latest")
+
+			if tc.withImageManager {
+				srv.imageManager = &fakeImageManager{exists: map[string]bool{}}
+			}
+			if tc.withBrokerClient {
+				useHTTPBrokerClient(srv)
+			}
+
+			req := imageStatusRequest(http.MethodGet, "/api/v1/harness-configs/"+hc.ID+"/image-status")
+			rr := httptest.NewRecorder()
+			srv.handleHarnessConfigImageStatus(rr, req, hc)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+			}
+
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+				t.Fatalf("failed to decode raw JSON: %v", err)
+			}
+			_, hasField := raw["image_builds_disabled"]
+			if hasField != tc.wantDisabledField {
+				t.Errorf("image_builds_disabled presence = %v, want %v (body: %s)", hasField, tc.wantDisabledField, rr.Body.String())
+			}
+
+			var resp AggregatedImageStatusResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("failed to decode response: %v", err)
+			}
+			if resp.ImageBuildsDisabled != tc.wantDisabledField {
+				t.Errorf("ImageBuildsDisabled = %v, want %v", resp.ImageBuildsDisabled, tc.wantDisabledField)
+			}
+		})
+	}
+}

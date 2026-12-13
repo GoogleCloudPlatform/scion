@@ -158,7 +158,7 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 	{
 		Key:         "build-harness-config-image",
 		Title:       "Build Harness Config Image",
-		Description: `When to run: run from a harness config's detail page (or via API with required parameter harness_config_id) after creating or editing a harness config's bundled Dockerfile. What it changes: materializes the harness config's files and builds a container image via the local container runtime (or GCP Cloud Build when builder=cloud-build) against the configured image registry. Dry run: not supported. Re-run safety: safe to re-run; rebuilds and overwrites the target image tag.`,
+		Description: `When to run: run on single-node or workstation hubs from a harness config's detail page (or via API with required parameter harness_config_id) after creating or editing a harness config's bundled Dockerfile. Disabled on HA hubs, where harness-config images are built and pushed by operator CI/CD. What it changes: materializes the harness config's files and builds a container image via the local container runtime against the configured image registry. Dry run: not supported. Re-run safety: safe to re-run; rebuilds and overwrites the target image tag.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{

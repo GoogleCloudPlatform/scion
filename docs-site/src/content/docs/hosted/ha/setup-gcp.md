@@ -831,6 +831,10 @@ For programmatic access to an IAP-protected Cloud Run service (which our GKE age
 
 ### 3b. Build Container Images
 
+:::note[Operator CI/CD Image Builds Only]
+In-app end-user container image builds are disabled on HA hubs (`build-harness-config-image` is refused with `403 Forbidden` and the Web UI hides **Build Image**). All harness-config images must be built and pushed to `$IMAGE_REGISTRY` via operator CI/CD — see [`deploy/cd/README.md`](https://github.com/GoogleCloudPlatform/scion/blob/main/deploy/cd/README.md) and [Custom Images](/scion/local/custom-images/).
+:::
+
 #### Docker Build Chain Architecture
 Scion agent image building follows a strict dependency chain:
 $$\text{core-base} \longrightarrow \text{scion-base} \longrightarrow \text{harnesses (gemini-cli, etc.)}$$

@@ -241,8 +241,8 @@ Administrators can trigger critical infrastructure operations directly from the 
   - **Dry run:** No dry-run mode.
   - **Re-run safety:** Safe to re-run; unchanged layers are reused by the container runtime.
 - **Build Harness Config Image (`build-harness-config-image`)**:
-  - **When to run:** Run from a harness config's detail page (or via API with required parameter `harness_config_id`) after creating or editing a harness config's bundled `Dockerfile`.
-  - **What it changes:** Materializes the harness config's files and builds a container image via the local container runtime (or GCP Cloud Build when `builder=cloud-build`) against the configured image registry.
+  - **When to run:** Run on single-node or workstation Hubs from a harness config's detail page (or via API with required parameter `harness_config_id`) after creating or editing a harness config's bundled `Dockerfile`. Disabled on HA hubs (refused with `403 Forbidden`), where harness-config images are built and pushed by operator CI/CD.
+  - **What it changes:** Materializes the harness config's files and builds a container image via the local container runtime against the configured image registry.
   - **Dry run:** No dry-run mode.
   - **Re-run safety:** Safe to re-run; rebuilds and overwrites the target image tag.
 - **Sandbox Passthrough Translation Review (`passthrough-translation-review`)**:

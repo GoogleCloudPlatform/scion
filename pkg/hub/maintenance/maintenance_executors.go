@@ -32,9 +32,6 @@ import (
 	"sync"
 	"time"
 
-	cloudbuild "cloud.google.com/go/cloudbuild/apiv1/v2"
-	cloudbuildpb "cloud.google.com/go/cloudbuild/apiv1/v2/cloudbuildpb"
-	gcstorage "cloud.google.com/go/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/rebuildpreflight"
@@ -46,7 +43,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
-	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // MaintenanceExecutor defines the interface for a runnable maintenance operation.
@@ -1092,7 +1088,6 @@ type BuildHarnessConfigImageExecutor struct {
 	runtimeBin string
 	registry   string
 	tag        string
-	gcpProject string
 	objectPath func(hc *store.HarnessConfig, f store.TemplateFile) string
 }
 
@@ -1104,9 +1099,8 @@ type BuildHarnessConfigImageOptions struct {
 	RuntimeBin string
 	Registry   string
 	Tag        string
-	GCPProject string
 	// ObjectPath returns the storage object path of a harness-config file.
-	// Required: the executors call it for every file they materialize.
+	// Required: the executor calls it for every file it materializes.
 	ObjectPath func(hc *store.HarnessConfig, f store.TemplateFile) string
 }
 
@@ -1119,24 +1113,11 @@ func NewBuildHarnessConfigImageExecutor(opts BuildHarnessConfigImageOptions) *Bu
 		runtimeBin: opts.RuntimeBin,
 		registry:   opts.Registry,
 		tag:        opts.Tag,
-		gcpProject: opts.GCPProject,
 		objectPath: opts.ObjectPath,
 	}
 }
 
 func (e *BuildHarnessConfigImageExecutor) Run(ctx context.Context, logger io.Writer, params map[string]string) error {
-	if params["builder"] == "cloud-build" {
-		cloudExecutor := &CloudBuildHarnessConfigExecutor{
-			store:      e.store,
-			storage:    e.storage,
-			gcpProject: e.gcpProject,
-			registry:   e.registry,
-			tag:        e.tag,
-			objectPath: e.objectPath,
-		}
-		return cloudExecutor.Run(ctx, logger, params)
-	}
-
 	log := logging.Subsystem("hub.maintenance.build-harness-config-image")
 
 	harnessConfigID := params["harness_config_id"]
@@ -1252,9 +1233,8 @@ func (e *BuildHarnessConfigImageExecutor) Run(ctx context.Context, logger io.Wri
 }
 
 // materializeHarnessConfigFiles downloads all files of a harness config (its
-// blobs, or its path objects for a legacy row) into the given directory. It
-// is shared by both the local and Cloud Build executors. objectPath gives
-// each file's storage object path.
+// blobs, or its path objects for a legacy row) into the given directory.
+// objectPath gives each file's storage object path.
 func materializeHarnessConfigFiles(ctx context.Context, stor storage.Storage, objectPath func(hc *store.HarnessConfig, f store.TemplateFile) string, hc *store.HarnessConfig, destDir string, logger io.Writer) error {
 	_, _ = fmt.Fprintf(logger, "Materializing %d file(s) from harness-config %q...\n", len(hc.Files), hc.Name)
 	for _, f := range hc.Files {
@@ -1297,253 +1277,6 @@ func materializeHarnessConfigFiles(ctx context.Context, stor storage.Storage, ob
 	return nil
 }
 
-// CloudBuildHarnessConfigExecutor builds a harness-config image using Google Cloud Build.
-type CloudBuildHarnessConfigExecutor struct {
-	store      store.Store
-	storage    storage.Storage
-	gcpProject string
-	registry   string
-	tag        string
-	objectPath func(hc *store.HarnessConfig, f store.TemplateFile) string
-}
-
-func (e *CloudBuildHarnessConfigExecutor) Run(ctx context.Context, logger io.Writer, params map[string]string) error {
-	log := logging.Subsystem("hub.maintenance.cloud-build-harness-config-image")
-
-	harnessConfigID := params["harness_config_id"]
-	if harnessConfigID == "" {
-		return fmt.Errorf("missing required parameter: harness_config_id")
-	}
-
-	if e.gcpProject == "" {
-		return fmt.Errorf("cloud Build requires a GCP project ID, configure gcp_project_id in settings")
-	}
-
-	tag := e.tag
-	if tag == "" {
-		tag = "latest"
-	}
-	if v := params["tag"]; v != "" {
-		tag = v
-	}
-
-	registry := e.registry
-	if v := params["registry"]; v != "" {
-		registry = v
-	}
-	registry = strings.TrimSuffix(registry, "/")
-	if registry == "" {
-		return fmt.Errorf("cloud Build requires a registry (images must be pushed), configure image_registry first")
-	}
-
-	hc, err := e.store.GetHarnessConfig(ctx, harnessConfigID)
-	if err != nil {
-		return fmt.Errorf("failed to load harness-config %q: %w", harnessConfigID, err)
-	}
-
-	hasDockerfile := false
-	for _, f := range hc.Files {
-		if f.Path == "Dockerfile" {
-			hasDockerfile = true
-			break
-		}
-	}
-	if !hasDockerfile {
-		return fmt.Errorf("harness-config %q does not contain a Dockerfile", hc.Name)
-	}
-
-	if e.storage == nil {
-		return fmt.Errorf("storage not configured")
-	}
-
-	// Materialize harness-config files to a temp directory.
-	tmpDir, err := os.MkdirTemp("", "scion-cloudbuild-*")
-	if err != nil {
-		return fmt.Errorf("failed to create temp directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	if err := materializeHarnessConfigFiles(ctx, e.storage, e.objectPath, hc, tmpDir, logger); err != nil {
-		return err
-	}
-
-	// Create a tar.gz of the build context.
-	_, _ = fmt.Fprintln(logger, "Creating build context archive...")
-	var buf bytes.Buffer
-	if err := createTarGz(tmpDir, &buf); err != nil {
-		return fmt.Errorf("failed to create build context archive: %w", err)
-	}
-
-	// Upload build context to the Cloud Build default staging bucket.
-	stagingBucket := e.gcpProject + "_cloudbuild"
-	objectName := fmt.Sprintf("source/scion-harness-%s-%d.tar.gz", hc.Name, time.Now().Unix())
-	_, _ = fmt.Fprintf(logger, "Uploading build context to gs://%s/%s...\n", stagingBucket, objectName)
-
-	gcsClient, err := gcstorage.NewClient(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to create GCS client: %w", err)
-	}
-	defer func() { _ = gcsClient.Close() }()
-
-	// Verify the staging bucket exists before attempting upload.
-	if _, err := gcsClient.Bucket(stagingBucket).Attrs(ctx); err != nil {
-		if err == gcstorage.ErrBucketNotExist {
-			return fmt.Errorf("cloud Build staging bucket gs://%s does not exist; "+
-				"run 'gcloud builds submit' once manually in project %s to create it, "+
-				"or create the bucket manually", stagingBucket, e.gcpProject)
-		}
-		return fmt.Errorf("failed to access staging bucket gs://%s: %w", stagingBucket, err)
-	}
-
-	wc := gcsClient.Bucket(stagingBucket).Object(objectName).NewWriter(ctx)
-	wc.ContentType = "application/gzip"
-	if _, err := io.Copy(wc, &buf); err != nil {
-		_ = wc.Close()
-		return fmt.Errorf("failed to upload build context: %w", err)
-	}
-	if err := wc.Close(); err != nil {
-		return fmt.Errorf("failed to finalize build context upload: %w", err)
-	}
-	_, _ = fmt.Fprintln(logger, "Build context uploaded.")
-
-	// Clean up the source archive after the build completes (success or failure).
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := gcsClient.Bucket(stagingBucket).Object(objectName).Delete(cleanupCtx); err != nil {
-			log.Warn("Failed to clean up Cloud Build source archive", "bucket", stagingBucket, "object", objectName, "error", err)
-		}
-	}()
-
-	imageName := DeriveImageBaseName(hc)
-	baseImage := registry + "/scion-base:" + tag
-	outputImage := registry + "/" + imageName + ":" + tag
-
-	_, _ = fmt.Fprintf(logger, "Base image: %s\n", baseImage)
-	_, _ = fmt.Fprintf(logger, "Output image: %s\n", outputImage)
-	_, _ = fmt.Fprintf(logger, "Submitting Cloud Build job in project %q...\n", e.gcpProject)
-	log.Debug("Submitting Cloud Build",
-		"image", outputImage, "base_image", baseImage,
-		"project", e.gcpProject, "harness_config", hc.Name)
-
-	// Submit Cloud Build.
-	cbClient, err := cloudbuild.NewClient(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to create Cloud Build client: %w", err)
-	}
-	defer func() { _ = cbClient.Close() }()
-
-	build := &cloudbuildpb.Build{
-		Source: &cloudbuildpb.Source{
-			Source: &cloudbuildpb.Source_StorageSource{
-				StorageSource: &cloudbuildpb.StorageSource{
-					Bucket: stagingBucket,
-					Object: objectName,
-				},
-			},
-		},
-		Steps: []*cloudbuildpb.BuildStep{
-			{
-				Name: "gcr.io/cloud-builders/docker",
-				Args: []string{"buildx", "create", "--name", "builder", "--use"},
-				Id:   "setup-buildx",
-				Env:  []string{"DOCKER_CLI_EXPERIMENTAL=enabled"},
-			},
-			{
-				Name: "gcr.io/cloud-builders/docker",
-				Args: []string{"buildx", "inspect", "--bootstrap"},
-				Id:   "bootstrap-buildx",
-				Env:  []string{"DOCKER_CLI_EXPERIMENTAL=enabled"},
-			},
-			{
-				Name: "gcr.io/cloud-builders/docker",
-				Args: []string{
-					"buildx", "build",
-					"--platform", "linux/amd64,linux/arm64",
-					"--build-arg", "BASE_IMAGE=" + baseImage,
-					"-t", outputImage,
-					"-f", "Dockerfile",
-					"--push",
-					".",
-				},
-				Id:  "build-image",
-				Env: []string{"DOCKER_CLI_EXPERIMENTAL=enabled"},
-			},
-		},
-		Options: &cloudbuildpb.BuildOptions{
-			MachineType:          cloudbuildpb.BuildOptions_E2_HIGHCPU_8,
-			DynamicSubstitutions: true,
-		},
-		Timeout: durationpb.New(20 * time.Minute),
-	}
-
-	op, err := cbClient.CreateBuild(ctx, &cloudbuildpb.CreateBuildRequest{
-		ProjectId: e.gcpProject,
-		Build:     build,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to submit Cloud Build: %w", err)
-	}
-
-	buildID, err := extractBuildID(op)
-	if err != nil {
-		return fmt.Errorf("failed to get build ID from operation: %w", err)
-	}
-	_, _ = fmt.Fprintf(logger, "Cloud Build started: %s\n", buildID)
-	log.Info("Cloud Build started", "build_id", buildID, "project", e.gcpProject)
-
-	// Poll for build status and stream logs.
-	logBucket := e.gcpProject + "_cloudbuild"
-	logObjectPrefix := fmt.Sprintf("log-%s", buildID)
-	var lastLogOffset int64
-
-	for {
-		b, err := cbClient.GetBuild(ctx, &cloudbuildpb.GetBuildRequest{
-			ProjectId: e.gcpProject,
-			Id:        buildID,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to poll build status: %w", err)
-		}
-
-		// Stream new log content from GCS.
-		lastLogOffset = streamCloudBuildLogs(ctx, gcsClient, logBucket, logObjectPrefix+".txt", lastLogOffset, logger)
-
-		switch b.Status {
-		case cloudbuildpb.Build_SUCCESS:
-			// Final log flush.
-			streamCloudBuildLogs(ctx, gcsClient, logBucket, logObjectPrefix+".txt", lastLogOffset, logger)
-			_, _ = fmt.Fprintf(logger, "\nCloud Build completed successfully: %s\n", outputImage)
-			log.Info("Cloud Build complete", "build_id", buildID, "image", outputImage)
-
-			if err := SyncBuiltImage(ctx, e.store, logger, hc, outputImage); err != nil {
-				log.Error("Failed to sync built image back to store", "error", err)
-				_, _ = fmt.Fprintf(logger, "Warning: build succeeded but failed to update harness-config image: %v\n", err)
-			}
-			return nil
-
-		case cloudbuildpb.Build_FAILURE:
-			streamCloudBuildLogs(ctx, gcsClient, logBucket, logObjectPrefix+".txt", lastLogOffset, logger)
-			return fmt.Errorf("cloud Build failed: %s", b.StatusDetail)
-
-		case cloudbuildpb.Build_TIMEOUT:
-			return fmt.Errorf("cloud Build timed out")
-
-		case cloudbuildpb.Build_CANCELLED:
-			return fmt.Errorf("cloud Build was cancelled")
-
-		case cloudbuildpb.Build_INTERNAL_ERROR:
-			return fmt.Errorf("cloud Build internal error: %s", b.StatusDetail)
-		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(5 * time.Second):
-		}
-	}
-}
-
 // DeriveImageBaseName returns the base image name (without tag) for a
 // harness config, preferring the config.yaml image field and falling
 // back to the slug or name.
@@ -1584,75 +1317,6 @@ func SyncBuiltImage(ctx context.Context, storeDB store.Store, logger io.Writer, 
 	_, _ = fmt.Fprintf(logger, "Updated harness-config record built image to %s\n", outputImage)
 
 	return nil
-}
-
-// createTarGz creates a tar.gz archive from the contents of srcDir.
-func createTarGz(srcDir string, w io.Writer) error {
-	gzw := gzip.NewWriter(w)
-	defer func() { _ = gzw.Close() }()
-	tw := tar.NewWriter(gzw)
-	defer func() { _ = tw.Close() }()
-
-	return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		relPath, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		if relPath == "." {
-			return nil
-		}
-
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = filepath.ToSlash(relPath)
-
-		if err := tw.WriteHeader(header); err != nil {
-			return err
-		}
-
-		if info.IsDir() {
-			return nil
-		}
-
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-		_, err = io.Copy(tw, f)
-		return err
-	})
-}
-
-// extractBuildID extracts the Cloud Build ID from a CreateBuild long-running
-// operation response.
-func extractBuildID(op *cloudbuild.CreateBuildOperation) (string, error) {
-	meta, err := op.Metadata()
-	if err != nil {
-		return "", fmt.Errorf("failed to get build operation metadata: %w", err)
-	}
-	if meta.Build == nil || meta.Build.Id == "" {
-		return "", fmt.Errorf("build metadata does not contain a build ID")
-	}
-	return meta.Build.Id, nil
-}
-
-// streamCloudBuildLogs reads new log content from the Cloud Build log object
-// in GCS and writes it to the logger. It returns the new offset.
-func streamCloudBuildLogs(ctx context.Context, client *gcstorage.Client, bucket, object string, offset int64, logger io.Writer) int64 {
-	rc, err := client.Bucket(bucket).Object(object).NewRangeReader(ctx, offset, -1)
-	if err != nil {
-		return offset
-	}
-	defer func() { _ = rc.Close() }()
-
-	n, _ := io.Copy(logger, rc)
-	return offset + n
 }
 
 // UpdateCheckResult holds the outcome of a source-based update check.

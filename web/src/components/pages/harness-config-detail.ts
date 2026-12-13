@@ -90,6 +90,7 @@ interface HarnessConfigImageStatus {
     broker_name: string;
     runtime: string;
   }>;
+  image_builds_disabled?: boolean;
 }
 
 /** Result of POST /api/v1/harness-configs/{id}/reimport. */
@@ -890,6 +891,21 @@ export class ScionPageHarnessConfigDetail extends LitElement {
       </div>
     `;
   }
+  private get canBuildImage(): boolean {
+    return this.hasDockerfile && !this.imageStatus?.image_builds_disabled;
+  }
+
+  private renderOperatorImageBuildNote() {
+    if (!this.hasDockerfile || !this.imageStatus?.image_builds_disabled) {
+      return nothing;
+    }
+    return html`
+      <div class="proxy-info-note">
+        Container images on this hub are built and published by operator CI/CD.
+      </div>
+    `;
+  }
+
   private renderImageSection() {
     const hc = this.harnessConfig!;
     const image = harnessConfigImage(hc);
@@ -990,6 +1006,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
               Re-check
             </sl-button>
           </div>
+          ${this.renderOperatorImageBuildNote()}
         </div>
       `;
     }
@@ -1043,7 +1060,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
           </tbody>
         </table>
         <div class="image-actions">
-          ${this.hasDockerfile
+          ${this.canBuildImage
             ? html`
                 <sl-button
                   size="small"
@@ -1093,6 +1110,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
             Re-check
           </sl-button>
         </div>
+        ${this.renderOperatorImageBuildNote()}
       </div>
     `;
   }
@@ -1129,7 +1147,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
           </tbody>
         </table>
         <div class="image-actions">
-          ${this.hasDockerfile
+          ${this.canBuildImage
             ? html`
                 <sl-button
                   size="small"
@@ -1152,6 +1170,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
             Re-check
           </sl-button>
         </div>
+        ${this.renderOperatorImageBuildNote()}
         ${proxyBrokers.length > 0
           ? html`
               <div class="proxy-info-note">
@@ -1316,6 +1335,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
           Agents on this hub run on proxy brokers. Images are pulled by the substrate at provision
           time; there is no node-local image state to inspect.
         </div>
+        ${this.renderOperatorImageBuildNote()}
       </div>
     `;
   }
@@ -1418,6 +1438,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
   // ── Build Image ──
 
   private openBuildDialog(): void {
+    if (!this.canBuildImage) return;
     this.buildTag = 'latest';
     this.buildPush = false;
     this.buildError = '';

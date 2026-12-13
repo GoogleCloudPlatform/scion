@@ -690,6 +690,9 @@ type ServerConfig struct {
 	// Workstation indicates non-production, single-user mode (e.g. local laptop).
 	// When true, /api/v1/system/* and other workstation-only endpoints are enabled.
 	Workstation bool
+	// HA indicates a hosted high-availability (multi-replica) deployment where
+	// node-local operations such as end-user container image builds are disabled.
+	HA bool
 
 	// ConfigPath is the --config path the server was started with ("" for
 	// none). The workstation server-config PUT uses it to find the legacy
