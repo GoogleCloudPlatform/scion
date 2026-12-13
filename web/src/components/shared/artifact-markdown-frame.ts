@@ -67,6 +67,10 @@ export class ScionArtifactMarkdownFrame extends LitElement {
   @query('iframe') private frame?: HTMLIFrameElement;
 
   private resizeObserver: ResizeObserver | null = null;
+  private themeObserver: MutationObserver | null = null;
+  private colorSchemeMedia: MediaQueryList | null = null;
+  private lastThemeKey = '';
+  private buildGen = 0;
 
   static override styles = css`
     :host {
@@ -87,10 +91,42 @@ export class ScionArtifactMarkdownFrame extends LitElement {
     }
   `;
 
+  private handleThemeChange = (): void => {
+    if (!this.hasUpdated) return;
+    const nextKey = JSON.stringify(this.theme());
+    if (nextKey === this.lastThemeKey) return;
+    void this.build();
+  };
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+      this.themeObserver = new MutationObserver(this.handleThemeChange);
+      this.themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme', 'class'],
+      });
+    }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.colorSchemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+      this.colorSchemeMedia.addEventListener?.('change', this.handleThemeChange);
+    }
+    if (this.hasUpdated) {
+      const nextKey = JSON.stringify(this.theme());
+      if (nextKey !== this.lastThemeKey) {
+        void this.build();
+      }
+    }
+  }
+
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.themeObserver?.disconnect();
+    this.themeObserver = null;
+    this.colorSchemeMedia?.removeEventListener?.('change', this.handleThemeChange);
+    this.colorSchemeMedia = null;
   }
 
   override updated(changed: Map<string, unknown>): void {
@@ -115,7 +151,16 @@ export class ScionArtifactMarkdownFrame extends LitElement {
   private theme(): Partial<PreviewTheme> {
     const cs = getComputedStyle(this);
     const v = (name: string): string => cs.getPropertyValue(name);
+    const rawScheme = cs.getPropertyValue('color-scheme').trim().toLowerCase();
+    const colorScheme =
+      rawScheme === 'dark' || rawScheme === 'light'
+        ? rawScheme
+        : document.documentElement.getAttribute('data-theme') === 'dark' ||
+            document.documentElement.classList.contains('sl-theme-dark')
+          ? 'dark'
+          : 'light';
     return {
+      colorScheme,
       text: v('--scion-text'),
       muted: v('--scion-text-muted'),
       border: v('--scion-border'),
@@ -143,8 +188,10 @@ export class ScionArtifactMarkdownFrame extends LitElement {
   }
 
   private async build(): Promise<void> {
+    const gen = ++this.buildGen;
     try {
       const renderer = await getMarkdownRenderer();
+      if (gen !== this.buildGen) return;
       const source =
         this.critic === 'clean' || this.critic === 'accept'
           ? projectCritic(this.content, this.critic)
@@ -159,13 +206,16 @@ export class ScionArtifactMarkdownFrame extends LitElement {
         entryPath: this.entryPath,
         files: this.files,
       });
-      this.srcdoc = previewDocument(body, this.theme(), {
+      const theme = this.theme();
+      this.lastThemeKey = JSON.stringify(theme);
+      this.srcdoc = previewDocument(body, theme, {
         marginNotes: this.marginNotes && this.critic !== 'off',
         sideNote: this.critic === 'off' ? '' : this.sideNote,
         sideNoteEmpty: this.sideNoteEmpty,
       });
       this.error = null;
     } catch (err) {
+      if (gen !== this.buildGen) return;
       console.error('Failed to render markdown:', err);
       this.error = 'Failed to render markdown preview';
     }

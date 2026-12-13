@@ -223,6 +223,7 @@ export function rewriteImages(
 
 /** Colors the preview document takes from the page's theme. */
 export interface PreviewTheme {
+  colorScheme: string;
   text: string;
   muted: string;
   border: string;
@@ -249,6 +250,7 @@ export interface PreviewTheme {
 }
 
 const DEFAULT_THEME: PreviewTheme = {
+  colorScheme: 'light',
   text: '#1e293b',
   muted: '#64748b',
   border: '#e2e8f0',
@@ -325,11 +327,12 @@ export function previewDocument(
   for (const k of Object.keys(DEFAULT_THEME) as (keyof PreviewTheme)[]) {
     if (theme[k] !== undefined) t[k] = cssValue(theme[k]!, DEFAULT_THEME[k]);
   }
+  t.colorScheme = t.colorScheme === 'dark' ? 'dark' : 'light';
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">
 <base target="_blank">
 <style>
-html,body{margin:0;background:${t.surface};color:${t.text}}
+html,body{margin:0;color-scheme:${t.colorScheme};background:${t.surface};color:${t.text}}
 body{padding:1.5rem 2rem;font:0.9375rem/1.7 system-ui,-apple-system,'Segoe UI',sans-serif;overflow-wrap:break-word}
 h1,h2,h3,h4,h5,h6{margin:1.5em 0 .5em;font-weight:600;line-height:1.3}
 body>:first-child{margin-top:0}
