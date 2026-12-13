@@ -1640,6 +1640,16 @@ func (s *Server) submitTriggerRuleProposal(
 		return false
 	}
 
+	if decisionRowID != "" {
+		if created, gerr := s.store.GetDecision(ctx, decisionRowID); gerr == nil && created != nil {
+			chatKey := created.ChatKey
+			if chatKey == "" {
+				chatKey = ruleProposalChatKey(projectID)
+			}
+			s.publishDecisionUpdatedEventAt(projectID, created.MessageID, chatKey, s.decisionViewFor(ctx, created))
+		}
+	}
+
 	view := s.buildRuleProposalView(ctx, proposal)
 	writeJSON(w, http.StatusAccepted, RuleProposalSubmitResponse{
 		Proposed:    true,

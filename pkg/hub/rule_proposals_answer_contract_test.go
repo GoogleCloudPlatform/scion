@@ -853,9 +853,10 @@ func parseSSEDecisionUpdatedFrames(t *testing.T, raw string) []struct {
 
 // TestRuleProposalSSE_DecisionUpdatedFilteredByRuleProposalReadAccess verifies
 // that on project.<pid>.chat.decision.updated:
-//   - a project-viewer SSE stream receives nothing on rule-proposal approve,
-//     reject, withdraw, or expiry;
-//   - a trigger.create holder receives exactly one event per closure;
+//   - a project-viewer SSE stream receives nothing on rule-proposal creation,
+//     approve, reject, withdraw, or expiry;
+//   - a trigger.create holder receives one pending event on creation and one
+//     withdrawn event per closure;
 //   - non-rule-proposal decision events are delivered unchanged to both;
 //   - unparseable payloads and mismatched project threadIds fail closed.
 func TestRuleProposalSSE_DecisionUpdatedFilteredByRuleProposalReadAccess(t *testing.T) {
@@ -914,27 +915,39 @@ func TestRuleProposalSSE_DecisionUpdatedFilteredByRuleProposalReadAccess(t *test
 			strings.Contains(viewerStream.rec.String(), nonRPKey)
 	}, 5*time.Second, 10*time.Millisecond)
 
-	// Owner receives exactly 1 event per RP closure + 1 non-RP event.
+	// Owner receives 1 pending event on creation + 1 withdrawn event per closure + 1 non-RP event.
 	ownerFrames := parseSSEDecisionUpdatedFrames(t, ownerStream.rec.String())
-	rpRowCounts := map[string]int{}
+	rpPendingCounts := map[string]int{}
+	rpWithdrawnCounts := map[string]int{}
+	rpOtherCounts := map[string]int{}
 	nonRPCount := 0
 	for _, fr := range ownerFrames {
 		if _, isRP := isRuleProposalChatKey(fr.Data.ThreadID); isRP {
-			rpRowCounts[fr.Data.Decision.RowID]++
+			switch fr.Data.Decision.Status {
+			case store.DecisionStatusPending:
+				rpPendingCounts[fr.Data.Decision.RowID]++
+			case store.DecisionStatusWithdrawn:
+				rpWithdrawnCounts[fr.Data.Decision.RowID]++
+			default:
+				rpOtherCounts[fr.Data.Decision.RowID]++
+			}
 		} else if fr.Data.Decision.Key == nonRPKey {
 			nonRPCount++
 		}
 	}
 	assert.Equal(t, 1, nonRPCount, "owner must receive the non-RP decision event")
+	assert.Empty(t, rpOtherCounts, "unexpected rule-proposal decision status on SSE")
 	for label, rowID := range map[string]string{
 		"approve":  subApprove.DecisionRef,
 		"reject":   subReject.DecisionRef,
 		"withdraw": subWithdraw.DecisionRef,
 		"expiry":   subExpire.DecisionRef,
 	} {
-		assert.Equal(t, 1, rpRowCounts[rowID], "owner must receive exactly one SSE event for %s closure", label)
+		assert.Equal(t, 1, rpPendingCounts[rowID], "owner must receive exactly one pending SSE event on %s creation", label)
+		assert.Equal(t, 1, rpWithdrawnCounts[rowID], "owner must receive exactly one withdrawn SSE event on %s closure", label)
 	}
-	assert.Len(t, rpRowCounts, 4, "owner must receive exactly 4 distinct RP closure events")
+	assert.Len(t, rpPendingCounts, 4, "owner must receive exactly 4 distinct RP creation events")
+	assert.Len(t, rpWithdrawnCounts, 4, "owner must receive exactly 4 distinct RP closure events")
 
 	// Project-viewer receives 0 RP closure events and 1 non-RP event.
 	viewerFrames := parseSSEDecisionUpdatedFrames(t, viewerStream.rec.String())
