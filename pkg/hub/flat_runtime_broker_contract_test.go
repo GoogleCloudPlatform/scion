@@ -1272,9 +1272,10 @@ func TestFlatReincarnate_FlatToFlatExportMoveEndToEnd(t *testing.T) {
 //     planReincarnateMove (matching create and in-place reincarnate; broker
 //     decides fail-closed).
 func TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck(t *testing.T) {
+	const crHostSA = "cr-instance@cr-project.iam.gserviceaccount.com"
 	ctx := context.Background()
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
-	enforceSAAssign(f.srv, store.NewFakeCallerPermissionChecker())
+	enforceSAAssign(f.srv, store.NewFakeCallerPermissionChecker().AllowTarget(crHostSA))
 	f.project.GitRemote = "https://example.com/flat-host-sa.git"
 	require.NoError(t, f.s.UpdateProject(ctx, f.project))
 
@@ -1396,6 +1397,8 @@ func TestFlatReincarnate_MoveHostSARecordPrecedenceAndCloudRunIdentityPrecheck(t
 		RuntimeTarget:    &api.RuntimeTargetDescriptor{ID: tid("flat-cr-dst-target-" + t.Name()), Type: "cloudrun", DisplayName: "Flat Cloud Run"},
 	}
 	require.NoError(t, f.s.CreateRuntimeBroker(ctx, dstCR))
+	_, err := f.s.SetRuntimeBrokerGCPHost(ctx, dstCR.ID, crHostSA, "cr-project")
+	require.NoError(t, err)
 	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
 		ProjectID: f.project.ID, BrokerID: dstCR.ID, BrokerName: dstCR.Name, Status: store.BrokerStatusOnline,
 	}))
