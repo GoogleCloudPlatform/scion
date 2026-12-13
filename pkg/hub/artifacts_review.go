@@ -678,6 +678,9 @@ func dispatchArtifactReviewMentions(
 	ownerNotified bool,
 	skipPrincipals []artifactmentions.Principal,
 ) {
+	if !requestCredentialBindsIdentity(ctx) {
+		return
+	}
 	svc := s.artifactRefResolver()
 	if svc == nil || s.store == nil {
 		return

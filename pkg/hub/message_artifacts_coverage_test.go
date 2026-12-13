@@ -408,9 +408,10 @@ func TestArtifactRefResolverReachableOnlyFromRequestContexts(t *testing.T) {
 	// the caller of ctx; it is pinned below and by
 	// TestArtifactRecipientCheckIsWarningOnly.
 	wantResolver := map[stripSiteKey]bool{
-		{"message_artifacts.go", "resolveArtifactRefs"}:      true,
-		{"message_artifacts.go", "artifactRecipientWarning"}: true,
-		{"inbox_reviews.go", "inboxReviewsCategory"}:         true,
+		{"message_artifacts.go", "resolveArtifactRefs"}:           true,
+		{"message_artifacts.go", "artifactRecipientWarning"}:      true,
+		{"inbox_reviews.go", "inboxReviewsCategory"}:              true,
+		{"artifacts_review.go", "dispatchArtifactReviewMentions"}: true,
 	}
 	if len(got["artifactRefResolver"]) == 0 {
 		t.Fatal("found no artifactRefResolver call sites: scanner broken")

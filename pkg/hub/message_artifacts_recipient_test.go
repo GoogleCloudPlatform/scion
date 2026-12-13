@@ -256,12 +256,14 @@ var recipientCheckSymbols = map[string]map[moduleFuncKey]bool{
 	"RecipientMayNotRead": {{"pkg/hub/message_artifacts.go", "artifactRecipientWarning"}: true},
 	"ResolveRecipient": {
 		{"pkg/artifacts/recipient.go", "RecipientMayNotRead"}:            true,
+		{"pkg/artifacts/recipient.go", "PrincipalCanRead"}:               true,
 		{"pkg/artifacts/review_sessions.go", "readableOpenReviews"}:      true,
 		{"pkg/artifacts/review_drafts.go", "ReapLostAccessReviewDrafts"}: true,
 		{"pkg/artifacts/review_drafts.go", "ReapReviewRequests"}:         true,
 		{"pkg/artifacts/review_requests.go", "classifyReviewer"}:         true,
 		{"pkg/artifacts/review_requests.go", "handleListReviewRequests"}: true,
 	},
+	"PrincipalCanRead":    {{"pkg/hub/artifacts_review.go", "CanPrincipalRead"}: true},
 	"readableOpenReviews": {{"pkg/artifacts/review_sessions.go", "checkOpenReviews"}: true},
 	"recipientIdentity":   {{"pkg/hub/artifacts_recipient.go", "ResolveRecipient"}: true},
 	"agentChainAllowsErr": {
