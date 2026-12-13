@@ -1252,13 +1252,13 @@ func TestTruncateUTF8(t *testing.T) {
 		} {
 			got := tc.f(s)
 			if !utf8.ValidString(got) {
-				t.Errorf("%s(%q...) = %q: not valid UTF-8", tc.name, s[:8], got)
+				t.Errorf("%s(%q) = %q: not valid UTF-8", tc.name, s, got)
 			}
 			if len(got) > tc.max {
 				t.Errorf("%s: result is %d bytes, want at most %d", tc.name, len(got), tc.max)
 			}
 			if !strings.HasSuffix(got, "...") || !strings.HasPrefix(s, strings.TrimSuffix(got, "...")) {
-				t.Errorf("%s(%q...) = %q: want a prefix of the input plus \"...\"", tc.name, s[:8], got)
+				t.Errorf("%s(%q) = %q: want a prefix of the input plus \"...\"", tc.name, s, got)
 			}
 			// The back-off to a rune boundary is at most 3 bytes.
 			if len(got) < tc.max-3 {
