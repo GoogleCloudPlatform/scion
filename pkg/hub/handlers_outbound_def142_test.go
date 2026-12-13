@@ -373,6 +373,56 @@ func TestDEF142_AC3_NotFound_vs_NotParticipant_ByteIdentical(t *testing.T) {
 	assert.Contains(t, body1, "could not be resolved")
 }
 
+// TestDEF142_AC3_NotParticipant_IncludesMemberErrorAndRemedy pins that when an
+// agent sends to conv:<id> for a conversation it is not a member of, the Hub's
+// collapsed 400 error tells the caller they are not a member of the
+// conversation (or it does not exist) and suggests messaging by name instead,
+// while staying byte-identical to a nonexistent conversation UUID.
+func TestDEF142_AC3_NotParticipant_IncludesMemberErrorAndRemedy(t *testing.T) {
+	srv, s, project, agent, user := def138Setup(t)
+	ctx := context.Background()
+
+	otherAgentID := tid("d142-member-err-other-agent")
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:        otherAgentID,
+		Name:      "d142-member-err-other",
+		Slug:      "d142-member-err-other",
+		ProjectID: project.ID,
+		Phase:     "running",
+	}))
+	otherUserID := tid("d142-member-err-other-user")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID:          otherUserID,
+		Email:       "d142-member-err-other@example.com",
+		DisplayName: "Other User",
+	}))
+
+	dmKey, err := messages.DMConversationKey("agent", otherAgentID, "user", otherUserID)
+	require.NoError(t, err)
+
+	dmConv, err := s.UpsertConversationByExternalRef(ctx, &store.Conversation{
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: dmKey,
+		DriftState:  "active",
+	})
+	require.NoError(t, err)
+
+	rrNotMember := postOutboundWithRef(t, srv, project.ID, agent.ID, user.Email,
+		"hello to foreign dm", "conv:"+dmConv.ID)
+	require.Equal(t, http.StatusBadRequest, rrNotMember.Code)
+
+	body := rrNotMember.Body.String()
+	assert.Contains(t, body, "not a member of this conversation")
+	assert.Contains(t, body, "@<agent-name>")
+
+	// Anti-oracle parity: a nonexistent UUID still gets the exact same body.
+	rrMissing := postOutboundWithRef(t, srv, project.ID, agent.ID, user.Email,
+		"hello to missing conv", "conv:00000000-dead-beef-0000-000000000042")
+	require.Equal(t, http.StatusBadRequest, rrMissing.Code)
+	assert.Equal(t, rrMissing.Body.String(), body)
+}
+
 // ---------------------------------------------------------------------------
 // DEF-142 AC-3 allowlist: disclosableResolutionReason must be the single
 // artefact every ResolutionError reason passes through. Unknown reasons

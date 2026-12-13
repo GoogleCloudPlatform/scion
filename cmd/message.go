@@ -218,6 +218,13 @@ Message body can be provided as:
 For --body-file and stdin, trailing CR/LF characters are trimmed; all other text,
 including interior newlines, is sent exactly as read.
 
+Mentions in message body:
+  Writing @<agent-name> anywhere in the message body delivers a mention
+  notification to that agent (in conversations and direct messages alike).
+  To reference an agent without notifying it (for example in example text),
+  omit @ or place it inside a fenced code block, > quote line, or multi-token
+  inline code span.
+
 The shell expands backticks and $(...) inside double-quoted arguments before
 scion runs, executing them and splicing in their output. To send code or
 shell snippets verbatim, use --body-file or stdin with a quoted heredoc:
@@ -793,6 +800,20 @@ func isSendTimeoutError(err error) bool {
 func outboundMessageSendError(recipient string, err error) error {
 	if isSendTimeoutError(err) {
 		return wrapHubError(fmt.Errorf("timed out waiting for Hub confirmation sending message to %s; delivery status is unknown (the Hub may still deliver it). Check the conversation before resending: %w", recipient, err))
+	}
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.Code == apiclient.ErrCodeMessageDenied {
+			if reason, _ := apiErr.Details["reason"].(string); reason == "sender_not_group_participant" {
+				return wrapHubError(fmt.Errorf("not a member of this conversation (%s); message the agent by name (@<agent-name>) instead: %w", recipient, err))
+			}
+		}
+		if strings.HasPrefix(recipient, "conv:") &&
+			apiErr.StatusCode == http.StatusBadRequest &&
+			apiErr.Code == apiclient.ErrCodeInvalidRequest &&
+			apiErr.Message == "conversation_ref could not be resolved" {
+			return wrapHubError(fmt.Errorf("not a member of this conversation (%s) or it does not exist; message the agent by name (@<agent-name>) or user (@<email>) instead: %w", recipient, err))
+		}
 	}
 	return wrapHubError(fmt.Errorf("failed to send message to %s: %w", recipient, err))
 }
