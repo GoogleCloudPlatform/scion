@@ -28,7 +28,7 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-key
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
-import { executeImportBundle } from '../../client/project-bundle.js';
+import { executeImportBundle, executeImportBundleFromUrl } from '../../client/project-bundle.js';
 import type { Capabilities } from '../../shared/types.js';
 import { can } from '../../shared/types.js';
 import { projectTemplateBundlesEnabled } from '../../utils/feature-flags.js';
@@ -388,16 +388,20 @@ export class ScionProjectTemplateList extends LitElement {
   }
 
   private async confirmImportTemplate(): Promise<void> {
-    if (!this.importState?.canSubmit || !this.importState.file) return;
+    const state = this.importState;
+    const hasSource = Boolean(state?.file || state?.sourceUrl);
+    if (!state?.canSubmit || !hasSource) return;
     this.importSubmitting = true;
     this.importError = '';
     try {
       const req = {
-        ...this.importState.request,
+        ...state.request,
         asTemplate: true,
         ...(this.importTemplateName.trim() ? { name: this.importTemplateName.trim() } : {}),
       };
-      const res = await executeImportBundle(this.importState.file, req);
+      const res = state.file
+        ? await executeImportBundle(state.file, req)
+        : await executeImportBundleFromUrl(state.sourceUrl!, req);
       showToast(`Imported template "${res.project.name}"`, 'success');
       this.closeImportDialog();
       await this.load();
@@ -724,8 +728,9 @@ export class ScionProjectTemplateList extends LitElement {
 
   private renderImportDialog() {
     if (!this.importDialogOpen) return nothing;
+    const hasImportSource = Boolean(this.importState?.file || this.importState?.sourceUrl);
     const submitDisabled =
-      this.importSubmitting || !this.importState?.canSubmit || !this.importState?.file;
+      this.importSubmitting || !this.importState?.canSubmit || !hasImportSource;
     return html`
       <sl-dialog
         class="import-dialog"

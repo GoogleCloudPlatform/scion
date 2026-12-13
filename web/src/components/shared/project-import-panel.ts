@@ -31,8 +31,11 @@ import { customElement, property, state } from 'lit/decorators.js';
 import {
   dryRunImportApplication,
   dryRunImportBundle,
+  dryRunImportBundleFromUrl,
+  shortCommit as shortBundleCommit,
   shortDigest,
   validateBundleSlug,
+  validateImportSourceUrl,
   type ImportPlan,
   type ImportRequest,
   type PlanAcknowledgement,
@@ -43,10 +46,13 @@ import { buildApplicationSourceUrl, shortCommit } from '../../client/project-app
 import { getMarkdownRenderer } from '../../utils/markdown.js';
 import './bundle-item-tree.js';
 
+export type BundleInputMode = 'file' | 'url';
+
 export interface ImportPanelStateDetail {
   canSubmit: boolean;
   blockReason: string | null;
   file: File | null;
+  sourceUrl: string | null;
   plan: ImportPlan | null;
   request: ImportRequest;
 }
@@ -85,11 +91,15 @@ export class ScionProjectImportPanel extends LitElement {
   @property({ type: Boolean }) asTemplate = false;
   @property({ type: String }) sourceMode: 'archive' | 'application' = 'archive';
 
+  @state() private bundleInputMode: BundleInputMode = 'file';
   @state() private file: File | null = null;
   @state() private repoUrl = '';
   @state() private sourceRef = '';
   @state() private subPath = '';
   @state() private resolvedSourceUrl = '';
+  @state() private sourceUrlInput = '';
+  @state() private inspectedSourceUrl = '';
+  @state() private urlError: string | null = null;
   @state() private dragOver = false;
   @state() private loading = false;
   @state() private error: string | null = null;
@@ -109,6 +119,41 @@ export class ScionProjectImportPanel extends LitElement {
   static override styles = css`
     :host {
       display: block;
+    }
+
+    .source-switcher {
+      margin-bottom: 0.75rem;
+    }
+
+    .source-switcher sl-radio-group::part(form-control-label) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .url-import-box {
+      padding: 1rem 1.25rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-bg-subtle);
+      margin-bottom: 1rem;
+    }
+
+    .url-input-row {
+      display: flex;
+      align-items: flex-end;
+      gap: 0.5rem;
+    }
+
+    .url-input-row sl-input {
+      flex: 1 1 auto;
+      min-width: 0;
     }
 
     .dropzone {
@@ -543,6 +588,10 @@ export class ScionProjectImportPanel extends LitElement {
     if (this.asTemplate) req.asTemplate = true;
     if (this.acknowledged) req.acknowledgeExecutableContent = true;
     if (this.plan?.digest) req.expectedDigest = this.plan.digest;
+    if (this.sourceMode !== 'application' && this.bundleInputMode === 'url') {
+      if (this.inspectedSourceUrl) req.sourceUrl = this.inspectedSourceUrl;
+      if (this.plan?.sourceCommit) req.expectedSourceCommit = this.plan.sourceCommit;
+    }
     if (this.excludedIds.length > 0) {
       req.selection = { exclude: [...this.excludedIds] };
     }
@@ -568,8 +617,17 @@ export class ScionProjectImportPanel extends LitElement {
           blockReason: 'Enter a git repository URL and fetch preview first.',
         };
       }
-    } else if (!this.file) {
-      return { canSubmit: false, blockReason: 'Upload a .scion-project.tgz bundle first.' };
+    } else if (this.bundleInputMode === 'file') {
+      if (!this.file) {
+        return { canSubmit: false, blockReason: 'Upload a .scion-project.tgz bundle first.' };
+      }
+    } else if (!this.inspectedSourceUrl) {
+      return {
+        canSubmit: false,
+        blockReason: this.loading
+          ? 'Inspecting bundle…'
+          : 'Enter and inspect a remote bundle URL first.',
+      };
     }
     if (this.loading) {
       return { canSubmit: false, blockReason: 'Inspecting bundle…' };
@@ -612,12 +670,15 @@ export class ScionProjectImportPanel extends LitElement {
 
   private emitState(): void {
     const { canSubmit, blockReason } = this.computeSubmitGate();
+    const isArchiveFile = this.sourceMode !== 'application' && this.bundleInputMode === 'file';
+    const isArchiveUrl = this.sourceMode !== 'application' && this.bundleInputMode === 'url';
     this.dispatchEvent(
       new CustomEvent<ImportPanelStateDetail>('import-state-change', {
         detail: {
           canSubmit,
           blockReason,
-          file: this.file,
+          file: isArchiveFile ? this.file : null,
+          sourceUrl: isArchiveUrl && this.inspectedSourceUrl ? this.inspectedSourceUrl : null,
           plan: this.plan,
           request: this.buildImportRequest(),
         },
@@ -627,12 +688,55 @@ export class ScionProjectImportPanel extends LitElement {
     );
   }
 
-  private async runDryRun(resetChoices: boolean): Promise<void> {
-    if (this.sourceMode === 'application') {
-      if (!this.resolvedSourceUrl) return;
-    } else if (!this.file) {
-      return;
+  private resetInspectionState(): void {
+    this.plan = null;
+    this.allItems = [];
+    this.excludedIds = [];
+    this.conflictChoices = {};
+    this.acknowledged = false;
+    this.gitRemoteOverride = '';
+    this.readmeOpen = false;
+    this.renderedReadmeSource = '';
+    this.error = null;
+  }
+
+  private setBundleInputMode(mode: BundleInputMode): void {
+    if (this.bundleInputMode === mode) return;
+    ++this.dryRunGeneration;
+    this.bundleInputMode = mode;
+    this.loading = false;
+    this.urlError = null;
+    this.resetInspectionState();
+    if (mode === 'url') {
+      this.file = null;
+    } else {
+      this.inspectedSourceUrl = '';
     }
+    this.emitState();
+  }
+
+  private async runDryRun(resetChoices: boolean): Promise<void> {
+    const isApp = this.sourceMode === 'application';
+    const inputMode = this.bundleInputMode;
+    const targetUrl =
+      !isApp && inputMode === 'url'
+        ? (resetChoices ? this.sourceUrlInput : this.inspectedSourceUrl).trim()
+        : '';
+
+    if (isApp) {
+      if (!this.resolvedSourceUrl) return;
+    } else if (inputMode === 'file') {
+      if (!this.file) return;
+    } else {
+      const validationError = validateImportSourceUrl(targetUrl);
+      if (validationError) {
+        this.urlError = validationError;
+        this.emitState();
+        return;
+      }
+      this.urlError = null;
+    }
+
     const gen = ++this.dryRunGeneration;
     this.loading = true;
     this.error = null;
@@ -647,16 +751,20 @@ export class ScionProjectImportPanel extends LitElement {
         req.selection = { exclude: [...this.excludedIds] };
       }
 
-      const plan =
-        this.sourceMode === 'application'
-          ? await dryRunImportApplication({
-              ...req,
-              sourceUrl: this.resolvedSourceUrl,
-              application: { bind: true },
-            })
-          : await dryRunImportBundle(this.file!, req);
+      const plan = isApp
+        ? await dryRunImportApplication({
+            ...req,
+            sourceUrl: this.resolvedSourceUrl,
+            application: { bind: true },
+          })
+        : inputMode === 'file'
+          ? await dryRunImportBundle(this.file!, req)
+          : await dryRunImportBundleFromUrl(targetUrl, req);
       if (gen !== this.dryRunGeneration) return;
 
+      if (!isApp && inputMode === 'url') {
+        this.inspectedSourceUrl = targetUrl;
+      }
       this.plan = plan;
       this.renderedReadmeSource = '';
 
@@ -695,6 +803,9 @@ export class ScionProjectImportPanel extends LitElement {
       if (resetChoices) {
         this.plan = null;
         this.allItems = [];
+        if (!isApp && inputMode === 'url') {
+          this.inspectedSourceUrl = '';
+        }
       }
     } finally {
       if (gen === this.dryRunGeneration) {
@@ -702,6 +813,35 @@ export class ScionProjectImportPanel extends LitElement {
         this.emitState();
       }
     }
+  }
+
+  private handleUrlInputChange(value: string): void {
+    this.sourceUrlInput = value;
+    this.urlError = null;
+    if (this.inspectedSourceUrl && value.trim() !== this.inspectedSourceUrl) {
+      ++this.dryRunGeneration;
+      this.loading = false;
+      this.inspectedSourceUrl = '';
+      this.resetInspectionState();
+      this.emitState();
+    } else if (this.error) {
+      this.error = null;
+      this.emitState();
+    }
+  }
+
+  private handleUrlClear(): void {
+    ++this.dryRunGeneration;
+    this.loading = false;
+    this.sourceUrlInput = '';
+    this.inspectedSourceUrl = '';
+    this.urlError = null;
+    this.resetInspectionState();
+    this.emitState();
+  }
+
+  private handleUrlInspect(): void {
+    void this.runDryRun(true);
   }
 
   private handleFilePicked(file: File | null): void {
@@ -869,6 +1009,81 @@ export class ScionProjectImportPanel extends LitElement {
     `;
   }
 
+  private renderSourceSwitcher(): TemplateResult {
+    return html`
+      <div class="source-switcher">
+        <sl-radio-group
+          label="Bundle source"
+          size="small"
+          .value=${this.bundleInputMode}
+          data-import-source-mode
+          @sl-change=${(e: Event) => {
+            const val = (e.target as HTMLElement & { value: string }).value;
+            if (val === 'file' || val === 'url') {
+              this.setBundleInputMode(val);
+            }
+          }}
+        >
+          <sl-radio-button value="file" data-import-source-file>
+            <sl-icon slot="prefix" name="upload"></sl-icon>
+            Upload file
+          </sl-radio-button>
+          <sl-radio-button value="url" data-import-source-url>
+            <sl-icon slot="prefix" name="link-45deg"></sl-icon>
+            Import from URL
+          </sl-radio-button>
+        </sl-radio-group>
+      </div>
+    `;
+  }
+
+  private renderUrlInput(): TemplateResult {
+    return html`
+      <div class="url-import-box" data-bundle-url-box>
+        <div class="url-input-row">
+          <sl-input
+            label="Bundle URL"
+            size="small"
+            clearable
+            placeholder="https://github.com/org/repo/tree/main/templates/my-bundle"
+            .value=${this.sourceUrlInput}
+            ?disabled=${this.loading}
+            data-bundle-url-input
+            @sl-input=${(e: Event) =>
+              this.handleUrlInputChange((e.target as HTMLElement & { value: string }).value)}
+            @sl-clear=${() => this.handleUrlClear()}
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter' && !this.loading) {
+                e.preventDefault();
+                this.handleUrlInspect();
+              }
+            }}
+          >
+            <sl-icon slot="prefix" name="link-45deg"></sl-icon>
+          </sl-input>
+          <sl-button
+            size="small"
+            variant="default"
+            type="button"
+            data-bundle-url-inspect
+            ?loading=${this.loading}
+            ?disabled=${this.loading || !this.sourceUrlInput.trim()}
+            @click=${() => this.handleUrlInspect()}
+          >
+            Inspect
+          </sl-button>
+        </div>
+        ${this.urlError
+          ? html`<div class="field-error" data-bundle-url-error>${this.urlError}</div>`
+          : nothing}
+        <div class="hint">
+          Remote repository or archive URL (<code>https://</code>, <code>http://</code>, or rclone
+          remote). The Hub fetches and verifies the bundle before import.
+        </div>
+      </div>
+    `;
+  }
+
   private renderDropZone(): TemplateResult {
     return html`
       <div
@@ -938,6 +1153,12 @@ export class ScionProjectImportPanel extends LitElement {
               <sl-badge variant="neutral" pill class="mono" data-bundle-digest>
                 ${shortDigest(plan.digest)}
               </sl-badge>
+              ${plan.sourceCommit
+                ? html`<sl-badge variant="neutral" pill class="mono" data-bundle-source-commit>
+                    <sl-icon name="git" style="margin-right: 0.25rem;"></sl-icon>
+                    ${shortBundleCommit(plan.sourceCommit)}
+                  </sl-badge>`
+                : nothing}
             </div>
             <div class="meta-sub">
               ${authors.length > 0 ? html`By <strong>${authors.join(', ')}</strong> · ` : nothing}
@@ -1241,7 +1462,8 @@ export class ScionProjectImportPanel extends LitElement {
     return html`
       ${this.sourceMode === 'application'
         ? this.renderApplicationSourceBox()
-        : this.renderDropZone()}
+        : html`${this.renderSourceSwitcher()}
+          ${this.bundleInputMode === 'file' ? this.renderDropZone() : this.renderUrlInput()}`}
       ${this.loading
         ? html`<div class="loading-box">
             <sl-spinner></sl-spinner>

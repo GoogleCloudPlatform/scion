@@ -252,6 +252,51 @@ export const BUNDLE_PROVENANCE_ANNOTATIONS = {
 const BUNDLE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export const MAX_BUNDLE_SLUG_LENGTH = 63;
 
+/** Checks whether a string contains ASCII/C1 control characters rejected by the Hub. */
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Validates a remote bundle sourceUrl before sending it to POST /api/v1/projects/import. */
+export function validateImportSourceUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return 'Enter a remote bundle URL.';
+  }
+  if (hasControlChars(trimmed)) {
+    return 'URL must not contain control characters.';
+  }
+  if (trimmed.startsWith(':')) {
+    return trimmed.length > 1
+      ? null
+      : 'Enter a valid rclone remote URI (for example :gcs:bucket/path).';
+  }
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if (!parsed.hostname) {
+        return 'Enter a valid http:// or https:// URL.';
+      }
+      return null;
+    } catch {
+      return 'Enter a valid http:// or https:// URL.';
+    }
+  }
+  return 'URL must start with https://, http://, or an rclone remote (:provider:path).';
+}
+
+/** Formats a commit SHA as its first 12 characters for compact display. */
+export function shortCommit(commit: string | undefined): string {
+  if (!commit) return '';
+  return commit.trim().slice(0, 12);
+}
+
 /** Validates a bundle metadata.name or conflict-rename slug. */
 export function validateBundleSlug(value: string): string | null {
   const trimmed = value.trim();
@@ -353,10 +398,11 @@ export async function exportProjectManifest(
   return { yaml, digest };
 }
 
-/** Runs a dry-run inspection against POST /api/v1/projects/import. */
+/** Runs a dry-run inspection against POST /api/v1/projects/import for an uploaded archive. */
 export async function dryRunImportBundle(file: File, req: ImportRequest): Promise<ImportPlan> {
+  const { sourceUrl: _sourceUrl, expectedSourceCommit: _expectedSourceCommit, ...uploadReq } = req;
   const form = new FormData();
-  form.append('request', JSON.stringify({ ...req, dryRun: true }));
+  form.append('request', JSON.stringify({ ...uploadReq, dryRun: true }));
   form.append('bundle', file, file.name);
   const res = await apiFetch('/api/v1/projects/import', {
     method: 'POST',
@@ -370,13 +416,32 @@ export async function dryRunImportBundle(file: File, req: ImportRequest): Promis
   return (await res.json()) as ImportPlan;
 }
 
-/** Executes a real import against POST /api/v1/projects/import. */
+/** Runs a dry-run inspection against POST /api/v1/projects/import for a remote bundle URL. */
+export async function dryRunImportBundleFromUrl(
+  sourceUrl: string,
+  req: ImportRequest
+): Promise<ImportPlan> {
+  const res = await apiFetch('/api/v1/projects/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...req, sourceUrl: sourceUrl.trim(), dryRun: true }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await extractApiError(res, `Failed to inspect remote template bundle (${res.status})`)
+    );
+  }
+  return (await res.json()) as ImportPlan;
+}
+
+/** Executes a real import against POST /api/v1/projects/import for an uploaded archive. */
 export async function executeImportBundle(
   file: File,
   req: ImportRequest
 ): Promise<ProjectImportResponse> {
+  const { sourceUrl: _sourceUrl, expectedSourceCommit: _expectedSourceCommit, ...uploadReq } = req;
   const form = new FormData();
-  form.append('request', JSON.stringify({ ...req, dryRun: false }));
+  form.append('request', JSON.stringify({ ...uploadReq, dryRun: false }));
   form.append('bundle', file, file.name);
   const res = await apiFetch('/api/v1/projects/import', {
     method: 'POST',
@@ -412,6 +477,24 @@ export async function executeImportApplication(req: ImportRequest): Promise<Proj
   });
   if (!res.ok) {
     throw new Error(await extractApiError(res, `Failed to install application (${res.status})`));
+  }
+  return (await res.json()) as ProjectImportResponse;
+}
+
+/** Executes a real import against POST /api/v1/projects/import for a remote bundle URL. */
+export async function executeImportBundleFromUrl(
+  sourceUrl: string,
+  req: ImportRequest
+): Promise<ProjectImportResponse> {
+  const res = await apiFetch('/api/v1/projects/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...req, sourceUrl: sourceUrl.trim(), dryRun: false }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await extractApiError(res, `Failed to import remote template bundle (${res.status})`)
+    );
   }
   return (await res.json()) as ProjectImportResponse;
 }
