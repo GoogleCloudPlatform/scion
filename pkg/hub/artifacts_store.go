@@ -174,6 +174,12 @@ func (s *Server) artifactsHandler() http.Handler {
 	svc.SetReviewWakeOfferer(s.offerArtifactReviewWake)
 	svc.SetReviewDeliveryNotifier(s.notifyArtifactReviewWithDelivery)
 	svc.SetTransferNotifier(s.notifyArtifactTransfer)
+	svc.SetMentionsChecker(func(ctx context.Context, in artifacts.MentionsCheckInput) artifacts.MentionsCheckResponse {
+		return checkArtifactMentions(ctx, s, svc, in)
+	})
+	svc.SetSameProjectTargetChecker(func(ctx context.Context, projectID, kind, ref string) (bool, error) {
+		return isSameProjectMentionTarget(ctx, s, projectID, kind, ref)
+	})
 	svc.SetLogger(s.artifactLog)
 	// Share-link reads are rate limited per client, read through the
 	// hub's trusted proxies the same way as its other pre-auth limits.

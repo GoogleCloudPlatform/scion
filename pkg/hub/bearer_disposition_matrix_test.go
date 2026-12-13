@@ -859,6 +859,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route is gated by default-off hub.artifacts_review_requests (404 while off) and answers uniform 404 when the caller's credential lacks artifact:read in the artifact's home scope or when no open review request exists; TestArtifactsReviewRequestsOnRoutes exercises session and scoped UAT (boundary excluding project -> 404 row unchanged, ceiling lacking artifact:read -> 404 row unchanged, admitting UAT -> 200) dismiss with the experiment on and off",
 		Pin:    "TestArtifactsReviewRequestsOnRoutes",
 	},
+	{OperationID: "artifact.review.mentions.check", Method: "POST", Pattern: "/api/v1/artifacts/{id}/mentions/check"}: {
+		Reason: "the route is gated by default-off hub.artifacts_review_mentions (404 while off) and the artifact service answers 404 when the caller cannot read the artifact, so generic refusal probes and an admitting token with only artifact:create (without artifact:read) get 404; TestArtifactReviewMentions_CheckEndpoint exercises experiment gating, unreadable 404, read-only 403, canReview 200, and canManage 200",
+		Pin:    "TestArtifactReviewMentions_CheckEndpoint",
+	},
 	{OperationID: "artifact.version.upload", Method: "PUT", Pattern: "/api/v1/artifacts/{id}/versions/{seq}/files/{path}"}: {
 		Reason: "the artifact service answers a caller that cannot read the artifact with 404, as for a missing artifact, on every method, so the generic refusal probes get 404 where the matrix expects 403 for a non-GET method; the admitting token carries only artifact:create, not artifact:read, so the read check answers it 404 too; with artifact:read added, the super-admin is neither the fixture artifact's owner nor a write, admin or review grantee, so the write check would answer 403",
 		Pin:    "TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded",

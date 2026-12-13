@@ -787,3 +787,52 @@ const FENCE_HINT =
 const CODE_STRUCTURE_HINT = 'This mark would change which text is code. Place it elsewhere.';
 const UNCLOSED_MARK_HINT =
   'An unclosed CriticMarkup opener earlier in the text would swallow this mark. Remove or close it first.';
+
+/**
+ * Returns the trimmed text of CriticMarkup Comment (`{>>...<<}`) segments in
+ * `reviewed` that were added or changed relative to `base`, using the same
+ * LCS diff as Go's `pkg/artifacts/critic.DiffNewComments`.
+ */
+export function diffNewCriticComments(base: string, reviewed: string): string[] {
+  const revComments = parseCritic(reviewed)
+    .filter((s) => s.kind === 'comment')
+    .map((s) => s.text.trim())
+    .filter((t) => t.length > 0);
+  if (revComments.length === 0) return [];
+
+  const baseComments = parseCritic(base)
+    .filter((s) => s.kind === 'comment')
+    .map((s) => s.text.trim())
+    .filter((t) => t.length > 0);
+  if (baseComments.length === 0) return revComments;
+
+  const n = baseComments.length;
+  const m = revComments.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      if (baseComments[i] === revComments[j]) {
+        dp[i][j] = dp[i + 1][j + 1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+  }
+
+  const matched = new Array<boolean>(m).fill(false);
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (baseComments[i] === revComments[j]) {
+      matched[j] = true;
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+
+  return revComments.filter((_, idx) => !matched[idx]);
+}

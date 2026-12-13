@@ -30,6 +30,8 @@ type fakeDeps struct {
 	agents        []AgentCandidate
 	canRead       map[string]bool
 	canReadErr    map[string]error
+	inProject     map[string]bool // "userID:projectID" -> bool
+	inProjectErr  map[string]error
 	reviewerLabel string
 
 	sentUsers  []UserMentionNotification
@@ -54,6 +56,14 @@ func (f *fakeDeps) CanPrincipalRead(_ context.Context, _, kind, ref string) (boo
 		return false, err
 	}
 	return f.canRead[key], nil
+}
+
+func (f *fakeDeps) IsUserInProject(_ context.Context, userID, projectID string) (bool, error) {
+	key := userID + ":" + projectID
+	if err := f.inProjectErr[key]; err != nil {
+		return false, err
+	}
+	return f.inProject[key], nil
 }
 
 func (f *fakeDeps) ReviewerLabel(_ context.Context, _, _ string) string {
@@ -228,5 +238,160 @@ func TestDispatch_RecipientCap(t *testing.T) {
 	}
 	if res.UsersNotified != messages.MaxMentionRecipients {
 		t.Errorf("UsersNotified = %d, want %d", res.UsersNotified, messages.MaxMentionRecipients)
+	}
+}
+
+func TestCheck_HandlesPrincipalsAndSameProjectGrantEligibility(t *testing.T) {
+	deps := &fakeDeps{
+		users: []UserCandidate{
+			{ID: "u-alice", Email: "alice@example.com", DisplayName: "Alice", Status: "active"},
+			{ID: "u-bob", Email: "bob@example.com", DisplayName: "Bob", Status: "invited"},
+			{ID: "u-cross", Email: "cross@example.com", DisplayName: "Cross User", Status: "active"},
+			{ID: "u-caller", Email: "caller@example.com", DisplayName: "Caller", Status: "active"},
+		},
+		agents: []AgentCandidate{
+			{ID: "a-home-no-read", Slug: "home-bot", Name: "Home Bot", ProjectID: "proj-1"},
+			{ID: "a-other-no-read", Slug: "other-bot", Name: "Other Bot", ProjectID: "proj-2"},
+		},
+		canRead: map[string]bool{
+			"user:u-alice": true,
+		},
+		inProject: map[string]bool{
+			"u-alice:proj-1": true,
+			"u-bob:proj-1":   true,
+			"u-cross:proj-2": true,
+		},
+	}
+
+	res := Check(context.Background(), deps, CheckInput{
+		ArtifactID:     "11111111-1111-1111-1111-111111111111",
+		ScopeKind:      artifacts.ScopeKindProject,
+		ScopeRef:       "proj-1",
+		CallerKind:     artifacts.PrincipalKindUser,
+		CallerRef:      "u-caller",
+		CallerCanGrant: true,
+		Handles:        []string{"alice", "bob@example.com", "caller", "home-bot", "unknown-handle"},
+		Principals: []PrincipalRef{
+			{Kind: artifacts.PrincipalKindUser, Ref: "u-alice"},          // duplicate of handle
+			{Kind: artifacts.PrincipalKindUser, Ref: "u-cross"},          // cross-project user
+			{Kind: artifacts.PrincipalKindAgent, Ref: "a-other-no-read"}, // cross-project agent
+			{Kind: artifacts.PrincipalKindUser, Ref: "u-hidden"},         // unreadable/missing -> unresolved
+			{Kind: artifacts.PrincipalKindUser, Ref: "u-caller"},         // self -> ignored
+		},
+	})
+
+	if !res.CanGrant {
+		t.Fatalf("expected top-level CanGrant=true")
+	}
+	if res.Truncated {
+		t.Fatalf("expected Truncated=false")
+	}
+	if len(res.Unresolved) != 2 || res.Unresolved[0] != "unknown-handle" || res.Unresolved[1] != "user:u-hidden" {
+		t.Errorf("Unresolved = %v, want [unknown-handle user:u-hidden]", res.Unresolved)
+	}
+	if len(res.Recipients) != 5 {
+		t.Fatalf("got %d recipients (%+v), want 5", len(res.Recipients), res.Recipients)
+	}
+
+	// 0: alice (readable -> will_notify, no grant controls)
+	if r := res.Recipients[0]; r.Ref != "u-alice" || r.Status != StatusWillNotify || !r.CanRead || r.CanGrant {
+		t.Errorf("recipient[0] = %+v", r)
+	}
+	// 1: bob (same-project invited user without read -> no_access, canGrant=true, read/review)
+	if r := res.Recipients[1]; r.Ref != "u-bob" || r.Status != StatusNoAccess || r.CanRead || !r.CanGrant ||
+		r.AccountStatus != "invited" || r.DefaultGrantPermission != artifacts.GrantRead ||
+		len(r.AllowedGrantPermissions) != 2 || r.AllowedGrantPermissions[0] != artifacts.GrantRead || r.AllowedGrantPermissions[1] != artifacts.GrantReview {
+		t.Errorf("recipient[1] = %+v", r)
+	}
+	// 2: home-bot (same-project agent without read -> no_access, canGrant=true, read only)
+	if r := res.Recipients[2]; r.Ref != "a-home-no-read" || r.Status != StatusNoAccess || r.CanRead || !r.CanGrant ||
+		r.DefaultGrantPermission != artifacts.GrantRead ||
+		len(r.AllowedGrantPermissions) != 1 || r.AllowedGrantPermissions[0] != artifacts.GrantRead {
+		t.Errorf("recipient[2] = %+v", r)
+	}
+	// 3: u-cross (cross-project user without read -> no_access, canGrant=false)
+	if r := res.Recipients[3]; r.Ref != "u-cross" || r.Status != StatusNoAccess || r.CanRead || r.CanGrant || len(r.AllowedGrantPermissions) != 0 {
+		t.Errorf("recipient[3] = %+v", r)
+	}
+	// 4: a-other-no-read (cross-project agent without read -> no_access, canGrant=false)
+	if r := res.Recipients[4]; r.Ref != "a-other-no-read" || r.Status != StatusNoAccess || r.CanRead || r.CanGrant || len(r.AllowedGrantPermissions) != 0 {
+		t.Errorf("recipient[4] = %+v", r)
+	}
+}
+
+func TestCheck_ReviewerOnlyAndUnhomedCannotGrant(t *testing.T) {
+	deps := &fakeDeps{
+		users: []UserCandidate{
+			{ID: "u-bob", Email: "bob@example.com", DisplayName: "Bob", Status: "active"},
+		},
+		inProject: map[string]bool{
+			"u-bob:proj-1": true,
+		},
+	}
+
+	// Reviewer without canManage/canShare
+	res1 := Check(context.Background(), deps, CheckInput{
+		ArtifactID:     "11111111-1111-1111-1111-111111111111",
+		ScopeKind:      artifacts.ScopeKindProject,
+		ScopeRef:       "proj-1",
+		CallerKind:     artifacts.PrincipalKindUser,
+		CallerRef:      "u-reviewer",
+		CallerCanGrant: false,
+		Handles:        []string{"bob"},
+	})
+	if res1.CanGrant || len(res1.Recipients) != 1 || res1.Recipients[0].CanGrant {
+		t.Errorf("canReview-only caller should have canGrant=false: %+v", res1)
+	}
+
+	// Unhomed artifact with CallerCanGrant=true
+	res2 := Check(context.Background(), deps, CheckInput{
+		ArtifactID:     "11111111-1111-1111-1111-111111111111",
+		ScopeKind:      "",
+		ScopeRef:       "",
+		CallerKind:     artifacts.PrincipalKindUser,
+		CallerRef:      "u-owner",
+		CallerCanGrant: true,
+		Handles:        []string{"bob"},
+	})
+	if res2.CanGrant || len(res2.Recipients) != 1 || res2.Recipients[0].CanGrant {
+		t.Errorf("unhomed artifact should have canGrant=false: %+v", res2)
+	}
+}
+
+func TestCheck_RecipientCapAndFailClosedErrors(t *testing.T) {
+	deps := &fakeDeps{
+		canRead:      make(map[string]bool),
+		canReadErr:   map[string]error{"user:u-00": errors.New("boom")},
+		inProject:    make(map[string]bool),
+		inProjectErr: map[string]error{"u-00:proj-1": errors.New("membership err")},
+	}
+	var handles []string
+	for i := 0; i < messages.MaxMentionRecipients+3; i++ {
+		uid := fmt.Sprintf("u-%02d", i)
+		h := fmt.Sprintf("user%02d", i)
+		deps.users = append(deps.users, UserCandidate{ID: uid, Email: h + "@example.com", DisplayName: h, Status: "active"})
+		deps.canRead["user:"+uid] = true
+		deps.inProject[uid+":proj-1"] = true
+		handles = append(handles, h)
+	}
+
+	res := Check(context.Background(), deps, CheckInput{
+		ArtifactID:     "11111111-1111-1111-1111-111111111111",
+		ScopeKind:      artifacts.ScopeKindProject,
+		ScopeRef:       "proj-1",
+		CallerKind:     artifacts.PrincipalKindUser,
+		CallerRef:      "u-caller",
+		CallerCanGrant: true,
+		Handles:        handles,
+	})
+	if !res.Truncated {
+		t.Errorf("expected Truncated=true")
+	}
+	if len(res.Recipients) != messages.MaxMentionRecipients {
+		t.Fatalf("got %d recipients, want %d", len(res.Recipients), messages.MaxMentionRecipients)
+	}
+	// u-00 had both canReadErr and inProjectErr -> must fail closed (no_access, canGrant=false).
+	if r := res.Recipients[0]; r.Ref != "u-00" || r.Status != StatusNoAccess || r.CanRead || r.CanGrant {
+		t.Errorf("u-00 should fail closed: %+v", r)
 	}
 }
