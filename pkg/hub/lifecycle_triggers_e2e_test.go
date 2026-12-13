@@ -239,7 +239,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		Triggers:    []*store.Trigger{trObj},
 		Mode:        trigger.EvalDryRun,
 	}, trigger.EvalDeps{
-		Rules:            srv.triggerRules(),
+		Rules:            srv.triggerRules,
 		Experiment:       srv.experimentEnabled,
 		SourceAuthorizer: serverTriggerCore{srv: srv},
 	})
@@ -254,7 +254,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		Triggers:    []*store.Trigger{trObj},
 		Mode:        trigger.EvalDryRun,
 	}, trigger.EvalDeps{
-		Rules:            srv.triggerRules(),
+		Rules:            srv.triggerRules,
 		Experiment:       srv.experimentEnabled,
 		SourceAuthorizer: serverTriggerCore{srv: srv},
 	})
