@@ -8,7 +8,7 @@ The Scion CLI is the primary interface for managing agents, projects, and server
 
 These flags are available on all commands:
 
-- `-g, --project <string>`: Project identifier: path, slug (with Hub), or git URL (with Hub).
+- `-g, --project <string>`: Project identifier: path, slug (with Hub), or git URL (with Hub). When targeting a Hub project, `--project` takes the project name or ID as shown by `scion whoami`, not the hub subdomain.
 - `--global`: Use the global project (equivalent to `--project global`).
 - `-p, --profile <name>`: Configuration profile to use.
 - `--format <string>`: Output format (`json` or `plain`).

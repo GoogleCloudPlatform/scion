@@ -232,7 +232,7 @@ Exit `1` with a 5xx/transport error is transient — retry once with a short bac
 {
   "error": {
     "code": "evaluation_not_enabled",
-    "message": "standalone System One evaluation is not enabled for this caller in this project"
+    "message": "standalone System One evaluation is not enabled for agent callers in this project (project setting systemOneEvaluation is off)"
   }
 }
 ```

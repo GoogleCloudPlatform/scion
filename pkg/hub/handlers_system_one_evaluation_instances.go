@@ -178,7 +178,7 @@ func (s *Server) handleProjectSystemOneEvaluationInstances(w http.ResponseWriter
 	callerKind := systemOneEvaluateCallerKind(ctx, identity)
 	if !systemOneEvaluateModeAllowsCaller(cfg.Mode, callerKind) {
 		writeError(w, http.StatusForbidden, ErrCodeEvaluationNotEnabled,
-			"standalone System One evaluation is not enabled for this caller in this project", nil)
+			systemOneEvaluationNotEnabledMessage(callerKind, cfg.Mode), nil)
 		return
 	}
 

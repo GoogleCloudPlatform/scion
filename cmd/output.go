@@ -101,7 +101,10 @@ func writeAPIErrorJSON(out io.Writer, rawBody []byte, apiErr *apiclient.APIError
 		envelope.Error.Details = apiErr.Details
 		envelope.Error.RequestID = apiErr.RequestID
 	}
-	return writeJSONTo(out, envelope)
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc.Encode(envelope)
 }
 
 // injectRequestIDIntoErrorJSON preserves rawBody when it is valid JSON,
@@ -192,10 +195,13 @@ func injectRequestIDIntoErrorJSON(rawBody []byte, requestID string) ([]byte, boo
 			insertPos--
 		}
 
-		encodedID, err := json.Marshal(requestID)
-		if err != nil {
+		var idBuf bytes.Buffer
+		enc := json.NewEncoder(&idBuf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(requestID); err != nil {
 			return trimmed, true
 		}
+		encodedID := bytes.TrimSuffix(idBuf.Bytes(), []byte("\n"))
 
 		var out bytes.Buffer
 		out.Grow(len(trimmed) + len(encodedID) + len(`,"request_id":`))

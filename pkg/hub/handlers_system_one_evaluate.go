@@ -402,6 +402,13 @@ func systemOneEvaluateModeAllowsCaller(mode, callerKind string) bool {
 	}
 }
 
+func systemOneEvaluationNotEnabledMessage(callerKind, mode string) string {
+	return fmt.Sprintf(
+		"standalone System One evaluation is not enabled for %s callers in this project (project setting systemOneEvaluation is %s)",
+		callerKind, mode,
+	)
+}
+
 // handleProjectSystemOneEvaluate handles POST
 // /api/v1/projects/{projectId}/system-one/evaluations (ptone/scion#10138,
 // design §4.1 steps 1–7).
@@ -463,7 +470,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	if !systemOneEvaluateModeAllowsCaller(cfg.Mode, callerKind) {
 		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeEvaluationNotEnabled)
 		writeError(w, http.StatusForbidden, ErrCodeEvaluationNotEnabled,
-			"standalone System One evaluation is not enabled for this caller in this project", nil)
+			systemOneEvaluationNotEnabledMessage(callerKind, cfg.Mode), nil)
 		return
 	}
 

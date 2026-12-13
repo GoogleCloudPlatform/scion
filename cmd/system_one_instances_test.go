@@ -302,3 +302,23 @@ func TestSystemOneEvaluationInstancesTypesMatchHub(t *testing.T) {
 	collectJSONFields(reflect.TypeOf(hubclient.SystemOneEvaluationInstancesResponse{}), "", clientFields)
 	assert.Equal(t, hubFields, clientFields, "hub and hubclient discovery response JSON fields must match")
 }
+
+func TestSystemOneInstancesCLI_JSONErrorRequestID(t *testing.T) {
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-ID", "req-inst-403")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"evaluation_not_enabled","message":"standalone System One evaluation is not enabled for agent callers in this project (project setting systemOneEvaluation is off)"}}`))
+	}
+
+	stdout, _, err := runSystemOneInstancesCLIForTest(t, context.Background(), handler, "proj-s3", []string{"--json"})
+	require.Error(t, err)
+	assert.Equal(t, 5, exitCodeFor(err))
+	var reported *jsonReportedError
+	assert.True(t, errors.As(err, &reported), "refusal with --json must be marked reportedInJSON")
+
+	var decoded map[string]map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stdout), &decoded), "stdout=%s", stdout)
+	assert.Equal(t, "evaluation_not_enabled", decoded["error"]["code"])
+	assert.Equal(t, "req-inst-403", decoded["error"]["request_id"])
+}

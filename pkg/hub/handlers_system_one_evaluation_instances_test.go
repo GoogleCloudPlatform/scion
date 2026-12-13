@@ -142,17 +142,24 @@ func evalInstDoIdentityReq(t *testing.T, srv *Server, ident Identity, cc Credent
 	return rec
 }
 
-func evalInstDecodeErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+func evalInstDecodeError(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
 	t.Helper()
 	var env struct {
 		Error struct {
-			Code string `json:"code"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-		return ""
+		return "", ""
 	}
-	return env.Error.Code
+	return env.Error.Code, env.Error.Message
+}
+
+func evalInstDecodeErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	code, _ := evalInstDecodeError(t, rec)
+	return code
 }
 
 func newEvalInstTestHarness(t *testing.T, handler http.HandlerFunc) *evalInstTestHarness {
@@ -690,11 +697,19 @@ func TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO(t *testing.T) {
 			[]string{"inst-hub-a"}, []string{"inst-hub-a"}, "inst-hub-a")
 		rec := evalInstDoIdentityReq(t, h.srv, h.memberIdent(), h.sessionCC(), http.MethodGet, pathA, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.Equal(t, ErrCodeEvaluationNotEnabled, evalInstDecodeErrorCode(t, rec))
+		code, msg := evalInstDecodeError(t, rec)
+		assert.Equal(t, ErrCodeEvaluationNotEnabled, code)
+		assert.Equal(t,
+			"standalone System One evaluation is not enabled for user callers in this project (project setting systemOneEvaluation is off)",
+			msg)
 
 		rec = evalInstDoIdentityReq(t, h.srv, baselineIdent, baselineCC, http.MethodGet, pathA, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.Equal(t, ErrCodeEvaluationNotEnabled, evalInstDecodeErrorCode(t, rec))
+		code, msg = evalInstDecodeError(t, rec)
+		assert.Equal(t, ErrCodeEvaluationNotEnabled, code)
+		assert.Equal(t,
+			"standalone System One evaluation is not enabled for agent callers in this project (project setting systemOneEvaluation is off)",
+			msg)
 
 		// Mode users -> 200 for user, 403 evaluation_not_enabled for agent.
 		h.configureProjectEval(t, h.project, SystemOneEvaluationModeUsers,
@@ -704,7 +719,11 @@ func TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO(t *testing.T) {
 
 		rec = evalInstDoIdentityReq(t, h.srv, baselineIdent, baselineCC, http.MethodGet, pathA, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.Equal(t, ErrCodeEvaluationNotEnabled, evalInstDecodeErrorCode(t, rec))
+		code, msg = evalInstDecodeError(t, rec)
+		assert.Equal(t, ErrCodeEvaluationNotEnabled, code)
+		assert.Equal(t,
+			"standalone System One evaluation is not enabled for agent callers in this project (project setting systemOneEvaluation is users)",
+			msg)
 
 		// Restore users_and_agents with full filtering fixture.
 		h.configureProjectEval(t, h.project, SystemOneEvaluationModeUsersAndAgents,

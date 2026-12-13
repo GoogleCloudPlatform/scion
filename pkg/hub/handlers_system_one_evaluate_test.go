@@ -387,7 +387,7 @@ func binaryEvalRule(instance string) json.RawMessage {
 	}`)
 }
 
-func decodeEvalAPIErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+func decodeEvalAPIError(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
 	t.Helper()
 	var env struct {
 		Error struct {
@@ -396,7 +396,13 @@ func decodeEvalAPIErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string
 		} `json:"error"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env), "body=%s", rec.Body.String())
-	return env.Error.Code
+	return env.Error.Code, env.Error.Message
+}
+
+func decodeEvalAPIErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	code, _ := decodeEvalAPIError(t, rec)
+	return code
 }
 
 // TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate pins the experiment
@@ -644,7 +650,11 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		})
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq("inst-hub"))
 		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
+		code, msg := decodeEvalAPIError(t, rec)
+		assert.Equal(t, ErrCodeEvaluationNotEnabled, code)
+		assert.Equal(t,
+			"standalone System One evaluation is not enabled for user callers in this project (project setting systemOneEvaluation is off)",
+			msg)
 		assertZeroIO(t)
 	})
 
@@ -660,7 +670,11 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		agentIdent, cc := h.seedAgentIdent(t, h.project.ID, AgentRoleBaseline)
 		rec := doEvalIdentityReq(t, h.srv, agentIdent, cc, http.MethodPost, path, validReq("inst-hub"))
 		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
+		code, msg := decodeEvalAPIError(t, rec)
+		assert.Equal(t, ErrCodeEvaluationNotEnabled, code)
+		assert.Equal(t,
+			"standalone System One evaluation is not enabled for agent callers in this project (project setting systemOneEvaluation is users)",
+			msg)
 		assertZeroIO(t)
 	})
 
@@ -1769,4 +1783,70 @@ func TestVerifyCompiledSystemOneBinding(t *testing.T) {
 		},
 	}, "inst-hub"))
 	assert.Error(t, verifyCompiledSpecBinding(nil, "inst-hub"))
+}
+
+// TestProjectSystemOneEvaluate_EvaluationNotEnabledMessage pins the 403
+// evaluation_not_enabled message for every refused (callerKind, mode) pair
+// the handler can produce, keeping the error code unchanged and content-free.
+func TestProjectSystemOneEvaluate_EvaluationNotEnabledMessage(t *testing.T) {
+	h := newEvalTestHarness(t, nil)
+	h.seedHubInstance(t, "inst-hub", nil)
+
+	path := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
+	text := "test input"
+	body := SystemOneEvaluateRequest{
+		V:     1,
+		Rule:  binaryEvalRule("inst-hub"),
+		Input: &SystemOneEvaluateInput{Text: &text},
+	}
+
+	agentIdent, agentCC := h.seedAgentIdent(t, h.project.ID, AgentRoleBaseline)
+
+	cases := []struct {
+		name    string
+		mode    string
+		call    func() *httptest.ResponseRecorder
+		wantMsg string
+	}{
+		{
+			name: "user_caller_mode_off",
+			mode: SystemOneEvaluationModeOff,
+			call: func() *httptest.ResponseRecorder {
+				return doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, body)
+			},
+			wantMsg: "standalone System One evaluation is not enabled for user callers in this project (project setting systemOneEvaluation is off)",
+		},
+		{
+			name: "agent_caller_mode_off",
+			mode: SystemOneEvaluationModeOff,
+			call: func() *httptest.ResponseRecorder {
+				return doEvalIdentityReq(t, h.srv, agentIdent, agentCC, http.MethodPost, path, body)
+			},
+			wantMsg: "standalone System One evaluation is not enabled for agent callers in this project (project setting systemOneEvaluation is off)",
+		},
+		{
+			name: "agent_caller_mode_users",
+			mode: SystemOneEvaluationModeUsers,
+			call: func() *httptest.ResponseRecorder {
+				return doEvalIdentityReq(t, h.srv, agentIdent, agentCC, http.MethodPost, path, body)
+			},
+			wantMsg: "standalone System One evaluation is not enabled for agent callers in this project (project setting systemOneEvaluation is users)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h.configureProjectEval(t, h.project, tc.mode,
+				[]string{"inst-hub"}, []string{"inst-hub"}, "inst-hub")
+			rec := tc.call()
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			code, msg := decodeEvalAPIError(t, rec)
+			assert.Equal(t, ErrCodeEvaluationNotEnabled, code)
+			assert.Equal(t, tc.wantMsg, msg)
+			assert.NotContains(t, msg, h.member.ID)
+			assert.NotContains(t, msg, h.member.Email)
+			assert.NotContains(t, msg, agentIdent.ID())
+			assert.NotContains(t, msg, h.project.ID)
+		})
+	}
 }

@@ -103,4 +103,80 @@ func TestWriteAPIErrorJSON(t *testing.T) {
 		_, hasReqID := decoded["error"]["request_id"]
 		assert.False(t, hasReqID)
 	})
+
+	t.Run("does_not_html_escape_injected_request_id_or_fallback", func(t *testing.T) {
+		raw := []byte(`{"error":{"code":"invalid_rule","message":"bad"}}`)
+		apiErr := &apiclient.APIError{
+			StatusCode: 400,
+			Code:       "invalid_rule",
+			Message:    "bad",
+			RequestID:  "req<1>&2",
+		}
+		var out bytes.Buffer
+		require.NoError(t, writeAPIErrorJSON(&out, raw, apiErr))
+		assert.Contains(t, out.String(), `"request_id":"req<1>&2"`)
+		assert.NotContains(t, out.String(), `\u003c`)
+		assert.NotContains(t, out.String(), `\u003e`)
+		assert.NotContains(t, out.String(), `\u0026`)
+
+		fallbackErr := &apiclient.APIError{
+			StatusCode: 502,
+			Code:       "internal_error",
+			Message:    "<html>a&b</html>",
+			RequestID:  "req<1>&2",
+		}
+		var fallbackOut bytes.Buffer
+		require.NoError(t, writeAPIErrorJSON(&fallbackOut, []byte("<html>a&b</html>"), fallbackErr))
+		assert.Contains(t, fallbackOut.String(), `"message": "<html>a&b</html>"`)
+		assert.Contains(t, fallbackOut.String(), `"request_id": "req<1>&2"`)
+		assert.NotContains(t, fallbackOut.String(), `\u003c`)
+		assert.NotContains(t, fallbackOut.String(), `\u003e`)
+		assert.NotContains(t, fallbackOut.String(), `\u0026`)
+	})
+
+	t.Run("indented_json_receives_request_id", func(t *testing.T) {
+		raw := []byte("{\n  \"error\": {\n    \"code\": \"invalid_rule\",\n    \"message\": \"bad spec\"\n  }\n}")
+		apiErr := &apiclient.APIError{StatusCode: 400, RequestID: "req-pretty"}
+		var out bytes.Buffer
+		require.NoError(t, writeAPIErrorJSON(&out, raw, apiErr))
+
+		var decoded map[string]map[string]any
+		require.NoError(t, json.Unmarshal(out.Bytes(), &decoded), "output=%s", out.String())
+		assert.Equal(t, "invalid_rule", decoded["error"]["code"])
+		assert.Equal(t, "bad spec", decoded["error"]["message"])
+		assert.Equal(t, "req-pretty", decoded["error"]["request_id"])
+	})
+
+	t.Run("non_object_error_preserved_unchanged", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{name: "string", raw: `{"error":"something went wrong"}`},
+			{name: "null", raw: `{"error":null}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				apiErr := &apiclient.APIError{StatusCode: 400, RequestID: "req-non-obj"}
+				var out bytes.Buffer
+				require.NoError(t, writeAPIErrorJSON(&out, []byte(tc.raw), apiErr))
+				assert.Equal(t, tc.raw+"\n", out.String())
+			})
+		}
+	})
+
+	t.Run("nested_error_without_top_level_error_preserved_unchanged", func(t *testing.T) {
+		raw := `{"outer":{"error":{"code":"inner","message":"nested"}},"status":"fail"}`
+		apiErr := &apiclient.APIError{StatusCode: 400, RequestID: "req-nested"}
+		var out bytes.Buffer
+		require.NoError(t, writeAPIErrorJSON(&out, []byte(raw), apiErr))
+		assert.Equal(t, raw+"\n", out.String())
+	})
+
+	t.Run("top_level_array_preserved_unchanged", func(t *testing.T) {
+		raw := `[{"error":{"code":"bad","message":"array element"}}]`
+		apiErr := &apiclient.APIError{StatusCode: 400, RequestID: "req-array"}
+		var out bytes.Buffer
+		require.NoError(t, writeAPIErrorJSON(&out, []byte(raw), apiErr))
+		assert.Equal(t, raw+"\n", out.String())
+	})
 }
