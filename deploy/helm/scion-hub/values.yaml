@@ -76,9 +76,10 @@ updateStrategy:
   # THE HOSTED HA PREFLIGHT IS A SEPARATE QUESTION AND IT DOES RUN. This
   # paragraph used to end "and the hub's hosted HA preflight does not run at any
   # replica count", which was true at Phase 0 and is false now: the preflight
-  # keys off configuration, not replica count, and a rendered
-  # server.database.driver of postgres turns it on at one replica
-  # (isHADeployment, cmd/server_foreground.go). It is still not a data-safety question - the
+  # keys off configuration (isHADeployment, cmd/server_foreground.go), and the
+  # chart automatically renders server.hub.ha: true when replicaCount > 1 or
+  # when database.driver is postgres with storage.provider gcs (or when hub.ha
+  # is explicitly true). It is still not a data-safety question - the
   # preflight refuses to start, it does not corrupt anything - but "it does not
   # run" was doing work here that it can no longer do. When it runs, the
   # chart supplies every gate it reads from settings.yaml (see database.driver

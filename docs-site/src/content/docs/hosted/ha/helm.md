@@ -409,7 +409,7 @@ auth:
 `helm template` exits non-zero with an error that begins:
 
 ```
-Error: execution error at (scion-hub/templates/secret-settings.yaml:...): This release cannot start the deployment these values describe. database.driver is postgres (...) ... Under auth.mode proxy that preflight refuses this settings.yaml: server.auth.transport.mode is "", and must be iap - set auth.transport.mode: iap; ...
+Error: execution error at (scion-hub/templates/secret-settings.yaml:...): This release cannot start the deployment these values describe. server.hub.ha is true (...) ... Under auth.mode proxy that preflight refuses this settings.yaml: server.auth.transport.mode is "", and must be iap - set auth.transport.mode: iap; ...
 ```
 
 ---

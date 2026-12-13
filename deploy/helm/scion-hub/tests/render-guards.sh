@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=364   # 360 (prior) + 4 (hub.ha explicit HA route, positive twin, SCION_SERVER_HUB_HA extraEnv refusal, config.extra.server.hub.ha refusal).
+EXPECTED_TOTAL=366   # 364 (prior) + 2 (relay-secret-settings server.hub.ha propagation under HA and omission outside HA).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2050,6 +2050,46 @@ else
   failed=$((failed + 1))
 fi
 unset _tp_def _tp_set _tp_rel
+
+executed=$((executed + 1))
+_ha_rel="$(render \
+  "${TRANSPORT[@]}" \
+  --set hub.ha=true \
+  --set conduit.internalTls.enabled=true \
+  --set conduit.internalTls.existingSecret=relay-tls \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set conduit.existingPeerSecret=peer-secret \
+  --set conduit.relayMode=external \
+  --set relay.enabled=true \
+  --set relay.publicUrl=https://relay.example.com \
+  --show-only templates/relay-secret-settings.yaml)"
+if printf '%s\n' "$_ha_rel" | grep -qE '^[[:space:]]+ha:[[:space:]]+true$'; then
+  echo "ok    relay Secret propagates server.hub.ha: true under HA"
+else
+  echo "FAIL  relay Secret did not propagate server.hub.ha: true under HA"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_noha_rel="$(render \
+  --set hub.ha=false \
+  --set conduit.internalTls.enabled=true \
+  --set conduit.internalTls.existingSecret=relay-tls \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set conduit.existingPeerSecret=peer-secret \
+  --set conduit.relayMode=external \
+  --set relay.enabled=true \
+  --set relay.publicUrl=https://relay.example.com \
+  --show-only templates/relay-secret-settings.yaml)"
+if ! printf '%s\n' "$_noha_rel" | grep -qE '^[[:space:]]+ha:[[:space:]]'; then
+  echo "ok    relay Secret omits server.hub.ha outside HA"
+else
+  echo "FAIL  relay Secret emitted server.hub.ha outside HA"
+  failed=$((failed + 1))
+fi
+unset _ha_rel _noha_rel
 
 echo "== hub.publicIngress =="
 executed=$((executed + 1))

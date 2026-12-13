@@ -550,7 +550,7 @@ WHAT THIS RELEASE DOES NOT YET DO
   writes make isHADeployment (cmd/server_foreground.go) true on their own:
 
     hub.extraEnv setting K_SERVICE
-    database.driver: postgres
+    server.hub.ha: true (explicit hub.ha: true, or auto when replicaCount > 1 or database.driver: postgres with storage.provider: gcs)
     storage.provider: gcs with auth.mode: proxy
 
   Any one of them runs validateHostedHAPreflight, whose error aborts startup
