@@ -146,9 +146,13 @@ func (s *Server) dispatchActionResponse(ctx context.Context, r actionResponse) (
 		held, err := s.holdMessageAwaitingResume(dctx, r.Asker, r.Message.ID, r.Message)
 		cancel()
 		if err != nil {
+			reason := err.Error()
+			if isHoldQueueLimitErr(err) {
+				reason = s.agentMessageQueueFullError(r.Asker, err).Message
+			}
 			s.messageLog.Error(prefix+": failed to hold "+r.Label+" for suspended agent", "agent", r.Asker.Slug, "message_id", r.Message.ID, "error", err)
 			fctx, fcancel := finalizationContext(ctx)
-			_ = s.markFailed(fctx, r.Message.ID, err.Error())
+			_ = s.markFailed(fctx, r.Message.ID, reason)
 			fcancel()
 			return false, err
 		}
@@ -173,9 +177,13 @@ func (s *Server) dispatchActionResponse(ctx context.Context, r actionResponse) (
 				return true, nil
 			}
 		}
+		reason := err.Error()
+		if isHoldQueueLimitErr(err) {
+			reason = s.agentMessageQueueFullError(r.Asker, err).Message
+		}
 		s.messageLog.Error(prefix+": failed to deliver "+r.Label, "agent", r.Asker.Slug, "message_id", r.Message.ID, "error", err)
 		fctx, fcancel := finalizationContext(ctx)
-		_ = s.markFailed(fctx, r.Message.ID, err.Error())
+		_ = s.markFailed(fctx, r.Message.ID, reason)
 		fcancel()
 		return false, err
 	}

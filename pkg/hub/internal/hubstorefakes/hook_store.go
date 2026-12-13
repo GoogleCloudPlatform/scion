@@ -252,7 +252,7 @@ type HookStore struct {
 	OnListSkillInjections                              func(ctx context.Context, scope, scopeID string) ([]store.SkillInjection, error)
 	OnMarkAgentDelivery                                func(ctx context.Context, agentID string) (*store.Agent, bool, error)
 	OnMarkMessageFailed                                func(ctx context.Context, id string, reason string) error
-	OnPrepareOrHoldMessage                             func(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode) (store.PrepareOrHoldResult, error)
+	OnPrepareOrHoldMessage                             func(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode, maxBufferAge time.Duration) (store.PrepareOrHoldResult, error)
 	OnPurgeOldScheduledEvents                          func(ctx context.Context, cutoff time.Time) (int, error)
 	OnRecordScheduleRun                                func(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error
 	OnReplaceAgentIdentityKeys                         func(ctx context.Context, agentID, projectID string, keys []string) error
@@ -1766,11 +1766,11 @@ func (h *HookStore) MarkMessageFailed(ctx context.Context, id string, reason str
 	return h.Store.MarkMessageFailed(ctx, id, reason)
 }
 
-func (h *HookStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode) (store.PrepareOrHoldResult, error) {
+func (h *HookStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode, maxBufferAge time.Duration) (store.PrepareOrHoldResult, error) {
 	if h.OnPrepareOrHoldMessage != nil && h.Fault.Active() {
-		return h.OnPrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode)
+		return h.OnPrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode, maxBufferAge)
 	}
-	return h.Store.PrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode)
+	return h.Store.PrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode, maxBufferAge)
 }
 
 func (h *HookStore) PurgeOldScheduledEvents(ctx context.Context, cutoff time.Time) (int, error) {

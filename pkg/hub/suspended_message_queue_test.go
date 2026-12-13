@@ -34,11 +34,15 @@ import (
 
 func TestMessageSuspendedHoldTTL_DefaultAndMaxCap(t *testing.T) {
 	srv := &Server{}
-	assert.Equal(t, 24*time.Hour, srv.messageSuspendedHoldTTL())
-	srv.config.MessageSuspendedHold = 12 * time.Hour
-	assert.Equal(t, 12*time.Hour, srv.messageSuspendedHoldTTL())
-	srv.config.MessageSuspendedHold = 72 * time.Hour
-	assert.Equal(t, 48*time.Hour, srv.messageSuspendedHoldTTL())
+	assert.Equal(t, 10, srv.heldMessagesCap())
+	assert.Equal(t, 10*time.Minute, maxHoldBufferAgeForServer(srv))
+	assert.Equal(t, 10*time.Minute, srv.messageSuspendedHoldTTL())
+	srv.config.MessageSuspendedHold = 12 * time.Minute
+	assert.Equal(t, 12*time.Minute, srv.messageSuspendedHoldTTL())
+	srv.config.MessageSuspendedHold = 30 * time.Minute
+	assert.Equal(t, 15*time.Minute, srv.messageSuspendedHoldTTL())
+	srv.config.MessageReadyHold = 12 * time.Minute
+	assert.Equal(t, 12*time.Minute, maxHoldBufferAgeForServer(srv))
 }
 
 func TestSuspendedMessageQueue_UserDirectMessageQueuedCap409AndRedrivenOnResume(t *testing.T) {
@@ -547,4 +551,51 @@ func TestSuspendedMessageQueue_WebChatSecondaryMentionQueuesSuspendedTargetAndRe
 	calls := disp.getCalls()
 	require.Len(t, calls, 2)
 	assert.Equal(t, secondary.ID, calls[1].Agent.ID)
+}
+
+func TestMessageQueueBounds_ReadyHoldCap409AndAgeLimit409(t *testing.T) {
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseStarting))
+	ctx := context.Background()
+
+	_, err := s.SetAgentRunID(ctx, agent.ID, "run-start-1", nil)
+	require.NoError(t, err)
+
+	disp := &wakeRecordingDispatcher{}
+	srv.SetDispatcher(disp)
+
+	// Override per-agent cap to 2 to verify 409 on hold_kind=ready.
+	rt := srv.holdRuntime()
+	rt.mu.Lock()
+	rt.maxHeldOverride = 2
+	rt.mu.Unlock()
+
+	for i := 1; i <= 2; i++ {
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
+			"message": fmt.Sprintf("starting msg %d", i),
+		})
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var resp MessageDeliveryResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.Held)
+	}
+
+	// 3rd message to starting agent returns 409 agent_message_queue_full (count_limit),
+	// without falling through to broker dispatch.
+	rec3 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
+		"message": "starting overflow",
+	})
+	require.Equal(t, http.StatusConflict, rec3.Code, "body: %s", rec3.Body.String())
+	assert.Contains(t, rec3.Body.String(), ErrCodeAgentMessageQueueFull)
+	assert.Contains(t, rec3.Body.String(), `"reason":"count_limit"`)
+	assert.Contains(t, rec3.Body.String(), `"maxQueuedMessages":2`)
+	assert.Empty(t, disp.getCalls(), "overflow must not dispatch out of order to broker")
+
+	// Verify agentMessageQueueFullError formats age_limit error cleanly.
+	ageErr := srv.agentMessageQueueFullError(agent, store.ErrMessageHoldAgeExceeded)
+	assert.Equal(t, http.StatusConflict, ageErr.HTTPStatus)
+	assert.Equal(t, ErrCodeAgentMessageQueueFull, ageErr.Code)
+	assert.Contains(t, ageErr.Message, "restarting or not yet ready")
+	assert.Contains(t, ageErr.Message, "10m age limit")
+	assert.Equal(t, "age_limit", ageErr.Details["reason"])
+	assert.Equal(t, 600, ageErr.Details["maxBufferAgeSeconds"])
 }

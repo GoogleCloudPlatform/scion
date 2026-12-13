@@ -190,6 +190,21 @@ func (s *Server) holdOrDispatch(
 	return false, err
 }
 
+func isHoldQueueLimitErr(err error) bool {
+	return errors.Is(err, store.ErrMessageHoldCapReached) ||
+		errors.Is(err, store.ErrMessageHoldAgeExceeded)
+}
+
+func formatHoldDuration(d time.Duration) string {
+	if d >= time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	if d >= time.Second && d%time.Second == 0 {
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	}
+	return d.String()
+}
+
 func (s *Server) applyPrepareOrHold(
 	ctx context.Context,
 	agent *store.Agent,
@@ -198,9 +213,12 @@ func (s *Server) applyPrepareOrHold(
 	queueMode store.HoldQueueMode,
 ) (bool, error) {
 	finCtx, finCancel := finalizationContext(ctx)
-	res, err := s.store.PrepareOrHoldMessage(finCtx, agent.ID, messageID, s.heldMessagesCap(), queueMode)
+	res, err := s.store.PrepareOrHoldMessage(finCtx, agent.ID, messageID, s.heldMessagesCap(), queueMode, maxHoldBufferAgeForServer(s))
 	finCancel()
 	if err != nil {
+		if isHoldQueueLimitErr(err) {
+			return false, err
+		}
 		slog.Error("message-hold: prepare or hold message failed",
 			"agent_id", agent.ID, "message_id", messageID, "error", err)
 		return false, errHoldPrepareFailed
@@ -249,14 +267,18 @@ func (s *Server) holdMessageAwaitingReady(
 	}
 	finCtx, finCancel := finalizationContext(ctx)
 	held, err := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
-		MessageID: messageID,
-		AgentID:   agent.ID,
-		HoldTTL:   s.messageReadyHoldTTL(),
-		MaxHeld:   s.heldMessagesCap(),
-		HoldKind:  store.MessageHoldKindReady,
+		MessageID:    messageID,
+		AgentID:      agent.ID,
+		HoldTTL:      s.messageReadyHoldTTL(),
+		MaxHeld:      s.heldMessagesCap(),
+		MaxBufferAge: maxHoldBufferAgeForServer(s),
+		HoldKind:     store.MessageHoldKindReady,
 	})
 	finCancel()
 	if err != nil {
+		if isHoldQueueLimitErr(err) {
+			return false, err
+		}
 		slog.Error("message-hold: hold awaiting ready failed",
 			"agent_id", agent.ID, "message_id", messageID, "error", err)
 		return false, errHoldPrepareFailed
@@ -315,25 +337,45 @@ func canQueueForStartingAgent(ctx context.Context, s *Server, agent *store.Agent
 	return !s.agentHeldOrUnknown(ctx, agent.ID)
 }
 
-// agentSuspendedQueueFullError builds the 409 Conflict error returned when a
-// suspended agent's held message queue is at capacity (ptone/scion#8363).
-func (s *Server) agentSuspendedQueueFullError(agent *store.Agent) *AgentDMError {
+// agentMessageQueueFullError builds the 409 Conflict error returned when an
+// agent's held message queue has reached its count cap or max buffer age.
+func (s *Server) agentMessageQueueFullError(agent *store.Agent, err error) *AgentDMError {
 	maxCap := s.heldMessagesCap()
+	label := agentTargetLabel(agent)
+	stateDesc := "restarting or not yet ready"
+	if agent != nil && state.Phase(agent.Phase) == state.PhaseSuspended {
+		stateDesc = "suspended"
+	}
+	if errors.Is(err, store.ErrMessageHoldAgeExceeded) {
+		maxAge := maxHoldBufferAgeForServer(s)
+		return &AgentDMError{
+			Code:       ErrCodeAgentMessageQueueFull,
+			Message:    fmt.Sprintf("agent %q is %s and its message queue has exceeded the %s age limit", label, stateDesc, formatHoldDuration(maxAge)),
+			HTTPStatus: http.StatusConflict,
+			Details: map[string]interface{}{
+				"maxQueuedMessages":   maxCap,
+				"maxBufferAgeSeconds": int(maxAge / time.Second),
+				"reason":              "age_limit",
+			},
+		}
+	}
 	return &AgentDMError{
 		Code:       ErrCodeAgentMessageQueueFull,
-		Message:    fmt.Sprintf("agent %q is suspended and its message queue is full (max %d messages)", agentTargetLabel(agent), maxCap),
+		Message:    fmt.Sprintf("agent %q is %s and its message queue is full (max %d messages)", label, stateDesc, maxCap),
 		HTTPStatus: http.StatusConflict,
 		Details: map[string]interface{}{
 			"maxQueuedMessages": maxCap,
+			"reason":            "count_limit",
 		},
 	}
 }
 
 // holdMessageAwaitingResume transitions a persisted message row directly into
 // awaiting_session with HoldKind="suspended" and TTL messageSuspendedHoldTTL
-// (default 24h, max 48h; ptone/scion#8363). Returns store.ErrMessageHoldCapReached
-// when the per-agent queue cap is reached. If the agent concurrently resumed and
-// became ready while the hold was committing, it nudges redrive immediately.
+// (default 10m, max 15m). Returns store.ErrMessageHoldCapReached or
+// store.ErrMessageHoldAgeExceeded when the per-agent queue cap or buffer-age
+// limit is exceeded. If the agent concurrently resumed and became ready while
+// the hold was committing, it nudges redrive immediately.
 func (s *Server) holdMessageAwaitingResume(
 	ctx context.Context,
 	agent *store.Agent,
@@ -345,16 +387,17 @@ func (s *Server) holdMessageAwaitingResume(
 	}
 	finCtx, finCancel := finalizationContext(ctx)
 	held, err := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
-		MessageID: messageID,
-		AgentID:   agent.ID,
-		HoldTTL:   s.messageSuspendedHoldTTL(),
-		MaxHeld:   s.heldMessagesCap(),
-		HoldKind:  store.MessageHoldKindSuspended,
+		MessageID:    messageID,
+		AgentID:      agent.ID,
+		HoldTTL:      s.messageSuspendedHoldTTL(),
+		MaxHeld:      s.heldMessagesCap(),
+		MaxBufferAge: maxHoldBufferAgeForServer(s),
+		HoldKind:     store.MessageHoldKindSuspended,
 	})
 	finCancel()
 	if err != nil {
-		if errors.Is(err, store.ErrMessageHoldCapReached) {
-			return false, store.ErrMessageHoldCapReached
+		if isHoldQueueLimitErr(err) {
+			return false, err
 		}
 		slog.Error("message-hold: hold awaiting resume failed",
 			"agent_id", agent.ID, "message_id", messageID, "error", err)

@@ -761,7 +761,7 @@ func TestReadyHold_ExecSendDoesNotQueueBehindSessionOnlyMarker(t *testing.T) {
 		CreatedAt:     now,
 	}
 	require.NoError(t, s.CreateMessage(ctx, mSess))
-	_, err = s.PrepareOrHoldMessage(ctx, agent.ID, mSess.ID, 0, store.HoldQueueModeAny)
+	_, err = s.PrepareOrHoldMessage(ctx, agent.ID, mSess.ID, 0, store.HoldQueueModeAny, 0)
 	require.NoError(t, err)
 	_, err = s.BindMessageDelivery(ctx, agent.ID, "del-sess-1", []string{mSess.ID}, now.Add(time.Minute))
 	require.NoError(t, err)

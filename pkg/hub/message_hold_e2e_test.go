@@ -3083,7 +3083,7 @@ type failPrepareHoldStore struct {
 	store.Store
 }
 
-func (s *failPrepareHoldStore) PrepareOrHoldMessage(_ context.Context, _, _ string, _ int, _ store.HoldQueueMode) (store.PrepareOrHoldResult, error) {
+func (s *failPrepareHoldStore) PrepareOrHoldMessage(_ context.Context, _, _ string, _ int, _ store.HoldQueueMode, _ time.Duration) (store.PrepareOrHoldResult, error) {
 	return store.PrepareOrHoldResult{}, errors.New("raw sqlite internal constraint detail xyz")
 }
 

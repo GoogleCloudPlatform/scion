@@ -2965,6 +2965,11 @@ type HoldMessageParams struct {
 	MaxProofAge time.Duration
 	HoldTTL     time.Duration
 	MaxHeld     int
+	// MaxBufferAge bounds the non-sliding episode age anchored to
+	// agent_delivery_holds.created. When positive, enqueues after
+	// marker.Created + MaxBufferAge fail with ErrMessageHoldAgeExceeded and
+	// per-row/marker hold_until values are clamped to that episode deadline.
+	MaxBufferAge time.Duration
 	// HoldKind selects the hold reason: "" (MessageHoldKindSession, default)
 	// requires a fresh no_session proof on a dispatched row; "ready"
 	// (MessageHoldKindReady) holds a pending or dispatched row awaiting

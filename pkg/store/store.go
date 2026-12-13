@@ -34,10 +34,14 @@ var (
 	ErrRevisionConflict = errors.New("revision conflict")
 	ErrQuotaExceeded    = errors.New("quota exceeded")
 
-	// ErrMessageHoldCapReached is returned by HoldMessageAwaitingSession when
-	// holding a message for a suspended agent (HoldKind=suspended) would exceed
-	// MaxHeld (ptone/scion#8363).
+	// ErrMessageHoldCapReached is returned by HoldMessageAwaitingSession and
+	// PrepareOrHoldMessage when an agent's held-message buffer is at its count cap.
 	ErrMessageHoldCapReached = errors.New("agent message hold queue is full")
+
+	// ErrMessageHoldAgeExceeded is returned by HoldMessageAwaitingSession and
+	// PrepareOrHoldMessage when an agent's active held-message buffer has
+	// exceeded its maximum age window.
+	ErrMessageHoldAgeExceeded = errors.New("agent message hold queue has exceeded max age")
 
 	// ErrInvalidCursor is returned for every pagination cursor a list call
 	// cannot use: malformed, bound to another list, or naming no row. It
@@ -2626,9 +2630,6 @@ type BrokerDispatchStore interface {
 	// moved back to dispatched or re-driven. It returns the rows changed.
 	SweepStaleDeliveries(ctx context.Context, cutoff time.Time, outcome string) (int, error)
 
-	// ListPendingMessages returns pending messages whose target agent is on the broker.
-	ListPendingMessages(ctx context.Context, brokerID string) ([]Message, error)
-
 	// ReapStuckDispatch re-drives or fails in_progress dispatches that have gone
 	// stale (updated_at < stuckBefore). Dispatches with attempts < maxAttempts
 	// are reset to pending (re-driven); those at or above the limit are failed.
@@ -2711,13 +2712,16 @@ type MessageHoldStore interface {
 	// agents (and for non-conduit sends when an agent delivery hold marker is
 	// present): in one transaction under the target agent's row lock it captures
 	// the agent's current run_id into hold_launch_id on messageID, and if the
-	// agent currently has a hold marker (agent_delivery_holds), is eligible
-	// for holding, and is under maxHeld, transitions the row to
-	// awaiting_session with hold_until = COALESCE(hold_until, marker.hold_until)
-	// and updates held_count. queueMode selects whether to queue behind any
-	// active hold (HoldQueueModeAny, Conduit path) or only behind ready holds
-	// and active zero-count drains (HoldQueueModeReadyOnly, non-Conduit path).
-	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode HoldQueueMode) (PrepareOrHoldResult, error)
+	// agent currently has a hold marker (agent_delivery_holds) and is eligible
+	// for holding, enforces maxBufferAge (returning ErrMessageHoldAgeExceeded
+	// when marker.created + maxBufferAge <= now) and maxHeld (returning
+	// ErrMessageHoldCapReached when heldCount >= maxHeld), then transitions the
+	// row to awaiting_session with hold_until clamped to marker.created +
+	// maxBufferAge and updates held_count. queueMode selects whether to queue
+	// behind any active hold (HoldQueueModeAny, Conduit path) or only behind
+	// ready holds and active zero-count drains (HoldQueueModeReadyOnly,
+	// non-Conduit path).
+	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode HoldQueueMode, maxBufferAge time.Duration) (PrepareOrHoldResult, error)
 
 	// HoldMessageAwaitingSession atomically evaluates the hold preconditions
 	// for a broker awaiting_session report and, when all hold, consumes and
@@ -4154,6 +4158,12 @@ type NotificationStore interface {
 	// agent and subscription rows are both gone, and returns how many it
 	// deleted. Unacknowledged notifications are kept.
 	PurgeOrphanedNotifications(ctx context.Context) (int, error)
+
+	// PurgeStaleNotifications deletes notifications created before cutoff that
+	// are either acknowledged (preserving non-zero decisions_waiting high-water
+	// marks) or terminal-failed agent notifications, and returns how many it
+	// deleted. Unacknowledged user notifications are never deleted.
+	PurgeStaleNotifications(ctx context.Context, cutoff time.Time) (int, error)
 
 	// CreateSubscriptionTemplate creates a new subscription template.
 	CreateSubscriptionTemplate(ctx context.Context, tmpl *SubscriptionTemplate) error

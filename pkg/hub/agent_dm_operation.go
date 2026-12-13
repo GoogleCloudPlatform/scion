@@ -1095,8 +1095,8 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		}
 	}
 	if dispatchErr != nil {
-		if errors.Is(dispatchErr, store.ErrMessageHoldCapReached) {
-			qErr := s.agentSuspendedQueueFullError(input.TargetAgent)
+		if isHoldQueueLimitErr(dispatchErr) {
+			qErr := s.agentMessageQueueFullError(input.TargetAgent, dispatchErr)
 			s.finishAttachmentAddressee(dctx, input.AttachmentAddressee, errors.New(qErr.Message))
 			_ = s.markFailed(ctx, msgID, qErr.Message)
 			LogDMDispatchOutcome(input.SenderAgent, input.TargetAgent, msgID, DispatchFailed, errors.New(qErr.Message))

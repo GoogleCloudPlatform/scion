@@ -428,8 +428,9 @@ on `ask_user` status notifications to deliver the request.
 - `--wake` resumes a suspended target immediately before delivery. It needs lifecycle
   permission on the target, which its creator has and a sibling agent does not. Without
   `--wake`, a message to an agent its creator or a user suspended is durably queued on the
-  Hub (up to 100 messages per agent, 24h TTL by default) and delivered when the agent
-  resumes; the Hub returns `409` (`agent_message_queue_full`) only when the queue is full.
+  Hub (up to 10 messages per agent, 10m buffer age by default) and delivered when the agent
+  resumes; the Hub returns `409` (`agent_message_queue_full`) when the queue is full or
+  exceeds the buffer age limit.
   An agent Scion suspended on its own (as idle or stalled) wakes automatically for new
   messages without `--wake`.
 - `--interrupt` interrupts an active target turn before delivery (ordinary messages
