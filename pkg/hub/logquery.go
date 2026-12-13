@@ -25,6 +25,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/lokilog"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 
 	gcplog "cloud.google.com/go/logging"
@@ -43,6 +45,46 @@ type logQuerier interface {
 	Tail(ctx context.Context, opts LogQueryOptions) (<-chan CloudLogEntry, func(), error)
 	GCPProjectID() string
 	Close() error
+}
+
+// Log query backends: the values of LogQueryConfig.Backend and of the
+// logBackend field of the diagnostics logs response.
+const (
+	LogBackendCloudLogging = "cloud_logging"
+	LogBackendLoki         = "loki"
+)
+
+// LogQueryConfig selects the backend the hub reads logs from, for the
+// agent log viewer, Admin Diagnostics and message logs.
+type LogQueryConfig struct {
+	// Backend is "" or LogBackendCloudLogging for Google Cloud Logging,
+	// built when a GCP project ID is found in the environment (the behaviour
+	// before other backends existed), or LogBackendLoki for Grafana Loki,
+	// which serves only while the hub.loki_log_backend experiment is on.
+	Backend string
+	// Loki configures the Loki client when Backend is LogBackendLoki.
+	Loki lokilog.Config
+}
+
+// Messages of the 501 answers when no log backend serves a request.
+const (
+	errMsgNoLogBackend            = "No log backend is configured (Cloud Logging or Loki)"
+	errMsgNoDiagnosticsLogBackend = "No log backend is configured. Configure a GCP project ID for Cloud Logging (SCION_CLOUD_LOGGING=true), or start the hub with SCION_LOG_QUERY_BACKEND=loki and SCION_LOKI_URL and enable the " + experiments.LokiLogBackend + " experiment."
+)
+
+// logBackendNamer is implemented by a logQuerier that is not Cloud
+// Logging. A querier without it (Cloud Logging, test fakes) is Cloud
+// Logging.
+type logBackendNamer interface {
+	LogBackend() string
+}
+
+// logQueryBackend returns the backend name of q.
+func logQueryBackend(q logQuerier) string {
+	if n, ok := q.(logBackendNamer); ok {
+		return n.LogBackend()
+	}
+	return LogBackendCloudLogging
 }
 
 // LogQueryService queries Google Cloud Logging for structured log entries.
@@ -507,4 +549,38 @@ func ConvertProtoLogEntry(entry *loggingpb.LogEntry) CloudLogEntry {
 	}
 
 	return e
+}
+
+// newLogQueryService builds the log query service cfg selects, or returns
+// nil when none applies: Cloud Logging needs a GCP project ID in the
+// environment (logging.ResolveProjectID) and DisableCloudLogQuery unset,
+// Loki a URL. A failure is logged and leaves the hub without a log backend.
+func newLogQueryService(ctx context.Context, cfg ServerConfig) logQuerier {
+	switch strings.ToLower(strings.TrimSpace(cfg.LogQuery.Backend)) {
+	case "", LogBackendCloudLogging:
+		projectID := cloudLogQueryProjectID(cfg)
+		if projectID == "" {
+			return nil
+		}
+		svc, err := NewLogQueryService(ctx, projectID)
+		if err != nil {
+			slog.Warn("Failed to initialize Cloud Logging query service", "error", err)
+			return nil
+		}
+		slog.Info("Cloud Logging query service initialized", "project", projectID)
+		return svc
+	case LogBackendLoki:
+		svc, err := newLokiLogQuerier(cfg.LogQuery.Loki)
+		if err != nil {
+			slog.Warn("Failed to initialize Loki log query service", "error", err)
+			return nil
+		}
+		slog.Info("Loki log query service initialized; it serves while the experiment is on",
+			"loki_url", svc.client.URL(), "experiment", experiments.LokiLogBackend)
+		return svc
+	default:
+		slog.Warn("Unknown log query backend; no log query service configured",
+			"backend", cfg.LogQuery.Backend, "supported", []string{LogBackendCloudLogging, LogBackendLoki})
+		return nil
+	}
 }
