@@ -679,6 +679,11 @@ func (s *Server) computeSupersededKeys(ops *OperationalSettings) map[string][]Su
 				// value stays in effect.
 				continue
 			}
+			if sec.Name == "github_app" && githubAppRowHasZeroAppID(dbMap) && isGitHubAppStartupFallbackKey(key) {
+				// ApplySnapshot reverts these keys to startup values when
+				// app_id is 0/omitted, so the DB row does not supersede them.
+				continue
+			}
 			if sec.Name == "profiles" && exists {
 				// A managed profile without image_registry or image_tag
 				// inherits the file value, so the profile is compared
@@ -775,6 +780,30 @@ func bootstrapAppliesWhenAbsent(section, key string) bool {
 		return true
 	}
 	return section == "endpoints" && (key == "hub_name" || key == "public_url" || key == endpointsImageRegistryKey)
+}
+
+// githubAppRowHasZeroAppID reports whether a stored github_app section document
+// has an omitted or zero app_id, in which case ApplySnapshot reverts the
+// startup-fallback fields to startup values.
+func githubAppRowHasZeroAppID(dbMap map[string]interface{}) bool {
+	v, ok := dbMap["app_id"]
+	if !ok || v == nil {
+		return true
+	}
+	if f, ok := v.(float64); ok && f == 0 {
+		return true
+	}
+	return false
+}
+
+// isGitHubAppStartupFallbackKey reports whether key is one of the non-secret
+// github_app fields that ApplySnapshot reverts to startup values when app_id is 0.
+func isGitHubAppStartupFallbackKey(key string) bool {
+	switch key {
+	case "app_id", "api_base_url", "installation_url", "webhooks_enabled":
+		return true
+	}
+	return false
 }
 
 // applyRunningValuesForUnsetKeys sets, in a GET response, the running value
