@@ -142,8 +142,9 @@ func TestApplySettingsUpdates_PreservesServerKeys(t *testing.T) {
 }
 
 func TestApplySettingsUpdates_AutoExposePortsNilEnabled(t *testing.T) {
-	// When AutoExposePorts is provided but Enabled is nil, the key should be
-	// deleted to avoid persisting an empty auto_expose_ports: {} block.
+	// Following DB mode: {} (or a nil Enabled with no raw body) keeps the
+	// stored value; an explicit null clears the field and removes the
+	// now-empty auto_expose_ports section.
 	raw := map[string]interface{}{
 		"schema_version": "1",
 		"auto_expose_ports": map[string]interface{}{
@@ -153,14 +154,26 @@ func TestApplySettingsUpdates_AutoExposePortsNilEnabled(t *testing.T) {
 
 	req := &ServerConfigUpdateRequest{
 		AutoExposePorts: &config.AutoExposePortsSettings{
-			Enabled: nil, // nil signals deletion
+			Enabled: nil,
 		},
 	}
 
 	applySettingsUpdates(raw, req)
 
+	aepMap, ok := raw["auto_expose_ports"].(map[string]interface{})
+	if !ok || aepMap["enabled"] != true {
+		t.Fatalf("expected auto_expose_ports.enabled=true to be preserved on empty struct, got %#v", raw["auto_expose_ports"])
+	}
+
+	body := []byte(`{"auto_expose_ports":{"enabled":null}}`)
+	var clearReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(body, &clearReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &clearReq, body)
+
 	if _, ok := raw["auto_expose_ports"]; ok {
-		t.Error("expected auto_expose_ports key to be deleted when Enabled is nil")
+		t.Error("expected auto_expose_ports key to be deleted when enabled is explicitly null")
 	}
 }
 
@@ -214,27 +227,41 @@ func TestApplySettingsUpdates_AutoExposePortsNilRequest(t *testing.T) {
 	}
 }
 
-// Upstream review finding (GoogleCloudPlatform/scion#2115 follow-up,
-// ptone/scion#2315): deciding whether to delete the whole auto_expose_ports
-// section by checking the single named field Enabled != nil is fragile once
-// AutoExposePortsSettings gains a second field — a request that sets only
-// the new field, with Enabled omitted, would wrongly delete the section.
-// applySettingsUpdates now uses isZeroStruct (the same helper already used
-// for the quotas section) so the decision is section-generic: it looks at
-// every field, not one hardcoded name. This is directly exercised by
-// isZeroStruct's own tests (TestIsZeroStruct) for the current single-field
-// AutoExposePortsSettings; this test locks in the equivalent behavior through
-// the actual applySettingsUpdates entry point.
+// File-mode auto_expose_ports merges field by field like DB mode: {} keeps the
+// stored value (and does not create an empty block when none is stored),
+// explicit null clears the field and removes the empty section, and a sent
+// field updates the section.
 func TestApplySettingsUpdates_AutoExposePortsSectionGenericZeroCheck(t *testing.T) {
-	// A struct with every field nil/zero must delete the section, regardless
-	// of which field(s) AutoExposePortsSettings has.
 	raw := map[string]interface{}{
 		"schema_version":    "1",
 		"auto_expose_ports": map[string]interface{}{"enabled": true},
 	}
-	applySettingsUpdates(raw, &ServerConfigUpdateRequest{AutoExposePorts: &config.AutoExposePortsSettings{}})
+	emptyBody := []byte(`{"auto_expose_ports":{}}`)
+	var emptyReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(emptyBody, &emptyReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &emptyReq, emptyBody)
+	if aep, ok := raw["auto_expose_ports"].(map[string]interface{}); !ok || aep["enabled"] != true {
+		t.Errorf("expected auto_expose_ports.enabled=true to be kept on {}, got %#v", raw["auto_expose_ports"])
+	}
+
+	// Explicit null clears the field and removes the empty section.
+	nullBody := []byte(`{"auto_expose_ports":{"enabled":null}}`)
+	var nullReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(nullBody, &nullReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &nullReq, nullBody)
 	if _, ok := raw["auto_expose_ports"]; ok {
-		t.Error("expected auto_expose_ports to be deleted when every field of AutoExposePortsSettings is nil")
+		t.Error("expected auto_expose_ports to be deleted when enabled is explicitly null")
+	}
+
+	// Sending {} when no section is stored must not persist an empty block.
+	rawEmpty := map[string]interface{}{"schema_version": "1"}
+	applySettingsUpdatesFromBody(rawEmpty, &emptyReq, emptyBody)
+	if _, ok := rawEmpty["auto_expose_ports"]; ok {
+		t.Errorf("expected {} with no stored section not to persist auto_expose_ports, got %#v", rawEmpty["auto_expose_ports"])
 	}
 
 	// Any field being set must keep the section.
@@ -247,8 +274,9 @@ func TestApplySettingsUpdates_AutoExposePortsSectionGenericZeroCheck(t *testing.
 }
 
 func TestApplySettingsUpdates_QuotasNilEnforceBrokerQuotas(t *testing.T) {
-	// When Quotas is provided but EnforceBrokerQuotas is nil, the key should
-	// be deleted to avoid persisting an empty quotas: {} block.
+	// Following DB mode: {} (or nil EnforceBrokerQuotas with no raw body) keeps
+	// the stored value; explicit null clears the field and removes the empty
+	// quotas section.
 	raw := map[string]interface{}{
 		"schema_version": "1",
 		"quotas": map[string]interface{}{
@@ -258,14 +286,26 @@ func TestApplySettingsUpdates_QuotasNilEnforceBrokerQuotas(t *testing.T) {
 
 	req := &ServerConfigUpdateRequest{
 		Quotas: &config.QuotaSettings{
-			EnforceBrokerQuotas: nil, // nil signals deletion
+			EnforceBrokerQuotas: nil,
 		},
 	}
 
 	applySettingsUpdates(raw, req)
 
+	qMap, ok := raw["quotas"].(map[string]interface{})
+	if !ok || qMap["enforce_broker_quotas"] != false {
+		t.Fatalf("expected quotas.enforce_broker_quotas=false to be preserved on empty struct, got %#v", raw["quotas"])
+	}
+
+	body := []byte(`{"quotas":{"enforce_broker_quotas":null}}`)
+	var clearReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(body, &clearReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &clearReq, body)
+
 	if _, ok := raw["quotas"]; ok {
-		t.Error("expected quotas key to be deleted when EnforceBrokerQuotas is nil")
+		t.Error("expected quotas key to be deleted when enforce_broker_quotas is explicitly null")
 	}
 }
 
@@ -319,28 +359,41 @@ func TestApplySettingsUpdates_QuotasNilRequest(t *testing.T) {
 	}
 }
 
-// Upstream review finding (GoogleCloudPlatform/scion#2115, gemini-code-assist,
-// pkg/hub/admin_settings.go): deciding whether to delete the whole quotas
-// section by checking the single named field EnforceBrokerQuotas != nil is
-// fragile once QuotaSettings gains a second field — a request that sets only
-// the new field, with EnforceBrokerQuotas omitted, would wrongly delete the
-// section. applySettingsUpdates now uses isZeroStruct (the same helper
-// admin_settings_db.go already uses for this exact "is anything meaningfully
-// set" question), so the decision is section-generic: it looks at every
-// field, not one hardcoded name. This is directly exercised by isZeroStruct's
-// own tests (TestIsZeroStruct) for the current single-field QuotaSettings;
-// this test locks in the equivalent behavior through the actual
-// applySettingsUpdates entry point.
+// File-mode quotas merges field by field like DB mode: {} keeps the stored
+// value (and does not create an empty block when none is stored), explicit null
+// clears the field and removes the empty section, and a sent field updates the
+// section.
 func TestApplySettingsUpdates_QuotasSectionGenericZeroCheck(t *testing.T) {
-	// A struct with every field nil/zero must delete the section, regardless
-	// of which field(s) QuotaSettings has.
 	raw := map[string]interface{}{
 		"schema_version": "1",
 		"quotas":         map[string]interface{}{"enforce_broker_quotas": true},
 	}
-	applySettingsUpdates(raw, &ServerConfigUpdateRequest{Quotas: &config.QuotaSettings{}})
+	emptyBody := []byte(`{"quotas":{}}`)
+	var emptyReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(emptyBody, &emptyReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &emptyReq, emptyBody)
+	if q, ok := raw["quotas"].(map[string]interface{}); !ok || q["enforce_broker_quotas"] != true {
+		t.Errorf("expected quotas.enforce_broker_quotas=true to be kept on {}, got %#v", raw["quotas"])
+	}
+
+	// Explicit null clears the field and removes the empty section.
+	nullBody := []byte(`{"quotas":{"enforce_broker_quotas":null}}`)
+	var nullReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(nullBody, &nullReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &nullReq, nullBody)
 	if _, ok := raw["quotas"]; ok {
-		t.Error("expected quotas to be deleted when every field of QuotaSettings is nil")
+		t.Error("expected quotas to be deleted when enforce_broker_quotas is explicitly null")
+	}
+
+	// Sending {} when no section is stored must not persist an empty block.
+	rawEmpty := map[string]interface{}{"schema_version": "1"}
+	applySettingsUpdatesFromBody(rawEmpty, &emptyReq, emptyBody)
+	if _, ok := rawEmpty["quotas"]; ok {
+		t.Errorf("expected {} with no stored section not to persist quotas, got %#v", rawEmpty["quotas"])
 	}
 
 	// Any field being set must keep the section.
@@ -353,12 +406,9 @@ func TestApplySettingsUpdates_QuotasSectionGenericZeroCheck(t *testing.T) {
 }
 
 // TestSingleFieldSettingsStructsGuard fails when AutoExposePortsSettings,
-// QuotaSettings or AgentSecretsSettings gains a field, since the section
-// zero-check tests above (TestApplySettingsUpdates_AutoExposePortsSectionGenericZeroCheck,
-// TestApplySettingsUpdates_QuotasSectionGenericZeroCheck and
-// TestApplySettingsUpdates_AgentSecretsSectionGenericZeroCheck) only ever
-// exercise the current single field of each struct: a new field would go
-// unverified by those "any field set" cases.
+// QuotaSettings, AgentSecretsSettings or BrokerPolicySettings gains a second
+// field, so partial-merge tests (sending or clearing one field while keeping
+// the other) are added alongside the new field.
 func TestSingleFieldSettingsStructsGuard(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -367,17 +417,18 @@ func TestSingleFieldSettingsStructsGuard(t *testing.T) {
 		{"config.AutoExposePortsSettings", reflect.TypeOf(config.AutoExposePortsSettings{})},
 		{"config.QuotaSettings", reflect.TypeOf(config.QuotaSettings{})},
 		{"config.AgentSecretsSettings", reflect.TypeOf(config.AgentSecretsSettings{})},
+		{"config.BrokerPolicySettings", reflect.TypeOf(config.BrokerPolicySettings{})},
 	} {
 		if n := tc.typ.NumField(); n != 1 {
-			t.Errorf("%s has %d fields, want 1: add a case that sets only the new field to the section zero-check tests, then update the expected field count in TestSingleFieldSettingsStructsGuard", tc.name, n)
+			t.Errorf("%s has %d fields, want 1: add a partial-merge test case for the new field, then update the expected field count in TestSingleFieldSettingsStructsGuard", tc.name, n)
 		}
 	}
 }
 
 // TestApplySettingsUpdates_AgentSecretsNilUserScopeOnly mirrors
-// TestApplySettingsUpdates_QuotasNilEnforceBrokerQuotas: when AgentSecrets is
-// provided but UserScopeOnly is nil, the key should be deleted to avoid
-// persisting an empty agent_secrets: {} block.
+// TestApplySettingsUpdates_QuotasNilEnforceBrokerQuotas: {} (or nil
+// UserScopeOnly with no raw body) keeps the stored value, while explicit null
+// clears the field and removes the empty agent_secrets section.
 func TestApplySettingsUpdates_AgentSecretsNilUserScopeOnly(t *testing.T) {
 	raw := map[string]interface{}{
 		"schema_version": "1",
@@ -388,14 +439,26 @@ func TestApplySettingsUpdates_AgentSecretsNilUserScopeOnly(t *testing.T) {
 
 	req := &ServerConfigUpdateRequest{
 		AgentSecrets: &config.AgentSecretsSettings{
-			UserScopeOnly: nil, // nil signals deletion
+			UserScopeOnly: nil,
 		},
 	}
 
 	applySettingsUpdates(raw, req)
 
+	asMap, ok := raw["agent_secrets"].(map[string]interface{})
+	if !ok || asMap["user_scope_only"] != true {
+		t.Fatalf("expected agent_secrets.user_scope_only=true to be preserved on empty struct, got %#v", raw["agent_secrets"])
+	}
+
+	body := []byte(`{"agent_secrets":{"user_scope_only":null}}`)
+	var clearReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(body, &clearReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &clearReq, body)
+
 	if _, ok := raw["agent_secrets"]; ok {
-		t.Error("expected agent_secrets key to be deleted when UserScopeOnly is nil")
+		t.Error("expected agent_secrets key to be deleted when user_scope_only is explicitly null")
 	}
 }
 
@@ -450,18 +513,39 @@ func TestApplySettingsUpdates_AgentSecretsNilRequest(t *testing.T) {
 }
 
 // TestApplySettingsUpdates_AgentSecretsSectionGenericZeroCheck mirrors
-// TestApplySettingsUpdates_QuotasSectionGenericZeroCheck: the decision to
-// delete the section must look at every field (isZeroStruct), not one
-// hardcoded name, so it stays correct if AgentSecretsSettings ever gains a
-// second field.
+// TestApplySettingsUpdates_QuotasSectionGenericZeroCheck: {} keeps the stored
+// value (and does not create an empty block when none is stored), explicit null
+// clears the field and removes the empty section, and a sent field updates the
+// section.
 func TestApplySettingsUpdates_AgentSecretsSectionGenericZeroCheck(t *testing.T) {
 	raw := map[string]interface{}{
 		"schema_version": "1",
 		"agent_secrets":  map[string]interface{}{"user_scope_only": true},
 	}
-	applySettingsUpdates(raw, &ServerConfigUpdateRequest{AgentSecrets: &config.AgentSecretsSettings{}})
+	emptyBody := []byte(`{"agent_secrets":{}}`)
+	var emptyReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(emptyBody, &emptyReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &emptyReq, emptyBody)
+	if as, ok := raw["agent_secrets"].(map[string]interface{}); !ok || as["user_scope_only"] != true {
+		t.Errorf("expected agent_secrets.user_scope_only=true to be kept on {}, got %#v", raw["agent_secrets"])
+	}
+
+	nullBody := []byte(`{"agent_secrets":{"user_scope_only":null}}`)
+	var nullReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(nullBody, &nullReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &nullReq, nullBody)
 	if _, ok := raw["agent_secrets"]; ok {
-		t.Error("expected agent_secrets to be deleted when every field of AgentSecretsSettings is nil")
+		t.Error("expected agent_secrets to be deleted when user_scope_only is explicitly null")
+	}
+
+	rawEmpty := map[string]interface{}{"schema_version": "1"}
+	applySettingsUpdatesFromBody(rawEmpty, &emptyReq, emptyBody)
+	if _, ok := rawEmpty["agent_secrets"]; ok {
+		t.Errorf("expected {} with no stored section not to persist agent_secrets, got %#v", rawEmpty["agent_secrets"])
 	}
 
 	on := true
@@ -469,6 +553,199 @@ func TestApplySettingsUpdates_AgentSecretsSectionGenericZeroCheck(t *testing.T) 
 	applySettingsUpdates(raw2, &ServerConfigUpdateRequest{AgentSecrets: &config.AgentSecretsSettings{UserScopeOnly: &on}})
 	if _, ok := raw2["agent_secrets"]; !ok {
 		t.Error("expected agent_secrets to be kept when a field of AgentSecretsSettings is set")
+	}
+}
+
+// TestApplySettingsUpdates_BrokerPolicyMerge verifies broker_policy follows
+// the same file-mode merge rules as the other single-field sections: {} keeps
+// the stored value, explicit null clears the field and removes the empty
+// section, and {} with no stored section does not persist an empty block.
+func TestApplySettingsUpdates_BrokerPolicyMerge(t *testing.T) {
+	raw := map[string]interface{}{
+		"schema_version": "1",
+		"broker_policy":  map[string]interface{}{"admin_managed_only": true},
+	}
+	emptyBody := []byte(`{"broker_policy":{}}`)
+	var emptyReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(emptyBody, &emptyReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &emptyReq, emptyBody)
+	if bp, ok := raw["broker_policy"].(map[string]interface{}); !ok || bp["admin_managed_only"] != true {
+		t.Errorf("expected broker_policy.admin_managed_only=true to be kept on {}, got %#v", raw["broker_policy"])
+	}
+
+	nullBody := []byte(`{"broker_policy":{"admin_managed_only":null}}`)
+	var nullReq ServerConfigUpdateRequest
+	if err := json.Unmarshal(nullBody, &nullReq); err != nil {
+		t.Fatal(err)
+	}
+	applySettingsUpdatesFromBody(raw, &nullReq, nullBody)
+	if _, ok := raw["broker_policy"]; ok {
+		t.Error("expected broker_policy to be deleted when admin_managed_only is explicitly null")
+	}
+
+	rawEmpty := map[string]interface{}{"schema_version": "1"}
+	applySettingsUpdatesFromBody(rawEmpty, &emptyReq, emptyBody)
+	if _, ok := rawEmpty["broker_policy"]; ok {
+		t.Errorf("expected {} with no stored section not to persist broker_policy, got %#v", rawEmpty["broker_policy"])
+	}
+
+	on := true
+	raw2 := map[string]interface{}{"schema_version": "1"}
+	applySettingsUpdates(raw2, &ServerConfigUpdateRequest{BrokerPolicy: &config.BrokerPolicySettings{AdminManagedOnly: &on}})
+	if bp, ok := raw2["broker_policy"].(map[string]interface{}); !ok || bp["admin_managed_only"] != true {
+		t.Errorf("expected broker_policy.admin_managed_only=true, got %#v", raw2["broker_policy"])
+	}
+}
+
+// TestPutServerConfig_FileMode_SingleFieldSectionsMerge verifies end-to-end
+// through handleAdminServerConfig (file mode) that all four single-field
+// sections match DB mode: {} keeps the current stored value, explicit null
+// clears the field (removing the empty section), top-level null leaves the
+// stored section untouched, explicit false is stored rather than cleared, and
+// {} with no stored section does not persist an empty block.
+func TestPutServerConfig_FileMode_SingleFieldSectionsMerge(t *testing.T) {
+	sections := []struct {
+		section   string
+		field     string
+		caseSec   string
+		caseField string
+		seedVal   bool
+	}{
+		{"auto_expose_ports", "enabled", "Auto_Expose_Ports", "Enabled", true},
+		{"quotas", "enforce_broker_quotas", "Quotas", "Enforce_Broker_Quotas", false},
+		{"agent_secrets", "user_scope_only", "Agent_Secrets", "User_Scope_Only", true},
+		{"broker_policy", "admin_managed_only", "Broker_Policy", "Admin_Managed_Only", true},
+	}
+
+	readYAML := func(t *testing.T, path string) map[string]interface{} {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read settings.yaml: %v", err)
+		}
+		var doc map[string]interface{}
+		if err := yamlv3.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("parse settings.yaml: %v", err)
+		}
+		return doc
+	}
+
+	for _, tc := range sections {
+		t.Run(tc.section, func(t *testing.T) {
+			seed := "schema_version: \"1\"\n" + tc.section + ":\n  " + tc.field + ": "
+			if tc.seedVal {
+				seed += "true\n"
+			} else {
+				seed += "false\n"
+			}
+
+			t.Run("empty_object_keeps_stored_value", func(t *testing.T) {
+				settingsPath := setTempScionHome(t)
+				if err := os.WriteFile(settingsPath, []byte(seed), 0600); err != nil {
+					t.Fatal(err)
+				}
+				rr := httptest.NewRecorder()
+				(&Server{}).handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+					`{"`+tc.section+`":{}}`))
+				if rr.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+				}
+				doc := readYAML(t, settingsPath)
+				secMap, ok := doc[tc.section].(map[string]interface{})
+				if !ok || secMap[tc.field] != tc.seedVal {
+					t.Errorf("%s.%s = %#v, want %v (doc=%#v)", tc.section, tc.field, secMap[tc.field], tc.seedVal, doc)
+				}
+			})
+
+			t.Run("explicit_null_clears_field_and_removes_section", func(t *testing.T) {
+				settingsPath := setTempScionHome(t)
+				if err := os.WriteFile(settingsPath, []byte(seed), 0600); err != nil {
+					t.Fatal(err)
+				}
+				rr := httptest.NewRecorder()
+				(&Server{}).handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+					`{"`+tc.section+`":{"`+tc.field+`":null}}`))
+				if rr.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+				}
+				doc := readYAML(t, settingsPath)
+				if _, exists := doc[tc.section]; exists {
+					t.Errorf("expected %s section removed after explicit null, got %#v", tc.section, doc[tc.section])
+				}
+			})
+
+			t.Run("case_variant_explicit_null_clears_field", func(t *testing.T) {
+				settingsPath := setTempScionHome(t)
+				if err := os.WriteFile(settingsPath, []byte(seed), 0600); err != nil {
+					t.Fatal(err)
+				}
+				rr := httptest.NewRecorder()
+				(&Server{}).handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+					`{"`+tc.caseSec+`":{"`+tc.caseField+`":null}}`))
+				if rr.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+				}
+				doc := readYAML(t, settingsPath)
+				if _, exists := doc[tc.section]; exists {
+					t.Errorf("expected %s section removed after case-variant explicit null, got %#v", tc.section, doc[tc.section])
+				}
+			})
+
+			t.Run("top_level_null_keeps_stored_section", func(t *testing.T) {
+				settingsPath := setTempScionHome(t)
+				if err := os.WriteFile(settingsPath, []byte(seed), 0600); err != nil {
+					t.Fatal(err)
+				}
+				rr := httptest.NewRecorder()
+				(&Server{}).handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+					`{"`+tc.section+`":null}`))
+				if rr.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+				}
+				doc := readYAML(t, settingsPath)
+				secMap, ok := doc[tc.section].(map[string]interface{})
+				if !ok || secMap[tc.field] != tc.seedVal {
+					t.Errorf("%s.%s = %#v, want %v (doc=%#v)", tc.section, tc.field, secMap[tc.field], tc.seedVal, doc)
+				}
+			})
+
+			t.Run("explicit_false_is_stored_not_cleared", func(t *testing.T) {
+				settingsPath := setTempScionHome(t)
+				if err := os.WriteFile(settingsPath, []byte(seed), 0600); err != nil {
+					t.Fatal(err)
+				}
+				rr := httptest.NewRecorder()
+				(&Server{}).handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+					`{"`+tc.section+`":{"`+tc.field+`":false}}`))
+				if rr.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+				}
+				doc := readYAML(t, settingsPath)
+				secMap, ok := doc[tc.section].(map[string]interface{})
+				if !ok || secMap[tc.field] != false {
+					t.Errorf("%s.%s = %#v, want false (doc=%#v)", tc.section, tc.field, secMap[tc.field], doc)
+				}
+			})
+
+			t.Run("empty_object_without_stored_section_writes_no_empty_block", func(t *testing.T) {
+				settingsPath := setTempScionHome(t)
+				if err := os.WriteFile(settingsPath, []byte("schema_version: \"1\"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				rr := httptest.NewRecorder()
+				(&Server{}).handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+					`{"`+tc.section+`":{}}`))
+				if rr.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+				}
+				doc := readYAML(t, settingsPath)
+				if _, exists := doc[tc.section]; exists {
+					t.Errorf("expected no empty %s block, got %#v", tc.section, doc[tc.section])
+				}
+			})
+		})
 	}
 }
 
