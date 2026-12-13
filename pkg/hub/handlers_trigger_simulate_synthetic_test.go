@@ -336,9 +336,8 @@ func TestTriggerSimulate_SyntheticWebhook(t *testing.T) {
 	})
 
 	t.Run("experiment disabled returns 404 for synthetic simulate", func(t *testing.T) {
-		origExp := f.srv.experiments
-		f.srv.experiments = experiments.New(map[string]bool{experiments.Triggers: false})
-		t.Cleanup(func() { f.srv.experiments = origExp })
+		setExperimentDefaultForTest(t, f.srv, experiments.Triggers, false)
+		t.Cleanup(func() { setExperimentDefaultForTest(t, f.srv, experiments.Triggers, true) })
 
 		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
 			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
