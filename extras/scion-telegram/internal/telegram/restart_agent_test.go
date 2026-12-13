@@ -14,7 +14,96 @@
 
 package telegram
 
-import "testing"
+import (
+	"context"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type countingTransport struct {
+	rt    http.RoundTripper
+	calls int
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.calls++
+	return c.rt.RoundTrip(r)
+}
+
+func newRestartTestClient(t *testing.T, handler http.HandlerFunc) (*httpHubClient, *countingTransport) {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	tr := &countingTransport{rt: http.DefaultTransport}
+	key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	c := NewHTTPHubClient(srv.URL, key, "broker-1", &http.Client{Transport: tr}).(*httpHubClient)
+	return c, tr
+}
+
+func TestHTTPHubClient_RestartAgent_RequestShape(t *testing.T) {
+	var got *http.Request
+	c, tr := newRestartTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Clone(context.Background())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"agent":{"id":"a/1"}}`))
+	})
+
+	warnings, err := c.RestartAgent(context.Background(), "proj/1", "a/1", "user:alice@example.com")
+
+	require.NoError(t, err)
+	assert.Empty(t, warnings)
+	require.NotNil(t, got)
+	assert.Equal(t, http.MethodPost, got.Method)
+	assert.Equal(t, "/api/v1/projects/proj%2F1/agents/a%2F1/restart", got.URL.EscapedPath())
+	assert.Equal(t, "user:alice@example.com", got.Header.Get("X-Scion-On-Behalf-Of"))
+	assert.Equal(t, "broker-1", got.Header.Get("X-Scion-Broker-ID"))
+	assert.NotEmpty(t, got.Header.Get("X-Scion-Signature"))
+	assert.Contains(t, strings.ToLower(got.Header.Get("X-Scion-Signed-Headers")), "x-scion-on-behalf-of")
+	assert.Equal(t, 1, tr.calls, "custom transport must be used")
+}
+
+func TestHTTPHubClient_RestartAgent_Warnings(t *testing.T) {
+	c, _ := newRestartTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"warnings":["agent is launching; restart not performed"]}`))
+	})
+
+	warnings, err := c.RestartAgent(context.Background(), "p", "a", "user:alice@example.com")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"agent is launching; restart not performed"}, warnings)
+}
+
+func TestHTTPHubClient_RestartAgent_EmptyBodyIsSuccess(t *testing.T) {
+	c, _ := newRestartTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	warnings, err := c.RestartAgent(context.Background(), "p", "a", "user:alice@example.com")
+
+	require.NoError(t, err)
+	assert.Empty(t, warnings)
+}
+
+func TestHTTPHubClient_RestartAgent_HubError(t *testing.T) {
+	c, _ := newRestartTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"forbidden","message":"nope"}}`))
+	})
+
+	_, err := c.RestartAgent(context.Background(), "p", "a", "user:alice@example.com")
+
+	var he *HubError
+	require.ErrorAs(t, err, &he)
+	assert.Equal(t, 403, he.StatusCode)
+	assert.Equal(t, "forbidden", he.Code)
+	assert.Equal(t, "nope", he.Message)
+}
 
 func TestParseRestartArgs(t *testing.T) {
 	cases := []struct {
