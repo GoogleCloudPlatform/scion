@@ -685,11 +685,24 @@ func TestFormatFlagCheck(t *testing.T) {
 			expectError: false,
 		},
 		{
+			name:        "Tree format, list command",
+			cmd:         listCmd,
+			format:      "tree",
+			expectError: false,
+		},
+		{
 			name:          "Invalid format",
 			cmd:           listCmd,
 			format:        "yaml",
 			expectError:   true,
-			errorContains: "invalid format: yaml (allowed: json, plain)",
+			errorContains: "invalid format: yaml (allowed: json, plain, tree)",
+		},
+		{
+			name:          "Tree format, non-list command",
+			cmd:           versionCmd,
+			format:        "tree",
+			expectError:   true,
+			errorContains: "invalid format: tree (allowed: json, plain)",
 		},
 		{
 			name:        "Json format, non-interactive command",

@@ -16,21 +16,46 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
 
+// commandAllowedFormats lists additional --format values supported by specific
+// commands beyond the global "json" and "plain" formats.
+var commandAllowedFormats = map[string][]string{
+	"scion list": {"tree"},
+}
+
 // resolveOutputFormat validates --format and the root --json alias, enforces
 // interactiveOnlyCommands, and clears JSON output for jsonNoOpCommands.
 func resolveOutputFormat(cmd *cobra.Command) error {
-	if outputFormat != "" && outputFormat != "json" && outputFormat != "plain" {
-		return fmt.Errorf("invalid format: %s (allowed: json, plain)", outputFormat)
+	allowed := []string{"json", "plain"}
+	if extra, ok := commandAllowedFormats[cmd.CommandPath()]; ok {
+		allowed = append(allowed, extra...)
+	}
+	if outputFormat != "" {
+		valid := false
+		for _, f := range allowed {
+			if outputFormat == f {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return fmt.Errorf("invalid format: %s (allowed: %s)", outputFormat, strings.Join(allowed, ", "))
+		}
 	}
 	if outputJSONFlag {
-		if outputFormat != "" && outputFormat != "json" {
+		switch outputFormat {
+		case "", "json":
+			outputFormat = "json"
+		case "tree":
+			// Preserve outputFormat = "tree" alongside outputJSONFlag = true so
+			// isJSONOutput() returns true while scion list emits nested tree JSON.
+		default:
 			return fmt.Errorf("cannot use --json with --format %s", outputFormat)
 		}
-		outputFormat = "json"
 	}
 	if outputFormat == "json" {
 		// Reject --format json / --json for interactive/streaming commands
