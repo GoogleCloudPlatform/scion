@@ -3141,3 +3141,58 @@ func TestGitHubResolveError_Unwrap(t *testing.T) {
 		t.Error("expected Unwrap to return nil without a cause")
 	}
 }
+
+// TestGitHubSkillResolver_CacheHitPreservesCallerURI proves that when two
+// callers resolve the same cached GitHub skill path via different URI spellings
+// (e.g. gh://owner/repo/skills/my-skill@<sha> and gh://owner/repo/my-skill@<sha>),
+// the second call hits the broker cache without an upstream fetch AND preserves
+// its own caller URI rather than leaking the first caller's URI.
+func TestGitHubSkillResolver_CacheHitPreservesCallerURI(t *testing.T) {
+	const skillContent = "# Triage Skill\n"
+
+	var treeCalls atomic.Int32
+	server, mux := newTestGitHubServer(t)
+	mux.HandleFunc("/repos/owner/repo/git/trees/"+testCommitSHA+":skills/my-skill", func(w http.ResponseWriter, _ *http.Request) {
+		treeCalls.Add(1)
+		_ = writeTestTree(w, []fakeTreeFile{
+			{Name: "SKILL.md", Path: "skills/my-skill/SKILL.md", Type: "file", Size: len(skillContent)},
+		})
+	})
+	mux.HandleFunc("/raw/owner/repo/"+testCommitSHA+"/skills/my-skill/SKILL.md", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(skillContent))
+	})
+
+	cache, err := NewGitHubResolutionCache(t.TempDir(), time.Hour)
+	if err != nil {
+		t.Fatalf("NewGitHubResolutionCache failed: %v", err)
+	}
+	resolver := newTestGitHubResolver(server)
+	resolver.resolutionCache = cache
+
+	uri1 := "gh://owner/repo/skills/my-skill@" + testCommitSHA
+	res1, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: uri1}}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("first Resolve failed: %v", err)
+	}
+	if len(res1.Errors) != 0 || len(res1.Resolved) != 1 {
+		t.Fatalf("first Resolve = %+v, want 1 resolved skill", res1)
+	}
+	if res1.Resolved[0].URI != uri1 {
+		t.Errorf("first Resolved.URI = %q, want %q", res1.Resolved[0].URI, uri1)
+	}
+
+	uri2 := "gh://owner/repo/my-skill@" + testCommitSHA
+	res2, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: uri2}}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("second Resolve failed: %v", err)
+	}
+	if len(res2.Errors) != 0 || len(res2.Resolved) != 1 {
+		t.Fatalf("second Resolve = %+v, want 1 resolved skill", res2)
+	}
+	if res2.Resolved[0].URI != uri2 {
+		t.Errorf("second Resolved.URI = %q, want %q (must preserve caller URI on cache hit)", res2.Resolved[0].URI, uri2)
+	}
+	if got := treeCalls.Load(); got != 1 {
+		t.Errorf("GitHub tree calls = %d, want 1 (second resolve must hit cache)", got)
+	}
+}

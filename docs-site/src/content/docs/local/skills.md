@@ -133,7 +133,7 @@ Most segments are optional. Common forms:
 | `skill://project/deploy-checklist` | Scope-alias form (registry defaults to `scion`). |
 | `skill://global/deploy-checklist` | Scope-alias form for a global skill; the same as `skill://scion/global/deploy-checklist`. Prefer the full form: older Hubs read `skill://global/...` as a federated registry named `global`. |
 | `skill://registry.example.com/global/tool@^2.0` | External registry (federation). |
-| `gh://<owner>/<repo>/<path>[@<ref>][?token=<SECRET>]` | Skill sourced from a GitHub repository. Supports private repos and per-URI credentials. |
+| `gh://<owner>/<repo>/<name-or-path>[@<ref>][?token=<SECRET>]` | Skill sourced from a GitHub repository. A single segment resolves to `skills/<name>`; multi-segment paths (e.g. `.claude/skills/<name>`) resolve directly. Supports private repos and per-URI credentials. |
 | `gl://<group>/[<sub...>/]<project>[//]<skill>[@<ref>][?token=<SECRET>]` | Skill sourced from a GitLab repository (requires the `scm.multi_provider` [experiment](/scion/reference/experiments/) on the Hub). |
 | `ado://<org>/<project>/<repo>/<skill>[@<ref>][?token=<SECRET>]` | Skill sourced from an Azure DevOps repository (requires `scm.multi_provider` on the Hub). |
 | `bb://<workspace>/<repo>/<skill>[@<ref>][?token=<SECRET>]` | Skill sourced from a Bitbucket Cloud repository (requires `scm.multi_provider` on the Hub). |
@@ -152,6 +152,8 @@ The `@version` suffix accepts:
 
 The `gh://` scheme retrieves skill files directly from a GitHub repository. It works out-of-the-box for public repositories, and supports secure private repository resolution.
 
+A single segment after `<owner>/<repo>` resolves to `skills/<name>` at the repository root (for example, `gh://my-org/skills/linting` resolves to `skills/linting`). When more than one path segment is provided, the explicit repository path is used directly (for example, `gh://my-org/my-repo/.claude/skills/triage@<sha>` resolves to `.claude/skills/triage` with skill name `triage`).
+
 A `gh://` skill contains every regular file under the skill directory, including files in subdirectories such as `scripts/` or `references/`. Scion reads the directory with one GitHub git trees API call per resolution. A file that is executable in the repository is installed executable (`0755`); every other file is installed `0644`. Setuid, setgid and sticky bits are never applied. Symlinks in the skill directory are skipped. Resolution fails with an error, before any file is downloaded, when the skill directory contains a git submodule, has more than 1000 files, or has a path that would leave the skill directory, or when GitHub truncates the listing because the directory has too many entries. These failures carry the error code `unsupported_skill_content`.
 
 If GitHub rejects the credential sent with a skill file download at install time (`401`, `403` or `404`, for example because the token expired or was revoked), as can happen when the skill's resolution was cached or done by the Hub, Scion retries that file once without credentials. Hash checks apply to the result as usual. A fresh resolution with a rejected token still fails.
@@ -169,7 +171,7 @@ For private repositories, Scion resolves skills using the project's configured g
 3. **Runtime Broker fallback**: when the project's environment supplies no `GITHUB_TOKEN`, a plain `gh://` URI uses `GITHUB_TOKEN` from the environment of the Runtime Broker process (on a workstation, the `scion server` process). It takes precedence over a `GITHUB_TOKEN` project secret that is not an environment secret.
 
 :::caution[Project `GITHUB_TOKEN` metadata visibility]
-When a project configures a project-level `GITHUB_TOKEN` Personal Access Token (PAT), every principal authorized to resolve skills for that project can use Hub-side `gh://` skill resolution (`POST /api/v1/skills/resolve`) to inspect repository metadata—such as resolved commit SHAs and file listings under `skills/`—for any repository that PAT can read. Prefer a [GitHub App installation](/scion/hosted/single-node/github-app/) (scoped to the project's repository and any explicit extra read-only repositories) or a least-privilege, repository-scoped `GH_<OWNER>__<REPO>` secret ([Secrets & Environment](/scion/hosted/user/secrets/#naming-convention)) when you want to limit which private repositories project skill readers can inspect.
+When a project configures a project-level `GITHUB_TOKEN` Personal Access Token (PAT), every principal authorized to resolve skills for that project can use Hub-side `gh://` skill resolution (`POST /api/v1/skills/resolve`) to inspect repository metadata—such as resolved commit SHAs and file listings under any resolved repository path—for any repository that PAT can read. Prefer a [GitHub App installation](/scion/hosted/single-node/github-app/) (scoped to the project's repository and any explicit extra read-only repositories) or a least-privilege, repository-scoped `GH_<OWNER>__<REPO>` secret ([Secrets & Environment](/scion/hosted/user/secrets/#naming-convention)) when you want to limit which private repositories project skill readers can inspect.
 :::
 
 #### Input validation & auto-normalization

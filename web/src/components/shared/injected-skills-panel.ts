@@ -49,6 +49,32 @@ import { showConfirm } from './confirm-dialog.js';
 
 export type InjectedSkillsScope = 'project' | 'user' | 'hub';
 
+/**
+ * Splits a skill URI into a truncatable prefix and an always-visible suffix
+ * (last path segment plus any @ref or query). For URIs with slashed refs
+ * (e.g. `gh://owner/repo/.claude/skills/triage@release/v1.2`), locates the
+ * last `/` before `@ref` so the skill name and ref remain visible.
+ */
+export function splitMiddleTruncatedUri(uri: string): { prefix: string; name: string } | null {
+  if (!uri) {
+    return null;
+  }
+  const qIdx = uri.search(/[?#]/);
+  const pathPart = qIdx >= 0 ? uri.slice(0, qIdx) : uri;
+  const schemeIdx = pathPart.indexOf('://');
+  const firstSlash = schemeIdx >= 0 ? pathPart.indexOf('/', schemeIdx + 3) : pathPart.indexOf('/');
+  const atIdx = firstSlash >= 0 ? pathPart.indexOf('@', firstSlash + 1) : -1;
+  const searchEnd = atIdx >= 0 ? atIdx : pathPart.length;
+  const lastSlash = pathPart.lastIndexOf('/', searchEnd - 1);
+  if (lastSlash === -1 || lastSlash === pathPart.length - 1) {
+    return null;
+  }
+  return {
+    prefix: uri.slice(0, lastSlash + 1),
+    name: uri.slice(lastSlash + 1),
+  };
+}
+
 // ── Skill URI client-side normalization ──────────────────────────────────────
 // Mirrors NormalizeSkillURI / NormalizeSkillURIWithMultiProvider in
 // pkg/api/skill_uri_normalize.go.
@@ -61,16 +87,32 @@ export const NESTED_GITLAB_GROUP_HINT = "nested GitLab groups need '//' before t
 const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 const VALID_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
 const FULL_HEX_SHA_RE = /^[0-9a-f]{40}$/;
+const MAX_GH_SKILL_SEGMENT_BYTES = 255;
+const MAX_GH_SKILL_PATH_DEPTH = 16;
+const MAX_GH_SKILL_PATH_BYTES = 1024;
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(s: string): number {
+  return utf8Encoder.encode(s).length;
+}
 
 function isValidScmSegment(seg: string): boolean {
   return seg !== '.' && seg !== '..' && VALID_SEGMENT_RE.test(seg);
 }
 
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function isValidScmRef(ref: string): boolean {
-  if (!ref || ref.length > 255) return false;
+  if (!ref || utf8ByteLength(ref) > MAX_GH_SKILL_SEGMENT_BYTES) return false;
   if (ref === '.' || ref === '..' || ref.includes('..')) return false;
   if (ref.startsWith('/') || ref.endsWith('/')) return false;
-  if (ref.includes('\0') || /[:?#\\ \t\r\n]/.test(ref)) return false;
+  if (ref.includes('\0') || /[@:?#\\ \t\r\n]/.test(ref) || hasControlChar(ref)) return false;
   for (const seg of ref.split('/')) {
     if (!seg || seg === '.' || seg === '..') return false;
   }
@@ -221,16 +263,42 @@ function validateGHShorthand(uri: string): string {
   const atIdx = main.lastIndexOf('@');
   if (atIdx >= 0) {
     const ref = main.slice(atIdx + 1);
-    if (!ref || ref === '.' || ref === '..')
-      throw new Error('Invalid gh:// URI: invalid ref (must not be empty, ".", or "..")');
+    if (!isValidScmRef(ref)) throw new Error('Invalid gh:// URI: invalid ref');
     main = main.slice(0, atIdx);
     refSuffix = '@' + ref;
   }
   const parts = main.split('/');
-  if (parts.length !== 3 || parts.some((p) => !p || p === '.' || p === '..')) {
+  if (parts.length < 3 || parts.some((p) => !p)) {
     throw new Error(
       'Invalid gh:// URI: expected gh://owner/repo/skill-name[@ref][?token=SECRET_NAME]'
     );
+  }
+  if (!isValidScmSegment(parts[0]) || !isValidScmSegment(parts[1])) {
+    throw new Error(
+      'Invalid gh:// URI: expected gh://owner/repo/skill-name[@ref][?token=SECRET_NAME]'
+    );
+  }
+  const pathParts = parts.slice(2);
+  if (pathParts.length > MAX_GH_SKILL_PATH_DEPTH) {
+    throw new Error('Invalid gh:// URI: skill path exceeds maximum depth');
+  }
+  if (utf8ByteLength(pathParts.join('/')) > MAX_GH_SKILL_PATH_BYTES) {
+    throw new Error('Invalid gh:// URI: skill path exceeds maximum length');
+  }
+  for (const seg of pathParts) {
+    if (
+      utf8ByteLength(seg) > MAX_GH_SKILL_SEGMENT_BYTES ||
+      seg.trim() !== seg ||
+      seg === '.' ||
+      seg.includes('..') ||
+      /[@:?#&=\\]/.test(seg) ||
+      hasControlChar(seg)
+    ) {
+      throw new Error('Invalid gh:// URI: invalid skill path');
+    }
+  }
+  if (pathParts.length === 2 && pathParts[0] === 'skills') {
+    main = `${parts[0]}/${parts[1]}/${pathParts[1]}`;
   }
   return 'gh://' + main + refSuffix + tokenSuffix;
 }
@@ -1768,19 +1836,17 @@ export class ScionInjectedSkillsPanel extends LitElement {
     if (!uri) {
       return nothing;
     }
-    const lastSlash = uri.lastIndexOf('/');
-    if (lastSlash === -1 || lastSlash === uri.length - 1) {
+    const split = splitMiddleTruncatedUri(uri);
+    if (!split) {
       // No path separator or trailing slash — show the whole URI as-is
       // (still needs nowrap to avoid wrapping in the flex container)
       return html`<span class="skill-uri" title=${uri}
         ><span class="skill-uri-name">${uri}</span></span
       >`;
     }
-    const prefix = uri.slice(0, lastSlash + 1);
-    const name = uri.slice(lastSlash + 1);
     return html`<span class="skill-uri" title=${uri}
-      ><span class="skill-uri-prefix">${prefix}</span
-      ><span class="skill-uri-name">${name}</span></span
+      ><span class="skill-uri-prefix">${split.prefix}</span
+      ><span class="skill-uri-name">${split.name}</span></span
     >`;
   }
 

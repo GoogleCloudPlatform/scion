@@ -285,12 +285,16 @@ func parseScopedPath(raw string, uri *SkillURI, segments []string, version strin
 
 // SkillBaseURI strips a trailing version specifier from a skill URI, giving
 // the key the Hub and the runtime broker both use to match references to the
-// same skill: "scion://my-skill@1.0" becomes "scion://my-skill". It follows
-// the rule ParseSkillURI uses for skill:// URIs: the version is an "@" in the
-// last path segment, so an "@" in the authority ("skill://user@host/a") is not
-// a version specifier. A query or fragment ("?token=...") is not part of the
-// path: it is set aside before the version is found and kept in the result,
-// so "gh://o/r/s@v1?token=X" and "gh://o/r/s?token=X" share a key.
+// same skill: "scion://my-skill@1.0" becomes "scion://my-skill". For skill://
+// and URL forms it follows ParseSkillURI: the version is an "@" in the last
+// path segment, so an "@" in the authority ("skill://user@host/a") is not a
+// version specifier. For SCM shorthand schemes (gh://, gl://, ado://, bb://),
+// which have no authority userinfo and allow slashed branch refs such as
+// "gh://o/r/.claude/skills/triage@release/v1.2", it strips from the "@" that
+// follows the repository prefix ("owner/repo/"). A query or fragment
+// ("?token=...") is not part of the path: it is set aside before the version
+// is found and kept in the result, so "gh://o/r/s@v1?token=X" and
+// "gh://o/r/s?token=X" share a key.
 func SkillBaseURI(uri string) string {
 	prefix, rest := "", uri
 	if i := strings.Index(uri, "://"); i >= 0 {
@@ -299,6 +303,18 @@ func SkillBaseURI(uri string) string {
 	suffix := ""
 	if i := strings.IndexAny(rest, "?#"); i >= 0 {
 		rest, suffix = rest[:i], rest[i:]
+	}
+	switch strings.ToLower(prefix) {
+	case "gh://", "gl://", "ado://", "bb://":
+		if s1 := strings.IndexByte(rest, '/'); s1 >= 0 {
+			if s2 := strings.IndexByte(rest[s1+1:], '/'); s2 >= 0 {
+				pathStart := s1 + 1 + s2 + 1
+				if i := strings.IndexByte(rest[pathStart:], '@'); i >= 0 {
+					rest = rest[:pathStart+i]
+				}
+			}
+		}
+		return prefix + rest + suffix
 	}
 	tailStart := strings.LastIndex(rest, "/") + 1
 	if i := strings.LastIndex(rest[tailStart:], "@"); i >= 0 {

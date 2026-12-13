@@ -28,9 +28,9 @@ import (
 type GitHubSkillRef struct {
 	Owner           string // GitHub user or organization
 	Repo            string // Repository name
-	SkillName       string // Directory name under skills/
+	SkillName       string // Leaf skill directory name
 	Ref             string // Branch, tag, or commit SHA; empty = default branch
-	SkillPath       string // Full path within repo (default: "skills/{SkillName}")
+	SkillPath       string // Full path within repo (1-segment gh:// defaults to "skills/{SkillName}"; multi-segment uses explicit path)
 	Raw             string // Original URI for error messages
 	TokenSecretName string // Secret name from ?token= param; empty = use default credential
 }
@@ -75,6 +75,12 @@ func ParseGitHubSkillURI(uri string) (*GitHubSkillRef, error) {
 	return ref, err
 }
 
+const (
+	maxGHSkillSegmentBytes = 255
+	maxGHSkillPathDepth    = 16
+	maxGHSkillPathBytes    = 1024
+)
+
 func parseGHShorthand(uri string) (*GitHubSkillRef, error) {
 	// Error texts quote the URI without its query: whatever the caller put
 	// there (a pasted credential instead of a secret name) is never echoed.
@@ -83,7 +89,9 @@ func parseGHShorthand(uri string) (*GitHubSkillRef, error) {
 
 	// Extract ?token=SECRET_NAME query param if present.
 	// The ?token= must come after the @ref (if any) and after the path.
-	// Supported: gh://owner/repo/skill[@ref][?token=SECRET_NAME]
+	// Supported:
+	//   gh://owner/repo/skill[@ref][?token=SECRET_NAME]             (resolves skills/<skill>)
+	//   gh://owner/repo/path/to/skill[@ref][?token=SECRET_NAME]     (resolves <path/to/skill>)
 	var tokenSecretName string
 	if qIdx := strings.Index(rest, "?"); qIdx >= 0 {
 		query := rest[qIdx+1:]
@@ -101,18 +109,18 @@ func parseGHShorthand(uri string) (*GitHubSkillRef, error) {
 		}
 	}
 
-	// Split off @ref
+	// Split off @ref (at most one '@' is allowed before '?'; '@' is rejected in path segments below).
 	var ref string
 	if idx := strings.LastIndex(rest, "@"); idx >= 0 {
 		ref = rest[idx+1:]
 		rest = rest[:idx]
-		if ref == "" || ref == "." || ref == ".." || strings.Contains(ref, ":") {
+		if !validGHRef(ref) {
 			return nil, fmt.Errorf("invalid gh:// URI %q: invalid ref %q", shown, ref)
 		}
 	}
 
 	parts := strings.Split(rest, "/")
-	if len(parts) != 3 {
+	if len(parts) < 3 {
 		return nil, fmt.Errorf("invalid gh:// URI %q: expected gh://owner/repo/skill-name[@ref][?token=SECRET_NAME]", shown)
 	}
 	for _, p := range parts {
@@ -126,22 +134,78 @@ func parseGHShorthand(uri string) (*GitHubSkillRef, error) {
 	if !scm.ValidSegment(parts[1]) {
 		return nil, fmt.Errorf("invalid gh:// URI %q: invalid repo %q", shown, parts[1])
 	}
-	if parts[2] == "." || strings.Contains(parts[2], "..") {
-		return nil, fmt.Errorf("invalid gh:// URI %q: skill name must not contain '.' or '..'", shown)
+	pathParts := parts[2:]
+	if len(pathParts) > maxGHSkillPathDepth {
+		return nil, fmt.Errorf("invalid gh:// URI %q: skill path exceeds maximum depth of %d segments", shown, maxGHSkillPathDepth)
 	}
-	if strings.ContainsAny(parts[2], "?#&=") {
-		return nil, fmt.Errorf("invalid gh:// URI %q: skill name contains invalid characters", shown)
+	joinedPath := strings.Join(pathParts, "/")
+	if len(joinedPath) > maxGHSkillPathBytes {
+		return nil, fmt.Errorf("invalid gh:// URI %q: skill path exceeds maximum length of %d bytes", shown, maxGHSkillPathBytes)
+	}
+	for i, p := range pathParts {
+		label := "path segment"
+		if i == len(pathParts)-1 {
+			label = "skill name"
+		}
+		if len(p) > maxGHSkillSegmentBytes {
+			return nil, fmt.Errorf("invalid gh:// URI %q: %s exceeds maximum length of %d bytes", shown, label, maxGHSkillSegmentBytes)
+		}
+		if strings.TrimSpace(p) != p {
+			return nil, fmt.Errorf("invalid gh:// URI %q: %s must not have leading or trailing whitespace", shown, label)
+		}
+		if p == "." || strings.Contains(p, "..") {
+			return nil, fmt.Errorf("invalid gh:// URI %q: %s must not be '.' or contain '..'", shown, label)
+		}
+		if strings.ContainsAny(p, "@:?#&=\\") || hasASCIIControlChar(p) {
+			return nil, fmt.Errorf("invalid gh:// URI %q: %s contains invalid characters", shown, label)
+		}
+	}
+
+	skillName := pathParts[len(pathParts)-1]
+	skillPath := "skills/" + skillName
+	if len(pathParts) > 1 {
+		skillPath = joinedPath
 	}
 
 	return &GitHubSkillRef{
 		Owner:           parts[0],
 		Repo:            parts[1],
-		SkillName:       parts[2],
+		SkillName:       skillName,
 		Ref:             ref,
-		SkillPath:       "skills/" + parts[2],
+		SkillPath:       skillPath,
 		Raw:             uri,
 		TokenSecretName: tokenSecretName,
 	}, nil
+}
+
+func validGHRef(ref string) bool {
+	if ref == "" || len(ref) > maxGHSkillSegmentBytes {
+		return false
+	}
+	if ref == "." || ref == ".." || strings.Contains(ref, "..") {
+		return false
+	}
+	if strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") {
+		return false
+	}
+	if strings.ContainsAny(ref, "@:?#\\\x00 \t\r\n") || hasASCIIControlChar(ref) {
+		return false
+	}
+	for _, seg := range strings.Split(ref, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func hasASCIIControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // parseGitHubFullURL parses a full GitHub URL into a GitHubSkillRef.

@@ -1923,3 +1923,89 @@ func TestSkillsResolve_GHCarriesResolvingCredential(t *testing.T) {
 	require.Equal(t, http.StatusOK, recPub.Code, "body: %s", recPub.Body.String())
 	assert.NotContains(t, recPub.Body.String(), "downloadToken")
 }
+
+// TestSkillsResolve_GHExplicitSubpath verifies Hub-side gh:// resolution for
+// explicit multi-segment subpaths (such as .claude/skills/triage@<sha>) and
+// confirms that gh://owner/repo/skills/triage@<sha> resolves to skills/triage
+// and shares the exact same tree cache entry as gh://owner/repo/triage@<sha>.
+func TestSkillsResolve_GHExplicitSubpath(t *testing.T) {
+	const (
+		owner     = "acme"
+		repo      = "harness-repo"
+		commitSHA = "0123456789abcdef0123456789abcdef01234567"
+	)
+
+	srv, _, alice, _, project := setupSkillAuthzTest(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+
+	var mu sync.Mutex
+	var requestedPaths []string
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requestedPaths = append(requestedPaths, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sha":"tree-sha","truncated":false,"tree":[{
+			"path": "SKILL.md",
+			"mode": "100644",
+			"type": "blob",
+			"sha": "ce013625030ba8dba906f756967f9e9ca394464a",
+			"size": 6
+		}]}`))
+	}))
+	t.Cleanup(ghSrv.Close)
+	wireFakeSkillGitHub(srv, ghSrv.URL)
+
+	dotURI := "gh://" + owner + "/" + repo + "/.claude/skills/triage@" + commitSHA
+	rec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/skills/resolve", ResolveSkillsRequest{
+		ProjectID: project.ID,
+		Skills:    []ResolveSkillRef{{URI: dotURI}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	var resp ResolveSkillsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Empty(t, resp.Errors)
+	require.Len(t, resp.Resolved, 1)
+	assert.Equal(t, dotURI, resp.Resolved[0].URI)
+	assert.Equal(t, "triage", resp.Resolved[0].Name)
+	require.Len(t, resp.Resolved[0].Files, 1)
+	assert.Contains(t, resp.Resolved[0].Files[0].URL, "/.claude/skills/triage/SKILL.md")
+
+	// Explicit skills/triage resolves to skills/triage (never skills/skills/triage)
+	// and shares the cache entry with the 1-segment shorthand gh://owner/repo/triage@<sha>.
+	explicitSkillsURI := "gh://" + owner + "/" + repo + "/skills/triage@" + commitSHA
+	rec2 := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/skills/resolve", ResolveSkillsRequest{
+		ProjectID: project.ID,
+		Skills:    []ResolveSkillRef{{URI: explicitSkillsURI}},
+	})
+	require.Equal(t, http.StatusOK, rec2.Code, "body: %s", rec2.Body.String())
+
+	var resp2 ResolveSkillsResponse
+	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp2))
+	require.Empty(t, resp2.Errors)
+	require.Len(t, resp2.Resolved, 1)
+	assert.Equal(t, "triage", resp2.Resolved[0].Name)
+	assert.Contains(t, resp2.Resolved[0].Files[0].URL, "/skills/triage/SKILL.md")
+
+	shortURI := "gh://" + owner + "/" + repo + "/triage@" + commitSHA
+	rec3 := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/skills/resolve", ResolveSkillsRequest{
+		ProjectID: project.ID,
+		Skills:    []ResolveSkillRef{{URI: shortURI}},
+	})
+	require.Equal(t, http.StatusOK, rec3.Code, "body: %s", rec3.Body.String())
+
+	var resp3 ResolveSkillsResponse
+	require.NoError(t, json.Unmarshal(rec3.Body.Bytes(), &resp3))
+	require.Empty(t, resp3.Errors)
+	require.Len(t, resp3.Resolved, 1)
+	assert.Equal(t, "triage", resp3.Resolved[0].Name)
+
+	mu.Lock()
+	gotPaths := append([]string(nil), requestedPaths...)
+	mu.Unlock()
+	assert.Equal(t, []string{
+		"/repos/" + owner + "/" + repo + "/git/trees/" + commitSHA + ":.claude/skills/triage",
+		"/repos/" + owner + "/" + repo + "/git/trees/" + commitSHA + ":skills/triage",
+	}, gotPaths, "shorthand and explicit skills/ subpath must share the cached tree")
+}

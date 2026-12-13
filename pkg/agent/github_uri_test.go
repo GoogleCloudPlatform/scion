@@ -15,6 +15,7 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -75,8 +76,221 @@ func TestParseGHShorthand(t *testing.T) {
 			wantError: true,
 		},
 		{
-			name:      "too many segments",
-			uri:       "gh://owner/repo/skill/extra",
+			name: "explicit subpath with dot-prefixed dir and sha",
+			uri:  "gh://owner/repo/.claude/skills/triage@0123456789abcdef0123456789abcdef01234567",
+			want: &GitHubSkillRef{
+				Owner:     "owner",
+				Repo:      "repo",
+				SkillName: "triage",
+				Ref:       "0123456789abcdef0123456789abcdef01234567",
+				SkillPath: ".claude/skills/triage",
+			},
+		},
+		{
+			name: "explicit subpath with dot-prefixed dir without ref",
+			uri:  "gh://owner/repo/.claude/skills/triage",
+			want: &GitHubSkillRef{
+				Owner:     "owner",
+				Repo:      "repo",
+				SkillName: "triage",
+				Ref:       "",
+				SkillPath: ".claude/skills/triage",
+			},
+		},
+		{
+			name: "explicit subpath with .agents dir and token",
+			uri:  "gh://owner/repo/.agents/skills/review@v1.2.3?token=MY_TOKEN",
+			want: &GitHubSkillRef{
+				Owner:           "owner",
+				Repo:            "repo",
+				SkillName:       "review",
+				Ref:             "v1.2.3",
+				SkillPath:       ".agents/skills/review",
+				TokenSecretName: "MY_TOKEN",
+			},
+		},
+		{
+			name: "explicit subpath with .github dir",
+			uri:  "gh://owner/repo/.github/skills/release@main",
+			want: &GitHubSkillRef{
+				Owner:     "owner",
+				Repo:      "repo",
+				SkillName: "release",
+				Ref:       "main",
+				SkillPath: ".github/skills/release",
+			},
+		},
+		{
+			name: "explicit skills/ subpath does not double-prefix",
+			uri:  "gh://owner/repo/skills/triage",
+			want: &GitHubSkillRef{
+				Owner:     "owner",
+				Repo:      "repo",
+				SkillName: "triage",
+				Ref:       "",
+				SkillPath: "skills/triage",
+			},
+		},
+		{
+			name: "deep multi-segment subpath with branch ref",
+			uri:  "gh://owner/repo/a/b/c/my-skill@main",
+			want: &GitHubSkillRef{
+				Owner:     "owner",
+				Repo:      "repo",
+				SkillName: "my-skill",
+				Ref:       "main",
+				SkillPath: "a/b/c/my-skill",
+			},
+		},
+		{
+			name: "multi-segment subpath with slashed branch ref",
+			uri:  "gh://owner/repo/.claude/skills/triage@release/v1.2",
+			want: &GitHubSkillRef{
+				Owner:     "owner",
+				Repo:      "repo",
+				SkillName: "triage",
+				Ref:       "release/v1.2",
+				SkillPath: ".claude/skills/triage",
+			},
+		},
+		{
+			name:      "empty segment double slash",
+			uri:       "gh://owner/repo//name",
+			wantError: true,
+		},
+		{
+			name:      "empty segment inside subpath",
+			uri:       "gh://owner/repo/.claude//skills/triage",
+			wantError: true,
+		},
+		{
+			name:      "trailing slash rejected",
+			uri:       "gh://owner/repo/.claude/skills/triage/",
+			wantError: true,
+		},
+		{
+			name:      "trailing slash before ref rejected",
+			uri:       "gh://owner/repo/.claude/skills/@main",
+			wantError: true,
+		},
+		{
+			name:      "dotdot traversal in subpath rejected",
+			uri:       "gh://owner/repo/.claude/../secret",
+			wantError: true,
+		},
+		{
+			name:      "dotdot at start of subpath rejected",
+			uri:       "gh://owner/repo/../secret",
+			wantError: true,
+		},
+		{
+			name:      "embedded dotdot in subpath segment rejected",
+			uri:       "gh://owner/repo/a..b/skill",
+			wantError: true,
+		},
+		{
+			name:      "single dot segment in subpath rejected",
+			uri:       "gh://owner/repo/./skills/triage",
+			wantError: true,
+		},
+		{
+			name:      "single dot final segment rejected",
+			uri:       "gh://owner/repo/.claude/skills/.",
+			wantError: true,
+		},
+		{
+			name:      "backslash in subpath rejected",
+			uri:       "gh://owner/repo/.claude\\skills/triage",
+			wantError: true,
+		},
+		{
+			name:      "backslash in single segment rejected",
+			uri:       "gh://owner/repo/bad\\skill",
+			wantError: true,
+		},
+		{
+			name:      "null byte in subpath rejected",
+			uri:       "gh://owner/repo/.claude/skills/triage\x00",
+			wantError: true,
+		},
+		{
+			name:      "control char in subpath rejected",
+			uri:       "gh://owner/repo/.claude\n/skills/triage",
+			wantError: true,
+		},
+		{
+			name:      "fragment in subpath rejected",
+			uri:       "gh://owner/repo/.claude/skills/triage#frag",
+			wantError: true,
+		},
+		{
+			name:      "fragment in ref rejected",
+			uri:       "gh://owner/repo/.claude/skills/triage@main#frag",
+			wantError: true,
+		},
+		{
+			name:      "equals in intermediate segment rejected",
+			uri:       "gh://owner/repo/a=b/triage",
+			wantError: true,
+		},
+		{
+			name:      "ampersand in intermediate segment rejected",
+			uri:       "gh://owner/repo/a&b/triage",
+			wantError: true,
+		},
+		{
+			name:      "dotdot in ref rejected",
+			uri:       "gh://owner/repo/.claude/skills/triage@a..b",
+			wantError: true,
+		},
+		{
+			name:      "at-sign in intermediate path segment rejected",
+			uri:       "gh://owner/repo/a@b/skills/triage@main",
+			wantError: true,
+		},
+		{
+			name:      "multiple at-signs rejected",
+			uri:       "gh://owner/repo/foo@bar@baz",
+			wantError: true,
+		},
+		{
+			name:      "colon in intermediate path segment rejected",
+			uri:       "gh://owner/repo/.claude:bad/skills/triage",
+			wantError: true,
+		},
+		{
+			name:      "colon in single skill name rejected",
+			uri:       "gh://owner/repo/bad:skill",
+			wantError: true,
+		},
+		{
+			name:      "leading whitespace in segment rejected",
+			uri:       "gh://owner/repo/ .claude/skills/triage",
+			wantError: true,
+		},
+		{
+			name:      "trailing whitespace in skill name rejected",
+			uri:       "gh://owner/repo/.claude/skills/triage ",
+			wantError: true,
+		},
+		{
+			name:      "segment exceeding 255 bytes rejected",
+			uri:       "gh://owner/repo/" + strings.Repeat("a", 256),
+			wantError: true,
+		},
+		{
+			name:      "path exceeding 16 segments rejected",
+			uri:       "gh://owner/repo/" + strings.Repeat("a/", 16) + "triage",
+			wantError: true,
+		},
+		{
+			name:      "path exceeding 1024 bytes rejected",
+			uri:       "gh://owner/repo/" + strings.Repeat(strings.Repeat("a", 200)+"/", 5) + strings.Repeat("b", 30),
+			wantError: true,
+		},
+		{
+			name:      "control char in ref rejected",
+			uri:       "gh://owner/repo/.claude/skills/triage@main\x00",
 			wantError: true,
 		},
 		{

@@ -860,7 +860,10 @@ func (r *GitHubSkillResolver) resolveOne(ctx context.Context, ghRef *GitHubSkill
 		resolved = skill
 	}
 
-	// Always carry this call's per-ref fields over.
+	// Always carry this call's per-ref fields over so a shared cache entry
+	// never leaks another caller's URI spelling (e.g. skills/<name> vs <name>,
+	// or a different ?token= param) into resolved-skills.json.
+	resolved.URI = ghRef.Raw
 	resolved.As = ref.As
 	resolved.Scope = ref.Scope
 	resolved.Optional = ref.Optional

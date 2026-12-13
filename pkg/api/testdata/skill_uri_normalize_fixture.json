@@ -36,6 +36,86 @@
       "canonical": "gh://acme/repo/my-skill@main?token=GITHUB_TOKEN"
     },
     {
+      "input": "gh://acme/repo/.claude/skills/triage@0123456789abcdef0123456789abcdef01234567",
+      "multiProvider": false,
+      "canonical": "gh://acme/repo/.claude/skills/triage@0123456789abcdef0123456789abcdef01234567"
+    },
+    {
+      "input": "gh://acme/repo/.claude/skills/triage@release/v1.2",
+      "multiProvider": true,
+      "canonical": "gh://acme/repo/.claude/skills/triage@release/v1.2"
+    },
+    {
+      "input": "gh://acme/repo/.claude/skills/triage?token=GITHUB_TOKEN",
+      "multiProvider": true,
+      "canonical": "gh://acme/repo/.claude/skills/triage?token=GITHUB_TOKEN"
+    },
+    {
+      "input": "gh://acme/repo/skills/triage@main",
+      "multiProvider": true,
+      "canonical": "gh://acme/repo/triage@main"
+    },
+    {
+      "input": "gh://acme/repo/Skills/triage@main",
+      "multiProvider": true,
+      "canonical": "gh://acme/repo/Skills/triage@main"
+    },
+    {
+      "input": "GH://acme/repo/.claude/skills/triage@main",
+      "multiProvider": false,
+      "canonical": "gh://acme/repo/.claude/skills/triage@main"
+    },
+    {
+      "input": "gh://acme/repo/.claude/../secret",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/.claude/./triage",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo//triage",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/.claude/skills/triage/",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/.claude\\skills/triage",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/a@b/skills/triage@main",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/.claude:bad/skills/triage",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/ .claude/skills/triage",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/triage",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
+      "input": "gh://acme/repo/triage@éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "multiProvider": true,
+      "errorClass": "invalid_uri"
+    },
+    {
       "input": "https://github.com/acme/repo/tree/main/skills/my-skill",
       "multiProvider": false,
       "canonical": "gh://acme/repo/my-skill@main"
