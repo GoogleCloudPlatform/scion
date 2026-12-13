@@ -61,6 +61,7 @@ Controls the central Hub API server.
 | `public_ingress` | object | | Operator-only configuration for the Hub's non-IAP public ingress origin on the shared `:8080` listener (`url`, `disabled_categories`). Active only when the [`hub.public_ingress`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled and `url` is set. Read once at startup; refused by `PUT /api/v1/admin/server-config` in every mode and omitted from `GET`. See [Public ingress](#public-ingress-serverhubpublic_ingress). |
 | `monitoring_dashboard_url` | string | | Optional link to an external monitoring dashboard for this Hub, such as a Cloud Monitoring or Grafana dashboard. Must be an absolute `http` or `https` URL with a host, at most 2048 characters, with no user credentials, a port (if any) from 1 to 65535, and no whitespace (including Unicode spaces such as U+00A0), control characters (C0, DEL or C1), bidirectional formatting characters, invisible format characters (U+00AD, U+180E, U+200B to U+200D, U+2060, U+FEFF) or U+FFFD; a path, query and fragment are allowed. Any other value is rejected with `422` when saved through the admin API. When set, the Health page header shows **Open monitoring dashboard**, which opens the URL in a new tab; when unset, no link is shown. Editable in **Server Config** and applied without a restart. Only callers with `hub.health.read` receive it (as `links.monitoring_dashboard` in the health summary); it is not part of `/api/v1/settings/public`. Seed env: `SCION_SEED_SERVER_HUB_MONITORINGDASHBOARDURL`. |
 | `gcp_project_id` | string | | The Hub's GCP project. Layer-0, read once at startup: set it in `settings.yaml` (`server.hub.gcp_project_id`) or with `SCION_SERVER_HUB_GCPPROJECTID`, which wins over the file. A legacy `server.yaml` `hub.gcpProjectId` is read only when `settings.yaml` has no `server` key: a `settings.yaml` with a `server` block replaces `server.yaml` as a whole (see [Which GCP project the Hub uses](#which-gcp-project-the-hub-uses)). Used as the project for service account minting and as the Policy Troubleshooter quota project; when it is unset, both use the project of the GCP metadata server on GCE, GKE or Cloud Run. It is also the export project of the Hub's own metrics and traces, and turns metrics export on when [`observability.metrics_enabled`](#observability-export-serverhubobservability) is unset. Not editable in the admin UI, and refused by `PUT /api/v1/admin/server-config` in every mode, workstation included (`GET` leaves it out), because it selects the service account minting project. See [Which GCP project the Hub uses](#which-gcp-project-the-hub-uses). |
+| `gcp_ambient_identity` | bool | mode default | Controls whether the Hub probes ambient GCP Application Default Credentials at startup for GCP agent identity features (token generation, service-account minting, and Policy Troubleshooter `actAs` checks). When unset: defaults to `false` on workstation Hubs and test-class Hubs (`server.hub.class: test`), and `true` on other hosted Hubs (logging a prominent startup warning when ambient credentials are auto-detected and used). Set explicitly to `true` or `false` in `settings.yaml` or via `SCION_SERVER_HUB_GCPAMBIENTIDENTITY` to override the default in any mode. Layer-0, read once at startup; refused by `PUT /api/v1/admin/server-config` in every mode and omitted from `GET`. See [Running a credential-free local or test Hub](#running-a-credential-free-local-or-test-hub). |
 | `observability` | object | | Switches for the Hub's own metrics and trace export. See [Observability export](#observability-export-serverhubobservability). |
 | `branding` | object | | Hub-wide UI branding and white-labeling settings (`name`, `short_name`, `subtitle`, `attribution`, `corners`, `font_sans`, `logo`, `icons`, `accent_color`, `palette`). Live-applied Layer-1 section; refused to user access tokens. See [Branding & White-Labeling](/scion/hosted/single-node/branding/). |
 | `gcp_iam_check_mode` | string | `"off"` | Controls whether IAM `actAs` permission is checked when binding a GCP service account to an agent. Supported values: `"off"` (no check; default) or `"enforce"` (uses Policy Troubleshooter to enforce `iam.serviceAccounts.actAs`). `"enforce"` is strongly recommended for any Hub where agents receive GCP identities; see the caution under [GCP IAM Check Mode](#gcp-iam-check-mode) for what `"off"` permits. See the security/permissions reference for details on roles and caches. |
@@ -295,6 +296,33 @@ WARNING: Hub metrics export: off (server.hub.observability.metrics_enabled=true 
 ```
 
 Metrics are exported every 60 seconds and every trace is sampled. Neither can be configured.
+
+#### Running a credential-free local or test Hub
+
+By default, **workstation Hubs** (`server.mode: workstation` / `scion server start` without `--hosted`) and **test-class Hubs** (`server.hub.class: test`) do **not** probe ambient GCP Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `gcloud auth application-default login`, or the GCE metadata server) at startup for GCP agent identity features (agent token generation, service-account minting, and Policy Troubleshooter `actAs` checks).
+
+| Hub mode / class | `server.hub.gcp_ambient_identity` unset | `true` | `false` |
+| :--- | :--- | :--- | :--- |
+| Workstation (`!hosted`) | Off (no ADC or metadata probes) | On (explicit opt-in) | Off |
+| Hosted test-class (`server.hub.class: test`) | Off (no ADC or metadata probes) | On (explicit opt-in) | Off |
+| Hosted (non-test) | On (logs a prominent startup warning when ambient credentials are found and used) | On (no auto-detect warning) | Off (no ADC or metadata probes) |
+
+To run a completely credential-free local or test Hub — even on a developer laptop or CI runner that has `gcloud` ADC or a VM service account in its environment:
+
+1. **Ambient GCP identity (off by default on workstation and test-class Hubs):** leave `server.hub.gcp_ambient_identity` unset, or set it explicitly to `false` in `settings.yaml` (or `SCION_SERVER_HUB_GCPAMBIENTIDENTITY=false`) on any hosted Hub:
+
+   ```yaml
+   schema_version: "1"
+   server:
+     hub:
+       gcp_ambient_identity: false
+   ```
+
+2. **Storage and secrets:** keep the default local backends (`server.storage.provider: local`, `server.secrets.backend: local`) so the Hub does not contact Cloud Storage or Secret Manager.
+3. **Observability export:** leave `server.hub.observability.metrics_enabled` and `tracing_enabled` unset (and do not set `server.hub.gcp_project_id` or `SCION_TRACING_ENABLED`) so no Cloud Monitoring or Cloud Trace exporters start.
+4. **Host harness logins (workstation only, optional):** if you also want agents on a workstation Hub to ignore harness login files in your home directory, set `use_host_credentials: false` (see [Host credential files on a workstation](/scion/local/agent-credentials/#host-credential-files-on-a-workstation)).
+
+To opt in to ambient GCP identity on a workstation or test-class Hub — or to confirm explicit intent and silence the auto-detection startup warning on a hosted Hub — set `server.hub.gcp_ambient_identity: true` in `settings.yaml` or `SCION_SERVER_HUB_GCPAMBIENTIDENTITY=true` in the environment. Because this setting controls whether the Hub adopts host credentials at startup, it is Layer-0 and never writable through `PUT /api/v1/admin/server-config`.
 
 #### Asynchronous agent create
 
@@ -1473,6 +1501,7 @@ Keep every encryption reader key in the keyring until the Hub's stored-value bac
 **Examples (Layer-0 `SCION_SERVER_*` and Layer-1 `SCION_SEED_*`):**
 - `server.hub.port` (Layer-0) -> `SCION_SERVER_HUB_PORT`
 - `server.hub.gcp_project_id` (Layer-0) -> `SCION_SERVER_HUB_GCPPROJECTID`
+- `server.hub.gcp_ambient_identity` (Layer-0) -> `SCION_SERVER_HUB_GCPAMBIENTIDENTITY`
 - `server.hub.gcp_iam_check_mode` (Layer-1 seed) -> `SCION_SEED_SERVER_HUB_GCPIAMCHECKMODE`
 - `server.hub.gcp_iam_deny_unknown_policy` (Layer-1 seed) -> `SCION_SEED_SERVER_HUB_GCPIAMDENYUNKNOWNPOLICY`
 - `server.hub.admin_emails` (Layer-1 seed) -> `SCION_SEED_SERVER_HUB_ADMINEMAILS`
@@ -1940,7 +1969,7 @@ Settings required before the database connection exists, or that are restart-bou
 | Listeners | `hub.port`, `hub.host`, `hub.read_timeout`, `hub.write_timeout`, `broker.*` |
 | Auth stack | `auth.mode`, `auth.dev_mode`, `auth.dev_token`, `auth.dev_token_file`, `auth.proxy.*`, `auth.transport.*`, `oauth.*`, `oidc_login.*` |
 | Secrets/storage | `secrets.*`, `storage.*`, `project_storage.*`, and the deprecated `workspace_storage.*`, `shared_dir_storage.*`, `home_storage.*` |
-| Identity/mode | `mode`, `env`, `hub.hub_id`, `hub.gcp_project_id` |
+| Identity/mode | `mode`, `env`, `hub.hub_id`, `hub.gcp_project_id`, `hub.gcp_ambient_identity` |
 | Logging | `log_level`, `log_format` (`log_format` is accepted but ignored) |
 | Server keyring | `keyring_file`, `keyring_file_allow_world_readable` (experimental; never returned or accepted by the admin API) |
 | Runtime Broker transport | `trusted_proxies` (never returned or accepted by the admin API) |

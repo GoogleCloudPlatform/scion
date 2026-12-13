@@ -30,6 +30,15 @@ const HubHAKey = "server.hub.ha"
 // refuses it in every mode (ptone/scion#4942).
 const HubGCPProjectIDKey = "server.hub.gcp_project_id"
 
+// HubGCPAmbientIdentityKey is the settings key that controls whether the Hub
+// probes ambient GCP Application Default Credentials at startup for GCP agent
+// identity features (token generation, service-account minting, and Policy
+// Troubleshooter actAs checks). When unset, defaults to false on workstation
+// and test-class hubs and true on other hosted hubs. Set only in the settings
+// file or the environment (SCION_SERVER_HUB_GCPAMBIENTIDENTITY): the
+// server-config API refuses it in every mode (ptone/scion#10365).
+const HubGCPAmbientIdentityKey = "server.hub.gcp_ambient_identity"
+
 // HubClassTest is the only recognised server.hub.class value. A hub whose
 // class is anything else, including unset, is not a test hub.
 const HubClassTest = "test"

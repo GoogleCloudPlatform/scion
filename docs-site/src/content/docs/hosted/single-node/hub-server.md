@@ -120,6 +120,8 @@ The Scion Hub can manage and provision Google Cloud Platform (GCP) Service Accou
 
 To enable GCP identity management, the Hub itself must run with a GCP identity (e.g., attached to its GCE instance or GKE pod) that has the `iam.serviceAccounts.getAccessToken` permission for the target Service Accounts.
 
+Ambient GCP credential detection is controlled by the Layer-0 startup setting `server.hub.gcp_ambient_identity` (env `SCION_SERVER_HUB_GCPAMBIENTIDENTITY`). On **workstation** and **test-class** (`server.hub.class: test`) Hubs it defaults to **off** so local or test instances do not silently adopt developer `gcloud` ADC or host VM credentials; set `server.hub.gcp_ambient_identity: true` to opt in. On other hosted Hubs it defaults to **on** and logs a prominent startup warning when ambient credentials are auto-detected — set `server.hub.gcp_ambient_identity: true` to confirm explicitly, or `false` to disable ambient GCP identity in any mode. See [Running a credential-free local or test Hub](/scion/reference/server-config/#running-a-credential-free-local-or-test-hub).
+
 Minting new Service Accounts needs more than that. The Hub creates each account with its own identity, sets IAM policy on it, and deletes it again if a follow-up grant fails, so the Hub's identity needs `roles/iam.serviceAccountAdmin` on the Hub's GCP project (`roles/iam.serviceAccountCreator` alone is not enough). The Hub also needs `iamcredentials.googleapis.com` enabled to issue tokens for the accounts it mints. The single-node VM deploy script (`scripts/single-node-vm/deploy.sh`) enables the API, and grants the role to the hub VM's service account by default (config key `hub_sa_minting`). On other deployments, grant them yourself:
 
 ```bash

@@ -39,11 +39,9 @@ import (
 	"syscall"
 	"time"
 
-	policytroubleshooteriam "cloud.google.com/go/policytroubleshooter/iam/apiv3"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/metric"
 	"golang.org/x/net/http/httpguts"
-	"google.golang.org/api/option"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -4180,77 +4178,10 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 		log.Printf("Secret backend configured: %s", cfg.Secrets.Backend)
 	}
 
-	// Initialize GCP token generator for agent identity impersonation.
-	// This uses Application Default Credentials; on GCE/Cloud Run the Hub's
-	// own SA is auto-detected. Non-fatal if GCP is not available.
-	gcpGen, gcpErr := hub.NewIAMTokenGenerator(ctx, "")
-	if gcpErr != nil {
-		log.Printf("GCP token generator not available (agent GCP identity disabled): %v", gcpErr)
-	} else {
-		hubSrv.SetGCPTokenGenerator(hub.NewCachedGCPTokenGenerator(gcpGen))
-		saEmail := gcpGen.ServiceAccountEmail()
-		if saEmail != "" {
-			log.Printf("GCP token generator configured (hub SA: %s)", saEmail)
-		} else {
-			log.Printf("GCP token generator configured (hub SA: unknown - not running on GCE)")
-		}
-	}
-
-	// Initialize GCP IAM admin client for minting service accounts.
-	// Non-fatal if GCP is not available — minting will be disabled.
-	gcpAdmin, adminErr := hub.NewIAMAdminClient(ctx)
-	if adminErr != nil {
-		log.Printf("GCP IAM admin not available (service account minting disabled): %v", adminErr)
-	} else {
-		// Resolve project ID for minting
-		if projectID, err := hub.ResolveGCPProjectID(cfg.Hub.GCPProjectID); err != nil {
-			log.Printf("GCP project ID not available (service account minting disabled): %v", err)
-		} else {
-			hubSrv.SetGCPServiceAccountAdmin(gcpAdmin)
-			hubSrv.SetGCPProjectID(projectID)
-			log.Printf("GCP service account minting configured (project: %s)", projectID)
-		}
-	}
-
-	// Initialize Policy Troubleshooter checker for actAs checks.
-	// Non-fatal if the PT API is not available — the existing disabled checker
-	// remains in place and denies when mode is "enforce" (fail-closed by
-	// construction). Requires a GCP project ID for quota/billing context and
-	// the GCP token generator for diagnostic messages.
-	ptProjectID, ptProjErr := hub.ResolveGCPProjectID(cfg.Hub.GCPProjectID)
-	if ptProjErr != nil {
-		log.Printf("Policy Troubleshooter: no GCP project ID available (actAs check will be unavailable): %v", ptProjErr)
-	} else {
-		ptClient, ptErr := policytroubleshooteriam.NewPolicyTroubleshooterClient(ctx,
-			option.WithQuotaProject(ptProjectID),
-		)
-		if ptErr != nil {
-			log.Printf("Policy Troubleshooter not available (actAs check will be unavailable; ensure Policy Troubleshooter API is enabled and Hub SA has serviceUsage.serviceUsageConsumer role): %v", ptErr)
-		} else {
-			hubSAEmail := ""
-			if gcpErr == nil {
-				hubSAEmail = gcpGen.ServiceAccountEmail()
-			}
-			checker := hub.NewPolicyTroubleshooterChecker(ptClient, hubSAEmail, hubSrv.DenyUnknownFailOpen())
-			// Follow reloads of the deny-unknown fallback policy.
-			checker.SetDenyUnknownPolicySource(hubSrv.DenyUnknownFailOpen)
-			// Report real API calls, not cached results, to the admin
-			// diagnostic for the assignment check.
-			checker.SetCallObserver(hubSrv.NoteSAAssignCheckCall)
-			cached := hub.NewCachedCallerPermissionChecker(checker,
-				60*time.Second, // allowTTL
-				10*time.Second, // denyTTL
-			)
-			hubSrv.SetSAAssignChecker(cached)
-			hubSrv.SetHookIdentityChecker(cached)
-			// Registration and verification warn when the hub's identity
-			// cannot read IAM policy in an account's GCP project other
-			// than this one; the assignment check would fail there.
-			hubSrv.SetSAProjectAccessProbe(hub.NewPTProjectAccessProbe(ptClient), ptProjectID)
-			// Both surfaces share one checker instance and one cache.
-			log.Printf("Policy Troubleshooter checker configured for actAs checks (quota project: %s)", ptProjectID)
-		}
-	}
+	// Initialize GCP agent identity features (token generator, service-account
+	// minting, Policy Troubleshooter) according to server.hub.gcp_ambient_identity
+	// and the hub mode/class default.
+	initHubGCPIdentity(ctx, hubSrv, cfg, hostedMode, defaultGCPIdentityInitDeps())
 
 	log.Printf("Database: %s (%s)", cfg.Database.Driver, config.RedactDatabaseURL(cfg.Database.Driver, cfg.Database.URL))
 

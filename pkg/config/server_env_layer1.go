@@ -69,6 +69,7 @@ var Layer0Prefixes = []string{
 	"server.env",
 	"server.hub.hub_id",
 	"server.hub.gcp_project_id",
+	"server.hub.gcp_ambient_identity",
 	// Plugin hub_url (ptone/scion#555): read once at startup and handed to
 	// broker plugins; the server-config API refuses it in every mode.
 	"server.hub.internal_url",
