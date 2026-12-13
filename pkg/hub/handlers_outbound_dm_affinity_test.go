@@ -143,7 +143,9 @@ func TestDMReplyChannel_NewestUserMessageWins(t *testing.T) {
 // A telegram message in another conversation must not influence this DM.
 func TestDMReplyChannel_OtherConversationIgnored(t *testing.T) {
 	srv, s, _, project, agent, user, dmConv := dmAffinitySetup(t)
-	seedUserDMMessage(t, s, project, agent, user, "other-conversation", "telegram", time.Now().Add(-time.Minute))
+	other := &store.Conversation{ID: api.NewUUID(), ProjectID: &project.ID, Kind: "direct", Surface: "native", DriftState: "active"}
+	require.NoError(t, s.CreateConversation(context.Background(), other))
+	seedUserDMMessage(t, s, project, agent, user, other.ID, "telegram", time.Now().Add(-time.Minute))
 	assert.Equal(t, "web", replyChannel(t, srv, s, project.ID, agent.ID, dmConv.ID, "dm reply"))
 }
 
@@ -161,12 +163,11 @@ func TestDMReplyChannel_GroupConversationUnaffected(t *testing.T) {
 	ctx := context.Background()
 	seedUserDMMessage(t, s, project, agent, user, dmConv.ID, "telegram", time.Now().Add(-time.Minute))
 
-	group, err := s.UpsertConversationByExternalRef(ctx, &store.Conversation{
-		Kind: "group", Surface: "native", ExternalRef: "", DriftState: "active",
-	})
-	if err != nil {
-		t.Skipf("cannot create native group conversation in this fixture: %v", err)
-	}
+	group := &store.Conversation{ID: api.NewUUID(), ProjectID: &project.ID, Kind: "group", Surface: "native", DriftState: "active"}
+	require.NoError(t, s.CreateConversation(ctx, group))
+	require.NoError(t, s.EnsureParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: group.ID, PrincipalKind: "agent", PrincipalID: agent.ID, Role: "member",
+	}))
 	got := replyChannel(t, srv, s, project.ID, agent.ID, group.ID, "group reply")
 	assert.Equal(t, "web", got, "telegram channel must not apply to group conversations")
 }
