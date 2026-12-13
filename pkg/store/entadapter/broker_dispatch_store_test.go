@@ -161,9 +161,9 @@ func TestBrokerDispatch_ScrubsHomeFilesOnTerminalState(t *testing.T) {
 		assert.NotContains(t, got.Args, canary)
 	})
 
-	t.Run("CompleteBrokerDispatch removes homeFiles from finalize_env while preserving env", func(t *testing.T) {
-		d := newDispatch(uuid.NewString(), "finalize_env")
-		d.Args = `{"env":{"FOO":"bar"},"homeFiles":[{"path":".scion/trigger-event.json","mode":384,"content":"` + canary + `"}]}`
+	t.Run("CompleteBrokerDispatch removes homeFiles from non-finalize_env op while preserving other keys", func(t *testing.T) {
+		d := newDispatch(uuid.NewString(), "create")
+		d.Args = `{"task":"keep-me","homeFiles":[{"path":".scion/trigger-event.json","mode":384,"content":"` + canary + `"}]}`
 		require.NoError(t, s.InsertBrokerDispatch(ctx, d))
 		won, err := s.ClaimBrokerDispatch(ctx, d.ID, "hub-1")
 		require.NoError(t, err)
@@ -175,7 +175,7 @@ func TestBrokerDispatch_ScrubsHomeFilesOnTerminalState(t *testing.T) {
 		assert.Equal(t, store.DispatchStateDone, got.State)
 		assert.NotContains(t, got.Args, "homeFiles")
 		assert.NotContains(t, got.Args, canary)
-		assert.Contains(t, got.Args, `"FOO":"bar"`)
+		assert.Contains(t, got.Args, `"task":"keep-me"`)
 	})
 
 	t.Run("FailBrokerDispatch clears homeFiles from args", func(t *testing.T) {
@@ -228,6 +228,105 @@ func TestBrokerDispatch_ScrubsHomeFilesOnTerminalState(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, store.DispatchStatePending, gotRetry.State)
 		assert.Contains(t, gotRetry.Args, canary, "requeued dispatch must retain homeFiles for retry")
+	})
+}
+
+func TestBrokerDispatch_ScrubsFinalizeEnvArgsOnTerminalState(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewBrokerDispatchStore(client)
+	ctx := context.Background()
+
+	const (
+		canaryKey = "CANARY_SECRET_KEY_9140"
+		canaryVal = "canary-secret-env-val-9140"
+		hfCanary  = "c2VjcmV0LWV2ZW50LWJvZHk="
+	)
+	argsWithEnvAndHF := `{"env":{"` + canaryKey + `":"` + canaryVal + `"},"homeFiles":[{"path":".scion/trigger-event.json","mode":384,"content":"` + hfCanary + `"}]}`
+	argsWithEnvOnly := `{"env":{"` + canaryKey + `":"` + canaryVal + `"}}`
+
+	t.Run("pending finalize_env row retains env args", func(t *testing.T) {
+		d := newDispatch(uuid.NewString(), "finalize_env")
+		d.Args = argsWithEnvAndHF
+		require.NoError(t, s.InsertBrokerDispatch(ctx, d))
+
+		got, err := client.BrokerDispatch.Get(ctx, uuid.MustParse(d.ID))
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStatePending, got.State)
+		assert.Contains(t, got.Args, canaryKey)
+		assert.Contains(t, got.Args, canaryVal)
+	})
+
+	t.Run("CompleteBrokerDispatch clears finalize_env args completely", func(t *testing.T) {
+		d := newDispatch(uuid.NewString(), "finalize_env")
+		d.Args = argsWithEnvAndHF
+		require.NoError(t, s.InsertBrokerDispatch(ctx, d))
+		won, err := s.ClaimBrokerDispatch(ctx, d.ID, "hub-1")
+		require.NoError(t, err)
+		require.True(t, won)
+
+		require.NoError(t, s.CompleteBrokerDispatch(ctx, d.ID, `{"success":true}`))
+		got, err := client.BrokerDispatch.Get(ctx, uuid.MustParse(d.ID))
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateDone, got.State)
+		assert.Empty(t, got.Args)
+		assert.NotContains(t, got.Args, canaryKey)
+		assert.NotContains(t, got.Args, canaryVal)
+		assert.NotContains(t, got.Args, hfCanary)
+	})
+
+	t.Run("FailBrokerDispatch clears finalize_env args completely", func(t *testing.T) {
+		d := newDispatch(uuid.NewString(), "finalize_env")
+		d.Args = argsWithEnvOnly
+		require.NoError(t, s.InsertBrokerDispatch(ctx, d))
+		won, err := s.ClaimBrokerDispatch(ctx, d.ID, "hub-1")
+		require.NoError(t, err)
+		require.True(t, won)
+
+		require.NoError(t, s.FailBrokerDispatch(ctx, d.ID, "broker refused", ""))
+		got, err := client.BrokerDispatch.Get(ctx, uuid.MustParse(d.ID))
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateFailed, got.State)
+		assert.Empty(t, got.Args)
+		assert.NotContains(t, got.Args, canaryKey)
+		assert.NotContains(t, got.Args, canaryVal)
+	})
+
+	t.Run("ReapStuckDispatch clears finalize_env args on max-attempts failure but keeps them on requeue", func(t *testing.T) {
+		dFail := newDispatch(uuid.NewString(), "finalize_env")
+		dFail.Args = argsWithEnvOnly // no homeFiles key: exercises the OpEQ("finalize_env") predicate
+		require.NoError(t, s.InsertBrokerDispatch(ctx, dFail))
+		_, err := s.ClaimBrokerDispatch(ctx, dFail.ID, "hub-1")
+		require.NoError(t, err)
+
+		dRetry := newDispatch(uuid.NewString(), "finalize_env")
+		dRetry.Args = argsWithEnvOnly
+		require.NoError(t, s.InsertBrokerDispatch(ctx, dRetry))
+		_, err = s.ClaimBrokerDispatch(ctx, dRetry.ID, "hub-1")
+		require.NoError(t, err)
+
+		staleAt := time.Now().Add(-10 * time.Minute)
+		require.NoError(t, client.BrokerDispatch.UpdateOneID(uuid.MustParse(dFail.ID)).
+			SetAttempts(3).SetUpdatedAt(staleAt).Exec(ctx))
+		require.NoError(t, client.BrokerDispatch.UpdateOneID(uuid.MustParse(dRetry.ID)).
+			SetAttempts(1).SetUpdatedAt(staleAt).Exec(ctx))
+
+		requeued, failed, err := s.ReapStuckDispatch(ctx, time.Now().Add(-5*time.Minute), 3)
+		require.NoError(t, err)
+		assert.Equal(t, 1, requeued)
+		assert.Equal(t, 1, failed)
+
+		gotFail, err := client.BrokerDispatch.Get(ctx, uuid.MustParse(dFail.ID))
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStateFailed, gotFail.State)
+		assert.Empty(t, gotFail.Args)
+		assert.NotContains(t, gotFail.Args, canaryKey)
+		assert.NotContains(t, gotFail.Args, canaryVal)
+
+		gotRetry, err := client.BrokerDispatch.Get(ctx, uuid.MustParse(dRetry.ID))
+		require.NoError(t, err)
+		assert.Equal(t, store.DispatchStatePending, gotRetry.State)
+		assert.Contains(t, gotRetry.Args, canaryKey)
+		assert.Contains(t, gotRetry.Args, canaryVal)
 	})
 }
 
