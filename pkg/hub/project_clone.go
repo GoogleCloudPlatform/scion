@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -34,10 +35,11 @@ import (
 
 // CloneProjectRequest is the request body for POST /api/v1/projects/{id}/clone.
 type CloneProjectRequest struct {
-	Name       string `json:"name"`                 // required
-	Slug       string `json:"slug"`                 // optional explicit slug override
-	AsTemplate bool   `json:"asTemplate,omitempty"` // mark clone as template
-	GitRemote  string `json:"gitRemote,omitempty"`  // override source git remote
+	Name        string `json:"name"`                  // required
+	Slug        string `json:"slug"`                  // optional explicit slug override
+	AsTemplate  bool   `json:"asTemplate,omitempty"`  // mark clone as template
+	GitRemote   string `json:"gitRemote,omitempty"`   // override source git remote
+	GitHubToken string `json:"githubToken,omitempty"` // optional personal git token for an overridden remote
 }
 
 // handleProjectClone clones a project's configuration into a new project.
@@ -114,6 +116,31 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 	// overrideCanonical is the form fed to NormalizeGitRemote/ToHTTPSCloneURL,
 	// which only understand the "git@" SCP login (see canonicalCloneRemote).
 	overrideCanonical := canonicalCloneRemote(overrideRemote)
+	normalizedOverride := ""
+	remoteOverridden := false
+	if overrideRemote != "" {
+		normalizedOverride = util.NormalizeGitRemote(overrideCanonical)
+		remoteOverridden = normalizedOverride != util.NormalizeGitRemote(src.GitRemote)
+	}
+
+	if req.GitHubToken != "" {
+		token, msg := validateProjectGitHubToken(req.GitHubToken)
+		if msg != "" {
+			ValidationError(w, msg, map[string]interface{}{"field": "githubToken"})
+			return
+		}
+		if !remoteOverridden {
+			ValidationError(w, "githubToken requires overriding gitRemote to a different repository",
+				map[string]interface{}{"field": "githubToken"})
+			return
+		}
+		if s.secretBackend == nil {
+			writeError(w, http.StatusNotImplemented, "not_implemented",
+				"Secret storage requires a configured secrets backend", nil)
+			return
+		}
+		req.GitHubToken = token
+	}
 
 	// ── Step 2: Resolve name/slug ────────────────────────────────────────
 
@@ -166,10 +193,8 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 
 	// Allow callers to override the git remote (e.g. creating from a template
 	// with a different repository).
-	remoteOverridden := false
 	if overrideRemote != "" {
-		clone.GitRemote = util.NormalizeGitRemote(overrideCanonical)
-		remoteOverridden = clone.GitRemote != util.NormalizeGitRemote(src.GitRemote)
+		clone.GitRemote = normalizedOverride
 	}
 
 	// Copy annotations: only keys in projectSettingKeys, preserving null semantics
@@ -439,6 +464,26 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 
 	if clone.GitRemote != "" && clone.GitHubInstallationID == nil {
 		s.autoAssociateGitHubInstallation(ctx, clone)
+	}
+
+	// ── Step 13b: Store personal git token for overridden remote ─────────
+	// Stored identically to project creation, before cloneSharedWorkspaceProject
+	// so resolveGitCredential / resolveCloneTokenLegacy finds it on initial clone.
+	if req.GitHubToken != "" {
+		if _, _, err := s.secretBackend.Set(ctx, projectGitHubTokenSecretInput(clone.ID, req.GitHubToken, callerID)); err != nil {
+			slog.Error("project clone: failed to save GitHub token as project secret",
+				"clone_id", clone.ID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to save GitHub token: "+err.Error(), nil)
+			return
+		}
+		rollback = append(rollback, func() {
+			rbCtx := context.WithoutCancel(ctx)
+			if delErr := s.secretBackend.Delete(rbCtx, "GITHUB_TOKEN", secret.ScopeProject, clone.ID); delErr != nil {
+				slog.Warn("project clone rollback: failed to delete project secret",
+					"clone_id", clone.ID, "error", delErr)
+			}
+		})
 	}
 
 	// ── Step 14: Workspace init ──────────────────────────────────────────

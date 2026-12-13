@@ -15,6 +15,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1547,4 +1548,267 @@ func TestProjectClone_QuotaCrossUserChargesCallerNotSourceOwner(t *testing.T) {
 	assert.Equal(t, ErrCodeQuotaExceeded, errResp.Error.Code)
 	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, bob.ID))
 	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, alice.ID))
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// Personal Git Token on Overridden Remote (ptone/scion#2923)
+// ──────────────────────────────────────────────────────────────────────
+
+func TestProjectClone_GitHubTokenStoredOnOverriddenRemote(t *testing.T) {
+	srv, s := testServer(t)
+	srv.SetSecretBackend(secret.NewLocalBackend(s, "test-hub-id", "test-secret"))
+	src := createSourceProject(t, srv, s)
+	ctx := context.Background()
+
+	// Seed a source project secret to confirm clone neither copies nor mutates it.
+	_, _, err := srv.GetSecretBackend().Set(ctx, &secret.SetSecretInput{
+		Name:          "GITHUB_TOKEN",
+		Value:         "ghp_source_secret_do_not_copy",
+		SecretType:    secret.TypeEnvironment,
+		Target:        "GITHUB_TOKEN",
+		Scope:         secret.ScopeProject,
+		ScopeID:       src.ID,
+		Description:   "source token",
+		InjectionMode: "always",
+		CreatedBy:     DevUserID,
+		UpdatedBy:     DevUserID,
+	})
+	require.NoError(t, err)
+
+	// Create a reference project via POST /api/v1/projects with githubToken to
+	// assert secret metadata parity between create and clone.
+	const refToken = "ghp_create_reference_token_123"
+	createRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects", CreateProjectRequest{
+		Name:        "Create Ref Project",
+		GitRemote:   "https://github.com/other-org/ref-repo.git",
+		GitHubToken: refToken,
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var createdProj store.Project
+	require.NoError(t, json.NewDecoder(createRec.Body).Decode(&createdProj))
+	createSecret, err := srv.GetSecretBackend().Get(ctx, "GITHUB_TOKEN", secret.ScopeProject, createdProj.ID)
+	require.NoError(t, err)
+
+	const cloneToken = "ghp_clone_override_token_456"
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+		Name:        "Private Override Clone",
+		GitRemote:   "https://github.com/other-org/private-repo.git",
+		GitHubToken: "  " + cloneToken + "\n",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), cloneToken, "token must never appear in HTTP response")
+
+	var clone store.Project
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&clone))
+	assert.Equal(t, "github.com/other-org/private-repo", clone.GitRemote)
+	assert.Equal(t, "https://github.com/other-org/private-repo.git", clone.Labels[store.LabelCloneURL])
+	assert.Equal(t, "https://github.com/other-org/private-repo.git", clone.Labels[store.LabelSourceURL])
+
+	// Token must never leak into remote, labels, or plain env vars.
+	assert.NotContains(t, clone.GitRemote, cloneToken)
+	for k, v := range clone.Labels {
+		assert.NotContains(t, v, cloneToken, "label %s must not contain token", k)
+	}
+	cloneEnvVars, err := s.ListEnvVars(ctx, store.EnvVarFilter{Scope: store.ScopeProject, ScopeID: clone.ID})
+	require.NoError(t, err)
+	for _, ev := range cloneEnvVars {
+		assert.NotEqual(t, "GITHUB_TOKEN", ev.Key, "token must not be stored as a plain env var")
+		assert.NotContains(t, ev.Value, cloneToken)
+	}
+
+	// Token must be stored in the secret backend identically to project creation.
+	cloneSecret, err := srv.GetSecretBackend().Get(ctx, "GITHUB_TOKEN", secret.ScopeProject, clone.ID)
+	require.NoError(t, err)
+	assert.Equal(t, cloneToken, cloneSecret.Value)
+	assert.Equal(t, "GITHUB_TOKEN", cloneSecret.Name)
+	assert.Equal(t, secret.TypeEnvironment, cloneSecret.SecretType)
+	assert.Equal(t, "GITHUB_TOKEN", cloneSecret.Target)
+	assert.Equal(t, secret.ScopeProject, cloneSecret.Scope)
+	assert.Equal(t, "always", cloneSecret.InjectionMode)
+	assert.Equal(t, "GitHub token for repository access", cloneSecret.Description)
+	assert.Equal(t, createSecret.Name, cloneSecret.Name)
+	assert.Equal(t, createSecret.SecretType, cloneSecret.SecretType)
+	assert.Equal(t, createSecret.Target, cloneSecret.Target)
+	assert.Equal(t, createSecret.Scope, cloneSecret.Scope)
+	assert.Equal(t, clone.ID, cloneSecret.ScopeID)
+	assert.Equal(t, createSecret.Description, cloneSecret.Description)
+	assert.Equal(t, createSecret.InjectionMode, cloneSecret.InjectionMode)
+	assert.Equal(t, DevUserID, cloneSecret.CreatedBy)
+	assert.Equal(t, DevUserID, cloneSecret.UpdatedBy)
+
+	// Source secret must remain intact and distinct.
+	srcSecret, err := srv.GetSecretBackend().Get(ctx, "GITHUB_TOKEN", secret.ScopeProject, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "ghp_source_secret_do_not_copy", srcSecret.Value)
+}
+
+func TestProjectClone_GitHubTokenValidation(t *testing.T) {
+	srv, s := testServer(t)
+	srv.SetSecretBackend(secret.NewLocalBackend(s, "test-hub-id", "test-secret"))
+	src := createSourceProject(t, srv, s)
+	ctx := context.Background()
+
+	cases := []struct {
+		name      string
+		req       CloneProjectRequest
+		secretVal string
+	}{
+		{
+			name: "blank token",
+			req: CloneProjectRequest{
+				Name:        "Blank Token Clone",
+				Slug:        "blank-token-clone",
+				GitRemote:   "https://github.com/other-org/private-repo.git",
+				GitHubToken: "   \t\n  ",
+			},
+		},
+		{
+			name: "overlong token",
+			req: CloneProjectRequest{
+				Name:        "Overlong Token Clone",
+				Slug:        "overlong-token-clone",
+				GitRemote:   "https://github.com/other-org/private-repo.git",
+				GitHubToken: strings.Repeat("t", 501),
+			},
+			secretVal: strings.Repeat("t", 501),
+		},
+		{
+			name: "token without gitRemote override",
+			req: CloneProjectRequest{
+				Name:        "No Override Clone",
+				Slug:        "no-override-clone",
+				GitHubToken: "ghp_should_be_rejected_no_override",
+			},
+			secretVal: "ghp_should_be_rejected_no_override",
+		},
+		{
+			name: "token with same gitRemote as source",
+			req: CloneProjectRequest{
+				Name:        "Same Remote Clone",
+				Slug:        "same-remote-clone",
+				GitRemote:   "https://github.com/test/repo.git",
+				GitHubToken: "ghp_should_be_rejected_same_remote",
+			},
+			secretVal: "ghp_should_be_rejected_same_remote",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", tc.req)
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "githubToken")
+			if tc.secretVal != "" {
+				assert.NotContains(t, rec.Body.String(), tc.secretVal, "error response must never echo token")
+			}
+			_, err := s.GetProjectBySlug(ctx, tc.req.Slug)
+			assert.ErrorIs(t, err, store.ErrNotFound, "rejected request must not create project")
+		})
+	}
+
+	t.Run("nil secret backend returns 501 without creating project", func(t *testing.T) {
+		srvNoSecrets, sNoSecrets := testServer(t)
+		srcNoSecrets := createSourceProject(t, srvNoSecrets, sNoSecrets)
+		srvNoSecrets.SetSecretBackend(nil)
+
+		const tok = "ghp_no_backend_token_789"
+		rec := doRequest(t, srvNoSecrets, http.MethodPost, "/api/v1/projects/"+srcNoSecrets.ID+"/clone", CloneProjectRequest{
+			Name:        "No Backend Clone",
+			Slug:        "no-backend-clone",
+			GitRemote:   "https://github.com/other-org/private-repo.git",
+			GitHubToken: tok,
+		})
+		require.Equal(t, http.StatusNotImplemented, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), tok)
+		_, err := sNoSecrets.GetProjectBySlug(ctx, "no-backend-clone")
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	})
+}
+
+type cloneSpySecretBackend struct {
+	secret.SecretBackend
+	failSet        bool
+	setScopeID     string
+	deletedScopeID string
+}
+
+func (b *cloneSpySecretBackend) Set(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	if b.failSet {
+		return false, nil, errors.New("injected secret backend set failure")
+	}
+	b.setScopeID = input.ScopeID
+	return b.SecretBackend.Set(ctx, input)
+}
+
+func (b *cloneSpySecretBackend) Delete(ctx context.Context, key, scope, scopeID string) error {
+	b.deletedScopeID = scopeID
+	return b.SecretBackend.Delete(ctx, key, scope, scopeID)
+}
+
+func TestProjectClone_GitHubTokenRollbackOnFailure(t *testing.T) {
+	t.Run("secret backend Set failure rolls back project", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackend(s, "test-hub-id", "test-secret"))
+		src := createSourceProject(t, srv, s)
+		ctx := context.Background()
+
+		spy := &cloneSpySecretBackend{SecretBackend: srv.GetSecretBackend(), failSet: true}
+		srv.SetSecretBackend(spy)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+			Name:        "Fail Secret Set",
+			Slug:        "fail-secret-set",
+			GitRemote:   "https://github.com/other-org/private-repo.git",
+			GitHubToken: "ghp_fail_set_token_123",
+		})
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "ghp_fail_set_token_123")
+
+		_, err := s.GetProjectBySlug(ctx, "fail-secret-set")
+		assert.ErrorIs(t, err, store.ErrNotFound, "project must be rolled back when secret save fails")
+	})
+
+	t.Run("workspace init failure rolls back stored secret and project", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackend(s, "test-hub-id", "test-secret"))
+		ctx := context.Background()
+
+		// Create a shared-workspace git source project so Step 14 runs
+		// cloneSharedWorkspaceProject after Step 13b stores GITHUB_TOKEN.
+		src := &store.Project{
+			ID:        api.NewUUID(),
+			Name:      "Shared Source",
+			Slug:      "shared-source-rollback",
+			GitRemote: "github.com/test/shared-src",
+			OwnerID:   DevUserID,
+			CreatedBy: DevUserID,
+			Labels: map[string]string{
+				store.LabelWorkspaceMode: store.WorkspaceModeShared,
+				store.LabelCloneURL:      "https://github.com/test/shared-src.git",
+			},
+		}
+		require.NoError(t, s.CreateProject(ctx, src))
+
+		spy := &cloneSpySecretBackend{SecretBackend: srv.GetSecretBackend()}
+		srv.SetSecretBackend(spy)
+
+		// 127.0.0.1 is refused by local-backend shared clone (step 14) after
+		// step 13b has already persisted GITHUB_TOKEN.
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone", CloneProjectRequest{
+			Name:        "Fail Shared Init",
+			Slug:        "fail-shared-init",
+			GitRemote:   "https://127.0.0.1/other-org/private-repo.git",
+			GitHubToken: "ghp_rollback_after_set_123",
+		})
+		require.GreaterOrEqual(t, rec.Code, 400, "shared workspace clone must fail: %s", rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "ghp_rollback_after_set_123")
+
+		require.NotEmpty(t, spy.setScopeID, "secret must have been stored before step 14")
+		assert.Equal(t, spy.setScopeID, spy.deletedScopeID, "rollback must delete the stored secret")
+		_, err := srv.GetSecretBackend().Get(ctx, "GITHUB_TOKEN", secret.ScopeProject, spy.setScopeID)
+		assert.ErrorIs(t, err, store.ErrNotFound, "stored secret must not remain after rollback")
+
+		_, err = s.GetProjectBySlug(ctx, "fail-shared-init")
+		assert.ErrorIs(t, err, store.ErrNotFound, "project must be rolled back")
+	})
 }
