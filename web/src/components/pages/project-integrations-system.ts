@@ -40,6 +40,7 @@ export interface SystemOneEvalDiscoveryInstance extends SystemOneAvailableInstan
   secret_scope?: string;
   secretScope?: string;
   evaluationEligible?: boolean;
+  evaluationIneligibleReason?: string;
 }
 
 interface ProjectSettingsEvalResponse {
@@ -74,14 +75,32 @@ export function normalizeEvalMode(raw: string | undefined): SystemOneEvaluationM
   return 'off';
 }
 
+function formatEvaluationIneligibleReason(
+  reason: string | undefined,
+  enabled: boolean | undefined
+): string {
+  switch ((reason ?? '').trim()) {
+    case 'disabled':
+      return 'Instance is disabled on the hub.';
+    case 'project_scoped_credential':
+      return 'Uses project-scoped credentials; only hub-credentialed instances are eligible for standalone evaluation.';
+    default:
+      if (enabled === false) {
+        return 'Instance is disabled on the hub.';
+      }
+      return 'Instance is not eligible for standalone evaluation.';
+  }
+}
+
 /**
  * Computes the list of evaluation instance options from the project's allowlisted
  * instance names and optional hub discovery summaries.
  *
  * Only hub-credentialed, enabled instances are eligible for standalone evaluation;
- * instances with `secret_scope` / `secretScope` of `"project"` or `"project_or_hub"`,
- * `evaluationEligible === false`, or `enabled === false` are marked ineligible with
- * a human-readable reason.
+ * instances with `evaluationEligible === false` (carrying closed-set
+ * `evaluationIneligibleReason` of `"disabled"` or `"project_scoped_credential"`),
+ * legacy `secret_scope` / `secretScope` of `"project"` or `"project_or_hub"`,
+ * or `enabled === false` are marked ineligible with a human-readable reason.
  */
 export function buildEvaluationInstanceOptions(
   allowlistedNames: readonly string[],
@@ -104,15 +123,39 @@ export function buildEvaluationInstanceOptions(
       return { name, eligible: true };
     }
 
-    const scope = (info.secret_scope ?? info.secretScope ?? '').trim().toLowerCase();
-    if (scope === 'project' || scope === 'project_or_hub' || info.evaluationEligible === false) {
+    if (info.evaluationEligible === false) {
       return {
         name,
         adapter: info.adapter || undefined,
         model: info.model || undefined,
         eligible: false,
-        ineligibleReason:
-          'Uses project-scoped credentials; only hub-credentialed instances are eligible for standalone evaluation.',
+        ineligibleReason: formatEvaluationIneligibleReason(
+          info.evaluationIneligibleReason,
+          info.enabled
+        ),
+      };
+    }
+
+    if (info.evaluationEligible === true) {
+      return {
+        name,
+        adapter: info.adapter || undefined,
+        model: info.model || undefined,
+        eligible: true,
+      };
+    }
+
+    const scope = (info.secret_scope ?? info.secretScope ?? '').trim().toLowerCase();
+    if (scope === 'project' || scope === 'project_or_hub') {
+      return {
+        name,
+        adapter: info.adapter || undefined,
+        model: info.model || undefined,
+        eligible: false,
+        ineligibleReason: formatEvaluationIneligibleReason(
+          'project_scoped_credential',
+          info.enabled
+        ),
       };
     }
 
@@ -122,7 +165,7 @@ export function buildEvaluationInstanceOptions(
         adapter: info.adapter || undefined,
         model: info.model || undefined,
         eligible: false,
-        ineligibleReason: 'Instance is disabled on the hub.',
+        ineligibleReason: formatEvaluationIneligibleReason('disabled', info.enabled),
       };
     }
 

@@ -18,6 +18,8 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -449,5 +451,249 @@ func TestProjectSettings_SystemOneEvaluationOwnerOrAdminGuard(t *testing.T) {
 					"default instance annotation must stay unchanged after refused %s PUT", tc.name)
 			}
 		})
+	}
+}
+
+func seedEvalParityFixture(t *testing.T) (*Server, store.Store, *store.User, *store.Project, []struct {
+	name          string
+	enabled       bool
+	secretName    string
+	opts          map[string]string
+	wantEligible  bool
+	wantReason    string
+	forbiddenText []string
+}) {
+	t.Helper()
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	ops := NewOperationalSettings(s, emptyKoanf(), emptyKoanf())
+	_, err := ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	expDoc := fmt.Sprintf(`{"overrides":{%q:true,%q:true}}`, experiments.SystemOne, experiments.MessagePolicies)
+	_, err = ops.Update(ctx, "experiments", json.RawMessage(expDoc), "test", ops.SectionRevision("experiments"), "managed")
+	require.NoError(t, err)
+
+	owner := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "s1-avail-parity-owner@example.com",
+		DisplayName: "Parity Owner",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, owner))
+
+	proj := &store.Project{
+		ID:      api.NewUUID(),
+		Name:    "S1 Avail Parity Project",
+		Slug:    "s1-avail-parity-proj",
+		OwnerID: owner.ID,
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	bindEvalProjectRole(t, s, owner.ID, proj.ID, store.ProjectRoleOwner)
+
+	fixtures := []struct {
+		name          string
+		enabled       bool
+		secretName    string
+		opts          map[string]string
+		wantEligible  bool
+		wantReason    string
+		forbiddenText []string
+	}{
+		{
+			name:          "eval-enabled-managed",
+			enabled:       true,
+			secretName:    "MANAGED_SECRET_REF_SENTINEL",
+			opts:          nil,
+			wantEligible:  true,
+			wantReason:    "",
+			forbiddenText: []string{"MANAGED_SECRET_REF_SENTINEL"},
+		},
+		{
+			name:          "eval-enabled-hub-ref",
+			enabled:       true,
+			secretName:    "HUB_SECRET_REF_SENTINEL",
+			opts:          map[string]string{systemoneprovider.OptionSecretScope: systemoneprovider.SecretScopeHub},
+			wantEligible:  true,
+			wantReason:    "",
+			forbiddenText: []string{"HUB_SECRET_REF_SENTINEL"},
+		},
+		{
+			name:          "eval-disabled",
+			enabled:       false,
+			secretName:    "DISABLED_SECRET_REF_SENTINEL",
+			opts:          map[string]string{systemoneprovider.OptionSecretScope: systemoneprovider.SecretScopeHub},
+			wantEligible:  false,
+			wantReason:    "disabled",
+			forbiddenText: []string{"DISABLED_SECRET_REF_SENTINEL"},
+		},
+		{
+			name:          "eval-disabled-proj",
+			enabled:       false,
+			secretName:    "DISABLED_PROJ_SECRET_REF_SENTINEL",
+			opts:          map[string]string{systemoneprovider.OptionSecretScope: systemoneprovider.SecretScopeProject},
+			wantEligible:  false,
+			wantReason:    "disabled",
+			forbiddenText: []string{"DISABLED_PROJ_SECRET_REF_SENTINEL"},
+		},
+		{
+			name:          "eval-proj-scope",
+			enabled:       true,
+			secretName:    "PROJ_SECRET_REF_SENTINEL",
+			opts:          map[string]string{systemoneprovider.OptionSecretScope: systemoneprovider.SecretScopeProject},
+			wantEligible:  false,
+			wantReason:    "project_scoped_credential",
+			forbiddenText: []string{"PROJ_SECRET_REF_SENTINEL"},
+		},
+		{
+			name:          "eval-proj-or-hub-scope",
+			enabled:       true,
+			secretName:    "PROJORHUB_SECRET_REF_SENTINEL",
+			opts:          map[string]string{systemoneprovider.OptionSecretScope: systemoneprovider.SecretScopeProjectOrHub},
+			wantEligible:  false,
+			wantReason:    "project_scoped_credential",
+			forbiddenText: []string{"PROJORHUB_SECRET_REF_SENTINEL", "project_or_hub"},
+		},
+	}
+
+	allowlist := make([]string, 0, len(fixtures))
+	for _, fx := range fixtures {
+		inst := &store.SystemOneInstance{
+			ID:       api.NewUUID(),
+			Name:     fx.name,
+			Adapter:  "typesafe",
+			Model:    "jev-1.14.0",
+			Endpoint: "https://api.typesafe.ai",
+			Enabled:  fx.enabled,
+			Auth: store.SystemOneInstanceAuth{
+				Kind:       systemoneprovider.InstanceAuthAPIKey,
+				SecretName: fx.secretName,
+			},
+			Options: fx.opts,
+		}
+		require.NoError(t, s.CreateSystemOneInstance(ctx, inst))
+		allowlist = append(allowlist, fx.name)
+	}
+	_, _, err = s.SetProjectSystemOneInstances(ctx, proj.ID, allowlist)
+	require.NoError(t, err)
+
+	return srv, s, owner, proj, fixtures
+}
+
+// TestProjectSystemOneAvailableInstances_EvaluationEligibilityParity drives both
+// GET /api/v1/projects/{id}/system-one/available-instances and
+// PUT /api/v1/projects/{id}/settings (systemOneEvaluationInstances: [name])
+// through the same fixtures and asserts evaluationEligible == PUT acceptance
+// and the closed-set evaluationIneligibleReason in every case.
+func TestProjectSystemOneAvailableInstances_EvaluationEligibilityParity(t *testing.T) {
+	srv, _, owner, proj, fixtures := seedEvalParityFixture(t)
+
+	availPath := "/api/v1/projects/" + proj.ID + "/system-one/available-instances"
+	settingsPath := "/api/v1/projects/" + proj.ID + "/settings"
+
+	rec := doRequestAsUser(t, srv, owner, http.MethodGet, availPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "GET available-instances: %s", rec.Body.String())
+
+	var raw struct {
+		ProjectID string           `json:"projectId"`
+		Instances []map[string]any `json:"instances"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	byName := make(map[string]map[string]any, len(raw.Instances))
+	for _, item := range raw.Instances {
+		name, _ := item["name"].(string)
+		byName[name] = item
+	}
+
+	for _, fx := range fixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			item, ok := byName[fx.name]
+			require.True(t, ok, "instance %q missing from available-instances response", fx.name)
+
+			rawEligible, hasEligible := item["evaluationEligible"]
+			require.True(t, hasEligible, "evaluationEligible field must be present for %q", fx.name)
+			eligible, ok := rawEligible.(bool)
+			require.True(t, ok, "evaluationEligible must be bool for %q", fx.name)
+
+			rawReason, hasReason := item["evaluationIneligibleReason"]
+			if fx.wantEligible {
+				assert.False(t, hasReason, "evaluationIneligibleReason must be omitted when eligible for %q", fx.name)
+			} else {
+				require.True(t, hasReason, "evaluationIneligibleReason must be present when ineligible for %q", fx.name)
+				assert.Equal(t, fx.wantReason, rawReason, "evaluationIneligibleReason mismatch for %q", fx.name)
+			}
+
+			putRec := doRequestAsUser(t, srv, owner, http.MethodPut, settingsPath, map[string]any{
+				"systemOneEvaluationInstances": []string{fx.name},
+			})
+			putAccepted := putRec.Code == http.StatusOK
+			assert.Equal(t, fx.wantEligible, eligible, "evaluationEligible mismatch for %q", fx.name)
+			assert.Equal(t, putAccepted, eligible, "evaluationEligible must equal PUT /settings acceptance for %q (PUT status %d: %s)", fx.name, putRec.Code, putRec.Body.String())
+			if !putAccepted {
+				assert.Equal(t, http.StatusBadRequest, putRec.Code, "ineligible instance PUT must return 400: %s", putRec.Body.String())
+			}
+		})
+	}
+}
+
+// TestProjectSystemOneAvailableInstances_EvaluationEligibilityContentFree
+// verifies that GET /api/v1/projects/{id}/system-one/available-instances never
+// leaks secret ref names, option keys/values, or raw credential scope strings
+// beyond the closed-set evaluationIneligibleReason.
+func TestProjectSystemOneAvailableInstances_EvaluationEligibilityContentFree(t *testing.T) {
+	srv, _, owner, proj, fixtures := seedEvalParityFixture(t)
+
+	availPath := "/api/v1/projects/" + proj.ID + "/system-one/available-instances"
+	rec := doRequestAsUser(t, srv, owner, http.MethodGet, availPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "GET available-instances: %s", rec.Body.String())
+
+	rawBody := rec.Body.String()
+	for _, fx := range fixtures {
+		for _, forbidden := range fx.forbiddenText {
+			assert.NotContains(t, rawBody, forbidden, "serialized response must not leak %q", forbidden)
+		}
+	}
+	for _, forbidden := range []string{"secret_scope", "secretScope", "secretName", "secret_name", "project_or_hub"} {
+		assert.NotContains(t, rawBody, forbidden, "serialized response must not contain %q", forbidden)
+	}
+
+	var raw struct {
+		Instances []map[string]any `json:"instances"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	require.Len(t, raw.Instances, len(fixtures))
+
+	allowedItemKeys := map[string]bool{
+		"name":                       true,
+		"adapter":                    true,
+		"model":                      true,
+		"enabled":                    true,
+		"evaluationEligible":         true,
+		"evaluationIneligibleReason": true,
+		"questionTypes":              true,
+		"distributionCompleteness":   true,
+		"nativeMetrics":              true,
+		"abstains":                   true,
+	}
+	allowedReasons := map[string]bool{
+		"disabled":                  true,
+		"project_scoped_credential": true,
+	}
+	for _, item := range raw.Instances {
+		for k, v := range item {
+			assert.True(t, allowedItemKeys[k], "unexpected field %q in available-instances summary", k)
+			if s, ok := v.(string); ok {
+				assert.NotEqual(t, "project", s, "raw scope string 'project' must not appear in field %q", k)
+				assert.NotEqual(t, "hub", s, "raw scope string 'hub' must not appear in field %q", k)
+				assert.NotEqual(t, "project_or_hub", s, "raw scope string 'project_or_hub' must not appear in field %q", k)
+			}
+		}
+		if reason, ok := item["evaluationIneligibleReason"]; ok {
+			reasonStr, isStr := reason.(string)
+			require.True(t, isStr, "evaluationIneligibleReason must be string")
+			assert.True(t, allowedReasons[reasonStr], "unexpected evaluationIneligibleReason %q", reasonStr)
+		}
 	}
 }

@@ -870,6 +870,163 @@ describe('scion-page-project-integrations shell', () => {
     });
   });
 
+  it('disables ineligible instances using evaluationEligible and evaluationIneligibleReason before save while preserving stale-default filtering', async () => {
+    await import('./project-integrations-system.js');
+
+    // Unit-check the closed-set evaluationEligible + evaluationIneligibleReason fields directly.
+    const opts = buildEvaluationInstanceOptions(
+      ['inst-hub', 'inst-proj', 'inst-disabled'],
+      [
+        {
+          name: 'inst-hub',
+          adapter: 'typesafe',
+          model: 'jev-1.14.0',
+          enabled: true,
+          evaluationEligible: true,
+        },
+        {
+          name: 'inst-proj',
+          adapter: 'typesafe',
+          model: 'jev-1.14.0',
+          enabled: true,
+          evaluationEligible: false,
+          evaluationIneligibleReason: 'project_scoped_credential',
+        },
+        {
+          name: 'inst-disabled',
+          adapter: 'typesafe',
+          model: 'jev-1.14.0',
+          enabled: false,
+          evaluationEligible: false,
+          evaluationIneligibleReason: 'disabled',
+        },
+      ]
+    );
+    expect(opts.find((o) => o.name === 'inst-hub')).toMatchObject({ eligible: true });
+    expect(opts.find((o) => o.name === 'inst-hub')?.ineligibleReason).toBeUndefined();
+    expect(opts.find((o) => o.name === 'inst-proj')).toMatchObject({ eligible: false });
+    expect(opts.find((o) => o.name === 'inst-proj')?.ineligibleReason).toContain(
+      'project-scoped credentials'
+    );
+    expect(opts.find((o) => o.name === 'inst-disabled')).toMatchObject({ eligible: false });
+    expect(opts.find((o) => o.name === 'inst-disabled')?.ineligibleReason).toContain('disabled');
+
+    setServerFlags({ [SYSTEM_ONE_FLAG]: true });
+    let savedBody: Record<string, unknown> | null = null;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url.endsWith('/api/v1/projects/proj-int-1/settings') && init?.method === 'PUT') {
+          savedBody = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+            string,
+            unknown
+          >;
+          return Promise.resolve(jsonResponse(savedBody));
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/settings')) {
+          return Promise.resolve(
+            jsonResponse({
+              systemOneEvaluation: 'users',
+              systemOneEvaluationInstances: ['inst-hub', 'inst-proj', 'inst-disabled'],
+              systemOneEvaluationDefaultInstance: 'inst-proj',
+            })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/instances')) {
+          return Promise.resolve(
+            jsonResponse({
+              projectId: 'proj-int-1',
+              instances: ['inst-hub', 'inst-proj', 'inst-disabled'],
+            })
+          );
+        }
+        if (url.endsWith('/api/v1/projects/proj-int-1/system-one/available-instances')) {
+          return Promise.resolve(
+            jsonResponse({
+              projectId: 'proj-int-1',
+              instances: [
+                {
+                  name: 'inst-hub',
+                  adapter: 'typesafe',
+                  model: 'jev-1.14.0',
+                  enabled: true,
+                  evaluationEligible: true,
+                },
+                {
+                  name: 'inst-proj',
+                  adapter: 'typesafe',
+                  model: 'jev-1.14.0',
+                  enabled: true,
+                  evaluationEligible: false,
+                  evaluationIneligibleReason: 'project_scoped_credential',
+                },
+                {
+                  name: 'inst-disabled',
+                  adapter: 'typesafe',
+                  model: 'jev-1.14.0',
+                  enabled: false,
+                  evaluationEligible: false,
+                  evaluationIneligibleReason: 'disabled',
+                },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    const sysTab = document.createElement(
+      'scion-project-system-integrations-tab'
+    ) as ScionProjectSystemIntegrationsTab;
+    sysTab.projectId = 'proj-int-1';
+    sysTab.canEdit = true;
+    document.body.appendChild(sysTab);
+
+    await vi.waitFor(() => {
+      expect(
+        sysTab.shadowRoot?.querySelector('[data-eval-instance="inst-disabled"]')
+      ).not.toBeNull();
+    });
+    const root = sysTab.shadowRoot!;
+
+    // Eligible instance is selectable; ineligible instances are pre-disabled with distinct reasons.
+    const hubRow = root.querySelector('[data-eval-instance="inst-hub"]')!;
+    expect(hubRow.querySelector('sl-checkbox')?.hasAttribute('disabled')).toBe(false);
+    expect(hubRow.querySelector('[data-ineligible-reason="inst-hub"]')).toBeNull();
+
+    const projRow = root.querySelector('[data-eval-instance="inst-proj"]')!;
+    expect(projRow.querySelector('sl-checkbox')?.hasAttribute('disabled')).toBe(true);
+    expect(projRow.querySelector('[data-ineligible-reason="inst-proj"]')?.textContent).toContain(
+      'project-scoped credentials'
+    );
+
+    const disabledRow = root.querySelector('[data-eval-instance="inst-disabled"]')!;
+    expect(disabledRow.querySelector('sl-checkbox')?.hasAttribute('disabled')).toBe(true);
+    expect(
+      disabledRow.querySelector('[data-ineligible-reason="inst-disabled"]')?.textContent
+    ).toContain('disabled');
+
+    // Stale/ineligible default ("inst-proj") is cleared in the default dropdown and stripped on save.
+    const defaultSelect = root.querySelector('[data-testid="system-one-eval-default"]');
+    expect(defaultSelect?.getAttribute('value')).toBe('');
+
+    const saveBtn = root.querySelector<HTMLElement>('[data-testid="system-one-eval-save"]')!;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-testid="system-one-eval-saved"]')).not.toBeNull();
+    });
+    expect(savedBody).toEqual({
+      systemOneEvaluation: 'users',
+      systemOneEvaluationInstances: ['inst-hub'],
+      systemOneEvaluationDefaultInstance: '',
+    });
+    sysTab.remove();
+  });
+
   it('preserves in-session GitHub state when switching away to another tab and back', async () => {
     setFeatureFlag(PROJECT_SSH_KEY_FLAG, true);
     setServerFlags({ [SYSTEM_ONE_FLAG]: false });

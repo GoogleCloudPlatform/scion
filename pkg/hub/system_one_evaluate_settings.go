@@ -50,6 +50,35 @@ type EffectiveSystemOneEvaluationConfig struct {
 	DefaultInstance string
 }
 
+const (
+	// SystemOneEvaluationIneligibleDisabled is the closed-set reason reported
+	// when a System One instance is disabled on the Hub.
+	SystemOneEvaluationIneligibleDisabled = "disabled"
+	// SystemOneEvaluationIneligibleProjectScopedCredential is the closed-set
+	// reason reported when a System One instance uses project-scoped
+	// credentials (secret_scope "project" or "project_or_hub") and is therefore
+	// ineligible for standalone evaluation.
+	SystemOneEvaluationIneligibleProjectScopedCredential = "project_scoped_credential"
+)
+
+// systemOneEvaluationEligibility reports whether inst is eligible for
+// standalone System One evaluation and, when ineligible, the closed-set reason
+// ("disabled" or "project_scoped_credential").
+//
+// Shared by validateSystemOneEvaluationSettings,
+// computeEffectiveSystemOneEvaluationConfig, and
+// toProjectSystemOneAvailableInstanceSummary so write-time validation,
+// read-time intersection, and discovery summaries cannot drift.
+func systemOneEvaluationEligibility(inst *store.SystemOneInstance) (eligible bool, reason string) {
+	if inst == nil || !inst.Enabled {
+		return false, SystemOneEvaluationIneligibleDisabled
+	}
+	if !systemoneprovider.IsHubScopedCredentialOptions(inst.Options) {
+		return false, SystemOneEvaluationIneligibleProjectScopedCredential
+	}
+	return true, ""
+}
+
 // isValidSystemOneEvaluationMode reports whether mode is a valid non-empty
 // value for projectSettingSystemOneEvaluation.
 func isValidSystemOneEvaluationMode(mode string) bool {
@@ -214,12 +243,13 @@ func (s *Server) validateSystemOneEvaluationSettings(
 				writeErrorFromErr(w, err, "")
 				return false
 			}
-			if !inst.Enabled {
-				BadRequest(w, fmt.Sprintf("System One instance %q is disabled", name))
-				return false
-			}
-			if !systemoneprovider.IsHubScopedCredentialOptions(inst.Options) {
-				BadRequest(w, fmt.Sprintf("System One instance %q uses project-scoped credentials and is not eligible for standalone evaluation", name))
+			if eligible, reason := systemOneEvaluationEligibility(inst); !eligible {
+				switch reason {
+				case SystemOneEvaluationIneligibleDisabled:
+					BadRequest(w, fmt.Sprintf("System One instance %q is disabled", name))
+				default:
+					BadRequest(w, fmt.Sprintf("System One instance %q uses project-scoped credentials and is not eligible for standalone evaluation", name))
+				}
 				return false
 			}
 		}
@@ -289,10 +319,10 @@ func computeEffectiveSystemOneEvaluationConfig(
 			if err != nil {
 				return EffectiveSystemOneEvaluationConfig{}, err
 			}
-			if !found || inst == nil || !inst.Enabled {
+			if !found {
 				continue
 			}
-			if !systemoneprovider.IsHubScopedCredentialOptions(inst.Options) {
+			if eligible, _ := systemOneEvaluationEligibility(inst); !eligible {
 				continue
 			}
 			effective = append(effective, name)

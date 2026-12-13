@@ -48,14 +48,16 @@ type ProjectSystemOneInstancesResponse struct {
 // It intentionally omits endpoints, auth metadata, secret names/values,
 // options, limits, and internal IDs.
 type ProjectSystemOneAvailableInstanceSummary struct {
-	Name                     string                         `json:"name"`
-	Adapter                  string                         `json:"adapter"`
-	Model                    string                         `json:"model,omitempty"`
-	Enabled                  bool                           `json:"enabled"`
-	QuestionTypes            []string                       `json:"questionTypes"`
-	DistributionCompleteness map[string]string              `json:"distributionCompleteness"`
-	NativeMetrics            []systemoneprovider.MetricDecl `json:"nativeMetrics"`
-	Abstains                 bool                           `json:"abstains"`
+	Name                       string                         `json:"name"`
+	Adapter                    string                         `json:"adapter"`
+	Model                      string                         `json:"model,omitempty"`
+	Enabled                    bool                           `json:"enabled"`
+	EvaluationEligible         bool                           `json:"evaluationEligible"`
+	EvaluationIneligibleReason string                         `json:"evaluationIneligibleReason,omitempty"`
+	QuestionTypes              []string                       `json:"questionTypes"`
+	DistributionCompleteness   map[string]string              `json:"distributionCompleteness"`
+	NativeMetrics              []systemoneprovider.MetricDecl `json:"nativeMetrics"`
+	Abstains                   bool                           `json:"abstains"`
 }
 
 // ProjectSystemOneAvailableInstancesResponse is the response body for
@@ -554,14 +556,17 @@ func toProjectSystemOneAvailableInstanceSummary(
 	reg *systemoneprovider.Registry,
 	inst *store.SystemOneInstance,
 ) ProjectSystemOneAvailableInstanceSummary {
+	eligible, ineligibleReason := systemOneEvaluationEligibility(inst)
 	summary := ProjectSystemOneAvailableInstanceSummary{
-		Name:                     inst.Name,
-		Adapter:                  inst.Adapter,
-		Model:                    inst.Model,
-		Enabled:                  inst.Enabled,
-		QuestionTypes:            []string{},
-		DistributionCompleteness: map[string]string{},
-		NativeMetrics:            []systemoneprovider.MetricDecl{},
+		Name:                       inst.Name,
+		Adapter:                    inst.Adapter,
+		Model:                      inst.Model,
+		Enabled:                    inst.Enabled,
+		EvaluationEligible:         eligible,
+		EvaluationIneligibleReason: ineligibleReason,
+		QuestionTypes:              []string{},
+		DistributionCompleteness:   map[string]string{},
+		NativeMetrics:              []systemoneprovider.MetricDecl{},
 	}
 	capSummary, ok := readSystemOneInstanceCapabilitySummary(reg, inst)
 	if !ok {

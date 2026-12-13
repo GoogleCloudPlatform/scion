@@ -1284,14 +1284,16 @@ func TestProjectSystemOneAvailableInstances_AuthzAndNoSecretLeakage(t *testing.T
 				assert.ElementsMatch(t, []string{"projectId", "instances"}, rawKeys)
 
 				allowedItemKeys := map[string]bool{
-					"name":                     true,
-					"adapter":                  true,
-					"model":                    true,
-					"enabled":                  true,
-					"questionTypes":            true,
-					"distributionCompleteness": true,
-					"nativeMetrics":            true,
-					"abstains":                 true,
+					"name":                       true,
+					"adapter":                    true,
+					"model":                      true,
+					"enabled":                    true,
+					"evaluationEligible":         true,
+					"evaluationIneligibleReason": true,
+					"questionTypes":              true,
+					"distributionCompleteness":   true,
+					"nativeMetrics":              true,
+					"abstains":                   true,
 				}
 				items, ok := raw["instances"].([]any)
 				require.True(t, ok)
@@ -1316,6 +1318,8 @@ func TestProjectSystemOneAvailableInstances_AuthzAndNoSecretLeakage(t *testing.T
 				assert.Equal(t, "gemini_decisions", gem.Adapter)
 				assert.Equal(t, "gemini-2.5-flash", gem.Model)
 				assert.False(t, gem.Enabled)
+				assert.False(t, gem.EvaluationEligible)
+				assert.Equal(t, SystemOneEvaluationIneligibleDisabled, gem.EvaluationIneligibleReason)
 				assert.Equal(t, []string{spec.PrimitiveBinary, spec.PrimitiveChoice}, gem.QuestionTypes)
 				assert.Equal(t, map[string]string{
 					spec.PrimitiveBinary: systemoneprovider.CompletenessComplete,
@@ -1330,6 +1334,8 @@ func TestProjectSystemOneAvailableInstances_AuthzAndNoSecretLeakage(t *testing.T
 				assert.Equal(t, "typesafe", ts.Adapter)
 				assert.Equal(t, "jev-1.14.0", ts.Model)
 				assert.True(t, ts.Enabled)
+				assert.True(t, ts.EvaluationEligible)
+				assert.Empty(t, ts.EvaluationIneligibleReason)
 				assert.Equal(t, []string{spec.PrimitiveBinary, spec.PrimitiveChoice}, ts.QuestionTypes)
 				assert.Equal(t, map[string]string{
 					spec.PrimitiveBinary: systemoneprovider.CompletenessComplete,
