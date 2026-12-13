@@ -2200,3 +2200,14 @@ describe('shared frame', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 });
+
+it('switches theme from the header outside the account menu', async () => {
+  const el = await mountHeader();
+  const button = el.shadowRoot!.querySelector<HTMLElement>('.header-right > sl-icon-button')!;
+  const before = button.getAttribute('name');
+  expect(el.shadowRoot!.querySelector('[value="theme"]')).toBeNull();
+  button.click();
+  await el.updateComplete;
+  expect(button.getAttribute('name')).toBe(before === 'moon' ? 'sun' : 'moon');
+  button.click();
+});

@@ -322,7 +322,11 @@ export class ScionNav extends LitElement {
   @state() private totals = stateManager.dashboardCounts;
   private readonly refreshTotals = (): void => {
     const next = stateManager.dashboardCounts;
-    if (next.projects !== this.totals.projects || next.agents !== this.totals.agents)
+    if (
+      next.projects !== this.totals.projects ||
+      next.agents !== this.totals.agents ||
+      next.running !== this.totals.running
+    )
       this.totals = next;
   };
   private readonly countEvents = [
@@ -1019,8 +1023,8 @@ export class ScionNav extends LitElement {
     const total =
       item.path === '/projects'
         ? this.totals.projects
-        : item.path === '/agents'
-          ? this.totals.agents
+        : item.path === '/agents' && this.totals.agents !== undefined
+          ? `${this.totals.running} running (${this.totals.agents})`
           : undefined;
     const badge = item.badge?.() ?? null;
     const overview =
@@ -1029,7 +1033,12 @@ export class ScionNav extends LitElement {
           ? 'Workspace overview'
           : 'Project overview'
         : undefined;
-    const tooltipContent = badge ? `${item.label} (${badge})` : (overview ?? item.label);
+    const tooltipContent =
+      total !== undefined
+        ? `${item.label} · ${total}`
+        : badge
+          ? `${item.label} (${badge})`
+          : (overview ?? item.label);
     const active = this.isActive(item);
     return html`
       <li class="nav-item">

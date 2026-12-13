@@ -772,6 +772,9 @@ export class ScionHeader extends LitElement {
     /* Tier 3: Narrow/mobile (<=768px) -- full dropdown                    */
     /* ================================================================== */
     @media (max-width: 768px) {
+      .header-right {
+        gap: 0.25rem;
+      }
       .header-brand-logo {
         max-width: 100%;
       }
@@ -858,6 +861,11 @@ export class ScionHeader extends LitElement {
           </div>
           <div class="compact-mode-dropdown">${this.renderModeDropdown()}</div>
         </div>
+        <sl-icon-button
+          name=${this.isDark ? 'sun' : 'moon'}
+          label=${this.isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          @click=${this.toggleTheme}
+        ></sl-icon-button>
         ${this.user
           ? this.renderUserDropdown()
           : html`
@@ -1230,7 +1238,7 @@ export class ScionHeader extends LitElement {
   // =========================================================================
 
   /**
-   * Dropdown consolidating notifications, profile, help, theme, and
+   * Dropdown consolidating notifications, profile, help, and
    * sign-out into a single avatar button.
    */
   private renderUserDropdown(): TemplateResult {
@@ -1280,11 +1288,6 @@ export class ScionHeader extends LitElement {
             <sl-icon slot="prefix" name="question-circle"></sl-icon>
             Help
           </sl-menu-item>
-          <sl-menu-item value="theme">
-            <sl-icon slot="prefix" name=${this.isDark ? 'sun' : 'moon'}></sl-icon>
-            ${this.isDark ? 'Light Mode' : 'Dark Mode'}
-          </sl-menu-item>
-
           <sl-divider></sl-divider>
 
           <sl-menu-item value="logout">
@@ -1319,10 +1322,6 @@ export class ScionHeader extends LitElement {
 
       case 'help':
         openInNewTab(DOCS_URL, 'noopener,noreferrer');
-        break;
-
-      case 'theme':
-        this.toggleTheme();
         break;
 
       case 'logout':

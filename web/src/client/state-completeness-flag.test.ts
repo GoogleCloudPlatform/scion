@@ -170,10 +170,15 @@ it('publishes only complete dashboard counts and forgets them across scopes', ()
   sm.seedProjects([project]);
   expect(sm.dashboardCounts).toEqual({});
   sm.markAgentSetComplete('full');
-  expect(sm.dashboardCounts).toEqual({ agents: 0 });
+  expect(sm.dashboardCounts).toEqual({ agents: 0, running: 0 });
   sm.seedProjects([project], true);
-  expect(sm.dashboardCounts).toEqual({ projects: 1, agents: 0 });
+  expect(sm.dashboardCounts).toEqual({ projects: 1, agents: 0, running: 0 });
   expect(changed).toHaveBeenCalledTimes(2);
+  sm.seedAgents([
+    { id: 'a', phase: 'running' },
+    { id: 'b', phase: 'stopped' },
+  ] as Agent[]);
+  expect(sm.dashboardCounts).toEqual({ projects: 1, agents: 2, running: 1 });
   sm.setScope({ type: 'brokers-list' });
   expect(sm.dashboardCounts).toEqual({});
   sm.disconnect();

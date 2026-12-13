@@ -358,4 +358,27 @@ describe('scion-nav contextual project swap (ptone/scion#10990)', () => {
     ).toBe('seeded-project');
     expect(fetchedUrls.filter((u) => u.endsWith('/api/v1/projects/proj-alpha'))).toHaveLength(0);
   });
+
+  it('refreshes the running count when the total stays the same', async () => {
+    const { stateManager } = await import('../../client/state.js');
+    const counts = vi
+      .spyOn(stateManager, 'dashboardCounts', 'get')
+      .mockReturnValue({ agents: 3, running: 2 });
+    const nav = document.createElement('scion-nav') as ScionNav;
+    nav.user = TEST_USER;
+    try {
+      document.body.appendChild(nav);
+      await nav.updateComplete;
+      const total = () =>
+        nav.shadowRoot!.querySelector('a[href="/agents"] .nav-total')?.textContent;
+      expect(total()).toBe('2 running (3)');
+      counts.mockReturnValue({ agents: 3, running: 1 });
+      stateManager.dispatchEvent(new Event('agents-updated'));
+      await nav.updateComplete;
+      expect(total()).toBe('1 running (3)');
+    } finally {
+      nav.remove();
+      counts.mockRestore();
+    }
+  });
 });

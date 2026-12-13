@@ -25,6 +25,7 @@
  * See web-frontend-design.md §4.4 and §12.2.
  */
 
+import { isAgentRunning } from '../shared/types.js';
 import { SSEClient } from './sse-client.js';
 import type { SSEUpdateEvent } from './sse-client.js';
 import { shouldApplyAcceptedDeletion } from '../shared/agent-deletion.js';
@@ -675,12 +676,15 @@ export class StateManager extends EventTarget {
   private completeProjects = false;
 
   /** Never count a filtered response, single project seed or partial agent page. */
-  get dashboardCounts(): { projects?: number; agents?: number } {
+  get dashboardCounts(): { projects?: number; agents?: number; running?: number } {
     if (this.state.scope?.type !== 'dashboard') return {};
-    return {
-      ...(this.completeProjects && { projects: this.state.projects.size }),
-      ...(this.completeFlag && { agents: this.state.agents.size }),
-    };
+    const counts = this.completeProjects ? { projects: this.state.projects.size } : {};
+    if (!this.completeFlag) return counts;
+    let running = 0;
+    for (const agent of this.state.agents.values()) {
+      if (isAgentRunning(agent)) running++;
+    }
+    return { ...counts, agents: this.state.agents.size, running };
   }
 
   private sseClient = new SSEClient('/events', { kind: 'view' });
