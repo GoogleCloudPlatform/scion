@@ -176,13 +176,23 @@ func TestWebhookTester_SynthesizeRoutingHintsAndBounds(t *testing.T) {
 	_, err = tester.Synthesize(ctx, inst, source.Sample{Type: "BAD TYPE!"})
 	assert.True(t, errors.Is(err, ErrSimulateInvalidType), "got %v", err)
 
-	// MergeSyntheticAttributes preserves hub-assigned keys and enforces 8 KiB cap.
+	// MergeSyntheticAttributes preserves hub-assigned keys, strips omitted
+	// hub-reserved keys, and enforces the 8 KiB cap.
 	require.NoError(t, MergeSyntheticAttributes(ev, map[string]string{
-		"custom":        "ok",
-		"endpoint_name": "spoofed",
+		"custom":             "ok",
+		"endpoint_name":      "spoofed",
+		"sender":             "spoofed-sender",
+		"payload_ref":        "blob://spoofed",
+		"routing_hint_error": "spoofed-err",
+		"test":               "false",
+		"test_by":            "spoofed-actor",
 	}))
 	assert.Equal(t, "ok", ev.Attributes["custom"])
 	assert.Equal(t, "hook-hints", ev.Attributes["endpoint_name"])
+	for _, reserved := range []string{"sender", "payload_ref", "routing_hint_error", "test", "test_by"} {
+		_, exists := ev.Attributes[reserved]
+		assert.False(t, exists, "reserved key %q must be stripped from caller attributes", reserved)
+	}
 
 	err = MergeSyntheticAttributes(ev, map[string]string{
 		"huge": strings.Repeat("z", MaxAttributesBytes+10),
