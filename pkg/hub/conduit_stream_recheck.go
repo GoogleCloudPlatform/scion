@@ -73,9 +73,10 @@ type conduitStreamEval struct {
 //
 //   - conduitAuthzAllowed, nil;
 //   - conduitAuthzTargetGone, errConduitAgentGone: the agent is gone;
-//   - conduitAuthzDenied, an error wrapping errConduitForbidden (the
-//     agent moved to another project, or an action is no longer held) or
-//     errConduitPrincipalInactive;
+//   - conduitAuthzDenied, an error wrapping errConduitPrincipalInactive;
+//   - conduitAuthzForbidden, an error wrapping errConduitForbidden (the
+//     agent moved to another project, or an action/target is no longer
+//     permitted while the principal remains active);
 //   - conduitAuthzUnavailable, an error wrapping errConduitAuthzUnavailable
 //     (a lookup failed) or errConduitRenewalUnavailable (the agent's saved
 //     placement refuses it).
@@ -93,7 +94,7 @@ func (s *Server) evaluateConduitStream(ctx context.Context, in conduitStreamEval
 	case !agent.DeletedAt.IsZero():
 		return conduitAuthzTargetGone, "agent deleted", errConduitAgentGone
 	case agent.ProjectID != in.ProjectID:
-		return conduitAuthzDenied, "agent moved to another project", fmt.Errorf("%w: agent is no longer in the grant's project", errConduitForbidden)
+		return conduitAuthzForbidden, "agent moved to another project", fmt.Errorf("%w: agent is no longer in the grant's project", errConduitForbidden)
 	}
 	if in.Identity == nil {
 		// No way to resolve the principal: fail closed as unavailable, never
@@ -122,10 +123,9 @@ func (s *Server) evaluateConduitStream(ctx context.Context, in conduitStreamEval
 	switch verdict {
 	case conduitAuthzAllowed:
 	case conduitAuthzDenied:
-		if errors.Is(err, errConduitPrincipalInactive) {
-			return conduitAuthzDenied, reason, err
-		}
-		return conduitAuthzDenied, reason, fmt.Errorf("%w: %s: %w", errConduitForbidden, reason, err)
+		return conduitAuthzDenied, reason, err
+	case conduitAuthzForbidden:
+		return conduitAuthzForbidden, reason, fmt.Errorf("%w: %s: %w", errConduitForbidden, reason, err)
 	default:
 		return conduitAuthzUnavailable, reason, fmt.Errorf("%w: %s: %w", errConduitAuthzUnavailable, reason, err)
 	}

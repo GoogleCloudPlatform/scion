@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/grant"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
 	sconduit "github.com/GoogleCloudPlatform/scion/pkg/sciontool/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/conduit/sshd"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -353,13 +354,33 @@ func requireAuthzExpired(t *testing.T, err error) {
 	assert.Equal(t, conduitReasonAuthzExpired, ce.Reason)
 }
 
-// TestConduitTunnelAuthz_RevokedClosed4401WithinRecheckInterval (C16b
+// requireForbidden asserts a 4403 forbidden stream close.
+func requireForbidden(t *testing.T, err error) {
+	t.Helper()
+	var ce *conduit.CloseError
+	require.True(t, errors.As(err, &ce), "want a 4403 close, got %v", err)
+	assert.Equal(t, conduit.CloseForbidden, ce.Code)
+	assert.Equal(t, relay.ReasonForbidden, ce.Reason)
+}
+
+// requireClosedForbidden asserts that a tunnel stream ended with a 4403
+// forbidden close, and that the user's session c stays up.
+func requireClosedForbidden(t *testing.T, err error, c *tunnelClient, w *tunnelSessionWatch) {
+	t.Helper()
+	var ce *conduit.CloseError
+	require.True(t, errors.As(err, &ce), "want a 4403 forbidden close, got %v; sessions:%s", err, w)
+	assert.Equal(t, conduit.CloseForbidden, ce.Code, "sessions:%s", w)
+	assert.Equal(t, relay.ReasonForbidden, ce.Reason, "sessions:%s", w)
+	assert.Nil(t, c.ls.Err(), "the session stays up; sessions:%s", w)
+}
+
+// TestConduitTunnelAuthz_RevokedClosed4403WithinRecheckInterval (C16b
 // revocation, tcp and ssh tunnels): the user loses the permission of the
 // tunnel's kind with no revocation event (the notification is missed).
-// Within one recheck interval the tunnel is closed with 4401 authz_expired
+// Within one recheck interval the tunnel is closed with 4403 forbidden
 // by the sweep. The user's session stays up, and another user's tunnel to
 // the same agent stays open.
-func TestConduitTunnelAuthz_RevokedClosed4401WithinRecheckInterval(t *testing.T) {
+func TestConduitTunnelAuthz_RevokedClosed4403WithinRecheckInterval(t *testing.T) {
 	for _, kind := range tunnelAuthzKinds {
 		t.Run(kind, func(t *testing.T) {
 			f := newTunnelAuthzFixture(t, 0)
@@ -378,7 +399,7 @@ func TestConduitTunnelAuthz_RevokedClosed4401WithinRecheckInterval(t *testing.T)
 			f.revokeKind(t, kind)
 			f.relayClock.Advance(recheck)
 
-			requireClosedAuthzExpired(t, revoked.end(t), c, w)
+			requireClosedForbidden(t, revoked.end(t), c, w)
 			f.metrics.wait(t, conduitAuthzTriggerSweep+"/"+conduitAuthzOutcomeClosed+"/"+kind, 1)
 			other.tunnelEcho(t, "after")
 			assert.Nil(t, c.ls.Err(), "the session stays up")
@@ -387,13 +408,13 @@ func TestConduitTunnelAuthz_RevokedClosed4401WithinRecheckInterval(t *testing.T)
 	}
 }
 
-// TestConduitTunnelAuthz_IntervalRenewsThenCloses4401 (C16b interval, tcp
+// TestConduitTunnelAuthz_IntervalRenewsThenCloses4403 (C16b interval, tcp
 // and ssh tunnels): at each authorization deadline a tunnel whose user
 // still holds the kind's permission is renewed, its deadline moving by
 // exactly one interval, and it keeps carrying data. Once the permission
-// is gone (no revocation event), the tunnel is closed with 4401
-// authz_expired at its next deadline, and the session stays up.
-func TestConduitTunnelAuthz_IntervalRenewsThenCloses4401(t *testing.T) {
+// is gone (no revocation event), the tunnel is closed with 4403
+// forbidden at its next deadline, and the session stays up.
+func TestConduitTunnelAuthz_IntervalRenewsThenCloses4403(t *testing.T) {
 	for _, kind := range tunnelAuthzKinds {
 		t.Run(kind, func(t *testing.T) {
 			f := newTunnelAuthzFixture(t, tunnelAuthzStreamMax)
@@ -416,7 +437,7 @@ func TestConduitTunnelAuthz_IntervalRenewsThenCloses4401(t *testing.T) {
 
 			f.revokeKind(t, kind)
 			f.relayClock.Advance(interval)
-			requireAuthzExpired(t, tu.end(t))
+			requireForbidden(t, tu.end(t))
 			f.metrics.wait(t, conduitAuthzTriggerInterval+"/"+conduitAuthzOutcomeClosed+"/"+kind, 1)
 			assert.Nil(t, c.ls.Err(), "the session stays up")
 			require.Eventually(t, func() bool { return f.authz.Len() == 0 }, recheckWait, 20*time.Millisecond)
@@ -565,7 +586,7 @@ func tunnelAuthzAgentIn(t *testing.T, tf *tunnelFixture, slug, projectID string)
 // TestConduitTunnel_ThreeAgentsTwoProjectsOneSession (C25 (a)): one user
 // session holds tunnels to three agents in two projects at once. Closing
 // one leaves the others open; revoking access to one agent closes only its
-// tunnel with 4401; the session stays up throughout.
+// tunnel with 4403; the session stays up throughout.
 func TestConduitTunnel_ThreeAgentsTwoProjectsOneSession(t *testing.T) {
 	tf := newTunnelFixture(t)
 	p2 := tunnelAuthzProject(t, tf, "second")
@@ -598,7 +619,7 @@ func TestConduitTunnel_ThreeAgentsTwoProjectsOneSession(t *testing.T) {
 	// The third agent stops exposing the port: only its tunnel closes.
 	tf.exposePort(t, third)
 	a.Recheck(context.Background(), conduitAuthzTriggerNotify, conduitAuthzMatch{AgentID: third.ID})
-	requireAuthzExpired(t, streamEnd(t, three))
+	requireForbidden(t, streamEnd(t, three))
 	roundTrip(t, two, "after revoke")
 	assert.Nil(t, c.ls.Err(), "the session stays up")
 	assert.Equal(t, 1, a.Len())

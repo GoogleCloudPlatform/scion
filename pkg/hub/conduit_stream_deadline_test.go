@@ -126,7 +126,7 @@ func TestConduitProxyIntervalRenewsStream(t *testing.T) {
 
 // TestConduitProxyIntervalClosesRevokedStream (C16b close): the user lost
 // port access (without any revocation event) and the stream reaches its
-// deadline. The leaf WebSocket receives 4401 authz_expired, the agent-side
+// deadline. The leaf WebSocket receives 4403 forbidden, the agent-side
 // socket is closed, the stream is closed once and untracked, and the
 // agent's session carries on.
 func TestConduitProxyIntervalClosesRevokedStream(t *testing.T) {
@@ -168,14 +168,19 @@ func TestConduitProxyIntervalClosesRevokedStream(t *testing.T) {
 	require.NotZero(t, removed)
 
 	f.clk.Advance(testStreamAuthzMax)
-	requireAuthzClose(t, c)
+	require.NoError(t, c.SetReadDeadline(time.Now().Add(recheckWait)))
+	_, _, err = c.ReadMessage()
+	var ce *websocket.CloseError
+	require.ErrorAs(t, err, &ce)
+	assert.Equal(t, 4403, ce.Code)
+	assert.Equal(t, "forbidden", ce.Text)
 	select {
 	case <-targetClosed:
 	case <-time.After(recheckWait):
 		t.Fatal("the agent-side socket was not closed")
 	}
 	closes, renews := calls.snapshot()
-	assert.Equal(t, []uint32{conduit.CloseUnauthenticated}, closes, "the stream was closed exactly once, with 4401")
+	assert.Equal(t, []uint32{conduit.CloseForbidden}, closes, "the stream was closed exactly once, with 4403")
 	assert.Empty(t, renews)
 	assert.Zero(t, f.authz.Len())
 	f.clk.Advance(testStreamAuthzMax)

@@ -161,7 +161,7 @@ func (l *legacyPortRequest) refused(w http.ResponseWriter, r *http.Request) bool
 //     page for a browser).
 func writeLegacyPortRefusalWithBranding(w http.ResponseWriter, r *http.Request, b *config.ResolvedBranding, agentID string, verdict conduitAuthzVerdict, cause error) {
 	switch verdict {
-	case conduitAuthzDenied:
+	case conduitAuthzDenied, conduitAuthzForbidden:
 		writeConduitProxyError(w, r, agentID, fmt.Errorf("%w: %w", errConduitForbidden, cause))
 	case conduitAuthzTargetGone:
 		writeErrorFromErr(w, store.ErrNotFound, "")

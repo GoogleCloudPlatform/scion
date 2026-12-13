@@ -134,7 +134,7 @@ func (f *recheckFixture) deleteBinding(t *testing.T, id string) {
 
 // TestConduitAuthzRecheck_PermissionRemovedClosesOnNotify (R1/R4, unit
 // tier): removing U1's attach binding through the API closes U1's PTY
-// stream with 4401 authz_expired on the notify path (trigger=notify), and
+// stream with 4403 forbidden on the notify path (trigger=notify), and
 // U2's PTY stream to the same agent stays open.
 func TestConduitAuthzRecheck_PermissionRemovedClosesOnNotify(t *testing.T) {
 	f := newRecheckFixture(t, nil, -1)
@@ -143,7 +143,7 @@ func TestConduitAuthzRecheck_PermissionRemovedClosesOnNotify(t *testing.T) {
 
 	f.deleteBinding(t, f.attachBind[f.u1.ID()])
 
-	assert.Equal(t, "4401 authz_expired", u1.waitClosed(t))
+	assert.Equal(t, "4403 forbidden", u1.waitClosed(t))
 	f.metrics.wait(t, "notify/closed/pty", 1)
 	u2.assertOpen(t)
 	assert.NotContains(t, f.metrics.list(), "interval/closed/pty")
@@ -158,7 +158,7 @@ func TestConduitAuthzRecheck_AttachRevokeKeepsTCP(t *testing.T) {
 
 	f.deleteBinding(t, f.attachBind[f.u1.ID()])
 
-	assert.Equal(t, "4401 authz_expired", pty.waitClosed(t))
+	assert.Equal(t, "4403 forbidden", pty.waitClosed(t))
 	f.metrics.wait(t, "notify/passed/tcp", 1)
 	tcp.assertOpen(t)
 	assert.Equal(t, 1, f.a.Len())
@@ -173,7 +173,7 @@ func TestConduitAuthzRecheck_PortRevokeKeepsPTY(t *testing.T) {
 
 	f.deleteBinding(t, f.portBind[f.u1.ID()])
 
-	assert.Equal(t, "4401 authz_expired", tcp.waitClosed(t))
+	assert.Equal(t, "4403 forbidden", tcp.waitClosed(t))
 	f.metrics.wait(t, "notify/passed/pty", 1)
 	pty.assertOpen(t)
 }
@@ -255,7 +255,7 @@ func TestConduitAuthzRecheck_PortUnexposedClosesTCP(t *testing.T) {
 	require.NoError(t, err)
 	f.srv.events.PublishAgentPorts(ctx, got)
 
-	assert.Equal(t, "4401 authz_expired", tcp.waitClosed(t))
+	assert.Equal(t, "4403 forbidden", tcp.waitClosed(t))
 	f.metrics.wait(t, "notify/passed/pty", 1)
 	pty.assertOpen(t)
 }
@@ -291,13 +291,13 @@ func TestConduitAuthzRecheck_SweepClosesMissedRevocation(t *testing.T) {
 	f.clk.Advance(59 * time.Second)
 	w.assertOpen(t)
 	f.clk.Advance(time.Second)
-	assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+	assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 	assert.Contains(t, f.metrics.list(), "sweep/closed/pty")
 }
 
 // TestConduitAuthzRecheck_ResyncAfterListenGap (R8, unit tier): the
 // LISTEN connection drops, a revocation lands during the gap (its event
-// is lost), and the reconnect's resync closes the stream with 4401 and
+// is lost), and the reconnect's resync closes the stream with 4403 and
 // trigger=resync, well before the sweep would.
 func TestConduitAuthzRecheck_ResyncAfterListenGap(t *testing.T) {
 	pub := newListenGapPublisher()
@@ -310,7 +310,7 @@ func TestConduitAuthzRecheck_ResyncAfterListenGap(t *testing.T) {
 	w.assertOpen(t)
 
 	pub.reconnect()
-	assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+	assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 	f.metrics.wait(t, "resync/closed/pty", 1)
 	f.metrics.wait(t, "resync/passed/pty", 1)
 	kept.assertOpen(t)
@@ -347,7 +347,7 @@ func TestConduitAuthzRecheck_StoreFaultDefers(t *testing.T) {
 
 			f.srv.store = fs.Store // recovered
 			f.clk.Advance(60 * time.Second)
-			assert.Equal(t, "4401 authz_expired", w.waitClosed(t))
+			assert.Equal(t, "4403 forbidden", w.waitClosed(t))
 		})
 	}
 }
@@ -539,7 +539,7 @@ func TestProjectLeave_ClosesLeaverConduitStreams(t *testing.T) {
 	f.leaveProjectAs(t, f.u1)
 
 	for name, w := range map[string]*streamWatch{"events": events, "pty": pty, "port": port} {
-		assert.Equal(t, "4401 authz_expired", w.waitClosed(t), name)
+		assert.Equal(t, "4403 forbidden", w.waitClosed(t), name)
 	}
 	control.assertOpen(t)
 	for _, m := range f.metrics.list() {

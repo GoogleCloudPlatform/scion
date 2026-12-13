@@ -306,7 +306,7 @@ func TestLegacyPortRequest_EvaluationEntry(t *testing.T) {
 		f := newRenewalFixture(t)
 		exposePort(t, f, 3000)
 		verdict, err := f.srv.checkLegacyPortRequest(ctx, stream(f, 3001))
-		assert.Equal(t, conduitAuthzDenied, verdict)
+		assert.Equal(t, conduitAuthzForbidden, verdict)
 		assert.ErrorIs(t, err, errConduitForbidden)
 	})
 
@@ -324,7 +324,7 @@ func TestLegacyPortRequest_EvaluationEntry(t *testing.T) {
 		exposePort(t, f, 3000)
 		f.srv.conduitAuthorizeActionTestHook = func(context.Context, Identity, *store.Agent, Action) error { return errConduitForbidden }
 		verdict, _ := f.srv.checkLegacyPortRequest(ctx, stream(f, 3000))
-		require.Equal(t, conduitAuthzDenied, verdict, "a confirmed deny")
+		require.Equal(t, conduitAuthzForbidden, verdict, "a confirmed deny")
 		_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *countingNilAgentStore {
 			return &countingNilAgentStore{Store: inner, fault: sw}
 		})
@@ -371,6 +371,14 @@ func TestLegacyPortRefusal_MatchesConduitProxy(t *testing.T) {
 		want, got := httptest.NewRecorder(), httptest.NewRecorder()
 		writeConduitProxyError(want, req(""), f.agent.ID, errConduitForbidden)
 		writeLegacyPortRefusalWithBranding(got, req(""), nil, f.agent.ID, conduitAuthzDenied, errConduitPrincipalInactive)
+		same(t, want, got)
+		assert.Equal(t, http.StatusForbidden, got.Code)
+	})
+
+	t.Run("forbidden", func(t *testing.T) {
+		want, got := httptest.NewRecorder(), httptest.NewRecorder()
+		writeConduitProxyError(want, req(""), f.agent.ID, errConduitForbidden)
+		writeLegacyPortRefusalWithBranding(got, req(""), nil, f.agent.ID, conduitAuthzForbidden, errConduitForbidden)
 		same(t, want, got)
 		assert.Equal(t, http.StatusForbidden, got.Code)
 	})

@@ -225,8 +225,8 @@ func closeWithin(t *testing.T, w *streamWatch, start time.Time, bound time.Durat
 }
 
 // TestConduitAuthzPostgres_NotifyAcrossNodes (R1, R4): U1's attach is
-// removed through node A's API; node B closes U1's stream with 4401
-// authz_expired within the notify bound, trigger=notify. U2's stream to
+// removed through node A's API; node B closes U1's stream with 4403
+// forbidden within the notify bound, trigger=notify. U2's stream to
 // the same agent stays open.
 func TestConduitAuthzPostgres_NotifyAcrossNodes(t *testing.T) {
 	f := newPGTwoNodes(t)
@@ -238,7 +238,7 @@ func TestConduitAuthzPostgres_NotifyAcrossNodes(t *testing.T) {
 	rec := doRequest(t, f.nodeA, http.MethodDelete, "/api/v1/admin/role-bindings/"+f.attachBind[u1.ID()], nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 
-	assert.Equal(t, "4401 authz_expired", closeWithin(t, w1, start, notifyBound))
+	assert.Equal(t, "4403 forbidden", closeWithin(t, w1, start, notifyBound))
 	f.metrics.wait(t, "notify/closed/pty", 1)
 	w2.assertOpen(t)
 	assert.Equal(t, 1, f.authzB.Len())
@@ -282,7 +282,7 @@ func TestConduitAuthzPostgres_UserSuspendDeleteAndTokenRevoke(t *testing.T) {
 // TestConduitAuthzPostgres_ListenGapResync (R8, blocking): node B's LISTEN
 // connection is dropped and held down; U1's attach is removed through
 // node A during the gap, so its notification is lost; when the listener
-// reconnects, the resync closes U1's stream with 4401, trigger=resync,
+// reconnects, the resync closes U1's stream with 4403, trigger=resync,
 // within the backstop bound (sweep interval + 10s).
 func TestConduitAuthzPostgres_ListenGapResync(t *testing.T) {
 	f := newPGTwoNodes(t)
@@ -319,7 +319,7 @@ func TestConduitAuthzPostgres_ListenGapResync(t *testing.T) {
 	w1.assertOpen(t)
 
 	close(release)
-	assert.Equal(t, "4401 authz_expired", closeWithin(t, w1, start, defaultConduitAuthzRecheckInterval+10*time.Second))
+	assert.Equal(t, "4403 forbidden", closeWithin(t, w1, start, defaultConduitAuthzRecheckInterval+10*time.Second))
 	f.metrics.wait(t, "resync/closed/pty", 1)
 	assert.NotContains(t, f.metrics.list(), "notify/closed/pty", "the revocation's notification should have been missed")
 	w2.assertOpen(t)

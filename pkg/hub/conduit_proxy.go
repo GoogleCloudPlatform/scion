@@ -413,7 +413,7 @@ func (b *wsUpstreamBody) CloseWrite() error {
 // wsCloseCodeFor maps the error that ended the upstream to the close code
 // and reason sent to the client. A stream this hub closed because its
 // authorization ended carries its §3.3.1 code and reason through
-// (4401 authz_expired, 4404 target_not_found).
+// (4401 authz_expired, 4403 forbidden, 4404 target_not_found).
 func wsCloseCodeFor(err error) (uint16, string) {
 	if errors.Is(err, conduit.ErrBufferBudget) {
 		return wsCloseInternalError, "internal_error"
@@ -578,7 +578,7 @@ type streamConn struct {
 }
 
 // conduitAuthzCloseError is the read error of a stream the hub closed
-// because its authorization ended (code 4401 or 4404).
+// because its authorization ended (code 4401, 4403 or 4404).
 type conduitAuthzCloseError struct {
 	conduit.CloseError
 }

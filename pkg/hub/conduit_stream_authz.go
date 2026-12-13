@@ -53,14 +53,17 @@ import (
 //     stream's target is sent a hub-originated AuthRefresh{stream_id}
 //     renewal notice.
 //
-// A check that fails closes the stream with 4401 authz_expired (4404
-// target_not_found when the agent is gone). The trigger is recorded in the
-// hub log and metric only; the client sees the same code and reason for
-// every trigger. A check that cannot be evaluated (store or authorization
-// lookup unavailable) neither closes nor renews the stream, so the stream
-// runs to its deadline; an interval check that cannot be evaluated closes
-// it there with 4401 authz_expired. Only an interval check moves a
-// deadline: notify, resync and sweep checks that pass leave it as it is.
+// A check that fails closes the stream with 4403 forbidden when the
+// principal is still active but no longer holds permission, 4401
+// authz_expired when the principal is no longer active (suspended,
+// deleted, or session revoked), and 4404 target_not_found when the agent
+// is gone. The trigger is recorded in the hub log and metric only; the
+// client sees the same code and reason for every trigger. A check that
+// cannot be evaluated (store or authorization lookup unavailable) neither
+// closes nor renews the stream, so the stream runs to its deadline; an
+// interval check that cannot be evaluated closes it there with 4401
+// authz_expired. Only an interval check moves a deadline: notify, resync
+// and sweep checks that pass leave it as it is.
 //
 // In Phases 2-5 this node, the one holding the leaf, is the only
 // enforcement point of the deadline (design §3.5). Targets hold no
@@ -81,8 +84,10 @@ const (
 	// conduitAuthzOutcomePassed: the check succeeded and no deadline
 	// moved.
 	conduitAuthzOutcomePassed = "passed"
-	// conduitAuthzOutcomeClosed: permission no longer holds; the stream
-	// was closed with 4401 authz_expired.
+	// conduitAuthzOutcomeClosed: the principal is no longer active or no
+	// longer holds permission; the stream was closed with 4401
+	// authz_expired (inactive principal) or 4403 forbidden (permission
+	// revoked).
 	conduitAuthzOutcomeClosed = "closed"
 	// conduitAuthzOutcomeTargetGone: the agent no longer exists; the
 	// stream was closed with 4404 target_not_found.
@@ -136,9 +141,14 @@ type conduitAuthzVerdict int
 const (
 	// conduitAuthzAllowed: the principal still holds the permission.
 	conduitAuthzAllowed conduitAuthzVerdict = iota
-	// conduitAuthzDenied: the principal no longer holds the permission
-	// (or is suspended or deleted).
+	// conduitAuthzDenied: the principal is no longer active (suspended,
+	// deleted, or session revoked); closes with 4401 authz_expired.
 	conduitAuthzDenied
+	// conduitAuthzForbidden: the principal is still active, but no longer
+	// holds permission for the stream (e.g. role binding revoked, project
+	// mismatch, ssh disabled, or port no longer authorized); closes with
+	// 4403 forbidden.
+	conduitAuthzForbidden
 	// conduitAuthzTargetGone: the agent no longer exists.
 	conduitAuthzTargetGone
 	// conduitAuthzUnavailable: the check could not be evaluated.
@@ -554,6 +564,10 @@ func (a *conduitStreamAuthz) check(ctx context.Context, trigger string, st *cond
 		outcome = conduitAuthzOutcomeClosed
 		st.closed = true
 		st.Close(conduit.CloseUnauthenticated, conduitReasonAuthzExpired)
+	case verdict == conduitAuthzForbidden:
+		outcome = conduitAuthzOutcomeClosed
+		st.closed = true
+		st.Close(conduit.CloseForbidden, relay.ReasonForbidden)
 	case verdict == conduitAuthzTargetGone:
 		outcome = conduitAuthzOutcomeTargetGone
 		st.closed = true

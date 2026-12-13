@@ -134,6 +134,7 @@ type recheckClass string
 const (
 	recheckRenewed     recheckClass = "renewed"
 	recheckDeny        recheckClass = "deny"
+	recheckForbidden   recheckClass = "forbidden"
 	recheckTargetGone  recheckClass = "target_gone"
 	recheckUnavailable recheckClass = "unavailable"
 )
@@ -143,8 +144,10 @@ func classOfRenewal(err error) recheckClass {
 		return recheckRenewed
 	}
 	switch ClassifyConduitRenewal(err) {
-	case ConduitRenewalDeny, ConduitRenewalForbidden:
+	case ConduitRenewalDeny:
 		return recheckDeny
+	case ConduitRenewalForbidden:
+		return recheckForbidden
 	case ConduitRenewalTargetGone:
 		return recheckTargetGone
 	default:
@@ -156,8 +159,10 @@ func classOfRelay(r relay.HubStreamRecheckResult) recheckClass {
 	switch {
 	case r.Renew:
 		return recheckRenewed
-	case r.Close && (r.CloseCode == conduit.CloseUnauthenticated || r.CloseCode == conduit.CloseForbidden):
+	case r.Close && r.CloseCode == conduit.CloseUnauthenticated:
 		return recheckDeny
+	case r.Close && r.CloseCode == conduit.CloseForbidden:
+		return recheckForbidden
 	case r.Close && r.CloseCode == relay.CloseTargetNotFound:
 		return recheckTargetGone
 	case r.Close:
@@ -173,6 +178,8 @@ func classOfVerdict(v conduitAuthzVerdict) recheckClass {
 		return recheckRenewed
 	case conduitAuthzDenied:
 		return recheckDeny
+	case conduitAuthzForbidden:
+		return recheckForbidden
 	case conduitAuthzTargetGone:
 		return recheckTargetGone
 	default:
@@ -192,11 +199,14 @@ func TestStreamRecheck_ThreeEntriesSameClass(t *testing.T) {
 		want     recheckClass
 	}{
 		{name: "allowed", want: recheckRenewed},
-		{name: "revoked", before: func(t *testing.T, f *relayRenewalFixture) { f.deleteBinding(t, f.portBind) }, want: recheckDeny},
+		{name: "revoked", before: func(t *testing.T, f *relayRenewalFixture) { f.deleteBinding(t, f.portBind) }, want: recheckForbidden},
+		{name: "user suspended", before: func(t *testing.T, f *relayRenewalFixture) {
+			setUserStatus(t, f.store, f.user.ID(), store.UserStatusSuspended)
+		}, want: recheckDeny},
 		{name: "agent gone", before: func(t *testing.T, f *relayRenewalFixture) {
 			require.NoError(t, f.store.DeleteAgent(context.Background(), f.agent.ID))
 		}, want: recheckTargetGone},
-		{name: "project mismatch", mutGrant: func(c *grant.Claims) { c.ProjectID = otherProject }, want: recheckDeny},
+		{name: "project mismatch", mutGrant: func(c *grant.Claims) { c.ProjectID = otherProject }, want: recheckForbidden},
 		{name: "store error", before: func(t *testing.T, f *relayRenewalFixture) {
 			_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) store.Store {
 				return newAgentReadFaultStore(inner, errors.New("injected agent read fault"), sw)
@@ -345,6 +355,9 @@ func TestRelayStreamRecheck_RoleDowngradeVsIdentityDelete(t *testing.T) {
 		assert.True(t, res.Close)
 		assert.Equal(t, conduit.CloseForbidden, res.CloseCode)
 		assert.Equal(t, relay.ReasonForbidden, res.Reason)
+
+		verdict, _ := f.srv.checkConduitUserStream(context.Background(), f.userStream(open))
+		assert.Equal(t, conduitAuthzForbidden, verdict)
 	})
 
 	t.Run("identity delete closes 4401 authz_expired", func(t *testing.T) {

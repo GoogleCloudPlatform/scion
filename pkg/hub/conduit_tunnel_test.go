@@ -739,7 +739,7 @@ func TestConduitTunnel_SharedSession(t *testing.T) {
 	// The first agent stops exposing the port: its tunnel is revoked.
 	tf.exposePort(t, tf.launched)
 	tf.srv.conduitAuthz.Load().Recheck(context.Background(), conduitAuthzTriggerNotify, conduitAuthzMatch{AgentID: tf.launched.ID})
-	assert.Equal(t, conduit.CloseUnauthenticated, closeCode(t, streamEnd(t, one)))
+	assert.Equal(t, conduit.CloseForbidden, closeCode(t, streamEnd(t, one)))
 
 	roundTrip(t, two, "still open")
 	assert.Nil(t, c.ls.Err(), "the session stays up")
@@ -998,7 +998,7 @@ func TestConduitTunnel_RecheckPortDecisionUnchanged(t *testing.T) {
 	}
 
 	verdict, reason := tf.srv.checkConduitUserStream(ctx, st)
-	assert.Equal(t, conduitAuthzDenied, verdict)
+	assert.Equal(t, conduitAuthzForbidden, verdict)
 	assert.Equal(t, "port no longer an authorized target", reason)
 
 	tf.exposePort(t, a, 3000)
