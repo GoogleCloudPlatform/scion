@@ -1215,7 +1215,6 @@ func applySettingsUpdatesFromBody(raw map[string]interface{}, req *ServerConfigU
 	setOrDeleteString(raw, "active_profile", req.ActiveProfile)
 	setOrDeleteString(raw, "default_template", req.DefaultTemplate)
 	setOrDeleteString(raw, "default_harness_config", req.DefaultHarnessConfig)
-	setOrDeleteString(raw, "default_harness_auth", req.DefaultHarnessAuth)
 	setOrDeleteString(raw, "image_registry", req.ImageRegistry)
 	setOrDeleteString(raw, "workspace_path", req.WorkspacePath)
 

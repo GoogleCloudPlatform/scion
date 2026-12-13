@@ -1349,7 +1349,7 @@ describe('scion-page-admin-server-config', () => {
       { settings_tier: 'db', layer0_editable: true },
       { settings_tier: 'file' },
     ]) {
-      it(`sends role and harness-auth defaults while keeping installation role unsavable (${JSON.stringify(tier)})`, async () => {
+      it(`sends role defaults (and harness auth in DB tiers) while keeping installation role unsavable (${JSON.stringify(tier)})`, async () => {
         const config = makeBaseConfig({
           ...tier,
           default_agent_role: 'readonly',
@@ -1373,7 +1373,11 @@ describe('scion-page-admin-server-config', () => {
         expect(captured).not.toBeNull();
         expect(captured!).toHaveProperty('default_agent_role', 'readonly');
         expect(captured!).toHaveProperty('default_max_agent_role', 'baseline');
-        expect(captured!).toHaveProperty('default_harness_auth', 'api-key');
+        if (tier.settings_tier === 'db') {
+          expect(captured!).toHaveProperty('default_harness_auth', 'api-key');
+        } else {
+          expect(captured!).not.toHaveProperty('default_harness_auth');
+        }
         expect(captured!).not.toHaveProperty('default_installation_agent_role');
       });
     }
@@ -2086,7 +2090,6 @@ describe('scion-page-admin-server-config', () => {
     const clearable: Array<[string, string]> = [
       ['active_profile', 'activeProfile'],
       ['default_template', 'defaultTemplate'],
-      ['default_harness_auth', 'defaultHarnessAuth'],
       ['default_agent_role', 'defaultAgentRole'],
       ['default_max_agent_role', 'defaultMaxAgentRole'],
       ['image_registry', 'imageRegistry'],

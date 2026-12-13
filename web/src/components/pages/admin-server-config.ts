@@ -4559,7 +4559,6 @@ export class ScionPageAdminServerConfig extends LitElement {
     if (ok('default_template')) payload.default_template = this.defaultTemplate || '';
     if (ok('default_harness_config'))
       payload.default_harness_config = this.resolvedHarnessConfig || '';
-    if (ok('default_harness_auth')) payload.default_harness_auth = this.defaultHarnessAuth || '';
     if (ok('image_registry')) payload.image_registry = this.imageRegistry || '';
     if (ok('workspace_path')) payload.workspace_path = this.workspacePath || '';
 
@@ -5983,32 +5982,44 @@ export class ScionPageAdminServerConfig extends LitElement {
                     >Default authentication type for new agents when not explicitly specified. Can
                     be overridden per-project.</span
                   >
-                  ${this.renderFieldValue(
-                    'default_harness_auth',
-                    this.defaultHarnessAuth
-                      ? {
-                          'api-key': 'Provider API Key',
-                          'oauth-token': 'OAuth Token',
-                          'auth-file': 'Harness credential file',
-                          'vertex-ai': 'Vertex Model Garden',
-                          none: 'No Authentication',
-                        }[this.defaultHarnessAuth] || this.defaultHarnessAuth
-                      : 'None',
-                    html`${this.renderEnvBadge('default_harness_auth')}<sl-select
-                        placeholder="None"
-                        clearable
-                        value=${this.defaultHarnessAuth}
-                        @sl-change=${(e: Event) => {
-                          this.defaultHarnessAuth = (e.target as HTMLSelectElement).value;
-                        }}
-                      >
-                        <sl-option value="api-key">Provider API Key</sl-option>
-                        <sl-option value="oauth-token">OAuth Token</sl-option>
-                        <sl-option value="auth-file">Harness credential file</sl-option>
-                        <sl-option value="vertex-ai">Vertex Model Garden</sl-option>
-                        <sl-option value="none">No Authentication</sl-option>
-                      </sl-select>`
-                  )}
+                  ${this.settingsTier === 'db'
+                    ? this.renderFieldValue(
+                        'default_harness_auth',
+                        this.defaultHarnessAuth
+                          ? {
+                              'api-key': 'Provider API Key',
+                              'oauth-token': 'OAuth Token',
+                              'auth-file': 'Harness credential file',
+                              'vertex-ai': 'Vertex Model Garden',
+                              none: 'No Authentication',
+                            }[this.defaultHarnessAuth] || this.defaultHarnessAuth
+                          : 'None',
+                        html`${this.renderEnvBadge('default_harness_auth')}<sl-select
+                            placeholder="None"
+                            clearable
+                            value=${this.defaultHarnessAuth}
+                            @sl-change=${(e: Event) => {
+                              this.defaultHarnessAuth = (e.target as HTMLSelectElement).value;
+                            }}
+                          >
+                            <sl-option value="api-key">Provider API Key</sl-option>
+                            <sl-option value="oauth-token">OAuth Token</sl-option>
+                            <sl-option value="auth-file">Harness credential file</sl-option>
+                            <sl-option value="vertex-ai">Vertex Model Garden</sl-option>
+                            <sl-option value="none">No Authentication</sl-option>
+                          </sl-select>`
+                      )
+                    : this.renderUnsavableField(
+                        this.defaultHarnessAuth
+                          ? {
+                              'api-key': 'Provider API Key',
+                              'oauth-token': 'OAuth Token',
+                              'auth-file': 'Harness credential file',
+                              'vertex-ai': 'Vertex Model Garden',
+                              none: 'No Authentication',
+                            }[this.defaultHarnessAuth] || this.defaultHarnessAuth
+                          : 'None'
+                      )}
                 </div>
                 <div class="form-field full-width">
                   <label>Workspace Path</label>
