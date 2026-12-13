@@ -68,16 +68,18 @@ func TestIsolateForTest_NestedRestoresParent(t *testing.T) {
 // The intent is one choke point for resetting the process-wide switch in
 // cmd: server_preflight_settings_only_test.go (untagged, holds the shared
 // runPreflightForTest helper so --settings-only tests also run under
-// -tags no_sqlite) and server_preflight_test.go (//go:build !no_sqlite,
-// root-hook tests). runtime-broker convert is a second no-write command,
-// and its tests (broker_convert_test.go, plus project_gate_test.go which
-// runs the root hook for convert) are also untagged and named here. Every
-// other cmd test file still may not call it. They are matched by their
-// path from the module root, so a file with the same name in a cmd
-// subdirectory is not allowed.
+// -tags no_sqlite), server_preflight_test.go (//go:build !no_sqlite,
+// root-hook tests), and server_startup_preflight_test.go (untagged, tests
+// server migrate --preflight-only read-only guards). runtime-broker convert
+// is another no-write command, and its tests (broker_convert_test.go, plus
+// project_gate_test.go which runs the root hook for convert) are also
+// untagged and named here. Every other cmd test file still may not call it.
+// They are matched by their path from the module root, so a file with the
+// same name in a cmd subdirectory is not allowed.
 var cmdNoWriteTestFiles = map[string]bool{
 	filepath.Join("cmd", "server_preflight_test.go"):               true,
 	filepath.Join("cmd", "server_preflight_settings_only_test.go"): true,
+	filepath.Join("cmd", "server_startup_preflight_test.go"):       true,
 	filepath.Join("cmd", "broker_convert_test.go"):                 true,
 	filepath.Join("cmd", "project_gate_test.go"):                   true,
 }

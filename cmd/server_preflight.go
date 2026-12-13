@@ -107,10 +107,17 @@ func init() {
 	f.BoolVar(&preflightHosted, "hosted", false, "Validate startup config as a hosted deployment (overrides server.mode / SCION_SERVER_MODE)")
 }
 
-// isNoWriteCommand reports whether cmd is "scion server preflight" or
-// "scion runtime-broker convert", which must not write: the root hook turns
-// internal/writesonread on for them.
+// isNoWriteCommand reports whether cmd is a no-write command ("scion server
+// preflight", "scion server migrate --preflight-only", or "scion runtime-broker
+// convert"): the root hook turns internal/writesonread on for them before any
+// settings load.
 func isNoWriteCommand(cmd *cobra.Command) bool {
+	return isNoWriteCommandWithArgs(cmd, nil)
+}
+
+// isNoWriteCommandWithArgs checks whether cmd (with optional unparsed trailing
+// CLI arguments from rootCmd.Find before flag parsing) is a no-write command.
+func isNoWriteCommandWithArgs(cmd *cobra.Command, unparsedArgs []string) bool {
 	if cmd == nil {
 		return false
 	}
@@ -118,6 +125,15 @@ func isNoWriteCommand(cmd *cobra.Command) bool {
 	switch cmd.Name() {
 	case "preflight":
 		parentName = "server"
+	case "migrate":
+		parentName = "server"
+		preflightOnly := false
+		if f := cmd.Flags().Lookup("preflight-only"); f != nil && f.Value.String() == "true" {
+			preflightOnly = true
+		}
+		if !preflightOnly && !argsHasPreflightOnly(unparsedArgs) {
+			return false
+		}
 	case "convert":
 		// Every convert mode, the write modes included (convert-apply
 		// design section 3, erratum E1): the guard blocks loader and
@@ -135,11 +151,35 @@ func isNoWriteCommand(cmd *cobra.Command) bool {
 	return parent != nil && parent.Name() == parentName && parent.Parent() != nil && !parent.Parent().HasParent()
 }
 
+// argsHasPreflightOnly reports whether unparsed CLI args enable --preflight-only.
+func argsHasPreflightOnly(args []string) bool {
+	enabled := false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		switch a {
+		case "--preflight-only", "--preflight-only=true", "--preflight-only=1":
+			enabled = true
+		case "--preflight-only=false", "--preflight-only=0":
+			enabled = false
+		}
+	}
+	return enabled
+}
+
 // applyNoWriteGuard turns internal/writesonread on when cmd must not
-// write. Execute calls it before any settings load, and the root hook at
-// its top; every other command is unaffected.
+// write. PersistentPreRunE calls it after flag parsing; Execute calls
+// applyNoWriteGuardWithArgs before any settings load. Every other command
+// is unaffected.
 func applyNoWriteGuard(cmd *cobra.Command) {
 	if isNoWriteCommand(cmd) {
+		writesonread.Set()
+	}
+}
+
+func applyNoWriteGuardWithArgs(cmd *cobra.Command, unparsedArgs []string) {
+	if isNoWriteCommandWithArgs(cmd, unparsedArgs) {
 		writesonread.Set()
 	}
 }

@@ -241,8 +241,8 @@ return an error instead of blocking.`,
 // before any settings load: the no-write guard, then the legacy-env
 // warning and global layout migration hook.
 func prepareInvocation(args []string) *cobra.Command {
-	target, _, _ := rootCmd.Find(args)
-	applyNoWriteGuard(target)
+	target, remArgs, _ := rootCmd.Find(args)
+	applyNoWriteGuardWithArgs(target, remArgs)
 	maybeWarnRemovedLegacyEnv(target)
 	return target
 }

@@ -415,6 +415,82 @@ func TestServerPreflight_StartupConfigAndHostedFlag(t *testing.T) {
 		assert.NotContains(t, stderr, secretVal, "stderr log must withhold raw setting values in executor mode")
 		assert.Contains(t, stdout, withheldNote)
 	})
+
+	t.Run("executor mode tolerates scrubbed secret env vars on hosted HA hubs", func(t *testing.T) {
+		clearStartupPreflightEnv(t)
+
+		t.Run("in-process HA Conduit relay without env session secret passes", func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			dir := filepath.Join(home, ".scion")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(
+				"schema_version: \"1\"\nserver:\n  mode: hosted\n  database:\n    driver: postgres\n    url: postgres://u:p@db.example.com:5432/scion\n  storage:\n    provider: gcs\n    bucket: scion-ha-bucket\n  trusted_proxies:\n    - 127.0.0.1\n  hub:\n    ha: true\n    hub_id: ha-1\n    public_url: https://hub.example.com\n    experiments:\n      hub.conduit: true\n    conduit:\n      internal_listen: 127.0.0.1:9090\n",
+			), 0o600))
+
+			stdout, stderr, err := runPreflightForTest(t, preflightOptions{
+				executor:     true,
+				settingsOnly: true,
+				configPath:   dir,
+				format:       "json",
+			})
+			require.NoError(t, err, "stderr: %s", stderr)
+
+			var rep preflight.Report
+			require.NoError(t, json.Unmarshal([]byte(stdout), &rep))
+			assert.Equal(t, 0, rep.Blocking)
+			codes := findingCodes(rep.Findings)
+			assert.NotContains(t, codes, serverStartupConfigCheckName+".ha_signing_key_missing")
+			assert.NotContains(t, codes, serverStartupConfigCheckName+".conduit_ha_no_at_rest_key")
+		})
+
+		t.Run("external relay mode without env peer secret passes", func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			dir := filepath.Join(home, ".scion")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(
+				"schema_version: \"1\"\nserver:\n  mode: hosted\n  database:\n    driver: postgres\n    url: postgres://u:p@db.example.com:5432/scion\n  storage:\n    provider: gcs\n    bucket: scion-ha-bucket\n  trusted_proxies:\n    - 127.0.0.1\n  hub:\n    ha: true\n    hub_id: ha-1\n    public_url: https://hub.example.com\n    experiments:\n      hub.conduit: true\n    conduit:\n      relay_mode: external\n      internal_listen: 127.0.0.1:9090\n",
+			), 0o600))
+
+			stdout, stderr, err := runPreflightForTest(t, preflightOptions{
+				executor:     true,
+				settingsOnly: true,
+				configPath:   dir,
+				format:       "json",
+			})
+			require.NoError(t, err, "stderr: %s", stderr)
+
+			var rep preflight.Report
+			require.NoError(t, json.Unmarshal([]byte(stdout), &rep))
+			assert.Equal(t, 0, rep.Blocking)
+			assert.NotContains(t, findingCodes(rep.Findings), serverStartupConfigCheckName+".conduit_external_peer_secret")
+		})
+
+		t.Run("non-secret HA violation still blocks in executor mode", func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			dir := filepath.Join(home, ".scion")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(
+				"schema_version: \"1\"\nserver:\n  mode: hosted\n  database:\n    driver: postgres\n    url: postgres://u:p@db.example.com:5432/scion\n  trusted_proxies:\n    - 127.0.0.1\n  hub:\n    ha: true\n    hub_id: ha-1\n    public_url: https://hub.example.com\n",
+			), 0o600))
+
+			stdout, _, err := runPreflightForTest(t, preflightOptions{
+				executor:     true,
+				settingsOnly: true,
+				configPath:   dir,
+				format:       "json",
+			})
+			require.Error(t, err)
+			assert.Equal(t, 3, exitCodeFor(err))
+
+			var rep preflight.Report
+			require.NoError(t, json.Unmarshal([]byte(stdout), &rep))
+			assert.Equal(t, 1, rep.Blocking)
+			assert.Contains(t, findingCodes(rep.Findings), serverStartupConfigCheckName+".ha_storage_gcs_required")
+		})
+	})
 }
 
 func TestServerMigrate_PreflightOnly(t *testing.T) {
@@ -643,5 +719,40 @@ func TestServerMigrate_PreflightOnly(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, 3, exitCodeFor(err))
 		assert.Contains(t, stdout.String(), serverStartupConfigCheckName+".ha_storage_gcs_required")
+	})
+
+	t.Run("isNoWriteCommand and prepareInvocation enable writesonread for server migrate --preflight-only", func(t *testing.T) {
+		origPreflightOnly := migratePreflightOnly
+		t.Cleanup(func() {
+			migratePreflightOnly = origPreflightOnly
+			_ = serverMigrateCmd.Flags().Set("preflight-only", "false")
+		})
+
+		// Early Execute() path before flag parsing: --preflight-only turns on writesonread.
+		t.Run("prepareInvocation enables guard with --preflight-only", func(t *testing.T) {
+			writesonread.IsolateForTest(t)
+			_ = serverMigrateCmd.Flags().Set("preflight-only", "false")
+			target := prepareInvocation([]string{"server", "migrate", "--preflight-only", "--to", "postgres://u:p@db:5432/scion"})
+			require.Equal(t, serverMigrateCmd, target)
+			assert.True(t, writesonread.Disabled())
+		})
+
+		// Early Execute() path without --preflight-only leaves writesonread off.
+		t.Run("prepareInvocation leaves guard off without --preflight-only", func(t *testing.T) {
+			writesonread.IsolateForTest(t)
+			_ = serverMigrateCmd.Flags().Set("preflight-only", "false")
+			target := prepareInvocation([]string{"server", "migrate", "--from", "sqlite:///a.db", "--to", "postgres://u:p@db:5432/scion"})
+			require.Equal(t, serverMigrateCmd, target)
+			assert.False(t, writesonread.Disabled())
+		})
+
+		// PersistentPreRunE path after flag parsing: isNoWriteCommand matches only when --preflight-only is true.
+		t.Run("isNoWriteCommand checks parsed --preflight-only flag", func(t *testing.T) {
+			require.NoError(t, serverMigrateCmd.ParseFlags([]string{"--preflight-only"}))
+			assert.True(t, isNoWriteCommand(serverMigrateCmd))
+
+			require.NoError(t, serverMigrateCmd.ParseFlags([]string{"--preflight-only=false"}))
+			assert.False(t, isNoWriteCommand(serverMigrateCmd))
+		})
 	})
 }

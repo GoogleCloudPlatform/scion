@@ -54,6 +54,12 @@ type startupPreflightOptions struct {
 	hosted          bool
 	conduitExplicit *bool // optional DB override for hub.conduit (nil when DB is not inspected)
 	withholdValues  bool  // true in --colocated-broker-id executor runs
+	// secretsScrubbed is true when invoked as a child of a running Hub whose
+	// startup scrubbed server secret environment variables via
+	// scrubServerSecretEnv(). In that environment, absent env-supplied secrets
+	// (session secret, keyring file env, Conduit peer secret env) are expected
+	// and must not be reported as missing.
+	secretsScrubbed bool
 	sessionSecret   string
 	sessionSet      bool // when true, use sessionSecret instead of reading env/flags
 }
@@ -163,6 +169,8 @@ func validateStartupConfigWithOptions(cfg *config.GlobalConfig, opts startupPref
 		grantRingShared = secret.NewLegacyValueCipher(sessionSecret).Enabled()
 	}
 
+	envSecretUnavailable := opts.secretsScrubbed && kr == nil && cfg.KeyringFile == "" && strings.TrimSpace(sessionSecret) == ""
+
 	signingKeyCheck := func() error {
 		if keyringFailed {
 			// Already reported as a blocking keyring_file finding above.
@@ -172,6 +180,9 @@ func validateStartupConfigWithOptions(cfg *config.GlobalConfig, opts startupPref
 			if _, err := kr.Signing().Active(hostedHAPresentKeyPurpose, time.Time{}); err != nil {
 				return fmt.Errorf("hosted HA deployment requires a durable signing key; the keyring file's signing ring has no usable active generation")
 			}
+			return nil
+		}
+		if envSecretUnavailable {
 			return nil
 		}
 		if strings.TrimSpace(sessionSecret) == "" {
@@ -185,6 +196,9 @@ func validateStartupConfigWithOptions(cfg *config.GlobalConfig, opts startupPref
 	for _, pe := range validateServerPreflightCore(cfg, sessionSecret, signingRing, false, false) {
 		if pe.code == "postgres_url_missing" {
 			postgresURLMissing = true
+		}
+		if pe.code == "conduit_peer_secret" && opts.secretsScrubbed && strings.TrimSpace(cfg.Hub.Conduit.PeerSecretValue()) == "" {
+			continue
 		}
 		addBlocking(pe.code, pe.err, pe.safeMessage, pe.remediation)
 	}
@@ -236,7 +250,7 @@ func validateStartupConfigWithOptions(cfg *config.GlobalConfig, opts startupPref
 						"server.hub.conduit.internal_listen is required in external relay mode",
 						"set server.hub.conduit.internal_listen")
 				}
-				if strings.TrimSpace(cfg.Hub.Conduit.PeerSecretValue()) == "" {
+				if !opts.secretsScrubbed && strings.TrimSpace(cfg.Hub.Conduit.PeerSecretValue()) == "" {
 					addBlocking("conduit_external_peer_secret",
 						fmt.Errorf("server.hub.conduit.peer_secret is required when server.hub.conduit.relay_mode is external"),
 						"server.hub.conduit.peer_secret is required in external relay mode",
@@ -249,7 +263,7 @@ func validateStartupConfigWithOptions(cfg *config.GlobalConfig, opts startupPref
 						"set server.hub.conduit.ingress to proxy")
 				}
 			} else {
-				if !grantRingShared && !keyringFailed {
+				if !grantRingShared && !keyringFailed && !envSecretUnavailable {
 					addBlocking("conduit_ha_no_at_rest_key", hub.ErrConduitNoAtRestKey,
 						"hosted HA Conduit relay requires a shared at-rest encryption key",
 						"set SCION_SERVER_SESSION_SECRET or configure server.keyring_file with an active encryption key")
@@ -284,7 +298,7 @@ func validateStartupConfigWithOptions(cfg *config.GlobalConfig, opts startupPref
 			singleNodePostgresUnpinnedHubIDWarning,
 			"set server.hub.hub_id (or SCION_SERVER_HUB_HUBID) to a stable identifier")
 	}
-	if opts.hosted && !ha && kr == nil && cfg.KeyringFile == "" && strings.TrimSpace(sessionSecret) == "" {
+	if opts.hosted && !ha && !opts.secretsScrubbed && kr == nil && cfg.KeyringFile == "" && strings.TrimSpace(sessionSecret) == "" {
 		addWarning("hosted_no_signing_secret",
 			hostedNoSessionSecretWarning,
 			"set SCION_SERVER_SESSION_SECRET (--session-secret) or server.keyring_file")
@@ -368,6 +382,7 @@ func serverStartupConfigCheck(o preflightOptions, preloadedCfg *config.GlobalCon
 				hosted:          hosted,
 				conduitExplicit: conduitOverride,
 				withholdValues:  o.executor,
+				secretsScrubbed: o.executor,
 			}), nil
 		},
 	}
