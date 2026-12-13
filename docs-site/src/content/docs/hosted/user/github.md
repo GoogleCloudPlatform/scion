@@ -3,7 +3,7 @@ title: Working with GitHub
 description: Connect a project to the Hub's GitHub App, manage agent token permissions and extra read-only repositories, and configure GitHub commands and event automations.
 ---
 
-**What you will learn**: How to use the **project GitHub page** (`/projects/{id}/github`) and the `scion project github` CLI to connect a project to the Hub's GitHub App, adjust token permissions, grant read-only access to sibling repositories, and configure GitHub commands and event automations.
+**What you will learn**: How to use the **project GitHub page** (**Integrations → GitHub**, `/projects/{id}/integrations/github`) and the `scion project github` CLI to connect a project to the Hub's GitHub App, adjust token permissions, grant read-only access to sibling repositories, and configure GitHub commands and event automations.
 
 :::note[Prerequisites]
 A Hub administrator must first register, configure, and install the Hub's GitHub App. See [GitHub App Setup](/scion/hosted/single-node/github-app/) for the Hub-level setup.
@@ -23,9 +23,9 @@ When a project is connected to the Hub's GitHub App:
 
 ### Opening the project GitHub page
 
-Open your project in the Web UI and click **GitHub** in the project header (or open **Settings** and click **Manage →** or **Set up →** on the GitHub row). The page URL is `/projects/{id}/github`.
+Open your project in the Web UI and select **Integrations → GitHub** in the project sidebar. The page URL is `/projects/{id}/integrations/github` (legacy `/projects/{id}/github` links redirect here).
 
-The page appears only when the Hub's GitHub App is configured and the project's git remote is on the App's GitHub host (`github.com` or the configured GitHub Enterprise host). Otherwise `/projects/{id}/github` returns `404`.
+The **GitHub** tab appears only when the Hub's GitHub App is configured and the project's git remote is on the App's GitHub host (`github.com` or the configured GitHub Enterprise host).
 
 At the top of the page, the status header summarizes:
 
@@ -61,7 +61,7 @@ A project's association with an installation must be authorized in one of two wa
 
 A Hub administrator can bind the installation directly so token minting does not depend on any individual user's personal token:
 
-1. Open `/projects/{id}/github` and select the **Connection** tab.
+1. Open `/projects/{id}/integrations/github` and select the **Connection** tab.
 2. If the GitHub App is not installed on the repository's organization or account yet, click **Install the GitHub App**, complete the installation on GitHub, and return to the page.
 3. Click **Bind installation** (or **Discover Installation** first if the Hub has not synced the new installation yet).
 4. If multiple active installations match the repository owner, choose the installation from the list and click **Bind #\<id\>**.
@@ -258,7 +258,7 @@ If you add author associations beyond `OWNER`, `MEMBER`, and `COLLABORATOR`, or 
 
 To set up an on-demand pull request reviewer triggered by `@<app-slug> /review`:
 
-1. Open `/projects/{id}/github` and select the **Automation** tab.
+1. Open `/projects/{id}/integrations/github` and select the **Automation** tab.
 2. In the **Commands** card, click **Add command**.
 3. Set **Command** to `review` (**Trigger name** defaults to `github-review` when left blank).
 4. Leave **Applies to** on **Pull requests** and **Who may trigger** on `OWNER`, `MEMBER`, `COLLABORATOR` (with **Allow bots** and **Include forks** unchecked).

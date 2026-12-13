@@ -156,6 +156,7 @@ flight continue to be started or followed. Note that starting an existing
     - `--wait-timeout <duration>`: How long to wait for the agent to start (for example `10m`); must not be negative. The default is the Hub's remaining launch budget plus 30 seconds, or 5 minutes when the Hub does not advertise one. Raise it if the Hub's launch timeout has been raised.
     - `--wait-ready`: After the agent is running, also wait until its harness accepts input (its activity is no longer `initializing`, shown as "starting"). `--wait-timeout`, if set, bounds the whole wait; otherwise the readiness wait is limited to 2 minutes. Prints `Agent '<name>' is ready.` when it is; JSON output adds `"ready": true|false` to `details`. If the agent is not ready in time the command exits with status 3 and the agent is left running. If the agent reports a harness error (`harness_error`: the harness is up but its model calls fail) or leaves the running phase while waiting, the command exits with status 1 and prints the agent's reason. Cannot be combined with `--no-wait`.
     - `--send-env`: Allow sending values from your local environment that the Hub asks for to provision the agent (see [Environment values from the local environment](#environment-values-from-the-local-environment)). Required when no confirmation prompt can be shown.
+    - `--source-tag <tag|atespace/tag>`: Substrate snapshot tag (`<tag>` or `<atespace>/<tag>`) to fork a fresh agent actor from instead of the default base image. Requires the `hub.substrate_snapshots` [experiment](/scion/reference/experiments/). Overrides `substrate.source_tag` from `--config` or the template.
 
 `start` waits for the agent to reach `running` when the Hub
 launches it asynchronously, after a workspace upload, or with `--attach`.
@@ -299,6 +300,7 @@ failed start.
     - `--message-mode <mode>`: Set the agent's initial message mode (`none`, `owner`, `direct`, `tree`, `project`, or `hub`). See [Message Authorization & Modes](/scion/hosted/user/messaging/#message-authorization--modes).
     - `--service-account <string>`: GCP service account to assign: its id, email or display name. An email matches the project's own account before a hub-wide one; a display name that matches more than one account returns `identity_ambiguous` with the candidates' ids, and you retry with an id.
     - `--upload-template`, `--no-upload`, `--template-scope <scope>`: Template upload behavior.
+    - `--source-tag <tag|atespace/tag>`: Substrate snapshot tag (`<tag>` or `<atespace>/<tag>`) to fork a fresh agent actor from instead of the default base image. Requires the `hub.substrate_snapshots` [experiment](/scion/reference/experiments/). Overrides `substrate.source_tag` from `--config` or the template.
 
 ### `scion stop`
 
@@ -936,9 +938,9 @@ Lists all agents and their status.
 
 **Usage:** `scion list [flags]`
 
-**Status display (`PHASE` and `LABELS` columns).** In human table output, a suspended agent shows its recorded `suspendReason` (`user`, `idle`, or `stalled`) and any retained terminal/idle activity (`completed`, `idle`, or `harness_error`) — for example `suspended (idle)` or `suspended · completed (stalled)` (see [Agent Lifecycle](/scion/local/agent-lifecycle/#suspending-an-agent)). When an agent's Hub authority state is `orphaned` or `revoked`, `scion list` requests `include=authority` and appends `(ORPHANED)` or `(REVOKED)` to its phase (for example `running (ORPHANED)`). The `LABELS` column displays sorted `key=value` pairs (truncated to keep table width compact, or `-` when unlabeled); `--format json` includes the full `labels` map.
+**Status display (`PHASE`, `DECISIONS`, and `LABELS` columns).** In human table output, a suspended agent shows its recorded `suspendReason` (`user`, `self`, `idle`, `stalled`, or `budget_exhausted`) and any retained terminal/idle activity (`completed`, `idle`, or `harness_error`) — for example `suspended (idle)` or `suspended · completed (stalled)` (see [Agent Lifecycle](/scion/local/agent-lifecycle/#suspending-an-agent)). When an agent's Hub authority state is `orphaned` or `revoked`, `scion list` requests `include=authority` and appends `(ORPHANED)` or `(REVOKED)` to its phase (for example `running (ORPHANED)`). The `DECISIONS` column summarizes each agent's active decision prompts (`-`, `1 open`, `2 answered`, or `1 open, 2 answered`); with `--format json`, `decisions` is an object (`{ "state": "open" | "answered", "openCount": <n>, "answeredCount": <n> }`, omitted when no open or answered decisions exist or `web.decisions` is off). The `LABELS` column displays sorted `key=value` pairs (truncated to keep table width compact, or `-` when unlabeled); `--format json` includes the full `labels` map.
 
-**GCP identity.** With `--format json`, each agent carries a `gcpIdentity` object when the Hub has recorded one: `mode` (`block`, `passthrough` or `assign`) and, for `assign`, `serviceAccountId`, `serviceAccountEmail` and `displayName` (the registered display name, omitted when you cannot read the project's service account registrations). The table output has no identity column.
+**Applied config and GCP identity (`--format json`).** With `--format json`, each agent includes its effective `model` and Hub-level content hashes applied to the agent (`templateContentHash` and `harnessConfigContentHash`, matching the hashes reported by `scion reincarnate --dry-run --json`) when recorded by the Hub. Each agent also carries a `gcpIdentity` object when the Hub has recorded one: `mode` (`block`, `passthrough` or `assign`) and, for `assign`, `serviceAccountId`, `serviceAccountEmail` and `displayName` (the registered display name, omitted when you cannot read the project's service account registrations). The table output has no identity column.
 
 `scion list` takes no positional arguments; passing one is an error. To name a reference agent for `--descendants`, `--ancestors`, or `--lineage`, use `=` (for example, `--descendants=foo`, not `--descendants foo`).
 
@@ -971,7 +973,7 @@ Shows detailed status, configuration, capabilities, and metadata for a single ag
 - Runtime and security: `Broker`, `Runtime`, `Profile`, `Authority` (human CLI mode only; shows cause and principal when `orphaned` or `revoked`), and `GCP Identity` (metadata mode and assigned service account display name or email).
 - Metadata: sorted `Labels` (or `(none)`), `Task` summary, and `Created`, `Updated`, and `Last Activity` timestamps.
 
-With `--format json` or `--json`, `scion show` prints the enriched single-agent JSON object (the same schema as an entry in `scion list --format json`, including `resolvedHarness`, `harnessCapabilities`, `gcpIdentity`, and in human mode `authority`).
+With `--format json` or `--json`, `scion show` prints the enriched single-agent JSON object (the same schema as an entry in `scion list --format json`, including `model`, `templateContentHash`, `harnessConfigContentHash`, `decisions`, `resolvedHarness`, `harnessCapabilities`, `gcpIdentity`, and in human mode `authority`).
 
 ### `scion delete` (or `rm`)
 

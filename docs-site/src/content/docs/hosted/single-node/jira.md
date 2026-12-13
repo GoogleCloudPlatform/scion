@@ -33,7 +33,7 @@ The Jira Cloud integration is gated by the **`hub.jira_integration`** [experimen
 While `hub.jira_integration` is off:
 
 - All `/api/v1/jira*` and `/api/v1/projects/{id}/jira*` API routes answer `404`.
-- The **Admin → Integrations → Jira** tab and the **Project Settings → Jira** card are hidden.
+- The **Admin → Integrations → Jira** tab and the **Project → Integrations → Jira** card are hidden.
 - The periodic Jira health sweep is a no-op.
 
 Enable `hub.jira_integration` in **Admin → Experiments** (or seed it in deployment configuration; see [Experiments](/scion/reference/experiments/#seeding-overrides-at-startup)). No Hub restart is required.
@@ -183,7 +183,7 @@ scion hub jira service-account remove eng-agents
 
 Only Hub admins (`hub.jira.update`, interactive session) can assign or unassign a pool ASA on a Scion project:
 
-- **Web UI**: **Admin → Integrations → Jira → Linked Projects**, or the inline assign control on **Project Settings → Jira**.
+- **Web UI**: **Admin → Integrations → Jira → Linked Projects**, or the inline assign control on **Project → Integrations → Jira**.
 - **CLI**:
   ```bash
   scion hub jira assign <project> --service-account eng-agents --access read-write
@@ -199,7 +199,7 @@ When reassigning an already-linked project to a different ASA while a site is co
 
 Once a Scion project has an assigned ASA, a project admin (`project.update`, interactive session) or Hub admin (`hub.jira.update`, interactive session) binds one or more Jira Cloud project keys. Agent identities are refused on all binding mutations.
 
-- **Web UI**: **Project Settings → Jira → Jira Project Bindings**.
+- **Web UI**: **Project → Integrations → Jira → Jira Project Bindings**.
 - **CLI**:
   ```bash
   scion project jira bind ENG
@@ -218,8 +218,8 @@ Because webhooks arrive at a single hub-level endpoint covering the whole Jira s
 
 ### Verify and check status
 
-- **Re-prove bindings on demand**: click **Verify** in **Project Settings → Jira**, run `scion project jira verify`, or call `POST /api/v1/projects/{id}/jira/verify`. This re-proves every current-site binding with the assigned ASA (it does not re-verify the ASA itself; use `scion hub jira service-account verify <name>` for that).
-- **Check project status**: open **Project Settings → Jira**, run `scion project jira status` (or `scion project jira`), or call `GET /api/v1/projects/{id}/jira`. This read-only view is also available in agent mode (`project.jira`, `project.jira.status`) and returns the assigned ASA's name, display name, and account ID (never `client_id` or secrets), `access_level`, `mcp_available`, peer projects sharing the ASA (`shared_with`), derived link/binding status, and `effective_ready`.
+- **Re-prove bindings on demand**: click **Verify** in **Project → Integrations → Jira**, run `scion project jira verify`, or call `POST /api/v1/projects/{id}/jira/verify`. This re-proves every current-site binding with the assigned ASA (it does not re-verify the ASA itself; use `scion hub jira service-account verify <name>` for that).
+- **Check project status**: open **Project → Integrations → Jira**, run `scion project jira status` (or `scion project jira`), or call `GET /api/v1/projects/{id}/jira`. This read-only view is also available in agent mode (`project.jira`, `project.jira.status`) and returns the assigned ASA's name, display name, and account ID (never `client_id` or secrets), `access_level`, `mcp_available`, peer projects sharing the ASA (`shared_with`), derived link/binding status, and `effective_ready`.
 
 ## Trust-boundary planning
 
@@ -232,7 +232,7 @@ Plan your ASA pool around these rules:
 - **Shared-ASA blast radius**: all Scion projects assigned to the same pool ASA share one trust boundary. Every project sharing that ASA can bind any Jira project the ASA can see, and agents in any of those Scion projects receive credentials that reach all of those Jira projects.
 - **Isolate sensitive Scion projects with a dedicated ASA**: if a Scion project handles restricted Jira projects (for example security, HR, or incident response), create a separate ASA in Atlassian, grant it roles **only** in those restricted Jira projects, register it in the Hub pool, and assign it exclusively to that Scion project.
 - **Audit open "any logged-in user" Jira projects**: Jira projects whose permission scheme grants browse/read access to "any logged-in user" (or broad default groups) are visible to **every** ASA on the Jira site, even if you never explicitly granted the ASA a role in that project. Access proof only proves that a bound Jira project is visible—not that other Jira projects are hidden. Review permission schemes in Jira if you need strict isolation.
-- **Visibility in Scion**: Scion surfaces shared ASAs in two places—**Project Settings → Jira** (and `scion project jira status`) lists the other Scion projects sharing the same ASA (`shared_with`, filtered to projects the caller can read plus a count of hidden peers), and **Admin → Integrations → Jira → Atlassian Service Accounts** lists every ASA's assigned projects.
+- **Visibility in Scion**: Scion surfaces shared ASAs in two places—**Project → Integrations → Jira** (and `scion project jira status`) lists the other Scion projects sharing the same ASA (`shared_with`, filtered to projects the caller can read plus a count of hidden peers), and **Admin → Integrations → Jira → Atlassian Service Accounts** lists every ASA's assigned projects.
 
 ## Operational notes and troubleshooting
 

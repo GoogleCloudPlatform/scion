@@ -746,7 +746,7 @@ When the `hub.rule_proposals` [experiment](/scion/reference/experiments/) is ena
 
 ## GitHub
 
-When `hub.github_triggers` is enabled, GitHub triggers are usually configured from the project's **GitHub** page (`/projects/{id}/github`); CEL-only GitHub rules can still be written here or with `scion trigger`. See [Working with GitHub](/scion/hosted/user/github/) for GitHub commands, event automations, unmatched-command replies, and how GitHub-managed rules appear on the Triggers page.
+When `hub.github_triggers` is enabled, GitHub triggers are usually configured from **Integrations → GitHub** (`/projects/{id}/integrations/github`); CEL-only GitHub rules can still be written here or with `scion trigger`. See [Working with GitHub](/scion/hosted/user/github/) for GitHub commands, event automations, unmatched-command replies, and how GitHub-managed rules appear on the Triggers page.
 
 ## CLI Reference
 
