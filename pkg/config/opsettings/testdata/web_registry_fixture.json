@@ -266,6 +266,7 @@
     "server.env",
     "server.hub.hub_id",
     "server.hub.gcp_project_id",
+    "server.hub.gcp_ambient_identity",
     "server.hub.internal_url",
     "server.hub.public_ingress",
     "server.hub.allowed_import_sources",

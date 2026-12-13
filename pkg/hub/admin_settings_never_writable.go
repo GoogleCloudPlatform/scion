@@ -45,6 +45,7 @@ var neverAPIWritableSettingsKeys = []string{
 	config.HubClassKey,
 	config.HubHAKey,
 	config.HubGCPProjectIDKey,
+	config.HubGCPAmbientIdentityKey,
 	// The URL hub-managed broker plugins send HMAC-signed Hub API calls
 	// to (ptone/scion#555): a web session must not redirect it.
 	config.HubInternalURLKey,

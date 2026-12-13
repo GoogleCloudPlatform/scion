@@ -2930,6 +2930,9 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 			if hub.GCPProjectID != "" {
 				keys = append(keys, config.HubGCPProjectIDKey)
 			}
+			if hub.GCPAmbientIdentity != nil {
+				keys = append(keys, config.HubGCPAmbientIdentityKey)
+			}
 			if hub.TestIdentities != nil {
 				keys = append(keys, config.TestIdentitiesKey)
 			}

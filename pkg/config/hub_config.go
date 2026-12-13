@@ -186,6 +186,17 @@ type HubServerConfig struct {
 	// If empty, auto-detected from the metadata server when running on GCE/Cloud Run.
 	GCPProjectID string `json:"gcpProjectId,omitempty" yaml:"gcpProjectId,omitempty" koanf:"gcpProjectId"`
 
+	// GCPAmbientIdentity is server.hub.gcp_ambient_identity
+	// (HubGCPAmbientIdentityKey): controls whether the Hub probes ambient GCP
+	// Application Default Credentials at startup for GCP agent identity
+	// features (token generation, service-account minting, and Policy
+	// Troubleshooter actAs checks). Nil means unset (defaults to false on
+	// workstation and test-class hubs, true on other hosted hubs). Explicit
+	// true or false overrides the default in every mode. Read once at startup
+	// from the settings file or environment (SCION_SERVER_HUB_GCPAMBIENTIDENTITY);
+	// never writable through the settings API in any mode.
+	GCPAmbientIdentity *bool `json:"gcpAmbientIdentity,omitempty" yaml:"gcpAmbientIdentity,omitempty" koanf:"gcpAmbientIdentity"`
+
 	// GCPIAMCheckMode controls whether IAM actAs permission is checked when
 	// binding a GCP service account to an agent.
 	//

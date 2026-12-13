@@ -2038,6 +2038,14 @@ type V1ServerHubConfig struct {
 	// file/env only: the server-config API refuses it in every mode and GET
 	// leaves it out (HubGCPProjectIDKey).
 	GCPProjectID string `json:"gcp_project_id,omitempty" yaml:"gcp_project_id,omitempty" koanf:"gcp_project_id"`
+	// GCPAmbientIdentity is server.hub.gcp_ambient_identity (see
+	// HubServerConfig.GCPAmbientIdentity): controls whether the Hub probes
+	// ambient GCP Application Default Credentials at startup for GCP agent
+	// identity features. Nil means mode-dependent default (off on workstation
+	// and test-class hubs, on for other hosted hubs). File/env only: the
+	// server-config API refuses it in every mode and GET leaves it out
+	// (HubGCPAmbientIdentityKey).
+	GCPAmbientIdentity *bool `json:"gcp_ambient_identity,omitempty" yaml:"gcp_ambient_identity,omitempty" koanf:"gcp_ambient_identity"`
 	// AgentEndpoint optionally overrides the Hub URL injected into agents as
 	// SCION_HUB_ENDPOINT, without changing PublicURL's other uses (invite
 	// links, chat-bridge links, the OIDC issuer default, the cloudrun_invoker
@@ -5508,6 +5516,10 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Hub.GCPProjectID != "" {
 			gc.Hub.GCPProjectID = v1.Hub.GCPProjectID
 		}
+		if v1.Hub.GCPAmbientIdentity != nil {
+			v := *v1.Hub.GCPAmbientIdentity
+			gc.Hub.GCPAmbientIdentity = &v
+		}
 		if v1.Hub.TestIdentities != nil {
 			ti := &TestIdentitiesConfig{
 				AdminWebSessions:        v1.Hub.TestIdentities.AdminWebSessions,
@@ -6442,6 +6454,10 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 	if gc.Hub.AuditRetentionDays != nil {
 		days := *gc.Hub.AuditRetentionDays
 		v1Hub.AuditRetentionDays = &days
+	}
+	if gc.Hub.GCPAmbientIdentity != nil {
+		v := *gc.Hub.GCPAmbientIdentity
+		v1Hub.GCPAmbientIdentity = &v
 	}
 	if gc.Hub.DisableLegacyStorageFallback {
 		disableLegacy := true

@@ -192,6 +192,7 @@ func hideNeverShownServerKeys(srv *config.V1ServerConfig) {
 		hubCopy.HA = false
 		hubCopy.TestIdentities = nil
 		hubCopy.GCPProjectID = ""
+		hubCopy.GCPAmbientIdentity = nil
 		hubCopy.InternalURL = ""
 		hubCopy.PublicIngress = nil
 		hubCopy.AllowedImportSources = nil
