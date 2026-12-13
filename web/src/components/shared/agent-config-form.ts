@@ -83,7 +83,10 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   isFeatureEnabled,
   neverSuspendEnabled,
+  scmMultiProviderEnabled,
 } from '../../utils/feature-flags.js';
+import { lookupScmWebHost } from '../../shared/scm.js';
+import { normalizeSkillURIClient } from './injected-skills-panel.js';
 import type { AgentConfigPlaceholder } from '../../shared/agent-config-inherited.js';
 import { isZeroDurationLimit } from '../../shared/duration-limit.js';
 import type { GcpIdentityState, GcpMetadataMode } from '../../shared/gcp-identity-state.js';
@@ -116,6 +119,7 @@ export type AgentConfigTab =
   | 'prompts'
   | 'limits'
   | 'environment'
+  | 'skills'
   | 'secrets';
 
 export const AGENT_CONFIG_TABS: ReadonlyArray<{ id: AgentConfigTab; label: string }> = [
@@ -125,8 +129,91 @@ export const AGENT_CONFIG_TABS: ReadonlyArray<{ id: AgentConfigTab; label: strin
   { id: 'prompts', label: 'Prompts' },
   { id: 'limits', label: 'Limits & Resources' },
   { id: 'environment', label: 'Environment & Labels' },
+  { id: 'skills', label: 'Skills' },
   { id: 'secrets', label: 'Secrets' },
 ];
+
+const GCP_SKILL_COMPONENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const BARE_SKILL_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
+
+/**
+ * Validates a per-agent skill URI in the create form. Returns null when empty
+ * or valid, or an actionable error message when invalid/unsupported.
+ */
+export function validateAgentSkillURIClient(
+  input: string,
+  multiProvider = scmMultiProviderEnabled()
+): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+
+  if (lower.startsWith('gcp-skill://')) {
+    let rest = trimmed.slice('gcp-skill://'.length);
+    const atIdx = rest.lastIndexOf('@');
+    if (atIdx >= 0) {
+      const ver = rest.slice(atIdx + 1);
+      rest = rest.slice(0, atIdx);
+      if (!ver) return 'Invalid gcp-skill:// URI: empty version after @';
+    }
+    const parts = rest.split('/');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return 'Invalid gcp-skill:// URI: expected gcp-skill://alias/SKILL_ID[@version]';
+    }
+    if (!GCP_SKILL_COMPONENT_RE.test(parts[0])) {
+      return `Invalid gcp-skill:// URI: invalid alias "${parts[0]}"`;
+    }
+    if (!GCP_SKILL_COMPONENT_RE.test(parts[1])) {
+      return `Invalid gcp-skill:// URI: invalid skill ID "${parts[1]}"`;
+    }
+    return null;
+  }
+
+  try {
+    normalizeSkillURIClient(trimmed, multiProvider);
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  if (lower.startsWith('https://') || lower.startsWith('http://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return 'Invalid URL; supported formats: skill://, gh://, GitHub URLs, gcp-skill://';
+    }
+    const entry = lookupScmWebHost(parsed.hostname);
+    if (
+      !entry ||
+      (entry.provider !== 'github' && !(multiProvider && parsed.protocol === 'https:'))
+    ) {
+      return 'Unsupported URL host; supported formats: skill://, gh://, GitHub URLs, gcp-skill://';
+    }
+    return null;
+  }
+
+  if (lower.startsWith('skill://')) {
+    if (trimmed.slice('skill://'.length).trim() === '') {
+      return 'Invalid skill:// URI: missing skill name';
+    }
+    return null;
+  }
+
+  const schemeIdx = trimmed.indexOf('://');
+  if (schemeIdx >= 0) {
+    const scheme = lower.slice(0, schemeIdx);
+    const allowed = multiProvider ? ['gh', 'gl', 'ado', 'bb'] : ['gh'];
+    if (!allowed.includes(scheme)) {
+      return `Unsupported scheme "${trimmed.slice(0, schemeIdx)}"; supported formats: skill://, gh://, GitHub URLs, gcp-skill://`;
+    }
+    return null;
+  }
+
+  if (trimmed.includes('/') || trimmed.includes('..') || !BARE_SKILL_NAME_RE.test(trimmed)) {
+    return 'Invalid skill name: bare names must be kebab-case (lowercase letters, digits, hyphens)';
+  }
+  return null;
+}
 
 /** How the edit form groups its fields. */
 export type AgentConfigGrouping = 'function' | 'tier';
@@ -875,11 +962,15 @@ export class ScionAgentConfigForm extends LitElement {
   /** Edit mode: show the summary strip counting the fields by disposition. */
   @property({ type: Boolean }) showTierSummary = true;
 
+  /** Create mode: hide the Skills tab (e.g. when a shell harness is selected). */
+  @property({ type: Boolean }) hideSkills = false;
+
   @state() private drafts: Record<string, FieldDraft> = {};
   @state() private resourceDrafts: Record<string, string> = {};
   @state() private autoExpose: AutoExposeDraft | null = null;
   @state() private envEntries: EnvEntry[] | null = null;
   @state() private labelEntries: Array<{ key: string; value: string }> | null = null;
+  @state() private skillRows: Array<{ uri: string; error?: string | undefined }> = [];
   /**
    * Create-time agent secrets (behind hub.agent_secrets). Held strictly in
    * memory here: never written to drafts, localStorage, sessionStorage, URL,
@@ -903,15 +994,24 @@ export class ScionAgentConfigForm extends LitElement {
     this.clearSecrets();
   };
 
+  /** Whether the create-mode Skills tab is shown. */
+  private get createSkillsEnabled(): boolean {
+    return this.mode === 'create' && !this.hideSkills;
+  }
+
   /** Whether the create-mode Secrets tab is enabled. */
   private get createSecretsEnabled(): boolean {
     return this.mode === 'create' && isFeatureEnabled(AGENT_SECRETS_FLAG);
   }
 
-  /** The tabs create mode shows: every group except Agent, plus Secrets when enabled. */
+  /** The tabs create mode shows: every group except Agent, plus Skills/Secrets when enabled. */
   private get createTabs(): ReadonlyArray<{ id: AgentConfigTab; label: string }> {
+    const showSkills = this.createSkillsEnabled;
     const showSecrets = this.createSecretsEnabled;
-    return AGENT_CONFIG_TABS.filter((t) => t.id !== 'agent' && (t.id !== 'secrets' || showSecrets));
+    return AGENT_CONFIG_TABS.filter(
+      (t) =>
+        t.id !== 'agent' && (t.id !== 'skills' || showSkills) && (t.id !== 'secrets' || showSecrets)
+    );
   }
 
   /** The rendered fields. */
@@ -1065,6 +1165,15 @@ export class ScionAgentConfigForm extends LitElement {
           break;
       }
     }
+    if (this.createSkillsEnabled) {
+      const skills = this.skillRows
+        .map((row) => row.uri.trim())
+        .filter((uri) => uri.length > 0)
+        .map((uri) => ({ uri }));
+      if (skills.length > 0) {
+        out.skills = skills;
+      }
+    }
     if (!envTouched) return out;
     if (create) {
       out.env = { ...env, ...autoExposeEnv };
@@ -1172,6 +1281,23 @@ export class ScionAgentConfigForm extends LitElement {
         errors.push(`${f.label} must be a duration such as 30m or 2h, or Unlimited.`);
       }
     }
+    if (this.createSkillsEnabled && this.skillRows.length > 0) {
+      let changed = false;
+      const nextRows = this.skillRows.map((row, idx) => {
+        const err = validateAgentSkillURIClient(row.uri);
+        if (err) {
+          errors.push(`Skill #${idx + 1}: ${err}`);
+        }
+        if ((row.error ?? undefined) !== (err ?? undefined)) {
+          changed = true;
+          return { ...row, error: err ?? undefined };
+        }
+        return row;
+      });
+      if (changed) {
+        this.skillRows = nextRows;
+      }
+    }
     if (this.createSecretsEnabled) {
       errors.push(...validateAgentSecretRows(this.secretRows));
     }
@@ -1219,6 +1345,7 @@ export class ScionAgentConfigForm extends LitElement {
     this.autoExpose = null;
     this.envEntries = null;
     this.labelEntries = null;
+    this.skillRows = [];
     this.clearSecretFields();
     this.secretRows = [];
     this.emitChange();
@@ -2527,6 +2654,79 @@ export class ScionAgentConfigForm extends LitElement {
     `;
   }
 
+  private renderCreateSkillsTab(): TemplateResult {
+    const off = this.disabled;
+    const set = (next: Array<{ uri: string; error?: string | undefined }>) => {
+      this.skillRows = next;
+      this.emitChange();
+    };
+    return html`
+      <div class="skills-tab" data-testid="skills-tab">
+        <p class="hint skills-help">
+          Skills added here are appended to the template's skills. Supported formats:
+          <code>skill://</code>, bare skill names, <code>gh://</code>, GitHub URLs, and
+          <code>gcp-skill://</code>.
+        </p>
+        ${this.skillRows.map(
+          (row, i) => html`
+            <div class="skill-row-group" data-testid="skill-row">
+              <div class="skill-row">
+                <sl-input
+                  size="small"
+                  label="Skill URI"
+                  placeholder="skill://my-skill or gh://org/repo/path@ref"
+                  .value=${row.uri}
+                  ?disabled=${off}
+                  @sl-input=${(e: Event) => {
+                    const next = [...this.skillRows];
+                    const uri = (e.target as HTMLInputElement).value;
+                    next[i] = {
+                      uri,
+                      error: row.error
+                        ? (validateAgentSkillURIClient(uri) ?? undefined)
+                        : undefined,
+                    };
+                    set(next);
+                  }}
+                  @sl-blur=${() => {
+                    const err = validateAgentSkillURIClient(row.uri);
+                    if ((row.error ?? undefined) !== (err ?? undefined)) {
+                      const next = [...this.skillRows];
+                      next[i] = { ...row, error: err ?? undefined };
+                      this.skillRows = next;
+                    }
+                  }}
+                ></sl-input>
+                <sl-icon-button
+                  name="x-lg"
+                  label="Remove skill"
+                  ?disabled=${off}
+                  @click=${() => set(this.skillRows.filter((_, idx) => idx !== i))}
+                ></sl-icon-button>
+              </div>
+              ${row.error
+                ? html`<div class="skill-row-error" data-testid="skill-row-error">
+                    ${row.error}
+                  </div>`
+                : nothing}
+            </div>
+          `
+        )}
+        <sl-button
+          size="small"
+          variant="text"
+          class="add-skill"
+          data-testid="add-skill-btn"
+          ?disabled=${off}
+          @click=${() => set([...this.skillRows, { uri: '' }])}
+        >
+          <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+          Add skill
+        </sl-button>
+      </div>
+    `;
+  }
+
   override render() {
     if (this.mode === 'create') {
       const groups = this.createTabs.map((t) => ({
@@ -2545,9 +2745,11 @@ export class ScionAgentConfigForm extends LitElement {
             (g) => html`
               <sl-tab-panel name=${g.id}>
                 <section class="group" data-tab=${g.id}>
-                  ${g.id === 'secrets'
-                    ? this.renderCreateSecretsTab()
-                    : g.fields.map((f) => this.renderField(f))}
+                  ${g.id === 'skills'
+                    ? this.renderCreateSkillsTab()
+                    : g.id === 'secrets'
+                      ? this.renderCreateSecretsTab()
+                      : g.fields.map((f) => this.renderField(f))}
                 </section>
               </sl-tab-panel>
             `
@@ -2696,6 +2898,25 @@ export class ScionAgentConfigForm extends LitElement {
     }
     .label-row sl-input {
       flex: 1;
+    }
+    .skills-help {
+      margin: 0 0 0.75rem;
+    }
+    .skill-row-group {
+      margin-bottom: 0.75rem;
+    }
+    .skill-row {
+      display: flex;
+      gap: 0.5rem;
+      align-items: flex-end;
+    }
+    .skill-row sl-input {
+      flex: 1;
+    }
+    .skill-row-error {
+      margin-top: 0.25rem;
+      font-size: var(--sl-font-size-small);
+      color: var(--sl-color-danger-600);
     }
     .status,
     .hint,

@@ -127,6 +127,7 @@ describe('create mode: fields and tabs', () => {
       'Prompts',
       'Limits & Resources',
       'Environment & Labels',
+      'Skills',
       'Secrets',
     ]);
     expect(el.shadowRoot!.querySelector('[data-testid="tier-summary"]')).toBeNull();
