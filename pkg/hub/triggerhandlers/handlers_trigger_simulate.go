@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/dryrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -194,6 +195,8 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 
+	roStore := dryrun.NewReadOnlyStore(st)
+
 	evalRes, err := trigger.Evaluate(ctx, trigger.EvalInput{
 		Event:         trigger.FireEventFromStored(ev, nil),
 		StoredEvent:   ev,
@@ -204,8 +207,8 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 		IncludeValues: includeValues,
 	}, trigger.EvalDeps{
 		Rules:                    svc.d.TriggerRules(),
-		Store:                    st,
-		SubjectClaims:            trigger.NewSubjectClaims(st, st, nil),
+		Store:                    roStore,
+		SubjectClaims:            trigger.NewSubjectClaims(roStore, roStore, nil),
 		Experiment:               svc.d.ExperimentEnabled,
 		SourceAuthorizer:         DryRunSourceAuthorizer(svc),
 		SourceEnricher:           DryRunSourceEnricher(svc),
@@ -569,7 +572,7 @@ func (l DryRunLimitsPreviewer) PreviewLimits(
 	if l.d == nil || tr == nil {
 		return nil
 	}
-	st := l.d.Store()
+	st := dryrun.NewReadOnlyStore(l.d.Store())
 	if st == nil {
 		return nil
 	}

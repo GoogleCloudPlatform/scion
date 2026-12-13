@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authz/accessconstraint"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/dryrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	principal2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -422,6 +423,7 @@ type DecisionAuditEmitter interface {
 // AuthzService provides authorization checks using the AK1 kernel.
 type AuthzService struct {
 	store                   store.Store
+	readOnly                bool
 	logger                  *slog.Logger
 	decisionAuditEmitter    DecisionAuditEmitter
 	DecisionAuditSampleRate float64 // 1.0 = audit everything, <1.0 = sample allow decisions
@@ -749,6 +751,20 @@ func (a *AuthzService) WithStore(tx store.Store) *AuthzService {
 	return svc
 }
 
+// ReadOnlyView returns a read-only AuthzService view backed by roStore with
+// decision-audit emission disabled by construction (decisionAuditEmitter = nil).
+// Decisions are identical to the receiver; no decision audit records or store
+// writes can occur through the returned view.
+func (a *AuthzService) ReadOnlyView(roStore store.Store) *AuthzService {
+	if a == nil {
+		return nil
+	}
+	svc := a.WithStore(dryrun.NewReadOnlyStore(roStore))
+	svc.decisionAuditEmitter = nil
+	svc.readOnly = true
+	return svc
+}
+
 // CheckAccess evaluates whether the given identity is allowed to perform
 // the specified action on the resource. All authorization decisions route
 // through the AK1 kernel — there are no privileged early-allow bypasses.
@@ -783,6 +799,9 @@ func (a *AuthzService) CheckAccessWithEvidence(ctx context.Context, identity pri
 // return path inside DecideRequest can skip the audit, because DecideRequest itself never
 // emits — only this wrapper does, once, after DecideRequest returns.
 func (a *AuthzService) Decide(ctx context.Context, request AuthzRequest) Decision {
+	if IsDryRunPreview(ctx) && !a.readOnly && a.cls != nil && a.att != nil && a.callers != nil && a.ids != nil {
+		return a.ReadOnlyView(a.store).Decide(ctx, request)
+	}
 	decision := a.DecideRequest(ctx, request)
 	if a.decisionAuditEmitter != nil && !IsDryRunPreview(ctx) {
 		a.EmitDecisionAudit(ctx, request, decision)
