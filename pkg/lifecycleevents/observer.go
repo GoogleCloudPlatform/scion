@@ -51,6 +51,10 @@ type ObserverConfig struct {
 	// tokenomics.analytics_export is enabled without a Cloud Logging sink so
 	// undrained outbox rows are never written.
 	DisableOutbox bool
+	// TelemetryEnabled, when non-nil, reports whether telemetry lifecycle
+	// events should be built and emitted to the outbox payload and analytics
+	// export queue. When nil, telemetry emission defaults to enabled.
+	TelemetryEnabled func() bool
 	// AnalyticsExportEnabled, when non-nil and returning true, causes every
 	// built LifecycleEvent to also be enqueued into durable_queue_items
 	// (kind analytics.lifecycle_export, dedup_key = event_id) in the same
@@ -207,19 +211,24 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 		metaRev, digest = cursor.MetadataRevision, cursor.MetadataDigest
 	}
 
+	telemetryOn := o.cfg.TelemetryEnabled == nil || o.cfg.TelemetryEnabled()
+	triggersOn := o.cfg.LifecycleTriggersEnabled != nil && o.cfg.LifecycleTriggersEnabled()
+
 	// Build every event with its final revisions before anything is
 	// written (N10).
 	rev := int64(0)
 	if cursor != nil {
 		rev = cursor.TransitionRevision
 	}
-	n := len(plan.Events)
-	if plan.SkipRevision {
-		rev++
-		n++
+	n := 0
+	if telemetryOn {
+		n = len(plan.Events)
+		if plan.SkipRevision {
+			rev++
+			n++
+		}
 	}
 	observed := o.cfg.Now()
-	triggersOn := o.cfg.LifecycleTriggersEnabled != nil && o.cfg.LifecycleTriggersEnabled()
 	var (
 		causeQueried bool
 		cachedCause  *TriggerCause
@@ -257,22 +266,71 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 	transitions := make([]string, 0, len(plan.Events))
 	var resyncCauses []string
 	emittedStalledTrigger := false
+	buildTriggerExt := func(p Planned, rs *rowState) []byte {
+		if !triggersOn {
+			return nil
+		}
+		stage := DeriveTriggerStage(p, facts.BeforePhase)
+		if stage == "" {
+			return nil
+		}
+		if stage == TriggerStageStalled {
+			emittedStalledTrigger = true
+		}
+		ext := TriggerExt{
+			Version:          TriggerExtVersion,
+			Stage:            stage,
+			ProjectID:        rs.row.ProjectID,
+			Transition:       p.Transition,
+			StopKind:         p.StopKind,
+			Activity:         p.Activity,
+			PreviousActivity: p.PreviousActivity,
+			DeleteMode:       p.DeleteMode,
+			ErrorCode:        p.ErrorCode,
+			Cause:            lookupCause(),
+		}
+		encoded, mErr := MarshalTriggerExt(ext)
+		if mErr != nil {
+			o.cfg.Logger.Info("lifecycle: trigger_ext marshal failed; emitting without trigger_ext",
+				"agent_id", agentID, "stage", stage, "error", mErr)
+			attrErrCount++
+			return nil
+		}
+		return encoded
+	}
 	for _, p := range plan.Events {
 		rs := rowOf(p.Row)
 		if rs == nil {
 			o.buildFailed(tx, w, fmt.Errorf("%s needs a row the write does not have", p.Transition))
 			return nil
 		}
-		rev++
 		var md *telemetrycontract.LifecycleMetadata
 		if telemetrycontract.IsSnapshotTransition(p.Transition) {
 			if rs.digest != digest {
 				metaRev++
 				digest = rs.digest
 			}
-			m := rs.meta
-			md = &m
+			if telemetryOn {
+				m := rs.meta
+				md = &m
+			}
 		}
+		if !telemetryOn {
+			if triggerExt := buildTriggerExt(p, rs); len(triggerExt) > 0 {
+				rows = append(rows, store.LifecycleOutboxRow{
+					EventID:            o.cfg.NewEventID(),
+					AgentID:            agentID,
+					TransitionRevision: rev,
+					Payload:            nil,
+					TriggerExt:         triggerExt,
+					CreatedAt:          observed,
+					NextAttemptAt:      observed,
+				})
+				rowProjectIDs = append(rowProjectIDs, rs.row.ProjectID)
+			}
+			continue
+		}
+		rev++
 		ev, err := buildEvent(eventInput{
 			Planned:            p,
 			Row:                rs.row,
@@ -295,33 +353,7 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 			o.buildFailed(tx, w, err)
 			return nil
 		}
-		var triggerExt []byte
-		if triggersOn {
-			if stage := DeriveTriggerStage(p, facts.BeforePhase); stage != "" {
-				if stage == TriggerStageStalled {
-					emittedStalledTrigger = true
-				}
-				ext := TriggerExt{
-					Version:          TriggerExtVersion,
-					Stage:            stage,
-					ProjectID:        rs.row.ProjectID,
-					Transition:       p.Transition,
-					StopKind:         p.StopKind,
-					Activity:         p.Activity,
-					PreviousActivity: p.PreviousActivity,
-					DeleteMode:       p.DeleteMode,
-					ErrorCode:        p.ErrorCode,
-					Cause:            lookupCause(),
-				}
-				if encoded, mErr := MarshalTriggerExt(ext); mErr != nil {
-					o.cfg.Logger.Info("lifecycle: trigger_ext marshal failed; emitting without trigger_ext",
-						"agent_id", agentID, "stage", stage, "error", mErr)
-					attrErrCount++
-				} else {
-					triggerExt = encoded
-				}
-			}
-		}
+		triggerExt := buildTriggerExt(p, rs)
 		rows = append(rows, store.LifecycleOutboxRow{
 			EventID:            ev.EventID,
 			AgentID:            agentID,
@@ -438,7 +470,7 @@ func (o *Observer) ObserveAgentWrite(ctx context.Context, tx store.LifecycleTx, 
 				return fmt.Errorf("insert lifecycle outbox: %w", err)
 			}
 		}
-		if o.cfg.AnalyticsExportEnabled != nil && o.cfg.AnalyticsExportEnabled() {
+		if telemetryOn && o.cfg.AnalyticsExportEnabled != nil && o.cfg.AnalyticsExportEnabled() {
 			for i, r := range rows {
 				if len(r.Payload) == 0 {
 					continue

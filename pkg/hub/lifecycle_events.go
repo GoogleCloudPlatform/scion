@@ -149,13 +149,16 @@ func (s *Server) installObserverLocked(ls lifecycleEventStore) (string, error) {
 	switch state {
 	case telemetryemit.ObserverStateEnabled:
 		obs, err := lifecycleevents.NewObserver(lifecycleevents.ObserverConfig{
-			HubID:                    s.HubID(),
-			ProducerBuild:            version.Short(),
-			Counters:                 rt.countersOrNop(),
-			Logger:                   logging.Subsystem("hub.lifecycle-events"),
-			OnEnqueued:               s.wakeLifecycleDrainer,
-			DisableOutbox:            exportOnly,
-			AnalyticsExportEnabled:   func() bool { return s.experimentEnabled(experiments.TokenomicsAnalyticsExport) },
+			HubID:            s.HubID(),
+			ProducerBuild:    version.Short(),
+			Counters:         rt.countersOrNop(),
+			Logger:           logging.Subsystem("hub.lifecycle-events"),
+			OnEnqueued:       s.wakeLifecycleDrainer,
+			DisableOutbox:    exportOnly,
+			TelemetryEnabled: func() bool { return s.experimentEnabled(experiments.LifecycleEvents) },
+			AnalyticsExportEnabled: func() bool {
+				return s.experimentEnabled(experiments.LifecycleEvents) && s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
+			},
 			LifecycleTriggersEnabled: func() bool { return lifecycleTriggersEnabled(s) },
 		})
 		if err != nil {

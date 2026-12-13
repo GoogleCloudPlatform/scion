@@ -288,6 +288,162 @@ func TestObserverTriggerExt_StalledTriggerOnlyRow(t *testing.T) {
 	}
 }
 
+func TestObserverTriggerOnly_TelemetryDisabled(t *testing.T) {
+	ctx := context.Background()
+	db := newMemDB()
+	// Pre-seed a telemetry backlog row written before telemetry was turned off.
+	seedValidRow(t, db, "ev-backlog-1", t0.Add(-time.Minute))
+
+	counters := telemetryemit.NewMemoryCounters()
+	seq := 0
+	obs, err := NewObserver(ObserverConfig{
+		HubID:         "hub-a",
+		ProducerBuild: "v0.0.0-test",
+		Counters:      counters,
+		Now:           func() time.Time { return t0 },
+		NewEventID: func() string {
+			seq++
+			return "00000000-0000-4000-8000-00000000010" + string(rune('0'+seq))
+		},
+		TelemetryEnabled:         func() bool { return false },
+		AnalyticsExportEnabled:   func() bool { return true },
+		LifecycleTriggersEnabled: func() bool { return true },
+	})
+	if err != nil {
+		t.Fatalf("NewObserver: %v", err)
+	}
+
+	// Agent 1: create -> start -> stall -> stop.
+	a1 := baseAgent()
+	a1.RunID = "r1"
+	if err := db.observe(ctx, obs, store.AgentWrite{Op: store.AgentWriteCreate, After: clone(a1), Now: t0}); err != nil {
+		t.Fatalf("a1 create: %v", err)
+	}
+	b1 := clone(a1)
+	a1.Phase = string(state.PhaseRunning)
+	a1.Activity = string(state.ActivityWorking)
+	if err := db.observe(ctx, obs, store.AgentWrite{
+		Op: store.AgentWriteStatus, Before: b1, After: clone(a1), Now: t0.Add(time.Second),
+		Hints: store.AgentWriteHints{StartWrite: true},
+	}); err != nil {
+		t.Fatalf("a1 start: %v", err)
+	}
+	b1 = clone(a1)
+	a1.Activity = string(state.ActivityStalled)
+	if err := db.observe(ctx, obs, store.AgentWrite{
+		Op: store.AgentWriteStatus, Before: b1, After: clone(a1), Now: t0.Add(2 * time.Second),
+	}); err != nil {
+		t.Fatalf("a1 stall: %v", err)
+	}
+	b1 = clone(a1)
+	a1.Phase = string(state.PhaseStopped)
+	a1.Activity = ""
+	if err := db.observe(ctx, obs, store.AgentWrite{
+		Op: store.AgentWriteStatus, Before: b1, After: clone(a1), Now: t0.Add(3 * time.Second),
+		Hints: store.AgentWriteHints{Kind: store.WriteKindStopRecord},
+	}); err != nil {
+		t.Fatalf("a1 stop: %v", err)
+	}
+
+	// Agent 2: create -> start -> error.
+	a2 := baseAgent()
+	a2.ID = "00000000-0000-4000-8000-0000000000a2"
+	a2.RunID = "r2"
+	if err := db.observe(ctx, obs, store.AgentWrite{Op: store.AgentWriteCreate, After: clone(a2), Now: t0}); err != nil {
+		t.Fatalf("a2 create: %v", err)
+	}
+	b2 := clone(a2)
+	a2.Phase = string(state.PhaseRunning)
+	a2.Activity = string(state.ActivityWorking)
+	if err := db.observe(ctx, obs, store.AgentWrite{
+		Op: store.AgentWriteStatus, Before: b2, After: clone(a2), Now: t0.Add(time.Second),
+		Hints: store.AgentWriteHints{StartWrite: true},
+	}); err != nil {
+		t.Fatalf("a2 start: %v", err)
+	}
+	b2 = clone(a2)
+	a2.Phase = string(state.PhaseError)
+	a2.Activity = ""
+	if err := db.observe(ctx, obs, store.AgentWrite{
+		Op: store.AgentWriteStatus, Before: b2, After: clone(a2), Now: t0.Add(4 * time.Second),
+	}); err != nil {
+		t.Fatalf("a2 error: %v", err)
+	}
+
+	if got := db.cursors[a1.ID].TransitionRevision; got != 0 {
+		t.Errorf("a1 TransitionRevision = %d, want 0 when telemetry disabled", got)
+	}
+	if got := db.cursors[a2.ID].TransitionRevision; got != 0 {
+		t.Errorf("a2 TransitionRevision = %d, want 0 when telemetry disabled", got)
+	}
+	if len(db.queue) != 0 {
+		t.Errorf("analytics export durable queue len = %d, want 0 when telemetry disabled", len(db.queue))
+	}
+	for _, tr := range []string{tc.TransitionCreated, tc.TransitionStarted, tc.TransitionStopped, tc.TransitionResynced} {
+		if got := counters.Get(telemetryemit.MetricEventsEnqueued, tr); got != 0 {
+			t.Errorf("enqueued counter for %s = %d, want 0 when telemetry disabled", tr, got)
+		}
+	}
+
+	// Outbox has 1 pre-existing backlog row + 3 trigger-only rows (stalled, stopped, errored).
+	seqs := db.sortedSeqs()
+	if len(seqs) != 4 {
+		t.Fatalf("outbox row count = %d, want 4 (1 backlog + 3 trigger-only)", len(seqs))
+	}
+	var gotStages []string
+	for _, s := range seqs[1:] {
+		r := db.outbox[s]
+		if len(r.Payload) != 0 {
+			t.Errorf("trigger-only row seq=%d has non-empty Payload: %q", s, r.Payload)
+		}
+		if r.TransitionRevision != 0 {
+			t.Errorf("trigger-only row seq=%d has TransitionRevision=%d, want 0", s, r.TransitionRevision)
+		}
+		ext, uErr := UnmarshalTriggerExt(r.TriggerExt)
+		if uErr != nil {
+			t.Fatalf("UnmarshalTriggerExt seq=%d: %v", s, uErr)
+		}
+		gotStages = append(gotStages, ext.Stage)
+	}
+	wantStages := []string{TriggerStageStalled, TriggerStageStopped, TriggerStageErrored}
+	if len(gotStages) != len(wantStages) || gotStages[0] != wantStages[0] || gotStages[1] != wantStages[1] || gotStages[2] != wantStages[2] {
+		t.Errorf("trigger-only stages = %v, want %v", gotStages, wantStages)
+	}
+
+	// Draining with a non-nil MemorySink delivers only the pre-existing backlog row
+	// to the sink while teeing all 3 trigger-only rows.
+	sink := telemetryemit.NewMemorySink()
+	teeStages := 0
+	d, err := NewDrainer(DrainerConfig{
+		Store:     db,
+		Sink:      sink,
+		Now:       func() time.Time { return t0 },
+		BatchSize: 10,
+		Tee: func(_ context.Context, row store.LifecycleOutboxRow) error {
+			if len(row.TriggerExt) > 0 {
+				teeStages++
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDrainer: %v", err)
+	}
+	res, err := d.DrainOnce(ctx)
+	if err != nil {
+		t.Fatalf("DrainOnce: %v", err)
+	}
+	if res.Delivered != 4 || res.Remaining != 0 {
+		t.Fatalf("DrainOnce = %+v, want delivered=4 remaining=0", res)
+	}
+	if teeStages != 3 {
+		t.Errorf("tee saw %d trigger-only rows, want 3", teeStages)
+	}
+	if len(sink.Delivered()) != 1 {
+		t.Errorf("sink delivered %d rows, want 1 (only the pre-existing telemetry backlog row)", len(sink.Delivered()))
+	}
+}
+
 func TestDrainer_TeeOrderErrorsAndTriggerOnly(t *testing.T) {
 	ctx := context.Background()
 	now := t0
