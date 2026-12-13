@@ -161,6 +161,7 @@ When a `dispatch_agent` trigger creates you:
   `--notify-agent`, `--notify-on`), at most once per
   `(trigger, sink, outcome, reason)` per fixed UTC hour bucket (fires reaped
   after a Hub crash or cancelled by coalescing do not notify).
+- **Auto-pause on repeated errors:** A trigger the Hub paused with status reason `repeated_errors` had 5 consecutive `failed` or `refused` fire outcomes within 60 minutes; fix the cause, then resume it (resume clears the count). You can only resume a trigger you hold; for a trigger held by another principal, ask its owner to fix and resume it.
 - **Limits — maximum event age (`--max-event-age`):** `exec` and
   `dispatch_agent` fires older than the bound (measured from Hub receipt time;
   **10 minutes** by default, matching the schedule staleness window) are

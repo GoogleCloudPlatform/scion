@@ -449,6 +449,14 @@ Notify-on-failure is configured with the CLI, API, or the web rule editor (`scio
 
 Editing `notify` settings bumps `authorization_revision`.
 
+### Automatic Pause on Repeated Errors
+
+Automatic pause requires the `hub.trigger_auto_pause` [experiment](/scion/reference/experiments/) (server layer, off by default; requires `hub.triggers`). While it is off, the counters are still maintained and no trigger is paused.
+
+A trigger the Hub paused with status reason `repeated_errors` had 5 consecutive `failed` or `refused` fire outcomes within 60 minutes; fix the cause, then resume it (resume clears the count).
+
+A `fired` outcome resets the consecutive count once the event finishes with no `failed` or `refused` sibling. `expired` and `skipped` outcomes, per-event refusals (bot sender, stale replay), and Hub-reaped fires do not count; trigger-health refusals (author authority, source association, target standing) do count. Each pause emits one content-free notice via the trigger's notification sinks (user notice and, if configured, notify agent) regardless of `--notify-on`, rate-limited to at most one notice per sink per UTC hour bucket (`--notify-user=false` suppresses only the user sink). Resuming the trigger or saving a content edit clears `consecutiveErrorCount` and `consecutiveErrorSince`; a status-only pause preserves them for diagnostics.
+
 ## Why Didn't My Rule Fire?
 
 Webhook events are recorded at ingress even when no trigger matches. Fire history (`scion trigger history`) shows only rules that matched or recorded a `skipped` fire (such as `rule uncertain`, `rule evaluation failed`, `rule budget exhausted`, `rule no longer compiles`, or `rule compile budget exhausted`); a silent non-match leaves **no** fire history row (non-matches are not `skipped`).
