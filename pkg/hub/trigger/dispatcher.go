@@ -408,6 +408,8 @@ type Dispatcher struct {
 	logger             *slog.Logger
 	now                func() time.Time
 	ruleNow            func() time.Time
+	noMatchLimiter     *noMatchLimiter
+	noMatchSummaryFn   func([]CandidateTrace, int, int) ([]byte, bool)
 
 	statsMu       sync.Mutex
 	evalStats     map[RuleEvalKey]RuleEvalBucket
@@ -475,6 +477,8 @@ func NewDispatcher(cfg DispatcherConfig) (*Dispatcher, error) {
 		logger:             logger,
 		now:                nowFn,
 		ruleNow:            cfg.RuleNow,
+		noMatchLimiter:     newNoMatchLimiter(DefaultNoMatchSummaryLimitPerWindow, DefaultNoMatchSummaryWindow, DefaultNoMatchLimiterMaxEntries),
+		noMatchSummaryFn:   BuildNoMatchSummary,
 		evalStats:          make(map[RuleEvalKey]RuleEvalBucket),
 		compileMisses:      make(map[string]int64),
 	}, nil
@@ -1543,7 +1547,30 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			AnyFireRecorded: hadAnyFire,
 		}, item.Attempts)
 	}
-	if err := d.store.MarkTriggerEventProcessed(ctx, ev.ID, d.now().UTC(), matchCount, fireCount); err != nil &&
+	processedAt := d.now().UTC()
+	var processedOpts []store.EventProcessedOption
+	if matchCount == 0 && len(evalRes.Candidates) > 0 &&
+		d.core != nil &&
+		d.core.Experiment(experiments.Triggers) &&
+		d.core.Experiment(experiments.TriggerNoMatchTrace) {
+		var summary []byte
+		if d.noMatchLimiter.Allow(ev.ProjectID, ev.SourceKind, ev.SourceID, processedAt) {
+			builder := d.noMatchSummaryFn
+			if builder == nil {
+				builder = BuildNoMatchSummary
+			}
+			summary, _ = builder(evalRes.Candidates, DefaultNoMatchCandidateLimit, DefaultNoMatchSummaryCapBytes)
+		} else {
+			summary = BuildSampledNoMatchSummary(len(evalRes.Candidates))
+		}
+		if len(summary) > store.MaxTriggerEventNoMatchSummaryBytes {
+			d.logger.Warn("trigger: dropping oversize no-match summary",
+				"eventID", ev.ID, "projectID", ev.ProjectID, "bytes", len(summary))
+		} else if len(summary) > 0 {
+			processedOpts = []store.EventProcessedOption{{NoMatchSummary: summary}}
+		}
+	}
+	if err := d.store.MarkTriggerEventProcessed(ctx, ev.ID, processedAt, matchCount, fireCount, processedOpts...); err != nil &&
 		!errors.Is(err, store.ErrNotFound) {
 		d.logger.Warn("trigger: failed to mark event processed", "eventID", ev.ID, "error", err)
 		return durablequeue.Result{Err: errors.New("trigger: mark event processed failed")}
