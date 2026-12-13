@@ -653,7 +653,7 @@ func (c *HubServerConfig) ResolveHubID() string {
 // disk (ptone/scion#2152 round-3 review finding 1). It reports ok=false when
 // the only way to resolve an ID would be to create ~/.scion/hub-id for the
 // first time via PersistentHubID — a write a read-only caller (e.g.
-// `hub secret migrate-names --dry-run`) must not perform, since a value
+// `hub secret migrate --dry-run`) must not perform, since a value
 // derived-but-not-persisted here could disagree with whatever a later real
 // run ends up persisting.
 //

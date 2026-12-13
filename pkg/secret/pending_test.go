@@ -154,8 +154,8 @@ func TestGCPBackend_PendingRefOnlyNamesPendingValues(t *testing.T) {
 }
 
 // TestGCPBackend_PendingNameNeverMatchesApprovedNames: an approved
-// secret's Secret Manager name, current or legacy, never falls under the
-// pending name prefix, whatever its scope, scope id or key.
+// secret's Secret Manager name never falls under the pending name prefix,
+// whatever its scope, scope id or key.
 func TestGCPBackend_PendingNameNeverMatchesApprovedNames(t *testing.T) {
 	backend, _ := createTestGCPBackend(t)
 	pendingPrefix := backend.secretNamePrefix() + "pending-"
@@ -163,8 +163,6 @@ func TestGCPBackend_PendingNameNeverMatchesApprovedNames(t *testing.T) {
 		for _, key := range []string{"API_KEY", "pending", "pending-" + api.NewUUID()} {
 			name := backend.gcpSecretName(key, scope, "scope-1")
 			assert.False(t, strings.HasPrefix(name, pendingPrefix), "%s/%s -> %s", scope, key, name)
-			legacy := backend.legacyGCPSecretName(key, scope, "scope-1")
-			assert.False(t, strings.HasPrefix(legacy, pendingPrefix), "legacy %s/%s -> %s", scope, key, legacy)
 		}
 	}
 }

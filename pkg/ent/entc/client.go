@@ -618,10 +618,10 @@ func OpenPostgres(dsn string, pool PoolConfig, opts ...ent.Option) (*ent.Client,
 // session-level default_transaction_read_only GUC set to "on" for every
 // connection in the pool (ptone/scion#2152 round-3 review finding 10): every
 // transaction starts read-only, so a write attempted by a tool that should
-// never perform one (e.g. `hub secret migrate-names --dry-run`) fails
+// never perform one (e.g. `hub secret migrate --dry-run`) fails
 // loudly at the database itself instead of relying solely on the caller
 // never issuing one. This is defense in depth on top of that caller
-// discipline — an application-level read-only call (e.g. PlanRefRepair)
+// discipline — an application-level read-only call (e.g. a dry-run planning path)
 // choosing to write due to a bug elsewhere still hits this and fails,
 // rather than silently succeeding.
 //

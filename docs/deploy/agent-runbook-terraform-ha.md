@@ -900,13 +900,14 @@ Read this section before touching an existing (not brand-new) deployment.
   naming and needs an upgrade instead. The modules no longer carry the
   legacy hub-scope grant or the legacy OIDC-signing-key pre-create at all
   (a fresh hub generates and stores its own OIDC key on first boot under
-  the hub-prefixed name) — see
-  [`docs/deploy/migrate-names-cloudrun.md`](migrate-names-cloudrun.md) for
-  the migration that preceded their removal.
+  the hub-prefixed name).
 - **Upgrading an existing hub to a module version without the legacy
-  grant/pre-create:** see
-  [`docs/deploy/migrate-names-cloudrun.md`](migrate-names-cloudrun.md#7-for-terraform-managed-hubs-what-can-be-removed-afterward)
-  §7 for the required run order and what to expect in the plan.
+  grant/pre-create:** completing the hub-prefixed secret-name migration was
+  a prerequisite of an earlier release before upgrading to this module
+  version. Applying a module version without the legacy grant or OIDC
+  pre-create to an *unmigrated* hub deletes the only copy of its OIDC
+  signing key; verify in the Terraform plan that the hub's secrets are
+  already under its hub-prefixed name before applying.
 - **Changing a hub's NFS endpoint is a manual migration.**
   - **Symptom:** a hub apply stops with
     `persistentvolumes "<hub_name>-nfs" already exists` (or the same for

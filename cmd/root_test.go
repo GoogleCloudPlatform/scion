@@ -431,7 +431,6 @@ func TestExecuteUsageOnError_ArgsValidatorsKeepUsage(t *testing.T) {
 		// The old --project <gcp> hint must beat root's required-flag check
 		// (it used to be a PreRunE, which that check pre-empted).
 		{"hub secret migrate: old --project hint", []string{"hub", "secret", "migrate", "--project", "my-gcp"}, gcpProjectFlagHint},
-		{"hub secret migrate-names: old --project hint", []string{"hub", "secret", "migrate-names", "--project", "my-gcp"}, gcpProjectFlagHint},
 		{"project service-accounts add: old --project hint", []string{"project", "service-accounts", "add", "sa@example.iam.gserviceaccount.com", "--project", "my-gcp"}, gcpProjectFlagHint},
 	}
 	for _, tt := range tests {
@@ -904,16 +903,15 @@ func setupNoProjectPreRun(t *testing.T) {
 	autoHelp = false
 }
 
-// TestHubSecretMigrateNamesAndMigrateDoNotRequireProject is a regression test
-// for ptone/scion#2396: `scion hub secret migrate-names` (and its sibling
-// `scion hub secret migrate`) operate directly against the Hub DB and GCP
-// Secret Manager, never reading or resolving the current directory's scion
-// project, so they must not fail with "not in a scion project" when run
-// outside one — without requiring the --global workaround.
-func TestHubSecretMigrateNamesAndMigrateDoNotRequireProject(t *testing.T) {
+// TestHubSecretMigrateDoNotRequireProject is a regression test
+// for ptone/scion#2396: `scion hub secret migrate` operates directly against
+// the Hub DB and GCP Secret Manager, never reading or resolving the current
+// directory's scion project, so it must not fail with "not in a scion project"
+// when run outside one — without requiring the --global workaround.
+func TestHubSecretMigrateDoNotRequireProject(t *testing.T) {
 	setupNoProjectPreRun(t)
 
-	for _, cmd := range []*cobra.Command{hubSecretMigrateNamesCmd, hubSecretMigrateCmd} {
+	for _, cmd := range []*cobra.Command{hubSecretMigrateCmd} {
 		t.Run(cmd.CommandPath(), func(t *testing.T) {
 			// The hook now also enforces required flags (ptone/scion#2859),
 			// so supply --gcp-project as a real invocation must; this test
@@ -933,20 +931,20 @@ func TestHubSecretMigrateNamesAndMigrateDoNotRequireProject(t *testing.T) {
 	}
 }
 
-// TestOrdinaryCommandStillRequiresProject guards against the migrate-names
-// exemption (ptone/scion#2396) becoming too broad: a command that isn't in
-// any exemption list or subtree must still fail with "not in a scion
+// TestOrdinaryCommandStillRequiresProject guards against the hub secret
+// migrate exemption (ptone/scion#2396) becoming too broad: a command that
+// isn't in any exemption list or subtree must still fail with "not in a scion
 // project" when run outside one and without --global. It also checks three
-// commands chosen to share something with the new exemption case's guard
+// commands chosen to share something with the exemption case's guard
 // (`parentName == "secret" && commandInSubtree(cmd, "hub")`) without
 // satisfying all of it, so that dropping either half of the guard would
 // make this test fail:
 //   - configMigrateCmd ("scion config migrate") shares the "migrate" name
 //     but its parent is "config", not "secret", and it has no "hub"
 //     ancestor.
-//   - a synthetic "secret -> migrate-names" tree shares both the
-//     "migrate-names" name and a "secret" parent, but (like the real
-//     top-level "scion secret" command) has no "hub" ancestor. Dropping the
+//   - a synthetic "secret -> migrate" tree shares both the "migrate" name
+//     and a "secret" parent, but (like the real top-level "scion secret"
+//     command) has no "hub" ancestor. Dropping the
 //     "commandInSubtree(cmd, "hub")" half of the guard would wrongly exempt
 //     this tree.
 //   - a synthetic "hub -> other -> migrate" tree has a "hub" ancestor, like
@@ -967,9 +965,9 @@ func TestOrdinaryCommandStillRequiresProject(t *testing.T) {
 	assert.Contains(t, err.Error(), "not in a scion project")
 
 	secretParent := &cobra.Command{Use: "secret"}
-	migrateNamesChild := &cobra.Command{Use: "migrate-names"}
-	secretParent.AddCommand(migrateNamesChild)
-	err = rootCmd.PersistentPreRunE(migrateNamesChild, []string{})
+	secretMigrateChild := &cobra.Command{Use: "migrate"}
+	secretParent.AddCommand(secretMigrateChild)
+	err = rootCmd.PersistentPreRunE(secretMigrateChild, []string{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not in a scion project")
 

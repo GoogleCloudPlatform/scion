@@ -216,7 +216,6 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `hub auth` (all) | Y | - |
 | `hub token` (all) | Y | - |
 | `hub secret` (all) | Y | - |
-| `hub secret migrate-names` | Y | - |
 | `hub env` (all) | Y | - |
 | `hub notifications` | Y | - |
 | `init` | Y | - |

@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -144,4 +145,36 @@ func TestResolveSecretMigrateHubID_NilConfig(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "pass --hub-id explicitly")
 	})
+}
+
+func TestPrintSecretMigrateHubID_WritesToCommandOutNotStdout(t *testing.T) {
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+
+	printSecretMigrateHubID(cmd, "hub-1", "scion-abc123def456-")
+
+	assert.Equal(t, "Using hub ID: hub-1 (prefix: scion-abc123def456-)\n", buf.String())
+}
+
+func TestStripDSNQueryParam(t *testing.T) {
+	cases := []struct {
+		name string
+		dsn  string
+		key  string
+		want string
+	}{
+		{"no query at all", "file:/tmp/x.db", "mode", "file:/tmp/x.db"},
+		{"key alone", "file:/tmp/x.db?mode", "mode", "file:/tmp/x.db"},
+		{"key with value among others", "file:/tmp/x.db?mode=rwc&cache=shared", "mode", "file:/tmp/x.db?cache=shared"},
+		{"key with value, only param", "file:/tmp/x.db?mode=rwc", "mode", "file:/tmp/x.db"},
+		{"similarly-prefixed key is kept", "file:/tmp/x.db?modex=1", "mode", "file:/tmp/x.db?modex=1"},
+		{"key not present", "file:/tmp/x.db?cache=shared", "mode", "file:/tmp/x.db?cache=shared"},
+		{"key appears twice", "file:/tmp/x.db?mode=ro&cache=shared&mode=rwc", "mode", "file:/tmp/x.db?cache=shared"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, stripDSNQueryParam(c.dsn, c.key))
+		})
+	}
 }

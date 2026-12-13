@@ -118,10 +118,9 @@ func TestWindowsGate_RefusesServerAndBroker(t *testing.T) {
 		{[]string{"expose"}, "expose"},
 		{[]string{"server"}, "server"},
 		// Commands with required flags or flag groups, given none: the
-		// refusal, not a required-flag error. hub secret migrate and
-		// hub secret migrate-names both write the local hub database.
+		// refusal, not a required-flag error. hub secret migrate writes
+		// the local hub database.
 		{[]string{"hub", "secret", "migrate"}, "hub secret migrate"},
-		{[]string{"hub", "secret", "migrate-names"}, "hub secret migrate-names"},
 		{[]string{"server", "migrate"}, "server migrate"},
 		{[]string{"project", "visitors", "add"}, "project visitors add"},
 		// Arguments and flags the real command would reject still get the
@@ -223,9 +222,9 @@ func TestWindowsGate_AllowsUseOnlyUnderProject(t *testing.T) {
 // shows the copied tree does carry those rules before gating.
 func TestWindowsGate_DropsFlagValidationOnGatedCommands(t *testing.T) {
 	root, _ := gateTestTree(t)
-	migrate := resolveCommandPath(root, "hub.secret.migrate-names")
+	migrate := resolveCommandPath(root, "hub.secret.migrate")
 	require.NotNil(t, migrate)
-	require.Error(t, migrate.ValidateRequiredFlags(), "control: hub secret migrate-names has required flags before gating")
+	require.Error(t, migrate.ValidateRequiredFlags(), "control: hub secret migrate has required flags before gating")
 	visitors := resolveCommandPath(root, "project.visitors.add")
 	require.NotNil(t, visitors)
 	require.Error(t, visitors.ValidateFlagGroups(), "control: project visitors add has a one-required group before gating")
@@ -248,7 +247,7 @@ func TestWindowsGate_DropsFlagValidationOnGatedCommands(t *testing.T) {
 	}
 	walk(root, "")
 	// The real tree keeps its rules: the copy's annotations were stripped.
-	assert.Error(t, resolveCommandPath(rootCmd, "hub.secret.migrate-names").ValidateRequiredFlags())
+	assert.Error(t, resolveCommandPath(rootCmd, "hub.secret.migrate").ValidateRequiredFlags())
 }
 
 // TestWindowsGate_RefusesBeforeProjectResolution: root's PersistentPreRunE

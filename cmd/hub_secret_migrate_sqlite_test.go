@@ -30,6 +30,7 @@ import (
 	smpb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -37,13 +38,111 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-// secretMigrateFaultSMClient wraps migrateNamesMockSMClient to record
+// secretMigrateMockSMClient is a minimal secret.SMClient fake for exercising
+// hub secret migrate against GCPBackend without any GCP network calls.
+type secretMigrateMockSMClient struct {
+	mu       sync.Mutex
+	secrets  map[string]*smpb.Secret
+	versions map[string][]byte
+}
+
+var _ secret.SMClient = (*secretMigrateMockSMClient)(nil)
+
+func newSecretMigrateMockSMClient() *secretMigrateMockSMClient {
+	return &secretMigrateMockSMClient{
+		secrets:  make(map[string]*smpb.Secret),
+		versions: make(map[string][]byte),
+	}
+}
+
+func (m *secretMigrateMockSMClient) CreateSecret(_ context.Context, req *smpb.CreateSecretRequest) (*smpb.Secret, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fullName := fmt.Sprintf("%s/secrets/%s", req.Parent, req.SecretId)
+	if _, exists := m.secrets[fullName]; exists {
+		return nil, status.Errorf(codes.AlreadyExists, "secret %s already exists", fullName)
+	}
+	sec := &smpb.Secret{Name: fullName, Labels: req.Secret.GetLabels()}
+	m.secrets[fullName] = sec
+	return sec, nil
+}
+
+func (m *secretMigrateMockSMClient) AddSecretVersion(_ context.Context, req *smpb.AddSecretVersionRequest) (*smpb.SecretVersion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.secrets[req.Parent]; !exists {
+		return nil, status.Errorf(codes.NotFound, "secret %s not found", req.Parent)
+	}
+	m.versions[req.Parent] = req.Payload.Data
+	return &smpb.SecretVersion{Name: req.Parent + "/versions/1"}, nil
+}
+
+func (m *secretMigrateMockSMClient) AccessSecretVersion(_ context.Context, req *smpb.AccessSecretVersionRequest) (*smpb.AccessSecretVersionResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	name := req.Name
+	for _, suffix := range []string{"/versions/latest", "/versions/1"} {
+		if strings.HasSuffix(name, suffix) {
+			name = strings.TrimSuffix(name, suffix)
+			break
+		}
+	}
+	data, exists := m.versions[name]
+	if !exists {
+		return nil, status.Errorf(codes.NotFound, "version not found for %s", req.Name)
+	}
+	return &smpb.AccessSecretVersionResponse{Name: req.Name, Payload: &smpb.SecretPayload{Data: data}}, nil
+}
+
+func (m *secretMigrateMockSMClient) DeleteSecret(_ context.Context, req *smpb.DeleteSecretRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.secrets[req.Name]; !exists {
+		return status.Errorf(codes.NotFound, "secret %s not found", req.Name)
+	}
+	delete(m.secrets, req.Name)
+	delete(m.versions, req.Name)
+	return nil
+}
+
+func (m *secretMigrateMockSMClient) GetSecret(_ context.Context, req *smpb.GetSecretRequest) (*smpb.Secret, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sec, exists := m.secrets[req.Name]
+	if !exists {
+		return nil, status.Errorf(codes.NotFound, "secret %s not found", req.Name)
+	}
+	return sec, nil
+}
+
+func (m *secretMigrateMockSMClient) Close() error { return nil }
+
+func (m *secretMigrateMockSMClient) seed(t *testing.T, projectID, smName, value string) {
+	t.Helper()
+	ctx := context.Background()
+	fullName := fmt.Sprintf("projects/%s/secrets/%s", projectID, smName)
+	_, err := m.CreateSecret(ctx, &smpb.CreateSecretRequest{
+		Parent:   fmt.Sprintf("projects/%s", projectID),
+		SecretId: smName,
+		Secret:   &smpb.Secret{},
+	})
+	require.NoError(t, err)
+	_, err = m.AddSecretVersion(ctx, &smpb.AddSecretVersionRequest{
+		Parent:  fullName,
+		Payload: &smpb.SecretPayload{Data: []byte(value)},
+	})
+	require.NoError(t, err)
+}
+
+// secretMigrateFaultSMClient wraps secretMigrateMockSMClient to record
 // AccessSecretVersion and AddSecretVersion calls and allow injecting read-back
 // mismatches or errors per secret path.
 type secretMigrateFaultSMClient struct {
-	*migrateNamesMockSMClient
+	*secretMigrateMockSMClient
 	fmu         sync.Mutex
 	accessCount int
 	addCount    int
@@ -53,9 +152,9 @@ type secretMigrateFaultSMClient struct {
 
 func newSecretMigrateFaultSMClient() *secretMigrateFaultSMClient {
 	return &secretMigrateFaultSMClient{
-		migrateNamesMockSMClient: newMigrateNamesMockSMClient(),
-		accessData:               make(map[string][]byte),
-		accessErr:                make(map[string]error),
+		secretMigrateMockSMClient: newSecretMigrateMockSMClient(),
+		accessData:                make(map[string][]byte),
+		accessErr:                 make(map[string]error),
 	}
 }
 
@@ -63,7 +162,7 @@ func (f *secretMigrateFaultSMClient) AddSecretVersion(ctx context.Context, req *
 	f.fmu.Lock()
 	f.addCount++
 	f.fmu.Unlock()
-	return f.migrateNamesMockSMClient.AddSecretVersion(ctx, req)
+	return f.secretMigrateMockSMClient.AddSecretVersion(ctx, req)
 }
 
 func (f *secretMigrateFaultSMClient) AccessSecretVersion(ctx context.Context, req *smpb.AccessSecretVersionRequest) (*smpb.AccessSecretVersionResponse, error) {
@@ -82,7 +181,7 @@ func (f *secretMigrateFaultSMClient) AccessSecretVersion(ctx context.Context, re
 	if hasData {
 		return &smpb.AccessSecretVersionResponse{Name: req.Name, Payload: &smpb.SecretPayload{Data: data}}, nil
 	}
-	return f.migrateNamesMockSMClient.AccessSecretVersion(ctx, req)
+	return f.secretMigrateMockSMClient.AccessSecretVersion(ctx, req)
 }
 
 func (f *secretMigrateFaultSMClient) latestValue(ref string) (string, bool) {
@@ -492,4 +591,87 @@ func TestHubSecretMigrate_DryRunMakesNoWrites(t *testing.T) {
 		assert.NotContains(t, stdout, sensitive)
 		assert.NotContains(t, stderr, sensitive)
 	}
+}
+
+func TestOpenSecretMigrateStore_UnsupportedDriver(t *testing.T) {
+	cfg := &config.GlobalConfig{Database: config.DatabaseConfig{Driver: "mysql", URL: "unused"}}
+	_, err := openSecretMigrateStore(context.Background(), cfg, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "mysql")
+}
+
+func TestOpenSecretMigrateStore_SQLiteDefaultAndExplicit(t *testing.T) {
+	for _, driver := range []string{"", "sqlite"} {
+		t.Run(fmt.Sprintf("driver=%q", driver), func(t *testing.T) {
+			dbPath := "file:" + t.TempDir() + "/secret-migrate-test.db"
+			cfg := &config.GlobalConfig{Database: config.DatabaseConfig{Driver: driver, URL: dbPath}}
+			cs, err := openSecretMigrateStore(context.Background(), cfg, false)
+			require.NoError(t, err)
+			defer func() { _ = cs.Close() }()
+			_, err = cs.ListSecrets(context.Background(), store.SecretFilter{})
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestOpenSecretMigrateStore_DryRunFailsOnMissingFile(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "secret-migrate-dry-run-missing.db")
+	cfg := &config.GlobalConfig{Database: config.DatabaseConfig{Driver: "sqlite", URL: "file:" + dbPath}}
+
+	_, err := openSecretMigrateStore(context.Background(), cfg, true /* dryRun */)
+	require.Error(t, err, "opening a nonexistent database read-only must fail, not silently create it")
+
+	if _, statErr := os.Stat(dbPath); !os.IsNotExist(statErr) {
+		t.Errorf("--dry-run must not create the database file; stat error: %v", statErr)
+	}
+}
+
+func TestOpenSecretMigrateStore_DryRunReadsExistingWithoutWriting(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "secret-migrate-dry-run-existing.db")
+	cfg := &config.GlobalConfig{Database: config.DatabaseConfig{Driver: "sqlite", URL: "file:" + dbPath}}
+
+	seedCS, err := openSecretMigrateStore(context.Background(), cfg, false)
+	require.NoError(t, err)
+	require.NoError(t, seedCS.CreateSecret(context.Background(), &store.Secret{
+		ID: tid("dry-run-existing"), Key: "API_KEY", Scope: "user", ScopeID: "user-1",
+	}))
+	require.NoError(t, seedCS.Close())
+
+	cs, err := openSecretMigrateStore(context.Background(), cfg, true /* dryRun */)
+	require.NoError(t, err, "dry-run must still be able to read an existing, already-migrated database")
+	defer func() { _ = cs.Close() }()
+
+	secrets, err := cs.ListSecrets(context.Background(), store.SecretFilter{})
+	require.NoError(t, err)
+	assert.Len(t, secrets, 1)
+
+	err = cs.CreateSecret(context.Background(), &store.Secret{ID: tid("dry-run-write-attempt"), Key: "OTHER", Scope: "user", ScopeID: "user-1"})
+	assert.Error(t, err, "a write through the --dry-run (read-only) connection must fail")
+}
+
+func TestCheckSecretMigrateHubIDAgainstExistingRecords_MismatchRefused(t *testing.T) {
+	ctx := context.Background()
+	db := newTestStore(t)
+	require.NoError(t, db.CreateSecret(ctx, &store.Secret{
+		ID: tid("hub-scope-existing"), Key: hub.SecretKeyAgentSigningKey, Scope: store.ScopeHub, ScopeID: "old-hub-id",
+	}))
+
+	err := checkSecretMigrateHubIDAgainstExistingRecords(ctx, db, "new-hub-id")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "old-hub-id")
+}
+
+func TestCheckSecretMigrateHubIDAgainstExistingRecords_MatchAllowed(t *testing.T) {
+	ctx := context.Background()
+	db := newTestStore(t)
+	require.NoError(t, db.CreateSecret(ctx, &store.Secret{
+		ID: tid("hub-scope-existing-match"), Key: hub.SecretKeyAgentSigningKey, Scope: store.ScopeHub, ScopeID: "hub-1",
+	}))
+
+	assert.NoError(t, checkSecretMigrateHubIDAgainstExistingRecords(ctx, db, "hub-1"))
+}
+
+func TestCheckSecretMigrateHubIDAgainstExistingRecords_NoRecordsAllowed(t *testing.T) {
+	db := newTestStore(t)
+	assert.NoError(t, checkSecretMigrateHubIDAgainstExistingRecords(context.Background(), db, "any-hub-id"))
 }

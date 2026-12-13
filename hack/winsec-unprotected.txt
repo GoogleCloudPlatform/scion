@@ -56,6 +56,6 @@ pkg/runtimebroker/start_context.go not protected on Windows: gated (runtime brok
 pkg/runtimebroker/workspace_handlers.go not protected on Windows: gated (runtime broker)
 pkg/sciontool/substrate/private_tmp_dir.go not protected on Windows: gated (in-container sciontool)
 pkg/sciontool/substrate/server.go not protected on Windows: gated (in-container sciontool)
-pkg/store/entadapter/timestamp_normalize.go not protected on Windows: gated (hub database snapshot; hub server and the gated hub.secret.migrate/migrate-names)
+pkg/store/entadapter/timestamp_normalize.go not protected on Windows: gated (hub database snapshot; hub server and the gated hub.secret.migrate)
 pkg/transfer/mode.go not protected on Windows: gated (template and harness-config pull, broker template cache)
 pkg/transfer/normalize.go not protected on Windows: gated (hub server resource normalization)
