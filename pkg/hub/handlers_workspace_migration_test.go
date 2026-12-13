@@ -270,7 +270,7 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 	}
 	if migratedProj.Labels[store.LabelWorkspaceMode] != store.WorkspaceModePerAgent ||
 		migratedProj.Labels[store.LabelCloneURL] != "https://github.com/org/repo.git" ||
-		migratedProj.Labels[store.LabelSourceURL] != "github.com/org/repo" ||
+		migratedProj.Labels[store.LabelSourceURL] != "https://github.com/org/repo" ||
 		migratedProj.Labels[store.LabelDefaultBranch] != "main" {
 		t.Fatalf("migrated labels = %v", migratedProj.Labels)
 	}
