@@ -51,6 +51,7 @@ var (
 	preflightDBFlag            string
 	preflightConfigPath        string
 	preflightSettingsOnly      bool
+	preflightHosted            bool
 )
 
 var serverPreflightCmd = &cobra.Command{
@@ -83,6 +84,8 @@ migration runs. The command writes no file. Put flags after
 		return runServerPreflight(cmd.Context(), preflightOptions{
 			executor:     cmd.Flags().Changed("colocated-broker-id"),
 			settingsOnly: preflightSettingsOnly,
+			hosted:       preflightHosted,
+			hostedSet:    cmd.Flags().Changed("hosted"),
 			brokerID:     preflightColocatedBrokerID,
 			dbFlag:       preflightDBFlag,
 			configPath:   preflightConfigPath,
@@ -101,12 +104,20 @@ func init() {
 	f.StringVar(&preflightDBFlag, "db", "", "Database DSN for a run by hand (ignored with --colocated-broker-id)")
 	f.StringVarP(&preflightConfigPath, "config", "c", "", "Path to the server configuration file the hub was started with")
 	f.BoolVar(&preflightSettingsOnly, "settings-only", false, "Run only settings checks that require no database")
+	f.BoolVar(&preflightHosted, "hosted", false, "Validate startup config as a hosted deployment (overrides server.mode / SCION_SERVER_MODE)")
 }
 
-// isNoWriteCommand reports whether cmd is "scion server preflight" or
-// "scion runtime-broker convert", which must not write: the root hook turns
-// internal/writesonread on for them.
+// isNoWriteCommand reports whether cmd is a no-write command ("scion server
+// preflight", "scion server migrate --preflight-only", or "scion runtime-broker
+// convert"): the root hook turns internal/writesonread on for them before any
+// settings load.
 func isNoWriteCommand(cmd *cobra.Command) bool {
+	return isNoWriteCommandWithArgs(cmd, nil)
+}
+
+// isNoWriteCommandWithArgs checks whether cmd (with optional unparsed trailing
+// CLI arguments from rootCmd.Find before flag parsing) is a no-write command.
+func isNoWriteCommandWithArgs(cmd *cobra.Command, unparsedArgs []string) bool {
 	if cmd == nil {
 		return false
 	}
@@ -114,6 +125,15 @@ func isNoWriteCommand(cmd *cobra.Command) bool {
 	switch cmd.Name() {
 	case "preflight":
 		parentName = "server"
+	case "migrate":
+		parentName = "server"
+		preflightOnly := false
+		if f := cmd.Flags().Lookup("preflight-only"); f != nil && f.Value.String() == "true" {
+			preflightOnly = true
+		}
+		if !preflightOnly && !argsHasPreflightOnly(unparsedArgs) {
+			return false
+		}
 	case "convert":
 		// Every convert mode, the write modes included (convert-apply
 		// design section 3, erratum E1): the guard blocks loader and
@@ -131,11 +151,35 @@ func isNoWriteCommand(cmd *cobra.Command) bool {
 	return parent != nil && parent.Name() == parentName && parent.Parent() != nil && !parent.Parent().HasParent()
 }
 
+// argsHasPreflightOnly reports whether unparsed CLI args enable --preflight-only.
+func argsHasPreflightOnly(args []string) bool {
+	enabled := false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		switch a {
+		case "--preflight-only", "--preflight-only=true", "--preflight-only=1":
+			enabled = true
+		case "--preflight-only=false", "--preflight-only=0":
+			enabled = false
+		}
+	}
+	return enabled
+}
+
 // applyNoWriteGuard turns internal/writesonread on when cmd must not
-// write. Execute calls it before any settings load, and the root hook at
-// its top; every other command is unaffected.
+// write. PersistentPreRunE calls it after flag parsing; Execute calls
+// applyNoWriteGuardWithArgs before any settings load. Every other command
+// is unaffected.
 func applyNoWriteGuard(cmd *cobra.Command) {
 	if isNoWriteCommand(cmd) {
+		writesonread.Set()
+	}
+}
+
+func applyNoWriteGuardWithArgs(cmd *cobra.Command, unparsedArgs []string) {
+	if isNoWriteCommandWithArgs(cmd, unparsedArgs) {
 		writesonread.Set()
 	}
 }
@@ -144,6 +188,8 @@ func applyNoWriteGuard(cmd *cobra.Command) {
 type preflightOptions struct {
 	executor     bool // --colocated-broker-id given
 	settingsOnly bool // --settings-only given
+	hosted       bool // --hosted value
+	hostedSet    bool // --hosted flag explicitly passed
 	brokerID     string
 	dbFlag       string
 	configPath   string
@@ -190,7 +236,9 @@ func preflightRun(ctx context.Context, o preflightOptions) (preflight.Report, er
 			GlobalDir:        globalDir,
 			ServerConfigPath: o.configPath,
 		}
-		return preflight.NewSettingsRegistry().RunAll(ctx, env), nil
+		reg := preflight.NewSettingsRegistry()
+		reg.Register(serverStartupConfigCheck(o, nil))
+		return reg.RunAll(ctx, env), nil
 	}
 	if o.executor && o.envDSN == "" {
 		return preflight.Report{}, fmt.Errorf("%s is required when --colocated-broker-id is given", preflightDBEnv)
@@ -236,7 +284,12 @@ func preflightRun(ctx context.Context, o preflightOptions) (preflight.Report, er
 		ColocatedBrokerID: o.brokerID,
 		DB:                newPreflightReader(tx.Client(), o.brokerID), // every read inside the one snapshot
 	}
-	return preflight.NewDefaultRegistry().RunAll(ctx, env), nil
+	preflightCfg := *cfg
+	preflightCfg.Database.Driver = driver
+	preflightCfg.Database.URL = dsn
+	reg := preflight.NewDefaultRegistry()
+	reg.Register(serverStartupConfigCheck(o, &preflightCfg))
+	return reg.RunAll(ctx, env), nil
 }
 
 // resolvePreflightDSN returns the driver and DSN to open. Executor-invoked,

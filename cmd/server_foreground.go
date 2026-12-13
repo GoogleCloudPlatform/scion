@@ -1847,7 +1847,7 @@ func validateHostedBasic(cfg *config.GlobalConfig) {
 		return
 	}
 	if enableHub && strings.EqualFold(cfg.Database.Driver, "postgres") && !isHADeployment(cfg) && cfg.Hub.IsHubIDUnconfigured() {
-		log.Println("Warning: single-node PostgreSQL hub has no explicit server.hub.hub_id; using persisted hub-id file. Set server.hub.hub_id (or SCION_SERVER_HUB_HUBID) for GCS storage stability and to enable hub.lifecycle_events.")
+		log.Println("Warning: " + singleNodePostgresUnpinnedHubIDWarning)
 	}
 	// A keyring file supplies durable keys to every replica: no session
 	// secret is expected.
@@ -1855,7 +1855,7 @@ func validateHostedBasic(cfg *config.GlobalConfig) {
 		return
 	}
 	if strings.TrimSpace(resolveSessionSecret()) == "" {
-		log.Println("Warning: no session secret set; sessions will not survive restarts. Set --session-secret or SCION_SERVER_SESSION_SECRET for durable sessions.")
+		log.Println("Warning: " + hostedNoSessionSecretWarning)
 	}
 }
 
@@ -1868,6 +1868,21 @@ func validateHostedHAPreflight(cfg *config.GlobalConfig) error {
 	if !hostedHAGuardsRequired(cfg) {
 		return nil
 	}
+	errs, _ := validateHostedHAPreflightCore(cfg, hostedHASigningKeyPresent, true, true)
+	if len(errs) > 0 {
+		return errs[0].err
+	}
+	return nil
+}
+
+// validateHostedHAPreflightCore runs the hosted-HA consistency and IAP checks.
+// When mutate is true (server start), it normalizes IAP audiences in place;
+// when logWarnings is true, it logs the bootstrap placeholder audience warning.
+// In read-only preflight mode (mutate=false, logWarnings=false), it collects
+// every failing gate in order without mutating cfg or logging directly.
+func validateHostedHAPreflightCore(cfg *config.GlobalConfig, signingKeyCheck func() error, mutate, logWarnings bool) ([]startupPreflightError, string) {
+	var errs []startupPreflightError
+	var placeholderAudience string
 
 	// --- Universal HA consistency checks (all auth modes) ---
 
@@ -1879,22 +1894,49 @@ func validateHostedHAPreflight(cfg *config.GlobalConfig) error {
 	// multi-instance runtimes without K_SERVICE (such as GKE), the fallback
 	// derives from the host.
 	if cfg.Hub.IsHubIDUnconfigured() {
-		return fmt.Errorf("hosted HA deployment requires an explicit server.hub.hub_id; a derived hub ID is implicit, tied to the service name (or host), and not portable across renames or redeployments, risking mismatched GCS prefixes and secret scopes")
+		errs = append(errs, startupPreflightError{
+			code:        "ha_hub_id_missing",
+			err:         fmt.Errorf("hosted HA deployment requires an explicit server.hub.hub_id; a derived hub ID is implicit, tied to the service name (or host), and not portable across renames or redeployments, risking mismatched GCS prefixes and secret scopes"),
+			safeMessage: "hosted HA deployment requires an explicit server.hub.hub_id",
+			remediation: "set server.hub.hub_id or SCION_SERVER_HUB_HUBID",
+		})
 	}
 
 	if !strings.EqualFold(cfg.Database.Driver, "postgres") {
-		return fmt.Errorf("hosted HA deployment requires server.database.driver=postgres; got %q (single-instance VM deployments do not require Postgres)", cfg.Database.Driver)
+		errs = append(errs, startupPreflightError{
+			code:        "ha_database_driver",
+			err:         fmt.Errorf("hosted HA deployment requires server.database.driver=postgres; got %q (single-instance VM deployments do not require Postgres)", cfg.Database.Driver),
+			safeMessage: "hosted HA deployment requires server.database.driver=postgres",
+			remediation: "set server.database.driver to postgres and configure server.database.url",
+		})
 	}
 	if strings.TrimSpace(cfg.Database.URL) == "" {
-		return fmt.Errorf("hosted HA deployment requires server.database.url for Postgres")
+		errs = append(errs, startupPreflightError{
+			code:        "ha_postgres_url_missing",
+			err:         fmt.Errorf("hosted HA deployment requires server.database.url for Postgres"),
+			safeMessage: "hosted HA deployment requires server.database.url for Postgres",
+			remediation: "set server.database.url or SCION_SERVER_DATABASE_URL",
+		})
 	}
 
 	if !strings.EqualFold(cfg.Storage.Provider, "gcs") || strings.TrimSpace(cfg.Storage.Bucket) == "" {
-		return fmt.Errorf("hosted HA deployment requires server.storage.provider=gcs and server.storage.bucket; local storage is not HA-safe")
+		errs = append(errs, startupPreflightError{
+			code:        "ha_storage_gcs_required",
+			err:         fmt.Errorf("hosted HA deployment requires server.storage.provider=gcs and server.storage.bucket; local storage is not HA-safe"),
+			safeMessage: "hosted HA deployment requires server.storage.provider=gcs and server.storage.bucket",
+			remediation: "set server.storage.provider to gcs and configure server.storage.bucket",
+		})
 	}
 
-	if err := hostedHASigningKeyPresent(); err != nil {
-		return err
+	if signingKeyCheck != nil {
+		if err := signingKeyCheck(); err != nil {
+			errs = append(errs, startupPreflightError{
+				code:        "ha_signing_key_missing",
+				err:         err,
+				safeMessage: "hosted HA deployment requires a durable signing key or session secret",
+				remediation: "set SCION_SERVER_SESSION_SECRET (--session-secret) or configure server.keyring_file",
+			})
+		}
 	}
 
 	// --- IAP-specific validation (proxy mode only) ---
@@ -1908,59 +1950,102 @@ func validateHostedHAPreflight(cfg *config.GlobalConfig) error {
 			if cfg.Auth.Proxy != nil {
 				provider = cfg.Auth.Proxy.Provider
 			}
-			return fmt.Errorf("hosted HA deployment requires server.auth.proxy.provider=iap; got %q", provider)
-		}
-		if cfg.Auth.Proxy.IAP == nil || strings.TrimSpace(cfg.Auth.Proxy.IAP.Audience) == "" {
-			return fmt.Errorf("hosted HA deployment requires server.auth.proxy.iap.audience")
-		}
-		proxyAudience := strings.TrimRight(strings.TrimSpace(cfg.Auth.Proxy.IAP.Audience), "/")
-		if !isSupportedIAPAudience(proxyAudience) {
-			return fmt.Errorf("hosted HA deployment requires a supported IAP audience: Cloud Run (/projects/<number>/locations/<region>/services/<service>) or GCLB (/projects/<number>/global/backendServices/<id>); got %q", proxyAudience)
-		}
-		// Normalize the audience in-place so downstream consumers (IAP JWT
-		// validation, endpoint derivation) see the trimmed value.  Without this
-		// a trailing slash would pass preflight but cause a runtime audience
-		// mismatch in IAP token verification.
-		cfg.Auth.Proxy.IAP.Audience = proxyAudience
-		// The GKE + GCLB bootstrap flow deliberately allows a placeholder audience
-		// on the first deploy, because the backend-service ID only exists once the
-		// ingress has reconciled.  Preflight stays non-fatal for that case, but an
-		// operator who never completes the follow-up upgrade would otherwise get a
-		// hub that looks healthy and 401s every real request.
-		if isLikelyPlaceholderAudience(proxyAudience) {
-			log.Printf("WARNING: IAP audience %q looks like a bootstrap placeholder. "+
-				"IAP token validation will FAIL on real requests until a valid "+
-				"backend-service audience is configured. After your ingress "+
-				"reconciles, update auth.proxy.iap.audience with the real "+
-				"backend-service ID and restart.", proxyAudience)
+			errs = append(errs, startupPreflightError{
+				code:        "ha_iap_provider",
+				err:         fmt.Errorf("hosted HA deployment requires server.auth.proxy.provider=iap; got %q", provider),
+				safeMessage: "hosted HA deployment requires server.auth.proxy.provider=iap",
+				remediation: "set server.auth.proxy.provider to iap",
+			})
+		} else if cfg.Auth.Proxy.IAP == nil || strings.TrimSpace(cfg.Auth.Proxy.IAP.Audience) == "" {
+			errs = append(errs, startupPreflightError{
+				code:        "ha_iap_audience_missing",
+				err:         fmt.Errorf("hosted HA deployment requires server.auth.proxy.iap.audience"),
+				safeMessage: "hosted HA deployment requires server.auth.proxy.iap.audience",
+				remediation: "set server.auth.proxy.iap.audience to the Cloud Run or GCLB IAP audience",
+			})
+		} else {
+			proxyAudience := strings.TrimRight(strings.TrimSpace(cfg.Auth.Proxy.IAP.Audience), "/")
+			if !isSupportedIAPAudience(proxyAudience) {
+				errs = append(errs, startupPreflightError{
+					code:        "ha_iap_audience_invalid",
+					err:         fmt.Errorf("hosted HA deployment requires a supported IAP audience: Cloud Run (/projects/<number>/locations/<region>/services/<service>) or GCLB (/projects/<number>/global/backendServices/<id>); got %q", proxyAudience),
+					safeMessage: "server.auth.proxy.iap.audience is not a supported Cloud Run or GCLB IAP audience",
+					remediation: "set server.auth.proxy.iap.audience to a valid Cloud Run or GCLB IAP audience path",
+				})
+			} else {
+				if mutate {
+					// Normalize the audience in-place so downstream consumers (IAP JWT
+					// validation, endpoint derivation) see the trimmed value.  Without this
+					// a trailing slash would pass preflight but cause a runtime audience
+					// mismatch in IAP token verification.
+					cfg.Auth.Proxy.IAP.Audience = proxyAudience
+				}
+				// The GKE + GCLB bootstrap flow deliberately allows a placeholder audience
+				// on the first deploy, because the backend-service ID only exists once the
+				// ingress has reconciled.  Preflight stays non-fatal for that case, but an
+				// operator who never completes the follow-up upgrade would otherwise get a
+				// hub that looks healthy and 401s every real request.
+				if isLikelyPlaceholderAudience(proxyAudience) {
+					placeholderAudience = proxyAudience
+					if logWarnings {
+						log.Printf("WARNING: IAP audience %q looks like a bootstrap placeholder. "+
+							"IAP token validation will FAIL on real requests until a valid "+
+							"backend-service audience is configured. After your ingress "+
+							"reconciles, update auth.proxy.iap.audience with the real "+
+							"backend-service ID and restart.", proxyAudience)
+					}
+				}
+			}
 		}
 
 		if cfg.Auth.Transport == nil {
-			return fmt.Errorf("hosted HA deployment requires server.auth.transport; do not use server.transport")
-		}
-		if cfg.Auth.Transport.Mode != "iap" {
-			return fmt.Errorf("hosted HA deployment requires server.auth.transport.mode=iap; got %q", cfg.Auth.Transport.Mode)
-		}
-		transportAudience := strings.TrimRight(strings.TrimSpace(cfg.Auth.Transport.OIDCAudience), "/")
-		if transportAudience == "" {
-			return fmt.Errorf("hosted HA deployment requires server.auth.transport.oidc_audience")
-		}
-		// Normalize in-place so downstream consumers (token minting,
-		// validation) see the trimmed value — matching the proxy audience
-		// normalization above.
-		cfg.Auth.Transport.OIDCAudience = transportAudience
-		// Note: transport.oidc_audience and proxy.iap.audience are intentionally
-		// allowed to differ. proxy.iap.audience is the IAP audience resource path
-		// (Cloud Run or GCLB) used for validating incoming IAP-signed JWTs, while
-		// transport.oidc_audience is the audience minted into OIDC tokens for
-		// dispatched agents (typically the IAP OAuth client ID). IAP requires
-		// the OAuth client ID format for token validation, not the resource path.
-		if strings.TrimSpace(cfg.Auth.Transport.PlatformAuthSA) == "" {
-			return fmt.Errorf("hosted HA deployment requires server.auth.transport.platform_auth_sa")
+			errs = append(errs, startupPreflightError{
+				code:        "ha_iap_transport_missing",
+				err:         fmt.Errorf("hosted HA deployment requires server.auth.transport; do not use server.transport"),
+				safeMessage: "hosted HA deployment requires server.auth.transport",
+				remediation: "configure server.auth.transport with mode=iap",
+			})
+		} else {
+			if cfg.Auth.Transport.Mode != "iap" {
+				errs = append(errs, startupPreflightError{
+					code:        "ha_iap_transport_mode",
+					err:         fmt.Errorf("hosted HA deployment requires server.auth.transport.mode=iap; got %q", cfg.Auth.Transport.Mode),
+					safeMessage: "hosted HA deployment requires server.auth.transport.mode=iap",
+					remediation: "set server.auth.transport.mode to iap",
+				})
+			}
+			transportAudience := strings.TrimRight(strings.TrimSpace(cfg.Auth.Transport.OIDCAudience), "/")
+			if transportAudience == "" {
+				errs = append(errs, startupPreflightError{
+					code:        "ha_iap_transport_audience_missing",
+					err:         fmt.Errorf("hosted HA deployment requires server.auth.transport.oidc_audience"),
+					safeMessage: "hosted HA deployment requires server.auth.transport.oidc_audience",
+					remediation: "set server.auth.transport.oidc_audience",
+				})
+			} else if mutate {
+				// Normalize in-place so downstream consumers (token minting,
+				// validation) see the trimmed value — matching the proxy audience
+				// normalization above.
+				cfg.Auth.Transport.OIDCAudience = transportAudience
+			}
+			// Note: transport.oidc_audience and proxy.iap.audience are intentionally
+			// allowed to differ. proxy.iap.audience is the IAP audience resource path
+			// (Cloud Run or GCLB) used for validating incoming IAP-signed JWTs, while
+			// transport.oidc_audience is the audience minted into OIDC tokens for
+			// dispatched agents (typically the IAP OAuth client ID). IAP requires
+			// the OAuth client ID format for token validation, not the resource path.
+			if strings.TrimSpace(cfg.Auth.Transport.PlatformAuthSA) == "" {
+				errs = append(errs, startupPreflightError{
+					code:        "ha_iap_platform_auth_sa_missing",
+					err:         fmt.Errorf("hosted HA deployment requires server.auth.transport.platform_auth_sa"),
+					safeMessage: "hosted HA deployment requires server.auth.transport.platform_auth_sa",
+					remediation: "set server.auth.transport.platform_auth_sa",
+				})
+			}
 		}
 	}
 
-	return nil
+	return errs, placeholderAudience
 }
 
 // validateServerPreflight validates settings that matter only when this
@@ -1972,85 +2057,164 @@ func validateServerPreflight(cfg *config.GlobalConfig) error {
 	if !enableHub || cfg == nil {
 		return nil
 	}
+	errs := validateServerPreflightCore(cfg, sessionSecretValue(), serverSigningRingFromFile(), true, true)
+	if len(errs) > 0 {
+		return errs[0].err
+	}
+	return nil
+}
+
+// validateServerPreflightCore runs the Hub-wide startup setting validations.
+// When mutate is true (server start), it normalizes validated fields in place
+// and stops at the first error (matching legacy startup semantics); when mutate
+// is false (read-only preflight), it never modifies cfg and collects all errors.
+func validateServerPreflightCore(cfg *config.GlobalConfig, sessionSecret string, signingRing *keyring.SigningRing, mutate, logWarnings bool) []startupPreflightError {
+	var errs []startupPreflightError
+	record := func(code string, err error, safeMessage, remediation string) bool {
+		if err == nil {
+			return false
+		}
+		errs = append(errs, startupPreflightError{
+			code:        code,
+			err:         err,
+			safeMessage: safeMessage,
+			remediation: remediation,
+		})
+		return mutate
+	}
+
 	if strings.EqualFold(cfg.Database.Driver, "postgres") && strings.TrimSpace(cfg.Database.URL) == "" {
-		return fmt.Errorf("server.database.driver=postgres requires a non-empty server.database.url")
+		if record("postgres_url_missing",
+			fmt.Errorf("server.database.driver=postgres requires a non-empty server.database.url"),
+			"server.database.driver=postgres requires a non-empty server.database.url",
+			"set server.database.url or SCION_SERVER_DATABASE_URL") {
+			return errs
+		}
 	}
 	normalized, err := config.ValidateAgentEndpoint(cfg.Hub.AgentEndpoint)
-	if err != nil {
-		return err
+	if record("agent_endpoint", err, "server.hub.agent_endpoint is invalid", "fix server.hub.agent_endpoint") {
+		return errs
 	}
-	cfg.Hub.AgentEndpoint = normalized
+	if err == nil && mutate {
+		cfg.Hub.AgentEndpoint = normalized
+	}
+	agentEndpointForCheck := cfg.Hub.AgentEndpoint
+	if err == nil {
+		agentEndpointForCheck = normalized
+	}
+
 	internalURL, err := config.ValidateHubInternalURL(cfg.Hub.InternalURL)
-	if err != nil {
-		return err
+	if record("hub_internal_url", err, "server.hub.internal_url is invalid", "fix server.hub.internal_url") {
+		return errs
 	}
-	cfg.Hub.InternalURL = internalURL
+	if err == nil && mutate {
+		cfg.Hub.InternalURL = internalURL
+	}
+
 	publicIngressURL, err := config.ValidatePublicIngressURL(cfg.Hub.PublicIngress.URL)
-	if err != nil {
-		return err
+	if record("public_ingress_url", err, config.HubPublicIngressURLKey+" is invalid", "fix "+config.HubPublicIngressURLKey) {
+		return errs
 	}
-	cfg.Hub.PublicIngress.URL = publicIngressURL
-	if err := config.ValidatePublicIngressDisabledCategories(cfg.Hub.PublicIngress.DisabledCategories); err != nil {
-		return err
+	if err == nil && mutate {
+		cfg.Hub.PublicIngress.URL = publicIngressURL
 	}
-	if cfg.Hub.PublicIngress.URL != "" {
-		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.Endpoint) {
-			return fmt.Errorf("%s: must not share a host name with %s", config.HubPublicIngressURLKey, config.PublicURLKey)
+	publicIngressForCheck := cfg.Hub.PublicIngress.URL
+	if err == nil {
+		publicIngressForCheck = publicIngressURL
+	}
+
+	if record("public_ingress_categories", config.ValidatePublicIngressDisabledCategories(cfg.Hub.PublicIngress.DisabledCategories),
+		"server.hub.public_ingress.disabled_categories is invalid",
+		"fix server.hub.public_ingress.disabled_categories") {
+		return errs
+	}
+	if publicIngressForCheck != "" {
+		if config.ContentURLSameHost(publicIngressForCheck, cfg.Hub.Endpoint) {
+			if record("public_ingress_host",
+				fmt.Errorf("%s: must not share a host name with %s", config.HubPublicIngressURLKey, config.PublicURLKey),
+				config.HubPublicIngressURLKey+" must not share a host name with "+config.PublicURLKey,
+				"configure distinct host names for "+config.HubPublicIngressURLKey+" and "+config.PublicURLKey) {
+				return errs
+			}
 		}
-		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.ContentURL) {
-			return fmt.Errorf("%s: must not share a host name with %s", config.HubPublicIngressURLKey, config.ContentURLKey)
+		if config.ContentURLSameHost(publicIngressForCheck, cfg.Hub.ContentURL) {
+			if record("public_ingress_host",
+				fmt.Errorf("%s: must not share a host name with %s", config.HubPublicIngressURLKey, config.ContentURLKey),
+				config.HubPublicIngressURLKey+" must not share a host name with "+config.ContentURLKey,
+				"configure distinct host names for "+config.HubPublicIngressURLKey+" and "+config.ContentURLKey) {
+				return errs
+			}
 		}
-		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.AgentEndpoint) {
-			return fmt.Errorf("%s: must not share a host name with server.hub.agent_endpoint", config.HubPublicIngressURLKey)
+		if config.ContentURLSameHost(publicIngressForCheck, agentEndpointForCheck) {
+			if record("public_ingress_host",
+				fmt.Errorf("%s: must not share a host name with server.hub.agent_endpoint", config.HubPublicIngressURLKey),
+				config.HubPublicIngressURLKey+" must not share a host name with server.hub.agent_endpoint",
+				"configure distinct host names for "+config.HubPublicIngressURLKey+" and server.hub.agent_endpoint") {
+				return errs
+			}
 		}
 	}
+
 	allowedImportSources, err := config.NormalizeAllowedImportSources(cfg.Hub.AllowedImportSources)
-	if err != nil {
-		return err
+	if record("allowed_import_sources", err, "server.hub.allowed_import_sources is invalid", "fix server.hub.allowed_import_sources") {
+		return errs
 	}
-	cfg.Hub.AllowedImportSources = allowedImportSources
-	if err := cfg.Hub.Conduit.Validate(); err != nil {
-		return err
+	if err == nil && mutate {
+		cfg.Hub.AllowedImportSources = allowedImportSources
 	}
-	warnConduitTargetStreamDeadlines(cfg.Hub.Conduit)
-	if err := cfg.Hub.PortProxy.Validate(); err != nil {
-		return err
+
+	if record("conduit_config", cfg.Hub.Conduit.Validate(), "server.hub.conduit configuration is invalid", "fix server.hub.conduit settings") {
+		return errs
 	}
-	if err := cfg.Hub.SystemOne.Validate(); err != nil {
-		return err
+	if logWarnings {
+		warnConduitTargetStreamDeadlines(cfg.Hub.Conduit)
 	}
-	if err := cfg.Hub.Schedules.Validate(); err != nil {
-		return err
+	if record("port_proxy_config", cfg.Hub.PortProxy.Validate(), "server.hub.port_proxy configuration is invalid", "fix server.hub.port_proxy settings") {
+		return errs
 	}
-	if err := config.ValidateDefaultMessageMode(cfg.Hub.DefaultMessageMode); err != nil {
-		return err
+	if record("system_one_config", cfg.Hub.SystemOne.Validate(), "server.hub.system_one configuration is invalid", "fix server.hub.system_one settings") {
+		return errs
 	}
-	if err := cfg.Hub.Uploads.Validate(); err != nil {
-		return err
+	if record("schedules_config", cfg.Hub.Schedules.Validate(), "server.hub.schedules configuration is invalid", "fix server.hub.schedules settings") {
+		return errs
 	}
-	if err := cfg.Hub.ProjectBundles.Validate(); err != nil {
-		return err
+	if record("default_message_mode", config.ValidateDefaultMessageMode(cfg.Hub.DefaultMessageMode), "server.hub.default_message_mode is invalid", "fix server.hub.default_message_mode") {
+		return errs
 	}
-	if err := validateLongLivedRequestSettings(cfg); err != nil {
-		return err
+	if record("uploads_config", cfg.Hub.Uploads.Validate(), "server.hub.uploads configuration is invalid", "fix server.hub.uploads settings") {
+		return errs
 	}
-	warnUndeclaredPlatformTimeout(cfg, os.Getenv, nil)
-	if err := cfg.Relay.Validate(); err != nil {
-		return err
+	if record("project_bundles_config", cfg.Hub.ProjectBundles.Validate(), "server.hub.project_bundles configuration is invalid", "fix server.hub.project_bundles settings") {
+		return errs
 	}
-	if err := validateConduitPeerSecret(cfg.Hub.Conduit, false, sessionSecretValue(), serverSigningRingFromFile()); err != nil {
-		return err
+	if record("long_lived_request", validateLongLivedRequestSettings(cfg), "long-lived request timeout configuration is invalid", "fix server.hub.platform_request_timeout") {
+		return errs
 	}
-	if _, err := hub.ParseAgentRunScope(cfg.Auth.AgentRunScope, cfg.Auth.AgentRunScopeLegacyUntil); err != nil {
-		return err
+	if logWarnings {
+		warnUndeclaredPlatformTimeout(cfg, os.Getenv, nil)
+	}
+	if record("relay_config", cfg.Relay.Validate(), "server.relay configuration is invalid", "fix server.relay settings") {
+		return errs
+	}
+	if record("conduit_peer_secret", validateConduitPeerSecret(cfg.Hub.Conduit, false, sessionSecret, signingRing),
+		"server.hub.conduit.peer_secret is invalid",
+		"fix server.hub.conduit.peer_secret so it meets length and separation requirements") {
+		return errs
+	}
+	if _, err := hub.ParseAgentRunScope(cfg.Auth.AgentRunScope, cfg.Auth.AgentRunScopeLegacyUntil); record("agent_run_scope", err, "server.auth.agent_run_scope is invalid", "fix server.auth.agent_run_scope") {
+		return errs
 	}
 	// server.trusted_proxies decides whose X-Forwarded-Proto the hub-broker
 	// transport policy trusts; an invalid or catch-all entry refuses
 	// startup instead of being dropped.
 	if _, err := config.ParseTrustedProxies(cfg.TrustedProxies); err != nil {
-		return fmt.Errorf("refusing to start the hub: %w", err)
+		if record("trusted_proxies", fmt.Errorf("refusing to start the hub: %w", err),
+			"server.trusted_proxies contains an invalid or disallowed entry",
+			"fix server.trusted_proxies") {
+			return errs
+		}
 	}
-	return nil
+	return errs
 }
 
 // portProxyResponseHeaderTimeoutSetting returns the configured bound on
