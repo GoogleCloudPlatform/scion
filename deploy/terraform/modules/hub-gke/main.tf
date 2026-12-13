@@ -51,7 +51,6 @@ locals {
   conduit_tls_server_name  = coalesce(var.conduit_server_name, "${local.chart_fullname}-relay.${local.namespace}.svc")
   conduit_tls_secret_name  = coalesce(var.conduit_tls_secret_name, "${var.hub_name}-conduit-tls")
   conduit_peer_secret_name = coalesce(var.conduit_peer_secret_name, "${var.hub_name}-conduit-peer")
-  conduit_peer_secret_key  = "SCION_SERVER_HUB_CONDUIT_PEERSECRET"
 
   # Same rules as hub-cloudrun's artifacts bucket: noncurrent ARCHIVED
   # versions expire after 30 days, stalled multipart uploads are aborted
