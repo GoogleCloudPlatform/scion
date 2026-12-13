@@ -3355,6 +3355,12 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Project Git remote update (ptone/scion#469)
+	if subPath == "git-remote" {
+		s.handleProjectGitRemote(w, r, projectID)
+		return
+	}
+
 	// Project Jira Cloud links, bindings, and verification (hub.jira_integration)
 	if subPath == "jira" || strings.HasPrefix(subPath, "jira/") {
 		s.handleProjectJiraRoutes(w, r, projectID, subPath)
@@ -4233,7 +4239,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 			latest.Slug = updates.Slug
 		}
 		if updates.Labels != nil {
-			merged, vErr := mergeProjectPatchLabels(latest.Labels, updates.Labels)
+			merged, vErr := mergeProjectPatchLabels(latest.Labels, updates.Labels, latest.GitRemote)
 			if vErr != nil {
 				labelValErr = vErr
 				return errProjectPatchAborted

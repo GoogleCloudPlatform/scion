@@ -117,17 +117,22 @@ func TestRegisterProject_CloneURLLabelValidation(t *testing.T) {
 func TestUpdateProject_CloneURLLabelValidation(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
-	project := &store.Project{
-		ID:        tid("clone-url-patch"),
-		Name:      "Clone URL Patch",
-		Slug:      "clone-url-patch",
-		GitRemote: "github.com/org/repo",
-		Labels:    map[string]string{store.LabelCloneURL: "https://github.com/org/repo.git"},
-	}
-	require.NoError(t, s.CreateProject(ctx, project))
 
-	for _, tc := range cloneURLLabelCases {
+	for i, tc := range cloneURLLabelCases {
 		t.Run(tc.name, func(t *testing.T) {
+			gitRemote := "github.com/org/repo"
+			if tc.wantMsg == "" {
+				gitRemote = util.NormalizeGitRemote(tc.value)
+			}
+			project := &store.Project{
+				ID:        tid(fmt.Sprintf("clone-url-patch-%d", i)),
+				Name:      fmt.Sprintf("Clone URL Patch %d", i),
+				Slug:      fmt.Sprintf("clone-url-patch-%d", i),
+				GitRemote: gitRemote,
+				Labels:    map[string]string{store.LabelCloneURL: "https://github.com/org/repo.git"},
+			}
+			require.NoError(t, s.CreateProject(ctx, project))
+
 			rec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+project.ID, map[string]interface{}{
 				"labels": map[string]string{store.LabelCloneURL: tc.value},
 			})

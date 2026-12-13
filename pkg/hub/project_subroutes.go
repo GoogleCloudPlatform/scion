@@ -108,6 +108,7 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"system-one":               projectSubRouteSystemOne,
 	"usage":                    projectSubRouteUsage,
 	"git":                      projectSubRouteGit,
+	"git-remote":               projectSubRouteGit,
 	"app":                      projectSubRouteApp,
 }
 

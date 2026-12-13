@@ -65,6 +65,7 @@ area        internal/authz authz/accessconstraint
 area        maintenance
 area        oidckeys
 area        pricing
+area        projectremote
 area        projecttransfer
 area        scheduler
 area        scimserver
