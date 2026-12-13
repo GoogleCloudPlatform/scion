@@ -288,9 +288,10 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 	counters := telemetryemit.NewMemoryCounters()
 	srv.SetLifecycleEventsSink(nil, counters)
 	setLifecycleExperimentsForTest(t, srv, map[string]bool{
-		experiments.Triggers:          true,
-		experiments.LifecycleEvents:   false,
-		experiments.LifecycleTriggers: true,
+		experiments.Triggers:                  true,
+		experiments.LifecycleEvents:           false,
+		experiments.LifecycleTriggers:         true,
+		experiments.TokenomicsAnalyticsExport: true,
 	})
 	_ = srv.startLifecycleEvents(ctx)
 	t.Cleanup(func() { srv.stopLifecycleEvents(ctx) })
@@ -422,9 +423,10 @@ func TestLifecycleTriggers_E2E_TriggerOnlyWithConfiguredSinkEmitsZeroTelemetry(t
 	counters := telemetryemit.NewMemoryCounters()
 	srv.SetLifecycleEventsSink(sink, counters)
 	setLifecycleExperimentsForTest(t, srv, map[string]bool{
-		experiments.Triggers:          true,
-		experiments.LifecycleEvents:   false,
-		experiments.LifecycleTriggers: true,
+		experiments.Triggers:                  true,
+		experiments.LifecycleEvents:           false,
+		experiments.LifecycleTriggers:         true,
+		experiments.TokenomicsAnalyticsExport: true,
 	})
 	_ = srv.startLifecycleEvents(ctx)
 	t.Cleanup(func() { srv.stopLifecycleEvents(ctx) })
@@ -501,6 +503,12 @@ func TestLifecycleTriggers_E2E_TriggerOnlyWithConfiguredSinkEmitsZeroTelemetry(t
 	assert.True(t, seenTypes["agent.stopped"], "expected agent.stopped trigger event")
 	assert.True(t, seenTypes["agent.errored"], "expected agent.errored trigger event")
 	assert.Empty(t, sink.Delivered(), "zero telemetry rows may be delivered when hub.lifecycle_events is OFF")
+
+	dq, ok := s.(store.DurableQueueStore)
+	require.True(t, ok, "test store must implement DurableQueueStore")
+	exportStats, err := dq.DurableQueueStats(ctx, store.DurableQueueKindAnalyticsLifecycleExport, "", time.Now().UTC())
+	require.NoError(t, err)
+	assert.Zero(t, exportStats.Pending+exportStats.InFlight+exportStats.DeadLetter, "zero analytics export items may be enqueued when hub.lifecycle_events is OFF")
 }
 
 func TestLifecycleTriggers_E2E_DepthCapSkipsTeeKeepsTelemetry(t *testing.T) {

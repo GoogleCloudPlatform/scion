@@ -308,8 +308,9 @@ func (s *Server) reconcileLocked(ctx context.Context, ls lifecycleEventStore) {
 func (s *Server) ensureDrainerLocked(ctx context.Context, ls lifecycleEventStore) {
 	rt := &s.lifecycleEvents
 	installed := ls.AgentWriteObserverInstalled()
+	wantTelemetry := rt.testInstalled || s.experimentEnabled(experiments.LifecycleEvents)
 	wantTriggers := lifecycleTriggersEnabled(s)
-	wantTriggerOnly := rt.sink == nil && wantTriggers
+	wantTriggerOnly := wantTriggers && (rt.sink == nil || !wantTelemetry)
 	if rt.drainer != nil {
 		if installed != rt.backlogOnly && rt.drainerHasTee == wantTriggers && rt.drainerTriggerOnly == wantTriggerOnly {
 			return // the right kind already runs
@@ -348,10 +349,11 @@ func (s *Server) ensureDrainerLocked(ctx context.Context, ls lifecycleEventStore
 // startDrainerLocked starts a drainer. rt.mu is held.
 func (s *Server) startDrainerLocked(ctx context.Context, ls lifecycleEventStore, backlogOnly bool) {
 	rt := &s.lifecycleEvents
+	wantTelemetry := rt.testInstalled || s.experimentEnabled(experiments.LifecycleEvents)
 	wantTriggers := lifecycleTriggersEnabled(s)
 	sink := rt.sink
 	triggerOnly := false
-	if sink == nil && wantTriggers {
+	if wantTriggers && (sink == nil || !wantTelemetry) {
 		sink = telemetryemit.DiscardSink{}
 		triggerOnly = true
 	}
