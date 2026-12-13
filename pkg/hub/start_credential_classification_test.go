@@ -270,7 +270,7 @@ func TestControlChannelBrokerClient_CreateStartRestartSendHubCapabilities(t *tes
 
 		for _, op := range []string{"create", "start", "restart"} {
 			t.Run(op, func(t *testing.T) {
-				tunnel := &mockControlChannelTunnel{connected: true}
+				tunnel := &mockControlChannelTunnel{connected: true, body: []byte("{}")}
 				client := &ControlChannelBrokerClient{manager: tr.wrap(t, tunnel), signer: &mockBrokerSigner{}}
 				extras := credentialStartExtras()
 				extras.HubVersion = wantVer
