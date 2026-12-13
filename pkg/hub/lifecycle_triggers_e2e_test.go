@@ -86,6 +86,8 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		RunID:     "run-off-1",
 	}
 	require.NoError(t, s.CreateAgent(ctx, agOff))
+	_, err := s.SetAgentRunID(ctx, agOff.ID, "run-off-1", nil)
+	require.NoError(t, err)
 	require.NoError(t, s.UpdateAgentStatus(ctx, agOff.ID, store.AgentStatusUpdate{
 		Phase:      string(state.PhaseRunning),
 		Activity:   string(state.ActivityWorking),
@@ -126,7 +128,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		"match": map[string]any{
 			"types": []string{"agent.stopped", "agent.errored", "agent.stalled"},
 			"rules": []map[string]any{
-				{"dialect": "cel", "rule": `event.attributes["stage"] == "stopped"`},
+				{"dialect": "cel", "expr": `event.attributes["stage"] == "stopped"`},
 			},
 		},
 		"action": map[string]any{
@@ -160,6 +162,8 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		RunID:     "run-on-1",
 	}
 	require.NoError(t, s.CreateAgent(ctx, agOn))
+	_, err = s.SetAgentRunID(ctx, agOn.ID, "run-on-1", nil)
+	require.NoError(t, err)
 	require.NoError(t, s.UpdateAgentStatus(ctx, agOn.ID, store.AgentStatusUpdate{
 		Phase:      string(state.PhaseRunning),
 		Activity:   string(state.ActivityWorking),
@@ -185,6 +189,8 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 		RunID:     "run-err-1",
 	}
 	require.NoError(t, s.CreateAgent(ctx, agErr))
+	_, err = s.SetAgentRunID(ctx, agErr.ID, "run-err-1", nil)
+	require.NoError(t, err)
 	require.NoError(t, s.UpdateAgentStatus(ctx, agErr.ID, store.AgentStatusUpdate{
 		Phase:      string(state.PhaseRunning),
 		Activity:   string(state.ActivityWorking),
@@ -298,6 +304,8 @@ func TestLifecycleTriggers_E2E_TriggerOnlyModeAndRedeliveryDedup(t *testing.T) {
 		RunID:     "run-to-1",
 	}
 	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err := s.SetAgentRunID(ctx, ag.ID, "run-to-1", nil)
+	require.NoError(t, err)
 	require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
 		Phase:      string(state.PhaseRunning),
 		Activity:   string(state.ActivityWorking),
