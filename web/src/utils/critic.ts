@@ -539,7 +539,7 @@ export function renderCriticSentinels(html: string, author = ''): string {
         break;
       case CRITIC_SENTINELS.noteOpen:
         n++;
-        out += `<sup class=critic-ref>${n}</sup><span class=critic-note><span class=critic-note-n>${n}${who}</span> `;
+        out += `<sup class=critic-ref>${n}</sup><span class=critic-note id=comment-${n}><span class=critic-note-n>${n}${who}</span> `;
         break;
       default:
         out += '</span>';

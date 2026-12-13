@@ -183,6 +183,77 @@ func (s *Service) readBlob(ctx context.Context, b backend, f *File) ([]byte, err
 	return readExactly(rc, f.Size)
 }
 
+// ReviewComment is a new or changed CriticMarkup Comment ({>>...<<}) segment
+// found in a finalized review version relative to its base version.
+type ReviewComment struct {
+	Path  string
+	Index int
+	Text  string
+}
+
+// ExtractNewReviewComments returns CriticMarkup Comment ({>>...<<}) segments in
+// reviewSeq that were added or changed relative to baseSeq across all changed
+// uploaded text files of artifactID. Files byte-identical to base are skipped.
+func (s *Service) ExtractNewReviewComments(ctx context.Context, artifactID string, baseSeq, reviewSeq int) ([]ReviewComment, error) {
+	if !canonicalID(artifactID) || baseSeq <= 0 || reviewSeq <= 0 {
+		return nil, nil
+	}
+	b, ok := s.backend()
+	if !ok || b.store == nil || b.blobs == nil {
+		return nil, nil
+	}
+	baseVer, err := b.store.GetVersion(ctx, artifactID, baseSeq)
+	if err != nil {
+		return nil, fmt.Errorf("read base version %d: %w", baseSeq, err)
+	}
+	revVer, err := b.store.GetVersion(ctx, artifactID, reviewSeq)
+	if err != nil {
+		return nil, fmt.Errorf("read review version %d: %w", reviewSeq, err)
+	}
+	baseFiles, err := b.store.ListFiles(ctx, baseVer.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list base files: %w", err)
+	}
+	revFiles, err := b.store.ListFiles(ctx, revVer.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list review files: %w", err)
+	}
+	byPath := make(map[string]File, len(baseFiles))
+	for _, bf := range baseFiles {
+		byPath[bf.Path] = bf
+	}
+
+	var out []ReviewComment
+	for _, rf := range revFiles {
+		if rf.Origin != FileOriginUpload || !isText(rf.MediaType) {
+			continue
+		}
+		bf, ok := byPath[rf.Path]
+		if ok && rf.SHA256 == bf.SHA256 {
+			continue
+		}
+		var baseBytes []byte
+		if ok && isText(bf.MediaType) {
+			baseBytes, err = s.readBlob(ctx, b, &bf)
+			if err != nil {
+				return nil, fmt.Errorf("read base file %q: %w", bf.Path, err)
+			}
+		}
+		revBytes, err := s.readBlob(ctx, b, &rf)
+		if err != nil {
+			return nil, fmt.Errorf("read review file %q: %w", rf.Path, err)
+		}
+		for _, entry := range critic.DiffNewCommentEntries(baseBytes, revBytes) {
+			out = append(out, ReviewComment{
+				Path:  rf.Path,
+				Index: entry.Index,
+				Text:  entry.Text,
+			})
+		}
+	}
+	return out, nil
+}
+
 // finalizeReviewCheck runs the review check inside a finalize that holds
 // claim on review version v. It returns the base version to finalize
 // against, or done=true when it has written the response: the review was

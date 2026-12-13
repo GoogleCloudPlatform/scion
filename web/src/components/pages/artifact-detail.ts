@@ -47,8 +47,10 @@ import { LitElement, html, css, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 
-import type { PageData } from '../../shared/types.js';
+import type { Agent, PageData } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
+import { loadRecentUsers, searchUsers, type DirectoryUser } from '../../client/user-directory.js';
+import type { MentionMember } from '../shared/chat/mention-autocomplete.js';
 import { current, projectTrail, projectsRoot, type Named } from '../../client/crumbs.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { projectLabelNow, resolveProjectLabel } from '../../client/project-label.js';
@@ -64,6 +66,7 @@ import {
   ARTIFACT_REVIEW_EDITOR_FLAG,
   ARTIFACTS_OPEN_REVIEW_CHECK_FLAG,
   ARTIFACTS_REVIEW_DRAFTS_FLAG,
+  ARTIFACTS_REVIEW_MENTIONS_FLAG,
   ARTIFACTS_REVIEW_REQUESTS_FLAG,
   isFeatureEnabled,
 } from '../../utils/feature-flags.js';
@@ -665,6 +668,11 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private requestReviewOpen = false;
   /** Review requests for the publisher panel (experiment hub.artifacts_review_requests). */
   @state() private reviewRequests: ReviewRequestInfo[] = [];
+  /** Readable agents & users for @mention autocomplete in review comments. */
+  @state() private mentionAgents: Agent[] = [];
+  @state() private mentionMembers: MentionMember[] = [];
+  private mentionRosterLoaded = false;
+  private mentionSearchTimer: ReturnType<typeof setTimeout> | null = null;
   @state() private reviewRequestsError: string | null = null;
   @state() private withdrawingRequestIds = new Set<string>();
   private reviewRequestsGen = 0;
@@ -1885,6 +1893,8 @@ export class ScionPageArtifactDetail extends LitElement {
     this.viewTimer = null;
     if (this.previewTimer) clearTimeout(this.previewTimer);
     this.previewTimer = null;
+    if (this.mentionSearchTimer) clearTimeout(this.mentionSearchTimer);
+    this.mentionSearchTimer = null;
     this.clearHint();
     this.wideQuery?.removeEventListener?.('change', this.onWideChange);
     this.wideQuery = null;
@@ -2799,8 +2809,85 @@ export class ScionPageArtifactDetail extends LitElement {
     return isFeatureEnabled(ARTIFACT_REVIEW_EDITOR_FLAG);
   }
 
+  /** Artifact review @mentions are on (experiment hub.artifacts_review_mentions). */
+  private get reviewMentionsEnabled(): boolean {
+    return isFeatureEnabled(ARTIFACTS_REVIEW_MENTIONS_FLAG);
+  }
+
+  /** Preloads readable agents and recent hub users for @mention autocomplete. */
+  private async ensureMentionRoster(): Promise<void> {
+    if (!this.reviewMentionsEnabled || this.mentionRosterLoaded) return;
+    this.mentionRosterLoaded = true;
+    const toMember = (u: DirectoryUser): MentionMember => ({
+      id: u.id,
+      name: u.displayName || u.email || u.id,
+      email: u.email ?? '',
+      ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}),
+      kind: 'user',
+    });
+    const activeOrInvited = (u: DirectoryUser): boolean =>
+      !u.status || u.status === 'active' || u.status === 'invited';
+
+    const agentUrl = this.projectId
+      ? `/api/v1/projects/${encodeURIComponent(this.projectId)}/agents`
+      : '/api/v1/agents';
+    const [agentsRes, recentRes] = await Promise.allSettled([
+      apiFetch(agentUrl).then(async (res) => {
+        if (!res.ok) return [] as Agent[];
+        const body = (await res.json()) as { agents?: Agent[] } | Agent[];
+        return Array.isArray(body) ? body : (body.agents ?? []);
+      }),
+      loadRecentUsers(),
+    ]);
+    if (agentsRes.status === 'fulfilled') {
+      this.mentionAgents = agentsRes.value;
+    }
+    if (recentRes.status === 'fulfilled' && recentRes.value) {
+      this.mentionMembers = recentRes.value.users.filter(activeOrInvited).map(toMember);
+    }
+  }
+
+  private onMentionSearch(query: string): void {
+    if (!this.reviewMentionsEnabled) return;
+    const q = query.trim();
+    if (!q) return;
+    if (this.mentionSearchTimer !== null) {
+      clearTimeout(this.mentionSearchTimer);
+    }
+    this.mentionSearchTimer = setTimeout(() => {
+      this.mentionSearchTimer = null;
+      void searchUsers(q, { limit: 10 })
+        .then((users) => {
+          const existing = new Map(this.mentionMembers.map((m) => [m.id, m]));
+          let changed = false;
+          for (const u of users) {
+            if (u.status && u.status !== 'active' && u.status !== 'invited') continue;
+            if (!existing.has(u.id)) {
+              existing.set(u.id, {
+                id: u.id,
+                name: u.displayName || u.email || u.id,
+                email: u.email ?? '',
+                ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}),
+                kind: 'user',
+              });
+              changed = true;
+            }
+          }
+          if (changed) {
+            this.mentionMembers = Array.from(existing.values());
+          }
+        })
+        .catch(() => {
+          // Best-effort supplement; preloaded recent users remain available.
+        });
+    }, 200);
+  }
+
   /** Loads the editor chunk; on failure, falls back to the source view. */
   private async ensureEditor(): Promise<void> {
+    if (this.reviewMentionsEnabled) {
+      void this.ensureMentionRoster();
+    }
     if (this.editorLoad === 'ready') return;
     this.editorLoad = 'loading';
     try {
@@ -4231,6 +4318,9 @@ export class ScionPageArtifactDetail extends LitElement {
               .marginNotes=${this.wideViewport}
               .noteAuthor=${showMarks ? this.createdBy(v) : ''}
               .sideNote=${showMarks ? this.criticSideNote(this.reviewedSeq) : ''}
+              .targetFragment=${typeof window !== 'undefined'
+                ? window.location.hash.replace(/^#/, '')
+                : ''}
             ></scion-artifact-markdown-frame>`
         : html`${bar}<scion-code-editor
               .content=${showMarks && this.criticView !== 'marks'
@@ -5382,6 +5472,12 @@ export class ScionPageArtifactDetail extends LitElement {
                   .scrollInset=${this.stickyInset}
                   .outOfMarkEdits=${outOfMarkEdits}
                   .activeOutOfMarkIndex=${activeOomIdx}
+                  ?mentionsEnabled=${this.reviewMentionsEnabled}
+                  .mentionAgents=${this.mentionAgents}
+                  .mentionMembers=${this.mentionMembers}
+                  @mention-search=${(e: CustomEvent<{ query: string }>): void => {
+                    this.onMentionSearch(e.detail.query);
+                  }}
                   @review-select-unmarked=${(e: CustomEvent<{ index: number }>): void => {
                     this.activeOutOfMarkIndex = e.detail.index;
                   }}

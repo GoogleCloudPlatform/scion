@@ -186,6 +186,7 @@ export function buildFixture() {
           'hub.artifact_archive': false,
           'hub.artifacts_open_review_check': false,
           'hub.artifacts_review_drafts': false,
+          'hub.artifacts_review_mentions': false,
           'hub.artifacts_review_requests': false,
           'hub.attachment_artifacts': false,
           'hub.chat_retention': false,

@@ -67,6 +67,7 @@ export const SCHEDULE_BLOCKED_STATUS = 'SCHEDULE_BLOCKED';
  * `resourceId` and `projectId` only.
  */
 export const ARTIFACT_REVIEW_SUMMARY_KIND = 'artifact_review_summary';
+export const ARTIFACT_REVIEW_MENTION_KIND = 'artifact_review_mention';
 export const ARTIFACT_REVIEW_SUBMITTED_STATUS = 'ARTIFACT_REVIEW_SUBMITTED';
 
 /**
@@ -199,7 +200,11 @@ const EXCERPT_BREAKS = /[\t\n\v\f\r\u0085\u2028\u2029]+/g;
 const EXCERPT_UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 function isArtifactExcerptKind(kind: string | undefined): boolean {
-  return kind === ARTIFACT_REVIEW_SUMMARY_KIND || kind === ARTIFACT_REVIEW_REQUEST_KIND;
+  return (
+    kind === ARTIFACT_REVIEW_SUMMARY_KIND ||
+    kind === ARTIFACT_REVIEW_REQUEST_KIND ||
+    kind === ARTIFACT_REVIEW_MENTION_KIND
+  );
 }
 
 /**
@@ -238,7 +243,18 @@ export function reviewSummaryLink(n: Notification): string | null {
   ) {
     return null;
   }
-  return `/projects/${projectId}/artifacts/${artifactId}`;
+  let path = `/projects/${projectId}/artifacts/${artifactId}`;
+  if (typeof n.versionSeq === 'number' && Number.isInteger(n.versionSeq) && n.versionSeq > 0) {
+    path += `/v/${n.versionSeq}`;
+    if (
+      typeof n.commentIndex === 'number' &&
+      Number.isInteger(n.commentIndex) &&
+      n.commentIndex > 0
+    ) {
+      path += `#comment-${n.commentIndex}`;
+    }
+  }
+  return path;
 }
 
 /**
@@ -268,6 +284,16 @@ export function notificationFromEvent(data: unknown, userId: string | null): Not
   if (str(d.resourceType)) optional.resourceType = d.resourceType;
   if (str(d.resourceId)) optional.resourceId = d.resourceId;
   if (str(d.excerpt)) optional.excerpt = d.excerpt;
+  if (typeof d.versionSeq === 'number' && Number.isInteger(d.versionSeq) && d.versionSeq > 0) {
+    optional.versionSeq = d.versionSeq;
+  }
+  if (
+    typeof d.commentIndex === 'number' &&
+    Number.isInteger(d.commentIndex) &&
+    d.commentIndex > 0
+  ) {
+    optional.commentIndex = d.commentIndex;
+  }
   return {
     ...optional,
     id: d.id,

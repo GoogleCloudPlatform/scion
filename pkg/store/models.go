@@ -3193,6 +3193,12 @@ const (
 	// cleaned start of the review's summary note, or is empty when the
 	// review has none.
 	NotificationKindArtifactReviewSummary = "artifact_review_summary"
+	// NotificationKindArtifactReviewMention: a user with read access was
+	// @-mentioned in a new or changed CriticMarkup comment on a finalized
+	// review (ptone/scion#5114). ResourceType is NotificationResourceArtifact,
+	// Excerpt holds the cleaned first comment mentioning the user, and
+	// VersionSeq / CommentIndex identify the version and 1-based comment anchor.
+	NotificationKindArtifactReviewMention = "artifact_review_mention"
 	// NotificationKindSecretPending: an agent saved a user-scope secret
 	// that waits for the owner's approval. The owner is the only
 	// recipient; AgentID and ProjectID are the writing agent and its
@@ -3254,6 +3260,11 @@ const (
 // NotificationKindArtifactReviewSummary row: a reviewer finalized a review
 // of the user's artifact.
 const NotificationStatusArtifactReviewSubmitted = "ARTIFACT_REVIEW_SUBMITTED"
+
+// NotificationStatusArtifactReviewMentioned is the Status of a
+// NotificationKindArtifactReviewMention row: a reviewer @-mentioned the user
+// in a finalized review comment.
+const NotificationStatusArtifactReviewMentioned = "ARTIFACT_REVIEW_MENTIONED"
 
 // NotificationStatusSecretPending is the Status of a
 // NotificationKindSecretPending row.
@@ -3335,11 +3346,17 @@ type Notification struct {
 	ResourceType string `json:"resourceType,omitempty"`
 	ResourceID   string `json:"resourceId,omitempty"`
 	// Excerpt is text another principal wrote, kept apart from Message:
-	// for NotificationKindArtifactReviewSummary, the start of the review's
-	// summary note, cleaned when the row is built. Clients show it as
-	// plain text, attributed by Message, and never derive a link or a
+	// for NotificationKindArtifactReviewSummary or
+	// NotificationKindArtifactReviewMention, the start of the review's
+	// summary note or comment, cleaned when the row is built. Clients show it
+	// as plain text, attributed by Message, and never derive a link or a
 	// resource from it. Empty for every other kind.
 	Excerpt string `json:"excerpt,omitempty"`
+	// VersionSeq and CommentIndex identify an artifact version and 1-based
+	// comment anchor for deep-linking (e.g. /v/{seq}#comment-{index}).
+	// Nil when not applicable.
+	VersionSeq   *int `json:"versionSeq,omitempty"`
+	CommentIndex *int `json:"commentIndex,omitempty"`
 }
 
 // Notification.DispatchOutcome values.

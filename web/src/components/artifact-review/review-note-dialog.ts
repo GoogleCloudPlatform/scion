@@ -22,20 +22,43 @@
 
 import { LitElement, css, html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
-import { customElement, query, state } from 'lit/decorators.js';
+import { customElement, property, query, state } from 'lit/decorators.js';
 
 import type { NoteRequest } from './editor/controller.js';
+import type { Agent } from '../../shared/types.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
+import type {
+  MentionAcceptDetail,
+  MentionMember,
+  ScionMentionAutocomplete,
+} from '../shared/chat/mention-autocomplete.js';
+
+let mentionAutocompletePromise: Promise<unknown> | null = null;
+function loadMentionAutocomplete(): Promise<unknown> {
+  if (!mentionAutocompletePromise) {
+    mentionAutocompletePromise = import('../shared/chat/mention-autocomplete.js');
+  }
+  return mentionAutocompletePromise;
+}
 
 @customElement('scion-review-note-dialog')
 export class ScionReviewNoteDialog extends LitElement {
   private readonly dialogKeyboard = new DialogKeyboardController(this);
 
+  /** Enables @mention autocomplete inside the note textarea. */
+  @property({ type: Boolean }) mentionsEnabled = false;
+  /** Readable agents available for @mention autocomplete. */
+  @property({ attribute: false }) agents: Agent[] = [];
+  /** Readable users available for @mention autocomplete. */
+  @property({ attribute: false }) members: MentionMember[] = [];
+
   @state() private req: NoteRequest | null = null;
   @state() private open = false;
   @state() private value = '';
+  @state() private mentionAutocompleteReady = false;
 
   @query('textarea') private textarea?: HTMLTextAreaElement;
+  @query('scion-mention-autocomplete') private autocomplete?: ScionMentionAutocomplete;
 
   private resolve: ((note: string | null) => void) | null = null;
 
@@ -118,8 +141,24 @@ export class ScionReviewNoteDialog extends LitElement {
     `,
   ];
 
+  private ensureMentionAutocomplete(): void {
+    if (this.mentionAutocompleteReady) return;
+    void loadMentionAutocomplete().then(() => {
+      this.mentionAutocompleteReady = true;
+    });
+  }
+
+  override updated(changed: Map<string, unknown>): void {
+    if (changed.has('mentionsEnabled') && this.mentionsEnabled) {
+      this.ensureMentionAutocomplete();
+    }
+  }
+
   /** Opens the dialog for req; resolves with the note, or null when cancelled. */
   ask(req: NoteRequest): Promise<string | null> {
+    if (this.mentionsEnabled) {
+      this.ensureMentionAutocomplete();
+    }
     this.finish(null);
     this.req = req;
     this.value = req.note;
@@ -130,6 +169,7 @@ export class ScionReviewNoteDialog extends LitElement {
   }
 
   private finish(note: string | null): void {
+    this.autocomplete?.dismiss?.();
     const r = this.resolve;
     this.resolve = null;
     this.open = false;
@@ -138,6 +178,9 @@ export class ScionReviewNoteDialog extends LitElement {
   }
 
   private onKeydown(e: KeyboardEvent): void {
+    if (this.mentionsEnabled && this.autocomplete?.handleKeydown?.(e)) {
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       this.finish(this.value);
@@ -150,6 +193,40 @@ export class ScionReviewNoteDialog extends LitElement {
       this.finish(null);
     }
   }
+
+  private onInput = (e: Event): void => {
+    const ta = e.target as HTMLTextAreaElement;
+    this.value = ta.value;
+    if (!this.mentionsEnabled || !this.autocomplete) return;
+    const cursorPos = ta.selectionStart ?? ta.value.length;
+    this.autocomplete.handleInput?.(ta.value, cursorPos, ta);
+    const before = ta.value.slice(0, cursorPos);
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    if (match) {
+      this.dispatchEvent(
+        new CustomEvent<{ query: string }>('mention-search', {
+          detail: { query: match[1] },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  };
+
+  private onMentionAccept = (e: CustomEvent<MentionAcceptDetail>): void => {
+    const ta = this.textarea;
+    if (!ta) return;
+    const { slug, triggerStart } = e.detail;
+    const cursorPos = ta.selectionStart ?? this.value.length;
+    const before = this.value.slice(0, triggerStart);
+    const after = this.value.slice(cursorPos);
+    const inserted = `@${slug} `;
+    this.value = `${before}${inserted}${after}`;
+    ta.value = this.value;
+    const nextPos = before.length + inserted.length;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(nextPos, nextPos);
+  };
 
   private onTextareaFocus = (): void => {
     if (!this.open) return;
@@ -197,11 +274,17 @@ export class ScionReviewNoteDialog extends LitElement {
         aria-label="Note"
         .value=${this.value}
         @focus=${this.onTextareaFocus}
-        @input=${(e: Event): void => {
-          this.value = (e.target as HTMLTextAreaElement).value;
-        }}
+        @input=${this.onInput}
         @keydown=${this.onKeydown}
       ></textarea>
+      ${this.mentionsEnabled && this.mentionAutocompleteReady
+        ? html`<scion-mention-autocomplete
+            placement="auto"
+            .agents=${this.agents}
+            .members=${this.members}
+            @mention-accept=${this.onMentionAccept}
+          ></scion-mention-autocomplete>`
+        : nothing}
       <div class="help">
         <span><kbd>Enter</kbd> saves</span><span><kbd>Shift+Enter</kbd> new line</span
         ><span><kbd>Esc</kbd> cancels</span>

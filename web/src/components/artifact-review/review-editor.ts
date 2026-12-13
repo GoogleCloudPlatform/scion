@@ -39,6 +39,8 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { styleMap } from 'lit/directives/style-map.js';
 
 import type { ArtifactFile } from '../../client/artifacts.js';
+import type { Agent } from '../../shared/types.js';
+import type { MentionMember } from '../shared/chat/mention-autocomplete.js';
 import type { OutOfMarkEdit } from '../../utils/critic-unmarked.js';
 import { ReviewController, followsLink } from './editor/controller.js';
 import type { ActiveLink, NoteRequest } from './editor/controller.js';
@@ -102,6 +104,12 @@ export class ScionReviewEditor extends LitElement {
   @property({ attribute: false }) outOfMarkEdits: OutOfMarkEdit[] = [];
   /** 0-based index of the currently focused out-of-mark edit, or -1. */
   @property({ type: Number }) activeOutOfMarkIndex = -1;
+  /** Enables @mention autocomplete inside the review comment dialog. */
+  @property({ type: Boolean }) mentionsEnabled = false;
+  /** Readable agents available for @mention autocomplete. */
+  @property({ attribute: false }) mentionAgents: Agent[] = [];
+  /** Readable users available for @mention autocomplete. */
+  @property({ attribute: false }) mentionMembers: MentionMember[] = [];
 
   @state() private card: CardState | null = null;
   @state() private linkCard: LinkCardState | null = null;
@@ -643,7 +651,11 @@ export class ScionReviewEditor extends LitElement {
             </div>
           </sl-popup>`
         : nothing}
-      <scion-review-note-dialog></scion-review-note-dialog>
+      <scion-review-note-dialog
+        ?mentionsEnabled=${this.mentionsEnabled}
+        .agents=${this.mentionAgents}
+        .members=${this.mentionMembers}
+      ></scion-review-note-dialog>
     `;
   }
 }

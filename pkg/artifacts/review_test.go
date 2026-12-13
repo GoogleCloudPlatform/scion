@@ -284,8 +284,8 @@ func TestNotifyReview_SubmitAuthorizedPerAccess(t *testing.T) {
 	got = nil
 	byOwner := &Version{Seq: 3, Kind: VersionKindReview, CreatedByKind: agentA.kind, CreatedByRef: agentA.ref}
 	svc.notifyReview(context.Background(), a, byOwner, accessOwner)
-	if len(got) != 0 {
-		t.Errorf("owner's own review announced: %+v", got)
+	if len(got) != 1 || got[0].SubmitAuthorized {
+		t.Errorf("owner's own review: got %+v, want one notice with SubmitAuthorized=false", got)
 	}
 }
 
@@ -593,8 +593,11 @@ func TestOwnReviewNotAnnounced(t *testing.T) {
 	if _, r := f.review(agentA, with(f.v1, "plan.md", reviewMarked), "plan.md"); r.code != http.StatusOK {
 		t.Fatalf("own review: %d %s", r.code, r.body)
 	}
-	if len(f.notices) != 0 {
-		t.Fatalf("own review announced: %+v", f.notices)
+	// Owner self-reviews reach the host notifier with SubmitAuthorized=false
+	// so mention notifications can be dispatched while the host skips
+	// owner-summary/owner-agent notices.
+	if len(f.notices) != 1 || f.notices[0].SubmitAuthorized {
+		t.Fatalf("own review notices = %+v, want 1 notice with SubmitAuthorized=false", f.notices)
 	}
 }
 

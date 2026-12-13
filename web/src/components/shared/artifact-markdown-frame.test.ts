@@ -65,7 +65,7 @@ describe('artifact markdown frame: CriticMarkup', () => {
     expect(doc).toContain('<del class="critic-del">ship</del><ins class="critic-ins">launch</ins>');
     expect(doc).toContain('<sup class="critic-ref">1</sup>');
     expect(doc).toContain(
-      '<span class="critic-note"><span class="critic-note-n">1</span> date?</span>'
+      '<span class="critic-note" id="comment-1"><span class="critic-note-n">1</span> date?</span>'
     );
     expect(doc).toContain('ins.critic-ins');
   });

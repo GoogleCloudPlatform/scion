@@ -280,6 +280,60 @@ func (_u *NotificationUpdate) SetNillableExcerpt(v *string) *NotificationUpdate 
 	return _u
 }
 
+// SetVersionSeq sets the "version_seq" field.
+func (_u *NotificationUpdate) SetVersionSeq(v int) *NotificationUpdate {
+	_u.mutation.ResetVersionSeq()
+	_u.mutation.SetVersionSeq(v)
+	return _u
+}
+
+// SetNillableVersionSeq sets the "version_seq" field if the given value is not nil.
+func (_u *NotificationUpdate) SetNillableVersionSeq(v *int) *NotificationUpdate {
+	if v != nil {
+		_u.SetVersionSeq(*v)
+	}
+	return _u
+}
+
+// AddVersionSeq adds value to the "version_seq" field.
+func (_u *NotificationUpdate) AddVersionSeq(v int) *NotificationUpdate {
+	_u.mutation.AddVersionSeq(v)
+	return _u
+}
+
+// ClearVersionSeq clears the value of the "version_seq" field.
+func (_u *NotificationUpdate) ClearVersionSeq() *NotificationUpdate {
+	_u.mutation.ClearVersionSeq()
+	return _u
+}
+
+// SetCommentIndex sets the "comment_index" field.
+func (_u *NotificationUpdate) SetCommentIndex(v int) *NotificationUpdate {
+	_u.mutation.ResetCommentIndex()
+	_u.mutation.SetCommentIndex(v)
+	return _u
+}
+
+// SetNillableCommentIndex sets the "comment_index" field if the given value is not nil.
+func (_u *NotificationUpdate) SetNillableCommentIndex(v *int) *NotificationUpdate {
+	if v != nil {
+		_u.SetCommentIndex(*v)
+	}
+	return _u
+}
+
+// AddCommentIndex adds value to the "comment_index" field.
+func (_u *NotificationUpdate) AddCommentIndex(v int) *NotificationUpdate {
+	_u.mutation.AddCommentIndex(v)
+	return _u
+}
+
+// ClearCommentIndex clears the value of the "comment_index" field.
+func (_u *NotificationUpdate) ClearCommentIndex() *NotificationUpdate {
+	_u.mutation.ClearCommentIndex()
+	return _u
+}
+
 // Mutation returns the NotificationMutation object of the builder.
 func (_u *NotificationUpdate) Mutation() *NotificationMutation {
 	return _u.mutation
@@ -410,6 +464,24 @@ func (_u *NotificationUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.Excerpt(); ok {
 		_spec.SetField(notification.FieldExcerpt, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.VersionSeq(); ok {
+		_spec.SetField(notification.FieldVersionSeq, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedVersionSeq(); ok {
+		_spec.AddField(notification.FieldVersionSeq, field.TypeInt, value)
+	}
+	if _u.mutation.VersionSeqCleared() {
+		_spec.ClearField(notification.FieldVersionSeq, field.TypeInt)
+	}
+	if value, ok := _u.mutation.CommentIndex(); ok {
+		_spec.SetField(notification.FieldCommentIndex, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedCommentIndex(); ok {
+		_spec.AddField(notification.FieldCommentIndex, field.TypeInt, value)
+	}
+	if _u.mutation.CommentIndexCleared() {
+		_spec.ClearField(notification.FieldCommentIndex, field.TypeInt)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -682,6 +754,60 @@ func (_u *NotificationUpdateOne) SetNillableExcerpt(v *string) *NotificationUpda
 	return _u
 }
 
+// SetVersionSeq sets the "version_seq" field.
+func (_u *NotificationUpdateOne) SetVersionSeq(v int) *NotificationUpdateOne {
+	_u.mutation.ResetVersionSeq()
+	_u.mutation.SetVersionSeq(v)
+	return _u
+}
+
+// SetNillableVersionSeq sets the "version_seq" field if the given value is not nil.
+func (_u *NotificationUpdateOne) SetNillableVersionSeq(v *int) *NotificationUpdateOne {
+	if v != nil {
+		_u.SetVersionSeq(*v)
+	}
+	return _u
+}
+
+// AddVersionSeq adds value to the "version_seq" field.
+func (_u *NotificationUpdateOne) AddVersionSeq(v int) *NotificationUpdateOne {
+	_u.mutation.AddVersionSeq(v)
+	return _u
+}
+
+// ClearVersionSeq clears the value of the "version_seq" field.
+func (_u *NotificationUpdateOne) ClearVersionSeq() *NotificationUpdateOne {
+	_u.mutation.ClearVersionSeq()
+	return _u
+}
+
+// SetCommentIndex sets the "comment_index" field.
+func (_u *NotificationUpdateOne) SetCommentIndex(v int) *NotificationUpdateOne {
+	_u.mutation.ResetCommentIndex()
+	_u.mutation.SetCommentIndex(v)
+	return _u
+}
+
+// SetNillableCommentIndex sets the "comment_index" field if the given value is not nil.
+func (_u *NotificationUpdateOne) SetNillableCommentIndex(v *int) *NotificationUpdateOne {
+	if v != nil {
+		_u.SetCommentIndex(*v)
+	}
+	return _u
+}
+
+// AddCommentIndex adds value to the "comment_index" field.
+func (_u *NotificationUpdateOne) AddCommentIndex(v int) *NotificationUpdateOne {
+	_u.mutation.AddCommentIndex(v)
+	return _u
+}
+
+// ClearCommentIndex clears the value of the "comment_index" field.
+func (_u *NotificationUpdateOne) ClearCommentIndex() *NotificationUpdateOne {
+	_u.mutation.ClearCommentIndex()
+	return _u
+}
+
 // Mutation returns the NotificationMutation object of the builder.
 func (_u *NotificationUpdateOne) Mutation() *NotificationMutation {
 	return _u.mutation
@@ -842,6 +968,24 @@ func (_u *NotificationUpdateOne) sqlSave(ctx context.Context) (_node *Notificati
 	}
 	if value, ok := _u.mutation.Excerpt(); ok {
 		_spec.SetField(notification.FieldExcerpt, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.VersionSeq(); ok {
+		_spec.SetField(notification.FieldVersionSeq, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedVersionSeq(); ok {
+		_spec.AddField(notification.FieldVersionSeq, field.TypeInt, value)
+	}
+	if _u.mutation.VersionSeqCleared() {
+		_spec.ClearField(notification.FieldVersionSeq, field.TypeInt)
+	}
+	if value, ok := _u.mutation.CommentIndex(); ok {
+		_spec.SetField(notification.FieldCommentIndex, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedCommentIndex(); ok {
+		_spec.AddField(notification.FieldCommentIndex, field.TypeInt, value)
+	}
+	if _u.mutation.CommentIndexCleared() {
+		_spec.ClearField(notification.FieldCommentIndex, field.TypeInt)
 	}
 	_node = &Notification{config: _u.config}
 	_spec.Assign = _node.assignValues

@@ -99,10 +99,21 @@ func (Notification) Fields() []ent.Field {
 			Default(""),
 		// excerpt is text another principal wrote, kept apart from
 		// message (store.Notification.Excerpt): for
-		// store.NotificationKindArtifactReviewSummary, the cleaned start
-		// of the review's summary note. Empty for every other kind.
+		// store.NotificationKindArtifactReviewSummary or
+		// store.NotificationKindArtifactReviewMention, the cleaned start
+		// of the review's summary note or comment. Empty for every other kind.
 		field.String("excerpt").
 			Default(""),
+		// version_seq and comment_index identify an artifact version and
+		// 1-based CriticMarkup comment anchor for deep-linking (for example
+		// /v/{version_seq}#comment-{comment_index}). Nullable for backwards
+		// compatibility and for notifications that do not target a comment.
+		field.Int("version_seq").
+			Optional().
+			Nillable(),
+		field.Int("comment_index").
+			Optional().
+			Nillable(),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),

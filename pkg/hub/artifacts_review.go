@@ -25,6 +25,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactmentions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -141,34 +143,52 @@ func (s *Server) canReadArtifactOwnerAgent(ctx context.Context, agent *store.Age
 //     caller, agent), the exact same check as chat. A refused or failed wake
 //     never discards the already-committed review.
 func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.ResponseWriter, n artifacts.ReviewNotice) *artifacts.ReviewDeliveryInfo {
+	isSelfReview := n.ReviewerKind == n.OwnerKind && n.ReviewerRef == n.OwnerRef
+	var delivery *artifacts.ReviewDeliveryInfo
+	var ownerNotified bool
+	var skipPrincipals []artifactmentions.Principal
+	if !isSelfReview {
+		delivery, ownerNotified, skipPrincipals = notifyArtifactReviewOwner(ctx, s, w, n)
+	}
+	if s.experimentEnabled(experiments.ArtifactsReviewMentions) && n.BaseSeq > 0 {
+		dispatchArtifactReviewMentions(ctx, s, n, ownerNotified, skipPrincipals)
+	}
+	return delivery
+}
+
+func notifyArtifactReviewOwner(ctx context.Context, s *Server, w http.ResponseWriter, n artifacts.ReviewNotice) (*artifacts.ReviewDeliveryInfo, bool, []artifactmentions.Principal) {
 	if n.OwnerKind == artifacts.PrincipalKindUser {
 		s.notifyArtifactReviewSummary(ctx, n)
-		return nil
+		return nil, n.SubmitAuthorized, nil
 	}
 	if n.OwnerKind != artifacts.PrincipalKindAgent || n.OwnerRef == "" {
+		return nil, false, nil
+	}
+	stewardSkip := func(stewardID string) []artifactmentions.Principal {
+		if stewardID != "" {
+			return []artifactmentions.Principal{{Kind: artifacts.PrincipalKindUser, Ref: stewardID}}
+		}
 		return nil
 	}
 	agent, err := s.store.GetAgent(ctx, n.OwnerRef)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			s.notifyArtifactReviewSteward(ctx, n)
-			return nil
+			return nil, false, stewardSkip(s.notifyArtifactReviewSteward(ctx, n))
 		}
 		slog.WarnContext(ctx, "artifacts: review notice owner lookup failed",
 			"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", n.OwnerRef, "error", err)
-		return nil
+		return nil, false, nil
 	}
 	if agent == nil || !agent.DeletedAt.IsZero() {
-		s.notifyArtifactReviewSteward(ctx, n)
-		return nil
+		return nil, false, stewardSkip(s.notifyArtifactReviewSteward(ctx, n))
 	}
 	if reincarnationInFlight(agent) {
-		return nil
+		return nil, false, nil
 	}
 	// A held owner gets no notice (ptone/scion#7145); the drop is logged
 	// on the message record log.
 	if heldNoticeWithheld(ctx, s.store, s.recordLog(), agent, heldNoticeArtifactReview) {
-		return nil
+		return nil, false, nil
 	}
 
 	canRead := s.canReadArtifactOwnerAgent(ctx, agent)
@@ -188,9 +208,9 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 	// background using the same helper and queue as Decisions (#8517).
 	if s.canAutoWakeActionAsker(ctx, agent) {
 		if s.queueAutoWake(agent, s.artifactReviewAutoWakeItem(n)) {
-			return deliveryInfo(artifacts.ReviewDeliveryAutoWaking, "")
+			return deliveryInfo(artifacts.ReviewDeliveryAutoWaking, ""), true, nil
 		}
-		return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "hub is shutting down; could not wake agent")
+		return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "hub is shutting down; could not wake agent"), false, nil
 	}
 
 	// User-suspended (or suspended while lifecycle.idle_suspend is off):
@@ -198,14 +218,14 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 	// refused or failed wake leaves the saved review intact and reports why.
 	if state.Phase(store.EffectiveRestingPhase(agent)) == state.PhaseSuspended {
 		if !n.Wake {
-			return deliveryInfo(artifacts.ReviewDeliverySuspended, "")
+			return deliveryInfo(artifacts.ReviewDeliverySuspended, ""), false, nil
 		}
 		caller := GetIdentityFromContext(ctx)
 		if isNilIdentity(caller) || !s.agentLifecycleAllowed(ctx, caller, agent) {
-			return deliveryInfo(artifacts.ReviewDeliveryWakeRefused, "You do not have permission to wake this agent")
+			return deliveryInfo(artifacts.ReviewDeliveryWakeRefused, "You do not have permission to wake this agent"), false, nil
 		}
 		if s.agentHeldOrUnknown(ctx, agent.ID) {
-			return deliveryInfo(artifacts.ReviewDeliveryWakeRefused, "Agent is held and cannot be woken")
+			return deliveryInfo(artifacts.ReviewDeliveryWakeRefused, "Agent is held and cannot be woken"), false, nil
 		}
 		if w != nil {
 			extendWriteDeadlineForWake(w, 1)
@@ -227,11 +247,11 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 			}
 			slog.WarnContext(ctx, "artifacts: wake for review failed",
 				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", agent.ID, "code", wakeErr.Code, "error", wakeErr.Message)
-			return deliveryInfo(status, wakeErr.Message)
+			return deliveryInfo(status, wakeErr.Message), false, nil
 		}
 		if wakeRes != nil && wakeRes.Outcome == WakeDeferred {
 			if agent.StartClaimKind == store.StartClaimStop {
-				return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, s.deferredReason(agent))
+				return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, s.deferredReason(agent)), false, nil
 			}
 			target := *agent
 			endDeferredWake := s.beginWakeDelivery(target.ID)
@@ -265,9 +285,9 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 				}
 			}) {
 				endDeferredWake()
-				return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "hub is shutting down; could not deliver review after wake")
+				return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "hub is shutting down; could not deliver review after wake"), false, nil
 			}
-			return deliveryInfo(artifacts.ReviewDeliveryWaking, "")
+			return deliveryInfo(artifacts.ReviewDeliveryWaking, ""), true, nil
 		}
 		dctx, cancelDispatch := context.WithTimeout(context.WithoutCancel(ctx), artifactReviewNoticeTimeout)
 		defer cancelDispatch()
@@ -275,16 +295,16 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 		held, _, err := s.deliverArtifactReviewNotice(dctx, n, nil, stillInit)
 		if err != nil {
 			if errors.Is(err, errOwnerAgentDeleted) {
-				return nil
+				return nil, false, nil
 			}
 			slog.WarnContext(ctx, "artifacts: review notice not delivered after wake",
 				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", agent.ID, "error", err)
-			return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "agent was woken, but the review notice could not be delivered")
+			return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "agent was woken, but the review notice could not be delivered"), false, nil
 		}
 		if held {
-			return deliveryInfo(artifacts.ReviewDeliveryWaking, "")
+			return deliveryInfo(artifacts.ReviewDeliveryWaking, ""), true, nil
 		}
-		return deliveryInfo(artifacts.ReviewDeliveryWoken, "")
+		return deliveryInfo(artifacts.ReviewDeliveryWoken, ""), true, nil
 	}
 
 	// Running (or other non-suspended phase): keep existing async delivery
@@ -305,7 +325,7 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", n.OwnerRef, "error", err)
 		}
 	}()
-	return nil
+	return nil, true, nil
 }
 
 // artifactReviewAutoWakeItem queues delivery of a review notice behind a
@@ -646,4 +666,309 @@ func (s *Server) artifactReviewDismissNoticeText(ctx context.Context, n artifact
 	}
 	fmt.Fprintf(&b, "\nReview requests: scion artifact review-requests %s", artifacts.FormatRef(n.ArtifactID, 0))
 	return b.String()
+}
+
+// dispatchArtifactReviewMentions extracts new/changed CriticMarkup comments
+// from the finalized review and dispatches deduplicated mention notifications
+// via pkg/hub/artifactmentions. Strictly best-effort.
+func dispatchArtifactReviewMentions(
+	ctx context.Context,
+	s *Server,
+	n artifacts.ReviewNotice,
+	ownerNotified bool,
+	skipPrincipals []artifactmentions.Principal,
+) {
+	svc := s.artifactRefResolver()
+	if svc == nil || s.store == nil {
+		return
+	}
+	rawComments, err := svc.ExtractNewReviewComments(ctx, n.ArtifactID, n.BaseSeq, n.Seq)
+	if err != nil {
+		slog.WarnContext(ctx, "artifacts: extract new review comments for mentions failed",
+			"artifact_id", n.ArtifactID, "seq", n.Seq, "base_seq", n.BaseSeq, "error", err)
+		return
+	}
+	if len(rawComments) == 0 {
+		return
+	}
+	comments := make([]artifactmentions.CommentExcerpt, len(rawComments))
+	for i, c := range rawComments {
+		comments[i] = artifactmentions.CommentExcerpt{
+			Path:  c.Path,
+			Index: c.Index,
+			Text:  c.Text,
+		}
+	}
+	artifactmentions.Dispatch(ctx, &artifactMentionDeps{s: s, svc: svc}, artifactmentions.DispatchInput{
+		Notice:           n,
+		Comments:         comments,
+		CodeSpanMentions: s.experimentEnabled(experiments.CodeSpanMentions),
+		OwnerNotified:    ownerNotified,
+		SkipPrincipals:   skipPrincipals,
+	})
+}
+
+// artifactMentionDeps bridges Server and artifacts.Service into
+// artifactmentions.Deps without adding new *Server methods or pkg/hub files.
+type artifactMentionDeps struct {
+	s   *Server
+	svc *artifacts.Service
+}
+
+func (d *artifactMentionDeps) ListReadableUsers(ctx context.Context, reviewerKind, _, homeScope string) ([]artifactmentions.UserCandidate, error) {
+	if d.s == nil || d.s.store == nil {
+		return nil, nil
+	}
+	// Agent reviewers: restrict to active/invited users bound to the artifact's
+	// home project so agents cannot resolve or spam arbitrary hub users.
+	if reviewerKind == artifacts.PrincipalKindAgent {
+		if !canonicalUUID(homeScope) {
+			return nil, nil
+		}
+		bindings, err := d.s.store.ListRoleBindingsForScope(ctx, store.RoleScopeProject, homeScope)
+		if err != nil {
+			return nil, err
+		}
+		seenUID := make(map[string]bool)
+		var out []artifactmentions.UserCandidate
+		addUser := func(uid string) {
+			if uid == "" || seenUID[uid] {
+				return
+			}
+			seenUID[uid] = true
+			u, err := d.s.store.GetUser(ctx, uid)
+			if err != nil || u == nil || !userAccountActiveOrInvited(u) {
+				return
+			}
+			out = append(out, artifactmentions.UserCandidate{
+				ID:          u.ID,
+				Email:       u.Email,
+				DisplayName: u.DisplayName,
+				Status:      u.Status,
+			})
+		}
+		for _, b := range bindings {
+			switch b.PrincipalType {
+			case store.RoleBindingPrincipalUser:
+				addUser(b.PrincipalID)
+			case store.RoleBindingPrincipalGroup:
+				members, merr := d.s.store.GetGroupMembers(ctx, b.PrincipalID)
+				if merr != nil {
+					continue
+				}
+				for _, m := range members {
+					if m.MemberType == store.GroupMemberTypeUser {
+						addUser(m.MemberID)
+					}
+				}
+			}
+		}
+		return out, nil
+	}
+
+	// Interactive user reviewers: resolve only against active/invited users on
+	// whom the caller holds ActionRead (matching GET /api/v1/users and
+	// MayNotifyGrant).
+	caller := GetIdentityFromContext(ctx)
+	if isNilIdentity(caller) && d.s.authzService != nil {
+		return nil, nil
+	}
+	var allUsers []store.User
+	cursor := ""
+	for page := 0; page < 10; page++ {
+		res, err := d.s.store.ListUsers(ctx, store.UserFilter{}, store.ListOptions{Limit: 200, Cursor: cursor})
+		if err != nil {
+			return nil, err
+		}
+		for i := range res.Items {
+			if userAccountActiveOrInvited(&res.Items[i]) {
+				allUsers = append(allUsers, res.Items[i])
+			}
+		}
+		if res.NextCursor == "" {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	if len(allUsers) == 0 {
+		return nil, nil
+	}
+	out := make([]artifactmentions.UserCandidate, 0, len(allUsers))
+	if d.s.authzService != nil {
+		_, isToken := caller.(*ScopedUserIdentity)
+		resources := make([]Resource, len(allUsers))
+		for i := range allUsers {
+			if isToken {
+				resources[i] = hubScopedResource("user", allUsers[i].ID)
+			} else {
+				resources[i] = userResource(&allUsers[i])
+			}
+		}
+		caps := d.s.authzService.ComputeCapabilitiesBatch(ctx, caller, resources, "user")
+		for i := range allUsers {
+			if !capabilityAllows(caps[i], ActionRead) {
+				continue
+			}
+			out = append(out, artifactmentions.UserCandidate{
+				ID:          allUsers[i].ID,
+				Email:       allUsers[i].Email,
+				DisplayName: allUsers[i].DisplayName,
+				Status:      allUsers[i].Status,
+			})
+		}
+		return out, nil
+	}
+	for i := range allUsers {
+		out = append(out, artifactmentions.UserCandidate{
+			ID:          allUsers[i].ID,
+			Email:       allUsers[i].Email,
+			DisplayName: allUsers[i].DisplayName,
+			Status:      allUsers[i].Status,
+		})
+	}
+	return out, nil
+}
+
+func (d *artifactMentionDeps) ListReadableAgents(ctx context.Context, _, _, _ string) ([]artifactmentions.AgentCandidate, error) {
+	if d.s == nil || d.s.store == nil {
+		return nil, nil
+	}
+	caller := GetIdentityFromContext(ctx)
+	if isNilIdentity(caller) && d.s.authzService != nil {
+		return nil, nil
+	}
+	var allAgents []store.Agent
+	cursor := ""
+	for page := 0; page < 10; page++ {
+		res, err := d.s.store.ListAgents(ctx, store.AgentFilter{}, store.ListOptions{Limit: 200, Cursor: cursor})
+		if err != nil {
+			return nil, err
+		}
+		for i := range res.Items {
+			if res.Items[i].DeletedAt.IsZero() {
+				allAgents = append(allAgents, res.Items[i])
+			}
+		}
+		if res.NextCursor == "" {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	if len(allAgents) == 0 {
+		return nil, nil
+	}
+	out := make([]artifactmentions.AgentCandidate, 0, len(allAgents))
+	if d.s.authzService != nil {
+		resources := make([]Resource, len(allAgents))
+		for i := range allAgents {
+			resources[i] = agentResource(&allAgents[i])
+		}
+		caps := d.s.authzService.ComputeCapabilitiesBatch(ctx, caller, resources, "agent")
+		for i := range allAgents {
+			if !capabilityAllows(caps[i], ActionRead) {
+				continue
+			}
+			out = append(out, artifactmentions.AgentCandidate{
+				ID:        allAgents[i].ID,
+				Slug:      allAgents[i].Slug,
+				Name:      allAgents[i].Name,
+				ProjectID: allAgents[i].ProjectID,
+			})
+		}
+		return out, nil
+	}
+	for i := range allAgents {
+		out = append(out, artifactmentions.AgentCandidate{
+			ID:        allAgents[i].ID,
+			Slug:      allAgents[i].Slug,
+			Name:      allAgents[i].Name,
+			ProjectID: allAgents[i].ProjectID,
+		})
+	}
+	return out, nil
+}
+
+func (d *artifactMentionDeps) CanPrincipalRead(ctx context.Context, artifactID, kind, ref string) (bool, error) {
+	return d.svc.PrincipalCanRead(ctx, artifactID, kind, ref)
+}
+
+func (d *artifactMentionDeps) ReviewerLabel(ctx context.Context, kind, ref string) string {
+	return d.s.reviewerLabel(ctx, kind, ref)
+}
+
+func (d *artifactMentionDeps) SendUserMentionNotification(ctx context.Context, req artifactmentions.UserMentionNotification) error {
+	var seqPtr *int
+	if req.VersionSeq > 0 {
+		seq := req.VersionSeq
+		seqPtr = &seq
+	}
+	var idxPtr *int
+	if req.CommentIndex > 0 {
+		idx := req.CommentIndex
+		idxPtr = &idx
+	}
+	return d.s.writeUserNotification(ctx, userNotice{
+		Kind:             store.NotificationKindArtifactReviewMention,
+		ResourceType:     store.NotificationResourceArtifact,
+		ResourceID:       req.ArtifactID,
+		Status:           store.NotificationStatusArtifactReviewMentioned,
+		ProjectID:        req.ProjectID,
+		SubscriberUserID: req.SubscriberUserID,
+		Message:          req.Message,
+		Excerpt:          req.Excerpt,
+		VersionSeq:       seqPtr,
+		CommentIndex:     idxPtr,
+	})
+}
+
+func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, artifactID, agentID, body string) {
+	if d.s == nil || d.s.store == nil || agentID == "" {
+		return
+	}
+	agent, err := d.s.store.GetAgent(ctx, agentID)
+	if err != nil || agent == nil || !agent.DeletedAt.IsZero() || reincarnationInFlight(agent) {
+		return
+	}
+	if heldNoticeWithheld(ctx, d.s.store, d.s.recordLog(), agent, heldNoticeArtifactReview) {
+		return
+	}
+	// System-suspended: auto-wake in the background and deliver once woken.
+	if d.s.canAutoWakeActionAsker(ctx, agent) {
+		_ = d.s.queueAutoWake(agent, d.s.artifactReviewDismissAutoWakeItem(artifactID, agentID, body))
+		return
+	}
+	// User-suspended: never auto-wake and never offer a 409 wake prompt.
+	if state.Phase(store.EffectiveRestingPhase(agent)) == state.PhaseSuspended {
+		return
+	}
+	target := *agent
+	_ = d.s.autoWakeWork.goTracked(func(bgCtx context.Context) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("artifacts: review mention notice panicked",
+					"artifact_id", artifactID, "agent_id", target.ID, "panic_type", fmt.Sprintf("%T", r))
+			}
+		}()
+		dctx, cancel := context.WithTimeout(bgCtx, artifactReviewNoticeTimeout)
+		defer cancel()
+		if _, storeMsg, err := d.s.dispatchReviewRequestDismissNotice(dctx, &target, body, nil, false); err != nil {
+			var idleErr *errAgentIdleSuspending
+			if errors.As(err, &idleErr) {
+				idleTarget := idleErr.agent
+				if idleTarget == nil {
+					idleTarget = &target
+				}
+				if d.s.canAutoWakeActionAsker(bgCtx, idleTarget) && d.s.queueAutoWake(idleTarget, d.s.artifactReviewDismissAutoWakeItemWithMessage(artifactID, idleTarget.ID, body, storeMsg)) {
+					return
+				}
+			}
+			if storeMsg != nil {
+				fctx, fcancel := finalizationContext(bgCtx)
+				_ = d.s.markFailed(fctx, storeMsg.ID, err.Error())
+				fcancel()
+			}
+			slog.WarnContext(bgCtx, "artifacts: review mention notice not delivered",
+				"artifact_id", artifactID, "agent_id", target.ID, "error", err)
+		}
+	})
 }

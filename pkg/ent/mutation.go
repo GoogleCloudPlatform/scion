@@ -93045,6 +93045,10 @@ type NotificationMutation struct {
 	resource_type        *string
 	resource_id          *string
 	excerpt              *string
+	version_seq          *int
+	addversion_seq       *int
+	comment_index        *int
+	addcomment_index     *int
 	created              *time.Time
 	clearedFields        map[string]struct{}
 	done                 bool
@@ -93801,6 +93805,146 @@ func (m *NotificationMutation) ResetExcerpt() {
 	m.excerpt = nil
 }
 
+// SetVersionSeq sets the "version_seq" field.
+func (m *NotificationMutation) SetVersionSeq(i int) {
+	m.version_seq = &i
+	m.addversion_seq = nil
+}
+
+// VersionSeq returns the value of the "version_seq" field in the mutation.
+func (m *NotificationMutation) VersionSeq() (r int, exists bool) {
+	v := m.version_seq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersionSeq returns the old "version_seq" field's value of the Notification entity.
+// If the Notification object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotificationMutation) OldVersionSeq(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersionSeq is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersionSeq requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersionSeq: %w", err)
+	}
+	return oldValue.VersionSeq, nil
+}
+
+// AddVersionSeq adds i to the "version_seq" field.
+func (m *NotificationMutation) AddVersionSeq(i int) {
+	if m.addversion_seq != nil {
+		*m.addversion_seq += i
+	} else {
+		m.addversion_seq = &i
+	}
+}
+
+// AddedVersionSeq returns the value that was added to the "version_seq" field in this mutation.
+func (m *NotificationMutation) AddedVersionSeq() (r int, exists bool) {
+	v := m.addversion_seq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearVersionSeq clears the value of the "version_seq" field.
+func (m *NotificationMutation) ClearVersionSeq() {
+	m.version_seq = nil
+	m.addversion_seq = nil
+	m.clearedFields[notification.FieldVersionSeq] = struct{}{}
+}
+
+// VersionSeqCleared returns if the "version_seq" field was cleared in this mutation.
+func (m *NotificationMutation) VersionSeqCleared() bool {
+	_, ok := m.clearedFields[notification.FieldVersionSeq]
+	return ok
+}
+
+// ResetVersionSeq resets all changes to the "version_seq" field.
+func (m *NotificationMutation) ResetVersionSeq() {
+	m.version_seq = nil
+	m.addversion_seq = nil
+	delete(m.clearedFields, notification.FieldVersionSeq)
+}
+
+// SetCommentIndex sets the "comment_index" field.
+func (m *NotificationMutation) SetCommentIndex(i int) {
+	m.comment_index = &i
+	m.addcomment_index = nil
+}
+
+// CommentIndex returns the value of the "comment_index" field in the mutation.
+func (m *NotificationMutation) CommentIndex() (r int, exists bool) {
+	v := m.comment_index
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCommentIndex returns the old "comment_index" field's value of the Notification entity.
+// If the Notification object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotificationMutation) OldCommentIndex(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCommentIndex is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCommentIndex requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCommentIndex: %w", err)
+	}
+	return oldValue.CommentIndex, nil
+}
+
+// AddCommentIndex adds i to the "comment_index" field.
+func (m *NotificationMutation) AddCommentIndex(i int) {
+	if m.addcomment_index != nil {
+		*m.addcomment_index += i
+	} else {
+		m.addcomment_index = &i
+	}
+}
+
+// AddedCommentIndex returns the value that was added to the "comment_index" field in this mutation.
+func (m *NotificationMutation) AddedCommentIndex() (r int, exists bool) {
+	v := m.addcomment_index
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearCommentIndex clears the value of the "comment_index" field.
+func (m *NotificationMutation) ClearCommentIndex() {
+	m.comment_index = nil
+	m.addcomment_index = nil
+	m.clearedFields[notification.FieldCommentIndex] = struct{}{}
+}
+
+// CommentIndexCleared returns if the "comment_index" field was cleared in this mutation.
+func (m *NotificationMutation) CommentIndexCleared() bool {
+	_, ok := m.clearedFields[notification.FieldCommentIndex]
+	return ok
+}
+
+// ResetCommentIndex resets all changes to the "comment_index" field.
+func (m *NotificationMutation) ResetCommentIndex() {
+	m.comment_index = nil
+	m.addcomment_index = nil
+	delete(m.clearedFields, notification.FieldCommentIndex)
+}
+
 // SetCreated sets the "created" field.
 func (m *NotificationMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -93871,7 +94015,7 @@ func (m *NotificationMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *NotificationMutation) Fields() []string {
-	fields := make([]string, 0, 18)
+	fields := make([]string, 0, 20)
 	if m.subscription_id != nil {
 		fields = append(fields, notification.FieldSubscriptionID)
 	}
@@ -93923,6 +94067,12 @@ func (m *NotificationMutation) Fields() []string {
 	if m.excerpt != nil {
 		fields = append(fields, notification.FieldExcerpt)
 	}
+	if m.version_seq != nil {
+		fields = append(fields, notification.FieldVersionSeq)
+	}
+	if m.comment_index != nil {
+		fields = append(fields, notification.FieldCommentIndex)
+	}
 	if m.created != nil {
 		fields = append(fields, notification.FieldCreated)
 	}
@@ -93968,6 +94118,10 @@ func (m *NotificationMutation) Field(name string) (ent.Value, bool) {
 		return m.ResourceID()
 	case notification.FieldExcerpt:
 		return m.Excerpt()
+	case notification.FieldVersionSeq:
+		return m.VersionSeq()
+	case notification.FieldCommentIndex:
+		return m.CommentIndex()
 	case notification.FieldCreated:
 		return m.Created()
 	}
@@ -94013,6 +94167,10 @@ func (m *NotificationMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldResourceID(ctx)
 	case notification.FieldExcerpt:
 		return m.OldExcerpt(ctx)
+	case notification.FieldVersionSeq:
+		return m.OldVersionSeq(ctx)
+	case notification.FieldCommentIndex:
+		return m.OldCommentIndex(ctx)
 	case notification.FieldCreated:
 		return m.OldCreated(ctx)
 	}
@@ -94143,6 +94301,20 @@ func (m *NotificationMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetExcerpt(v)
 		return nil
+	case notification.FieldVersionSeq:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersionSeq(v)
+		return nil
+	case notification.FieldCommentIndex:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCommentIndex(v)
+		return nil
 	case notification.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -94161,6 +94333,12 @@ func (m *NotificationMutation) AddedFields() []string {
 	if m.adddispatch_attempts != nil {
 		fields = append(fields, notification.FieldDispatchAttempts)
 	}
+	if m.addversion_seq != nil {
+		fields = append(fields, notification.FieldVersionSeq)
+	}
+	if m.addcomment_index != nil {
+		fields = append(fields, notification.FieldCommentIndex)
+	}
 	return fields
 }
 
@@ -94171,6 +94349,10 @@ func (m *NotificationMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case notification.FieldDispatchAttempts:
 		return m.AddedDispatchAttempts()
+	case notification.FieldVersionSeq:
+		return m.AddedVersionSeq()
+	case notification.FieldCommentIndex:
+		return m.AddedCommentIndex()
 	}
 	return nil, false
 }
@@ -94187,6 +94369,20 @@ func (m *NotificationMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddDispatchAttempts(v)
 		return nil
+	case notification.FieldVersionSeq:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddVersionSeq(v)
+		return nil
+	case notification.FieldCommentIndex:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCommentIndex(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Notification numeric field %s", name)
 }
@@ -94197,6 +94393,12 @@ func (m *NotificationMutation) ClearedFields() []string {
 	var fields []string
 	if m.FieldCleared(notification.FieldNextAttemptAt) {
 		fields = append(fields, notification.FieldNextAttemptAt)
+	}
+	if m.FieldCleared(notification.FieldVersionSeq) {
+		fields = append(fields, notification.FieldVersionSeq)
+	}
+	if m.FieldCleared(notification.FieldCommentIndex) {
+		fields = append(fields, notification.FieldCommentIndex)
 	}
 	return fields
 }
@@ -94214,6 +94416,12 @@ func (m *NotificationMutation) ClearField(name string) error {
 	switch name {
 	case notification.FieldNextAttemptAt:
 		m.ClearNextAttemptAt()
+		return nil
+	case notification.FieldVersionSeq:
+		m.ClearVersionSeq()
+		return nil
+	case notification.FieldCommentIndex:
+		m.ClearCommentIndex()
 		return nil
 	}
 	return fmt.Errorf("unknown Notification nullable field %s", name)
@@ -94273,6 +94481,12 @@ func (m *NotificationMutation) ResetField(name string) error {
 		return nil
 	case notification.FieldExcerpt:
 		m.ResetExcerpt()
+		return nil
+	case notification.FieldVersionSeq:
+		m.ResetVersionSeq()
+		return nil
+	case notification.FieldCommentIndex:
+		m.ResetCommentIndex()
 		return nil
 	case notification.FieldCreated:
 		m.ResetCreated()

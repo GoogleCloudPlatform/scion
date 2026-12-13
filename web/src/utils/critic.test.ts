@@ -145,9 +145,9 @@ describe('mark rendering sentinels', () => {
     expect(html).toBe(
       'a <ins class=critic-ins>b</ins> <del class=critic-del>c</del> ' +
         '<del class=critic-del>d</del><ins class=critic-ins>e</ins> ' +
-        '<mark class=critic-hl>f</mark><sup class=critic-ref>1</sup><span class=critic-note>' +
+        '<mark class=critic-hl>f</mark><sup class=critic-ref>1</sup><span class=critic-note id=comment-1>' +
         '<span class=critic-note-n>1</span> g</span> <sup class=critic-ref>2</sup>' +
-        '<span class=critic-note><span class=critic-note-n>2</span> h</span>'
+        '<span class=critic-note id=comment-2><span class=critic-note-n>2</span> h</span>'
     );
   });
   it('does not let text pose as a mark', () => {

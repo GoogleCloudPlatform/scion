@@ -2269,10 +2269,15 @@ export interface Notification {
   resourceId?: string;
   /**
    * Text another principal wrote, kept apart from `message`: for an
-   * "artifact_review_summary" row, the start of the reviewer's summary note.
-   * Render it as plain text only; absent for other kinds.
+   * "artifact_review_summary" or "artifact_review_mention" row, the start of
+   * the reviewer's summary note or comment. Render it as plain text only;
+   * absent for other kinds.
    */
   excerpt?: string;
+  /** Optional artifact version sequence for deep-linking (e.g. /v/{seq}). */
+  versionSeq?: number;
+  /** Optional 1-based CriticMarkup comment index for #comment-{index} anchors. */
+  commentIndex?: number;
 }
 
 // ---------------------------------------------------------------------------
