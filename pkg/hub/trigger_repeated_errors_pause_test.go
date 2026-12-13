@@ -303,9 +303,11 @@ func TestTriggerRepeatedErrorsAutoPause_AuditAndNotice(t *testing.T) {
 	setExperimentOverrides(t, f.srv, map[string]bool{experiments.TriggerAutoPause: true})
 
 	const (
-		canaryEventPayload  = "CANARY_EVENT_PAYLOAD_98765_SECRET"
-		canaryActionPayload = "CANARY_ACTION_PAYLOAD_54321_SECRET"
-		canaryBrokerError   = "CANARY_BROKER_ERR_11223_SECRET"
+		canaryEventPayload      = "CANARY_EVENT_PAYLOAD_98765_SECRET"
+		canaryActionPayload     = "CANARY_ACTION_PAYLOAD_54321_SECRET"
+		canaryBrokerError       = "CANARY_BROKER_ERR_11223_SECRET"
+		canaryTriggerName       = "ap-audit-notice-CANARY_TRIG_NAME_44556"
+		canaryNoUserTriggerName = "ap-no-user-CANARY_TRIG_NAME_99001"
 	)
 
 	// Create a second running agent in the same project to act as the notify target.
@@ -342,7 +344,7 @@ func TestTriggerRepeatedErrorsAutoPause_AuditAndNotice(t *testing.T) {
 	// auto-pause notices MUST still fire regardless of OnOutcomes.
 	userNoticeTrue := true
 	trRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
-		Name:   "ap-audit-notice-trig",
+		Name:   canaryTriggerName,
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
 		Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.targetAgent.ID, Message: canaryActionPayload},
 		Notify: &TriggerNotifySpec{
@@ -400,10 +402,13 @@ func TestTriggerRepeatedErrorsAutoPause_AuditAndNotice(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, audits, 1, "expected exactly 1 trigger_auto_paused audit after 1st pause")
+	assert.Equal(t, "system", audits[0].ActorPrincipalKind)
+	assert.Equal(t, "hub", audits[0].ActorPrincipalID)
 	var auditSummary map[string]any
 	require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &auditSummary))
 	assert.Equal(t, trResp.ID, auditSummary["trigger_id"])
-	assert.Equal(t, "ap-audit-notice-trig", auditSummary["trigger_name"])
+	_, hasTriggerName := auditSummary["trigger_name"]
+	assert.False(t, hasTriggerName, "trigger_auto_paused audit AfterSummary must not include trigger_name")
 	assert.Equal(t, f.projectID, auditSummary["project_id"])
 	assert.Equal(t, store.TriggerStatusReasonRepeatedErrors, auditSummary["status_reason"])
 	assert.Equal(t, float64(triggerhandlers.TriggerAutoPauseThreshold), auditSummary["consecutive_errors"])
@@ -412,7 +417,7 @@ func TestTriggerRepeatedErrorsAutoPause_AuditAndNotice(t *testing.T) {
 	assert.Equal(t, float64(int(triggerhandlers.TriggerAutoPauseWindow/time.Second)), auditSummary["window_seconds"])
 
 	// Verify 1 user notice and 1 agent message with exact §4.4 text (despite OnOutcomes=["expired"]).
-	wantMsg := "Trigger ap-audit-notice-trig was paused after 5 consecutive failed or refused fires. Fix the cause, then resume it."
+	wantMsg := "Trigger " + canaryTriggerName + " was paused after 5 consecutive failed or refused fires. Fix the cause, then resume it."
 	notifs, err := f.store.GetNotifications(ctx, store.SubscriberTypeUser, f.owner.ID, false)
 	require.NoError(t, err)
 	require.Len(t, notifs, 1, "expected exactly 1 user notice after 1st pause")
@@ -471,7 +476,7 @@ func TestTriggerRepeatedErrorsAutoPause_AuditAndNotice(t *testing.T) {
 	// 4. UserNotice: false suppresses only the user sink; agent sink still delivers.
 	userNoticeFalse := false
 	trNoUserRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
-		Name:   "ap-no-user-notice-trig",
+		Name:   canaryNoUserTriggerName,
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
 		Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.targetAgent.ID, Message: canaryActionPayload},
 		Notify: &TriggerNotifySpec{
@@ -492,14 +497,44 @@ func TestTriggerRepeatedErrorsAutoPause_AuditAndNotice(t *testing.T) {
 	assert.Len(t, notifsAfterNoUser, 2, "UserNotice=false must suppress the user sink")
 	callsAfterNoUser := disp.getCalls()
 	assert.Len(t, callsAfterNoUser, 3, "UserNotice=false must still deliver to the configured agent sink")
-	assert.Contains(t, callsAfterNoUser[2].Message, "Trigger ap-no-user-notice-trig was paused after 5 consecutive failed or refused fires.")
+	assert.Contains(t, callsAfterNoUser[2].Message, "Trigger "+canaryNoUserTriggerName+" was paused after 5 consecutive failed or refused fires.")
 
 	// 5. Content-free scanner across all auto-pause audits, user notices, agent messages, and notify fire rows.
+	// Audits additionally must never contain trigger names (trigger_name is absent from trigger_auto_paused audits).
 	canaries := []string{canaryEventPayload, canaryActionPayload, canaryBrokerError}
+	auditCanaries := append(append([]string(nil), canaries...), canaryTriggerName, canaryNoUserTriggerName)
 	scanNoCanary := func(label, text string) {
 		t.Helper()
 		for _, c := range canaries {
 			assert.NotContains(t, text, c, "%s must not contain canary %q", label, c)
+		}
+	}
+	scanAuditNoCanary := func(a *store.MutationAuditRecord) {
+		t.Helper()
+		require.NotNil(t, a)
+		fields := map[string]string{
+			"ID":                          a.ID,
+			"MutationType":                a.MutationType,
+			"ActorPrincipalKind":          a.ActorPrincipalKind,
+			"ActorPrincipalID":            a.ActorPrincipalID,
+			"ActorCredentialID":           a.ActorCredentialID,
+			"ActorCredentialType":         a.ActorCredentialType,
+			"TargetType":                  a.TargetType,
+			"TargetID":                    a.TargetID,
+			"BeforeSummary":               a.BeforeSummary,
+			"AfterSummary":                a.AfterSummary,
+			"CanDelegateResult":           a.CanDelegateResult,
+			"CanDelegateReason":           a.CanDelegateReason,
+			"CredentialName":              a.CredentialName,
+			"CredentialBoundaryKind":      a.CredentialBoundaryKind,
+			"CredentialBoundaryProjectID": a.CredentialBoundaryProjectID,
+			"CredentialLabels":            a.CredentialLabels,
+			"CorrelationID":               a.CorrelationID,
+		}
+		for field, val := range fields {
+			for _, c := range auditCanaries {
+				assert.NotContains(t, val, c, "audit.%s must not contain canary %q", field, c)
+			}
 		}
 	}
 	allAudits, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{
@@ -509,9 +544,9 @@ func TestTriggerRepeatedErrorsAutoPause_AuditAndNotice(t *testing.T) {
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(allAudits), 4)
 	for _, a := range allAudits {
-		scanNoCanary("audit.BeforeSummary", a.BeforeSummary)
-		scanNoCanary("audit.AfterSummary", a.AfterSummary)
-		scanNoCanary("audit.ActorPrincipalID", a.ActorPrincipalID)
+		assert.Equal(t, "system", a.ActorPrincipalKind)
+		assert.Equal(t, "hub", a.ActorPrincipalID)
+		scanAuditNoCanary(a)
 	}
 	for _, n := range notifsAfterNoUser {
 		scanNoCanary("user_notice.Message", n.Message)

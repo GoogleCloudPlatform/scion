@@ -88,7 +88,8 @@ func TestPauseTriggerForRepeatedErrors(t *testing.T) {
 
 	// 2. At threshold -> pauses with repeated_errors, preserves consecutive count,
 	// writes exactly one content-free trigger_auto_paused audit in the same tx, and logs IDs/counts only.
-	atThresh := mkTrigger("at-threshold", store.TriggerStatusActive, "", TriggerAutoPauseThreshold, "SECRET_ERROR_TEXT_NEVER_LOG")
+	const triggerNameCanary = "CANARY_TRIGGER_NAME_77889_SECRET"
+	atThresh := mkTrigger(triggerNameCanary, store.TriggerStatusActive, "", TriggerAutoPauseThreshold, "SECRET_ERROR_TEXT_NEVER_LOG")
 	var logBuf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	pausedTr, ok = svc.PauseTriggerForRepeatedErrors(ctx, atThresh.ID, TriggerAutoPauseThreshold, log)
@@ -106,6 +107,7 @@ func TestPauseTriggerForRepeatedErrors(t *testing.T) {
 	assert.Contains(t, logBuf.String(), atThresh.ID)
 	assert.NotContains(t, logBuf.String(), "SECRET_ERROR_TEXT_NEVER_LOG")
 	assert.NotContains(t, logBuf.String(), "secret-payload")
+	assert.NotContains(t, logBuf.String(), triggerNameCanary)
 
 	audits, _, err := rawStore.ListMutationAudits(ctx, store.MutationAuditFilter{
 		TargetID:     atThresh.ID,
@@ -115,12 +117,14 @@ func TestPauseTriggerForRepeatedErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, audits, 1, "expected exactly one trigger_auto_paused audit")
 	assert.Equal(t, TriggerMutationTypeAutoPause, audits[0].MutationType)
-	assert.NotContains(t, audits[0].AfterSummary, "SECRET_ERROR_TEXT_NEVER_LOG")
-	assert.NotContains(t, audits[0].AfterSummary, "secret-payload")
+	assert.Equal(t, "system", audits[0].ActorPrincipalKind)
+	assert.Equal(t, "hub", audits[0].ActorPrincipalID)
+	assertAuditExcludesCanaries(t, audits[0], "SECRET_ERROR_TEXT_NEVER_LOG", "secret-payload", triggerNameCanary)
 	var summary map[string]any
 	require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &summary))
 	assert.Equal(t, atThresh.ID, summary["trigger_id"])
-	assert.Equal(t, "at-threshold", summary["trigger_name"])
+	_, hasTriggerName := summary["trigger_name"]
+	assert.False(t, hasTriggerName, "trigger_auto_paused audit AfterSummary must not include trigger_name")
 	assert.Equal(t, f.projectID, summary["project_id"])
 	assert.Equal(t, store.TriggerStatusReasonRepeatedErrors, summary["status_reason"])
 	assert.Equal(t, float64(TriggerAutoPauseThreshold), summary["consecutive_errors"])
@@ -241,6 +245,8 @@ func TestPauseTriggerForRepeatedErrors(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, retryAudits, 1, "CAS retry must produce exactly one audit")
+	assert.Equal(t, "system", retryAudits[0].ActorPrincipalKind)
+	assert.Equal(t, "hub", retryAudits[0].ActorPrincipalID)
 	var retrySummary map[string]any
 	require.NoError(t, json.Unmarshal([]byte(retryAudits[0].AfterSummary), &retrySummary))
 	assert.Equal(t, float64(TriggerAutoPauseThreshold+1), retrySummary["consecutive_errors"])
@@ -337,4 +343,33 @@ func TestPauseTriggersWithAuthority_ZeroPrincipalNoop(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.TriggerStatusActive, gotAttr.Status, "zero principal must not pause attributed trigger")
 	assert.Equal(t, store.TriggerStatusReasonNone, gotAttr.StatusReason)
+}
+
+func assertAuditExcludesCanaries(t *testing.T, rec *store.MutationAuditRecord, canaries ...string) {
+	t.Helper()
+	require.NotNil(t, rec)
+	fields := map[string]string{
+		"ID":                          rec.ID,
+		"MutationType":                rec.MutationType,
+		"ActorPrincipalKind":          rec.ActorPrincipalKind,
+		"ActorPrincipalID":            rec.ActorPrincipalID,
+		"ActorCredentialID":           rec.ActorCredentialID,
+		"ActorCredentialType":         rec.ActorCredentialType,
+		"TargetType":                  rec.TargetType,
+		"TargetID":                    rec.TargetID,
+		"BeforeSummary":               rec.BeforeSummary,
+		"AfterSummary":                rec.AfterSummary,
+		"CanDelegateResult":           rec.CanDelegateResult,
+		"CanDelegateReason":           rec.CanDelegateReason,
+		"CredentialName":              rec.CredentialName,
+		"CredentialBoundaryKind":      rec.CredentialBoundaryKind,
+		"CredentialBoundaryProjectID": rec.CredentialBoundaryProjectID,
+		"CredentialLabels":            rec.CredentialLabels,
+		"CorrelationID":               rec.CorrelationID,
+	}
+	for field, val := range fields {
+		for _, c := range canaries {
+			assert.NotContains(t, val, c, "audit.%s must not contain canary %q", field, c)
+		}
+	}
 }

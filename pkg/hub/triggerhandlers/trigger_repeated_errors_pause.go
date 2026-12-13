@@ -109,7 +109,6 @@ func (svc Service) pauseRepeatedErrorWithAudit(
 		}
 		afterBytes, _ := json.Marshal(map[string]any{
 			"trigger_id":         tr.ID,
-			"trigger_name":       tr.Name,
 			"project_id":         tr.ProjectID,
 			"status_reason":      store.TriggerStatusReasonRepeatedErrors,
 			"consecutive_errors": tr.ConsecutiveErrorCount,
