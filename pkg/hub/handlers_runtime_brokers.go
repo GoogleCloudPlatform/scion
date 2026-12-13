@@ -675,7 +675,27 @@ func (s *Server) updateRuntimeBroker(w http.ResponseWriter, r *http.Request, id 
 	var adminManagedPrev *bool
 	writeErr := func() error {
 		if recordChanged {
-			if err := s.store.UpdateRuntimeBroker(ctx, broker); err != nil {
+			var patch store.RuntimeBrokerFieldUpdate
+			if updates.Name != "" {
+				name := updates.Name
+				patch.Name = &name
+			}
+			if updates.Labels != nil {
+				stripped := stripReservedBrokerLabels(updates.Labels)
+				patch.MergeLabels = func(current map[string]string) map[string]string {
+					merged := make(map[string]string, len(stripped)+len(reservedBrokerLabels))
+					for k, v := range stripped {
+						merged[k] = v
+					}
+					for _, k := range reservedBrokerLabels {
+						if v, ok := current[k]; ok {
+							merged[k] = v
+						}
+					}
+					return merged
+				}
+			}
+			if err := s.store.PatchRuntimeBroker(ctx, broker.ID, patch); err != nil {
 				return err
 			}
 		}
@@ -2162,7 +2182,14 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// runtime (ptone/scion#4987).
 			if heartbeatAppliesResolvedConfig(agent, agentHB) {
 				before := agentResolvedConfigSnapshot(agent)
-				store.ApplyBrokerAgentConfig(agent, heartbeatResolvedConfig(agentHB))
+				cfg := heartbeatResolvedConfig(agentHB)
+				// Align with the heartbeat profile backfill rule above: no
+				// Runtime Broker-reported profile is written onto a pinned
+				// (flat) agent, or onto any agent of a flat Runtime Broker.
+				if cfg.Profile != "" && !agent.IsPinned() && heartbeatBrokerIsFlat(loadHeartbeatBroker) {
+					cfg.Profile = ""
+				}
+				store.ApplyBrokerAgentConfig(agent, cfg)
 				if agentResolvedConfigSnapshot(agent) != before {
 					needsUpdate = true
 				}

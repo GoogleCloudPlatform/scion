@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -293,25 +294,55 @@ func TestHeartbeat_KeptCreateRecordsHarnessAuthAndProfile(t *testing.T) {
 		hbAuth      string
 		hbProfile   string
 		pinned      bool
+		flatBroker  bool
 		wantAuth    string
 		wantProfile string
 	}{
-		{"kept create, own run, reported values replace stored", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-1", reportedAuth, reportedProfile, false, reportedAuth, reportedProfile},
-		{"kept create, own run, empty values keep stored", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-1", "", "", false, storedAuth, storedProfile},
-		{"kept create, other run", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-other", reportedAuth, reportedProfile, false, storedAuth, storedProfile},
-		{"kept create, no run ID", store.StartClaimCreate, store.StartClaimUnconfirmed, "", reportedAuth, reportedProfile, false, storedAuth, storedProfile},
-		{"kept start claim, own run", store.StartClaimUser, store.StartClaimUnconfirmed, "run-1", reportedAuth, reportedProfile, false, storedAuth, storedProfile},
-		{"live create claim", store.StartClaimCreate, store.StartClaimLive, "run-1", reportedAuth, reportedProfile, false, storedAuth, storedProfile},
-		{"no claim", store.StartClaimCreate, "", "run-1", reportedAuth, reportedProfile, false, storedAuth, storedProfile},
-		// Pins current behaviour, which matches the dispatch-answer path
-		// (both use store.ApplyBrokerAgentConfig): a pinned agent keeps its
-		// stored profile, and its harness auth is the reported value.
-		{"pinned agent, kept create, own run", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-1", reportedAuth, reportedProfile, true, reportedAuth, storedProfile},
+		{"kept create, own run, reported values replace stored", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-1", reportedAuth, reportedProfile, false, false, reportedAuth, reportedProfile},
+		{"kept create, own run, empty values keep stored", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-1", "", "", false, false, storedAuth, storedProfile},
+		{"kept create, other run", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-other", reportedAuth, reportedProfile, false, false, storedAuth, storedProfile},
+		{"kept create, no run ID", store.StartClaimCreate, store.StartClaimUnconfirmed, "", reportedAuth, reportedProfile, false, false, storedAuth, storedProfile},
+		{"kept start claim, own run", store.StartClaimUser, store.StartClaimUnconfirmed, "run-1", reportedAuth, reportedProfile, false, false, storedAuth, storedProfile},
+		{"live create claim", store.StartClaimCreate, store.StartClaimLive, "run-1", reportedAuth, reportedProfile, false, false, storedAuth, storedProfile},
+		{"no claim", store.StartClaimCreate, "", "run-1", reportedAuth, reportedProfile, false, false, storedAuth, storedProfile},
+		// A pinned agent keeps its stored profile, and its harness auth is
+		// the reported value.
+		{"pinned agent, kept create, own run", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-1", reportedAuth, reportedProfile, true, false, reportedAuth, storedProfile},
+		// Consistent with the neighbouring heartbeat profile backfill, an
+		// unpinned agent on a flat Runtime Broker also never takes a
+		// broker-reported profile while still recording harness auth.
+		{"unpinned agent on flat broker, kept create, own run", store.StartClaimCreate, store.StartClaimUnconfirmed, "run-1", reportedAuth, reportedProfile, false, true, reportedAuth, storedProfile},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			srv, s := testServer(t)
-			broker, project := newQuotaTestBrokerAndProject(t, s, "kept-auth")
+			var broker *store.RuntimeBroker
+			var project *store.Project
+			if c.flatBroker {
+				broker = &store.RuntimeBroker{
+					ID:              api.NewUUID(),
+					Name:            "kept-auth-flat-broker",
+					Slug:            "kept-auth-flat-broker",
+					Status:          store.BrokerStatusOnline,
+					ConnectionState: "connected",
+					RuntimeTarget:   &api.RuntimeTargetDescriptor{ID: "t-flat-kept-auth", Type: "docker"},
+				}
+				require.NoError(t, s.CreateRuntimeBroker(context.Background(), broker))
+				project = &store.Project{
+					ID:   api.NewUUID(),
+					Name: "kept-auth-project",
+					Slug: "kept-auth-project",
+				}
+				require.NoError(t, s.CreateProject(context.Background(), project))
+				require.NoError(t, s.AddProjectProvider(context.Background(), &store.ProjectProvider{
+					ProjectID:  project.ID,
+					BrokerID:   broker.ID,
+					BrokerName: broker.Name,
+					Status:     store.BrokerStatusOnline,
+				}))
+			} else {
+				broker, project = newQuotaTestBrokerAndProject(t, s, "kept-auth")
+			}
 			agent := keptCreateHeartbeatAgent(t, s, broker, project, "kept-auth-agent", c.claimKind, c.claimState, "", func(a *store.Agent) {
 				a.AppliedConfig.HarnessAuth = storedAuth
 				a.AppliedConfig.Profile = storedProfile
