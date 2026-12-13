@@ -148,7 +148,8 @@ and runs `deploy.sh --config` headlessly.
   authenticates the request before it reaches the proxy.
 - **Cloud Run IAP Proxy** — a lightweight reverse proxy deployed from
   `extras/cloudrun-iap-proxy`. Forwards authenticated requests to the VM's
-  internal IP on port 8080.
+  internal IP on port 8080, with an explicit 60-minute (`--timeout=3600`)
+  Cloud Run request timeout aligned with the proxy's 60-minute server timeouts.
 - **GCE VM** — runs the Scion Hub via a systemd unit (`scion-hub.service`)
   with the runtime broker co-located in the same process (`--enable-runtime-broker`).
   Has no public IP address. Sits on the default VPC so the Cloud Run proxy
@@ -1002,6 +1003,16 @@ gcloud iap web add-iam-policy-binding \
   --member=user:colleague@example.com \
   --role=roles/iap.httpsResourceAccessor
 ```
+
+**Session lifetime limit:** The front proxy is deployed with a 60-minute
+(`--timeout=3600`) Cloud Run request timeout, and its internal HTTP server uses
+matching 60-minute read and write timeouts (`extras/cloudrun-iap-proxy`). That
+60-minute request timeout is the hard session lifetime limit for long-lived
+browser WebSocket connections on this profile (web terminal sessions); once a
+terminal session reaches 60 minutes, the proxy closes the connection and you
+must reconnect it in the browser. Chat and live UI updates stream over SSE and
+reconnect automatically. Agents on the VM connect directly to the Hub over
+localhost and are not affected by the proxy timeout.
 
 ### Agent access (localhost on the VM)
 

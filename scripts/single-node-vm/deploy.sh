@@ -3685,7 +3685,11 @@ echo "  Proxy image pushed: ${PROXY_IMAGE}"
 # `run deploy`) is used here for compatibility with older Cloud SDK
 # versions where --iap required the beta surface; current SDKs also
 # support --iap on plain `run deploy`. --service-account is the dedicated
-# proxy SA from Phase 2, never SA_EMAIL (the hub VM's own SA).
+# proxy SA from Phase 2, never SA_EMAIL (the hub VM's own SA). --timeout=3600
+# sets Cloud Run's maximum 60-minute request timeout (matching the Cloud Run
+# hub deploy pattern and the proxy's internal 60-minute IAP server timeouts)
+# so browser WebSocket terminal sessions are not cut at Cloud Run's 5-minute
+# default.
 info "Deploying Cloud Run IAP proxy: ${PROXY_SERVICE}..."
 echo "  Target URL: http://${VM_IP}:8080"
 echo "  Image: ${PROXY_IMAGE}"
@@ -3706,6 +3710,7 @@ gcloud beta run deploy "${PROXY_SERVICE}" \
   --no-allow-unauthenticated \
   --iap \
   --port=8080 \
+  --timeout=3600 \
   ${PROXY_SERVICE_LABEL_ARGS[@]+"${PROXY_SERVICE_LABEL_ARGS[@]}"} \
   --quiet
 echo "  Cloud Run IAP proxy deployed with IAP enabled (no allUsers invoker binding was ever created)."
