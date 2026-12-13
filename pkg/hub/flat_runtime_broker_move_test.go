@@ -1421,10 +1421,6 @@ func TestFlatMove_Refusals_FlatToLegacy_ExperimentOff_NonCanonicalType_StaleAndU
 	nonCanonDst := e.addFlatBroker(t, "flat-noncanon", "CloudRun", true, moveFixtureStorage(), nil)
 
 	pinnedAgent := e.addAgent(t, "pinned-agent", flatSrc, "kubernetes", true, nil)
-	legacyAgent := e.addAgent(t, "legacy-agent", legacyBroker, "kubernetes", false, func(ag *store.Agent) {
-		ag.AppliedConfig.Profile = "k8s"
-		ag.AppliedConfig.CreateInputs.Profile = "k8s"
-	})
 
 	// 1. Flat -> legacy refused with 409 runtime_target_move_unsupported, non-waivable by --force.
 	for _, force := range []bool{false, true} {
