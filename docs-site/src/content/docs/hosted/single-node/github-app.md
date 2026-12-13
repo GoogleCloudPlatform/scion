@@ -185,7 +185,7 @@ If your GitHub App was originally registered for Git authentication alone, upgra
 
 A project uses an installation only when the **association is authorized** (the project remote matches the App's GitHub host, the installation is `active` for that owner, and either a Hub admin bound it or the project creator's user-scope `GITHUB_TOKEN` proves repository access). The full authorization and re-validation rules are documented in [Project Association](/scion/hosted/single-node/auth/#project-association).
 
-All project-level setup — connecting a project, configuring token permissions, adding extra read-only repositories, setting up GitHub automation, and checking connection status — is done on the **project GitHub page** (`/projects/{id}/github`) or with `scion project github`. See [Working with GitHub](/scion/hosted/user/github/).
+All project-level setup — connecting a project, configuring token permissions, adding extra read-only repositories, setting up GitHub automation, and checking connection status — is done under **Integrations → GitHub** (`/projects/{id}/integrations/github`) or with `scion project github`. See [Working with GitHub](/scion/hosted/user/github/).
 
 ### Automatic association
 

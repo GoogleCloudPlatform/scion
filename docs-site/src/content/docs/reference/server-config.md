@@ -1230,7 +1230,7 @@ The `nfs` value takes effect when the hub's `hub.k8s_nfs_home` [experiment](/sci
 | `homes` | `backend` | string | `local` | `local` or `nfs`. `nfs` needs `backend: nfs`. |
 | `homes_options.leaf` | `leaf` | string | `pod` | How an agent's home directory is created on the export: `pod` (an init container in the agent's pod) or `broker` (the broker, through its own mount of the export at `nfs.mount_root`). |
 | `homes_options.stop_grace_seconds` | `stop_grace_seconds` | int | `30` | Termination grace period of pods with an NFS home. |
-| `homes_options.termination_wait_seconds` | `termination_wait_seconds` | int | `15` | How long a start waits, beyond the grace period, for the agent's previous pod to stop. Keep `stop_grace_seconds` plus this below 90 (the hub's start window; the broker request timeout is 180); the server warns at startup and `scion config validate` warns when it is not. |
+| `homes_options.termination_wait_seconds` | `termination_wait_seconds` | int | `15` | How long a start waits, beyond the grace period, for the agent's previous pod to stop. Keep `stop_grace_seconds` plus this below 90 (the hub's start window; the broker request timeout is 120); the server warns at startup and `scion config validate` warns when it is not. |
 | `homes_options.skeleton_max_bytes` | `skeleton_max_bytes` | int | `268435456` | Largest image home skeleton copied into a new home. |
 | `homes_options.allow_incomplete_phases` | `allow_incomplete_phases` | bool | `false` | Deprecated no-op retained so existing settings files continue to parse without error. |
 

@@ -248,7 +248,7 @@ A share link lets anyone who holds it open the artifact's **current** version in
 
 - Choose a lifetime (1, 7 or 30 days) and **Create link**. Newly created links are stored encrypted at rest so the creator can re-copy, show, or extend them (up to 30 days from the time of extension, never past the artifact's expiry) from the Share dialog while they are active. Links created before re-copy was available cannot be revealed again; create a new link if you need to re-share one. When the Hub has `server.hub.content_url` configured, the dialog and `scion artifact share` return the link on that content host (`shareUrl`).
 - Treat the link like a password: anyone holding it can open the artifact until it expires or you **Revoke** it. Every link expires, at the latest when the artifact itself expires.
-- An HTML entry renders in its sandbox; a Markdown entry opens as plain text.
+- An HTML entry renders in its sandbox. A Markdown entry (up to 4 MiB) renders server-side as sanitized HTML in the sandbox with **View source** (`?raw=1`) and **Copy Markdown** buttons; larger Markdown files fall back to raw streaming.
 - A link gives no other access: it does not add the artifact to anyone's list.
 
 From the CLI, users can do the same with `scion artifact share`. `--ttl` sets the lifetime in hours or days (such as `24h` or `3d`), up to the Hub's maximum; see the [reference](/scion/reference/artifacts/#share-links) for defaults:
