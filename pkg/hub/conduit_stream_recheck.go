@@ -123,8 +123,14 @@ func (s *Server) evaluateConduitStream(ctx context.Context, in conduitStreamEval
 	switch verdict {
 	case conduitAuthzAllowed:
 	case conduitAuthzDenied:
+		if err == nil {
+			return conduitAuthzDenied, reason, fmt.Errorf("%w: %s", errConduitPrincipalInactive, reason)
+		}
 		return conduitAuthzDenied, reason, err
 	case conduitAuthzForbidden:
+		if err == nil {
+			return conduitAuthzForbidden, reason, fmt.Errorf("%w: %s", errConduitForbidden, reason)
+		}
 		return conduitAuthzForbidden, reason, fmt.Errorf("%w: %s: %w", errConduitForbidden, reason, err)
 	default:
 		return conduitAuthzUnavailable, reason, fmt.Errorf("%w: %s: %w", errConduitAuthzUnavailable, reason, err)
