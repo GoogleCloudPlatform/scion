@@ -330,3 +330,255 @@ func TestDispatcher_RefusalClassification(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, got.ConsecutiveErrorCount, "target-standing refusal must advance consecutive_error_count")
 }
+
+// TestDispatcher_NeutralRefusalRedelivery verifies crash-recovery redelivery
+// (!claimedDirect) when a neutral pre-fire refusal was recorded in pass 1 but
+// FlushTriggerEventCounters failed before committing:
+//   - (a) both ErrFireStaleEvent and PreFireRefusal stay neutral on pass 2
+//     (ConsecutiveErrorCount == 0, ErrorCount == 1, no RepeatedErrorPolicy call);
+//   - (b) redelivered neutral refusal + passive fired sibling stays neutral;
+//   - (c) redelivered neutral refusal + counting sibling error (same-pass or
+//     unflushed) counts (K -> K+1) and invokes RepeatedErrorPolicy.
+func TestDispatcher_NeutralRefusalRedelivery(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	const testSourceKind = "test-neutral-redelivery-src"
+	trigger.RegisterTestSourceKind(t, testSourceKind, trigger.SourceKindPolicy{
+		MatchesAnySourceID: true,
+		ReplayProtected:    true,
+	})
+
+	newHarness := func(t *testing.T, actions []store.TriggerAction, initialConsec int) (*memTriggerStore, *flushErrorTriggerStore, *repeatedErrorCaptureCore, *trigger.Dispatcher, string, string) {
+		t.Helper()
+		projID := uuid.NewString()
+		srcID := "src-1"
+		trID := uuid.NewString()
+
+		baseStore := newMemTriggerStore()
+		st := &flushErrorTriggerStore{memTriggerStore: baseStore}
+		tr := &store.Trigger{
+			ID:                    trID,
+			ProjectID:             projID,
+			Name:                  "redelivery-test",
+			SourceKind:            testSourceKind,
+			SourceID:              srcID,
+			MatchTypes:            []string{"test.event"},
+			Status:                store.TriggerStatusActive,
+			ConsecutiveErrorCount: initialConsec,
+		}
+		if initialConsec > 0 {
+			since := now.Add(-time.Minute)
+			tr.ConsecutiveErrorSince = &since
+		}
+		if len(actions) == 1 {
+			tr.ActionType = actions[0].Type
+			tr.ActionPayload = actions[0].Payload
+		} else {
+			tr.Actions = actions
+		}
+		require.NoError(t, baseStore.CreateTrigger(ctx, tr))
+
+		fc := &fakeCore{}
+		fc.enabled.Store(true)
+		core := &repeatedErrorCaptureCore{fakeCore: fc}
+
+		disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+			Core:  core,
+			Store: st,
+			Now:   func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		return baseStore, st, core, disp, projID, trID
+	}
+
+	makeEvent := func(t *testing.T, baseStore *memTriggerStore, projID string, attrs map[string]string) (string, []byte) {
+		t.Helper()
+		evID := uuid.NewString()
+		require.NoError(t, baseStore.CreateTriggerEvent(ctx, &store.TriggerEvent{
+			ID:         evID,
+			ProjectID:  projID,
+			SourceKind: testSourceKind,
+			SourceID:   "src-1",
+			Type:       "test.event",
+			Subject:    "s1",
+			DedupKey:   evID,
+			Attributes: attrs,
+			OccurredAt: now,
+			ReceivedAt: now,
+			Status:     store.TriggerEventStatusPending,
+		}))
+		payload, err := json.Marshal(trigger.EventQueuePayload{Version: trigger.EventQueuePayloadVersion, EventID: evID})
+		require.NoError(t, err)
+		return evID, payload
+	}
+
+	guardedAction := store.TriggerAction{
+		Type:    store.TriggerActionDispatchAgent,
+		Payload: `{"agentName":"ag-1","template":"default"}`,
+	}
+	passiveAction := store.TriggerAction{
+		Type:    store.TriggerActionMessage,
+		Payload: `{"agentId":"ag-1","message":"hi"}`,
+	}
+
+	t.Run("a_ErrFireStaleEvent_redelivery_stays_neutral", func(t *testing.T) {
+		baseStore, st, core, disp, projID, trID := newHarness(t, []store.TriggerAction{guardedAction}, 0)
+		evID, payload := makeEvent(t, baseStore, projID, map[string]string{"stale": "true"})
+
+		// Pass 1: ClaimTriggerFire persists refused, counter_flushed=false; flush fails.
+		st.flushErr = errors.New("transient flush error")
+		res1 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 1}, nil)
+		require.True(t, res1.Done)
+		assert.Empty(t, core.takeErrCalls())
+
+		// Simulate crash/retry before MarkTriggerEventProcessed commits so durablequeue redelivers.
+		baseStore.mu.Lock()
+		baseStore.events[evID].Status = store.TriggerEventStatusPending
+		baseStore.mu.Unlock()
+
+		// Pass 2: redelivery hits !claimedDirect and flushes the prior neutral refusal.
+		st.flushErr = nil
+		res2 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 2}, nil)
+		require.True(t, res2.Done)
+
+		assert.Empty(t, core.takeErrCalls(), "redelivered ErrFireStaleEvent must not invoke RepeatedErrorPolicy")
+		got, err := baseStore.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, 0, got.ConsecutiveErrorCount, "redelivered ErrFireStaleEvent must keep ConsecutiveErrorCount at 0")
+		assert.Equal(t, 1, got.ErrorCount, "ErrorCount must still record the refused fire once")
+		assert.Equal(t, 1, got.FireCount)
+	})
+
+	t.Run("a_PreFireRefusal_redelivery_stays_neutral", func(t *testing.T) {
+		baseStore, st, core, disp, projID, trID := newHarness(t, []store.TriggerAction{guardedAction}, 0)
+		core.preFireRefusalFn = func(_ context.Context, _ *store.Trigger, _ store.TriggerAction, _ *hubfire.FireEvent) (string, string, bool) {
+			return "bot sender refused", "bot_sender_refused", true
+		}
+		evID, payload := makeEvent(t, baseStore, projID, nil)
+
+		// Pass 1: ClaimTriggerFire persists refused, counter_flushed=false; flush fails.
+		st.flushErr = errors.New("transient flush error")
+		res1 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 1}, nil)
+		require.True(t, res1.Done)
+		assert.Empty(t, core.takeErrCalls())
+
+		// Simulate crash/retry before MarkTriggerEventProcessed commits so durablequeue redelivers.
+		baseStore.mu.Lock()
+		baseStore.events[evID].Status = store.TriggerEventStatusPending
+		baseStore.mu.Unlock()
+
+		// Pass 2: redelivery hits !claimedDirect and flushes the prior neutral refusal.
+		st.flushErr = nil
+		res2 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 2}, nil)
+		require.True(t, res2.Done)
+
+		assert.Empty(t, core.takeErrCalls(), "redelivered PreFireRefusal must not invoke RepeatedErrorPolicy")
+		got, err := baseStore.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, 0, got.ConsecutiveErrorCount, "redelivered PreFireRefusal must keep ConsecutiveErrorCount at 0")
+		assert.Equal(t, 1, got.ErrorCount, "ErrorCount must still record the refused fire once")
+		assert.Equal(t, 1, got.FireCount)
+	})
+
+	t.Run("b_redelivered_neutral_refusal_with_passive_fired_sibling_stays_neutral", func(t *testing.T) {
+		baseStore, st, core, disp, projID, trID := newHarness(t, []store.TriggerAction{guardedAction, passiveAction}, 2)
+		core.fireFn = func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
+		}
+		_, payload := makeEvent(t, baseStore, projID, map[string]string{"stale": "true"})
+
+		// Pass 1: Action 0 records stale refusal (counter_flushed=false); before Action 1 claims,
+		// lease is lost and flushTrigCounters fails with flushErr.
+		st.flushErr = errors.New("transient flush error")
+		lostLease := &funcLease{renewFn: func(context.Context) (bool, error) { return false, nil }}
+		res1 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 1}, lostLease)
+		require.False(t, res1.Done)
+		assert.Empty(t, core.takeErrCalls())
+
+		// Pass 2: Action 0 hits !claimedDirect (hasUnflushedNeutral=true) and Action 1 fires
+		// (trigAggStatus="fired"). The combined flush must remain neutral (neither incrementing
+		// nor resetting the existing K=2 run).
+		st.flushErr = nil
+		res2 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 2}, nil)
+		require.True(t, res2.Done)
+
+		assert.Empty(t, core.takeErrCalls(), "redelivered neutral refusal + passive fired sibling must not invoke RepeatedErrorPolicy")
+		got, err := baseStore.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, 2, got.ConsecutiveErrorCount, "ConsecutiveErrorCount must stay unchanged at K=2")
+		assert.Equal(t, 1, got.ErrorCount)
+	})
+
+	t.Run("c_redelivered_neutral_refusal_with_same_pass_counting_sibling_counts", func(t *testing.T) {
+		const k = 2
+		baseStore, st, core, disp, projID, trID := newHarness(t, []store.TriggerAction{guardedAction, passiveAction}, k)
+		core.fireFn = func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "sibling boom"}
+		}
+		evID, payload := makeEvent(t, baseStore, projID, map[string]string{"stale": "true"})
+
+		// Pass 1: Action 0 records stale refusal (counter_flushed=false); lease is lost before
+		// Action 1 claims and flush fails.
+		st.flushErr = errors.New("transient flush error")
+		lostLease := &funcLease{renewFn: func(context.Context) (bool, error) { return false, nil }}
+		res1 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 1}, lostLease)
+		require.False(t, res1.Done)
+		assert.Empty(t, core.takeErrCalls())
+
+		// Pass 2: Action 0 hits !claimedDirect (hasUnflushedNeutral=true), Action 1 fails
+		// (hasNonNeutralConsec=true). Counting sibling must not be masked.
+		st.flushErr = nil
+		res2 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 2}, nil)
+		require.True(t, res2.Done)
+
+		calls := core.takeErrCalls()
+		require.Len(t, calls, 1, "counting sibling error must invoke RepeatedErrorPolicy")
+		assert.Equal(t, trID, calls[0].triggerID)
+		assert.Equal(t, evID, calls[0].eventID)
+		assert.NotEmpty(t, calls[0].fireID)
+
+		got, err := baseStore.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, k+1, got.ConsecutiveErrorCount, "counting sibling error must advance ConsecutiveErrorCount to K+1")
+		assert.Equal(t, 1, got.ErrorCount)
+	})
+
+	t.Run("c_redelivered_neutral_refusal_with_unflushed_counting_sibling_counts", func(t *testing.T) {
+		const k = 2
+		baseStore, st, core, disp, projID, trID := newHarness(t, []store.TriggerAction{guardedAction, passiveAction}, k)
+		core.fireFn = func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "sibling boom"}
+		}
+		evID, payload := makeEvent(t, baseStore, projID, map[string]string{"stale": "true"})
+
+		// Pass 1: Both Action 0 (neutral refusal) and Action 1 (counting failed) persist
+		// counter_flushed=false rows; FlushTriggerEventCounters fails.
+		st.flushErr = errors.New("transient flush error")
+		res1 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 1}, nil)
+		require.True(t, res1.Done)
+		assert.Empty(t, core.takeErrCalls())
+
+		// Simulate crash/retry before MarkTriggerEventProcessed commits so durablequeue redelivers.
+		baseStore.mu.Lock()
+		baseStore.events[evID].Status = store.TriggerEventStatusPending
+		baseStore.mu.Unlock()
+
+		// Pass 2: Both actions hit !claimedDirect / notePriorTerminal (hasUnflushedNeutral=true
+		// AND unflushedErrStatus="failed"). Unflushed counting sibling must not be masked.
+		st.flushErr = nil
+		res2 := disp.HandleItem(ctx, durablequeue.Item{Payload: payload, Attempts: 2}, nil)
+		require.True(t, res2.Done)
+
+		calls := core.takeErrCalls()
+		require.Len(t, calls, 1, "unflushed counting sibling error must invoke RepeatedErrorPolicy")
+		assert.Equal(t, trID, calls[0].triggerID)
+		assert.Equal(t, evID, calls[0].eventID)
+		assert.NotEmpty(t, calls[0].fireID)
+
+		got, err := baseStore.GetTrigger(ctx, trID)
+		require.NoError(t, err)
+		assert.Equal(t, k+1, got.ConsecutiveErrorCount, "unflushed counting sibling error must advance ConsecutiveErrorCount to K+1")
+		assert.Equal(t, 1, got.ErrorCount)
+	})
+}

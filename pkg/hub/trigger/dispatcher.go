@@ -879,6 +879,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			nonNeutralErrStatus  string
 			nonNeutralErrFireID  string
 			hasUnflushedTerminal bool
+			hasUnflushedNeutral  bool
 			unflushedErrStatus   string
 			unflushedErrFireID   string
 		)
@@ -922,7 +923,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			}
 			writeCtx, cancelWrite := storeWriteContext(ctx)
 			defer cancelWrite()
-			neutralFlush := !hasNonNeutralConsec && unflushedErrStatus == "" && isConsecErrStatus(trigAggStatus)
+			neutralFlush := !hasNonNeutralConsec && unflushedErrStatus == "" && (isConsecErrStatus(trigAggStatus) || hasUnflushedNeutral)
 			var flushOpts []store.FireCounterOption
 			if neutralFlush {
 				flushOpts = []store.FireCounterOption{{NeutralForAutoPause: true}}
@@ -991,6 +992,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						recordTrigOutcome(store.TriggerFireStatusRefused, ErrFireStaleEvent, directFireID, d.now().UTC(), true)
 					} else {
 						hasUnflushedTerminal = true
+						hasUnflushedNeutral = true
 					}
 					continue
 				}
@@ -1018,6 +1020,9 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						recordTrigOutcome(status, reason, directFireID, d.now().UTC(), true)
 					} else {
 						hasUnflushedTerminal = true
+						if isConsecErrStatus(status) {
+							hasUnflushedNeutral = true
+						}
 					}
 					continue
 				}
