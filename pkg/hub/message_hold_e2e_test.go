@@ -999,6 +999,7 @@ func TestHoldA2_3_ActiveHoldQueuesAllWritersAndDemotesInterrupt(t *testing.T) {
 func TestHoldA2_3b_OrderedBatchesAndCoalescing(t *testing.T) {
 	t.Run("30_held_messages_coalesce_into_single_deliver_flush", func(t *testing.T) {
 		f := newHoldE2EFixture(t)
+		f.srv.setHeldMessagesCapForTest(50)
 		var expectedIDs []string
 		for i := 0; i < 30; i++ {
 			m := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "batch30-"+uuid.NewString()[:8], time.Now().Add(10*time.Minute))
@@ -1017,6 +1018,7 @@ func TestHoldA2_3b_OrderedBatchesAndCoalescing(t *testing.T) {
 
 	t.Run("100_held_messages_64_plus_36_waits_for_batch_1_bind", func(t *testing.T) {
 		f := newHoldE2EFixture(t)
+		f.srv.setHeldMessagesCapForTest(120)
 		var expectedIDs []string
 		for i := 0; i < 100; i++ {
 			m := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "b100", time.Now().Add(10*time.Minute))
@@ -1088,6 +1090,7 @@ func TestHoldA2_3b_OrderedBatchesAndCoalescing(t *testing.T) {
 func TestHoldA2_4_MultiReplicaClaimAndCrossReplicaSessionSweep(t *testing.T) {
 	t.Run("concurrent_replicas_and_sweep_deliver_each_row_once", func(t *testing.T) {
 		f := newHoldE2EFixture(t)
+		f.srv.setHeldMessagesCapForTest(50)
 		ctx := context.Background()
 
 		// Build a second Hub replica sharing the database, registry, and broker.
