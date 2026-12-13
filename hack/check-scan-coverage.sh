@@ -149,6 +149,7 @@ candidate_files() (
   if ! cd "$1" 2>/dev/null; then
     exit 0
   fi
+  # shellcheck disable=SC2016 # backticks in the grep regex match Go raw-string literals
   if ! grep -lE '^[[:space:]]*(import[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*[[:space:]]+)?"(go/parser|go/ast|golang.org/x/tools/go/packages)"|["`](\*?\.go|\*?_test\.go)["`]|pkgmove:scan-covers' -- *_test.go 2>/dev/null | sort; then
     exit 0
   fi
