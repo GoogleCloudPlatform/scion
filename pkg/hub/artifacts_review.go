@@ -804,7 +804,7 @@ func (d *artifactMentionDeps) ListReadableUsers(ctx context.Context, reviewerKin
 				resources[i] = userResource(&allUsers[i])
 			}
 		}
-		caps := d.s.authzService.ComputeCapabilitiesBatch(ctx, caller, resources, "user")
+		caps := d.s.authzService.ComputeCapabilitiesForActions(ctx, caller, resources, []Action{ActionRead})
 		for i := range allUsers {
 			if !capabilityAllows(caps[i], ActionRead) {
 				continue
@@ -829,10 +829,44 @@ func (d *artifactMentionDeps) ListReadableUsers(ctx context.Context, reviewerKin
 	return out, nil
 }
 
-func (d *artifactMentionDeps) ListReadableAgents(ctx context.Context, _, _, _ string) ([]artifactmentions.AgentCandidate, error) {
+func (d *artifactMentionDeps) ListReadableAgents(ctx context.Context, reviewerKind, _, homeScope string) ([]artifactmentions.AgentCandidate, error) {
 	if d.s == nil || d.s.store == nil {
 		return nil, nil
 	}
+	// Agent reviewers (including delegated agents whose route capabilities are
+	// scoped to the artifact target): restrict to non-deleted agents in the
+	// artifact's home project so sibling agents can be mentioned without
+	// exposing cross-project agents.
+	if reviewerKind == artifacts.PrincipalKindAgent {
+		if !canonicalUUID(homeScope) {
+			return nil, nil
+		}
+		var out []artifactmentions.AgentCandidate
+		cursor := ""
+		for page := 0; page < 10; page++ {
+			res, err := d.s.store.ListAgents(ctx, store.AgentFilter{ProjectID: homeScope}, store.ListOptions{Limit: 200, Cursor: cursor})
+			if err != nil {
+				return nil, err
+			}
+			for i := range res.Items {
+				if !res.Items[i].DeletedAt.IsZero() {
+					continue
+				}
+				out = append(out, artifactmentions.AgentCandidate{
+					ID:        res.Items[i].ID,
+					Slug:      res.Items[i].Slug,
+					Name:      res.Items[i].Name,
+					ProjectID: res.Items[i].ProjectID,
+				})
+			}
+			if res.NextCursor == "" {
+				break
+			}
+			cursor = res.NextCursor
+		}
+		return out, nil
+	}
+
 	caller := GetIdentityFromContext(ctx)
 	if isNilIdentity(caller) && d.s.authzService != nil {
 		return nil, nil
@@ -863,7 +897,7 @@ func (d *artifactMentionDeps) ListReadableAgents(ctx context.Context, _, _, _ st
 		for i := range allAgents {
 			resources[i] = agentResource(&allAgents[i])
 		}
-		caps := d.s.authzService.ComputeCapabilitiesBatch(ctx, caller, resources, "agent")
+		caps := d.s.authzService.ComputeCapabilitiesForActions(ctx, caller, resources, []Action{ActionRead})
 		for i := range allAgents {
 			if !capabilityAllows(caps[i], ActionRead) {
 				continue
@@ -934,7 +968,7 @@ func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, artif
 	}
 	// System-suspended: auto-wake in the background and deliver once woken.
 	if d.s.canAutoWakeActionAsker(ctx, agent) {
-		_ = d.s.queueAutoWake(agent, d.s.artifactReviewDismissAutoWakeItem(artifactID, agentID, body))
+		_ = d.s.queueAutoWake(agent, artifactNoticeAutoWakeItem(d.s, artifactID, agentID, body, "review mention notice", nil))
 		return
 	}
 	// User-suspended: never auto-wake and never offer a 409 wake prompt.
@@ -958,7 +992,7 @@ func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, artif
 				if idleTarget == nil {
 					idleTarget = &target
 				}
-				if d.s.canAutoWakeActionAsker(bgCtx, idleTarget) && d.s.queueAutoWake(idleTarget, d.s.artifactReviewDismissAutoWakeItemWithMessage(artifactID, idleTarget.ID, body, storeMsg)) {
+				if d.s.canAutoWakeActionAsker(bgCtx, idleTarget) && d.s.queueAutoWake(idleTarget, artifactNoticeAutoWakeItem(d.s, artifactID, idleTarget.ID, body, "review mention notice", storeMsg)) {
 					return
 				}
 			}
@@ -971,4 +1005,31 @@ func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, artif
 				"artifact_id", artifactID, "agent_id", target.ID, "error", err)
 		}
 	})
+}
+
+func artifactNoticeAutoWakeItem(s *Server, artifactID, agentID, text, noticeKind string, existingMsg *store.Message) autoWakeItem {
+	return autoWakeItem{
+		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
+			dctx, cancel := context.WithTimeout(ctx, chatWakeDeliveryBudget)
+			defer cancel()
+			if _, storeMsg, err := s.dispatchReviewRequestDismissNotice(dctx, woken, text, existingMsg, stillInitializing); err != nil {
+				if storeMsg != nil {
+					fctx, fcancel := finalizationContext(ctx)
+					_ = s.markFailed(fctx, storeMsg.ID, err.Error())
+					fcancel()
+				}
+				slog.WarnContext(ctx, "artifacts: failed to deliver "+noticeKind+" after auto-wake",
+					"artifact_id", artifactID, "agent_id", woken.ID, "error", err)
+			}
+		},
+		fail: func(ctx context.Context, dmErr *AgentDMError) {
+			if existingMsg != nil {
+				fctx, fcancel := finalizationContext(ctx)
+				_ = s.markFailed(fctx, existingMsg.ID, dmErr.Message)
+				fcancel()
+			}
+			slog.WarnContext(ctx, "artifacts: auto-wake failed for "+noticeKind,
+				"artifact_id", artifactID, "agent_id", agentID, "code", dmErr.Code, "error", dmErr.Message)
+		},
+	}
 }

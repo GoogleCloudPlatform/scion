@@ -297,3 +297,94 @@ func TestArtifactReviewMentions_EndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, ownerNotifsAfter, ownerCountBefore, "owner self-review must not notify owner")
 }
+
+// TestArtifactReviewMentions_DelegatedAgentReviewer verifies that a delegated
+// agent finalizing a review can mention a readable sibling agent in the
+// artifact's home project while cross-project unreadable agents receive nothing.
+func TestArtifactReviewMentions_DelegatedAgentReviewer(t *testing.T) {
+	srv, st := testServer(t)
+	artStore, _ := enableArtifactsForTest(t, srv)
+	dispatcher := &recordingDispatcher{}
+	srv.SetDispatcher(dispatcher)
+	setArtifactReviewMentionsExperiment(t, srv, true)
+
+	ctx := context.Background()
+	proj := artifactProject(t, st, "art-mentions-agent")
+	otherProj := artifactProject(t, st, "art-mentions-agent-other")
+
+	owner := &store.User{
+		ID: tid("ama-owner"), Email: "ama-owner@test.example", DisplayName: "Owner",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+	}
+	require.NoError(t, st.CreateUser(ctx, owner))
+	ensureHubMembership(ctx, st, owner.ID)
+	grantProjectRole(t, st, owner.ID, proj.ID, store.ProjectRoleOwner)
+
+	reviewerBot, reviewerTok := artifactAgent(t, srv, st, proj.ID, "rev-bot", AgentRoleBaseline)
+	readBot, _ := artifactAgent(t, srv, st, proj.ID, "read-bot", AgentRoleBaseline)
+	otherBot, _ := artifactAgent(t, srv, st, otherProj.ID, "other-bot", AgentRoleBaseline)
+
+	baseDoc := "Initial spec.\n"
+	artID, v1 := httpPublishArtifactVersion(t, srv, owner, proj.ID, "", artifacts.VersionKindPublish, 0, baseDoc)
+	require.Equal(t, 1, v1)
+
+	_, err := artStore.PutGrant(ctx, &artifacts.Grant{
+		ID: uuid.NewString(), ArtifactID: artID,
+		SubjectKind: artifacts.SubjectPrincipal,
+		SubjectRef:  artifacts.PrincipalRef(artifacts.PrincipalKindAgent, reviewerBot.ID),
+		Permission:  artifacts.GrantWrite, CreatedAt: time.Now(),
+	}, 100, false, &artifacts.Actor{Kind: artifacts.PrincipalKindUser, Ref: owner.ID, Authority: artifacts.AuthorityOwner})
+	require.NoError(t, err)
+
+	reviewDoc := "Initial spec.{>>Please review @read-bot and @other-bot<<}\n"
+	sum := sha256.Sum256([]byte(reviewDoc))
+	digest := hex.EncodeToString(sum[:])
+
+	doAgentReq := func(method, path string, body []byte, contentType string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		req.Header.Set("X-Scion-Agent-Token", reviewerTok)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	verPayload, err := json.Marshal(artifacts.CreateVersionRequest{
+		Kind:  artifacts.VersionKindReview,
+		Entry: "doc.md",
+		Files: []artifacts.ManifestFile{
+			{Path: "doc.md", Size: int64(len(reviewDoc)), SHA256: digest, MediaType: "text/markdown"},
+		},
+	})
+	require.NoError(t, err)
+	verRec := doAgentReq(http.MethodPost, "/api/v1/artifacts/"+artID+"/versions", verPayload, "application/json")
+	require.Equal(t, http.StatusCreated, verRec.Code, verRec.Body.String())
+	var verResp artifacts.ArtifactResponse
+	require.NoError(t, json.Unmarshal(verRec.Body.Bytes(), &verResp))
+
+	putRec := doAgentReq(http.MethodPut, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/files/doc.md", artID, verResp.Version.Seq), []byte(reviewDoc), "text/markdown")
+	require.Equal(t, http.StatusNoContent, putRec.Code, putRec.Body.String())
+
+	finBody, err := json.Marshal(map[string]any{"base": v1})
+	require.NoError(t, err)
+	finRec := doAgentReq(http.MethodPost, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/finalize", artID, verResp.Version.Seq), finBody, "application/json")
+	require.Equal(t, http.StatusOK, finRec.Code, finRec.Body.String())
+
+	require.Eventually(t, func() bool {
+		msgs, merr := st.ListMessages(ctx, store.MessageFilter{RecipientID: readBot.ID}, store.ListOptions{Limit: 10})
+		return merr == nil && len(msgs.Items) == 1
+	}, 5*time.Second, 20*time.Millisecond, "readable sibling agent must receive mention message from delegated agent reviewer")
+
+	botMsgs, err := st.ListMessages(ctx, store.MessageFilter{RecipientID: readBot.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, botMsgs.Items, 1)
+	assert.Empty(t, botMsgs.Items[0].ConversationID)
+	assert.Equal(t, messages.TypeSystem, botMsgs.Items[0].Type)
+	assert.Contains(t, botMsgs.Items[0].Msg, fmt.Sprintf("scion://artifact/%s@2", artID))
+
+	otherBotMsgs, err := st.ListMessages(ctx, store.MessageFilter{RecipientID: otherBot.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, otherBotMsgs.Items, "unreadable cross-project agent must not receive mention message")
+}

@@ -127,4 +127,120 @@ describe('scion-review-note-dialog @mention autocomplete', () => {
     await dlg.updateComplete;
     expect(dlg.shadowRoot!.querySelector('scion-mention-autocomplete')).toBeNull();
   });
+
+  it('refreshes open trigger when async members arrive and keeps Escape-dismissed trigger closed', async () => {
+    const dlg = document.createElement('scion-review-note-dialog') as ScionReviewNoteDialog;
+    dlg.mentionsEnabled = true;
+    dlg.agents = [];
+    dlg.members = [];
+    document.body.appendChild(dlg);
+    await dlg.updateComplete;
+
+    void dlg.ask({ number: 0, note: '', quote: '', context: '' });
+    await dlg.updateComplete;
+
+    const ta = dlg.shadowRoot!.querySelector('textarea')!;
+    let ac!: ScionMentionAutocomplete;
+    await vi.waitFor(() => {
+      const el = dlg.shadowRoot!.querySelector(
+        'scion-mention-autocomplete'
+      ) as ScionMentionAutocomplete | null;
+      expect(el).toBeTruthy();
+      ac = el!;
+    });
+
+    // Type "@zoe" before Zoe has been loaded into members.
+    ta.value = 'Looping in @zoe';
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    await ac.updateComplete;
+    expect(ac.active).toBe(false);
+
+    // Async search resolves and updates dlg.members without another input event.
+    dlg.members = [
+      {
+        id: 'u-zoe',
+        name: 'Zoe Invited',
+        email: 'zoe@example.com',
+        kind: 'user',
+      },
+    ];
+    await dlg.updateComplete;
+    await ac.updateComplete;
+    expect(ac.active).toBe(true);
+
+    // Pressing Enter accepts @zoe-invited.
+    ta.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    );
+    await dlg.updateComplete;
+    await ac.updateComplete;
+    expect(ta.value).toBe('Looping in @zoe-invited ');
+    expect(ac.active).toBe(false);
+
+    // Re-trigger "@zoe", dismiss with Escape, then push a new members array:
+    // the explicitly dismissed trigger must stay closed.
+    ta.value = 'Ping @zoe';
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    await ac.updateComplete;
+    expect(ac.active).toBe(true);
+
+    ta.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    );
+    await ac.updateComplete;
+    expect(ac.active).toBe(false);
+
+    dlg.members = [
+      ...dlg.members,
+      { id: 'u-extra', name: 'Zoe Extra', email: 'zoe2@example.com', kind: 'user' },
+    ];
+    await dlg.updateComplete;
+    await ac.updateComplete;
+    expect(ac.active).toBe(false);
+  });
+
+  it('stops Escape propagation so sl-dialog does not close when dismissing autocomplete', async () => {
+    const dlg = document.createElement('scion-review-note-dialog') as ScionReviewNoteDialog;
+    dlg.mentionsEnabled = true;
+    dlg.agents = sampleAgents;
+    dlg.members = sampleMembers;
+    document.body.appendChild(dlg);
+    await dlg.updateComplete;
+
+    void dlg.ask({ number: 0, note: '', quote: '', context: '' });
+    await dlg.updateComplete;
+
+    const slDialog = dlg.shadowRoot!.querySelector('sl-dialog')!;
+    let dialogSawEscape = false;
+    slDialog.addEventListener('keydown', (e: Event) => {
+      if ((e as KeyboardEvent).key === 'Escape') {
+        dialogSawEscape = true;
+      }
+    });
+
+    const ta = dlg.shadowRoot!.querySelector('textarea')!;
+    let ac!: ScionMentionAutocomplete;
+    await vi.waitFor(() => {
+      const el = dlg.shadowRoot!.querySelector(
+        'scion-mention-autocomplete'
+      ) as ScionMentionAutocomplete | null;
+      expect(el).toBeTruthy();
+      ac = el!;
+    });
+
+    ta.value = 'Check @rev';
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    await ac.updateComplete;
+    expect(ac.active).toBe(true);
+
+    ta.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    );
+    await ac.updateComplete;
+    expect(ac.active).toBe(false);
+    expect(dialogSawEscape).toBe(false);
+  });
 });

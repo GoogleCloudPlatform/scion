@@ -516,6 +516,7 @@ export class ScionMentionAutocomplete extends LitElement {
 
       case 'Escape':
         e.preventDefault();
+        e.stopPropagation();
         this.dismiss(true);
         return true;
 

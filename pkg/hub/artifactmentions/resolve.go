@@ -146,29 +146,12 @@ type humanHandleEntry struct {
 	ambiguous bool
 }
 
-// ResolveHandles resolves raw mention handles against caller-readable users
-// and agents, returning deduplicated principals in first-seen order and any
-// unresolved/ambiguous handles.
-//
-// Resolution rules:
-//   - Agents take precedence over users on handle collision.
-//   - For agents, a unique match in homeScope wins over cross-project agents
-//     sharing the same slug.
-//   - For users, exact email, email local part, display name, and hyphenated
-//     display slug are indexed; ambiguous handles (matching >1 user or colliding
-//     with an agent slug) are left unresolved.
-//   - Self-mentions (matching reviewerKind/reviewerRef) are excluded.
-func ResolveHandles(
-	handles []string,
-	users []UserCandidate,
-	agents []AgentCandidate,
-	homeScope string,
-	reviewerKind, reviewerRef string,
-) (resolved []Principal, unresolved []string) {
-	if len(handles) == 0 {
-		return nil, nil
-	}
+type handleIndex struct {
+	agents map[string]*agentHandleEntry
+	humans map[string]humanHandleEntry
+}
 
+func buildHandleIndex(users []UserCandidate, agents []AgentCandidate, homeScope string) *handleIndex {
 	agentIndex := make(map[string]*agentHandleEntry, len(agents)*2)
 	agentSlugs := make(map[string]bool, len(agents)*2)
 	indexAgentKey := func(raw string, a *AgentCandidate) {
@@ -235,73 +218,109 @@ func ResolveHandles(
 		}
 	}
 
+	return &handleIndex{agents: agentIndex, humans: humanIndex}
+}
+
+// resolveOne resolves a single handle against the prebuilt index.
+// Returns (principal, matched, isSelf).
+func (idx *handleIndex) resolveOne(rawHandle, reviewerKind, reviewerRef string) (Principal, bool, bool) {
+	lower := strings.ToLower(strings.TrimSpace(rawHandle))
+	if lower == "" {
+		return Principal{}, false, false
+	}
+
+	// 1. Try agent match first (preferring homeScope).
+	if ae, ok := idx.agents[lower]; ok {
+		var matched *AgentCandidate
+		switch {
+		case ae.homeMatch != nil && !ae.homeAmbiguous:
+			matched = ae.homeMatch
+		case ae.homeMatch == nil && ae.anyMatch != nil && !ae.anyAmbiguous:
+			matched = ae.anyMatch
+		default:
+			return Principal{}, false, false
+		}
+		if reviewerKind == artifacts.PrincipalKindAgent && reviewerRef == matched.ID {
+			return Principal{}, false, true
+		}
+		dn := matched.Name
+		if dn == "" {
+			dn = matched.Slug
+		}
+		return Principal{
+			Kind:        artifacts.PrincipalKindAgent,
+			Ref:         matched.ID,
+			DisplayName: dn,
+			Handle:      rawHandle,
+			ProjectID:   matched.ProjectID,
+		}, true, false
+	}
+
+	// 2. Try unique human match.
+	if he, ok := idx.humans[lower]; ok && !he.ambiguous && he.user != nil {
+		u := he.user
+		if reviewerKind == artifacts.PrincipalKindUser && reviewerRef == u.ID {
+			return Principal{}, false, true
+		}
+		dn := u.DisplayName
+		if dn == "" {
+			dn = u.Email
+		}
+		return Principal{
+			Kind:        artifacts.PrincipalKindUser,
+			Ref:         u.ID,
+			DisplayName: dn,
+			Handle:      rawHandle,
+			Status:      u.Status,
+		}, true, false
+	}
+
+	return Principal{}, false, false
+}
+
+// ResolveHandles resolves raw mention handles against caller-readable users
+// and agents, returning deduplicated principals in first-seen order and any
+// unresolved/ambiguous handles.
+//
+// Resolution rules:
+//   - Agents take precedence over users on handle collision.
+//   - For agents, a unique match in homeScope wins over cross-project agents
+//     sharing the same slug.
+//   - For users, exact email, email local part, display name, and hyphenated
+//     display slug are indexed; ambiguous handles (matching >1 user or colliding
+//     with an agent slug) are left unresolved.
+//   - Self-mentions (matching reviewerKind/reviewerRef) are excluded.
+func ResolveHandles(
+	handles []string,
+	users []UserCandidate,
+	agents []AgentCandidate,
+	homeScope string,
+	reviewerKind, reviewerRef string,
+) (resolved []Principal, unresolved []string) {
+	if len(handles) == 0 {
+		return nil, nil
+	}
+
+	idx := buildHandleIndex(users, agents, homeScope)
 	seenPrincipal := make(map[string]bool)
 	for _, rawHandle := range handles {
-		lower := strings.ToLower(strings.TrimSpace(rawHandle))
-		if lower == "" {
+		if strings.TrimSpace(rawHandle) == "" {
 			continue
 		}
-
-		// 1. Try agent match first (preferring homeScope).
-		if ae, ok := agentIndex[lower]; ok {
-			var matched *AgentCandidate
-			switch {
-			case ae.homeMatch != nil && !ae.homeAmbiguous:
-				matched = ae.homeMatch
-			case ae.homeMatch == nil && ae.anyMatch != nil && !ae.anyAmbiguous:
-				matched = ae.anyMatch
-			default:
-				unresolved = append(unresolved, rawHandle)
-				continue
-			}
-			if reviewerKind == artifacts.PrincipalKindAgent && reviewerRef == matched.ID {
-				continue
-			}
-			pkey := artifacts.PrincipalKindAgent + ":" + matched.ID
-			if seenPrincipal[pkey] {
-				continue
-			}
-			seenPrincipal[pkey] = true
-			dn := matched.Name
-			if dn == "" {
-				dn = matched.Slug
-			}
-			resolved = append(resolved, Principal{
-				Kind:        artifacts.PrincipalKindAgent,
-				Ref:         matched.ID,
-				DisplayName: dn,
-				Handle:      rawHandle,
-				ProjectID:   matched.ProjectID,
-			})
+		p, ok, isSelf := idx.resolveOne(rawHandle, reviewerKind, reviewerRef)
+		if isSelf {
 			continue
 		}
-
-		// 2. Try unique human match.
-		if he, ok := humanIndex[lower]; ok && !he.ambiguous && he.user != nil {
-			u := he.user
-			if reviewerKind == artifacts.PrincipalKindUser && reviewerRef == u.ID {
-				continue
-			}
-			pkey := artifacts.PrincipalKindUser + ":" + u.ID
-			if seenPrincipal[pkey] {
-				continue
-			}
-			seenPrincipal[pkey] = true
-			dn := u.DisplayName
-			if dn == "" {
-				dn = u.Email
-			}
-			resolved = append(resolved, Principal{
-				Kind:        artifacts.PrincipalKindUser,
-				Ref:         u.ID,
-				DisplayName: dn,
-				Handle:      rawHandle,
-				Status:      u.Status,
-			})
+		if !ok {
+			unresolved = append(unresolved, rawHandle)
 			continue
 		}
-
-		unresolved = append(unresolved, rawHandle)
+		pkey := p.Kind + ":" + p.Ref
+		if seenPrincipal[pkey] {
+			continue
+		}
+		seenPrincipal[pkey] = true
+		resolved = append(resolved, p)
 	}
 	return resolved, unresolved
 }
@@ -331,15 +350,13 @@ func ResolveCommentTargets(
 		}
 	}
 
-	// Resolve each handle individually so aliases of the same principal merge
-	// their comment lists in document order.
+	idx := buildHandleIndex(users, agents, homeScope)
 	targetIdx := make(map[string]int)
 	for _, h := range handles {
-		matched, _ := ResolveHandles([]string{h}, users, agents, homeScope, reviewerKind, reviewerRef)
-		if len(matched) == 0 {
+		p, ok, _ := idx.resolveOne(h, reviewerKind, reviewerRef)
+		if !ok {
 			continue
 		}
-		p := matched[0]
 		pkey := p.Kind + ":" + p.Ref
 		if skip[pkey] {
 			continue
@@ -347,8 +364,8 @@ func ResolveCommentTargets(
 		lower := strings.ToLower(strings.TrimSpace(h))
 		hComments := byHandle[lower]
 
-		if idx, exists := targetIdx[pkey]; exists {
-			targets[idx].Comments = mergeCommentExcerpts(targets[idx].Comments, hComments)
+		if pos, exists := targetIdx[pkey]; exists {
+			targets[pos].Comments = mergeCommentExcerpts(targets[pos].Comments, hComments)
 			continue
 		}
 		if len(targets) >= messages.MaxMentionRecipients {
@@ -364,16 +381,19 @@ func ResolveCommentTargets(
 	return targets, truncated
 }
 
+type excerptKey struct {
+	path  string
+	text  string
+	index int
+}
+
 func mergeCommentExcerpts(existing, added []CommentExcerpt) []CommentExcerpt {
-	seen := make(map[string]bool, len(existing))
-	key := func(c CommentExcerpt) string {
-		return c.Path + "\x00" + c.Text + "\x00" + string(rune(c.Index))
-	}
+	seen := make(map[excerptKey]bool, len(existing))
 	for _, c := range existing {
-		seen[key(c)] = true
+		seen[excerptKey{path: c.Path, text: c.Text, index: c.Index}] = true
 	}
 	for _, c := range added {
-		k := key(c)
+		k := excerptKey{path: c.Path, text: c.Text, index: c.Index}
 		if !seen[k] {
 			seen[k] = true
 			existing = append(existing, c)

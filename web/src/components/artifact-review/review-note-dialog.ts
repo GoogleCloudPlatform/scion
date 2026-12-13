@@ -152,6 +152,19 @@ export class ScionReviewNoteDialog extends LitElement {
     if (changed.has('mentionsEnabled') && this.mentionsEnabled) {
       this.ensureMentionAutocomplete();
     }
+    if (
+      this.open &&
+      this.mentionsEnabled &&
+      this.mentionAutocompleteReady &&
+      (changed.has('members') ||
+        changed.has('agents') ||
+        changed.has('mentionAutocompleteReady')) &&
+      this.textarea &&
+      this.autocomplete
+    ) {
+      const cursorPos = this.textarea.selectionStart ?? this.textarea.value.length;
+      this.autocomplete.handleInput?.(this.textarea.value, cursorPos, this.textarea);
+    }
   }
 
   /** Opens the dialog for req; resolves with the note, or null when cancelled. */
@@ -179,6 +192,9 @@ export class ScionReviewNoteDialog extends LitElement {
 
   private onKeydown(e: KeyboardEvent): void {
     if (this.mentionsEnabled && this.autocomplete?.handleKeydown?.(e)) {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+      }
       return;
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
