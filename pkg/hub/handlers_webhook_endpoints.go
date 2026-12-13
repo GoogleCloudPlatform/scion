@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -770,6 +771,18 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 							return errDefaultTriggerNameExists
 						}
 						return cErr
+					}
+					if aErr := triggerhandlers.WriteTriggerAuthoringAudit(ctx, tx, triggerhandlers.TriggerMutationTypeCreate, func(ctx context.Context, rec *store.MutationAuditRecord) {
+						auditActorFromContext(ctx).ApplyActor(rec)
+						applyHubActorFallback(rec)
+					}, triggerhandlers.TriggerAuthoringAuditInput{
+						Trigger:        defaultTr,
+						ChangedFields:  triggerhandlers.ChangedFieldsForCreate(defaultTr),
+						RevisionBefore: 0,
+						RevisionAfter:  defaultTr.Revision,
+						Reattributed:   false,
+					}); aErr != nil {
+						return aErr
 					}
 					return nil
 				},

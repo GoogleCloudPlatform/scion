@@ -22,6 +22,7 @@ import (
 	"log/slog"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -307,7 +308,20 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 				continue
 			}
 
-			if err := s.store.UpdateTrigger(ctx, &tr, mask, tr.Revision, nil); err != nil {
+			prevRev := tr.Revision
+			if err := s.store.WithTx(ctx, func(tx store.Store) error {
+				if uErr := tx.UpdateTrigger(ctx, &tr, mask, prevRev, nil); uErr != nil {
+					return uErr
+				}
+				return triggerhandlers.WriteTriggerAuthoringAudit(ctx, tx, triggerhandlers.TriggerMutationTypeNormalise, nil, triggerhandlers.TriggerAuthoringAuditInput{
+					Trigger:        &tr,
+					ChangedFields:  triggerhandlers.ChangedFieldsFromMask(mask),
+					RevisionBefore: prevRev,
+					RevisionAfter:  tr.Revision,
+					SystemActor:    true,
+					Reattributed:   false,
+				})
+			}); err != nil {
 				if errors.Is(err, store.ErrRevisionConflict) || errors.Is(err, store.ErrNotFound) {
 					slog.Warn("Trigger installation agentRole backfill: skipping trigger modified concurrently",
 						"trigger_id", tr.ID, "project_id", tr.ProjectID, "error", err)

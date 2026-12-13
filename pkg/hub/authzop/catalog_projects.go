@@ -1691,7 +1691,13 @@ var projectOperations = []OperationSpec{
 		Effects:          []SecurityEffect{EffectCreateResource},
 		DelegationKind:   DelegationNonAmplification,
 		AuthorityEval:    AuthorityEvalNone,
-		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		AuditObligation: &AuditObligation{
+			EventType:     "trigger_create",
+			ContextFields: []string{"actor_id", "project_id"},
+			AfterFields:   []string{"trigger_id", "revision_after"},
+			Atomic:        true,
+		},
+		DenialCodes: []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub", Function: "TestTriggersAuthzMatrix"},
 			{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"},
@@ -1715,7 +1721,14 @@ var projectOperations = []OperationSpec{
 		Effects:          []SecurityEffect{EffectUpdateResource},
 		DelegationKind:   DelegationNonAmplification,
 		AuthorityEval:    AuthorityEvalNone,
-		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		AuditObligation: &AuditObligation{
+			EventType:     "trigger_update",
+			ContextFields: []string{"actor_id", "project_id"},
+			BeforeFields:  []string{"trigger_id", "revision_before"},
+			AfterFields:   []string{"trigger_id", "revision_after"},
+			Atomic:        true,
+		},
+		DenialCodes: []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub", Function: "TestTriggersAuthzMatrix"},
 			{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"},

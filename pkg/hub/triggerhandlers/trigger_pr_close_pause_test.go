@@ -420,52 +420,86 @@ func TestResumeCIPresetTriggersForReopenedPR_ConflictRetryAndReasonGate(t *testi
 	trCreatorDelInit := mkPausedTrigger("reopen-creator-del-init", "", store.TriggerStatusReasonCreatorDeleted, matchingForm)
 
 	attempts := map[string]int{}
-	hook.OnUpdateTriggerStatus = func(callCtx context.Context, id, status, reason string, expectedRev int64) (int64, error) {
-		attempts[id]++
-		n := attempts[id]
-		switch id {
-		case trMeta.ID:
-			if n == 1 {
-				cur, gErr := rawStore.GetTrigger(callCtx, id)
-				require.NoError(t, gErr)
-				cur.Description = "concurrent-meta-edit"
-				require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+	hook.OnWithTx = func(txCtx context.Context, fn func(tx store.Store) error) error {
+		var postRollback func()
+		err := rawStore.WithTx(txCtx, func(tx store.Store) error {
+			wrappedTx := &hubstorefakes.HookStore{
+				Store: tx,
+				Fault: hook.Fault,
+				OnUpdateTriggerStatus: func(callCtx context.Context, id, status, reason string, expectedRev int64) (int64, error) {
+					attempts[id]++
+					n := attempts[id]
+					switch id {
+					case trMeta.ID:
+						if n == 1 {
+							postRollback = func() {
+								cur, gErr := rawStore.GetTrigger(callCtx, id)
+								require.NoError(t, gErr)
+								cur.Description = "concurrent-meta-edit"
+								require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+							}
+							return 0, store.ErrRevisionConflict
+						}
+					case trUserPauseRace.ID:
+						if n == 1 {
+							postRollback = func() {
+								_, uErr := rawStore.UpdateTriggerStatus(callCtx, id, store.TriggerStatusPaused, store.TriggerStatusReasonNone, 0)
+								require.NoError(t, uErr)
+							}
+							return 0, store.ErrRevisionConflict
+						}
+					case trTargetDelRace.ID:
+						if n == 1 {
+							postRollback = func() {
+								_, uErr := rawStore.UpdateTriggerStatus(callCtx, id, store.TriggerStatusPaused, store.TriggerStatusReasonTargetDeleted, 0)
+								require.NoError(t, uErr)
+							}
+							return 0, store.ErrRevisionConflict
+						}
+					case trDetached.ID:
+						if n == 1 {
+							postRollback = func() {
+								cur, gErr := rawStore.GetTrigger(callCtx, id)
+								require.NoError(t, gErr)
+								cur.MatchForm = ""
+								require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{MatchForm: true}, cur.Revision, nil))
+							}
+							return 0, store.ErrRevisionConflict
+						}
+					case trDelUpdate.ID:
+						if n == 1 {
+							postRollback = func() {
+								require.NoError(t, rawStore.DeleteTrigger(callCtx, id, 0))
+							}
+							return 0, store.ErrNotFound
+						}
+					case trDelReread.ID:
+						if n == 1 {
+							postRollback = func() {
+								require.NoError(t, rawStore.DeleteTrigger(callCtx, id, 0))
+							}
+							return 0, store.ErrRevisionConflict
+						}
+					case trExhaust.ID:
+						postRollback = func() {
+							cur, gErr := rawStore.GetTrigger(callCtx, id)
+							require.NoError(t, gErr)
+							cur.Description = "concurrent-edit-" + string(rune('0'+n))
+							require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+						}
+						return 0, store.ErrRevisionConflict
+					}
+					return tx.UpdateTriggerStatus(callCtx, id, status, reason, expectedRev)
+				},
 			}
-		case trUserPauseRace.ID:
-			if n == 1 {
-				_, uErr := rawStore.UpdateTriggerStatus(callCtx, id, store.TriggerStatusPaused, store.TriggerStatusReasonNone, 0)
-				require.NoError(t, uErr)
-			}
-		case trTargetDelRace.ID:
-			if n == 1 {
-				_, uErr := rawStore.UpdateTriggerStatus(callCtx, id, store.TriggerStatusPaused, store.TriggerStatusReasonTargetDeleted, 0)
-				require.NoError(t, uErr)
-			}
-		case trDetached.ID:
-			if n == 1 {
-				cur, gErr := rawStore.GetTrigger(callCtx, id)
-				require.NoError(t, gErr)
-				cur.MatchForm = ""
-				require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{MatchForm: true}, cur.Revision, nil))
-			}
-		case trDelUpdate.ID:
-			if n == 1 {
-				require.NoError(t, rawStore.DeleteTrigger(callCtx, id, 0))
-			}
-		case trDelReread.ID:
-			if n == 1 {
-				require.NoError(t, rawStore.DeleteTrigger(callCtx, id, 0))
-				return 0, store.ErrRevisionConflict
-			}
-		case trExhaust.ID:
-			cur, gErr := rawStore.GetTrigger(callCtx, id)
-			require.NoError(t, gErr)
-			cur.Description = "concurrent-edit-" + string(rune('0'+n))
-			require.NoError(t, rawStore.UpdateTrigger(callCtx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+			return fn(wrappedTx)
+		})
+		if postRollback != nil {
+			postRollback()
 		}
-		return rawStore.UpdateTriggerStatus(callCtx, id, status, reason, expectedRev)
+		return err
 	}
-	defer func() { hook.OnUpdateTriggerStatus = nil }()
+	defer func() { hook.OnWithTx = nil }()
 
 	logHandler := &triggerPauseLogHandler{}
 	origLogger := f.deps.logger
@@ -670,11 +704,20 @@ func TestResumePRClosedTrigger_EnforcesPrecondition(t *testing.T) {
 	}
 
 	var writeCalls int
-	hook.OnUpdateTriggerStatus = func(callCtx context.Context, id, status, reason string, expectedRev int64) (int64, error) {
-		writeCalls++
-		return rawStore.UpdateTriggerStatus(callCtx, id, status, reason, expectedRev)
+	hook.OnWithTx = func(txCtx context.Context, fn func(tx store.Store) error) error {
+		return rawStore.WithTx(txCtx, func(tx store.Store) error {
+			wrappedTx := &hubstorefakes.HookStore{
+				Store: tx,
+				Fault: hook.Fault,
+				OnUpdateTriggerStatus: func(callCtx context.Context, id, status, reason string, expectedRev int64) (int64, error) {
+					writeCalls++
+					return tx.UpdateTriggerStatus(callCtx, id, status, reason, expectedRev)
+				},
+			}
+			return fn(wrappedTx)
+		})
 	}
-	defer func() { hook.OnUpdateTriggerStatus = nil }()
+	defer func() { hook.OnWithTx = nil }()
 
 	cases := []struct {
 		name        string

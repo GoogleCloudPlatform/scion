@@ -4811,6 +4811,13 @@
 - **Kind:** `non_amplification`
 - Authoring a trigger records the author's initiator attribution and frozen effect ceiling (triggerRevisionAuthorityCeiling) on the trigger row. A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling and creates agents bounded by the recorded principal's current authority and frozen ceiling (when agentRole is omitted and resolved githubToken is installation, the role resolves via the installation default ladder — project setting defaultInstallationAgentRole (projectSettingDefaultInstallationAgentRole), then hub agent_defaults.default_installation_agent_role, then baseline — capped by existing ceilings and stored with agentRoleSource); a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents are refused because github_trigger.comment has no agent scope)
 
+### Audit
+
+- **Event Type:** `trigger_create`
+- **Context Fields:** actor_id, project_id
+- **After Fields:** trigger_id, revision_after
+- **Atomic:** Yes
+
 **Denial Codes:** `forbidden`, `not_found`
 
 ### Tests
@@ -4849,6 +4856,14 @@
 
 - **Kind:** `non_amplification`
 - A resume, and an update that changes the source, match rules, action, subject rules or status, records the caller's initiator attribution and frozen effect ceiling (triggerRevisionAuthorityCeiling) in place of the stored ones; a metadata-only update changes neither. A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents have no github_trigger.comment scope)
+
+### Audit
+
+- **Event Type:** `trigger_update`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** trigger_id, revision_before
+- **After Fields:** trigger_id, revision_after
+- **Atomic:** Yes
 
 **Denial Codes:** `forbidden`, `not_found`
 

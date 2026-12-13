@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
@@ -1031,25 +1032,39 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 				}
 				return res, nil
 			},
-			OnUpdateTrigger: func(
-				ctx context.Context,
-				tr *store.Trigger,
-				fields store.TriggerFieldMask,
-				expectedRevision int64,
-				attribution *store.InitiatorAttribution,
-			) error {
-				if tr != nil && tr.ID == faultState.conflictID {
-					return store.ErrRevisionConflict
-				}
-				if tr != nil && tr.ID == faultState.corruptActionID && len(tr.Actions) > 0 && tr.Actions[0].Payload == "{corrupt" {
-					// entadapter validates action JSON on UpdateTrigger; sanitize only the
-					// synthetic corrupt action[0] while persisting the updated action[1].
-					cloned := *tr
-					cloned.Actions = append([]store.TriggerAction(nil), tr.Actions...)
-					cloned.Actions[0].Payload = "{}"
-					return inner.UpdateTrigger(ctx, &cloned, fields, expectedRevision, attribution)
-				}
-				return inner.UpdateTrigger(ctx, tr, fields, expectedRevision, attribution)
+			OnWithTx: func(txCtx context.Context, fn func(tx store.Store) error) error {
+				return inner.WithTx(txCtx, func(tx store.Store) error {
+					wrappedTx := &hubstorefakes.HookStore{
+						Store: tx,
+						Fault: f,
+						OnUpdateTrigger: func(
+							ctx context.Context,
+							tr *store.Trigger,
+							fields store.TriggerFieldMask,
+							expectedRevision int64,
+							attribution *store.InitiatorAttribution,
+						) error {
+							if tr != nil && tr.ID == faultState.conflictID {
+								return store.ErrRevisionConflict
+							}
+							if tr != nil && tr.ID == faultState.corruptActionID && len(tr.Actions) > 0 && tr.Actions[0].Payload == "{corrupt" {
+								// entadapter validates action JSON on UpdateTrigger; sanitize only the
+								// synthetic corrupt action[0] while persisting the updated action[1].
+								cloned := *tr
+								cloned.Actions = append([]store.TriggerAction(nil), tr.Actions...)
+								cloned.Actions[0].Payload = "{}"
+								if err := tx.UpdateTrigger(ctx, &cloned, fields, expectedRevision, attribution); err != nil {
+									return err
+								}
+								tr.Revision = cloned.Revision
+								tr.Actions = cloned.Actions
+								return nil
+							}
+							return tx.UpdateTrigger(ctx, tr, fields, expectedRevision, attribution)
+						},
+					}
+					return fn(wrappedTx)
+				})
 			},
 		}
 	})
@@ -2464,13 +2479,35 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		return recs
 	}
 
+	countAuthoringAudits := func(t *testing.T, trID string) []*store.MutationAuditRecord {
+		t.Helper()
+		var out []*store.MutationAuditRecord
+		for _, kind := range []string{
+			triggerhandlers.TriggerMutationTypeCreate,
+			triggerhandlers.TriggerMutationTypeUpdate,
+			triggerhandlers.TriggerMutationTypeResume,
+			triggerhandlers.TriggerMutationTypeNormalise,
+		} {
+			recs, _, lErr := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{
+				MutationType: kind,
+				TargetType:   "trigger",
+				TargetID:     trID,
+				Limit:        50,
+			})
+			require.NoError(t, lErr)
+			out = append(out, recs...)
+		}
+		return out
+	}
+
 	type rolePathCase struct {
-		name           string
-		triggerID      string
-		allowedCause   dispatchRoleChangeCause
-		expectedRole   string
-		expectedSource string
-		run            func(t *testing.T)
+		name              string
+		triggerID         string
+		allowedCause      dispatchRoleChangeCause
+		expectedRole      string
+		expectedSource    string
+		expectedAuditKind string
+		run               func(t *testing.T)
 	}
 
 	ghURL := basePath + "/" + ghRule.ID
@@ -2479,10 +2516,11 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 
 	registry := []rolePathCase{
 		{
-			name:           "patch_description_unrelated",
-			triggerID:      ghRule.ID,
-			expectedRole:   string(AgentRoleBaseline),
-			expectedSource: AgentRoleSourceInstallationDefault,
+			name:              "patch_description_unrelated",
+			triggerID:         ghRule.ID,
+			expectedRole:      string(AgentRoleBaseline),
+			expectedSource:    AgentRoleSourceInstallationDefault,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				d := "unrelated description edit"
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, ghURL, UpdateTriggerRequest{Description: &d})
@@ -2490,10 +2528,11 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_match_only_on_defaulted",
-			triggerID:      ghRule.ID,
-			expectedRole:   string(AgentRoleBaseline),
-			expectedSource: AgentRoleSourceInstallationDefault,
+			name:              "patch_match_only_on_defaulted",
+			triggerID:         ghRule.ID,
+			expectedRole:      string(AgentRoleBaseline),
+			expectedSource:    AgentRoleSourceInstallationDefault,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				mt := []string{"github.pull_request.opened", "github.pull_request.synchronize"}
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, ghURL, UpdateTriggerRequest{Match: &TriggerMatchPatchSpec{Types: &mt}})
@@ -2511,20 +2550,22 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "resume_on_defaulted",
-			triggerID:      ghRule.ID,
-			expectedRole:   string(AgentRoleBaseline),
-			expectedSource: AgentRoleSourceInstallationDefault,
+			name:              "resume_on_defaulted",
+			triggerID:         ghRule.ID,
+			expectedRole:      string(AgentRoleBaseline),
+			expectedSource:    AgentRoleSourceInstallationDefault,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeResume,
 			run: func(t *testing.T) {
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, ghURL+"/resume", nil)
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			},
 		},
 		{
-			name:           "patch_echo_installation_role",
-			triggerID:      ghRule.ID,
-			expectedRole:   string(AgentRoleBaseline),
-			expectedSource: AgentRoleSourceInstallationDefault,
+			name:              "patch_echo_installation_role",
+			triggerID:         ghRule.ID,
+			expectedRole:      string(AgentRoleBaseline),
+			expectedSource:    AgentRoleSourceInstallationDefault,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, ghURL, UpdateTriggerRequest{
 					Action: &TriggerActionSpec{
@@ -2539,10 +2580,11 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_default_token_empty_with_echoed_role_RQ_B",
-			triggerID:      ghRule.ID,
-			expectedRole:   string(AgentRoleBaseline),
-			expectedSource: AgentRoleSourceInstallationDefault,
+			name:              "patch_default_token_empty_with_echoed_role_RQ_B",
+			triggerID:         ghRule.ID,
+			expectedRole:      string(AgentRoleBaseline),
+			expectedSource:    AgentRoleSourceInstallationDefault,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				// Covers CLI --github-token "", web "Default" option, and raw PATCH with githubToken: "" + echoed role.
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, ghURL, UpdateTriggerRequest{
@@ -2621,10 +2663,11 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "resume_on_pre_pr_empty_role_user_preferred_RQ_C",
-			triggerID:      trEmptyUserPref.ID,
-			expectedRole:   "",
-			expectedSource: "",
+			name:              "resume_on_pre_pr_empty_role_user_preferred_RQ_C",
+			triggerID:         trEmptyUserPref.ID,
+			expectedRole:      "",
+			expectedSource:    "",
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeResume,
 			run: func(t *testing.T) {
 				recP := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, emptyURL+"/pause", nil)
 				require.Equal(t, http.StatusOK, recP.Code, recP.Body.String())
@@ -2633,10 +2676,11 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_match_only_on_pre_pr_empty_role_user_preferred_RQ_C",
-			triggerID:      trEmptyUserPref.ID,
-			expectedRole:   "",
-			expectedSource: "",
+			name:              "patch_match_only_on_pre_pr_empty_role_user_preferred_RQ_C",
+			triggerID:         trEmptyUserPref.ID,
+			expectedRole:      "",
+			expectedSource:    "",
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				mt := []string{"webhook.received", "webhook.other"}
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, emptyURL, UpdateTriggerRequest{Match: &TriggerMatchPatchSpec{Types: &mt}})
@@ -2644,11 +2688,12 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_real_token_switch_to_user_preferred",
-			triggerID:      ghRule.ID,
-			allowedCause:   dispatchRoleCauseTokenChange,
-			expectedRole:   string(AgentRoleFull),
-			expectedSource: AgentRoleSourceLadder,
+			name:              "patch_real_token_switch_to_user_preferred",
+			triggerID:         ghRule.ID,
+			allowedCause:      dispatchRoleCauseTokenChange,
+			expectedRole:      string(AgentRoleFull),
+			expectedSource:    AgentRoleSourceLadder,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, ghURL, UpdateTriggerRequest{
 					Action: &TriggerActionSpec{
@@ -2663,11 +2708,12 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_explicit_set_role",
-			triggerID:      ghRule.ID,
-			allowedCause:   dispatchRoleCauseExplicitSet,
-			expectedRole:   string(AgentRoleReadOnly),
-			expectedSource: AgentRoleSourceExplicit,
+			name:              "patch_explicit_set_role",
+			triggerID:         ghRule.ID,
+			allowedCause:      dispatchRoleCauseExplicitSet,
+			expectedRole:      string(AgentRoleReadOnly),
+			expectedSource:    AgentRoleSourceExplicit,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, ghURL, UpdateTriggerRequest{
 					Action: &TriggerActionSpec{
@@ -2682,11 +2728,12 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_explicit_clear_role",
-			triggerID:      ghRule.ID,
-			allowedCause:   dispatchRoleCauseClear,
-			expectedRole:   string(AgentRoleFull),
-			expectedSource: AgentRoleSourceLadder,
+			name:              "patch_explicit_clear_role",
+			triggerID:         ghRule.ID,
+			allowedCause:      dispatchRoleCauseClear,
+			expectedRole:      string(AgentRoleFull),
+			expectedSource:    AgentRoleSourceLadder,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, ghURL, UpdateTriggerRequest{
 					Action: &TriggerActionSpec{
@@ -2701,10 +2748,11 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_noauth_false_to_false_on_legacy_empty_role_L1",
-			triggerID:      trEmptyUserPref.ID,
-			expectedRole:   "",
-			expectedSource: "",
+			name:              "patch_noauth_false_to_false_on_legacy_empty_role_L1",
+			triggerID:         trEmptyUserPref.ID,
+			expectedRole:      "",
+			expectedSource:    "",
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, emptyURL, UpdateTriggerRequest{
 					Action: &TriggerActionSpec{
@@ -2720,10 +2768,11 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_noauth_true_to_true_on_legacy_empty_role_L1",
-			triggerID:      trLegacyNoAuth.ID,
-			expectedRole:   "",
-			expectedSource: "",
+			name:              "patch_noauth_true_to_true_on_legacy_empty_role_L1",
+			triggerID:         trLegacyNoAuth.ID,
+			expectedRole:      "",
+			expectedSource:    "",
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, legacyNoAuthURL, UpdateTriggerRequest{
 					Action: &TriggerActionSpec{
@@ -2739,11 +2788,12 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "patch_noauth_true_to_false_on_legacy_empty_role_L1",
-			triggerID:      trLegacyNoAuth.ID,
-			allowedCause:   dispatchRoleCauseNoAuthDropped,
-			expectedRole:   string(AgentRoleFull),
-			expectedSource: AgentRoleSourceLadder,
+			name:              "patch_noauth_true_to_false_on_legacy_empty_role_L1",
+			triggerID:         trLegacyNoAuth.ID,
+			allowedCause:      dispatchRoleCauseNoAuthDropped,
+			expectedRole:      string(AgentRoleFull),
+			expectedSource:    AgentRoleSourceLadder,
+			expectedAuditKind: triggerhandlers.TriggerMutationTypeUpdate,
 			run: func(t *testing.T) {
 				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, legacyNoAuthURL, UpdateTriggerRequest{
 					Action: &TriggerActionSpec{
@@ -2764,12 +2814,30 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			beforeRole, beforeSource := readStored(t, tc.triggerID)
 			beforeAudits := len(countAudits(t, tc.triggerID))
+			beforeAuthoringAudits := countAuthoringAudits(t, tc.triggerID)
+			beforeAuthoringIDs := make(map[string]bool, len(beforeAuthoringAudits))
+			for _, a := range beforeAuthoringAudits {
+				beforeAuthoringIDs[a.ID] = true
+			}
 
 			tc.run(t)
 
 			afterRole, afterSource := readStored(t, tc.triggerID)
 			audits := countAudits(t, tc.triggerID)
 			delta := len(audits) - beforeAudits
+
+			var addedAuthoring []*store.MutationAuditRecord
+			for _, a := range countAuthoringAudits(t, tc.triggerID) {
+				if !beforeAuthoringIDs[a.ID] {
+					addedAuthoring = append(addedAuthoring, a)
+				}
+			}
+			if tc.expectedAuditKind == "" {
+				assert.Empty(t, addedAuthoring, "non-authoring path %s must emit 0 authoring audits", tc.name)
+			} else {
+				require.Len(t, addedAuthoring, 1, "authoring path %s must emit exactly 1 %s audit", tc.name, tc.expectedAuditKind)
+				assert.Equal(t, tc.expectedAuditKind, addedAuthoring[0].MutationType, "authoring path %s audit kind", tc.name)
+			}
 
 			assert.Equal(t, tc.expectedRole, afterRole, "stored agentRole after %s", tc.name)
 			assert.Equal(t, tc.expectedSource, afterSource, "stored agentRoleSource after %s", tc.name)

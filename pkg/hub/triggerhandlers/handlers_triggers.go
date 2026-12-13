@@ -1322,6 +1322,20 @@ func (svc Service) CreateTriggerCore(
 		if cErr := tx.CreateTrigger(ctx, &tr); cErr != nil {
 			return cErr
 		}
+		var auditCause *TriggerAuditCause
+		if hooks != nil {
+			auditCause = hooks.AuditCause
+		}
+		if aErr := WriteTriggerAuthoringAudit(ctx, tx, TriggerMutationTypeCreate, svc.auditActorApplier(), TriggerAuthoringAuditInput{
+			Trigger:        &tr,
+			ChangedFields:  ChangedFieldsForCreate(&tr),
+			RevisionBefore: 0,
+			RevisionAfter:  tr.Revision,
+			Reattributed:   false,
+			AuditCause:     auditCause,
+		}); aErr != nil {
+			return aErr
+		}
 		if hooks != nil && hooks.AfterWrite != nil {
 			if aErr := hooks.AfterWrite(tx, tr.ID); aErr != nil {
 				return aErr
@@ -1647,16 +1661,20 @@ func (svc Service) UpdateTriggerCore(
 			apierr.ValidationError(w, err.Error(), nil)
 			return nil, false
 		}
-		tr.Name = name
-		fields.Name = true
+		if name != tr.Name {
+			tr.Name = name
+			fields.Name = true
+		}
 	}
 	if req.Description != nil {
 		if err := ValidateTriggerResourceDescription(*req.Description, MaxTriggerDescriptionLen); err != nil {
 			apierr.ValidationError(w, err.Error(), nil)
 			return nil, false
 		}
-		tr.Description = *req.Description
-		fields.Description = true
+		if *req.Description != tr.Description {
+			tr.Description = *req.Description
+			fields.Description = true
+		}
 	}
 	if req.Source != nil {
 		sourceKind := strings.TrimSpace(req.Source.Kind)
@@ -1847,26 +1865,34 @@ func (svc Service) UpdateTriggerCore(
 	}
 
 	if req.MaxFiresPerMinute != nil {
-		tr.MaxFiresPerMinute = *req.MaxFiresPerMinute
-		fields.MaxFiresPerMinute = true
+		if *req.MaxFiresPerMinute != tr.MaxFiresPerMinute {
+			tr.MaxFiresPerMinute = *req.MaxFiresPerMinute
+			fields.MaxFiresPerMinute = true
+		}
 	}
 	if req.MaxConcurrentDispatches != nil {
-		tr.MaxConcurrentDispatches = *req.MaxConcurrentDispatches
-		fields.MaxConcurrentDispatches = true
+		if *req.MaxConcurrentDispatches != tr.MaxConcurrentDispatches {
+			tr.MaxConcurrentDispatches = *req.MaxConcurrentDispatches
+			fields.MaxConcurrentDispatches = true
+		}
 	}
 	if req.MaxEventAgeSeconds != nil {
 		if err := ValidateTriggerMaxEventAge(*req.MaxEventAgeSeconds); err != nil {
 			apierr.ValidationError(w, err.Error(), map[string]any{"field": "maxEventAgeSeconds"})
 			return nil, false
 		}
-		tr.MaxEventAgeSeconds = *req.MaxEventAgeSeconds
-		fields.MaxEventAgeSeconds = true
+		if *req.MaxEventAgeSeconds != tr.MaxEventAgeSeconds {
+			tr.MaxEventAgeSeconds = *req.MaxEventAgeSeconds
+			fields.MaxEventAgeSeconds = true
+		}
 	}
 	if req.IncludeAgentMessages != nil {
-		tr.IncludeAgentMessages = *req.IncludeAgentMessages
-		fields.IncludeAgentMessages = true
+		if *req.IncludeAgentMessages != tr.IncludeAgentMessages {
+			tr.IncludeAgentMessages = *req.IncludeAgentMessages
+			fields.IncludeAgentMessages = true
+		}
 	}
-	if fields.MaxFiresPerMinute || fields.MaxConcurrentDispatches || updatingActions {
+	if req.MaxFiresPerMinute != nil || req.MaxConcurrentDispatches != nil || updatingActions {
 		hasDispatch := false
 		if updatingActions {
 			hasDispatch = actionSpecsHasReusableAction(reqActionSpecs)
@@ -2091,6 +2117,12 @@ func (svc Service) UpdateTriggerCore(
 		newAttr = &attr
 	}
 
+	// No-op PATCH: no fields changed and no re-attribution needed. Skip the DB
+	// write and emit no mutation audit record (ptone/scion#9827).
+	if fields == (store.TriggerFieldMask{}) && newAttr == nil && hooks == nil {
+		return tr, true
+	}
+
 	if hooks != nil && hooks.BeforeTx != nil {
 		hooks.BeforeTx(ctx)
 	}
@@ -2135,6 +2167,20 @@ func (svc Service) UpdateTriggerCore(
 		}
 		if uErr := tx.UpdateTrigger(ctx, tr, fields, expectedRevision, newAttr); uErr != nil {
 			return uErr
+		}
+		var auditCause *TriggerAuditCause
+		if hooks != nil {
+			auditCause = hooks.AuditCause
+		}
+		if aErr := WriteTriggerAuthoringAudit(ctx, tx, TriggerMutationTypeUpdate, svc.auditActorApplier(), TriggerAuthoringAuditInput{
+			Trigger:        tr,
+			ChangedFields:  ChangedFieldsFromMask(fields),
+			RevisionBefore: expectedRevision,
+			RevisionAfter:  tr.Revision,
+			Reattributed:   newAttr != nil,
+			AuditCause:     auditCause,
+		}); aErr != nil {
+			return aErr
 		}
 		if hooks != nil && hooks.AfterWrite != nil {
 			if aErr := hooks.AfterWrite(tx, tr.ID); aErr != nil {
@@ -2549,6 +2595,20 @@ func (svc Service) ResumeTriggerCore(
 		}
 		if uErr := tx.UpdateTrigger(ctx, tr, fields, expectedRevision, &newAttr); uErr != nil {
 			return uErr
+		}
+		var auditCause *TriggerAuditCause
+		if hooks != nil {
+			auditCause = hooks.AuditCause
+		}
+		if aErr := WriteTriggerAuthoringAudit(ctx, tx, TriggerMutationTypeResume, svc.auditActorApplier(), TriggerAuthoringAuditInput{
+			Trigger:        tr,
+			ChangedFields:  ChangedFieldsFromMask(fields),
+			RevisionBefore: expectedRevision,
+			RevisionAfter:  tr.Revision,
+			Reattributed:   true,
+			AuditCause:     auditCause,
+		}); aErr != nil {
+			return aErr
 		}
 		if hooks != nil && hooks.AfterWrite != nil {
 			if aErr := hooks.AfterWrite(tx, tr.ID); aErr != nil {

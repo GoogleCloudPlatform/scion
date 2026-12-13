@@ -143,8 +143,33 @@ func (svc Service) resumePRClosedTrigger(ctx context.Context, ts store.TriggerSt
 		tr.Revision <= 0 {
 		return errResumePRClosedPrecondition
 	}
-	_, err := ts.UpdateTriggerStatus(ctx, tr.ID, store.TriggerStatusActive, store.TriggerStatusReasonNone, tr.Revision)
-	return err
+	st, ok := ts.(store.Store)
+	if !ok || st == nil {
+		if svc.d != nil {
+			st = svc.d.Store()
+		}
+	}
+	if st == nil {
+		return errors.New("resume pr_closed trigger: store unavailable")
+	}
+	prevRev := tr.Revision
+	return st.WithTx(ctx, func(tx store.Store) error {
+		newRev, err := tx.UpdateTriggerStatus(ctx, tr.ID, store.TriggerStatusActive, store.TriggerStatusReasonNone, prevRev)
+		if err != nil {
+			return err
+		}
+		tr.Status = store.TriggerStatusActive
+		tr.StatusReason = store.TriggerStatusReasonNone
+		tr.Revision = newRev
+		return WriteTriggerAuthoringAudit(ctx, tx, TriggerMutationTypeResume, nil, TriggerAuthoringAuditInput{
+			Trigger:        &tr,
+			ChangedFields:  []string{TriggerAuditFieldStatus},
+			RevisionBefore: prevRev,
+			RevisionAfter:  newRev,
+			SystemActor:    true,
+			Reattributed:   false,
+		})
+	})
 }
 
 // resumeTriggerWithRetry attempts to resume tr using revision CAS, retrying up
