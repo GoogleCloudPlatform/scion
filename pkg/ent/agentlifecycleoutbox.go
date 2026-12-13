@@ -26,6 +26,8 @@ type AgentLifecycleOutbox struct {
 	TransitionRevision int64 `json:"transition_revision,omitempty"`
 	// Payload holds the value of the "payload" field.
 	Payload string `json:"payload,omitempty"`
+	// TriggerExt holds the value of the "trigger_ext" field.
+	TriggerExt *string `json:"trigger_ext,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// Attempts holds the value of the "attempts" field.
@@ -50,7 +52,7 @@ func (*AgentLifecycleOutbox) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case agentlifecycleoutbox.FieldID, agentlifecycleoutbox.FieldTransitionRevision, agentlifecycleoutbox.FieldAttempts, agentlifecycleoutbox.FieldPermanentFailures:
 			values[i] = new(sql.NullInt64)
-		case agentlifecycleoutbox.FieldEventID, agentlifecycleoutbox.FieldPayload, agentlifecycleoutbox.FieldLeaseOwner, agentlifecycleoutbox.FieldLastError:
+		case agentlifecycleoutbox.FieldEventID, agentlifecycleoutbox.FieldPayload, agentlifecycleoutbox.FieldTriggerExt, agentlifecycleoutbox.FieldLeaseOwner, agentlifecycleoutbox.FieldLastError:
 			values[i] = new(sql.NullString)
 		case agentlifecycleoutbox.FieldCreatedAt, agentlifecycleoutbox.FieldNextAttemptAt, agentlifecycleoutbox.FieldLeaseUntil:
 			values[i] = new(sql.NullTime)
@@ -100,6 +102,13 @@ func (_m *AgentLifecycleOutbox) assignValues(columns []string, values []any) err
 				return fmt.Errorf("unexpected type %T for field payload", values[i])
 			} else if value.Valid {
 				_m.Payload = value.String
+			}
+		case agentlifecycleoutbox.FieldTriggerExt:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field trigger_ext", values[i])
+			} else if value.Valid {
+				_m.TriggerExt = new(string)
+				*_m.TriggerExt = value.String
 			}
 		case agentlifecycleoutbox.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -191,6 +200,11 @@ func (_m *AgentLifecycleOutbox) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("payload=")
 	builder.WriteString(_m.Payload)
+	builder.WriteString(", ")
+	if v := _m.TriggerExt; v != nil {
+		builder.WriteString("trigger_ext=")
+		builder.WriteString(*v)
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

@@ -144,6 +144,7 @@ func (TriggerFire) Indexes() []ent.Index {
 		index.Fields("trigger_id", "action_index", "subject", "status"),
 		index.Fields("status", "lease_until"),
 		index.Fields("target_agent_id", "status"),
+		index.Fields("target_agent_id", "finished_at"),
 		index.Fields("project_id", "status"),
 		index.Fields("result_ref"),
 	}

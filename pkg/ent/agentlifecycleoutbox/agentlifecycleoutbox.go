@@ -19,6 +19,8 @@ const (
 	FieldTransitionRevision = "transition_revision"
 	// FieldPayload holds the string denoting the payload field in the database.
 	FieldPayload = "payload"
+	// FieldTriggerExt holds the string denoting the trigger_ext field in the database.
+	FieldTriggerExt = "trigger_ext"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldAttempts holds the string denoting the attempts field in the database.
@@ -44,6 +46,7 @@ var Columns = []string{
 	FieldAgentID,
 	FieldTransitionRevision,
 	FieldPayload,
+	FieldTriggerExt,
 	FieldCreatedAt,
 	FieldAttempts,
 	FieldPermanentFailures,
@@ -102,6 +105,11 @@ func ByTransitionRevision(opts ...sql.OrderTermOption) OrderOption {
 // ByPayload orders the results by the payload field.
 func ByPayload(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPayload, opts...).ToFunc()
+}
+
+// ByTriggerExt orders the results by the trigger_ext field.
+func ByTriggerExt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldTriggerExt, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

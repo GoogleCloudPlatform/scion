@@ -656,6 +656,7 @@ var (
 		{Name: "agent_id", Type: field.TypeUUID},
 		{Name: "transition_revision", Type: field.TypeInt64},
 		{Name: "payload", Type: field.TypeString, Size: 2147483647},
+		{Name: "trigger_ext", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "attempts", Type: field.TypeInt, Default: 0},
 		{Name: "permanent_failures", Type: field.TypeInt, Default: 0},
@@ -678,12 +679,12 @@ var (
 			{
 				Name:    "agentlifecycleoutbox_next_attempt_at",
 				Unique:  false,
-				Columns: []*schema.Column{AgentLifecycleOutboxColumns[8]},
+				Columns: []*schema.Column{AgentLifecycleOutboxColumns[9]},
 			},
 			{
 				Name:    "agentlifecycleoutbox_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{AgentLifecycleOutboxColumns[5]},
+				Columns: []*schema.Column{AgentLifecycleOutboxColumns[6]},
 			},
 		},
 	}
@@ -5243,6 +5244,11 @@ var (
 				Name:    "triggerfire_target_agent_id_status",
 				Unique:  false,
 				Columns: []*schema.Column{TriggerFiresColumns[23], TriggerFiresColumns[14]},
+			},
+			{
+				Name:    "triggerfire_target_agent_id_finished_at",
+				Unique:  false,
+				Columns: []*schema.Column{TriggerFiresColumns[23], TriggerFiresColumns[33]},
 			},
 			{
 				Name:    "triggerfire_project_id_status",
