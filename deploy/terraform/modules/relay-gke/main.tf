@@ -137,8 +137,8 @@ check "relay_replicas_ha" {
 
 check "lifetime_cap_below_lb_timeout" {
   assert {
-    condition     = var.lifetime_cap_seconds < var.lb_backend_timeout_sec
-    error_message = "Relay lifetime_cap_seconds (${var.lifetime_cap_seconds}s) must be strictly below lb_backend_timeout_sec (${var.lb_backend_timeout_sec}s) so Conduit reconnects cleanly before the LB drops idle/long-lived streams."
+    condition     = (var.lifetime_cap_seconds == 0 ? 3500 : var.lifetime_cap_seconds) < var.lb_backend_timeout_sec
+    error_message = "Effective relay lifetime_cap (${var.lifetime_cap_seconds == 0 ? 3500 : var.lifetime_cap_seconds}s; 0 uses binary default 3500s) must be strictly below lb_backend_timeout_sec (${var.lb_backend_timeout_sec}s) so Conduit reconnects cleanly before the LB drops idle/long-lived streams."
   }
 }
 

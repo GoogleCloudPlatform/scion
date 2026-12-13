@@ -127,6 +127,19 @@ run "check_lifetime_cap_below_lb_timeout_warns_when_exceeded" {
   ]
 }
 
+run "check_lifetime_cap_zero_uses_3500s_binary_default" {
+  command = plan
+
+  variables {
+    lifetime_cap_seconds   = 0
+    lb_backend_timeout_sec = 600
+  }
+
+  expect_failures = [
+    check.lifetime_cap_below_lb_timeout,
+  ]
+}
+
 run "check_connection_budget_warns_including_listen_overhead" {
   command = plan
 
