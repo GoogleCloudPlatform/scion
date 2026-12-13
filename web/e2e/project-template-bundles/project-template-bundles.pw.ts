@@ -247,6 +247,57 @@ async function installCreateMocks(
       const parsed = jsonMatch?.[1] ? (JSON.parse(jsonMatch[1]) as Record<string, unknown>) : {};
 
       if (parsed.dryRun) {
+        // Mirror pkg/hub/projecttransfer/planner.go faithfully:
+        // - reject unknown IDs in selection.exclude with 422
+        // - omit excluded items from plan.items and plan.conflicts
+        // - rewrite renamed item IDs and omit resolved conflicts when resolutions are sent
+        const baseItems = [
+          { id: 'template/default', kind: 'template', slug: 'default', mode: 'full' },
+          { id: 'harness-config/claude', kind: 'harness-config', slug: 'claude', mode: 'full' },
+          { id: 'hook/setup', kind: 'hook', slug: 'setup', mode: 'full' },
+        ];
+        const baseConflicts = [
+          {
+            itemId: 'template/default',
+            kind: 'template',
+            slug: 'default',
+            reason: 'Shadows existing global template "default"',
+          },
+          {
+            itemId: 'harness-config/claude',
+            kind: 'harness-config',
+            slug: 'claude',
+            reason: 'Shadows existing global harness config "claude"',
+          },
+        ];
+        const knownIds = new Set(baseItems.map((i) => i.id));
+        const selection = parsed.selection as { exclude?: string[] } | undefined;
+        const excluded = new Set(selection?.exclude ?? []);
+        for (const id of excluded) {
+          if (!knownIds.has(id)) {
+            await route.fulfill({
+              status: 422,
+              contentType: 'application/json',
+              body: JSON.stringify({ error: `selection references unknown item ${id}` }),
+            });
+            return;
+          }
+        }
+        const resolutions = (parsed.resolutions as Record<string, string> | undefined) ?? {};
+        const filteredItems = baseItems
+          .filter((i) => !excluded.has(i.id) && resolutions[i.id] !== 'skip')
+          .map((i) => {
+            const res = resolutions[i.id];
+            if (res?.startsWith('rename:')) {
+              const newSlug = res.slice('rename:'.length);
+              return { ...i, slug: newSlug, id: `${i.kind}/${newSlug}` };
+            }
+            return i;
+          });
+        const filteredConflicts = baseConflicts.filter(
+          (c) => !excluded.has(c.itemId) && !resolutions[c.itemId]
+        );
+
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -273,40 +324,32 @@ async function installCreateMocks(
                 defaultBranch: 'main',
               },
             },
-            items: [
-              { id: 'template/default', kind: 'template', slug: 'default', mode: 'full' },
-              { id: 'harness-config/claude', kind: 'harness-config', slug: 'claude', mode: 'full' },
-              { id: 'hook/setup', kind: 'hook', slug: 'setup', mode: 'full' },
-            ],
-            conflicts: [
-              {
-                itemId: 'template/default',
-                kind: 'template',
-                slug: 'default',
-                reason: 'Shadows existing global template "default"',
-              },
-              {
-                itemId: 'harness-config/claude',
-                kind: 'harness-config',
-                slug: 'claude',
-                reason: 'Shadows existing global harness config "claude"',
-              },
-            ],
-            acknowledgements: [
-              {
-                itemId: 'hook/setup',
-                kind: 'pre_start_hook',
-                title: 'hooks/pre-start/setup.sh',
-                script: '#!/usr/bin/env bash\nnpm ci --prefer-offline',
-                sha256: 'sha256:9d4a2b71c0ef123456',
-              },
-              {
-                itemId: 'template/default',
-                kind: 'mcp_servers',
-                title: 'MCP servers in template/default',
-                description: 'github-mcp',
-              },
-            ],
+            items: filteredItems,
+            conflicts: filteredConflicts,
+            acknowledgements: excluded.has('hook/setup')
+              ? [
+                  {
+                    itemId: 'template/default',
+                    kind: 'mcp_servers',
+                    title: 'MCP servers in template/default',
+                    description: 'github-mcp',
+                  },
+                ]
+              : [
+                  {
+                    itemId: 'hook/setup',
+                    kind: 'pre_start_hook',
+                    title: 'hooks/pre-start/setup.sh',
+                    script: '#!/usr/bin/env bash\nnpm ci --prefer-offline',
+                    sha256: 'sha256:9d4a2b71c0ef123456',
+                  },
+                  {
+                    itemId: 'template/default',
+                    kind: 'mcp_servers',
+                    title: 'MCP servers in template/default',
+                    description: 'github-mcp',
+                  },
+                ],
             warnings: ['Profile "vertex" is not configured on this Hub.'],
           }),
         });
@@ -460,6 +503,17 @@ test.describe('P5 Project Template Bundles — User Persona E2E', () => {
     // Submit button MUST be disabled before acknowledgement checkbox is checked
     const submitBtn = page.locator('[data-create-project-submit]');
     await expect(submitBtn).toHaveAttribute('disabled', '');
+
+    // Selective import: uncheck harness-config/claude -> item stays visible in tree
+    // unchecked, its conflict drops out while template/default conflict stays editable,
+    // and re-checking it restores the conflict cleanly without 422 unknown-ID errors.
+    const hcCheckbox = page.locator('[data-item-checkbox="harness-config/claude"]');
+    await hcCheckbox.click();
+    await expect(hcCheckbox).toBeVisible();
+    await expect(page.locator('[data-conflict-row="harness-config/claude"]')).toHaveCount(0);
+    await expect(page.locator('[data-conflict-row="template/default"]')).toBeVisible();
+    await hcCheckbox.click();
+    await expect(page.locator('[data-conflict-row="harness-config/claude"]')).toBeVisible();
 
     // Resolve second conflict with Skip (first stays Rename -> default-2)
     await page.locator('[data-conflict-skip-btn="harness-config/claude"]').click();

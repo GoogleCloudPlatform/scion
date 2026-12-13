@@ -36,6 +36,7 @@ import {
   type ImportRequest,
   type PlanAcknowledgement,
   type PlanConflict,
+  type PlanItem,
 } from '../../client/project-bundle.js';
 import { getMarkdownRenderer } from '../../utils/markdown.js';
 import './bundle-item-tree.js';
@@ -86,6 +87,7 @@ export class ScionProjectImportPanel extends LitElement {
   @state() private loading = false;
   @state() private error: string | null = null;
   @state() private plan: ImportPlan | null = null;
+  @state() private allItems: PlanItem[] = [];
 
   @state() private excludedIds: string[] = [];
   @state() private conflictChoices: Record<string, ConflictChoice> = {};
@@ -445,7 +447,9 @@ export class ScionProjectImportPanel extends LitElement {
 
   private buildResolutionsMap(): Record<string, string> {
     const out: Record<string, string> = {};
+    const activeConflictIds = new Set((this.plan?.conflicts ?? []).map((c) => c.itemId));
     for (const [itemId, choice] of Object.entries(this.conflictChoices)) {
+      if (!activeConflictIds.has(itemId)) continue;
       if (choice.action === 'skip') {
         out[itemId] = 'skip';
       } else if (choice.action === 'rename' && choice.renameTo.trim()) {
@@ -552,12 +556,6 @@ export class ScionProjectImportPanel extends LitElement {
       if (!resetChoices && this.excludedIds.length > 0) {
         req.selection = { exclude: [...this.excludedIds] };
       }
-      if (!resetChoices) {
-        const resolutions = this.buildResolutionsMap();
-        if (Object.keys(resolutions).length > 0) {
-          req.resolutions = resolutions;
-        }
-      }
 
       const plan = await dryRunImportBundle(this.file, req);
       if (gen !== this.dryRunGeneration) return;
@@ -566,6 +564,7 @@ export class ScionProjectImportPanel extends LitElement {
       this.renderedReadmeSource = '';
 
       if (resetChoices) {
+        this.allItems = [...plan.items];
         this.excludedIds = [];
         this.acknowledged = false;
         this.gitRemoteOverride = '';
@@ -597,6 +596,9 @@ export class ScionProjectImportPanel extends LitElement {
       if (gen !== this.dryRunGeneration) return;
       this.error = err instanceof Error ? err.message : 'Failed to inspect template bundle.';
       this.plan = null;
+      if (resetChoices) {
+        this.allItems = [];
+      }
     } finally {
       if (gen === this.dryRunGeneration) {
         this.loading = false;
@@ -1069,12 +1071,13 @@ export class ScionProjectImportPanel extends LitElement {
                 <div class="section-head">
                   <h3>Contents to Import</h3>
                   <span class="hint" style="margin: 0;">
-                    ${this.plan.items.length} items in bundle
+                    ${this.allItems.length - this.excludedIds.length} of ${this.allItems.length}
+                    items selected
                   </span>
                 </div>
                 <scion-bundle-item-tree
                   mode="import"
-                  .items=${this.plan.items}
+                  .items=${this.allItems}
                   .excludedIds=${this.excludedIds}
                   .warnings=${this.plan.warnings ?? []}
                   @selection-change=${(e: CustomEvent<{ excludedIds: string[] }>) =>

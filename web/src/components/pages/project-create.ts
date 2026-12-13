@@ -346,6 +346,8 @@ export class ScionPageProjectCreate extends LitElement {
   @state()
   private importState: ImportPanelStateDetail | null = null;
 
+  private seededImportDigest: string | null = null;
+
   @state()
   private mode: WorkspaceType = 'shared';
 
@@ -1060,6 +1062,7 @@ export class ScionPageProjectCreate extends LitElement {
     this.slugError = null;
     this.error = null;
     this.importState = null;
+    this.seededImportDigest = null;
     if (this.startFrom === START_EXPORTED_TEMPLATE && !this.importPanelLoaded) {
       void import('../shared/project-import-panel.js').then(() => {
         this.importPanelLoaded = true;
@@ -1069,16 +1072,17 @@ export class ScionPageProjectCreate extends LitElement {
 
   private onImportStateChange(e: CustomEvent<ImportPanelStateDetail>): void {
     this.importState = e.detail;
-    if (e.detail.plan) {
+    const plan = e.detail.plan;
+    if (plan && plan.digest !== this.seededImportDigest) {
+      this.seededImportDigest = plan.digest;
       if (!this.name.trim()) {
-        const suggestedName =
-          e.detail.plan.name || e.detail.plan.manifest.displayName || e.detail.plan.manifest.name;
+        const suggestedName = plan.name || plan.manifest.displayName || plan.manifest.name;
         if (suggestedName) {
           this.name = suggestedName;
         }
       }
       if (!this.slugManuallyEdited && this.name.trim()) {
-        this.slug = e.detail.plan.slug || this.slugify(this.name);
+        this.slug = plan.slug || this.slugify(this.name);
       }
     }
   }

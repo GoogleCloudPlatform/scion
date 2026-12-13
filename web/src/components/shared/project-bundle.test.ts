@@ -212,3 +212,73 @@ describe('scion-project-import-checklist-banner', () => {
     ).toBe('true');
   });
 });
+
+describe('project-settings checklist deep-link prefill', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    document.body.innerHTML = '';
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('defers secret prefill until async loadProject() finishes and mounts scion-secret-list', async () => {
+    await import('../pages/project-settings.js');
+
+    window.history.replaceState(
+      {},
+      '',
+      '/projects/proj-deep-1/settings?tab=secrets&addSecret=OPENAI_API_KEY&secretType=file&secretTarget=~%2F.ssh%2Fkey&secretDesc=OpenAI+key'
+    );
+
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/projects/proj-deep-1')) {
+        // Yield a macrotask so connectedCallback's initial updateComplete runs while loading === true
+        await new Promise((r) => setTimeout(r, 10));
+        return new Response(
+          JSON.stringify({
+            id: 'proj-deep-1',
+            name: 'Acme Web',
+            slug: 'acme-web',
+            _capabilities: { actions: ['read', 'update', 'delete'] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ items: [], secrets: [], envVars: [], templates: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const settingsEl = document.createElement('scion-page-project-settings') as HTMLElement & {
+      projectId: string;
+    };
+    settingsEl.projectId = 'proj-deep-1';
+    document.body.appendChild(settingsEl);
+
+    await vi.waitFor(() => {
+      const secretList = settingsEl.shadowRoot?.querySelector('scion-secret-list') as
+        | (HTMLElement & {
+            dialogOpen?: boolean;
+            dialogKey?: string;
+            dialogType?: string;
+            dialogTarget?: string;
+            dialogDescription?: string;
+          })
+        | null;
+      expect(secretList).toBeTruthy();
+      expect(secretList?.dialogOpen).toBe(true);
+      expect(secretList?.dialogKey).toBe('OPENAI_API_KEY');
+      expect(secretList?.dialogType).toBe('file');
+      expect(secretList?.dialogTarget).toBe('~/.ssh/key');
+      expect(secretList?.dialogDescription).toBe('OpenAI key');
+    });
+
+    // One-shot query params were stripped from the URL
+    expect(window.location.search).not.toContain('addSecret');
+  });
+});
