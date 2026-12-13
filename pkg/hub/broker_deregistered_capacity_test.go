@@ -664,7 +664,6 @@ func TestReRegistered_EmbeddedProvider_RestoresRunningAgents(t *testing.T) {
 // can distinguish delete-time releases from periodic sweep releases.
 func TestReleaseDeletedBrokerReservations_LogPrefix(t *testing.T) {
 	srv, s := testServer(t)
-	ctx := context.Background()
 	broker, project := newQuotaTestBrokerAndProject(t, s, "del-prefix")
 	a := newQuotaTestAgent(t, s, broker, project, "del-prefix-agent", state.PhaseRunning)
 	reserveStaleBrokerSlot(t, s, broker, a.ID)
