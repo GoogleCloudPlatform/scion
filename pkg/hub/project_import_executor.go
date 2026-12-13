@@ -210,7 +210,11 @@ func (s *Server) executeProjectImport(
 	// quota check has passed. Content-addressed objects are shared between
 	// imports, so they are not removed on rollback.
 	if appInstall != nil && appInstall.Snapshot != nil {
-		if err := s.appBindingService().PersistSnapshot(ctx, bundle, appInstall.Snapshot,
+		snapBundle := bundle
+		if appInstall.ReferenceBundle != nil {
+			snapBundle = appInstall.ReferenceBundle
+		}
+		if err := s.appBindingService().PersistSnapshot(ctx, snapBundle, appInstall.Snapshot,
 			appInstall.SourceURL, appInstall.SourceCommit); err != nil {
 			slog.Error("project import: failed to store application snapshot", "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -276,9 +280,65 @@ func (s *Server) executeProjectImport(
 		}
 	})
 
+	// Reference-exported bundle import (design-app.md §4.9): install the
+	// referenced application's rows first (with ManagedBy="app"), then install
+	// the user-owned overlay rows from the outer bundle (with ManagedBy="").
 	managedBy := ""
-	if appInstall != nil {
+	if appInstall != nil && appInstall.ReferenceBundle == nil {
 		managedBy = appInstall.ManagedBy
+	}
+
+	hookImported := false
+	hookScriptSHA256 := ""
+	if appInstall != nil && appInstall.ReferenceBundle != nil && appInstall.ReferencePlan != nil {
+		refB := appInstall.ReferenceBundle
+		refP := appInstall.ReferencePlan
+		if err := s.importProjectHarnessConfigs(ctx, refB, refP.HarnessConfigs, project, callerID, store.ManagedByApp, &rollback); err != nil {
+			slog.Error("project import: referenced app harness config import failed", "project_id", project.ID, "error", err)
+			if errors.Is(err, errGlobalNameReserved) {
+				Conflict(w, err.Error())
+				return
+			}
+			writeHarnessConfigCommitError(w, err)
+			return
+		}
+		if err := s.importProjectTemplates(ctx, refB, refP.Templates, project, callerID, store.ManagedByApp, &rollback); err != nil {
+			slog.Error("project import: referenced app template import failed", "project_id", project.ID, "error", err)
+			if isTemplateCommitRefusal(err) {
+				writeTemplateCommitError(w, err)
+				return
+			}
+			if errors.Is(err, errGlobalNameReserved) {
+				Conflict(w, err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to import referenced app templates: "+err.Error(), nil)
+			return
+		}
+		if err := s.importProjectSkills(ctx, refB, refP.Skills, project, callerID, store.ManagedByApp, &rollback); err != nil {
+			slog.Error("project import: referenced app skill import failed", "project_id", project.ID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to import referenced app skills: "+err.Error(), nil)
+			return
+		}
+		if err := s.importProjectSkillInjections(ctx, refP.SkillInjections, project.ID, callerID, store.ManagedByApp, &rollback); err != nil {
+			slog.Error("project import: referenced app skill injection import failed", "project_id", project.ID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to import referenced app skill injections: "+err.Error(), nil)
+			return
+		}
+		if err := s.importProjectEnvVars(ctx, refP.EnvVars, project.ID, callerID, store.ManagedByApp, &rollback); err != nil {
+			slog.Error("project import: referenced app env var import failed", "project_id", project.ID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to import referenced app environment variables: "+err.Error(), nil)
+			return
+		}
+		if refP.PreStartHook != nil {
+			if err := s.importProjectPreStartHook(ctx, refP.PreStartHook, project.ID, callerID, store.ManagedByApp, &rollback); err != nil {
+				slog.Error("project import: referenced app pre-start hook import failed", "project_id", project.ID, "error", err)
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to import referenced app pre-start hook: "+err.Error(), nil)
+				return
+			}
+			hookImported = true
+			hookScriptSHA256 = refP.PreStartHook.SHA256
+		}
 	}
 
 	// ── Step 4: Import project-scoped harness configs ────────────────────
@@ -338,8 +398,6 @@ func (s *Server) executeProjectImport(
 	}
 
 	// ── Step 9: Import pre-start hook (active after acknowledgement, S8) ─
-	hookImported := false
-	hookScriptSHA256 := ""
 	if plan.PreStartHook != nil {
 		if err := s.importProjectPreStartHook(ctx, plan.PreStartHook, project.ID, callerID, managedBy, &rollback); err != nil {
 			slog.Error("project import: pre-start hook import failed",
@@ -359,6 +417,10 @@ func (s *Server) executeProjectImport(
 		if sourceKind == "" {
 			sourceKind = store.AppSourceKindSCM
 		}
+		appManifest := bundle.Manifest
+		if appInstall.ReferenceBundle != nil {
+			appManifest = appInstall.ReferenceBundle.Manifest
+		}
 		binding, bindErr := s.appBindingService().BindProject(ctx, &store.ProjectAppBinding{
 			ProjectID:      project.ID,
 			SourceKind:     sourceKind,
@@ -366,11 +428,11 @@ func (s *Server) executeProjectImport(
 			Ref:            appInstall.SourceRef,
 			Commit:         appInstall.SourceCommit,
 			Digest:         appInstall.Snapshot.Digest,
-			Name:           bundle.Manifest.Metadata.Name,
-			Version:        bundle.Manifest.Metadata.Version,
+			Name:           appManifest.Metadata.Name,
+			Version:        appManifest.Metadata.Version,
 			MountName:      appInstall.MountName,
 			PathOnPATH:     appInstall.PathOnPATH,
-			DefaultsDigest: projecttransfer.ComputeDefaultsDigest(bundle.Manifest),
+			DefaultsDigest: projecttransfer.ComputeDefaultsDigest(appManifest),
 			ApplyState:     store.AppApplyStateOK,
 			UpdatedBy:      callerID,
 		})

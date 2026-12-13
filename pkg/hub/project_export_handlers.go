@@ -37,12 +37,77 @@ type ExportProjectRequest struct {
 	Metadata     *projecttransfer.ExportMetadataOverride `json:"metadata,omitempty"`
 	Selection    *projecttransfer.Selection              `json:"selection,omitempty"`
 	ManifestOnly bool                                    `json:"manifestOnly,omitempty"`
+	AppMode      string                                  `json:"appMode,omitempty"`
 }
 
 // ExportInventoryRequest is the optional JSON body for
 // GET /api/v1/projects/{id}/export-inventory when passing selection in a body.
 type ExportInventoryRequest struct {
 	Selection *projecttransfer.Selection `json:"selection,omitempty"`
+	AppMode   string                     `json:"appMode,omitempty"`
+}
+
+// resolveExportAppMode validates rawAppMode and loads the project's app binding
+// when project.applications is enabled. When inventoryFallback is true and
+// rawAppMode is empty on a non-SCM (upload/local) binding, it falls back to
+// inline so export-inventory inspection succeeds.
+func resolveExportAppMode(ctx context.Context, s *Server, w http.ResponseWriter, projectID, rawAppMode string, inventoryFallback bool) (*store.ProjectAppBinding, string, bool) {
+	mode := strings.TrimSpace(rawAppMode)
+	if mode != "" && mode != projecttransfer.AppModeReference && mode != projecttransfer.AppModeInline {
+		ValidationError(w, "appMode must be \"reference\" or \"inline\"", map[string]interface{}{"field": "appMode"})
+		return nil, "", false
+	}
+
+	if !s.applicationsEnabled() {
+		if mode == projecttransfer.AppModeReference {
+			ValidationError(w, "appMode=reference requires the project.applications experiment", map[string]interface{}{"field": "appMode"})
+			return nil, "", false
+		}
+		return nil, projecttransfer.AppModeInline, true
+	}
+
+	binding, err := s.appBindingService().GetBinding(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			if mode == projecttransfer.AppModeReference {
+				ValidationError(w, "Project is not bound to a Scion Application; appMode=reference requires a bound application", map[string]interface{}{"field": "appMode"})
+				return nil, "", false
+			}
+			return nil, projecttransfer.AppModeInline, true
+		}
+		writeErrorFromErr(w, err, "")
+		return nil, "", false
+	}
+
+	// Default to reference when bound (design-app.md §4.9).
+	explicitMode := mode != ""
+	if mode == "" {
+		mode = projecttransfer.AppModeReference
+	}
+	if mode == projecttransfer.AppModeInline {
+		return binding, projecttransfer.AppModeInline, true
+	}
+
+	// Reference mode requires an SCM binding in healthy apply_state.
+	if binding.SourceKind == store.AppSourceKindUpload || binding.SourceKind == store.AppSourceKindLocal || strings.TrimSpace(binding.SourceURL) == "" {
+		if inventoryFallback && !explicitMode {
+			return binding, projecttransfer.AppModeInline, true
+		}
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+			"Reference export is not supported for "+binding.SourceKind+" application bindings; use appMode=\"inline\"",
+			map[string]interface{}{"field": "appMode", "sourceKind": binding.SourceKind})
+		return nil, "", false
+	}
+	if binding.ApplyState != store.AppApplyStateOK {
+		if inventoryFallback && !explicitMode {
+			return binding, projecttransfer.AppModeInline, true
+		}
+		writeError(w, http.StatusConflict, ErrCodeAppApplyIncomplete,
+			"Application binding apply_state is not ok; retry upgrade or rollback before reference export",
+			map[string]interface{}{"applyState": binding.ApplyState})
+		return nil, "", false
+	}
+	return binding, projecttransfer.AppModeReference, true
 }
 
 // handleProjectExportInventory handles GET /api/v1/projects/{id}/export-inventory.
@@ -77,6 +142,7 @@ func (s *Server) handleProjectExportInventory(w http.ResponseWriter, r *http.Req
 	}
 
 	sel := selectionFromQuery(r)
+	rawAppMode := strings.TrimSpace(r.URL.Query().Get("appMode"))
 	if r.Body != nil {
 		var bodyReq ExportInventoryRequest
 		if err := readJSON(r, &bodyReq); err != nil && !errors.Is(err, io.EOF) {
@@ -91,6 +157,14 @@ func (s *Server) handleProjectExportInventory(w http.ResponseWriter, r *http.Req
 				sel.Exclude = append(sel.Exclude, bodyReq.Selection.Exclude...)
 			}
 		}
+		if rawAppMode == "" && strings.TrimSpace(bodyReq.AppMode) != "" {
+			rawAppMode = strings.TrimSpace(bodyReq.AppMode)
+		}
+	}
+
+	binding, appMode, ok := resolveExportAppMode(ctx, s, w, src.ID, rawAppMode, true)
+	if !ok {
+		return
 	}
 
 	collector := &projecttransfer.Collector{
@@ -98,6 +172,8 @@ func (s *Server) handleProjectExportInventory(w http.ResponseWriter, r *http.Req
 		FilterLabels: func(labels map[string]string) map[string]string {
 			return filterPortableProjectLabels(labels, true)
 		},
+		AppBinding: binding,
+		AppMode:    appMode,
 	}
 	inv, err := collector.Inventory(ctx, &hubExportSource{s: s}, src.ID, sel)
 	if err != nil {
@@ -177,11 +253,18 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 		}
 	}
 
+	binding, appMode, ok := resolveExportAppMode(ctx, s, w, src.ID, req.AppMode, false)
+	if !ok {
+		return
+	}
+
 	collector := &projecttransfer.Collector{
 		ScionVersion: version.Version,
 		FilterLabels: func(labels map[string]string) map[string]string {
 			return filterPortableProjectLabels(labels, true)
 		},
+		AppBinding: binding,
+		AppMode:    appMode,
 	}
 	collected, err := collector.CollectWithSelection(ctx, &hubExportSource{s: s}, src.ID, req.Metadata, req.Selection)
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -248,6 +249,11 @@ func validateManifest(m *Manifest, l Limits) error {
 			if strings.TrimSpace(plat) == "" || strings.ContainsAny(plat, "\x00\r\n") {
 				return newError(ErrCodeInvalidBundle, ManifestFilename,
 					fmt.Sprintf("application.platforms entry %q is invalid", plat), nil)
+			}
+		}
+		if src := m.Application.Source; src != nil {
+			if err := validateApplicationSource(src); err != nil {
+				return err
 			}
 		}
 	}
@@ -668,6 +674,40 @@ func validateResourceFilesPresent(m *Manifest) error {
 		}
 	}
 
+	return nil
+}
+
+func validateApplicationSource(src *ApplicationSource) error {
+	if src == nil {
+		return nil
+	}
+	rawURL := strings.TrimSpace(src.URL)
+	if rawURL == "" {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "application.source.url is required", nil)
+	}
+	if strings.ContainsAny(rawURL, "\x00\r\n") {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "application.source.url contains invalid control characters", nil)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "application.source.url must be a valid remote URL", err)
+	}
+	if u.User != nil {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "application.source.url must not contain embedded credentials", nil)
+	}
+	if strings.ContainsAny(src.Ref, "\x00\r\n") {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "application.source.ref contains invalid control characters", nil)
+	}
+	commit := strings.TrimSpace(src.Commit)
+	if commit == "" || strings.ContainsAny(commit, "\x00\r\n \t") {
+		return newError(ErrCodeInvalidBundle, ManifestFilename, "application.source.commit is required", nil)
+	}
+	const shaPrefix = "sha256:"
+	digest := strings.TrimSpace(src.Digest)
+	if !strings.HasPrefix(digest, shaPrefix) || !isValidSHA256Hex(strings.TrimPrefix(digest, shaPrefix)) {
+		return newError(ErrCodeInvalidBundle, ManifestFilename,
+			fmt.Sprintf("application.source.digest %q must be a sha256:<64 lowercase hex> digest", src.Digest), nil)
+	}
 	return nil
 }
 

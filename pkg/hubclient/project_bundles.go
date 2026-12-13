@@ -107,6 +107,7 @@ type ExportProjectBundleRequest struct {
 	Metadata     *ProjectBundleMetadataOverride `json:"metadata,omitempty"`
 	Selection    *ProjectBundleSelection        `json:"selection,omitempty"`
 	ManifestOnly bool                           `json:"manifestOnly,omitempty"`
+	AppMode      string                         `json:"appMode,omitempty"`
 }
 
 // ExportProjectBundleResult holds the downloaded bundle archive (or YAML
