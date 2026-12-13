@@ -191,6 +191,8 @@ func init() {
 				"telemetry.cloud.tls", "telemetry.cloud.tls.enabled", "telemetry.cloud.tls.insecure_skip_verify", "telemetry.cloud.tls.ca_file",
 				"telemetry.cloud.tls.cert_file", "telemetry.cloud.tls.key_file",
 				"telemetry.cloud.batch", "telemetry.cloud.batch.max_size", "telemetry.cloud.batch.timeout",
+				"telemetry.cloud.logs", "telemetry.cloud.logs.endpoint", "telemetry.cloud.logs.protocol",
+				"telemetry.cloud.logs.headers", "telemetry.cloud.logs.insecure",
 				"telemetry.hub", "telemetry.hub.enabled", "telemetry.hub.report_interval",
 				"telemetry.local", "telemetry.local.enabled", "telemetry.local.file", "telemetry.local.console",
 				"telemetry.filter", "telemetry.filter.enabled", "telemetry.filter.respect_debug_mode",

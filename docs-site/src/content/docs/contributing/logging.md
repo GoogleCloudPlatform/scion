@@ -72,6 +72,14 @@ With `SCION_LOG_GCP=true`, logs use GCP's expected format:
 | `GOOGLE_CLOUD_PROJECT` | GCP project ID (priority 2 for Cloud Logging) | - |
 | `SCION_SERVER_REQUEST_LOG_PATH` | Write HTTP request logs to a file at this path | (disabled) |
 | `SCION_LOG_PATH` | Override `sciontool`'s log file path for local sandboxing | `/home/scion/agent.log` (or `$HOME/agent.log`) |
+| `SCION_OTEL_LOG_ENDPOINT` | Log-only OTLP destination for the hub and broker log bridge (for example Grafana Loki's `http://loki:3100/otlp`), which carries the server, message and artifact logs, each record marked with `log_name`. When set, only the `SCION_OTEL_LOG_*` variables configure it: the shared `SCION_OTEL_*` headers and TLS settings are not used. Agents read the same variables, set from `telemetry.cloud.logs` | (disabled) |
+| `SCION_OTEL_LOG_PROTOCOL` | Transport for `SCION_OTEL_LOG_ENDPOINT`: `grpc` or `http` (OTLP/HTTP; `/v1/logs` is appended to the URL path) | `grpc` |
+| `SCION_OTEL_LOG_HEADERS` | Headers for `SCION_OTEL_LOG_ENDPOINT`, as a JSON object (for example `{"X-Scope-OrgID":"tenant-a"}`) | - |
+| `SCION_OTEL_LOG_INSECURE` | Plaintext for a `SCION_OTEL_LOG_ENDPOINT` without a scheme (`http://` and `https://` endpoints follow their scheme) | `false` |
+| `SCION_LOG_QUERY_BACKEND` | Backend the hub reads logs from for the log viewers: `cloud_logging` or `loki` (behind the `hub.loki_log_backend` experiment) | `cloud_logging` when a GCP project ID is found |
+| `SCION_LOKI_URL` | Loki base URL for `SCION_LOG_QUERY_BACKEND=loki` | - |
+| `SCION_LOKI_TENANT_ID` | Sent as `X-Scope-OrgID` to a multi-tenant Loki | - |
+| `SCION_LOKI_USERNAME`, `SCION_LOKI_PASSWORD` | HTTP basic auth for Loki (Grafana Cloud: user ID and access policy token) | - |
 
 ## Sending Logs to GCP from Local Machine
 
@@ -204,7 +212,16 @@ export SCION_OTEL_INSECURE=true
 scion server start --enable-hub
 ```
 
-See the [Observability guide](/scion/hosted/single-node/observability/) for full OTel configuration.
+To send the server logs straight to Grafana Loki, which accepts OTLP only over HTTP, use the log-only variables, so the shared `SCION_OTEL_ENDPOINT` (also used by Hub metrics, gRPC only) is left alone:
+
+```bash
+export SCION_OTEL_LOG_ENDPOINT="http://localhost:3100/otlp"
+export SCION_OTEL_LOG_PROTOCOL=http
+```
+
+The bridge exports with `service.name` set to the component (`scion-hub`, `scion-broker` or `scion-server`) and a `hub` attribute on every record.
+
+See the [Observability guide](/scion/hosted/single-node/observability/) for full OTel configuration, and [Grafana Loki](/scion/hosted/single-node/observability/#grafana-loki) for reading the logs back in the Web UI.
 
 ## Log Levels
 

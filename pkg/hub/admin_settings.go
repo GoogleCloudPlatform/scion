@@ -861,8 +861,8 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// telemetry.cloud.headers values are masked in GET too: a masked echo
-	// keeps the stored header.
+	// telemetry.cloud.headers and telemetry.cloud.logs.headers values are
+	// masked in GET too: a masked echo keeps the stored header.
 	if req.Telemetry != nil && len(maskedTelemetryHeaderNames(&req.Telemetry.V1TelemetryConfig)) > 0 {
 		stored, err := telemetryConfigFromRaw(raw)
 		if err != nil {

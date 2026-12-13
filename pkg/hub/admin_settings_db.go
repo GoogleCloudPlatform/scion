@@ -1676,9 +1676,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	}
 	// telemetry is deep-merged: a nested key the body omits (cloud.headers,
 	// filter, resource, ...) keeps its stored value (ptone/scion#3717).
-	// telemetry.cloud.headers values are masked in GET too: a masked echo
-	// keeps the stored header. The check and the values restored use the
-	// row this merge read, whose revision is the write's CAS base.
+	// telemetry.cloud.headers and telemetry.cloud.logs.headers values are
+	// masked in GET too: a masked echo keeps the stored header. The check
+	// and the values restored use the row this merge read, whose revision
+	// is the write's CAS base.
 	if doc, ok := sectionDocs["telemetry"]; ok {
 		var cur json.RawMessage
 		merged, rev, err := mergeSectionOnCurrentWith(r.Context(), ops, "telemetry", doc, telemetryPresence(rawBody), sectionMergeOptions{baseOut: &cur})
@@ -1703,7 +1704,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			// client revision that differs (-1 included) cannot carry it.
 			if pinned, ok := req.ExpectedRevisions["telemetry"]; ok && restored > 0 && pinned != rev {
 				writeSettingsRevisionConflict(w,
-					"telemetry.cloud.headers holds masked values, which are kept only on the current revision of the telemetry section; reload and save again.",
+					"telemetry.cloud.headers or telemetry.cloud.logs.headers holds masked values, which are kept only on the current revision of the telemetry section; reload and save again.",
 					[]map[string]interface{}{settingsConflictEntry("telemetry", pinned, rev)},
 					map[string]interface{}{"applied": map[string]int64{}})
 				return
