@@ -108,6 +108,14 @@ export class ScionPageSettings extends LitElement {
     return hasAnyPermission(this.adminStatus, ['hub.lifecycle_hooks.update']);
   }
 
+  /**
+   * Whether the user may create/import Hub project templates (requires
+   * hub-scope project.clone on the backend for asTemplate: true).
+   */
+  private get canCloneProjectTemplates(): boolean {
+    return hasAnyPermission(this.adminStatus, ['project.clone']);
+  }
+
   static override styles = css`
     :host {
       display: block;
@@ -454,7 +462,9 @@ export class ScionPageSettings extends LitElement {
                   Project templates for quick project setup. Create a template from any existing
                   project, then use it to create new projects with pre-configured settings.
                 </p>
-                <scion-project-template-list></scion-project-template-list>
+                <scion-project-template-list
+                  ?canCloneTemplates=${this.canCloneProjectTemplates}
+                ></scion-project-template-list>
               </sl-tab-panel>`
             : nothing}
         </sl-tab-group>

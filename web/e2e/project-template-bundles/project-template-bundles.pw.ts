@@ -443,7 +443,7 @@ test.describe('P5 Project Template Bundles — User Persona E2E', () => {
 
     // Uncheck template/coder -> dependency warning appears
     await dialog.locator('[data-item-checkbox="template/coder"]').click();
-    await expect(dialog.locator('[data-dep-warning="template/coder"]')).toBeVisible();
+    await expect(dialog.locator('[data-dep-warning="template/coder"]').first()).toBeVisible();
 
     // Advance Step 2 -> Step 3
     await dialog.locator('[data-export-next]').click();
@@ -610,5 +610,396 @@ test.describe('P5 Project Template Bundles — User Persona E2E', () => {
     });
     await expect(page.locator('#startFrom')).toBeVisible();
     await expect(page.locator('[data-start-from-exported-template]')).toHaveCount(0);
+  });
+});
+
+interface HubTemplatesMockOptions {
+  isAdmin?: boolean;
+  isSuperAdmin?: boolean;
+  permissions?: string[];
+  hubCreate?: boolean;
+  templates?: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    created: string;
+    _capabilities?: { actions: string[] };
+  }>;
+  onDryRun?: (req: Record<string, unknown>) => void;
+  onRealImport?: (req: Record<string, unknown>) => void;
+  onExport?: (projectId: string, body: Record<string, unknown>) => void;
+}
+
+const DEFAULT_HUB_TEMPLATES = [
+  {
+    id: 'tpl-hub-1',
+    name: 'Alpha Starter',
+    slug: 'alpha-starter',
+    created: '2026-06-01T00:00:00Z',
+    _capabilities: { actions: ['read', 'update', 'delete'] },
+  },
+  {
+    id: 'tpl-hub-ro',
+    name: 'Read-Only Starter',
+    slug: 'read-only-starter',
+    created: '2026-06-02T00:00:00Z',
+    _capabilities: { actions: ['read'] },
+  },
+];
+
+async function installHubTemplatesMocks(
+  page: Page,
+  opts: HubTemplatesMockOptions = {}
+): Promise<void> {
+  const {
+    isAdmin = true,
+    isSuperAdmin = false,
+    permissions = ['hub.project_defaults.read', 'project.clone'],
+    hubCreate = true,
+    onDryRun,
+    onRealImport,
+    onExport,
+  } = opts;
+
+  const templates = [...(opts.templates ?? DEFAULT_HUB_TEMPLATES)];
+
+  await page.route('**/events**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': ok\n\n' });
+  });
+
+  await page.route('**/api/v1/**', async (route: Route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    const method = route.request().method();
+
+    if (path === '/api/v1/auth/admin-status') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ isAdmin, isSuperAdmin, permissions }),
+      });
+      return;
+    }
+
+    if (path === '/api/v1/projects' && method === 'GET') {
+      if (url.searchParams.get('isTemplate') === 'true') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ projects: templates }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          projects: [],
+          _capabilities: { actions: hubCreate ? ['list', 'create'] : ['list'] },
+        }),
+      });
+      return;
+    }
+
+    if (path === '/api/v1/projects/import' && method === 'POST') {
+      const raw = route.request().postData() || '';
+      const jsonMatch = /name="request"\r?\n\r?\n([^\r\n]+)/.exec(raw);
+      const parsed = jsonMatch?.[1] ? (JSON.parse(jsonMatch[1]) as Record<string, unknown>) : {};
+
+      if (parsed.dryRun) {
+        onDryRun?.(parsed);
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            digest: BUNDLE_DIGEST,
+            name: 'Imported Hub Template',
+            slug: 'imported-hub-template',
+            manifest: {
+              apiVersion: 'scion.dev/v1alpha1',
+              name: 'imported-hub-template',
+              displayName: 'Imported Hub Template',
+              version: '2.0.0',
+              authors: [{ name: 'Platform Team' }],
+              license: 'Apache-2.0',
+              templateCount: 1,
+              hasPreStartHook: true,
+            },
+            readme: '# Hub Template\n\nSafe markdown.',
+            project: {
+              workspace: {
+                mode: 'git',
+                gitRemote: 'https://github.com/example/starter.git',
+              },
+            },
+            items: [
+              { id: 'template/coder', kind: 'template', slug: 'coder', mode: 'full' },
+              { id: 'hook/setup', kind: 'hook', slug: 'setup', mode: 'full' },
+            ],
+            conflicts: [],
+            acknowledgements: [
+              {
+                itemId: 'hook/setup',
+                kind: 'pre_start_hook',
+                title: 'hooks/pre-start/setup.sh',
+                script: '#!/usr/bin/env bash\necho "bootstrap"',
+                sha256: 'sha256:abcdef0123456789',
+              },
+            ],
+          }),
+        });
+        return;
+      }
+
+      onRealImport?.(parsed);
+      const createdName =
+        typeof parsed.name === 'string' && parsed.name.trim()
+          ? parsed.name.trim()
+          : 'Imported Hub Template';
+      const created = {
+        id: 'tpl-hub-imported',
+        name: createdName,
+        slug: 'imported-hub-template',
+        created: '2026-06-03T00:00:00Z',
+        _capabilities: { actions: ['read', 'update', 'delete'] },
+      };
+      templates.push(created);
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          project: created,
+          digest: BUNDLE_DIGEST,
+        }),
+      });
+      return;
+    }
+
+    const invMatch = /^\/api\/v1\/projects\/([^/]+)\/export-inventory$/.exec(path);
+    if (invMatch && method === 'GET') {
+      const tplId = decodeURIComponent(invMatch[1]);
+      const tpl = templates.find((t) => t.id === tplId);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          metadataDefaults: {
+            name: tpl?.slug ?? 'alpha-starter',
+            displayName: tpl?.name ?? 'Alpha Starter',
+            description: 'Reusable hub template',
+          },
+          items: [
+            {
+              id: 'template/coder',
+              kind: 'template',
+              slug: 'coder',
+              mode: 'full',
+              defaultSelected: true,
+              selected: true,
+              fileCount: 2,
+            },
+          ],
+        }),
+      });
+      return;
+    }
+
+    const expMatch = /^\/api\/v1\/projects\/([^/]+)\/export$/.exec(path);
+    if (expMatch && method === 'POST') {
+      const tplId = decodeURIComponent(expMatch[1]);
+      const body = JSON.parse(route.request().postData() || '{}') as Record<string, unknown>;
+      onExport?.(tplId, body);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/gzip',
+        headers: {
+          'X-Scion-Bundle-Digest': BUNDLE_DIGEST,
+          'Content-Disposition': 'attachment; filename="alpha-starter-1.0.0.scion-project.tgz"',
+        },
+        body: Buffer.from([0x1f, 0x8b, 0x08, 0x00]),
+      });
+      return;
+    }
+
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({}),
+    });
+  });
+}
+
+test.describe('P6 Project Template Bundles — Admin Persona (Hub Templates View) E2E', () => {
+  test('AC-F8 & AC-F12: Import Template and row Export respect capabilities and experiment flag', async ({
+    page,
+  }) => {
+    // 1. Admin with project.create + project.clone + flag ON sees Import Template and row Export on updatable template only
+    await installHubTemplatesMocks(page, {
+      permissions: ['hub.project_defaults.read', 'project.clone'],
+      hubCreate: true,
+    });
+    await page.goto(
+      '/e2e/project-template-bundles/fixture.html?page=settings&tab=project-templates&role=admin',
+      { waitUntil: 'domcontentloaded' }
+    );
+    await expect(page.locator('[data-import-template-btn]')).toBeVisible();
+
+    const rows = page.locator('.template-row');
+    await expect(rows).toHaveCount(2);
+
+    // Updatable row ("Alpha Starter") has Export in 3-dot menu
+    const alphaRow = rows.filter({ hasText: 'Alpha Starter' });
+    await alphaRow.locator('sl-dropdown sl-button[slot="trigger"]').click();
+    await expect(alphaRow.locator('[data-export-template-item]')).toBeVisible();
+
+    // Read-only row ("Read-Only Starter") does NOT have Export
+    const roRow = rows.filter({ hasText: 'Read-Only Starter' });
+    await expect(roRow.locator('[data-export-template-item]')).toHaveCount(0);
+
+    // 2. Missing project.clone hides Import Template while keeping Create Template and row Export
+    await page.unrouteAll();
+    await installHubTemplatesMocks(page, {
+      isAdmin: false,
+      isSuperAdmin: false,
+      permissions: ['hub.project_defaults.read'],
+      hubCreate: true,
+    });
+    await page.goto(
+      '/e2e/project-template-bundles/fixture.html?page=settings&tab=project-templates',
+      { waitUntil: 'domcontentloaded' }
+    );
+    await expect(
+      page.locator('.create-btn sl-button', { hasText: 'Create Template' })
+    ).toBeVisible();
+    await expect(page.locator('[data-import-template-btn]')).toHaveCount(0);
+    await expect(page.locator('[data-export-template-item]')).toHaveCount(1);
+
+    // 3. Missing hub project.create hides Import Template even with project.clone
+    await page.unrouteAll();
+    await installHubTemplatesMocks(page, {
+      permissions: ['hub.project_defaults.read', 'project.clone'],
+      hubCreate: false,
+    });
+    await page.goto(
+      '/e2e/project-template-bundles/fixture.html?page=settings&tab=project-templates&role=admin',
+      { waitUntil: 'domcontentloaded' }
+    );
+    await expect(page.locator('[data-import-template-btn]')).toHaveCount(0);
+
+    // 4. Experiment OFF hides both Import Template and row Export even for super-admin
+    await page.unrouteAll();
+    await installHubTemplatesMocks(page, {
+      isAdmin: true,
+      isSuperAdmin: true,
+      permissions: ['hub.project_defaults.read', 'project.clone'],
+      hubCreate: true,
+    });
+    await page.goto(
+      '/e2e/project-template-bundles/fixture.html?page=settings&tab=project-templates&role=admin&flag=off',
+      { waitUntil: 'domcontentloaded' }
+    );
+    await expect(
+      page.locator('.create-btn sl-button', { hasText: 'Create Template' })
+    ).toBeVisible();
+    await expect(page.locator('[data-import-template-btn]')).toHaveCount(0);
+    await expect(page.locator('[data-export-template-item]')).toHaveCount(0);
+  });
+
+  test('AC-F8: Import Template dialog imports bundle with asTemplate=true and refreshes templates list', async ({
+    page,
+  }) => {
+    let capturedDryRun: Record<string, unknown> | null = null;
+    let capturedRealImport: Record<string, unknown> | null = null;
+    await installHubTemplatesMocks(page, {
+      onDryRun: (req) => {
+        capturedDryRun = req;
+      },
+      onRealImport: (req) => {
+        capturedRealImport = req;
+      },
+    });
+
+    await page.goto(
+      '/e2e/project-template-bundles/fixture.html?page=settings&tab=project-templates&role=admin',
+      { waitUntil: 'domcontentloaded' }
+    );
+
+    await page.locator('[data-import-template-btn]').click();
+    const dialog = page.locator('[data-import-template-dialog]');
+    await expect(dialog).toBeVisible();
+
+    // Submit disabled before bundle upload
+    const submitBtn = dialog.locator('[data-import-template-submit]');
+    await expect(submitBtn).toHaveAttribute('disabled', '');
+
+    // Upload .tgz into scion-project-import-panel inside dialog
+    await dialog.locator('[data-bundle-file-input]').setInputFiles({
+      name: 'imported-hub-template-2.0.0.scion-project.tgz',
+      mimeType: 'application/gzip',
+      buffer: Buffer.from([0x1f, 0x8b, 0x08, 0x00]),
+    });
+
+    await expect(dialog.locator('[data-import-inspection-panel]')).toBeVisible();
+    await expect.poll(() => capturedDryRun).not.toBeNull();
+    expect(capturedDryRun).toMatchObject({ dryRun: true, asTemplate: true });
+
+    // Toggling nested sl-details (README) must NOT close the outer sl-dialog
+    const readmeDetails = dialog.locator('[data-readme-details]');
+    await expect(readmeDetails).toBeVisible();
+    await readmeDetails.locator('summary, [part="header"]').first().click();
+    await expect(dialog).toBeVisible();
+
+    // Submit still disabled before acknowledging executable content
+    await expect(submitBtn).toHaveAttribute('disabled', '');
+
+    // Acknowledge executable content -> submit becomes enabled
+    await dialog.locator('[data-ack-executable-checkbox]').click();
+    await expect(submitBtn).not.toHaveAttribute('disabled', '');
+
+    // Submit -> real import with asTemplate: true -> dialog closes and list refreshes
+    await submitBtn.click();
+    await expect.poll(() => capturedRealImport).not.toBeNull();
+    expect(capturedRealImport).toMatchObject({
+      dryRun: false,
+      asTemplate: true,
+      expectedDigest: BUNDLE_DIGEST,
+      acknowledgeExecutableContent: true,
+      name: 'Imported Hub Template',
+    });
+
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.template-row', { hasText: 'Imported Hub Template' })).toBeVisible();
+  });
+
+  test('AC-U1: Row 3-dot menu Export opens export wizard for the selected template project', async ({
+    page,
+  }) => {
+    const exported: Array<{ projectId: string; body: Record<string, unknown> }> = [];
+    await installHubTemplatesMocks(page, {
+      onExport: (projectId, body) => exported.push({ projectId, body }),
+    });
+
+    await page.goto(
+      '/e2e/project-template-bundles/fixture.html?page=settings&tab=project-templates&role=admin',
+      { waitUntil: 'domcontentloaded' }
+    );
+
+    const alphaRow = page.locator('.template-row', { hasText: 'Alpha Starter' });
+    await alphaRow.locator('sl-dropdown sl-button[slot="trigger"]').click();
+    await alphaRow.locator('[data-export-template-item]').click();
+
+    const exportDialog = page.locator('scion-project-export-dialog');
+    await expect(exportDialog.locator('[data-export-name]')).toBeVisible();
+    await expect(exportDialog.locator('[data-export-name] input')).toHaveValue('alpha-starter');
+
+    // Step 1 -> Step 2 -> Step 3 -> Download
+    await exportDialog.locator('[data-export-next]').click();
+    await expect(exportDialog.locator('[data-item-checkbox="template/coder"]')).toBeVisible();
+    await exportDialog.locator('[data-export-next]').click();
+    await exportDialog.locator('[data-export-download]').click();
+
+    await expect.poll(() => exported.length).toBe(1);
+    expect(exported[0].projectId).toBe('tpl-hub-1');
+    expect(exported[0].body.manifestOnly).toBe(false);
   });
 });

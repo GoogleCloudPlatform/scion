@@ -44,6 +44,7 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { PROJECT_TEMPLATE_BUNDLES_FLAG, setFeatureFlag } from '../../src/utils/feature-flags.js';
 import '../../src/components/pages/project-detail.js';
 import '../../src/components/pages/project-create.js';
+import '../../src/components/pages/settings.js';
 import type { PageData } from '../../src/shared/types.js';
 
 const params = new URLSearchParams(window.location.search);
@@ -63,8 +64,13 @@ document.addEventListener('nav-click', (e: Event) => {
 });
 
 const pageData: PageData = {
-  path: page === 'create' ? '/projects/new' : `/projects/${projectId}`,
-  title: page === 'create' ? 'New Project' : 'Project',
+  path:
+    page === 'create'
+      ? '/projects/new'
+      : page === 'settings'
+        ? '/settings'
+        : `/projects/${projectId}`,
+  title: page === 'create' ? 'New Project' : page === 'settings' ? 'Hub Resources' : 'Project',
   user: {
     id: 'e2e-user',
     email: 'e2e-user@example.com',
@@ -75,6 +81,12 @@ const pageData: PageData = {
 
 if (page === 'create') {
   const el = document.createElement('scion-page-project-create') as HTMLElement & {
+    pageData: PageData | null;
+  };
+  el.pageData = pageData;
+  document.body.append(el);
+} else if (page === 'settings') {
+  const el = document.createElement('scion-page-settings') as HTMLElement & {
     pageData: PageData | null;
   };
   el.pageData = pageData;

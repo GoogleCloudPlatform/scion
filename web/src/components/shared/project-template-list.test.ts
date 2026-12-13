@@ -24,6 +24,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 
 import type { Capabilities } from '../../shared/types.js';
 import { resetHubProjectCapabilitiesCache } from '../../client/hub-capabilities.js';
+import { PROJECT_TEMPLATE_BUNDLES_FLAG, setFeatureFlag } from '../../utils/feature-flags.js';
 
 const TEMPLATES = [
   {
@@ -73,11 +74,16 @@ async function createComponent(opts: {
   hubStatus?: number;
   templates?: unknown[];
   projects?: unknown[];
+  canCloneTemplates?: boolean;
 }): Promise<HTMLElement> {
   vi.stubGlobal('fetch', vi.fn(createFetchHandler(opts)));
   const el = document.createElement('scion-project-template-list') as HTMLElement & {
     updateComplete: Promise<boolean>;
+    canCloneTemplates: boolean;
   };
+  if (opts.canCloneTemplates !== undefined) {
+    el.canCloneTemplates = opts.canCloneTemplates;
+  }
   document.body.appendChild(el);
   await el.updateComplete;
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -202,5 +208,125 @@ describe('scion-project-template-list — hub project.create gate', () => {
 
     const options = Array.from(element.shadowRoot?.querySelectorAll('sl-dialog sl-option') ?? []);
     expect(options.map((o) => o.getAttribute('value'))).toEqual(['p-admin']);
+  });
+});
+
+describe('scion-project-template-list — template bundles (Import Template & Export)', () => {
+  let element: HTMLElement | null = null;
+
+  beforeAll(async () => {
+    await import('./project-template-list.js');
+  }, 60_000);
+
+  beforeEach(() => {
+    resetHubProjectCapabilitiesCache();
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, false);
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, false);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('hides Import Template and row Export when project.template_bundles experiment is off', async () => {
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, false);
+    element = await createComponent({
+      hubCaps: { actions: ['list', 'create', 'clone'] },
+      canCloneTemplates: true,
+    });
+
+    expect(element.shadowRoot?.querySelector('[data-import-template-btn]')).toBeNull();
+    expect(menuItems(element)).not.toContain('Export');
+  });
+
+  it('hides Import Template without project.clone even when experiment is on and project.create is granted', async () => {
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, true);
+    element = await createComponent({
+      hubCaps: { actions: ['list', 'create'] },
+      canCloneTemplates: false,
+    });
+
+    expect(element.shadowRoot?.querySelector('[data-import-template-btn]')).toBeNull();
+    expect(menuItems(element)).toContain('Export');
+  });
+
+  it('hides Import Template without project.create even when experiment is on and canCloneTemplates is true', async () => {
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, true);
+    element = await createComponent({
+      hubCaps: { actions: ['list'] },
+      canCloneTemplates: true,
+    });
+
+    expect(element.shadowRoot?.querySelector('[data-import-template-btn]')).toBeNull();
+    expect(menuItems(element)).toContain('Export');
+  });
+
+  it('shows Import Template when experiment is on with project.create and project.clone, and opens dialog with asTemplate panel', async () => {
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, true);
+    element = await createComponent({
+      hubCaps: { actions: ['list', 'create'] },
+      canCloneTemplates: true,
+    });
+
+    const importBtn = element.shadowRoot?.querySelector(
+      '[data-import-template-btn]'
+    ) as HTMLElement | null;
+    expect(importBtn).not.toBeNull();
+    expect(importBtn?.textContent).toContain('Import Template');
+
+    importBtn!.click();
+    await vi.waitFor(() => {
+      const panel = element?.shadowRoot?.querySelector('scion-project-import-panel') as
+        | (HTMLElement & { asTemplate?: boolean })
+        | null;
+      expect(panel).not.toBeNull();
+      expect(panel?.asTemplate).toBe(true);
+    });
+  });
+
+  it('hides row Export when template lacks update capability even with experiment on', async () => {
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, true);
+    element = await createComponent({
+      hubCaps: { actions: ['list', 'create'] },
+      canCloneTemplates: true,
+      templates: [
+        {
+          id: 't-ro',
+          name: 'Read-Only Template',
+          slug: 'read-only-template',
+          created: '2026-01-01T00:00:00Z',
+          _capabilities: { actions: ['read'] },
+        },
+      ],
+    });
+
+    expect(menuItems(element)).toEqual(['Rename', 'Delete']);
+  });
+
+  it('opens scion-project-export-dialog against the template project when row Export is clicked', async () => {
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, true);
+    element = await createComponent({
+      hubCaps: { actions: ['list', 'create'] },
+      canCloneTemplates: true,
+    });
+
+    const exportItem = element.shadowRoot?.querySelector(
+      '[data-export-template-item]'
+    ) as HTMLElement | null;
+    expect(exportItem).not.toBeNull();
+    exportItem!.click();
+
+    await vi.waitFor(() => {
+      const dialog = element?.shadowRoot?.querySelector('scion-project-export-dialog') as
+        | (HTMLElement & { open?: boolean; projectId?: string; projectName?: string })
+        | null;
+      expect(dialog).not.toBeNull();
+      expect(dialog?.open).toBe(true);
+      expect(dialog?.projectId).toBe('t-1');
+      expect(dialog?.projectName).toBe('Alpha Template');
+    });
   });
 });
