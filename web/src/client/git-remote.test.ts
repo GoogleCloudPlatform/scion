@@ -14,20 +14,26 @@
  * limitations under the License.
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   GIT_REMOTE_INVALID,
   GIT_REMOTE_SSH_PORT,
   GIT_REMOTE_TLS_PORT,
+  cloneUrlCredentialHint,
+  deriveCloneUrl,
   displayGitRemote,
   extractGitRemoteHost,
+  formatChangeKindLabel,
   isSSHGitRemote,
   normalizeGitRemote,
+  projectRemoteTransport,
+  resolveProjectCloneUrl,
   sanitizeGitRemote,
   stripGitURLCredentials,
   stripQueryAndFragment,
   trimRemote,
+  updateProjectGitRemote,
   validateGitRemote,
 } from './git-remote.js';
 
@@ -361,5 +367,103 @@ describe('extractGitRemoteHost', () => {
     ['', null],
   ])('%s -> %j', (input, want) => {
     expect(extractGitRemoteHost(input)).toEqual(want);
+  });
+});
+
+describe('cloneUrlCredentialHint', () => {
+  it('allows plain HTTPS, SSH, and SCP-style remotes', () => {
+    expect(cloneUrlCredentialHint('https://github.com/acme/repo.git')).toBeNull();
+    expect(cloneUrlCredentialHint('git@github.com:acme/repo.git')).toBeNull();
+    expect(cloneUrlCredentialHint('ssh://git@gitlab.com/grp/repo.git')).toBeNull();
+  });
+
+  it('rejects embedded credentials, query strings, fragments, and spaces', () => {
+    expect(cloneUrlCredentialHint('https://user:token@github.com/acme/repo.git')).toContain(
+      'username, password or token'
+    );
+    expect(cloneUrlCredentialHint('https://github.com/acme/repo.git?token=x')).toContain(
+      'query string or fragment'
+    );
+    expect(cloneUrlCredentialHint('https://github.com/acme/my repo.git')).toContain('spaces');
+  });
+});
+
+describe('deriveCloneUrl & resolveProjectCloneUrl & projectRemoteTransport', () => {
+  it('derives HTTPS clone URLs with ADO special-casing', () => {
+    expect(deriveCloneUrl('git@github.com:Acme/Repo.git')).toBe('https://github.com/Acme/Repo.git');
+    expect(deriveCloneUrl('https://dev.azure.com/org/proj/_git/repo.git')).toBe(
+      'https://dev.azure.com/org/proj/_git/repo'
+    );
+  });
+
+  it('prefers scion.dev/clone-url label over gitRemote', () => {
+    expect(
+      resolveProjectCloneUrl({
+        gitRemote: 'github.com/acme/repo',
+        labels: { 'scion.dev/clone-url': 'git@github.com:acme/repo.git' },
+      })
+    ).toBe('git@github.com:acme/repo.git');
+    expect(
+      projectRemoteTransport({
+        gitRemote: 'github.com/acme/repo',
+        labels: { 'scion.dev/clone-url': 'git@github.com:acme/repo.git' },
+      })
+    ).toBe('ssh');
+    expect(resolveProjectCloneUrl({ gitRemote: 'github.com/acme/repo' })).toBe(
+      'https://github.com/acme/repo.git'
+    );
+    expect(projectRemoteTransport({ gitRemote: 'github.com/acme/repo' })).toBe('https');
+  });
+
+  it('formats changeKind labels', () => {
+    expect(formatChangeKindLabel('transport_only')).toBe('Transport switch');
+    expect(formatChangeKindLabel('same_owner')).toBe('Same-org rename');
+    expect(formatChangeKindLabel('provider_changed')).toBe('Provider change');
+    expect(formatChangeKindLabel('unchanged')).toBe('No change');
+  });
+});
+
+describe('updateProjectGitRemote', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sends PUT /api/v1/projects/{id}/git-remote and parses JSON response', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ applied: false, changeKind: 'transport_only' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const res = await updateProjectGitRemote('proj-1', {
+      gitRemote: 'git@github.com:acme/repo.git',
+      dryRun: true,
+    });
+
+    expect(res.applied).toBe(false);
+    expect(res.changeKind).toBe('transport_only');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    const urlStr = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    expect(urlStr).toContain('/api/v1/projects/proj-1/git-remote');
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(typeof init?.body === 'string' ? init.body : '{}')).toEqual({
+      gitRemote: 'git@github.com:acme/repo.git',
+      dryRun: true,
+    });
+  });
+
+  it('throws extracted API error on non-OK status', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ error: { message: 'project does not have a git remote' } }), {
+        status: 422,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await expect(
+      updateProjectGitRemote('proj-1', { gitRemote: 'https://github.com/acme/repo.git' })
+    ).rejects.toThrow('project does not have a git remote');
   });
 });

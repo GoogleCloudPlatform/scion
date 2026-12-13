@@ -27,6 +27,18 @@
  */
 
 /** Same text as the hub's errCloneRemoteInvalid. */
+import type { Project } from '../shared/types.js';
+import { apiFetch, extractApiError } from './api.js';
+
+export const LABEL_CLONE_URL = 'scion.dev/clone-url';
+export const LABEL_DEFAULT_BRANCH = 'scion.dev/default-branch';
+export const PROJECT_REMOTE_UPDATED_EVENT = 'project-remote-updated';
+
+export interface ProjectRemoteUpdatedDetail {
+  response: UpdateProjectGitRemoteResponse;
+  project?: Project;
+}
+
 export const GIT_REMOTE_INVALID =
   'gitRemote must be a remote git URL (https://, ssh://, git://, user@host:org/repo or host[:port]/org/repo)';
 
@@ -494,4 +506,222 @@ export function extractGitRemoteHost(remote: string): { host: string; port?: num
     return port ? { host: host.toLowerCase(), port } : { host: host.toLowerCase() };
   }
   return null;
+}
+
+/**
+ * Client-side hint for the clone-url label derived from a git remote: the hub
+ * accepts only plain repository URLs (no userinfo, query or fragment) and
+ * answers 400 otherwise. Returns a message to show, or null.
+ * An ssh:// or scp-style login (git@host:org/repo) is fine; the hub remains
+ * the authority.
+ */
+export function cloneUrlCredentialHint(remote: string): string | null {
+  const url = trimRemote(remote);
+  const advice =
+    ' Use a plain repository URL and configure clone authentication with project secrets or the GitHub App.';
+  if (!/^[\x21-\x7e]*$/.test(url)) {
+    return 'The repository URL must not include spaces, control or non-ASCII characters.';
+  }
+  // A leading '//' is a network-path reference (//user:pass@host/repo), not a local path.
+  const isLocalPath =
+    (url.startsWith('/') && !url.startsWith('//')) || url.startsWith('./') || url.startsWith('../');
+  if (isLocalPath) return null;
+  if (/[?#]/.test(url)) {
+    return 'The repository URL must not include a query string or fragment.' + advice;
+  }
+  if (!url.includes('@')) return null;
+  const scpLogin = /^[A-Za-z0-9._-]+$/;
+  // Mirror of util.ValidateCloneURLLabel: only an RFC 3986 scheme prefix counts.
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/.exec(url);
+  let loginOnly: boolean;
+  if (scheme) {
+    const rest = scheme[2];
+    const authority = rest.split('/')[0];
+    const at = authority.indexOf('@');
+    loginOnly =
+      scheme[1].toLowerCase() === 'ssh' &&
+      rest.split('@').length === 2 &&
+      at > 0 &&
+      scpLogin.test(authority.slice(0, at));
+  } else {
+    const scp = /^([A-Za-z0-9._-]+)@([^:/@]+):(.*)$/.exec(url);
+    loginOnly = scp !== null && !scp[3].includes('@');
+  }
+  return loginOnly
+    ? null
+    : "The repository URL must not include a username, password or token ('@' is allowed only in an ssh or scp-style login)." +
+        advice;
+}
+
+/**
+ * The HTTPS clone URL stored as the clone-url label, derived from whatever the
+ * user entered. Credentials, query, fragment, scheme and any ssh/scp login are
+ * dropped (displayGitRemote), then https:// and .git are added (except for
+ * Azure DevOps URLs, where .git would break the path).
+ */
+export function deriveCloneUrl(remote: string): string {
+  // git+ssh:// and ssh+git:// are ssh:// (mirror of util.canonicalSSHScheme),
+  // so the login is kept as transport and dropped by displayGitRemote below.
+  const canonical = trimRemote(remote).replace(/^(git\+ssh|ssh\+git):\/\//i, 'ssh://');
+  let cloneUrl = displayGitRemote(canonical);
+  // Nothing usable after sanitizing (empty, or a '?'/'#' inside the userinfo).
+  if (!cloneUrl) return '';
+  // An ssh:// port is the ssh daemon's, not the https server's.
+  if (/^ssh:\/\//i.test(canonical)) {
+    cloneUrl = cloneUrl.replace(/^([^/]+):\d+(?=\/|$)/, '$1');
+  }
+  const lowerUrl = cloneUrl.toLowerCase();
+  const isADO =
+    lowerUrl.startsWith('dev.azure.com/') ||
+    /^[^.]+\.visualstudio\.com(\/|$)/.test(lowerUrl) ||
+    lowerUrl.includes('/_git/');
+  if (isADO) {
+    cloneUrl = cloneUrl.replace(/\.git$/, '');
+  } else if (!cloneUrl.endsWith('.git')) {
+    cloneUrl += '.git';
+  }
+  return `https://${cloneUrl}`;
+}
+
+/**
+ * Returns the effective clone URL for a project: prefers `scion.dev/clone-url`
+ * label when present, otherwise derives an HTTPS clone URL from `gitRemote`.
+ */
+export function resolveProjectCloneUrl(
+  project: Pick<Project, 'gitRemote' | 'labels'> | null | undefined
+): string {
+  if (!project) return '';
+  const label = project.labels?.[LABEL_CLONE_URL]?.trim();
+  if (label) return label;
+  if (!project.gitRemote) return '';
+  return deriveCloneUrl(project.gitRemote) || `https://${project.gitRemote}.git`;
+}
+
+/**
+ * Returns the transport (`'ssh'` or `'https'`) of a project's effective clone URL.
+ */
+export function projectRemoteTransport(
+  project: Pick<Project, 'gitRemote' | 'labels'> | null | undefined
+): GitRemoteTransport {
+  const cloneUrl = resolveProjectCloneUrl(project);
+  return isSSHGitRemote(cloneUrl || project?.gitRemote || '') ? 'ssh' : 'https';
+}
+
+// ============================================================================
+// PUT /api/v1/projects/{id}/git-remote API types & client
+// ============================================================================
+
+export type GitRemoteChangeKind =
+  | 'unchanged'
+  | 'transport_only'
+  | 'same_owner'
+  | 'same_provider'
+  | 'provider_changed';
+
+export type GitRemoteTransport = 'https' | 'ssh';
+
+export interface UpdateProjectGitRemoteRequest {
+  gitRemote: string;
+  defaultBranch?: string;
+  dryRun?: boolean;
+  reconcileAgents?: boolean;
+  githubInstallationId?: number;
+}
+
+export interface RemoteSnapshot {
+  gitRemote: string;
+  cloneUrl: string;
+  sourceUrl: string;
+  defaultBranch: string;
+  provider: string;
+  transport: string;
+}
+
+export interface GitHubInstallationSummary {
+  installationId: number;
+  accountLogin: string;
+  accountType?: string;
+}
+
+export interface GitHubAppImpact {
+  previouslyAssociated: boolean;
+  previousInstallationId: number | null;
+  willUnbind: boolean;
+  autoAssociateCandidate: GitHubInstallationSummary | null;
+  bindableInstallations: GitHubInstallationSummary[];
+  extraReposCleared: string[];
+  activeTriggerCount: number;
+  newInstallationId: number | null;
+}
+
+export interface SCMImpact {
+  provider: string;
+  transport: string;
+  matchingSecretKeys: string[];
+  expectedSecretKeys: string[];
+  sshKeyConfigured: boolean;
+  sshHost: string;
+  sshPort: number;
+  sshHostPinned: boolean;
+}
+
+export interface AgentImpact {
+  total: number;
+  running: number;
+  matchingOldRemote: number;
+  reconciled: number;
+  stale: number;
+}
+
+export interface WorkspaceImpact {
+  sharingMode: string;
+  projectType: string;
+  localCheckoutPath: string;
+  warnings: string[];
+}
+
+export interface UpdateProjectGitRemoteResponse {
+  applied: boolean;
+  changeKind: GitRemoteChangeKind;
+  previous: RemoteSnapshot;
+  next: RemoteSnapshot;
+  githubApp: GitHubAppImpact;
+  scm: SCMImpact;
+  agents: AgentImpact;
+  workspace: WorkspaceImpact;
+  project?: Project;
+}
+
+export function formatChangeKindLabel(kind: string): string {
+  switch (kind) {
+    case 'unchanged':
+      return 'No change';
+    case 'transport_only':
+      return 'Transport switch';
+    case 'same_owner':
+      return 'Same-org rename';
+    case 'same_provider':
+      return 'Same provider';
+    case 'provider_changed':
+      return 'Provider change';
+    default:
+      return kind;
+  }
+}
+
+export async function updateProjectGitRemote(
+  projectId: string,
+  request: UpdateProjectGitRemoteRequest,
+  signal?: AbortSignal
+): Promise<UpdateProjectGitRemoteResponse> {
+  const res = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/git-remote`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    ...(signal ? { signal } : {}),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Failed to update git remote (HTTP ${res.status})`));
+  }
+  return (await res.json()) as UpdateProjectGitRemoteResponse;
 }

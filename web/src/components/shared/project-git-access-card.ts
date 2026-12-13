@@ -230,6 +230,45 @@ export class ScionProjectGitAccessCard extends LitElement {
       margin: 0.25rem 0 0 0;
     }
 
+    .remote-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.5rem 0.75rem;
+      margin-bottom: 1rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      font-size: 0.8125rem;
+    }
+
+    .remote-header-value {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--scion-text-secondary);
+      min-width: 0;
+    }
+
+    .remote-header-value code {
+      font-family: var(--scion-font-mono);
+      color: var(--scion-text);
+      word-break: break-all;
+    }
+
+    .change-remote-link {
+      color: var(--scion-primary);
+      text-decoration: none;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .change-remote-link:hover {
+      text-decoration: underline;
+    }
+
     .subsection {
       padding-top: 1rem;
       border-top: 1px solid var(--scion-border);
@@ -1859,6 +1898,27 @@ ${this.key.known_hosts}</pre
           </div>
         </div>
 
+        ${this.gitRemote
+          ? html`
+              <div class="remote-header-row" data-testid="git-access-remote-header-row">
+                <span class="remote-header-value">
+                  <sl-icon name="git"></sl-icon>
+                  <code>${this.gitRemote}</code>
+                </span>
+                ${this.canEdit && this.projectId
+                  ? html`
+                      <a
+                        class="change-remote-link"
+                        href=${`/projects/${encodeURIComponent(this.projectId)}/settings?action=change-remote`}
+                        data-testid="git-access-change-remote-link"
+                      >
+                        Change remote →
+                      </a>
+                    `
+                  : nothing}
+              </div>
+            `
+          : nothing}
         ${sshVisible && (this.conflictMessage || this.errorMessage)
           ? html`
               <div class="alert-stack">

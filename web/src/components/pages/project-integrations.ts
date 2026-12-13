@@ -53,6 +53,10 @@ import {
   systemOneEnabled,
 } from '../../utils/feature-flags.js';
 import '../shared/breadcrumb.js';
+import {
+  PROJECT_REMOTE_UPDATED_EVENT,
+  type ProjectRemoteUpdatedDetail,
+} from '../../client/git-remote.js';
 import './not-found.js';
 import {
   PROJECT_INTEGRATION_TABS,
@@ -97,6 +101,53 @@ export class ScionPageProjectIntegrations extends LitElement {
       void this.ensureActiveTabLoaded();
     }
   };
+
+  private remoteUpdatedHandler = (e: Event): void => {
+    const detail = (e as CustomEvent<ProjectRemoteUpdatedDetail>).detail;
+    if (!this.projectId || this.loading || this.permissionDenied || this.notFound || this.error) {
+      return;
+    }
+    if (detail?.project && detail.project.id && detail.project.id !== this.projectId) {
+      return;
+    }
+    void this.handleRemoteUpdated(detail);
+  };
+
+  private async handleRemoteUpdated(detail?: ProjectRemoteUpdatedDetail): Promise<void> {
+    if (detail?.project) {
+      const caps = detail.project._capabilities ?? this.project?._capabilities;
+      this.project = caps ? { ...detail.project, _capabilities: caps } : detail.project;
+    } else if (detail?.response && this.project) {
+      this.project = {
+        ...this.project,
+        gitRemote: detail.response.next.gitRemote,
+        labels: {
+          ...(this.project.labels ?? {}),
+          'scion.dev/clone-url': detail.response.next.cloneUrl,
+        },
+      };
+    }
+
+    if (this.project?.gitRemote) {
+      const ghRes = await fetchProjectGitHubResult(this.projectId);
+      if (!this.isConnected) return;
+      if (ghRes.ok) {
+        this.githubInfo = ghRes.info;
+      } else if (ghRes.status === 404) {
+        this.githubInfo = null;
+        setProjectGitHubVisibility(this.projectId, false);
+      }
+    } else {
+      setProjectGitHubVisibility(this.projectId, false);
+      this.githubInfo = null;
+    }
+
+    this.reconcileActiveTab(true);
+    for (const tab of this.visibleTabs) {
+      this.syncMountedElementProps(tab);
+    }
+    await this.ensureActiveTabLoaded();
+  }
 
   private featureFlagsHandler = (): void => {
     if (!this.loading && !this.permissionDenied && !this.notFound && !this.error) {
@@ -257,6 +308,8 @@ export class ScionPageProjectIntegrations extends LitElement {
     super.connectedCallback();
     window.addEventListener('popstate', this.popstateHandler);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.featureFlagsHandler);
+    this.addEventListener(PROJECT_REMOTE_UPDATED_EVENT, this.remoteUpdatedHandler);
+    window.addEventListener(PROJECT_REMOTE_UPDATED_EVENT, this.remoteUpdatedHandler);
     this.syncFromLocation();
     void this.loadData();
   }
@@ -264,6 +317,8 @@ export class ScionPageProjectIntegrations extends LitElement {
   override disconnectedCallback(): void {
     window.removeEventListener('popstate', this.popstateHandler);
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.featureFlagsHandler);
+    this.removeEventListener(PROJECT_REMOTE_UPDATED_EVENT, this.remoteUpdatedHandler);
+    window.removeEventListener(PROJECT_REMOTE_UPDATED_EVENT, this.remoteUpdatedHandler);
     super.disconnectedCallback();
   }
 
