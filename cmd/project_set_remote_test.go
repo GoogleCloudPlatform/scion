@@ -18,6 +18,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -200,4 +203,164 @@ func TestRunProjectSetRemote_YesWithFlags(t *testing.T) {
 func TestProjectSetRemote_ModeAndPlatformGates(t *testing.T) {
 	assert.False(t, agentAllowed["project.set-remote"], "project.set-remote must NOT be in agentAllowed")
 	assert.True(t, windowsAllowed["project.set-remote"], "project.set-remote must be in windowsAllowed")
+}
+
+func initTempGitRepoForSetRemote(t *testing.T, originURL string) string {
+	t.Helper()
+	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v failed: %s", args, string(out))
+	}
+	runGit("init")
+	if originURL != "" {
+		runGit("remote", "add", "origin", originURL)
+	}
+	return dir
+}
+
+func getGitOriginURLForSetRemote(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.Command("git", "remote", "get-url", "origin")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git remote get-url origin failed: %s", string(out))
+	return strings.TrimSpace(string(out))
+}
+
+func TestRunProjectSetRemote_UpdateLocal_HappyPath(t *testing.T) {
+	t.Run("matches via .scion/settings.yaml hub.project_id and updates origin", func(t *testing.T) {
+		repoDir := initTempGitRepoForSetRemote(t, "https://github.com/acme/widgets.git")
+		scionDir := filepath.Join(repoDir, ".scion")
+		require.NoError(t, os.MkdirAll(scionDir, 0o755))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(scionDir, "settings.yaml"),
+			[]byte("schema_version: \"1\"\nhub:\n  project_id: proj-1\n"),
+			0o644,
+		))
+
+		fake := &fakeSetRemoteProjects{resp: sampleSetRemoteResponse()}
+		var out, errOut bytes.Buffer
+		err := runProjectSetRemote(context.Background(), fake, "proj-1", setRemoteOptions{
+			gitRemote:   "https://gitlab.com/acme/widgets.git",
+			updateLocal: true,
+			localDir:    repoDir,
+			yes:         true,
+		}, setRemoteIO{in: strings.NewReader(""), out: &out, errOut: &errOut})
+		require.NoError(t, err)
+		assert.Equal(t, "https://gitlab.com/acme/widgets.git", getGitOriginURLForSetRemote(t, repoDir))
+		assert.Contains(t, out.String(), "Local checkout updated:")
+		assert.NotContains(t, out.String(), "Update local checkout")
+	})
+
+	t.Run("matches via .scion/project-id and keeps json output clean", func(t *testing.T) {
+		repoDir := initTempGitRepoForSetRemote(t, "https://github.com/acme/widgets.git")
+		scionDir := filepath.Join(repoDir, ".scion")
+		require.NoError(t, os.MkdirAll(scionDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(scionDir, "project-id"), []byte("proj-1\n"), 0o644))
+
+		fake := &fakeSetRemoteProjects{resp: sampleSetRemoteResponse()}
+		var out, errOut bytes.Buffer
+		err := runProjectSetRemote(context.Background(), fake, "proj-1", setRemoteOptions{
+			gitRemote:   "https://gitlab.com/acme/widgets.git",
+			updateLocal: true,
+			localDir:    repoDir,
+			yes:         true,
+			jsonOutput:  true,
+		}, setRemoteIO{in: strings.NewReader(""), out: &out, errOut: &errOut})
+		require.NoError(t, err)
+		assert.Equal(t, "https://gitlab.com/acme/widgets.git", getGitOriginURLForSetRemote(t, repoDir))
+
+		var decoded hubclient.UpdateProjectGitRemoteResponse
+		require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+		assert.True(t, decoded.Applied)
+		assert.Equal(t, "https://gitlab.com/acme/widgets.git", decoded.Next.CloneURL)
+	})
+}
+
+func TestRunProjectSetRemote_UpdateLocal_RefusesMismatchedProject(t *testing.T) {
+	t.Run("mismatched hub.project_id leaves origin unchanged", func(t *testing.T) {
+		repoDir := initTempGitRepoForSetRemote(t, "https://github.com/acme/widgets.git")
+		scionDir := filepath.Join(repoDir, ".scion")
+		require.NoError(t, os.MkdirAll(scionDir, 0o755))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(scionDir, "settings.yaml"),
+			[]byte("schema_version: \"1\"\nhub:\n  project_id: proj-other\n"),
+			0o644,
+		))
+
+		fake := &fakeSetRemoteProjects{resp: sampleSetRemoteResponse()}
+		var out, errOut bytes.Buffer
+		err := runProjectSetRemote(context.Background(), fake, "proj-1", setRemoteOptions{
+			gitRemote:   "https://gitlab.com/acme/widgets.git",
+			updateLocal: true,
+			localDir:    repoDir,
+			yes:         true,
+		}, setRemoteIO{in: strings.NewReader(""), out: &out, errOut: &errOut})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "hub git remote was updated")
+		assert.Contains(t, err.Error(), "proj-other")
+		assert.Contains(t, err.Error(), "git remote set-url origin https://gitlab.com/acme/widgets.git")
+		assert.Equal(t, "https://github.com/acme/widgets.git", getGitOriginURLForSetRemote(t, repoDir))
+	})
+
+	t.Run("mismatched remote and no local id leaves origin unchanged", func(t *testing.T) {
+		repoDir := initTempGitRepoForSetRemote(t, "https://github.com/other/unrelated.git")
+		scionDir := filepath.Join(repoDir, ".scion")
+		require.NoError(t, os.MkdirAll(scionDir, 0o755))
+
+		fake := &fakeSetRemoteProjects{resp: sampleSetRemoteResponse()}
+		var out, errOut bytes.Buffer
+		err := runProjectSetRemote(context.Background(), fake, "proj-1", setRemoteOptions{
+			gitRemote:   "https://gitlab.com/acme/widgets.git",
+			updateLocal: true,
+			localDir:    repoDir,
+			yes:         true,
+		}, setRemoteIO{in: strings.NewReader(""), out: &out, errOut: &errOut})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "hub git remote was updated")
+		assert.Contains(t, err.Error(), "git remote set-url origin https://gitlab.com/acme/widgets.git")
+		assert.Equal(t, "https://github.com/other/unrelated.git", getGitOriginURLForSetRemote(t, repoDir))
+	})
+}
+
+func TestRunProjectSetRemote_UpdateLocal_RefusesNonGitDir(t *testing.T) {
+	nonGitDir := t.TempDir()
+	fake := &fakeSetRemoteProjects{resp: sampleSetRemoteResponse()}
+	var out, errOut bytes.Buffer
+	err := runProjectSetRemote(context.Background(), fake, "proj-1", setRemoteOptions{
+		gitRemote:   "https://gitlab.com/acme/widgets.git",
+		updateLocal: true,
+		localDir:    nonGitDir,
+		yes:         true,
+	}, setRemoteIO{in: strings.NewReader(""), out: &out, errOut: &errOut})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not inside a git repository")
+	assert.Contains(t, err.Error(), "hub git remote was updated")
+	assert.Contains(t, err.Error(), "git remote set-url origin https://gitlab.com/acme/widgets.git")
+}
+
+func TestRunProjectSetRemote_DryRunWithUpdateLocal_DoesNotMutate(t *testing.T) {
+	repoDir := initTempGitRepoForSetRemote(t, "https://github.com/acme/widgets.git")
+	scionDir := filepath.Join(repoDir, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(scionDir, "project-id"), []byte("proj-1\n"), 0o644))
+
+	fake := &fakeSetRemoteProjects{resp: sampleSetRemoteResponse()}
+	var out, errOut bytes.Buffer
+	err := runProjectSetRemote(context.Background(), fake, "proj-1", setRemoteOptions{
+		gitRemote:   "https://gitlab.com/acme/widgets.git",
+		dryRun:      true,
+		updateLocal: true,
+		localDir:    repoDir,
+	}, setRemoteIO{in: strings.NewReader(""), out: &out, errOut: &errOut})
+	require.NoError(t, err)
+	require.Len(t, fake.calls, 1)
+	assert.True(t, fake.calls[0].DryRun)
+	assert.Contains(t, out.String(), "Local checkout (--update-local): matched")
+	assert.Contains(t, out.String(), "will run 'git remote set-url origin https://gitlab.com/acme/widgets.git' on apply")
+	assert.Equal(t, "https://github.com/acme/widgets.git", getGitOriginURLForSetRemote(t, repoDir))
 }

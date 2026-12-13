@@ -22,11 +22,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -36,6 +39,7 @@ var (
 	setRemoteDryRun               bool
 	setRemoteNoReconcileAgents    bool
 	setRemoteGitHubInstallationID int64
+	setRemoteUpdateLocal          bool
 )
 
 // resolveProjectForSetRemote resolves the active project when the 1-arg form
@@ -55,6 +59,8 @@ type setRemoteOptions struct {
 	noReconcileAgents    bool
 	githubInstallationID int64
 	githubInstallSet     bool
+	updateLocal          bool
+	localDir             string
 	yes                  bool
 	jsonOutput           bool
 	interactive          bool
@@ -85,7 +91,8 @@ non-interactive shells).
 Examples:
   scion project set-remote https://github.com/acme/widgets.git
   scion project set-remote my-project git@gitlab.com:acme/widgets.git --yes
-  scion project set-remote https://gitlab.com/acme/widgets.git --default-branch main --dry-run`,
+  scion project set-remote https://gitlab.com/acme/widgets.git --default-branch main --dry-run
+  scion project set-remote https://gitlab.com/acme/widgets.git --update-local --yes`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var projectRef, newRemote string
@@ -107,6 +114,8 @@ Examples:
 			noReconcileAgents:    setRemoteNoReconcileAgents,
 			githubInstallationID: setRemoteGitHubInstallationID,
 			githubInstallSet:     cmd.Flags().Changed("github-installation-id"),
+			updateLocal:          setRemoteUpdateLocal,
+			localDir:             resolveLocalDirForSetRemote(projectPath),
 			yes:                  autoConfirm,
 			jsonOutput:           isJSONOutput(),
 			interactive:          setRemoteIsTerminal(),
@@ -196,6 +205,9 @@ func runProjectSetRemote(
 			return writeSetRemoteJSON(sio.out, resp)
 		}
 		printSetRemoteImpact(sio.out, resp, true)
+		if opts.updateLocal {
+			printSetRemoteLocalPreview(ctx, sio.out, opts.localDir, projectID, resp)
+		}
 		return nil
 	}
 
@@ -208,6 +220,9 @@ func runProjectSetRemote(
 			return fmt.Errorf("failed to preview git remote update: %w", err)
 		}
 		printSetRemoteImpact(sio.out, preview, true)
+		if opts.updateLocal {
+			printSetRemoteLocalPreview(ctx, sio.out, opts.localDir, projectID, preview)
+		}
 		confirmed, err := sio.confirm("Proceed with updating git remote? [y/N]: ")
 		if err != nil {
 			return err
@@ -223,10 +238,28 @@ func runProjectSetRemote(
 		return fmt.Errorf("failed to update git remote: %w", err)
 	}
 	if opts.jsonOutput {
-		return writeSetRemoteJSON(sio.out, resp)
+		if err := writeSetRemoteJSON(sio.out, resp); err != nil {
+			return err
+		}
+		if opts.updateLocal && resp.Applied {
+			if _, err := applySetRemoteUpdateLocal(ctx, opts.localDir, projectID, resp); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	printSetRemoteImpact(sio.out, resp, false)
-	printSetRemoteNextSteps(sio.out, resp)
+	localUpdated := false
+	if opts.updateLocal && resp.Applied {
+		repoRoot, err := applySetRemoteUpdateLocal(ctx, opts.localDir, projectID, resp)
+		if err != nil {
+			printSetRemoteNextSteps(sio.out, resp, false)
+			return err
+		}
+		localUpdated = true
+		_, _ = fmt.Fprintf(sio.out, "  Local checkout updated: %s (origin -> %s)\n", repoRoot, resp.Next.CloneURL)
+	}
+	printSetRemoteNextSteps(sio.out, resp, localUpdated)
 	return nil
 }
 
@@ -305,9 +338,9 @@ func printSetRemoteImpact(w io.Writer, resp *hubclient.UpdateProjectGitRemoteRes
 	}
 }
 
-func printSetRemoteNextSteps(w io.Writer, resp *hubclient.UpdateProjectGitRemoteResponse) {
+func printSetRemoteNextSteps(w io.Writer, resp *hubclient.UpdateProjectGitRemoteResponse, localUpdated bool) {
 	var steps []string
-	if resp.Workspace.SharingMode == "worktree-per-agent" && (resp.Workspace.ProjectType == "linked" || resp.Workspace.LocalCheckoutPath != "") {
+	if !localUpdated && resp.Workspace.SharingMode == "worktree-per-agent" && (resp.Workspace.ProjectType == "linked" || resp.Workspace.LocalCheckoutPath != "") {
 		if resp.Workspace.LocalCheckoutPath != "" {
 			steps = append(steps, fmt.Sprintf("Update local checkout (%s): git remote set-url origin %s", resp.Workspace.LocalCheckoutPath, resp.Next.CloneURL))
 		} else {
@@ -336,6 +369,182 @@ func init() {
 	projectSetRemoteCmd.Flags().BoolVar(&setRemoteDryRun, "dry-run", false, "Preview the impact of changing the git remote without applying changes")
 	projectSetRemoteCmd.Flags().BoolVar(&setRemoteNoReconcileAgents, "no-reconcile-agents", false, "Leave existing agents' stored clone URLs unchanged")
 	projectSetRemoteCmd.Flags().Int64Var(&setRemoteGitHubInstallationID, "github-installation-id", 0, "Hub-admin only: atomically bind a GitHub App installation for the new remote")
+	projectSetRemoteCmd.Flags().BoolVar(&setRemoteUpdateLocal, "update-local", false, "Update the local git checkout's 'origin' remote after the Hub update succeeds")
 	projectSetRemoteCmd.Flags().BoolVarP(&autoConfirm, "yes", "y", false, "Skip interactive confirmation prompt (required when stdin is not a terminal)")
 	projectCmd.AddCommand(projectSetRemoteCmd)
+}
+
+func resolveLocalDirForSetRemote(explicitProjectPath string) string {
+	p := strings.TrimSpace(explicitProjectPath)
+	if p == "" {
+		return ""
+	}
+	info, err := os.Stat(p)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	if filepath.Base(filepath.Clean(p)) == config.DotScion {
+		return filepath.Dir(filepath.Clean(p))
+	}
+	return p
+}
+
+type localCheckoutMatch struct {
+	repoRoot string
+	reason   string
+	matched  bool
+}
+
+func inspectLocalCheckoutForSetRemote(
+	ctx context.Context,
+	localDir string,
+	projectID string,
+	resp *hubclient.UpdateProjectGitRemoteResponse,
+) localCheckoutMatch {
+	startDir := localDir
+	if startDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return localCheckoutMatch{reason: fmt.Sprintf("failed to determine current working directory: %v", err)}
+		}
+		startDir = wd
+	}
+
+	topCmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	topCmd.Dir = startDir
+	topOut, err := topCmd.CombinedOutput()
+	if err != nil {
+		return localCheckoutMatch{reason: fmt.Sprintf("%s is not inside a git repository", startDir)}
+	}
+	repoRoot := strings.TrimSpace(string(topOut))
+	if repoRoot == "" {
+		return localCheckoutMatch{reason: fmt.Sprintf("could not determine git repository root for %s", startDir)}
+	}
+
+	scionDir := filepath.Join(repoRoot, config.DotScion)
+	info, err := os.Lstat(scionDir)
+	if err != nil || !info.IsDir() {
+		return localCheckoutMatch{
+			repoRoot: repoRoot,
+			reason:   fmt.Sprintf("no local %s project directory found in git checkout %s", config.DotScion, repoRoot),
+		}
+	}
+
+	targetIDs := map[string]bool{}
+	if projectID != "" {
+		targetIDs[projectID] = true
+	}
+	if resp != nil && resp.Project != nil && resp.Project.ID != "" {
+		targetIDs[resp.Project.ID] = true
+	}
+
+	// Check explicit Hub project ID recorded in this project's own settings
+	// (isolated from global settings merge).
+	localHubProjectID := ""
+	ownSettingsDir := config.GetProjectConfigDir(scionDir)
+	if localSettings, err := config.LoadProjectSettingsFromDir(ownSettingsDir); err == nil && localSettings != nil {
+		localHubProjectID = strings.TrimSpace(localSettings.GetHubProjectID())
+	}
+	if localHubProjectID == "" && ownSettingsDir != scionDir {
+		if inRepoSettings, err := config.LoadProjectSettingsFromDir(scionDir); err == nil && inRepoSettings != nil {
+			localHubProjectID = strings.TrimSpace(inRepoSettings.GetHubProjectID())
+		}
+	}
+	if localHubProjectID != "" {
+		if targetIDs[localHubProjectID] {
+			return localCheckoutMatch{repoRoot: repoRoot, matched: true}
+		}
+		return localCheckoutMatch{
+			repoRoot: repoRoot,
+			reason:   fmt.Sprintf("local %s project at %s is linked to project %q, not %q", config.DotScion, repoRoot, localHubProjectID, projectID),
+		}
+	}
+
+	// Check .scion/project-id marker file.
+	if localFileID, err := config.ReadProjectID(scionDir); err == nil && strings.TrimSpace(localFileID) != "" {
+		localFileID = strings.TrimSpace(localFileID)
+		if targetIDs[localFileID] {
+			return localCheckoutMatch{repoRoot: repoRoot, matched: true}
+		}
+		return localCheckoutMatch{
+			repoRoot: repoRoot,
+			reason:   fmt.Sprintf("local %s project at %s has project ID %q, not %q", config.DotScion, repoRoot, localFileID, projectID),
+		}
+	}
+
+	// Fall back to slug or normalized previous/next remote match when no local
+	// project ID is recorded.
+	localSlug := config.GetProjectName(scionDir)
+	if resp != nil && resp.Project != nil && resp.Project.Slug != "" && strings.EqualFold(localSlug, resp.Project.Slug) {
+		return localCheckoutMatch{repoRoot: repoRoot, matched: true}
+	}
+
+	originCmd := exec.CommandContext(ctx, "git", "remote", "get-url", "origin")
+	originCmd.Dir = repoRoot
+	originOut, originErr := originCmd.Output()
+	localOriginNorm := ""
+	if originErr == nil {
+		localOriginNorm = util.NormalizeGitRemote(strings.TrimSpace(string(originOut)))
+	}
+	if resp != nil && localOriginNorm != "" {
+		prevNorm := util.NormalizeGitRemote(resp.Previous.GitRemote)
+		if prevNorm == "" {
+			prevNorm = util.NormalizeGitRemote(resp.Previous.CloneURL)
+		}
+		nextNorm := util.NormalizeGitRemote(resp.Next.GitRemote)
+		if nextNorm == "" {
+			nextNorm = util.NormalizeGitRemote(resp.Next.CloneURL)
+		}
+		if (prevNorm != "" && localOriginNorm == prevNorm) || (nextNorm != "" && localOriginNorm == nextNorm) {
+			return localCheckoutMatch{repoRoot: repoRoot, matched: true}
+		}
+	}
+
+	return localCheckoutMatch{
+		repoRoot: repoRoot,
+		reason:   fmt.Sprintf("local %s project at %s (slug %q, origin %q) does not match updated project %q", config.DotScion, repoRoot, localSlug, localOriginNorm, projectID),
+	}
+}
+
+func printSetRemoteLocalPreview(
+	ctx context.Context,
+	w io.Writer,
+	localDir string,
+	projectID string,
+	resp *hubclient.UpdateProjectGitRemoteResponse,
+) {
+	m := inspectLocalCheckoutForSetRemote(ctx, localDir, projectID, resp)
+	if m.matched {
+		_, _ = fmt.Fprintf(w, "  Local checkout (--update-local): matched %s; will run 'git remote set-url origin %s' on apply\n", m.repoRoot, resp.Next.CloneURL)
+	} else {
+		_, _ = fmt.Fprintf(w, "  Local checkout (--update-local): not matched (%s); local origin will not be updated\n", m.reason)
+	}
+}
+
+func applySetRemoteUpdateLocal(
+	ctx context.Context,
+	localDir string,
+	projectID string,
+	resp *hubclient.UpdateProjectGitRemoteResponse,
+) (string, error) {
+	newCloneURL := strings.TrimSpace(resp.Next.CloneURL)
+	if newCloneURL == "" || strings.HasPrefix(newCloneURL, "-") {
+		return "", fmt.Errorf("hub git remote was updated, but --update-local cannot apply invalid clone URL %q", resp.Next.CloneURL)
+	}
+	m := inspectLocalCheckoutForSetRemote(ctx, localDir, projectID, resp)
+	if !m.matched {
+		return "", fmt.Errorf("hub git remote was updated, but --update-local refused to modify local git config: %s; update your checkout manually with: git remote set-url origin %s", m.reason, newCloneURL)
+	}
+
+	setCmd := exec.CommandContext(ctx, "git", "remote", "set-url", "origin", newCloneURL)
+	setCmd.Dir = m.repoRoot
+	out, err := setCmd.CombinedOutput()
+	if err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return "", fmt.Errorf("hub git remote was updated, but --update-local failed to run 'git remote set-url origin %s' in %s: %w (%s); run manually: git remote set-url origin %s", newCloneURL, m.repoRoot, err, detail, newCloneURL)
+		}
+		return "", fmt.Errorf("hub git remote was updated, but --update-local failed to run 'git remote set-url origin %s' in %s: %w; run manually: git remote set-url origin %s", newCloneURL, m.repoRoot, err, newCloneURL)
+	}
+	return m.repoRoot, nil
 }
