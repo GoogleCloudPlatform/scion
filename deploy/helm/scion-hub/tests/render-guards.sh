@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=360   # 351 (prior) + 9 (workspaceStorage.nfs.homes & homesOptions: 7 refusals, 1 acceptance, 1 rendered-shape check).
+EXPECTED_TOTAL=364   # 360 (prior) + 4 (hub.ha explicit HA route, positive twin, SCION_SERVER_HUB_HA extraEnv refusal, config.extra.server.hub.ha refusal).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -691,8 +691,10 @@ PG=(--set database.driver=postgres "${GCS[@]}" "${CLOUDSQL_SET[@]}")
 
 reject "r1: hub.extraEnv sets K_SERVICE, proxy, no transport" "hub.extraEnv sets K_SERVICE" \
   --set 'hub.extraEnv[0].name=K_SERVICE' --set 'hub.extraEnv[0].value=svc'
-reject "r2: postgres driver, proxy, no transport" "database.driver is postgres" \
+reject "r2: postgres + gcs auto-enables server.hub.ha, proxy, no transport" "server.hub.ha is true" \
   "${PG[@]}"
+reject "r2b: explicit hub.ha=true, proxy, no transport" "server.hub.ha is true" \
+  --set hub.ha=true
 reject "r3: gcs storage with proxy auth, no transport" "storage.provider is gcs and auth.mode is proxy" \
   "${GCS[@]}"
 reject "an HA proxy refusal names the transport mode it needs" "must be iap - set auth.transport.mode: iap" \
@@ -708,6 +710,7 @@ reject "HA, oidcAudience of only slashes" "oidc_audience is empty once surroundi
 accept "r1 + transport" \
   --set 'hub.extraEnv[0].name=K_SERVICE' --set 'hub.extraEnv[0].value=svc' "${TRANSPORT[@]}"
 accept "r2 + transport" "${PG[@]}" "${TRANSPORT[@]}"
+accept "r2b: explicit hub.ha=true + transport" --set hub.ha=true "${TRANSPORT[@]}"
 accept "r3 + transport" "${GCS[@]}" "${TRANSPORT[@]}"
 # Under oauth the IAP gates sit inside `if cfg.Auth.Mode == "proxy"`, so an HA
 # oauth shape needs none of them.
@@ -716,6 +719,10 @@ accept "postgres + gcs under oauth, no IAP or transport values" \
 reject "cloudrun_invoker transport on an HA proxy shape" "must be iap" \
   "${GCS[@]}" --set auth.transport.mode=cloudrun_invoker \
   --set auth.transport.platformAuthSa=probe-rg@probe-project.iam.gserviceaccount.com
+reject "hub.extraEnv may not set SCION_SERVER_HUB_HA" "SCION_SERVER_HUB_HA" \
+  --set 'hub.extraEnv[0].name=SCION_SERVER_HUB_HA' --set 'hub.extraEnv[0].value=true'
+reject "config.extra may not flip server.hub.ha" "disagrees with the chart's effective HA setting" \
+  --set config.extra.server.hub.ha=true
 
 # THE OVER-TRIGGER DIRECTION. A deployment that is not HA must not be asked for
 # transport. K_SERVICE with an empty value is not a route: the hub reads
@@ -999,8 +1006,8 @@ reject "internalTls allowUnverifiedImage while disabled" "set while the relay ho
   --set conduit.internalTls.enabled=false --set conduit.internalTls.allowUnverifiedImage=true
 reject "internalTls auto at two replicas without a Secret" "turns on TLS for the relay hop between hub nodes above one replica" \
   --set replicaCount=2
-accept "internalTls auto at two replicas with a Secret" --set replicaCount=2 --set conduit.internalTls.existingSecret=rg-relay-cert --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
-accept "internalTls disabled at two replicas" --set replicaCount=2 --set conduit.internalTls.enabled=false
+accept "internalTls auto at two replicas with a Secret" --set replicaCount=2 "${TRANSPORT[@]}" --set conduit.internalTls.existingSecret=rg-relay-cert --set conduit.internalTls.allowUnverifiedImage=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+accept "internalTls disabled at two replicas" --set replicaCount=2 "${TRANSPORT[@]}" --set conduit.internalTls.enabled=false
 accept "internalTls existingSecret under auto at one replica (set ahead of a scale-up)" \
   --set conduit.internalTls.existingSecret=rg-relay-cert
 reject "internalTls port on hub.webPort" "is also hub.webPort" "${RT_ON[@]}" --set conduit.internalTls.port=8080

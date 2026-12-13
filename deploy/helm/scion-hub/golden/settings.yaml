@@ -95,6 +95,7 @@ stringData:
         - ci-admin@example.com
         conduit:
           shutdown_grace: 35s
+        ha: true
         hub_id: ci-settings
         hub_name: CI Settings Hub
       log_level: debug
@@ -285,7 +286,7 @@ spec:
       annotations:
         scion.io/hub-id: "ci-settings"
         checksum/env-config: 7bef406d2c6ecfeffeb8f657fcd823ce4215f6de5dee53152102ac5a066100bd
-        checksum/settings: d23395a03e34a127bc844678a0988d3d3e31c9a27f98d5e7ab6045a7f01fdd78
+        checksum/settings: 2177e4b4b08dae853d21d44a63de0dc925c65f01304d6eb911617edba7e8a825
     spec:
       serviceAccountName: scion-scion-hub
       terminationGracePeriodSeconds: 45

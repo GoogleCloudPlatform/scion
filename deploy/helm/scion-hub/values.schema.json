@@ -178,6 +178,11 @@
           "default": "",
           "description": "Deploy-time class of this hub, rendered as server.hub.class. Empty (the default) means not a test hub. Required, as \"test\", by testIdentities.enabled."
         },
+        "ha": {
+          "type": ["boolean", "null"],
+          "default": null,
+          "description": "Explicitly enable or disable hosted HA mode (server.hub.ha in settings.yaml). When null (default), the chart enables server.hub.ha automatically if replicaCount > 1 or if database.driver is postgres with storage.provider gcs."
+        },
         "trustedProxies": {
           "type": "array",
           "items": {
@@ -1122,7 +1127,7 @@
       }
     },
     {
-      "description": "On a hosted HA shape under auth.mode proxy the hub's preflight (validateHostedHAPreflight, cmd/server_foreground.go) also checks the SHAPE of the IAP audience (isSupportedIAPAudience). This mirrors it for the two HA routes the schema can see - database.driver postgres, and storage.provider gcs with auth.mode proxy; the K_SERVICE route and audiences supplied through config.extra are checked by the template on the merged document. Every segment non-empty; surrounding whitespace and trailing slashes tolerated, as the preflight trims them. The empty string passes here and is refused by the rule above.",
+      "description": "On a hosted HA shape under auth.mode proxy the hub's preflight (validateHostedHAPreflight, cmd/server_foreground.go) also checks the SHAPE of the IAP audience (isSupportedIAPAudience). This mirrors it for the schema-visible HA routes - server.hub.ha (explicit hub.ha: true, or auto via replicaCount > 1 when hub.ha is not false), and storage.provider gcs with auth.mode proxy; the K_SERVICE route and audiences supplied through config.extra are checked by the template on the merged document. Every segment non-empty; surrounding whitespace and trailing slashes tolerated, as the preflight trims them. The empty string passes here and is refused by the rule above.",
       "if": {
         "properties": {
           "auth": {
@@ -1137,8 +1142,16 @@
         "required": ["auth", "config"],
         "anyOf": [
           {
-            "properties": { "database": { "properties": { "driver": { "const": "postgres" } }, "required": ["driver"] } },
-            "required": ["database"]
+            "properties": { "hub": { "properties": { "ha": { "const": true } }, "required": ["ha"] } },
+            "required": ["hub"]
+          },
+          {
+            "properties": { "replicaCount": { "minimum": 2 } },
+            "required": ["replicaCount"],
+            "not": {
+              "properties": { "hub": { "properties": { "ha": { "const": false } }, "required": ["ha"] } },
+              "required": ["hub"]
+            }
           },
           {
             "properties": { "storage": { "properties": { "provider": { "const": "gcs" } }, "required": ["provider"] } },

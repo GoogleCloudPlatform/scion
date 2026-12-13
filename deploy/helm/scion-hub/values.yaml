@@ -231,6 +231,12 @@ hub:
   # hub.testIdentities.enabled. The class is never writable through the hub API.
   hubClass: ""
 
+  # Explicit hosted HA override rendered as server.hub.ha in settings.yaml.
+  # When null (the default), the chart automatically renders server.hub.ha: true
+  # when replicaCount > 1 or when database.driver is postgres with
+  # storage.provider gcs. Set to true or false to override auto-detection.
+  ha: null
+
   # Hub-issued test identities (POST /api/v1/test-identities), for test hubs
   # only. Off by default. When true the chart renders exactly
   # --test-mode=member:<hub.hubId> and nothing else; no chart value renders an
@@ -468,6 +474,7 @@ config:
   #   hub.name                           ->  server.hub.hub_name
   #   hub.terminationGracePeriodSeconds  ->  server.hub.conduit.shutdown_grace
   #   rbac.agentNamespace                ->  runtimes.kubernetes.namespace
+  #   replicaCount                       ->  server.hub.ha
   #   runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
   #   runtime.namespace                  ->  runtimes.kubernetes.namespace
   #
