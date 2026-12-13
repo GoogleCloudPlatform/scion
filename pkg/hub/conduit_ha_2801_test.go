@@ -1067,7 +1067,7 @@ func TestConduitHA_2801_BrokerDrainAfterGoAwayCrossNode(t *testing.T) {
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancelShutdown()
 		shutdownDone := make(chan error, 1)
-		go func() { shutdownDone <- env.HubB.Server.conduitRelay().Shutdown(shutdownCtx) }()
+		go func() { shutdownDone <- env.HubB.Relay().Shutdown(shutdownCtx) }()
 
 		select {
 		case <-s1.Session.GoAwayReceived():
