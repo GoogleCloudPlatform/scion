@@ -266,9 +266,10 @@ func classifyProbeError(err error, connected bool) (bool, error) {
 }
 
 // colocatedStoreTopology classifies the Hub store from the effective
-// server settings (Q7). The replica markers are those of isHADeployment,
-// except that an external database alone is not taken as a replica setup:
-// a single Hub on Postgres is allowed with the operator's assertion.
+// server settings (Q7). The replica markers are those of isHADeployment:
+// Cloud Run, explicit server.hub.ha, or GCS with proxy auth. An external
+// database alone is not taken as a replica setup: a single Hub on Postgres
+// is allowed with the operator's assertion.
 func colocatedStoreTopology(cfg *config.GlobalConfig, isCloudRunService func() bool) brokerconvert.StoreTopology {
 	if cfg == nil {
 		return brokerconvert.TopologyUndetermined
@@ -276,7 +277,7 @@ func colocatedStoreTopology(cfg *config.GlobalConfig, isCloudRunService func() b
 	if isCloudRunService == nil {
 		isCloudRunService = cloudrunenv.IsService
 	}
-	if isCloudRunService() || (strings.EqualFold(cfg.Storage.Provider, "gcs") && cfg.Auth.Mode == "proxy") {
+	if isCloudRunService() || cfg.Hub.HA || (strings.EqualFold(cfg.Storage.Provider, "gcs") && cfg.Auth.Mode == "proxy") {
 		return brokerconvert.TopologyReplica
 	}
 	switch strings.ToLower(cfg.Database.Driver) {
