@@ -105,9 +105,10 @@ ok  	pkg/hub shard 2 (tags: hubshard,hubshard_2)	412s
 
 Tool flags: `-n N` (shard count, default 10), `-shards` (print 1..N; the
 CI matrix and `make test-hub-shards` loop over it),
-`-overlay DIR`, `-parity`, `-list K|all` (the tests shard K's binary compiles
+`-overlay DIR`, `-parity`, `-list K|all` (bare `-list` exits 1; prints the tests shard K's binary compiles
 under `-tags`, or with `all`, every test and its running shard as
-`<test>\t<K>` sorted by test name), `-skip K` (the `go test -skip` pattern
+`<test>\t<K>` sorted by test name—strip the shifting shard column with
+`-list all | cut -f1 | sort` for test-inventory parity diffs), `-skip K` (the `go test -skip` pattern
 for shard K, see
 below), `-locate NAME...` (the shard that runs each named test; large split `pkg/hub/*_test.go` files span multiple shards, so pass every touched `Test*` name rather than one per file),
 `-match PATTERN` (every test matching a `go test -run` regex and its shard),
@@ -180,7 +181,10 @@ builds only.
    never drop a needed file from a shard.
 2. **Common seeds.** Helper-only `*_helpers_test.go` files (see
    `hack/hubshard/extract`), files with `TestMain`, and files with an `init`
-   function that does more than `_ = x` discards.
+   function that does more than `_ = x` discards. When peeling a shared test
+   fixture struct out of `pkg/hub/*_test.go` to remove it from the common set,
+   grep `func \(.*<FixtureType>\)` across `pkg/hub/*_test.go` (and re-check
+   after rebase) so all receiver methods move with the struct.
 3. **Closure.** Anything a common file uses is common.
 4. **Groups.** The remaining files are split into connected components of
    the use graph. A group always lands in one shard, so every file a sharded
