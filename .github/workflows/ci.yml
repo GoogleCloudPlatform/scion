@@ -441,6 +441,57 @@ jobs:
             exit 1
           fi
 
+      # Pinned protoc, protoc-gen-go and protoc-gen-go-grpc for proto-check
+      # (ptone/scion#11758). Cached on runner environment + OS + arch + Go
+      # version + hack/proto-tools.sh; only pushes to main save the cache,
+      # matching the golangci-lint binary cache pattern in the lint job.
+      - name: Restore proto tools
+        id: proto-tools-bin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/proto-tools
+          key: proto-tools-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('hack/proto-tools.sh') }}
+
+      - name: Install proto tools
+        shell: bash
+        env:
+          GOCACHE: ${{ runner.temp }}/proto-tools-build/gocache
+          GOMODCACHE: ${{ runner.temp }}/proto-tools-build/gomodcache
+        run: |
+          tools_dir="$RUNNER_TEMP/proto-tools"
+          ./hack/proto-tools.sh "$tools_dir"
+          echo "$tools_dir/bin" >> "$GITHUB_PATH"
+
+      - name: Save proto tools
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.proto-tools-bin.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/proto-tools
+          key: ${{ steps.proto-tools-bin.outputs.cache-primary-key }}
+
+      - name: Check Protobuf Generated Code
+        run: |
+          # Invoked directly rather than via `make proto-check` so exit 1
+          # (drift) stays distinct from exit 3/4/5 (tool/environment failure;
+          # GNU make flattens both to exit 2).
+          set +e
+          ./hack/check-proto.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=Protobuf generated code NOT checked::check-proto --self-test failed (exit $rc) — the check itself is broken or pinned tools are unavailable, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-proto.sh
+          rc=$?
+          set -e
+          case "$rc" in
+            0) ;;
+            1) echo "::error title=Protobuf generated code drift::Generated protobuf code under proto/ does not match .proto sources (or an un-excluded .proto file exists outside proto/). Run 'make proto' and commit the result." ;;
+            *) echo "::error title=Protobuf generated code NOT checked::check-proto could not run (exit $rc) — NOTHING WAS ANALYSED. This is an environment or tool-version failure, not drift." ;;
+          esac
+          exit "$rc"
+
       # The pkg/hub package itself is vetted per shard, in the pkg/hub
       # shard jobs (make vet-hub-shard); these two leave it out.
       - name: Vet Code
