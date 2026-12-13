@@ -34,7 +34,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/triggerhandlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
@@ -250,15 +249,19 @@ func TestTriggerSimulate_SyntheticWebhook(t *testing.T) {
 		re := ruleengine.NewEngine()
 		require.NoError(t, re.Register(celDialect))
 		require.NoError(t, re.Register(s1Spy))
-		require.NoError(t, re.AllowConsumerDialects(triggerrule.ConsumerName, map[string]ruleengine.Kind{
-			"cel":        ruleengine.KindFilter,
-			"system_one": ruleengine.KindFilter,
-		}))
+		require.NoError(t, re.AllowConsumerDialects(
+			triggerrule.ConsumerName,
+			ruleengine.Grant(ruleengine.DialectCEL),
+			ruleengine.GrantIO("system_one"),
+		))
 		s1Rules, err := triggerrule.New(re)
 		require.NoError(t, err)
 		origRules := f.srv.triggerRules
 		f.srv.triggerRules = s1Rules
 		t.Cleanup(func() { f.srv.triggerRules = origRules })
+
+		trMatchStored, err := f.store.GetTrigger(ctx, trMatch.ID)
+		require.NoError(t, err)
 
 		// Seed a System One trigger directly on ep.
 		s1Tr := &store.Trigger{
@@ -270,22 +273,15 @@ func TestTriggerSimulate_SyntheticWebhook(t *testing.T) {
 			MatchTypes: []string{"webhook.deploy.started"},
 			MatchRules: []store.TriggerMatchRule{
 				{Dialect: "cel", Expr: `event.payload.env == "prod"`},
-				{Dialect: "system_one", Expr: `{"prompt":"check deploy"}`},
+				{Dialect: "system_one", Expr: `Is this risky?`},
 			},
-			Actions: []store.TriggerAction{
-				{Type: store.TriggerActionDispatchAgent, Payload: `{"template":"default","task":"go"}`},
-			},
-			Status: store.TriggerStatusActive,
-			InitiatorAttribution: store.InitiatorAttribution{
-				AttributionVersion:    1,
-				PrincipalKind:         store.DelegationPrincipalUser,
-				PrincipalID:           f.ownerID,
-				CredentialKind:        store.InitiatorCredentialKindSession,
-				AuthorizationRevision: 1,
-			},
-			AuthorityCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
-			CreatedAt:        time.Now().UTC(),
-			UpdatedAt:        time.Now().UTC(),
+			ActionType:           store.TriggerActionDispatchAgent,
+			ActionPayload:        `{"template":"default","task":"go"}`,
+			Status:               store.TriggerStatusActive,
+			InitiatorAttribution: trMatchStored.InitiatorAttribution,
+			AuthorityCeiling:     trMatchStored.AuthorityCeiling,
+			CreatedAt:            time.Now().UTC(),
+			UpdatedAt:            time.Now().UTC(),
 		}
 		require.NoError(t, f.store.CreateTrigger(ctx, s1Tr))
 
@@ -322,33 +318,12 @@ func TestTriggerSimulate_SyntheticWebhook(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 
 		// Agent simulating its own endpoint gets includeValues=false by default.
-		ag := &store.Agent{
-			ID:        api.NewUUID(),
-			ProjectID: f.projectID,
-			Name:      "synth-agent",
-			Slug:      "synth-agent",
-			CreatedBy: f.ownerID,
-			Status:    "running",
-		}
-		require.NoError(t, f.store.CreateAgent(ctx, ag))
-		agAuth := &agentIdentityWrapper{claims: &AgentTokenClaims{
-			ProjectID: f.projectID,
-			Scopes: []AgentTokenScope{
-				permissions.ScopeProjectRead,
-				permissions.ScopeAgentNotify,
-				permissions.ScopeTriggerRead,
-				permissions.ScopeWebhookEndpointRead,
-				permissions.ScopeWebhookEndpointCreate,
-			},
-		}}
-		agAuth.claims.Subject = ag.ID
-
-		agEpRec := f.doWebhookEndpoint(t, agAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "agent-owned-hook"})
+		agEpRec := f.doWebhookEndpoint(t, f.agentAAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "agent-owned-hook"})
 		require.Equal(t, http.StatusCreated, agEpRec.Code, agEpRec.Body.String())
 		var agEp WebhookEndpointCreatedResponse
 		require.NoError(t, json.Unmarshal(agEpRec.Body.Bytes(), &agEp))
 
-		rec = f.doTrigger(t, agAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+		rec = f.doTrigger(t, f.agentAAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
 			Source:  &TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: agEp.ID},
 			Subject: "secret-subj",
 			Payload: json.RawMessage(`{"status":"ok"}`),
