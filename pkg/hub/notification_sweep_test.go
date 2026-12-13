@@ -531,7 +531,7 @@ func TestNotificationOrphanGCHandler_PurgesStaleRetention(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 
-	project := &store.Project{ID: api.NewUUID(), Name: "p-stale", Slug: "p-stale", Visibility: store.VisibilityPrivate}
+	project := &store.Project{ID: api.NewUUID(), Name: "p-stale", Slug: "p-stale"}
 	require.NoError(t, s.CreateProject(ctx, project))
 	ag := &store.Agent{ID: api.NewUUID(), Slug: "ag-stale", Name: "ag-stale", ProjectID: project.ID, Phase: "running"}
 	require.NoError(t, s.CreateAgent(ctx, ag))
