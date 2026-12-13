@@ -381,13 +381,46 @@ Setting `driver: postgres` alone does **not** enable multi-instance HA mode. A h
 
 See [Database (`server.database`)](/scion/reference/server-config/#database-serverdatabase) and [`server.hub.ha`](/scion/reference/server-config/#hub-settings-serverhub) for the fields.
 
-To move an existing SQLite Hub to Postgres, stop the source Hub and run `scion server migrate` against an empty PostgreSQL database:
+To move an existing SQLite Hub to Postgres, follow this cutover checklist:
 
-```bash
-scion server migrate \
-  --from sqlite:///var/lib/scion/hub.db \
-  --to "postgres://scion:secret@db.example.com:5432/scion?sslmode=require"
-```
+1. **Dry-run cutover preflight before stopping the live Hub:** Validate your target `settings.yaml`, hosted/HA startup requirements, PostgreSQL connectivity, and `search_path` schema-shadowing guard without mutating files or database state:
+
+   ```bash
+   # Check the target PostgreSQL DSN and settings.yaml read-only (works while the SQLite Hub is still running)
+   scion server migrate --preflight-only \
+     --to "postgres://scion:secret@db.example.com:5432/scion?sslmode=require" \
+     --config ~/.scion/settings.yaml \
+     --hosted
+
+   # Optional: run settings-only startup preflight against a staged settings.yaml
+   scion server preflight --settings-only --config ~/.scion/settings.yaml --hosted
+   ```
+
+   Blocking findings exit with status `3`; non-blocking advisories (such as an unpinned `server.hub.hub_id` on single-node PostgreSQL, missing durable session secret/keyring, or localhost hub endpoint fallback) print as warnings and exit `0`.
+
+2. **Stop the source SQLite Hub** so no new writes occur during copy.
+
+3. **Run `scion server migrate`** against an empty PostgreSQL database (passing `--config` automatically re-runs the target startup-config preflight before copying):
+
+   ```bash
+   scion server migrate \
+     --from sqlite:///var/lib/scion/hub.db \
+     --to "postgres://scion:secret@db.example.com:5432/scion?sslmode=require" \
+     --config ~/.scion/settings.yaml \
+     --hosted
+   ```
+
+   If you run the Discord plugin against SQLite, also run `scion-plugin-discord migrate` (below) into the same PostgreSQL instance before restarting the Hub.
+
+4. **Update `settings.yaml`** (or `SCION_SERVER_DATABASE_DRIVER` / `SCION_SERVER_DATABASE_URL`) to set `server.database.driver: postgres` and `server.database.url`, and optionally pin `server.hub.hub_id` (required for `hub.lifecycle_events` and portable GCS prefixes).
+
+5. **Run full read-only preflight against the populated PostgreSQL database** (optional sanity check before starting):
+
+   ```bash
+   scion server preflight --config ~/.scion/settings.yaml --hosted
+   ```
+
+6. **Start the Hub and verify health and Conduit:** Start the Hub (`scion server start --hosted --enable-hub ...`), confirm `/healthz` reports `status: "healthy"`, and verify an agent Conduit session (for example `scion attach <agent>` or `scion exec <agent> -- true`).
 
 **Preconditions and guarantees:**
 
