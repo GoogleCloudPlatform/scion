@@ -336,7 +336,7 @@ func TestEvaluateMoveEligibility_Refusals(t *testing.T) {
 				in.Probes.CanUseAsProvider = func(*store.RuntimeBroker) bool { return false }
 			},
 			check: moveCheckAccess, status: http.StatusForbidden, code: ErrCodeForbidden,
-			msgContain: "not a provider for this project",
+			msgContain: "Ask a project owner or broker admin to add it in Project Settings → Brokers.",
 		},
 		{
 			name: "passthrough denied on target",

@@ -194,7 +194,7 @@ func runtimeBrokerNotLinkedRefusal(brokerID, projectID string) *RuntimeTargetRef
 	return &RuntimeTargetRefusal{
 		Code:   ErrCodeRuntimeBrokerNotLinked,
 		Status: http.StatusUnprocessableEntity,
-		Message: fmt.Sprintf("Runtime Broker %s is not linked to project %s; link it explicitly (scion runtime-broker provide, or POST /api/v1/projects/{id}/providers) before creating agents on it",
+		Message: fmt.Sprintf("Runtime Broker %s is not linked to project %s. Link it in Project Settings → Brokers (or via 'scion runtime-broker provide'), or ask a project owner / broker admin to link it.",
 			brokerID, projectID),
 		Details: map[string]interface{}{"runtimeBrokerId": brokerID, "projectId": projectID},
 	}
@@ -1000,6 +1000,21 @@ var runtimeTargetRelayDetailKeys = map[string][]string{
 	ErrCodeRuntimeTargetMismatch:     {"runtimeBrokerId", "expectedRuntimeTargetId", "actualRuntimeTargetId"},
 	ErrCodeRuntimeProfileUnsupported: {"runtimeBrokerId", "profile"},
 	ErrCodeRuntimeTargetRequired:     {"runtimeBrokerId"},
+	api.BrokerErrCodeAgentSlugHeld:   {"slug", "holderAgentId", "runtimeBrokerId"},
+}
+
+// agentSlugHeldFallbackMessage is used when a Runtime Broker returns
+// agent_slug_held without an explicit error message.
+const agentSlugHeldFallbackMessage = "Agent slug is still held by another Runtime Broker instance during ownership release"
+
+func brokerRuntimeTargetRefusalMessage(se *brokerStatusError, code string) string {
+	if msg, ok := se.brokerErrorRawMessage(); ok {
+		return renderBrokerText(msg, maxBrokerMessageBytes)
+	}
+	if code == api.BrokerErrCodeAgentSlugHeld {
+		return agentSlugHeldFallbackMessage
+	}
+	return brokerErrorGenericMessage
 }
 
 // relayRuntimeTargetError writes a flat Runtime Broker refusal with its own
@@ -1015,7 +1030,7 @@ func relayRuntimeTargetError(w http.ResponseWriter, err error) bool {
 	if !ok {
 		return false
 	}
-	writeError(w, se.StatusCode, code, se.brokerErrorMessage(), details)
+	writeError(w, se.StatusCode, code, brokerRuntimeTargetRefusalMessage(se, code), details)
 	return true
 }
 
@@ -1025,6 +1040,7 @@ var runtimeTargetRelayStatus = map[string]int{
 	ErrCodeRuntimeTargetMismatch:     http.StatusConflict,
 	ErrCodeRuntimeProfileUnsupported: http.StatusUnprocessableEntity,
 	ErrCodeRuntimeTargetRequired:     http.StatusPreconditionFailed,
+	api.BrokerErrCodeAgentSlugHeld:   http.StatusConflict,
 }
 
 // brokerRuntimeTargetRefusal reports whether err is a Runtime Broker answer
@@ -1074,7 +1090,7 @@ func runtimeTargetDMErrorIfAny(err error) *AgentDMError {
 		return &AgentDMError{Code: refusal.Code, Message: refusal.Message, HTTPStatus: refusal.Status, Details: refusal.Details}
 	}
 	if se, code, details, ok := brokerRuntimeTargetRefusal(err); ok {
-		return &AgentDMError{Code: code, Message: se.brokerErrorMessage(), HTTPStatus: se.StatusCode, Details: details}
+		return &AgentDMError{Code: code, Message: brokerRuntimeTargetRefusalMessage(se, code), HTTPStatus: se.StatusCode, Details: details}
 	}
 	return nil
 }
@@ -1096,8 +1112,8 @@ func runtimeTargetRefusalMessage(err error) string {
 	if errors.As(err, &refusal) {
 		return refusal.Message
 	}
-	if se, _, _, ok := brokerRuntimeTargetRefusal(err); ok {
-		return se.brokerErrorMessage()
+	if se, code, _, ok := brokerRuntimeTargetRefusal(err); ok {
+		return brokerRuntimeTargetRefusalMessage(se, code)
 	}
 	return ""
 }

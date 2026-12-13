@@ -536,6 +536,10 @@ func TestFlatCreate_UnlinkedFlatBrokerNotAutoLinked(t *testing.T) {
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true})
 	rec := f.create(t, map[string]interface{}{"name": "unlinked", "runtimeBrokerId": f.flat.ID, "task": "t"})
 	d := requireAPIError(t, rec, http.StatusUnprocessableEntity, ErrCodeRuntimeBrokerNotLinked)
+	apiErr := decodeFlatAPIError(t, rec)
+	assert.Contains(t, apiErr.Message, "Project Settings → Brokers")
+	assert.Contains(t, apiErr.Message, "scion runtime-broker provide")
+	assert.Contains(t, apiErr.Message, "ask a project owner / broker admin to link it.")
 	assert.Equal(t, f.flat.ID, d["runtimeBrokerId"])
 	assert.Equal(t, f.project.ID, d["projectId"])
 	assert.NotContains(t, f.providerIDs(t, f.project.ID), f.flat.ID, "no provider row")
@@ -2124,4 +2128,100 @@ func requireEmbeddedRegistrationFailedReported(t *testing.T, srv *Server, code s
 	srv.mu.Unlock()
 	require.NotEmpty(t, regErr, "the refusal must be reported through EmbeddedBrokerRegistrationFailed")
 	assert.Contains(t, regErr, code)
+}
+
+func TestLegacyCreate_UnlinkedBrokerAutoLinkForbiddenMessage(t *testing.T) {
+	ctx := context.Background()
+	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true})
+	unlinkedLegacy := &store.RuntimeBroker{
+		ID:       tid("unlinked-legacy-broker"),
+		Name:     "unlinked-legacy",
+		Slug:     "unlinked-legacy",
+		Status:   store.BrokerStatusOnline,
+		Profiles: []store.BrokerProfile{{Name: "docker", Type: "docker", Available: true}},
+	}
+	require.NoError(t, f.s.CreateRuntimeBroker(ctx, unlinkedLegacy))
+
+	member := flatMemberUser(t, f.s, f.project.ID, "legacy-unlinked-member")
+	rec := doRequestAsUser(t, f.srv, member, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/agents",
+		map[string]interface{}{"name": "legacy-unlinked", "runtimeBrokerId": unlinkedLegacy.ID, "task": "t"})
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	apiErr := decodeFlatAPIError(t, rec)
+	assert.Equal(t, ErrCodeForbidden, apiErr.Code)
+	assert.Equal(t, "project", apiErr.Details["resource_type"])
+	assert.Equal(t, string(ActionUpdate), apiErr.Details["denied_action"])
+	assert.Contains(t, apiErr.Message, unlinkedLegacy.ID)
+	assert.Contains(t, apiErr.Message, f.project.ID)
+	assert.Contains(t, apiErr.Message, "Ask a project owner or broker admin to add it in Project Settings → Brokers.")
+	assert.NotContains(t, f.providerIDs(t, f.project.ID), unlinkedLegacy.ID)
+}
+
+func TestAgentSlugHeld_MappedTo409Conflict(t *testing.T) {
+	t.Run("relayDispatchRefusal maps 409 agent_slug_held and filters details", func(t *testing.T) {
+		body := `{"error":{"code":"agent_slug_held","message":"Agent slug \"alpha\" is held in this project by another agent (ID ag-1) of Runtime Broker instance br-1.","details":{"slug":"alpha","holderAgentId":"ag-1","runtimeBrokerId":"br-1","startAttempted":true,"internal":"secret"}}}`
+		err := &brokerStatusError{StatusCode: http.StatusConflict, Body: body}
+
+		rec := httptest.NewRecorder()
+		require.True(t, relayDispatchRefusal(rec, err))
+		require.Equal(t, http.StatusConflict, rec.Code)
+		apiErr := decodeFlatAPIError(t, rec)
+		assert.Equal(t, api.BrokerErrCodeAgentSlugHeld, apiErr.Code)
+		assert.Contains(t, apiErr.Message, `Agent slug "alpha" is held`)
+		assert.Equal(t, "alpha", apiErr.Details["slug"])
+		assert.Equal(t, "ag-1", apiErr.Details["holderAgentId"])
+		assert.Equal(t, "br-1", apiErr.Details["runtimeBrokerId"])
+		assert.NotContains(t, apiErr.Details, "startAttempted")
+		assert.NotContains(t, apiErr.Details, "internal")
+	})
+
+	t.Run("fallback message when broker omits message", func(t *testing.T) {
+		err := &brokerStatusError{
+			StatusCode: http.StatusConflict,
+			Body:       `{"error":{"code":"agent_slug_held","details":{"slug":"alpha"}}}`,
+		}
+		rec := httptest.NewRecorder()
+		require.True(t, relayDispatchRefusal(rec, err))
+		require.Equal(t, http.StatusConflict, rec.Code)
+		apiErr := decodeFlatAPIError(t, rec)
+		assert.Equal(t, api.BrokerErrCodeAgentSlugHeld, apiErr.Code)
+		assert.Equal(t, agentSlugHeldFallbackMessage, apiErr.Message)
+	})
+
+	t.Run("non-409 status is not relayed", func(t *testing.T) {
+		err := &brokerStatusError{
+			StatusCode: http.StatusInternalServerError,
+			Body:       `{"error":{"code":"agent_slug_held","message":"bad"}}`,
+		}
+		rec := httptest.NewRecorder()
+		assert.False(t, relayDispatchRefusal(rec, err))
+	})
+
+	t.Run("runtimeTargetDMErrorIfAny maps wake path to 409", func(t *testing.T) {
+		err := &brokerStatusError{
+			StatusCode: http.StatusConflict,
+			Body:       `{"error":{"code":"agent_slug_held","message":"slug held on broker","details":{"slug":"alpha","holderAgentId":"ag-1","runtimeBrokerId":"br-1"}}}`,
+		}
+		dmErr := runtimeTargetDMErrorIfAny(err)
+		require.NotNil(t, dmErr)
+		assert.Equal(t, http.StatusConflict, dmErr.HTTPStatus)
+		assert.Equal(t, api.BrokerErrCodeAgentSlugHeld, dmErr.Code)
+		assert.Equal(t, "slug held on broker", dmErr.Message)
+		assert.Equal(t, "alpha", dmErr.Details["slug"])
+	})
+
+	t.Run("create dispatch returns 409 Conflict instead of 502", func(t *testing.T) {
+		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+		f.client.returnErr = &brokerStatusError{
+			StatusCode: http.StatusConflict,
+			Body:       `{"error":{"code":"agent_slug_held","message":"Agent slug \"held-agent\" is held in this project by another agent (ID ag-prev) of Runtime Broker instance br-1.","details":{"slug":"held-agent","holderAgentId":"ag-prev","runtimeBrokerId":"br-1"}}}`,
+		}
+		rec := f.create(t, map[string]interface{}{"name": "held-agent", "runtimeBrokerId": f.flat.ID, "task": "t"})
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		apiErr := decodeFlatAPIError(t, rec)
+		assert.Equal(t, api.BrokerErrCodeAgentSlugHeld, apiErr.Code)
+		assert.Contains(t, apiErr.Message, `Agent slug "held-agent" is held`)
+		assert.Equal(t, "held-agent", apiErr.Details["slug"])
+		assert.Equal(t, "ag-prev", apiErr.Details["holderAgentId"])
+		assert.Equal(t, "br-1", apiErr.Details["runtimeBrokerId"])
+	})
 }

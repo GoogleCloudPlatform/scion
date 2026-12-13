@@ -773,8 +773,8 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 		if dst.IsFlat() {
 			if !in.Probes.ServesProject(dst) {
 				v, ref := fail(http.StatusUnprocessableEntity, ErrCodeRuntimeBrokerNotLinked, fmt.Sprintf(
-					"Runtime Broker %s is not linked to project %s; link it explicitly (scion runtime-broker provide, or POST /api/v1/projects/%s/providers) before moving agents onto it",
-					dstName, in.ProjectID, in.ProjectID))
+					"Runtime Broker %s is not linked to project %s. Link it in Project Settings → Brokers (or via 'scion runtime-broker provide'), or ask a project owner / broker admin to link it before moving agents onto it.",
+					dstName, in.ProjectID))
 				ref.Details = map[string]interface{}{
 					"runtimeBrokerId": dst.ID,
 					"projectId":       in.ProjectID,
@@ -783,7 +783,8 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 			}
 		} else if !in.Probes.CanUseAsProvider(dst) {
 			return fail(http.StatusForbidden, ErrCodeForbidden, fmt.Sprintf(
-				"broker %s is not a provider for this project and you don't have permission to add it", dstName))
+				"Runtime Broker %s is not linked to project %s, and you don't have permission to link it. Ask a project owner or broker admin to add it in Project Settings → Brokers.",
+				dstName, in.ProjectID))
 		}
 		if in.Probes.Passthrough != nil {
 			if msg := in.Probes.Passthrough(dst); msg != "" {
