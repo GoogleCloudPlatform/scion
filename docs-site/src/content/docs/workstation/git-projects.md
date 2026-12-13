@@ -127,7 +127,7 @@ Once your project is created, you can configure its settings via the Web Dashboa
 1. Navigate to the Web Dashboard and select your newly created project.
 2. Configure templates by clicking the **Load Templates** button on the project detail page. This initiates a direct, server-side import of templates from a specified Git repository URL, deep path, or archive. Once imported, you can use the web interface to browse and edit template files.
 3. Click the **Settings** gear icon to configure:
-   - **General**: Update the project description or default branch.
+   - **General**: Update the project description, default branch, or git remote URL (**Change Remote…**; see [Updating a project's git remote](/scion/local/workspace/#updating-a-projects-git-remote)).
    - **Limits**: Set maximum concurrency, maximum execution duration, and workspace storage limits. These limits automatically prepopulate the agent creation form.
    - **Agent Resources**: Set default CPU, memory, and disk requests and limits for new agents.
    - **Runtime Brokers**: Manage Runtime Brokers available to agents in this project.

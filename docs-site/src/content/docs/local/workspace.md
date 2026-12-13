@@ -237,6 +237,8 @@ and the fix:
 | no origin | `the project's checkout at <repo> has no origin remote, but the hub project's repository is <url>; add it with 'git remote add origin <url>'` |
 | different origin | `the project's checkout at <repo> has origin <url>, but the hub project's repository is <url>; point origin at the hub project's repository, or link this checkout as its own project` |
 
+If the repository's remote URL itself changed (for example after a rename, organization transfer, or provider migration), update the Hub project's remote and local `origin` together with `scion project set-remote <new-remote-url> --update-local`, or use **Project → Settings → General → Change Remote…** in the Web Dashboard (see [Updating a project's git remote](#updating-a-projects-git-remote)).
+
 Agents that already have a workspace keep it: agents imported from a release that ran them without
 a Hub keep their worktrees at `.scion/agents/<name>/workspace`, and agents that already have a
 clone keep their clone.
@@ -507,6 +509,61 @@ Broker. On shared (`nfs`) project storage, Docker, Podman, and Apple `container`
 `worktree-per-agent` at create, start, and restart (`412 unsupported_capability`); use
 `clone-per-agent` on NFS, or run `worktree-per-agent` on a Runtime Broker using local
 `project_storage`.
+
+---
+
+### Updating a project's git remote
+
+Any existing **git-backed project** (whether Hub-managed or workstation-linked) can update its git remote URL—and optionally its default branch—in place without deleting and recreating the project. This covers repository renames, organization transfers, cross-provider migrations (such as GitHub to GitLab, Bitbucket, or Azure DevOps), and transport-only switches (HTTPS ↔ SSH on the same repository).
+
+Converting a non-git project to git or clearing an existing git remote is not supported (`422`), and remote updates are refused with `409` while a workspace migration is in progress.
+
+#### Web Dashboard
+
+1. Open your project and go to **Settings → General**.
+2. In the **Git Remote** field (above **Default Branch**), click **Change Remote…**. You can also open the same flow via the **Change remote →** link on **Integrations → GitHub** and **Integrations → Git & SCM**.
+3. **Step 1 — Edit Remote**: enter the new HTTPS or SSH git remote URL (and optionally update **Default Branch**). The form checks for embedded credentials, detects the SCM provider and transport, and shows an informational notice if another project on the Hub already uses that remote. Click **Review Changes**.
+4. **Step 2 — Review Impact & Confirm**: review the server dry-run impact summary (remote/transport diff, GitHub App unbind or re-bind impact, multi-provider HTTPS secret matches, SSH key and host-key pin status, affected agents, and workspace warnings). Hub admins can optionally bind a matching GitHub App installation atomically on save. Click **Update Git Remote** to apply.
+5. After saving, a **Next Steps** banner links directly to any follow-up actions that apply (**Open GitHub Integration →**, **Configure SSH Key / Host Pin →**, **Manage Project Secrets →**, or the copyable `git remote set-url origin <new-clone-url>` command for workstation-linked checkouts). If the remote moved off the configured GitHub host, **Integrations → GitHub** is hidden immediately.
+
+#### CLI (`scion project set-remote`)
+
+```bash
+# Preview the impact without applying changes
+scion project set-remote https://gitlab.com/acme/widgets.git --dry-run
+
+# Interactive update (previews impact first, then prompts to confirm)
+scion project set-remote https://gitlab.com/acme/widgets.git
+
+# Non-interactive update targeting a named project and updating the default branch
+scion project set-remote my-project git@gitlab.com:acme/widgets.git --default-branch main --yes
+
+# Update a workstation-linked project and its local checkout's 'origin' remote together
+scion project set-remote https://gitlab.com/acme/widgets.git --update-local --yes
+```
+
+Key flags (see the [CLI Reference](/scion/reference/cli/#scion-project) for the full list):
+
+- `--dry-run`: compute and print the server impact preview without mutating the Hub or local git config.
+- `--default-branch <branch>`: update `scion.dev/default-branch` in the same request (pass `""` to reset to implicit `main`).
+- `--no-reconcile-agents`: leave existing agents' stored clone URLs unchanged instead of reconciling them.
+- `--github-installation-id <id>`: Hub-admin-only flag to atomically bind an active GitHub App installation for the new remote.
+- `--update-local`: after the Hub update succeeds, verify that the current working directory (or `--project <path>`) is a git checkout whose local `.scion` project matches the updated project, then run `git remote set-url origin <new-clone-url>`. If the directory is not a git repo or belongs to a different project, the CLI refuses to mutate it and prints the manual `git remote set-url origin` command.
+- `-y, --yes`: skip the interactive confirmation prompt (required when stdin is not a terminal).
+- `--format json`: emit the structured `UpdateProjectGitRemoteResponse` JSON.
+
+#### Security and integration behavior
+
+- **Atomic metadata sync and `PATCH` drift guard**: `PUT /api/v1/projects/{id}/git-remote` atomically updates `Project.GitRemote`, `scion.dev/clone-url`, `scion.dev/source-url`, and (when supplied) `scion.dev/default-branch` so credential binding stays synchronized. `PATCH /api/v1/projects/{id}` refuses modifying `scion.dev/clone-url` to a URL whose normalized remote differs from `Project.GitRemote`.
+- **GitHub App (fail-closed)**:
+  - **Transport-only switches** (HTTPS ↔ SSH on the same normalized repository) preserve the existing `GitHubInstallationID`, admin binding annotation, and `GitHubExtraRepos`.
+  - **Repository changes** unconditionally delete `scion.dev/github-installation-binding`, clear `GitHubInstallationID` and `GitHubExtraRepos`, and invalidate the association cache so an admin binding for one repository can never pivot to another. Existing GitHub trigger definitions are preserved but safely pause while unbound. If the new remote is on the configured GitHub host, the Hub either applies an explicit Hub-admin `--github-installation-id` re-bind or runs post-commit auto-association using creator proof (`authorizeGitHubAppAssociation`).
+- **Multi-provider HTTPS secrets (`scm.multi_provider`)**: existing project secrets are never auto-deleted. The preview and response inspect secret key metadata only (never values) to report which existing project secrets match the new remote and which convention or default key names to add if none match.
+- **Project Git SSH key (`git.project_ssh_key`)**: existing `SCION_GIT_SSH_KEY` secrets are preserved. Switching to an SSH remote on a new host never auto-pins `known_hosts` (no TOFU); the preview flags unpinned `host:port` targets so you can explicitly scan and pin fingerprints in **Integrations → Git & SCM** or with `scion project git-key pin-host`.
+- **Workspaces and existing agents**:
+  - **Existing `clone-per-agent` agents**: by default (`reconcileAgents: true`), the Hub updates `AppliedConfig.GitClone.URL` (and `Branch` if changed) in the database for existing agents whose stored clone URL matched the old remote so future restarts and reincarnations remain credential-bound. Already-running containers keep their in-container `.git/config` `origin` until updated inside the container or reincarnated. Pass `--no-reconcile-agents` to opt out.
+  - **Workstation-linked `worktree-per-agent` checkouts**: the Hub never mutates your workstation filesystem. New agent starts are refused by the local checkout check until your checkout's `origin` matches the new remote; run `git remote set-url origin <new-clone-url>` in the checkout or pass `--update-local` to `scion project set-remote`.
+  - **Shared workspaces (`shared-plain`) and broker-managed `worktree-per-agent` base clones**: already-provisioned checkouts on disk are not automatically deleted or re-cloned; the preview and response emit a warning explaining that existing on-disk checkouts keep their previous `origin` and history.
 
 ---
 

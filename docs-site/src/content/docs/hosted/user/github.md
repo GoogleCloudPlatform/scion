@@ -25,7 +25,7 @@ When a project is connected to the Hub's GitHub App:
 
 Open your project in the Web UI and select **Integrations → GitHub** in the project sidebar. The page URL is `/projects/{id}/integrations/github` (legacy `/projects/{id}/github` links redirect here).
 
-The **GitHub** tab appears only when the Hub's GitHub App is configured and the project's git remote is on the App's GitHub host (`github.com` or the configured GitHub Enterprise host).
+The **GitHub** tab appears only when the Hub's GitHub App is configured and the project's git remote is on the App's GitHub host (`github.com` or the configured GitHub Enterprise host). A **Change remote →** link in the remote header opens the guided remote-update flow (**Project → Settings → General → Change Remote…**). Changing to a different repository fails closed—deleting any admin binding, clearing `GitHubInstallationID` and extra repositories, and pausing GitHub triggers until re-associated—whereas a transport-only switch (HTTPS ↔ SSH on the same repository) preserves the existing association; see [Updating a project's git remote](/scion/local/workspace/#updating-a-projects-git-remote).
 
 At the top of the page, the status header summarizes:
 
