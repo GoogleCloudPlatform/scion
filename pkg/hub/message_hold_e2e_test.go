@@ -1508,8 +1508,12 @@ func TestHoldA2_6_PerAgentCapAndFlappingSessionCoalescing(t *testing.T) {
 	got5, err := f.store.GetMessage(ctx, m5.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.MessageDispatchFailed, got5.DispatchState)
+	if assert.NotNil(t, got5.DispatchFailureReason) {
+		assert.Equal(t, "agent message queue is full", *got5.DispatchFailureReason)
+	}
 
-	// 5th message via holdOrDispatch bypasses hold queue and dispatches normally to broker!
+	// 5th message via holdOrDispatch returns 409 agent_message_queue_full without
+	// falling through to out-of-order broker dispatch.
 	f.disp.resetDispatchCount(f.launched.Slug)
 	_, dmErr := f.srv.ExecuteAgentDM(ctx, &AgentDMInput{
 		SenderAgent:    f.agent,
@@ -1519,8 +1523,10 @@ func TestHoldA2_6_PerAgentCapAndFlappingSessionCoalescing(t *testing.T) {
 		Msg:            "over-cap-live-send",
 		Type:           messages.TypeInstruction,
 	})
-	require.Nil(t, dmErr)
-	assert.Equal(t, 1, f.disp.dispatchCount(f.launched.Slug), "at cap, holdOrDispatch falls through to normal broker dispatch")
+	require.NotNil(t, dmErr)
+	assert.Equal(t, http.StatusConflict, dmErr.HTTPStatus)
+	assert.Equal(t, ErrCodeAgentMessageQueueFull, dmErr.Code)
+	assert.Equal(t, 0, f.disp.dispatchCount(f.launched.Slug), "at cap, holdOrDispatch must not dispatch out of order to broker")
 
 	// Rapidly fire 25 concurrent admission notifications: singleflight coalesces cleanly.
 	f.connectDeliverSession(t, f.public.URL, true, nil)
