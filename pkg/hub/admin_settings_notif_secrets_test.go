@@ -515,6 +515,70 @@ func TestNotifSecrets_ApplySnapshot_TransientErrorRetriesOnSameSnapshot(t *testi
 	assert.Same(t, regAfterRetry, srv2.currentChannelRegistry())
 }
 
+func TestNotifSecrets_RefreshAndApplyResult_RetriesTransientSecretErrorOnUnchangedRevision(t *testing.T) {
+	setTempScionHome(t)
+	ctx := context.Background()
+
+	secStore := newNotifTestSecretStore()
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	cipher := ciphertest.Cipher(t, ciphertest.Ring{Active: "k1", IDs: []string{"k1"}})
+	srv.cipher = cipher
+	srv.hubID = "hub-poll-retry-1"
+	realBackend := secret.NewLocalBackendWithCipher(secStore, srv.hubID, cipher)
+	srv.secretBackend = realBackend
+	ops.server = srv
+
+	putBody := `{
+		"server": {
+			"notification_channels": [
+				{"id": "ch-flaky", "type": "slack", "params": {"webhook_url": "https://hooks.slack.com/services/POLL-RETRY-SECRET"}},
+				{"id": "ch-ok", "type": "slack", "params": {"webhook_url": "https://hooks.slack.com/services/POLL-OK-SECRET"}}
+			]
+		}
+	}`
+	rr := httptest.NewRecorder()
+	srv.handlePutServerConfigDB(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", putBody), ops)
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	// Fresh replica whose secret backend fails Get transiently on the first tick.
+	flaky := &flakyGetBackend{
+		SecretBackend:  realBackend,
+		remainingFails: 1,
+		failErr:        errors.New("transient secret backend outage"),
+	}
+	replicaSrv, _, _ := newTestDBServerWithStore(t, secStore)
+	replicaSrv.cipher = cipher
+	replicaSrv.hubID = srv.hubID
+	replicaSrv.secretBackend = flaky
+	replicaOps := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
+
+	// Tick 1: initial refresh detects the notifications section; ch-flaky fails transiently.
+	changed1, err := replicaOps.refreshAndApplyResult(ctx, replicaSrv)
+	require.NoError(t, err)
+	assert.Contains(t, changed1, "notifications")
+	require.NotNil(t, replicaSrv.currentChannelRegistry())
+	assert.Equal(t, 1, replicaSrv.currentChannelRegistry().Len())
+	assert.Equal(t, []int{0}, replicaSrv.layer1ApplySkips().SkippedChannels)
+	assert.True(t, replicaSrv.notificationApply.pendingRetry())
+
+	// Tick 2: hub_settings revision is completely unchanged (changed == nil),
+	// yet refreshAndApplyResult retries and recovers ch-flaky.
+	changed2, err := replicaOps.refreshAndApplyResult(ctx, replicaSrv)
+	require.NoError(t, err)
+	assert.Empty(t, changed2)
+	require.NotNil(t, replicaSrv.currentChannelRegistry())
+	assert.Equal(t, 2, replicaSrv.currentChannelRegistry().Len())
+	assert.Empty(t, replicaSrv.layer1ApplySkips().SkippedChannels)
+	assert.False(t, replicaSrv.notificationApply.pendingRetry())
+
+	// Tick 3: unchanged revision and no pending retry -> does not rebuild registry.
+	regAfterRecovery := replicaSrv.currentChannelRegistry()
+	changed3, err := replicaOps.refreshAndApplyResult(ctx, replicaSrv)
+	require.NoError(t, err)
+	assert.Empty(t, changed3)
+	assert.Same(t, regAfterRecovery, replicaSrv.currentChannelRegistry())
+}
+
 func TestNotifSecrets_DBPut_PlansAgainstLiveRowNotStaleCache(t *testing.T) {
 	setTempScionHome(t)
 	ctx := context.Background()

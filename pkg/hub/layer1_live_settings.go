@@ -266,6 +266,12 @@ type notificationChannelsApplyState struct {
 	skipped        []int
 }
 
+func (st *notificationChannelsApplyState) pendingRetry() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.needsRetry
+}
+
 // applyNotificationChannels rebuilds the notification channel registry from
 // channels (resolving sensitive params from the Hub secret store using
 // secretVersions) and swaps it in, unless the registry was already built from

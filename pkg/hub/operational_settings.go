@@ -1439,6 +1439,11 @@ func (o *OperationalSettings) refreshAndApplyResult(ctx context.Context, server 
 		snap := o.Snapshot()
 		ApplySnapshot(server, snap)
 		ApplyMaintenanceFromSnapshot(server, snap)
+	} else if server != nil && server.notificationApply.pendingRetry() {
+		snap := o.Snapshot()
+		if snap.FromOperationalSettings {
+			server.applyNotificationChannels(snap.NotificationChannels, snap.NotificationSecretVersions)
+		}
 	}
 	return changed, nil
 }
