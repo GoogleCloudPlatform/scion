@@ -25,7 +25,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -375,21 +374,15 @@ func templateNameFromDir(dir string) string {
 	return base
 }
 
-// templateHashPattern matches a content hash in any letter case, with or
-// without the "sha256:" prefix. transfer.IsContentHash only accepts the
-// lowercase, prefixed form the cache writes today; this broader match is
-// local to display-name derivation so an unprefixed or uppercase digest (a
-// legacy or externally produced hash) is never shown as a template name
-// either (ptone/scion#3113).
-var templateHashPattern = regexp.MustCompile(`^(?:[sS][hH][aA]256:)?[0-9a-fA-F]{64}$`)
-
 // isTemplateHashName reports whether s is a content hash rather than a
-// template name: the prefixed form cache directories use today, or any
-// other letter case or the bare 64-hex digest (templateHashPattern).
-// transfer.IsContentHash is a strict subset of templateHashPattern. Checking
-// the length, ASCII prefix, and hex bytes directly avoids running the regex
-// for ordinary names and for valid hashes.
+// template name: the canonical cache hash form (transfer.IsContentHash), or
+// an unprefixed or mixed-case 64-hex SHA-256 digest (ptone/scion#3113).
+// transfer.IsContentHash is checked first so any future change to the cache's
+// canonical hash form is recognized automatically.
 func isTemplateHashName(s string) bool {
+	if transfer.IsContentHash(s) {
+		return true
+	}
 	const digestLength = 64
 	prefixLength := len(transfer.HashPrefix)
 	if len(s) != digestLength && len(s) != prefixLength+digestLength {

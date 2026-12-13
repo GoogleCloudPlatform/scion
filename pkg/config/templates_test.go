@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -1968,6 +1969,10 @@ func TestFriendlyTemplateName(t *testing.T) {
 	}
 }
 
+// templateHashPattern is the test-only reference regex matching a content hash
+// in any ASCII letter case, with or without the "sha256:" prefix.
+var templateHashPattern = regexp.MustCompile(`^(?:[sS][hH][aA]256:)?[0-9a-fA-F]{64}$`)
+
 func TestIsTemplateHashName(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 	tests := []struct {
@@ -1981,8 +1986,19 @@ func TestIsTemplateHashName(t *testing.T) {
 		{name: "uppercase digest", in: strings.ToUpper(digest), want: true},
 		{name: "prefixed digest", in: "sha256:" + digest, want: true},
 		{name: "case-insensitive ASCII prefix", in: "SHA256:" + digest, want: true},
+		{name: "mixed-case ASCII prefix", in: "sHa256:" + digest, want: true},
+		{name: "non-sha256 7-byte ASCII prefix", in: "sha512:" + digest},
+		{name: "wrong separator in 7-byte ASCII prefix", in: "sha256-" + digest},
 		{name: "Unicode long s is not an ASCII prefix", in: "ſha256:" + digest},
+		{name: "prefixed invalid digest character", in: "sha256:" + strings.Repeat("a", 63) + "g"},
+		{name: "uppercase prefixed invalid digest character", in: "SHA256:" + strings.Repeat("a", 63) + "g"},
 		{name: "invalid digest character", in: strings.Repeat("a", 63) + "g"},
+		{name: "hex boundary before 0", in: strings.Repeat("a", 63) + "/"},
+		{name: "hex boundary after 9", in: strings.Repeat("a", 63) + ":"},
+		{name: "hex boundary before A", in: strings.Repeat("a", 63) + "@"},
+		{name: "hex boundary after F", in: strings.Repeat("a", 63) + "G"},
+		{name: "hex boundary before a", in: strings.Repeat("a", 63) + "`"},
+		{name: "hex boundary after f", in: strings.Repeat("a", 63) + "g"},
 		{name: "wrong length", in: digest[:63]},
 	}
 	for _, tt := range tests {
@@ -2019,22 +2035,31 @@ func FuzzIsTemplateHashName(f *testing.F) {
 
 func BenchmarkIsTemplateHashName(b *testing.B) {
 	digest := strings.Repeat("0f", 32)
-	for name, input := range map[string]string{
-		"simple-name": "my-template",
-		"bare-hash":   digest,
-		"prefixed":    "sha256:" + digest,
-	} {
-		b.Run(name, func(b *testing.B) {
-			for method, check := range map[string]func(string) bool{
-				"optimized": isTemplateHashName,
-				"previous": func(s string) bool {
-					return transfer.IsContentHash(s) || templateHashPattern.MatchString(s)
-				},
-			} {
-				b.Run(method, func(b *testing.B) {
+	inputs := []struct {
+		name  string
+		value string
+	}{
+		{name: "simple-name", value: "my-template"},
+		{name: "bare-hash", value: digest},
+		{name: "prefixed", value: "sha256:" + digest},
+		{name: "uppercase-prefixed", value: "SHA256:" + digest},
+	}
+	methods := []struct {
+		name  string
+		check func(string) bool
+	}{
+		{name: "optimized", check: isTemplateHashName},
+		{name: "previous", check: func(s string) bool {
+			return transfer.IsContentHash(s) || templateHashPattern.MatchString(s)
+		}},
+	}
+	for _, input := range inputs {
+		b.Run(input.name, func(b *testing.B) {
+			for _, method := range methods {
+				b.Run(method.name, func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						_ = check(input)
+						_ = method.check(input.value)
 					}
 				})
 			}
