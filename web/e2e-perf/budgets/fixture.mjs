@@ -216,6 +216,7 @@ export function buildFixture() {
           'hub.workspace_migration': false,
           'lifecycle.idle_suspend': true,
           'lifecycle.never_suspend': true,
+          'project.applications': false,
           'project.template_bundles': false,
           'scm.multi_provider': false,
           'tokenomics.pricing': false,

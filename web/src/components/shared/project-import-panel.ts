@@ -29,6 +29,7 @@ import { LitElement, html, css, nothing, type PropertyValues, type TemplateResul
 import { customElement, property, state } from 'lit/decorators.js';
 
 import {
+  dryRunImportApplication,
   dryRunImportBundle,
   shortDigest,
   validateBundleSlug,
@@ -38,6 +39,7 @@ import {
   type PlanConflict,
   type PlanItem,
 } from '../../client/project-bundle.js';
+import { buildApplicationSourceUrl, shortCommit } from '../../client/project-app.js';
 import { getMarkdownRenderer } from '../../utils/markdown.js';
 import './bundle-item-tree.js';
 
@@ -81,8 +83,13 @@ function workspaceModeLabel(mode: string | undefined): string {
 @customElement('scion-project-import-panel')
 export class ScionProjectImportPanel extends LitElement {
   @property({ type: Boolean }) asTemplate = false;
+  @property({ type: String }) sourceMode: 'archive' | 'application' = 'archive';
 
   @state() private file: File | null = null;
+  @state() private repoUrl = '';
+  @state() private sourceRef = '';
+  @state() private subPath = '';
+  @state() private resolvedSourceUrl = '';
   @state() private dragOver = false;
   @state() private loading = false;
   @state() private error: string | null = null;
@@ -157,6 +164,69 @@ export class ScionProjectImportPanel extends LitElement {
       font-size: var(--scion-font-size-xs);
       color: var(--scion-text-muted);
       margin-top: 0.125rem;
+    }
+
+    .app-source-card {
+      border: 1px solid var(--scion-primary-200);
+      border-radius: var(--scion-radius);
+      background: var(--scion-primary-tint);
+      padding: 0.875rem 1rem;
+      margin-bottom: 1rem;
+    }
+
+    .app-source-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.625rem;
+    }
+
+    .app-source-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: var(--scion-font-size-sm);
+      font-weight: 700;
+      color: var(--scion-text);
+    }
+
+    .app-source-grid {
+      display: grid;
+      grid-template-columns: minmax(220px, 2fr) minmax(110px, 0.9fr) minmax(120px, 1fr) auto;
+      gap: 0.625rem;
+      align-items: end;
+    }
+
+    @media (max-width: 720px) {
+      .app-source-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .app-source-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 1rem;
+      margin-top: 0.625rem;
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text-secondary);
+    }
+
+    .app-snapshot-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.625rem 0.75rem;
+      margin-top: 0.625rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-primary-200);
+      background: var(--scion-primary-tint);
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text);
     }
 
     .file-input-hidden {
@@ -461,6 +531,15 @@ export class ScionProjectImportPanel extends LitElement {
 
   private buildImportRequest(): ImportRequest {
     const req: ImportRequest = {};
+    if (this.sourceMode === 'application') {
+      if (this.resolvedSourceUrl) {
+        req.sourceUrl = this.resolvedSourceUrl;
+      }
+      req.application = { bind: true };
+      if (this.plan?.sourceCommit) {
+        req.expectedSourceCommit = this.plan.sourceCommit;
+      }
+    }
     if (this.asTemplate) req.asTemplate = true;
     if (this.acknowledged) req.acknowledgeExecutableContent = true;
     if (this.plan?.digest) req.expectedDigest = this.plan.digest;
@@ -482,7 +561,14 @@ export class ScionProjectImportPanel extends LitElement {
   }
 
   private computeSubmitGate(): { canSubmit: boolean; blockReason: string | null } {
-    if (!this.file) {
+    if (this.sourceMode === 'application') {
+      if (!this.resolvedSourceUrl) {
+        return {
+          canSubmit: false,
+          blockReason: 'Enter a git repository URL and fetch preview first.',
+        };
+      }
+    } else if (!this.file) {
       return { canSubmit: false, blockReason: 'Upload a .scion-project.tgz bundle first.' };
     }
     if (this.loading) {
@@ -542,7 +628,11 @@ export class ScionProjectImportPanel extends LitElement {
   }
 
   private async runDryRun(resetChoices: boolean): Promise<void> {
-    if (!this.file) return;
+    if (this.sourceMode === 'application') {
+      if (!this.resolvedSourceUrl) return;
+    } else if (!this.file) {
+      return;
+    }
     const gen = ++this.dryRunGeneration;
     this.loading = true;
     this.error = null;
@@ -557,7 +647,14 @@ export class ScionProjectImportPanel extends LitElement {
         req.selection = { exclude: [...this.excludedIds] };
       }
 
-      const plan = await dryRunImportBundle(this.file, req);
+      const plan =
+        this.sourceMode === 'application'
+          ? await dryRunImportApplication({
+              ...req,
+              sourceUrl: this.resolvedSourceUrl,
+              application: { bind: true },
+            })
+          : await dryRunImportBundle(this.file!, req);
       if (gen !== this.dryRunGeneration) return;
 
       this.plan = plan;
@@ -660,6 +757,94 @@ export class ScionProjectImportPanel extends LitElement {
       },
     };
     this.emitState();
+  }
+
+  private handleFetchApplication(): void {
+    const trimmed = this.repoUrl.trim();
+    if (!trimmed) {
+      this.error = 'Repository URL is required.';
+      this.emitState();
+      return;
+    }
+    this.resolvedSourceUrl = buildApplicationSourceUrl(trimmed, this.sourceRef, this.subPath);
+    void this.runDryRun(true);
+  }
+
+  private renderApplicationSourceBox(): TemplateResult {
+    const app = this.plan?.application;
+    return html`
+      <div class="app-source-card" data-app-source-panel>
+        <div class="app-source-head">
+          <div class="app-source-title">
+            <sl-icon name="git"></sl-icon>
+            Application Git Source
+          </div>
+          ${this.plan?.sourceCommit
+            ? html`
+                <sl-badge variant="success" pill data-app-resolved-commit>
+                  Resolved · ${shortCommit(this.plan.sourceCommit)}
+                </sl-badge>
+              `
+            : nothing}
+        </div>
+        <div class="app-source-grid">
+          <sl-input
+            size="small"
+            label="Repository URL"
+            placeholder="https://github.com/org/my-scion-app"
+            .value=${this.repoUrl}
+            data-app-repo-url
+            @sl-input=${(e: Event) => {
+              this.repoUrl = (e.target as HTMLElement & { value: string }).value;
+            }}
+          ></sl-input>
+          <sl-input
+            size="small"
+            label="Ref (branch, tag, SHA)"
+            placeholder="main"
+            .value=${this.sourceRef}
+            data-app-source-ref
+            @sl-input=${(e: Event) => {
+              this.sourceRef = (e.target as HTMLElement & { value: string }).value;
+            }}
+          ></sl-input>
+          <sl-input
+            size="small"
+            label="Sub-path (optional)"
+            placeholder="apps/my-app"
+            .value=${this.subPath}
+            data-app-source-subpath
+            @sl-input=${(e: Event) => {
+              this.subPath = (e.target as HTMLElement & { value: string }).value;
+            }}
+          ></sl-input>
+          <sl-button
+            size="small"
+            variant="primary"
+            outline
+            ?loading=${this.loading}
+            ?disabled=${!this.repoUrl.trim()}
+            data-app-fetch-preview-btn
+            @click=${() => this.handleFetchApplication()}
+          >
+            Fetch &amp; Preview
+          </sl-button>
+        </div>
+        <div class="app-source-meta">
+          <span><strong>Live bind:</strong> <code>application.bind = true</code></span>
+          ${app
+            ? html`
+                <span>
+                  <strong>Mount:</strong> <code>/scion-volumes/${app.mountName}</code> (RO)
+                </span>
+                ${app.pathOnPath
+                  ? html`<span><strong>PATH:</strong> <code>bin/</code> appended</span>`
+                  : nothing}
+              `
+            : html`<span>Pins resolved commit SHA into an immutable read-only snapshot.</span>`}
+        </div>
+      </div>
+    `;
   }
 
   private renderDropZone(): TemplateResult {
@@ -1030,10 +1215,18 @@ export class ScionProjectImportPanel extends LitElement {
   }
 
   override render(): TemplateResult {
+    const plannedApp = this.plan?.application;
     return html`
-      ${this.renderDropZone()}
+      ${this.sourceMode === 'application'
+        ? this.renderApplicationSourceBox()
+        : this.renderDropZone()}
       ${this.loading
-        ? html`<div class="loading-box"><sl-spinner></sl-spinner> Inspecting template bundle…</div>`
+        ? html`<div class="loading-box">
+            <sl-spinner></sl-spinner>
+            ${this.sourceMode === 'application'
+              ? 'Fetching and inspecting application…'
+              : 'Inspecting template bundle…'}
+          </div>`
         : nothing}
       ${this.error
         ? html`
@@ -1080,6 +1273,29 @@ export class ScionProjectImportPanel extends LitElement {
                   @selection-change=${(e: CustomEvent<{ excludedIds: string[] }>) =>
                     this.onSelectionChange(e)}
                 ></scion-bundle-item-tree>
+                ${plannedApp
+                  ? html`
+                      <div class="app-snapshot-bar" data-app-snapshot-summary>
+                        <span>
+                          <strong>Read-Only Snapshot:</strong>
+                          <code>/scion-volumes/${plannedApp.mountName}</code>
+                          ${plannedApp.binFiles?.length
+                            ? ` · bin/ (${plannedApp.binFiles.length})`
+                            : ''}
+                          ${plannedApp.scriptFiles?.length
+                            ? ` · scripts/ (${plannedApp.scriptFiles.length})`
+                            : ''}
+                        </span>
+                        <span>
+                          ${plannedApp.fileCount ?? 0} files
+                          ${plannedApp.totalBytes ? ` · ${formatBytes(plannedApp.totalBytes)}` : ''}
+                          ${plannedApp.hasBinaries
+                            ? html` <sl-badge variant="danger" pill>Binary (ELF/Mach-O)</sl-badge>`
+                            : nothing}
+                        </span>
+                      </div>
+                    `
+                  : nothing}
               </div>
 
               ${this.renderConflictsSection(this.plan.conflicts ?? [])}

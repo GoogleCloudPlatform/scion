@@ -175,6 +175,7 @@ func TestResolvedExperiments_WebLayerOnlyFromOneSnapshot(t *testing.T) {
 		experiments.SCIMProvisioning:          false,
 		experiments.EffectivePermissions:      true,
 		experiments.AccessConstraints:         false,
+		experiments.ProjectApplications:       false,
 		experiments.ProjectTemplateBundles:    false,
 		experiments.SCMMultiProvider:          false,
 		experiments.WorkspaceMigration:        false,

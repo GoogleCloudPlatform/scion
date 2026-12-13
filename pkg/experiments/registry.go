@@ -1937,7 +1937,7 @@ var compiled = []Experiment{
 		Title:       "Scion applications",
 		Description: "Enables Scion Applications (ptone/scion#11027): binding a project to a git-versioned application with immutable read-only snapshot mounts, app-managed resources, and PATH tool delivery. Requires project.template_bundles. While off, app endpoints answer 404, dispatch sends no app snapshot, and existing bindings/managed_by markers stay inert until re-enabled.",
 		Default:     false,
-		Layers:      []Layer{LayerServer},
+		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#11027",
 		Owner:       "@ptone",
