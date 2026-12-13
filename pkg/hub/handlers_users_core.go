@@ -108,6 +108,11 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		Status: query.Get("status"),
 		Search: query.Get("search"),
 	}
+	// Invited users store a placeholder role until they first sign in, so
+	// filtering by role excludes them unless an explicit status filter is set.
+	if filter.Role != "" && filter.Status == "" {
+		filter.ExcludeStatus = store.UserStatusInvited
+	}
 
 	listOptions := listOptionsFromQuery(query)
 	listOptions.SortBy = query.Get("sort")

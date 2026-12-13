@@ -374,7 +374,7 @@ export class ScionPageAdminUsers extends LitElement {
 
   /**
    * Hub role filter. Invited users have no real role yet (it is assigned at
-   * first sign-in), so they are excluded from every role bucket.
+   * first sign-in), so the server excludes them when filtering by role.
    */
   @state()
   private roleFilter: RoleFilter = 'all';
@@ -1137,15 +1137,7 @@ export class ScionPageAdminUsers extends LitElement {
         nextCursor?: string;
         totalCount?: number;
       };
-      let users: AdminUser[] = Array.isArray(data) ? (data as AdminUser[]) : data.users || [];
-      if (roleFilterActive) {
-        // The stored role on an invited row is a placeholder, so invited
-        // users never belong to a role bucket. The backend only filters by
-        // equality, so drop them here. The server's totalCount still
-        // includes invited rows, so it is only an upper bound; see
-        // countIsExact. Paging stays cursor-driven.
-        users = users.filter((u) => u.status !== 'invited');
-      }
+      const users: AdminUser[] = Array.isArray(data) ? (data as AdminUser[]) : data.users || [];
       this.users = users;
       this.nextCursor = (data as { nextCursor?: string }).nextCursor || null;
       this.totalCount = (data as { totalCount?: number }).totalCount ?? users.length;
@@ -1784,41 +1776,9 @@ export class ScionPageAdminUsers extends LitElement {
     return this.totalCount > PAGE_SIZE || this.currentPage > 1 || !!this.nextCursor;
   }
 
-  /**
-   * True when invited rows may have been dropped client-side from the loaded
-   * list: the role filter is on and no status filter excludes them on the
-   * server (Status: Invited already disables the role filter).
-   */
-  private get invitedDroppedClientSide(): boolean {
-    return this.roleFilterActive && this.statusFilter === 'all';
-  }
-
-  /**
-   * Whether the user count can be shown as exact. When invited rows are
-   * dropped client-side, the server total over-counts unless the whole
-   * result fits on this one page.
-   */
-  private get countIsExact(): boolean {
-    return !this.invitedDroppedClientSide || !this.hasMultiplePages;
-  }
-
-  /** The exact user count, or null when only an upper bound is known. */
-  private get exactUserCount(): number | null {
-    if (!this.countIsExact) return null;
-    return this.invitedDroppedClientSide ? this.users.length : this.totalCount;
-  }
-
   /** Count shown in the toolbar. */
   private get displayedCount(): string {
-    const n = this.exactUserCount;
-    if (n === null) return `up to ${this.totalCount} users`;
-    return `${n} user${n !== 1 ? 's' : ''}`;
-  }
-
-  /** Count shown in the Users tab label; same source as the toolbar. */
-  private get tabCount(): string {
-    const n = this.exactUserCount;
-    return n === null ? `up to ${this.totalCount}` : `${n}`;
+    return `${this.totalCount} user${this.totalCount !== 1 ? 's' : ''}`;
   }
 
   private get totalPages(): number {
@@ -1999,7 +1959,7 @@ export class ScionPageAdminUsers extends LitElement {
             this.activeTab = 'users';
           }}
         >
-          Users ${!this.loading ? `(${this.tabCount})` : ''}
+          Users ${!this.loading ? `(${this.totalCount})` : ''}
         </button>
         ${this.canInviteUsers
           ? html`
@@ -2254,13 +2214,10 @@ export class ScionPageAdminUsers extends LitElement {
   }
 
   private renderPagination() {
-    const exact = this.countIsExact;
     return html`
       <div class="pagination">
         <span class="pagination-info">
-          ${exact
-            ? `Showing ${this.rangeStart}-${this.rangeEnd} of ${this.totalCount}`
-            : `Showing ${this.users.length} on this page`}
+          Showing ${this.rangeStart}-${this.rangeEnd} of ${this.totalCount}
         </span>
         <div class="pagination-controls">
           <sl-button
@@ -2272,11 +2229,7 @@ export class ScionPageAdminUsers extends LitElement {
             <sl-icon slot="prefix" name="chevron-left"></sl-icon>
             Previous
           </sl-button>
-          <span class="page-indicator"
-            >${exact
-              ? `Page ${this.currentPage} of ${this.totalPages}`
-              : `Page ${this.currentPage}`}</span
-          >
+          <span class="page-indicator">Page ${this.currentPage} of ${this.totalPages}</span>
           <sl-button
             size="small"
             variant="default"

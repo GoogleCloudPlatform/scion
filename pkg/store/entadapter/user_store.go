@@ -704,6 +704,9 @@ func (s *UserStore) ListUsers(ctx context.Context, filter store.UserFilter, opts
 	if filter.Status != "" {
 		query.Where(user.StatusEQ(user.Status(filter.Status)))
 	}
+	if filter.ExcludeStatus != "" {
+		query.Where(user.StatusNEQ(user.Status(filter.ExcludeStatus)))
+	}
 	if filter.Search != "" {
 		query.Where(user.Or(
 			user.EmailContainsFold(filter.Search),

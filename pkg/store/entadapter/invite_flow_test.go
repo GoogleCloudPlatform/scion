@@ -297,3 +297,48 @@ func TestUserInvitedToActiveTransition(t *testing.T) {
 	require.NotNil(t, updated.InvitedBy)
 	assert.Equal(t, "admin@example.com", *updated.InvitedBy)
 }
+
+func TestListUsers_ExcludeStatus(t *testing.T) {
+	cs := newTestCompositeStore(t)
+	ctx := context.Background()
+
+	seed := []store.User{
+		{ID: uuid.NewString(), Email: "active1@example.com", DisplayName: "A Active 1", Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now()},
+		{ID: uuid.NewString(), Email: "active2@example.com", DisplayName: "B Active 2", Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now()},
+		{ID: uuid.NewString(), Email: "susp1@example.com", DisplayName: "C Suspended 1", Role: store.UserRoleMember, Status: store.UserStatusSuspended, Created: time.Now()},
+		{ID: uuid.NewString(), Email: "invited1@example.com", DisplayName: "D Invited 1", Role: store.UserRoleMember, Status: store.UserStatusInvited, Created: time.Now()},
+		{ID: uuid.NewString(), Email: "invited2@example.com", DisplayName: "E Invited 2", Role: store.UserRoleMember, Status: store.UserStatusInvited, Created: time.Now()},
+		{ID: uuid.NewString(), Email: "admin1@example.com", DisplayName: "F Admin 1", Role: store.UserRoleAdmin, Status: store.UserStatusActive, Created: time.Now()},
+	}
+	for i := range seed {
+		require.NoError(t, cs.CreateUser(ctx, &seed[i]))
+	}
+
+	// ExcludeStatus with Role excludes invited members and keeps TotalCount and cursors exact.
+	page1, err := cs.ListUsers(ctx, store.UserFilter{
+		Role:          store.UserRoleMember,
+		ExcludeStatus: store.UserStatusInvited,
+	}, store.ListOptions{Limit: 2, SortBy: "name", SortDir: "asc"})
+	require.NoError(t, err)
+	assert.Equal(t, 3, page1.TotalCount)
+	require.Len(t, page1.Items, 2)
+	assert.Equal(t, "active1@example.com", page1.Items[0].Email)
+	assert.Equal(t, "active2@example.com", page1.Items[1].Email)
+	assert.NotEmpty(t, page1.NextCursor)
+
+	page2, err := cs.ListUsers(ctx, store.UserFilter{
+		Role:          store.UserRoleMember,
+		ExcludeStatus: store.UserStatusInvited,
+	}, store.ListOptions{Limit: 2, Cursor: page1.NextCursor, SortBy: "name", SortDir: "asc"})
+	require.NoError(t, err)
+	assert.Equal(t, 3, page2.TotalCount)
+	require.Len(t, page2.Items, 1)
+	assert.Equal(t, "susp1@example.com", page2.Items[0].Email)
+	assert.Empty(t, page2.NextCursor)
+
+	// Without ExcludeStatus, Role=member still includes invited rows at the store layer.
+	allMembers, err := cs.ListUsers(ctx, store.UserFilter{Role: store.UserRoleMember}, store.ListOptions{Limit: 100})
+	require.NoError(t, err)
+	assert.Equal(t, 5, allMembers.TotalCount)
+	assert.Len(t, allMembers.Items, 5)
+}
