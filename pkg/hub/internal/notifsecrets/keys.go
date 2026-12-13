@@ -102,7 +102,7 @@ func SecretKey(channelID, paramKey string) (string, error) {
 		return "notif_channel__" + channelID + "__" + paramKey, nil
 	}
 	sum := sha256.Sum256([]byte(paramKey))
-	return "notif_channel__" + channelID + "__k_" + hex.EncodeToString(sum[:8]), nil
+	return "notif_channel__" + channelID + "__k-" + hex.EncodeToString(sum[:8]), nil
 }
 
 // SecretDescription returns non-sensitive description metadata for a stored

@@ -18,12 +18,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -433,4 +435,144 @@ func TestNotifSecrets_ApplySnapshot_MissingSecretSkipsChannelWithoutCrashing(t *
 	assert.Contains(t, logBuf.String(), "ch-broken")
 	assert.NotContains(t, logBuf.String(), "HEALTHY-SECRET")
 	assert.NotContains(t, logBuf.String(), "BROKEN-SECRET")
+}
+
+// flakyGetBackend wraps a SecretBackend and fails Get with a transient error
+// for the first remainingFails calls before delegating to the real backend.
+type flakyGetBackend struct {
+	secret.SecretBackend
+	remainingFails int
+	failErr        error
+}
+
+func (f *flakyGetBackend) Get(ctx context.Context, name, scope, scopeID string) (*secret.SecretWithValue, error) {
+	if f.remainingFails > 0 {
+		f.remainingFails--
+		return nil, f.failErr
+	}
+	return f.SecretBackend.Get(ctx, name, scope, scopeID)
+}
+
+func TestNotifSecrets_ApplySnapshot_TransientErrorRetriesOnSameSnapshot(t *testing.T) {
+	setTempScionHome(t)
+	ctx := context.Background()
+
+	secStore := newNotifTestSecretStore()
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	cipher := ciphertest.Cipher(t, ciphertest.Ring{Active: "k1", IDs: []string{"k1"}})
+	srv.cipher = cipher
+	srv.hubID = "hub-retry-1"
+	realBackend := secret.NewLocalBackendWithCipher(secStore, srv.hubID, cipher)
+	srv.secretBackend = realBackend
+	ops.server = srv
+
+	putBody := `{
+		"server": {
+			"notification_channels": [
+				{"id": "ch-flaky", "type": "slack", "params": {"webhook_url": "https://hooks.slack.com/services/RETRY-SECRET"}},
+				{"id": "ch-ok", "type": "slack", "params": {"webhook_url": "https://hooks.slack.com/services/OK-SECRET"}}
+			]
+		}
+	}`
+	req := adminRequest(http.MethodPut, "/api/v1/admin/server-config", putBody)
+	rr := httptest.NewRecorder()
+	srv.handlePutServerConfigDB(rr, req, ops)
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	// Fresh server with a backend whose first Get fails transiently.
+	flaky := &flakyGetBackend{
+		SecretBackend:  realBackend,
+		remainingFails: 1,
+		failErr:        errors.New("transient secret backend outage"),
+	}
+	srv2, _, _ := newTestDBServerWithStore(t, secStore)
+	srv2.cipher = cipher
+	srv2.hubID = srv.hubID
+	srv2.secretBackend = flaky
+	ops2 := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
+	_, err := ops2.Refresh(ctx)
+	require.NoError(t, err)
+	snap := ops2.Snapshot()
+
+	// First ApplySnapshot: ch-flaky fails transiently, ch-ok still loads.
+	applied1 := ApplySnapshot(srv2, snap)
+	assert.Contains(t, applied1["applied"], "notification_channels")
+	require.NotNil(t, srv2.currentChannelRegistry())
+	assert.Equal(t, 1, srv2.currentChannelRegistry().Len())
+	assert.Equal(t, []int{0}, srv2.layer1ApplySkips().SkippedChannels)
+
+	// Second ApplySnapshot with the exact same snapshot: retries and loads both channels.
+	applied2 := ApplySnapshot(srv2, snap)
+	assert.Contains(t, applied2["applied"], "notification_channels")
+	require.NotNil(t, srv2.currentChannelRegistry())
+	assert.Equal(t, 2, srv2.currentChannelRegistry().Len())
+	assert.Empty(t, srv2.layer1ApplySkips().SkippedChannels)
+
+	// Third ApplySnapshot with the exact same snapshot: now clean, short-circuits.
+	regAfterRetry := srv2.currentChannelRegistry()
+	applied3 := ApplySnapshot(srv2, snap)
+	assert.NotContains(t, applied3["applied"], "notification_channels")
+	assert.Same(t, regAfterRetry, srv2.currentChannelRegistry())
+}
+
+func TestNotifSecrets_DBPut_PlansAgainstLiveRowNotStaleCache(t *testing.T) {
+	setTempScionHome(t)
+	ctx := context.Background()
+
+	secStore := newNotifTestSecretStore()
+	srv, fakeStore, ops := newTestDBServerWithStore(t, secStore)
+	cipher := ciphertest.Cipher(t, ciphertest.Ring{Active: "k1", IDs: []string{"k1"}})
+	srv.cipher = cipher
+	srv.hubID = "hub-live-row-1"
+	srv.secretBackend = secret.NewLocalBackendWithCipher(secStore, srv.hubID, cipher)
+	ops.server = srv
+
+	// Initial PUT writes channel ch-a (rev 1) and populates ops cache.
+	put1 := `{"server":{"notification_channels":[{"id":"ch-a","type":"slack","params":{"webhook_url":"https://hooks.slack.com/services/A1","channel":"#a"}}]}}`
+	rr1 := httptest.NewRecorder()
+	srv.handlePutServerConfigDB(rr1, adminRequest(http.MethodPut, "/api/v1/admin/server-config", put1), ops)
+	require.Equal(t, http.StatusOK, rr1.Code)
+
+	// Simulate another HA replica writing ch-b directly to fakeStore + secret store
+	// WITHOUT refreshing ops (so ops.Snapshot() is stale and only knows ch-a).
+	hs := notifsecrets.HubSecretStore{Backend: srv.secretBackend, Store: secStore, HubID: srv.hubID}
+	verB, err := notifsecrets.SetParam(ctx, hs, "ch-b", "slack", "webhook_url", "https://hooks.slack.com/services/B1", "other-admin", 0)
+	require.NoError(t, err)
+	liveDoc := opsettings.NotificationsSettings{
+		NotificationChannels: []config.V1NotificationChannelConfig{
+			{ID: "ch-a", Type: "slack", Params: map[string]string{"channel": "#a"}},
+			{ID: "ch-b", Type: "slack", Params: map[string]string{"channel": "#b"}},
+		},
+		SecretVersions: map[string]map[string]int{
+			"ch-a": {"webhook_url": 1},
+			"ch-b": {"webhook_url": verB},
+		},
+	}
+	liveBytes, err := json.Marshal(liveDoc)
+	require.NoError(t, err)
+	fakeStore.mu.Lock()
+	fakeStore.settings["notifications"] = &store.HubSetting{
+		Section:  "notifications",
+		Value:    liveBytes,
+		Revision: 2,
+		Origin:   "managed",
+	}
+	fakeStore.mu.Unlock()
+
+	// PUT without expected_revisions that echoes ch-b with "********" and updates ch-b's channel:
+	// Must succeed because PlanPUT reads the live row (rev 2), NOT stale ops.Snapshot() (rev 1)!
+	put2 := `{"server":{"notification_channels":[
+		{"id":"ch-a","type":"slack","params":{"webhook_url":"********","channel":"#a"}},
+		{"id":"ch-b","type":"slack","params":{"webhook_url":"********","channel":"#b-updated"}}
+	]}}`
+	rr2 := httptest.NewRecorder()
+	srv.handlePutServerConfigDB(rr2, adminRequest(http.MethodPut, "/api/v1/admin/server-config", put2), ops)
+	require.Equal(t, http.StatusOK, rr2.Code, "PUT against live row failed: %s", rr2.Body.String())
+
+	// Both secrets must still exist and registry must have 2 channels.
+	valB, err := notifsecrets.LoadParam(ctx, hs, "ch-b", "webhook_url")
+	require.NoError(t, err)
+	assert.Equal(t, "https://hooks.slack.com/services/B1", valB)
+	require.NotNil(t, srv.currentChannelRegistry())
+	assert.Equal(t, 2, srv.currentChannelRegistry().Len())
 }

@@ -1425,17 +1425,43 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// Validate and plan notification channel secret extraction before any DB
-	// or secret-store writes.
+	// Validate and plan notification channel secret extraction against the live
+	// "notifications" DB row before any DB or secret-store writes, recording
+	// its revision as the CAS base when expected_revisions omits it.
 	var notifPlan *notifsecrets.PUTPlan
+	notifBaseRev := int64(-1)
 	if _, hasNotif := layer1BySec["notifications"]; hasNotif {
-		snap := ops.Snapshot()
+		var storedChannels []config.V1NotificationChannelConfig
+		var storedVersions map[string]map[string]int
+		row, rowErr := ops.store.GetHubSetting(r.Context(), "notifications")
+		switch {
+		case rowErr == nil && row != nil:
+			notifBaseRev = row.Revision
+			if len(bytes.TrimSpace(row.Value)) > 0 {
+				var liveDoc opsettings.NotificationsSettings
+				if err := json.Unmarshal(row.Value, &liveDoc); err != nil {
+					slog.Error("PUT server-config: failed to decode live notifications row", "error", err)
+					writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+					return
+				}
+				storedChannels = liveDoc.NotificationChannels
+				storedVersions = liveDoc.SecretVersions
+			}
+		case errors.Is(rowErr, store.ErrNotFound):
+			notifBaseRev = 0
+			storedChannels = ops.Snapshot().NotificationChannels
+		default:
+			slog.Error("PUT server-config: failed to read live notifications row", "error", rowErr)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+			return
+		}
+
 		var incoming []config.V1NotificationChannelConfig
 		if req.Server != nil {
 			incoming = req.Server.NotificationChannels
 		}
 		var err error
-		notifPlan, err = notifsecrets.PlanPUT(incoming, snap.NotificationChannels, snap.NotificationSecretVersions)
+		notifPlan, err = notifsecrets.PlanPUT(incoming, storedChannels, storedVersions)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error(), nil)
 			return
@@ -2276,6 +2302,8 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		expectedRev := int64(-1) // last-writer-wins by default
 		if rev, ok := req.ExpectedRevisions[secName]; ok {
 			expectedRev = rev
+		} else if secName == "notifications" && notifBaseRev >= 0 {
+			expectedRev = notifBaseRev
 		} else if secName == gcpIAMSection && gcpIAMBaseRev >= 0 {
 			expectedRev = gcpIAMBaseRev
 		} else if rev, ok := mergedBaseRevs[secName]; ok {

@@ -223,7 +223,16 @@ func TestSecretKey_CollisionFreeAcrossGCPSanitization(t *testing.T) {
 	assert.NotEqual(t, k1, k2)
 	assert.NotEqual(t, gcpSanitize(k1), gcpSanitize(k2))
 	assert.Equal(t, "notif_channel__a-b__c", k1)
-	assert.True(t, strings.HasPrefix(k2, "notif_channel__a__k_"))
+	assert.True(t, strings.HasPrefix(k2, "notif_channel__a__k-"))
+
+	// Disjointness: a literal param key matching the hashed prefix + hex digest
+	// uses "__k_..." whereas the hashed key uses "__k-...", so they can never collide.
+	hashSuffix := strings.TrimPrefix(k2, "notif_channel__a__k-")
+	kLiteral, err := SecretKey("a", "k_"+hashSuffix)
+	require.NoError(t, err)
+	assert.Equal(t, "notif_channel__a__k_"+hashSuffix, kLiteral)
+	assert.NotEqual(t, k2, kLiteral)
+	assert.NotEqual(t, gcpSanitize(k2), gcpSanitize(kLiteral))
 
 	// Maximum-length channel ID (63) + max safe param key (64) stays well under 255 in GCP SM.
 	maxID := strings.Repeat("a", 63)
@@ -236,7 +245,7 @@ func TestSecretKey_CollisionFreeAcrossGCPSanitization(t *testing.T) {
 	longParam := "X-Custom-Auth-Header:" + strings.Repeat("x", 100)
 	kLong, err := SecretKey(maxID, longParam)
 	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(kLong, "notif_channel__"+maxID+"__k_"))
+	assert.True(t, strings.HasPrefix(kLong, "notif_channel__"+maxID+"__k-"))
 	assert.LessOrEqual(t, len(gcpSanitize(kLong)), 255)
 
 	// Invalid ID or empty param key errors.
@@ -504,6 +513,12 @@ func TestPlanPUT_ValidationErrors(t *testing.T) {
 			name: "masked placeholder in non-secret param",
 			incoming: []config.V1NotificationChannelConfig{
 				{ID: "ops-slack", Type: "slack", Params: map[string]string{"channel": MaskedValue, "webhook_url": MaskedValue}},
+			},
+		},
+		{
+			name: "empty param key rejected",
+			incoming: []config.V1NotificationChannelConfig{
+				{ID: "ops-slack", Type: "slack", Params: map[string]string{"": "some-val", "webhook_url": MaskedValue}},
 			},
 		},
 		{

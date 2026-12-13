@@ -341,6 +341,11 @@ func PlanPUT(
 		sort.Strings(paramKeys)
 
 		for _, k := range paramKeys {
+			if k == "" {
+				return nil, &ValidationError{
+					Message: fmt.Sprintf("server.notification_channels[%d].params contains an empty parameter key", i),
+				}
+			}
 			v := ch.Params[k]
 			if !IsSensitiveParam(ch.Type, k) {
 				if v == MaskedValue {

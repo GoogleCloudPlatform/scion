@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -27,6 +28,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
@@ -252,9 +255,12 @@ func (s *Server) currentChannelRegistry() *ChannelRegistry {
 // notificationChannelsApplyState records the notification channels the
 // running registry was last built from, and the indexes of those it
 // skipped because they failed validation.
+const notificationSecretLoadTimeout = 20 * time.Second
+
 type notificationChannelsApplyState struct {
 	mu             sync.Mutex
 	applied        bool
+	needsRetry     bool
 	channels       []config.V1NotificationChannelConfig
 	secretVersions map[string]map[string]int
 	skipped        []int
@@ -263,10 +269,10 @@ type notificationChannelsApplyState struct {
 // applyNotificationChannels rebuilds the notification channel registry from
 // channels (resolving sensitive params from the Hub secret store using
 // secretVersions) and swaps it in, unless the registry was already built from
-// the same list and secret versions. The new registry is complete before the
-// swap, and the old one is never changed, so a dispatch in progress is
-// unaffected. An empty list removes the registry. It reports whether the
-// registry was replaced.
+// the same list and secret versions without a transient secret-load failure.
+// The new registry is complete before the swap, and the old one is never
+// changed, so a dispatch in progress is unaffected. An empty list removes the
+// registry. It reports whether the registry was replaced.
 func (s *Server) applyNotificationChannels(channels []config.V1NotificationChannelConfig, secretVersions map[string]map[string]int) bool {
 	if len(channels) == 0 {
 		channels = nil
@@ -277,12 +283,13 @@ func (s *Server) applyNotificationChannels(channels []config.V1NotificationChann
 	st := &s.notificationApply
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.applied && reflect.DeepEqual(st.channels, channels) && reflect.DeepEqual(st.secretVersions, secretVersions) {
+	if st.applied && !st.needsRetry && reflect.DeepEqual(st.channels, channels) && reflect.DeepEqual(st.secretVersions, secretVersions) {
 		return false
 	}
 
 	var registry *ChannelRegistry
 	var skipped []int
+	hasTransientErr := false
 	if len(channels) > 0 {
 		hs := notifsecrets.HubSecretStore{
 			Backend:       s.secretBackend,
@@ -291,6 +298,9 @@ func (s *Server) applyNotificationChannels(channels []config.V1NotificationChann
 			Cipher:        s.cipher,
 			OpenHubSecret: s.openHubSecret,
 		}
+		loadCtx, cancel := context.WithTimeout(context.Background(), notificationSecretLoadTimeout)
+		defer cancel()
+
 		var validConfigs []config.V1NotificationChannelConfig
 		var validOrigIdx []int
 		for i, ch := range channels {
@@ -317,8 +327,11 @@ func (s *Server) applyNotificationChannels(channels []config.V1NotificationChann
 					}
 					sort.Strings(keys)
 					for _, k := range keys {
-						val, err := notifsecrets.LoadParam(context.Background(), hs, ch.ID, k)
+						val, err := notifsecrets.LoadParam(loadCtx, hs, ch.ID, k)
 						if err != nil {
+							if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, secret.ErrPlaintextNotAdmitted) {
+								hasTransientErr = true
+							}
 							slog.Warn("notification channel: failed to load secret param; skipping channel",
 								"channel_id", ch.ID,
 								"type", ch.Type,
@@ -354,6 +367,7 @@ func (s *Server) applyNotificationChannels(channels []config.V1NotificationChann
 
 	s.SetChannelRegistry(registry)
 	st.applied = true
+	st.needsRetry = hasTransientErr
 	st.channels = cloneNotificationChannels(channels)
 	st.secretVersions = cloneNotificationSecretVersions(secretVersions)
 	st.skipped = skipped
