@@ -144,7 +144,7 @@ func TestTriggerSimulate_SyntheticWebhook(t *testing.T) {
 		require.NoError(t, err)
 
 		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
-			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Source:  &TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
 			Payload: json.RawMessage(`{"kind":"deploy.started","env":"prod","service":{"name":"api"},"note":"` + canary + `"}`),
 			Attributes: map[string]string{
 				"trace_note": canary,

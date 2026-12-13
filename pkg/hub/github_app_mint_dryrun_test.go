@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/dryrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -32,19 +33,14 @@ func (p *spyProjectUpdatePublisher) PublishProjectUpdated(_ context.Context, _ *
 	p.count.Add(1)
 }
 
-type spyStatusWriteStore struct {
-	store.Store
-	writes *atomic.Int32
-}
-
-func (s *spyStatusWriteStore) UpdateProjectGitHubAppStatus(_ context.Context, _ string, _ *store.GitHubAppProjectStatus) error {
-	s.writes.Add(1)
-	return nil
-}
-
 func TestDryRunMintSeams_NoStatusWriteOrPublish(t *testing.T) {
 	var statusWrites atomic.Int32
-	hs := &spyStatusWriteStore{writes: &statusWrites}
+	hs := &hubstorefakes.HookStore{
+		OnUpdateProjectGitHubAppStatus: func(_ context.Context, _ string, _ *store.GitHubAppProjectStatus) error {
+			statusWrites.Add(1)
+			return nil
+		},
+	}
 	pub := &spyProjectUpdatePublisher{}
 	srv := &Server{
 		store:  hs,

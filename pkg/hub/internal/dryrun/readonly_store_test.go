@@ -226,7 +226,6 @@ var allowedReadMethods = map[string]bool{
 	"GetSecretRequest":                                 true,
 	"GetSecretRequestsByIDs":                           true,
 	"GetSecretRequestsByMessageID":                     true,
-	"GetSecretValue":                                   true,
 	"GetSkill":                                         true,
 	"GetSkillBySlug":                                   true,
 	"GetSkillRegistry":                                 true,

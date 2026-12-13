@@ -2706,11 +2706,8 @@ func (r *ReadOnlyStore) GetSecretRequestsByMessageID(p0 context.Context, p1 stri
 	return r.inner.GetSecretRequestsByMessageID(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetSecretValue(p0 context.Context, p1 string, p2 string, p3 string) (string, error) {
-	if r == nil || r.inner == nil {
-		return "", ErrReadOnly
-	}
-	return r.inner.GetSecretValue(p0, p1, p2, p3)
+func (r *ReadOnlyStore) GetSecretValue(_ context.Context, _ string, _ string, _ string) (string, error) {
+	return "", ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetSkill(p0 context.Context, p1 string) (*store.Skill, error) {

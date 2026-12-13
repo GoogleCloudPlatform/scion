@@ -32,12 +32,12 @@ func TestWebhookTester_SamplesAndSynthesize(t *testing.T) {
 	tester := WebhookTester{}
 
 	cases := []struct {
-		name         string
-		ep           *store.WebhookEndpoint
-		wantSample   string
-		wantType     string
-		wantSubject  string
-		wantSigAttr  string
+		name        string
+		ep          *store.WebhookEndpoint
+		wantSample  string
+		wantType    string
+		wantSubject string
+		wantSigAttr string
 	}{
 		{
 			name: "scion_v1 default",

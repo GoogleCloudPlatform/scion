@@ -112,6 +112,7 @@ grep -rEn 'UpsertConversationByExternalRef|\.CreateConversation\(|\.AddParticipa
   | grep -v '^./pkg/store/' \
   | grep -v '^./pkg/hub/handlers_conversations\.go' \
   | grep -v '^./pkg/hub/internal/hubstorefakes/' \
+  | grep -v '^./pkg/hub/internal/dryrun/readonly_store\.go' \
   | grep -v '^./cmd/conversation\.go' \
   | grep -v '^./vendor/' \
   >"$tmp" || true

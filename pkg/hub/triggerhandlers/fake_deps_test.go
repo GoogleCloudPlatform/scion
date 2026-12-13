@@ -793,10 +793,10 @@ func (d *fakeDeps) SetTriggerSimulateAuditSink(trigger.SimulateAuditSink) {
 func (d *fakeDeps) TriggerSimulateAudit() trigger.SimulateAuditSink {
 	return trigger.NewSlogAuditSink(trigger.SlogAuditConfig{})
 }
-func (d *fakeDeps) SetTriggerSimulateRateWindow(time.Duration)    {}
+func (d *fakeDeps) SetTriggerSimulateRateWindow(time.Duration)        {}
 func (d *fakeDeps) AllowTriggerSimulate(string, string) bool          { return true }
 func (d *fakeDeps) AllowTriggerSimulateSynthetic(string, string) bool { return true }
-func (d *fakeDeps) TriggerPreFireRefuser() trigger.PreFireRefuser { return nil }
+func (d *fakeDeps) TriggerPreFireRefuser() trigger.PreFireRefuser     { return nil }
 func (d *fakeDeps) AuthorizeEventSource(context.Context, *store.TriggerEvent) (bool, error) {
 	return false, errors.New("not configured")
 }

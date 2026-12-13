@@ -218,6 +218,7 @@ type HookStore struct {
 	OnUpdateNotificationState                          func(ctx context.Context, id, message, resourceID string, acknowledged bool) error
 	OnUpdateNotificationStateIfAcknowledged            func(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error
 	OnUpdateProject                                    func(ctx context.Context, project *store.Project) error
+	OnUpdateProjectGitHubAppStatus                     func(ctx context.Context, id string, status *store.GitHubAppProjectStatus) error
 	OnUpdateRuntimeBroker                              func(ctx context.Context, broker *store.RuntimeBroker) error
 	OnUpdateSkill                                      func(ctx context.Context, skill *store.Skill) error
 	OnUpdateTrigger                                    func(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, expectedRevision int64, attribution *store.InitiatorAttribution) error
@@ -1222,6 +1223,13 @@ func (h *HookStore) UpdateProject(ctx context.Context, project *store.Project) e
 		return h.OnUpdateProject(ctx, project)
 	}
 	return h.Store.UpdateProject(ctx, project)
+}
+
+func (h *HookStore) UpdateProjectGitHubAppStatus(ctx context.Context, id string, status *store.GitHubAppProjectStatus) error {
+	if h.OnUpdateProjectGitHubAppStatus != nil && h.Fault.Active() {
+		return h.OnUpdateProjectGitHubAppStatus(ctx, id, status)
+	}
+	return h.Store.UpdateProjectGitHubAppStatus(ctx, id, status)
 }
 
 func (h *HookStore) UpdateRuntimeBroker(ctx context.Context, broker *store.RuntimeBroker) error {
