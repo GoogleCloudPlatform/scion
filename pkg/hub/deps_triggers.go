@@ -324,6 +324,13 @@ func (d triggerDeps) AuthorizeTriggerTargetRead(w http.ResponseWriter, r *http.R
 	return d.s.authorizeTriggerTargetRead(w, r, projectID, tr)
 }
 
+func (d triggerDeps) TriggerTargetReadDecision(ctx context.Context, projectID string, tr *store.Trigger) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.triggerTargetReadDecision(ctx, projectID, tr).allowed
+}
+
 func (d triggerDeps) BuildDispatchTemplateVars(req hubfire.FireRequest, projectName, sourceName, signatureMode string) triggertemplate.Vars {
 	if d.s == nil {
 		return nil

@@ -626,12 +626,43 @@ type TriggerEventSummary struct {
 	CreatedAt    time.Time           `json:"createdAt"`
 }
 
+// TriggerEventNoMatchRejectedBy identifies the first non-passing match_rules
+// element for a candidate trigger in a persisted no-match summary.
+type TriggerEventNoMatchRejectedBy struct {
+	Index  int    `json:"i"`
+	Class  string `json:"class"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// TriggerEventNoMatchCandidate is one candidate entry in a trigger event's
+// content-free no-match summary (ptone/scion#9780).
+type TriggerEventNoMatchCandidate struct {
+	TriggerID  string                         `json:"trigger_id"`
+	Revision   int                            `json:"revision"`
+	Outcome    string                         `json:"outcome"`
+	Reason     string                         `json:"reason,omitempty"`
+	Types      CandidateTypesResult           `json:"types"`
+	RejectedBy *TriggerEventNoMatchRejectedBy `json:"rejected_by,omitempty"`
+}
+
+// TriggerEventNoMatch is the content-free no-match summary returned on
+// GET /trigger-events/{id} when hub.trigger_no_match_trace is enabled.
+type TriggerEventNoMatch struct {
+	Version     int                            `json:"v"`
+	Evaluated   int                            `json:"evaluated"`
+	Truncated   bool                           `json:"truncated,omitempty"`
+	Sampled     bool                           `json:"sampled,omitempty"`
+	Candidates  []TriggerEventNoMatchCandidate `json:"candidates,omitempty"`
+	HiddenCount int                            `json:"hiddenCount,omitempty"`
+}
+
 // TriggerEventDetail represents a trigger event detail returned by GET /trigger-events/{id}.
 type TriggerEventDetail struct {
 	TriggerEventSummary
-	Headers map[string]string `json:"headers,omitempty"`
-	Payload json.RawMessage   `json:"payload,omitempty"`
-	Facts   json.RawMessage   `json:"facts,omitempty"`
+	Headers map[string]string    `json:"headers,omitempty"`
+	Payload json.RawMessage      `json:"payload,omitempty"`
+	Facts   json.RawMessage      `json:"facts,omitempty"`
+	NoMatch *TriggerEventNoMatch `json:"noMatch,omitempty"`
 }
 
 // ListTriggerEventsOptions configures trigger event listing.

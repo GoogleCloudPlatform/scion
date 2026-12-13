@@ -475,6 +475,40 @@ func (d *fakeDeps) AuthorizeTriggerTargetRead(w http.ResponseWriter, r *http.Req
 	return d.authorizeTriggerRowInternal(w, r, projectID, authzkernel.ActionRead, tr, false)
 }
 
+func (d *fakeDeps) TriggerTargetReadDecision(ctx context.Context, projectID string, tr *store.Trigger) bool {
+	if d.TriggerAccessDecision(ctx, projectID, authzkernel.ActionRead, tr) {
+		return true
+	}
+	identity := d.Callers().Identity(ctx)
+	if principal.IsNilIdentity(identity) || identity.Type() != "agent" || tr == nil || tr.ProjectID != projectID {
+		return false
+	}
+	if !d.ExperimentEnabled(experiments.TriggersTargetAgentRead) {
+		return false
+	}
+	agentIdent, ok := identity.(principal.AgentIdentity)
+	if !ok || agentIdent.ID() == "" || agentIdent.ProjectID() != projectID {
+		return false
+	}
+	actions, err := TriggerActions(*tr)
+	if err != nil {
+		return false
+	}
+	for _, act := range actions {
+		if act.Type != store.TriggerActionMessage {
+			continue
+		}
+		var payload firepayload.MessageEventPayload
+		if err := json.Unmarshal([]byte(act.Payload), &payload); err != nil {
+			return false
+		}
+		if payload.AgentID != "" && payload.AgentID == agentIdent.ID() {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *fakeDeps) authorizeTriggerRowInternal(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, tr *store.Trigger, edit bool) bool {
 	identity := d.Callers().Identity(r.Context())
 	if principal.IsNilIdentity(identity) {
