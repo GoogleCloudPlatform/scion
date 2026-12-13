@@ -107,7 +107,14 @@ export class ScionBrokerAreaHealth extends LitElement {
                 ${checks.map(
                   ([name, result]) => html`
                     <dt>${name}</dt>
-                    <dd class=${failing.includes(name) ? 'check-failing' : ''}>${result}</dd>
+                    <dd class=${failing.includes(name) ? 'check-failing' : ''}>
+                      ${result === 'unknown' ? 'not reported' : result}${name === 'layout' &&
+                      result === 'degraded'
+                        ? html`<span class="check-hint">
+                            — run <code>scion doctor</code> on the broker host</span
+                          >`
+                        : nothing}
+                    </dd>
                   `
                 )}
               </dl>

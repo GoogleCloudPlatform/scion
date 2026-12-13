@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/brokerlayout"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -158,4 +159,76 @@ func TestHeartbeatHealth_NFSMounts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Broker layout health on heartbeats matches /healthz: an ok layout stays
+// "ok" (not normalised to "unknown"), and a degraded layout reports both
+// overall status "degraded" and check layout "degraded" without leaking
+// host paths or detail text.
+func TestHeartbeatHealth_Layout(t *testing.T) {
+	t.Run("ok layout matches healthz", func(t *testing.T) {
+		srv := newTestServer(t)
+		srv.updateLayoutState(&brokerlayout.Report{})
+
+		info := srv.GetHealthInfo(context.Background())
+		if info.Status != "healthy" {
+			t.Fatalf("/healthz status = %q, want healthy", info.Status)
+		}
+		if got := info.Checks[healthCheckLayout]; got != "ok" {
+			t.Fatalf("/healthz checks[%q] = %q, want ok", healthCheckLayout, got)
+		}
+
+		heartbeat := sendHealthHeartbeat(t, srv)
+		want := &api.BrokerHealthReport{
+			Status: "healthy",
+			Checks: map[string]string{
+				"mock":            "available",
+				healthCheckLayout: "ok",
+			},
+		}
+		if !reflect.DeepEqual(heartbeat.Health, want) {
+			t.Errorf("Health = %+v, want %+v", heartbeat.Health, want)
+		}
+		if info.Status != heartbeat.Health.Status || !reflect.DeepEqual(info.Checks, heartbeat.Health.Checks) {
+			t.Errorf("heartbeat health %+v differs from /healthz %+v", heartbeat.Health, info)
+		}
+	})
+
+	t.Run("degraded layout reports degraded", func(t *testing.T) {
+		srv := newTestServer(t)
+		srv.updateLayoutState(&brokerlayout.Report{
+			Findings: []brokerlayout.Finding{
+				{
+					Kind:        brokerlayout.KindPrivateStateMode,
+					Scope:       brokerlayout.ScopeHost,
+					Disposition: brokerlayout.Unrepairable,
+					Reason:      brokerlayout.ReasonWorldWritable,
+					Path:        "/home/operator/.scion",
+				},
+			},
+		})
+
+		info := srv.GetHealthInfo(context.Background())
+		if info.Status != "degraded" {
+			t.Fatalf("/healthz status = %q, want degraded", info.Status)
+		}
+		if raw := info.Checks[healthCheckLayout]; !strings.HasPrefix(raw, "degraded: ") {
+			t.Fatalf("/healthz checks[%q] = %q, want degraded prefix", healthCheckLayout, raw)
+		}
+
+		heartbeat := sendHealthHeartbeat(t, srv)
+		want := &api.BrokerHealthReport{
+			Status: "degraded",
+			Checks: map[string]string{
+				"mock":            "available",
+				healthCheckLayout: "degraded",
+			},
+		}
+		if !reflect.DeepEqual(heartbeat.Health, want) {
+			t.Errorf("Health = %+v, want %+v", heartbeat.Health, want)
+		}
+		if heartbeat.Status != "online" {
+			t.Errorf("Status = %q, want online (health must not change liveness)", heartbeat.Status)
+		}
+	})
 }

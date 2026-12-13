@@ -43,6 +43,7 @@ type BrokerHealthReport struct {
 // server, export and command output); only these fixed values are kept.
 const (
 	BrokerHealthHealthy     = "healthy"
+	BrokerHealthOK          = "ok"
 	BrokerHealthDegraded    = "degraded"
 	BrokerHealthUnhealthy   = "unhealthy"
 	BrokerHealthAvailable   = "available"
@@ -67,6 +68,7 @@ var (
 	}
 	brokerHealthCheckValues = map[string]bool{
 		BrokerHealthHealthy:     true,
+		BrokerHealthOK:          true,
 		BrokerHealthDegraded:    true,
 		BrokerHealthUnhealthy:   true,
 		BrokerHealthAvailable:   true,

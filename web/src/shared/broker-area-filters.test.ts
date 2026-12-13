@@ -113,11 +113,39 @@ describe('broker area filters', () => {
     expect(needsAttention(broker({}), { status: 'unhealthy' })).toBe(true);
   });
 
+  it('does not treat unknown or ok checks as failing or needing attention', () => {
+    expect(
+      failingChecks({ checks: { docker: 'available', layout: 'ok', other: 'unknown' } })
+    ).toEqual([]);
+    expect(
+      healthProblem({ status: 'healthy', checks: { docker: 'available', layout: 'unknown' } })
+    ).toBe(false);
+    expect(
+      needsAttention(broker({}), {
+        status: 'healthy',
+        checks: { docker: 'available', layout: 'unknown' },
+      })
+    ).toBe(false);
+    expect(
+      needsAttention(broker({}), {
+        status: 'healthy',
+        checks: { docker: 'available', layout: 'ok' },
+      })
+    ).toBe(false);
+    expect(
+      needsAttention(broker({}), {
+        status: 'degraded',
+        checks: { docker: 'available', layout: 'degraded' },
+      })
+    ).toBe(true);
+  });
+
   it('lists failing checks sorted, and parses ?filter=', () => {
-    expect(failingChecks({ checks: { z: 'unhealthy', a: 'unknown', ok: 'healthy' } })).toEqual([
-      'a',
-      'z',
-    ]);
+    expect(
+      failingChecks({
+        checks: { z: 'unhealthy', a: 'degraded', u: 'unknown', l: 'ok', ok: 'healthy' },
+      })
+    ).toEqual(['a', 'z']);
     expect(failingChecks(null)).toEqual([]);
     expect(parseBrokerFilter('flat')).toBe('flat');
     expect(parseBrokerFilter('attention')).toBe('attention');

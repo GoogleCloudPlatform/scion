@@ -370,7 +370,12 @@ export class ScionPageBrokersArea extends LitElement {
     }
     const failing = failingChecks(h);
     const text = failing.length > 0 ? String(failing.length) : h.status || 'problem';
-    return html`<span class="health-warn" title=${failing.join(', ') || (h.status ?? '')}
+    const baseTitle = failing.join(', ') || (h.status ?? '');
+    const title =
+      h.checks?.layout === 'degraded'
+        ? `${baseTitle ? `${baseTitle}\n` : ''}Run scion doctor on the broker host`
+        : baseTitle;
+    return html`<span class="health-warn" title=${title}
       ><sl-icon name="exclamation-triangle"></sl-icon> ${text}</span
     >`;
   }

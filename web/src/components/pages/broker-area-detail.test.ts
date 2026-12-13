@@ -208,6 +208,37 @@ describe('scion-page-broker-area-detail', () => {
     expect(health.shadowRoot!.textContent).not.toContain('healthy');
   });
 
+  it('Health tab: shows unknown checks as neutral not reported and degraded layout with scion doctor hint', async () => {
+    const el = document.createElement('scion-broker-area-health') as Page & { row: unknown };
+    el.row = {
+      id: FLAT_K8S.id,
+      name: FLAT_K8S.name,
+      version: '1.0.0',
+      status: 'online',
+      last_heartbeat: null,
+      runtime: { type: 'docker' },
+      workspace_storage: { backend: 'local' },
+      health: {
+        status: 'degraded',
+        checks: { docker: 'available', layout: 'degraded', other: 'unknown' },
+      },
+    };
+    document.body.appendChild(el);
+    mounted.push(el);
+    await el.updateComplete;
+
+    const dts = Array.from(el.shadowRoot!.querySelectorAll('.health-checks dt')).map((d) =>
+      d.textContent?.trim()
+    );
+    const dds = Array.from(el.shadowRoot!.querySelectorAll('.health-checks dd'));
+    expect(dts).toEqual(['docker', 'layout', 'other']);
+    expect(dds[0]!.classList.contains('check-failing')).toBe(false);
+    expect(dds[1]!.classList.contains('check-failing')).toBe(true);
+    expect(dds[1]!.textContent).toMatch(/degraded.*scion doctor.*broker host/s);
+    expect(dds[2]!.classList.contains('check-failing')).toBe(false);
+    expect(dds[2]!.textContent?.trim()).toBe('not reported');
+  });
+
   it('Project storage: the Overview tab shows the reported layout', async () => {
     const el = await mount({ ...FLAT_K8S, workspaceStorage: nfsStorage() });
     const card = el.shadowRoot!.querySelector(

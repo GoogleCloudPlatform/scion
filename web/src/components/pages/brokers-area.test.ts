@@ -195,6 +195,35 @@ describe('scion-page-brokers-area', () => {
     expect(row(root, FLAT_K8S.id)?.textContent).not.toContain('ok');
   });
 
+  it('does not flag unknown layout check as warning and hints scion doctor when layout is degraded', async () => {
+    vi.mocked(loadAdminStatus).mockResolvedValue(adminStatus(true));
+    fetchMock.mockImplementation((url: string) => {
+      if (url.startsWith('/api/v1/runtime-brokers')) {
+        return jsonResponse({ brokers: [FLAT_K8S, FLAT_DOCKER] });
+      }
+      if (url.startsWith('/api/v1/admin/health/summary')) {
+        const summary = healthSummary([{ id: FLAT_K8S.id }, { id: FLAT_DOCKER.id }]);
+        summary.runtime_brokers.items[0].health = {
+          status: 'healthy',
+          checks: { docker: 'available', layout: 'unknown' },
+        };
+        summary.runtime_brokers.items[1].health = {
+          status: 'degraded',
+          checks: { docker: 'available', layout: 'degraded' },
+        };
+        return jsonResponse(summary);
+      }
+      return jsonResponse({}, 404);
+    });
+    const root = await mount();
+    expect(row(root, FLAT_K8S.id)?.querySelector('.health-ok')?.textContent?.trim()).toBe('ok');
+    expect(row(root, FLAT_K8S.id)?.querySelector('.health-warn')).toBeNull();
+
+    const warn = row(root, FLAT_DOCKER.id)?.querySelector('.health-warn');
+    expect(warn?.textContent?.trim()).toBe('1');
+    expect(warn?.getAttribute('title')).toContain('Run scion doctor on the broker host');
+  });
+
   it.each([401, 403])(
     'a %i from the summary hides the Health column, with no global auth events',
     async (status) => {

@@ -394,6 +394,34 @@ func TestDeriveHealthSummaryStatus_Rules(t *testing.T) {
 			wantItems:  []HealthAttentionItem{},
 		},
 		{
+			name: "ok and unknown checks are omitted from degraded broker failing checks",
+			mutate: func(r *HealthSummaryResponse) {
+				r.Brokers.Items[0].Health = &HealthBrokerSelf{Status: HealthStatusDegraded, Checks: map[string]string{
+					"docker": "available", "layout": "ok", "other": "unknown", "runtime": "unavailable",
+				}}
+			},
+			wantStatus: HealthStatusDegraded,
+			wantItems: []HealthAttentionItem{{
+				Severity: HealthAttentionWarning, Kind: HealthAttentionBrokerDegraded,
+				Subject: HealthAttentionSubject{Type: HealthSubjectBroker, ID: "b-ok", Name: "ok"},
+				Message: "Runtime broker ok reports degraded (runtime: unavailable)",
+			}},
+		},
+		{
+			name: "degraded layout check is listed in degraded broker attention item",
+			mutate: func(r *HealthSummaryResponse) {
+				r.Brokers.Items[0].Health = &HealthBrokerSelf{Status: HealthStatusDegraded, Checks: map[string]string{
+					"docker": "available", "layout": "degraded",
+				}}
+			},
+			wantStatus: HealthStatusDegraded,
+			wantItems: []HealthAttentionItem{{
+				Severity: HealthAttentionWarning, Kind: HealthAttentionBrokerDegraded,
+				Subject: HealthAttentionSubject{Type: HealthSubjectBroker, ID: "b-ok", Name: "ok"},
+				Message: "Runtime broker ok reports degraded (layout: degraded)",
+			}},
+		},
+		{
 			name: "a refused conduit alone keeps the degraded item",
 			mutate: func(r *HealthSummaryResponse) {
 				r.Brokers.Items[0].Health = &HealthBrokerSelf{Status: HealthStatusDegraded, Checks: map[string]string{

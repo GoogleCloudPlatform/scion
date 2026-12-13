@@ -22,8 +22,8 @@ const HubInstanceMaxCheckNameChars = BrokerHealthMaxNameChars
 // NormalizeHubInstanceChecks returns a bounded copy of a hub instance's check
 // map for the hub-instance registry, or nil when no check is kept. It uses
 // the same rule as broker self-health (see NormalizeBrokerHealthReport):
-// each value is reduced to its leading fixed word (healthy, degraded,
-// unhealthy, available, unavailable or unknown; anything else becomes
+// each value is reduced to its leading fixed word (healthy, ok, degraded,
+// unhealthy, available, unavailable, warning or unknown; anything else becomes
 // unknown), and at most BrokerHealthMaxChecks checks are kept, the first in
 // sorted name order. Names must match ^[a-z0-9_]{1,64}$; any other name is
 // dropped.
