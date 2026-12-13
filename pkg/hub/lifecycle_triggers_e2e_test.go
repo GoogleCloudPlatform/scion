@@ -137,7 +137,7 @@ func TestLifecycleTriggers_E2E_StoppedErroredStalledAndContentFree(t *testing.T)
 			},
 		},
 	}
-	rec := doRequestAsUser(t, srv, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", createBody)
+	rec := doRequestAsUser(t, srv, f.owner, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", createBody)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var trigResp TriggerResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &trigResp))
@@ -372,7 +372,7 @@ func TestLifecycleTriggers_E2E_CrossProjectRefusedAndSourceIDEnforced(t *testing
 			"payload": map[string]any{"target": f.targetAgent.ID, "body": "hi"},
 		},
 	}
-	rec := doRequestAsUser(t, srv, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", badBody)
+	rec := doRequestAsUser(t, srv, f.owner, http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers", badBody)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.True(t, strings.Contains(rec.Body.String(), "source.id"), rec.Body.String())
 
