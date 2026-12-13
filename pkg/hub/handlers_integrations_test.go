@@ -3581,7 +3581,8 @@ func TestDisableAndEnableIntegration_Lifecycle(t *testing.T) {
 	// 7. Disabling again is idempotent.
 	rr = doReq(http.MethodPost, "/api/v1/admin/integrations/telegram/disable", "")
 	require.Equal(t, http.StatusOK, rr.Code)
-	assert.Len(t, mgr.unloadCalls, 1)
+	assert.False(t, mgr.HasPlugin("broker", "telegram"))
+	assert.False(t, fanout.HasSpoke("telegram"))
 
 	// 8. Re-enable loads the plugin with its preserved + updated config and re-wires the spoke.
 	rr = doReq(http.MethodPost, "/api/v1/admin/integrations/telegram/enable", "")
@@ -3668,7 +3669,9 @@ func TestDisableAndEnableIntegration_NotFoundAndMethodNotAllowed(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 
 	srv, st := testServer(t)
-	srv.pluginManager = newMockIntegrationManager()
+	mgr := newMockIntegrationManager()
+	mgr.plugins["telegram"] = map[string]string{}
+	srv.pluginManager = mgr
 	createTestUserWithRole(t, st, tid("nf-admin"), "nf-admin@example.com", "admin", store.SystemRoleSuperAdmin)
 	admin := NewAuthenticatedUser(tid("nf-admin"), "nf-admin@example.com", "Admin", "admin", "cli")
 
@@ -3814,4 +3817,194 @@ func TestDisableAndEnableIntegration_ConcurrentSerialized(t *testing.T) {
 	assert.True(t, vs.Server.Plugins.Broker["telegram"].Disabled, "settings.yaml must reflect final disable")
 	assert.False(t, mgr.HasPlugin("broker", "telegram"), "plugin must not remain loaded after serialized disable")
 	assert.False(t, fanout.HasSpoke("telegram"), "FanOut spoke must not remain wired after serialized disable")
+}
+
+type racingUnloadIntegrationManager struct {
+	*mockIntegrationManager
+	onUnload       func(name string)
+	configProvider plugin.BrokerConfigProvider
+	restartHook    plugin.BrokerRestartHook
+}
+
+func (r *racingUnloadIntegrationManager) UnloadPlugin(pluginType, name string) error {
+	if r.onUnload != nil {
+		r.onUnload(name)
+	}
+	return r.mockIntegrationManager.UnloadPlugin(pluginType, name)
+}
+
+func (r *racingUnloadIntegrationManager) SetBrokerConfigProvider(p plugin.BrokerConfigProvider) {
+	r.configProvider = p
+}
+
+func (r *racingUnloadIntegrationManager) OnBrokerRestart(h plugin.BrokerRestartHook) {
+	r.restartHook = h
+}
+
+func TestDisableIntegration_SupervisorRespawnRacePrunesSpoke(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+	cfgFile := filepath.Join(scionDir, "scion-telegram.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\n"), 0o600))
+	require.NoError(t, config.AddPluginToSettings("telegram", cfgFile))
+
+	fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+		{Name: "inprocess", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+		{Name: "telegram", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+	}, slog.Default())
+
+	base := newMockIntegrationManager()
+	base.plugins["telegram"] = map[string]string{"config_file": cfgFile}
+	base.brokers = map[string]eventbus.EventBus{
+		"telegram": eventbus.NewInProcessEventBus(slog.Default()),
+	}
+	mgr := &racingUnloadIntegrationManager{
+		mockIntegrationManager: base,
+		// Simulate a concurrent supervisor restartAttempt adding a new spoke
+		// after disable's pre-unload removeBrokerSpoke and before UnloadPlugin
+		// acquires m.restartLock and tears down the respawned client.
+		onUnload: func(name string) {
+			_ = fanout.AddSpoke(eventbus.NamedEventBus{
+				Name: name,
+				Bus:  eventbus.NewInProcessEventBus(slog.Default()),
+			})
+		},
+	}
+
+	srv, st := testServer(t)
+	srv.SetPluginManager(mgr)
+	srv.SetMessageBrokerProxy(NewMessageBrokerProxy(fanout, nil, nil, nil, slog.Default()))
+
+	createTestUserWithRole(t, st, tid("sup-race-admin"), "sup-race@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(tid("sup-race-admin"), "sup-race@example.com", "Admin", "admin", "cli")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/telegram/disable", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.False(t, mgr.HasPlugin("broker", "telegram"), "plugin must be unloaded")
+	assert.False(t, fanout.HasSpoke("telegram"), "post-unload reconcile must prune spoke added by racing supervisor respawn")
+
+	// Also verify the registered supervisor callbacks refuse to respawn or re-wire
+	// while settings.yaml has disabled: true.
+	require.NotNil(t, mgr.configProvider)
+	_, err := mgr.configProvider(t.Context(), "telegram")
+	require.ErrorIs(t, err, errIntegrationDisabled)
+
+	require.NotNil(t, mgr.restartHook)
+	require.NoError(t, fanout.AddSpoke(eventbus.NamedEventBus{
+		Name: "telegram",
+		Bus:  eventbus.NewInProcessEventBus(slog.Default()),
+	}))
+	require.NoError(t, mgr.restartHook("telegram"))
+	assert.False(t, fanout.HasSpoke("telegram"), "supervisor restart hook must not re-wire a disabled integration")
+}
+
+func TestInstallIntegration_RejectsDisabledIntegration(t *testing.T) {
+	for _, name := range []string{"telegram", "a2a-bridge"} {
+		t.Run(name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			scionDir := filepath.Join(tmpHome, ".scion")
+			require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+			cfgFile := filepath.Join(scionDir, "scion-"+name+".yaml")
+			require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\n"), 0o600))
+			require.NoError(t, config.AddPluginToSettings(name, cfgFile))
+			require.NoError(t, config.SetPluginDisabled(name, true))
+
+			mgr := newMockIntegrationManager()
+			mgr.brokers = map[string]eventbus.EventBus{
+				name: eventbus.NewInProcessEventBus(slog.Default()),
+			}
+			fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+				{Name: "inprocess", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+			}, slog.Default())
+
+			srv, st := testServer(t)
+			srv.pluginManager = mgr
+			srv.SetMessageBrokerProxy(NewMessageBrokerProxy(fanout, nil, nil, nil, slog.Default()))
+
+			createTestUserWithRole(t, st, tid("inst-dis-admin-"+name), "inst-dis-"+name+"@example.com", "admin", store.SystemRoleSuperAdmin)
+			admin := NewAuthenticatedUser(tid("inst-dis-admin-"+name), "inst-dis-"+name+"@example.com", "Admin", "admin", "cli")
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/"+name+"/install", nil)
+			req = req.WithContext(integSessionContext(req.Context(), admin))
+			rr := httptest.NewRecorder()
+			srv.handleAdminIntegrationByName(rr, req)
+
+			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			assert.False(t, mgr.HasPlugin("broker", name), "install must not load a disabled integration")
+			assert.False(t, fanout.HasSpoke(name), "install must not wire a spoke for a disabled integration")
+			assert.Empty(t, mgr.installCalls)
+			assert.Empty(t, mgr.loadOneCalls)
+
+			vs, err := config.LoadSingleFileVersioned(scionDir)
+			require.NoError(t, err)
+			assert.True(t, vs.Server.Plugins.Broker[name].Disabled, "settings.yaml must preserve disabled=true")
+		})
+	}
+}
+
+type hookUpdateIntegrationManager struct {
+	*mockIntegrationManager
+	onUpdate func(name string)
+}
+
+func (h *hookUpdateIntegrationManager) UpdatePlugin(name string, repoPath string) (plugin.UpdateResult, error) {
+	if h.onUpdate != nil {
+		h.onUpdate(name)
+	}
+	return h.mockIntegrationManager.UpdatePlugin(name, repoPath)
+}
+
+func TestUpdateIntegration_ConcurrentDisableReconcilesDisabled(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+	cfgFile := filepath.Join(scionDir, "scion-telegram.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\n"), 0o600))
+	require.NoError(t, config.AddPluginToSettings("telegram", cfgFile))
+
+	fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+		{Name: "inprocess", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+		{Name: "telegram", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+	}, slog.Default())
+
+	base := newMockIntegrationManager()
+	base.plugins["telegram"] = map[string]string{"config_file": cfgFile}
+	base.brokers = map[string]eventbus.EventBus{
+		"telegram": eventbus.NewInProcessEventBus(slog.Default()),
+	}
+	mgr := &hookUpdateIntegrationManager{
+		mockIntegrationManager: base,
+		// Simulate an admin disabling the integration while UpdatePlugin's build is in flight.
+		onUpdate: func(name string) {
+			require.NoError(t, config.SetPluginDisabled(name, true))
+		},
+	}
+
+	srv, st := testServer(t)
+	srv.config.MaintenanceConfig.RepoPath = t.TempDir()
+	srv.pluginManager = mgr
+	srv.SetMessageBrokerProxy(NewMessageBrokerProxy(fanout, nil, nil, nil, slog.Default()))
+
+	createTestUserWithRole(t, st, tid("upd-dis-admin"), "upd-dis@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(tid("upd-dis-admin"), "upd-dis@example.com", "Admin", "admin", "cli")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/telegram/update", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.False(t, mgr.HasPlugin("broker", "telegram"), "post-update reconcile must unload integration disabled during build")
+	assert.False(t, fanout.HasSpoke("telegram"), "post-update reconcile must remove spoke for integration disabled during build")
 }

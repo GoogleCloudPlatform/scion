@@ -554,7 +554,14 @@ func (s *Server) handleUpdateIntegrationConfig(w http.ResponseWriter, r *http.Re
 	mgr := s.pluginManager
 	s.mu.RUnlock()
 
+	// handleUpdateIntegrationConfig fast-path existence check before taking the
+	// per-integration lifecycle lock (avoiding unbounded map entries for unknown
+	// names); re-checked under the lock.
 	if mgr == nil {
+		NotFound(w, "integration")
+		return
+	}
+	if !mgr.HasPlugin("broker", name) && installedPluginSettingsEntry(name) == nil {
 		NotFound(w, "integration")
 		return
 	}
@@ -759,8 +766,8 @@ func (s *Server) handleUpdateIntegrationConfig(w http.ResponseWriter, r *http.Re
 				return
 			}
 			// The plugin may have been installed mid-session and never wired
-			// into the FanOut at startup. Ensure it has a spoke now.
-			s.ensureBrokerSpoke(mgr, name)
+			// into the FanOut at startup. Reconcile spoke state against settings.yaml.
+			_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeEnsure)
 		}
 	} else if !settingsEntry.Disabled {
 		// The plugin was installed but never loaded (required fields were
@@ -772,11 +779,13 @@ func (s *Server) handleUpdateIntegrationConfig(w http.ResponseWriter, r *http.Re
 			slog.Warn("Config saved but plugin activation failed (likely still missing required fields)",
 				"plugin", name, "error", err)
 		} else {
-			if err := s.refreshBrokerSpoke(mgr, name); err != nil { // also logged inside
+			if err := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeRefresh); err != nil { // also logged inside
 				activationWarnings = append(activationWarnings, fmt.Sprintf("plugin %q activated, but its message routing was not fully restored: %v", name, err))
 			}
 			slog.Info("Plugin activated after config update", "plugin", name)
 		}
+	} else {
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeNone)
 	}
 
 	resp := map[string]interface{}{"status": "ok"}
@@ -791,13 +800,19 @@ func (s *Server) handleRestartIntegration(w http.ResponseWriter, r *http.Request
 	mgr := s.pluginManager
 	s.mu.RUnlock()
 
+	if mgr == nil || (!mgr.HasPlugin("broker", name) && installedPluginSettingsEntry(name) == nil) {
+		NotFound(w, "integration")
+		return
+	}
+
 	defer lockIntegrationLifecycle(name)()
 
-	if mgr == nil || !mgr.HasPlugin("broker", name) {
-		if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
-			BadRequest(w, "integration is disabled; enable it before restarting")
-			return
-		}
+	if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeNone)
+		BadRequest(w, "integration is disabled; enable it before restarting")
+		return
+	}
+	if !mgr.HasPlugin("broker", name) {
 		NotFound(w, "integration")
 		return
 	}
@@ -829,9 +844,9 @@ func (s *Server) handleRestartIntegration(w http.ResponseWriter, r *http.Request
 
 	// Replace the FanOut spoke with a fresh RPC connection to the restarted
 	// plugin process. The old spoke wraps a dead connection from the killed
-	// process. refreshBrokerSpoke replaces an existing spoke or adds a new
-	// one if none existed (e.g. first install before a full hub restart).
-	refreshErr := s.refreshBrokerSpoke(mgr, name) // also logged inside
+	// process. reconcileIntegrationRuntimeLocked replaces an existing spoke or
+	// adds a new one if enabled (or tears down if disabled).
+	refreshErr := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeRefresh) // also logged inside
 
 	// Post-restart validation: check that the plugin is wired into the FanOut.
 	warnings := s.validateIntegrationWiring(name)
@@ -970,10 +985,6 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if err := s.reconfigureIntegration(r.Context(), mgr, name); err != nil {
-		slog.Warn("Plugin rebuilt but reconfigure failed", "plugin", name, "error", err)
-	}
-
 	resp := map[string]interface{}{"status": "ok"}
 	var warnings []string
 	if updateRes.Relocated {
@@ -986,8 +997,16 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request,
 			name, filepath.Dir(updateRes.PreviousPath), updateRes.BinaryPath, updateRes.PreviousPath,
 		))
 	}
-	if err := s.refreshBrokerSpoke(mgr, name); err != nil { // also logged inside
-		warnings = append(warnings, fmt.Sprintf("plugin %q updated, but its message routing was not fully restored: %v", name, err))
+	unlock := lockIntegrationLifecycle(name)
+	if entry := installedPluginSettingsEntry(name); entry == nil || !entry.Disabled {
+		if err := s.reconfigureIntegration(r.Context(), mgr, name); err != nil {
+			slog.Warn("Plugin rebuilt but reconfigure failed", "plugin", name, "error", err)
+		}
+	}
+	reconcileErr := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeRefresh)
+	unlock()
+	if reconcileErr != nil { // also logged inside
+		warnings = append(warnings, fmt.Sprintf("plugin %q updated, but its message routing was not fully restored: %v", name, reconcileErr))
 	}
 	if len(warnings) > 0 {
 		resp["warnings"] = warnings
@@ -1012,7 +1031,9 @@ func (s *Server) handleInstallIntegration(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if mgr.HasPlugin("broker", name) {
+	defer lockIntegrationLifecycle(name)()
+
+	if mgr.HasPlugin("broker", name) || installedPluginSettingsEntry(name) != nil {
 		BadRequest(w, "integration is already installed")
 		return
 	}
@@ -1136,7 +1157,7 @@ func (s *Server) handleInstallIntegration(w http.ResponseWriter, r *http.Request
 
 	// Wire the newly installed plugin into the FanOut so it receives
 	// Subscribe() calls (and can start its gateway).
-	s.ensureBrokerSpoke(mgr, name)
+	_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeEnsure)
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -1234,7 +1255,7 @@ func (s *Server) handleInstallSelfManaged(w http.ResponseWriter, r *http.Request
 		if err := s.reconfigureIntegration(r.Context(), mgr, name); err != nil {
 			slog.Warn("Self-managed plugin reconfigure failed after LoadOne", "plugin", name, "error", err)
 		}
-		s.ensureBrokerSpoke(mgr, name)
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeEnsure)
 	}
 
 	// 5. Return setup instructions.
@@ -1706,9 +1727,16 @@ func (s *Server) registerBrokerSupervision(m IntegrationManager) {
 		return
 	}
 	w.SetBrokerConfigProvider(func(ctx context.Context, name string) (map[string]string, error) {
+		if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+			return nil, errIntegrationDisabled
+		}
 		return s.resolveIntegrationMergedConfigChecked(ctx, m, name)
 	})
 	w.OnBrokerRestart(func(name string) error {
+		if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+			removeBrokerSpoke(s, name)
+			return nil
+		}
 		return s.refreshBrokerSpoke(m, name)
 	})
 }
@@ -2314,6 +2342,41 @@ func resolveIntegrationSettingsForEntry(s *Server, ctx context.Context, name str
 	return map[string]string{}
 }
 
+type integrationSpokeAction int
+
+const (
+	integrationSpokeNone integrationSpokeAction = iota
+	integrationSpokeEnsure
+	integrationSpokeRefresh
+)
+
+var errIntegrationDisabled = errors.New("integration is disabled")
+
+// reconcileIntegrationRuntimeLocked aligns the running plugin process and its
+// FanOutEventBus spoke with the persisted disabled flag in settings.yaml.
+// Callers must hold lockIntegrationLifecycle(name).
+//
+// When settings.yaml marks the integration disabled, it removes any spoke,
+// unloads the plugin (which serializes on the manager's per-plugin restart
+// lock and removes supervisor tracking), and removes any spoke a second time
+// so a concurrent supervisor restart hook that ran before UnloadPlugin
+// acquired the restart lock cannot leave a dead spoke behind.
+func reconcileIntegrationRuntimeLocked(s *Server, mgr IntegrationManager, name string, action integrationSpokeAction) error {
+	if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+		removeBrokerSpoke(s, name)
+		err := mgr.UnloadPlugin(plugin.PluginTypeBroker, name)
+		removeBrokerSpoke(s, name)
+		return err
+	}
+	switch action {
+	case integrationSpokeEnsure:
+		s.ensureBrokerSpoke(mgr, name)
+	case integrationSpokeRefresh:
+		return s.refreshBrokerSpoke(mgr, name)
+	}
+	return nil
+}
+
 // handleDisableIntegration handles POST /api/v1/admin/integrations/{name}/disable.
 // It persists disabled: true in settings.yaml (preserving the plugin's config
 // file and secrets), removes its FanOut spoke, and stops/unloads the plugin
@@ -2323,7 +2386,7 @@ func handleDisableIntegration(s *Server, w http.ResponseWriter, r *http.Request,
 	mgr := s.pluginManager
 	s.mu.RUnlock()
 
-	if mgr == nil {
+	if mgr == nil || (!mgr.HasPlugin(plugin.PluginTypeBroker, name) && installedPluginSettingsEntry(name) == nil) {
 		NotFound(w, "integration")
 		return
 	}
@@ -2337,8 +2400,9 @@ func handleDisableIntegration(s *Server, w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Already disabled and unloaded — idempotent success.
+	// Already disabled and unloaded — reconcile any stray spoke and return idempotently.
 	if !loaded && entry != nil && entry.Disabled {
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeNone)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":   "ok",
 			"disabled": true,
@@ -2367,10 +2431,7 @@ func handleDisableIntegration(s *Server, w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Remove the FanOut spoke first so no new messages are dispatched while
-	// the plugin shuts down, then stop and unload the plugin (idempotent).
-	removeBrokerSpoke(s, name)
-	if err := mgr.UnloadPlugin(plugin.PluginTypeBroker, name); err != nil {
+	if err := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeNone); err != nil {
 		slog.Error("Failed to unload integration during disable", "plugin", name, "error", err)
 		InternalError(w)
 		return
@@ -2393,7 +2454,7 @@ func handleEnableIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 	mgr := s.pluginManager
 	s.mu.RUnlock()
 
-	if mgr == nil {
+	if mgr == nil || (!mgr.HasPlugin(plugin.PluginTypeBroker, name) && installedPluginSettingsEntry(name) == nil) {
 		NotFound(w, "integration")
 		return
 	}
@@ -2409,7 +2470,7 @@ func handleEnableIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 
 	// Already enabled and running — ensure spoke is wired and return idempotently.
 	if loaded && (entry == nil || !entry.Disabled) {
-		s.ensureBrokerSpoke(mgr, name)
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeEnsure)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":   "ok",
 			"disabled": false,
@@ -2429,13 +2490,14 @@ func handleEnableIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 	}
 
 	rollback := func() {
-		removeBrokerSpoke(s, name)
-		_ = mgr.UnloadPlugin(plugin.PluginTypeBroker, name)
 		if wasDisabled {
 			if rbErr := config.SetPluginDisabled(name, true); rbErr != nil {
 				slog.Error("Failed to roll back disabled state for integration", "plugin", name, "error", rbErr)
 			}
 		}
+		removeBrokerSpoke(s, name)
+		_ = mgr.UnloadPlugin(plugin.PluginTypeBroker, name)
+		removeBrokerSpoke(s, name)
 	}
 
 	if !loaded {
@@ -2454,7 +2516,7 @@ func handleEnableIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	refreshErr := s.refreshBrokerSpoke(mgr, name)
+	refreshErr := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeRefresh)
 	if refreshErr != nil {
 		if hasFanOut, wired := hasBrokerSpoke(s, name); hasFanOut && !wired {
 			slog.Error("Failed to wire broker spoke during enable; rolling back", "plugin", name, "error", refreshErr)
