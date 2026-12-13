@@ -376,3 +376,173 @@ envVars:
 		t.Fatalf("upload binding inline export = %d (%s), want 200", allowedInlineRec.Code, allowedInlineRec.Body.String())
 	}
 }
+
+func TestProjectApp_ReferenceImportIntegrityMismatch_P84(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, st := testServer(t)
+	ctx := context.Background()
+
+	stor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	srv.SetStorage(stor)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.ProjectTemplateBundles: true,
+		experiments.ProjectApplications:    true,
+	})
+
+	const (
+		commitV1       = "1111111111111111111111111111111111111111"
+		tamperedCommit = "999999999999" // non-40-char ref resolved by fakeGH to commitV1
+		tamperedDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+		srcURL         = "https://github.com/acme/apps/tree/v0.1.0/ref-app"
+	)
+
+	appFiles := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: ref-app
+  version: 0.1.0
+application:
+  mountName: ref-app
+templates:
+  - slug: app-worker
+    path: templates/app-worker
+`),
+		"templates/app-worker/scion-agent.yaml": []byte("default_harness_config: claude\n"),
+	}
+	fakeGH := &fakeRemoteBundleGitHub{
+		refs: map[string]string{
+			"refs/tags/v0.1.0": commitV1,
+			commitV1:           commitV1,
+			tamperedCommit:     commitV1, // remote resolves to commitV1 instead of tamperedCommit
+		},
+		filesByPath: map[string]map[string][]byte{
+			"ref-app": appFiles,
+		},
+	}
+	srv.templateGitHubClient = fakeGH.client(t)
+
+	// Compute the real snapshot digest via a dry-run install so we can tamper
+	// with only one field at a time in each subtest.
+	dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		DryRun:      true,
+		SourceURL:   srcURL,
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	if dryRec.Code != http.StatusOK {
+		t.Fatalf("dryRun install = %d (%s)", dryRec.Code, dryRec.Body.String())
+	}
+	var dryPlan projecttransfer.ImportPlan
+	if err := json.Unmarshal(dryRec.Body.Bytes(), &dryPlan); err != nil {
+		t.Fatalf("decode dryPlan: %v", err)
+	}
+	realDigest := dryPlan.SnapshotDigest
+
+	buildRefBundle := func(t *testing.T, commit, digest string) ([]byte, string) {
+		t.Helper()
+		m := &projectbundle.Manifest{
+			APIVersion: projectbundle.APIVersionV1Alpha2,
+			Kind:       projectbundle.KindProjectTemplateBundle,
+			Metadata:   projectbundle.Metadata{Name: "tampered-ref", Version: "0.1.0"},
+			Application: &projectbundle.Application{
+				MountName: "ref-app",
+				Source: &projectbundle.ApplicationSource{
+					URL:    srcURL,
+					Ref:    "v0.1.0",
+					Commit: commit,
+					Digest: digest,
+				},
+			},
+		}
+		var buf bytes.Buffer
+		bundleDigest, err := projectbundle.Write(&buf, m, nil, projectbundle.Limits{})
+		if err != nil {
+			t.Fatalf("projectbundle.Write: %v", err)
+		}
+		return buf.Bytes(), bundleDigest
+	}
+
+	assertNoProjectOrBindingCreated := func(t *testing.T, beforeCount int, slug string) {
+		t.Helper()
+		projs, err := st.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 100})
+		if err != nil {
+			t.Fatalf("ListProjects: %v", err)
+		}
+		if len(projs.Items) != beforeCount {
+			t.Fatalf("project count = %d, want %d (no project row should be created)", len(projs.Items), beforeCount)
+		}
+		for _, p := range projs.Items {
+			if p.Slug == slug {
+				t.Fatalf("unexpected project %q created after integrity mismatch", slug)
+			}
+		}
+	}
+
+	cases := []struct {
+		name           string
+		slug           string
+		manifestCommit string
+		manifestDigest string
+		reqCommit      string
+		wantMsgSubstr  string
+	}{
+		{
+			name:           "tampered snapshot digest returns 409 integrity_mismatch",
+			slug:           "tampered-digest-proj",
+			manifestCommit: commitV1,
+			manifestDigest: tamperedDigest,
+			reqCommit:      commitV1,
+			wantMsgSubstr:  "application.source.digest",
+		},
+		{
+			name:           "tampered source commit returns 409 integrity_mismatch",
+			slug:           "tampered-commit-proj",
+			manifestCommit: tamperedCommit,
+			manifestDigest: realDigest,
+			reqCommit:      commitV1,
+			wantMsgSubstr:  "application.source.commit",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeProjs, err := st.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 100})
+			if err != nil {
+				t.Fatalf("ListProjects before: %v", err)
+			}
+			beforeCount := len(beforeProjs.Items)
+
+			archiveBytes, bundleDigest := buildRefBundle(t, tc.manifestCommit, tc.manifestDigest)
+			rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+				Name:                         tc.slug,
+				Slug:                         tc.slug,
+				ExpectedDigest:               bundleDigest,
+				ExpectedSourceCommit:         tc.reqCommit,
+				AcknowledgeExecutableContent: true,
+			}, archiveBytes, "")
+
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d (%s), want 409", rec.Code, rec.Body.String())
+			}
+			var errResp struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("decode error response: %v (%s)", err, rec.Body.String())
+			}
+			if errResp.Error.Code != projectbundle.ErrCodeIntegrityMismatch {
+				t.Fatalf("error code = %q, want %q (%s)", errResp.Error.Code, projectbundle.ErrCodeIntegrityMismatch, rec.Body.String())
+			}
+			if !strings.Contains(errResp.Error.Message, tc.wantMsgSubstr) {
+				t.Fatalf("error message = %q, want substring %q", errResp.Error.Message, tc.wantMsgSubstr)
+			}
+			assertNoProjectOrBindingCreated(t, beforeCount, tc.slug)
+		})
+	}
+}
