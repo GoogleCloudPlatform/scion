@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -935,7 +934,6 @@ func TestHeadlessCreate_ProjectDefaultsParityTable(t *testing.T) {
 
 	t.Run("flat_broker_all_core_settings_and_broker_gcp_sa", func(t *testing.T) {
 		f := newSchedFire(t, "parity-flat")
-		setExperimentOverrides(t, f.srv, map[string]bool{experiments.FlatRuntimeBrokers: true})
 		sa, tmpl := seedCatalogAndSA(t, f)
 
 		flatBroker := &store.RuntimeBroker{

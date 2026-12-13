@@ -129,11 +129,11 @@ func flatCloudRunDispatcher(t *testing.T, gcpID *store.GCPIdentityConfig, native
 	d := NewHTTPAgentDispatcherWithClient(memStore, client, false, slog.Default())
 	if nativeExpOn {
 		d.SetDispatchExperimentsProvider(func() []string {
-			return []string{experiments.FlatRuntimeBrokers, experiments.FlatCloudRunTarget, experiments.CloudRunNativeIdentity}
+			return []string{experiments.FlatCloudRunTarget, experiments.CloudRunNativeIdentity}
 		})
 	} else {
 		d.SetDispatchExperimentsProvider(func() []string {
-			return []string{experiments.FlatRuntimeBrokers, experiments.FlatCloudRunTarget}
+			return []string{experiments.FlatCloudRunTarget}
 		})
 	}
 	agent := &store.Agent{
@@ -362,7 +362,6 @@ func TestFlatCloudRunNativeIdentity_TokensWithheldAndMintRefused(t *testing.T) {
 				f.Server.SetGCPTokenGenerator(gen)
 				attachFlatBrokerToMintFixture(t, f, "cloudrun", tag)
 				setExperimentOverrides(t, f.Server, map[string]bool{
-					experiments.FlatRuntimeBrokers:     true,
 					experiments.FlatCloudRunTarget:     flatCloudRunExpOn,
 					experiments.CloudRunNativeIdentity: nativeExpOn,
 				})
@@ -400,7 +399,6 @@ func TestFlatCloudRunNativeIdentity_TokensWithheldAndMintRefused(t *testing.T) {
 			f := newGCPMintFixture(t, "flat-"+nonCRType)
 			attachFlatBrokerToMintFixture(t, f, nonCRType, nonCRType)
 			setExperimentOverrides(t, f.Server, map[string]bool{
-				experiments.FlatRuntimeBrokers:     true,
 				experiments.FlatCloudRunTarget:     true,
 				experiments.CloudRunNativeIdentity: true,
 			})
@@ -724,7 +722,6 @@ func TestFlatCloudRunNativeIdentity_EndToEndHubHTTPAssignPassthroughAndRefusal(t
 			f.srv.SetGCPTokenGenerator(&countingGCPTokenGenerator{})
 
 			setExperimentOverrides(t, f.srv, map[string]bool{
-				experiments.FlatRuntimeBrokers:     true,
 				experiments.FlatCloudRunTarget:     true,
 				experiments.CloudRunNativeIdentity: nativeExpOn,
 			})

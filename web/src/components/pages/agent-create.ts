@@ -69,8 +69,6 @@ import { getPublicSettings } from '../../client/server-feature-flags.js';
 import {
   execContainersEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
-  FLAT_BROKERS_FLAG,
-  isFeatureEnabled,
   neverSuspendEnabled,
   projectTemplateOverridesEnabled,
 } from '../../utils/feature-flags.js';
@@ -217,7 +215,6 @@ export class ScionPageAgentCreate extends LitElement {
         ? { id: broker.id, name: broker.name || broker.id, flat: isFlatBroker(broker) }
         : null,
       profile: this.effectiveProfile,
-      flatBrokersEnabled: isFeatureEnabled(FLAT_BROKERS_FLAG),
       gcpServiceAccounts: this.gcp.gcpServiceAccounts,
     });
   }
@@ -243,7 +240,6 @@ export class ScionPageAgentCreate extends LitElement {
         ? {
             brokerId: broker.id,
             brokerLabel: broker.name || broker.id,
-            flatBrokersEnabled: isFeatureEnabled(FLAT_BROKERS_FLAG),
           }
         : null
     );

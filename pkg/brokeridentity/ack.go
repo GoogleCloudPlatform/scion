@@ -50,7 +50,7 @@ func (e *AckError) Error() string {
 	switch e.Code {
 	case api.ErrCodeRuntimeTargetAckMissing:
 		return fmt.Sprintf("%s (%s): the Hub did not acknowledge the runtime target binding for Runtime Broker %s; "+
-			"it does not support flat Runtime Brokers. Finish the Hub rollout (every replica, with hub.flat_runtime_brokers on) "+
+			"it does not support flat Runtime Brokers. Finish the Hub rollout (every replica) "+
 			"before enabling this instance", e.Code, e.Phase, e.RuntimeBrokerID)
 	default:
 		return fmt.Sprintf("%s (%s): the Hub acknowledged a different binding for Runtime Broker %s (expected %s, got %s); refusing to activate",

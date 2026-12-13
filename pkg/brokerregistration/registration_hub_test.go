@@ -52,8 +52,8 @@ const realHubDevToken = "scion_dev_brokerregistration_test_0123456789abcdef"
 // repeated runs of one test (-count) never share a database.
 var realHubSeq atomic.Int64
 
-// newRealHub runs the in-process Hub (SQLite) with hub.flat_runtime_brokers
-// on and a dev user that may create Runtime Brokers.
+// newRealHub runs the in-process Hub (SQLite) with a dev user that may create
+// Runtime Brokers.
 func newRealHub(t *testing.T) (*httptest.Server, store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -68,10 +68,6 @@ func newRealHub(t *testing.T) (*httptest.Server, store.Store) {
 	require.NoError(t, entc.AutoMigrate(ctx, client))
 	s := entadapter.NewCompositeStore(client)
 	t.Cleanup(func() { _ = s.Close() })
-
-	_, err = s.UpsertHubSetting(ctx, "experiments",
-		json.RawMessage(fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.FlatRuntimeBrokers)), "test", -1, "managed")
-	require.NoError(t, err)
 
 	cfg := hub.DefaultServerConfig()
 	cfg.DevAuthToken = realHubDevToken
@@ -216,7 +212,7 @@ func newCloudRunRealHub(t *testing.T, checker store.CallerPermissionChecker) (*h
 	t.Cleanup(func() { _ = s.Close() })
 
 	_, err = s.UpsertHubSetting(ctx, "experiments",
-		json.RawMessage(fmt.Sprintf(`{"overrides":{%q:true,%q:true}}`, experiments.FlatRuntimeBrokers, experiments.FlatCloudRunTarget)), "test", -1, "managed")
+		json.RawMessage(fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.FlatCloudRunTarget)), "test", -1, "managed")
 	require.NoError(t, err)
 
 	cfg := hub.DefaultServerConfig()

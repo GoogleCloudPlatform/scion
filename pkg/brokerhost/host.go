@@ -29,11 +29,6 @@
 // the process, otherwise the remote activation validation), and only a bound
 // result builds and starts the instance's Runtime Broker server.
 //
-// Flat instances stay within the hub.flat_runtime_brokers experiment, which
-// the Hub enforces for every flat instance: a new flat instance's first
-// registration and every create on a flat Runtime Broker are refused while it
-// is off. A flat instance whose row already exists re-registers with it off.
-//
 // The host owns the process-wide HTTP listener. Its routing follows the
 // CONFIGURED cardinality: with exactly one instance configured, the listener
 // serves that instance (when active); with more than one configured, it

@@ -15,13 +15,9 @@
  */
 
 /**
- * A mocked hub for the Brokers area gate suite (broker UI Option A, slice
- * A1). Every request is answered here: a signed-in member, one flat broker
- * for the list and detail pages, and an empty but well-formed body for
- * every other hub request. The test pins the hub.flat_runtime_brokers
- * experiment through window.__SCION_FEATURES__; the experiments endpoint
- * deliberately reports the opposite value, so the test also shows that the
- * pinned value wins.
+ * A mocked hub for the Brokers area suite (broker UI Option A). Every request
+ * is answered here: a signed-in member, one flat broker for the list and
+ * detail pages, and an empty but well-formed body for every other hub request.
  */
 
 import type { Page } from '@playwright/test';
@@ -43,12 +39,11 @@ const BROKER = {
 
 export async function setupHub(
   page: Page,
-  options: { flatBrokers: boolean; canReadHealth?: boolean }
+  options: { canReadHealth?: boolean } = {}
 ): Promise<void> {
-  const { flatBrokers, canReadHealth = false } = options;
+  const { canReadHealth = false } = options;
 
-  await page.addInitScript((enabled: boolean) => {
-    window.__SCION_FEATURES__ = { 'hub.flat_runtime_brokers': enabled };
+  await page.addInitScript(() => {
     // No SSE server behind the mocks.
     window.EventSource = class extends EventTarget {
       onopen: (() => void) | null = null;
@@ -60,7 +55,7 @@ export async function setupHub(
       }
       close(): void {}
     } as unknown as typeof EventSource;
-  }, flatBrokers);
+  });
 
   // Registered first, so the specific routes below take precedence.
   await page.route('**/api/**', (route) => {
@@ -79,7 +74,7 @@ export async function setupHub(
   );
   await page.route('**/api/v1/settings/public', (route) => route.fulfill({ json: {} }));
   await page.route('**/api/v1/experiments', (route) =>
-    route.fulfill({ json: { experiments: { 'hub.flat_runtime_brokers': !flatBrokers } } })
+    route.fulfill({ json: { experiments: {} } })
   );
   await page.route('**/api/v1/system/status', (route) =>
     route.fulfill({ json: { complete: true } })

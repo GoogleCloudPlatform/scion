@@ -165,22 +165,6 @@ describe('full page loads keep the base path', () => {
 });
 
 describe('sites moved to client-side navigation hand the router the app path', () => {
-  it('pages/broker-detail.ts: Unregister goes to /brokers', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => Promise.resolve(new Response(null, { status: 204 })))
-    );
-    const { ScionPageBrokerDetail } = await import('../components/pages/broker-detail.js');
-    const el = new ScionPageBrokerDetail() as unknown as Record<string, unknown> & {
-      handleUnregister(): Promise<void>;
-    };
-    el.broker = { id: 'b1', name: 'b1' };
-    el.brokerId = 'b1';
-    await el.handleUnregister();
-    expect(navs).toEqual(['/brokers']);
-    expect(written).toBeNull();
-  });
-
   it('pages/broker-area-configure.ts: Unregister goes to /brokers', async () => {
     vi.stubGlobal(
       'fetch',

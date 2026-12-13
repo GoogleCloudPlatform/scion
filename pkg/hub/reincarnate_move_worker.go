@@ -160,7 +160,6 @@ func (s *Server) recheckMoveEligibility(ctx context.Context, agentID string, mv 
 		BundleExperimentEnabled:   s.experimentEnabled(experiments.AgentMoveBundle),
 		BundleStorageError:        moveBundleStorageCheck(s.GetStorage()),
 		ProjectID:                 mv.ProjectID,
-		FlatRuntimeBrokersEnabled: s.experimentEnabled(experiments.FlatRuntimeBrokers),
 		FlatCloudRunTargetEnabled: s.experimentEnabled(experiments.FlatCloudRunTarget),
 		Probes: moveProbes{
 			Reachable:        func(b *store.RuntimeBroker) bool { return s.brokerRecordReachable(ctx, b) },

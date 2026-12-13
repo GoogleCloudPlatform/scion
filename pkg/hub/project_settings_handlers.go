@@ -543,7 +543,7 @@ func (s *Server) validateDefaultGCPIdentity(w http.ResponseWriter, ctx context.C
 	}
 
 	// The per-broker map is likewise validated only when the request
-	// replaces it. Writes are gated on hub.flat_runtime_brokers.
+	// replaces it.
 	if present[projectSettingsFieldGCPIdentitySAIDByBroker] {
 		if !s.validateBrokerDefaultSAIDs(w, ctx, project, merged.DefaultGCPIdentityServiceAccountIDByBroker) {
 			return nil, false
@@ -790,20 +790,12 @@ func defaultBrokerLabel(broker *store.RuntimeBroker) string {
 }
 
 // validateBrokerDefaultSAIDs checks the per-broker default service account map
-// a request sets against the stored one. Writes that set or modify the map are
-// gated on experiments.FlatRuntimeBrokers (412 experiment_disabled). Added or
-// changed entries must name an existing flat Runtime Broker and a verified
-// service account reachable from the project; unchanged and removed entries
-// (including stale entries for since-deleted brokers) are always allowed.
+// a request sets against the stored one. Added or changed entries must name an
+// existing flat Runtime Broker and a verified service account reachable from
+// the project; unchanged and removed entries (including stale entries for
+// since-deleted brokers) are always allowed.
 func (s *Server) validateBrokerDefaultSAIDs(w http.ResponseWriter, ctx context.Context, project *store.Project, byBroker map[string]string) bool {
 	stored := brokerDefaultSAIDsFromAnnotations(project.Annotations)
-	if !s.experimentEnabled(experiments.FlatRuntimeBrokers) {
-		if !maps.Equal(stored, byBroker) {
-			writeRuntimeTargetRefusal(w, experimentDisabledRefusal(experiments.FlatRuntimeBrokers))
-			return false
-		}
-		return true
-	}
 	if len(byBroker) > maxBrokerDefaultSAEntries && !profileKeysSubset(byBroker, stored) {
 		BadRequest(w, fmt.Sprintf("defaultGCPIdentityServiceAccountIDByBroker: at most %d entries are allowed", maxBrokerDefaultSAEntries))
 		return false

@@ -66,7 +66,6 @@
         "experiments.hub.effective_permissions:boolean",
         "experiments.hub.exec_containers:boolean",
         "experiments.hub.exec_schedules:boolean",
-        "experiments.hub.flat_runtime_brokers:boolean",
         "experiments.hub.github_extra_repos:boolean",
         "experiments.hub.github_triggers:boolean",
         "experiments.hub.jira_integration:boolean",

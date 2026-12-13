@@ -30,7 +30,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -65,7 +64,6 @@ func createSettingsFlatBroker(t *testing.T, s store.Store, idSuffix, name, targe
 
 func TestProjectSettings_BrokerDefaultSA_RoundTripPreserveClearAndResolved(t *testing.T) {
 	srv, s := testServer(t)
-	setFlatExperiment(t, srv, true)
 	project := createTestProjectForSettings(t, s)
 	flat := createSettingsFlatBroker(t, s, "cr", "cr-east", "cloudrun")
 	sa := newSettingsTestSA(t, s, project.ID, "sa-broker")
@@ -107,77 +105,12 @@ func TestProjectSettings_BrokerDefaultSA_RoundTripPreserveClearAndResolved(t *te
 	assert.NotContains(t, stored.Annotations, projectSettingDefaultGCPIdentitySAIDByBroker)
 }
 
-func TestProjectSettings_BrokerDefaultSA_ExperimentGate(t *testing.T) {
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false, linkFlat: true})
-	sa := newSettingsTestSA(t, f.s, f.project.ID, "sa-exp")
-	url := "/api/v1/projects/" + f.project.ID + "/settings"
-
-	// A no-op full-body PUT sending defaultGCPIdentityServiceAccountIDByBroker: {} when nothing
-	// is stored (stored == nil) succeeds cleanly while hub.flat_runtime_brokers is off.
-	rec := doRequest(t, f.srv, http.MethodPut, url, map[string]interface{}{
-		"defaultModel": "claude-haiku",
-		"defaultGCPIdentityServiceAccountIDByBroker": map[string]string{},
-	})
-	require.Equal(t, http.StatusOK, rec.Code, "empty-map no-op PUT with nothing stored must succeed when experiment is off: %s", rec.Body.String())
-	assert.Nil(t, getProjectSettings(t, f.srv, f.project.ID).DefaultGCPIdentityServiceAccountIDByBroker)
-
-	// Writing a new per-broker default while hub.flat_runtime_brokers is off returns 412 experiment_disabled.
-	rec = doRequest(t, f.srv, http.MethodPut, url, map[string]interface{}{
-		"defaultGCPIdentityServiceAccountIDByBroker": map[string]string{f.flat.ID: sa.ID},
-	})
-	details := requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-	assert.Equal(t, experiments.FlatRuntimeBrokers, details["experiment"])
-	assert.Nil(t, getProjectSettings(t, f.srv, f.project.ID).DefaultGCPIdentityServiceAccountIDByBroker)
-
-	// Enable experiment, store an entry, then disable experiment again:
-	// - GET still succeeds cleanly
-	// - Unrelated partial PUT and full-body PUT carrying the unchanged map succeed (no wedge)
-	// - Modifying the map while experiment is off is refused with 412 experiment_disabled
-	// - Read helper ignores the stored annotation while experiment is off
-	setFlatExperiment(t, f.srv, true)
-	rec = doRequest(t, f.srv, http.MethodPut, url, map[string]interface{}{
-		"defaultGCPIdentityServiceAccountIDByBroker": map[string]string{f.flat.ID: sa.ID},
-	})
-	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
-
-	setFlatExperiment(t, f.srv, false)
-	assert.Equal(t, map[string]string{f.flat.ID: sa.ID},
-		getProjectSettings(t, f.srv, f.project.ID).DefaultGCPIdentityServiceAccountIDByBroker)
-
-	rec = doRequest(t, f.srv, http.MethodPut, url, map[string]interface{}{"defaultModel": "claude-sonnet"})
-	require.Equal(t, http.StatusOK, rec.Code, "unrelated partial PUT must succeed when experiment is off: %s", rec.Body.String())
-
-	rec = doRequest(t, f.srv, http.MethodPut, url, map[string]interface{}{
-		"defaultModel": "claude-opus",
-		"defaultGCPIdentityServiceAccountIDByBroker": map[string]string{f.flat.ID: sa.ID},
-	})
-	require.Equal(t, http.StatusOK, rec.Code, "full-body PUT keeping unchanged map must not wedge unrelated edits: %s", rec.Body.String())
-
-	otherSA := newSettingsTestSA(t, f.s, f.project.ID, "sa-exp-2")
-	rec = doRequest(t, f.srv, http.MethodPut, url, map[string]interface{}{
-		"defaultGCPIdentityServiceAccountIDByBroker": map[string]string{f.flat.ID: otherSA.ID},
-	})
-	details = requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-	assert.Equal(t, experiments.FlatRuntimeBrokers, details["experiment"])
-
-	projReloaded, err := f.s.GetProject(context.Background(), f.project.ID)
-	require.NoError(t, err)
-	pinned := &store.Agent{
-		ID: "a1", ProjectID: f.project.ID, RuntimeBrokerID: f.flat.ID,
-		PinnedRuntimeBrokerID: f.flat.ID, PinnedRuntimeTargetID: f.flat.RuntimeTarget.ID, PinnedRuntimeTargetType: f.flat.RuntimeTarget.Type,
-	}
-	gotSA, err := f.srv.brokerDefaultSA(context.Background(), pinned, f.flat.ID, projReloaded)
-	require.NoError(t, err)
-	assert.Empty(t, gotSA, "by-broker default must be ignored at read when hub.flat_runtime_brokers is off")
-}
-
 func TestProjectSettings_BrokerDefaultSA_ValidationAndAuthz(t *testing.T) {
 	var failSAID string
 	srv, s := testServer(t)
 	_, fault := installStoreFault(t, srv, func(inner store.Store, fault *storeFaultSwitch) store.Store {
 		return &failedBrokerSAStatusStore{Store: inner, fault: fault, saID: &failSAID}
 	})
-	setFlatExperiment(t, srv, true)
 
 	project := createTestProjectForSettings(t, s)
 	flatDocker := createSettingsFlatBroker(t, s, "docker", "flat-docker", "docker")
@@ -309,7 +242,6 @@ func (f *failedBrokerSAStatusStore) GetGCPServiceAccount(ctx context.Context, id
 
 func TestProjectSettings_BrokerDefaultSA_DeletedBrokerCleanupAndReadIgnore(t *testing.T) {
 	srv, s := testServer(t)
-	setFlatExperiment(t, srv, true)
 	project := createTestProjectForSettings(t, s)
 	flatGone := createSettingsFlatBroker(t, s, "gone", "flat-gone", "cloudrun")
 	flatKeep := createSettingsFlatBroker(t, s, "keep", "flat-keep", "docker")
@@ -412,7 +344,6 @@ type brokerDefaultLadderFixture struct {
 func newBrokerDefaultLadderFixture(t *testing.T) *brokerDefaultLadderFixture {
 	t.Helper()
 	f := bypassAgentsSetup(t)
-	setFlatExperiment(t, f.srv, true)
 	markBrokerStockProfiles(t, f, "remote")
 
 	ctx := context.Background()

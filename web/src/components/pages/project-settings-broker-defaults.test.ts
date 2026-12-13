@@ -17,24 +17,14 @@
 /**
  * ptone/scion#8185 (sub-issue of ptone/scion#4895): the Project Settings
  * editor for the per-broker default GCP service account map
- * (defaultGCPIdentityServiceAccountIDByBroker), gated behind
- * hub.flat_runtime_brokers (FLAT_BROKERS_FLAG).
+ * (defaultGCPIdentityServiceAccountIDByBroker).
  */
 
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
-import { FEATURE_FLAGS_CHANGED_EVENT, FLAT_BROKERS_FLAG } from '../../utils/feature-flags.js';
 import type { ScionPageProjectSettings } from './project-settings.js';
 
 const F = 'defaultGCPIdentityServiceAccountIDByBroker';
-
-function setFlatBrokersFlag(on: boolean): void {
-  window.__SCION_FEATURES__ = {
-    ...(window.__SCION_FEATURES__ ?? {}),
-    [FLAT_BROKERS_FLAG]: on,
-  };
-  window.dispatchEvent(new Event(FEATURE_FLAGS_CHANGED_EVENT));
-}
 
 const PROJECT_RESPONSE = {
   id: 'proj-1',
@@ -206,49 +196,11 @@ describe('project-settings: Per Runtime Broker default service accounts', () => 
     await import('./project-settings.js');
   }, 30_000);
 
-  beforeEach(() => {
-    setFlatBrokersFlag(true);
-  });
-
   afterEach(() => {
     element?.remove();
     element = null;
-    delete window.__SCION_FEATURES__;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-  });
-
-  it('hides Per Runtime Broker and omits defaultGCPIdentityServiceAccountIDByBroker on save when hub.flat_runtime_brokers is off', async () => {
-    setFlatBrokersFlag(false);
-    const puts: Array<Record<string, unknown>> = [];
-    element = await mount({
-      settings: {
-        defaultMaxDuration: '1h',
-        [F]: { 'flat-cr': 'sa-a' },
-      },
-      puts,
-    });
-    expect(maybeSection(element)).toBeNull();
-
-    // Saving an unrelated project setting MUST omit defaultGCPIdentityServiceAccountIDByBroker
-    // (never send {}) so stored per-broker entries are preserved and Hub 412 is not triggered.
-    element.configDefaultMaxDuration = '2h';
-    await element.updateComplete;
-    await element.handleSaveConfig();
-    expect(puts).toHaveLength(1);
-    expect(puts[0]!.defaultMaxDuration).toBe('2h');
-    expect(F in puts[0]!).toBe(false);
-  });
-
-  it('dynamically shows and hides Per Runtime Broker on FEATURE_FLAGS_CHANGED_EVENT', async () => {
-    setFlatBrokersFlag(false);
-    element = await mount({ settings: { [F]: { 'flat-cr': 'sa-a' } } });
-    expect(maybeSection(element)).toBeNull();
-
-    setFlatBrokersFlag(true);
-    await element.updateComplete;
-    expect(maybeSection(element)).not.toBeNull();
-    expect(rowFor(element, 'flat-cr')).not.toBeNull();
   });
 
   it('renders only flat Runtime Brokers (excluding legacy profile brokers) and shows effective identity per flat broker', async () => {

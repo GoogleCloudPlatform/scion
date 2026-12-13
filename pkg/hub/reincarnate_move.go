@@ -312,9 +312,6 @@ type moveEligibilityInput struct {
 	// ProjectID is the agent's project ID, included in runtime_broker_not_linked
 	// refusal details for unlinked flat targets.
 	ProjectID string
-	// FlatRuntimeBrokersEnabled reports whether the hub.flat_runtime_brokers
-	// experiment is enabled on the Hub.
-	FlatRuntimeBrokersEnabled bool
 	// FlatCloudRunTargetEnabled reports whether the hub.flat_cloudrun_target
 	// experiment is enabled on the Hub.
 	FlatCloudRunTargetEnabled bool
@@ -555,12 +552,6 @@ func evaluateMoveChecks(in moveEligibilityInput, mode moveEvalMode) (MoveVerdict
 			fmt.Sprintf("pinned agents on flat Runtime Brokers can only move to another flat Runtime Broker; moving to legacy Runtime Broker %s is not supported", dstName))
 	}
 	if dst.IsFlat() {
-		if !in.FlatRuntimeBrokersEnabled {
-			v, ref := fail(http.StatusPreconditionFailed, ErrCodeExperimentDisabled,
-				fmt.Sprintf("moving onto flat Runtime Broker %s requires the %s experiment", dstName, experiments.FlatRuntimeBrokers))
-			ref.Details = map[string]interface{}{"experiment": experiments.FlatRuntimeBrokers}
-			return v, ref
-		}
 		exp, canonical := flatTargetTypeCheck(dst.RuntimeTarget.Type)
 		if !canonical {
 			r := flatTargetTypeNotCanonicalRefusal(dst.RuntimeTarget.Type)

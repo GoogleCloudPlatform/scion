@@ -334,9 +334,7 @@ func TestBrokerPolicy_FlatRegistrationAndPreserveSettings(t *testing.T) {
 	hubAdmin := newHubAdminUser(t, s, "bp-flat-admin")
 	superAdmin := newSuperAdminUser(t, s, "bp-flat-super")
 
-	setBrokerPolicyStateWithOverrides(t, srv, s, true, true, map[string]bool{
-		experiments.FlatRuntimeBrokers: true,
-	})
+	setBrokerPolicyStateWithOverrides(t, srv, s, true, true, nil)
 
 	memberAuth := func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+mintInteractiveUserJWT(t, srv, member))
@@ -380,9 +378,7 @@ func TestBrokerPolicy_FlatRegistrationAndPreserveSettings(t *testing.T) {
 	// against existing unmanaged legacy and flat brokers while policy is off
 	// upgrades AdminManaged=true while leaving preserved settings untouched, and
 	// audits prior_admin_managed=false -> admin_managed=true.
-	setBrokerPolicyStateWithOverrides(t, srv, s, true, false, map[string]bool{
-		experiments.FlatRuntimeBrokers: true,
-	})
+	setBrokerPolicyStateWithOverrides(t, srv, s, true, false, nil)
 
 	legacyExisting := &store.RuntimeBroker{
 		ID:        api.NewUUID(),

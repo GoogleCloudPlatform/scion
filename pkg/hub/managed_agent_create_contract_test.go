@@ -71,129 +71,114 @@ func TestManagedAgentCreate_BrokerlessProject(t *testing.T) {
 // TestManagedAgentCreate_FlatBrokerProject_ExplicitAndLegacyAdapter verifies
 // that both the primary explicit selector (ManagedAgent: true) and the bounded
 // legacy adapter (Profile: ManagedAgentsProfile) bypass flat Runtime Brokers
-// completely — even when hub.flat_runtime_brokers is enabled (or disabled),
-// the project's default/only Runtime Broker is a flat instance, and the project
-// configures scion.io/active-profile and per-profile GCP SA defaults.
+// completely — even when the project's default/only Runtime Broker is a flat
+// instance, and the project configures scion.io/active-profile and per-profile
+// GCP SA defaults.
 func TestManagedAgentCreate_FlatBrokerProject_ExplicitAndLegacyAdapter(t *testing.T) {
-	for _, expOn := range []bool{true, false} {
-		t.Run(fmt.Sprintf("flat_experiment_%v", expOn), func(t *testing.T) {
-			f := newFlatHubFixture(t, flatHubOpts{experimentOn: expOn, linkFlat: true})
-			backend := newInteractionLedgerBackend()
-			useManagedBackend(t, backend)
-			setAgentQuotaLimits(t, f.s)
+	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+	backend := newInteractionLedgerBackend()
+	useManagedBackend(t, backend)
+	setAgentQuotaLimits(t, f.s)
 
-			ctx := context.Background()
-			// Make the flat Runtime Broker the project's ONLY linked and default broker,
-			// and configure project-level active-profile + per-profile SA annotations.
-			require.NoError(t, f.s.RemoveProjectProvider(ctx, f.project.ID, f.legacy.ID))
-			f.project.DefaultRuntimeBrokerID = f.flat.ID
-			f.project.Annotations = map[string]string{
-				store.AnnotationProjectActiveProfile:          "k8s-prod",
-				projectSettingDefaultGCPIdentitySAIDByProfile: `{"k8s-prod":"sa-nonexistent"}`,
-			}
-			require.NoError(t, f.s.UpdateProject(ctx, f.project))
+	ctx := context.Background()
+	// Make the flat Runtime Broker the project's ONLY linked and default broker,
+	// and configure project-level active-profile + per-profile SA annotations.
+	require.NoError(t, f.s.RemoveProjectProvider(ctx, f.project.ID, f.legacy.ID))
+	f.project.DefaultRuntimeBrokerID = f.flat.ID
+	f.project.Annotations = map[string]string{
+		store.AnnotationProjectActiveProfile:          "k8s-prod",
+		projectSettingDefaultGCPIdentitySAIDByProfile: `{"k8s-prod":"sa-nonexistent"}`,
+	}
+	require.NoError(t, f.s.UpdateProject(ctx, f.project))
 
-			// Control: when hub.flat_runtime_brokers is off, ordinary container create
-			// against the flat default broker is refused with 412 experiment_disabled.
-			if !expOn {
-				ctrlRec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
-					Name:      "ctrl-container",
-					ProjectID: f.project.ID,
-					Task:      "container work",
-				})
-				require.Equal(t, http.StatusPreconditionFailed, ctrlRec.Code, ctrlRec.Body.String())
-			}
-
-			cases := []struct {
-				name  string
-				route string
-				req   CreateAgentRequest
-			}{
-				{
-					name:  "explicit_selector_top_level_route",
-					route: "/api/v1/agents",
-					req: CreateAgentRequest{
-						Name:         "mgd-explicit-top",
-						ProjectID:    f.project.ID,
-						ManagedAgent: true,
-						Task:         "analyze architecture",
-						WorkspaceFiles: []transfer.FileInfo{
-							{Path: "README.md", Size: 12, Hash: "sha256:deadbeef"},
-						},
-					},
+	cases := []struct {
+		name  string
+		route string
+		req   CreateAgentRequest
+	}{
+		{
+			name:  "explicit_selector_top_level_route",
+			route: "/api/v1/agents",
+			req: CreateAgentRequest{
+				Name:         "mgd-explicit-top",
+				ProjectID:    f.project.ID,
+				ManagedAgent: true,
+				Task:         "analyze architecture",
+				WorkspaceFiles: []transfer.FileInfo{
+					{Path: "README.md", Size: 12, Hash: "sha256:deadbeef"},
 				},
-				{
-					name:  "explicit_selector_project_route",
-					route: "/api/v1/projects/" + f.project.ID + "/agents",
-					req: CreateAgentRequest{
-						Name:         "mgd-explicit-proj",
-						ManagedAgent: true,
-						Task:         "analyze architecture",
-					},
-				},
-				{
-					name:  "legacy_profile_adapter_top_level_route",
-					route: "/api/v1/agents",
-					req: CreateAgentRequest{
-						Name:      "mgd-legacy-top",
-						ProjectID: f.project.ID,
-						Profile:   ManagedAgentsProfile,
-						Task:      "legacy caller task",
-					},
-				},
-				{
-					name:  "legacy_profile_adapter_project_route",
-					route: "/api/v1/projects/" + f.project.ID + "/agents",
-					req: CreateAgentRequest{
-						Name:    "mgd-legacy-proj",
-						Profile: ManagedAgentsProfile,
-						Task:    "legacy caller task",
-					},
-				},
-				{
-					name:  "both_explicit_and_legacy_sentinel",
-					route: "/api/v1/agents",
-					req: CreateAgentRequest{
-						Name:         "mgd-both",
-						ProjectID:    f.project.ID,
-						ManagedAgent: true,
-						Profile:      ManagedAgentsProfile,
-						Task:         "idempotent dual caller",
-					},
-				},
-			}
+			},
+		},
+		{
+			name:  "explicit_selector_project_route",
+			route: "/api/v1/projects/" + f.project.ID + "/agents",
+			req: CreateAgentRequest{
+				Name:         "mgd-explicit-proj",
+				ManagedAgent: true,
+				Task:         "analyze architecture",
+			},
+		},
+		{
+			name:  "legacy_profile_adapter_top_level_route",
+			route: "/api/v1/agents",
+			req: CreateAgentRequest{
+				Name:      "mgd-legacy-top",
+				ProjectID: f.project.ID,
+				Profile:   ManagedAgentsProfile,
+				Task:      "legacy caller task",
+			},
+		},
+		{
+			name:  "legacy_profile_adapter_project_route",
+			route: "/api/v1/projects/" + f.project.ID + "/agents",
+			req: CreateAgentRequest{
+				Name:    "mgd-legacy-proj",
+				Profile: ManagedAgentsProfile,
+				Task:    "legacy caller task",
+			},
+		},
+		{
+			name:  "both_explicit_and_legacy_sentinel",
+			route: "/api/v1/agents",
+			req: CreateAgentRequest{
+				Name:         "mgd-both",
+				ProjectID:    f.project.ID,
+				ManagedAgent: true,
+				Profile:      ManagedAgentsProfile,
+				Task:         "idempotent dual caller",
+			},
+		},
+	}
 
-			for _, tc := range cases {
-				t.Run(tc.name, func(t *testing.T) {
-					rec := doRequest(t, f.srv, http.MethodPost, tc.route, tc.req)
-					row := requireManagedCreated(t, rec, f.s)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequest(t, f.srv, http.MethodPost, tc.route, tc.req)
+			row := requireManagedCreated(t, rec, f.s)
 
-					var resp CreateAgentResponse
-					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-					assert.Empty(t, resp.Warnings, "must not emit flatDefaultProfileDroppedWarning for managed agents")
-					assert.Empty(t, resp.UploadURLs, "must not enter broker workspace-bootstrap provisioning")
+			var resp CreateAgentResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Empty(t, resp.Warnings, "must not emit flatDefaultProfileDroppedWarning for managed agents")
+			assert.Empty(t, resp.UploadURLs, "must not enter broker workspace-bootstrap provisioning")
 
-					assert.Equal(t, "managed:"+backend.Name(), row.Runtime)
-					assert.True(t, isManagedAgentRuntime(row.Runtime))
-					assert.Empty(t, row.RuntimeBrokerID, "must not resolve or attach flat Runtime Broker")
-					assert.False(t, row.IsPinned(), "must not pin managed agent to flat Runtime Broker")
-					assert.Empty(t, row.PinnedRuntimeBrokerID)
-					assert.Empty(t, row.PinnedRuntimeTargetID)
-					assert.Empty(t, row.PinnedRuntimeTargetType)
+			assert.Equal(t, "managed:"+backend.Name(), row.Runtime)
+			assert.True(t, isManagedAgentRuntime(row.Runtime))
+			assert.Empty(t, row.RuntimeBrokerID, "must not resolve or attach flat Runtime Broker")
+			assert.False(t, row.IsPinned(), "must not pin managed agent to flat Runtime Broker")
+			assert.Empty(t, row.PinnedRuntimeBrokerID)
+			assert.Empty(t, row.PinnedRuntimeTargetID)
+			assert.Empty(t, row.PinnedRuntimeTargetType)
 
-					require.NotNil(t, row.AppliedConfig)
-					assert.Empty(t, row.AppliedConfig.Profile, "req.Profile sentinel must be cleared and active-profile must not be applied")
-					require.NotNil(t, row.AppliedConfig.CreateInputs)
-					assert.Empty(t, row.AppliedConfig.CreateInputs.Profile, "CreateInputs.Profile must remain empty")
-					assert.Nil(t, row.AppliedConfig.GCPIdentity, "per-profile GCP SA default must not apply to managed agents")
+			require.NotNil(t, row.AppliedConfig)
+			assert.Empty(t, row.AppliedConfig.Profile, "req.Profile sentinel must be cleared and active-profile must not be applied")
+			require.NotNil(t, row.AppliedConfig.CreateInputs)
+			assert.Empty(t, row.AppliedConfig.CreateInputs.Profile, "CreateInputs.Profile must remain empty")
+			assert.Nil(t, row.AppliedConfig.GCPIdentity, "per-profile GCP SA default must not apply to managed agents")
 
-					assert.False(t, f.client.createCalled, "Runtime Broker dispatcher must never be called")
-					assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.flat.ID),
-						"managed agents must consume zero per-broker quota on the flat Runtime Broker")
-					assert.True(t, hasReservation(t, f.s, store.LimitMaxAgentsPerProject, row.ID),
-						"managed agents still hold a per-project quota slot")
-				})
-			}
+			assert.False(t, f.client.createCalled, "Runtime Broker dispatcher must never be called")
+			assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.flat.ID),
+				"managed agents must consume zero per-broker quota on the flat Runtime Broker")
+			assert.True(t, hasReservation(t, f.s, store.LimitMaxAgentsPerProject, row.ID),
+				"managed agents still hold a per-project quota slot")
 		})
 	}
 }

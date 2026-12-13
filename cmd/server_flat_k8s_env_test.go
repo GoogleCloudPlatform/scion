@@ -67,7 +67,7 @@ func TestPrepareFlatInstance_NonDockerTarget_AmbientClusterIgnored(t *testing.T)
 	isolateKubernetesEnv(t)
 
 	s := newTestStore(t)
-	srv := flatTestHub(t, s, true)
+	srv := flatTestHub(t, s)
 	inst := flatTestInstance()
 	inst.RuntimeTarget.Type = "kubernetes"
 	opts := hub.EmbeddedFlatRegistrationOptions{Endpoint: "http://localhost:9800"}

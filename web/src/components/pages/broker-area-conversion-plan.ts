@@ -21,9 +21,8 @@
  * It renders GET /api/v1/runtime-brokers/{id}/conversion-plan: the plan the
  * Runtime Broker reported (proposed instances, profile map, findings) and
  * what the Hub adds (bound agents, providing projects, capacity). It is
- * shown, and the plan fetched, only with the hub.flat_runtime_brokers
- * experiment on and only for a legacy Runtime Broker; the Hub checks the
- * experiment again and decides what is returned. Agents and projects the
+ * shown, and the plan fetched, only for a legacy Runtime Broker; the Hub
+ * decides what is returned. Agents and projects the
  * caller cannot read appear only as counts. Every string is rendered as
  * text. There are no actions: applying a plan is not part of this page.
  */
@@ -48,7 +47,6 @@ import {
   type ConversionPlanResponse,
   type SplitGroup,
 } from '../../shared/conversion-plan.js';
-import { FLAT_BROKERS_FLAG, isFeatureEnabled } from '../../utils/feature-flags.js';
 import { apiFetch } from '../../client/api.js';
 import { formatInstantWithZone } from '../../utils/time.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
@@ -126,9 +124,9 @@ export class ScionBrokerAreaConversionPlan extends LitElement {
     `,
   ];
 
-  /** Whether the section is shown: the experiment is on and the broker is legacy. */
+  /** Whether the section is shown: the broker is legacy. */
   private get active(): boolean {
-    return !!this.broker && isFeatureEnabled(FLAT_BROKERS_FLAG) && !isFlatBroker(this.broker);
+    return !!this.broker && !isFlatBroker(this.broker);
   }
 
   override updated(): void {
@@ -382,7 +380,8 @@ export class ScionBrokerAreaConversionPlan extends LitElement {
         ? html`<p class="plan-note">${terminalAgents} finished agents are not listed.</p>`
         : nothing}
       <p class="plan-note">
-        Agents cannot move onto a flat Runtime Broker today; finish or recreate them before the host
+        Move active agents onto another flat Runtime Broker with
+        <code>scion agent reincarnate --broker</code> (or finish/recreate them) before the host
         switches.
       </p>
       ${projects.length > 0

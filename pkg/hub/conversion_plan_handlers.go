@@ -22,7 +22,6 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/capacityplan"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -60,16 +59,11 @@ var errConversionPlanAgentPages = errors.New("bound-agent scan exceeded its page
 // /api/v1/runtime-brokers/{id}/conversion-plan: the legacy Runtime Broker's
 // stored conversion plan snapshot, plus the bound agents, the providing
 // projects and the capacity plan, which the Hub computes itself. It is
-// read-only. It needs the flat Runtime Brokers experiment (checked here,
-// in the Hub) and broker read access; agents and projects are filtered by
+// read-only. It needs broker read access; agents and projects are filtered by
 // the caller's own read access, and hidden ones are only counted.
 func (s *Server) handleBrokerConversionPlan(w http.ResponseWriter, r *http.Request, brokerID string) {
 	if r.Method != http.MethodGet {
 		MethodNotAllowed(w, http.MethodGet)
-		return
-	}
-	if !s.experimentEnabled(experiments.FlatRuntimeBrokers) {
-		NotFound(w, "route")
 		return
 	}
 	ctx := r.Context()

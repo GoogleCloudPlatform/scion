@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,7 +48,6 @@ func restartFlatHub(t *testing.T, f *flatHubFixture, experimentOn bool) {
 	f.srv = srv
 	f.client = &mockRuntimeBrokerClient{}
 	srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(f.s, f.client, false, slog.Default()))
-	setFlatExperiment(t, srv, experimentOn)
 }
 
 type flatHubOpts struct {
@@ -71,11 +69,6 @@ type flatHubFixture struct {
 	// storeWrapper and storeFault are set when flatHubOpts.storeWrap is.
 	storeWrapper store.Store
 	storeFault   *storeFaultSwitch
-}
-
-func setFlatExperiment(t *testing.T, srv *Server, enabled bool) {
-	t.Helper()
-	setExperimentOverrides(t, srv, map[string]bool{experiments.FlatRuntimeBrokers: enabled})
 }
 
 // setExperimentOverrides stores exactly the given explicit experiment
@@ -140,7 +133,6 @@ func newFlatHubFixture(t *testing.T, opts flatHubOpts) *flatHubFixture {
 
 	client := &mockRuntimeBrokerClient{}
 	srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
-	setFlatExperiment(t, srv, opts.experimentOn)
 
 	flat, err := s.GetRuntimeBroker(ctx, flat.ID)
 	require.NoError(t, err)
@@ -203,10 +195,9 @@ func flatMemberUser(t *testing.T, s store.Store, projectID, name string) *store.
 	return u
 }
 
-func newFlatRegFixture(t *testing.T, experimentOn bool) *flatRegFixture {
+func newFlatRegFixture(t *testing.T, _ bool) *flatRegFixture {
 	t.Helper()
 	srv, s := testServer(t)
-	setFlatExperiment(t, srv, experimentOn)
 	return &flatRegFixture{
 		srv: srv, s: s,
 		operator: newHubMemberUser(t, s, "flat-reg-operator"),

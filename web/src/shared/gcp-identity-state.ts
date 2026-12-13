@@ -71,7 +71,6 @@ export interface GcpProjectDefaults {
 export interface GcpFlatBrokerTarget {
   brokerId: string;
   brokerLabel?: string | undefined;
-  flatBrokersEnabled: boolean;
 }
 
 /**
@@ -123,8 +122,6 @@ export class GcpIdentityState {
   flatBrokerId = '';
   /** Display label for the selected flat Runtime Broker; set by the page. */
   flatBrokerLabel = '';
-  /** Whether hub.flat_runtime_brokers is enabled in the browser session; set by the page. */
-  flatBrokersEnabled = false;
 
   private readonly listeners = new Set<() => void>();
 
@@ -168,13 +165,11 @@ export class GcpIdentityState {
   ): void {
     const flatBrokerId = flatTarget?.brokerId ?? '';
     const flatBrokerLabel = flatTarget?.brokerLabel ?? '';
-    const flatBrokersEnabled = flatTarget?.flatBrokersEnabled ?? false;
     if (
       this.targetKubernetesOnly === targetKubernetesOnly &&
       this.profile === profile &&
       this.flatBrokerId === flatBrokerId &&
-      this.flatBrokerLabel === flatBrokerLabel &&
-      this.flatBrokersEnabled === flatBrokersEnabled
+      this.flatBrokerLabel === flatBrokerLabel
     ) {
       return;
     }
@@ -182,7 +177,6 @@ export class GcpIdentityState {
     this.profile = profile;
     this.flatBrokerId = flatBrokerId;
     this.flatBrokerLabel = flatBrokerLabel;
-    this.flatBrokersEnabled = flatBrokersEnabled;
     this.notify();
   }
 
@@ -307,9 +301,9 @@ export class GcpIdentityState {
     return !!this.profile && !!this.projectGCPIdentityProfileDefaults[this.profile];
   }
 
-  /** Service account ID configured for the selected flat broker when hub.flat_runtime_brokers is on. */
+  /** Service account ID configured for the selected flat broker. */
   get selectedBrokerDefaultServiceAccountId(): string {
-    if (!this.flatBrokersEnabled || !this.flatBrokerId) return '';
+    if (!this.flatBrokerId) return '';
     return this.projectGCPIdentityBrokerDefaults[this.flatBrokerId] ?? '';
   }
 

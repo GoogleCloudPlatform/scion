@@ -126,7 +126,6 @@ func TestFlatRegistration_RuntimeTargetTakenAfterCheckRefused(t *testing.T) {
 	srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *targetHolderHidingStore {
 		return &targetHolderHidingStore{Store: inner, fault: f, targetID: target.ID}
 	})
-	setFlatExperiment(t, srv, true)
 	holder := &store.RuntimeBroker{ID: tid("flat-race-holder"), Name: "flat-race-holder", Slug: "flat-race-holder", Status: store.BrokerStatusOffline, RuntimeTarget: &target}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, holder))
 	fault.Arm()

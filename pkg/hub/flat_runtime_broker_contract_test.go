@@ -46,7 +46,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -191,40 +190,29 @@ func TestFlatCreate_ExpectedTargetTowardLegacyBrokerRejected(t *testing.T) {
 	d := requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMismatch)
 	assert.Equal(t, "", d["actualRuntimeTargetId"], "a legacy row has no runtime target")
 	f.noAgentWritten(t, "toward-legacy")
-
-	// Experiment off: the same request gets 412 experiment_disabled.
-	setFlatExperiment(t, f.srv, false)
-	rec = f.create(t, map[string]interface{}{
-		"name": "toward-legacy-off", "runtimeBrokerId": f.legacy.ID, "task": "t",
-		"expectedRuntimeTargetId": f.flat.RuntimeTarget.ID,
-	})
-	requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-	f.noAgentWritten(t, "toward-legacy-off")
 }
 
 func TestFlatCreate_CheckPrecedence(t *testing.T) {
 	ctx := context.Background()
-	t.Run("new create: empty-per-agent capability 412 before experiment_disabled", func(t *testing.T) {
-		f := newFlatHubFixture(t, flatHubOpts{experimentOn: false, linkFlat: true})
+	t.Run("new create: empty-per-agent capability 412 before target mismatch", func(t *testing.T) {
+		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 		f.project.Labels = map[string]string{store.LabelWorkspaceMode: string(store.SharingModeEmptyPerAgent)}
 		require.NoError(t, f.s.UpdateProject(ctx, f.project))
 		rec := f.create(t, map[string]interface{}{"name": "p1", "runtimeBrokerId": f.flat.ID, "task": "t",
 			"profile": "local", "expectedRuntimeTargetId": "other"})
 		requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeUnsupportedCapability)
-		// With the capability present, the flat refusal is experiment_disabled.
+		// With the capability present, the flat refusal is runtime_target_mismatch.
 		f.flat.Capabilities.EmptyPerAgentWorkspace = true
 		require.NoError(t, f.s.UpdateRuntimeBroker(ctx, f.flat))
 		rec = f.create(t, map[string]interface{}{"name": "p1", "runtimeBrokerId": f.flat.ID, "task": "t",
 			"profile": "local", "expectedRuntimeTargetId": "other"})
-		requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
+		requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMismatch)
 		f.noAgentWritten(t, "p1")
 	})
-	t.Run("new create: experiment, then target, then profile", func(t *testing.T) {
-		f := newFlatHubFixture(t, flatHubOpts{experimentOn: false, linkFlat: true})
+	t.Run("new create: target, then profile", func(t *testing.T) {
+		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 		body := map[string]interface{}{"name": "p2", "runtimeBrokerId": f.flat.ID, "task": "t",
 			"profile": "local", "expectedRuntimeTargetId": "other"}
-		requireAPIError(t, f.create(t, body), http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-		setFlatExperiment(t, f.srv, true)
 		requireAPIError(t, f.create(t, body), http.StatusConflict, ErrCodeRuntimeTargetMismatch)
 		delete(body, "expectedRuntimeTargetId")
 		requireAPIError(t, f.create(t, body), http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
@@ -325,15 +313,7 @@ func TestFlatCreate_PinsPlacementAndSendsExpectedTarget(t *testing.T) {
 	assert.Equal(t, f.flat.RuntimeTarget.ID, jsonField(t, f.client.lastCreateReq, "expectedRuntimeTargetId"))
 }
 
-func TestFlatCreate_ExperimentOffRejected(t *testing.T) {
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false, linkFlat: true})
-	rec := f.create(t, map[string]interface{}{"name": "off", "runtimeBrokerId": f.flat.ID, "task": "t"})
-	d := requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-	assert.Equal(t, experiments.FlatRuntimeBrokers, d["experiment"])
-	f.noAgentWritten(t, "off")
-}
-
-func TestFlatCreate_ExperimentOffExistingPinnedAgentLifecycleWorks(t *testing.T) {
+func TestFlatCreate_ExistingPinnedAgentLifecycleWorks(t *testing.T) {
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false, linkFlat: true})
 	a := f.pinnedAgent(t, "resume-me", string(state.PhaseStopped))
 	// No runtimeBrokerId: the resolved default (legacy) differs from the
@@ -383,14 +363,14 @@ func TestFlatCreate_ExistingAgentChecksUseAgentBrokerNotResolved(t *testing.T) {
 }
 
 func TestFlatCreate_DeleteAndRecreateChecksBeforeDelete(t *testing.T) {
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false, linkFlat: true})
+	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 	// A legacy agent still provisioning, re-created with gatherEnv: the
 	// env-gather re-provisioning branch deletes and re-creates it. Re-creating
-	// it on the flat row is a new create, refused (experiment off) before the
-	// delete.
+	// it on the flat row with a mismatching expected target is refused before
+	// the delete.
 	old := f.unpinnedAgentOn(t, "recreate-me", f.legacy.ID, string(state.PhaseProvisioning))
-	rec := f.create(t, map[string]interface{}{"name": "recreate-me", "runtimeBrokerId": f.flat.ID, "task": "t", "gatherEnv": true})
-	requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
+	rec := f.create(t, map[string]interface{}{"name": "recreate-me", "runtimeBrokerId": f.flat.ID, "task": "t", "gatherEnv": true, "expectedRuntimeTargetId": "other"})
+	requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMismatch)
 	still, err := f.s.GetAgent(context.Background(), old.ID)
 	require.NoError(t, err, "the existing agent row must not be deleted")
 	assert.Equal(t, f.legacy.ID, still.RuntimeBrokerID)
@@ -406,18 +386,16 @@ func TestFlatCreate_ExistingAgentWithoutBrokerTreatedAsNewCreate(t *testing.T) {
 			return &racingPinStore{Store: inner, fault: fault}
 		}})
 
-	// The new-create checks run: with the experiment off the first placement
-	// is refused and nothing is pinned or dispatched.
-	off := f.unpinnedAgentOn(t, "no-broker-off", "", string(state.PhaseCreated))
-	setFlatExperiment(t, f.srv, false)
-	rec := f.create(t, map[string]interface{}{"name": "no-broker-off", "runtimeBrokerId": f.flat.ID, "task": "t"})
-	requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-	gotOff, err := f.s.GetAgent(ctx, off.ID)
+	// The new-create checks run: a mismatching expectedRuntimeTargetId is
+	// refused and nothing is pinned or dispatched.
+	bad := f.unpinnedAgentOn(t, "no-broker-mismatch", "", string(state.PhaseCreated))
+	rec := f.create(t, map[string]interface{}{"name": "no-broker-mismatch", "runtimeBrokerId": f.flat.ID, "task": "t", "expectedRuntimeTargetId": "other"})
+	requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMismatch)
+	gotBad, err := f.s.GetAgent(ctx, bad.ID)
 	require.NoError(t, err)
-	assert.False(t, gotOff.IsPinned())
-	assert.Equal(t, "", gotOff.RuntimeBrokerID)
+	assert.False(t, gotBad.IsPinned())
+	assert.Equal(t, "", gotBad.RuntimeBrokerID)
 	assert.False(t, f.client.startCalled)
-	setFlatExperiment(t, f.srv, true)
 
 	// Success: pinned with runtime_broker_id in one state_version-bumping
 	// write before the start dispatch, which carries the expected target.
@@ -627,7 +605,7 @@ func TestFlatCreate_AuthorizationBeforeFlatChecks(t *testing.T) {
 
 	// Positive control: the same request from an admitted caller gets the
 	// first flat code.
-	requireAPIError(t, f.create(t, body), http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
+	requireAPIError(t, f.create(t, body), http.StatusConflict, ErrCodeRuntimeTargetMismatch)
 	f.noAgentWritten(t, "authz-first")
 }
 
@@ -655,7 +633,6 @@ func TestLegacyCreate_AgentCallerCreateTimeLinkUnchanged(t *testing.T) {
 	f := brokerLinkAuthzSetup(t)
 	f.unlinked.AutoProvide = false
 	require.NoError(t, f.store.UpdateRuntimeBroker(context.Background(), f.unlinked))
-	setFlatExperiment(t, f.srv, true)
 
 	// An agent caller with agent-create scope names an explicit, unlinked
 	// legacy row: the resolver's project-update CheckAccess denies it, so it
@@ -1629,19 +1606,6 @@ func TestFlatScheduledCreate_PinsPlacement(t *testing.T) {
 		"flatCreatePlacement ran before applyScheduledProjectDefaultGCPIdentity and deriveAgentConfig")
 }
 
-func TestFlatScheduledCreate_ExperimentOffRefused(t *testing.T) {
-	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false})
-	p := f.flatOnlyProject(t)
-	err := fireScheduledCreate(t, f.srv, f.s, p.ID, "scheduled-off")
-	require.Error(t, err, "the scheduler records a failed run")
-	var refusal *RuntimeTargetRefusal
-	require.True(t, errors.As(err, &refusal), "a typed refusal, got %v", err)
-	assert.Equal(t, ErrCodeExperimentDisabled, refusal.Code)
-	_, getErr := f.s.GetAgentBySlug(context.Background(), p.ID, "scheduled-off")
-	assert.ErrorIs(t, getErr, store.ErrNotFound, "refused before any write")
-	assert.False(t, f.client.createCalled)
-}
-
 // --- links and auto-provide --------------------------------------------------
 
 func TestFlatAutoProvide_NoAutomaticProjectLink(t *testing.T) {
@@ -1916,19 +1880,6 @@ func TestFlatRegistration_ReRegistrationRequiresOwner(t *testing.T) {
 	assert.Equal(t, f.target.ID, resp.RuntimeTarget.ID)
 }
 
-func TestFlatRegistration_ExperimentOffRejectsNewAllowsExisting(t *testing.T) {
-	f := newFlatRegFixture(t, true)
-	id := f.registerFlat(t, tid("flat-reg-existing"), "flat-existing")
-	setFlatExperiment(t, f.srv, false)
-
-	rec := f.register(t, f.operator, CreateBrokerRegistrationRequest{BrokerID: tid("flat-reg-new"), Name: "flat-new", RuntimeTarget: f.target})
-	d := requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-	assert.Equal(t, experiments.FlatRuntimeBrokers, d["experiment"])
-
-	rec = f.register(t, f.operator, CreateBrokerRegistrationRequest{BrokerID: id, Name: "flat-existing", RuntimeTarget: f.target})
-	require.Equal(t, http.StatusCreated, rec.Code, "an existing flat row re-registers with the experiment off: %s", rec.Body.String())
-}
-
 // requireNameConflictDetails asserts the runtime_broker_name_conflict details
 // carry name and slug only: no other Runtime Broker's ID appears anywhere in
 // the response.
@@ -1998,12 +1949,7 @@ func embeddedRegCode(err error) string {
 // TestFlatRegistration_EmbeddedPathUsesSharedRules is F-arrange: its act
 // step goes through registerEmbeddedFlatForTest, whose body P1.2 replaces.
 func TestFlatRegistration_EmbeddedPathUsesSharedRules(t *testing.T) {
-	f := newFlatRegFixture(t, false)
-	// Experiment off: a new embedded flat registration is refused like an
-	// HTTP one.
-	_, err := registerEmbeddedFlatForTest(t, f.srv, tid("embedded-new"), "embedded-new", f.target)
-	assert.Equal(t, ErrCodeExperimentDisabled, embeddedRegCode(err))
-	setFlatExperiment(t, f.srv, true)
+	f := newFlatRegFixture(t, true)
 	row, err := registerEmbeddedFlatForTest(t, f.srv, tid("embedded-new"), "embedded-new", f.target)
 	require.NoError(t, err)
 	require.NotNil(t, row.RuntimeTarget)
@@ -2033,10 +1979,11 @@ func TestFlatRegistration_EmbeddedSideDuties(t *testing.T) {
 	assert.NotEqual(t, row.ID, global.DefaultRuntimeBrokerID, "no default for the flat row")
 
 	// No legacy fallback: a fresh server that refuses on first boot
-	// (experiment off) is not embedded and creates no legacy row.
-	fresh := newFlatRegFixture(t, false)
+	// (cloudrun target experiment off) is not embedded and creates no legacy row.
+	fresh := newFlatRegFixture(t, true)
 	freshID := tid("embedded-refused-first-boot")
-	_, err = registerEmbeddedFlatForTest(t, fresh.srv, freshID, "embedded-refused", fresh.target)
+	cloudRunTarget := &api.RuntimeTargetDescriptor{ID: tid("embedded-refused-target"), Type: "cloudrun", DisplayName: "Cloud Run"}
+	_, err = registerEmbeddedFlatForTest(t, fresh.srv, freshID, "embedded-refused", cloudRunTarget)
 	require.Error(t, err)
 	assert.Equal(t, ErrCodeExperimentDisabled, embeddedRegCode(err))
 	assert.False(t, fresh.srv.isEmbeddedBroker(freshID), "not embedded after a refusal")

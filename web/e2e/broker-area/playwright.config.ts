@@ -20,10 +20,8 @@ import { chromiumLaunchOptions } from '../../playwright-chromium.js';
 
 const CI = !!process.env.CI;
 
-// Brokers area gate (broker UI Option A, slice A1). No hub, agents or
-// credentials: every hub request is mocked via page.route in mock-api.ts,
-// and each test pins the hub.flat_runtime_brokers experiment through
-// window.__SCION_FEATURES__ before the app loads.
+// Brokers area suite (broker UI Option A). No hub, agents or credentials:
+// every hub request is mocked via page.route in mock-api.ts.
 export default defineConfig({
   testDir: '.',
   testMatch: '**/*.pw.ts',

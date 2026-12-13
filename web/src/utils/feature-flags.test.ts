@@ -101,7 +101,6 @@ describe('feature-flags: starred messages flag removed', () => {
 
 describe('feature-flags: batch-1 default-on experiments', () => {
   const defaultOnBatch = [
-    'hub.flat_runtime_brokers',
     'hub.user_delete_force_cascade',
     'web.artifact_manage_access',
     'web.artifact_review_editor',

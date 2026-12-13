@@ -73,7 +73,6 @@ func newOwnedBrokerFixtureWithStore(t *testing.T, flat bool, name string, instal
 		if install != nil {
 			install(srv)
 		}
-		setFlatExperiment(t, srv, true)
 		f := &flatRegFixture{
 			srv: srv, s: s,
 			operator: newHubMemberUser(t, s, "flat-reg-operator"),

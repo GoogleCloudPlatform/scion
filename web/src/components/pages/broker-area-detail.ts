@@ -15,11 +15,9 @@
  */
 
 /**
- * Brokers area detail page (broker UI Option A, slice A1).
+ * Brokers area detail page (broker UI Option A).
  *
- * Rendered for /brokers/{id} while the hub.flat_runtime_brokers experiment
- * is on (client/broker-routes.ts); the existing detail page renders
- * otherwise. Tabs (?tab=):
+ * Rendered for /brokers/{id} (client/broker-routes.ts). Tabs (?tab=):
  *
  * - overview: runtime target card, capacity, capabilities, legacy profiles,
  *   the read-only conversion plan of a legacy broker, and the read-only
@@ -48,6 +46,7 @@ import { stateManager } from '../../client/state.js';
 import { brokerTypeBadgeStyles } from '../shared/resource-styles.js';
 import { brokerAreaStyles } from '../shared/broker-area-styles.js';
 import {
+  brokerApprovalTooltip,
   brokerPolicyStyles,
   canManageBrokerApproval,
   renderAdminManagedBadge,
@@ -375,20 +374,22 @@ export class ScionPageBrokerAreaDetail extends LitElement {
         ${canManageBrokerApproval(broker)
           ? html`
               <div slot="actions" class="header-actions">
-                <sl-button
-                  size="small"
-                  variant=${broker.adminManaged ? 'default' : 'primary'}
-                  data-testid="broker-approval-action"
-                  ?loading=${this.approvalLoading}
-                  ?disabled=${this.approvalLoading}
-                  @click=${() => this.handleToggleApproval()}
-                >
-                  <sl-icon
-                    slot="prefix"
-                    name=${broker.adminManaged ? 'shield-x' : 'shield-check'}
-                  ></sl-icon>
-                  ${broker.adminManaged ? 'Revoke' : 'Approve'}
-                </sl-button>
+                <sl-tooltip content=${brokerApprovalTooltip(Boolean(broker.adminManaged))} hoist>
+                  <sl-button
+                    size="small"
+                    variant=${broker.adminManaged ? 'default' : 'primary'}
+                    data-testid="broker-approval-action"
+                    ?loading=${this.approvalLoading}
+                    ?disabled=${this.approvalLoading}
+                    @click=${() => this.handleToggleApproval()}
+                  >
+                    <sl-icon
+                      slot="prefix"
+                      name=${broker.adminManaged ? 'shield-x' : 'shield-check'}
+                    ></sl-icon>
+                    ${broker.adminManaged ? 'Revoke' : 'Approve'}
+                  </sl-button>
+                </sl-tooltip>
               </div>
             `
           : nothing}

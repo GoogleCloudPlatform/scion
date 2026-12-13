@@ -273,17 +273,6 @@ func TestPresentationHeartbeat_IgnoredWithoutAWrite(t *testing.T) {
 		assert.Equal(t, stored, f.row(t, f.flat.ID).RuntimeTargetPresentation)
 		assert.Contains(t, f.logs.String(), "ignoring runtimeTargetPresentation sent with a request identity other than the broker itself")
 	})
-
-	t.Run("experiment off", func(t *testing.T) {
-		setFlatExperiment(t, f.srv, false)
-		t.Cleanup(func() { setFlatExperiment(t, f.srv, true) })
-		f.logs.Reset()
-		before := len(f.rec.snapshot())
-		sendAsBroker(t, f.srv, f.flat.ID, presentationBeat(other, target, 100, 60, nil))
-		assert.Len(t, f.rec.snapshot(), before, "the store is never called")
-		assert.Equal(t, stored, f.row(t, f.flat.ID).RuntimeTargetPresentation)
-		assert.Contains(t, f.logs.String(), "reason=experiment_off")
-	})
 }
 
 // TestPresentationHeartbeat_OmissionKeepsAndRestoreRepopulates: a heartbeat

@@ -24,7 +24,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -42,7 +41,6 @@ import (
 // presentation leaves the stored value unchanged.
 const (
 	presentationIgnoredOmitted       = "omitted"
-	presentationIgnoredExperimentOff = "experiment_off"
 	presentationIgnoredSchemaVersion = "unknown_schema_version"
 	presentationIgnoredLegacyRow     = "legacy_row"
 	presentationIgnoredTarget        = "target_mismatch"
@@ -97,9 +95,6 @@ func (s *Server) ApplyRuntimeTargetPresentation(ctx context.Context, brokerID, t
 	}
 	if p == nil {
 		return ignore(presentationIgnoredOmitted)
-	}
-	if !s.experimentEnabled(experiments.FlatRuntimeBrokers) {
-		return ignore(presentationIgnoredExperimentOff)
 	}
 	if p.SchemaVersion != api.RuntimeTargetPresentationSchemaVersion {
 		return ignore(presentationIgnoredSchemaVersion, "schema_version", p.SchemaVersion)

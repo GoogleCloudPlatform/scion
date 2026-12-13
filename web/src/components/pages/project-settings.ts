@@ -104,8 +104,6 @@ import {
 import {
   accessConstraintsEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
-  FLAT_BROKERS_FLAG,
-  isFeatureEnabled,
   projectTemplateOverridesEnabled,
   tokenBudgetsEnabled,
   trajectoryCaptureEnabled,
@@ -2608,20 +2606,18 @@ export class ScionPageProjectSettings extends LitElement {
       }
     }
 
-    if (isFeatureEnabled(FLAT_BROKERS_FLAG)) {
-      const brokerMap = brokerMapFromRows(this.brokerDefaultRows);
-      const knownBrokerIds = new Set(this.knownFlatProjectBrokers.map((b) => b.id));
-      const brokerIds = [
-        ...this.knownFlatProjectBrokers.map((b) => b.id),
-        ...this.brokerDefaultRows
-          .filter((r) => r.brokerId && !knownBrokerIds.has(r.brokerId))
-          .map((r) => r.brokerId),
-      ];
-      for (const id of brokerIds) {
-        const eff = effectiveIdentityForBroker(id, brokerMap, project, hub);
-        if (eff.mode === 'assign' && eff.serviceAccountId) {
-          referenced.add(eff.serviceAccountId);
-        }
+    const brokerMap = brokerMapFromRows(this.brokerDefaultRows);
+    const knownBrokerIds = new Set(this.knownFlatProjectBrokers.map((b) => b.id));
+    const brokerIds = [
+      ...this.knownFlatProjectBrokers.map((b) => b.id),
+      ...this.brokerDefaultRows
+        .filter((r) => r.brokerId && !knownBrokerIds.has(r.brokerId))
+        .map((r) => r.brokerId),
+    ];
+    for (const id of brokerIds) {
+      const eff = effectiveIdentityForBroker(id, brokerMap, project, hub);
+      if (eff.mode === 'assign' && eff.serviceAccountId) {
+        referenced.add(eff.serviceAccountId);
       }
     }
 
@@ -3076,12 +3072,10 @@ export class ScionPageProjectSettings extends LitElement {
   }
 
   /**
-   * The per-broker default service account editor for flat Runtime Brokers,
-   * shown only when `hub.flat_runtime_brokers` is enabled (ptone/scion#8185).
+   * The per-broker default service account editor for flat Runtime Brokers
+   * (ptone/scion#8185).
    */
   private renderBrokerDefaults(canEdit: boolean): TemplateResult | typeof nothing {
-    if (!isFeatureEnabled(FLAT_BROKERS_FLAG)) return nothing;
-
     const rows = this.brokerDefaultRows;
     const known = this.knownFlatProjectBrokers;
     const knownIds = new Set(known.map((b) => b.id));
@@ -3640,10 +3634,7 @@ export class ScionPageProjectSettings extends LitElement {
       return;
     }
 
-    // Preserve contract: when hub.flat_runtime_brokers is off, never send
-    // defaultGCPIdentityServiceAccountIDByBroker so stored entries stay intact
-    // and the Hub's 412 experiment_disabled write check is never triggered.
-    const brokerDefaultsDirty = isFeatureEnabled(FLAT_BROKERS_FLAG) && this.brokerDefaultsDirty;
+    const brokerDefaultsDirty = this.brokerDefaultsDirty;
     if (brokerDefaultsDirty) {
       if (this.brokerDefaultRows.some((row) => brokerRowProblem(row, this.brokerDefaultRows))) {
         this.settingsError = 'Complete or remove the incomplete per-broker default rows.';

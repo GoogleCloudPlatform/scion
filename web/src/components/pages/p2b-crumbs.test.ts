@@ -57,7 +57,6 @@ beforeAll(async () => {
   await Promise.all([
     import('./template-detail.js'),
     import('./harness-config-detail.js'),
-    import('./broker-detail.js'),
     import('./broker-area-detail.js'),
     import('./skill-detail.js'),
     import('./skill-create.js'),
@@ -290,7 +289,6 @@ describe('Phase 2b breadcrumb trails', () => {
 
   describe('loading states on detail-header P2b pages', () => {
     it.each([
-      ['scion-page-broker-detail', 'Brokers', '/brokers'],
       ['scion-page-skill-detail', 'Skills', '/skills'],
       ['scion-page-admin-group-detail', 'Groups', '/admin/groups'],
       ['scion-page-admin-role-detail', 'Roles', '/admin/roles'],

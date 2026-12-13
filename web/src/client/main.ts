@@ -51,11 +51,7 @@ import {
   type TerminalWorkspaceModule,
 } from './terminal-workspace-loader.js';
 import { showToast } from '../utils/toast.js';
-import {
-  ACCESS_CONSTRAINTS_FLAG,
-  FLAT_BROKERS_FLAG,
-  isFeatureEnabled,
-} from '../utils/feature-flags.js';
+import { ACCESS_CONSTRAINTS_FLAG, isFeatureEnabled } from '../utils/feature-flags.js';
 import { resolveBrokerRoute } from './broker-routes.js';
 import { applyServerFeatureFlags } from './server-feature-flags.js';
 import { apiFetch } from './api.js';
@@ -1263,7 +1259,7 @@ const NOT_FOUND_ROUTE: RouteConfig = {
  * Resolves a URL path to a route configuration
  */
 function resolveRoute(path: string): RouteConfig {
-  const brokerRoute = resolveBrokerRoute(path, isFeatureEnabled(FLAT_BROKERS_FLAG));
+  const brokerRoute = resolveBrokerRoute(path);
   if (brokerRoute) return brokerRoute;
   for (const route of ROUTES) {
     if (route.pattern.test(path)) {

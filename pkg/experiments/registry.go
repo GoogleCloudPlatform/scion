@@ -162,18 +162,10 @@ const UATSecretReadSelector = "hub.uat_secret_read_selector"
 // exactly as before.
 const K8sWorkloadIdentitySetup = "hub.k8s_workload_identity_setup"
 
-// FlatRuntimeBrokers gates flat (single-target) Runtime Brokers: the hub
-// accepts single-target Runtime Broker registrations, pins new agents to
-// that target and refuses mismatched dispatches
-// (.design/flat-runtime-brokers-contract.md). It is enforced in hub server
-// code; Runtime Brokers do not need it (their flat behaviour comes from
-// their own configuration).
-const FlatRuntimeBrokers = "hub.flat_runtime_brokers"
-
 // FlatCloudRunTarget gates the flat Cloud Run runtime target (runtime target
-// type "cloudrun") on top of FlatRuntimeBrokers: with it off, the hub
-// refuses a new flat registration whose target type is cloudrun and agent
-// create on a flat Runtime Broker whose stored target type is cloudrun
+// type "cloudrun"): with it off, the hub refuses a new flat registration whose
+// target type is cloudrun and agent create on a flat Runtime Broker whose
+// stored target type is cloudrun
 // (.design/flat-runtime-brokers/p5-cloudrun-amendment.md, CR5). An existing
 // cloudrun row still re-registers, so turning it off stops new agents
 // without stranding the row. It is enforced in hub server code and is not
@@ -1242,23 +1234,9 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-02-14",
 	},
 	{
-		Name:        FlatRuntimeBrokers,
-		Title:       "Flat Runtime Brokers",
-		Description: "Lets a Runtime Broker serve exactly one runtime target with a stable identity: the hub accepts single-target Runtime Broker registrations, pins new agents to that target and rejects mismatched dispatches. Existing profile-based Runtime Brokers are unchanged. The web layer only lets the web UI read the flag (presentation only); every hub check is LayerServer. With it on, the web UI shows the Brokers area.",
-		Default:     true,
-		Layers: []Layer{
-			LayerServer,
-			LayerWeb,
-		},
-		Stage:    StageAlpha,
-		Issue:    "ptone/scion#2926",
-		Owner:    "runtime-broker",
-		ReviewBy: "2027-03-31",
-	},
-	{
 		Name:        FlatCloudRunTarget,
 		Title:       "Flat Cloud Run runtime target",
-		Description: "Lets a flat Runtime Broker serve a Cloud Run runtime target (target type cloudrun). Requires hub.flat_runtime_brokers. With it off, the hub refuses a new flat registration whose target type is cloudrun, and agent create on a flat Runtime Broker whose target type is cloudrun, with experiment_disabled; an existing cloudrun Runtime Broker still re-registers, so its agents are not stranded. Docker and Kubernetes targets do not need it. GA gate: it stays alpha and off by default until agent secrets are delivered by a means other than plain Cloud Run instance environment variables (ptone/scion#7309).",
+		Description: "Lets a flat Runtime Broker serve a Cloud Run runtime target (target type cloudrun). With it off, the hub refuses a new flat registration whose target type is cloudrun, and agent create on a flat Runtime Broker whose target type is cloudrun, with experiment_disabled; an existing cloudrun Runtime Broker still re-registers, so its agents are not stranded. Docker and Kubernetes targets do not need it. GA gate: it stays alpha and off by default until agent secrets are delivered by a means other than plain Cloud Run instance environment variables (ptone/scion#7309).",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
@@ -2054,6 +2032,8 @@ var compiledRetired = []string{
 	"hub.artifacts",
 	// Graduated: automatic sponsor review grants for agent-owned artifacts are always on (ptone/scion#11436).
 	"hub.artifact_sponsor_review_grant",
+	// Graduated: flat Runtime Brokers are always on (ptone/scion#11760).
+	"hub.flat_runtime_brokers",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

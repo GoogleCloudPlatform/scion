@@ -120,8 +120,6 @@ export interface InheritedSources {
   broker?: InheritedGCPBrokerTarget | null | undefined;
   /** Selected runtime profile on a legacy broker, if any. */
   profile?: string | undefined;
-  /** Whether hub.flat_runtime_brokers is enabled in the browser session. */
-  flatBrokersEnabled?: boolean | undefined;
   /** Project/hub GCP service accounts loaded on the form, to format SA labels. */
   gcpServiceAccounts?: readonly InheritedGCPServiceAccount[] | undefined;
   /** Resolved hub-wide GCP identity default, when known. */
@@ -196,8 +194,7 @@ function formatTierIdentity(
 /**
  * Resolves the inherited GCP identity ladder for an untouched create form
  * (ptone/scion#8185, pkg/hub/handlers_agents_core.go):
- * 1. Per-broker project default (only when hub.flat_runtime_brokers is on and
- *    the selected Runtime Broker is flat).
+ * 1. Per-broker project default (when the selected Runtime Broker is flat).
  * 2. Per-profile project default (legacy profile-based brokers only).
  * 3. Project-wide default (defaultGCPIdentityMode / defaultGCPIdentityServiceAccountID).
  * 4. Hub default (when known).
@@ -208,7 +205,7 @@ export function resolveInheritedGCPIdentity(
   const ps = sources.projectSettings ?? {};
   const accounts = sources.gcpServiceAccounts;
 
-  if (sources.flatBrokersEnabled && sources.broker?.flat && sources.broker.id) {
+  if (sources.broker?.flat && sources.broker.id) {
     const brokerSAId = ps.defaultGCPIdentityServiceAccountIDByBroker?.[sources.broker.id];
     if (brokerSAId) {
       return {
@@ -402,7 +399,7 @@ export function resolveInheritedPlaceholders(
     };
   }
 
-  if (sources.flatBrokersEnabled && sources.broker?.flat) {
+  if (sources.broker?.flat) {
     const gcp = resolveInheritedGCPIdentity(sources);
     if (gcp?.rung === 'broker') {
       out.gcp_identity = { value: gcp.value, source: gcp.source };

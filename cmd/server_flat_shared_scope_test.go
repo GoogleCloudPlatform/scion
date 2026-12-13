@@ -17,9 +17,7 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -36,10 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerhost"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub"
-	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // Shared execution scopes (ptone/scion#3274): instances on one
@@ -263,52 +258,6 @@ func TestFlatSharedScope_OneInstancesUnresolvedObjectRefusesItsSiblings(t *testi
 		assert.Equal(t, brokerhost.StateRefused, s.State, s.Key)
 		assert.Equal(t, "ownership_unresolved", s.Reason, s.Key)
 	}
-}
-
-// TestFlatSharedScope_ExperimentOffRefusesEveryInstance: with a real
-// co-located Hub and the flat Runtime Broker experiment off, two new
-// instances on one Docker daemon are both refused (experiment_disabled at
-// their first registration); neither is built, and the Hub holds no row for
-// either.
-func TestFlatSharedScope_ExperimentOffRefusesEveryInstance(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	ctx := context.Background()
-	s := newTestStore(t)
-	srv := flatTestHub(t, s, false)
-	globalDir := t.TempDir()
-	var built []string
-	h, err := brokerhost.New(brokerhost.Config{
-		GlobalDir: globalDir,
-		Instances: []config.V1RuntimeBrokerInstanceConfig{
-			{Key: "docker-a", Name: "a", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}},
-			{Key: "docker-b", Name: "b", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}},
-		},
-		Mode: brokerhost.ModeColocated,
-		NewRuntime: func(context.Context, config.V1RuntimeBrokerInstanceConfig) (runtime.Runtime, error) {
-			return &runtime.MockRuntime{NameFunc: func() string { return "docker" }}, nil
-		},
-		ProbeScope: func(context.Context, config.V1RuntimeBrokerInstanceConfig, runtime.Runtime) (brokeridentity.ExecutionScope, error) {
-			return brokeridentity.ExecutionScope{Type: "docker", Docker: &brokeridentity.DockerScope{DaemonID: "shared-daemon"}}, nil
-		},
-		Activator: &colocatedFlatActivator{hubSrv: srv, endpoint: "http://localhost:9800"},
-		BuildServer: func(ic brokerhost.InstanceContext) (*runtimebroker.Server, error) {
-			built = append(built, ic.Instance.Key)
-			return nil, errors.New("not built in this test")
-		},
-	})
-	require.NoError(t, err)
-	require.NoError(t, h.Prepare(ctx))
-	for _, key := range []string{"docker-a", "docker-b"} {
-		st := statusOf(h, key)
-		assert.Equal(t, brokerhost.StateRefused, st.State, key)
-		assert.Equal(t, hub.ErrCodeExperimentDisabled, st.Reason, key)
-		assert.Contains(t, st.Error, hub.ErrCodeExperimentDisabled, key)
-		require.NotEmpty(t, st.RuntimeBrokerID, "%s: identity loaded in pass 1", key)
-		_, getErr := s.GetRuntimeBroker(ctx, st.RuntimeBrokerID)
-		assert.ErrorIs(t, getErr, store.ErrNotFound, "%s: no Runtime Broker row", key)
-	}
-	assert.Empty(t, built, "no instance is built")
-	assert.Empty(t, h.Active())
 }
 
 // TestFlatSharedScope_EachInstanceHeartbeatsAsItself: the production
