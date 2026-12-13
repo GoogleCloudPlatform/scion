@@ -655,7 +655,7 @@ var agentOperations = []OperationSpec{
 	{
 		ID:          "agent.attach",
 		Domain:      "agent",
-		Description: "Attach to an agent session via WebSocket. A session opened by a token closes with 4401 once the token stops validating or loses agent.attach",
+		Description: "Attach to an agent session via WebSocket. A session opened by a token closes with 4401 once the token stops validating and 4403 once it loses agent.attach",
 		EntryPoints: []EntryPoint{
 			// The live route dispatches on /pty (pkg/hub/pty_handlers.go
 			// handleAgentPTY, invoked from handlers_agents_core.go's

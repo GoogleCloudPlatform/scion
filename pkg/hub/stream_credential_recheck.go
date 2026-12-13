@@ -43,28 +43,51 @@ var streamCredentialRecheckInterval = 15 * time.Second
 // every cause.
 const streamCredentialEndedEvent = "event: error\ndata: {\"message\":\"stream ended: the credential does not authorize this stream\"}\n\n"
 
-// streamCredentialStillAuthorized reports whether the credential of the
-// stream request in ctx still authorizes the stream. The request is built
-// as the route guard evaluated it: the credential recorded on the request
-// (AuthzRequestFromContext), with the identity's credential only when none
-// is recorded. The authorization decision for permission on resource must
-// be allowed again and, when the request's credential is a user access
-// token, the token must still validate (bearerStillValid). A missing
-// identity, a non-user identity or a failed token check fails the check.
-func (s *Server) streamCredentialStillAuthorized(ctx context.Context, resource Resource, action Action, permission string) bool {
+// streamCredentialStatus is the outcome of re-checking a stream's credential.
+type streamCredentialStatus int
+
+const (
+	// streamCredentialOK: the credential still validates and still authorizes
+	// the stream's permission on the resource.
+	streamCredentialOK streamCredentialStatus = iota
+	// streamCredentialInvalid: the credential no longer validates (revoked,
+	// expired, suspended user, missing/non-user identity, or unavailable store).
+	streamCredentialInvalid
+	// streamCredentialForbidden: the credential still validates, but the
+	// principal no longer holds the required permission on the resource.
+	streamCredentialForbidden
+)
+
+// checkStreamCredential evaluates whether the credential of the stream
+// request in ctx still validates and still authorizes permission on resource.
+// The request is built as the route guard evaluated it: the credential
+// recorded on the request (AuthzRequestFromContext), with the identity's
+// credential only when none is recorded.
+func checkStreamCredential(s *Server, ctx context.Context, resource Resource, action Action, permission string) streamCredentialStatus {
 	if s.authzService == nil || s.store == nil {
-		return false
+		return streamCredentialInvalid
 	}
 	user, ok := GetIdentityFromContext(ctx).(UserIdentity)
 	if !ok || isNilIdentity(user) {
-		return false
+		return streamCredentialInvalid
 	}
 	if !s.bearerStillValid(ctx) {
-		return false
+		return streamCredentialInvalid
 	}
 	req := AuthzRequestFromContext(ctx, resource, action)
 	req.Permission = permission
-	return s.authzService.Decide(ctx, req).Allowed
+	if !s.authzService.Decide(ctx, req).Allowed {
+		return streamCredentialForbidden
+	}
+	return streamCredentialOK
+}
+
+// streamCredentialStillAuthorized reports whether the credential of the
+// stream request in ctx still authorizes the stream. A missing identity,
+// a non-user identity, a failed token check, or a denied authorization
+// decision fails the check.
+func (s *Server) streamCredentialStillAuthorized(ctx context.Context, resource Resource, action Action, permission string) bool {
+	return checkStreamCredential(s, ctx, resource, action, permission) == streamCredentialOK
 }
 
 // streamTokenStillAuthorized is the re-check of a stream that ends only

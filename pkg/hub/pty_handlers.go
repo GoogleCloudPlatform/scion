@@ -258,28 +258,44 @@ type PTYSession struct {
 	closeReason string
 	closeMu     sync.Mutex
 	// credentialCheck, when set, is called every
-	// streamCredentialRecheckInterval while the session runs; a false
-	// result ends the session with errPTYCredentialEnded.
-	credentialCheck func(context.Context) bool
+	// streamCredentialRecheckInterval while the session runs; a non-nil
+	// error ends the session with that error (errPTYCredentialEnded or
+	// errPTYCredentialForbidden).
+	credentialCheck func(context.Context) error
 }
 
 // errPTYCredentialEnded ends a PTY session whose credential stops
-// authorizing it. The client receives 4401 authz_expired, the code and
-// reason of a conduit stream whose authorization fails a re-check.
+// validating (revoked, expired, suspended user). The client receives 4401
+// authz_expired, the code and reason of a conduit stream whose
+// authentication fails a re-check.
 var errPTYCredentialEnded = errors.New("pty: the credential does not authorize this session")
+
+// errPTYCredentialForbidden ends a PTY session whose credential still
+// validates, but whose principal no longer holds agent.attach. The client
+// receives 4403 forbidden, matching the conduit active-authz and renewal
+// paths.
+var errPTYCredentialForbidden = errors.New("pty: the credential no longer holds agent.attach")
 
 // ptyTokenCredentialCheck returns the credential check of a PTY session
 // opened by the request in ctx on agent: for a user access token, the token
-// must still validate and still pass agent.attach on the agent
-// (streamCredentialStillAuthorized). Any other credential gets no check
-// (nil), so a session keeps its terminal.
-func (s *Server) ptyTokenCredentialCheck(ctx context.Context, agent *store.Agent) func(context.Context) bool {
+// must still validate (failing with errPTYCredentialEnded -> 4401
+// authz_expired) and still pass agent.attach on the agent (failing with
+// errPTYCredentialForbidden -> 4403 forbidden). Any other credential gets
+// no check (nil), so a session keeps its terminal.
+func (s *Server) ptyTokenCredentialCheck(ctx context.Context, agent *store.Agent) func(context.Context) error {
 	if !requestCredentialIsUAT(ctx) {
 		return nil
 	}
 	res := agentResource(agent)
-	return func(checkCtx context.Context) bool {
-		return s.streamCredentialStillAuthorized(checkCtx, res, ActionAttach, "agent.attach")
+	return func(checkCtx context.Context) error {
+		switch checkStreamCredential(s, checkCtx, res, ActionAttach, "agent.attach") {
+		case streamCredentialOK:
+			return nil
+		case streamCredentialForbidden:
+			return errPTYCredentialForbidden
+		default:
+			return errPTYCredentialEnded
+		}
 	}
 }
 
@@ -405,6 +421,8 @@ func ptyCloseCause(err error) (int, string) {
 	switch {
 	case errors.Is(err, errPTYCredentialEnded):
 		return wsprotocol.ClosePTYAuthRequired, conduitReasonAuthzExpired
+	case errors.Is(err, errPTYCredentialForbidden):
+		return wsprotocol.ClosePTYForbidden, ptyCloseReasonForbidden
 	case errors.As(err, &streamClosed):
 		// Broker StreamClose (already mapped from legacy codes) or broker
 		// connection loss (4503): pass the cause through unchanged.
@@ -454,7 +472,7 @@ func isExpectedPTYEnd(err error) bool {
 	if errors.Is(err, io.EOF) {
 		return true
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, errPTYCredentialEnded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errPTYCredentialEnded) || errors.Is(err, errPTYCredentialForbidden) {
 		return true
 	}
 	var streamClosed *StreamClosedError
@@ -530,8 +548,9 @@ func (s *PTYSession) Run() error {
 }
 
 // watchCredential re-checks the session's credential every
-// streamCredentialRecheckInterval until the session ends. It returns
-// errPTYCredentialEnded when a check fails while the session is open.
+// streamCredentialRecheckInterval until the session ends. It returns the
+// error from credentialCheck (errPTYCredentialEnded or
+// errPTYCredentialForbidden) when a check fails while the session is open.
 func (s *PTYSession) watchCredential() error {
 	t := time.NewTicker(streamCredentialRecheckInterval)
 	defer t.Stop()
@@ -540,11 +559,11 @@ func (s *PTYSession) watchCredential() error {
 		case <-s.ctx.Done():
 			return s.ctx.Err()
 		case <-t.C:
-			if !s.credentialCheck(s.ctx) {
-				if err := s.ctx.Err(); err != nil {
-					return err
+			if err := s.credentialCheck(s.ctx); err != nil {
+				if ctxErr := s.ctx.Err(); ctxErr != nil {
+					return ctxErr
 				}
-				return errPTYCredentialEnded
+				return err
 			}
 		}
 	}

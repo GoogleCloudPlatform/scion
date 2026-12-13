@@ -587,7 +587,8 @@ const ptyAgentReadBuffer = 32 << 10
 // agentPTYUpstream is a PTY stream on the agent's conduit session. The
 // stream is registered with the user-stream re-check for its lifetime; a
 // re-check that ends its authorization closes both legs, and the client
-// receives that close code (4401 authz_expired, 4404 target_not_found).
+// receives that close code (4401 authz_expired, 4403 forbidden,
+// 4404 target_not_found).
 type agentPTYUpstream struct {
 	s        *Server
 	identity Identity
