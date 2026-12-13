@@ -380,8 +380,8 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 	slack := func(url string) config.V1NotificationChannelConfig {
 		return config.V1NotificationChannelConfig{Type: "slack", Params: map[string]string{"webhook_url": url}}
 	}
-	email := func(to string) config.V1NotificationChannelConfig {
-		return config.V1NotificationChannelConfig{Type: "email", Params: map[string]string{"to": to}}
+	email := func(password string) config.V1NotificationChannelConfig {
+		return config.V1NotificationChannelConfig{Type: "email", Params: map[string]string{"password": password, "to": "ops@example.com"}}
 	}
 	// roundTrip returns what a client sends back after GET of stored.
 	roundTrip := func(t *testing.T, stored *config.V1ServerConfig) *config.V1ServerConfig {
@@ -529,9 +529,12 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 		if err := restoreMaskedServerSecrets(incoming, stored); err != nil {
 			t.Fatal(err)
 		}
-		got := []string{incoming.NotificationChannels[0].Params["webhook_url"], incoming.NotificationChannels[1].Params["to"], incoming.NotificationChannels[2].Params["webhook_url"]}
+		got := []string{incoming.NotificationChannels[0].Params["webhook_url"], incoming.NotificationChannels[1].Params["password"], incoming.NotificationChannels[2].Params["webhook_url"]}
 		if got[0] != "A" || got[1] != "E" || got[2] != "B" {
 			t.Errorf("got %v, want [A E B]", got)
+		}
+		if incoming.NotificationChannels[1].Params["to"] != "ops@example.com" {
+			t.Errorf("non-secret email.to should remain unmasked, got %q", incoming.NotificationChannels[1].Params["to"])
 		}
 		if stored.NotificationChannels[0].Params["webhook_url"] != "A" {
 			t.Error("stored state was modified")
@@ -560,8 +563,8 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 		if err := restoreMaskedServerSecrets(incoming, stored); err != nil {
 			t.Fatal(err)
 		}
-		if got := incoming.NotificationChannels[0].Params["to"]; got != "E" {
-			t.Errorf("to = %q, want E", got)
+		if got := incoming.NotificationChannels[0].Params["password"]; got != "E" {
+			t.Errorf("password = %q, want E", got)
 		}
 	})
 
@@ -571,7 +574,7 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 		if err := restoreMaskedServerSecrets(incoming, stored); err != nil {
 			t.Fatal(err)
 		}
-		if incoming.NotificationChannels[0].Params["to"] != "E" || incoming.NotificationChannels[1].Params["webhook_url"] != "A" {
+		if incoming.NotificationChannels[0].Params["password"] != "E" || incoming.NotificationChannels[1].Params["webhook_url"] != "A" {
 			t.Errorf("cross-attached: %+v", incoming.NotificationChannels)
 		}
 	})
@@ -587,7 +590,7 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 			return config.V1NotificationChannelConfig{Type: "slack", Params: map[string]string{"webhook_url": url, "channel": name}}
 		}
 		stored := &config.V1ServerConfig{NotificationChannels: []config.V1NotificationChannelConfig{ch("URL-A", "#a"), ch("URL-B", "#b")}}
-		incoming := &config.V1ServerConfig{NotificationChannels: []config.V1NotificationChannelConfig{ch(maskedValue, maskedValue), ch("URL-C", "#c")}}
+		incoming := &config.V1ServerConfig{NotificationChannels: []config.V1NotificationChannelConfig{ch(maskedValue, "#a"), ch("URL-C", "#c")}}
 		wantErr(t, restoreMaskedServerSecrets(incoming, stored), "send all params in clear")
 	})
 

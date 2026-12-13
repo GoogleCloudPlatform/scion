@@ -1296,12 +1296,23 @@ func buildNotificationsSchema() map[string]interface{} {
 				"items": map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
+						"id":                 map[string]interface{}{"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
 						"type":               map[string]interface{}{"type": "string"},
 						"params":             map[string]interface{}{"type": "object", "additionalProperties": map[string]interface{}{"type": "string"}},
 						"filter_types":       map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
 						"filter_urgent_only": map[string]interface{}{"type": "boolean"},
 					},
 					"required": []interface{}{"type"},
+				},
+			},
+			"secret_versions": map[string]interface{}{
+				"type": "object",
+				"additionalProperties": map[string]interface{}{
+					"type": "object",
+					"additionalProperties": map[string]interface{}{
+						"type":    "integer",
+						"minimum": 1,
+					},
 				},
 			},
 		},

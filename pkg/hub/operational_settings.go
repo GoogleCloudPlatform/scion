@@ -254,7 +254,8 @@ type Layer1Snapshot struct {
 	SCIMDeleteMode         string
 
 	// Notifications
-	NotificationChannels []config.V1NotificationChannelConfig
+	NotificationChannels       []config.V1NotificationChannelConfig
+	NotificationSecretVersions map[string]map[string]int
 
 	// FromOperationalSettings marks a DB-backed snapshot
 	// (OperationalSettings.Snapshot), which carries the complete set of
@@ -809,6 +810,27 @@ func (o *OperationalSettings) Snapshot() Layer1Snapshot {
 				}
 			} else {
 				snap.TelemetryEnforced = resolved.Enforced
+			}
+		}
+	}
+	if rawNotif, inDB := dbSections["notifications"]; inDB && len(rawNotif) > 0 {
+		var ns opsettings.NotificationsSettings
+		if err := json.Unmarshal(rawNotif, &ns); err != nil {
+			slog.Error("operational settings: cannot decode notifications DB row for secret_versions", "error", err)
+		} else if len(ns.SecretVersions) > 0 {
+			sv := make(map[string]map[string]int, len(ns.SecretVersions))
+			for chID, m := range ns.SecretVersions {
+				if len(m) == 0 {
+					continue
+				}
+				cp := make(map[string]int, len(m))
+				for k, v := range m {
+					cp[k] = v
+				}
+				sv[chID] = cp
+			}
+			if len(sv) > 0 {
+				snap.NotificationSecretVersions = sv
 			}
 		}
 	}
@@ -2527,7 +2549,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	// then swapped in whole. A registry is never changed after it is
 	// built, so a dispatch already holding the old one finishes on it
 	// (ptone/scion#3904).
-	if snap.FromOperationalSettings && s.applyNotificationChannels(snap.NotificationChannels) {
+	if snap.FromOperationalSettings && s.applyNotificationChannels(snap.NotificationChannels, snap.NotificationSecretVersions) {
 		applied = append(applied, "notification_channels")
 	}
 

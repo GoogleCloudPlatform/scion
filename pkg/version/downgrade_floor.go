@@ -116,7 +116,7 @@ package version
 //     thread_id on the Ent Message schema and select/query messages.thread_id
 //     in Ent and raw SQL, failing once the column is physically dropped.
 //
-// Current floor (nightly-20261207):
+// Earlier guarded migrations (nightly-20261207):
 //   - Runtime Broker layout migration (pkg/brokerlayout/apply_unix.go,
 //     ptone/scion#11151, ptone/scion#11165, decision D1) writes
 //     <globalDir>/broker-workspaces/<slug>, backs up the retired regular-file
@@ -126,4 +126,12 @@ package version
 //     8e6056db) have zero ResolveBrokerWorkspaceConfigDir calls and resolve
 //     hub-managed projects solely via regular-file .scion markers, so
 //     binary-only downgrade without manual marker reversal breaks resolution.
-const DowngradeFloor = "nightly-20261207"
+//
+// Current floor (nightly-20261214):
+//   - Notification channel secrets moved out of hub_settings["notifications"]
+//     into the Hub secret store (ptone/scion#387): hub_settings["notifications"]
+//     now persists stripped channel params plus DB-only secret_versions metadata
+//     referencing Hub-scoped internal secrets (notif_channel__<id>__<param>).
+//     Older binaries read hub_settings["notifications"] directly without
+//     resolving secret_versions and fail Validate() on every migrated channel.
+const DowngradeFloor = "nightly-20261214"

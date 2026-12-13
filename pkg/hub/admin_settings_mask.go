@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
 	yamlv3 "gopkg.in/yaml.v3"
 )
 
@@ -186,11 +187,12 @@ func maskSensitiveFields(resp *ServerConfigResponse) {
 			*p = maskedValue
 		}
 	}
-	// Notification channel params may hold webhook URLs or tokens: mask every
-	// non-empty one (empty values stay empty, as for the scalar fields).
+	// Notification channel params: mask sensitive (and unknown, fail-closed)
+	// non-empty params while keeping non-secret operational params readable.
 	for i := range resp.Server.NotificationChannels {
+		chType := resp.Server.NotificationChannels[i].Type
 		for k, v := range resp.Server.NotificationChannels[i].Params {
-			if v != "" {
+			if v != "" && notifsecrets.IsSensitiveParam(chType, k) {
 				resp.Server.NotificationChannels[i].Params[k] = maskedValue
 			}
 		}
@@ -218,7 +220,14 @@ func maskSensitiveFields(resp *ServerConfigResponse) {
 // owner would attach one secret to another, and dropping the value would
 // hide that the client's input was not applied.
 func restoreMaskedServerSecrets(incoming, stored *config.V1ServerConfig) error {
-	return restoreMaskedServerSecretsAgainst(incoming, stored, incoming)
+	return restoreMaskedServerSecretsAgainst(incoming, stored, incoming, true)
+}
+
+// restoreMaskedServerScalarSecrets restores masked scalar server fields only
+// (skipping NotificationChannels, which DB-mode PUT validates and extracts via
+// notifsecrets.PlanPUT against the Hub secret store).
+func restoreMaskedServerScalarSecrets(incoming, stored *config.V1ServerConfig) error {
+	return restoreMaskedServerSecretsAgainst(incoming, stored, incoming, false)
 }
 
 // restoreMaskedServerSecretsFile is restoreMaskedServerSecrets for the
@@ -252,7 +261,7 @@ func restoreMaskedServerSecretsFile(incoming, stored *config.V1ServerConfig, raw
 	if err != nil {
 		return err
 	}
-	return restoreMaskedServerSecretsAgainst(incoming, stored, mergedShown)
+	return restoreMaskedServerSecretsAgainst(incoming, stored, mergedShown, true)
 }
 
 func hasMaskedServerSecrets(s *config.V1ServerConfig) bool {
@@ -272,7 +281,7 @@ func hasMaskedServerSecrets(s *config.V1ServerConfig) bool {
 	return false
 }
 
-func restoreMaskedServerSecretsAgainst(incoming, stored, compare *config.V1ServerConfig) error {
+func restoreMaskedServerSecretsAgainst(incoming, stored, compare *config.V1ServerConfig, includeChannels bool) error {
 	if incoming == nil {
 		return nil
 	}
@@ -310,25 +319,45 @@ func restoreMaskedServerSecretsAgainst(incoming, stored, compare *config.V1Serve
 	}
 
 	// Match every channel against the unmodified request first: the
-	// position rule compares the whole list.
+	// position rule compares the whole list. Channels with a stable ID match
+	// by (id, type), allowing partial non-secret edits while preserving
+	// masked sensitive params; ID-less channels use the legacy matcher.
 	used := make(map[int]bool)
 	matches := make(map[int]int)
-	for i := range incoming.NotificationChannels {
-		ch := &incoming.NotificationChannels[i]
-		if !channelHasMaskedParam(ch) {
-			continue
+	if includeChannels {
+		storedIdxByID := make(map[string]int, len(stored.NotificationChannels))
+		for j := range stored.NotificationChannels {
+			if id := stored.NotificationChannels[j].ID; id != "" {
+				storedIdxByID[id] = j
+			}
 		}
-		j := matchStoredChannel(incoming.NotificationChannels, shown.NotificationChannels, i)
-		if j < 0 || used[j] {
-			return fmt.Errorf("server.notification_channels[%d] (type %q) has masked params but does not match a stored channel unchanged; send all params in clear when changing a channel", i, ch.Type)
-		}
-		used[j] = true
-		matches[i] = j
-		for k, v := range ch.Params {
-			if v == maskedValue {
-				sv := stored.NotificationChannels[j].Params[k]
-				if err := checkStoredSecret(fmt.Sprintf("server.notification_channels[%d].params.%s", i, k), &sv); err != nil {
-					return err
+		for i := range incoming.NotificationChannels {
+			ch := &incoming.NotificationChannels[i]
+			if !channelHasMaskedParam(ch) {
+				continue
+			}
+			j := -1
+			if ch.ID != "" {
+				if idx, ok := storedIdxByID[ch.ID]; ok && stored.NotificationChannels[idx].Type == ch.Type {
+					j = idx
+				}
+			} else {
+				j = matchStoredChannel(incoming.NotificationChannels, shown.NotificationChannels, i)
+			}
+			if j < 0 || used[j] {
+				return fmt.Errorf("server.notification_channels[%d] (type %q) has masked params but does not match a stored channel unchanged; send all params in clear when changing a channel", i, ch.Type)
+			}
+			used[j] = true
+			matches[i] = j
+			for k, v := range ch.Params {
+				if v == maskedValue {
+					if !notifsecrets.IsSensitiveParam(ch.Type, k) && stored.NotificationChannels[j].Params[k] != maskedValue {
+						return fmt.Errorf("server.notification_channels[%d].params.%s is the masked placeholder %q; send the real value", i, k, maskedValue)
+					}
+					sv := stored.NotificationChannels[j].Params[k]
+					if err := checkStoredSecret(fmt.Sprintf("server.notification_channels[%d].params.%s", i, k), &sv); err != nil {
+						return err
+					}
 				}
 			}
 		}

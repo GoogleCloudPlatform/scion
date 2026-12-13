@@ -1728,7 +1728,8 @@ type V1ServerConfig struct {
 	Maintenance *V1MaintenanceConfig `json:"maintenance,omitempty" yaml:"maintenance,omitempty" koanf:"maintenance"`
 
 	// NotificationChannels configures external notification delivery channels.
-	// Secrets (webhook URLs, API tokens) are held in memory only — never persisted to a database.
+	// In DB-backed hubs, sensitive params (webhook URLs, tokens, passwords,
+	// auth headers) are stored in the Hub secret store rather than hub_settings.
 	NotificationChannels []V1NotificationChannelConfig `json:"notification_channels,omitempty" yaml:"notification_channels,omitempty" koanf:"notification_channels"`
 
 	// MessageBroker configures the message broker for pub/sub message routing.
@@ -1889,6 +1890,7 @@ type V1TrustedIssuerConfig struct {
 
 // V1NotificationChannelConfig holds configuration for an external notification channel.
 type V1NotificationChannelConfig struct {
+	ID               string            `json:"id,omitempty" yaml:"id,omitempty" koanf:"id"`
 	Type             string            `json:"type" yaml:"type" koanf:"type"`
 	Params           map[string]string `json:"params,omitempty" yaml:"params,omitempty" koanf:"params"`
 	FilterTypes      []string          `json:"filter_types,omitempty" yaml:"filter_types,omitempty" koanf:"filter_types"`
