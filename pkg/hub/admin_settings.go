@@ -1198,10 +1198,11 @@ func applySettingsUpdates(raw map[string]interface{}, req *ServerConfigUpdateReq
 }
 
 // applySettingsUpdatesFromBody is applySettingsUpdates with the raw PUT
-// body, whose "server", "telemetry" and "federation" objects tell
-// mergeServerSettings and mergeSettingsSection which fields the client
-// sent. A nil rawBody derives that from req.Server, req.Telemetry and
-// req.Federation. It returns the warnings of the runtimes merge
+// body, whose struct-typed section objects ("server", "telemetry",
+// "auto_expose_ports", "quotas", "agent_secrets", "broker_policy", and
+// "federation") tell mergeServerSettings and mergeSettingsSection which
+// fields the client sent. A nil rawBody derives that from the typed
+// request structs. It returns the warnings of the runtimes merge
 // (mergeRuntimeEntries).
 func applySettingsUpdatesFromBody(raw map[string]interface{}, req *ServerConfigUpdateRequest, rawBody []byte) []string {
 	if req.SchemaVersion != nil {
@@ -1307,42 +1308,20 @@ func applySettingsUpdatesFromBody(raw map[string]interface{}, req *ServerConfigU
 			delete(raw, "auto_inject_gcloud_adc")
 		}
 	}
+	// Single-field sections merge field by field like DB mode: {} keeps the
+	// stored value, and an explicit null clears the field (removing the
+	// section when nothing remains).
 	if req.AutoExposePorts != nil {
-		// Section-generic zero check; see the Quotas block below.
-		if !isZeroStruct(req.AutoExposePorts) {
-			raw["auto_expose_ports"] = marshalToMap(req.AutoExposePorts)
-		} else {
-			delete(raw, "auto_expose_ports")
-		}
+		mergeSettingsSection(raw, "auto_expose_ports", req.AutoExposePorts, rawRequestObject(rawBody, "AutoExposePorts"))
 	}
 	if req.Quotas != nil {
-		// Section-generic zero check (matches isZeroStruct's use elsewhere,
-		// admin_settings_db.go): checking a single named field (e.g.
-		// EnforceBrokerQuotas != nil) would silently stop deleting empty
-		// documents the moment QuotaSettings gains a second field, since a
-		// request with only the new field set would then wrongly delete the
-		// whole section. Delete only when every field is nil/zero.
-		if !isZeroStruct(req.Quotas) {
-			raw["quotas"] = marshalToMap(req.Quotas)
-		} else {
-			delete(raw, "quotas")
-		}
+		mergeSettingsSection(raw, "quotas", req.Quotas, rawRequestObject(rawBody, "Quotas"))
 	}
 	if req.AgentSecrets != nil {
-		// Section-generic zero check; see the Quotas block above.
-		if !isZeroStruct(req.AgentSecrets) {
-			raw["agent_secrets"] = marshalToMap(req.AgentSecrets)
-		} else {
-			delete(raw, "agent_secrets")
-		}
+		mergeSettingsSection(raw, "agent_secrets", req.AgentSecrets, rawRequestObject(rawBody, "AgentSecrets"))
 	}
 	if req.BrokerPolicy != nil {
-		// Section-generic zero check; see the Quotas block above.
-		if !isZeroStruct(req.BrokerPolicy) {
-			raw["broker_policy"] = marshalToMap(req.BrokerPolicy)
-		} else {
-			delete(raw, "broker_policy")
-		}
+		mergeSettingsSection(raw, "broker_policy", req.BrokerPolicy, rawRequestObject(rawBody, "BrokerPolicy"))
 	}
 	if req.Federation != nil {
 		serverMap, ok := raw["server"].(map[string]interface{})
