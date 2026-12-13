@@ -107,6 +107,10 @@ func (m *minimalWriteTx) EnqueueDurableItem(_ context.Context, _ store.DurableQu
 	return 0, nil
 }
 
+func (m *minimalWriteTx) LatestTriggerFireForAgent(_ context.Context, _ string, _ time.Time) (*store.TriggerFireAttribution, error) {
+	return nil, nil
+}
+
 func (m *minimalWriteTx) AfterCommit(f func()) { f() }
 
 type derivedRunExpectation struct {
