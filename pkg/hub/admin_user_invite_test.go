@@ -538,6 +538,112 @@ func TestListUsers_StatusActiveDoesNotIncludeInvited(t *testing.T) {
 	}
 }
 
+func TestListUsers_RoleFilterExcludesInvitedWhenStatusOmitted(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	// Seed active, suspended, and invited users with role=member.
+	seed := []store.User{
+		{ID: tid("u-active-1"), Email: "active-m1@example.com", DisplayName: "Active Member 1", Role: store.UserRoleMember, Status: store.UserStatusActive},
+		{ID: tid("u-active-2"), Email: "active-m2@example.com", DisplayName: "Active Member 2", Role: store.UserRoleMember, Status: store.UserStatusActive},
+		{ID: tid("u-susp-1"), Email: "susp-m1@example.com", DisplayName: "Suspended Member 1", Role: store.UserRoleMember, Status: store.UserStatusSuspended},
+	}
+	for i := range seed {
+		if err := s.CreateUser(ctx, &seed[i]); err != nil {
+			t.Fatalf("CreateUser(%s): %v", seed[i].ID, err)
+		}
+	}
+	for _, email := range []string{"invited-m1@example.com", "invited-m2@example.com"} {
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/admin/users/invite", UserInviteRequest{Email: email})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("invite failed for %s: %d: %s", email, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Filtering by role=member without status excludes invited users and keeps
+	// totalCount and cursor paging exact.
+	rec := doRequest(t, srv, http.MethodGet, "/api/v1/users?role=member&limit=2&sort=name&dir=asc", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page 1: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var page1 ListUsersResponse
+	if err := json.NewDecoder(rec.Body).Decode(&page1); err != nil {
+		t.Fatalf("decode page 1: %v", err)
+	}
+	if page1.TotalCount != 3 {
+		t.Errorf("page 1 TotalCount = %d, want 3 (2 active + 1 suspended, excluding 2 invited)", page1.TotalCount)
+	}
+	if len(page1.Users) != 2 {
+		t.Fatalf("page 1 len(Users) = %d, want 2", len(page1.Users))
+	}
+	if page1.NextCursor == "" {
+		t.Fatal("page 1 expected non-empty NextCursor")
+	}
+
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/users?role=member&limit=2&sort=name&dir=asc&cursor="+page1.NextCursor, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page 2: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var page2 ListUsersResponse
+	if err := json.NewDecoder(rec.Body).Decode(&page2); err != nil {
+		t.Fatalf("decode page 2: %v", err)
+	}
+	if page2.TotalCount != 3 {
+		t.Errorf("page 2 TotalCount = %d, want 3", page2.TotalCount)
+	}
+	if len(page2.Users) != 1 {
+		t.Fatalf("page 2 len(Users) = %d, want 1", len(page2.Users))
+	}
+	if page2.NextCursor != "" {
+		t.Errorf("page 2 NextCursor = %q, want empty", page2.NextCursor)
+	}
+
+	seen := make(map[string]bool)
+	for _, u := range append(page1.Users, page2.Users...) {
+		if u.Status == store.UserStatusInvited {
+			t.Errorf("unexpected invited user %s in role=member response", u.Email)
+		}
+		seen[u.Email] = true
+	}
+	for _, want := range []string{"active-m1@example.com", "active-m2@example.com", "susp-m1@example.com"} {
+		if !seen[want] {
+			t.Errorf("expected user %s in role=member response", want)
+		}
+	}
+
+	// Explicit status=invited alongside role=member is respected.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/users?role=member&status=invited", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("role+status=invited: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var invitedResp ListUsersResponse
+	if err := json.NewDecoder(rec.Body).Decode(&invitedResp); err != nil {
+		t.Fatalf("decode role+status=invited: %v", err)
+	}
+	if invitedResp.TotalCount != 2 || len(invitedResp.Users) != 2 {
+		t.Errorf("role=member&status=invited: got %d users (totalCount=%d), want 2", len(invitedResp.Users), invitedResp.TotalCount)
+	}
+
+	// Unfiltered GET /api/v1/users still includes invited users.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/users?limit=100", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unfiltered: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var allResp ListUsersResponse
+	if err := json.NewDecoder(rec.Body).Decode(&allResp); err != nil {
+		t.Fatalf("decode unfiltered: %v", err)
+	}
+	foundInvited := 0
+	for _, u := range allResp.Users {
+		if u.Status == store.UserStatusInvited {
+			foundInvited++
+		}
+	}
+	if foundInvited != 2 {
+		t.Errorf("unfiltered GET /api/v1/users returned %d invited users, want 2", foundInvited)
+	}
+}
+
 // ============================================================================
 // Batch invite (ptone/scion#4952): decode, caps, per-address results
 // ============================================================================

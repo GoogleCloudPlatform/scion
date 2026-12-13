@@ -3311,9 +3311,10 @@ type TestIdentityDelegationStore interface {
 
 // UserFilter defines criteria for filtering users.
 type UserFilter struct {
-	Role   string
-	Status string
-	Search string // fuzzy match on email and display_name
+	Role          string
+	Status        string
+	ExcludeStatus string // exclude users with this status (e.g., "invited")
+	Search        string // fuzzy match on email and display_name
 }
 
 // AllowListStore defines operations for the email allow list used in invite_only mode.

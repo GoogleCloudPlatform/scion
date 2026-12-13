@@ -77,8 +77,25 @@ function createFetchHandler(users: AdminUser[]) {
       return Promise.resolve(jsonResponse({ ...u, ...body }));
     }
     if (path.includes('/api/v1/users')) {
+      const params = new URL(path, 'http://localhost').searchParams;
+      const role = params.get('role');
+      const status = params.get('status');
+      let filtered = users;
+      if (role) {
+        filtered = filtered.filter((u) => u.role === role);
+        if (!status) {
+          filtered = filtered.filter((u) => u.status !== 'invited');
+        }
+      }
+      if (status) {
+        filtered = filtered.filter((u) => u.status === status);
+      }
       return Promise.resolve(
-        jsonResponse({ users, totalCount: users.length, _capabilities: { actions: ['list'] } })
+        jsonResponse({
+          users: filtered,
+          totalCount: filtered.length,
+          _capabilities: { actions: ['list'] },
+        })
       );
     }
     return Promise.resolve(jsonResponse([]));
@@ -433,19 +450,7 @@ describe('scion-page-admin-users — role filter across pages', () => {
     );
   }
 
-  function invitedRows(prefix: string, n: number): AdminUser[] {
-    return Array.from({ length: n }, (_, i) =>
-      makeUser({
-        id: `${prefix}-${i}`,
-        email: `${prefix}-${i}@example.com`,
-        displayName: '',
-        role: 'member',
-        status: 'invited',
-      })
-    );
-  }
-
-  /** Serves two cursor pages; the server total counts invited placeholder rows. */
+  /** Serves two cursor pages using exact server-side counts and cursors. */
   async function createPaged(
     page1: AdminUser[],
     page2: AdminUser[],
@@ -492,12 +497,8 @@ describe('scion-page-admin-users — role filter across pages', () => {
     return text(el, '.tab-btn[aria-controls="panel-users"]');
   }
 
-  it('keeps the pager and Next when invited rows are filtered out of page 1', async () => {
-    element = await createPaged(
-      [...members('m1', 40), ...invitedRows('i1', 10)],
-      members('m2', 10),
-      60
-    );
+  it('shows exact server count and "Page a of b" across pages with the role filter', async () => {
+    element = await createPaged(members('m1', 50), members('m2', 10), 60);
     expect(nextButton(element)).toBeTruthy();
     expect(text(element, '.user-count')).toBe('60 users');
     expect(usersTab(element)).toBe('Users (60)');
@@ -505,15 +506,14 @@ describe('scion-page-admin-users — role filter across pages', () => {
     const select = element.shadowRoot!.querySelector<HTMLElement>('sl-select.role-filter')!;
     await chooseSelect(element, select, 'member');
 
-    expect(queryAll(element, 'tbody tr')).toHaveLength(40);
+    expect(queryAll(element, 'tbody tr')).toHaveLength(50);
     const next = nextButton(element);
     expect(next).toBeTruthy();
     expect(next!.hasAttribute('disabled')).toBe(false);
-    // The server total includes invited rows, so it is shown as an upper bound.
-    expect(text(element, '.user-count')).toBe('up to 60 users');
-    expect(usersTab(element)).toBe('Users (up to 60)');
-    expect(text(element, '.page-indicator')).toBe('Page 1');
-    expect(text(element, '.pagination-info')).toBe('Showing 40 on this page');
+    expect(text(element, '.user-count')).toBe('60 users');
+    expect(usersTab(element)).toBe('Users (60)');
+    expect(text(element, '.page-indicator')).toBe('Page 1 of 2');
+    expect(text(element, '.pagination-info')).toBe('Showing 1-50 of 60');
 
     next!.click();
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -523,27 +523,11 @@ describe('scion-page-admin-users — role filter across pages', () => {
     expect(last.searchParams.get('cursor')).toBe('c2');
     expect(last.searchParams.get('role')).toBe('member');
     expect(queryAll(element, 'tbody tr')).toHaveLength(10);
-    expect(text(element, '.page-indicator')).toBe('Page 2');
+    expect(text(element, '.page-indicator')).toBe('Page 2 of 2');
+    expect(text(element, '.pagination-info')).toBe('Showing 51-60 of 60');
   });
 
-  it('still offers Next on a page made up only of invited rows', async () => {
-    element = await createPaged(invitedRows('i1', 50), members('m2', 5), 55);
-    const select = element.shadowRoot!.querySelector<HTMLElement>('sl-select.role-filter')!;
-    await chooseSelect(element, select, 'member');
-
-    expect(queryAll(element, 'tbody tr')).toHaveLength(0);
-    expect(text(element, '.empty-state p')).toBe('No matching users on this page.');
-    const next = nextButton(element);
-    expect(next).toBeTruthy();
-    expect(next!.hasAttribute('disabled')).toBe(false);
-
-    next!.click();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await element.updateComplete;
-    expect(queryAll(element, 'tbody tr')).toHaveLength(5);
-  });
-
-  it('shows the exact count and "Page a of b" when a status filter excludes invited rows on the server', async () => {
+  it('shows the exact count and "Page a of b" when both status and role filters are active', async () => {
     element = await createPaged(members('m1', 50), members('m2', 10), 60);
     const statusSelect = Array.from(
       element.shadowRoot!.querySelectorAll<HTMLElement>('sl-select')
@@ -559,18 +543,6 @@ describe('scion-page-admin-users — role filter across pages', () => {
     expect(usersTab(element)).toBe('Users (60)');
     expect(text(element, '.page-indicator')).toBe('Page 1 of 2');
     expect(text(element, '.pagination-info')).toBe('Showing 1-50 of 60');
-  });
-
-  it('shows the client-side count in the toolbar and the Users tab on a single page', async () => {
-    element = await createPaged([...members('m1', 3), ...invitedRows('i1', 2)], [], 5, null);
-    expect(usersTab(element)).toBe('Users (5)');
-
-    const select = element.shadowRoot!.querySelector<HTMLElement>('sl-select.role-filter')!;
-    await chooseSelect(element, select, 'member');
-
-    expect(queryAll(element, 'tbody tr')).toHaveLength(3);
-    expect(text(element, '.user-count')).toBe('3 users');
-    expect(usersTab(element)).toBe('Users (3)');
   });
 
   it('shows the exact server count and "Page a of b" without the role filter', async () => {
