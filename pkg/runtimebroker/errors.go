@@ -798,6 +798,7 @@ func Unprocessable(w http.ResponseWriter, message string) {
 // skillResolutionHTTPStatus maps a SkillResolutionError.Code to an HTTP
 // status. Each cause gets the status whose standard semantics best fit it:
 //   - not_found: 404, a skill genuinely absent at the given ref.
+//   - invalid_uri: 400, a malformed or unsupported skill URI.
 //   - rate_limited: 429, with a Retry-After header when the server sent one
 //     (see SkillResolutionFailed).
 //   - timeout: 504, no response from GitHub within the request deadline.
@@ -820,6 +821,8 @@ func skillResolutionHTTPStatus(code string) int {
 	switch code {
 	case agent.SkillErrCodeNotFound:
 		return http.StatusNotFound
+	case agent.SkillErrCodeInvalidURI:
+		return http.StatusBadRequest
 	case agent.SkillErrCodeForbidden:
 		return http.StatusForbidden
 	case agent.SkillErrCodeRateLimited:

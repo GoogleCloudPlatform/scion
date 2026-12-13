@@ -31,6 +31,10 @@ var schemeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
 // fullHexSHARe matches a 40-character lowercase hex commit SHA.
 var fullHexSHARe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// validGCPComponent matches valid gcp-skill:// alias and SKILL_ID components
+// (matching agent.ParseGCPSkillURI).
+var validGCPComponent = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
 // supportedSkillInputs lists the skill URI forms NormalizeSkillURI accepts,
 // for its error texts.
 const supportedSkillInputs = "supported inputs: gh://owner/repo/skill, skill://name, or a GitHub URL (https://github.com/...)"
@@ -69,6 +73,75 @@ func NormalizeSkillURI(input string) (string, error) {
 // added, keeping Hub experiment-off behavior byte-identical.
 func NormalizeSkillURIWithMultiProvider(input string, multiProvider bool) (string, error) {
 	return normalizeSkillURI(input, multiProvider)
+}
+
+// NormalizeAgentSkillURI validates and normalizes a per-agent skill URI
+// (for example CreateAgentRequest.Config.Skills). Unlike NormalizeSkillURI,
+// which is used for hub-injected skills where broker-local GCP aliases are not
+// permitted, NormalizeAgentSkillURI also accepts gcp-skill://alias/SKILL_ID[@version].
+func NormalizeAgentSkillURI(input string, multiProvider bool) (string, error) {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return "", fmt.Errorf("skill URI must not be empty")
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "gcp-skill://") {
+		return normalizeGCPSkillURI(trimmed)
+	}
+	return normalizeSkillURI(trimmed, multiProvider)
+}
+
+func normalizeGCPSkillURI(uri string) (string, error) {
+	const prefix = "gcp-skill://"
+	rest := uri[len(prefix):]
+
+	// Preserve canonical lowercase scheme.
+	canonical := prefix + rest
+
+	if idx := strings.LastIndex(rest, "@"); idx >= 0 {
+		version := rest[idx+1:]
+		rest = rest[:idx]
+		if version == "" {
+			return "", fmt.Errorf("invalid gcp-skill URI %q: empty version after @", SkillURIWithoutQuery(uri))
+		}
+	}
+
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", fmt.Errorf("invalid gcp-skill URI %q: expected gcp-skill://alias/SKILL_ID", SkillURIWithoutQuery(uri))
+	}
+	if strings.Contains(parts[1], "/") {
+		return "", fmt.Errorf("invalid gcp-skill URI %q: SKILL_ID must not contain slashes", SkillURIWithoutQuery(uri))
+	}
+	if !validGCPComponent.MatchString(parts[0]) {
+		return "", fmt.Errorf("invalid gcp-skill URI %q: invalid alias %q", SkillURIWithoutQuery(uri), parts[0])
+	}
+	if !validGCPComponent.MatchString(parts[1]) {
+		return "", fmt.Errorf("invalid gcp-skill URI %q: invalid skill ID %q", SkillURIWithoutQuery(uri), parts[1])
+	}
+	return canonical, nil
+}
+
+// DedupeSkillReferences keeps only the final occurrence of each skill
+// reference key (base URI plus As) and drops earlier ones, preserving the
+// relative order of the references that remain. The key ignores a version
+// specifier, so a later reference to a newer version of a skill replaces the
+// entry for the older one.
+func DedupeSkillReferences(refs []SkillReference) []SkillReference {
+	if len(refs) < 2 {
+		return refs
+	}
+	type key struct{ uri, as string }
+	last := make(map[key]int, len(refs))
+	for i, ref := range refs {
+		last[key{SkillBaseURI(ref.URI), ref.As}] = i
+	}
+	out := make([]SkillReference, 0, len(last))
+	for i, ref := range refs {
+		if last[key{SkillBaseURI(ref.URI), ref.As}] == i {
+			out = append(out, ref)
+		}
+	}
+	return out
 }
 
 func normalizeSkillURI(input string, multiProvider bool) (string, error) {

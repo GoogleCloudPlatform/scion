@@ -578,3 +578,168 @@ func TestNormalizeSkillURI_RejectsEncodedDelimitersInSCMPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeAgentSkillURI(t *testing.T) {
+	tests := []struct {
+		name          string
+		input         string
+		multiProvider bool
+		want          string
+		wantErr       string
+	}{
+		{
+			name:  "gcp-skill valid without version",
+			input: "gcp-skill://team-skills/code-review",
+			want:  "gcp-skill://team-skills/code-review",
+		},
+		{
+			name:  "gcp-skill valid with version and whitespace",
+			input: "  gcp-skill://team_1/my.skill-2@v1.0  ",
+			want:  "gcp-skill://team_1/my.skill-2@v1.0",
+		},
+		{
+			name:  "gcp-skill uppercase scheme normalized",
+			input: "GCP-SKILL://team/my-skill",
+			want:  "gcp-skill://team/my-skill",
+		},
+		{
+			name:    "gcp-skill missing skill ID",
+			input:   "gcp-skill://team",
+			wantErr: "expected gcp-skill://alias/SKILL_ID",
+		},
+		{
+			name:    "gcp-skill empty version after @",
+			input:   "gcp-skill://team/skill@",
+			wantErr: "empty version after @",
+		},
+		{
+			name:    "gcp-skill extra slash in skill ID",
+			input:   "gcp-skill://team/a/b",
+			wantErr: "must not contain slashes",
+		},
+		{
+			name:    "gcp-skill invalid alias leading dash",
+			input:   "gcp-skill://-team/skill",
+			wantErr: "invalid alias",
+		},
+		{
+			name:    "gcp-skill invalid skill ID leading dot",
+			input:   "gcp-skill://team/.skill",
+			wantErr: "invalid skill ID",
+		},
+		{
+			name:  "gh shorthand normalized",
+			input: "gh://owner/repo/skills/my-skill@main",
+			want:  "gh://owner/repo/my-skill@main",
+		},
+		{
+			name:  "github web URL normalized",
+			input: "https://github.com/owner/repo/tree/main/skills/my-skill",
+			want:  "gh://owner/repo/my-skill@main",
+		},
+		{
+			name:  "skill URI accepted",
+			input: "skill://scion/global/my-skill@^1.0",
+			want:  "skill://scion/global/my-skill@^1.0",
+		},
+		{
+			name:  "bare kebab-case name accepted",
+			input: "my-skill",
+			want:  "my-skill",
+		},
+		{
+			name:          "gitlab accepted when multiProvider enabled",
+			input:         "gl://group/project/my-skill@main",
+			multiProvider: true,
+			want:          "gl://group/project/my-skill@main",
+		},
+		{
+			name:          "gitlab rejected when multiProvider disabled",
+			input:         "gl://group/project/my-skill@main",
+			multiProvider: false,
+			wantErr:       "unsupported scheme",
+		},
+		{
+			name:    "file scheme rejected",
+			input:   "file:///tmp/my-skill",
+			wantErr: "unsupported scheme",
+		},
+		{
+			name:    "arbitrary https URL rejected",
+			input:   "https://example.com/skill",
+			wantErr: "unsupported scheme",
+		},
+		{
+			name:    "scion scheme rejected",
+			input:   "scion://foo",
+			wantErr: "scion:// is not a supported scheme",
+		},
+		{
+			name:    "empty string rejected",
+			input:   "   ",
+			wantErr: "must not be empty",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NormalizeAgentSkillURI(tt.input, tt.multiProvider)
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("NormalizeAgentSkillURI(%q, %v) = %q, want error containing %q", tt.input, tt.multiProvider, got, tt.wantErr)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("NormalizeAgentSkillURI(%q, %v) error = %q, want it to contain %q", tt.input, tt.multiProvider, err.Error(), tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NormalizeAgentSkillURI(%q, %v) unexpected error: %v", tt.input, tt.multiProvider, err)
+			}
+			if got != tt.want {
+				t.Errorf("NormalizeAgentSkillURI(%q, %v) = %q, want %q", tt.input, tt.multiProvider, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDedupeSkillReferences(t *testing.T) {
+	t.Run("empty and single slices returned unchanged", func(t *testing.T) {
+		if got := DedupeSkillReferences(nil); got != nil {
+			t.Fatalf("expected nil, got %v", got)
+		}
+		single := []SkillReference{{URI: "my-skill"}}
+		if got := DedupeSkillReferences(single); len(got) != 1 || got[0].URI != "my-skill" {
+			t.Fatalf("unexpected single result: %+v", got)
+		}
+	})
+
+	t.Run("same base URI keeps last version and preserves relative order", func(t *testing.T) {
+		in := []SkillReference{
+			{URI: "gh://org/repo/alpha@v1", Scope: "template"},
+			{URI: "skill://scion/global/beta@1.0", Scope: "template"},
+			{URI: "gh://org/repo/alpha@v2", Optional: true, Scope: "template"},
+		}
+		got := DedupeSkillReferences(in)
+		if len(got) != 2 {
+			t.Fatalf("expected 2 entries, got %d: %+v", len(got), got)
+		}
+		if got[0].URI != "skill://scion/global/beta@1.0" {
+			t.Errorf("got[0] = %+v, want beta", got[0])
+		}
+		if got[1].URI != "gh://org/repo/alpha@v2" || !got[1].Optional {
+			t.Errorf("got[1] = %+v, want alpha@v2 optional", got[1])
+		}
+	})
+
+	t.Run("same base URI with different As kept separate", func(t *testing.T) {
+		in := []SkillReference{
+			{URI: "gh://org/repo/alpha@v1", As: "alpha-one"},
+			{URI: "gh://org/repo/alpha@v2", As: "alpha-two"},
+		}
+		got := DedupeSkillReferences(in)
+		if len(got) != 2 {
+			t.Fatalf("expected 2 entries, got %d: %+v", len(got), got)
+		}
+	})
+}

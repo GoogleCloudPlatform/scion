@@ -141,6 +141,7 @@ func TestSkillResolutionFailed_StatusMapping(t *testing.T) {
 		wantRetryAfter string
 	}{
 		{"not_found maps to 404", agent.SkillErrCodeNotFound, "", http.StatusNotFound, ""},
+		{"invalid_uri maps to 400", agent.SkillErrCodeInvalidURI, "", http.StatusBadRequest, ""},
 		{"rate_limited maps to 429 with Retry-After", agent.SkillErrCodeRateLimited, "120", http.StatusTooManyRequests, "120"},
 		{"rate_limited without a known Retry-After omits the header", agent.SkillErrCodeRateLimited, "", http.StatusTooManyRequests, ""},
 		{"timeout maps to 504", agent.SkillErrCodeTimeout, "", http.StatusGatewayTimeout, ""},

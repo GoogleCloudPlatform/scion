@@ -81,6 +81,7 @@ var (
 	disableTelemetry      bool
 	inlineConfigPath      string
 	labelFlags            []string
+	skillFlags            []string
 	modelFlag             string
 	thinkingLevelFlag     string
 	agentRoleFlag         string
@@ -981,6 +982,10 @@ func RunAgent(cmd *cobra.Command, args []string, resume bool) error {
 	if err != nil {
 		return err
 	}
+	inlineCfg, err = applySkillFlags(inlineCfg)
+	if err != nil {
+		return err
+	}
 
 	// Load create-time secrets from --secrets-file before any hub work.
 	createSecrets, err := loadSecretsFile(secretsFilePath, os.Stderr)
@@ -1031,6 +1036,27 @@ func applyModelFlags(cmd *cobra.Command, inlineCfg *api.ScionConfig) (*api.Scion
 			inlineCfg.Substrate = &api.SubstrateConfig{}
 		}
 		inlineCfg.Substrate.SourceTag = sourceTagFlag
+	}
+	return inlineCfg, nil
+}
+
+// applySkillFlags appends repeatable --skill flag values onto the request's
+// inline config (creating it if needed). Values are trimmed and empty entries
+// fail immediately with a usage error. Appending preserves any skills declared
+// in --config. Shared by scion start and scion create.
+func applySkillFlags(inlineCfg *api.ScionConfig) (*api.ScionConfig, error) {
+	if len(skillFlags) == 0 {
+		return inlineCfg, nil
+	}
+	for _, raw := range skillFlags {
+		uri := strings.TrimSpace(raw)
+		if uri == "" {
+			return nil, asUsageError(fmt.Errorf("--skill URI must not be empty"))
+		}
+		if inlineCfg == nil {
+			inlineCfg = &api.ScionConfig{}
+		}
+		inlineCfg.Skills = append(inlineCfg.Skills, api.SkillReference{URI: uri})
 	}
 	return inlineCfg, nil
 }

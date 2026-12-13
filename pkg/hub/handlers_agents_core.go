@@ -2967,6 +2967,30 @@ func (s *Server) createAgentInProject(
 				return
 			}
 		}
+		if len(req.Config.Skills) > 0 {
+			multiProvider := s.experimentEnabled(experiments.SCMMultiProvider)
+			skillIssues := map[string]interface{}{}
+			var firstErr error
+			for i, ref := range req.Config.Skills {
+				norm, err := api.NormalizeAgentSkillURI(ref.URI, multiProvider)
+				if err != nil {
+					skillIssues[fmt.Sprintf("skills[%d]", i)] = err.Error()
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				req.Config.Skills[i].URI = norm
+			}
+			if len(skillIssues) > 0 {
+				msg := fmt.Sprintf("invalid skill URI: %v", firstErr)
+				if len(skillIssues) > 1 {
+					msg = fmt.Sprintf("config contains %d invalid skill URIs: %v", len(skillIssues), firstErr)
+				}
+				ValidationError(w, msg, map[string]interface{}{"fields": skillIssues})
+				return
+			}
+		}
 	}
 
 	// Harness-config resolution (request > project annotation > template

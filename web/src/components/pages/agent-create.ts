@@ -1190,6 +1190,7 @@ export class ScionPageAgentCreate extends LitElement {
             .gcpIdentity=${this.gcp}
             ?branchAvailable=${!!this.selectedProject?.gitRemote &&
             !isSharedWorkspace(this.selectedProject)}
+            ?hideSkills=${this.isShellHarness}
             ?telemetryLockedByHub=${this.telemetryLockedByHub}
             ?disabled=${this.submitting}
           ></scion-agent-config-form>

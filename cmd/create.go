@@ -256,9 +256,9 @@ func writeHubCreateText(w io.Writer, agentName string, resp *hubclient.CreateAge
 }
 
 // loadCreateInlineConfig loads the --config file, if one was given, and
-// resolves its file:// content fields, then applies --model and
-// --thinking-level over it (applyModelFlags), so a flag beats the file's
-// value. It returns nil when neither --config nor a model flag is given.
+// resolves its file:// content fields, then applies --model, --thinking-level,
+// --source-tag (applyModelFlags), and --skill (applySkillFlags). It returns nil
+// when neither --config nor any of those flags is given.
 func loadCreateInlineConfig(cmd *cobra.Command) (*api.ScionConfig, error) {
 	var cfg *api.ScionConfig
 	if inlineConfigPath != "" {
@@ -272,7 +272,11 @@ func loadCreateInlineConfig(cmd *cobra.Command) (*api.ScionConfig, error) {
 			return nil, err
 		}
 	}
-	return applyModelFlags(cmd, cfg)
+	cfg, err := applyModelFlags(cmd, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return applySkillFlags(cfg)
 }
 
 // createAgentViaHub provisions the agent through the Hub. inlineCfg is the
@@ -450,6 +454,9 @@ func init() {
 
 	// Label flags
 	createCmd.Flags().StringArrayVar(&labelFlags, "label", nil, "Label in key=value format (repeatable)")
+
+	// Skill flags
+	createCmd.Flags().StringArrayVar(&skillFlags, "skill", nil, "Skill URI to add to the agent's template skills (repeatable)")
 
 	// Agent role flag
 	createCmd.Flags().StringVar(&agentRoleFlag, "role", "",
