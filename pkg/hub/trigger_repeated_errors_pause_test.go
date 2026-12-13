@@ -512,29 +512,10 @@ func TestTriggerRepeatedErrorsAutoPause_AuditAndNotice(t *testing.T) {
 	scanAuditNoCanary := func(a *store.MutationAuditRecord) {
 		t.Helper()
 		require.NotNil(t, a)
-		fields := map[string]string{
-			"ID":                          a.ID,
-			"MutationType":                a.MutationType,
-			"ActorPrincipalKind":          a.ActorPrincipalKind,
-			"ActorPrincipalID":            a.ActorPrincipalID,
-			"ActorCredentialID":           a.ActorCredentialID,
-			"ActorCredentialType":         a.ActorCredentialType,
-			"TargetType":                  a.TargetType,
-			"TargetID":                    a.TargetID,
-			"BeforeSummary":               a.BeforeSummary,
-			"AfterSummary":                a.AfterSummary,
-			"CanDelegateResult":           a.CanDelegateResult,
-			"CanDelegateReason":           a.CanDelegateReason,
-			"CredentialName":              a.CredentialName,
-			"CredentialBoundaryKind":      a.CredentialBoundaryKind,
-			"CredentialBoundaryProjectID": a.CredentialBoundaryProjectID,
-			"CredentialLabels":            a.CredentialLabels,
-			"CorrelationID":               a.CorrelationID,
-		}
-		for field, val := range fields {
-			for _, c := range auditCanaries {
-				assert.NotContains(t, val, c, "audit.%s must not contain canary %q", field, c)
-			}
+		raw, err := json.Marshal(a)
+		require.NoError(t, err)
+		for _, c := range auditCanaries {
+			assert.NotContains(t, string(raw), c, "serialized audit record must not contain canary %q", c)
 		}
 	}
 	allAudits, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{

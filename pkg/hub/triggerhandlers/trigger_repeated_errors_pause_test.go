@@ -348,28 +348,9 @@ func TestPauseTriggersWithAuthority_ZeroPrincipalNoop(t *testing.T) {
 func assertAuditExcludesCanaries(t *testing.T, rec *store.MutationAuditRecord, canaries ...string) {
 	t.Helper()
 	require.NotNil(t, rec)
-	fields := map[string]string{
-		"ID":                          rec.ID,
-		"MutationType":                rec.MutationType,
-		"ActorPrincipalKind":          rec.ActorPrincipalKind,
-		"ActorPrincipalID":            rec.ActorPrincipalID,
-		"ActorCredentialID":           rec.ActorCredentialID,
-		"ActorCredentialType":         rec.ActorCredentialType,
-		"TargetType":                  rec.TargetType,
-		"TargetID":                    rec.TargetID,
-		"BeforeSummary":               rec.BeforeSummary,
-		"AfterSummary":                rec.AfterSummary,
-		"CanDelegateResult":           rec.CanDelegateResult,
-		"CanDelegateReason":           rec.CanDelegateReason,
-		"CredentialName":              rec.CredentialName,
-		"CredentialBoundaryKind":      rec.CredentialBoundaryKind,
-		"CredentialBoundaryProjectID": rec.CredentialBoundaryProjectID,
-		"CredentialLabels":            rec.CredentialLabels,
-		"CorrelationID":               rec.CorrelationID,
-	}
-	for field, val := range fields {
-		for _, c := range canaries {
-			assert.NotContains(t, val, c, "audit.%s must not contain canary %q", field, c)
-		}
+	raw, err := json.Marshal(rec)
+	require.NoError(t, err)
+	for _, c := range canaries {
+		assert.NotContains(t, string(raw), c, "serialized audit record must not contain canary %q", c)
 	}
 }
