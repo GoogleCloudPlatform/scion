@@ -132,6 +132,17 @@
         "maxUnavailable": { "type": ["integer", "string", "null"] }
       }
     },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hubSelectorLabels": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "securityContext": {
       "type": "object",
       "additionalProperties": false,

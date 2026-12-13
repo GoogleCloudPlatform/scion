@@ -126,6 +126,17 @@ pdb:
   minAvailable: null
   maxUnavailable: null
 
+# Opt-in relay-only NetworkPolicy (Ingress). Allows TCP internalTls.port (9443)
+# only from Hub and Relay pods in the same namespace; public port (8080) has no
+# pod-ingress rules (on GKE Dataplane V2, node-originated kubelet /healthz probes
+# bypass pod-to-pod NetworkPolicy ingress restrictions).
+networkPolicy:
+  enabled: false
+  # Optional override for Hub pod selector labels in the same namespace.
+  # Defaults to app.kubernetes.io/name: scion-hub and
+  # app.kubernetes.io/instance: <hubId> when empty.
+  hubSelectorLabels: {}
+
 securityContext:
   runAsUser: 1000
   runAsGroup: 1000

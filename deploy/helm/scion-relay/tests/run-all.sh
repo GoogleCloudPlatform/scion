@@ -154,6 +154,60 @@ else
   fail "IAM auth missing --auto-iam-authn"
 fi
 
+# NetworkPolicy is opt-in (default false).
+if grep -q '^kind: NetworkPolicy$' "${MIN_OUT}" || grep -q '^kind: NetworkPolicy$' "${TF_OUT}"; then
+  fail "NetworkPolicy rendered when networkPolicy.enabled is false"
+else
+  pass "NetworkPolicy omitted by default (networkPolicy.enabled: false)"
+fi
+
+echo "=== 4b. NetworkPolicy render + kubeconform -strict (design.md §3.5) ==="
+NP_OUT="${TMP_DIR}/render-netpol.yaml"
+if helm template tfha-gke-h3-scion-relay "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-terraform-relay-gke.yaml" \
+     --set networkPolicy.enabled=true \
+     --namespace ci-test >"${NP_OUT}" \
+   && kubeconform -strict -summary "${NP_OUT}"; then
+  pass "NetworkPolicy render + kubeconform -strict (default hub selector)"
+else
+  fail "NetworkPolicy render + kubeconform -strict (default hub selector)"
+fi
+
+# Extract only the NetworkPolicy document for focused assertions.
+NP_DOC="${TMP_DIR}/netpol-only.yaml"
+awk '/^---$/{if(doc ~ /kind: NetworkPolicy/) print doc; doc=""; next} {doc = doc $0 "\n"} END{if(doc ~ /kind: NetworkPolicy/) print doc}' "${NP_OUT}" >"${NP_DOC}"
+
+if grep -q '^kind: NetworkPolicy$' "${NP_DOC}" \
+   && grep -q 'app.kubernetes.io/name: scion-relay' "${NP_DOC}" \
+   && grep -q 'app.kubernetes.io/instance: tfha-gke-h3-scion-relay' "${NP_DOC}" \
+   && grep -q 'app.kubernetes.io/name: scion-hub' "${NP_DOC}" \
+   && grep -q 'app.kubernetes.io/instance: "tfha-gke-h3"' "${NP_DOC}" \
+   && grep -q 'protocol: TCP' "${NP_DOC}" \
+   && grep -q 'port: 9443' "${NP_DOC}" \
+   && ! grep -q 'port: 8080' "${NP_DOC}" \
+   && ! grep -q 'namespaceSelector:' "${NP_DOC}"; then
+  pass "NetworkPolicy selects relay pods and restricts TCP 9443 ingress to Hub + Relay pods in namespace (no 8080)"
+else
+  fail "NetworkPolicy document did not match expected ingress rules"
+fi
+
+NP_CUSTOM_OUT="${TMP_DIR}/render-netpol-custom.yaml"
+if helm template ci-netpol-custom "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set networkPolicy.enabled=true \
+     --set internalTls.port=9444 \
+     --set networkPolicy.hubSelectorLabels.app=custom-hub \
+     --namespace ci-test >"${NP_CUSTOM_OUT}" \
+   && kubeconform -strict -summary "${NP_CUSTOM_OUT}" \
+   && grep -q 'app: custom-hub' "${NP_CUSTOM_OUT}" \
+   && grep -q 'port: 9444' "${NP_CUSTOM_OUT}"; then
+  pass "NetworkPolicy supports custom hubSelectorLabels and custom internalTls.port"
+else
+  fail "NetworkPolicy custom hubSelectorLabels / internalTls.port failed"
+fi
+
+expect_fail "schema: unknown key under networkPolicy rejected" "additionalProperties|not allowed" --set networkPolicy.unknownField=true
+
 echo "=== 5. Render guards (design.md §3.2) ==="
 expect_fail "guard 1a: missing hubInternalUrl" "hubInternalUrl" --set hubInternalUrl=""
 expect_fail "guard 1b: non-https hubInternalUrl" "hubInternalUrl" --set hubInternalUrl="http://hub:9443"
