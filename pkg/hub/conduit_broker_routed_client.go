@@ -43,7 +43,7 @@ func (c *HybridBrokerClient) SetConduitRouting(t *routedBrokerTunnel) {
 // stateless co-located broker (always served by its local endpoint). When
 // false, skipReason explains why Conduit was not used.
 func (c *HybridBrokerClient) routedCheck(brokerID string) (bool, string) {
-	if c.routed == nil {
+	if c.routed == nil || c.routed.manager == nil {
 		return false, brokerRPCFallbackNotConfigured
 	}
 	if c.isStatelessLocalBroker(brokerID) {

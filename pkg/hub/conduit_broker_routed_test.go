@@ -1312,6 +1312,32 @@ func (b *brokerRPCSyncBuf) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
+func TestRoutedBrokerRPC_DrainingLogLimiterHardCap(t *testing.T) {
+	fakeNow := time.Date(2026, 12, 13, 21, 0, 0, 0, time.UTC)
+	tun := &routedBrokerTunnel{
+		drainingLogInterval: time.Second,
+		now:                 func() time.Time { return fakeNow },
+	}
+
+	const totalKeys = drainingLogMaxEntries*2 + 5
+	for i := 0; i < totalKeys; i++ {
+		brokerID := fmt.Sprintf("broker-%d", i)
+		sessionID := fmt.Sprintf("session-%d", i)
+		assert.True(t, tun.allowNoEligibleDrainingLog(brokerID, sessionID), "first log for key %d must fire", i)
+		assert.LessOrEqual(t, len(tun.drainingLogLast), drainingLogMaxEntries, "rate-limit map must stay at or below cap")
+	}
+
+	// Duplicate of the most recent key within the same interval is still suppressed.
+	lastIdx := totalKeys - 1
+	assert.False(t, tun.allowNoEligibleDrainingLog(fmt.Sprintf("broker-%d", lastIdx), fmt.Sprintf("session-%d", lastIdx)))
+
+	// routedCheck with a non-nil routed client whose manager is nil falls back cleanly.
+	client := &HybridBrokerClient{routed: &ControlChannelBrokerClient{}}
+	ok, reason := client.routedCheck("broker-nil-mgr")
+	assert.False(t, ok)
+	assert.Equal(t, brokerRPCFallbackNotConfigured, reason)
+}
+
 // waitSignal waits for one value on ch.
 func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()

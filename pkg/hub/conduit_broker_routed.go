@@ -153,8 +153,13 @@ const (
 
 // defaultDrainingNoEligibleLogInterval bounds duplicate Info logs for
 // no_eligible_draining per (broker_id, session_id) while the OTel counter
-// still increments on every RPC.
-const defaultDrainingNoEligibleLogInterval = time.Second
+// still increments on every RPC. drainingLogMaxEntries hard-caps the
+// per-tunnel rate-limit map size (expired entries are pruned first, and the
+// map is reset if it is still at capacity).
+const (
+	defaultDrainingNoEligibleLogInterval = time.Second
+	drainingLogMaxEntries                = 64
+)
 
 type drainingLogKey struct {
 	brokerID  string
@@ -621,11 +626,14 @@ func (t *routedBrokerTunnel) allowNoEligibleDrainingLog(brokerID, sessionID stri
 	if prev, ok := t.drainingLogLast[key]; ok && now.Sub(prev) < interval {
 		return false
 	}
-	if len(t.drainingLogLast) >= 64 {
+	if len(t.drainingLogLast) >= drainingLogMaxEntries {
 		for k, ts := range t.drainingLogLast {
 			if now.Sub(ts) >= interval {
 				delete(t.drainingLogLast, k)
 			}
+		}
+		if len(t.drainingLogLast) >= drainingLogMaxEntries {
+			clear(t.drainingLogLast)
 		}
 	}
 	t.drainingLogLast[key] = now
