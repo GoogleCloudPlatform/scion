@@ -23,16 +23,20 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
+import { executeImportBundle } from '../../client/project-bundle.js';
 import type { Capabilities } from '../../shared/types.js';
 import { can } from '../../shared/types.js';
+import { projectTemplateBundlesEnabled } from '../../utils/feature-flags.js';
+import { showToast } from '../../utils/toast.js';
 import { formatInstantWithZone } from '../../utils/time.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { navigateTo } from '../../client/navigation.js';
+import type { ImportPanelStateDetail } from './project-import-panel.js';
 
 interface ProjectTemplate {
   id: string;
@@ -55,6 +59,13 @@ export class ScionProjectTemplateList extends LitElement {
   /** Re-renders absolute times when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
 
+  /**
+   * Whether the caller holds hub-scope `project.clone` permission (required
+   * alongside `project.create` to import a bundle as a Hub project template).
+   * Passed from the Hub Settings page's admin-status permissions; fails closed.
+   */
+  @property({ type: Boolean }) canCloneTemplates = false;
+
   @state() private templates: ProjectTemplate[] = [];
   /**
    * Hub-scope project capabilities. "Create Template" and "Create From" both
@@ -73,6 +84,20 @@ export class ScionProjectTemplateList extends LitElement {
   @state() private selectedSourceId = '';
   @state() private newTemplateName = '';
   @state() private loadingProjects = false;
+
+  // Import template bundle dialog state
+  @state() private importDialogOpen = false;
+  @state() private importPanelLoaded = false;
+  @state() private importSubmitting = false;
+  @state() private importError = '';
+  @state() private importTemplateName = '';
+  @state() private importState: ImportPanelStateDetail | null = null;
+  private seededImportDigest: string | null = null;
+
+  // Export template bundle dialog state
+  @state() private exportDialogLoaded = false;
+  @state() private exportDialogOpen = false;
+  @state() private exportTarget: ProjectTemplate | null = null;
 
   // Create-from (clone from template) dialog state
   @state() private createFromTarget: ProjectTemplate | null = null;
@@ -186,7 +211,20 @@ export class ScionProjectTemplateList extends LitElement {
     }
 
     .create-btn {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
       margin-bottom: 0.75rem;
+    }
+
+    sl-dialog.import-dialog::part(panel) {
+      width: min(820px, 94vw);
+      max-width: 94vw;
+    }
+
+    .import-name-field {
+      margin-bottom: 1rem;
     }
   `;
 
@@ -204,6 +242,14 @@ export class ScionProjectTemplateList extends LitElement {
 
   private get canCreateProjects(): boolean {
     return can(this.hubProjectCapabilities, 'create');
+  }
+
+  private get canImportTemplates(): boolean {
+    return (
+      this.canCreateProjects &&
+      (this.canCloneTemplates || can(this.hubProjectCapabilities, 'clone')) &&
+      projectTemplateBundlesEnabled()
+    );
   }
 
   /** Load templates from the API. */
@@ -295,6 +341,87 @@ export class ScionProjectTemplateList extends LitElement {
     } finally {
       this.createLoading = false;
     }
+  }
+
+  // ── Import Template Bundle ─────────────────────────────────────────
+
+  private async openImportDialog(): Promise<void> {
+    this.importDialogOpen = true;
+    this.importSubmitting = false;
+    this.importError = '';
+    this.importTemplateName = '';
+    this.importState = null;
+    this.seededImportDigest = null;
+    if (!this.importPanelLoaded) {
+      await import('./project-import-panel.js');
+      this.importPanelLoaded = true;
+    }
+  }
+
+  private closeImportDialog(): void {
+    this.importDialogOpen = false;
+    this.importError = '';
+    this.importTemplateName = '';
+    this.importState = null;
+    this.seededImportDigest = null;
+  }
+
+  private handleImportDialogAfterHide(e: Event): void {
+    if (e.composedPath()[0] !== e.currentTarget) return;
+    if (this.importDialogOpen) {
+      this.closeImportDialog();
+    }
+  }
+
+  private onImportStateChange(e: CustomEvent<ImportPanelStateDetail>): void {
+    this.importState = e.detail;
+    const plan = e.detail.plan;
+    if (plan && plan.digest !== this.seededImportDigest) {
+      this.seededImportDigest = plan.digest;
+      if (!this.importTemplateName.trim()) {
+        const suggested = plan.name || plan.manifest.displayName || plan.manifest.name;
+        if (suggested) {
+          this.importTemplateName = suggested;
+        }
+      }
+    }
+  }
+
+  private async confirmImportTemplate(): Promise<void> {
+    if (!this.importState?.canSubmit || !this.importState.file) return;
+    this.importSubmitting = true;
+    this.importError = '';
+    try {
+      const req = {
+        ...this.importState.request,
+        asTemplate: true,
+        ...(this.importTemplateName.trim() ? { name: this.importTemplateName.trim() } : {}),
+      };
+      const res = await executeImportBundle(this.importState.file, req);
+      showToast(`Imported template "${res.project.name}"`, 'success');
+      this.closeImportDialog();
+      await this.load();
+    } catch (err) {
+      this.importError =
+        err instanceof Error ? err.message : 'Failed to import project template bundle';
+    } finally {
+      this.importSubmitting = false;
+    }
+  }
+
+  // ── Export Template Bundle ─────────────────────────────────────────
+
+  private async openExportDialog(template: ProjectTemplate): Promise<void> {
+    this.exportTarget = template;
+    if (!this.exportDialogLoaded) {
+      await import('./project-export-dialog.js');
+      this.exportDialogLoaded = true;
+    }
+    this.exportDialogOpen = true;
+  }
+
+  private closeExportDialog(): void {
+    this.exportDialogOpen = false;
   }
 
   // ── Create From Template ───────────────────────────────────────────
@@ -435,6 +562,19 @@ export class ScionProjectTemplateList extends LitElement {
                 <sl-icon slot="prefix" name="plus-lg"></sl-icon>
                 Create Template
               </sl-button>
+              ${this.canImportTemplates
+                ? html`
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      data-import-template-btn
+                      @click=${() => void this.openImportDialog()}
+                    >
+                      <sl-icon slot="prefix" name="upload"></sl-icon>
+                      Import Template
+                    </sl-button>
+                  `
+                : nothing}
             </div>
           `
         : nothing}
@@ -448,8 +588,18 @@ export class ScionProjectTemplateList extends LitElement {
         : html`
             <div class="template-list">${this.templates.map((t) => this.renderTemplate(t))}</div>
           `}
-      ${this.renderCreateDialog()} ${this.renderCreateFromDialog()} ${this.renderRenameDialog()}
-      ${this.renderDeleteDialog()}
+      ${this.renderCreateDialog()} ${this.renderImportDialog()} ${this.renderCreateFromDialog()}
+      ${this.renderRenameDialog()} ${this.renderDeleteDialog()}
+      ${this.exportDialogLoaded && projectTemplateBundlesEnabled()
+        ? html`
+            <scion-project-export-dialog
+              ?open=${this.exportDialogOpen}
+              .projectId=${this.exportTarget?.id ?? ''}
+              .projectName=${this.exportTarget?.name ?? ''}
+              @dialog-close=${() => this.closeExportDialog()}
+            ></scion-project-export-dialog>
+          `
+        : nothing}
     `;
   }
 
@@ -475,6 +625,17 @@ export class ScionProjectTemplateList extends LitElement {
                     <sl-menu-item @click=${() => this.openCreateFromDialog(template)}>
                       <sl-icon slot="prefix" name="folder-plus"></sl-icon>
                       Create From
+                    </sl-menu-item>
+                  `
+                : nothing}
+              ${can(template._capabilities, 'update') && projectTemplateBundlesEnabled()
+                ? html`
+                    <sl-menu-item
+                      data-export-template-item
+                      @click=${() => void this.openExportDialog(template)}
+                    >
+                      <sl-icon slot="prefix" name="box-arrow-up"></sl-icon>
+                      Export
                     </sl-menu-item>
                   `
                 : nothing}
@@ -555,6 +716,72 @@ export class ScionProjectTemplateList extends LitElement {
             @click=${() => this.confirmCreateTemplate()}
           >
             Create Template
+          </sl-button>
+        </div>
+      </sl-dialog>
+    `;
+  }
+
+  private renderImportDialog() {
+    if (!this.importDialogOpen) return nothing;
+    const submitDisabled =
+      this.importSubmitting || !this.importState?.canSubmit || !this.importState?.file;
+    return html`
+      <sl-dialog
+        class="import-dialog"
+        label="Import Project Template"
+        open
+        data-import-template-dialog
+        @sl-request-close=${(e: Event) => {
+          if (e.composedPath()[0] !== e.currentTarget) return;
+          if (this.importSubmitting) {
+            e.preventDefault();
+          } else {
+            this.closeImportDialog();
+          }
+        }}
+        @sl-after-hide=${(e: Event) => this.handleImportDialogAfterHide(e)}
+      >
+        <div class="import-name-field">
+          <sl-input
+            label="Template Name"
+            placeholder="Suggested from bundle manifest"
+            data-import-template-name
+            .value=${this.importTemplateName}
+            ?disabled=${this.importSubmitting}
+            @sl-input=${(e: Event) => {
+              this.importTemplateName = (e.target as HTMLElement & { value: string }).value;
+            }}
+          ></sl-input>
+        </div>
+        ${this.importPanelLoaded
+          ? html`
+              <scion-project-import-panel
+                asTemplate
+                @import-state-change=${(e: CustomEvent<ImportPanelStateDetail>) =>
+                  this.onImportStateChange(e)}
+              ></scion-project-import-panel>
+            `
+          : html`<div class="empty"><sl-spinner></sl-spinner></div>`}
+        ${this.importError ? html`<div class="dialog-error">${this.importError}</div>` : nothing}
+        <div slot="footer">
+          <sl-button
+            variant="default"
+            size="small"
+            ?disabled=${this.importSubmitting}
+            @click=${() => this.closeImportDialog()}
+          >
+            Cancel
+          </sl-button>
+          <sl-button
+            variant="primary"
+            size="small"
+            data-import-template-submit
+            ?loading=${this.importSubmitting}
+            ?disabled=${submitDisabled}
+            @click=${() => void this.confirmImportTemplate()}
+          >
+            Import Template
           </sl-button>
         </div>
       </sl-dialog>

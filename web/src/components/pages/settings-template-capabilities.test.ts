@@ -142,3 +142,69 @@ describe('settings global Templates tab capability gating', () => {
     expect(templatesList(el).hideRefresh).toBe(true);
   });
 });
+
+describe('settings Project Templates tab project.clone gating', () => {
+  let element: HTMLElement | null = null;
+
+  beforeAll(async () => {
+    await import('./settings.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    window.history.replaceState({}, '', '/');
+  });
+
+  async function mountProjectTemplatesTab(adminStatus: {
+    isAdmin: boolean;
+    isSuperAdmin: boolean;
+    permissions: string[];
+  }): Promise<ScionPageSettings> {
+    window.history.replaceState({}, '', '/settings?tab=project-templates');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string) => {
+        const url = String(input);
+        if (url.includes('/api/v1/auth/admin-status')) {
+          return Promise.resolve(jsonResponse(adminStatus));
+        }
+        return Promise.resolve(jsonResponse({ projects: [] }));
+      })
+    );
+    const el = document.createElement('scion-page-settings') as ScionPageSettings;
+    document.body.appendChild(el);
+    await flush(el);
+    return el;
+  }
+
+  it('passes canCloneTemplates=true when admin-status includes project.clone', async () => {
+    const el = await mountProjectTemplatesTab({
+      isAdmin: true,
+      isSuperAdmin: false,
+      permissions: ['hub.project_defaults.read', 'project.clone'],
+    });
+    element = el;
+    const list = el.shadowRoot?.querySelector<HTMLElement & { canCloneTemplates?: boolean }>(
+      'sl-tab-panel[name="project-templates"] scion-project-template-list'
+    );
+    expect(list).not.toBeNull();
+    expect(list?.canCloneTemplates).toBe(true);
+  });
+
+  it('passes canCloneTemplates=false when admin-status omits project.clone', async () => {
+    const el = await mountProjectTemplatesTab({
+      isAdmin: false,
+      isSuperAdmin: false,
+      permissions: ['hub.project_defaults.read'],
+    });
+    element = el;
+    const list = el.shadowRoot?.querySelector<HTMLElement & { canCloneTemplates?: boolean }>(
+      'sl-tab-panel[name="project-templates"] scion-project-template-list'
+    );
+    expect(list).not.toBeNull();
+    expect(list?.canCloneTemplates).toBe(false);
+  });
+});
