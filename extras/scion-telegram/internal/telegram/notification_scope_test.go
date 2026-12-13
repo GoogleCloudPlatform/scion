@@ -619,7 +619,6 @@ func TestV2_Publish_RecipientWithoutContextStillBroadcasts(t *testing.T) {
 	for name, recipient := range map[string]string{
 		"unknown user recipient": "user:nobody@example.com",
 		"no recipient":           "",
-		"linked recipient who can read, without context": "user:alice@example.com",
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, tgSrv, hub, principal := newDMScopeBroker(t)
@@ -633,6 +632,20 @@ func TestV2_Publish_RecipientWithoutContextStillBroadcasts(t *testing.T) {
 			assert.Equal(t, int64(-200), sent[0].ChatID)
 		})
 	}
+}
+
+// A linked recipient who can read the project, with no remembered chat, gets
+// the message in their DM instead of the project's groups.
+func TestV2_Publish_LinkedRecipientWithoutContextGoesToDM(t *testing.T) {
+	b, tgSrv, hub, principal := newDMScopeBroker(t)
+	hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-1"}}}
+	saveTestGroupLink(t, b.store, -200, "proj-1", "alpha", "")
+
+	require.NoError(t, b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", agentReplyFor("user:alice@example.com")))
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Equal(t, int64(456), sent[0].ChatID)
 }
 
 // levelRecorder is a slog handler that records messages with their level.

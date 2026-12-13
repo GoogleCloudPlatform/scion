@@ -187,6 +187,19 @@ Messages are routed based on @-mentions. If a default agent is set and the messa
 
 The bot strips @-mentions from the message text before forwarding to the agent. Use `/default` to set, change, or clear the default agent. Selecting "No default agent" disables automatic routing — only explicit @-mentions and replies will reach agents.
 
+### Talking to Agents in a Direct Message
+
+A linked user can also talk to agents in a direct message with the bot, without a linked group:
+
+| Pattern | Routing |
+|---------|---------|
+| `@agentslug message` | Routes to the agent with that slug in the projects you can read |
+| `@project/agentslug message` | Routes to the agent in that project (needed when several projects have an agent of that slug) |
+| *(reply to a bot message)* | Continues the conversation with the same agent |
+| `message` | Routes to the agent you talked to last (kept in memory until the plugin restarts) |
+
+An agent's message to a linked user who has no remembered chat for that agent is sent to the user's direct message, as long as the user can read the agent's project. If the user already talked to the agent in a group, the message goes to that group chat as before.
+
 ### Receiving Messages from Agents
 
 - **Agent replies** appear in the linked group, prefixed with 🤖 and the agent slug
