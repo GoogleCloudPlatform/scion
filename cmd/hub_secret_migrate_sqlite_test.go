@@ -121,6 +121,23 @@ func (m *secretMigrateMockSMClient) GetSecret(_ context.Context, req *smpb.GetSe
 
 func (m *secretMigrateMockSMClient) Close() error { return nil }
 
+func (m *secretMigrateMockSMClient) seed(t *testing.T, projectID, smName, value string) {
+	t.Helper()
+	ctx := context.Background()
+	fullName := fmt.Sprintf("projects/%s/secrets/%s", projectID, smName)
+	_, err := m.CreateSecret(ctx, &smpb.CreateSecretRequest{
+		Parent:   fmt.Sprintf("projects/%s", projectID),
+		SecretId: smName,
+		Secret:   &smpb.Secret{},
+	})
+	require.NoError(t, err)
+	_, err = m.AddSecretVersion(ctx, &smpb.AddSecretVersionRequest{
+		Parent:  fullName,
+		Payload: &smpb.SecretPayload{Data: []byte(value)},
+	})
+	require.NoError(t, err)
+}
+
 // secretMigrateFaultSMClient wraps secretMigrateMockSMClient to record
 // AccessSecretVersion and AddSecretVersion calls and allow injecting read-back
 // mismatches or errors per secret path.
