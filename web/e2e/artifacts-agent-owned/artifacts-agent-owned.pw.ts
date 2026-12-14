@@ -1805,7 +1805,7 @@ test.describe.serial('agent-owned artifact access per role (R1-B)', () => {
         ui.deletedToast = await toast;
         if (!ui.deletedToast)
           residue.push('artifact UI delete: the page did not say it was deleted');
-        await expect(page).toHaveURL(new RegExp(`/projects/${escapeRegExp(projectId())}/?$`));
+        await expect(page).toHaveURL(new RegExp(`/projects/${escapeRegExp(projectId())}/?#files$`));
         ui.landed = redactPath(new URL(page.url()).pathname);
         if (a.status() !== 204) residue.push(`artifact UI delete answered ${a.status()}`);
         else suite.artifactDeleted = true;

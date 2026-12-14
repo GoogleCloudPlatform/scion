@@ -277,7 +277,7 @@ describe('artifact page: owner deleted and retirement', () => {
       await settle(el);
       expect(calls.urls).toContain(`DELETE /api/v1/artifacts/${ID}`);
       expect(showToast).toHaveBeenCalledWith('Deleted “Design notes”.', 'success');
-      expect(nav).toEqual(['/projects/p-1']);
+      expect(nav).toEqual(['/projects/p-1#files']);
     } finally {
       document.removeEventListener('nav-click', onNav);
     }

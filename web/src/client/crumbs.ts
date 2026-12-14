@@ -41,9 +41,10 @@ function entity(label: string, href?: string, pending?: boolean): Crumb {
 /** Root crumb for the Projects list. */
 export const projectsRoot = (): Crumb => ({ label: 'Projects', href: '/projects' });
 
-/** `Projects / {project}` (both linked). */
-export function projectTrail(p: Named): Crumb[] {
-  return [projectsRoot(), entity(p.label, `/projects/${enc(p.id)}`, p.pending)];
+/** `Projects / {project}` (both linked), optionally targeting a fragment on the project page. */
+export function projectTrail(p: Named, hash?: string): Crumb[] {
+  const suffix = hash ? (hash.startsWith('#') ? hash : `#${hash}`) : '';
+  return [projectsRoot(), entity(p.label, `/projects/${enc(p.id)}${suffix}`, p.pending)];
 }
 
 /** `Projects / {project} / Settings` (all linked). */

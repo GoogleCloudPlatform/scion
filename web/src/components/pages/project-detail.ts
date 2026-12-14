@@ -448,6 +448,9 @@ export class ScionPageProjectDetail extends LitElement {
   /** The placeholder element currently registered with filesSectionObserver, if any. */
   private observedFilesPlaceholder: Element | null = null;
 
+  /** Whether the page should eagerly reveal and scroll to `#files` once ready. */
+  private pendingFilesScroll = false;
+
   /**
    * Loading state for stop-all action
    */
@@ -1640,7 +1643,13 @@ export class ScionPageProjectDetail extends LitElement {
     void this.loadHubProjectCapabilities();
     void this.loadAdminStatusForUser();
 
+    // Reveal and scroll to the Files section when arriving via `#files`.
+    if (typeof window !== 'undefined' && window.location.hash === '#files') {
+      this.pendingFilesScroll = true;
+    }
+
     // Listen for real-time updates
+    window.addEventListener('hashchange', this.boundOnHashChange);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     stateManager.addEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.addEventListener('agents-changed', this.boundOnAgentsChanged);
@@ -1656,6 +1665,7 @@ export class ScionPageProjectDetail extends LitElement {
     super.disconnectedCallback();
     this.removeLeaveGuard?.();
     this.removeLeaveGuard = null;
+    window.removeEventListener('hashchange', this.boundOnHashChange);
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     stateManager.removeEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
@@ -1690,6 +1700,9 @@ export class ScionPageProjectDetail extends LitElement {
     if (changed.has('project') || changed.has('editingFilePath')) {
       this.normalizeActiveFileTab();
     }
+    if (this.pendingFilesScroll && this.shouldShowFilesSection() && !this.filesSectionVisible) {
+      this.revealFilesSection();
+    }
     if (agentsColumnPickerEnabled() && !this.visibleColumnsLoaded) {
       this.visibleColumnsLoaded = true;
       this.visibleColumns = loadVisibleProjectAgentColumns();
@@ -1706,6 +1719,7 @@ export class ScionPageProjectDetail extends LitElement {
       this.cancelGraphAncestorsFetch();
       this.attemptedGraphAncestorIds.clear();
     }
+    this.syncFilesSectionHash();
     this.observeFilesSection();
     this.noteRowsReady();
     this.maybeFetchMissingGraphAncestors();
@@ -1870,6 +1884,32 @@ export class ScionPageProjectDetail extends LitElement {
       this.filesSectionObserver.observe(placeholder);
       this.observedFilesPlaceholder = placeholder;
     }
+  }
+
+  private boundOnHashChange = (): void => {
+    if (window.location.hash === '#files') {
+      this.pendingFilesScroll = true;
+      this.syncFilesSectionHash();
+    }
+  };
+
+  /**
+   * When the page was opened with `#files` (for example returning from an
+   * artifact page), bypass the IntersectionObserver placeholder so the Files
+   * section mounts immediately, then scroll it into view once the section is
+   * rendered and the agents block above it has settled.
+   */
+  private syncFilesSectionHash(): void {
+    if (!this.pendingFilesScroll || !this.shouldShowFilesSection()) return;
+    if (!this.filesSectionVisible) {
+      this.revealFilesSection();
+      return;
+    }
+    if (!this.hasAgentsResult && this.agentsLoadError === null) return;
+    const filesEl = this.shadowRoot?.getElementById('files');
+    if (!filesEl) return;
+    this.pendingFilesScroll = false;
+    filesEl.scrollIntoView?.({ block: 'start' });
   }
 
   private revealFilesSection(): void {
@@ -4427,7 +4467,7 @@ export class ScionPageProjectDetail extends LitElement {
 
   private renderFilesSectionPlaceholder() {
     return html`
-      <div class="workspace-section files-section-placeholder">
+      <div id="files" class="workspace-section files-section-placeholder">
         <div class="workspace-header">
           <div class="workspace-header-left">
             <h2>Files</h2>
@@ -4451,7 +4491,7 @@ export class ScionPageProjectDetail extends LitElement {
     const isEditorOpen = this.editingFilePath !== null;
 
     return html`
-      <div class="workspace-section">
+      <div id="files" class="workspace-section">
         <div class="workspace-header">
           <div class="workspace-header-left">
             <h2>Files</h2>

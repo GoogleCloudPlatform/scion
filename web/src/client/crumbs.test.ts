@@ -40,6 +40,16 @@ describe('crumbs trail builders', () => {
       { label: 'Projects', href: '/projects' },
       { label: 'org/p?a=1', href: '/projects/org%2Fp%3Fa%3D1', truncate: true, pending: true },
     ]);
+
+    expect(projectTrail({ id: 'p-1', label: 'Payments' }, 'files')).toEqual([
+      { label: 'Projects', href: '/projects' },
+      { label: 'Payments', href: '/projects/p-1#files', truncate: true },
+    ]);
+
+    expect(projectTrail({ id: 'p-1', label: 'Payments' }, '#files')).toEqual([
+      { label: 'Projects', href: '/projects' },
+      { label: 'Payments', href: '/projects/p-1#files', truncate: true },
+    ]);
   });
 
   it('builds projectSettingsTrail with URL encoding', () => {

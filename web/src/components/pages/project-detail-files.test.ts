@@ -527,6 +527,83 @@ describe('scion-page-project-detail — lazy file tabs', () => {
     expect(listingCalls.workspace).toBe(1);
   });
 
+  it('reveals and scrolls to the Files section when loaded with #files', async () => {
+    const fakeIO = makeFakeIntersectionObserver();
+    vi.stubGlobal('IntersectionObserver', fakeIO.Ctor);
+    window.history.replaceState({}, '', `/projects/${PROJECT_ID}#files`);
+    // Flush happy-dom's async hashchange queued by replaceState before mounting.
+    await new Promise((r) => setTimeout(r, 0));
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+
+    try {
+      const { el } = await createComponent();
+      element = el;
+
+      // Placeholder is bypassed without waiting for IntersectionObserver.
+      expect(el.shadowRoot?.querySelector('.files-section-placeholder')).toBeNull();
+      expect(fakeIO.observedTargets.length).toBe(0);
+      expect(el.shadowRoot?.querySelector('scion-artifact-list')).not.toBeNull();
+
+      const filesEl = el.shadowRoot?.getElementById('files');
+      expect(filesEl).not.toBeNull();
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      expect(scrollSpy.mock.instances[0]).toBe(filesEl);
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'start' });
+    } finally {
+      window.history.replaceState({}, '', `/projects/${PROJECT_ID}`);
+    }
+  });
+
+  it('keeps the Files section deferred and does not scroll on a normal visit or unrelated hash', async () => {
+    const fakeIO = makeFakeIntersectionObserver();
+    vi.stubGlobal('IntersectionObserver', fakeIO.Ctor);
+    window.history.replaceState({}, '', `/projects/${PROJECT_ID}#other`);
+    await new Promise((r) => setTimeout(r, 0));
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+
+    try {
+      const { el } = await createComponent();
+      element = el;
+
+      expect(el.shadowRoot?.querySelector('.files-section-placeholder')).not.toBeNull();
+      expect(el.shadowRoot?.querySelector('scion-artifact-list')).toBeNull();
+      expect(scrollSpy).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, '', `/projects/${PROJECT_ID}`);
+    }
+  });
+
+  it('reveals and scrolls to the Files section on hashchange to #files', async () => {
+    const fakeIO = makeFakeIntersectionObserver();
+    vi.stubGlobal('IntersectionObserver', fakeIO.Ctor);
+    window.history.replaceState({}, '', `/projects/${PROJECT_ID}`);
+    await new Promise((r) => setTimeout(r, 0));
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+
+    try {
+      const { el } = await createComponent();
+      element = el;
+
+      expect(el.shadowRoot?.querySelector('.files-section-placeholder')).not.toBeNull();
+      expect(scrollSpy).not.toHaveBeenCalled();
+
+      window.location.hash = '#files';
+      await new Promise((r) => setTimeout(r, 0));
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 0));
+      await el.updateComplete;
+
+      const filesEl = el.shadowRoot?.getElementById('files');
+      expect(el.shadowRoot?.querySelector('.files-section-placeholder')).toBeNull();
+      expect(el.shadowRoot?.querySelector('scion-artifact-list')).not.toBeNull();
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      expect(scrollSpy.mock.instances[0]).toBe(filesEl);
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'start' });
+    } finally {
+      window.history.replaceState({}, '', `/projects/${PROJECT_ID}`);
+    }
+  });
+
   // ── Regression coverage: activeFileTab can drift from the rendered tab
   // list (round-1 review, blocking finding 1). ──
 

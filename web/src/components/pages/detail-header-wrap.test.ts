@@ -304,7 +304,7 @@ const cases: Array<[string, PageCase]> = [
       icon: 'sl-icon.[file-earmark-richtext]',
       crumbs: [
         ['Projects', '/projects'],
-        ['p-1', '/projects/p-1'],
+        ['p-1', '/projects/p-1#files'],
         [LONG_NAME, undefined],
       ],
       badges: [],
