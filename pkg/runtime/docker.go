@@ -254,6 +254,7 @@ type dockerListOutput struct {
 	ScionName   *string `json:"ScionName,omitempty"`
 	AgentID     *string `json:"AgentID,omitempty"`
 	ProjectID   *string `json:"ProjectID,omitempty"`
+	DockerCheck *string `json:"DockerCheck,omitempty"`
 }
 
 // dockerListFormat renders exactly the fields in dockerListOutput as JSON.
@@ -268,7 +269,7 @@ type dockerListOutput struct {
 // Broker identity and enforcement labels are additionally extracted via
 // Docker's `.Label "<key>"` template method, which reads directly from the
 // container's label map and is immune to comma-splitting ambiguity in `.Labels`.
-const dockerListFormat = `{"ID":{{json .ID}},"Names":{{json .Names}},"Status":{{json .Status}},"Image":{{json .Image}},"Labels":{{json .Labels}},"RunDeadline":{{json (.Label "scion.dev/run-deadline")}},"ScionAgent":{{json (.Label "scion.agent")}},"RunID":{{json (.Label "scion.run_id")}},"ScionName":{{json (.Label "scion.name")}},"AgentID":{{json (.Label "agent_id")}},"ProjectID":{{json (.Label "scion.project_id")}}}`
+const dockerListFormat = `{"ID":{{json .ID}},"Names":{{json .Names}},"Status":{{json .Status}},"Image":{{json .Image}},"Labels":{{json .Labels}},"RunDeadline":{{json (.Label "scion.dev/run-deadline")}},"ScionAgent":{{json (.Label "scion.agent")}},"RunID":{{json (.Label "scion.run_id")}},"ScionName":{{json (.Label "scion.name")}},"AgentID":{{json (.Label "agent_id")}},"ProjectID":{{json (.Label "scion.project_id")}},"DockerCheck":{{json (.Label "scion.dev/docker-check")}}}`
 
 // Bounded retry/backoff for `docker ps`. Even with the size-free format
 // (dockerListFormat, see #1867/#1888) `docker ps` can still fail
@@ -609,6 +610,7 @@ func (d dockerListOutput) applyAuthoritativeLabels(labels map[string]string) {
 	applyAuthoritativeDockerLabel(labels, "scion.name", d.ScionName)
 	applyAuthoritativeDockerLabel(labels, "agent_id", d.AgentID)
 	applyAuthoritativeDockerLabel(labels, projectkeys.LabelProjectID, d.ProjectID)
+	applyAuthoritativeDockerLabel(labels, LabelDockerCheck, d.DockerCheck)
 }
 
 func applyAuthoritativeDockerLabel(labels map[string]string, key string, val *string) {

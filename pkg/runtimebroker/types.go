@@ -243,12 +243,13 @@ type HubConnectionInfo struct {
 
 // AgentResponse represents an agent in API responses.
 type AgentResponse struct {
-	ID            string `json:"id,omitempty"`          // Hub UUID
-	Slug          string `json:"slug"`                  // URL-safe identifier
-	ContainerID   string `json:"containerId,omitempty"` // Runtime container ID
-	Name          string `json:"name"`
-	Template      string `json:"template,omitempty"`      // Template name used
-	HarnessConfig string `json:"harnessConfig,omitempty"` // Resolved harness-config name
+	DockerCheckHash string `json:"dockerCheckHash,omitempty"`
+	ID              string `json:"id,omitempty"`          // Hub UUID
+	Slug            string `json:"slug"`                  // URL-safe identifier
+	ContainerID     string `json:"containerId,omitempty"` // Runtime container ID
+	Name            string `json:"name"`
+	Template        string `json:"template,omitempty"`      // Template name used
+	HarnessConfig   string `json:"harnessConfig,omitempty"` // Resolved harness-config name
 	// HarnessConfigRevision records the harness-config bundle revision (e.g.
 	// the Hub artifact ContentHash) used to provision this agent. Empty for
 	// built-in or local-only configs without a tracked revision.
@@ -587,6 +588,8 @@ type CreateAgentRequest struct {
 
 // CreateAgentConfig contains configuration for agent creation.
 type CreateAgentConfig struct {
+	AgentRole     string                `json:"agentRole,omitempty"` // Resolved Hub role for a restricted Docker check.
+	DockerCheck   bool                  `json:"dockerCheck,omitempty"`
 	Template      string                `json:"template,omitempty"`
 	Image         string                `json:"image,omitempty"`
 	HomeDir       string                `json:"homeDir,omitempty"`
@@ -951,6 +954,9 @@ func AgentInfoToResponse(info api.AgentInfo) AgentResponse {
 		Ready:                 phase == string(state.PhaseRunning),
 		WorkspacePlacement:    info.WorkspacePlacement,
 		ResolvedImageDigest:   info.ResolvedImageDigest,
+	}
+	if info.ConfigResolved && info.DockerCheck {
+		resp.DockerCheckHash = info.HarnessConfigContentHash
 	}
 	if len(info.HubOnlyEnvWarnings) > 0 || len(info.RelayedWarnings) > 0 {
 		resp.Warnings = append(append([]string(nil), info.HubOnlyEnvWarnings...), info.RelayedWarnings...)

@@ -1405,6 +1405,9 @@ func (m *AgentManager) resolveKeysTarget(ctx context.Context, scope keysScope, a
 			matches = append(matches, a)
 		}
 	}
+	if runtime.IncludesDockerCheck(matches) {
+		return api.AgentInfo{}, ErrKeysUnsupported
+	}
 	matches = DedupeByContainerID(matches)
 
 	if len(matches) != 1 {

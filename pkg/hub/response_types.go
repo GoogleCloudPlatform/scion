@@ -35,10 +35,21 @@ type AgentKubernetesIdentityView struct {
 	MetadataMode       string `json:"metadataMode,omitempty"`
 }
 
+// DockerCheckIdentity describes the launch the Runtime Broker inspected. It
+// does not attest to subsequent delivery, continued liveness or a result.
+type DockerCheckIdentity struct {
+	RunID             string `json:"runId"`
+	ContainerID       string `json:"containerId"`
+	ImageID           string `json:"imageId"`
+	HarnessConfigHash string `json:"harnessConfigHash"`
+	RunDeadline       string `json:"runDeadline"`
+}
+
 // AgentEffectiveConfigView carries the broker-reported effective run limits
 // (and, for privileged viewers of Kubernetes agents, the resolved Kubernetes
 // pod identity) from store.AgentEffectiveConfig for the single-agent GET response.
 type AgentEffectiveConfigView struct {
+	DockerCheck        *DockerCheckIdentity         `json:"dockerCheck,omitempty"`
 	MaxTurns           int                          `json:"maxTurns,omitempty"`
 	MaxModelCalls      int                          `json:"maxModelCalls,omitempty"`
 	MaxDuration        string                       `json:"maxDuration,omitempty"`

@@ -444,6 +444,38 @@ server:
 	assert.Equal(t, "secret-from-file", gs.Hub.BrokerToken)
 }
 
+func TestDockerCheckProjectLayers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	write := func(dir, profiles string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte("schema_version: \"1\"\nprofiles:\n"+profiles), 0o600))
+	}
+	write(filepath.Join(home, ".scion"), `  checks:
+    runtime: docker
+    docker_check: {image_id: operator, harness_config_hash: pinned}
+`)
+	global, _, err := LoadGlobalSettingsWithOverlay()
+	require.NoError(t, err)
+	pin := global.Profiles["checks"].DockerCheck
+	require.NotNil(t, pin)
+	for _, value := range []string{"null", "{image_id: changed}", "{}"} {
+		project := filepath.Join(t.TempDir(), ".scion")
+		write(project, `  checks:
+    docker_check: `+value+`
+  ordinary:
+    runtime: docker
+    docker_check: {image_id: project}
+`)
+		vs, _, err := LoadEffectiveSettings(project)
+		require.NoError(t, err)
+		require.Equal(t, pin, vs.Profiles["checks"].DockerCheck, value)
+		require.Nil(t, vs.Profiles["ordinary"].DockerCheck)
+		require.Equal(t, "docker", vs.Profiles["ordinary"].Runtime)
+	}
+}
+
 func TestProjectLayerGuard_StripsRuntimeAllowedNamespaces(t *testing.T) {
 	resetWarnedProjectGuardKeysCache()
 	var buf bytes.Buffer

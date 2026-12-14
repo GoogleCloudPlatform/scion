@@ -320,14 +320,15 @@ func (s *Server) getAgentWorkspacePath(ctx context.Context, agentID string) (str
 	matches := 0
 	for _, agent := range agents {
 		if agent.Name == agentID || agent.ContainerID == agentID || agent.Slug == agentID || strings.EqualFold(agent.Name, agentID) {
-			matches++
-			if matches > 1 {
-				continue
+			// A check has no workspace. Inspect every match before using
+			// mounts or a same-named directory under WorktreeBase.
+			if agent.Labels[runtime.LabelDockerCheck] != "" {
+				return "", ErrAgentNotFound
 			}
-			containerID = agent.ContainerID
-			agentName = agent.Name
-			if !s.isFlat() {
-				break
+			matches++
+			if matches == 1 {
+				containerID = agent.ContainerID
+				agentName = agent.Name
 			}
 		}
 	}

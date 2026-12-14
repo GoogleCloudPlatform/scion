@@ -560,6 +560,8 @@ func readBoundedAgentJSONWithMessage(w http.ResponseWriter, r *http.Request, max
 }
 
 type CreateAgentRequest struct {
+	// DockerCheck requests a fresh run on a dedicated Docker check profile.
+	DockerCheck     bool   `json:"dockerCheck,omitempty"`
 	Name            string `json:"name"`
 	ProjectID       string `json:"projectId"`
 	RuntimeBrokerID string `json:"runtimeBrokerId,omitempty"` // Optional: uses project's default if not specified
@@ -2290,6 +2292,11 @@ func (s *Server) createAgentInProject(
 	)
 	hubCreateStart := time.Now()
 
+	if req.DockerCheck && !s.experimentEnabled(experiments.DockerCheck) {
+		writeError(w, http.StatusPreconditionFailed, ErrCodeExperimentDisabled, "restricted Docker checks are disabled", nil)
+		return
+	}
+
 	// Field-level GCP identity validation, before any persistence or SA
 	// resolution. Both create routes reach it here.
 	if !validateGCPIdentityRequest(w, req.GCPIdentity) {
@@ -2353,6 +2360,37 @@ func (s *Server) createAgentInProject(
 		}
 		writeErrorFromErr(w, err, "")
 		return
+	}
+
+	if req.DockerCheck {
+		if _, ok := GetIdentityFromContext(ctx).(UserIdentity); !ok {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Docker checks require a project administrator", nil)
+			return
+		}
+		if !s.authorize(w, r, projectResource(project), ActionUpdate) {
+			return
+		}
+		if req.GCPIdentity == nil {
+			req.GCPIdentity = &GCPIdentityAssignment{MetadataMode: store.GCPMetadataModeBlock}
+		}
+		if req.GCPIdentity.MetadataMode != store.GCPMetadataModeBlock || req.Resume || req.ForceResume || req.HarnessAuth != "" || len(req.Secrets) > 0 ||
+			req.RuntimeBrokerID == "" || req.RuntimeBrokerID != s.GetEmbeddedBrokerID() ||
+			len(createHomeFilesFromContext(ctx)) != 0 ||
+			req.AgentRole != string(AgentRoleReadOnly) || req.ManagedAgent || req.NoAuth || req.Attach || req.ProvisionOnly || req.GatherEnv ||
+			req.Workspace != "" || len(req.WorkspaceFiles) != 0 || req.Branch != "" || req.Task != "" || req.Profile == "" || req.HarnessConfig == "" {
+			ValidationError(w, "a Docker check requires the embedded Runtime Broker, an explicit profile, harness-config and readonly role, without a task or workspace", nil)
+			return
+		}
+		c := req.Config
+		if !c.IsDockerCheckConfig() || !transfer.IsContentHash(c.Image) {
+			ValidationError(w, "Docker check config must contain only a pinned image and max_duration of at least one second", nil)
+			return
+		}
+		// Refuse before deriving configuration can provision shared storage.
+		if mountsHubProjectWorkspace(project) || project.IsSharedWorkspace() || len(project.SharedDirs) != 0 {
+			ValidationError(w, "Docker checks require per-agent workspaces without shared directories", nil)
+			return
+		}
 	}
 
 	// Reject agent creation in template projects
@@ -2993,6 +3031,10 @@ func (s *Server) createAgentInProject(
 		}
 	}
 
+	if req.DockerCheck && (agent.RuntimeBrokerID != req.RuntimeBrokerID || effectiveRole != AgentRoleReadOnly || req.NoAuth) {
+		ValidationError(w, "Docker check broker or role changed during resolution", nil)
+		return
+	}
 	// Harness-config resolution (request > project annotation > template
 	// default) happens later, in deriveAgentConfig, along with the rest of
 	// create's config-resolution pipeline — not here.
@@ -3432,6 +3474,11 @@ func (s *Server) createAgentInProject(
 		if !writeWorkspaceStorageUnavailable(w, err) {
 			InternalError(w)
 		}
+		return
+	}
+
+	if req.DockerCheck && !validDockerCheckLaunch(agent.AppliedConfig) {
+		ValidationError(w, "Docker checks require a synced harness-config and no pre-start hooks, workspace or alternate access", nil)
 		return
 	}
 
@@ -4106,7 +4153,13 @@ func (s *Server) createAgentInProject(
 					PreserveTerminal: true,
 				}, func(ctx context.Context) (out *CreateDispatchResult, err error) {
 					err = syncDispatch(ctx, func(dctx context.Context) error {
-						out, err = dispatcher.DispatchAgentCreateWithGather(dctx, agent)
+						// Stay under the recorded create claim. An offline check
+						// cannot participate in a second pass for credentials.
+						if req.DockerCheck {
+							out, err = dispatcher.DispatchAgentCreate(dctx, agent)
+						} else {
+							out, err = dispatcher.DispatchAgentCreateWithGather(dctx, agent)
+						}
 						return err
 					})
 					return out, err
@@ -4846,6 +4899,13 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 			writeErrorFromErr(w, err, "")
 			return
 		}
+	}
+
+	// A check may still be in "created" after an unconfirmed launch.
+	// Never replace its run ID with an environment-gathering replay.
+	if agent.IsDockerCheck() {
+		writeError(w, http.StatusConflict, "invalid_state", errDockerCheckEnv.Error(), nil)
+		return
 	}
 
 	// A launch is already in flight (for example a duplicate submit): answer
@@ -5614,7 +5674,9 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 	// Compute capabilities for this agent
 	identity := GetIdentityFromContext(ctx)
 	canViewClusterIdentity := agent.EffectiveConfig != nil &&
-		agent.EffectiveConfig.KubernetesIdentity != nil &&
+		((agent.EffectiveConfig.KubernetesIdentity != nil && agent.EffectiveConfig.DockerCheckContainerID == "") ||
+			(agent.EffectiveConfig.DockerCheckContainerID != "" && s.experimentEnabled(experiments.DockerCheck) &&
+				s.GetEmbeddedBrokerID() == agent.RuntimeBrokerID)) &&
 		s.callerCanViewAgentClusterIdentity(ctx, identity, agent)
 	resp := AgentWithCapabilities{
 		Agent:               *agent,

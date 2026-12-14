@@ -2069,6 +2069,11 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	if profileName == "" && settings != nil {
 		profileName = settings.ActiveProfile
 	}
+	if pins, err := dockerCheckProfile(ctx, settings, profileName); err != nil {
+		return "", "", nil, err
+	} else if pins != nil {
+		return "", "", nil, errDockerCheckProfile
+	}
 
 	projectName := config.GetProjectName(projectDir)
 	isGitWorkspace := util.IsGitRepoDir(projectDir) // preserve for skill configuration before container override

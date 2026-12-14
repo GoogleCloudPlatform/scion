@@ -1465,6 +1465,16 @@
           "type": "string",
           "description": "Name of the runtime (key in runtimes map) to use."
         },
+        "docker_check": {
+          "type": "object",
+          "description": "Reserve this profile for explicit offline Docker checks. Pin the local image ID and the default harness-config content hash.",
+          "required": ["image_id", "harness_config_hash"],
+          "additionalProperties": false,
+          "properties": {
+            "image_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "harness_config_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+          }
+        },
         "default_template": {
           "type": "string",
           "description": "Default template for agents created under this profile."

@@ -57,6 +57,11 @@ type AgentEffectiveConfig struct {
 	RunDeadline     string   `json:"runDeadline,omitempty"`
 	LimitsClampedBy []string `json:"limitsClampedBy,omitempty"`
 
+	// DockerCheckContainerID is set only for a verified restricted Docker launch.
+	DockerCheckContainerID string `json:"dockerCheckContainerId,omitempty"`
+	// DockerCheckHash is the verified Hub content hash, distinct from the local revision.
+	DockerCheckHash string `json:"dockerCheckHash,omitempty"`
+
 	// KubernetesIdentity holds the broker-reported Kubernetes pod identity
 	// resolved at launch (namespace, KSA, Workload Identity GSA annotation,
 	// effective metadata mode). Display-only; never used for authorization.
@@ -125,6 +130,7 @@ func (c AgentEffectiveConfig) SameEcho(o AgentEffectiveConfig) bool {
 		c.MaxModelCalls == o.MaxModelCalls &&
 		c.MaxDuration == o.MaxDuration &&
 		c.RunDeadline == o.RunDeadline &&
+		c.DockerCheckContainerID == o.DockerCheckContainerID && c.DockerCheckHash == o.DockerCheckHash &&
 		c.Source == o.Source
 }
 

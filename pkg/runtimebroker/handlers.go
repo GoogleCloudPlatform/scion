@@ -1017,6 +1017,42 @@ func (s *Server) validateHubInitFirewall(raw *RemoteInitFirewall) (firewallpolic
 	return hubPolicy, nil
 }
 
+// createInputs projects the same request fields for early admission and for
+// the final start after project resolution and policy preflight.
+func (req *CreateAgentRequest) createInputs() startContextInputs {
+	return startContextInputs{
+		Name:                        req.Name,
+		AgentID:                     req.ID,
+		Slug:                        req.Slug,
+		ProjectPath:                 req.ProjectPath,
+		ProjectSlug:                 req.ProjectSlug,
+		ProjectID:                   req.ProjectID,
+		Config:                      req.Config,
+		InlineConfig:                req.InlineConfig,
+		SharedDirs:                  req.SharedDirs,
+		AppSnapshot:                 req.AppSnapshot,
+		HubEndpoint:                 req.HubEndpoint,
+		AgentToken:                  req.AgentToken,
+		CreatorName:                 req.CreatorName,
+		ResolvedEnv:                 req.ResolvedEnv,
+		EnvClassifications:          req.EnvClassifications,
+		HubVersion:                  req.HubVersion,
+		HubCapabilities:             req.HubCapabilities,
+		ResolvedSecrets:             req.ResolvedSecrets,
+		NoAuth:                      req.NoAuth,
+		Attach:                      req.Attach,
+		WorkspaceMode:               req.WorkspaceMode,
+		RunID:                       req.RunID,
+		PreviousProjectIDs:          req.PreviousProjectIDs,
+		Persistence:                 req.Persistence,
+		HomeFiles:                   req.HomeFiles,
+		Operation:                   opCreate,
+		GitHubTokenInstallationOnly: req.GitHubTokenInstallationOnly,
+		GitSSH:                      req.GitSSH,
+		WorkspaceStoragePath:        req.WorkspaceStoragePath,
+	}
+}
+
 func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	createStart := time.Now()
@@ -1030,6 +1066,21 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	var req CreateAgentRequest
 	if !decodeJSON(w, r, &req) {
 		return
+	}
+	isCheck := req.Config != nil && req.Config.DockerCheck
+	if isCheck {
+		switch {
+		case req.ProvisionOnly || req.Reprovision || req.ResetHome || req.AsyncLaunch || req.GatherEnv || req.Attach || req.MoveReincarnationID != "":
+			ValidationError(w, "Docker check requires a fresh synchronous create", nil)
+			return
+		case req.WorkspaceSource != "" || req.WorkspaceStoragePath != "" || req.WorkspaceDownloadMode != "" || req.AppSnapshot != nil || len(req.SharedDirs) > 0:
+			ValidationError(w, "Docker check cannot receive workspace content", nil)
+			return
+		case req.NoAuth || req.AgentToken != "" || len(req.HomeFiles)+len(req.RequiredSecrets)+len(req.ResolvedSecrets)+len(req.ProvisionCredentials) != 0 ||
+			req.GitSSH != nil || req.GitHubInstallationID != 0:
+			ValidationError(w, "Docker check cannot receive credentials or home files", nil)
+			return
+		}
 	}
 	// Every error answer to a home-resetting request says whether the home
 	// was moved aside (ptone/scion#7757); only the reprovision below can
@@ -1225,6 +1276,30 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Resolve the root for a Hub-managed project before reading operator
+	// settings. Keep the existing fixed diagnostic if HOME is unavailable.
+	// A shared layout can still supply its own path below.
+	localProjectPath := req.ProjectPath
+	if req.ProjectSlug != "" && req.ProjectPath == "" {
+		globalDir, err := config.GetGlobalDir()
+		if err != nil {
+			span.SetStatus(codes.Error, failedOpText(opGetGlobalDir))
+			// Fixed text only; the cause stays in the broker log
+			// (ptone/scion#3496).
+			s.agentLifecycleLog.Error("Create failed to resolve the global dir", "op", opGetGlobalDir,
+				"agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID, "error", err)
+			RuntimeError(w, failedOpText(opGetGlobalDir))
+			return
+		}
+		localProjectPath = config.BrokerProjectPath(globalDir, "", req.ProjectSlug)
+	}
+
+	hydratedHCPath, refusal := s.admitDockerCheck(r, &req, localProjectPath)
+	if refusal != nil {
+		s.writeStartContextError(w, refusal, "create agent", "agent_id", req.ID)
+		return
+	}
+
 	// A profile (or its runtime entry) that still carries a removed storage
 	// override is refused here, before the dispatch attempt and any
 	// preparation of the start: no workspace bootstrap, download or
@@ -1309,7 +1384,10 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		s.writeStartContextError(w, sharedErr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 		return
 	}
-	if sharedLayout {
+	if isCheck {
+		// Read project settings, but never create or realign a workspace.
+		req.ProjectPath = localProjectPath
+	} else if sharedLayout {
 		req.ProjectPath = sharedProjectPath
 		// A workspace bootstrap is skipped for a shared workspace that was
 		// already in use (provisioning sentinel, or any content) when the
@@ -1336,17 +1414,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 
 	// Resolve project path early for env-gather (needs settings access before buildStartContext)
 	if req.ProjectSlug != "" && req.ProjectPath == "" {
-		globalDir, err := config.GetGlobalDir()
-		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
-			// Fixed text only; the cause stays in the broker log
-			// (ptone/scion#3496).
-			s.agentLifecycleLog.Error("Create failed to resolve the global dir", "op", opGetGlobalDir,
-				"agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID, "error", err)
-			RuntimeError(w, failedOpText(opGetGlobalDir))
-			return
-		}
-		req.ProjectPath = filepath.Join(globalDir, "projects", req.ProjectSlug)
+		req.ProjectPath = localProjectPath
 		req.workspaceAdmissionChecked = true
 		if _, statErr := os.Lstat(req.ProjectPath); os.IsNotExist(statErr) {
 			req.workspaceAbsentAtAdmission = true
@@ -1483,8 +1551,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// tplHydrated/hcHydrated record that a hydration attempt completed
 	// without error: an empty path is a legitimate result (unstamped,
 	// hash-only, or no resolver) and must not trigger another attempt.
-	var hydratedTemplatePath, hydratedHCPath string
-	var tplHydrated, hcHydrated bool
+	var hydratedTemplatePath string
+	var tplHydrated bool
+	hcHydrated := hydratedHCPath != ""
 	if req.GatherEnv && !req.NoAuth && !isShellCreateRequest(req) {
 		// Build a preliminary merged env for env-gather evaluation. Shared
 		// with extractRequiredEnvKeys's own requestEnv so both checks start
@@ -1750,15 +1819,13 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// N1-7: with nfs.auto_mount, ensure NFS shares are mounted before an
 	// NFS-backed dispatch. No-op without NFS config, with auto_mount off, or
 	// for a project that does not use the nfs workspace backend.
-	nfsProfile := ""
-	if req.Config != nil {
-		nfsProfile = req.Config.Profile
-	}
-	if err := s.checkNFSForDispatch(r.Context(), req.Name, req.ProjectPath, req.ProjectSlug, nfsProfile); err != nil {
-		span.SetStatus(codes.Error, "NFS workspace storage is not available: "+err.Error())
-		writeError(w, http.StatusServiceUnavailable, "nfs_unavailable",
-			"NFS workspace storage is not available: "+err.Error(), nil)
-		return
+	if !isCheck {
+		if err := s.checkNFSForDispatch(r.Context(), req.Name, req.ProjectPath, req.ProjectSlug, createRequestProfile(req)); err != nil {
+			span.SetStatus(codes.Error, "NFS workspace storage is not available: "+err.Error())
+			writeError(w, http.StatusServiceUnavailable, "nfs_unavailable",
+				"NFS workspace storage is not available: "+err.Error(), nil)
+			return
+		}
 	}
 
 	// Design §3.4 Amendment A23.1 (review p1b-r1, R2): refuse a reprovision
@@ -1858,55 +1925,18 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if testHookCreateBeforeBuildStartContext != nil {
 		testHookCreateBeforeBuildStartContext(req)
 	}
-	sc, err := s.buildStartContext(ctx, startContextInputs{
-		Name:                        req.Name,
-		AgentID:                     req.ID,
-		Slug:                        req.Slug,
-		ProjectPath:                 req.ProjectPath,
-		ProjectSlug:                 req.ProjectSlug,
-		ProjectID:                   req.ProjectID,
-		HubGlobalProject:            hubGlobalProject,
-		Config:                      req.Config,
-		InlineConfig:                req.InlineConfig,
-		SharedDirs:                  req.SharedDirs,
-		AppSnapshot:                 req.AppSnapshot,
-		HubEndpoint:                 req.HubEndpoint,
-		AgentToken:                  req.AgentToken,
-		CreatorName:                 req.CreatorName,
-		ResolvedEnv:                 req.ResolvedEnv,
-		EnvClassifications:          req.EnvClassifications,
-		HubVersion:                  req.HubVersion,
-		HubCapabilities:             req.HubCapabilities,
-		ResolvedSecrets:             req.ResolvedSecrets,
-		NoAuth:                      req.NoAuth,
-		Attach:                      req.Attach,
-		WorkspaceMode:               req.WorkspaceMode,
-		RunID:                       req.RunID,
-		PreviousProjectIDs:          req.PreviousProjectIDs,
-		Persistence:                 req.Persistence,
-		InitFirewall:                hubInitFirewall,
-		HomeFiles:                   req.HomeFiles,
-		HTTPRequest:                 r,
-		Operation:                   opCreate,
-		OwnedAbandon:                ownedAbandon,
-		GitHubTokenInstallationOnly: req.GitHubTokenInstallationOnly,
-		GitSSH:                      req.GitSSH,
-		// Threaded only for the workspace-source checks; the download
-		// itself runs after buildStartContext (below, or in runLaunch).
-		WorkspaceStoragePath: req.WorkspaceStoragePath,
-		// Reprovision is excluded: it re-renders an existing agent from its
-		// own stored state, which admission's resolution of the request does
-		// not reproduce; Provision's own policy evaluation covers it.
-		PolicyPreflight: !s.config.AllowContainerScriptHarnesses && !req.Reprovision,
-		// Launch uses the bundle the preflights (env-gather, policy gate)
-		// evaluated; avoids a redundant hydration.
-		Prehydrated: prehydratedBundle{
-			TemplateDone:      tplHydrated,
-			TemplatePath:      hydratedTemplatePath,
-			HarnessConfigDone: hcHydrated,
-			HarnessConfigPath: hydratedHCPath,
-		},
-	})
+	inputs := req.createInputs()
+	inputs.HubGlobalProject = hubGlobalProject
+	inputs.InitFirewall = hubInitFirewall
+	inputs.HTTPRequest = r
+	inputs.OwnedAbandon = ownedAbandon
+	// Reprovision applies its own policy to the stored agent state.
+	inputs.PolicyPreflight = !s.config.AllowContainerScriptHarnesses && !req.Reprovision
+	inputs.Prehydrated = prehydratedBundle{
+		TemplateDone: tplHydrated, TemplatePath: hydratedTemplatePath,
+		HarnessConfigDone: hcHydrated, HarnessConfigPath: hydratedHCPath,
+	}
+	sc, err := s.buildStartContext(ctx, inputs)
 	if err != nil {
 		if d, refused := harnessPolicyRefusalFrom(err); refused {
 			span.SetStatus(codes.Error, d.detail())
@@ -2314,6 +2344,14 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	startOpStart := time.Now()
 	ownedAbandon.markWriting()
 	agentInfo, err := sc.Manager.Start(ctx, opts)
+	if err == nil && agentInfo != nil && agentInfo.DockerCheck {
+		s.mu.RLock()
+		sw := s.durationBackstop
+		s.mu.RUnlock()
+		if deadline, e := time.Parse(time.RFC3339, agentInfo.EffectiveRunDeadline); sw != nil && e == nil {
+			sw.scheduleCheck(deadline)
+		}
+	}
 	err = s.completeOwnedStart(ctx, sc.Manager, opts.RunID, err, true)
 	if err != nil {
 		// An unresolvable named resource (harness-config or template) is a
@@ -2958,6 +2996,9 @@ func (s *Server) hydrateHarnessConfig(ctx context.Context, cfg *CreateAgentConfi
 			currentHC, metaErr = conn.HubClient.HarnessConfigs().Get(ctx, ref)
 			if metaErr != nil {
 				return "", wrapResourceMetaErr(metaErr, "harness-config")
+			}
+			if cfg.DockerCheck && (currentHC == nil || currentHC.ID != cfg.HarnessConfigID || currentHC.ContentHash != cfg.HarnessConfigHash) {
+				return "", errors.New("Docker check requires pinned harness-config metadata")
 			}
 			if currentHC != nil && currentHC.ContentHash != cfg.HarnessConfigHash {
 				s.agentLifecycleLog.Info("harness-config content hash changed since dispatch; using current version",
@@ -4325,33 +4366,34 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	var startHubGlobalProject bool
 	startReq.ProjectSlug, startHubGlobalProject = splitHubGlobalSlug(startReq.ProjectPath, startReq.ProjectSlug)
 	var startProjectPathFromContainer bool
-	if startReq.ProjectPath == "" && startReq.ProjectSlug == "" {
-		m, err := s.lookupAgentMatch(ctx, id, projectID)
-		switch {
-		case m.matched:
-			startProjectPath = m.entry.ProjectPath
+	// An explicit path or slug cannot turn an existing one-shot check into
+	// an ordinary agent. Keep the lookup inside the start cancellation fence.
+	match, lookupErr := s.lookupAgentMatch(ctx, id, projectID)
+	switch {
+	case match.includesDockerCheck():
+		ValidationError(w, "Docker checks cannot be started again", nil)
+		return
+	case match.matched:
+		if startReq.ProjectPath == "" && startReq.ProjectSlug == "" {
+			startProjectPath = match.entry.ProjectPath
 			startProjectPathFromContainer = startProjectPath != ""
-		case errors.Is(err, ErrAgentNotFound):
-			// No container to recover from; resolve as a request that names
-			// no project.
-		case errors.Is(err, errAuxiliaryRuntimeList):
-			// The default runtime listed no match and an auxiliary runtime
-			// could not list; resolve as a request that names no project
-			// rather than failing a start that may not involve that runtime.
-			s.agentLifecycleLog.Warn("Start agent: auxiliary runtime list failed while recovering the project path",
-				"agent_id", id, "error", err)
-		case errors.Is(err, ErrAgentListUnavailable):
-			if s.refuseCancelledStart(w, span, ss, id, projectID, trackedRunID) {
-				return
-			}
-			span.SetStatus(codes.Error, err.Error())
-			AgentLookupUnavailable(w, err, id, "start", "")
-			return
-		default:
-			// More than one container matches: none of them is taken as the
-			// agent's project; resolve as a request that names no project.
-			s.agentLifecycleLog.Warn("Start agent: project path not recovered", "agent_id", id, "error", err)
 		}
+	case errors.Is(lookupErr, ErrAgentNotFound):
+		// A fresh start has no previous container.
+	case errors.Is(lookupErr, errAuxiliaryRuntimeList):
+		// Checks only run on the primary runtime, which listed no match.
+		s.agentLifecycleLog.Warn("Start agent: auxiliary runtime list failed while recovering the project path",
+			"agent_id", id, "error", lookupErr)
+	case errors.Is(lookupErr, ErrAgentListUnavailable):
+		if s.refuseCancelledStart(w, span, ss, id, projectID, trackedRunID) {
+			return
+		}
+		span.SetStatus(codes.Error, lookupErr.Error())
+		AgentLookupUnavailable(w, lookupErr, id, "start", "")
+		return
+	default:
+		// Ambiguous matches cannot supply the project's settings.
+		s.agentLifecycleLog.Warn("Start agent: project path not recovered", "agent_id", id, "error", lookupErr)
 	}
 
 	// A flat instance's ownership mirror installed by buildStartContext is
@@ -5477,9 +5519,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	// runtime this broker has that the stop below uses, and read its name
 	// and project path from the matched entry; the project path is what
 	// lets the runtime resolution below read the agent's project settings
-	// and saved profile. A lookup error leaves the agent unresolved here and
-	// is reported where the stop target is resolved, after the
-	// runtime checks.
+	// and saved profile. Reject a known run conflict or check before
+	// preparation. Other lookup errors are handled at stop-target resolution.
 	agentName := id
 	var projectPath string
 	var match agentMatch
@@ -5499,6 +5540,25 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 			match, matchErr = s.previousRuntimeMatch(ctx, own, id, projectID, match, matchErr,
 				"Restart: runtime list failed while searching the other runtimes; skipped")
 		}
+	}
+	// A known run conflict must not prepare a new project or stop the
+	// current container (ptone/scion#3673).
+	var otherRuns *otherRunsHoldNameError
+	if errors.As(matchErr, &otherRuns) {
+		s.agentLifecycleLog.Warn("Restart: another run holds the agent name, aborting restart",
+			"agent_id", id, "project_id", projectID,
+			"previous_run_id", restartReq.PreviousRunID, "current_run_id", otherRuns.currentRunID)
+		trace.SpanFromContext(ctx).SetStatus(codes.Error, scionrt.ErrRunConflict.Error())
+		var details map[string]interface{}
+		if otherRuns.currentRunID != "" {
+			details = map[string]interface{}{api.BrokerErrorDetailCurrentRunID: otherRuns.currentRunID}
+		}
+		writeError(w, http.StatusConflict, ErrCodeConflict, scionrt.ErrRunConflict.Error(), details)
+		return
+	}
+	if match.includesDockerCheck() {
+		ValidationError(w, "Docker checks cannot be restarted", nil)
+		return
 	}
 	if match.matched {
 		if match.containerID != "" {
@@ -5755,21 +5815,6 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		stopTarget, stopMgr, err = s.projectScopedTargetFrom(ctx, id, projectID, match, matchErr)
 	}
 	if err != nil {
-		// Another run already holds the agent's name: abort without stopping
-		// it or starting a new run on top of it (ptone/scion#3673).
-		var otherRuns *otherRunsHoldNameError
-		if errors.As(err, &otherRuns) {
-			s.agentLifecycleLog.Warn("Restart: another run holds the agent name, aborting restart",
-				"agent_id", id, "project_id", projectID,
-				"previous_run_id", restartReq.PreviousRunID, "current_run_id", otherRuns.currentRunID)
-			trace.SpanFromContext(ctx).SetStatus(codes.Error, scionrt.ErrRunConflict.Error())
-			var details map[string]interface{}
-			if otherRuns.currentRunID != "" {
-				details = map[string]interface{}{api.BrokerErrorDetailCurrentRunID: otherRuns.currentRunID}
-			}
-			writeError(w, http.StatusConflict, ErrCodeConflict, scionrt.ErrRunConflict.Error(), details)
-			return
-		}
 		// A lookup error other than "not found" must abort the restart
 		// without starting a second container — otherwise a runtime hiccup
 		// during the stop-target lookup would leave two containers running
@@ -6104,6 +6149,10 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 	// we fall back to the default/allowed manager so conduit delivery or
 	// manager-side awaiting-session / not-found handling still runs.
 	m, lookupErr := s.lookupAgentMatch(ctx, id, msgProjectID)
+	if m.includesDockerCheck() {
+		ValidationError(w, "Docker checks do not support interactive messages", nil)
+		return
+	}
 	if lookupErr != nil && !errors.Is(lookupErr, ErrAgentNotFound) {
 		if errors.Is(lookupErr, ErrAgentListUnavailable) {
 			AgentLookupUnavailable(w, lookupErr, id, "message", "")
@@ -6638,7 +6687,12 @@ func (s *Server) execCommand(w http.ResponseWriter, r *http.Request, id, project
 	// container), so guard against both — execing an empty target would
 	// fall back to slug resolution inside the runtime and reintroduce the
 	// cross-project collision.
-	target, _, rt, err := s.lookupAgentTarget(ctx, id, projectID)
+	m, err := s.lookupAgentMatch(ctx, id, projectID)
+	if m.includesDockerCheck() {
+		ValidationError(w, "Docker checks do not support interactive commands", nil)
+		return
+	}
+	target, rt := m.containerID, m.runtime
 	if errors.Is(err, ErrAgentListUnavailable) {
 		// The container runtime itself failed to respond, not "no such
 		// agent" — tell the caller to retry rather than reporting the agent
@@ -6819,7 +6873,12 @@ func (s *Server) resetAuth(w http.ResponseWriter, r *http.Request, id, projectID
 	// signal below dispatch to the same backend the target came from
 	// rather than a separately (and non-deterministically) resolved one —
 	// see execCommand's matching comment for why that matters.
-	target, _, rt, err := s.lookupAgentTarget(ctx, id, projectID)
+	m, err := s.lookupAgentMatch(ctx, id, projectID)
+	if m.includesDockerCheck() {
+		ValidationError(w, "Docker checks do not support interactive commands", nil)
+		return
+	}
+	target, rt := m.containerID, m.runtime
 	if errors.Is(err, ErrAgentListUnavailable) {
 		// The container runtime itself failed to respond, not "no such
 		// agent" — tell the caller to retry rather than reporting the agent
@@ -6983,6 +7042,10 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 	ctx := r.Context()
 
 	m, err := s.lookupAgentMatch(ctx, id, projectID)
+	if m.includesDockerCheck() {
+		RuntimeLogsUnsupported(w, scionrt.ErrLogsNotSupported.Error())
+		return
+	}
 	if !m.matched {
 		if errors.Is(err, ErrAgentNotFound) {
 			NotFound(w, "Agent")
@@ -8382,9 +8445,10 @@ func (k resolutionKind) String() string {
 // describe how it was chosen (Kubernetes placement defaults,
 // ptone/scion#5085); they are carried, not consulted.
 type runtimeResolution struct {
-	Manager agent.Manager
-	Runtime scionrt.Runtime
-	Record  config.RuntimeBuildRecord
+	checkProfile bool
+	Manager      agent.Manager
+	Runtime      scionrt.Runtime
+	Record       config.RuntimeBuildRecord
 
 	// RuntimeType is the resolved runtime's name (runtime.Runtime.Name()).
 	RuntimeType string
@@ -8867,6 +8931,7 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 	}
 	fromProfile := func(res runtimeResolution) runtimeResolution {
 		res.Profile, res.DispatchEntry = selProfile, selEntry
+		res.checkProfile = vs.Profiles[selProfile].DockerCheck != nil
 		return res
 	}
 
@@ -9001,16 +9066,36 @@ func (s *Server) resolveForcedManagerForOpts(
 	defRec config.RuntimeBuildRecord,
 	forcedFallback runtimeResolution,
 ) (runtimeResolution, error) {
-	if opts.Profile == "" {
-		return forcedFallback, nil
+	projectDir, err := config.GetResolvedProjectDir(opts.ProjectPath)
+	var vs *config.VersionedSettings
+	if err == nil {
+		vs, _, err = s.loadRuntimeSettings(projectDir)
 	}
-
-	projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
-	vs, _, err := s.loadRuntimeSettings(projectDir)
 	if err != nil || vs == nil {
+		// A forced runtime may fall back to its manager, but it cannot
+		// erase operator reservations. A broken project could implicitly
+		// select any reserved profile.
+		operator, _, loadErr := config.LoadGlobalSettingsWithOverlay()
+		switch {
+		case loadErr != nil || operator == nil:
+			forcedFallback.checkProfile = !config.DockerCheckProfilesAbsent()
+		case opts.Profile == "":
+			forcedFallback.checkProfile = config.HasDockerCheckProfile(operator.Profiles)
+		default:
+			forcedFallback.checkProfile = operator.Profiles[opts.Profile].DockerCheck != nil
+		}
 		return forcedFallback, nil
 	}
-
+	profile := opts.Profile
+	if profile == "" {
+		profile = vs.ActiveProfile
+	}
+	// Never let a forced fallback silently turn a dedicated profile into
+	// an ordinary launch. Checks themselves require unforced placement.
+	forcedFallback.checkProfile = vs.Profiles[profile].DockerCheck != nil
+	if forcedFallback.checkProfile || opts.Profile == "" {
+		return forcedFallback, nil
+	}
 	rtConfig, runtimeType, resolveErr := vs.ResolveRuntime(opts.Profile)
 	if resolveErr != nil {
 		if countProfilesForRuntimeType(vs, s.config.ForceRuntime) <= 1 {

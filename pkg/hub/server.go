@@ -2220,6 +2220,8 @@ type ResolvedSecret struct {
 
 // RemoteAgentConfig contains agent configuration for remote creation.
 type RemoteAgentConfig struct {
+	AgentRole     string   `json:"agentRole,omitempty"` // Resolved Hub role for a restricted Docker check.
+	DockerCheck   bool     `json:"dockerCheck,omitempty"`
 	Template      string   `json:"template,omitempty"`
 	Image         string   `json:"image,omitempty"`
 	HomeDir       string   `json:"homeDir,omitempty"`
@@ -2424,6 +2426,7 @@ type RemoteEnvRequirementsResponse struct {
 
 // RemoteAgentInfo contains agent information from a remote runtime broker.
 type RemoteAgentInfo struct {
+	DockerCheckHash string            `json:"dockerCheckHash,omitempty"`
 	ID              string            `json:"id"`          // Hub UUID
 	Slug            string            `json:"slug"`        // URL-safe identifier
 	ContainerID     string            `json:"containerId"` // Runtime container ID

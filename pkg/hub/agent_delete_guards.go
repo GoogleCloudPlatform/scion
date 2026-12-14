@@ -180,6 +180,7 @@ func (r *startRefusal) dmError() *AgentDMError {
 //     chain agent, root user inactive or not admitted to the project),
 //     on every entry but restore → 409 "This agent is suspended. A
 //     hub admin can lift the hold."; a lookup fault → 500;
+//     1d. single-use Docker check → 409 before any new start or rebuild.
 //  2. IsIncompleteCreate → 409 agent_create_incomplete (T1 P1b-3);
 //  3. IsInFlight, before the launch deadline → 409 agent_launching with
 //     InFlight set (T1 P1b-3). Start, restart and create-existing answer
@@ -249,6 +250,9 @@ func (s *Server) startGate(ctx context.Context, a *store.Agent, entry startEntry
 	}
 
 	// Steps 2-3: incomplete create, then in flight.
+	if a.IsDockerCheck() {
+		return &startRefusal{HTTPStatus: http.StatusConflict, Code: ErrCodeConflict, Message: "Docker checks are single-use. Create a fresh check."}
+	}
 	return launchStartRefusal(a, time.Now())
 }
 

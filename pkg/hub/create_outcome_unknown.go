@@ -35,6 +35,8 @@ const mutationTypeAgentCreateOutcomeUnknown = "agent_create_outcome_unknown"
 func startOutcomeUnknownMessage(cause error) string {
 	var what string
 	switch {
+	case errors.Is(cause, errDockerCheckUnconfirmed):
+		what = "the runtime broker did not confirm the Docker check identity"
 	case errors.Is(cause, errBrokerConnectionLost):
 		what = "the connection to the runtime broker closed before it answered"
 	case errors.Is(cause, ErrDispatchFailed):

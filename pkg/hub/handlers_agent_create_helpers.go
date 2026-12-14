@@ -279,7 +279,8 @@ func lookupProjectTemplateOverride(agent *store.Agent, project *store.Project, s
 // and the full ScionConfig is preserved as InlineConfig for threading to the broker.
 func (s *Server) buildAppliedConfig(req CreateAgentRequest, creatorName string, effectiveRole AgentRole) *store.AgentAppliedConfig {
 	ac := &store.AgentAppliedConfig{
-		Profile: req.Profile,
+		DockerCheck: req.DockerCheck,
+		Profile:     req.Profile,
 		// HarnessConfig starts at the requester's explicit value only.
 		// Project-annotation and template-default resolution happen later, in
 		// deriveAgentConfig — not here — so this stays a true record of what
@@ -1779,6 +1780,12 @@ func (s *Server) handleExistingAgent(
 	// caller who cannot manage the colliding agent learns only that the name
 	// is taken -- not who owns it, its phase, or its configuration.
 	if !s.agentLifecycleAllowed(ctx, GetIdentityFromContext(ctx), existingAgent) {
+		return existingAgentConflict
+	}
+
+	// A check must be fresh. Never adopt an in-flight launch or recreate a
+	// colliding agent, regardless of which side requested the check.
+	if req.DockerCheck || existingAgent.IsDockerCheck() {
 		return existingAgentConflict
 	}
 

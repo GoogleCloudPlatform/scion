@@ -404,6 +404,11 @@ var InFlightPhases = map[string]bool{
 	"starting":     true,
 }
 
+// IsDockerCheck identifies a single-use check even after its run has ended.
+func (a *Agent) IsDockerCheck() bool {
+	return a != nil && a.AppliedConfig != nil && a.AppliedConfig.DockerCheck
+}
+
 // IsInFlight reports whether a matches the in-flight predicate (design
 // §3.3): a launch is currently occupying the agent's pre-running phases.
 func (a *Agent) IsInFlight() bool {
@@ -486,6 +491,7 @@ const RuntimeTargetPendingDefault = "@default"
 
 // AgentAppliedConfig stores the effective configuration of an agent.
 type AgentAppliedConfig struct {
+	DockerCheck   bool              `json:"dockerCheck,omitempty"`
 	Image         string            `json:"image,omitempty"`
 	HarnessConfig string            `json:"harnessConfig,omitempty"`
 	HarnessAuth   string            `json:"harnessAuth,omitempty"` // Late-binding override for auth_selected_type

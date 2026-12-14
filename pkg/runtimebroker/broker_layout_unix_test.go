@@ -160,6 +160,58 @@ func buildFixtureALayout(t *testing.T, home, projID, slug string) (globalDir, pr
 	return globalDir, projDir, cfgDir
 }
 
+func TestDockerCheckRetiredMarker(t *testing.T) {
+	installUPGTestFixture(t, true)
+	const id, slug = "12345678-1234-1234-1234-1234567890ab", "fixture-checks"
+	home := t.TempDir()
+	global, project, cfg := buildFixtureALayout(t, home, id, slug)
+	settings := `schema_version: "1"
+active_profile: local
+profiles:
+  checks:
+    runtime: docker
+    docker_check: {image_id: pinned, harness_config_hash: pinned}
+`
+	if err := os.WriteFile(filepath.Join(global, "settings.yaml"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv, mgr := newLayoutUpgradeTestServer(t, home)
+	if err := srv.startServices(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	send := func(name, projectID string, repair bool, want int, reason string) {
+		t.Helper()
+		rec := dispatchLayoutCreate(t, srv, name, projectID, slug, repair)
+		if rec.Code != want || !strings.Contains(rec.Body.String(), reason) || strings.Contains(rec.Body.String(), home) {
+			t.Fatalf("%s: status %d, want %d with %q and no host path", name, rec.Code, want, reason)
+		}
+	}
+	send("disabled", id, false, http.StatusPreconditionFailed, experiments.BrokerLayoutRepair)
+	// A different ID with the same eight-character prefix must not
+	// authorize reading the external settings or migrating the marker.
+	send("foreign", "12345678-1234-1234-1234-1234567890ac", true, http.StatusPreconditionFailed, api.LaunchCodeRetiredProjectLayout)
+	selectProfile := func(profile string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(cfg, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: "+profile+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selectProfile("checks")
+	send("implicit", id, true, http.StatusBadRequest, "explicit restricted launch")
+	marker := filepath.Join(project, ".scion")
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() || mgr.StartCalls() != 0 {
+		t.Fatal("refusal changed the marker or started an agent")
+	}
+	if _, err := os.Lstat(filepath.Join(global, "broker-workspaces", slug)); !os.IsNotExist(err) {
+		t.Fatal("refusal migrated the project")
+	}
+	selectProfile("local")
+	send("ordinary", id, true, http.StatusCreated, "")
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) || mgr.StartCalls() != 1 {
+		t.Fatal("ordinary create did not repair and launch exactly once")
+	}
+}
+
 func TestBrokerLayoutUpgradeFixtureA_RetiredMarker(t *testing.T) {
 	installUPGTestFixture(t, true)
 	const projID = "12345678-1234-1234-1234-1234567890ab"

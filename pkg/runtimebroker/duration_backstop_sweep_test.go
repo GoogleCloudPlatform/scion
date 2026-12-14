@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -83,6 +84,44 @@ func (f *backstopFakeRuntime) stoppedRefs() []scionrt.RunRef {
 	out := make([]scionrt.RunRef, len(f.stopped))
 	copy(out, f.stopped)
 	return out
+}
+
+func TestDockerCheckDeadlineWakesBeforePeriodicSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		now := time.Now().UTC()
+		check := func(run string, after time.Duration) api.AgentInfo {
+			return api.AgentInfo{RunID: run, Name: "probe", ContainerID: "id-" + run, Phase: string(state.PhaseRunning), Labels: map[string]string{
+				scionrt.LabelDockerCheck: "instance-" + run, api.LabelRunDeadline: now.Add(after).Format(time.RFC3339),
+			}}
+		}
+		// The later deadline is recovered solely from Docker on broker startup.
+		rt := &backstopFakeRuntime{name: "docker", agents: []api.AgentInfo{check("recovered", 12*time.Second)}}
+		sw := newDurationBackstopSweeper(func() []scionrt.Runtime { return []scionrt.Runtime{rt} }, nil, nil)
+		go sw.run(ctx)
+		synctest.Wait()
+		rt.mu.Lock()
+		rt.agents = append(rt.agents, check("new", 4*time.Second))
+		rt.mu.Unlock()
+		sw.scheduleCheck(now.Add(4 * time.Second))
+		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if len(rt.stoppedRefs()) != 0 {
+			t.Fatal("stopped before deadline")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := rt.stoppedRefs(); len(got) != 1 || got[0].ID != "id-new" || got[0].RunID != "new" || got[0].StopTimeout != time.Second {
+			t.Fatalf("first deadline: %+v", got)
+		}
+		time.Sleep(8 * time.Second)
+		synctest.Wait()
+		if got := rt.stoppedRefs(); len(got) != 2 || got[1].ID != "id-recovered" {
+			t.Fatalf("recovered deadline: %+v", got)
+		}
+	})
 }
 
 func TestDurationBackstopSweeper_StopsExpiredAndReportsLimitsExceeded(t *testing.T) {

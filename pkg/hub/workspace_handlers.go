@@ -175,6 +175,10 @@ func (s *Server) getAuthorizedWorkspaceAgent(w http.ResponseWriter, r *http.Requ
 		return nil
 	}
 
+	if agent.IsDockerCheck() {
+		Conflict(w, "Docker checks have no workspace")
+		return nil
+	}
 	return agent
 }
 

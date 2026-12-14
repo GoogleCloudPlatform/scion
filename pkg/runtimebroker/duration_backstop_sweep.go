@@ -58,6 +58,10 @@ type durationBackstopSweeper struct {
 
 	mu       sync.Mutex
 	reported map[string]struct{}
+	// Keep only the earliest deadline. Each sweep discovers the next one
+	// from immutable labels, including on startup after a broker restart.
+	nextCheck time.Time
+	checkWake chan struct{}
 }
 
 func newDurationBackstopSweeper(
@@ -69,17 +73,33 @@ func newDurationBackstopSweeper(
 		log = slog.Default()
 	}
 	return &durationBackstopSweeper{
-		runtimes: runtimes,
-		report:   report,
-		now:      time.Now,
-		interval: durationBackstopSweepInterval,
-		log:      log,
-		reported: make(map[string]struct{}),
+		runtimes:  runtimes,
+		report:    report,
+		now:       time.Now,
+		interval:  durationBackstopSweepInterval,
+		log:       log,
+		reported:  make(map[string]struct{}),
+		checkWake: make(chan struct{}, 1),
+	}
+}
+
+// scheduleCheck wakes the sweep loop for a new earliest deadline without
+// blocking the launcher or keeping a goroutine per container.
+func (sw *durationBackstopSweeper) scheduleCheck(deadline time.Time) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if !sw.nextCheck.IsZero() && !deadline.Before(sw.nextCheck) {
+		return
+	}
+	sw.nextCheck = deadline
+	select {
+	case sw.checkWake <- struct{}{}:
+	default:
 	}
 }
 
 // run sweeps once at startup (catching any runs whose deadline elapsed while
-// the broker was down) and then on every interval tick until ctx is cancelled.
+// the broker was down), at check deadlines and periodically until cancelled.
 func (sw *durationBackstopSweeper) run(ctx context.Context) {
 	sw.sweep(ctx)
 	interval := sw.interval
@@ -88,10 +108,25 @@ func (sw *durationBackstopSweeper) run(ctx context.Context) {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	alarm := time.NewTimer(interval)
+	alarm.Stop()
+	defer alarm.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-sw.checkWake:
+			sw.mu.Lock()
+			next := sw.nextCheck
+			sw.mu.Unlock()
+			if !next.IsZero() {
+				alarm.Reset(next.Sub(sw.now()))
+			}
+		case <-alarm.C:
+			sw.mu.Lock()
+			sw.nextCheck = time.Time{}
+			sw.mu.Unlock()
+			sw.sweep(ctx)
 		case <-t.C:
 			sw.sweep(ctx)
 		}
@@ -216,6 +251,9 @@ func (sw *durationBackstopSweeper) sweepRuntime(ctx context.Context, rt scionrt.
 		key := backstopReportKey(rtKey, opID, a.RunID)
 		active[key] = true
 		if now.Before(deadline) {
+			if a.Labels[scionrt.LabelDockerCheck] != "" && rt.Name() == "docker" {
+				sw.scheduleCheck(deadline)
+			}
 			continue
 		}
 
@@ -237,7 +275,11 @@ func (sw *durationBackstopSweeper) stopExpired(ctx context.Context, rt scionrt.R
 		"deadline", deadline.UTC().Format(time.RFC3339))
 
 	stopCtx, cancel := context.WithTimeout(ctx, durationBackstopCallTimeout)
-	err := rt.Stop(stopCtx, scionrt.RunRef{ID: opID, RunID: a.RunID})
+	ref := scionrt.RunRef{ID: opID, RunID: a.RunID}
+	if a.Labels[scionrt.LabelDockerCheck] != "" && rt.Name() == "docker" {
+		ref.StopTimeout = time.Second
+	}
+	err := rt.Stop(stopCtx, ref)
 	cancel()
 	if err != nil {
 		if errors.Is(err, scionrt.ErrRunConflict) || errors.Is(err, scionrt.ErrRunMismatch) {
@@ -387,11 +429,12 @@ func (s *Server) reportDurationBackstopStop(ctx context.Context, a api.AgentInfo
 func (s *Server) startDurationBackstopSweep(ctx context.Context) {
 	s.durationBackstopSweepOnce.Do(func() {
 		sweepCtx, cancel := context.WithCancel(ctx)
-		s.mu.Lock()
-		s.durationBackstopSweepCancel = cancel
-		s.mu.Unlock()
 		sw := newDurationBackstopSweeper(s.sweptRuntimes, s.reportDurationBackstopStop, s.agentLifecycleLog)
 		sw.onStopped = s.triggerSharedDirsMigrationRetry
+		s.mu.Lock()
+		s.durationBackstopSweepCancel = cancel
+		s.durationBackstop = sw
+		s.mu.Unlock()
 		go sw.run(sweepCtx)
 	})
 }

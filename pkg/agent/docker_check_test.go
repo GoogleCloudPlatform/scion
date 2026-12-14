@@ -1,0 +1,194 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package agent
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+)
+
+func TestDockerCheckTemplateAndHarness(t *testing.T) {
+	const image, duration = "fixture", "1.25s"
+	c := api.ScionConfig{Image: image, MaxDuration: duration, AgentInstructions: "agents.md"}
+	h := config.HarnessConfigEntry{Harness: "pi"}
+	if !dockerCheckTemplate(&c, image, duration) || !dockerCheckHarness(h, image) {
+		t.Fatal("minimal template or harness refused")
+	}
+	for _, mutate := range []func(*api.ScionConfig){
+		func(c *api.ScionConfig) { c.User = "other" },
+		func(c *api.ScionConfig) { c.SystemPrompt = "test" },
+		func(c *api.ScionConfig) { c.AgentInstructions = "another.md" },
+		func(c *api.ScionConfig) { c.Skills = []api.SkillReference{{}} },
+		func(c *api.ScionConfig) { c.AgentPlugins = []api.AgentPluginReference{{}} },
+		func(c *api.ScionConfig) { c.Telemetry = &api.TelemetryConfig{} },
+		func(c *api.ScionConfig) { c.AuthSelectedType = "other" },
+		func(c *api.ScionConfig) { c.Model = "other" },
+	} {
+		bad := c
+		mutate(&bad)
+		if dockerCheckTemplate(&bad, image, duration) {
+			t.Fatal("unexpected template setting accepted")
+		}
+	}
+	for _, mutate := range []func(*config.HarnessConfigEntry){
+		func(h *config.HarnessConfigEntry) { h.User = "other" },
+		func(h *config.HarnessConfigEntry) { h.Model = "other" },
+		func(h *config.HarnessConfigEntry) { h.AuthSelectedType = "other" },
+		func(h *config.HarnessConfigEntry) { h.Args = []string{"unexpected"} },
+	} {
+		bad := h
+		mutate(&bad)
+		if dockerCheckHarness(bad, image) {
+			t.Fatal("unexpected harness setting accepted")
+		}
+	}
+}
+
+func TestDockerCheckOperatorProfile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := config.GetGlobalSettingsOverlay()
+	t.Cleanup(func() { config.SetGlobalSettingsOverlay(old) })
+	overlay := config.NewSettingsOverlay()
+	config.SetGlobalSettingsOverlay(overlay)
+	pin := config.DockerCheckProfile{ImageID: "operator", HarnessConfigHash: "pinned"}
+	overlay.Update(nil, map[string]config.V1ProfileConfig{"checks": {Runtime: "docker", DockerCheck: &pin}}, nil)
+	settings := &config.VersionedSettings{ActiveProfile: "checks"}
+	if _, err := dockerCheckProfile(t.Context(), settings, ""); !errors.Is(err, errDockerCheckProfile) {
+		t.Fatal("an effective profile cleared the operator's reservation")
+	}
+	settings.Profiles = map[string]config.V1ProfileConfig{"checks": {Runtime: "docker", DockerCheck: &pin}}
+	if got, err := dockerCheckProfile(t.Context(), settings, "checks"); err != nil || got == nil || *got != pin {
+		t.Fatal("database pins did not match")
+	}
+	overlay.Update(nil, map[string]config.V1ProfileConfig{"checks": {Runtime: "docker"}}, nil)
+	if _, err := dockerCheckProfile(t.Context(), settings, "checks"); !errors.Is(err, errDockerCheckProfile) {
+		t.Fatal("stale check profile accepted")
+	}
+}
+
+func TestDockerCheckMalformedSettings(t *testing.T) {
+	const unrelated = "schema_version: \"1\"\nserver: [\n"
+	refusalGlobalHome(t, unrelated, nil)
+	if pins, err := dockerCheckProfile(t.Context(), nil, "local"); err != nil || pins != nil {
+		t.Fatal("unrelated syntax error changed ordinary profile handling")
+	}
+	settings := &config.VersionedSettings{Profiles: map[string]config.V1ProfileConfig{"checks": {DockerCheck: &config.DockerCheckProfile{}}}}
+	if _, err := dockerCheckProfile(t.Context(), settings, "checks"); err == nil {
+		t.Fatal("stale effective pins accepted")
+	}
+	path := filepath.Join(os.Getenv("HOME"), ".scion", "settings.yaml")
+	if err := os.WriteFile(path, []byte(unrelated+"docker_check: [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dockerCheckProfile(t.Context(), nil, "local"); err == nil {
+		t.Fatal("unreadable check policy ignored")
+	}
+	if err := os.WriteFile(path, []byte(unrelated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	overlay := config.NewSettingsOverlay()
+	overlay.Update(nil, settings.Profiles, nil)
+	config.SetGlobalSettingsOverlay(overlay)
+	if _, err := dockerCheckProfile(t.Context(), nil, "checks"); err == nil {
+		t.Fatal("database operator policy ignored")
+	}
+}
+
+func TestDockerCheckLaunchPolicy(t *testing.T) {
+	image := "sha256:" + strings.Repeat("a", 64)
+	hash := "sha256:" + strings.Repeat("b", 64)
+	refusalGlobalHome(t, `schema_version: "1"
+active_profile: checks
+runtimes:
+  docker:
+    type: docker
+profiles:
+  checks:
+    runtime: docker
+    default_harness_config: check
+    docker_check:
+      image_id: `+image+`
+      harness_config_hash: `+hash+`
+agent_policy:
+  allowed_image_prefixes: [other.example]
+`, nil)
+	hc := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hc, "config.yaml"), []byte("harness: pi\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	detached := true
+	opts := api.StartOptions{
+		Name: "test-check", DockerCheck: &api.DockerCheckStart{AgentID: "agent", BrokerID: "broker", HarnessConfigHash: hash},
+		BrokerMode: true, FreshProvision: true, Detached: &detached, RunID: "run", HubProjectID: "project", ProjectPath: project,
+		Profile: "checks", Image: image, HarnessConfig: "check", HarnessConfigPath: hc, HarnessConfigContentHash: hash,
+		InlineConfig: &api.ScionConfig{Image: image, MaxDuration: "2m"},
+	}
+	mgr := NewManager(&runtime.DockerRuntime{Command: filepath.Join(project, "no-docker")})
+	for _, limit := range []string{"999ms", "1m"} {
+		ctx := api.ContextWithHubAgentDefaults(t.Context(), &api.HubAgentDefaults{LimitCeilings: &api.LimitCeilings{MaxDuration: limit}})
+		_, err := mgr.Start(ctx, opts)
+		var policy *AgentPolicyError
+		if limit == "999ms" {
+			if err == nil || !strings.Contains(err.Error(), "at least one second") {
+				t.Fatalf("post-clamp duration: %v", err)
+			}
+		} else if !errors.As(err, &policy) || policy.Field != "image" {
+			t.Fatalf("image policy: %v", err)
+		}
+	}
+	if entries, err := os.ReadDir(project); err != nil || len(entries) != 0 {
+		t.Fatal("refused launch modified the project")
+	}
+}
+
+func TestDockerCheckRefusesOrdinaryProvision(t *testing.T) {
+	refusalGlobalHome(t, `schema_version: "1"
+active_profile: checks
+runtimes:
+  docker:
+    type: docker
+profiles:
+  checks:
+    runtime: docker
+    default_harness_config: check
+    docker_check:
+      image_id: sha256:`+strings.Repeat("a", 64)+`
+      harness_config_hash: sha256:`+strings.Repeat("b", 64)+"\n", nil)
+	for _, profile := range []string{"checks", ""} {
+		project := filepath.Join(t.TempDir(), ".scion")
+		if err := os.Mkdir(project, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, "settings.yaml"), []byte("schema_version: \"1\"\nprofiles:\n  checks:\n    docker_check: null\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mgr := NewManager(&runtime.DockerRuntime{Command: filepath.Join(project, "no-docker")})
+		_, err := mgr.Start(t.Context(), api.StartOptions{Name: "ordinary", ProjectPath: project, Profile: profile})
+		if !errors.Is(err, errDockerCheckProfile) {
+			t.Fatalf("profile %q: expected restricted profile refusal, got %v", profile, err)
+		}
+		if _, err := os.Lstat(filepath.Join(project, "agents", "ordinary", "home")); !os.IsNotExist(err) {
+			t.Fatalf("profile %q: unexpected agent home", profile)
+		}
+	}
+}

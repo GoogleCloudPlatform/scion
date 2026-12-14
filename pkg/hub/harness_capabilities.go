@@ -302,17 +302,21 @@ func (s *Server) populateAgentListCapabilities(ctx context.Context, agents []Age
 type listCapsKey struct {
 	harness string
 	named   bool
+	check   bool
 }
 
 // agentHarnessCapabilities returns the capability matrix for agent at
-// resolvedHarness. When the agent's record names no harness or harness-config
+// resolvedHarness. Single-use checks cannot resume. For ordinary agents,
+// when the record names no harness or harness-config
 // at all (!agentNamesHarness), session resume is reported as supported
 // (SupportYes) so GET and full-view list responses match suspend eligibility,
 // which only rejects suspend when a configured harness explicitly declares
 // SupportNo (ptone/scion#8227).
 func agentHarnessCapabilities(agent *store.Agent, resolvedHarness string) api.HarnessAdvancedCapabilities {
 	caps := harness.New(resolvedHarness).AdvancedCapabilities()
-	if !agentNamesHarness(agent) {
+	if agent.IsDockerCheck() {
+		caps.Resume = api.CapabilityField{Support: api.SupportNo, Reason: "Docker checks do not support suspend"}
+	} else if !agentNamesHarness(agent) {
 		caps.Resume = api.CapabilityField{Support: api.SupportYes}
 	}
 	return caps
@@ -320,7 +324,7 @@ func agentHarnessCapabilities(agent *store.Agent, resolvedHarness string) api.Ha
 
 // setAgentListCapabilities populates HarnessCapabilities on every item of a
 // full-view agent list from its already-resolved ResolvedHarness, memoizing
-// capability parsing per distinct (harness, named) pair across the list while
+// capability parsing per distinct (harness, named, check) tuple across the list while
 // giving each agent its own struct copy so callers cannot mutate siblings.
 func setAgentListCapabilities(agents []AgentWithCapabilities) {
 	var capsByKey map[listCapsKey]api.HarnessAdvancedCapabilities
@@ -332,7 +336,7 @@ func setAgentListCapabilities(agents []AgentWithCapabilities) {
 		if capsByKey == nil {
 			capsByKey = make(map[listCapsKey]api.HarnessAdvancedCapabilities)
 		}
-		key := listCapsKey{harness: resolved, named: agentNamesHarness(&agents[i].Agent)}
+		key := listCapsKey{harness: resolved, named: agentNamesHarness(&agents[i].Agent), check: agents[i].Agent.IsDockerCheck()}
 		caps, ok := capsByKey[key]
 		if !ok {
 			caps = agentHarnessCapabilities(&agents[i].Agent, resolved)

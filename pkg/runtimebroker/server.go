@@ -716,6 +716,7 @@ type Server struct {
 	// the background durationBackstopSweeper (ptone/scion#9372).
 	durationBackstopSweepOnce   sync.Once
 	durationBackstopSweepCancel context.CancelFunc
+	durationBackstop            *durationBackstopSweeper
 	// templateGCSweepOnce and templateGCSweepCancel run and stop the
 	// background templateGCSweeper for runtimes implementing
 	// runtime.TemplateGarbageCollector (e.g. Substrate ActorTemplate GC).
@@ -2724,6 +2725,19 @@ type agentMatch struct {
 	record      config.RuntimeBuildRecord
 	entry       api.AgentInfo
 	matched     bool
+	// An ambiguous lookup cannot identify a stop target, but a check
+	// among the candidates still rules out an ordinary start or restart.
+	checkConflict bool
+}
+
+func (m agentMatch) includesDockerCheck() bool {
+	return m.checkConflict || m.entry.Labels[scionrt.LabelDockerCheck] != ""
+}
+
+func candidatesIncludeDockerCheck(cands []agentCandidate) bool {
+	return slices.ContainsFunc(cands, func(c agentCandidate) bool {
+		return c.entry.Labels[scionrt.LabelDockerCheck] != ""
+	})
 }
 
 // lookupAgentMatch is lookupAgentTarget's search, returning the matched
@@ -2851,11 +2865,13 @@ func (s *Server) lookupAgentMatchForRun(ctx context.Context, slug, projectID, ru
 	case mismatch:
 		return agentMatch{}, &otherRunsHoldNameError{slug: slug, currentRunID: current}
 	case len(targets) > 1:
-		return agentMatch{}, fmt.Errorf("agent '%s' is ambiguous: %d agents match in project %q", slug, len(targets), projectID)
+		return agentMatch{checkConflict: candidatesIncludeDockerCheck(cands)}, fmt.Errorf("agent '%s' is ambiguous: %d agents match in project %q", slug, len(targets), projectID)
 	case len(targets) == 1:
 		c := targets[0]
 		rt, rec := s.runtimeAndRecordOfManager(ctx, c.mgr)
-		return agentMatchFrom(slug, []api.AgentInfo{c.entry}, c.mgr, rt, rec)
+		match, err := agentMatchFrom(slug, []api.AgentInfo{c.entry}, c.mgr, rt, rec)
+		match.checkConflict = len(cands) > 1 && candidatesIncludeDockerCheck(cands)
+		return match, err
 	case listErr != nil:
 		return agentMatch{}, fmt.Errorf("%w: failed to list agents: %w", ErrAgentListUnavailable, listErr)
 	default:
@@ -2907,10 +2923,18 @@ func agentMatchFrom(slug string, agents []api.AgentInfo, matchManager agent.Mana
 		return agentMatch{}, &agentNotFoundError{slug: slug}
 	}
 
+	var match agentMatch
+	// Inspect every reported entry before deduplication. A second view
+	// of the same container may carry a label missing from the first.
+	if len(agents) > 1 {
+		match.checkConflict = scionrt.IncludesDockerCheck(agents)
+	}
 	entry, err := uniqueAgentEntry(slug, agents)
 	if err != nil {
-		return agentMatch{}, err
+		return match, err
 	}
+	match.manager, match.runtime, match.record = matchManager, matchRuntime, matchRecord
+	match.entry, match.matched = entry, true
 
 	// Get container ID - prefer label, then ContainerID from runtime, then ID
 	containerID := entry.Labels["scion.container.id"]
@@ -2921,11 +2945,11 @@ func agentMatchFrom(slug string, agents []api.AgentInfo, matchManager agent.Mana
 		containerID = entry.ID
 	}
 	if containerID == "" {
-		return agentMatch{manager: matchManager, runtime: matchRuntime, record: matchRecord, entry: entry, matched: true},
-			fmt.Errorf("agent '%s' has no container ID: %w", slug, ErrAgentNotFound)
+		return match, fmt.Errorf("agent '%s' has no container ID: %w", slug, ErrAgentNotFound)
 	}
 
-	return agentMatch{containerID: containerID, manager: matchManager, runtime: matchRuntime, record: matchRecord, entry: entry, matched: true}, nil
+	match.containerID = containerID
+	return match, nil
 }
 
 // auxListAgentsSorted queries every currently registered auxiliary runtime
@@ -3102,11 +3126,13 @@ func (s *Server) LookupAgent(ctx context.Context, slug, projectID string) (*Agen
 		return nil, fmt.Errorf("agent '%s' not found", slug)
 	}
 
+	if scionrt.IncludesDockerCheck(agents) {
+		return nil, errors.New("Docker checks do not support terminal attachment")
+	}
 	ag, err := uniqueAgentEntry(slug, agents)
 	if err != nil {
 		return nil, err
 	}
-
 	containerID := ag.Labels["scion.container.id"]
 	if containerID == "" {
 		containerID = ag.ContainerID
