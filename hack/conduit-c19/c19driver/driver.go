@@ -349,6 +349,10 @@ type Config struct {
 	// indicates the draining relay refused the new stream open (PASS); returning
 	// nil indicates the new stream unexpectedly succeeded (FAIL).
 	DrainRefuseProbe func(ctx context.Context, agentID string) error
+	// DrainRefuseProbeDeadline optionally overrides the pre-re-admit deadline
+	// for DrainRefuseProbe retries (default 5s). The probed agent's replacement
+	// reconnect dial stays paused until the probe exits.
+	DrainRefuseProbeDeadline time.Duration
 }
 
 // FlowingBulkTunnelHandle represents an open continuously flowing bulk TCP
@@ -455,141 +459,143 @@ func SkewCorrectedDelay(notAfterUnixMS int64, receiptAt time.Time, clockSkew tim
 
 // Result holds counters, errors, and latencies from a C19 load run.
 type Result struct {
-	Mode                           Mode
-	RunTag                         string
-	Duration                       time.Duration
-	DeliverInterval                time.Duration
-	AgentCount                     int
-	ExpectedLargeBodyCount         int
-	LargeBodyPacing                time.Duration
-	ExtraSubmits                   int
-	ExtraSubmitDelay               time.Duration
-	PTYCount                       int
-	BaselineControlSamples         int
-	DeliverBaselineConcurrency     int
-	ControlProbeRate               float64
-	UpstreamRelayMap               map[string]string
-	DrainedUpstreamMismatch        string
-	BrokerRPCCount                 int
-	BrokerRPCPacing                time.Duration
-	BrokerRPCLatency               time.Duration
-	ExpectedRotateTokenCount       int
-	ExpectedBrokerRPCConcurrency   int
-	EffectiveMaxConcurrentRPCs     int
-	BrokerRPCEnabled               bool
-	DeliverAttempts                int64
-	DeliverPeriodicAttempts        int64
-	DeliverSucceeded               int64
-	DeliverNonDelivered            int64
-	DeliveriesRemote               int64
-	DeliveriesLocal                int64
-	LargeDeliveriesRemote          int64
-	LargeDeliveriesLocal           int64
-	DeliveriesRemotePreDrain       int64
-	DeliveriesLocalPreDrain        int64
-	LargeDeliveriesRemotePreDrain  int64
-	LargeDeliveriesLocalPreDrain   int64
-	Deliver429s                    int64
-	FlusherDeliver429s             int64
-	FlusherDeliver503s             int64
-	FlusherNotReachedExhausted     int64
-	FlusherNotReachedDetails       []string
-	DeliverErrors                  int64
-	DrainExcusedDeliverErrors      int64
-	LargeBodySucceeded             int64
-	LargeBodyErrors                int64
-	LargeBodyMinBytesObserved      int
-	LargeBodyMaxBytesObserved      int
-	RotateTokenSucceeded           int64
-	RotateTokenErrors              int64
-	BrokerRPCSucceeded             int64
-	BrokerRPCErrors                int64
-	BrokerRPCsRemote               int64
-	BrokerRPCsLocal                int64
-	BrokerRPCsRemotePreDrain       int64
-	BrokerRPCsLocalPreDrain        int64
-	BrokerRPCsUnmapped             int64
-	DrainExcusedBrokerRPCErrors    int64
-	BrokerRelocationErrors         int64
-	BrokerRelocationWindow         time.Duration
-	BrokerRelocationBudget         time.Duration
-	BrokerRPC429s                  int64
-	BaselineControlErrors          int64
-	BaselineDeliverCallErrors      int64
-	ControlProbeSucceeded          int64
-	ControlProbeOmittedTicks       int64
-	ControlProbeErrors             int64
-	DrainExcusedControlErrors      int64
-	Control429s                    int64
-	Total429s                      int64
-	MaxConcurrentBrokerRPCs        int64
-	MaxConcurrentBrokerSessionRPCs int64
-	BrokerSessionConcSamples       int
-	BrokerSessionConcAtTarget      int
-	BrokerSessionConcRelocSkipped  int
-	BrokerSessionConcP10           int64
-	BrokerSessionConcP50           int64
-	MaxConcurrentControls          int64
-	PTYEchoSucceeded               int64
-	PTYEchoErrors                  int64
-	DrainExcusedPTYErrors          int64
-	PTYCloseEvents                 []PTYCloseEvent
-	DrainTriggeredAt               time.Time
-	Drain4503Count                 int64
-	Drain4503RelayRestartCount     int64
-	Drain4503OtherCount            int64
-	Drain4503Reasons               []string
-	Drain4503OtherReasons          []string
-	Drain4503Delays                []time.Duration
-	DrainAcceptedStreamAttempted   bool
-	DrainAcceptedStreamEstablished bool
-	DrainAcceptedStreamFinished    bool
-	DrainAcceptedStreamRelay       string
-	DrainAcceptedStreamErr         string
-	DrainRefuseAttempted           bool
-	DrainRefuseObserved            bool
-	DrainRefuseInconclusive        bool
-	DrainRefuseAgentID             string
-	DrainRefuseDetail              string
-	BrokerInitialRelay             string
-	BrokerCurrentRelay             string
-	BrokerRelays                   []string
-	BrokerReconnects               int64
-	PostDrainWorkSucceeded         int64
-	PostDrainReplacementWork       int64
-	SessionReconnections           int64
-	Phase2AgentsByRelay            map[string]int
-	FlowingBulkEnabled             bool
-	FlowingBulkAgentID             string
-	FlowingBulkBytesRead           int64
-	FlowingBulkDuration            time.Duration
-	FlowingBulkErr                 string
-	StalledTunnelEnabled           bool
-	StalledTunnelAgentID           string
-	StalledTunnelAgentRelay        string
-	StalledTunnelSetupErr          string
-	ProbeAgentID                   string
-	ProbeAgentRelay                string
-	ProbeAgentSelectionErr         string
-	StalledBulkBytesAtStart        int64
-	StalledBulkBytesWritten        int64
-	StalledTunnelLostAt            time.Time
-	StalledTunnelLostInDrain       bool
-	StalledTunnelLivenessChecked   bool
-	StalledTunnelLiveAtEnd         bool
-	StalledTunnelResumedBytes      int64
-	StalledTunnelLivenessErr       string
-	SendToReceiptClamped           int64
-	PeakMemoryBytes                int64
-	MemorySource                   string
-	MemoryPIDCount                 int
-	MemoryPIDDetails               []string
-	MemoryCmd                      string
-	MemoryExitedAfterDrainPIDs     int
-	MemoryExitedAfterDrainPID      int
-	MemoryCommMismatches           []string
-	MemorySampleErrors             int64
-	MemorySamples                  []MemorySample
+	Mode                            Mode
+	RunTag                          string
+	Duration                        time.Duration
+	DeliverInterval                 time.Duration
+	AgentCount                      int
+	ExpectedLargeBodyCount          int
+	LargeBodyPacing                 time.Duration
+	ExtraSubmits                    int
+	ExtraSubmitDelay                time.Duration
+	PTYCount                        int
+	BaselineControlSamples          int
+	DeliverBaselineConcurrency      int
+	ControlProbeRate                float64
+	UpstreamRelayMap                map[string]string
+	DrainedUpstreamMismatch         string
+	BrokerRPCCount                  int
+	BrokerRPCPacing                 time.Duration
+	BrokerRPCLatency                time.Duration
+	ExpectedRotateTokenCount        int
+	ExpectedBrokerRPCConcurrency    int
+	EffectiveMaxConcurrentRPCs      int
+	BrokerRPCEnabled                bool
+	DeliverAttempts                 int64
+	DeliverPeriodicAttempts         int64
+	DeliverSucceeded                int64
+	DeliverNonDelivered             int64
+	DeliveriesRemote                int64
+	DeliveriesLocal                 int64
+	LargeDeliveriesRemote           int64
+	LargeDeliveriesLocal            int64
+	DeliveriesRemotePreDrain        int64
+	DeliveriesLocalPreDrain         int64
+	LargeDeliveriesRemotePreDrain   int64
+	LargeDeliveriesLocalPreDrain    int64
+	Deliver429s                     int64
+	FlusherDeliver429s              int64
+	FlusherDeliver503s              int64
+	FlusherNotReachedExhausted      int64
+	FlusherNotReachedDetails        []string
+	DeliverErrors                   int64
+	DrainExcusedDeliverErrors       int64
+	LargeBodySucceeded              int64
+	LargeBodyErrors                 int64
+	LargeBodyMinBytesObserved       int
+	LargeBodyMaxBytesObserved       int
+	RotateTokenSucceeded            int64
+	RotateTokenErrors               int64
+	BrokerRPCSucceeded              int64
+	BrokerRPCErrors                 int64
+	BrokerRPCsRemote                int64
+	BrokerRPCsLocal                 int64
+	BrokerRPCsRemotePreDrain        int64
+	BrokerRPCsLocalPreDrain         int64
+	BrokerRPCsUnmapped              int64
+	DrainExcusedBrokerRPCErrors     int64
+	BrokerRelocationErrors          int64
+	BrokerRelocationWindow          time.Duration
+	BrokerRelocationBudget          time.Duration
+	BrokerRPC429s                   int64
+	BaselineControlErrors           int64
+	BaselineDeliverCallErrors       int64
+	ControlProbeSucceeded           int64
+	ControlProbeOmittedTicks        int64
+	ControlProbeErrors              int64
+	DrainExcusedControlErrors       int64
+	Control429s                     int64
+	Total429s                       int64
+	MaxConcurrentBrokerRPCs         int64
+	MaxConcurrentBrokerSessionRPCs  int64
+	BrokerSessionConcSamples        int
+	BrokerSessionConcAtTarget       int
+	BrokerSessionConcRelocSkipped   int
+	BrokerSessionConcP10            int64
+	BrokerSessionConcP50            int64
+	MaxConcurrentControls           int64
+	PTYEchoSucceeded                int64
+	PTYEchoErrors                   int64
+	DrainExcusedPTYErrors           int64
+	PTYCloseEvents                  []PTYCloseEvent
+	DrainTriggeredAt                time.Time
+	Drain4503Count                  int64
+	Drain4503RelayRestartCount      int64
+	Drain4503OtherCount             int64
+	Drain4503Reasons                []string
+	Drain4503OtherReasons           []string
+	Drain4503Delays                 []time.Duration
+	DrainAcceptedStreamAttempted    bool
+	DrainAcceptedStreamEstablished  bool
+	DrainAcceptedStreamFinished     bool
+	DrainAcceptedStreamRelay        string
+	DrainAcceptedStreamErr          string
+	DrainRefuseAttempted            bool
+	DrainRefuseObserved             bool
+	DrainRefuseInconclusive         bool
+	DrainRefuseAgentID              string
+	DrainRefuseDetail               string
+	DrainRefuseDrainedUpstreamDials int
+	DrainRefuseOtherErrorAttempts   int
+	BrokerInitialRelay              string
+	BrokerCurrentRelay              string
+	BrokerRelays                    []string
+	BrokerReconnects                int64
+	PostDrainWorkSucceeded          int64
+	PostDrainReplacementWork        int64
+	SessionReconnections            int64
+	Phase2AgentsByRelay             map[string]int
+	FlowingBulkEnabled              bool
+	FlowingBulkAgentID              string
+	FlowingBulkBytesRead            int64
+	FlowingBulkDuration             time.Duration
+	FlowingBulkErr                  string
+	StalledTunnelEnabled            bool
+	StalledTunnelAgentID            string
+	StalledTunnelAgentRelay         string
+	StalledTunnelSetupErr           string
+	ProbeAgentID                    string
+	ProbeAgentRelay                 string
+	ProbeAgentSelectionErr          string
+	StalledBulkBytesAtStart         int64
+	StalledBulkBytesWritten         int64
+	StalledTunnelLostAt             time.Time
+	StalledTunnelLostInDrain        bool
+	StalledTunnelLivenessChecked    bool
+	StalledTunnelLiveAtEnd          bool
+	StalledTunnelResumedBytes       int64
+	StalledTunnelLivenessErr        string
+	SendToReceiptClamped            int64
+	PeakMemoryBytes                 int64
+	MemorySource                    string
+	MemoryPIDCount                  int
+	MemoryPIDDetails                []string
+	MemoryCmd                       string
+	MemoryExitedAfterDrainPIDs      int
+	MemoryExitedAfterDrainPID       int
+	MemoryCommMismatches            []string
+	MemorySampleErrors              int64
+	MemorySamples                   []MemorySample
 
 	DeliverLatencies             []time.Duration
 	DeliverPasteLatencies        []time.Duration
@@ -712,42 +718,56 @@ func updateHighWater(high *atomic.Int64, cur int64) {
 //   - HTTP 503 whose X-Cdt-Upstream is a non-drained upstream (or unlabelled), or
 //   - WebSocket close 4503 (relay_restart / stream_open_failed) or conduit CloseError 4503.
 //
-// Any other error (HTTP 500, 502, 401, 503 from the drained upstream itself,
-// timeout, transport error) is NOT counted as a refusal; it is marked retryable
-// so the caller retries bounded within the pre-re-admit window and reports
-// non-waivable INCOMPLETE if no genuine refusal or unexpected accept occurs.
-func ClassifyDrainRefuseError(err error, drainedUpstream string) (refused bool, retryable bool, detail string) {
+// An HTTP 503 attributed to the verified drainedUpstream sets
+// fromDrainedUpstream=true alongside retryable=true so the caller can keep
+// retrying through a round-robin LB within the pre-re-admit deadline without
+// burning the bounded budget reserved for other retryable errors (HTTP 500,
+// 502, 401, timeout, transport error). If no decisive refusal or unexpected
+// accept occurs before the deadline or budget expires, the caller reports
+// non-waivable INCOMPLETE.
+func ClassifyDrainRefuseError(err error, drainedUpstream string) (refused bool, retryable bool, fromDrainedUpstream bool, detail string) {
 	if err == nil {
-		return false, false, "new user PTY stream open through hub unexpectedly succeeded while agent session was draining (before re-admission)"
+		return false, false, false, "new user PTY stream open through hub unexpectedly succeeded while agent session was draining (before re-admission)"
 	}
 	var hse *HTTPStatusError
 	if errors.As(err, &hse) {
 		detail = fmt.Sprintf("HTTP %d (upstream=%q): %v", hse.Status, hse.Upstream, hse.Err)
 		if hse.Status == http.StatusServiceUnavailable {
 			if drainedUpstream != "" && hse.Upstream == drainedUpstream {
-				return false, true, detail
+				return false, true, true, detail
 			}
-			return true, false, detail
+			return true, false, false, detail
 		}
-		return false, true, detail
+		return false, true, false, detail
 	}
 	var wce *websocket.CloseError
 	if errors.As(err, &wce) {
 		detail = fmt.Sprintf("WS close %d (%q)", wce.Code, wce.Text)
 		if wce.Code == int(conduit.CloseRelayRestart) {
-			return true, false, detail
+			return true, false, false, detail
 		}
-		return false, true, detail
+		return false, true, false, detail
 	}
 	var cce *conduit.CloseError
 	if errors.As(err, &cce) {
 		detail = fmt.Sprintf("conduit close %d (%q)", cce.Code, cce.Reason)
 		if cce.Code == conduit.CloseRelayRestart {
-			return true, false, detail
+			return true, false, false, detail
 		}
-		return false, true, detail
+		return false, true, false, detail
 	}
-	return false, true, err.Error()
+	return false, true, false, err.Error()
+}
+
+func formatDrainRefuseDetail(detail string, drainedUpstreamDials, otherAttempts int) string {
+	switch {
+	case drainedUpstreamDials == 0 && otherAttempts == 0:
+		return detail
+	case otherAttempts == 0:
+		return fmt.Sprintf("%s (after %d drained-upstream dials)", detail, drainedUpstreamDials)
+	default:
+		return fmt.Sprintf("%s (after %d drained-upstream dials, %d other error attempts)", detail, drainedUpstreamDials, otherAttempts)
+	}
 }
 
 // Run starts all configured fake agents, optionally establishes a baseline
@@ -823,36 +843,38 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	var (
-		mu                        sync.Mutex
-		bulkWritten               atomic.Int64
-		bulkProducerLostAtNS      atomic.Int64
-		bulkProducerLostInDrain   atomic.Bool
-		stalledAgentIdx           atomic.Int64
-		drainRefuseTargetAgentIdx atomic.Int64
-		drainRefuseAttempted      atomic.Bool
-		drainRefuseObserved       atomic.Bool
-		drainRefuseInconclusive   atomic.Bool
-		drainRefuseAgentID        string
-		drainRefuseDetail         string
-		drainGoAwayCh             = make(chan struct{})
-		drainGoAwayOnce           sync.Once
-		inLoadPhase               atomic.Bool
-		loadFinished              atomic.Bool
-		reconnections             atomic.Int64
-		clampedDelays             atomic.Int64
-		memSampleErrs             atomic.Int64
-		drainTriggered            atomic.Int64 // unix nanos when OnDrainTrigger fired (0 if not triggered)
-		postDrainWork             atomic.Int64
-		postDrainReplacementWork  atomic.Int64
-		baselineControlErr        atomic.Int64
-		baselineDeliverCallErr    atomic.Int64
-		controlProbeOmitted       atomic.Int64
-		drainExcusedControlErr    atomic.Int64
-		drainExcusedPTYErr        atomic.Int64
-		admittedCounts            = make([]atomic.Int64, len(cfg.Agents))
-		reAdmittedAfterDrain      = make([]atomic.Bool, len(cfg.Agents))
-		agentRelayIDs             = make([]string, len(cfg.Agents))
-		res                       = &Result{
+		mu                              sync.Mutex
+		bulkWritten                     atomic.Int64
+		bulkProducerLostAtNS            atomic.Int64
+		bulkProducerLostInDrain         atomic.Bool
+		stalledAgentIdx                 atomic.Int64
+		drainRefuseTargetAgentIdx       atomic.Int64
+		drainRefuseAttempted            atomic.Bool
+		drainRefuseObserved             atomic.Bool
+		drainRefuseInconclusive         atomic.Bool
+		drainRefuseAgentID              string
+		drainRefuseDetail               string
+		drainRefuseDrainedUpstreamDials int
+		drainRefuseOtherErrorAttempts   int
+		drainGoAwayCh                   = make(chan struct{})
+		drainGoAwayOnce                 sync.Once
+		inLoadPhase                     atomic.Bool
+		loadFinished                    atomic.Bool
+		reconnections                   atomic.Int64
+		clampedDelays                   atomic.Int64
+		memSampleErrs                   atomic.Int64
+		drainTriggered                  atomic.Int64 // unix nanos when OnDrainTrigger fired (0 if not triggered)
+		postDrainWork                   atomic.Int64
+		postDrainReplacementWork        atomic.Int64
+		baselineControlErr              atomic.Int64
+		baselineDeliverCallErr          atomic.Int64
+		controlProbeOmitted             atomic.Int64
+		drainExcusedControlErr          atomic.Int64
+		drainExcusedPTYErr              atomic.Int64
+		admittedCounts                  = make([]atomic.Int64, len(cfg.Agents))
+		reAdmittedAfterDrain            = make([]atomic.Bool, len(cfg.Agents))
+		agentRelayIDs                   = make([]string, len(cfg.Agents))
+		res                             = &Result{
 			Mode:                         mode,
 			RunTag:                       cfg.RunTag,
 			Duration:                     cfg.Duration,
@@ -1610,26 +1632,36 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 					mu.Lock()
 					drainRefuseAgentID = streamAgent
 					mu.Unlock()
-					probeDeadline := time.Now().Add(5 * time.Second)
-					const maxAttempts = 4
-					var lastDetail string
-					decided := false
-					attempts := 0
-					for attempts = 1; attempts <= maxAttempts; attempts++ {
+					probeBudget := cfg.DrainRefuseProbeDeadline
+					if probeBudget <= 0 {
+						probeBudget = 5 * time.Second
+					}
+					probeDeadline := time.Now().Add(probeBudget)
+					const maxOtherAttempts = 4
+					const retryInterval = 150 * time.Millisecond
+					var (
+						lastDetail           string
+						decided              bool
+						drainedUpstreamDials int
+						otherAttempts        int
+					)
+					for {
 						rem := time.Until(probeDeadline)
 						if rem <= 0 || loadCtx.Err() != nil {
 							break
 						}
-						pctx, pcancel := context.WithTimeout(ctx, rem)
+						pctx, pcancel := context.WithTimeout(loadCtx, rem)
 						rerr := cfg.DrainRefuseProbe(pctx, streamAgent)
 						pcancel()
-						refused, retryable, detail := ClassifyDrainRefuseError(rerr, effectiveDrainedUpstream)
+						refused, retryable, drainedHit, detail := ClassifyDrainRefuseError(rerr, effectiveDrainedUpstream)
 						lastDetail = detail
 						if rerr == nil {
 							drainRefuseObserved.Store(false)
 							drainRefuseInconclusive.Store(false)
 							mu.Lock()
-							drainRefuseDetail = detail
+							drainRefuseDetail = formatDrainRefuseDetail(detail, drainedUpstreamDials, otherAttempts)
+							drainRefuseDrainedUpstreamDials = drainedUpstreamDials
+							drainRefuseOtherErrorAttempts = otherAttempts
 							mu.Unlock()
 							decided = true
 							break
@@ -1638,24 +1670,43 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 							drainRefuseObserved.Store(true)
 							drainRefuseInconclusive.Store(false)
 							mu.Lock()
-							drainRefuseDetail = detail
+							drainRefuseDetail = formatDrainRefuseDetail(detail, drainedUpstreamDials, otherAttempts)
+							drainRefuseDrainedUpstreamDials = drainedUpstreamDials
+							drainRefuseOtherErrorAttempts = otherAttempts
 							mu.Unlock()
 							decided = true
 							break
 						}
-						if !retryable || attempts == maxAttempts {
+						if drainedHit {
+							drainedUpstreamDials++
+						} else {
+							otherAttempts++
+						}
+						if !retryable || otherAttempts >= maxOtherAttempts {
+							break
+						}
+						wait := min(retryInterval, time.Until(probeDeadline))
+						if wait <= 0 {
 							break
 						}
 						select {
 						case <-loadCtx.Done():
-						case <-time.After(min(150*time.Millisecond, time.Until(probeDeadline))):
+						case <-time.After(wait):
 						}
 					}
 					if !decided {
+						if lastDetail == "" {
+							lastDetail = "deadline expired before probe dial"
+						}
 						drainRefuseObserved.Store(false)
 						drainRefuseInconclusive.Store(true)
 						mu.Lock()
-						drainRefuseDetail = fmt.Sprintf("inconclusive after %d attempts (last: %s)", attempts, lastDetail)
+						drainRefuseDrainedUpstreamDials = drainedUpstreamDials
+						drainRefuseOtherErrorAttempts = otherAttempts
+						drainRefuseDetail = fmt.Sprintf(
+							"inconclusive after %d drained-upstream dials and %d other error attempts (last: %s)",
+							drainedUpstreamDials, otherAttempts, lastDetail,
+						)
 						mu.Unlock()
 					}
 				}
@@ -2444,6 +2495,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	res.DrainAcceptedStreamErr = drainAcceptedErr
 	res.DrainRefuseAgentID = drainRefuseAgentID
 	res.DrainRefuseDetail = drainRefuseDetail
+	res.DrainRefuseDrainedUpstreamDials = drainRefuseDrainedUpstreamDials
+	res.DrainRefuseOtherErrorAttempts = drainRefuseOtherErrorAttempts
 	mu.Unlock()
 	if cfg.BrokerSessionStats != nil {
 		cur, relays, reconn := cfg.BrokerSessionStats()

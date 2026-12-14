@@ -17,6 +17,7 @@ package c19driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -1893,6 +1894,229 @@ func TestDriver_DrainRefuseProbeAcceptsFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDriver_DrainRefuseProbeDrainedUpstreamDoesNotBurnBudget verifies that
+// HTTP 503 responses attributed to the verified --drained-upstream do not
+// consume the refusal probe's retry budget: the probe keeps retrying within
+// the pre-re-admit deadline until a non-drained upstream gives a decisive
+// answer (refusal -> PASS; unexpected accept -> FAIL) or the deadline expires
+// (inconclusive -> INCOMPLETE with drained-upstream vs other error counts),
+// while non-drained retryable errors remain bounded.
+func TestDriver_DrainRefuseProbeDrainedUpstreamDoesNotBurnBudget(t *testing.T) {
+	t.Run("drained_503_gt_4_then_non_drained_503_passes", func(t *testing.T) {
+		hubB := startFakeRelayServer(t, "hub-b")
+		var dials atomic.Int32
+		var probeOnce sync.Once
+		probeRan := make(chan struct{})
+		res, err := Run(context.Background(), Config{
+			Mode:                   ModePhase2,
+			Duration:               2500 * time.Millisecond,
+			ControlProbeRate:       4.0,
+			BaselineControlSamples: 5,
+			DrainAfter:             300 * time.Millisecond,
+			DrainDeadline:          600 * time.Millisecond,
+			DrainedRelayInstanceID: "hub-b",
+			DrainedUpstream:        "hub-b",
+			UpstreamRelayMap:       map[string]string{"hub-b": "hub-b"},
+			Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubB.URL}},
+			OnDrainTrigger:         func(context.Context) error { return nil },
+			DrainAcceptedStream: func(ctx context.Context, _ string, ready chan<- struct{}) error {
+				close(ready)
+				select {
+				case <-probeRan:
+				case <-ctx.Done():
+				}
+				return nil
+			},
+			DrainRefuseProbe: func(context.Context, string) error {
+				n := dials.Add(1)
+				if n <= 6 {
+					return &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-b", Err: errors.New("listener closed")}
+				}
+				probeOnce.Do(func() { close(probeRan) })
+				return &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-a", Err: errors.New("session draining")}
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(7), dials.Load(), "probe must continue past 4 drained-upstream 503s to reach surviving hub")
+		assert.True(t, res.DrainRefuseAttempted)
+		assert.True(t, res.DrainRefuseObserved, "non-drained 503 after 6 drained-upstream 503s must be observed: %s", res.DrainRefuseDetail)
+		assert.False(t, res.DrainRefuseInconclusive)
+		assert.Equal(t, 6, res.DrainRefuseDrainedUpstreamDials)
+		assert.Equal(t, 0, res.DrainRefuseOtherErrorAttempts)
+		assert.Contains(t, res.DrainRefuseDetail, "HTTP 503")
+		assert.Contains(t, res.DrainRefuseDetail, "6 drained-upstream dials")
+
+		fullRes, fullOpts := healthyDeliverResult()
+		fullRes.DrainRefuseAttempted = res.DrainRefuseAttempted
+		fullRes.DrainRefuseObserved = res.DrainRefuseObserved
+		fullRes.DrainRefuseInconclusive = res.DrainRefuseInconclusive
+		fullRes.DrainRefuseAgentID = res.DrainRefuseAgentID
+		fullRes.DrainRefuseDetail = res.DrainRefuseDetail
+		fullRes.DrainRefuseDrainedUpstreamDials = res.DrainRefuseDrainedUpstreamDials
+		rep := BuildReport(fullRes, fullOpts)
+		assert.Equal(t, 6, rep.Drain.RefuseDrainedUpstreamDials)
+		b := findBar(t, rep.Bars, BarPlannedDrainRefusesNew)
+		assert.True(t, b.Evaluated && b.Pass, "expected PASS: %s", b.Observed)
+	})
+
+	t.Run("drained_503_until_probe_deadline_is_inconclusive_with_counts", func(t *testing.T) {
+		hubB := startFakeRelayServer(t, "hub-b")
+		var dials atomic.Int32
+		var probeOnce sync.Once
+		probeRan := make(chan struct{})
+		res, err := Run(context.Background(), Config{
+			Mode:                     ModePhase2,
+			Duration:                 2500 * time.Millisecond,
+			ControlProbeRate:         4.0,
+			BaselineControlSamples:   5,
+			DrainAfter:               300 * time.Millisecond,
+			DrainDeadline:            600 * time.Millisecond,
+			DrainRefuseProbeDeadline: 750 * time.Millisecond,
+			DrainedRelayInstanceID:   "hub-b",
+			DrainedUpstream:          "hub-b",
+			UpstreamRelayMap:         map[string]string{"hub-b": "hub-b"},
+			Agents:                   []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubB.URL}},
+			OnDrainTrigger:           func(context.Context) error { return nil },
+			DrainAcceptedStream: func(ctx context.Context, _ string, ready chan<- struct{}) error {
+				close(ready)
+				select {
+				case <-probeRan:
+				case <-ctx.Done():
+				}
+				return nil
+			},
+			DrainRefuseProbe: func(context.Context, string) error {
+				probeOnce.Do(func() { close(probeRan) })
+				dials.Add(1)
+				return &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-b", Err: errors.New("listener closed")}
+			},
+		})
+		require.NoError(t, err)
+		gotDials := int(dials.Load())
+		assert.GreaterOrEqual(t, gotDials, 5, "probe must keep retrying drained-upstream 503s past 4 until probe deadline")
+		assert.True(t, res.DrainRefuseAttempted)
+		assert.False(t, res.DrainRefuseObserved)
+		assert.True(t, res.DrainRefuseInconclusive)
+		assert.Equal(t, gotDials, res.DrainRefuseDrainedUpstreamDials)
+		assert.Equal(t, 0, res.DrainRefuseOtherErrorAttempts)
+		assert.Contains(t, res.DrainRefuseDetail, fmt.Sprintf("inconclusive after %d drained-upstream dials and 0 other error attempts", gotDials))
+
+		rep := BuildReport(res, EvalOptions{
+			ExpectDrain:            true,
+			DrainAfter:             300 * time.Millisecond,
+			DrainDeadline:          600 * time.Millisecond,
+			DrainedRelayInstanceID: "hub-b",
+			DrainedUpstream:        "hub-b",
+		})
+		assert.Equal(t, gotDials, rep.Drain.RefuseDrainedUpstreamDials)
+		b := findBar(t, rep.Bars, BarPlannedDrainRefusesNew)
+		assert.False(t, b.Evaluated)
+		assert.False(t, b.Pass)
+		assert.False(t, b.Waivable)
+		assert.Contains(t, b.Observed, fmt.Sprintf("%d drained-upstream dials and 0 other error attempts", gotDials))
+	})
+
+	t.Run("drained_503_gt_4_then_accept_still_fails", func(t *testing.T) {
+		hubB := startFakeRelayServer(t, "hub-b")
+		var dials atomic.Int32
+		var probeOnce sync.Once
+		probeRan := make(chan struct{})
+		res, err := Run(context.Background(), Config{
+			Mode:                   ModePhase2,
+			Duration:               2500 * time.Millisecond,
+			ControlProbeRate:       4.0,
+			BaselineControlSamples: 5,
+			DrainAfter:             300 * time.Millisecond,
+			DrainDeadline:          600 * time.Millisecond,
+			DrainedRelayInstanceID: "hub-b",
+			DrainedUpstream:        "hub-b",
+			UpstreamRelayMap:       map[string]string{"hub-b": "hub-b"},
+			Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubB.URL}},
+			OnDrainTrigger:         func(context.Context) error { return nil },
+			DrainAcceptedStream: func(ctx context.Context, _ string, ready chan<- struct{}) error {
+				close(ready)
+				select {
+				case <-probeRan:
+				case <-ctx.Done():
+				}
+				return nil
+			},
+			DrainRefuseProbe: func(context.Context, string) error {
+				n := dials.Add(1)
+				if n <= 5 {
+					return &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-b", Err: errors.New("listener closed")}
+				}
+				probeOnce.Do(func() { close(probeRan) })
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(6), dials.Load())
+		assert.True(t, res.DrainRefuseAttempted)
+		assert.False(t, res.DrainRefuseObserved)
+		assert.False(t, res.DrainRefuseInconclusive)
+		assert.Equal(t, 5, res.DrainRefuseDrainedUpstreamDials)
+		assert.Contains(t, res.DrainRefuseDetail, "5 drained-upstream dials")
+
+		rep := BuildReport(res, EvalOptions{
+			ExpectDrain:            true,
+			DrainAfter:             300 * time.Millisecond,
+			DrainDeadline:          600 * time.Millisecond,
+			DrainedRelayInstanceID: "hub-b",
+			DrainedUpstream:        "hub-b",
+		})
+		b := findBar(t, rep.Bars, BarPlannedDrainRefusesNew)
+		assert.True(t, b.Evaluated)
+		assert.False(t, b.Pass, "unexpectedly accepted stream after drained-upstream 503s must still FAIL")
+		assert.Contains(t, b.Observed, "refused=false")
+	})
+
+	t.Run("non_drained_retryable_errors_remain_bounded", func(t *testing.T) {
+		hubB := startFakeRelayServer(t, "hub-b")
+		var dials atomic.Int32
+		var probeOnce sync.Once
+		probeRan := make(chan struct{})
+		res, err := Run(context.Background(), Config{
+			Mode:                   ModePhase2,
+			Duration:               3000 * time.Millisecond,
+			ControlProbeRate:       4.0,
+			BaselineControlSamples: 5,
+			DrainAfter:             300 * time.Millisecond,
+			DrainDeadline:          600 * time.Millisecond,
+			DrainedRelayInstanceID: "hub-b",
+			DrainedUpstream:        "hub-b",
+			UpstreamRelayMap:       map[string]string{"hub-b": "hub-b"},
+			Agents:                 []AgentTarget{{AgentID: "a0", ProjectID: "p1", LaunchID: "l0", Token: "t0", HubURL: hubB.URL}},
+			OnDrainTrigger:         func(context.Context) error { return nil },
+			DrainAcceptedStream: func(ctx context.Context, _ string, ready chan<- struct{}) error {
+				close(ready)
+				select {
+				case <-probeRan:
+				case <-ctx.Done():
+				}
+				return nil
+			},
+			DrainRefuseProbe: func(context.Context, string) error {
+				probeOnce.Do(func() { close(probeRan) })
+				n := dials.Add(1)
+				if n <= 2 {
+					return &HTTPStatusError{Status: http.StatusServiceUnavailable, Upstream: "hub-b", Err: errors.New("listener closed")}
+				}
+				return &HTTPStatusError{Status: http.StatusInternalServerError, Upstream: "hub-a", Err: errors.New("internal error")}
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(6), dials.Load(), "2 drained-upstream 503s + 4 bounded non-drained retryable errors")
+		assert.True(t, res.DrainRefuseAttempted)
+		assert.False(t, res.DrainRefuseObserved)
+		assert.True(t, res.DrainRefuseInconclusive)
+		assert.Equal(t, 2, res.DrainRefuseDrainedUpstreamDials)
+		assert.Equal(t, 4, res.DrainRefuseOtherErrorAttempts)
+		assert.Contains(t, res.DrainRefuseDetail, "inconclusive after 2 drained-upstream dials and 4 other error attempts")
+		assert.Contains(t, res.DrainRefuseDetail, "HTTP 500")
+	})
 }
 
 // TestBrokerRPC_OneHundredPctRemoteZeroLocalIsIncomplete verifies L6b requires
