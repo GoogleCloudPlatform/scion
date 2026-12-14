@@ -1045,8 +1045,13 @@ In non-interactive mode (without a TTY), --yes is required.`,
 }
 
 func runTriggerWebhookTestSend(cmd *cobra.Command, args []string) error {
+	pf := strings.TrimSpace(triggerWebhookTestSendPayloadFile)
+	if pf == "-" && !triggerWebhookTestSendYes {
+		return newUsageError("--yes is required when reading payload from stdin (--payload-file -)")
+	}
+
 	var rawPayload json.RawMessage
-	if pf := strings.TrimSpace(triggerWebhookTestSendPayloadFile); pf != "" {
+	if pf != "" {
 		var (
 			data []byte
 			rErr error

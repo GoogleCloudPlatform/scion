@@ -626,9 +626,10 @@ type TriggerFire struct {
 	HistoryIncluded  int               `json:"historyIncluded,omitempty"`
 	HistoryBytes     int               `json:"historyBytes,omitempty"`
 	HistoryTruncated bool              `json:"historyTruncated,omitempty"`
-	Test             bool              `json:"test,omitempty"`
-	StartedAt        time.Time         `json:"startedAt"`
-	FinishedAt       *time.Time        `json:"finishedAt,omitempty"`
+	// Test is an informational badge only; an absent Test must not be treated as proof of a real delivery.
+	Test       bool       `json:"test,omitempty"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
 // ListTriggerFiresOptions configures trigger fire history listing.

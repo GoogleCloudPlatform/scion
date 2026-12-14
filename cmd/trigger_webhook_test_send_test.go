@@ -143,6 +143,34 @@ func TestTriggerWebhookTestSendCLI(t *testing.T) {
 		assert.Equal(t, beforeHits+1, testSendHits)
 		assert.Contains(t, out, "ev-test-9790")
 	})
+
+	t.Run("stdin_payload_without_yes_refused_even_on_tty", func(t *testing.T) {
+		resetFlags()
+		triggerWebhookTestSendIsTTY = func() bool { return true }
+		triggerWebhookTestSendPayloadFile = "-"
+		triggerWebhookTestSendStdin = strings.NewReader(`{"env":"staging"}`)
+		beforeHits := testSendHits
+		err := runTriggerWebhookTestSend(triggerWebhookTestSendCmd, []string{epID})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--yes is required")
+		assert.Equal(t, beforeHits, testSendHits)
+	})
+
+	t.Run("stdin_payload_with_yes_succeeds", func(t *testing.T) {
+		resetFlags()
+		triggerWebhookTestSendIsTTY = func() bool { return false }
+		triggerWebhookTestSendYes = true
+		triggerWebhookTestSendPayloadFile = "-"
+		triggerWebhookTestSendStdin = strings.NewReader(`{"env":"stdin"}`)
+		beforeHits := testSendHits
+		out := captureStdout(t, func() {
+			require.NoError(t, runTriggerWebhookTestSend(triggerWebhookTestSendCmd, []string{epID}))
+		})
+		assert.Equal(t, beforeHits+1, testSendHits)
+		assert.True(t, gotReq.Confirm)
+		assert.JSONEq(t, `{"env":"stdin"}`, string(gotReq.Payload))
+		assert.Contains(t, out, "ev-test-9790")
+	})
 }
 
 func TestTriggerEventListAndHistoryCLI_TestBadge(t *testing.T) {
