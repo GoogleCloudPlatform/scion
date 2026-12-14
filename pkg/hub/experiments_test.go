@@ -92,11 +92,11 @@ func TestConduitDeploymentDefault_PrecedenceAndAdminResponse(t *testing.T) {
 		t.Fatal("before SetConduitDeploymentDefault, hub.conduit must resolve to compiled default true")
 	}
 
-	// Set deployment default off (hosted HA stage 1).
+	// Set deployment default off (hosted HA missing a prerequisite).
 	srv.SetConduitEarlyResolveGuardForTest(true)
-	srv.SetConduitDeploymentDefault(false, "hosted_ha_staged")
-	if srv.ConduitDeploymentDefaultReason() != "hosted_ha_staged" {
-		t.Fatalf("reason = %q, want hosted_ha_staged", srv.ConduitDeploymentDefaultReason())
+	srv.SetConduitDeploymentDefault(false, "no_at_rest_key")
+	if srv.ConduitDeploymentDefaultReason() != "no_at_rest_key" {
+		t.Fatalf("reason = %q, want no_at_rest_key", srv.ConduitDeploymentDefaultReason())
 	}
 	if srv.experimentEnabled(conduitExperiment) {
 		t.Fatal("after SetConduitDeploymentDefault(false), hub.conduit must resolve off")
@@ -127,9 +127,25 @@ func TestConduitDeploymentDefault_PrecedenceAndAdminResponse(t *testing.T) {
 		t.Fatalf("admin entry (override true) = %+v, want default=false override=true enabled=true", entry)
 	}
 
-	// Malformed document forces hub.conduit off even when deployment default is true.
+	// Deployment default on (hosted HA prerequisites met): admin API shows default=true, override=nil, enabled=true, reason="".
 	srvOn := &Server{}
 	srvOn.SetConduitDeploymentDefault(true, "")
+	if srvOn.ConduitDeploymentDefaultReason() != "" {
+		t.Fatalf("reason = %q, want empty", srvOn.ConduitDeploymentDefaultReason())
+	}
+	if !srvOn.experimentEnabled(conduitExperiment) || !srvOn.experimentDefault(exp) {
+		t.Fatal("after SetConduitDeploymentDefault(true), hub.conduit must resolve on")
+	}
+	entry = findConduit(srvOn.buildAdminExperimentsResponse(map[string]bool{}, 0, false, false, time.Time{}, ""))
+	if !entry.Default || entry.Override != nil || !entry.Enabled {
+		t.Fatalf("admin entry (deployment default on, no override) = %+v, want default=true override=nil enabled=true", entry)
+	}
+	// Stored override false beats deployment default true.
+	entry = findConduit(srvOn.buildAdminExperimentsResponse(map[string]bool{conduitExperiment: false}, 1, false, true, testUpdatedAt, "admin@example.com"))
+	if !entry.Default || entry.Override == nil || *entry.Override || entry.Enabled {
+		t.Fatalf("admin entry (override false) = %+v, want default=true override=false enabled=false", entry)
+	}
+	// Malformed document forces hub.conduit off even when deployment default is true.
 	if srvOn.experimentEnabledIn(ExperimentsSnapshot{Malformed: true, Overrides: map[string]bool{}}, conduitExperiment) {
 		t.Fatal("malformed document must force hub.conduit off even with deployment default true")
 	}

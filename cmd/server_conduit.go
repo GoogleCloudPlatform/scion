@@ -529,19 +529,63 @@ func conduitInternalRelayAPIServed(cfg *config.GlobalConfig, requireHA bool) boo
 var errConduitExternalNeedsExperiment = errors.New("server.hub.conduit.relay_mode is external, which requires the hub.conduit experiment; turn it on or remove relay_mode")
 
 // Conduit deployment-default-off reasons logged when hosted HA defaults
-// hub.conduit off at startup (ptone/scion#9491).
+// hub.conduit off at startup (ptone/scion#9491, ptone/scion#9537).
 const (
 	conduitDefaultOffNoAtRestKey            = "no_at_rest_key"
 	conduitDefaultOffCloudRunInProcessRelay = "cloudrun_inprocess_relay"
 	conduitDefaultOffAdvertiseHost          = "advertise_host"
+	conduitDefaultOffNoInternalListener     = "no_internal_listener"
+	conduitDefaultOffInternalTLS            = "internal_tls"
 	conduitDefaultOffCommandBus             = "command_bus"
-	conduitDefaultOffHostedHAStaged         = "hosted_ha_staged"
 )
 
-// conduitDefaultOffReason returns the concrete unmet HA prerequisite when
-// hosted HA cannot run Conduit (A-i through A-iv), or
-// conduitDefaultOffHostedHAStaged when all prerequisites hold (stage 1 keeps
-// hosted HA default-off until live gates pass).
+// checkConduitInProcessListenerAddressable checks that an in-process hosted HA
+// relay has a statically valid, addressable internal listener configuration so
+// startConduitRelay will not deterministically fail on listener transport or
+// empty-endpoint self-check.
+func checkConduitInProcessListenerAddressable(c config.HubConduitConfig, podIP string) error {
+	listen := strings.TrimSpace(c.InternalListen)
+	if listen == "" {
+		return errors.New("server.hub.conduit.internal_listen is required for an in-process relay in hosted HA")
+	}
+	if err := config.CheckRelayInternalListen("server.hub.conduit.internal_listen", listen, c.InternalTLS()); err != nil {
+		return err
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Errorf("invalid server.hub.conduit.internal_listen %q: %w", listen, err)
+	}
+	if strings.TrimSpace(c.InternalAdvertise) == "" {
+		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+			if strings.TrimSpace(podIP) == "" {
+				return errors.New("server.hub.conduit.internal_listen uses an unspecified host without internal_advertise or POD_IP")
+			}
+		}
+	}
+	return nil
+}
+
+// prepareConduitInProcessRelay is the shared pre-start validation choke point
+// for in-process Conduit relays, called by both conduitDefaultOffReason
+// (hosted HA readiness) and startConduitRelay (which reuses the loaded hop TLS
+// configs so readiness and startup cannot drift). Inherently dynamic runtime
+// checks (socket bind, GCE metadata/peer-auth lookup, and the
+// owner-addressability self-check) remain runtime-only.
+func prepareConduitInProcessRelay(c config.HubConduitConfig, podIP string, requireHA bool) (hopServerTLS, hopClientTLS *tls.Config, offReason string, err error) {
+	if requireHA {
+		if err := checkConduitInProcessListenerAddressable(c, podIP); err != nil {
+			return nil, nil, conduitDefaultOffNoInternalListener, err
+		}
+	}
+	hopServerTLS, hopClientTLS, err = conduitHopTLS(c)
+	if err != nil {
+		return nil, nil, conduitDefaultOffInternalTLS, err
+	}
+	return hopServerTLS, hopClientTLS, "", nil
+}
+
+// conduitDefaultOffReason returns the first unmet hosted HA prerequisite when
+// hosted HA cannot run Conduit, or "" when all prerequisites hold.
 func conduitDefaultOffReason(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEndpoint string, commandBusStarted bool) string {
 	if !hubSrv.ConduitGrantRingShared() {
 		return conduitDefaultOffNoAtRestKey
@@ -552,28 +596,43 @@ func conduitDefaultOffReason(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEn
 	if checkConduitAdvertiseHost(cfg.Hub.Conduit.InternalAdvertise, hubEndpoint) != nil {
 		return conduitDefaultOffAdvertiseHost
 	}
+	if !cfg.Hub.Conduit.ExternalRelay() {
+		if _, _, reason, err := prepareConduitInProcessRelay(cfg.Hub.Conduit, os.Getenv("POD_IP"), true); err != nil {
+			return reason
+		}
+	}
 	if strings.EqualFold(cfg.Database.Driver, "postgres") && !commandBusStarted {
 		return conduitDefaultOffCommandBus
 	}
-	return conduitDefaultOffHostedHAStaged
+	return ""
+}
+
+// conduitHAReady reports whether a hosted HA hub satisfies all Conduit HA
+// prerequisites (A-i through A-iv) and, when not ready, returns the first
+// unmet prerequisite reason.
+func conduitHAReady(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEndpoint string, commandBusStarted bool) (bool, string) {
+	reason := conduitDefaultOffReason(cfg, hubSrv, hubEndpoint, commandBusStarted)
+	return reason == "", reason
 }
 
 // configureConduitDeploymentDefault sets the per-deployment default for
 // hub.conduit once at startup, after newCommandBus and before startConduit.
 // Outside hosted HA no deployment default is set, so the compiled default
-// (true) applies. In hosted HA (stage 1) the deployment default is false;
-// stored overrides and a malformed experiments document still take
-// precedence. When the deployment default turns hub.conduit off, one WARN
-// is logged naming the reason.
+// (true) applies. In hosted HA the deployment default is conduitHAReady:
+// true when all HA prerequisites hold, and false (with one WARN naming the
+// unmet prerequisite) when any prerequisite is missing. Stored overrides and
+// a malformed experiments document still take precedence.
 func configureConduitDeploymentDefault(cfg *config.GlobalConfig, hubSrv *hub.Server, hubEndpoint string, commandBusStarted bool) {
 	if hubSrv == nil || !hostedHAGuardsRequired(cfg) {
 		return
 	}
-	reason := conduitDefaultOffReason(cfg, hubSrv, hubEndpoint, commandBusStarted)
-	hubSrv.SetConduitDeploymentDefault(false, reason)
-	_, explicit, malformed := hubSrv.ConduitOverrideState()
-	if !explicit && !malformed {
-		slog.Warn("Conduit disabled by hosted HA deployment default", "conduit_default_off_reason", reason)
+	ready, reason := conduitHAReady(cfg, hubSrv, hubEndpoint, commandBusStarted)
+	hubSrv.SetConduitDeploymentDefault(ready, reason)
+	if !ready {
+		_, explicit, malformed := hubSrv.ConduitOverrideState()
+		if !explicit && !malformed {
+			slog.Warn("Conduit disabled by hosted HA deployment default", "conduit_default_off_reason", reason)
+		}
 	}
 }
 
@@ -688,7 +747,7 @@ func startConduitRelay(ctx context.Context, cfg *config.GlobalConfig, hubSrv *hu
 		slog.Info("Conduit relay: internal relay API not served on this node (server.hub.conduit.internal_listen is unset); requests to other relays are refused")
 	}
 
-	hopServerTLS, hopClientTLS, err := conduitHopTLS(cfg.Hub.Conduit)
+	hopServerTLS, hopClientTLS, _, err := prepareConduitInProcessRelay(cfg.Hub.Conduit, os.Getenv("POD_IP"), requireHA)
 	if err != nil {
 		return err
 	}

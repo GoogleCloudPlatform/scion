@@ -1315,7 +1315,7 @@ var compiled = []Experiment{
 	{
 		Name:        "hub.conduit",
 		Title:       "Conduit connection layer",
-		Description: "Enables Conduit, the unified agent/broker connection layer: Ed25519 stream grants (GET /api/v1/conduit/grant-keys), the agent and broker Conduit session endpoint (GET /api/v1/conduit), the in-process relay, port proxy, PTY, tunnel and SSH over Conduit, broker dual-dial and broker RPC routing, and the agent control RPCs used together with hub.conduit_deliver, hub.exec_schedules and hub.command_requests. Read at startup: turning it on or off for the relay takes effect after a restart. Defaults on outside hosted HA; in hosted HA it defaults off (with the reason logged at startup), while an explicit override to on keeps the strict HA startup checks.",
+		Description: "Enables Conduit, the unified agent/broker connection layer: Ed25519 stream grants (GET /api/v1/conduit/grant-keys), the agent and broker Conduit session endpoint (GET /api/v1/conduit), the in-process relay, port proxy, PTY, tunnel and SSH over Conduit, broker dual-dial and broker RPC routing, and the agent control RPCs used together with hub.conduit_deliver, hub.exec_schedules and hub.command_requests. Read at startup: turning it on or off for the relay takes effect after a restart. Defaults on outside hosted HA; in hosted HA it defaults on when HA prerequisites are met (including an addressable internal listener and loadable internal TLS files for the in-process relay) and off (with the reason logged at startup) when a prerequisite is missing, while an explicit override to on keeps the strict HA startup checks.",
 		Default:     true,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,

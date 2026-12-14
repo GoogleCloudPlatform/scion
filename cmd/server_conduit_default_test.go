@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay/relaytest"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	scionplugin "github.com/GoogleCloudPlatform/scion/pkg/plugin"
@@ -68,12 +69,13 @@ func captureConduitSlog(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// TestConduitDeploymentDefault covers Phase 5 (ptone/scion#9491) stage 1:
+// TestConduitDeploymentDefault covers ptone/scion#9491 / ptone/scion#9537 stage 2:
 //   - (a) non-HA with nothing set → on;
-//   - (b) hosted HA with nothing set → off, reason logged, hub starts;
+//   - (b1) hosted HA with all prerequisites met → on via deployment default, no WARN;
+//   - (b2) hosted HA missing any prerequisite (A-i..A-iv) → off, reason logged, hub starts;
 //   - (c) hosted HA with explicit on → A-i..A-iv checks remain fatal;
-//   - (d) explicit off → off everywhere;
-//   - (e) malformed overrides document → off.
+//   - (d) explicit off → off everywhere (even when conduitHAReady is true);
+//   - (e) malformed overrides document → off (even when conduitHAReady is true).
 func TestConduitDeploymentDefault(t *testing.T) {
 	t.Cleanup(resetServerFlags)
 	const hubEndpoint = "https://hub.example.com"
@@ -111,52 +113,58 @@ func TestConduitDeploymentDefault(t *testing.T) {
 		assert.False(t, gotRequireHA)
 	})
 
-	t.Run("b_hosted_HA_nothing_set_is_off_with_reason_logged", func(t *testing.T) {
+	t.Run("b1_hosted_HA_all_prerequisites_met_is_on", func(t *testing.T) {
+		tlsFiles := relaytest.NewHopTLSFiles(t, "relay.internal")
 		tests := []struct {
-			name       string
-			sc         hub.ServerConfig
-			kService   string
-			driver     string
-			advertise  string
-			busStarted bool
-			wantReason string
+			name           string
+			kService       string
+			driver         string
+			storage        string
+			authMode       string
+			haFlag         bool
+			relayMode      string
+			internalListen string
+			tlsCertFile    string
+			tlsKeyFile     string
+			tlsCAFile      string
+			advertise      string
+			busStarted     bool
+			wantExtCall    bool
 		}{
 			{
-				name:       "no_at_rest_key",
-				sc:         hub.ServerConfig{},
-				driver:     "postgres",
-				busStarted: true,
-				wantReason: conduitDefaultOffNoAtRestKey,
+				name:           "postgres_inprocess_relay",
+				driver:         "postgres",
+				haFlag:         true,
+				internalListen: "127.0.0.1:9810",
+				advertise:      "https://10.0.0.2:9810",
+				busStarted:     true,
 			},
 			{
-				name:       "cloudrun_inprocess_relay",
-				sc:         hub.ServerConfig{SharedSigningSecret: signingSecret},
-				kService:   "scion-hub",
-				driver:     "postgres",
-				busStarted: true,
-				wantReason: conduitDefaultOffCloudRunInProcessRelay,
+				name:           "postgres_inprocess_relay_valid_tls_files",
+				driver:         "postgres",
+				haFlag:         true,
+				internalListen: "0.0.0.0:9810",
+				tlsCertFile:    tlsFiles.CertFile,
+				tlsKeyFile:     tlsFiles.KeyFile,
+				tlsCAFile:      tlsFiles.CAFile,
+				advertise:      "https://10.0.0.2:9810",
+				busStarted:     true,
 			},
 			{
-				name:       "advertise_host",
-				sc:         hub.ServerConfig{SharedSigningSecret: signingSecret},
-				driver:     "postgres",
-				advertise:  "https://hub.example.com:9810",
-				busStarted: true,
-				wantReason: conduitDefaultOffAdvertiseHost,
+				name:           "non_postgres_gcs_proxy_bus_not_required",
+				driver:         "sqlite",
+				storage:        "gcs",
+				authMode:       "proxy",
+				internalListen: "127.0.0.1:9810",
+				busStarted:     false,
 			},
 			{
-				name:       "command_bus",
-				sc:         hub.ServerConfig{SharedSigningSecret: signingSecret},
-				driver:     "postgres",
-				busStarted: false,
-				wantReason: conduitDefaultOffCommandBus,
-			},
-			{
-				name:       "hosted_ha_staged",
-				sc:         hub.ServerConfig{SharedSigningSecret: signingSecret},
-				driver:     "postgres",
-				busStarted: true,
-				wantReason: conduitDefaultOffHostedHAStaged,
+				name:        "cloudrun_external_relay",
+				kService:    "scion-hub",
+				driver:      "postgres",
+				relayMode:   config.ConduitRelayModeExternal,
+				busStarted:  true,
+				wantExtCall: true,
 			},
 		}
 
@@ -167,15 +175,228 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				t.Setenv("K_SERVICE", tt.kService)
 				logBuf := captureConduitSlog(t)
 
+				prevRelay := startConduitRelayFn
+				prevExt := startConduitExternalFn
+				t.Cleanup(func() {
+					startConduitRelayFn = prevRelay
+					startConduitExternalFn = prevExt
+				})
+				var relayStarted, extStarted, gotRequireHA bool
+				startConduitRelayFn = func(_ context.Context, _ *config.GlobalConfig, _ *hub.Server, _ string, _ *sync.WaitGroup, _ chan<- error, requireHA bool) error {
+					relayStarted = true
+					gotRequireHA = requireHA
+					return nil
+				}
+				startConduitExternalFn = func(_ context.Context, _ *config.GlobalConfig, _ *hub.Server, _ *sync.WaitGroup, _ chan<- error) error {
+					extStarted = true
+					return nil
+				}
+
+				cfg := &config.GlobalConfig{}
+				cfg.Hub.HA = tt.haFlag
+				cfg.Database.Driver = tt.driver
+				cfg.Storage.Provider = tt.storage
+				cfg.Auth.Mode = tt.authMode
+				cfg.Hub.Conduit.RelayMode = tt.relayMode
+				cfg.Hub.Conduit.InternalListen = tt.internalListen
+				cfg.Hub.Conduit.InternalTLSCertFile = tt.tlsCertFile
+				cfg.Hub.Conduit.InternalTLSKeyFile = tt.tlsKeyFile
+				cfg.Hub.Conduit.InternalTLSCAFile = tt.tlsCAFile
+				cfg.Hub.Conduit.InternalAdvertise = tt.advertise
+				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, "")
+
+				configureConduitDeploymentDefault(cfg, srv, hubEndpoint, tt.busStarted)
+
+				assert.True(t, srv.ConduitEnabled(), "hosted HA with all prerequisites met must default hub.conduit on")
+				assert.Empty(t, srv.ConduitDeploymentDefaultReason())
+				assert.NotContains(t, logBuf.String(), "conduit_default_off_reason")
+
+				ctx, cancel := context.WithCancel(context.Background())
+				var wg sync.WaitGroup
+				t.Cleanup(func() { cancel(); wg.Wait() })
+				require.NoError(t, startConduit(ctx, newTestShutdown(cancel), cfg, srv, hubEndpoint, &wg, make(chan error, 1)))
+				if tt.wantExtCall {
+					assert.True(t, extStarted, "external relay mode must start when conduitHAReady is true")
+					assert.False(t, relayStarted)
+				} else {
+					assert.True(t, relayStarted, "in-process relay must start when conduitHAReady is true")
+					assert.True(t, gotRequireHA, "hosted HA must pass requireHA=true")
+					assert.False(t, extStarted)
+				}
+			})
+		}
+	})
+
+	t.Run("b1_hosted_HA_ready_starts_real_inprocess_relay_and_self_check", func(t *testing.T) {
+		resetServerFlags()
+		hostedMode, enableHub = true, true
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("SCION_SERVER_SESSION_SECRET", signingSecret)
+		logBuf := captureConduitSlog(t)
+
+		prevOnGCE := conduitOnGCE
+		t.Cleanup(func() { conduitOnGCE = prevOnGCE })
+		conduitOnGCE = func() bool { return false }
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		t.Cleanup(func() { cancel(); wg.Wait() })
+
+		storeCfg := &config.GlobalConfig{
+			Database: config.DatabaseConfig{
+				Driver: "sqlite",
+				URL:    filepath.Join(t.TempDir(), "conduit-ready.db"),
+			},
+		}
+		st, entClient, err := initStore(ctx, storeCfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = st.Close() })
+
+		srv, err := hub.New(hub.ServerConfig{SharedSigningSecret: signingSecret}, st)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+		srv.SetIntegrationHA("sqlite", entClient, "")
+		ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+		_, err = ops.Refresh(ctx)
+		require.NoError(t, err)
+		srv.SetOperationalSettings(ops)
+
+		cfg := &config.GlobalConfig{}
+		cfg.Hub.HA = true
+		cfg.Database.Driver = "postgres"
+		cfg.Hub.Conduit.PeerAuth = config.ConduitPeerAuthHMAC
+		cfg.Hub.Conduit.InternalListen = "127.0.0.1:0"
+
+		configureConduitDeploymentDefault(cfg, srv, hubEndpoint, true)
+
+		require.True(t, srv.ConduitEnabled(), "hosted HA with valid internal_listen must default hub.conduit on")
+		assert.Empty(t, srv.ConduitDeploymentDefaultReason())
+		assert.NotContains(t, logBuf.String(), "conduit_default_off_reason")
+
+		errCh := make(chan error, 1)
+		require.NoError(t, startConduit(ctx, newTestShutdown(cancel), cfg, srv, hubEndpoint, &wg, errCh),
+			"real startConduitRelay + internal listener + owner-addressability self-check must succeed when conduitHAReady is true")
+		assert.Contains(t, logBuf.String(), "Conduit relay started")
+		assert.Contains(t, logBuf.String(), "hosted_ha=true")
+	})
+
+	t.Run("b2_hosted_HA_missing_prerequisite_is_off_with_reason_logged", func(t *testing.T) {
+		tests := []struct {
+			name           string
+			sc             hub.ServerConfig
+			kService       string
+			podIP          string
+			driver         string
+			internalListen string
+			tlsCertFile    string
+			tlsKeyFile     string
+			advertise      string
+			busStarted     bool
+			wantReason     string
+		}{
+			{
+				name:           "no_at_rest_key",
+				sc:             hub.ServerConfig{},
+				driver:         "postgres",
+				internalListen: "127.0.0.1:9810",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffNoAtRestKey,
+			},
+			{
+				name:           "cloudrun_inprocess_relay",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				kService:       "scion-hub",
+				driver:         "postgres",
+				internalListen: "127.0.0.1:9810",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffCloudRunInProcessRelay,
+			},
+			{
+				name:           "advertise_host",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				driver:         "postgres",
+				internalListen: "127.0.0.1:9810",
+				advertise:      "https://hub.example.com:9810",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffAdvertiseHost,
+			},
+			{
+				name:           "no_internal_listener_unset",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				driver:         "postgres",
+				internalListen: "",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffNoInternalListener,
+			},
+			{
+				name:           "no_internal_listener_advertise_without_listen",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				driver:         "postgres",
+				internalListen: "",
+				advertise:      "https://10.0.0.2:9810",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffNoInternalListener,
+			},
+			{
+				name:           "no_internal_listener_non_loopback_without_tls",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				driver:         "postgres",
+				internalListen: "0.0.0.0:9810",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffNoInternalListener,
+			},
+			{
+				name:           "no_internal_listener_unspecified_host_without_advertise_or_pod_ip",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				podIP:          "",
+				driver:         "postgres",
+				internalListen: "0.0.0.0:9810",
+				tlsCertFile:    "/nonexistent/cert.pem",
+				tlsKeyFile:     "/nonexistent/key.pem",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffNoInternalListener,
+			},
+			{
+				name:           "internal_tls_unloadable_cert_key",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				driver:         "postgres",
+				internalListen: "0.0.0.0:9810",
+				tlsCertFile:    "/nonexistent/cert.pem",
+				tlsKeyFile:     "/nonexistent/key.pem",
+				advertise:      "https://10.0.0.2:9810",
+				busStarted:     true,
+				wantReason:     conduitDefaultOffInternalTLS,
+			},
+			{
+				name:           "command_bus",
+				sc:             hub.ServerConfig{SharedSigningSecret: signingSecret},
+				driver:         "postgres",
+				internalListen: "127.0.0.1:9810",
+				busStarted:     false,
+				wantReason:     conduitDefaultOffCommandBus,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				resetServerFlags()
+				hostedMode, enableHub = true, true
+				t.Setenv("K_SERVICE", tt.kService)
+				t.Setenv("POD_IP", tt.podIP)
+				logBuf := captureConduitSlog(t)
+
 				cfg := &config.GlobalConfig{}
 				cfg.Hub.HA = true
 				cfg.Database.Driver = tt.driver
+				cfg.Hub.Conduit.InternalListen = tt.internalListen
+				cfg.Hub.Conduit.InternalTLSCertFile = tt.tlsCertFile
+				cfg.Hub.Conduit.InternalTLSKeyFile = tt.tlsKeyFile
 				cfg.Hub.Conduit.InternalAdvertise = tt.advertise
 				srv := conduitHubServerWithExperimentsRaw(t, tt.sc, "")
 
 				configureConduitDeploymentDefault(cfg, srv, hubEndpoint, tt.busStarted)
 
-				assert.False(t, srv.ConduitEnabled(), "hosted HA stage 1 must default hub.conduit off")
+				assert.False(t, srv.ConduitEnabled(), "hosted HA missing a prerequisite must default hub.conduit off")
 				assert.Equal(t, tt.wantReason, srv.ConduitDeploymentDefaultReason())
 				assert.Contains(t, logBuf.String(), "level=WARN")
 				assert.Contains(t, logBuf.String(), "conduit_default_off_reason="+tt.wantReason)
@@ -205,6 +426,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 		cfg := &config.GlobalConfig{}
 		cfg.Hub.HA = true
 		cfg.Database.Driver = "postgres"
+		cfg.Hub.Conduit.InternalListen = "127.0.0.1:9810"
 		srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, "")
 
 		bus, err := newCommandBus(context.Background(), cfg, srv)
@@ -321,11 +543,13 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				if hosted {
 					cfg.Hub.HA = true
 					cfg.Database.Driver = "postgres"
+					cfg.Hub.Conduit.InternalListen = "127.0.0.1:9810"
 				}
-				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{}, `{"overrides":{"hub.conduit":false}}`)
+				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, `{"overrides":{"hub.conduit":false}}`)
 				configureConduitDeploymentDefault(cfg, srv, hubEndpoint, true)
 
 				assert.False(t, srv.ConduitEnabled())
+				assert.Empty(t, srv.ConduitDeploymentDefaultReason())
 				assert.NotContains(t, logBuf.String(), "conduit_default_off_reason",
 					"explicit off must not log deployment-default-off warning")
 
@@ -353,13 +577,15 @@ func TestConduitDeploymentDefault(t *testing.T) {
 				if hosted {
 					cfg.Hub.HA = true
 					cfg.Database.Driver = "postgres"
+					cfg.Hub.Conduit.InternalListen = "127.0.0.1:9810"
 				}
 				// Valid JSON so SQLite UpsertHubSetting accepts it, but schema-invalid
 				// (non-boolean override value), which OperationalSettings marks Malformed.
-				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{}, `{"overrides":{"hub.conduit":"nope"}}`)
+				srv := conduitHubServerWithExperimentsRaw(t, hub.ServerConfig{SharedSigningSecret: signingSecret}, `{"overrides":{"hub.conduit":"nope"}}`)
 				configureConduitDeploymentDefault(cfg, srv, hubEndpoint, true)
 
 				assert.False(t, srv.ConduitEnabled(), "malformed experiments document must resolve hub.conduit off")
+				assert.Empty(t, srv.ConduitDeploymentDefaultReason())
 				assert.NotContains(t, logBuf.String(), "conduit_default_off_reason",
 					"malformed document must not log deployment-default-off warning")
 

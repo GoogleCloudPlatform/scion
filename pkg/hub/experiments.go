@@ -140,7 +140,7 @@ func (s *Server) experimentEnabledIn(snap ExperimentsSnapshot, name string) bool
 // with ok true; otherwise ok is false and the compiled default applies.
 //
 // hub.conduit uses the startup deployment default recorded via
-// SetConduitDeploymentDefault when set (e.g. off in hosted HA stage 1).
+// SetConduitDeploymentDefault when set (e.g. based on HA readiness in hosted HA).
 func (s *Server) deploymentExperimentDefault(name string) (bool, bool) {
 	if name == conduitExperiment {
 		if def := s.conduitDeploymentDefault.Load(); def != nil {
