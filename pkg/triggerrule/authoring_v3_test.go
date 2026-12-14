@@ -154,7 +154,6 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 	compiled := 0
 	celCompiled := 0
 	systemOneSeen := 0
-	s1Env := trigger.SystemOneContentEnv()
 	for _, p := range docPaths {
 		raw, rErr := os.ReadFile(p)
 		require.NoError(t, rErr, "read doc %s", p)
@@ -177,16 +176,26 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 			compiled++
 			celCompiled++
 		}
-		for _, m := range whereFlagRe.FindAllStringSubmatch(content, -1) {
-			rawExpr := m[1]
-			if rawExpr == "" {
-				rawExpr = m[2]
+		for _, loc := range whereFlagRe.FindAllStringSubmatchIndex(content, -1) {
+			rawExpr := ""
+			if loc[2] >= 0 {
+				rawExpr = content[loc[2]:loc[3]]
+			} else if loc[4] >= 0 {
+				rawExpr = content[loc[4]:loc[5]]
 			}
 			expr := strings.TrimSpace(rawExpr)
 			if expr == "" {
 				continue
 			}
 			if rawJSON, ok := strings.CutPrefix(expr, "system_one:"); ok {
+				blockStart := strings.LastIndex(content[:loc[0]], "```")
+				if blockStart < 0 {
+					blockStart = 0
+				}
+				s1Env := trigger.SystemOneContentEnv()
+				if strings.Contains(content[blockStart:loc[0]], "--chat ") {
+					s1Env = trigger.SystemOneChatContentEnv()
+				}
 				env, pErr := systemonespec.ParseEnvelope([]byte(rawJSON))
 				if assert.NoError(t, pErr, "doc %s --where system_one example failed ParseEnvelope: %s", filepath.Base(p), expr) {
 					vErr := systemonespec.ValidateInputs(env.Inputs, s1Env)
