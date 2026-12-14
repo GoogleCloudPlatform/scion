@@ -31,16 +31,12 @@ import (
 // and the value goes in the podman process's environment.
 
 // podmanSecretEnvNames returns the env names whose values are credentials
-// on a container launch: the staged secrets blob, every environment-type
-// resolved secret and every resolved-auth env entry. config must already
-// have been through prepareContainerSecretEnv.
+// passed via -e on a container launch: the staged secrets blob (file secrets)
+// and every resolved-auth env entry. Environment-type resolved secrets are
+// staged out-of-band in a mounted file (env-secrets.json) and never appear as
+// -e flags. config must already have been through prepareContainerSecretEnv.
 func podmanSecretEnvNames(config RunConfig) map[string]bool {
 	names := map[string]bool{stagedsecrets.EnvVar: true}
-	for _, s := range config.ResolvedSecrets {
-		if (s.Type == "environment" || s.Type == "") && !reservedAgentEnvName(s.Target) {
-			names[s.Target] = true
-		}
-	}
 	if config.ResolvedAuth != nil {
 		for k := range config.ResolvedAuth.EnvVars {
 			if !reservedAgentEnvName(k) {
