@@ -365,9 +365,9 @@ func (s *session) abandonAdmission(ctx context.Context, hello *conduitv1.Hello, 
 	})
 }
 
-// goAdmit runs f in a goroutine tracked by cfg.admitWG, if set.
+// goAdmit runs f in a goroutine tracked by cfg.AdmitWG, if set.
 func (s *session) goAdmit(f func()) {
-	wg := s.cfg.admitWG
+	wg := s.cfg.AdmitWG
 	if wg == nil {
 		go f()
 		return
