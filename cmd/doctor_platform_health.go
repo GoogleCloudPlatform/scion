@@ -196,6 +196,9 @@ func renderDoctorHealthSummary(summary *hubclient.HealthSummary, verbose bool) [
 	if rs := s.ReadinessStreaks; rs != nil && (rs.Total > 0 || rs.ScanLimited) {
 		info("readiness-streaks", healthSummaryReadinessStreaksLine(rs, verbose))
 	}
+	if vs := s.AgentVersionSkew; vs != nil && (vs.Unavailable || vs.Total > 0 || vs.ScanLimited) {
+		info("agent-version-skew", healthSummaryAgentVersionSkewLine(vs, verbose))
+	}
 	if sa := s.ServiceAccountCheck; sa != nil {
 		msg := "The service account assignment check cannot run"
 		if sa.Cause != "" {
@@ -505,6 +508,67 @@ func healthSummaryReadinessStreaksLine(rs *hubclient.HealthSummaryReadinessStrea
 			parts = append(parts, it.Remedy)
 		}
 		line += "\n    " + strings.Join(parts, "; ")
+	}
+	return line
+}
+
+func healthSummaryAgentVersionSkewLine(vs *hubclient.HealthSummaryAgentVersionSkew, verbose bool) string {
+	if vs.Unavailable {
+		return "Agent version skew data not available"
+	}
+	var line string
+	if vs.ScanLimited && vs.Total == 0 {
+		line = "0 visible agent(s) with image or sciontool version mismatch"
+	} else {
+		line = fmt.Sprintf("%d agent(s) with image or sciontool version mismatch", vs.Total)
+	}
+	if vs.Truncated {
+		line += " (list truncated)"
+	}
+	if !verbose {
+		return line
+	}
+	for _, it := range vs.Items {
+		label := it.AgentSlug
+		if label == "" {
+			label = it.AgentName
+		}
+		if label == "" {
+			label = it.AgentID
+		}
+		if it.ProjectSlug != "" {
+			label = it.ProjectSlug + " / " + label
+		}
+		var reported []string
+		for _, field := range it.MismatchedFields {
+			switch field {
+			case "image_version":
+				if it.ImageVersion != "" {
+					reported = append(reported, "image "+it.ImageVersion)
+				}
+			case "image_revision":
+				if it.ImageRevision != "" {
+					rev := it.ImageRevision
+					if len(rev) > 8 {
+						rev = rev[:8]
+					}
+					reported = append(reported, "image revision "+rev)
+				}
+			case "sciontool_version":
+				if it.SciontoolVersion != "" {
+					reported = append(reported, "sciontool "+it.SciontoolVersion)
+				}
+			}
+		}
+		reportedStr := strings.Join(reported, ", ")
+		if reportedStr == "" {
+			reportedStr = "mismatched build"
+		}
+		src := it.ExpectedSource
+		if src == "" {
+			src = "hub"
+		}
+		line += fmt.Sprintf("\n    %s: %s (expected %s %s)", label, reportedStr, src, orDash(it.ExpectedVersion))
 	}
 	return line
 }

@@ -577,6 +577,7 @@ func TestHealthAttentionKindMirror(t *testing.T) {
 	assert.Equal(t, hub.HealthAttentionBrokerVersionUnknown, hubclient.HealthAttentionBrokerVersionUnknown)
 	assert.Equal(t, hub.HealthAttentionIntegrationVersionIncompatible, hubclient.HealthAttentionIntegrationVersionIncompatible)
 	assert.Equal(t, hub.HealthAttentionAgentReadiness, hubclient.HealthAttentionAgentReadiness)
+	assert.Equal(t, hub.HealthAttentionAgentImageSkew, hubclient.HealthAttentionAgentImageSkew)
 }
 
 func TestRenderDoctorHealthSummary_IntegrationVersionCompatibility(t *testing.T) {
@@ -1136,6 +1137,99 @@ func TestRenderDoctorHealthSummary_ReadinessStreaks(t *testing.T) {
 		line := findCheck(t, rendered, "readiness-streaks")
 		assert.NotContains(t, line.Message, "\x1b")
 		assert.NotContains(t, line.Message, "\u009b")
+		assert.NotContains(t, line.Message, "\x07")
+		assert.NotContains(t, line.Message, "\u202e")
+		assert.NotContains(t, line.Message, "\r")
+		if verboseMode {
+			assert.Equal(t, 1, strings.Count(line.Message, "\n"), "verbose line must contain only the single item separator newline: %q", line.Message)
+		} else {
+			assert.NotContains(t, line.Message, "\n")
+		}
+	}
+}
+
+func TestRenderDoctorHealthSummary_AgentVersionSkew(t *testing.T) {
+	s := degradedSummary()
+	// Nil or empty agent version skew emits no agent-version-skew line.
+	assert.NotContains(t, checkNames(renderDoctorHealthSummary(&s, false)), "agent-version-skew")
+	s.AgentVersionSkew = &hubclient.HealthSummaryAgentVersionSkew{Items: []hubclient.HealthAgentVersionSkew{}}
+	assert.NotContains(t, checkNames(renderDoctorHealthSummary(&s, false)), "agent-version-skew")
+
+	s.Status = healthSummaryHealthy
+	s.Attention = []hubclient.HealthAttentionItem{{
+		Severity: "warning",
+		Kind:     hubclient.HealthAttentionAgentImageSkew,
+		Subject:  hubclient.HealthAttentionSubject{Type: "agent", ID: "a-skew", Name: "worker-1", ProjectID: "p-ops"},
+		Message:  "Agent ops / worker-1 runs image v0.11.0 (expected hub v0.12.0)",
+	}}
+	s.AgentVersionSkew = &hubclient.HealthSummaryAgentVersionSkew{
+		Total:     2,
+		Truncated: true,
+		Items: []hubclient.HealthAgentVersionSkew{{
+			AgentID:          "a-skew",
+			AgentName:        "worker-1",
+			AgentSlug:        "worker-1",
+			ProjectID:        "p-ops",
+			ProjectSlug:      "ops",
+			ExpectedVersion:  "v0.12.0",
+			ExpectedSource:   "hub",
+			ImageVersion:     "v0.11.0",
+			SciontoolVersion: "v0.12.0",
+			MismatchedFields: []string{"image_version"},
+		}},
+	}
+
+	brief := renderDoctorHealthSummary(&s, false)
+	assert.Equal(t, "pass", brief[0].Status)
+	att := findCheck(t, brief, "attention")
+	assert.Equal(t, "warn", att.Status)
+	assert.Equal(t, "Agent ops / worker-1 runs image v0.11.0 (expected hub v0.12.0)", att.Message)
+
+	briefLine := findCheck(t, brief, "agent-version-skew")
+	assert.Equal(t, "info", briefLine.Status)
+	assert.Equal(t, "2 agent(s) with image or sciontool version mismatch (list truncated)", briefLine.Message)
+
+	verbose := renderDoctorHealthSummary(&s, true)
+	verboseLine := findCheck(t, verbose, "agent-version-skew")
+	assert.Contains(t, verboseLine.Message, "ops / worker-1: image v0.11.0 (expected hub v0.12.0)")
+
+	// Unavailable section renders an info line.
+	sUnavail := degradedSummary()
+	sUnavail.AgentVersionSkew = &hubclient.HealthSummaryAgentVersionSkew{Unavailable: true}
+	unavailLine := findCheck(t, renderDoctorHealthSummary(&sUnavail, false), "agent-version-skew")
+	assert.Equal(t, "Agent version skew data not available", unavailLine.Message)
+
+	// ScanLimited with 0 visible items uses "0 visible agent(s)" wording.
+	sScanOnly := degradedSummary()
+	sScanOnly.AgentVersionSkew = &hubclient.HealthSummaryAgentVersionSkew{
+		Total:       0,
+		Truncated:   true,
+		ScanLimited: true,
+		Items:       []hubclient.HealthAgentVersionSkew{},
+	}
+	scanLine := findCheck(t, renderDoctorHealthSummary(&sScanOnly, false), "agent-version-skew")
+	assert.Equal(t, "0 visible agent(s) with image or sciontool version mismatch (list truncated)", scanLine.Message)
+
+	// Hostile control characters and newlines are stripped via singleLineHealthSummary.
+	sHostile := degradedSummary()
+	sHostile.AgentVersionSkew = &hubclient.HealthSummaryAgentVersionSkew{
+		Total: 1,
+		Items: []hubclient.HealthAgentVersionSkew{{
+			AgentID:          "a-hostile",
+			AgentName:        "worker\x1b[31m\nfake",
+			AgentSlug:        "worker\x1b[31m\nfake",
+			ProjectID:        "p-ops",
+			ProjectSlug:      "ops\r\nproj",
+			ExpectedVersion:  "v0.12.0\n",
+			ExpectedSource:   "hub",
+			ImageVersion:     "v0.11.0\u202e\x07",
+			MismatchedFields: []string{"image_version"},
+		}},
+	}
+	for _, verboseMode := range []bool{false, true} {
+		rendered := renderDoctorHealthSummary(&sHostile, verboseMode)
+		line := findCheck(t, rendered, "agent-version-skew")
+		assert.NotContains(t, line.Message, "\x1b")
 		assert.NotContains(t, line.Message, "\x07")
 		assert.NotContains(t, line.Message, "\u202e")
 		assert.NotContains(t, line.Message, "\r")
