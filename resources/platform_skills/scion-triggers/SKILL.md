@@ -342,6 +342,15 @@ GitHub App source (`--github` with `--type github.<event>`, or via
   the agent acts as the GitHub App). When no installation is available for the
   project, the agent receives no GitHub token and its task trailer notes that
   GitHub access is unavailable.
+- **Own-App bot-loop guard on agent pushes:** `git push` and `gh` actions
+  performed with the Hub's installation token (the default
+  `sciontool credential-helper`) emit webhooks (such as `push` and
+  `pull_request.synchronize`) attributed to `<app-slug>[bot]` and are dropped
+  at webhook ingress before any `trigger_events` row is created. Because this
+  happens at ingress, those events never fire any trigger—including passive
+  `message` triggers. To have an agent's push fire triggers, push with a user
+  credential (for example a PAT or `gh auth`) or react to a different,
+  non-self event.
 - **Replying back on GitHub:** when dispatched or notified by a GitHub trigger,
   post results as comments or reviews on the event's PR or issue with `gh` (using
   the installation token, so you act as the App). Read the target repository,
