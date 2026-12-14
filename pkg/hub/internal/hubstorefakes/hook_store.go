@@ -83,6 +83,9 @@ type HookStore struct {
 	OnListJiraProjectBindingsByCloud                   func(ctx context.Context, cloudID string) ([]store.JiraProjectBinding, error)
 	OnListJiraServiceAccounts                          func(ctx context.Context) ([]store.JiraServiceAccount, error)
 	OnGetSecret                                        func(ctx context.Context, key, scope, scopeID string) (*store.Secret, error)
+	OnGetSecretValue                                   func(ctx context.Context, key, scope, scopeID string) (string, error)
+	OnUpsertSecret                                     func(ctx context.Context, s *store.Secret) (bool, error)
+	OnDeleteSecret                                     func(ctx context.Context, key, scope, scopeID string) error
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
@@ -1554,6 +1557,27 @@ func (h *HookStore) GetSecret(ctx context.Context, key, scope, scopeID string) (
 		return h.OnGetSecret(ctx, key, scope, scopeID)
 	}
 	return h.Store.GetSecret(ctx, key, scope, scopeID)
+}
+
+func (h *HookStore) GetSecretValue(ctx context.Context, key, scope, scopeID string) (string, error) {
+	if h.OnGetSecretValue != nil && h.Fault.Active() {
+		return h.OnGetSecretValue(ctx, key, scope, scopeID)
+	}
+	return h.Store.GetSecretValue(ctx, key, scope, scopeID)
+}
+
+func (h *HookStore) UpsertSecret(ctx context.Context, s *store.Secret) (bool, error) {
+	if h.OnUpsertSecret != nil && h.Fault.Active() {
+		return h.OnUpsertSecret(ctx, s)
+	}
+	return h.Store.UpsertSecret(ctx, s)
+}
+
+func (h *HookStore) DeleteSecret(ctx context.Context, key, scope, scopeID string) error {
+	if h.OnDeleteSecret != nil && h.Fault.Active() {
+		return h.OnDeleteSecret(ctx, key, scope, scopeID)
+	}
+	return h.Store.DeleteSecret(ctx, key, scope, scopeID)
 }
 
 func (h *HookStore) GetChatTriggerBindingByConversation(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {

@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
 	yamlv3 "gopkg.in/yaml.v3"
 )
 
@@ -212,6 +214,9 @@ func TestPutServerConfigDB_MaskedRoundTripKeepsSecrets(t *testing.T) {
 	if strings.Contains(string(notifRow.Value), maskedValue) || strings.Contains(string(ghRow.Value), maskedValue) {
 		t.Fatalf("stored section contains the masked placeholder: notifications=%s github_app=%s", notifRow.Value, ghRow.Value)
 	}
+	if strings.Contains(string(notifRow.Value), rtWebhook) || strings.Contains(string(notifRow.Value), "https://hooks.example.test/second") {
+		t.Fatalf("stored notifications section leaked plaintext webhook URL: %s", notifRow.Value)
+	}
 	var notif opsettings.NotificationsSettings
 	if err := json.Unmarshal(notifRow.Value, &notif); err != nil {
 		t.Fatal(err)
@@ -219,11 +224,18 @@ func TestPutServerConfigDB_MaskedRoundTripKeepsSecrets(t *testing.T) {
 	if len(notif.NotificationChannels) != 2 {
 		t.Fatalf("expected 2 channels, got %v", notif.NotificationChannels)
 	}
-	if got := notif.NotificationChannels[0].Params["webhook_url"]; got != rtWebhook {
-		t.Errorf("channel 0 webhook_url = %q, want the real value", got)
+	if got := notif.NotificationChannels[0].Params["webhook_url"]; got != "" {
+		t.Errorf("channel 0 webhook_url in hub_settings = %q, want stripped", got)
 	}
-	if got := notif.NotificationChannels[1].Params["webhook_url"]; got != "https://hooks.example.test/second" {
-		t.Errorf("channel 1 webhook_url = %q, want its own real value", got)
+	if got := notif.NotificationChannels[1].Params["webhook_url"]; got != "" {
+		t.Errorf("channel 1 webhook_url in hub_settings = %q, want stripped", got)
+	}
+	hs := notifsecrets.HubSecretStore{Backend: srv.secretBackend, Store: srv.store, HubID: srv.hubID}
+	if got, err := notifsecrets.LoadParam(context.Background(), hs, notif.NotificationChannels[0].ID, "webhook_url"); err != nil || got != rtWebhook {
+		t.Errorf("channel 0 secret webhook_url = %q (err=%v), want the real value", got, err)
+	}
+	if got, err := notifsecrets.LoadParam(context.Background(), hs, notif.NotificationChannels[1].ID, "webhook_url"); err != nil || got != "https://hooks.example.test/second" {
+		t.Errorf("channel 1 secret webhook_url = %q (err=%v), want its own real value", got, err)
 	}
 	if got := ops.Snapshot().AdminEmails; len(got) != 1 || got[0] != "b@example.com" {
 		t.Errorf("admin_emails = %v, want the edited value", got)
@@ -380,8 +392,8 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 	slack := func(url string) config.V1NotificationChannelConfig {
 		return config.V1NotificationChannelConfig{Type: "slack", Params: map[string]string{"webhook_url": url}}
 	}
-	email := func(to string) config.V1NotificationChannelConfig {
-		return config.V1NotificationChannelConfig{Type: "email", Params: map[string]string{"to": to}}
+	email := func(password string) config.V1NotificationChannelConfig {
+		return config.V1NotificationChannelConfig{Type: "email", Params: map[string]string{"password": password, "to": "ops@example.com"}}
 	}
 	// roundTrip returns what a client sends back after GET of stored.
 	roundTrip := func(t *testing.T, stored *config.V1ServerConfig) *config.V1ServerConfig {
@@ -529,9 +541,12 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 		if err := restoreMaskedServerSecrets(incoming, stored); err != nil {
 			t.Fatal(err)
 		}
-		got := []string{incoming.NotificationChannels[0].Params["webhook_url"], incoming.NotificationChannels[1].Params["to"], incoming.NotificationChannels[2].Params["webhook_url"]}
+		got := []string{incoming.NotificationChannels[0].Params["webhook_url"], incoming.NotificationChannels[1].Params["password"], incoming.NotificationChannels[2].Params["webhook_url"]}
 		if got[0] != "A" || got[1] != "E" || got[2] != "B" {
 			t.Errorf("got %v, want [A E B]", got)
+		}
+		if incoming.NotificationChannels[1].Params["to"] != "ops@example.com" {
+			t.Errorf("non-secret email.to should remain unmasked, got %q", incoming.NotificationChannels[1].Params["to"])
 		}
 		if stored.NotificationChannels[0].Params["webhook_url"] != "A" {
 			t.Error("stored state was modified")
@@ -560,8 +575,8 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 		if err := restoreMaskedServerSecrets(incoming, stored); err != nil {
 			t.Fatal(err)
 		}
-		if got := incoming.NotificationChannels[0].Params["to"]; got != "E" {
-			t.Errorf("to = %q, want E", got)
+		if got := incoming.NotificationChannels[0].Params["password"]; got != "E" {
+			t.Errorf("password = %q, want E", got)
 		}
 	})
 
@@ -571,7 +586,7 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 		if err := restoreMaskedServerSecrets(incoming, stored); err != nil {
 			t.Fatal(err)
 		}
-		if incoming.NotificationChannels[0].Params["to"] != "E" || incoming.NotificationChannels[1].Params["webhook_url"] != "A" {
+		if incoming.NotificationChannels[0].Params["password"] != "E" || incoming.NotificationChannels[1].Params["webhook_url"] != "A" {
 			t.Errorf("cross-attached: %+v", incoming.NotificationChannels)
 		}
 	})
@@ -587,7 +602,7 @@ func TestRestoreMaskedServerSecrets(t *testing.T) {
 			return config.V1NotificationChannelConfig{Type: "slack", Params: map[string]string{"webhook_url": url, "channel": name}}
 		}
 		stored := &config.V1ServerConfig{NotificationChannels: []config.V1NotificationChannelConfig{ch("URL-A", "#a"), ch("URL-B", "#b")}}
-		incoming := &config.V1ServerConfig{NotificationChannels: []config.V1NotificationChannelConfig{ch(maskedValue, maskedValue), ch("URL-C", "#c")}}
+		incoming := &config.V1ServerConfig{NotificationChannels: []config.V1NotificationChannelConfig{ch(maskedValue, "#a"), ch("URL-C", "#c")}}
 		wantErr(t, restoreMaskedServerSecrets(incoming, stored), "send all params in clear")
 	})
 

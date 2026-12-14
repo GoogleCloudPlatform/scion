@@ -307,6 +307,10 @@ func (s SCIMSettings) WithDefaults() SCIMSettings {
 // NotificationsSettings holds the Layer-1 notification channel configuration.
 type NotificationsSettings struct {
 	NotificationChannels []config.V1NotificationChannelConfig `json:"notification_channels,omitempty"`
+	// SecretVersions records secret-store versions for sensitive params stored
+	// in SecretBackend, keyed by channel_id -> param_key -> version (>= 1).
+	// DB-only metadata; never exposed in settings.yaml or GET responses.
+	SecretVersions map[string]map[string]int `json:"secret_versions,omitempty"`
 }
 
 // FederationSettings is the opsettings section struct for federation config.

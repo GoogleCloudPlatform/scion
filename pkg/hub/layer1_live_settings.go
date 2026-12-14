@@ -15,14 +15,21 @@
 package hub
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
@@ -248,34 +255,165 @@ func (s *Server) currentChannelRegistry() *ChannelRegistry {
 // notificationChannelsApplyState records the notification channels the
 // running registry was last built from, and the indexes of those it
 // skipped because they failed validation.
+const notificationSecretLoadTimeout = 20 * time.Second
+
 type notificationChannelsApplyState struct {
-	mu       sync.Mutex
-	applied  bool
-	channels []config.V1NotificationChannelConfig
-	skipped  []int
+	mu             sync.Mutex
+	applied        bool
+	needsRetry     bool
+	channels       []config.V1NotificationChannelConfig
+	secretVersions map[string]map[string]int
+	skipped        []int
+}
+
+func (st *notificationChannelsApplyState) pendingRetry() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.needsRetry
 }
 
 // applyNotificationChannels rebuilds the notification channel registry from
-// channels and swaps it in, unless the registry was already built from the
-// same list. The new registry is complete before the swap, and the old one
-// is never changed, so a dispatch in progress is unaffected. An empty list
-// removes the registry. It reports whether the registry was replaced.
-func (s *Server) applyNotificationChannels(channels []config.V1NotificationChannelConfig) bool {
+// channels (resolving sensitive params from the Hub secret store using
+// secretVersions) and swaps it in, unless the registry was already built from
+// the same list and secret versions without a transient secret-load failure.
+// The new registry is complete before the swap, and the old one is never
+// changed, so a dispatch in progress is unaffected. An empty list removes the
+// registry. It reports whether the registry was replaced.
+func (s *Server) applyNotificationChannels(channels []config.V1NotificationChannelConfig, secretVersions map[string]map[string]int) bool {
 	if len(channels) == 0 {
 		channels = nil
+	}
+	if len(secretVersions) == 0 {
+		secretVersions = nil
 	}
 	st := &s.notificationApply
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.applied && reflect.DeepEqual(st.channels, channels) {
+	if st.applied && !st.needsRetry && reflect.DeepEqual(st.channels, channels) && reflect.DeepEqual(st.secretVersions, secretVersions) {
 		return false
 	}
-	registry, skipped := newChannelRegistryFromSettings(channels)
+
+	var registry *ChannelRegistry
+	var skipped []int
+	hasTransientErr := false
+	if len(channels) > 0 {
+		hs := notifsecrets.HubSecretStore{
+			Backend:       s.secretBackend,
+			Store:         s.store,
+			HubID:         s.hubID,
+			Cipher:        s.cipher,
+			OpenHubSecret: s.openHubSecret,
+		}
+		loadCtx, cancel := context.WithTimeout(context.Background(), notificationSecretLoadTimeout)
+		defer cancel()
+
+		var validConfigs []config.V1NotificationChannelConfig
+		var validOrigIdx []int
+		for i, ch := range channels {
+			resolved := ch
+			if ch.Params != nil {
+				resolved.Params = make(map[string]string, len(ch.Params))
+				for k, v := range ch.Params {
+					resolved.Params[k] = v
+				}
+			}
+			if ch.FilterTypes != nil {
+				resolved.FilterTypes = append([]string(nil), ch.FilterTypes...)
+			}
+
+			failed := false
+			if ch.ID != "" {
+				if vers := secretVersions[ch.ID]; len(vers) > 0 {
+					if resolved.Params == nil {
+						resolved.Params = make(map[string]string, len(vers))
+					}
+					keys := make([]string, 0, len(vers))
+					for k := range vers {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					for _, k := range keys {
+						val, err := notifsecrets.LoadParam(loadCtx, hs, ch.ID, k)
+						if err != nil {
+							if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, secret.ErrPlaintextNotAdmitted) {
+								hasTransientErr = true
+							}
+							slog.Warn("notification channel: failed to load secret param; skipping channel",
+								"channel_id", ch.ID,
+								"type", ch.Type,
+								"param_key", k,
+								"error", err,
+							)
+							failed = true
+							break
+						}
+						resolved.Params[k] = val
+					}
+				}
+			}
+			if failed {
+				skipped = append(skipped, i)
+				continue
+			}
+			validConfigs = append(validConfigs, resolved)
+			validOrigIdx = append(validOrigIdx, i)
+		}
+
+		if len(validConfigs) > 0 {
+			var regSkipped []int
+			registry, regSkipped = newChannelRegistryFromSettings(validConfigs)
+			for _, rs := range regSkipped {
+				if rs >= 0 && rs < len(validOrigIdx) {
+					skipped = append(skipped, validOrigIdx[rs])
+				}
+			}
+			sort.Ints(skipped)
+		}
+	}
+
 	s.SetChannelRegistry(registry)
 	st.applied = true
-	st.channels = append([]config.V1NotificationChannelConfig(nil), channels...)
+	st.needsRetry = hasTransientErr
+	st.channels = cloneNotificationChannels(channels)
+	st.secretVersions = cloneNotificationSecretVersions(secretVersions)
 	st.skipped = skipped
 	return true
+}
+
+func cloneNotificationChannels(channels []config.V1NotificationChannelConfig) []config.V1NotificationChannelConfig {
+	if channels == nil {
+		return nil
+	}
+	out := make([]config.V1NotificationChannelConfig, len(channels))
+	for i, ch := range channels {
+		cp := ch
+		if ch.Params != nil {
+			cp.Params = make(map[string]string, len(ch.Params))
+			for k, v := range ch.Params {
+				cp.Params[k] = v
+			}
+		}
+		if ch.FilterTypes != nil {
+			cp.FilterTypes = append([]string(nil), ch.FilterTypes...)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func cloneNotificationSecretVersions(sv map[string]map[string]int) map[string]map[string]int {
+	if sv == nil {
+		return nil
+	}
+	out := make(map[string]map[string]int, len(sv))
+	for chID, m := range sv {
+		cp := make(map[string]int, len(m))
+		for k, v := range m {
+			cp[k] = v
+		}
+		out[chID] = cp
+	}
+	return out
 }
 
 // Reasons a federation configuration was not installed by ApplySnapshot.

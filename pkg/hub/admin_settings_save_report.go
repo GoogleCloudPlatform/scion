@@ -197,6 +197,9 @@ func changedSectionKeys(section string, before, after json.RawMessage) []string 
 			out = append(out, p)
 		}
 	}
+	if section == "notifications" && len(out) == 0 && !jsonDocsEqual(before, after) {
+		return []string{notificationChannelsKey}
+	}
 	return out
 }
 

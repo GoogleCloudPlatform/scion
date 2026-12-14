@@ -3783,6 +3783,7 @@
       "type": "object",
       "required": ["type"],
       "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$", "description": "Stable channel identifier (auto-assigned if omitted)." },
         "type": { "type": "string", "description": "Channel type." },
         "params": {
           "type": "object",

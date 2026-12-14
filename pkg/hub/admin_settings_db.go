@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/hubexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
@@ -471,8 +472,11 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	}
 
 	// Notifications — always set from snapshot so an explicit empty DB
-	// value overrides file-loaded channels.
-	resp.Server.NotificationChannels = snap.NotificationChannels
+	// value overrides file-loaded channels. Synthesize masked placeholders for
+	// sensitive params stored in the Hub secret store without mutating snap.
+	resp.Server.NotificationChannels = notifsecrets.SynthesizeMaskedParams(
+		snap.NotificationChannels, snap.NotificationSecretVersions,
+	)
 
 	// Auto-expose ports
 	if snap.AutoExposePortsEnabled != nil {
@@ -1444,7 +1448,50 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
 			return
 		}
-		if err := restoreMaskedServerSecrets(req.Server, stored); err != nil {
+		if err := restoreMaskedServerScalarSecrets(req.Server, stored); err != nil {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error(), nil)
+			return
+		}
+	}
+
+	// Validate and plan notification channel secret extraction against the live
+	// "notifications" DB row before any DB or secret-store writes, recording
+	// its revision as the CAS base when expected_revisions omits it.
+	var notifPlan *notifsecrets.PUTPlan
+	notifBaseRev := int64(-1)
+	if _, hasNotif := layer1BySec["notifications"]; hasNotif {
+		var storedChannels []config.V1NotificationChannelConfig
+		var storedVersions map[string]map[string]int
+		row, rowErr := ops.store.GetHubSetting(r.Context(), "notifications")
+		switch {
+		case rowErr == nil && row != nil:
+			notifBaseRev = row.Revision
+			if len(bytes.TrimSpace(row.Value)) > 0 {
+				var liveDoc opsettings.NotificationsSettings
+				if err := json.Unmarshal(row.Value, &liveDoc); err != nil {
+					slog.Error("PUT server-config: failed to decode live notifications row", "error", err)
+					writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+					return
+				}
+				storedChannels = liveDoc.NotificationChannels
+				storedVersions = liveDoc.SecretVersions
+			}
+		case errors.Is(rowErr, store.ErrNotFound):
+			notifBaseRev = 0
+			storedChannels = ops.Snapshot().NotificationChannels
+		default:
+			slog.Error("PUT server-config: failed to read live notifications row", "error", rowErr)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+			return
+		}
+
+		var incoming []config.V1NotificationChannelConfig
+		if req.Server != nil {
+			incoming = req.Server.NotificationChannels
+		}
+		var err error
+		notifPlan, err = notifsecrets.PlanPUT(incoming, storedChannels, storedVersions)
+		if err != nil {
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error(), nil)
 			return
 		}
@@ -1461,6 +1508,17 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		slog.Error("PUT server-config: failed to build section documents", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to build section documents", nil)
 		return
+	}
+	if notifPlan != nil {
+		preview := &opsettings.NotificationsSettings{
+			NotificationChannels: notifPlan.StrippedChannels,
+		}
+		if len(notifPlan.KeptVersions) > 0 {
+			preview.SecretVersions = notifPlan.KeptVersions
+		}
+		if b, marshalErr := json.Marshal(preview); marshalErr == nil {
+			sectionDocs["notifications"] = json.RawMessage(b)
+		}
 	}
 
 	// Duration-valued keys (opsettings Section.Durations and
@@ -2273,6 +2331,8 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		expectedRev := int64(-1) // last-writer-wins by default
 		if rev, ok := req.ExpectedRevisions[secName]; ok {
 			expectedRev = rev
+		} else if secName == "notifications" && notifBaseRev >= 0 {
+			expectedRev = notifBaseRev
 		} else if secName == gcpIAMSection && gcpIAMBaseRev >= 0 {
 			expectedRev = gcpIAMBaseRev
 		} else if rev, ok := mergedBaseRevs[secName]; ok {
@@ -2290,8 +2350,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 
 		// A write that would leave a managed row as it is is skipped, so a
 		// save leaves the rows of the sections it does not change
-		// byte-identical (ptone/scion#3899).
-		if secName != gcpIAMSection {
+		// byte-identical (ptone/scion#3899). For notifications, only skip when
+		// there are no pending secret writes or orphan deletions.
+		if secName != gcpIAMSection && (secName != "notifications" || notifPlan == nil || (len(notifPlan.Writes) == 0 && len(notifPlan.Orphans) == 0)) {
 			if rev, same := unchangedManagedRow(r.Context(), ops, secName, doc, expectedRev); same {
 				// The revision is reported for the client's next CAS; the
 				// section is listed as unchanged, not as written.
@@ -2305,6 +2366,57 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				}
 				continue
 			}
+		}
+
+		// Notifications secret extraction: pre-check CAS before writing any
+		// secret to SecretBackend so a stale client cannot overwrite a newer
+		// secret version (ptone/scion#387).
+		var notifHS notifsecrets.HubSecretStore
+		var notifCreatedForNew []notifsecrets.SecretRef
+		if secName == "notifications" && notifPlan != nil {
+			if expectedRev >= 0 {
+				currentRev := int64(0)
+				if row, rowErr := ops.store.GetHubSetting(r.Context(), "notifications"); rowErr == nil && row != nil {
+					currentRev = row.Revision
+				} else if rowErr != nil && !errors.Is(rowErr, store.ErrNotFound) {
+					slog.Error("PUT server-config: failed to check notifications revision before secret writes", "error", rowErr)
+					fileTxn.abort()
+					writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+						fmt.Sprintf("Failed to update section %q", secName), nil)
+					return
+				}
+				if currentRev != expectedRev {
+					conflicted = append(conflicted, settingsConflictEntry(secName, expectedRev, currentRev))
+					break
+				}
+			}
+			notifHS = notifsecrets.HubSecretStore{
+				Backend:       s.secretBackend,
+				Store:         s.store,
+				HubID:         s.hubID,
+				Cipher:        s.cipher,
+				OpenHubSecret: s.openHubSecret,
+			}
+			notifDoc, created, extractErr := notifsecrets.ExtractAndStore(r.Context(), notifHS, notifPlan, updatedBy)
+			if extractErr != nil {
+				slog.Error("PUT server-config: failed to store notification channel secrets", "error", extractErr)
+				fileTxn.abort()
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+					fmt.Sprintf("Failed to update section %q", secName), nil)
+				return
+			}
+			notifCreatedForNew = created
+			docBytes, marshalErr := json.Marshal(notifDoc)
+			if marshalErr != nil {
+				notifsecrets.DeleteOrphans(r.Context(), notifHS, notifCreatedForNew)
+				slog.Error("PUT server-config: failed to encode notifications document", "error", marshalErr)
+				fileTxn.abort()
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+					fmt.Sprintf("Failed to update section %q", secName), nil)
+				return
+			}
+			doc = json.RawMessage(docBytes)
+			sectionDocs[secName] = doc
 		}
 
 		// A GCP permission-check change is recorded before it is written;
@@ -2405,6 +2517,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		}
 		newRev, inEffect, err := ops.updateInternalWithTxHook(r.Context(), secName, doc, updatedBy, expectedRev, "managed", skipCrossSection, accessTxHook)
 		if err != nil {
+			if secName == "notifications" && len(notifCreatedForNew) > 0 {
+				notifsecrets.DeleteOrphans(r.Context(), notifHS, notifCreatedForNew)
+			}
 			endpointAudits.notApplied(err)
 		}
 		if secName == gcpIAMSection {
@@ -2436,6 +2551,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 				fmt.Sprintf("Failed to update section %q", secName), nil)
 			return
+		}
+		if secName == "notifications" && notifPlan != nil && len(notifPlan.Orphans) > 0 {
+			notifsecrets.DeleteOrphans(r.Context(), notifHS, notifPlan.Orphans)
 		}
 		if hubMembersBindingChanged {
 			s.publishConduitAuthzChanged(conduitAuthzMatch{})
