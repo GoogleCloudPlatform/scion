@@ -1173,7 +1173,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// one.  The clone depends only on environment variables and agent
 	// config — not on anything produced by pre-start hooks.  Running it
 	// first also prevents provisioner-created files (e.g. .agents/) from
-	// causing isWorkspaceEmpty to return false and skipping the clone.
+	// causing inspectEmptyWorkspace to return false and skipping the clone.
 	// See: https://github.com/ptone/scion/issues/739
 	// Copy project SSH git key files from a read-only host-tmpfs bind mount
 	// (Docker/Podman) into the container's in-memory tmpfs (/run/scion/mem)
@@ -4266,36 +4266,32 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		workspacePath = "/workspace"
 	}
 
-	// Check if workspace already has content (stop/start scenario).
-	// Ignore marker-only directories (e.g. .scion/) that may have been
-	// written during provisioning — they don't indicate a real clone.
-	empty, err := isWorkspaceEmpty(workspacePath)
-	if err != nil {
-		return fmt.Errorf("failed to inspect workspace %s before git clone: %w", workspacePath, err)
-	}
-	if !empty {
+	skipPopulatedWorkspace := func() error {
 		log.Info("Workspace already populated, skipping git clone")
 		// The agent's .gitconfig outlives the clone: bring its credential
 		// helper to the current binding on every start, so a helper an
 		// earlier version wrote (unscoped, or scoped to a remote the hub no
 		// longer offers the token to) does not survive a restart.
-		uid, gid = cloneUserIDs(uid, gid)
+		reconcileUID, reconcileGID := cloneUserIDs(uid, gid)
 		offerToken := provision.CloneTokenAllowed(os.Getenv(api.EnvGitTokenRemote), normalizeCloneURL(cloneURL))
-		setupGitCmd := func(cmd *exec.Cmd) { configureGitCommandWithPolicy(cmd, uid, gid, agentHome, policy) }
+		setupGitCmd := func(cmd *exec.Cmd) { configureGitCommandWithPolicy(cmd, reconcileUID, reconcileGID, agentHome, policy) }
 		return reconcileCloneCredentialHelper(filepath.Join(agentHome, ".gitconfig"), setupGitCmd, offerToken)
+	}
+
+	// Check if workspace already has content (stop/start scenario).
+	// Ignore marker-only directories (e.g. .scion/) that may have been
+	// written during provisioning — they don't indicate a real clone.
+	empty, _, err := inspectEmptyWorkspace(workspacePath)
+	if err != nil {
+		return fmt.Errorf("failed to inspect workspace %s before git clone: %w", workspacePath, err)
+	}
+	if !empty {
+		return skipPopulatedWorkspace()
 	}
 
 	if _, err := resolveGitForInit("git"); err != nil {
 		return fmt.Errorf("failed to resolve a trusted git binary for workspace clone: %w", err)
 	}
-
-	// Snapshot the workspace's pre-existing top-level entries (e.g.
-	// bind-mounted marker directories such as .scion, .scion-volumes,
-	// .agents — see isWorkspaceEmpty) before this attempt writes anything.
-	// On failure, preExistingWorkspaceEntries lets cleanup remove only what
-	// this attempt itself created, leaving anything that was already there
-	// untouched.
-	preExisting := preExistingWorkspaceEntries(workspacePath)
 
 	// When uid is 0 (broker running as root or no host UID configured), fall
 	// back to the scion user so that cloned files are owned by the container
@@ -4384,6 +4380,22 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	// Determine the agent feature branch name early so we can try cloning it.
 	agentBranch := os.Getenv("SCION_AGENT_BRANCH")
 
+	// Re-check workspace emptiness and snapshot pre-existing marker entries
+	// right before `git init` (after the up-to-10s Hub UpdateStatus RPC) so
+	// any entries created during the status call are caught before `git init`
+	// or `cleanFailedCloneAttempt`. Because `git` runs as an external
+	// subprocess across the fetch/checkout duration, an open directory handle
+	// (such as os.OpenRoot) cannot lock the workspace across git's execution;
+	// this check protects against already-populated workspaces on restart
+	// rather than serializing concurrent external writers.
+	empty, preExisting, err := inspectEmptyWorkspace(workspacePath)
+	if err != nil {
+		return fmt.Errorf("failed to inspect workspace %s before git clone: %w", workspacePath, err)
+	}
+	if !empty {
+		return skipPopulatedWorkspace()
+	}
+
 	// Initialize the workspace as a git repo. We use git-init + git-fetch
 	// instead of git-clone because the workspace directory may already
 	// contain bind-mounted directories (e.g. .scion-volumes/) from the
@@ -4407,8 +4419,8 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	// its exec.Cmd.Wait lost the exit status to sciontool init's PID-1
 	// zombie reaper racing it for the same PID. Leaving those checked-out
 	// files behind (with .git removed) would make a retry's
-	// isWorkspaceEmpty() check see a "populated" workspace and skip cloning
-	// into it entirely.
+	// inspectEmptyWorkspace() check see a "populated" workspace and skip
+	// cloning into it entirely.
 	defer func() {
 		if retErr != nil {
 			cleanFailedCloneAttempt(workspacePath, preExisting)
@@ -5647,50 +5659,39 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 	return nil
 }
 
-// isWorkspaceEmpty reports whether path does not exist or contains only
-// provisioning marker entries (e.g. .scion/, .scion-volumes/, .agents/). A
-// workspace with only marker directories is considered empty for git-clone
-// purposes so that sciontool proceeds with cloning rather than skipping it.
-// Any read error other than fs.ErrNotExist is returned so the caller fails
-// closed rather than guessing whether the workspace is empty.
-func isWorkspaceEmpty(path string) (bool, error) {
+// inspectEmptyWorkspace performs a single fail-closed read of path to report
+// whether it does not exist or contains only provisioning marker entries (e.g.
+// .scion/, .scion-volumes/, .agents/), and snapshots those pre-existing
+// top-level entry names for cleanFailedCloneAttempt. A workspace with only
+// marker directories is considered empty for git-clone purposes so that
+// sciontool proceeds with cloning rather than skipping it. Any read error
+// other than fs.ErrNotExist is returned so the caller fails closed rather than
+// guessing emptiness or losing the pre-existing entry snapshot.
+//
+// When empty is true, preExisting is non-nil and contains every top-level
+// entry name observed in path (empty when path does not exist or has no
+// entries). When empty is false, preExisting is nil.
+func inspectEmptyWorkspace(path string) (bool, map[string]struct{}, error) {
+	existing := make(map[string]struct{})
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return true, nil
+			return true, existing, nil
 		}
-		return false, err
+		return false, nil, err
 	}
 	// Filter out known marker entries that don't indicate a real workspace
 	// (provisioning markers and shared-dir mount points; see
 	// api.IsWorkspaceMarkerEntry).
 	for _, e := range entries {
-		if api.IsWorkspaceMarkerEntry(path, e.Name()) {
-			continue
+		name := e.Name()
+		if !api.IsWorkspaceMarkerEntry(path, name) {
+			log.Debug("Workspace not empty: found %q in %s", name, path)
+			return false, nil, nil
 		}
-		log.Debug("Workspace not empty: found %q in %s", e.Name(), path)
-		return false, nil
+		existing[name] = struct{}{}
 	}
-	return true, nil
-}
-
-// preExistingWorkspaceEntries returns the set of top-level entry names
-// already present in path (e.g. bind-mounted marker directories such as
-// .scion, .scion-volumes, .agents). Used by cleanFailedCloneAttempt to tell
-// apart content that predates a clone attempt from content the attempt
-// itself created. Returns an empty set (never nil) if path doesn't exist or
-// can't be read, matching isWorkspaceEmpty's "missing dir counts as empty"
-// treatment.
-func preExistingWorkspaceEntries(path string) map[string]struct{} {
-	existing := make(map[string]struct{})
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return existing
-	}
-	for _, e := range entries {
-		existing[e.Name()] = struct{}{}
-	}
-	return existing
+	return true, existing, nil
 }
 
 // cleanFailedCloneAttempt restores workspacePath to a cloneable state after
@@ -5703,7 +5704,7 @@ func preExistingWorkspaceEntries(path string) map[string]struct{} {
 // tree and still be reported as a failure — most notably when a step like
 // `git checkout` actually succeeds but its exec.Cmd.Wait loses the exit
 // status to sciontool init's PID-1 zombie reaper racing it for the same
-// PID. Without this, a subsequent retry's isWorkspaceEmpty() check would
+// PID. Without this, a subsequent retry's inspectEmptyWorkspace() check would
 // see those leftover files, treat the workspace as already populated, and
 // skip cloning into it — leaving a workspace with real file content but no
 // usable .git.
