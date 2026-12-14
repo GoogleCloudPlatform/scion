@@ -111,7 +111,7 @@ func TestBuildAgentEnv_HubAutoExposeDefaultIsLowestTier(t *testing.T) {
 				cfg = &api.ScionConfig{Env: tc.scionEnv}
 			}
 			hd := &api.HubAgentDefaults{AutoExposePorts: tc.hubAE}
-			env, _, missing, _ := buildAgentEnv(cfg, tc.extraEnv, hd.DefaultEnv(), true)
+			env, _, missing, _ := buildAgentEnv(cfg, tc.extraEnv, hd.DefaultEnv())
 			got, found := envValue(env, ae)
 			if found != tc.wantFound || got != tc.want {
 				t.Errorf("%s = %q (found=%v), want %q (found=%v); env=%v", ae, got, found, tc.want, tc.wantFound, env)
@@ -136,7 +136,7 @@ func TestHubAutoExposeDefault_LosesToHarnessConfigEnvInOptsEnv(t *testing.T) {
 	_, _ = resolveAuthEnvOverlay(&opts, settings, "vertex", "claude-cfg")
 
 	hd := &api.HubAgentDefaults{AutoExposePorts: boolPtr(false)}
-	env, _, _, _ := buildAgentEnv(nil, opts.Env, hd.DefaultEnv(), true)
+	env, _, _, _ := buildAgentEnv(nil, opts.Env, hd.DefaultEnv())
 	if got, _ := envValue(env, envpolicy.HintAutoExposePorts); got != "true" {
 		t.Errorf("%s = %q, want harness-config hint value %q", envpolicy.HintAutoExposePorts, got, "true")
 	}

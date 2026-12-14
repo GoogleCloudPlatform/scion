@@ -539,7 +539,7 @@ func TestHarnessConfigEnv_ReservedLifecycleKeysIgnored(t *testing.T) {
 				"SCION_EXTRA_PATH":          "/home/scion/bin",
 			},
 		}
-		env, _, _, _ := buildAgentEnv(cfg, nil, nil, false)
+		env, _, _, _ := buildAgentEnv(cfg, nil, nil)
 		for _, kv := range env {
 			if strings.HasPrefix(kv, "SCION_HOOKS_DIR=") {
 				t.Errorf("SCION_HOOKS_DIR leaked through buildAgentEnv: %s", kv)

@@ -197,19 +197,17 @@ func TestDeleteAgent_HostStateContent(t *testing.T) {
 	}
 }
 
-// The transitional legacy fallback: an agent whose runId is still only in
-// agent-info.json (recorded by an older broker) keeps its files when a
-// delete names another run, and is deleted by a delete naming its run.
-// Once the host state file records a run, the legacy value is ignored.
-func TestDeleteAgent_LegacyAgentInfoRunID(t *testing.T) {
+// agent-info.json is container-writable and is never consulted for run
+// ownership: only HostStateFile guards deletes.
+func TestDeleteAgent_IgnoresLegacyAgentInfoRunID(t *testing.T) {
 	for _, tc := range []struct {
 		name, legacyRun, hostRun string
 		wantKept                 bool
 	}{
-		{"legacy run differs", "run-new", "", true},
-		{"legacy run matches", "run-old", "", false},
-		{"host state run matches, legacy run differs", "run-new", "run-old", false},
-		{"host state run differs, legacy run matches", "run-old", "run-new", true},
+		{"no host state run, agent-info run differs: ignored", "run-new", "", false},
+		{"no host state run, agent-info run matches", "run-old", "", false},
+		{"host state run matches, agent-info run differs", "run-new", "run-old", false},
+		{"host state run differs, agent-info run matches", "run-old", "run-new", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &cleanupRecordingManager{}

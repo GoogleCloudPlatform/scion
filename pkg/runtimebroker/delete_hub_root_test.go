@@ -70,7 +70,7 @@ func TestSyncCreateFailure_RemovesStateDirOfHubProjectID(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stateDir, "scion-agent.json"), []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if dir, _, err := agent.AgentStateDir(dotScion, agentName, false, hubRootHubID, true); err != nil || dir != stateDir {
+	if dir, _, err := agent.AgentStateDir(dotScion, agentName, true, hubRootHubID); err != nil || dir != stateDir {
 		t.Fatalf("lookup state dir = %q, %v; want %q", dir, err, stateDir)
 	}
 

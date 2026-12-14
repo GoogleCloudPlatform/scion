@@ -452,18 +452,13 @@ func TestTemplateEnvFallback(t *testing.T) {
 		"BLANK":  "",
 		"DOLLAR": "${HOME}/x",
 		"TZ":     "UTC",
-	}, true, "a")
+	}, "a")
 	want := map[string]string{"NEW": "n", "DOLLAR": "${HOME}/x"}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("fallback = %v, want %v (empty skipped, ${...} literal, TZ hub-only on a broker start)", got, want)
+		t.Errorf("fallback = %v, want %v (empty skipped, ${...} literal, TZ hub-only)", got, want)
 	}
 	if len(warnings) != 2 {
 		t.Errorf("warnings = %q, want the empty-value and ${...} warnings", warnings)
-	}
-	// Outside broker mode the hub-only rule does not apply.
-	got, _ = templateEnvFallback(map[string]string{"TZ": "UTC"}, false, "a")
-	if !reflect.DeepEqual(got, map[string]string{"TZ": "UTC"}) {
-		t.Errorf("non-broker TZ fallback = %v", got)
 	}
 }
 

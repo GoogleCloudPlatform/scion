@@ -85,7 +85,7 @@ func TestSettingsHC_BuildAgentEnv_Golden(t *testing.T) {
 	}
 
 	run := func(cfgEnv map[string]string) (map[string]string, []string) {
-		envSlice, _, missingKeys, _ := buildAgentEnv(&api.ScionConfig{Env: cfgEnv}, opts.Env, defaultEnv, true)
+		envSlice, _, missingKeys, _ := buildAgentEnv(&api.ScionConfig{Env: cfgEnv}, opts.Env, defaultEnv)
 		sort.Strings(missingKeys)
 		return runEnvMap(envSlice), missingKeys
 	}

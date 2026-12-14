@@ -45,10 +45,9 @@ func TestAgentPluginsEnabled(t *testing.T) {
 		{"broker, hub off", broker(), nil, false},
 		{"broker, hub off, local_experiments set", broker(experiments.K8sNFSHome), local, false},
 		{"broker, no hub defaults, local_experiments set", api.ContextWithBrokerMode(context.Background()), local, false},
-		{"solo, local_experiments set", context.Background(), local, true},
-		{"solo, other local experiment", context.Background(), &config.VersionedSettings{LocalExperiments: []string{"hub.other"}}, false},
-		{"solo, no settings", context.Background(), nil, false},
-		{"solo, hub defaults on but not broker", api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{Experiments: []string{experiments.AgentPlugins}}), nil, false},
+		{"no broker ctx, local_experiments ignored", context.Background(), local, false},
+		{"no broker ctx, no settings", context.Background(), nil, false},
+		{"no broker ctx, hub defaults on", api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{Experiments: []string{experiments.AgentPlugins}}), nil, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

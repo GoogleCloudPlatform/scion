@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -45,17 +44,11 @@ import (
 // means off.
 
 // experimentOn returns the experiment state source for this provisioning
-// or start. In broker mode only the Hub decides, through the dispatch
-// experiments in HubAgentDefaults (nil defaults: every experiment is off);
-// the broker host's settings are never consulted. Outside broker mode
-// (solo/local CLI) the effective settings' local_experiments decide.
-func experimentOn(ctx context.Context, settings *config.VersionedSettings) func(id string) bool {
-	if api.IsBrokerModeFromContext(ctx) {
-		return api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled
-	}
-	return func(id string) bool {
-		return settings != nil && slices.Contains(settings.LocalExperiments, id)
-	}
+// or start. Only the Hub decides, through the dispatch experiments in
+// HubAgentDefaults (nil defaults: every experiment is off); the broker
+// host's settings are never consulted.
+func experimentOn(ctx context.Context, _ *config.VersionedSettings) func(id string) bool {
+	return api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled
 }
 
 // skillExperimentGate wraps isOn for skill gates: an ID that is not an

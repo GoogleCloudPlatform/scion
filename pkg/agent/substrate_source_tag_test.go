@@ -127,8 +127,8 @@ func TestCheckSubstrateSourceTagExperiment(t *testing.T) {
 		&api.HubAgentDefaults{Experiments: []string{experiments.SubstrateSnapshots}},
 	)
 
-	if err := checkSubstrateSourceTagExperiment(soloCtx, "warm-main"); err != nil {
-		t.Fatalf("solo mode should allow source_tag: %v", err)
+	if err := checkSubstrateSourceTagExperiment(soloCtx, "warm-main"); err == nil {
+		t.Fatal("missing hub defaults must reject source_tag even without ContextWithBrokerMode")
 	}
 	if err := checkSubstrateSourceTagExperiment(brokerOffCtx, ""); err != nil {
 		t.Fatalf("empty source_tag should always pass: %v", err)

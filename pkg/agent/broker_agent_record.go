@@ -33,7 +33,7 @@ func brokerAgentDir(projectPath, agentName string, sharedWorkspace bool, hubProj
 	if err != nil {
 		return "", false
 	}
-	agentDir, _, err := AgentStateDir(projectDir, agentName, sharedWorkspace, hubProjectID, true)
+	agentDir, _, err := AgentStateDir(projectDir, agentName, sharedWorkspace, hubProjectID)
 	if err != nil {
 		return "", false
 	}

@@ -180,28 +180,6 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 			if fi, err := os.Lstat(agentInfoJSON); err == nil {
 				agents[i].LastSeen = fi.ModTime()
 			}
-
-			// Then load scion-agent.json for legacy support or missing fields
-			if data, err := ReadAgentConfigFile(agentDir); err == nil {
-				var cfg api.ScionConfig
-				if err := json.Unmarshal(data, &cfg); err == nil && cfg.Info != nil {
-					if agents[i].Phase == "" {
-						agents[i].Phase = cfg.Info.Phase
-					}
-					if agents[i].Runtime == "" {
-						agents[i].Runtime = cfg.Info.Runtime
-					}
-					if agents[i].Profile == "" {
-						agents[i].Profile = cfg.Info.Profile
-					}
-					if agents[i].Template == "" {
-						agents[i].Template = cfg.Info.Template
-					}
-					if agents[i].HarnessConfig == "" {
-						agents[i].HarnessConfig = cfg.Info.HarnessConfig
-					}
-				}
-			}
 		}
 
 		// Reconcile phase with actual container status.
@@ -307,15 +285,12 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 					}
 				}
 
-				// Fallback to scion-agent.json if info is missing (legacy)
+				// Check whether scion-agent.json is readable when agent-info.json is missing
+				// so we can confirm this directory belongs to an agent.
 				hasConfigFile := false
 				if info == nil {
-					if data, err := ReadAgentConfigFile(agentDir); err == nil {
+					if _, err := ReadAgentConfigFile(agentDir); err == nil {
 						hasConfigFile = true
-						var cfg api.ScionConfig
-						if err := json.Unmarshal(data, &cfg); err == nil {
-							info = cfg.Info
-						}
 					}
 				}
 

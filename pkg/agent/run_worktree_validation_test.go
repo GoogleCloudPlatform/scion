@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -326,7 +327,11 @@ profiles:
 	outerWorkspace := filepath.Join(outerRepo, "some-other-dir")
 	_ = os.MkdirAll(outerWorkspace, 0755)
 
-	agentDir := filepath.Join(projectScionDir, "agents", "nested-bare-agent")
+	const hubProjID = "test-nested-bare-proj"
+	agentDir, err := config.AgentDirForProject(projectScionDir, "nested-bare-agent", true, hubProjID)
+	if err != nil {
+		t.Fatalf("AgentDirForProject: %v", err)
+	}
 	_ = os.MkdirAll(filepath.Join(agentDir, "home"), 0755)
 	agentJSON := fmt.Sprintf(`{"harness": "generic", "volumes": [{"source": %q, "target": "/workspace"}]}`, outerWorkspace)
 	_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(agentJSON), 0644)
@@ -343,11 +348,12 @@ profiles:
 	}
 
 	mgr := NewManager(mockRT)
-	_, err := mgr.Start(context.Background(), api.StartOptions{
+	_, err = mgr.Start(context.Background(), api.StartOptions{
 		Name:            "nested-bare-agent",
 		ProjectPath:     projectScionDir,
 		NoAuth:          true,
 		SharedWorkspace: true,
+		HubProjectID:    hubProjID,
 	})
 	if err == nil {
 		t.Fatal("expected Start to refuse a workspace source when the resolved repo root belongs to a different (enclosing) repository")
@@ -522,17 +528,22 @@ profiles:
 		},
 	}
 
-	agentDir := filepath.Join(projectScionDir, "agents", agentName)
+	const hubProjID = "test-non-wt-proj"
+	agentDir, err := config.AgentDirForProject(projectScionDir, agentName, true, hubProjID)
+	if err != nil {
+		t.Fatalf("AgentDirForProject: %v", err)
+	}
 	_ = os.MkdirAll(filepath.Join(agentDir, "home"), 0755)
 	agentJSON := fmt.Sprintf(`{"harness": "generic", "volumes": [{"source": %q, "target": "/workspace"}]}`, notAWorktree)
 	_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(agentJSON), 0644)
 
 	mgr := NewManager(mockRT)
-	_, err := mgr.Start(context.Background(), api.StartOptions{
+	_, err = mgr.Start(context.Background(), api.StartOptions{
 		Name:            agentName,
 		ProjectPath:     projectScionDir,
 		NoAuth:          true,
 		SharedWorkspace: true,
+		HubProjectID:    hubProjID,
 	})
 	if err == nil {
 		t.Fatal("expected Start to reject a non-worktree source outside the repo root")
@@ -636,18 +647,23 @@ profiles:
 				},
 			}
 
-			agentDir := filepath.Join(projectScionDir, "agents", agentName)
+			const hubProjID = "test-other-repo-proj"
+			agentDir, err := config.AgentDirForProject(projectScionDir, agentName, true, hubProjID)
+			if err != nil {
+				t.Fatalf("AgentDirForProject: %v", err)
+			}
 			_ = os.RemoveAll(agentDir)
 			_ = os.MkdirAll(filepath.Join(agentDir, "home"), 0755)
 			agentJSON := fmt.Sprintf(`{"harness": "generic", "volumes": [{"source": %q, "target": "/workspace"}]}`, tt.source)
 			_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(agentJSON), 0644)
 
 			mgr := NewManager(mockRT)
-			_, err := mgr.Start(context.Background(), api.StartOptions{
+			_, err = mgr.Start(context.Background(), api.StartOptions{
 				Name:            agentName,
 				ProjectPath:     projectScionDir,
 				NoAuth:          true,
 				SharedWorkspace: true,
+				HubProjectID:    hubProjID,
 			})
 			if err == nil {
 				t.Fatal("expected Start to reject a worktree belonging to a different repository")
@@ -900,7 +916,11 @@ profiles:
 		},
 	}
 
-	agentDir := filepath.Join(projectScionDir, "agents", agentName)
+	const hubProjID = "test-stale-wt-proj"
+	agentDir, err := config.AgentDirForProject(projectScionDir, agentName, true, hubProjID)
+	if err != nil {
+		t.Fatalf("AgentDirForProject: %v", err)
+	}
 	_ = os.MkdirAll(filepath.Join(agentDir, "home"), 0755)
 	agentJSON := fmt.Sprintf(`{"harness": "generic", "volumes": [{"source": %q, "target": "/workspace"}]}`, staleWorktree)
 	_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(agentJSON), 0644)
@@ -912,11 +932,12 @@ profiles:
 	// would prune the stale registration and recreate a valid worktree
 	// there, masking the exact persisted-volume shape this test needs to
 	// reach the containment check with.
-	_, err := mgr.Start(context.Background(), api.StartOptions{
+	_, err = mgr.Start(context.Background(), api.StartOptions{
 		Name:            agentName,
 		ProjectPath:     projectScionDir,
 		NoAuth:          true,
 		SharedWorkspace: true,
+		HubProjectID:    hubProjID,
 	})
 	if err == nil {
 		t.Fatal("expected Start to reject a stale worktree registration recreated as a plain directory")
@@ -999,17 +1020,22 @@ profiles:
 		},
 	}
 
-	agentDir := filepath.Join(projectScionDir, "agents", agentName)
+	const hubProjID = "test-main-wt-proj"
+	agentDir, err := config.AgentDirForProject(projectScionDir, agentName, true, hubProjID)
+	if err != nil {
+		t.Fatalf("AgentDirForProject: %v", err)
+	}
 	_ = os.MkdirAll(filepath.Join(agentDir, "home"), 0755)
 	agentJSON := fmt.Sprintf(`{"harness": "generic", "volumes": [{"source": %q, "target": "/workspace"}]}`, mainWorktree)
 	_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(agentJSON), 0644)
 
 	mgr := NewManager(mockRT)
-	_, err := mgr.Start(context.Background(), api.StartOptions{
+	_, err = mgr.Start(context.Background(), api.StartOptions{
 		Name:            agentName,
 		ProjectPath:     projectScionDir,
 		NoAuth:          true,
 		SharedWorkspace: true,
+		HubProjectID:    hubProjID,
 	})
 	if err != nil {
 		t.Fatalf("expected Start to accept the repository's main worktree as a source for a project living in a linked worktree, got error: %v", err)

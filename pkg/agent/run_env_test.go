@@ -46,7 +46,7 @@ func TestBuildAgentEnv(t *testing.T) {
 		"EMPTY_EXTRA_KEY": "", // Should be omitted
 	}
 
-	env, warnings, missingKeys, _ := buildAgentEnv(scionCfg, extraEnv, nil, false)
+	env, warnings, missingKeys, _ := buildAgentEnv(scionCfg, extraEnv, nil)
 
 	expected := map[string]string{
 		"NORMAL_KEY":    "normal-value",
@@ -100,7 +100,7 @@ func TestBuildAgentEnv_MissingKeysReturned(t *testing.T) {
 		},
 	}
 
-	env, _, missingKeys, _ := buildAgentEnv(scionCfg, nil, nil, false)
+	env, _, missingKeys, _ := buildAgentEnv(scionCfg, nil, nil)
 
 	if len(env) != 1 {
 		t.Errorf("expected 1 env var, got %d: %v", len(env), env)
@@ -210,74 +210,6 @@ profiles:
 	}
 }
 
-func TestStartLocalMode_EmptyEnvIsFatal(t *testing.T) {
-	// In local (non-broker) mode, empty env vars that can't be resolved
-	// should still cause a fatal error.
-	tmpDir := t.TempDir()
-
-	oldWd, _ := os.Getwd()
-	_ = os.Chdir(tmpDir)
-	defer func() { _ = os.Chdir(oldWd) }()
-
-	originalHome := os.Getenv("HOME")
-	defer func() { _ = os.Setenv("HOME", originalHome) }()
-	_ = os.Setenv("HOME", tmpDir)
-
-	globalScionDir := filepath.Join(tmpDir, ".scion")
-
-	hcDir := filepath.Join(globalScionDir, "harness-configs", "test-harness")
-	_ = os.MkdirAll(hcDir, 0755)
-	_ = os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: gemini\nuser: scion\nimage: test-image:latest\n"), 0644)
-
-	tplDir := filepath.Join(globalScionDir, "templates", "default")
-	_ = os.MkdirAll(tplDir, 0755)
-	_ = os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config": "test-harness"}`), 0644)
-
-	_ = os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte(`schema_version: "1"
-active_profile: local
-profiles:
-  local:
-    runtime: docker
-`), 0644)
-
-	projectDir := filepath.Join(tmpDir, "project")
-	projectScionDir := filepath.Join(projectDir, ".scion")
-	_ = os.MkdirAll(projectScionDir, 0755)
-
-	mockRT := &runtime.MockRuntime{
-		ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
-			return []api.AgentInfo{}, nil
-		},
-		RunFunc: func(ctx context.Context, config runtime.RunConfig) (string, error) {
-			return "mock-id", nil
-		},
-	}
-
-	agentDir := filepath.Join(projectScionDir, "agents", "local-test")
-	_ = os.MkdirAll(filepath.Join(agentDir, "home"), 0755)
-	_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{
-		"harness": "generic",
-		"env": {
-			"MISSING_KEY": ""
-		}
-	}`), 0644)
-
-	mgr := NewManager(mockRT)
-
-	// In local mode (BrokerMode=false), empty env vars should be fatal
-	_, err := mgr.Start(context.Background(), api.StartOptions{
-		Name:        "local-test",
-		ProjectPath: projectScionDir,
-		NoAuth:      true,
-	})
-	if err == nil {
-		t.Fatal("expected Start to fail on empty env vars in local mode")
-	}
-	if !strings.Contains(err.Error(), "MISSING_KEY") {
-		t.Errorf("expected error to mention MISSING_KEY, got: %v", err)
-	}
-}
-
 func TestBuildAgentEnv_EmptyValuePassthrough(t *testing.T) {
 	// When a config env entry has an empty value (no ${VAR} reference),
 	// buildAgentEnv should implicitly look up the host env var of the same name.
@@ -291,7 +223,7 @@ func TestBuildAgentEnv_EmptyValuePassthrough(t *testing.T) {
 		},
 	}
 
-	env, warnings, missingKeys, _ := buildAgentEnv(scionCfg, nil, nil, false)
+	env, warnings, missingKeys, _ := buildAgentEnv(scionCfg, nil, nil)
 
 	envMap := make(map[string]string)
 	for _, e := range env {
@@ -330,7 +262,7 @@ func TestBuildAgentEnv_ScionExtraPath(t *testing.T) {
 		},
 	}
 
-	env, warnings, _, _ := buildAgentEnv(scionCfg, nil, nil, false)
+	env, warnings, _, _ := buildAgentEnv(scionCfg, nil, nil)
 
 	envMap := make(map[string]string)
 	for _, e := range env {
@@ -375,7 +307,7 @@ func TestBuildAgentEnv_HubEndpointOverride(t *testing.T) {
 			extraEnv["SCION_HUB_URL"] = scionCfg.Hub.Endpoint
 		}
 
-		env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil, false)
+		env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil)
 
 		envMap := make(map[string]string)
 		for _, e := range env {
@@ -400,7 +332,7 @@ func TestBuildAgentEnv_HubEndpointOverride(t *testing.T) {
 			"SCION_HUB_URL":      "https://hub.example.com",
 		}
 
-		env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil, false)
+		env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil)
 
 		envMap := make(map[string]string)
 		for _, e := range env {
@@ -473,7 +405,7 @@ func TestBuildAgentEnv_AuthoritativeMetadataModeWinsOverConfigEnv(t *testing.T) 
 		"SCION_METADATA_MODE": "block",
 	}
 
-	env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil, true)
+	env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil)
 
 	envMap := make(map[string]string)
 	for _, e := range env {

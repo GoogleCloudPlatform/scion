@@ -188,20 +188,33 @@ func TestStart_ClaudeRestartSwitchToVertexWithADC(t *testing.T) {
 		t.Skip("python3 not available")
 	}
 	e, _ := newClaudeRestartEnv(t)
-	adc := filepath.Join(t.TempDir(), "adc.json")
-	if err := os.WriteFile(adc, []byte(`{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	mgr := policyTestManager(nil)
 	opts := api.StartOptions{Name: "switch-vertex", ProjectPath: e.scion, HarnessConfig: "claude"}
 	home := config.GetAgentHomePath(e.scion, "switch-vertex")
 	if m := startAndProvision(t, mgr, opts, map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test-0123456789abcdefghij"}, home); m != "api-key" {
 		t.Fatalf("first start method = %q, want api-key", m)
 	}
+	adcContent := `{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r"}`
+	// Simulate the runtime projecting the file secret into $HOME before provision.py runs.
+	adcHomePath := filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
+	if err := os.MkdirAll(filepath.Dir(adcHomePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adcHomePath, []byte(adcContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts.HarnessAuth = "vertex-ai"
+	opts.ResolvedSecrets = []api.ResolvedSecret{
+		{
+			Name:   "gcloud-adc",
+			Type:   "file",
+			Target: "~/.config/gcloud/application_default_credentials.json",
+			Value:  adcContent,
+		},
+	}
 	m := startAndProvision(t, mgr, opts, map[string]string{
-		"GOOGLE_CLOUD_PROJECT":           "p",
-		"CLOUD_ML_REGION":                "us-east5",
-		"GOOGLE_APPLICATION_CREDENTIALS": adc,
+		"GOOGLE_CLOUD_PROJECT": "p",
+		"CLOUD_ML_REGION":      "us-east5",
 	}, home)
 	if m != "vertex-ai" {
 		t.Errorf("restart method = %q, want vertex-ai (stale API key carried)", m)

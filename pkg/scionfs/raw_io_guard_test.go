@@ -208,8 +208,6 @@ var rawIOAllowlist = map[rawIOSite]string{
 	{File: "pkg/agent/provision.go", Func: "AgentManager.Reprovision", Op: "Stat", Call: `os.Stat(dir)`}:                                                                          reasonExistenceProbe,
 	{File: "pkg/agent/provision.go", Func: "AgentManager.Reprovision", Op: "Stat", Call: `os.Stat(resolved)`}:                                                                     reasonExistenceProbe,
 	{File: "pkg/agent/provision.go", Func: "deleteAgentFiles", Op: "Stat", Call: `os.Stat(pd)`}:                                                                                   reasonExistenceProbe,
-	{File: "pkg/agent/provision.go", Func: "effectiveSharedWorkspace", Op: "Stat", Call: `os.Stat(filepath.Join(ext, "scion-agent.json"))`}:                                       reasonExistenceProbe,
-	{File: "pkg/agent/provision.go", Func: "updateSavedAgentInfo", Op: "Stat", Call: `os.Stat(filepath.Join(agentDir, "scion-agent.json"))`}:                                      reasonExistenceProbe,
 	{File: "pkg/config/init.go", Func: "GetEnclosingProjectPath", Op: "Stat", Call: `os.Stat(p)`}:                                                                                 reasonExistenceProbe,
 	{File: "pkg/config/project_marker.go", Func: "ResolveAgentDir", Op: "Stat", Call: `os.Stat(filepath.Join(ext, "scion-agent.json"))`}:                                          reasonExistenceProbe,
 	{File: "pkg/config/settings_unset.go", Func: "UnsetSetting", Op: "Stat", Call: `os.Stat(dir)`}:                                                                                reasonExistenceProbe,

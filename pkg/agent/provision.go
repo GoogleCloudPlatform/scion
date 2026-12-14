@@ -937,9 +937,7 @@ func StopProjectContainers(ctx context.Context, mgr Manager, projectName string,
 // scion-agent.json). Extracted so a context value either one
 // needs cannot be added to just one of them by accident.
 func buildProvisionContext(ctx context.Context, opts api.StartOptions) (context.Context, *api.ScionConfig) {
-	if opts.BrokerMode {
-		ctx = api.ContextWithBrokerMode(ctx)
-	}
+	ctx = api.ContextWithBrokerMode(ctx)
 	if opts.HostedMode {
 		ctx = api.ContextWithHostedMode(ctx)
 	}
@@ -1718,7 +1716,7 @@ func (m *AgentManager) Preflight(ctx context.Context, opts api.StartOptions) err
 	}
 	// If the agent already has persisted state on disk (scion-agent.json /
 	// prompt.md), defer command validation to Start, which loads those files.
-	if agentDir, _, dirErr := AgentStateDir(projectDir, opts.Name, opts.SharedWorkspace, opts.HubProjectID, opts.BrokerMode || opts.HubProjectID != ""); dirErr == nil && agentDir != "" {
+	if agentDir, _, dirErr := AgentStateDir(projectDir, opts.Name, opts.SharedWorkspace, opts.HubProjectID); dirErr == nil && agentDir != "" {
 		if _, statErr := os.Stat(filepath.Join(agentDir, "scion-agent.json")); statErr == nil {
 			return nil
 		}
@@ -1885,7 +1883,12 @@ func resolveWorkspaceSubdir(projectRoot, subdir string) (string, error) {
 // through GetAgent -- so this fails closed on its own rather than trust the
 // caller.
 func checkAgentDirContained(projectDir, agentName string, sharedWorkspace bool) (string, error) {
-	dir, _, err := agentStateDir(projectDir, agentName, sharedWorkspace, "", false)
+	dir, err := config.AgentDirForProject(projectDir, agentName, sharedWorkspace, "")
+	if err != nil && sharedWorkspace && errors.Is(err, config.ErrAgentStateDirUnavailable) {
+		// Containment check without a hubProjectID: fall back to the
+		// non-shared root only to validate agentName as a single path element.
+		dir, err = config.AgentDirForProject(projectDir, agentName, false, "")
+	}
 	return dir, err
 }
 
@@ -1893,68 +1896,22 @@ func checkAgentDirContained(projectDir, agentName string, sharedWorkspace bool) 
 // directory (scion-agent.json, prompt.md, the harness inputs and secrets
 // records, image provenance) for GetAgent and ProvisionAgent. Agent state for
 // shared-workspace projects is always resolved from the broker-side agent
-// dir:
+// dir using the Hub-supplied sharedWorkspace flag and hubProjectID:
 //   - the external agents root comes from config.AgentDirForProject, from the
 //     hub-supplied project ID when there is one (never from the project-id
 //     marker inside the project, which a shared workspace exposes to
 //     containers);
-//   - an agent whose external directory holds scion-agent.json is a
-//     shared-workspace agent whatever sharedWorkspace says (in worktree mode
-//     only home/ is external, never scion-agent.json), so its in-project
-//     <project>/agents/<name>, which a shared workspace mount exposes to
-//     containers, is never used (except when the external root is the
-//     project's own agents root, as in a hub-native project; see
-//     effectiveSharedWorkspace);
-//   - with strict set (broker mode, or a hub-supplied project ID), a
-//     shared-workspace agent whose external root cannot be determined is an
+//   - a shared-workspace agent whose external root cannot be determined is an
 //     error (config.ErrAgentStateDirUnavailable), never the in-project root.
-//     Without strict (a local CLI start of a project with no project ID and
-//     no hub), there is no external root at all and the in-project root is
-//     used, as for any local project.
 //
-// The returned shared flag is the effective one. The choice depends only on
-// broker-side state and the caller's inputs, and is made before anything is
-// read from the agent directory.
-func agentStateDir(projectDir, agentName string, sharedWorkspace bool, hubProjectID string, strict bool) (string, bool, error) {
-	shared := effectiveSharedWorkspace(projectDir, agentName, sharedWorkspace, hubProjectID)
-	dir, err := config.AgentDirForProject(projectDir, agentName, shared, hubProjectID)
-	if err != nil && shared && !strict && hubProjectID == "" && errors.Is(err, config.ErrAgentStateDirUnavailable) {
-		dir, err = config.AgentDirForProject(projectDir, agentName, false, "")
-	}
+// The choice depends only on broker-side state and the caller's inputs, and
+// is made before anything is read from the agent directory.
+func agentStateDir(projectDir, agentName string, sharedWorkspace bool, hubProjectID string) (string, bool, error) {
+	dir, err := config.AgentDirForProject(projectDir, agentName, sharedWorkspace, hubProjectID)
 	if err != nil {
-		return "", shared, err
+		return "", sharedWorkspace, err
 	}
-	return dir, shared, nil
-}
-
-// effectiveSharedWorkspace reports whether agentName's state lives in the
-// broker-side (external) agents directory: sharedWorkspace, or an external
-// agent directory (located from hubProjectID when set) holding a regular
-// scion-agent.json.
-//
-// When the external agents root is the project's own agents root (a
-// hub-native project, whose resolved project dir is the external
-// project-config dir), an existing scion-agent.json there says nothing about
-// the workspace mode, so only sharedWorkspace counts.
-func effectiveSharedWorkspace(projectDir, agentName string, sharedWorkspace bool, hubProjectID string) bool {
-	if sharedWorkspace {
-		return true
-	}
-	// A shared project configuration keeps every agent's state in the
-	// external root (config.AgentsRootForProject), so its presence there
-	// says nothing about the workspace mode.
-	if config.IsSharedProjectConfigDir(projectDir) {
-		return false
-	}
-	ext, err := config.AgentDirForProject(projectDir, agentName, true, hubProjectID)
-	if err != nil {
-		return false
-	}
-	if sameDir(filepath.Dir(ext), filepath.Join(projectDir, "agents")) {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(ext, "scion-agent.json"))
-	return err == nil && info.Mode().IsRegular()
+	return dir, sharedWorkspace, nil
 }
 
 // sameDir reports whether a and b name the same directory: equal cleaned
@@ -1975,16 +1932,11 @@ func sameDir(a, b string) bool {
 }
 
 // withAgentStateDir resolves agentName's state directory with agentStateDir
-// from ctx's shared-workspace flag and hub project ID, and returns ctx with
-// the effective shared-workspace flag.
+// from ctx's shared-workspace flag and hub project ID.
 func withAgentStateDir(ctx context.Context, projectDir, agentName string) (context.Context, string, bool, error) {
 	requested := api.IsSharedWorkspaceFromContext(ctx)
 	hubProjectID := api.HubProjectIDFromContext(ctx)
-	strict := api.IsBrokerModeFromContext(ctx) || hubProjectID != ""
-	dir, shared, err := agentStateDir(projectDir, agentName, requested, hubProjectID, strict)
-	if shared && !requested {
-		ctx = api.ContextWithSharedWorkspace(ctx)
-	}
+	dir, shared, err := agentStateDir(projectDir, agentName, requested, hubProjectID)
 	return ctx, dir, shared, err
 }
 
@@ -3182,29 +3134,10 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 		HubProjectID:    api.HubProjectIDFromContext(ctx),
 		SharedWorkspace: sharedWorkspace,
 	}
-	// Transitional (ptone/scion#4771): the agent-info.json rewrite below
-	// would drop a runId an older broker left there, so a provision
-	// without a run (reincarnate, provision-only) first copies it into the
-	// host state file (migrateLegacyRunOwner, which never replaces a run
-	// already recorded), keeping the owner base carried over. When the
-	// copy does not succeed, the rewrite keeps the value as it was read.
 	if runID := api.RunIDFromContext(ctx); runID != "" {
 		if err := recordRunOwnerInAgentDir(ownerTarget, agentDir, runID); err != nil {
 			slog.Warn("Provision: failed to record the run in the host state file; a delete for this run may leave the agent's files behind",
 				"agent", agentName, "run_id", runID, "error", err)
-		}
-	} else {
-		recorded, legacy, err := migrateLegacyRunOwner(ownerTarget, func(legacy string) (bool, error) {
-			return recordLegacyRunOwnerInAgentDir(ownerTarget, agentDir, legacy)
-		})
-		if err != nil {
-			slog.Warn("Provision: failed to copy the legacy run ID into the host state file; keeping it in agent-info.json",
-				"agent", agentName, "error", err)
-		}
-		if legacy != "" && !recorded {
-			// Not copied: keep it as it was read, as updateSavedAgentInfo
-			// does, for the legacy fallback read.
-			info.RunID = legacy
 		}
 	}
 
@@ -3413,10 +3346,9 @@ type workspaceSkillsInjectionContext struct {
 }
 
 // platformSkillsHubEnabled reports whether hub_enabled platform skills are
-// injected: always for an agent a broker provisions, and for a local agent
-// when a hub endpoint is configured. hub.enabled is not consulted.
-func platformSkillsHubEnabled(ctx context.Context, settings *config.VersionedSettings) bool {
-	return api.IsBrokerModeFromContext(ctx) || (settings != nil && settings.IsHubConfigured())
+// injected: always true now that every agent runs through a Hub.
+func platformSkillsHubEnabled(_ context.Context, _ *config.VersionedSettings) bool {
+	return true
 }
 
 // shouldInjectSkill checks whether a skill should be injected based on its
@@ -3737,32 +3669,6 @@ func updateSavedAgentInfo(agentName string, projectPath string, update func(*api
 		return nil
 	}
 
-	// Transitional (ptone/scion#4771): a runId an older broker left here
-	// is copied into the host state file before this update drops it, and
-	// it is dropped only once the host state file records a run. This
-	// caller holds no hub project ID or shared-workspace flag, so the copy
-	// is made only where the record's dir is the agent's own state dir
-	// (config.ResolveAgentDir, holding a regular scion-agent.json, which a
-	// shared-workspace agent's in-project dir never does). Otherwise, or
-	// when the copy fails, the value is left in place for the legacy
-	// fallback read; it is never written here.
-	ownerTarget := RunOwnerTarget{ProjectPath: projectPath, AgentName: agentName}
-	ownerRecorded, legacyRun, migrateErr := migrateLegacyRunOwner(ownerTarget, func(runID string) (bool, error) {
-		agentDir := config.ResolveAgentDir(projectDir, agentName)
-		if fi, err := os.Stat(filepath.Join(agentDir, "scion-agent.json")); err != nil || !fi.Mode().IsRegular() {
-			return false, fmt.Errorf("%w: %s holds no scion-agent.json", errRunOwnerDirMismatch, agentDir)
-		}
-		return recordLegacyRunOwnerInAgentDir(ownerTarget, agentDir, runID)
-	})
-	if migrateErr != nil {
-		// Expected on every update of such an agent until it next starts
-		// (for example a hub-managed marker project, which this caller
-		// cannot resolve without the hub project ID), so not a warning.
-		slog.Debug("Did not copy the legacy agent-info.json run ID into the host state file; keeping it in agent-info.json",
-			"agent", agentName, "error", migrateErr)
-	}
-	keepLegacyRun := legacyRun != "" && !ownerRecorded
-
 	// The read, update and write run under the agent-info lock, so a
 	// concurrent writer in the container (sciontool) or another host
 	// process cannot lose this update or have its own lost (#4681). They
@@ -3776,12 +3682,9 @@ func updateSavedAgentInfo(agentName string, projectPath string, update func(*api
 		}
 
 		update(&info)
-		// The files-owner run lives in HostStateFile (ptone/scion#4771);
-		// a runId left by an older broker is dropped once HostStateFile
-		// records a run (see above), and otherwise left as it was read.
-		if !keepLegacyRun || info.RunID != legacyRun {
-			info.RunID = ""
-		}
+		// The files-owner run lives in HostStateFile (ptone/scion#4771),
+		// never in agent-info.json.
+		info.RunID = ""
 
 		return marshalAgentInfoKeepUnknown(data, &info)
 	})
@@ -4975,7 +4878,7 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 	// re-provision where the shared workspace survived on NFS) provisions a
 	// new one. A missing dir otherwise fails closed rather than provisioning
 	// anywhere else.
-	if sharedWorkspace && api.IsBrokerModeFromContext(ctx) && !api.IsFreshProvisionFromContext(ctx) && !allowSharedReprovisionFromContext(ctx) {
+	if sharedWorkspace && !api.IsFreshProvisionFromContext(ctx) && !allowSharedReprovisionFromContext(ctx) {
 		if _, statErr := os.Stat(agentDir); os.IsNotExist(statErr) {
 			return "", "", "", nil, fmt.Errorf("%w: agent %q has no broker-side state directory; re-create the agent", config.ErrAgentStateDirUnavailable, agentName)
 		}

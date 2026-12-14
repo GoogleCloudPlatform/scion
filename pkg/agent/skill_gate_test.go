@@ -268,10 +268,10 @@ func TestExperimentOn(t *testing.T) {
 			t.Error("no HubAgentDefaults must turn every experiment off")
 		}
 	})
-	t.Run("local mode reads local_experiments", func(t *testing.T) {
+	t.Run("local_experiments is always ignored", func(t *testing.T) {
 		on := experimentOn(context.Background(), &config.VersionedSettings{LocalExperiments: []string{gateTestOff}})
-		if !on(gateTestOff) || on(gateTestOn) {
-			t.Error("local mode must follow local_experiments")
+		if on(gateTestOff) || on(gateTestOn) {
+			t.Error("local_experiments must be ignored")
 		}
 		if experimentOn(context.Background(), nil)(gateTestOn) {
 			t.Error("nil settings must be all off")

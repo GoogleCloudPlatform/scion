@@ -72,19 +72,17 @@ func TestBuildAgentEnv_EmptyValueDoesNotPassReservedHostEnv(t *testing.T) {
 	for _, name := range reservedHostEnvNames {
 		t.Run(name, func(t *testing.T) {
 			cfg := &api.ScionConfig{Env: map[string]string{name: ""}}
-			for _, brokerMode := range []bool{false, true} {
-				env, warnings, missing, _ := buildAgentEnv(cfg, nil, nil, brokerMode)
-				assertNoReservedValue(t, env, warnings)
-				if envToMap(env)[name] != "" {
-					t.Errorf("brokerMode=%v: %s present in agent env", brokerMode, name)
-				}
-				for _, k := range missing {
-					if k == name {
-						t.Errorf("brokerMode=%v: %s reported as missing instead of omitted", brokerMode, name)
-					}
-				}
-				assertWarnsName(t, warnings, name)
+			env, warnings, missing, _ := buildAgentEnv(cfg, nil, nil)
+			assertNoReservedValue(t, env, warnings)
+			if envToMap(env)[name] != "" {
+				t.Errorf("%s present in agent env", name)
 			}
+			for _, k := range missing {
+				if k == name {
+					t.Errorf("%s reported as missing instead of omitted", name)
+				}
+			}
+			assertWarnsName(t, warnings, name)
 		})
 	}
 }
@@ -99,7 +97,7 @@ func TestBuildAgentEnv_ExpansionOfReservedHostEnvIsEmpty(t *testing.T) {
 				"MIXED":           "prefix-${" + name + "}-suffix",
 				"${" + name + "}": "key-expansion",
 			}}
-			env, warnings, missing, _ := buildAgentEnv(cfg, nil, nil, false)
+			env, warnings, missing, _ := buildAgentEnv(cfg, nil, nil)
 			assertNoReservedValue(t, env, warnings)
 			got := envToMap(env)
 			if v, ok := got["BRACED"]; ok {
@@ -126,7 +124,7 @@ func TestBuildAgentEnv_NonReservedHostEnvStillPasses(t *testing.T) {
 		"ORDINARY_HOST_VAR": "",
 		"EXPANDED":          "x-${ORDINARY_HOST_VAR}",
 	}}
-	env, warnings, missing, _ := buildAgentEnv(cfg, nil, nil, false)
+	env, warnings, missing, _ := buildAgentEnv(cfg, nil, nil)
 	got := envToMap(env)
 	if got["ORDINARY_HOST_VAR"] != "ordinary-value" {
 		t.Errorf("ORDINARY_HOST_VAR = %q, want passthrough", got["ORDINARY_HOST_VAR"])
@@ -144,7 +142,7 @@ func TestBuildAgentEnv_ExplicitValuesForReservedNamesAreKept(t *testing.T) {
 	// host passthrough and are not refused.
 	setReservedHostEnv(t)
 	cfg := &api.ScionConfig{Env: map[string]string{"SESSION_SECRET": "literal"}}
-	env, _, _, _ := buildAgentEnv(cfg, map[string]string{"SCION_SERVER_X": "caller"}, nil, false)
+	env, _, _, _ := buildAgentEnv(cfg, map[string]string{"SCION_SERVER_X": "caller"}, nil)
 	got := envToMap(env)
 	if got["SESSION_SECRET"] != "literal" || got["SCION_SERVER_X"] != "caller" {
 		t.Errorf("explicit values not kept: %v", got)

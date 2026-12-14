@@ -1626,6 +1626,7 @@ func TestProvisionAgent_SharedWorkspaceRelocatesAgentState(t *testing.T) {
 		ProjectPath:     projectScionDir,
 		Workspace:       sharedWorkspace,
 		SharedWorkspace: true,
+		FreshProvision:  true,
 	}
 	if _, err := mgr.Provision(ctx, opts); err != nil {
 		t.Fatalf("Provision failed: %v", err)
@@ -1709,6 +1710,7 @@ func TestProvisionAgent_SharedWorkspaceMigratesLegacyState(t *testing.T) {
 		ProjectPath:     projectScionDir,
 		Workspace:       sharedWorkspace,
 		SharedWorkspace: true,
+		FreshProvision:  true,
 	}
 	if _, err := mgr.Provision(ctx, opts); err != nil {
 		t.Fatalf("Provision failed: %v", err)
@@ -1770,8 +1772,11 @@ func TestProvisionAgent_SharedWorkspaceCredentialHelper(t *testing.T) {
 	sharedWorkspace := filepath.Join(tmpDir, "shared-ws")
 	_ = os.MkdirAll(sharedWorkspace, 0755)
 
-	// Set SharedWorkspace context, with the project's recorded git remote.
-	ctx := api.ContextWithGitTokenRemote(api.ContextWithSharedWorkspace(context.Background()), "github.com/org/shared")
+	// Set SharedWorkspace context, with the hub project ID and the project's recorded git remote.
+	ctx := api.ContextWithHubProjectID(
+		api.ContextWithGitTokenRemote(api.ContextWithSharedWorkspace(context.Background()), "github.com/org/shared"),
+		"550e8400-e29b-41d4-a716-446655440000",
+	)
 
 	home, _, _, err := ProvisionAgent(ctx, "shared-agent", "claude", "", "", projectScionDir, "", "", "", sharedWorkspace)
 	if err != nil {
@@ -4403,10 +4408,9 @@ func TestPlatformSkillsHubEnabled(t *testing.T) {
 	}{
 		{name: "broker mode, no settings", ctx: brokerCtx, settings: nil, want: true},
 		{name: "broker mode, hub.enabled=false", ctx: brokerCtx, settings: &config.VersionedSettings{Hub: &config.V1HubClientConfig{Enabled: &disabled}}, want: true},
-		{name: "local, endpoint configured", ctx: context.Background(), settings: &config.VersionedSettings{Hub: &config.V1HubClientConfig{Endpoint: "http://127.0.0.1:8080"}}, want: true},
-		{name: "local, endpoint with hub.enabled=false", ctx: context.Background(), settings: &config.VersionedSettings{Hub: &config.V1HubClientConfig{Endpoint: "http://127.0.0.1:8080", Enabled: &disabled}}, want: true},
-		{name: "local, hub.enabled=true without endpoint", ctx: context.Background(), settings: &config.VersionedSettings{Hub: &config.V1HubClientConfig{Enabled: &enabled}}, want: false},
-		{name: "local, no settings", ctx: context.Background(), settings: nil, want: false},
+		{name: "no broker ctx, endpoint configured", ctx: context.Background(), settings: &config.VersionedSettings{Hub: &config.V1HubClientConfig{Endpoint: "http://127.0.0.1:8080"}}, want: true},
+		{name: "no broker ctx, hub.enabled=true without endpoint", ctx: context.Background(), settings: &config.VersionedSettings{Hub: &config.V1HubClientConfig{Enabled: &enabled}}, want: true},
+		{name: "no broker ctx, no settings", ctx: context.Background(), settings: nil, want: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

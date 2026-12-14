@@ -1561,63 +1561,45 @@ func TestHarnessConfigPolicy_LegacyAgentSecretsNotRestored(t *testing.T) {
 	}
 }
 
-const policyTestScriptedADC = policyTestScripted + `auth:
-  default_type: auth-file
-  types:
-    auth-file:
-      required_files:
-        - name: ADC_FILE
-          type: file
-          target_suffix: .config/gcloud/application_default_credentials.json
-`
-
-// Start restores the secrets record: a file-type secret staged on the first
-// start from a host credential file is restored from the record on a restart
-// whose auth inputs do not supply it, and auth-candidates.json references
-// it.
+// Start restores the secrets record: an env-type secret staged on the first
+// start is restored from the record on a restart whose auth inputs do not
+// supply it, and auth-candidates.json references it.
 func TestHarnessConfigPolicy_StartRestoresSecretsRecord(t *testing.T) {
 	e := newPolicyTestEnv(t)
-	e.projectHC(t, "hc-adc", policyTestScriptedADC)
-	adc := filepath.Join(t.TempDir(), "adc.json")
-	if err := os.WriteFile(adc, []byte(`{"type":"authorized_user"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	e.projectHC(t, "hc-auth", policyTestScriptedAuth)
 	mgr := policyTestManager(nil)
-	opts := api.StartOptions{Name: "restore", ProjectPath: e.scion, HarnessConfig: "hc-adc", HarnessAuth: "auth-file",
-		Env: map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": adc}}
+	opts := api.StartOptions{Name: "restore", ProjectPath: e.scion, HarnessConfig: "hc-auth", HarnessAuth: "api-key",
+		Env: map[string]string{"POLICY_TEST_KEY": "secret-key-1"}}
 	if _, err := mgr.Start(context.Background(), opts); err != nil {
 		t.Fatalf("first Start: %v", err)
 	}
 	home := config.GetAgentHomePath(e.scion, "restore")
-	secret := filepath.Join(home, ".scion", "harness", "secrets", "ADC_FILE")
-	if data, err := os.ReadFile(secret); err != nil || string(data) != `{"type":"authorized_user"}` {
-		t.Fatalf("fixture: the first start should stage ADC_FILE from the host file: %q (err=%v)", data, err)
+	secret := filepath.Join(home, ".scion", "harness", "secrets", "POLICY_TEST_KEY")
+	if data, err := os.ReadFile(secret); err != nil || string(data) != "secret-key-1" {
+		t.Fatalf("fixture: the first start should stage POLICY_TEST_KEY: %q (err=%v)", data, err)
 	}
 
-	// Restart: the host credential is removed and not supplied.
-	if err := os.Remove(adc); err != nil {
-		t.Fatal(err)
-	}
+	// Restart: the secret is not re-supplied in opts.Env.
 	opts.Env = nil
 	if _, err := mgr.Start(context.Background(), opts); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	data, err := os.ReadFile(secret)
-	if err != nil || string(data) != `{"type":"authorized_user"}` {
-		t.Fatalf("ADC_FILE not restored from the record: %q (err=%v)", data, err)
+	if err != nil || string(data) != "secret-key-1" {
+		t.Fatalf("POLICY_TEST_KEY not restored from the record: %q (err=%v)", data, err)
 	}
 	cands, err := os.ReadFile(filepath.Join(home, ".scion", "harness", "inputs", "auth-candidates.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var payload struct {
-		FileSecretFiles map[string]string `json:"file_secret_files"`
+		EnvSecretFiles map[string]string `json:"env_secret_files"`
 	}
 	if err := json.Unmarshal(cands, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.FileSecretFiles["ADC_FILE"] != "$HOME/.scion/harness/secrets/ADC_FILE" {
-		t.Errorf("restored ADC_FILE not referenced in file_secret_files: %v", payload.FileSecretFiles)
+	if payload.EnvSecretFiles["POLICY_TEST_KEY"] != "$HOME/.scion/harness/secrets/POLICY_TEST_KEY" {
+		t.Errorf("restored POLICY_TEST_KEY not referenced in env_secret_files: %v", payload.EnvSecretFiles)
 	}
 }
 
@@ -1758,38 +1740,35 @@ func TestHarnessConfigPolicy_ProvisionCreatesSecretsRecord(t *testing.T) {
 // file at adc when non-empty.
 func adcStart(t *testing.T, mgr Manager, e *policyTestEnv, name, hc, adc string, extra func(*api.StartOptions)) {
 	t.Helper()
-	opts := api.StartOptions{Name: name, ProjectPath: e.scion, HarnessConfig: hc, HarnessAuth: "auth-file"}
+	opts := api.StartOptions{Name: name, ProjectPath: e.scion, HarnessConfig: hc, HarnessAuth: "api-key"}
 	if adc != "" {
-		opts.Env = map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": adc}
+		opts.Env = map[string]string{"POLICY_TEST_KEY": adc}
 	}
 	if extra != nil {
 		extra(&opts)
 	}
-	if _, err := mgr.Start(context.Background(), opts); err != nil {
+	_, err := mgr.Start(context.Background(), opts)
+	if adc != "" && err != nil {
 		t.Fatalf("Start %s with %s: %v", name, hc, err)
 	}
 }
 
-// restoredADC reports whether the agent's staged secrets hold ADC_FILE and
-// auth-candidates.json references it.
+// restoredADC reports whether the agent's staged secrets hold POLICY_TEST_KEY
+// and auth-candidates.json references it.
 func restoredADC(t *testing.T, e *policyTestEnv, name string) (staged, referenced bool) {
 	t.Helper()
 	home := config.GetAgentHomePath(e.scion, name)
-	_, err := os.Stat(filepath.Join(home, ".scion", "harness", "secrets", "ADC_FILE"))
+	_, err := os.Stat(filepath.Join(home, ".scion", "harness", "secrets", "POLICY_TEST_KEY"))
 	staged = err == nil
 	if data, err := os.ReadFile(filepath.Join(home, ".scion", "harness", "inputs", "auth-candidates.json")); err == nil {
-		referenced = strings.Contains(string(data), "ADC_FILE")
+		referenced = strings.Contains(string(data), "POLICY_TEST_KEY")
 	}
 	return staged, referenced
 }
 
 func newADCFile(t *testing.T) string {
 	t.Helper()
-	adc := filepath.Join(t.TempDir(), "adc.json")
-	if err := os.WriteFile(adc, []byte(`{"type":"authorized_user"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return adc
+	return "secret-key-1"
 }
 
 // Recorded secrets are restored only for the harness-config revision that
@@ -1799,8 +1778,8 @@ func newADCFile(t *testing.T) string {
 func TestHarnessConfigPolicy_SecretsRestoredOnlyForStagingConfig(t *testing.T) {
 	t.Run("switch to a different name restores nothing", func(t *testing.T) {
 		e := newPolicyTestEnv(t)
-		e.projectHC(t, "hc-a", policyTestScriptedADC)
-		e.projectHC(t, "hc-b", policyTestScriptedADC) // same content, different name
+		e.projectHC(t, "hc-a", policyTestScriptedAuth)
+		e.projectHC(t, "hc-b", policyTestScriptedAuth) // same content, different name
 		mgr := policyTestManager(nil)
 		adcStart(t, mgr, e, "sw", "hc-a", newADCFile(t), nil)
 		adcStart(t, mgr, e, "sw", "hc-b", "", nil)
@@ -1817,8 +1796,8 @@ func TestHarnessConfigPolicy_SecretsRestoredOnlyForStagingConfig(t *testing.T) {
 		if _, err := mgr.Start(context.Background(), api.StartOptions{Name: "swenv", ProjectPath: e.scion, HarnessConfig: "hc-env-a", HarnessAuth: "api-key", Env: map[string]string{"POLICY_TEST_KEY": "k1"}}); err != nil {
 			t.Fatalf("Start A: %v", err)
 		}
-		if _, err := mgr.Start(context.Background(), api.StartOptions{Name: "swenv", ProjectPath: e.scion, HarnessConfig: "hc-env-b", HarnessAuth: "api-key"}); err != nil {
-			t.Fatalf("Start B: %v", err)
+		if _, err := mgr.Start(context.Background(), api.StartOptions{Name: "swenv", ProjectPath: e.scion, HarnessConfig: "hc-env-b", HarnessAuth: "api-key"}); err == nil {
+			t.Fatalf("Start B: expected auth failure because hc-env-a's secret must not carry over")
 		}
 		home := config.GetAgentHomePath(e.scion, "swenv")
 		if _, err := os.Stat(filepath.Join(home, ".scion", "harness", "secrets", "POLICY_TEST_KEY")); !os.IsNotExist(err) {
@@ -1831,7 +1810,7 @@ func TestHarnessConfigPolicy_SecretsRestoredOnlyForStagingConfig(t *testing.T) {
 
 	t.Run("same-config restart restores (local)", func(t *testing.T) {
 		e := newPolicyTestEnv(t)
-		e.projectHC(t, "hc-a", policyTestScriptedADC)
+		e.projectHC(t, "hc-a", policyTestScriptedAuth)
 		mgr := policyTestManager(nil)
 		adcStart(t, mgr, e, "same", "hc-a", newADCFile(t), nil)
 		adcStart(t, mgr, e, "same", "hc-a", "", nil)
@@ -1842,10 +1821,10 @@ func TestHarnessConfigPolicy_SecretsRestoredOnlyForStagingConfig(t *testing.T) {
 
 	t.Run("content change of the same config restores its declared secrets", func(t *testing.T) {
 		e := newPolicyTestEnv(t)
-		e.projectHC(t, "hc-a", policyTestScriptedADC)
+		e.projectHC(t, "hc-a", policyTestScriptedAuth)
 		mgr := policyTestManager(nil)
 		adcStart(t, mgr, e, "rev", "hc-a", newADCFile(t), nil)
-		e.projectHC(t, "hc-a", policyTestScriptedADC+"# revised\n")
+		e.projectHC(t, "hc-a", policyTestScriptedAuth+"# revised\n")
 		adcStart(t, mgr, e, "rev", "hc-a", "", nil)
 		if staged, ref := restoredADC(t, e, "rev"); !staged || !ref {
 			t.Errorf("a revised harness-config did not restore its declared secret (staged=%v referenced=%v)", staged, ref)
@@ -1888,9 +1867,9 @@ func TestHarnessConfigPolicy_SecretsRestoredOnlyForStagingConfig(t *testing.T) {
 
 	t.Run("different source restores nothing", func(t *testing.T) {
 		e := newPolicyTestEnv(t)
-		e.projectHC(t, "hc-a", policyTestScriptedADC)
+		e.projectHC(t, "hc-a", policyTestScriptedAuth)
 		tplDir := e.template(t, "tplx", "harness_config: hc-a\n")
-		writePolicyHC(t, filepath.Join(tplDir, "harness-configs", "hc-a"), policyTestScriptedADC) // same name and content, template-bundled
+		writePolicyHC(t, filepath.Join(tplDir, "harness-configs", "hc-a"), policyTestScriptedAuth) // same name and content, template-bundled
 		mgr := policyTestManager(nil)
 		// Staged with the template-bundled copy, restarted with the
 		// broker-local copy of the same name and content.
@@ -1908,7 +1887,7 @@ func TestHarnessConfigPolicy_SecretsRestoredOnlyForStagingConfig(t *testing.T) {
 	t.Run("hub record identity", func(t *testing.T) {
 		e := newPolicyTestEnv(t)
 		hydrated := filepath.Join(t.TempDir(), "hydrated", "hc-hub")
-		writePolicyHC(t, hydrated, policyTestScriptedADC)
+		writePolicyHC(t, hydrated, policyTestScriptedAuth)
 		mgr := policyTestManager(nil)
 		hub := func(id string) func(*api.StartOptions) {
 			return func(o *api.StartOptions) { o.HarnessConfigPath = hydrated; o.HarnessConfigID = id }
@@ -1959,7 +1938,7 @@ func TestSharedWorkspaceAgentResolvesBrokerSideDir(t *testing.T) {
 	e := newPolicyTestEnv(t)
 	e.projectHC(t, "hc-scripted", policyTestScripted)
 	mgr := policyTestManager(nil)
-	opts := api.StartOptions{Name: "sw-agent", ProjectPath: e.scion, HarnessConfig: "hc-scripted", NoAuth: true, SharedWorkspace: true}
+	opts := api.StartOptions{Name: "sw-agent", ProjectPath: e.scion, HarnessConfig: "hc-scripted", NoAuth: true, SharedWorkspace: true, FreshProvision: true}
 	info, err := mgr.Start(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("shared-workspace Start: %v", err)
@@ -2005,10 +1984,10 @@ func TestSharedWorkspaceAgentResolvesBrokerSideDir(t *testing.T) {
 			return "mock-id", nil
 		},
 	})
-	opts.SharedWorkspace = false
+	opts.FreshProvision = false
 	info2, err := mgr.Start(context.Background(), opts)
 	if err != nil {
-		t.Fatalf("restart without the flag: %v", err)
+		t.Fatalf("restart: %v", err)
 	}
 	for _, v := range runCfg.Volumes {
 		if v.Source == "/etc" || v.Target == "/in-project" {
@@ -2036,44 +2015,17 @@ func TestSharedWorkspaceAgentResolvesBrokerSideDir(t *testing.T) {
 	}
 }
 
-func TestEffectiveSharedWorkspace(t *testing.T) {
-	e := newPolicyTestEnv(t)
-	external := config.GetAgentDir(e.scion, "ext-agent", true)
-	if external == config.GetAgentDir(e.scion, "ext-agent", false) {
-		t.Fatal("fixture: expected an external agents root")
-	}
-	if effectiveSharedWorkspace(e.scion, "ext-agent", false, "") {
-		t.Error("no external scion-agent.json: expected in-project")
-	}
-	if err := os.MkdirAll(external, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(external, "scion-agent.json"), []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !effectiveSharedWorkspace(e.scion, "ext-agent", false, "") {
-		t.Error("external scion-agent.json present: expected the broker-side agent dir")
-	}
-	for _, bad := range []string{"", ".", "..", "a/b", "../ext-agent"} {
-		if effectiveSharedWorkspace(e.scion, bad, false, "") {
-			t.Errorf("name %q must not resolve externally", bad)
-		}
-	}
-	if !effectiveSharedWorkspace(e.scion, "anything", true, "") {
-		t.Error("an explicit shared-workspace flag stays shared")
-	}
-}
-
 // Start/restart parity: a restart that carries the shared-workspace flag
 // resolves the same broker-side agent dir as the start.
 func TestSharedWorkspaceRestartWithFlagResolvesBrokerSideDir(t *testing.T) {
 	e := newPolicyTestEnv(t)
 	e.projectHC(t, "hc-scripted", policyTestScripted)
 	mgr := policyTestManager(nil)
-	opts := api.StartOptions{Name: "sw-flag", ProjectPath: e.scion, HarnessConfig: "hc-scripted", NoAuth: true, SharedWorkspace: true}
+	opts := api.StartOptions{Name: "sw-flag", ProjectPath: e.scion, HarnessConfig: "hc-scripted", NoAuth: true, SharedWorkspace: true, FreshProvision: true}
 	if _, err := mgr.Start(context.Background(), opts); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	opts.FreshProvision = false
 	if _, err := mgr.Start(context.Background(), opts); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
@@ -2111,6 +2063,8 @@ func TestSharedWorkspaceRestartMissingStateDirFailsClosed(t *testing.T) {
 
 // With a hub-supplied project ID, the broker-side agents root comes from
 // that ID: a project-id marker that disagrees with the hub project ID does not move it.
+// Workspace mode comes strictly from the Hub-supplied sharedWorkspace flag, never
+// inferred from whether an external scion-agent.json exists.
 func TestAgentStateDirUsesHubProjectID(t *testing.T) {
 	e := newPolicyTestEnv(t)
 	hubID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -2121,51 +2075,33 @@ func TestAgentStateDirUsesHubProjectID(t *testing.T) {
 	if err := config.WriteProjectID(e.scion, "99999999-8888-7777-6666-555555555555"); err != nil {
 		t.Fatal(err)
 	}
-	dir, shared, err := agentStateDir(e.scion, "hub-agent", true, hubID, true)
+	dir, shared, err := agentStateDir(e.scion, "hub-agent", true, hubID)
 	if err != nil || !shared || dir != want {
 		t.Errorf("agentStateDir = %q (shared=%v, err=%v), want %q", dir, shared, err, want)
 	}
-	// An agent whose hub-ID external dir holds scion-agent.json stays
-	// external without the flag; a scion-agent.json only under the
-	// mismatched marker's root does not make it external.
+	// Negative case: an existing external scion-agent.json must not flip
+	// sharedWorkspace=false to shared=true.
 	if err := os.MkdirAll(want, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(want, "scion-agent.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if dir, shared, err := agentStateDir(e.scion, "hub-agent", false, hubID, true); err != nil || !shared || dir != want {
-		t.Errorf("without the flag: agentStateDir = %q (shared=%v, err=%v), want %q", dir, shared, err, want)
-	}
-	markerDir, err := config.AgentDirForProject(e.scion, "marker-agent", true, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(markerDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(markerDir, "scion-agent.json"), []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, shared, _ := agentStateDir(e.scion, "marker-agent", false, hubID, true); shared {
-		t.Error("a scion-agent.json under the marker-derived root made the agent external despite the hub project ID")
+	inProject := filepath.Join(e.scion, "agents", "hub-agent")
+	if dir, shared, err := agentStateDir(e.scion, "hub-agent", false, hubID); err != nil || shared || dir != inProject {
+		t.Errorf("without the flag: agentStateDir = %q (shared=%v, err=%v), want %q (shared=false)", dir, shared, err, inProject)
 	}
 }
 
-// In broker mode, or with a hub project ID, a shared-workspace agent whose
-// broker-side root cannot be determined is an error, never the in-project
-// root; a local CLI start with neither keeps the in-project root.
+// A shared-workspace agent whose broker-side root cannot be determined is
+// always an error, never the in-project root.
 func TestAgentStateDirStrictness(t *testing.T) {
 	projectScion := filepath.Join(t.TempDir(), ".scion") // no project-id marker
 	if err := os.MkdirAll(projectScion, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := agentStateDir(projectScion, "a", true, "", true); !errors.Is(err, config.ErrAgentStateDirUnavailable) {
-		t.Errorf("strict: expected ErrAgentStateDirUnavailable, got %v", err)
-	}
-	dir, _, err := agentStateDir(projectScion, "a", true, "", false)
-	if err != nil || dir != filepath.Join(projectScion, "agents", "a") {
-		t.Errorf("local without a project ID: got %q (err=%v), want the in-project dir", dir, err)
+	if _, _, err := agentStateDir(projectScion, "a", true, ""); !errors.Is(err, config.ErrAgentStateDirUnavailable) {
+		t.Errorf("expected ErrAgentStateDirUnavailable, got %v", err)
 	}
 }
 

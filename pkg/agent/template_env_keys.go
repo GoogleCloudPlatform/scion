@@ -192,9 +192,9 @@ func templateChainEnv(chain []*config.Template) map[string]string {
 // source emitted it), plus start warnings. Values are literal: an empty
 // value is skipped with a warning (never a host passthrough), and a value
 // containing "${" is kept as is with a warning that it is not expanded. A
-// hub-only key is skipped for a broker-mode start (skipBrokerLocalEnvKey:
-// the template env is a broker-local layer).
-func templateEnvFallback(tplEnv map[string]string, brokerMode bool, agentName string) (map[string]string, []string) {
+// hub-only key is skipped (IsHubOnlyEnvKey: the template env is a
+// broker-local layer).
+func templateEnvFallback(tplEnv map[string]string, agentName string) (map[string]string, []string) {
 	if len(tplEnv) == 0 {
 		return nil, nil
 	}
@@ -205,7 +205,7 @@ func templateEnvFallback(tplEnv map[string]string, brokerMode bool, agentName st
 		switch {
 		case k == "" || strings.Contains(k, "="):
 			continue
-		case skipBrokerLocalEnvKey(brokerMode, k):
+		case IsHubOnlyEnvKey(k):
 			util.Debugf("template env: %s skipped for agent %s (hub-only key)", k, agentName)
 		case v == "":
 			warnings = append(warnings, fmt.Sprintf("Warning: template env %s has an empty value; skipped (template env values are literal, never taken from the host)", k))

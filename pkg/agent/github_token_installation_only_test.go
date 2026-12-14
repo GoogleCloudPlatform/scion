@@ -55,7 +55,7 @@ func TestBuildTrackedAgentEnv_GitHubTokenInstallationOnlyBlocksHostAndConfigLaye
 
 	// 1. Without a Hub-minted token in extraEnv: no blocked GitHub key reaches the container.
 	tracked, warnings, _, _ := buildTrackedAgentEnv(
-		rawBundleEnv, scionCfg, nil, nil, nil, nil, defaultEnv, true, true,
+		rawBundleEnv, scionCfg, nil, nil, nil, nil, defaultEnv, true,
 	)
 	envMap := envSliceToMap(tracked.Slice())
 	for _, blocked := range []string{
@@ -93,7 +93,7 @@ func TestBuildTrackedAgentEnv_GitHubTokenInstallationOnlyBlocksHostAndConfigLaye
 		"GITHUB_TOKEN": "ghs_hub_minted_installation_token",
 	}
 	trackedWithApp, _, _, _ := buildTrackedAgentEnv(
-		rawBundleEnv, scionCfg, extraEnv, nil, extraEnv, nil, defaultEnv, true, true,
+		rawBundleEnv, scionCfg, extraEnv, nil, extraEnv, nil, defaultEnv, true,
 	)
 	envMapWithApp := envSliceToMap(trackedWithApp.Slice())
 	if envMapWithApp["GITHUB_TOKEN"] != "ghs_hub_minted_installation_token" {

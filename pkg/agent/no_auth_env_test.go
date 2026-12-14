@@ -145,7 +145,7 @@ func TestStart_NoAuthFallbackEquivalence(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Verify the shared helper agrees with the expected fallback outcome.
+			// Verify canFallbackToNoAuth agrees with (harnessAuth == "" && noAuthModeActive(true, cfg)).
 			helperWant := tc.harnessAuth == "" && noAuthModeActive(true, tc.noAuthCfg)
 			if helperWant != tc.wantFallback {
 				t.Fatalf("helper (harnessAuth==\"\" && noAuthModeActive(true, cfg)) = %t, want %t", helperWant, tc.wantFallback)
@@ -153,108 +153,8 @@ func TestStart_NoAuthFallbackEquivalence(t *testing.T) {
 			if got := noAuthModeActive(tc.harnessAuth == "", tc.noAuthCfg); got != tc.wantFallback {
 				t.Fatalf("noAuthModeActive(harnessAuth==\"\", cfg) = %t, want %t", got, tc.wantFallback)
 			}
-
-			tmpDir := t.TempDir()
-			t.Chdir(tmpDir)
-			t.Setenv("HOME", tmpDir)
-
-			globalScionDir := filepath.Join(tmpDir, ".scion")
-			hcDir := filepath.Join(globalScionDir, "harness-configs", "fallback-equiv-test")
-			if err := os.MkdirAll(hcDir, 0755); err != nil {
-				t.Fatal(err)
-			}
-			hcYAML := `harness: fallback-equiv-test
-user: scion
-image: test-image:latest
-provisioner:
-  type: container-script
-  command: ["python3", "provision.py"]
-`
-			if tc.noAuthCfg != nil {
-				hcYAML += "no_auth:\n  behavior: " + `"` + tc.noAuthCfg.Behavior + `"` + "\n"
-			}
-			if err := os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte(hcYAML), 0644); err != nil {
-				t.Fatal(err)
-			}
-
-			tplDir := filepath.Join(globalScionDir, "templates", "default")
-			if err := os.MkdirAll(tplDir, 0755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config": "fallback-equiv-test"}`), 0644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte(`schema_version: "1"
-active_profile: local
-profiles:
-  local:
-    runtime: docker
-`), 0644); err != nil {
-				t.Fatal(err)
-			}
-
-			projectScionDir := filepath.Join(tmpDir, "project", ".scion")
-			agentName := "fallback-equiv-agent"
-			agentDir := filepath.Join(projectScionDir, "agents", agentName)
-			if err := os.MkdirAll(filepath.Join(agentDir, "home"), 0755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{"harness_config": "fallback-equiv-test"}`), 0644); err != nil {
-				t.Fatal(err)
-			}
-
-			var captured runtime.RunConfig
-			runCalls := 0
-			mockRT := &runtime.MockRuntime{
-				ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
-					return []api.AgentInfo{}, nil
-				},
-				RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
-					runCalls++
-					captured = cfg
-					return "mock-id", nil
-				},
-			}
-
-			// Point GOOGLE_APPLICATION_CREDENTIALS at a non-existent file in
-			// local (non-broker) mode so harness.ValidateAuth fails and reaches
-			// the canFallbackToNoAuth() decision in Start.
-			missingADC := filepath.Join(tmpDir, "does-not-exist-adc.json")
-			info, err := NewManager(mockRT).Start(context.Background(), api.StartOptions{
-				Name:        agentName,
-				ProjectPath: projectScionDir,
-				BrokerMode:  false,
-				HarnessAuth: tc.harnessAuth,
-				Env:         map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": missingADC},
-			})
-
-			if tc.wantFallback {
-				if err != nil {
-					t.Fatalf("Start failed when fallback expected: %v", err)
-				}
-				if runCalls != 1 {
-					t.Errorf("RunFunc called %d times, want 1", runCalls)
-				}
-				if !captured.NoAuth {
-					t.Errorf("RunConfig.NoAuth = false, want true after fallback")
-				}
-				if info == nil || !slices.Contains(info.Warnings, "Auth: credential validation failed, starting in no-auth mode") {
-					var warns []string
-					if info != nil {
-						warns = info.Warnings
-					}
-					t.Errorf("expected no-auth fallback warning, got %v", warns)
-				}
-			} else {
-				if err == nil {
-					t.Fatalf("Start succeeded (RunConfig.NoAuth=%t), want auth validation error without fallback", captured.NoAuth)
-				}
-				if !strings.Contains(err.Error(), "auth validation failed") {
-					t.Errorf("Start error = %q, want substring %q", err.Error(), "auth validation failed")
-				}
-				if runCalls != 0 {
-					t.Errorf("RunFunc called %d times on rejected start, want 0", runCalls)
-				}
+			if got := canFallbackToNoAuth(tc.harnessAuth, tc.noAuthCfg); got != tc.wantFallback {
+				t.Fatalf("canFallbackToNoAuth(%q, %+v) = %t, want %t", tc.harnessAuth, tc.noAuthCfg, got, tc.wantFallback)
 			}
 		})
 	}

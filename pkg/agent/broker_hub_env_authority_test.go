@@ -70,7 +70,7 @@ func TestBuildAgentEnv_BrokerModeSkipsConfigTZ(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &api.ScionConfig{Env: tc.cfgEnv}
 			cfgBefore := cloneEnv(tc.cfgEnv)
-			env, warnings, missing, dropped := buildAgentEnv(cfg, tc.extraEnv, nil, true)
+			env, warnings, missing, dropped := buildAgentEnv(cfg, tc.extraEnv, nil)
 
 			got := envListToMap(env)
 			if tc.wantTZ == "" {
@@ -90,29 +90,6 @@ func TestBuildAgentEnv_BrokerModeSkipsConfigTZ(t *testing.T) {
 				t.Errorf("scionCfg.Env was mutated: %s", testutil.DiffEnvMaps(cfgBefore, cfg.Env))
 			}
 		})
-	}
-}
-
-// TestBuildAgentEnv_SoloModeKeepsTZ pins that solo mode is unchanged: an
-// empty TZ marker still passes the host value through, and a config TZ still
-// reaches the container.
-func TestBuildAgentEnv_SoloModeKeepsTZ(t *testing.T) {
-	t.Setenv("TZ", "Asia/Tokyo")
-
-	env, _, missing, dropped := buildAgentEnv(&api.ScionConfig{Env: map[string]string{"TZ": ""}}, nil, nil, false)
-	if got := envListToMap(env)["TZ"]; got != "Asia/Tokyo" {
-		t.Errorf("solo empty marker: TZ = %q, want the host value Asia/Tokyo", got)
-	}
-	if len(dropped) != 0 || len(missing) != 0 {
-		t.Errorf("solo mode must drop nothing: dropped=%v missing=%v", dropped, missing)
-	}
-
-	env, _, _, dropped = buildAgentEnv(&api.ScionConfig{Env: map[string]string{"TZ": "Europe/Paris"}}, nil, nil, false)
-	if got := envListToMap(env)["TZ"]; got != "Europe/Paris" {
-		t.Errorf("solo config value: TZ = %q, want Europe/Paris", got)
-	}
-	if len(dropped) != 0 {
-		t.Errorf("solo mode must drop nothing: dropped=%v", dropped)
 	}
 }
 
@@ -137,15 +114,6 @@ func TestResolveAuthEnvOverlay_BrokerModeSkipsHarnessConfigEntryTZ(t *testing.T)
 	want := []droppedBrokerEnv{{Key: "TZ", Value: "Europe/Paris", Layer: envLayerHarnessConfigEntry}}
 	if !slices.Equal(dropped, want) {
 		t.Errorf("dropped = %+v, want %+v", dropped, want)
-	}
-
-	solo := api.StartOptions{}
-	_, dropped = resolveAuthEnvOverlay(&solo, settings, "", "claude-cfg")
-	if solo.Env["TZ"] != "Europe/Paris" {
-		t.Errorf("solo mode: harness-config entry TZ = %q, want Europe/Paris", solo.Env["TZ"])
-	}
-	if len(dropped) != 0 {
-		t.Errorf("solo mode must drop nothing: %v", dropped)
 	}
 }
 
@@ -365,26 +333,6 @@ func TestStart_BrokerMode_EmptyTZMarkerDoesNotLeakHostTZ(t *testing.T) {
 		if strings.Contains(w, "TZ") {
 			t.Errorf("an empty TZ marker should not produce a warning, got %q", w)
 		}
-	}
-}
-
-// TestStart_SoloMode_EmptyTZMarkerPassesHostTZ pins that solo mode is
-// unchanged: a TZ "" marker still passes the host TZ through.
-func TestStart_SoloMode_EmptyTZMarkerPassesHostTZ(t *testing.T) {
-	t.Setenv("TZ", "Asia/Tokyo")
-	projectScionDir, _ := startTZFixture(t, "", `""`)
-
-	var captured []string
-	mgr := NewManager(capturingRuntime(&captured))
-	if _, err := mgr.Start(context.Background(), api.StartOptions{
-		Name:        "tz-agent",
-		ProjectPath: projectScionDir,
-		NoAuth:      true,
-	}); err != nil {
-		t.Fatalf("Start failed: %v", err)
-	}
-	if got := envListToMap(captured)["TZ"]; got != "Asia/Tokyo" {
-		t.Errorf("solo container TZ = %q, want the host value Asia/Tokyo", got)
 	}
 }
 

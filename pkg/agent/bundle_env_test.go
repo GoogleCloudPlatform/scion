@@ -96,7 +96,7 @@ func TestBuildAgentEnvWithBundle_LiteralAndHubFill(t *testing.T) {
 		"HUB_FILLED": "from-hub",
 	}
 
-	envSlice, warnings, missingKeys, _, provenance := buildAgentEnvWithBundle(bundle, nil, extra, nil, true)
+	envSlice, warnings, missingKeys, _, provenance := buildAgentEnvWithBundle(bundle, nil, extra, nil)
 	sort.Strings(missingKeys)
 
 	envMap := make(map[string]string, len(envSlice))

@@ -111,13 +111,6 @@ func TestInjectHostCredentialFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("non-broker mode injects nothing", func(t *testing.T) {
-		opts := &api.StartOptions{HostCredentialFiles: true}
-		if injected := injectHostCredentialFiles(opts, meta, home); injected != nil || opts.ResolvedSecrets != nil {
-			t.Fatalf("expected nothing, got %v / %+v", injected, opts.ResolvedSecrets)
-		}
-	})
-
 	t.Run("nil auth metadata injects nothing", func(t *testing.T) {
 		opts := &api.StartOptions{BrokerMode: true, HostCredentialFiles: true}
 		if injected := injectHostCredentialFiles(opts, nil, home); injected != nil || opts.ResolvedSecrets != nil {

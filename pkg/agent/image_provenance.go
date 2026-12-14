@@ -213,7 +213,7 @@ func ProvisionedProfile(projectPath, agentName string, sharedWorkspace bool, hub
 		return "", false, nil
 	}
 	// The broker's callers are always strict (broker mode).
-	agentDir, shared, err := AgentStateDir(projectDir, agentName, sharedWorkspace, hubProjectID, true)
+	agentDir, shared, err := AgentStateDir(projectDir, agentName, sharedWorkspace, hubProjectID)
 	if err != nil {
 		if shared {
 			return "", false, agentStateDirUnavailable(agentName, err)
@@ -299,7 +299,7 @@ func ProvisionedTemplateHash(projectPath, agentName string, sharedWorkspace bool
 	if err != nil {
 		return ""
 	}
-	agentDir, _, err := AgentStateDir(projectDir, agentName, sharedWorkspace, hubProjectID, true)
+	agentDir, _, err := AgentStateDir(projectDir, agentName, sharedWorkspace, hubProjectID)
 	if err != nil {
 		return ""
 	}

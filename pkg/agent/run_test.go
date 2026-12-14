@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -179,8 +180,11 @@ func TestStartResumeNonExistentAgent(t *testing.T) {
 		t.Errorf("expected error message to contain 'cannot resume agent', got: %v", err)
 	}
 
-	if !strings.Contains(err.Error(), "does not exist") {
-		t.Errorf("expected error message to contain 'does not exist', got: %v", err)
+	if !errors.Is(err, config.ErrAgentStateDirUnavailable) {
+		t.Errorf("expected ErrAgentStateDirUnavailable, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "broker-side state directory is missing") {
+		t.Errorf("expected error message to mention missing broker-side state directory, got: %v", err)
 	}
 }
 

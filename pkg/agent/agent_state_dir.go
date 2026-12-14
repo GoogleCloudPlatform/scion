@@ -16,15 +16,11 @@ package agent
 
 // AgentStateDir is the exported form of agentStateDir, the single resolution
 // of an agent's broker-side state directory that GetAgent and ProvisionAgent
-// use. It returns the directory and the effective shared-workspace flag (true
-// also when the request does not say so but the agent's state is stored in
-// the external agents root). strict is broker mode or a Hub-supplied project
-// ID, as for withAgentStateDir. See effectiveSharedWorkspace for the
-// exception when the external root is the project's own agents root.
+// use. It returns the directory and the shared-workspace flag.
 //
 // Callers that read the agent's state outside GetAgent — the broker's runtime
 // classification (ProvisionedProfile) and Start's provenance pre-check — use
 // it so they read the same record GetAgent will (ptone/scion#1799).
-func AgentStateDir(projectDir, agentName string, sharedWorkspace bool, hubProjectID string, strict bool) (dir string, shared bool, err error) {
-	return agentStateDir(projectDir, agentName, sharedWorkspace, hubProjectID, strict)
+func AgentStateDir(projectDir, agentName string, sharedWorkspace bool, hubProjectID string) (dir string, shared bool, err error) {
+	return agentStateDir(projectDir, agentName, sharedWorkspace, hubProjectID)
 }

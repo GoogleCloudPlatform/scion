@@ -120,10 +120,10 @@ func TestMandatoryBoilerplate_KeyPlatformSkillsTOC(t *testing.T) {
 	}
 }
 
-// TestProvisionAgent_BoilerplateFollowsLocalExperiments: provisioning
-// renders the boilerplate gates from the agent's experiment state (here the
-// local settings' local_experiments).
-func TestProvisionAgent_BoilerplateFollowsLocalExperiments(t *testing.T) {
+// TestProvisionAgent_BoilerplateFollowsHubExperiments: provisioning
+// renders the boilerplate gates from the Hub's experiment state (ignoring
+// local_experiments on the broker host).
+func TestProvisionAgent_BoilerplateFollowsHubExperiments(t *testing.T) {
 	mockRuntimeForTest(t)
 	tmpDir := t.TempDir()
 	oldWd, _ := os.Getwd()
@@ -143,7 +143,8 @@ func TestProvisionAgent_BoilerplateFollowsLocalExperiments(t *testing.T) {
 	if data[len(data)-1] != '\n' {
 		data = append(data, '\n')
 	}
-	data = append(data, "local_experiments:\n  - "+experiments.AgentSecrets+"\n"...)
+	// local_experiments has Decisions set, which must be ignored in favor of HubAgentDefaults.
+	data = append(data, "local_experiments:\n  - "+experiments.Decisions+"\n"...)
 	if err := os.WriteFile(settingsPath, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -160,17 +161,20 @@ func TestProvisionAgent_BoilerplateFollowsLocalExperiments(t *testing.T) {
 	}
 	_ = os.Chdir(filepath.Dir(projectScionDir))
 
-	agentHome, _, _, err := ProvisionAgent(context.Background(), "toc-agent", "toc-tpl", "", "", projectScionDir, "", "", "", "")
+	ctx := api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{
+		Experiments: []string{experiments.AgentSecrets},
+	})
+	agentHome, _, _, err := ProvisionAgent(ctx, "toc-agent", "toc-tpl", "", "", projectScionDir, "", "", "", "")
 	if err != nil {
 		t.Fatalf("ProvisionAgent: %v", err)
 	}
 	got := readFileString(t, filepath.Join(agentHome, "agents.md"))
 	if !strings.Contains(got, gatedTOCLines[experiments.AgentSecrets]) {
-		t.Errorf("agents.md lacks the %s entry with the experiment on locally:\n%s", experiments.AgentSecrets, got)
+		t.Errorf("agents.md lacks the %s entry with the experiment on via hub defaults:\n%s", experiments.AgentSecrets, got)
 	}
 	for _, id := range []string{experiments.Decisions, experiments.CommandRequests} {
 		if strings.Contains(got, gatedTOCLines[id]) {
-			t.Errorf("agents.md carries the %s entry with the experiment off:\n%s", id, got)
+			t.Errorf("agents.md carries the %s entry with the experiment off on hub:\n%s", id, got)
 		}
 	}
 }

@@ -63,7 +63,7 @@ func sharedConfigProject(t *testing.T) (root, home string) {
 func TestEffectiveSharedWorkspace_SharedProjectConfig(t *testing.T) {
 	root, home := sharedConfigProject(t)
 	scionDir := filepath.Join(root, config.DotScion)
-	dir, shared, err := AgentStateDir(scionDir, "a1", false, sharedCfgProjectID, true)
+	dir, shared, err := AgentStateDir(scionDir, "a1", false, sharedCfgProjectID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestEffectiveSharedWorkspace_SharedProjectConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "scion-agent.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, shared, _ := AgentStateDir(scionDir, "a1", false, sharedCfgProjectID, true); shared {
+	if _, shared, _ := AgentStateDir(scionDir, "a1", false, sharedCfgProjectID); shared {
 		t.Error("state in the forced external root must not flip the agent to shared-workspace")
 	}
 }
@@ -186,6 +186,8 @@ func TestStart_SharedProjectRoot(t *testing.T) {
 				ProjectPath:     root,
 				NoAuth:          true,
 				SharedWorkspace: true,
+				FreshProvision:  true,
+				HubProjectID:    sharedRootUUID,
 				Env: map[string]string{
 					"SCION_AGENT_ID":   "agent-5823",
 					"SCION_PROJECT_ID": sharedRootUUID,

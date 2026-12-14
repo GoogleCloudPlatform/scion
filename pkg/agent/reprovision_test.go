@@ -1045,7 +1045,7 @@ func TestReprovision_ExplicitMount_HubProjectIDRequiresHubRootDir(t *testing.T) 
 	agentName := "in-project-only"
 	workspace := t.TempDir()
 	// Provisioned locally (no hub project ID, no marker): in-project.
-	if _, _, _, err := ProvisionAgent(api.ContextWithSharedWorkspace(context.Background()), agentName, "default", "", "", scionDir, "", "created", "", workspace); err != nil {
+	if _, _, _, err := ProvisionAgent(context.Background(), agentName, "default", "", "", scionDir, "", "created", "", workspace); err != nil {
 		t.Fatalf("initial ProvisionAgent: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(config.GetAgentDir(scionDir, agentName, false), "scion-agent.json")); err != nil {
@@ -1075,7 +1075,7 @@ func TestReprovision_ExplicitMount_StrictWithoutRootRefused(t *testing.T) {
 	scionDir, _ := reprovisionSetup(t)
 	agentName := "no-root"
 	workspace := t.TempDir()
-	if _, _, _, err := ProvisionAgent(api.ContextWithSharedWorkspace(context.Background()), agentName, "default", "", "", scionDir, "", "created", "", workspace); err != nil {
+	if _, _, _, err := ProvisionAgent(context.Background(), agentName, "default", "", "", scionDir, "", "created", "", workspace); err != nil {
 		t.Fatalf("initial ProvisionAgent: %v", err)
 	}
 	_, err := NewManager(&runtime.MockRuntime{}).Reprovision(context.Background(), api.StartOptions{

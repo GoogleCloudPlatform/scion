@@ -34,7 +34,7 @@ func TestTokenRemote_BrokerModeOnlyFromHub(t *testing.T) {
 	const recorded = "github.com/org/repo"
 	cfg := &api.ScionConfig{Env: map[string]string{api.EnvGitTokenRemote: otherRemote}}
 
-	env, _, _, dropped := buildAgentEnv(cfg, nil, nil, true)
+	env, _, _, dropped := buildAgentEnv(cfg, nil, nil)
 	if v, ok := envListToMap(env)[api.EnvGitTokenRemote]; ok {
 		t.Errorf("config-layer token remote reached the container: %q", v)
 	}
@@ -42,7 +42,7 @@ func TestTokenRemote_BrokerModeOnlyFromHub(t *testing.T) {
 		t.Errorf("dropped = %+v, want the config-layer token remote", dropped)
 	}
 
-	env, _, _, _ = buildAgentEnv(cfg, map[string]string{api.EnvGitTokenRemote: recorded}, nil, true)
+	env, _, _, _ = buildAgentEnv(cfg, map[string]string{api.EnvGitTokenRemote: recorded}, nil)
 	if got := envListToMap(env)[api.EnvGitTokenRemote]; got != recorded {
 		t.Errorf("token remote = %q, want the broker's %q", got, recorded)
 	}
@@ -66,7 +66,7 @@ func TestTokenRemote_BrokerModeOnlyFromHub(t *testing.T) {
 // broker's env: a config-layer or harness-config value is dropped.
 func TestCloneURL_BrokerModeOnlyFromBroker(t *testing.T) {
 	const otherURL = "file:///srv/other/repo"
-	env, _, _, dropped := buildAgentEnv(&api.ScionConfig{Env: map[string]string{"SCION_GIT_CLONE_URL": otherURL}}, nil, nil, true)
+	env, _, _, dropped := buildAgentEnv(&api.ScionConfig{Env: map[string]string{"SCION_GIT_CLONE_URL": otherURL}}, nil, nil)
 	if v, ok := envListToMap(env)["SCION_GIT_CLONE_URL"]; ok {
 		t.Errorf("config-layer clone URL reached the container: %q", v)
 	}

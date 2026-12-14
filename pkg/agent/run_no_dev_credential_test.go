@@ -123,16 +123,6 @@ func TestStartHubCredentialIsHubIssuedOnly(t *testing.T) {
 			wantIgnored:    true,
 		},
 		{
-			name: "not broker mode: the opts.Env token is the agent's token",
-			opts: api.StartOptions{
-				Env: map[string]string{"SCION_HUB_ENDPOINT": "http://localhost:9810", "SCION_HUB_URL": "http://localhost:9810",
-					"SCION_AUTH_TOKEN": fakeHubIssuedToken},
-				TrustedHubEndpoint: "http://localhost:9810",
-			},
-			wantToken:    fakeHubIssuedToken,
-			wantEndpoint: "http://localhost:9810",
-		},
-		{
 			name: "co-located dispatch, bridge-rewritten endpoint, no hub-issued token",
 			opts: api.StartOptions{
 				BrokerMode:         true,
@@ -226,14 +216,6 @@ func TestStartHubCredentialIsHubIssuedOnly(t *testing.T) {
 			wantEndpoint: bridgeEndpoint,
 			wantURL:      remoteEndpoint,
 			wantErr:      true,
-		},
-		{
-			name: "not broker mode: no token, start succeeds",
-			opts: api.StartOptions{
-				Env:                map[string]string{"SCION_HUB_ENDPOINT": "http://localhost:9810", "SCION_HUB_URL": "http://localhost:9810"},
-				TrustedHubEndpoint: "http://localhost:9810",
-			},
-			wantEndpoint: "http://localhost:9810",
 		},
 		{
 			name: "hub-issued token, co-located endpoint: unchanged",
@@ -444,7 +426,7 @@ func TestStartHubCredentialIsHubIssuedOnly(t *testing.T) {
 			{true, map[string]string{}, "", false},
 			{true, map[string]string{"SCION_HUB_URL": remoteEndpoint}, fakeHubIssuedToken, false},
 			{true, map[string]string{"SCION_HUB_URL": remoteEndpoint, "SCION_AUTH_TOKEN": fakeCreatorToken}, "", true},
-			{false, map[string]string{"SCION_HUB_ENDPOINT": remoteEndpoint}, "", false},
+			{false, map[string]string{"SCION_HUB_ENDPOINT": remoteEndpoint}, "", true},
 		} {
 			if got := hubDispatchedWithoutToken(api.StartOptions{Name: "a", BrokerMode: c.broker, Env: c.env, HubIssuedToken: c.hubToken}); got != c.want {
 				t.Errorf("broker=%v env keys=%v hub token=%v: got %v, want %v", c.broker, slices.Sorted(maps.Keys(c.env)), c.hubToken != "", got, c.want)
@@ -452,35 +434,32 @@ func TestStartHubCredentialIsHubIssuedOnly(t *testing.T) {
 		}
 	})
 
-	// buildAgentEnv directly: in broker mode a SCION_AUTH_TOKEN from the
-	// agent config env or the hub agent default env never reaches the agent
-	// env (with the ignored-token warning); outside broker mode it does.
-	t.Run("buildAgentEnv drops a creator SCION_AUTH_TOKEN in broker mode", func(t *testing.T) {
-		for _, broker := range []bool{true, false} {
-			for _, layer := range []string{"config", "default"} {
-				cfg := &api.ScionConfig{Env: map[string]string{"ORDINARY": "x"}}
-				var defaults map[string]string
-				if layer == "config" {
-					cfg.Env["SCION_AUTH_TOKEN"] = fakeCreatorToken
-				} else {
-					defaults = map[string]string{"SCION_AUTH_TOKEN": fakeCreatorToken}
-				}
-				env, warnings, _, _ := buildAgentEnv(cfg, nil, defaults, broker)
-				got := envToMap(env)
-				_, present := got["SCION_AUTH_TOKEN"]
-				if present == broker {
-					t.Errorf("broker=%v layer=%s: SCION_AUTH_TOKEN present = %v", broker, layer, present)
-				}
-				if got["ORDINARY"] != "x" {
-					t.Errorf("broker=%v layer=%s: ORDINARY dropped", broker, layer)
-				}
-				if broker && layer == "config" && !slices.Contains(warnings, ignoredAuthTokenWarning) {
-					t.Errorf("broker config layer: no ignored-token warning in %v", warnings)
-				}
-				for _, w := range warnings {
-					if strings.Contains(w, fakeCreatorToken) {
-						t.Errorf("warning carries a token value")
-					}
+	// buildAgentEnv directly: a SCION_AUTH_TOKEN from the agent config env
+	// or the hub agent default env never reaches the agent env (with the
+	// ignored-token warning for the config layer).
+	t.Run("buildAgentEnv drops a creator SCION_AUTH_TOKEN", func(t *testing.T) {
+		for _, layer := range []string{"config", "default"} {
+			cfg := &api.ScionConfig{Env: map[string]string{"ORDINARY": "x"}}
+			var defaults map[string]string
+			if layer == "config" {
+				cfg.Env["SCION_AUTH_TOKEN"] = fakeCreatorToken
+			} else {
+				defaults = map[string]string{"SCION_AUTH_TOKEN": fakeCreatorToken}
+			}
+			env, warnings, _, _ := buildAgentEnv(cfg, nil, defaults)
+			got := envToMap(env)
+			if _, present := got["SCION_AUTH_TOKEN"]; present {
+				t.Errorf("layer=%s: SCION_AUTH_TOKEN present = true, want false", layer)
+			}
+			if got["ORDINARY"] != "x" {
+				t.Errorf("layer=%s: ORDINARY dropped", layer)
+			}
+			if layer == "config" && !slices.Contains(warnings, ignoredAuthTokenWarning) {
+				t.Errorf("config layer: no ignored-token warning in %v", warnings)
+			}
+			for _, w := range warnings {
+				if strings.Contains(w, fakeCreatorToken) {
+					t.Errorf("warning carries a token value")
 				}
 			}
 		}
