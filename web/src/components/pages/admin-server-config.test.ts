@@ -936,8 +936,14 @@ describe('scion-page-admin-server-config', () => {
       await el.handleSave();
       const payload = captured!;
       const savedHub = (payload.server as Record<string, Record<string, unknown>>).hub;
-      expect(savedHub.auto_suspend_idle).toBe(true);
+      expect(savedHub).not.toHaveProperty('auto_suspend_idle');
       expect(savedHub.idle_suspend_after).toBe('45m');
+
+      // Changing auto_suspend_idle explicitly sends the new value.
+      el.hubAutoSuspendIdle = false;
+      await el.handleSave();
+      const savedHub2 = (captured!.server as Record<string, Record<string, unknown>>).hub;
+      expect(savedHub2.auto_suspend_idle).toBe(false);
 
       const text = (id: string): string =>
         (element.shadowRoot?.querySelector(`[data-testid="${id}"]`)?.textContent ?? '').replace(
@@ -6881,6 +6887,16 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
         agent_defaults: {
           koanf_paths: [...sections.agent_defaults.koanf_paths, 'default_runtime_broker'],
         },
+        lifecycle: {
+          koanf_paths: [
+            ...sections.lifecycle.koanf_paths,
+            'server.hub.auto_suspend_idle',
+            'server.hub.idle_suspend_after',
+          ],
+        },
+        gcp_iam: {
+          koanf_paths: ['server.hub.gcp_iam_check_mode', 'server.hub.gcp_iam_deny_unknown_policy'],
+        },
       },
     };
   }
@@ -7187,6 +7203,276 @@ describe('settings the page must not write unless changed (ptone/scion#3913)', (
       await save(element);
       expect(bodies[0]!.default_runtime_broker).toBe('');
     });
+  });
+
+  describe('defaulted fields not pinned on unrelated save (ptone/scion#5575)', () => {
+    /** GET with none of the defaulted auth, broker, native_chat, gcp_iam or lifecycle *bool keys set. */
+    function unsetDefaultsConfig(
+      tier: 'db' | 'file',
+      extra: Record<string, unknown> = {}
+    ): Record<string, any> {
+      const cfg = unsetConfig(tier, extra) as Record<string, any>;
+      delete cfg.server.auth.user_access_mode;
+      delete cfg.server.auth.default_user_role;
+      delete cfg.server.broker.auto_provide;
+      delete cfg.server.native_chat;
+      delete cfg.server.hub.gcp_iam_check_mode;
+      delete cfg.server.hub.gcp_iam_deny_unknown_policy;
+      delete cfg.server.hub.soft_delete_retain_files;
+      delete cfg.server.hub.auto_suspend_stalled;
+      delete cfg.server.hub.auto_suspend_idle;
+      return cfg;
+    }
+
+    async function renderAccess(
+      cfg: Record<string, unknown>,
+      bodies: Array<Record<string, any>>
+    ): Promise<HTMLElement> {
+      const base = createFetchHandler(cfg, {
+        schemaResponse: triStateSchema(),
+        putHandler: (body) => {
+          bodies.push(body);
+          return { status: 200, body: { reload: { applied: [] } } };
+        },
+      });
+      return createAccessComponent(base);
+    }
+
+    async function saveReal(el: HTMLElement): Promise<void> {
+      const btn = queryAll(el, 'sl-button[variant="primary"]').find(
+        (b) => b.textContent?.trim() === 'Save & Reload'
+      );
+      (btn as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await (el as any).updateComplete;
+    }
+
+    it('file-mode unrelated save leaves all untouched defaulted Server Config fields out of the payload', async () => {
+      const bodies: Array<Record<string, any>> = [];
+      element = await render(unsetDefaultsConfig('file'), bodies);
+      const el = element as any;
+      // Displayed defaults are still shown in the form.
+      expect(el.brokerAutoProvide).toBe(true);
+      expect(el.nativeChatEnabled).toBe(true);
+
+      // Edit an unrelated field and save.
+      el.defaultTemplate = 'claude';
+      await saveReal(element);
+      expect(bodies).toHaveLength(1);
+      const srv = bodies[0]!.server ?? {};
+      expect(srv.broker ?? {}).not.toHaveProperty('auto_provide');
+      expect(srv).not.toHaveProperty('native_chat');
+    });
+
+    it.each(['db', 'file'] as const)(
+      'saving an unrelated access field leaves untouched user_access_mode, default_user_role, and gcp_iam fields out (settings_tier=%s)',
+      async (tier) => {
+        const bodies: Array<Record<string, any>> = [];
+        element = await renderAccess(unsetDefaultsConfig(tier), bodies);
+        const el = element as any;
+        expect(el.authUserAccessMode).toBe('open');
+        expect(el.authDefaultUserRole).toBe('member');
+        expect(el.hubGcpIamCheckMode).toBe('off');
+        expect(el.hubGcpIamDenyUnknownPolicy).toBe('fail-open');
+
+        // Touch a sibling field in `access` (authorized_domains).
+        el.authAuthorizedDomains = 'corp.example.com';
+        await saveReal(element);
+        expect(bodies).toHaveLength(1);
+        const srv = bodies[0]!.server ?? {};
+        expect(srv.auth?.authorized_domains).toEqual(['corp.example.com']);
+        expect(srv.auth ?? {}).not.toHaveProperty('user_access_mode');
+        expect(srv.auth ?? {}).not.toHaveProperty('default_user_role');
+        expect(srv.hub ?? {}).not.toHaveProperty('gcp_iam_check_mode');
+        expect(srv.hub ?? {}).not.toHaveProperty('gcp_iam_deny_unknown_policy');
+      }
+    );
+
+    it.each(['db', 'file'] as const)(
+      'saving a sibling lifecycle field leaves untouched lifecycle boolean fields out (settings_tier=%s)',
+      async (tier) => {
+        const bodies: Array<Record<string, any>> = [];
+        element = await renderOps(unsetDefaultsConfig(tier), bodies);
+        const el = element as any;
+        expect(el.hubSoftDeleteRetainFiles).toBe(false);
+        expect(el.hubAutoSuspendStalled).toBe(false);
+        expect(el.hubAutoSuspendIdle).toBe(false);
+
+        // Touch a sibling field in `lifecycle` (soft_delete_retention).
+        el.hubSoftDeleteRetention = '48h';
+        await saveReal(element);
+        expect(bodies).toHaveLength(1);
+        const srv = bodies[0]!.server ?? {};
+        expect(srv.hub?.soft_delete_retention).toBe('48h');
+        expect(srv.hub ?? {}).not.toHaveProperty('soft_delete_retain_files');
+        expect(srv.hub ?? {}).not.toHaveProperty('auto_suspend_stalled');
+        expect(srv.hub ?? {}).not.toHaveProperty('auto_suspend_idle');
+      }
+    );
+
+    it.each(['db', 'file'] as const)(
+      'changed Server Config fields are still sent on save (settings_tier=%s)',
+      async (tier) => {
+        const bodies: Array<Record<string, any>> = [];
+        element = await render(
+          unsetDefaultsConfig(tier, tier === 'db' ? { layer0_editable: true } : {}),
+          bodies
+        );
+        const el = element as any;
+        el.brokerAutoProvide = false;
+        el.nativeChatEnabled = false;
+
+        await saveReal(element);
+        expect(bodies).toHaveLength(1);
+        const srv = bodies[0]!.server ?? {};
+        expect(srv.broker?.auto_provide).toBe(false);
+        expect(srv.native_chat).toEqual({ enabled: false });
+      }
+    );
+
+    it.each(['db', 'file'] as const)(
+      'changed lifecycle boolean fields are still sent on save (settings_tier=%s)',
+      async (tier) => {
+        const bodies: Array<Record<string, any>> = [];
+        element = await renderOps(unsetDefaultsConfig(tier), bodies);
+        const el = element as any;
+        el.hubSoftDeleteRetainFiles = true;
+        el.hubAutoSuspendStalled = true;
+        el.hubAutoSuspendIdle = true;
+
+        await saveReal(element);
+        expect(bodies).toHaveLength(1);
+        const srv = bodies[0]!.server ?? {};
+        expect(srv.hub?.soft_delete_retain_files).toBe(true);
+        expect(srv.hub?.auto_suspend_stalled).toBe(true);
+        expect(srv.hub?.auto_suspend_idle).toBe(true);
+      }
+    );
+
+    it.each(['db', 'file'] as const)(
+      'changed access and gcp_iam fields are still sent on save (settings_tier=%s)',
+      async (tier) => {
+        const bodies: Array<Record<string, any>> = [];
+        element = await renderAccess(unsetDefaultsConfig(tier), bodies);
+        const el = element as any;
+        el.authUserAccessMode = 'invite_only';
+        el.authDefaultUserRole = 'viewer';
+        el.hubGcpIamCheckMode = 'enforce';
+        el.hubGcpIamDenyUnknownPolicy = 'fail-closed';
+
+        await saveReal(element);
+        expect(bodies).toHaveLength(1);
+        const srv = bodies[0]!.server ?? {};
+        expect(srv.auth?.user_access_mode).toBe('invite_only');
+        expect(srv.auth?.default_user_role).toBe('viewer');
+        expect(srv.hub?.gcp_iam_check_mode).toBe('enforce');
+        expect(srv.hub?.gcp_iam_deny_unknown_policy).toBe('fail-closed');
+      }
+    );
+
+    it.each(['db', 'file'] as const)(
+      'explicitly set Server Config values are omitted on unrelated save and sent when changed back to default (settings_tier=%s)',
+      async (tier) => {
+        const bodies: Array<Record<string, any>> = [];
+        const cfg = unsetDefaultsConfig(tier, tier === 'db' ? { layer0_editable: true } : {});
+        cfg.server.broker.auto_provide = false;
+        cfg.server.native_chat = { enabled: false };
+
+        element = await render(cfg, bodies);
+        const el = element as any;
+
+        // Unrelated save: none of the unchanged fields are sent.
+        el.defaultTemplate = 'claude';
+        await saveReal(element);
+        expect(bodies).toHaveLength(1);
+        const srv1 = bodies[0]!.server ?? {};
+        expect(srv1.broker ?? {}).not.toHaveProperty('auto_provide');
+        expect(srv1).not.toHaveProperty('native_chat');
+
+        // Explicitly change each stored value back to the default: each must be sent.
+        el.brokerAutoProvide = true;
+        el.nativeChatEnabled = true;
+        await saveReal(element);
+        expect(bodies).toHaveLength(2);
+        const srv2 = bodies[1]!.server ?? {};
+        expect(srv2.broker?.auto_provide).toBe(true);
+        expect(srv2.native_chat).toEqual({ enabled: true });
+      }
+    );
+
+    it.each(['db', 'file'] as const)(
+      'explicitly set lifecycle boolean values are omitted on unrelated save and sent when changed back to default (settings_tier=%s)',
+      async (tier) => {
+        const bodies: Array<Record<string, any>> = [];
+        const cfg = unsetDefaultsConfig(tier);
+        cfg.server.hub.soft_delete_retain_files = true;
+        cfg.server.hub.auto_suspend_stalled = true;
+        cfg.server.hub.auto_suspend_idle = true;
+
+        element = await renderOps(cfg, bodies);
+        const el = element as any;
+
+        // Unrelated sibling save in `lifecycle`: unchanged switches are omitted.
+        el.hubSoftDeleteRetention = '96h';
+        await saveReal(element);
+        expect(bodies).toHaveLength(1);
+        const srv1 = bodies[0]!.server ?? {};
+        expect(srv1.hub?.soft_delete_retention).toBe('96h');
+        expect(srv1.hub ?? {}).not.toHaveProperty('soft_delete_retain_files');
+        expect(srv1.hub ?? {}).not.toHaveProperty('auto_suspend_stalled');
+        expect(srv1.hub ?? {}).not.toHaveProperty('auto_suspend_idle');
+
+        // Explicitly change each stored switch back to false: each must be sent.
+        el.hubSoftDeleteRetainFiles = false;
+        el.hubAutoSuspendStalled = false;
+        el.hubAutoSuspendIdle = false;
+        await saveReal(element);
+        expect(bodies).toHaveLength(2);
+        const srv2 = bodies[1]!.server ?? {};
+        expect(srv2.hub?.soft_delete_retain_files).toBe(false);
+        expect(srv2.hub?.auto_suspend_stalled).toBe(false);
+        expect(srv2.hub?.auto_suspend_idle).toBe(false);
+      }
+    );
+
+    it.each(['db', 'file'] as const)(
+      'explicitly set access and gcp_iam values are omitted on unrelated save and sent when changed back to default (settings_tier=%s)',
+      async (tier) => {
+        const bodies: Array<Record<string, any>> = [];
+        const cfg = unsetDefaultsConfig(tier);
+        cfg.server.auth.user_access_mode = 'domain_restricted';
+        cfg.server.auth.default_user_role = 'viewer';
+        cfg.server.hub.gcp_iam_check_mode = 'enforce';
+        cfg.server.hub.gcp_iam_deny_unknown_policy = 'fail-closed';
+
+        element = await renderAccess(cfg, bodies);
+        const el = element as any;
+
+        // Unrelated save in `access`: unchanged fields are omitted.
+        el.authAuthorizedDomains = 'other.example.com';
+        await saveReal(element);
+        expect(bodies).toHaveLength(1);
+        const srv1 = bodies[0]!.server ?? {};
+        expect(srv1.auth?.authorized_domains).toEqual(['other.example.com']);
+        expect(srv1.auth ?? {}).not.toHaveProperty('user_access_mode');
+        expect(srv1.auth ?? {}).not.toHaveProperty('default_user_role');
+        expect(srv1.hub ?? {}).not.toHaveProperty('gcp_iam_check_mode');
+        expect(srv1.hub ?? {}).not.toHaveProperty('gcp_iam_deny_unknown_policy');
+
+        // Explicitly change each stored value back to the default: each must be sent.
+        el.authUserAccessMode = 'open';
+        el.authDefaultUserRole = 'member';
+        el.hubGcpIamCheckMode = 'off';
+        el.hubGcpIamDenyUnknownPolicy = 'fail-open';
+        await saveReal(element);
+        expect(bodies).toHaveLength(2);
+        const srv2 = bodies[1]!.server ?? {};
+        expect(srv2.auth?.user_access_mode).toBe('open');
+        expect(srv2.auth?.default_user_role).toBe('member');
+        expect(srv2.hub?.gcp_iam_check_mode).toBe('off');
+        expect(srv2.hub?.gcp_iam_deny_unknown_policy).toBe('fail-open');
+      }
+    );
   });
 });
 

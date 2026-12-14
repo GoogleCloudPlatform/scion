@@ -2070,9 +2070,12 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private hubAdminEmails = '';
   @state() private hubSoftDeleteRetention = '';
   @state() private hubSoftDeleteRetainFiles = false;
+  private loadedHubSoftDeleteRetainFiles = false;
   @state() private hubAutoSuspendStalled = false;
+  private loadedHubAutoSuspendStalled = false;
   @state() private hubStalledThreshold = '';
   @state() private hubAutoSuspendIdle = false;
+  private loadedHubAutoSuspendIdle = false;
   @state() private hubIdleSuspendAfter = '';
   // Agent start timing (server.hub.start_*, lifecycle section;
   // ptone/scion#3925). "" is unset: the hub's coded default applies.
@@ -2095,6 +2098,7 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private brokerName = '';
   @state() private brokerNickname = '';
   @state() private brokerAutoProvide = true; // absent means on
+  private loadedBrokerAutoProvide = true;
   @state() private brokerInstances: V1RuntimeBrokerInstanceConfig[] = [];
   private loadedBrokerInstances: V1RuntimeBrokerInstanceConfig[] = [];
   @state() private brokerInstancesTouched = false;
@@ -2112,7 +2116,9 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private authDevToken = '';
   @state() private authAuthorizedDomains = '';
   @state() private authUserAccessMode = 'open';
+  private loadedAuthUserAccessMode = 'open';
   @state() private authDefaultUserRole = 'member';
+  private loadedAuthDefaultUserRole = 'member';
   @state() private defaultUserRoleWarning: DefaultUserRoleWarning | null = null;
   @state() private eligibleDefaultRoles: EligibleDefaultRole[] = [];
   @state() private ineligibleDefaultRoles: IneligibleDefaultRole[] = [];
@@ -2176,6 +2182,7 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   // Native Chat — default ON, matching the server's absent-means-enabled rule.
   @state() private nativeChatEnabled = true;
+  private loadedNativeChatEnabled = true;
   /**
    * The Layer-0 / file-only part of the save payload as built right after
    * the form was populated. A workstation save sends only the leaves that
@@ -3443,9 +3450,12 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.hubAdminEmails = (hubBlock.admin_emails || []).join(', ');
     this.hubSoftDeleteRetention = hubBlock.soft_delete_retention || '';
     this.hubSoftDeleteRetainFiles = hubBlock.soft_delete_retain_files || false;
+    this.loadedHubSoftDeleteRetainFiles = this.hubSoftDeleteRetainFiles;
     this.hubAutoSuspendStalled = hubBlock.auto_suspend_stalled || false;
+    this.loadedHubAutoSuspendStalled = this.hubAutoSuspendStalled;
     this.hubStalledThreshold = hubBlock.stalled_threshold || '';
     this.hubAutoSuspendIdle = hubBlock.auto_suspend_idle || false;
+    this.loadedHubAutoSuspendIdle = this.hubAutoSuspendIdle;
     this.hubIdleSuspendAfter = hubBlock.idle_suspend_after || '';
     this.hubStartTimings = startTimingsFrom(hubBlock);
     this.loadedStartTimings = { ...this.hubStartTimings };
@@ -3465,6 +3475,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.brokerNickname = brokerBlock.broker_nickname || '';
     // Absent means on (the server auto-provides when the key is unset).
     this.brokerAutoProvide = brokerBlock.auto_provide ?? true;
+    this.loadedBrokerAutoProvide = this.brokerAutoProvide;
     const rawInstances = Array.isArray(brokerBlock.instances)
       ? stripInstanceRemovedStorageOverrides(
           JSON.parse(JSON.stringify(brokerBlock.instances)) as V1RuntimeBrokerInstanceConfig[]
@@ -3490,7 +3501,9 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.authDevToken = authBlock.dev_token || '';
     this.authAuthorizedDomains = (authBlock.authorized_domains || []).join(', ');
     this.authUserAccessMode = authBlock.user_access_mode || 'open';
+    this.loadedAuthUserAccessMode = this.authUserAccessMode;
     this.authDefaultUserRole = authBlock.default_user_role || 'member';
+    this.loadedAuthDefaultUserRole = this.authDefaultUserRole;
     this.defaultUserRoleWarning = data.default_user_role_warning ?? null;
     this.eligibleDefaultRoles = Array.isArray(data.eligible_default_roles)
       ? data.eligible_default_roles
@@ -3518,6 +3531,7 @@ export class ScionPageAdminServerConfig extends LitElement {
 
     // Native Chat — an absent section or an absent key means enabled.
     this.nativeChatEnabled = srv.native_chat?.enabled ?? true;
+    this.loadedNativeChatEnabled = this.nativeChatEnabled;
 
     // Telemetry
     const tel = data.telemetry;
@@ -4124,12 +4138,22 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
     if (ok('server.hub.soft_delete_retention'))
       hub.soft_delete_retention = this.hubSoftDeleteRetention;
-    if (ok('server.hub.soft_delete_retain_files'))
+    if (
+      ok('server.hub.soft_delete_retain_files') &&
+      this.hubSoftDeleteRetainFiles !== this.loadedHubSoftDeleteRetainFiles
+    )
       hub.soft_delete_retain_files = this.hubSoftDeleteRetainFiles;
-    if (ok('server.hub.auto_suspend_stalled'))
+    if (
+      ok('server.hub.auto_suspend_stalled') &&
+      this.hubAutoSuspendStalled !== this.loadedHubAutoSuspendStalled
+    )
       hub.auto_suspend_stalled = this.hubAutoSuspendStalled;
     if (ok('server.hub.stalled_threshold')) hub.stalled_threshold = this.hubStalledThreshold;
-    if (ok('server.hub.auto_suspend_idle')) hub.auto_suspend_idle = this.hubAutoSuspendIdle;
+    if (
+      ok('server.hub.auto_suspend_idle') &&
+      this.hubAutoSuspendIdle !== this.loadedHubAutoSuspendIdle
+    )
+      hub.auto_suspend_idle = this.hubAutoSuspendIdle;
     if (ok('server.hub.idle_suspend_after')) hub.idle_suspend_after = this.hubIdleSuspendAfter;
     for (const t of START_TIMINGS) {
       if (ok(`server.hub.${t.key}`)) hub[t.key] = this.hubStartTimings[t.key];
@@ -4150,12 +4174,20 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.addHubUploads(hub, ok);
     if (Object.keys(hub).length > 0) server.hub = hub;
 
-    // Auth — only Layer-1 auth fields
+    // Auth — only Layer-1 auth fields. Defaulted selects are sent only when
+    // changed from the loaded value so an unrelated access save does not pin
+    // the displayed default (ptone/scion#5575).
     const auth: Record<string, unknown> = {};
-    if (ok('server.auth.user_access_mode')) {
+    if (
+      ok('server.auth.user_access_mode') &&
+      this.authUserAccessMode !== this.loadedAuthUserAccessMode
+    ) {
       auth.user_access_mode = this.authUserAccessMode;
     }
-    if (ok('server.auth.default_user_role')) {
+    if (
+      ok('server.auth.default_user_role') &&
+      this.authDefaultUserRole !== this.loadedAuthDefaultUserRole
+    ) {
       auth.default_user_role = this.authDefaultUserRole;
     }
     if (ok('server.auth.authorized_domains')) {
@@ -4491,7 +4523,8 @@ export class ScionPageAdminServerConfig extends LitElement {
       broker.container_hub_endpoint = this.brokerContainerHubEndpoint || '';
     if (ok('server.broker.broker_name')) broker.broker_name = this.brokerName || '';
     if (ok('server.broker.broker_nickname')) broker.broker_nickname = this.brokerNickname || '';
-    if (ok('server.broker.auto_provide')) broker.auto_provide = this.brokerAutoProvide;
+    if (ok('server.broker.auto_provide') && this.brokerAutoProvide !== this.loadedBrokerAutoProvide)
+      broker.auto_provide = this.brokerAutoProvide;
     const layer0BrokerInstances = this.brokerInstancesForPayload(ok);
     if (layer0BrokerInstances !== undefined) broker.instances = layer0BrokerInstances;
     if (Object.keys(broker).length > 0) server.broker = broker;
@@ -4654,12 +4687,22 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
     if (ok('server.hub.soft_delete_retention'))
       hub.soft_delete_retention = this.hubSoftDeleteRetention || '';
-    if (ok('server.hub.soft_delete_retain_files'))
+    if (
+      ok('server.hub.soft_delete_retain_files') &&
+      this.hubSoftDeleteRetainFiles !== this.loadedHubSoftDeleteRetainFiles
+    )
       hub.soft_delete_retain_files = this.hubSoftDeleteRetainFiles;
-    if (ok('server.hub.auto_suspend_stalled'))
+    if (
+      ok('server.hub.auto_suspend_stalled') &&
+      this.hubAutoSuspendStalled !== this.loadedHubAutoSuspendStalled
+    )
       hub.auto_suspend_stalled = this.hubAutoSuspendStalled;
     if (ok('server.hub.stalled_threshold')) hub.stalled_threshold = this.hubStalledThreshold;
-    if (ok('server.hub.auto_suspend_idle')) hub.auto_suspend_idle = this.hubAutoSuspendIdle;
+    if (
+      ok('server.hub.auto_suspend_idle') &&
+      this.hubAutoSuspendIdle !== this.loadedHubAutoSuspendIdle
+    )
+      hub.auto_suspend_idle = this.hubAutoSuspendIdle;
     if (ok('server.hub.idle_suspend_after')) hub.idle_suspend_after = this.hubIdleSuspendAfter;
     // Only a start timing the user changed is sent: a settings.yaml save
     // that sends any start key is range-checked on the merged values, so
@@ -4669,8 +4712,15 @@ export class ScionPageAdminServerConfig extends LitElement {
       const v = this.hubStartTimings[t.key];
       if (ok(`server.hub.${t.key}`) && v !== this.loadedStartTimings[t.key]) hub[t.key] = v;
     }
-    if (ok('server.hub.gcp_iam_check_mode')) hub.gcp_iam_check_mode = this.hubGcpIamCheckMode;
-    if (ok('server.hub.gcp_iam_deny_unknown_policy'))
+    if (
+      ok('server.hub.gcp_iam_check_mode') &&
+      this.hubGcpIamCheckMode !== this.loadedGcpIamCheckMode
+    )
+      hub.gcp_iam_check_mode = this.hubGcpIamCheckMode;
+    if (
+      ok('server.hub.gcp_iam_deny_unknown_policy') &&
+      this.hubGcpIamDenyUnknownPolicy !== this.loadedGcpIamDenyUnknownPolicy
+    )
       hub.gcp_iam_deny_unknown_policy = this.hubGcpIamDenyUnknownPolicy;
     this.addHubObservability(hub, ok);
     this.addHubUploads(hub, ok);
@@ -4686,7 +4736,8 @@ export class ScionPageAdminServerConfig extends LitElement {
       broker.container_hub_endpoint = this.brokerContainerHubEndpoint || '';
     if (ok('server.broker.broker_name')) broker.broker_name = this.brokerName || '';
     if (ok('server.broker.broker_nickname')) broker.broker_nickname = this.brokerNickname || '';
-    if (ok('server.broker.auto_provide')) broker.auto_provide = this.brokerAutoProvide;
+    if (ok('server.broker.auto_provide') && this.brokerAutoProvide !== this.loadedBrokerAutoProvide)
+      broker.auto_provide = this.brokerAutoProvide;
     const fileBrokerInstances = this.brokerInstancesForPayload(ok);
     if (fileBrokerInstances !== undefined) broker.instances = fileBrokerInstances;
     server.broker = broker;
@@ -4710,10 +4761,16 @@ export class ScionPageAdminServerConfig extends LitElement {
             .filter(Boolean)
         : [];
     }
-    if (ok('server.auth.user_access_mode')) {
+    if (
+      ok('server.auth.user_access_mode') &&
+      this.authUserAccessMode !== this.loadedAuthUserAccessMode
+    ) {
       auth.user_access_mode = this.authUserAccessMode || '';
     }
-    if (ok('server.auth.default_user_role')) {
+    if (
+      ok('server.auth.default_user_role') &&
+      this.authDefaultUserRole !== this.loadedAuthDefaultUserRole
+    ) {
       auth.default_user_role = this.authDefaultUserRole || '';
     }
     server.auth = auth;
@@ -4749,7 +4806,10 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
 
     // Native Chat
-    if (ok('server.native_chat.enabled')) {
+    if (
+      ok('server.native_chat.enabled') &&
+      this.nativeChatEnabled !== this.loadedNativeChatEnabled
+    ) {
       server.native_chat = { enabled: this.nativeChatEnabled };
     }
 
