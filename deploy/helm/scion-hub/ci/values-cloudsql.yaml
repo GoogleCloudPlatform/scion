@@ -13,9 +13,9 @@
 # limitations under the License.
 
 # THE CLOUD SQL PERMUTATION: Postgres behind the Auth Proxy, IAM database
-# authentication, proxy as a native sidecar. This is the shape the Cloud SQL
-# phase exists to produce, and it is the only permutation in this directory
-# whose golden file contains an initContainers entry.
+# authentication, proxy as a native sidecar (`cloud-sql-proxy` in
+# `initContainers` with `restartPolicy: Always`, alongside `init-scion-home`).
+# This is the shape the Cloud SQL phase exists to produce.
 #
 # WHAT THIS FILE IS THE ONLY WITNESS TO, so that a "simplification" has to
 # argue with a list rather than with a shrug:

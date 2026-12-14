@@ -286,7 +286,13 @@ NO_RENDERED_SETTINGS=(existing-secret)
 # SCION_SERVER_MAINTENANCE_MESSAGE, -1 extraEnv acceptance check for
 # SCION_SERVER_ADMIN_MODE, +2 rejection checks for hub.adminMode and
 # hub.maintenanceMessage).
-EXPECTED_TOTAL=384
+# 384 -> 397 for #7309: init-scion-home non-root initContainer creates
+# /scion-home/state (0700, no setgid) inside scion-home emptyDir and the hub
+# container mounts scion-home with subPath: state at $scion_dir (+2 assertions
+# per permutation across 6 permutations: hub subPath: state mount check and
+# init-scion-home securityContext/volumeMount check; +1 init_entries_without_always
+# fixture verifying comments between initContainers entries do not truncate scanning).
+EXPECTED_TOTAL=397
 
 failures=0
 assertions=0
@@ -1830,8 +1836,12 @@ _ns28f_rc=0
 "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
   --values "$_ns_cs" --set cloudsql.nativeSidecar=false --kube-version 1.28.0 \
   >"$WORK/ns-28-false.yaml" 2>"$WORK/ns-28-false.err" || _ns28f_rc=$?
-if [[ "$_ns28f_rc" == 0 ]] && grep -q '^        - name: cloud-sql-proxy$' "$WORK/ns-28-false.yaml" \
-   && ! grep -q '^      initContainers:$' "$WORK/ns-28-false.yaml"; then
+_ns28f_init="$(awk '/^      initContainers:$/{f=1;next} /^      containers:$/{f=0} f' "$WORK/ns-28-false.yaml")"
+_ns28f_main="$(awk '/^      containers:$/{f=1;next} /^      volumes:$/{f=0} f' "$WORK/ns-28-false.yaml")"
+if [[ "$_ns28f_rc" == 0 ]] \
+   && grep -qE '^        - name: init-scion-home$' <<<"$_ns28f_init" \
+   && grep -qE '^        - name: cloud-sql-proxy$' <<<"$_ns28f_main" \
+   && ! grep -qE '^        - name: cloud-sql-proxy$' <<<"$_ns28f_init"; then
   pass "cloudsql.nativeSidecar: false on a 1.28 cluster renders the proxy as a plain sidecar"
 else
   fail "the documented sub-1.29 configuration does not render (helm exit $_ns28f_rc): $(head -2 "$WORK/ns-28-false.err"). values.yaml and NOTES.txt both tell operators below 1.29 to set this flag; if the chart refuses them anyway, the advice sends them in a circle."
@@ -1842,7 +1852,10 @@ _ns29_rc=0
 "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
   --values "$_ns_cs" --kube-version 1.29.0 \
   >"$WORK/ns-29-true.yaml" 2>"$WORK/ns-29-true.err" || _ns29_rc=$?
-if [[ "$_ns29_rc" == 0 ]] && grep -q '^      initContainers:$' "$WORK/ns-29-true.yaml"; then
+_ns29_init="$(awk '/^      initContainers:$/{f=1;next} /^      containers:$/{f=0} f' "$WORK/ns-29-true.yaml")"
+if [[ "$_ns29_rc" == 0 ]] \
+   && grep -qE '^        - name: cloud-sql-proxy$' <<<"$_ns29_init" \
+   && yaml_list_items "$WORK/ns-29-true.yaml" cloud-sql-proxy | grep -qF 'restartPolicy: Always'; then
   pass "the same values one minor version up render the native sidecar, so the 1.28 refusal is the version and not the inputs"
 else
   fail "cloudsql.nativeSidecar: true does not render against --kube-version 1.29.0 either (helm exit $_ns29_rc): $(head -2 "$WORK/ns-29-true.err"). The refusal asserted above is therefore not attributable to the cluster version, and this whole step is measuring a broken input set rather than a guard."
@@ -3036,10 +3049,30 @@ for name in "${PERMUTATIONS[@]}"; do
   # must not carry readOnly, the settings file must. An extractor that returned
   # nothing would satisfy the first on its own; it fails the second.
   mapfile -t home_items < <(yaml_list_items "$f" scion-home)
-  if [[ "${#home_items[@]}" -eq 2 ]]; then
-    pass "$name refers to the scion-home volume exactly twice, as a mount and as a volume"
+  if [[ "${#home_items[@]}" -eq 3 ]]; then
+    pass "$name refers to the scion-home volume exactly three times (initContainer mount, hub subPath mount, emptyDir volume)"
   else
-    fail "$name has ${#home_items[@]} scion-home list items, expected 2 (one volumeMount, one volume) - the read-only check below selects items by that name and passes vacuously against a rename"
+    fail "$name has ${#home_items[@]} scion-home list items, expected 3 (initContainer volumeMount, hub subPath volumeMount, volume) - the read-only check below selects items by that name and passes vacuously against a rename"
+  fi
+  hub_home_mount="$(printf '%s\n' "${home_items[@]}" | grep -F "mountPath: \"$scion_dir\"" || true)"
+  if [[ -n "$hub_home_mount" ]] && grep -qF 'subPath: state' <<<"$hub_home_mount"; then
+    pass "$name mounts scion-home with subPath: state at $scion_dir (avoiding uid-0 emptyDir root)"
+  else
+    fail "$name does not mount scion-home with subPath: state at $scion_dir - mounting the raw emptyDir root causes scionfs.PolicyPrivateState ErrOwnership (owned by uid 0)"
+  fi
+  init_home_item="$(yaml_list_items "$f" init-scion-home)"
+  if [[ -n "$init_home_item" ]] \
+     && grep -qF 'mountPath: /scion-home' <<<"$init_home_item" \
+     && grep -qF 'runAsNonRoot: true' <<<"$init_home_item" \
+     && grep -qF 'allowPrivilegeEscalation: false' <<<"$init_home_item" \
+     && grep -qF 'readOnlyRootFilesystem: true' <<<"$init_home_item" \
+     && grep -qF -- '- ALL' <<<"$init_home_item" \
+     && grep -qF 'mkdir -p /scion-home/state && chmod 0700 /scion-home/state && chmod g-s /scion-home/state' <<<"$init_home_item" \
+     && ! grep -qF 'name: settings' <<<"$init_home_item" \
+     && ! grep -qF 'settings.yaml' <<<"$init_home_item"; then
+    pass "$name prepares /scion-home/state (0700, non-root, readOnlyRootFilesystem) via init-scion-home without touching settings"
+  else
+    fail "$name init-scion-home missing expected non-root securityContext, 0700 subdir prep, or unexpectedly references settings"
   fi
   # THE STATE DIRECTORY IS AN emptyDir, ASSERTED BECAUSE A COMMENT DEPENDS ON IT.
   # values.yaml's updateStrategy paragraph used to say this chart "mounts no
@@ -3078,24 +3111,19 @@ for name in "${PERMUTATIONS[@]}"; do
     pass "$name sets no fsGroup"
   fi
 done
-# No RUN-ONCE init container. The settings mount replaced one; a copy step
-# reintroduces a writable per-pod file, which is the divergence the mount exists
-# to prevent.
+# Only init-scion-home may appear as a run-once init container (it creates a
+# non-root 0700 state subdirectory inside the scion-home emptyDir without
+# touching settings). No settings-copy init container is permitted: settings
+# stay delivered by read-only subPath mount, because a copy step reintroduces
+# a writable per-pod file and the multi-replica divergence the mount exists to
+# prevent.
 #
-# WRITTEN IN ITS NARROWED FORM ALREADY, AT PHASE 1, WHERE IT IS VACUOUS. The
-# obvious assertion here is that the string initContainers: never appears, and
-# that is true today and WILL BE WRONG AT PHASE 2. The Cloud SQL proxy is a
-# native sidecar, and a native sidecar is an initContainers entry carrying
-# restartPolicy: Always - so the obvious assertion goes red on a change that is
-# entirely correct, and the obvious fix is to delete it, which puts the copy
-# shape back within reach of a green suite.
-#
-# So the rule is on the ENTRY, not on the section: every initContainers entry
-# must carry restartPolicy: Always. A native sidecar passes; a run-once init
-# container does not. Zero entries pass trivially, which is Phase 1's state and
-# is exactly why the fixtures below exist - with nothing to scan, the scan proves
-# nothing and only the fixtures show the detector still works. Narrow this
-# further if a phase needs it. Do not delete it.
+# Originally written at Phase 1 to reject every run-once entry (allowing only
+# native sidecars carrying restartPolicy: Always, such as cloud-sql-proxy) and
+# narrowed here for #7309 to allow exactly [init-scion-home]. The parser itself
+# still flags EVERY initContainers entry without restartPolicy: Always, and the
+# permutation loop below asserts the exact offender list is [init-scion-home].
+# Do not delete or loosen this detector.
 # NARROWED AT PHASE 2's REQUEST, BY gd-p2-dev's MEASUREMENT, BEFORE THE PROXY WAS
 # WRITTEN. The first version started a new entry on ANY line whose first non-space
 # character was a dash. A container's args:, command:, env: and volumeMounts: are
@@ -3117,7 +3145,7 @@ init_entries_without_always() {
     function flush() { if (entry && !ok) print name }
     {
       line = $0
-      if (line ~ /^[[:space:]]*$/) next
+      if (line ~ /^[[:space:]]*(#|$)/) next
       ind = match(line, /[^ ]/) - 1
 
       if (!inblock) {
@@ -3390,6 +3418,18 @@ if cmp -s "$WORK/fx-real-proxy.yaml" "$WORK/fx-real-proxy-norestart.yaml"; then
   exit 2
 fi
 
+cat >"$WORK/fx-comment-between.yaml" <<'FX'
+    spec:
+      initContainers:
+        - name: init-scion-home
+          image: hub
+        # scion-hub: NATIVE SIDECAR VERSION CHECK NOT RUN (major="1" minor="")
+        - name: cloud-sql-proxy
+          image: proxy
+      containers:
+        - name: hub
+FX
+
 # EXACT offender lists, not merely empty/non-empty. A non-empty assertion passes
 # when the detector flags the right container for the wrong reason, and that is
 # how the args: defect stayed invisible: fx-both was flagged, correctly, while
@@ -3408,9 +3448,10 @@ FX_CASES=(
   "fx-real-proxy||accepts the REAL Cloud SQL proxy render, restartPolicy last, past a nested capabilities.drop sequence"
   "fx-real-proxy-norestart|cloud-sql-proxy|flags the real render with its restartPolicy line removed, and names it once"
   "fx-real-proxy-nested|cloud-sql-proxy|flags the real render with its restartPolicy indented one level deeper"
+  "fx-comment-between|init-scion-home cloud-sql-proxy|keeps scanning past a YAML comment between initContainers entries"
 )
-if [[ ${#FX_CASES[@]} -ne 13 ]]; then
-  echo "HARNESS ERROR: FX_CASES holds ${#FX_CASES[@]} cases, not 13. The init-container fixtures were edited without moving the count, so this block's contribution to EXPECTED_TOTAL is no longer known." >&2
+if [[ ${#FX_CASES[@]} -ne 14 ]]; then
+  echo "HARNESS ERROR: FX_CASES holds ${#FX_CASES[@]} cases, not 14. The init-container fixtures were edited without moving the count, so this block's contribution to EXPECTED_TOTAL is no longer known." >&2
   exit 2
 fi
 for _case in "${FX_CASES[@]}"; do
@@ -3425,11 +3466,12 @@ for _case in "${FX_CASES[@]}"; do
 done
 
 for name in "${PERMUTATIONS[@]}"; do
-  offenders="$(init_entries_without_always "$WORK/$name.yaml")"
-  if [[ -n "$offenders" ]]; then
-    fail "$name has a run-once init container ($(tr '\n' ' ' <<<"$offenders")) - settings are delivered by mount, not by copy. A native sidecar carries restartPolicy: Always and is allowed."
+  offenders="$(init_entries_without_always "$WORK/$name.yaml" | tr '\n' ' ' || true)"
+  offenders="${offenders% }"
+  if [[ "$offenders" == "init-scion-home" ]]; then
+    pass "$name has only init-scion-home as a run-once init container (no settings-copy init container)"
   else
-    pass "$name has no run-once init container"
+    fail "$name run-once init containers = [$offenders], expected exactly [init-scion-home] - settings must stay delivered by mount (not copy), and init-scion-home must prepare the non-root state subdir"
   fi
 done
 
@@ -3768,7 +3810,7 @@ _ps_bad="$(_pipe_unguarded "$_self" | wc -l || true)"
 #
 # So: bump this number in the diff that adds the assignment. That is the same
 # contract every other pinned count in this suite carries.
-PIPE_SITES_EXPECTED=45   # 44, plus tfkc in the terraform hub-gke combination fixtures step (|| true fallback) = 45.
+PIPE_SITES_EXPECTED=47   # 45, plus hub_home_mount and offenders for #7309 (both with || true fallback) = 47.
 if [[ "$_ps_total" -ne "$PIPE_SITES_EXPECTED" ]]; then
   meta_failure "the pipeline-assignment sweep found $_ps_total sites in $_self, pinned at $PIPE_SITES_EXPECTED. If you added an assignment-from-a-pipeline, give it a || fallback and bump PIPE_SITES_EXPECTED in the same diff. If you did not, the pattern has stopped matching and the zero below would mean nothing."
 else

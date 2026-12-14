@@ -295,6 +295,31 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
+        - name: init-scion-home
+          image: "us-docker.pkg.dev/scion-ci/scion/scion-hub:ci"
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - mkdir -p /scion-home/state && chmod 0700 /scion-home/state && chmod g-s /scion-home/state
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          volumeMounts:
+            - name: scion-home
+              mountPath: /scion-home
         - name: cloud-sql-proxy
           image: "gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:825d5e4ce70d38bd0006c9eea15a6a2e2983e87b31ac6924d33e2dba56eafc9f"
           imagePullPolicy: IfNotPresent
@@ -395,6 +420,7 @@ spec:
           volumeMounts:
             - name: scion-home
               mountPath: "/home/scion/.scion"
+              subPath: state
             - name: settings
               mountPath: "/home/scion/.scion/settings.yaml"
               subPath: settings.yaml

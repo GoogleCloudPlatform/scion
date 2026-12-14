@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=401   # 381 (prior) + 20 (pod vs container securityContext omission/override, Cloud SQL & relay, NFS validation, helper/schema bounds).
+EXPECTED_TOTAL=403   # 401 (prior) + 2 (relay-deployment init-scion-home + subPath: state ownership checks).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2155,7 +2155,45 @@ if [ -z "$_ha_fail" ]; then
 else
   echo "FAIL  external relay HA shape:${_ha_fail}"; failed=$((failed + 1))
 fi
-unset _ha_ext _ha_relay_dep _ha_relay_sec _ha_fail _w _r_hp _r_rp _relay_health_path
+
+executed=$((executed + 1))
+_r_init_fail=""
+_r_init_blk="$(printf '%s\n' "$_ha_relay_dep" | awk '/^      initContainers:$/{in_init=1;next} /^      containers:$/{in_init=0;f=0} in_init && /^        - name: init-scion-home$/{f=1} in_init && /^        - name: / && !/^        - name: init-scion-home$/{f=0} f')"
+_r_main_blk="$(printf '%s\n' "$_ha_relay_dep" | awk '/^      containers:$/{f=1;next} /^      volumes:$/{f=0} f')"
+for _w in \
+  '        - name: init-scion-home' \
+  '            - mkdir -p /scion-home/state && chmod 0700 /scion-home/state && chmod g-s /scion-home/state' \
+  '            runAsNonRoot: true' \
+  '            allowPrivilegeEscalation: false' \
+  '            readOnlyRootFilesystem: true' \
+  '                - ALL' \
+  '              mountPath: /scion-home'; do
+  printf '%s\n' "$_r_init_blk" | grep -qxF -- "$_w" || _r_init_fail="${_r_init_fail} [init missing: ${_w# *}]"
+done
+printf '%s\n' "$_r_init_blk" | grep -qE 'relay-settings|relay-tls|conduit-peer' && _r_init_fail="${_r_init_fail} [init references secrets]"
+printf '%s\n' "$_r_main_blk" | grep -A2 -F 'mountPath: "/home/scion/.scion"' | grep -qF 'subPath: state' || _r_init_fail="${_r_init_fail} [relay missing subPath: state]"
+printf '%s\n' "$_ha_relay_dep" | grep -qF 'fsGroup' && _r_init_fail="${_r_init_fail} [relay sets fsGroup]"
+if [ -z "$_r_init_fail" ]; then
+  echo "ok    relay-deployment prepares non-root /scion-home/state via init-scion-home and mounts subPath: state without fsGroup"
+else
+  echo "FAIL  relay-deployment scion-home ownership:${_r_init_fail}"; failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_ha_relay_custom_home="$("$HELM" template t "$CHART" -f "$CHART/ci/values-terraform-hub-gke.yaml" \
+  --set hub.home=/srv/hub \
+  --set conduit.relayMode=external --set conduit.peerAuth=hmac \
+  --set conduit.existingPeerSecret=scion-conduit-peer \
+  --set conduit.internalTls.existingSecret=scion-conduit-tls \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  -s templates/relay-deployment.yaml 2>&1)"
+if printf '%s\n' "$_ha_relay_custom_home" | grep -A2 -F 'mountPath: "/srv/hub/.scion"' | grep -qF 'subPath: state' \
+   && printf '%s\n' "$_ha_relay_custom_home" | grep -qF 'mountPath: "/srv/hub/.scion/settings.yaml"'; then
+  echo "ok    relay-deployment derives custom hub.home mount path with subPath: state"
+else
+  echo "FAIL  relay-deployment did not derive custom hub.home=/srv/hub with subPath: state"; failed=$((failed + 1))
+fi
+unset _ha_ext _ha_relay_dep _ha_relay_sec _ha_fail _w _r_hp _r_rp _relay_health_path _r_init_fail _r_init_blk _r_main_blk _ha_relay_custom_home
 
 executed=$((executed + 1))
 _ps_a="$(render "${EXT_TLS[@]}" --set conduit.relayMode=external --set-string conduit.peerSecret=peer-secret-alpha-0123456789abcdef0123)"

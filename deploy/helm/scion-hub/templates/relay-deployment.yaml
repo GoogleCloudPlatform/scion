@@ -100,14 +100,37 @@ spec:
         {{- include "scion-hub.nonRootPodSecurityContext" . | nindent 8 }}
         seccompProfile:
           type: RuntimeDefault
-      {{- if and $useCloudsql .Values.cloudsql.nativeSidecar }}
-      {{- with (include "scion-hub.nativeSidecarGuard" (dict "major" .Capabilities.KubeVersion.Major "minor" .Capabilities.KubeVersion.Minor "version" .Capabilities.KubeVersion.Version)) }}
-      {{- . | nindent 6 }}
-      {{- end }}
       initContainers:
+        - name: init-scion-home
+          image: {{ include "scion-hub.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - mkdir -p /scion-home/state && chmod 0700 /scion-home/state && chmod g-s /scion-home/state
+          securityContext:
+            {{- include "scion-hub.nonRootSecurityContext" . | nindent 12 }}
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          volumeMounts:
+            - name: scion-home
+              mountPath: /scion-home
+        {{- if and $useCloudsql .Values.cloudsql.nativeSidecar }}
+        {{- with (include "scion-hub.nativeSidecarGuard" (dict "major" .Capabilities.KubeVersion.Major "minor" .Capabilities.KubeVersion.Minor "version" .Capabilities.KubeVersion.Version)) }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- include "scion-hub.relayCloudsqlProxyContainer" . | nindent 8 }}
           restartPolicy: Always
-      {{- end }}
+        {{- end }}
       containers:
         - name: relay
           image: {{ include "scion-hub.image" . | quote }}
@@ -189,6 +212,7 @@ spec:
           volumeMounts:
             - name: scion-home
               mountPath: {{ include "scion-hub.scionDir" . | quote }}
+              subPath: state
             - name: relay-settings
               mountPath: {{ printf "%s/settings.yaml" (include "scion-hub.scionDir" .) | quote }}
               subPath: settings.yaml
