@@ -174,9 +174,10 @@ profiles:
 	}
 	create := func(name string, want int) *store.Agent {
 		t.Helper()
-		do(http.MethodPost, "projects/"+p.ID+"/agents", hub.CreateAgentRequest{Name: name, DockerCheck: true,
+		body := do(http.MethodPost, "projects/"+p.ID+"/agents", hub.CreateAgentRequest{Name: name, DockerCheck: true,
 			Profile: "checks", RuntimeBrokerID: br.ID, HarnessConfig: "check", AgentRole: "readonly", MessageMode: "owner",
 			Config: &api.ScionConfig{Image: image, MaxDuration: "2m"}}, want)
+		require.NotContains(t, string(body), id)
 		a, err := st.GetAgentBySlug(ctx, p.ID, name)
 		require.NoError(t, err)
 		return a
@@ -193,6 +194,13 @@ profiles:
 	require.NotNil(t, running.EffectiveConfig)
 	require.NotNil(t, running.EffectiveConfig.DockerCheck)
 	require.Equal(t, id, running.EffectiveConfig.DockerCheck.ContainerID)
+	require.Empty(t, a.RuntimeState)
+	require.Empty(t, running.RuntimeState)
+	for _, route := range []string{"agents", "projects/" + p.ID + "/agents"} {
+		listed := string(do(http.MethodGet, route, nil, http.StatusOK))
+		require.Contains(t, listed, a.ID)
+		require.NotContains(t, listed, id)
+	}
 	require.Equal(t, a.RunID, running.EffectiveConfig.DockerCheck.RunID)
 	require.Empty(t, a.Template)
 	require.Empty(t, a.AppliedConfig.TemplateID)
@@ -206,6 +214,8 @@ profiles:
 			body           any
 		}{
 			{http.MethodPatch, "", map[string]string{"name": "replacement"}},
+			{http.MethodPatch, "/labels", hub.PatchAgentLabelsRequest{Set: map[string]string{"test": "value"}}},
+			{http.MethodPost, "/" + api.AgentActionSetMessageMode, hub.SetMessageModeRequest{Mode: "project"}},
 			{http.MethodPost, "/reset-auth", nil},
 			{http.MethodPost, "/exec", map[string]any{"command": []string{"unused"}}},
 			{http.MethodPost, "/message", map[string]string{"message": "fixture"}},
@@ -238,6 +248,8 @@ profiles:
 	do(http.MethodPost, path+"/stop", nil, http.StatusOK)
 	stopped := get()
 	require.NotEqual(t, "running", stopped.Phase)
+	require.Empty(t, stopped.RuntimeState)
+	require.NotContains(t, string(do(http.MethodGet, path, nil, http.StatusOK)), id)
 	if stopped.EffectiveConfig != nil {
 		require.Nil(t, stopped.EffectiveConfig.DockerCheck)
 	}

@@ -188,6 +188,11 @@ func (s *Server) applyAgentLabelsMerge(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 
+	if agent.IsDockerCheck() {
+		Conflict(w, "Docker checks cannot be edited")
+		return
+	}
+
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxSettingsBodySize)
 	}

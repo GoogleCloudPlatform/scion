@@ -289,6 +289,10 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 		}
 		sa.AppliedConfig = cfg
 	}
+	// Old rows can include a check's container ID in the public state.
+	if sa.IsDockerCheck() {
+		sa.RuntimeState = ""
+	}
 	sa.EffectiveConfig = parseEffectiveConfig(sa.ID, a.EffectiveConfig)
 	if a.PendingConfig != nil {
 		pending, err := store.UnmarshalPendingConfigFromStorage(*a.PendingConfig)

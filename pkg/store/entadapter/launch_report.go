@@ -683,7 +683,7 @@ func applySucceededAgentInfo(upd *ent.AgentUpdateOne, current *ent.Agent, r stor
 			upd.SetHarnessConfig(harnessConfigOf(a.AppliedConfig))
 		}
 	}
-	if r.RuntimeState != "" {
+	if r.RuntimeState != "" && !a.IsDockerCheck() {
 		upd.SetRuntimeState(r.RuntimeState)
 	}
 }

@@ -164,6 +164,7 @@ func TestDockerCheckIdentityHTTP(t *testing.T) {
 	image, hash, id := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64), strings.Repeat("c", 64)
 	a := newReincarnateTestAgent(t, st, project, broker, func(a *store.Agent) {
 		a.Runtime, a.RunID = "docker", "check-run"
+		a.RuntimeState = "container:" + id // persisted by an earlier dispatcher
 		a.AppliedConfig = &store.AgentAppliedConfig{DockerCheck: true, AgentRole: "readonly", Profile: "checks", Image: image, HarnessConfig: "check", HarnessConfigHash: hash}
 	})
 	_, err := st.SetAgentRunID(ctx, a.ID, a.RunID, nil)
@@ -184,6 +185,7 @@ func TestDockerCheckIdentityHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		require.NotNil(t, got.EffectiveConfig)
 		require.Equal(t, "1m", got.EffectiveConfig.MaxDuration)
+		require.Empty(t, got.RuntimeState)
 		require.NotNil(t, got.HarnessCapabilities)
 		require.Equal(t, api.SupportNo, got.HarnessCapabilities.Resume.Support)
 		if visible {
@@ -198,6 +200,12 @@ func TestDockerCheckIdentityHTTP(t *testing.T) {
 	setExperimentOverrides(t, srv, map[string]bool{experiments.DockerCheck: true})
 	get(owner, true)
 	get(viewer, false)
+	for _, path := range []string{"/api/v1/agents", "/api/v1/projects/" + project.ID + "/agents"} {
+		rec := requestAsIdentity(t, srv, viewer, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), a.ID)
+		require.NotContains(t, rec.Body.String(), id)
+	}
 	setExperimentOverrides(t, srv, map[string]bool{experiments.DockerCheck: false})
 	get(owner, false)
 	setExperimentOverrides(t, srv, map[string]bool{experiments.DockerCheck: true})

@@ -59,6 +59,15 @@ func dockerCheckHarness(h config.HarnessConfigEntry, image string) bool {
 		reflect.DeepEqual(h, config.HarnessConfigEntry{Name: h.Name, Harness: h.Harness, Image: h.Image, User: h.User})
 }
 
+// A check always requests its own duration. It has no turn or model-call
+// accounting, so those defaults and ceilings must not appear in the result.
+func clampDockerCheckDuration(cfg *api.ScionConfig, defaults *api.HubAgentDefaults) []string {
+	if defaults == nil || defaults.LimitCeilings == nil {
+		return nil
+	}
+	return config.ClampLimits(cfg, &api.LimitCeilings{MaxDuration: defaults.LimitCeilings.MaxDuration})
+}
+
 // startDockerCheck runs before normal provisioning. In particular, it never
 // materializes a workspace, agent home, token, prompt, or harness hooks.
 func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptions) (*api.AgentInfo, error) {
@@ -91,7 +100,7 @@ func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptio
 		return nil, err
 	}
 	c := *opts.InlineConfig
-	clamped := applyDefaultLimits(ctx, &c, settings)
+	clamped := clampDockerCheckDuration(&c, api.HubAgentDefaultsFromContext(ctx))
 	d, err := c.ParseMaxDuration()
 	if err != nil || d < time.Second {
 		return nil, errors.New("Docker check requires max_duration of at least one second")

@@ -1852,7 +1852,11 @@ func (d *HTTPAgentDispatcher) applyBrokerResponse(ctx context.Context, agent *st
 			agent.Activity = resp.Agent.Activity
 		}
 		agent.ContainerStatus = resp.Agent.ContainerStatus
-		if merged, ok := mergeBrokerRuntimeState(resp.Agent.ContainerID, resp.Agent.RuntimeState); ok {
+		// RuntimeState is public on agent and list responses. Keep the check
+		// handle exclusively in the access-controlled effective config view.
+		if agent.IsDockerCheck() {
+			agent.RuntimeState = ""
+		} else if merged, ok := mergeBrokerRuntimeState(resp.Agent.ContainerID, resp.Agent.RuntimeState); ok {
 			agent.RuntimeState = merged
 		} else if resp.Agent.ContainerID != "" {
 			agent.RuntimeState = "container:" + resp.Agent.ContainerID

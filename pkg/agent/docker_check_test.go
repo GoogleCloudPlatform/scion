@@ -171,6 +171,19 @@ func TestDockerCheckMalformedSettings(t *testing.T) {
 	}
 }
 
+func TestDockerCheckDurationLimits(t *testing.T) {
+	defaults := &api.HubAgentDefaults{MaxTurns: 50, MaxModelCalls: 100,
+		LimitCeilings: &api.LimitCeilings{MaxTurns: 5, MaxModelCalls: 10, MaxDuration: "1m"}}
+	cfg := api.ScionConfig{MaxDuration: "2m"}
+	got := clampDockerCheckDuration(&cfg, defaults)
+	if len(got) != 1 || got[0] != "max_duration" || cfg.MaxDuration != "1m" || cfg.MaxTurns != nil || cfg.MaxModelCalls != nil {
+		t.Fatalf("expected only a duration clamp, got %v", got)
+	}
+	if len(clampDockerCheckDuration(&cfg, defaults)) != 0 || len(clampDockerCheckDuration(&cfg, nil)) != 0 {
+		t.Fatal("reported a clamp without a duration change")
+	}
+}
+
 func TestDockerCheckLaunchPolicy(t *testing.T) {
 	image := "sha256:" + strings.Repeat("a", 64)
 	hash := transfer.ComputeContentHashV2([]transfer.FileInfo{{Path: "config.yaml", Hash: transfer.HashBytes([]byte("harness: pi\n"))}})

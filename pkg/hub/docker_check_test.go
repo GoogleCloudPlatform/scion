@@ -71,6 +71,19 @@ func TestDockerCheckIdentity(t *testing.T) {
 	if !accepts(r) {
 		t.Fatal("valid reply refused")
 	}
+	// Both the ID-only fallback and a richer start echo must stay private.
+	dispatcher := NewHTTPAgentDispatcher(nil, false, nil)
+	for _, runtimeState := range []string{"", "container:" + id} {
+		echo := r
+		echo.RuntimeState = runtimeState
+		got, applied := *agent, *agent.AppliedConfig
+		got.AppliedConfig = &applied
+		got.RuntimeState = "stale"
+		dispatcher.applyBrokerResponse(t.Context(), &got, &RemoteAgentResponse{Agent: &echo})
+		if got.RuntimeState != "" {
+			t.Fatal("check handle copied to public runtime state")
+		}
+	}
 	if !isUnknownDispatchOutcome(errDockerCheckUnconfirmed) {
 		t.Fatal("a mismatched reply must keep the attempt recoverable")
 	}

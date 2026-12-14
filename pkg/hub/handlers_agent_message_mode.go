@@ -213,6 +213,11 @@ func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id
 		}
 	}
 
+	if agent.IsDockerCheck() {
+		Conflict(w, "Docker checks cannot be edited")
+		return
+	}
+
 	// 5. Parse request body (after target-level authorization).
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024) // 64KB limit
 	var req SetMessageModeRequest
@@ -370,8 +375,8 @@ func (s *Server) cascadeMessageMode(ctx context.Context, root *store.Agent, mode
 			continue // root handled separately
 		}
 		oldMode := desc.MessageMode
-		if oldMode == mode {
-			continue // already at target mode
+		if oldMode == mode || desc.IsDockerCheck() {
+			continue // already at target mode or immutable
 		}
 
 		// Hub-mode grant guard for each descendant that would newly receive hub.
