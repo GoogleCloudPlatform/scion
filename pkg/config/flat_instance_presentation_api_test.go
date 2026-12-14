@@ -106,6 +106,7 @@ func TestRuntimeTargetPresentation_FieldSetEqualsFC4a(t *testing.T) {
 // settings (snake_case) and wire (camelCase) spellings. env is published
 // only as envKeys.
 var presentationNeverKeys = []string{
+	"hardened",
 	"context", "kubeconfig",
 	"kubernetes_service_account_mappings", "kubernetesServiceAccountMappings",
 	"kubernetes_block_service_account", "kubernetesBlockServiceAccount",

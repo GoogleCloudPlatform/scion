@@ -37,6 +37,14 @@ const HookSuppressEnvVar = "SCION_HOOK_SUPPRESS"
 // hook suppression.
 const MCPAuthNonceEnvVar = "SCION_MCP_AUTH_NONCE"
 
+// HardenedEnvVar is the runtime-owned environment variable set to "1" when a
+// runtime launches an agent container in opt-in hardened mode (for example,
+// Docker with server.broker.instances[].runtime_target.hardened: true or local
+// runtimes.<name>.hardened: true). When present at container init, sciontool
+// init strips sudo's setuid bits and removes /etc/sudoers.d grants before
+// starting the workload.
+const HardenedEnvVar = "SCION_HARDENED"
+
 // HookEnvModeDenylist is the default hook environment filtering mode.
 const HookEnvModeDenylist = "denylist"
 

@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
 )
@@ -94,6 +95,7 @@ var harnessStrippedEnvNames = []string{
 	"SCION_EXTRA_PATH",
 	"SCION_APPEND_PATH",
 	"SCION_NATIVE_TELEMETRY_POLICY",
+	envpolicy.HardenedEnvVar,
 	substrateenv.EnvBootstrapJWTIssuer,
 	substrateenv.EnvBootstrapJWTAudience,
 	substrateenv.EnvBootstrapJWTJWKS,

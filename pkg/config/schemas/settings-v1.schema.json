@@ -655,6 +655,11 @@
           "description": "Runtime type. Defaults to the runtime entry name if omitted."
         },
         "host": { "type": "string" },
+        "hardened": {
+          "type": "boolean",
+          "default": false,
+          "description": "Docker only (local workstation mode; hosted Runtime Brokers use server.broker.instances[].runtime_target.hardened). Opt-in hardened Docker mode: runs agent containers with --security-opt no-new-privileges, --cap-drop ALL plus only the minimal capabilities sciontool init needs before dropping privileges, and removes /etc/sudoers.d grants and sudo's setuid bit at container init. Operator-only; ignored in a project's settings.yaml."
+        },
         "context": { "type": "string" },
         "namespace": {
           "type": "string",
@@ -2765,6 +2770,11 @@
               "description": "Runtime target type: docker, kubernetes or cloudrun."
             },
             "display_name": { "type": "string", "description": "Non-sensitive display name shown in the UI; defaults to the type." },
+            "hardened": {
+              "type": "boolean",
+              "default": false,
+              "description": "Docker only. Default: false. Enables opt-in hardened Docker mode: runs agent containers with --security-opt no-new-privileges, --cap-drop ALL plus only the minimal capabilities sciontool init needs before dropping privileges, refuses GCS FUSE mounts, strips sudo's setuid bit and removes /etc/sudoers.d grants at container init, and fails closed if a root container cannot drop to a non-zero UID/GID. Local operator policy: not part of the runtime target identity or the presentation."
+            },
             "context": { "type": "string", "description": "Kubernetes only: the context to use in the loaded kubeconfig (default: its current context)." },
             "namespace": { "type": "string", "description": "Kubernetes only: the namespace for agents (default: SCION_K8S_NAMESPACE, POD_NAMESPACE, the service-account namespace, else default)." },
             "kubeconfig": {
@@ -2940,6 +2950,10 @@
               "then": { "not": { "$ref": "#/$defs/runtimeTargetCloudRunFieldsSet" } }
             },
             {
+              "if": { "properties": { "type": { "enum": ["kubernetes", "cloudrun"] } } },
+              "then": { "not": { "$ref": "#/$defs/runtimeTargetDockerFieldsSet" } }
+            },
+            {
               "if": { "properties": { "type": { "const": "cloudrun" } } },
               "then": {
                 "required": ["project_id", "region", "service_account", "block_service_account", "credentials_file"],
@@ -2960,6 +2974,12 @@
           ]
         }
       }
+    },
+    "runtimeTargetDockerFieldsSet": {
+      "description": "Matches a runtime_target that sets any Docker-only field (hardened true).",
+      "anyOf": [
+        { "required": ["hardened"], "properties": { "hardened": { "const": true } } }
+      ]
     },
     "runtimeTargetKubernetesFieldsSet": {
       "description": "Matches a runtime_target that sets any Kubernetes-only field (gke true; safe_to_evict true or false; a non-empty string, mapping or list otherwise).",

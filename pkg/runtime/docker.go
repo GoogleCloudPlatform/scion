@@ -43,6 +43,12 @@ const defaultAgentPidsLimit = 4096
 type DockerRuntime struct {
 	Command string
 	Host    string
+	// Hardened enables opt-in hardened Docker mode: runs agent containers with
+	// --security-opt no-new-privileges, --cap-drop ALL plus only the minimal
+	// capabilities sciontool init needs before dropping privileges, and
+	// SCION_HARDENED=1 so init removes /etc/sudoers.d grants and strips sudo's
+	// setuid bit. Default false.
+	Hardened bool
 
 	// listGroup collapses concurrent List calls into a single `docker ps`
 	// exec. Every caller (PTY lookup, message delivery, heartbeat) issues
@@ -86,6 +92,9 @@ func (r *DockerRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 		return "", err
 	}
 	config.RuntimeName = r.Name()
+	if r.Hardened {
+		config.Hardened = true
+	}
 
 	var hostGitSSHDir string
 	if hasGitSSH(config.GitSSH) {

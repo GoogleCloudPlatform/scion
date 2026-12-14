@@ -255,3 +255,36 @@ func TestRuntimeMatchesProfile_AllowedAndListAllNamespaces(t *testing.T) {
 		t.Error("profile with differing ListAllNamespaces must not match default runtime")
 	}
 }
+
+func TestAuxiliaryRuntimeIdentity_DockerHardened(t *testing.T) {
+	plain := &runtime.DockerRuntime{}
+	hardened := &runtime.DockerRuntime{Hardened: true}
+
+	if got, want := auxiliaryRuntimeIdentity(plain), "docker"; got != want {
+		t.Fatalf("plain Docker identity = %q, want %q", got, want)
+	}
+	if got, want := auxiliaryRuntimeIdentity(hardened), "docker|hardened=true"; got != want {
+		t.Fatalf("hardened Docker identity = %q, want %q", got, want)
+	}
+	if auxiliaryRuntimeIdentity(plain) == auxiliaryRuntimeIdentity(hardened) {
+		t.Fatal("plain and hardened Docker runtimes must not collide")
+	}
+}
+
+func TestRuntimeMatchesProfile_DockerHardened(t *testing.T) {
+	plainDefault := &runtime.DockerRuntime{}
+	hardenedDefault := &runtime.DockerRuntime{Hardened: true}
+
+	if runtimeMatchesProfile(plainDefault, "docker", config.V1RuntimeConfig{Type: "docker", Hardened: true}) {
+		t.Error("hardened Docker profile must not match non-hardened default Docker runtime")
+	}
+	if !runtimeMatchesProfile(plainDefault, "docker", config.V1RuntimeConfig{Type: "docker", Hardened: false}) {
+		t.Error("non-hardened Docker profile should match non-hardened default Docker runtime")
+	}
+	if runtimeMatchesProfile(hardenedDefault, "docker", config.V1RuntimeConfig{Type: "docker", Hardened: false}) {
+		t.Error("non-hardened Docker profile must not match hardened default Docker runtime")
+	}
+	if !runtimeMatchesProfile(hardenedDefault, "docker", config.V1RuntimeConfig{Type: "docker", Hardened: true}) {
+		t.Error("hardened Docker profile should match hardened default Docker runtime")
+	}
+}

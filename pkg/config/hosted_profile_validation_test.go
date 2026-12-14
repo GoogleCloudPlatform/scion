@@ -102,6 +102,17 @@ func TestValidateNoUnconvertedHostedProfiles(t *testing.T) {
 		assert.Contains(t, err.Error(), "scion runtime-broker convert")
 	})
 
+	t.Run("rejects hardened docker runtime without server.broker.instances", func(t *testing.T) {
+		dir := t.TempDir()
+		content := "schema_version: \"1\"\nactive_profile: local\nruntimes:\n  docker:\n    type: docker\n    hardened: true\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(content), 0o600))
+		err := ValidateNoUnconvertedHostedProfiles(dir)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "runtimes")
+		assert.Contains(t, err.Error(), "server.broker.instances")
+		assert.Contains(t, err.Error(), "scion runtime-broker convert")
+	})
+
 	t.Run("rejects custom profiles and runtimes without server.broker.instances", func(t *testing.T) {
 		dir := t.TempDir()
 		content := "schema_version: \"1\"\nactive_profile: gke\nruntimes:\n  k8s:\n    type: kubernetes\nprofiles:\n  gke:\n    runtime: k8s\n"

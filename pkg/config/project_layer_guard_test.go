@@ -24,7 +24,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/confmap"
+	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -501,6 +503,13 @@ func TestCollectDeniedRuntimeFields(t *testing.T) {
 					"allowed_namespaces": []any{"ignored-nested-option"},
 				},
 			},
+			"docker": map[string]any{
+				"type":     "docker",
+				"hardened": true,
+			},
+			"docker.prod": map[string]any{
+				"HARDENED": map[string]any{"x": false},
+			},
 			"prod.k8s": map[string]any{
 				"allowed_namespaces": map[string]any{
 					"0":      "kube-system",
@@ -520,13 +529,16 @@ func TestCollectDeniedRuntimeFields(t *testing.T) {
 		"profiles": map[string]any{
 			"k8s": map[string]any{
 				"allowed_namespaces": []any{"not-a-runtime"},
+				"hardened":           true,
 			},
 		},
 	}
 
 	got := collectDeniedRuntimeFields(raw)
-	assert.Len(t, got, 4)
+	assert.Len(t, got, 6)
 	assert.Contains(t, got, deniedRuntimeFieldKey{root: "runtimes", runtime: "k8s", field: "allowed_namespaces"})
+	assert.Contains(t, got, deniedRuntimeFieldKey{root: "runtimes", runtime: "docker", field: "hardened"})
+	assert.Contains(t, got, deniedRuntimeFieldKey{root: "runtimes", runtime: "docker.prod", field: "HARDENED"})
 	assert.Contains(t, got, deniedRuntimeFieldKey{root: "runtimes", runtime: "prod.k8s", field: "allowed_namespaces"})
 	assert.Contains(t, got, deniedRuntimeFieldKey{root: "runtimes", runtime: "case.k8s", field: "ALLOWED_NAMESPACES"})
 	assert.Contains(t, got, deniedRuntimeFieldKey{root: "RUNTIMES", runtime: "upper.k8s", field: "Allowed_Namespaces"})
@@ -855,4 +867,105 @@ cli:
 	assert.Equal(t, "github", vs.CLI.Update.Source, "project cli.update.source must be stripped and global value preserved")
 	assert.Equal(t, "stable", vs.CLI.Update.Channel)
 	assert.Empty(t, vs.CLI.Update.GitHubRepo)
+}
+
+func TestProjectLayerGuard_StripsRuntimeHardened(t *testing.T) {
+	resetWarnedProjectGuardKeysCache()
+	var buf bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(oldLogger)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	globalDir := filepath.Join(home, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  docker:
+    type: docker
+    hardened: true
+`), 0o600))
+
+	projectDir := filepath.Join(home, "proj", ".scion")
+	require.NoError(t, os.MkdirAll(projectDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  docker:
+    type: docker
+    hardened: false
+  proj-docker:
+    type: docker
+    hardened: true
+`), 0o600))
+
+	vs, err := LoadVersionedSettings(projectDir)
+	require.NoError(t, err)
+	assert.True(t, vs.Runtimes["docker"].Hardened, "global operator hardened: true must be preserved")
+	assert.False(t, vs.Runtimes["proj-docker"].Hardened, "project-defined hardened must be stripped")
+	assert.Contains(t, buf.String(), "runtimes.docker.hardened")
+	assert.Contains(t, buf.String(), "runtimes.proj-docker.hardened")
+}
+
+func TestProjectLayerGuard_StripsNestedSubkeysAndDottedRuntimeNames(t *testing.T) {
+	resetWarnedProjectGuardKeysCache()
+	var buf bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(oldLogger)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	globalDir := filepath.Join(home, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  docker:
+    type: docker
+    hardened: true
+  "docker.prod":
+    type: docker
+    hardened: true
+`), 0o600))
+
+	projectDir := filepath.Join(home, "proj", ".scion")
+	require.NoError(t, os.MkdirAll(projectDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  docker:
+    type: docker
+    sync: tar
+    hardened:
+      x: false
+  "docker.prod":
+    type: docker
+    hardened: false
+  "proj.docker":
+    type: docker
+    hardened: true
+`), 0o600))
+
+	vs, err := LoadVersionedSettings(projectDir)
+	require.NoError(t, err)
+	assert.True(t, vs.Runtimes["docker"].Hardened, "nested subkey runtimes.docker.hardened.x must not clobber global hardened: true")
+	assert.Equal(t, "tar", vs.Runtimes["docker"].Sync, "non-denied sibling runtime fields must still merge")
+	assert.True(t, vs.Runtimes["docker.prod"].Hardened, "dotted runtime name runtimes.\"docker.prod\".hardened must preserve global hardened: true")
+	assert.False(t, vs.Runtimes["proj.docker"].Hardened, "project-only dotted runtime name hardened must be stripped")
+	assert.Contains(t, buf.String(), "runtimes.docker.hardened")
+	assert.NotContains(t, buf.String(), "runtimes.docker.hardened.x", "droppedKeys must not duplicate descendant subkeys")
+	assert.Contains(t, buf.String(), "runtimes.docker.prod.hardened")
+	assert.Contains(t, buf.String(), "runtimes.proj.docker.hardened")
+
+	// Single-file project guard (stripDeniedProjectRoots) must also strip dotted
+	// runtime names and nested subkeys without losing sibling runtime fields.
+	projFile := filepath.Join(projectDir, "settings.yaml")
+	k := koanf.New(".")
+	require.NoError(t, k.Load(file.Provider(projFile), yaml.Parser()))
+	stripDeniedProjectRoots(k, []string{projFile})
+	var stripped VersionedSettings
+	require.NoError(t, k.UnmarshalWithConf("", &stripped, koanf.UnmarshalConf{Tag: "koanf"}))
+	assert.False(t, stripped.Runtimes["docker"].Hardened)
+	assert.Equal(t, "tar", stripped.Runtimes["docker"].Sync)
+	assert.False(t, stripped.Runtimes["docker.prod"].Hardened)
+	assert.False(t, stripped.Runtimes["proj.docker"].Hardened)
 }

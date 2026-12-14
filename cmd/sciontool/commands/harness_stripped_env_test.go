@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/substrateenv"
@@ -49,6 +50,7 @@ var harnessStripNameExprs = map[string]string{
 	"transportauth.EnvTransportTokenExpiry":   transportauth.EnvTransportTokenExpiry,
 	"transportauth.EnvTransportTokenFile":     transportauth.EnvTransportTokenFile,
 	"hooks.NativeTelemetryPolicyKey":          hooks.NativeTelemetryPolicyKey,
+	"envpolicy.HardenedEnvVar":                envpolicy.HardenedEnvVar,
 	"substrateenv.EnvBootstrapJWTIssuer":      substrateenv.EnvBootstrapJWTIssuer,
 	"substrateenv.EnvBootstrapJWTAudience":    substrateenv.EnvBootstrapJWTAudience,
 	"substrateenv.EnvBootstrapJWTJWKS":        substrateenv.EnvBootstrapJWTJWKS,

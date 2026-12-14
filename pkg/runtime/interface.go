@@ -183,6 +183,15 @@ type RunConfig struct {
 	// buildCommonRunArgs must set it.
 	RuntimeName string
 
+	// Hardened enables opt-in hardened container mode on runtimes that support
+	// it (Docker): launches the container with
+	// --security-opt no-new-privileges, --cap-drop ALL plus only the minimal
+	// capabilities sciontool init needs before dropping privileges, and
+	// SCION_HARDENED=1 so init removes /etc/sudoers.d grants and strips sudo's
+	// setuid bit. Set by the runtime adapter from operator runtime config,
+	// never from templates or project settings.
+	Hardened bool
+
 	// WorkspaceBackendName is the name of the backend chosen by the workspace
 	// backend selector: "local", "nfs", "cloudrun-volume" or
 	// "gke-shared-volume". Used to branch UID/GID injection and skip per-start

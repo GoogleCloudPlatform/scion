@@ -1103,11 +1103,21 @@ var sudoHardeningCallAllowlist = map[string]map[string]bool{
 	"fixupRootfsForScion": {
 		"fixupRootfsForScionUser": true,
 	},
+	"hardenSudoInRoot": {
+		"fixupRootfsForScion":     true,
+		"var:runHardenSudoInRoot": true,
+	},
+	"runHardenSudoInRoot": {
+		"applyHardenedContainerSudoHardening": true,
+	},
+	"applyHardenedContainerSudoHardening": {
+		"RunInit": true,
+	},
 	"runStripSudoSetuidBits": {
-		"fixupRootfsForScion": true,
+		"hardenSudoInRoot": true,
 	},
 	"runRemoveSudoersGrants": {
-		"fixupRootfsForScion": true,
+		"hardenSudoInRoot": true,
 	},
 	"stripSudoSetuidBits": {
 		"var:runStripSudoSetuidBits": true,
