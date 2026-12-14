@@ -58,6 +58,7 @@ import '../triggers/webhook-endpoint-list.js';
 import '../triggers/trigger-list.js';
 import '../triggers/trigger-event-list.js';
 import '../triggers/trigger-fire-list.js';
+import '../triggers/rule-proposal-list.js';
 import type { ScionTriggerEventList } from '../triggers/trigger-event-list.js';
 import type { ScionTriggerList } from '../triggers/trigger-list.js';
 
@@ -67,9 +68,9 @@ interface ProjectSummary {
   slug?: string;
 }
 
-type TriggersTab = 'endpoints' | 'rules' | 'events' | 'history';
+type TriggersTab = 'endpoints' | 'rules' | 'events' | 'history' | 'proposals';
 
-const VALID_TABS = new Set<TriggersTab>(['endpoints', 'rules', 'events', 'history']);
+const VALID_TABS = new Set<TriggersTab>(['endpoints', 'rules', 'events', 'history', 'proposals']);
 
 @customElement('scion-page-project-triggers')
 export class ScionPageProjectTriggers extends LitElement {
@@ -94,6 +95,7 @@ export class ScionPageProjectTriggers extends LitElement {
   @state() private endpoints: WebhookEndpoint[] = [];
   @state() private triggers: TriggerDefinition[] = [];
   @state() private canCreateTriggers = false;
+  @state() private proposalsAvailable = false;
 
   private boundOnFeatureFlagsChanged = (): void => {
     const next = triggersEnabled();
@@ -332,6 +334,7 @@ export class ScionPageProjectTriggers extends LitElement {
     this.loading = true;
     this.error = null;
     this.canCreateTriggers = false;
+    this.proposalsAvailable = false;
     try {
       const projRes = await apiFetch(`/api/v1/projects/${encodeURIComponent(this.projectId)}`);
       if (!projRes.ok) {
@@ -341,13 +344,46 @@ export class ScionPageProjectTriggers extends LitElement {
       this.project = (await projRes.json()) as ProjectSummary;
       dispatchPageTitle(this, 'Triggers', this.project.name || this.projectId);
 
-      // Non-blocking best-effort fetch of project agents for action/binding pickers.
+      // Non-blocking best-effort fetch of project agents for action/binding pickers,
+      // and probe for hub-gated rule proposals availability (hidden on 404/403).
       void this.loadAgents();
+      void this.probeRuleProposals();
     } catch (err) {
       if (!this.isConnected) return;
       this.error = err instanceof Error ? err.message : 'Failed to load project';
     } finally {
       this.loading = false;
+    }
+  }
+
+  private setProposalsAvailable(available: boolean): void {
+    this.proposalsAvailable = available;
+    if (!available && this.activeTab === 'proposals') {
+      this.activeTab = 'endpoints';
+    }
+  }
+
+  private async probeRuleProposals(): Promise<void> {
+    if (!this.projectId) return;
+    try {
+      const res = await apiFetch(
+        `/api/v1/projects/${encodeURIComponent(this.projectId)}/rule-proposals?limit=1`
+      );
+      if (!this.isConnected) return;
+      if (res.status === 404 || res.status === 403) {
+        this.setProposalsAvailable(false);
+        return;
+      }
+      if (!res.ok) {
+        this.setProposalsAvailable(true);
+        return;
+      }
+      const data = (await res.json()) as { proposals?: unknown } | null;
+      if (!this.isConnected) return;
+      this.setProposalsAvailable(Array.isArray(data?.proposals));
+    } catch {
+      if (!this.isConnected) return;
+      this.setProposalsAvailable(true);
     }
   }
 
@@ -566,6 +602,13 @@ export class ScionPageProjectTriggers extends LitElement {
         <sl-tab slot="nav" panel="history" ?active=${this.activeTab === 'history'}>
           History
         </sl-tab>
+        ${this.proposalsAvailable
+          ? html`
+              <sl-tab slot="nav" panel="proposals" ?active=${this.activeTab === 'proposals'}>
+                Proposals
+              </sl-tab>
+            `
+          : nothing}
 
         <sl-tab-panel name="endpoints" ?active=${this.activeTab === 'endpoints'}>
           <div class="tab-panel-body">
@@ -656,6 +699,28 @@ export class ScionPageProjectTriggers extends LitElement {
             ></scion-trigger-fire-list>
           </div>
         </sl-tab-panel>
+        ${this.proposalsAvailable
+          ? html`
+              <sl-tab-panel name="proposals" ?active=${this.activeTab === 'proposals'}>
+                <div class="tab-panel-body">
+                  <scion-rule-proposal-list
+                    .projectId=${this.projectId}
+                    .active=${this.activeTab === 'proposals'}
+                    @proposal-decided=${(
+                      e: CustomEvent<{ proposalId: string; choice: 'approve' | 'reject' }>
+                    ) => {
+                      if (e.detail?.choice === 'approve') {
+                        this.handleTriggersRefresh();
+                      }
+                    }}
+                    @proposals-unavailable=${() => {
+                      this.setProposalsAvailable(false);
+                    }}
+                  ></scion-rule-proposal-list>
+                </div>
+              </sl-tab-panel>
+            `
+          : nothing}
       </sl-tab-group>
     `;
   }
