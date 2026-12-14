@@ -204,14 +204,24 @@ export class ScionTriggerPreviewDialog extends LitElement {
     this.livePolling = false;
   }
 
-  private resetLiveState(): void {
+  private resetLiveState(resetCapability = true): void {
     this.stopLivePolling();
+    if (resetCapability) {
+      this.liveSupported = false;
+    }
     this.confirmingLive = false;
     this.confirmEffects = [];
     this.sendingLive = false;
     this.liveEventId = '';
     this.liveEvent = null;
     this.liveFires = [];
+  }
+
+  private invalidateLiveConfirm(): void {
+    if (this.confirmingLive) {
+      this.confirmingLive = false;
+      this.confirmEffects = [];
+    }
   }
 
   protected override updated(changed: PropertyValues): void {
@@ -293,6 +303,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
   }
 
   private handleSampleChange(name: string): void {
+    this.invalidateLiveConfirm();
     const found = this.samples.find((s) => s.name === name);
     if (found) {
       this.applySample(found);
@@ -387,7 +398,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
   }
 
   private async startLiveSendConfirm(): Promise<void> {
-    this.resetLiveState();
+    this.resetLiveState(false);
     const sim = await this.runPreview();
     if (!sim) {
       return;
@@ -409,6 +420,9 @@ export class ScionTriggerPreviewDialog extends LitElement {
   }
 
   private async confirmAndSendLive(): Promise<void> {
+    if (this.sendingLive) {
+      return;
+    }
     this.error = null;
     const parsed = this.parseCurrentPayload();
     if (!parsed) {
@@ -563,6 +577,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
               data-preview-type
               @sl-input=${(e: Event) => {
                 this.eventType = (e.target as HTMLInputElement).value;
+                this.invalidateLiveConfirm();
               }}
             ></sl-input>
             <sl-input
@@ -573,6 +588,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
               data-preview-subject
               @sl-input=${(e: Event) => {
                 this.eventSubject = (e.target as HTMLInputElement).value;
+                this.invalidateLiveConfirm();
               }}
             ></sl-input>
           </div>
@@ -585,6 +601,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
             data-preview-payload
             @sl-input=${(e: Event) => {
               this.payloadText = (e.target as HTMLTextAreaElement).value;
+              this.invalidateLiveConfirm();
             }}
           ></sl-textarea>
 
@@ -626,7 +643,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
                       data-cancel-live-send
                       ?disabled=${this.sendingLive}
                       @click=${() => {
-                        this.confirmingLive = false;
+                        this.invalidateLiveConfirm();
                       }}
                     >
                       Cancel
@@ -648,7 +665,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
             : nothing}
           ${this.liveEventId
             ? html`
-                <div class="live-result-panel" data-live-send-result>
+                <div class="live-result-panel" role="status" data-live-send-result>
                   <div class="live-result-header">
                     <sl-badge variant="warning">TEST</sl-badge>
                     <span>Live test event queued</span>
@@ -720,7 +737,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
           ?disabled=${this.running || this.sendingLive || this.loadingSamples || this.rateLimited}
           data-run-preview
           @click=${() => {
-            this.confirmingLive = false;
+            this.invalidateLiveConfirm();
             void this.runPreview();
           }}
         >
