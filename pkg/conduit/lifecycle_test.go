@@ -363,3 +363,201 @@ func TestStreamStateMachine(t *testing.T) {
 
 // runtimeGosched yields; kept in one place so the race loop reads clearly.
 func runtimeGosched() { runtime.Gosched() }
+
+// TestGracefulCloseDoesNotOverwriteFailedState verifies that if writeLoop has
+// already dequeued a graceful StreamClose(CloseNormal) and a non-normal
+// remoteClose(4403) sets StateFailed before of.sent() runs st.finish(CloseNormal),
+// the stream remains in StateFailed with its failure error intact.
+func TestGracefulCloseDoesNotOverwriteFailedState(t *testing.T) {
+	closeDequeued := make(chan struct{})
+	releaseClose := make(chan struct{})
+	var closeOnce sync.Once
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(releaseClose) })
+
+	ic := func(dir Direction, f *conduitv1.Frame) []*conduitv1.Frame {
+		if dir == Outbound && f.GetStreamClose() != nil && f.GetStreamClose().GetCode() == CloseNormal {
+			closeOnce.Do(func() {
+				close(closeDequeued)
+				<-releaseClose
+			})
+		}
+		return []*conduitv1.Frame{f}
+	}
+
+	s, raw := dialAgainstRaw(t, Config{Interceptor: ic}, transport.MemoryOptions{Buffer: 64})
+	openDone := make(chan Stream, 1)
+	openErr := make(chan error, 1)
+	go func() {
+		st, err := s.OpenStream(context.Background(), tcpOpen())
+		if err != nil {
+			openErr <- err
+			return
+		}
+		openDone <- st
+	}()
+	openFrame := raw.recvType("stream_open").GetStreamOpen()
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_StreamAccept{StreamAccept: &conduitv1.StreamAccept{
+		StreamId:      openFrame.GetStreamId(),
+		InitialWindow: DefaultStreamWindow,
+	}}})
+	var st *stream
+	select {
+	case err := <-openErr:
+		t.Fatalf("OpenStream: %v", err)
+	case got := <-openDone:
+		st = got.(*stream)
+	case <-time.After(waitTimeout):
+		t.Fatal("OpenStream timed out")
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case <-closeDequeued:
+	case <-time.After(waitTimeout):
+		t.Fatal("writeLoop did not dequeue graceful StreamClose")
+	}
+
+	// Peer closes the stream with a non-normal code while writeLoop is paused
+	// between dequeuing StreamClose(CloseNormal) and running of.sent().
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_StreamClose{StreamClose: &conduitv1.StreamClose{
+		StreamId: st.ID(),
+		Code:     CloseForbidden,
+		Reason:   "denied",
+	}}})
+	eventually(t, "stream transitions to StateFailed", func() bool {
+		return st.State() == StateFailed
+	})
+
+	// Resume writeLoop so it writes StreamClose(CloseNormal) and invokes of.sent() -> st.finish(CloseNormal).
+	releaseOnce.Do(func() { close(releaseClose) })
+	sc := raw.recvType("stream_close").GetStreamClose()
+	if sc.GetStreamId() != st.ID() || sc.GetCode() != CloseNormal {
+		t.Fatalf("outbound stream_close = %v, want id=%d code=%d", sc, st.ID(), CloseNormal)
+	}
+
+	// Send a Ping and wait for Pong so we know writeLoop has finished of.sent()
+	// and moved on to subsequent frames.
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_Ping{Ping: &conduitv1.Ping{Nonce: 42}}})
+	for {
+		f := raw.recv()
+		if p := f.GetPong(); p != nil && p.GetNonce() == 42 {
+			break
+		}
+	}
+
+	if got := st.State(); got != StateFailed {
+		t.Fatalf("stream state after graceful close finish = %v, want %v", got, StateFailed)
+	}
+	st.mu.Lock()
+	remErr := st.remoteErr
+	st.mu.Unlock()
+	var ce *CloseError
+	if !errors.As(remErr, &ce) || ce.Code != CloseForbidden || ce.Reason != "denied" {
+		t.Fatalf("stream remoteErr = %v, want CloseError{4403, denied}", remErr)
+	}
+}
+
+// TestRemoteCloseNormalDoesNotOverwriteFailedState verifies that a late
+// remoteClose(CloseNormal) cannot downgrade an already-failed stream to
+// StateClosed.
+func TestRemoteCloseNormalDoesNotOverwriteFailedState(t *testing.T) {
+	s, raw := dialAgainstRaw(t, Config{}, transport.MemoryOptions{Buffer: 64})
+	openDone := make(chan Stream, 1)
+	go func() {
+		st, _ := s.OpenStream(context.Background(), tcpOpen())
+		openDone <- st
+	}()
+	openFrame := raw.recvType("stream_open").GetStreamOpen()
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_StreamAccept{StreamAccept: &conduitv1.StreamAccept{
+		StreamId:      openFrame.GetStreamId(),
+		InitialWindow: DefaultStreamWindow,
+	}}})
+	st := (<-openDone).(*stream)
+
+	st.abort(CloseForbidden, "denied", false)
+	if got := st.State(); got != StateFailed {
+		t.Fatalf("after abort: state = %v, want %v", got, StateFailed)
+	}
+	st.remoteClose(CloseNormal, "")
+	if got := st.State(); got != StateFailed {
+		t.Fatalf("after late remoteClose(CloseNormal): state = %v, want %v", got, StateFailed)
+	}
+}
+
+// TestCloseWriteAfterStreamDeadDoesNotEnqueue verifies that if a stream dies
+// after CloseWrite releases st.mu and before the fin frame is queued to the
+// scheduler, CloseWrite returns an error and does not enqueue StreamData{Fin}.
+func TestCloseWriteAfterStreamDeadDoesNotEnqueue(t *testing.T) {
+	s, raw := dialAgainstRaw(t, Config{}, transport.MemoryOptions{Buffer: 64})
+	openDone := make(chan Stream, 1)
+	go func() {
+		st, _ := s.OpenStream(context.Background(), tcpOpen())
+		openDone <- st
+	}()
+	openFrame := raw.recvType("stream_open").GetStreamOpen()
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_StreamAccept{StreamAccept: &conduitv1.StreamAccept{
+		StreamId:      openFrame.GetStreamId(),
+		InitialWindow: DefaultStreamWindow,
+	}}})
+	st := (<-openDone).(*stream)
+
+	// Hold sched.mu so CloseWrite passes writableLocked(), sets writeClosed,
+	// releases st.mu, and blocks right before queueing to the scheduler.
+	s.sched.mu.Lock()
+	cwErr := make(chan error, 1)
+	go func() {
+		cwErr <- st.CloseWrite()
+	}()
+	eventually(t, "CloseWrite set writeClosed", func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.writeClosed
+	})
+
+	// Close the stream via remoteClose while CloseWrite is paused before
+	// acquiring sched.mu. remoteClose marks st.dead closed before calling
+	// sched.purge (which will also wait on sched.mu).
+	rcDone := make(chan struct{})
+	go func() {
+		defer close(rcDone)
+		st.remoteClose(CloseForbidden, "denied")
+	}()
+	select {
+	case <-st.dead:
+	case <-time.After(waitTimeout):
+		s.sched.mu.Unlock()
+		t.Fatal("st.dead not closed by remoteClose")
+	}
+
+	s.sched.mu.Unlock()
+
+	select {
+	case <-rcDone:
+	case <-time.After(waitTimeout):
+		t.Fatal("remoteClose did not complete")
+	}
+	var err error
+	select {
+	case err = <-cwErr:
+	case <-time.After(waitTimeout):
+		t.Fatal("CloseWrite did not return")
+	}
+	if err == nil {
+		t.Fatal("CloseWrite succeeded after st.dead was closed; want error")
+	}
+
+	// Confirm no stray StreamData{Fin} was sent on the wire.
+	raw.send(&conduitv1.Frame{Body: &conduitv1.Frame_Ping{Ping: &conduitv1.Ping{Nonce: 77}}})
+	for {
+		f := raw.recv()
+		if f.GetStreamData() != nil {
+			t.Fatalf("unexpected StreamData sent after stream died: %v", f.GetStreamData())
+		}
+		if p := f.GetPong(); p != nil && p.GetNonce() == 77 {
+			break
+		}
+	}
+}

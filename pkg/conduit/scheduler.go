@@ -189,15 +189,31 @@ func (s *scheduler) enqueue(of *outFrame, abort <-chan struct{}, abortErr func()
 // may use controlReserve above the budget; beyond that it fails with
 // ErrBufferBudget (the writer is stuck and the session must end).
 func (s *scheduler) enqueueInternal(of *outFrame) error {
+	return s.enqueueInternalUnless(of, nil, nil)
+}
+
+// enqueueInternalUnless is like enqueueInternal, but refuses to queue the
+// frame if abort is already closed when s.mu is acquired.
+func (s *scheduler) enqueueInternalUnless(of *outFrame, abort <-chan struct{}, abortErr func() error) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return ErrSessionClosed
 	}
+	if abort != nil {
+		select {
+		case <-abort:
+			s.mu.Unlock()
+			return abortErr()
+		default:
+		}
+	}
 	if s.queuedLocked()+of.size > s.budget+controlReserve {
+		s.mu.Unlock()
 		return ErrBufferBudget
 	}
 	s.pushLocked(of)
+	s.mu.Unlock()
 	return nil
 }
 

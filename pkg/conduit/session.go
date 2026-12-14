@@ -63,25 +63,26 @@ type session struct {
 	// Acquired before mu, st.mu and the scheduler's lock, never under them.
 	openLock chan struct{}
 
-	mu           sync.Mutex
-	info         SessionInfo
-	streams      map[uint32]*stream
-	nextID       uint32
-	lastPeerID   uint32
-	draining     bool
-	goAwaySent   bool
-	goAwayCode   uint32 // code of the GoAway we sent
-	closing      bool   // a close-after-flush sentinel is queued
-	peerStreams  int    // peer-opened streams in the table
-	remoteGoAway *conduitv1.GoAway
-	goAwayRecv   chan struct{}
-	pendingRPC   map[string]chan *conduitv1.RpcResponse
-	inboundRPC   map[string]context.CancelFunc
-	pingTimer    clock.Timer
-	watchdog     clock.Timer
-	drainTimer   clock.Timer
-	refreshing   bool                   // an AuthRefresh is being validated
-	refreshNext  *conduitv1.AuthRefresh // latest refresh queued behind it
+	mu              sync.Mutex
+	info            SessionInfo
+	streams         map[uint32]*stream
+	nextID          uint32
+	lastPeerID      uint32
+	draining        bool
+	goAwaySent      bool
+	goAwayCode      uint32 // code of the GoAway we sent
+	closing         bool   // a close-after-flush sentinel is queued
+	peerStreams     int    // peer-opened streams in the table
+	remoteGoAway    *conduitv1.GoAway
+	goAwayRecv      chan struct{}
+	pendingRPC      map[string]chan *conduitv1.RpcResponse
+	inboundRPC      map[string]context.CancelFunc
+	pingTimer       clock.Timer
+	watchdog        clock.Timer
+	drainTimer      clock.Timer
+	drainDeadlineAt time.Time
+	refreshing      bool                   // an AuthRefresh is being validated
+	refreshNext     *conduitv1.AuthRefresh // latest refresh queued behind it
 
 	// welcome is the Welcome of a dialer session, set before the session
 	// starts (WelcomeFromContext).
@@ -597,6 +598,33 @@ func (s *session) setTimer(slot *clock.Timer, d time.Duration, f func()) {
 	}
 	prev := *slot
 	*slot = t
+	s.mu.Unlock()
+	if prev != nil {
+		prev.Stop()
+	}
+}
+
+// setDrainTimer arms s.drainTimer for d from now only if no earlier
+// drain deadline is already armed.
+func (s *session) setDrainTimer(d time.Duration, f func()) {
+	s.mu.Lock()
+	if s.isDone() {
+		s.mu.Unlock()
+		return
+	}
+	deadline := s.clk.Now().Add(d)
+	if s.drainTimer != nil && !deadline.Before(s.drainDeadlineAt) {
+		s.mu.Unlock()
+		return
+	}
+	t := s.clk.AfterFunc(d, func() {
+		if !s.isDone() {
+			f()
+		}
+	})
+	prev := s.drainTimer
+	s.drainTimer = t
+	s.drainDeadlineAt = deadline
 	s.mu.Unlock()
 	if prev != nil {
 		prev.Stop()
@@ -1253,7 +1281,7 @@ func (s *session) GoAway(opts GoAwayOptions) error {
 	if opts.CloseReason != "" {
 		reason = opts.CloseReason
 	}
-	s.setTimer(&s.drainTimer, opts.DrainDeadline, func() { s.drainDeadline(code, reason) })
+	s.setDrainTimer(opts.DrainDeadline, func() { s.drainDeadline(code, reason) })
 	return nil
 }
 
@@ -1325,13 +1353,12 @@ func (s *session) handleGoAway(g *conduitv1.GoAway) {
 		// Immediate close announced by the peer.
 		return
 	}
-	if first {
-		// Backstop: the peer closes at its deadline; if the transport
-		// lingers, end the session ourselves shortly after.
-		d := time.Duration(g.GetDrainDeadlineMs())*time.Millisecond + s.cfg.WriteWait
-		code, reason := g.GetCode(), g.GetReason()
-		s.setTimer(&s.drainTimer, d, func() { s.drainDeadline(code, reason) })
-	}
+	// Backstop: the peer closes at its deadline; if the transport
+	// lingers, end the session ourselves shortly after. Keep the
+	// earliest deadline across local and peer GoAways.
+	d := time.Duration(g.GetDrainDeadlineMs())*time.Millisecond + s.cfg.WriteWait
+	code, reason := g.GetCode(), g.GetReason()
+	s.setDrainTimer(d, func() { s.drainDeadline(code, reason) })
 }
 
 // ---------------------------------------------------------------- auth refresh
