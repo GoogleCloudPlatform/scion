@@ -284,7 +284,12 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Seconds the kubelet waits after SIGTERM before it kills the hub pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace as max(1, terminationGracePeriodSeconds - 10)s (35s at the default 45) unless explicitly overridden via config.extra or SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv. Shorter than about 25s can cut a slow drain off."
+          "description": "Seconds the kubelet waits after starting pod termination (preStop + SIGTERM) before killing the hub pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace as max(1, terminationGracePeriodSeconds - max(5, preStopSleepSeconds) - 5)s (35s at defaults 45 and 5) unless explicitly overridden via config.extra or SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv. Shorter than about 25s can cut a slow drain off."
+        },
+        "preStopSleepSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds the hub container sleeps in lifecycle.preStop before kubelet delivers SIGTERM, allowing EndpointSlices and eBPF/kube-proxy service maps to drain traffic before API handlers return 503. Default 5. Set to 0 to omit lifecycle.preStop. When positive, hub.terminationGracePeriodSeconds must be >= hub.preStopSleepSeconds + 6."
         }
       }
     },
@@ -973,7 +978,12 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Seconds the kubelet waits after SIGTERM before it kills a relay pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace in the relay settings Secret as max(1, relay.terminationGracePeriodSeconds - 15)s (30s at the default 45) unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE is set in relay.extraEnv."
+          "description": "Seconds the kubelet waits after starting pod termination (preStop + SIGTERM) before killing a relay pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace in the relay settings Secret as max(1, relay.terminationGracePeriodSeconds - relay.preStopSleepSeconds - 15)s (25s at defaults 45 and 5) unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE is set in relay.extraEnv."
+        },
+        "preStopSleepSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds the relay container sleeps in lifecycle.preStop before kubelet delivers SIGTERM, allowing EndpointSlices and eBPF/kube-proxy service maps to drain traffic before the relay starts shutting down. Default 5. Set to 0 to omit lifecycle.preStop. When positive, relay.terminationGracePeriodSeconds must be >= relay.preStopSleepSeconds + 16."
         },
         "probes": {
           "type": "object",

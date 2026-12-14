@@ -98,6 +98,17 @@ config.existingSecret.
 {{- $nfsWs := include "scion-hub.nfsWorkspace" . | fromYaml }}
 {{- /* conduit.internalTls, validated, or empty when disabled. */}}
 {{- $relayTls := include "scion-hub.relayTls" . | fromYaml }}
+{{- $hubTgps := int (default 45 .Values.hub.terminationGracePeriodSeconds) }}
+{{- $hubPreStopSleep := 5 }}
+{{- if not (kindIs "invalid" .Values.hub.preStopSleepSeconds) }}
+{{- $hubPreStopSleep = int .Values.hub.preStopSleepSeconds }}
+{{- end }}
+{{- if lt $hubPreStopSleep 0 }}
+{{- fail (printf "hub.preStopSleepSeconds is %d; it must be >= 0 (0 disables the preStop hook)." $hubPreStopSleep) }}
+{{- end }}
+{{- if and (gt $hubPreStopSleep 0) (lt $hubTgps (add $hubPreStopSleep 6)) }}
+{{- fail (printf "hub.terminationGracePeriodSeconds (%d) must be >= hub.preStopSleepSeconds (%d) + 6 (%d) so the hub retains at least 1s of shutdown_grace and a 5s margin before SIGKILL. Raise hub.terminationGracePeriodSeconds, lower hub.preStopSleepSeconds, or set hub.preStopSleepSeconds to 0 to disable the preStop hook." $hubTgps $hubPreStopSleep (add $hubPreStopSleep 6)) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -247,7 +258,7 @@ spec:
       values.yaml default (hub.terminationGracePeriodSeconds); keep the two
       equal. hack/verify.sh compares the null render with the default render.
       */}}
-      terminationGracePeriodSeconds: {{ int (default 45 .Values.hub.terminationGracePeriodSeconds) }}
+      terminationGracePeriodSeconds: {{ $hubTgps }}
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -459,6 +470,14 @@ spec:
             periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
             failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
             timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+          {{- end }}
+          {{- if gt $hubPreStopSleep 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - {{ $hubPreStopSleep | toString | quote }}
           {{- end }}
           securityContext:
             {{- /*

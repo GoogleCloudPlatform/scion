@@ -2599,6 +2599,7 @@ the same runtimes.kubernetes.namespace.
   database.maxOpenConns              ->  server.database.max_open_conns
   hub.hubId                          ->  server.hub.hub_id
   hub.name                           ->  server.hub.hub_name
+  hub.preStopSleepSeconds            ->  server.hub.conduit.shutdown_grace
   hub.terminationGracePeriodSeconds  ->  server.hub.conduit.shutdown_grace
   rbac.agentNamespace                ->  runtimes.kubernetes.namespace
   replicaCount                       ->  server.hub.ha
@@ -2618,7 +2619,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.preStopSleepSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2813,6 +2814,8 @@ subpathRoot; change both together.
 {{- if $rInline.affinity }}{{- $inline = append $inline "relay.affinity" }}{{- end }}
 {{- if $rInline.topologySpreadConstraints }}{{- $inline = append $inline "relay.topologySpreadConstraints" }}{{- end }}
 {{- if ne (int ($rInline.terminationGracePeriodSeconds | default 45)) 45 }}{{- $inline = append $inline "relay.terminationGracePeriodSeconds" }}{{- end }}
+{{- $rInlinePreStop := 5 }}{{- if not (kindIs "invalid" $rInline.preStopSleepSeconds) }}{{- $rInlinePreStop = int $rInline.preStopSleepSeconds }}{{- end }}
+{{- if ne $rInlinePreStop 5 }}{{- $inline = append $inline "relay.preStopSleepSeconds" }}{{- end }}
 {{- $rProbes := $rInline.probes | default (dict) }}
 {{- $rStartup := $rProbes.startup | default (dict) }}
 {{- if and (hasKey $rStartup "enabled") (not (and (kindIs "bool" $rStartup.enabled) $rStartup.enabled)) }}{{- $inline = append $inline "relay.probes.startup.enabled" }}{{- end }}
@@ -3625,12 +3628,12 @@ nothing, so it is refused rather than discarded.
 {{- $authOut = set $authOut "transport" $transportOut }}
 {{- end }}
 {{- /*
-server.hub.conduit from conduit.*, conduit.internalTls and
-hub.terminationGracePeriodSeconds: the relay mode, peer authentication,
-inline peer secret (redacted in settingsChecksum), internal TLS listener and
-whole-process shutdown_grace budget (rendered from
-hub.terminationGracePeriodSeconds minus a 10s margin, clamped to 1s, unless
-explicitly set in config.extra or hub.extraEnv).
+server.hub.conduit from conduit.*, conduit.internalTls,
+hub.terminationGracePeriodSeconds and hub.preStopSleepSeconds: the relay mode,
+peer authentication, inline peer secret (redacted in settingsChecksum),
+internal TLS listener and whole-process shutdown_grace budget (rendered from
+hub.terminationGracePeriodSeconds minus max(5, hub.preStopSleepSeconds) + 5s,
+clamped to 1s, unless explicitly set in config.extra or hub.extraEnv).
 */}}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}
 {{- $relayTls := include "scion-hub.relayTls" . | fromYaml }}
@@ -3678,7 +3681,11 @@ explicitly set in config.extra or hub.extraEnv).
 {{- end }}
 {{- if not (or $hasExtraShutdownGrace $hasEnvShutdownGrace) }}
 {{- $hubGraceSecs := int (default 45 .Values.hub.terminationGracePeriodSeconds) }}
-{{- $conduitOut = set $conduitOut "shutdown_grace" (include "scion-hub.shutdownGrace" $hubGraceSecs) }}
+{{- $hubPreStopSecs := 5 }}
+{{- if not (kindIs "invalid" .Values.hub.preStopSleepSeconds) }}
+{{- $hubPreStopSecs = int .Values.hub.preStopSleepSeconds }}
+{{- end }}
+{{- $conduitOut = set $conduitOut "shutdown_grace" (include "scion-hub.shutdownGrace" (dict "tgps" $hubGraceSecs "preStop" $hubPreStopSecs)) }}
 {{- end }}
 {{- if gt (len $conduitOut) 0 }}
 {{- $hub = set $hub "conduit" $conduitOut }}
@@ -5684,7 +5691,11 @@ settings, or Runtime Broker settings.
 {{- end }}
 {{- if not $hasRelayEnvShutdownGrace }}
 {{- $relayGraceSecs := int (default 45 $r.terminationGracePeriodSeconds) }}
-{{- $conduitOut = set $conduitOut "shutdown_grace" (include "scion-hub.relayShutdownGrace" $relayGraceSecs) }}
+{{- $relayPreStopSecs := 5 }}
+{{- if not (kindIs "invalid" $r.preStopSleepSeconds) }}
+{{- $relayPreStopSecs = int $r.preStopSleepSeconds }}
+{{- end }}
+{{- $conduitOut = set $conduitOut "shutdown_grace" (include "scion-hub.relayShutdownGrace" (dict "tgps" $relayGraceSecs "preStop" $relayPreStopSecs)) }}
 {{- end }}
 {{- $hubOut := dict
     "host" "0.0.0.0"
@@ -5731,35 +5742,39 @@ to scion-hub.settingsChecksum so both secrets share one redaction and backstop.
 {{- end }}
 
 {{/*
-Compute server.hub.conduit.shutdown_grace from a pod's terminationGracePeriodSeconds.
+Compute server.hub.conduit.shutdown_grace from a hub pod's
+terminationGracePeriodSeconds and preStopSleepSeconds.
 
-server-config.md documents setting shutdown_grace below the Kubernetes/systemd
-stop timeout with a 10-second margin (for example "20s" for a 30-second stop
-timeout), and --role relay adds relayShutdownPad (10s) to shutdown_grace for
-its total shutdown timeout (cmd/server_relay.go). At the chart's default
-terminationGracePeriodSeconds of 45, this renders "35s".
+Kubernetes starts terminationGracePeriodSeconds when lifecycle.preStop begins.
+server-config.md documents a 10-second margin below the stop timeout when no
+preStop hook is active, and with preStop active we reserve max(5, preStop) + 5s
+so defaults (TGPS=45, preStop=5) render "35s" (5s preStop + 35s grace + 5s
+headroom), preStop=0 preserves the 10s margin ("35s"), and larger preStop
+values (e.g. preStop=10, TGPS=45 -> "30s") still keep at least a 5s margin
+before SIGKILL.
 
-When terminationGracePeriodSeconds is 10 or smaller, subtracting 10 would yield
-<= 0s, which the hub refuses at startup (shutdown_grace must be greater than 0).
-Clamping to 1s preserves a valid positive whole-process shutdown budget that
-still fits inside terminationGracePeriodSeconds (schema minimum is 1).
+When the subtraction yields <= 0s, clamping to 1s preserves a valid positive
+whole-process shutdown budget (hub refuses shutdown_grace <= 0s at startup).
 */}}
 {{- define "scion-hub.shutdownGrace" -}}
-{{- $grace := int . -}}
-{{- $margin := 10 -}}
-{{- $budget := max 1 (sub $grace $margin) -}}
+{{- $grace := int .tgps -}}
+{{- $preStop := int .preStop -}}
+{{- $reserve := add (max 5 $preStop) 5 -}}
+{{- $budget := max 1 (sub $grace $reserve) -}}
 {{- printf "%ds" $budget -}}
 {{- end }}
 
 {{/*
 Compute server.hub.conduit.shutdown_grace for inline --role relay pods.
+Kubernetes counts preStopSleepSeconds toward terminationGracePeriodSeconds, and
 cmd/server_relay.go sets relayShutdownTimeout = shutdown_grace + 10s, so
-subtracting 15s from terminationGracePeriodSeconds leaves at least a 5s margin
-before kubelet sends SIGKILL (30s at default TGPS = 45).
+subtracting (preStop + 15)s from terminationGracePeriodSeconds leaves at least
+a 5s margin before kubelet sends SIGKILL (25s at default TGPS = 45, preStop = 5,
+matching the standalone scion-relay chart).
 */}}
 {{- define "scion-hub.relayShutdownGrace" -}}
-{{- $grace := int . -}}
-{{- $margin := 15 -}}
-{{- $budget := max 1 (sub $grace $margin) -}}
+{{- $grace := int .tgps -}}
+{{- $preStop := int .preStop -}}
+{{- $budget := max 1 (sub (sub $grace $preStop) 15) -}}
 {{- printf "%ds" $budget -}}
 {{- end }}

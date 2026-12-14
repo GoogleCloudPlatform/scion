@@ -49,10 +49,17 @@ publicUrl: ""
 trustedProxies: []
 
 # Conduit relay graceful shutdown budget (server.hub.conduit.shutdown_grace).
-# --role relay sets relayShutdownTimeout = shutdown_grace + 10s, so the chart
-# enforces terminationGracePeriodSeconds >= shutdownGraceSeconds + 15 (>= 5s margin).
+# --role relay sets relayShutdownTimeout = shutdown_grace + 10s, and Kubernetes
+# counts preStopSleepSeconds toward terminationGracePeriodSeconds, so the chart
+# enforces terminationGracePeriodSeconds >= shutdownGraceSeconds + preStopSleepSeconds + 15
+# (>= 5s margin before SIGKILL).
 shutdownGraceSeconds: 25
 terminationGracePeriodSeconds: 45
+# Seconds the relay container sleeps in lifecycle.preStop before kubelet sends
+# SIGTERM, allowing EndpointSlices and kube-proxy/eBPF service maps to remove
+# the terminating endpoint before the relay starts draining. Set to 0 to omit
+# the lifecycle.preStop hook.
+preStopSleepSeconds: 5
 
 # Optional Conduit session lifetime cap in seconds (server.hub.conduit.lifetime_cap).
 # Set to 0 or null to use the binary default (3500s).

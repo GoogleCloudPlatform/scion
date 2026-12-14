@@ -201,3 +201,17 @@ run "reject_insufficient_shutdown_margin" {
     var.termination_grace_period_seconds,
   ]
 }
+
+run "reject_insufficient_shutdown_margin_with_prestop" {
+  command = plan
+
+  variables {
+    shutdown_grace_seconds           = 25
+    pre_stop_sleep_seconds           = 10
+    termination_grace_period_seconds = 45
+  }
+
+  expect_failures = [
+    var.termination_grace_period_seconds,
+  ]
+}

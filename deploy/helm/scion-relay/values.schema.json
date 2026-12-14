@@ -39,6 +39,7 @@
     },
     "shutdownGraceSeconds": { "type": "integer", "minimum": 1 },
     "terminationGracePeriodSeconds": { "type": "integer", "minimum": 1 },
+    "preStopSleepSeconds": { "type": "integer", "minimum": 0 },
     "lifetimeCapSeconds": { "type": ["integer", "null"], "minimum": 0 },
     "internalTls": {
       "type": "object",

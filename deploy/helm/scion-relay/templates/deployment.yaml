@@ -166,6 +166,18 @@ spec:
             failureThreshold: {{ int (default 3 $liveness.failureThreshold) }}
             timeoutSeconds: {{ int (default 3 $liveness.timeoutSeconds) }}
           {{- end }}
+          {{- $preStopSleep := 5 }}
+          {{- if not (kindIs "invalid" .Values.preStopSleepSeconds) }}
+          {{- $preStopSleep = int .Values.preStopSleepSeconds }}
+          {{- end }}
+          {{- if gt $preStopSleep 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - {{ $preStopSleep | toString | quote }}
+          {{- end }}
           securityContext:
             {{- include "scion-relay.nonRootSecurityContext" . | nindent 12 }}
             allowPrivilegeEscalation: false

@@ -341,6 +341,12 @@ spec:
             periodSeconds: 20
             failureThreshold: 6
             timeoutSeconds: 3
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - "5"
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000

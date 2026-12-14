@@ -1081,7 +1081,7 @@ else
 fi
 grace_small="$WORK/grace-small.yaml"
 if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
-    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=5 >"$grace_small" 2>>"$_tcerr" \
+    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=5 --set hub.preStopSleepSeconds=0 >"$grace_small" 2>>"$_tcerr" \
     && [[ $(grep -cE '^      terminationGracePeriodSeconds: 5$' "$grace_small") -eq 1 ]] \
     && [[ $(settings_block "$grace_small" | grep -cE '^      shutdown_grace: 1s$') -eq 1 ]]; then
   pass "small hub.terminationGracePeriodSeconds=5 clamps server.hub.conduit.shutdown_grace to 1s"
@@ -1090,7 +1090,7 @@ else
 fi
 grace_boundary="$WORK/grace-boundary.yaml"
 if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
-    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=10 >"$grace_boundary" 2>>"$_tcerr" \
+    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=10 --set hub.preStopSleepSeconds=0 >"$grace_boundary" 2>>"$_tcerr" \
     && [[ $(grep -cE '^      terminationGracePeriodSeconds: 10$' "$grace_boundary") -eq 1 ]] \
     && [[ $(settings_block "$grace_boundary" | grep -cE '^      shutdown_grace: 1s$') -eq 1 ]]; then
   pass "boundary hub.terminationGracePeriodSeconds=10 clamps server.hub.conduit.shutdown_grace to 1s"
@@ -1107,12 +1107,12 @@ if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
     --set relay.enabled=true --set relay.database.password=placeholder-not-a-real-relay-password \
     --set relay.terminationGracePeriodSeconds=60 >"$grace_relay_60" 2>>"$_tcerr" \
     && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^      terminationGracePeriodSeconds: 45$') -eq 1 ]] \
-    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^          shutdown_grace: 30s$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^          shutdown_grace: 25s$') -eq 1 ]] \
     && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^      terminationGracePeriodSeconds: 60$') -eq 1 ]] \
-    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^          shutdown_grace: 45s$') -eq 1 ]]; then
-  pass "separate relay full manifest renders terminationGracePeriodSeconds and shutdown_grace (45 -> 30s, 60 -> 45s)"
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^          shutdown_grace: 40s$') -eq 1 ]]; then
+  pass "separate relay full manifest renders terminationGracePeriodSeconds and shutdown_grace (45 -> 25s, 60 -> 40s)"
 else
-  fail "separate relay full manifest did not render matching terminationGracePeriodSeconds and shutdown_grace (45 -> 30s, 60 -> 45s)"
+  fail "separate relay full manifest did not render matching terminationGracePeriodSeconds and shutdown_grace (45 -> 25s, 60 -> 40s)"
 fi
 grace_relay_env="$WORK/grace-relay-env-override.yaml"
 if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
@@ -2386,6 +2386,7 @@ declare -A PROBE_MUTATION=(
   [relay.affinity]="${_RELAY_PROBE_PRE}|--set-string|relay.affinity.probeKey=probeVal"
   [relay.topologySpreadConstraints]="${_RELAY_PROBE_PRE}|--set|relay.topologySpreadConstraints[0].maxSkew=1|--set-string|relay.topologySpreadConstraints[0].topologyKey=topology.kubernetes.io/zone|--set-string|relay.topologySpreadConstraints[0].whenUnsatisfiable=ScheduleAnyway|--set-string|relay.topologySpreadConstraints[0].labelSelector.matchLabels.probe=one"
   [relay.terminationGracePeriodSeconds]="${_RELAY_PROBE_PRE}|--set|relay.terminationGracePeriodSeconds=60"
+  [relay.preStopSleepSeconds]="${_RELAY_PROBE_PRE}|--set|relay.preStopSleepSeconds=10"
   [relay.probes.startup.enabled]="${_RELAY_PROBE_PRE}|--set|relay.probes.startup.enabled=false"
   [relay.probes.startup.periodSeconds]="${_RELAY_PROBE_PRE}|--set|relay.probes.startup.periodSeconds=7"
   [relay.probes.startup.failureThreshold]="${_RELAY_PROBE_PRE}|--set|relay.probes.startup.failureThreshold=70"

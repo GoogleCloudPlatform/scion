@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=376   # 366 (prior) + 10 (Secret Manager CSI mode render + guards).
+EXPECTED_TOTAL=393   # 376 (prior) + 17 (lifecycle.preStop graceful drain + shutdown_grace budget math for Hub and inline Relay).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2231,6 +2231,171 @@ else
   failed=$((failed + 1))
 fi
 unset _csi_out _csi_fail _want CSI_TLS_ON CSI_PEER_ON
+
+# --- lifecycle.preStop graceful drain (Hub & inline Relay) -------------------
+# Helper to extract a single rendered template document by its Source header.
+_rg_doc() {  # <template-path-suffix> <rendered-yaml>
+  printf '%s\n' "$2" | awk -v s="$1" '
+    /^# Source: / { keep = (index($0, s) > 0) }
+    /^---$/       { if (keep) { keep = 0 } }
+    keep          { print }
+  '
+}
+
+# 1. Hub default renders lifecycle.preStop with /bin/sleep "5"
+executed=$((executed + 1))
+_ps_hub_def="$(_rg_doc 'scion-hub/templates/deployment.yaml' "$(render)")"
+if printf '%s\n' "$_ps_hub_def" | grep -qF '          lifecycle:' \
+   && printf '%s\n' "$_ps_hub_def" | grep -qF '            preStop:' \
+   && printf '%s\n' "$_ps_hub_def" | grep -qF '                  - /bin/sleep' \
+   && printf '%s\n' "$_ps_hub_def" | grep -qF '                  - "5"'; then
+  echo "ok    hub default renders lifecycle.preStop exec [/bin/sleep, \"5\"]"
+else
+  echo "FAIL  hub default missing lifecycle.preStop exec [/bin/sleep, \"5\"]"
+  failed=$((failed + 1))
+fi
+
+# 2. Hub custom preStopSleepSeconds=10
+executed=$((executed + 1))
+_ps_hub_10="$(_rg_doc 'scion-hub/templates/deployment.yaml' "$(render --set hub.preStopSleepSeconds=10)")"
+if printf '%s\n' "$_ps_hub_10" | grep -qF '                  - /bin/sleep' \
+   && printf '%s\n' "$_ps_hub_10" | grep -qF '                  - "10"'; then
+  echo "ok    hub.preStopSleepSeconds=10 renders [/bin/sleep, \"10\"]"
+else
+  echo "FAIL  hub.preStopSleepSeconds=10 did not render [/bin/sleep, \"10\"]"
+  failed=$((failed + 1))
+fi
+
+# 3. Hub preStopSleepSeconds=0 omits lifecycle block
+executed=$((executed + 1))
+_ps_hub_0="$(_rg_doc 'scion-hub/templates/deployment.yaml' "$(render --set hub.preStopSleepSeconds=0)")"
+if ! printf '%s\n' "$_ps_hub_0" | grep -qF 'lifecycle:'; then
+  echo "ok    hub.preStopSleepSeconds=0 omits lifecycle.preStop"
+else
+  echo "FAIL  hub.preStopSleepSeconds=0 still rendered lifecycle:"
+  failed=$((failed + 1))
+fi
+
+# 4. Hub preStopSleepSeconds=null falls back to default 5
+executed=$((executed + 1))
+_ps_hub_null="$(_rg_doc 'scion-hub/templates/deployment.yaml' "$(render --set hub.preStopSleepSeconds=null)")"
+if printf '%s\n' "$_ps_hub_null" | grep -qF '                  - /bin/sleep' \
+   && printf '%s\n' "$_ps_hub_null" | grep -qF '                  - "5"'; then
+  echo "ok    hub.preStopSleepSeconds=null falls back to default \"5\""
+else
+  echo "FAIL  hub.preStopSleepSeconds=null did not fall back to default \"5\""
+  failed=$((failed + 1))
+fi
+
+# 5-9. Hub preStopSleepSeconds negative, boundary guard, shutdown_grace scaling, and existingSecret compatibility
+reject "hub.preStopSleepSeconds=-1 rejected by schema" "values don't meet the specifications of the schema" \
+  --set hub.preStopSleepSeconds=-1
+reject "hub.preStopSleepSeconds=-1 rejected by template guard (--skip-schema-validation)" "hub.preStopSleepSeconds is -1; it must be >= 0" \
+  --skip-schema-validation --set hub.preStopSleepSeconds=-1
+reject "hub.terminationGracePeriodSeconds < hub.preStopSleepSeconds + 6 rejected" "must be >= hub.preStopSleepSeconds" \
+  --set hub.preStopSleepSeconds=5 --set hub.terminationGracePeriodSeconds=10
+
+executed=$((executed + 1))
+_ps_hub_grace_def="$(_rg_doc 'scion-hub/templates/secret-settings.yaml' "$(render)")"
+_ps_hub_grace_10="$(_rg_doc 'scion-hub/templates/secret-settings.yaml' "$(render --set hub.preStopSleepSeconds=10)")"
+if printf '%s\n' "$_ps_hub_grace_def" | grep -qF '          shutdown_grace: 35s' \
+   && printf '%s\n' "$_ps_hub_grace_10" | grep -qF '          shutdown_grace: 30s'; then
+  echo "ok    hub shutdown_grace accounts for hub.preStopSleepSeconds (45/5 -> 35s, 45/10 -> 30s)"
+else
+  echo "FAIL  hub shutdown_grace did not scale with hub.preStopSleepSeconds (want 35s at 45/5 and 30s at 45/10)"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_ps_hub_es="$("$HELM" template t "$CHART" \
+  --set image.repository=r \
+  --set hub.hubId=ci-minimal \
+  --set hub.baseUrl=https://ci-minimal.example.invalid \
+  --set auth.sessionSecret=harness-not-a-real-secret \
+  --set config.existingSecret=my-settings \
+  --set hub.preStopSleepSeconds=10 2>&1)"
+if printf '%s\n' "$(_rg_doc 'scion-hub/templates/deployment.yaml' "$_ps_hub_es")" | grep -qF '                  - "10"'; then
+  echo "ok    config.existingSecret allows hub.preStopSleepSeconds=10 on hub Deployment"
+else
+  echo "FAIL  config.existingSecret rejected or ignored hub.preStopSleepSeconds=10"
+  failed=$((failed + 1))
+fi
+
+# 10-17. Embedded Relay preStopSleepSeconds
+_PS_RELAY=(
+  --set conduit.internalTls.enabled=true
+  --set conduit.internalTls.existingSecret=rg-relay-cert
+  --set conduit.internalTls.allowUnverifiedImage=true
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+  --set conduit.existingPeerSecret=rg-peer-secret
+  --set relay.enabled=true
+)
+
+executed=$((executed + 1))
+_ps_rel_def="$(_rg_doc 'scion-hub/templates/relay-deployment.yaml' "$(render "${_PS_RELAY[@]}")")"
+if printf '%s\n' "$_ps_rel_def" | grep -qF '          lifecycle:' \
+   && printf '%s\n' "$_ps_rel_def" | grep -qF '            preStop:' \
+   && printf '%s\n' "$_ps_rel_def" | grep -qF '                  - /bin/sleep' \
+   && printf '%s\n' "$_ps_rel_def" | grep -qF '                  - "5"'; then
+  echo "ok    inline relay default renders lifecycle.preStop exec [/bin/sleep, \"5\"]"
+else
+  echo "FAIL  inline relay default missing lifecycle.preStop exec [/bin/sleep, \"5\"]"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_ps_rel_8="$(_rg_doc 'scion-hub/templates/relay-deployment.yaml' "$(render "${_PS_RELAY[@]}" --set relay.preStopSleepSeconds=8)")"
+if printf '%s\n' "$_ps_rel_8" | grep -qF '                  - /bin/sleep' \
+   && printf '%s\n' "$_ps_rel_8" | grep -qF '                  - "8"'; then
+  echo "ok    relay.preStopSleepSeconds=8 renders [/bin/sleep, \"8\"]"
+else
+  echo "FAIL  relay.preStopSleepSeconds=8 did not render [/bin/sleep, \"8\"]"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_ps_rel_0_all="$(render "${_PS_RELAY[@]}" --set relay.preStopSleepSeconds=0)"
+_ps_rel_0="$(_rg_doc 'scion-hub/templates/relay-deployment.yaml' "$_ps_rel_0_all")"
+_ps_hub_still="$(_rg_doc 'scion-hub/templates/deployment.yaml' "$_ps_rel_0_all")"
+if ! printf '%s\n' "$_ps_rel_0" | grep -qF 'lifecycle:' \
+   && printf '%s\n' "$_ps_hub_still" | grep -qF 'lifecycle:'; then
+  echo "ok    relay.preStopSleepSeconds=0 omits lifecycle on relay while keeping hub lifecycle"
+else
+  echo "FAIL  relay.preStopSleepSeconds=0 did not isolate relay lifecycle omission"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_ps_rel_null="$(_rg_doc 'scion-hub/templates/relay-deployment.yaml' "$(render "${_PS_RELAY[@]}" --set relay.preStopSleepSeconds=null)")"
+if printf '%s\n' "$_ps_rel_null" | grep -qF '                  - /bin/sleep' \
+   && printf '%s\n' "$_ps_rel_null" | grep -qF '                  - "5"'; then
+  echo "ok    relay.preStopSleepSeconds=null falls back to default \"5\""
+else
+  echo "FAIL  relay.preStopSleepSeconds=null did not fall back to default \"5\""
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_ps_rel_grace_def="$(_rg_doc 'scion-hub/templates/relay-secret-settings.yaml' "$(render "${_PS_RELAY[@]}")")"
+_ps_rel_grace_10="$(_rg_doc 'scion-hub/templates/relay-secret-settings.yaml' "$(render "${_PS_RELAY[@]}" --set relay.preStopSleepSeconds=10)")"
+_ps_rel_grace_0="$(_rg_doc 'scion-hub/templates/relay-secret-settings.yaml' "$_ps_rel_0_all")"
+if printf '%s\n' "$_ps_rel_grace_def" | grep -qF '          shutdown_grace: 25s' \
+   && printf '%s\n' "$_ps_rel_grace_10" | grep -qF '          shutdown_grace: 20s' \
+   && printf '%s\n' "$_ps_rel_grace_0" | grep -qF '          shutdown_grace: 30s'; then
+  echo "ok    inline relay shutdown_grace accounts for relay.preStopSleepSeconds (45/5 -> 25s, 45/10 -> 20s, 45/0 -> 30s)"
+else
+  echo "FAIL  inline relay shutdown_grace did not scale with relay.preStopSleepSeconds (want 25s, 20s, 30s)"
+  failed=$((failed + 1))
+fi
+
+reject "relay.preStopSleepSeconds=-1 rejected by schema" "values don't meet the specifications of the schema" \
+  "${_PS_RELAY[@]}" --set relay.preStopSleepSeconds=-1
+reject "relay.preStopSleepSeconds=-1 rejected by template guard (--skip-schema-validation)" "relay.preStopSleepSeconds is -1; it must be >= 0" \
+  --skip-schema-validation "${_PS_RELAY[@]}" --set relay.preStopSleepSeconds=-1
+reject "relay.terminationGracePeriodSeconds < relay.preStopSleepSeconds + 16 rejected" "must be >= relay.preStopSleepSeconds" \
+  "${_PS_RELAY[@]}" --set relay.preStopSleepSeconds=5 --set relay.terminationGracePeriodSeconds=20
+
+unset _ps_hub_def _ps_hub_10 _ps_hub_0 _ps_hub_null _ps_hub_grace_def _ps_hub_grace_10 _ps_hub_es _ps_rel_def _ps_rel_8 _ps_rel_0_all _ps_rel_0 _ps_hub_still _ps_rel_null _ps_rel_grace_def _ps_rel_grace_10 _ps_rel_grace_0 _PS_RELAY
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

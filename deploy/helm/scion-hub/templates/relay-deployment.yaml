@@ -52,6 +52,17 @@ limitations under the License.
 {{- fail "relay.probes.liveness.enabled is true while relay.probes.startup.enabled is false; enable the startup probe so liveness does not kill relay pods while waiting on database readiness." }}
 {{- end }}
 {{- $useCloudsql := and (eq .Values.database.driver "postgres") .Values.cloudsql.enabled }}
+{{- $relayTgps := int (default 45 $r.terminationGracePeriodSeconds) }}
+{{- $relayPreStopSleep := 5 }}
+{{- if not (kindIs "invalid" $r.preStopSleepSeconds) }}
+{{- $relayPreStopSleep = int $r.preStopSleepSeconds }}
+{{- end }}
+{{- if lt $relayPreStopSleep 0 }}
+{{- fail (printf "relay.preStopSleepSeconds is %d; it must be >= 0 (0 disables the preStop hook)." $relayPreStopSleep) }}
+{{- end }}
+{{- if and (gt $relayPreStopSleep 0) (lt $relayTgps (add $relayPreStopSleep 16)) }}
+{{- fail (printf "relay.terminationGracePeriodSeconds (%d) must be >= relay.preStopSleepSeconds (%d) + 16 (%d) so --role relay (relayShutdownTimeout = shutdown_grace + 10s) retains at least 1s of shutdown_grace and a 5s margin before SIGKILL. Raise relay.terminationGracePeriodSeconds, lower relay.preStopSleepSeconds, or set relay.preStopSleepSeconds to 0 to disable the preStop hook." $relayTgps $relayPreStopSleep (add $relayPreStopSleep 16)) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -91,7 +102,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "scion-hub.relayServiceAccountName" . }}
-      terminationGracePeriodSeconds: {{ int (default 45 $r.terminationGracePeriodSeconds) }}
+      terminationGracePeriodSeconds: {{ $relayTgps }}
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -175,6 +186,14 @@ spec:
             periodSeconds: {{ int (default 15 $liveness.periodSeconds) }}
             failureThreshold: {{ int (default 3 $liveness.failureThreshold) }}
             timeoutSeconds: {{ int (default 3 $liveness.timeoutSeconds) }}
+          {{- end }}
+          {{- if gt $relayPreStopSleep 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sleep
+                  - {{ $relayPreStopSleep | toString | quote }}
           {{- end }}
           securityContext:
             {{- include "scion-hub.nonRootSecurityContext" . | nindent 12 }}
