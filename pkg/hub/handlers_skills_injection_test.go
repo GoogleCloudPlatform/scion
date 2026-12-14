@@ -612,34 +612,167 @@ func TestProjectInjectedSkills_NotFoundForMissingProject(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
-// TestListProjectInjectedSkills_ForbiddenForAgentToken verifies M-1:
-// non-UserIdentity callers (e.g. agent tokens) receive 403 Forbidden for the
-// GET endpoint, just like write endpoints do.
-func TestListProjectInjectedSkills_ForbiddenForAgentToken(t *testing.T) {
-	srv, s, project, _, _ := setupInjectedSkillsTest(t)
+// newInjectedSkillsTestAgent creates an agent in projectID delegated by
+// delegatorID with the given role and returns a recorded agent JWT carrying
+// scopes.
+func newInjectedSkillsTestAgent(t *testing.T, srv *Server, s store.Store, name, projectID, delegatorID string, role AgentRole, scopes []AgentTokenScope) string {
+	t.Helper()
 	ctx := context.Background()
-
-	// Create an agent in the project so we can generate a valid agent token.
 	agent := &store.Agent{
-		ID:        tid("si-authz-agent"),
-		Slug:      "authz-agent",
-		Name:      "Authz Agent",
-		ProjectID: project.ID,
+		ID:        tid(name),
+		Slug:      tid(name),
+		Name:      name,
+		ProjectID: projectID,
 		Phase:     string(state.PhaseRunning),
+		CreatedBy: delegatorID,
+		OwnerID:   delegatorID,
+		Ancestry:  []string{delegatorID},
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
+	require.NoError(t, s.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType: store.DelegationPrincipalUser,
+		DelegatorID:   delegatorID,
+		DelegateType:  store.DelegationPrincipalAgent,
+		DelegateID:    agent.ID,
+		ScopeType:     store.RoleScopeProject,
+		ScopeID:       projectID,
+		Role:          string(role),
+		Active:        true,
+	}))
+	return srv.generateRecordedAgentToken(t, agent.ID, projectID, scopes, []string{delegatorID})
+}
 
-	agentToken := srv.generateRecordedAgentToken(t, agent.ID, project.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
-
-	// Agent tokens are a non-UserIdentity caller; the else-guard must reject them.
-	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/projects/"+project.ID+"/injected-skills", nil)
+func doInjectedSkillsAgentRequest(t *testing.T, srv *Server, agentToken, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var req *http.Request
+	if body != nil {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		req = httptest.NewRequest(method, path, strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req = httptest.NewRequest(method, path, nil)
+	}
 	req.Header.Set("X-Scion-Agent-Token", agentToken)
-
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestListProjectInjectedSkills_AllowedForProjectAgent(t *testing.T) {
+	for _, role := range []AgentRole{AgentRoleBaseline, AgentRoleReadOnly, AgentRoleFull} {
+		t.Run(string(role), func(t *testing.T) {
+			srv, s, project, alice, _ := setupInjectedSkillsTest(t)
+			ctx := context.Background()
+
+			si := &store.SkillInjection{
+				Scope:    store.SkillInjectionScopeProject,
+				ScopeID:  project.ID,
+				SkillURI: "skill://scion/project-agent-skill@1.0",
+			}
+			require.NoError(t, s.AddSkillInjection(ctx, si))
+
+			agentToken := newInjectedSkillsTestAgent(t, srv, s, "si-read-agent-"+string(role), project.ID, alice.ID, role, ScopesForRole(role))
+
+			rec := doInjectedSkillsAgentRequest(t, srv, agentToken, http.MethodGet,
+				"/api/v1/projects/"+project.ID+"/injected-skills", nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			var resp api.SkillInjectionList
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+			require.Len(t, resp.Entries, 1)
+			assert.Equal(t, "skill://scion/project-agent-skill@1.0", resp.Entries[0].SkillURI)
+		})
+	}
+}
+
+func TestListProjectInjectedSkills_NotFoundForCrossProjectAgent(t *testing.T) {
+	srv, s, project, alice, _ := setupInjectedSkillsTest(t)
+	ctx := context.Background()
+
+	otherProject := &store.Project{
+		ID:        tid("si-project-other-agent"),
+		Name:      "Other Project",
+		Slug:      "other-project-agent",
+		OwnerID:   alice.ID,
+		CreatedBy: alice.ID,
+	}
+	require.NoError(t, s.CreateProject(ctx, otherProject))
+	srv.seedProjectCreatorMembership(ctx, otherProject)
+
+	require.NoError(t, s.AddSkillInjection(ctx, &store.SkillInjection{
+		Scope:    store.SkillInjectionScopeProject,
+		ScopeID:  project.ID,
+		SkillURI: "skill://scion/alpha-only@1.0",
+	}))
+
+	agentToken := newInjectedSkillsTestAgent(t, srv, s, "si-other-project-agent", otherProject.ID, alice.ID, AgentRoleBaseline, ScopesForRole(AgentRoleBaseline))
+
+	rec := doInjectedSkillsAgentRequest(t, srv, agentToken, http.MethodGet,
+		"/api/v1/projects/"+project.ID+"/injected-skills", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code,
+		"cross-project agent must receive 404 to avoid leaking project existence")
+}
+
+// TestListProjectInjectedSkills_ForbiddenForAgentTokenWithoutProjectReadScope
+// verifies that an agent token lacking project:read receives 403 Forbidden.
+func TestListProjectInjectedSkills_ForbiddenForAgentTokenWithoutProjectReadScope(t *testing.T) {
+	srv, s, project, alice, _ := setupInjectedSkillsTest(t)
+
+	agentToken := newInjectedSkillsTestAgent(t, srv, s, "si-authz-agent-noscope", project.ID, alice.ID, AgentRoleBaseline, []AgentTokenScope{ScopeAgentStatusUpdate})
+
+	rec := doInjectedSkillsAgentRequest(t, srv, agentToken, http.MethodGet,
+		"/api/v1/projects/"+project.ID+"/injected-skills", nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code,
-		"agent token must receive 403 on GET project injected-skills")
+		"agent token without project:read scope must receive 403 on GET project injected-skills")
+}
+
+func TestListProjectInjectedSkills_ForbiddenForCeilingDeniedAgent(t *testing.T) {
+	srv, s, project, _, bob := setupInjectedSkillsTest(t)
+
+	// Bob is not a member of project, so the delegation ceiling denies project.read.
+	agentToken := newInjectedSkillsTestAgent(t, srv, s, "si-ceiling-agent", project.ID, bob.ID, AgentRoleBaseline, ScopesForRole(AgentRoleBaseline))
+
+	rec := doInjectedSkillsAgentRequest(t, srv, agentToken, http.MethodGet,
+		"/api/v1/projects/"+project.ID+"/injected-skills", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code,
+		"agent whose delegator lacks project.read must receive 403")
+}
+
+func TestProjectInjectedSkills_WritesRemainForbiddenForAgentToken(t *testing.T) {
+	srv, s, project, alice, _ := setupInjectedSkillsTest(t)
+	ctx := context.Background()
+
+	si := &store.SkillInjection{
+		Scope:    store.SkillInjectionScopeProject,
+		ScopeID:  project.ID,
+		SkillURI: "skill://scion/existing@1.0",
+	}
+	require.NoError(t, s.AddSkillInjection(ctx, si))
+
+	agentToken := newInjectedSkillsTestAgent(t, srv, s, "si-write-denied-agent", project.ID, alice.ID, AgentRoleFull, ScopesForRole(AgentRoleFull))
+
+	postRec := doInjectedSkillsAgentRequest(t, srv, agentToken, http.MethodPost,
+		"/api/v1/projects/"+project.ID+"/injected-skills",
+		api.SkillInjectionEntry{SkillURI: "skill://scion/agent-add@1.0"})
+	assert.Equal(t, http.StatusForbidden, postRec.Code, "agent must receive 403 on POST project injected-skills")
+
+	putRec := doInjectedSkillsAgentRequest(t, srv, agentToken, http.MethodPut,
+		"/api/v1/projects/"+project.ID+"/injected-skills",
+		api.SkillInjectionList{Entries: []api.SkillInjectionEntry{{SkillURI: "skill://scion/agent-put@1.0"}}})
+	assert.Equal(t, http.StatusForbidden, putRec.Code, "agent must receive 403 on PUT project injected-skills")
+
+	delRec := doInjectedSkillsAgentRequest(t, srv, agentToken, http.MethodDelete,
+		"/api/v1/projects/"+project.ID+"/injected-skills/"+si.ID, nil)
+	assert.Equal(t, http.StatusForbidden, delRec.Code, "agent must receive 403 on DELETE project injected-skills")
+}
+
+func TestListProjectInjectedSkills_ForbiddenForNonMember(t *testing.T) {
+	srv, _, project, _, bob := setupInjectedSkillsTest(t)
+
+	rec := doRequestAsUser(t, srv, bob, http.MethodGet,
+		"/api/v1/projects/"+project.ID+"/injected-skills", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
 // =============================================================================
