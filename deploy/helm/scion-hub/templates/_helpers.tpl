@@ -3219,6 +3219,19 @@ subsystem under server.project_storage and does not satisfy this. */}}
 {{- end }}
 {{- end }}
 
+{{- /* External Conduit Relay requires a shared PostgreSQL database across Hub
+and Relay pods (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY
+revocations). Checking the merged document also catches config.extra setting
+server.hub.conduit.relay_mode: external alongside database.driver: sqlite. */}}
+{{- $conduitDoc := dig "server" "hub" "conduit" (dict) $doc }}
+{{- if kindIs "map" $conduitDoc }}
+{{- if eq (lower (trim (toString (dig "relay_mode" "" $conduitDoc)))) "external" }}
+{{- if ne (toString $emittedDriver) "postgres" }}
+{{- fail (printf "rendered settings.yaml sets server.hub.conduit.relay_mode: external with server.database.driver: %s. External Conduit Relay requires a shared PostgreSQL database across Hub and Relay pods (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations), whereas SQLite is an isolated per-pod file on emptyDir. Set database.driver: postgres (with cloudsql.enabled: true and storage.provider: gcs or s3), or remove server.hub.conduit.relay_mode from config.extra." (include "scion-hub.diagValue" $emittedDriver)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{- /*
 server.hub.public_url is refused outright. This is the only assertion in this
 file that guards a channel the chart itself owns, and that is exactly why it was
@@ -5713,6 +5726,14 @@ Called unconditionally from templates/deployment.yaml as well as settings.
 {{- if not (has $peerAuth (list "auto" "hmac" "oidc")) }}
 {{- fail (printf "conduit.peerAuth is %s; it must be \"auto\", \"hmac\" or \"oidc\"." (include "scion-hub.diagValue" $peerAuth)) }}
 {{- end }}
+{{- $relayOn := eq (include "scion-hub.relayEnabled" .) "true" }}
+{{- $dbMap := .Values.database | default (dict) }}
+{{- $rawDriver := index $dbMap "driver" }}
+{{- if and (or (and (eq $relayMode "external") (not .Values.config.existingSecret)) $relayOn) (ne (toString ($rawDriver | default "")) "postgres") }}
+{{- $rMap := .Values.relay | default (dict) }}
+{{- $rEnabledRaw := ternary "auto" (index $rMap "enabled") (eq (toString (index $rMap "enabled")) "<nil>") }}
+{{- fail (printf "conduit.relayMode is %s (relay.enabled is %s) with database.driver %s, which is unsupported: external Conduit Relay requires a shared PostgreSQL database across Hub and Relay pods (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations), whereas SQLite is an isolated per-pod file on emptyDir. Set database.driver: postgres (with cloudsql.enabled: true and storage.provider: gcs or s3), or keep conduit.relayMode: in_process with relay.enabled: auto/false." (include "scion-hub.diagValue" $relayMode) (include "scion-hub.diagValue" $rEnabledRaw) (include "scion-hub.diagValue" $rawDriver)) }}
+{{- end }}
 {{- if and (eq $relayMode "external") (not .Values.config.existingSecret) }}
 {{- if eq $peerAuth "auto" }}
 {{- $peerAuth = "hmac" }}
@@ -5790,7 +5811,6 @@ Called unconditionally from templates/deployment.yaml as well as settings.
 {{- fail "conduit.peerSecret must differ from auth.sessionSecret: the hub refuses a relay-peer secret equal to its session secret." }}
 {{- end }}
 {{- end }}
-{{- $relayOn := eq (include "scion-hub.relayEnabled" .) "true" }}
 {{- if and (or (and (eq $relayMode "external") (not .Values.config.existingSecret)) $relayOn) (eq $normPeerSecret "") (not $existingPeer) }}
 {{- fail "conduit.relayMode is external (or relay is enabled), which requires a shared relay-peer secret: set conduit.existingPeerSecret (preferred), conduit.peerSecretCsi.enabled, or conduit.peerSecret." }}
 {{- end }}
@@ -6136,15 +6156,16 @@ settings, or Runtime Broker settings.
 {{- if $gcpProjectId }}
 {{- $hubOut = set $hubOut "gcp_project_id" $gcpProjectId }}
 {{- end }}
+{{- if ne (toString $driver) "postgres" }}
+{{- fail (printf "database.driver is %s; separate Conduit Relay pods require database.driver: postgres so Hub and Relay pods share a PostgreSQL database (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations)." (include "scion-hub.diagValue" $driver)) }}
+{{- end }}
 {{- $database := dict
     "driver" $driver
+    "url" (include "scion-hub.relayDatabaseUrl" .)
     "max_open_conns" (int ($rDb.maxOpenConns | default 10))
     "max_idle_conns" (int ($rDb.maxIdleConns | default 5))
     "conn_max_lifetime" ($rDb.connMaxLifetime | default "30m")
     "conn_max_idle_time" ($rDb.connMaxIdleTime | default "5m") }}
-{{- if eq $driver "postgres" }}
-{{- $database = set $database "url" (include "scion-hub.relayDatabaseUrl" .) }}
-{{- end }}
 {{- $trusted := list }}
 {{- range $cidr := ($r.trustedProxies | default (list)) }}
 {{- $cs := trim (toString $cidr) }}

@@ -1319,6 +1319,74 @@
           }
         }
       }
+    },
+    {
+      "description": "External Conduit Relay (conduit.relayMode: external or relay.enabled: true) requires a shared PostgreSQL database across Hub and Relay pods (relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations). SQLite is an isolated per-pod file on emptyDir and cannot be shared between Hub and Relay pods even when replicaCount is 1. Skipped when config.existingSecret is set, because the chart renders neither settings file in that shape and database.driver defaults to sqlite.",
+      "if": {
+        "properties": {
+          "config": {
+            "properties": {
+              "existingSecret": {
+                "const": ""
+              }
+            }
+          }
+        },
+        "anyOf": [
+          {
+            "properties": {
+              "conduit": {
+                "properties": {
+                  "relayMode": {
+                    "const": "external"
+                  }
+                },
+                "required": [
+                  "relayMode"
+                ]
+              }
+            },
+            "required": [
+              "conduit"
+            ]
+          },
+          {
+            "properties": {
+              "relay": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              }
+            },
+            "required": [
+              "relay"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "database": {
+            "required": [
+              "driver"
+            ],
+            "properties": {
+              "driver": {
+                "const": "postgres",
+                "description": "External Conduit Relay (conduit.relayMode: external or relay.enabled: true) requires database.driver: postgres so Hub and Relay pods share a PostgreSQL database."
+              }
+            }
+          }
+        },
+        "required": [
+          "database"
+        ]
+      }
     }
   ]
 }

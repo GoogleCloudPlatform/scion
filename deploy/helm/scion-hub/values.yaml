@@ -918,11 +918,12 @@ conduit:
   # Conduit relay topology: in_process (the default; each hub replica runs its
   # own relay) or external (hubs run no relay; separate relay pods run
   # `scion server start --role relay` and hubs proxy dials to them).
-  # Selecting external requires a peer secret (conduit.existingPeerSecret or
-  # conduit.peerSecret), auto-enables conduit.internalTls (unless explicitly
-  # false), renders the internal ClusterIP Service <fullname>-relay on
-  # conduit.internalTls.port, and auto-enables the relay Deployment when
-  # relay.enabled is auto.
+  # Selecting external requires database.driver: postgres (Hub and Relay pods
+  # share relay_instances, hub_settings, and Postgres LISTEN/NOTIFY revocations),
+  # a peer secret (conduit.existingPeerSecret or conduit.peerSecret),
+  # auto-enables conduit.internalTls (unless explicitly false), renders the
+  # internal ClusterIP Service <fullname>-relay on conduit.internalTls.port, and
+  # auto-enables the relay Deployment when relay.enabled is auto.
   relayMode: in_process
 
   # Relay-peer authentication mode rendered as server.hub.conduit.peer_auth:
@@ -1383,7 +1384,9 @@ auth:
 # Separate Conduit Relay pods (`scion server start --role relay`).
 #
 # enabled accepts true, false or auto (the default: on when conduit.relayMode
-# is external, off otherwise). Relay pods hold no hub session secret, OAuth
+# is external, off otherwise). Running separate relay pods requires
+# database.driver: postgres so Hub and Relay pods share a PostgreSQL database.
+# Relay pods hold no hub session secret, OAuth
 # credentials, GCS storage config or Secret Manager config; they receive their
 # own minimal settings Secret (`<fullname>-relay-settings`), the shared
 # relay-peer secret (from conduit.existingPeerSecret or conduit.peerSecret),
