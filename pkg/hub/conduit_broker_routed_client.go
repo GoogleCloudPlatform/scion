@@ -16,7 +16,9 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 )
@@ -56,7 +58,8 @@ func (c *HybridBrokerClient) routedCheck(brokerID string) (bool, string) {
 }
 
 // recordFallbackRPCPath emits per-RPC path attribution for a transient broker
-// RPC served via the legacy control channel or direct HTTP fallback.
+// RPC served via the legacy control channel or direct HTTP fallback, or
+// refused as unavailable when no fallback transport exists.
 func (c *HybridBrokerClient) recordFallbackRPCPath(brokerID, op, path, fallbackReason string) {
 	if c.routed != nil {
 		if tun, ok := c.routed.manager.(*routedBrokerTunnel); ok && tun != nil {
@@ -65,6 +68,25 @@ func (c *HybridBrokerClient) recordFallbackRPCPath(brokerID, op, path, fallbackR
 		}
 	}
 	recordBrokerRPCPath(nil, brokerID, op, path, "", "", false, fallbackReason)
+}
+
+// hasDirectHTTPEndpoint reports whether brokerEndpoint is a direct HTTP URL
+// that brokerHTTPTransport.doRequest can dial.
+func hasDirectHTTPEndpoint(brokerEndpoint string) bool {
+	return brokerEndpoint != "" && strings.Contains(brokerEndpoint, "://")
+}
+
+// routedNoFallbackError returns a retryable errBrokerRoutedUnavailable when
+// Conduit found no reachable session for brokerID and the broker has no direct
+// HTTP endpoint to fall back to (after checking that no legacy control channel
+// is connected). When it returns a non-nil error, it records per-RPC path
+// attribution with path="unavailable" and fallbackReason.
+func (c *HybridBrokerClient) routedNoFallbackError(brokerID, brokerEndpoint, op, fallbackReason string) error {
+	if hasDirectHTTPEndpoint(brokerEndpoint) || !brokerFallbackSessionUnavailable(fallbackReason) {
+		return nil
+	}
+	c.recordFallbackRPCPath(brokerID, op, brokerRPCPathUnavailable, fallbackReason)
+	return fmt.Errorf("%w (%s): broker %s has no active conduit session and no direct HTTP endpoint", errBrokerRoutedUnavailable, fallbackReason, brokerID)
 }
 
 func (c *HybridBrokerClient) routedGetAgentLogs(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, tail int) (string, bool, string, error) {

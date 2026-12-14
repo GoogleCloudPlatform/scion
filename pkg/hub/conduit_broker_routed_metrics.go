@@ -29,8 +29,8 @@ import (
 //   - scion.hub.conduit.broker_rpc_draining_stale_route (attributes outcome:
 //     reroute, fallback, or no_eligible_draining, and operation)
 //   - scion.hub.conduit.broker_rpc_path (attributes path: conduit_routed,
-//     legacy_control_channel, or direct_http, operation, and fallback_reason
-//     when path is a fallback)
+//     legacy_control_channel, direct_http, or unavailable, operation, and
+//     fallback_reason when path is not conduit_routed)
 type OTelConduitBrokerRPCMetrics struct {
 	total              metric.Int64Counter
 	drainingStaleRoute metric.Int64Counter
@@ -76,8 +76,9 @@ func (m *OTelConduitBrokerRPCMetrics) RecordBrokerRPCDrainingStaleRoute(outcome,
 }
 
 // RecordBrokerRPCPath counts one transient broker RPC by the path that served
-// it ("conduit_routed", "legacy_control_channel", or "direct_http") and, on
-// fallback, the reason Conduit did not serve it.
+// it ("conduit_routed", "legacy_control_channel", "direct_http", or
+// "unavailable") and, when not conduit_routed, the reason Conduit did not
+// serve it.
 func (m *OTelConduitBrokerRPCMetrics) RecordBrokerRPCPath(path, operation, fallbackReason string) {
 	attrs := []attribute.KeyValue{
 		attribute.String("path", path),

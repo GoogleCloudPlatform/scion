@@ -1338,6 +1338,151 @@ func TestRoutedBrokerRPC_DrainingLogLimiterHardCap(t *testing.T) {
 	assert.Equal(t, brokerRPCFallbackNotConfigured, reason)
 }
 
+// TestRoutedBrokerRPC_ReconnectWindowReturns503 verifies that when a Runtime
+// Broker has no direct HTTP endpoint and no active Conduit session (both while
+// draining and after its old session closes during the GoAway reconnect
+// window), GET /logs and POST /exec return retryable 503 unavailable with
+// Retry-After instead of falling through to the empty HTTP endpoint (502).
+// Brokers with a direct HTTP endpoint still fall back to HTTP, and disabling
+// hub.conduit preserves legacy 502 behavior.
+func TestRoutedBrokerRPC_ReconnectWindowReturns503(t *testing.T) {
+	assertRetryable503 := func(t *testing.T, rec *httptest.ResponseRecorder, label string) {
+		t.Helper()
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s: body=%s", label, rec.Body.String())
+		assert.Equal(t, "5", rec.Header().Get("Retry-After"), "%s: expected Retry-After header", label)
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "%s: body=%s", label, rec.Body.String())
+		assert.Equal(t, ErrCodeUnavailable, body.Error.Code, "%s: body=%s", label, rec.Body.String())
+		assert.NotContains(t, body.Error.Message, "has no HTTP endpoint configured", "%s: should not leak HTTP fallback error", label)
+	}
+
+	t.Run("draining and closed reconnect window returns 503 with Retry-After", func(t *testing.T) {
+		f, hubB := newTwoRelayRoutedFixture(t)
+		f.legacy.connected = false
+		agent := f.seedRoutedAgent(t, nil)
+
+		// 1. Pre-drain: broker connected to hub-b; hub-a serves GET /logs and POST /exec cross-node.
+		b1 := f.dialRoutedBrokerOn(t, hubB, routedBrokerOpts{})
+		recLogsBefore := doRequest(t, f.srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil)
+		require.Equal(t, http.StatusOK, recLogsBefore.Code, recLogsBefore.Body.String())
+		assert.Contains(t, recLogsBefore.Body.String(), "routed logs")
+
+		recExecBefore := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/exec", map[string]any{"command": []string{"true"}})
+		require.Equal(t, http.StatusOK, recExecBefore.Code, recExecBefore.Body.String())
+		assert.Contains(t, recExecBefore.Body.String(), "routed")
+
+		// 2. hub-b drains (marks relay + session draining and sends GoAway(4503, reconnect_after_ms=5000)).
+		goAwaysSent := make(chan struct{})
+		drainDone := make(chan struct{})
+		go func() {
+			defer close(drainDone)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = hubB.relay.ShutdownWith(ctx, relay.ShutdownOptions{
+				CapDrain:    true,
+				DrainCap:    relay.ShutdownDrainCap(8 * time.Second),
+				GoAwaysSent: func() { close(goAwaysSent) },
+			})
+		}()
+		waitSignal(t, goAwaysSent, "hub-b drain sent GoAway")
+		waitSignal(t, b1.ls.GoAwayReceived(), "broker received GoAway from hub-b")
+
+		// 3a. During the reconnect window right after GoAway: GET /logs and POST /exec return 503 unavailable + Retry-After.
+		assertRetryable503(t,
+			doRequest(t, f.srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil),
+			"GET /logs after GoAway")
+		assertRetryable503(t,
+			doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/exec", map[string]any{"command": []string{"true"}}),
+			"POST /exec after GoAway")
+
+		// 3b. After hub-b finishes draining and the old session is closed (bare ErrNoSession in registry):
+		// GET /logs, POST /exec, and sibling transient broker RPCs still return retryable 503 / errBrokerRoutedUnavailable.
+		waitSignal(t, drainDone, "hub-b drain completed")
+		assertRetryable503(t,
+			doRequest(t, f.srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil),
+			"GET /logs post-drain no_session")
+		assertRetryable503(t,
+			doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/exec", map[string]any{"command": []string{"true"}}),
+			"POST /exec post-drain no_session")
+
+		require.ErrorIs(t, f.client.CleanupProject(context.Background(), f.brokerID, "", "proj-a", "p1"), errBrokerRoutedUnavailable)
+		_, imgErr := f.client.ImageStatus(context.Background(), f.brokerID, "", "img:short", "")
+		require.ErrorIs(t, imgErr, errBrokerRoutedUnavailable)
+		require.ErrorIs(t, f.client.PullImage(context.Background(), f.brokerID, "", "img:1"), errBrokerRoutedUnavailable)
+		require.ErrorIs(t, f.client.DeleteImage(context.Background(), f.brokerID, "", "img:1"), errBrokerRoutedUnavailable)
+
+		// 4. After broker dials replacement session on hub-a: requests succeed again.
+		_ = f.dialRoutedBroker(t, routedBrokerOpts{})
+		recLogsAfter := doRequest(t, f.srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil)
+		require.Equal(t, http.StatusOK, recLogsAfter.Code, recLogsAfter.Body.String())
+		assert.Contains(t, recLogsAfter.Body.String(), "routed logs")
+
+		recExecAfter := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/exec", map[string]any{"command": []string{"true"}})
+		require.Equal(t, http.StatusOK, recExecAfter.Code, recExecAfter.Body.String())
+		assert.Contains(t, recExecAfter.Body.String(), "routed")
+	})
+
+	t.Run("direct HTTP endpoint still falls back during reconnect window", func(t *testing.T) {
+		f := newRoutedBrokerFixture(t, nil)
+		f.legacy.connected = false
+		agent := f.seedRoutedAgent(t, nil)
+
+		var logsHits, execHits atomic.Int32
+		httpBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/logs"):
+				logsHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("direct http logs"))
+			case strings.HasSuffix(r.URL.Path, "/exec"):
+				execHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"output":"direct http exec","exitCode":0}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(httpBroker.Close)
+
+		broker, err := f.store.GetRuntimeBroker(context.Background(), f.brokerID)
+		require.NoError(t, err)
+		broker.Endpoint = httpBroker.URL
+		require.NoError(t, f.store.UpdateRuntimeBroker(context.Background(), broker))
+
+		// No Conduit session exists (simulating reconnect window); broker has a direct HTTP endpoint.
+		recLogs := doRequest(t, f.srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil)
+		require.Equal(t, http.StatusOK, recLogs.Code, recLogs.Body.String())
+		assert.Contains(t, recLogs.Body.String(), "direct http logs")
+		assert.Equal(t, int32(1), logsHits.Load())
+
+		recExec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/exec", map[string]any{"command": []string{"true"}})
+		require.Equal(t, http.StatusOK, recExec.Code, recExec.Body.String())
+		assert.Contains(t, recExec.Body.String(), "direct http exec")
+		assert.Equal(t, int32(1), execHits.Load())
+	})
+
+	t.Run("conduit disabled preserves legacy 502 on empty HTTP endpoint", func(t *testing.T) {
+		f := newRoutedBrokerFixture(t, nil)
+		f.legacy.connected = false
+		agent := f.seedRoutedAgent(t, nil)
+		setConduitExperiment(t, f.srv, false)
+
+		recLogs := doRequest(t, f.srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil)
+		require.Equal(t, http.StatusBadGateway, recLogs.Code, recLogs.Body.String())
+		assert.Contains(t, recLogs.Body.String(), `"code":"`+ErrCodeInternalError+`"`)
+
+		recExec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/exec", map[string]any{"command": []string{"true"}})
+		require.Equal(t, http.StatusBadGateway, recExec.Code, recExec.Body.String())
+		assert.Contains(t, recExec.Body.String(), `"code":"`+ErrCodeRuntimeError+`"`)
+	})
+}
+
 // waitSignal waits for one value on ch.
 func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()

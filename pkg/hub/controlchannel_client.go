@@ -1074,6 +1074,9 @@ func (c *HybridBrokerClient) GetAgentLogs(ctx context.Context, brokerID, brokerE
 		c.recordFallbackRPCPath(brokerID, conduit.RPCAgentLogs, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.GetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail)
 	}
+	if err := c.routedNoFallbackError(brokerID, brokerEndpoint, conduit.RPCAgentLogs, fallbackReason); err != nil {
+		return "", err
+	}
 	c.recordFallbackRPCPath(brokerID, conduit.RPCAgentLogs, brokerRPCPathDirectHTTP, fallbackReason)
 	return c.httpClient.GetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail)
 }
@@ -1088,6 +1091,9 @@ func (c *HybridBrokerClient) ExecAgent(ctx context.Context, brokerID, brokerEndp
 		c.recordFallbackRPCPath(brokerID, conduit.RPCAgentExec, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.ExecAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, command, timeout)
 	}
+	if err := c.routedNoFallbackError(brokerID, brokerEndpoint, conduit.RPCAgentExec, fallbackReason); err != nil {
+		return "", 0, err
+	}
 	c.recordFallbackRPCPath(brokerID, conduit.RPCAgentExec, brokerRPCPathDirectHTTP, fallbackReason)
 	return c.httpClient.ExecAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, command, timeout)
 }
@@ -1100,6 +1106,9 @@ func (c *HybridBrokerClient) CleanupProject(ctx context.Context, brokerID, broke
 	if c.useControlChannel(brokerID) {
 		c.recordFallbackRPCPath(brokerID, conduit.RPCProjectCleanup, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.CleanupProject(ctx, brokerID, brokerEndpoint, projectSlug, projectID)
+	}
+	if err := c.routedNoFallbackError(brokerID, brokerEndpoint, conduit.RPCProjectCleanup, fallbackReason); err != nil {
+		return err
 	}
 	c.recordFallbackRPCPath(brokerID, conduit.RPCProjectCleanup, brokerRPCPathDirectHTTP, fallbackReason)
 	return c.httpClient.CleanupProject(ctx, brokerID, brokerEndpoint, projectSlug, projectID)
@@ -1123,6 +1132,9 @@ func (c *HybridBrokerClient) ImageStatus(ctx context.Context, brokerID, brokerEn
 		c.recordFallbackRPCPath(brokerID, conduit.RPCImageStatus, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.ImageStatus(ctx, brokerID, shortImage, longImage)
 	}
+	if err := c.routedNoFallbackError(brokerID, brokerEndpoint, conduit.RPCImageStatus, fallbackReason); err != nil {
+		return nil, err
+	}
 	c.recordFallbackRPCPath(brokerID, conduit.RPCImageStatus, brokerRPCPathDirectHTTP, fallbackReason)
 	if ic, ok := c.httpClient.(brokerImageClient); ok {
 		return ic.ImageStatus(ctx, brokerID, brokerEndpoint, shortImage, longImage)
@@ -1140,6 +1152,9 @@ func (c *HybridBrokerClient) PullImage(ctx context.Context, brokerID, brokerEndp
 		c.recordFallbackRPCPath(brokerID, conduit.RPCImagePull, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.PullImage(ctx, brokerID, image)
 	}
+	if err := c.routedNoFallbackError(brokerID, brokerEndpoint, conduit.RPCImagePull, fallbackReason); err != nil {
+		return err
+	}
 	c.recordFallbackRPCPath(brokerID, conduit.RPCImagePull, brokerRPCPathDirectHTTP, fallbackReason)
 	if ic, ok := c.httpClient.(brokerImageClient); ok {
 		return ic.PullImage(ctx, brokerID, brokerEndpoint, image)
@@ -1156,6 +1171,9 @@ func (c *HybridBrokerClient) DeleteImage(ctx context.Context, brokerID, brokerEn
 	if c.useControlChannel(brokerID) {
 		c.recordFallbackRPCPath(brokerID, conduit.RPCImageDelete, brokerRPCPathLegacyControlChannel, fallbackReason)
 		return c.controlChannel.DeleteImage(ctx, brokerID, image)
+	}
+	if err := c.routedNoFallbackError(brokerID, brokerEndpoint, conduit.RPCImageDelete, fallbackReason); err != nil {
+		return err
 	}
 	c.recordFallbackRPCPath(brokerID, conduit.RPCImageDelete, brokerRPCPathDirectHTTP, fallbackReason)
 	if ic, ok := c.httpClient.(brokerImageClient); ok {
