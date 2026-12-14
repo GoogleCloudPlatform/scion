@@ -108,15 +108,19 @@ func TestHandleHealthSummary_AgentVersionSkew_ExperimentAndCallerScope(t *testin
 		require.Len(t, resp.AgentVersionSkew.Items, 2)
 
 		var skewAttention []HealthAttentionItem
+		var skewMessages []string
 		for _, a := range resp.Attention {
 			if a.Kind == HealthAttentionAgentImageSkew {
 				skewAttention = append(skewAttention, a)
+				skewMessages = append(skewMessages, a.Message)
+				assert.Equal(t, HealthAttentionWarning, a.Severity)
 			}
 		}
 		require.Len(t, skewAttention, 2)
-		assert.Equal(t, HealthAttentionWarning, skewAttention[0].Severity)
-		assert.Contains(t, skewAttention[0].Message, "skew-alpha / alpha-skew")
-		assert.Contains(t, skewAttention[0].Message, "image v0.11.0")
+		assert.ElementsMatch(t, []string{
+			"Agent skew-alpha / alpha-skew runs image v0.11.0 (expected hub v0.12.0)",
+			"Agent skew-beta / beta-skew runs sciontool v0.11.5 (expected hub v0.12.0)",
+		}, skewMessages)
 		assert.Equal(t, versionskew.ExpectedSourceHub, resp.AgentVersionSkew.Items[0].ExpectedSource)
 	})
 
