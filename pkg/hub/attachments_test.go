@@ -126,9 +126,9 @@ func TestSanitizeFilename_LongNamesPreserveExtensionAndCheckFinalName(t *testing
 				wantExt: ".sh",
 			},
 			{
-				name:    "overlong extension falls back onto .html",
-				input:   strings.Repeat("x", 115) + ".html." + strings.Repeat("b", 125),
-				wantExt: ".html",
+				name:    "overlong extension falls back onto .hta",
+				input:   strings.Repeat("x", 116) + ".hta." + strings.Repeat("b", 125),
+				wantExt: ".hta",
 			},
 			{
 				name:    "leading dot prefix shifts fallback onto .sh",
@@ -244,12 +244,11 @@ func TestSanitizeFilename_StreamSuffixesDoNotDefeatTheBlocklist(t *testing.T) {
 		{"deploy.sh .:$DATA", ".sh"},
 		{"script.ps1::$DATA", ".ps1"},
 		{"app.js:stream.txt", ".js"},
-		{"page.html::$DATA", ".html"},
-		{"diagram.svg:stream", ".svg"},
+		{"payload.hta::$DATA", ".hta"},
 		// Colon in the stem before a blocked extension (POSIX filename).
 		{"log:12.sh", ".sh"},
 		{":evil.exe", ".exe"},
-		{"2026-11-21T14:58:10.html", ".html"},
+		{"2026-11-21T14:58:10.hta", ".hta"},
 	}
 	for _, tc := range blocked {
 		wantErr := "files with a " + tc.wantExt + " extension are not accepted"
@@ -395,17 +394,17 @@ func TestSanitizeFilename_RejectsWindowsShellIntegrationExtensions(t *testing.T)
 	}
 }
 
-// SanitizeFilename is the gate both entry points share, so the markup refusal
-// has to be enforced here and not only in ClassifyAttachment — otherwise the
-// agent --attach path, which never classifies, still accepts .html.
-func TestSanitizeFilename_RefusesMarkupExtensions(t *testing.T) {
+// Markup extensions (.html, .htm, .xhtml, .shtml, .mhtml, .mht, .svg) are
+// accepted by SanitizeFilename and served strictly as downloads
+// (ptone/scion#1098).
+func TestSanitizeFilename_AcceptsMarkupExtensions(t *testing.T) {
 	for _, f := range []string{
-		"evil.html", "evil.htm", "evil.xhtml", "evil.shtml", "evil.mhtml", "evil.mht",
-		"diagram.svg", "EVIL.HTML", "evil.html ", "evil.html.",
+		"report.html", "page.htm", "doc.xhtml", "ssi.shtml", "archive.mhtml", "snapshot.mht",
+		"diagram.svg", "REPORT.HTML", "report.html ", "report.html.",
 	} {
-		_, err := SanitizeFilename(f)
-		require.Error(t, err, "SanitizeFilename(%q) was accepted", f)
-		assert.Contains(t, err.Error(), "not accepted", "for %q", f)
+		name, err := SanitizeFilename(f)
+		require.NoError(t, err, "SanitizeFilename(%q) was rejected", f)
+		assert.Equal(t, f, name)
 	}
 }
 
@@ -428,6 +427,10 @@ func TestIsImageMime(t *testing.T) {
 	assert.True(t, IsImageMime("image/png"))
 	assert.True(t, IsImageMime("image/gif"))
 	assert.True(t, IsImageMime("image/webp"))
+	assert.False(t, IsImageMime("image/svg+xml"))
+	assert.False(t, IsImageMime("text/html"))
+	assert.False(t, IsImageMime("application/xhtml+xml"))
+	assert.False(t, IsImageMime("multipart/related"))
 	assert.False(t, IsImageMime("application/pdf"))
 	assert.False(t, IsImageMime("text/plain"))
 	assert.False(t, IsImageMime("application/zip"))

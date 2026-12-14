@@ -47,9 +47,6 @@ type attachmentUpload struct {
 	paths    []string
 }
 
-// htmlRefusal is the error for an HTML or SVG attachment.
-const htmlRefusal = "attachments cannot be HTML or SVG; publish it as an artifact instead: scion artifact publish <file>, then send with --artifact <ref>"
-
 // markdownHintBytes is the size above which a Markdown attachment gets a
 // hint to publish it as an artifact instead.
 const markdownHintBytes = 64 * 1024
@@ -133,9 +130,9 @@ func prepareAttachmentUpload(client hubclient.Client, paths []string, toAgent bo
 
 // checkAttachmentFiles applies the upload guard rails and returns the
 // absolute paths: each file exists, is a regular file and is readable; no
-// two share a base name (case-insensitive); no file is HTML or SVG; when
-// maxFileBytes > 0, no file exceeds it; with toAgent and a budget, the total
-// fits it. A large Markdown file gets a hint on stderr.
+// two share a base name (case-insensitive); when maxFileBytes > 0, no file
+// exceeds it; with toAgent and a budget, the total fits it. A large Markdown
+// file gets a hint on stderr.
 func checkAttachmentFiles(paths []string, toAgent bool, budget *int64, maxFileBytes int64) ([]string, error) {
 	resolved := make([]string, 0, len(paths))
 	seen := make(map[string]string, len(paths))
@@ -159,12 +156,9 @@ func checkAttachmentFiles(paths []string, toAgent bool, budget *int64, maxFileBy
 		if err := checkAttachmentSize(p, info.Size(), maxFileBytes); err != nil {
 			return nil, err
 		}
-		head, err := readAttachmentHead(abs)
-		if err != nil {
+		// Verify the file is readable before attempting to upload the batch.
+		if _, err := readAttachmentHead(abs); err != nil {
 			return nil, fmt.Errorf("attachment %q: %w", p, err)
-		}
-		if messaging.IsHTMLOrSVG(abs, head) {
-			return nil, newUsageError("attachment %q: %s", p, htmlRefusal)
 		}
 		base := strings.ToLower(filepath.Base(abs))
 		if other, dup := seen[base]; dup {

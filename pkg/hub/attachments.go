@@ -192,15 +192,15 @@ func normalizeAttachmentExt(name string) string {
 }
 
 // refusedAttachmentExt returns the canonical blocked extension when name
-// matches DangerousExtensions or refusedMarkupExtensions, checking both the
-// stream-stripped name (for NTFS alternate data stream spellings) and the full
-// name (for POSIX filenames containing ":" before a blocked extension).
+// matches DangerousExtensions, checking both the stream-stripped name (for
+// NTFS alternate data stream spellings) and the full name (for POSIX filenames
+// containing ":" before a blocked extension).
 func refusedAttachmentExt(name string) (string, bool) {
-	if ext := attachmentExt(name); DangerousExtensions[ext] || refusedMarkupExtensions[ext] {
+	if ext := attachmentExt(name); DangerousExtensions[ext] {
 		return ext, true
 	}
 	if strings.Contains(name, ":") {
-		if ext := normalizeAttachmentExt(name); DangerousExtensions[ext] || refusedMarkupExtensions[ext] {
+		if ext := normalizeAttachmentExt(name); DangerousExtensions[ext] {
 			return ext, true
 		}
 	}
@@ -218,8 +218,9 @@ func isIgnorableFilenameRune(r rune) bool {
 	return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
-// IsImageMime returns true if the MIME type is an image type that should
-// be rendered inline.
+// IsImageMime returns true if the MIME type is a raster image type that may
+// be rendered inline. image/svg+xml is deliberately excluded (ptone/scion#1098):
+// SVG is served strictly as a download.
 func IsImageMime(mime string) bool {
 	switch mime {
 	case "image/jpeg", "image/png", "image/gif", "image/webp":
@@ -230,7 +231,7 @@ func IsImageMime(mime string) bool {
 }
 
 // SanitizeFilename strips path components, limits length, and rejects
-// dangerous and markup extensions.
+// dangerous extensions.
 func SanitizeFilename(name string) (string, error) {
 	// Strip any directory components.
 	name = filepath.Base(name)
@@ -242,11 +243,10 @@ func SanitizeFilename(name string) (string, error) {
 	name = strings.ReplaceAll(name, "/", "_")
 	name = strings.ReplaceAll(name, "\\", "_")
 	// Check for refused extensions. This is the one gate both entry points
-	// share — the browser upload handler and the agent --attach path — so both
-	// classes of refusal are judged here, off the same canonical extension.
-	// Both lists share one refusal message. Markup is refused because it
-	// would be served back as its own document type; #1098 tracks
-	// re-admitting it safely.
+	// share — the browser upload handler and the agent --attach path — so
+	// dangerous extensions are judged here off the same canonical extension.
+	// Markup extensions (.html, .svg, etc.) are accepted and served strictly
+	// as downloads (ptone/scion#1098).
 	if ext, refused := refusedAttachmentExt(name); refused {
 		return "", fmt.Errorf("files with a %s extension are not accepted", ext)
 	}

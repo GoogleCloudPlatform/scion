@@ -105,71 +105,145 @@ func TestClassifyAttachment_JSBlockedJSXAccepted(t *testing.T) {
 	}
 }
 
-func TestClassifyAttachment_RejectsHTMLAndScriptContent(t *testing.T) {
-	// Sniffed HTML has no accepted extension to hide behind, and the allowlist
-	// keeps text/html and application/javascript out (D3).
+func TestClassifyAttachment_RejectsSniffedHTMLUnderNonMarkupName(t *testing.T) {
+	// Sniffed HTML under a non-markup extension (e.g. .bin or no extension)
+	// remains refused by DangerousMimeTypes; only explicit markup extensions
+	// are admitted as download-only attachments.
 	tests := []struct {
 		name    string
 		content string
 	}{
-		{"page.html", "<!DOCTYPE html><html><body>hi</body></html>"},
-		{"page.htm", "<html><head></head><body>hi</body></html>"},
-		{"widget.svg", `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>`},
+		{"innocent.bin", "<!DOCTYPE html><html><body>hi</body></html>"},
+		{"noext", "<html><head></head><body>hi</body></html>"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := ClassifyAttachment(tt.name, []byte(tt.content))
 			if err == nil {
-				t.Errorf("%s accepted as %q; markup must not be stored under an executable-in-a-browser type", tt.name, got)
+				t.Errorf("%s accepted as %q; sniffed HTML under a non-markup name must stay refused", tt.name, got)
 			}
 		})
 	}
 }
 
-// The sniff-based refusal above only fires on content that trips one of Go's
-// seventeen HTML tag signatures. These payloads trip none of them, so before
-// the extension check each was classified text/plain and stored.
-func TestClassifyAttachment_RefusesMarkupExtensions(t *testing.T) {
+// Accepted markup extensions (.html, .htm, .xhtml, .shtml, .mhtml, .mht, .svg)
+// always classify to their canonical download-only MIME type regardless of
+// whether the leading bytes sniff as text/html, text/xml, or text/plain
+// (ptone/scion#1098). .hta stays in DangerousExtensions and remains refused.
+func TestClassifyAttachment_AcceptsMarkupExtensionsAsDownloadOnlyTypes(t *testing.T) {
 	payloads := []string{
+		`<!DOCTYPE html><html><body><script>alert(1)</script></body></html>`,
 		`<img src=x onerror=alert(document.domain)>`,
-		`<svg onload=alert(1)>`,
+		`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`,
+		`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>`,
 		`<video><source onerror=alert(1)></video>`,
-		"just some words\n", // the extension decides, not the content
+		"just some words\n",
 	}
-	// The trailing-space and trailing-dot spellings are here because the same
-	// normalisation has to serve this list and the executable blocklist.
-	names := []string{
-		"a.html", "a.htm", "a.xhtml", "a.shtml", "a.mhtml", "a.mht", "a.svg",
-		"a.HTML", "a.html ", "a.html.",
-		"a.hta", // refused as an executable rather than as markup
+	cases := []struct {
+		name     string
+		wantMime string
+	}{
+		{"a.html", "text/html"},
+		{"a.htm", "text/html"},
+		{"a.shtml", "text/html"},
+		{"a.xhtml", "application/xhtml+xml"},
+		{"a.mhtml", "multipart/related"},
+		{"a.mht", "multipart/related"},
+		{"a.svg", "image/svg+xml"},
+		{"a.HTML", "text/html"},
+		{"a.html ", "text/html"},
+		{"a.html.", "text/html"},
+		{"a.SVG", "image/svg+xml"},
+		{"a.html:stream.txt", "text/html"},
+		{"a.svg:stream.txt", "image/svg+xml"},
 	}
-	for _, name := range names {
+	for _, tc := range cases {
 		for _, payload := range payloads {
-			if got, err := ClassifyAttachment(name, []byte(payload)); err == nil {
-				t.Errorf("ClassifyAttachment(%q, %q) accepted as %q; markup extensions are refused outright", name, payload, got)
+			got, err := ClassifyAttachment(tc.name, []byte(payload))
+			if err != nil {
+				t.Errorf("ClassifyAttachment(%q, %q) rejected: %v", tc.name, payload, err)
+				continue
+			}
+			if got != tc.wantMime {
+				t.Errorf("ClassifyAttachment(%q, %q) = %q, want %q", tc.name, payload, got, tc.wantMime)
+			}
+			if IsImageMime(got) {
+				t.Errorf("ClassifyAttachment(%q) = %q must not be in IsImageMime", tc.name, got)
 			}
 		}
 	}
+	// .hta stays refused as an executable.
+	if got, err := ClassifyAttachment("a.hta", []byte("<html></html>")); err == nil {
+		t.Errorf("ClassifyAttachment(a.hta) accepted as %q; .hta must stay refused", got)
+	}
 }
 
-// The audit's end-to-end payload: accepted and stored as text/plain before the
-// extension check existed.
-func TestAttachmentUpload_RefusesMarkupFiles(t *testing.T) {
+// End-to-end upload + download of markup files: accepted on upload, served
+// strictly as Content-Disposition: attachment with nosniff and sandbox CSP
+// (never inline), even when the payload contains script/event handlers.
+func TestAttachmentUpload_AcceptsMarkupFilesAsDownloadOnly(t *testing.T) {
 	srv, _ := attachmentTestServer(t)
 
-	rec := uploadAttachments(t, srv, []uploadFile{
+	files := []uploadFile{
+		{name: "report.html", mime: "text/html", content: `<!DOCTYPE html><html><body><script>alert(1)</script></body></html>`},
 		{name: "xss.html", mime: "text/plain", content: `<img src=x onerror=alert(document.domain)>`},
-		{name: "xss.svg", mime: "image/svg+xml", content: `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`},
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+		{name: "page.htm", mime: "text/html", content: `<html><body>hi</body></html>`},
+		{name: "doc.xhtml", mime: "application/xhtml+xml", content: `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"/>`},
+		{name: "ssi.shtml", mime: "text/html", content: `<!--#echo var="DATE_LOCAL" -->`},
+		{name: "archive.mhtml", mime: "multipart/related", content: "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b--\r\n"},
+		{name: "snapshot.mht", mime: "multipart/related", content: "From: <Saved>\r\nSubject: test\r\n"},
+		{name: "diagram.svg", mime: "image/svg+xml", content: `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`},
+	}
+	rec := uploadAttachments(t, srv, files)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
 	resp := decodeUploadResponse(t, rec)
-	if len(resp.Attachments) != 0 {
-		t.Errorf("stored %d files, want 0: %s", len(resp.Attachments), rec.Body.String())
+	if len(resp.Failures) != 0 {
+		t.Fatalf("unexpected failures: %+v", resp.Failures)
 	}
-	if len(resp.Failures) != 2 {
-		t.Fatalf("failures = %+v, want both files reported", resp.Failures)
+	if len(resp.Attachments) != len(files) {
+		t.Fatalf("stored %d files, want %d: %s", len(resp.Attachments), len(files), rec.Body.String())
+	}
+
+	wantMime := map[string]string{
+		"report.html":   "text/html",
+		"xss.html":      "text/html",
+		"page.htm":      "text/html",
+		"doc.xhtml":     "application/xhtml+xml",
+		"ssi.shtml":     "text/html",
+		"archive.mhtml": "multipart/related",
+		"snapshot.mht":  "multipart/related",
+		"diagram.svg":   "image/svg+xml",
+	}
+	for _, att := range resp.Attachments {
+		if att.MimeType != wantMime[att.Name] {
+			t.Errorf("%s: stored mime = %q, want %q", att.Name, att.MimeType, wantMime[att.Name])
+		}
+		got := doRequest(t, srv, http.MethodGet, att.URL, nil)
+		if got.Code != http.StatusOK {
+			t.Fatalf("GET %s: expected 200, got %d: %s", att.URL, got.Code, got.Body.String())
+		}
+		if h := got.Header().Get("X-Content-Type-Options"); h != "nosniff" {
+			t.Errorf("%s: X-Content-Type-Options = %q, want nosniff", att.Name, h)
+		}
+		if h := got.Header().Get("Content-Security-Policy"); h != untrustedContentSandboxCSP {
+			t.Errorf("%s: Content-Security-Policy = %q, want %q", att.Name, h, untrustedContentSandboxCSP)
+		}
+		if h := got.Header().Get("Permissions-Policy"); h != untrustedContentPermissionsPolicy {
+			t.Errorf("%s: Permissions-Policy = %q, want %q", att.Name, h, untrustedContentPermissionsPolicy)
+		}
+		if h := got.Header().Get("Referrer-Policy"); h != "no-referrer" {
+			t.Errorf("%s: Referrer-Policy = %q, want no-referrer", att.Name, h)
+		}
+		if h := got.Header().Get("Content-Type"); h != wantMime[att.Name] {
+			t.Errorf("%s: Content-Type = %q, want %q", att.Name, h, wantMime[att.Name])
+		}
+		cd := got.Header().Get("Content-Disposition")
+		disp, params, err := mime.ParseMediaType(cd)
+		if err != nil || disp != "attachment" || params["filename"] != att.Name {
+			t.Errorf("%s: Content-Disposition = %q, want attachment with filename %q", att.Name, cd, att.Name)
+		}
 	}
 }
 
@@ -534,10 +608,10 @@ func TestAttachmentUpload_FailureMessageIsASingleReason(t *testing.T) {
 		file uploadFile
 		want string
 	}{
-		{uploadFile{name: "evil.html", mime: "text/plain", content: "<img src=x onerror=alert(1)>"},
-			"files with a .html extension are not accepted"},
-		{uploadFile{name: "diagram.svg", mime: "image/svg+xml", content: "<svg/>"},
-			"files with a .svg extension are not accepted"},
+		{uploadFile{name: "evil.hta", mime: "text/plain", content: "<script>alert(1)</script>"},
+			"files with a .hta extension are not accepted"},
+		{uploadFile{name: "script.sh", mime: "text/plain", content: "#!/bin/sh\n"},
+			"files with a .sh extension are not accepted"},
 		{uploadFile{name: "bad.exe", mime: "application/octet-stream", content: "MZ binary"},
 			"files with a .exe extension are not accepted"},
 		{uploadFile{name: "..", mime: "text/plain", content: "hi"},

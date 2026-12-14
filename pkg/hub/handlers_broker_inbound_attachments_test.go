@@ -518,9 +518,10 @@ func TestBrokerAttachmentUpload_RefusedSenderFileNeverRead(t *testing.T) {
 	requireNoUploadsAtAll(t, f.art)
 }
 
-// TestBrokerAttachmentUpload_FileChecks: HTML and SVG files,
-// files over the total budget, and two files under one name or one
-// delivered name are refused and not stored.
+// TestBrokerAttachmentUpload_FileChecks: dangerous extensions and sniffed
+// HTML under non-markup names are refused; markup extensions (.html, .svg,
+// etc.) are accepted with canonical download-only MIME types; files over the
+// total budget and duplicate names are refused and not stored.
 func TestBrokerAttachmentUpload_FileChecks(t *testing.T) {
 	f := newSendFixture(t)
 	sender := "user:" + f.ua.Email
@@ -539,9 +540,8 @@ func TestBrokerAttachmentUpload_FileChecks(t *testing.T) {
 	}
 
 	for _, file := range []brokerAttFile{
-		{"page.html", "<p>hi</p>"},
-		{"icon.svg", "<svg></svg>"},
-		{"notes.txt", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"},
+		{"evil.hta", "<script>alert(1)</script>"},
+		{"deploy.sh", "#!/bin/sh\n"},
 		{"data.bin", "<html><body>sniffed by content</body></html>"},
 	} {
 		rec := brokerUpload(t, f.srv, sender, f.projA.ID, nil, file)
@@ -551,6 +551,32 @@ func TestBrokerAttachmentUpload_FileChecks(t *testing.T) {
 		assert.Len(t, failed, 1, file.name)
 	}
 	requireNoUploadsAtAll(t, f.art)
+
+	// Markup extensions are accepted as download-only attachments (ptone/scion#1098).
+	markupFiles := []struct {
+		file     brokerAttFile
+		wantMime string
+	}{
+		{brokerAttFile{"page.html", "<p>hi</p>"}, "text/html"},
+		{brokerAttFile{"doc.htm", "<!DOCTYPE html><html></html>"}, "text/html"},
+		{brokerAttFile{"doc.xhtml", "<?xml version=\"1.0\"?><html/>"}, "application/xhtml+xml"},
+		{brokerAttFile{"ssi.shtml", "<!--#echo var=\"DATE_LOCAL\"-->"}, "text/html"},
+		{brokerAttFile{"snap.mhtml", "MIME-Version: 1.0\r\n"}, "multipart/related"},
+		{brokerAttFile{"snap.mht", "From: <Saved>\r\n"}, "multipart/related"},
+		{brokerAttFile{"icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"}, "image/svg+xml"},
+	}
+	for _, tc := range markupFiles {
+		rec := brokerUpload(t, f.srv, sender, f.projA.ID, nil, tc.file)
+		require.Equal(t, http.StatusCreated, rec.Code, "%s: %s", tc.file.name, rec.Body.String())
+		var resp struct {
+			Attachments []attachmentUploadResult  `json:"attachments"`
+			Failures    []attachmentUploadFailure `json:"failures"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Empty(t, resp.Failures, tc.file.name)
+		require.Len(t, resp.Attachments, 1, tc.file.name)
+		assert.Equal(t, tc.wantMime, resp.Attachments[0].MimeType, tc.file.name)
+	}
 
 	rec := brokerUpload(t, f.srv, sender, f.projA.ID, nil,
 		brokerAttFile{"Report.txt", "one"}, brokerAttFile{"report.txt", "two"}, brokerAttFile{"a b.txt", "three"}, brokerAttFile{"a_b.txt", "four"})
@@ -971,7 +997,7 @@ func TestBrokerAttachments_AuditLinesCarryNoFileNames(t *testing.T) {
 
 	brokerCheckAnswer(t, brokerCheck(t, f.srv, sender, f.projA.ID, []string{f.target.Slug}))
 	brokerUploadedIDs(t, brokerUpload(t, f.srv, sender, f.projA.ID, []string{f.target.Slug}, brokerAttFile{marker + ".txt", "hello"}))
-	rec := brokerUpload(t, f.srv, sender, f.projA.ID, nil, brokerAttFile{marker + ".html", "<p>x</p>"})
+	rec := brokerUpload(t, f.srv, sender, f.projA.ID, nil, brokerAttFile{marker + ".sh", "#!/bin/sh\n"})
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	rec = brokerUpload(t, f.srv, "user:"+f.ub.Email, f.projA.ID, nil, brokerAttFile{marker + ".txt", "hello"})
 	require.Equal(t, http.StatusForbidden, rec.Code)

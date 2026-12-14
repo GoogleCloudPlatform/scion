@@ -229,24 +229,28 @@ func TestAttachUpload_OldHubFallsBack(t *testing.T) {
 	require.Error(t, err, "any other probe error stops the send")
 }
 
-// TestAttachUpload_HTMLAndSVGRefusedBeforeUpload: by extension and by
-// content, before any upload request, as a usage error.
-func TestAttachUpload_HTMLAndSVGRefusedBeforeUpload(t *testing.T) {
+// TestAttachUpload_MarkupExtensionsAccepted: .html, .svg, and related markup
+// extensions pass CLI pre-upload checks and upload to the hub (ptone/scion#1098).
+func TestAttachUpload_MarkupExtensionsAccepted(t *testing.T) {
 	dir := t.TempDir()
 	for _, p := range []string{
+		writeAttachFile(t, dir, "report.html", "<!DOCTYPE html><html><body>hi</body></html>"),
 		writeAttachFile(t, dir, "page.HTM", "hello"),
-		writeAttachFile(t, dir, "logo.svg", "x"),
-		writeAttachFile(t, dir, "notes.txt", "  <HTML><body>"),
-		writeAttachFile(t, dir, "img.dat", "<?xml version=\"1.0\"?><svg xmlns=\"x\">"),
+		writeAttachFile(t, dir, "doc.xhtml", `<?xml version="1.0"?><html/>`),
+		writeAttachFile(t, dir, "ssi.shtml", `<!--#echo var="DATE_LOCAL"-->`),
+		writeAttachFile(t, dir, "archive.mhtml", "MIME-Version: 1.0\r\n"),
+		writeAttachFile(t, dir, "snapshot.mht", "From: <Saved>\r\n"),
+		writeAttachFile(t, dir, "logo.svg", `<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
 	} {
 		h, srv := newAttachHub(t, "artifact")
-		_, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{p}, false)
-		require.Error(t, err, p)
-		require.Contains(t, err.Error(), htmlRefusal)
-		var usage *usageError
-		require.True(t, errors.As(err, &usage), "exit code 2")
+		upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{p}, false)
+		require.NoError(t, err, p)
+		require.NotNil(t, upload, p)
+		ids, err := upload.ids(t.Context())
+		require.NoError(t, err, p)
+		require.Len(t, ids, 1, p)
 		_, uploads := h.counts()
-		require.Zero(t, uploads)
+		require.Equal(t, 1, uploads, p)
 	}
 }
 

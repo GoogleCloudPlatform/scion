@@ -351,7 +351,7 @@ Uploads are accepted or refused **per file**, and the response reports both outc
   "attachments": [{ "id": "…", "name": "compose.yaml", "mime": "text/plain", "size": 34, "url": "/api/v1/chat/attachments/…" }],
   "failures": [
     { "name": "setup.sh", "error": "files with a .sh extension are not accepted" },
-    { "name": "notes.html", "error": "files with a .html extension are not accepted" }
+    { "name": "payload.hta", "error": "files with a .hta extension are not accepted" }
   ]
 }
 ```
@@ -363,7 +363,7 @@ Status codes:
 - `400 Bad Request` — nothing was stored and the caller can fix it (blocked extension, unaccepted type, oversized file).
 - `500 Internal Server Error` — nothing was stored and the failure was server-side.
 
-The stored MIME type is derived from the file's content plus its extension; the `Content-Type` a client declares on the part is ignored. Executable extensions (`.exe`, `.sh`, `.js`, `.ps1`, and their peers) and markup extensions (`.html`, `.svg`, and their peers) are refused whatever the content is.
+The stored MIME type is derived from the file's content plus its extension; the `Content-Type` a client declares on the part is ignored. Executable extensions (`.exe`, `.sh`, `.js`, `.ps1`, `.hta`, and their peers) are refused whatever the content is. Markup extensions (`.html`, `.htm`, `.xhtml`, `.shtml`, `.mhtml`, `.mht`, and `.svg`) are accepted and served strictly as direct downloads (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and a sandbox CSP) — never inline. Only raster images (`image/jpeg`, `image/png`, `image/gif`, `image/webp`) may display inline.
 
 Message Broker plugins (such as the Telegram integration) upload inbound chat attachments through Runtime Broker HMAC-signed routes: `POST /api/v1/broker/inbound/attachments/check` (`{"topic", "sender", "recipient"?}`) checks whether the sender may upload attachments for the target agents and returns `{"allowed": true|false, "reason"?, "uploads": "artifact"|"legacy", "delivery_max_bytes": <n>}` (where `delivery_max_bytes` is capped at the smaller of the Hub's attachment limit and the Hub's 2 MiB signed-request body limit minus 64 KiB of multipart framing, about 2 MiB per message), `POST /api/v1/broker/inbound/attachments` (`multipart/form-data` with `topic`, `sender`, optional `recipient`, and `files`) stores the uploaded files under the resolved sender and project, and `POST /api/v1/broker/inbound` accepts their IDs in `attachment_ids`.
 

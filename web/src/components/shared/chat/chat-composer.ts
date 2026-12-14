@@ -97,12 +97,19 @@ export interface UploadFailure {
 }
 
 /**
+ * Raster image MIME types that may be rendered inline as `<img>` thumbnails
+ * (mirrors chat-message.ts's IMAGE_MIMES and Go's IsImageMime).
+ * `image/svg+xml` is deliberately excluded: SVG is strictly download-only
+ * (ptone/scion#1098).
+ */
+const INLINE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+
+/**
  * What the file picker offers. An empty string means "all files" — the
  * server enforces a deny-list of dangerous executable extensions (.exe,
- * .bat, .sh, etc.) and dangerous MIME types (text/html,
- * application/javascript), so the frontend no longer needs to duplicate
- * that logic.  Keeping a restrictive accept list here caused file types
- * the server would happily store (e.g. .tar.gz) to be un-selectable in
+ * .bat, .sh, etc.) and dangerous MIME types, so the frontend no longer needs
+ * to duplicate that logic. Keeping a restrictive accept list here caused file
+ * types the server would happily store (e.g. .tar.gz) to be un-selectable in
  * the file picker (#1156).
  */
 export const ATTACHMENT_ACCEPT = '';
@@ -1945,7 +1952,7 @@ export class ScionChatComposer extends LitElement {
         ${this.pendingFiles.map(
           (file, idx) => html`
             <div class="pending-file">
-              ${file.mime.startsWith('image/')
+              ${INLINE_IMAGE_MIMES.has(file.mime.split(';')[0].trim().toLowerCase())
                 ? html`<img src=${file.url} alt=${file.name} />`
                 : html`<sl-icon name="file-earmark" style="font-size:var(--chat-fs-lg)"></sl-icon>`}
               <span class="file-name" title=${file.name}>${file.name}</span>

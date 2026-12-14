@@ -115,6 +115,49 @@ describe('composer — upload limits from the hub', () => {
       { name: 'huge.bin', error: 'exceeds the maximum size of 1 KiB' },
     ]);
   });
+
+  it('renders raster images as thumbnails but never renders SVG or HTML inline in pending files', async () => {
+    const el = createComposer();
+    document.body.appendChild(el);
+    try {
+      el.pendingFiles = [
+        {
+          id: 'att-png',
+          name: 'shot.png',
+          mime: 'image/png',
+          size: 100,
+          url: '/api/v1/chat/attachments/att-png',
+        },
+        {
+          id: 'att-svg',
+          name: 'diagram.svg',
+          mime: 'image/svg+xml',
+          size: 100,
+          url: '/api/v1/chat/attachments/att-svg',
+        },
+        {
+          id: 'att-html',
+          name: 'report.html',
+          mime: 'text/html',
+          size: 100,
+          url: '/api/v1/chat/attachments/att-html',
+        },
+      ];
+      await el.updateComplete;
+
+      const rows = Array.from(el.shadowRoot?.querySelectorAll('.pending-file') ?? []);
+      expect(rows).toHaveLength(3);
+      expect(rows[0].querySelector('img')?.getAttribute('src')).toBe(
+        '/api/v1/chat/attachments/att-png'
+      );
+      expect(rows[1].querySelector('img')).toBeNull();
+      expect(rows[1].querySelector('sl-icon[name="file-earmark"]')).not.toBeNull();
+      expect(rows[2].querySelector('img')).toBeNull();
+      expect(rows[2].querySelector('sl-icon[name="file-earmark"]')).not.toBeNull();
+    } finally {
+      el.remove();
+    }
+  });
 });
 
 describe('composer — partial upload results', () => {

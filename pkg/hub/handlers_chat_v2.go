@@ -7917,9 +7917,9 @@ func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request
 
 	// R1: Prevent browsers from MIME-sniffing the response body.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// Defence in depth: markup is refused at upload and only raster images
-	// are served inline, but if either check ever lets active content
-	// through, the sandbox keeps it off the hub's origin.
+	// Defence in depth: markup extensions are accepted as download-only and only
+	// raster images are served inline, and the sandbox CSP keeps any active
+	// content off the hub's origin even if opened directly.
 	setUntrustedContentHeaders(w.Header(), untrustedContentSandboxCSP)
 
 	// Content-Disposition: inline for images unless ?download=1/true is set,
