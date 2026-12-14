@@ -397,8 +397,108 @@ describe('scion-rule-proposal-list', () => {
         el.shadowRoot?.querySelector('[data-proposal-detail-status]')?.textContent?.trim()
       ).toBe('stale');
     });
-    // Review controls are removed after status transitions to stale
+    // Review controls are removed after status transitions to stale,
+    // while the conflict error alert remains visible in the dialog.
     expect(el.shadowRoot?.querySelector('[data-proposal-review-section]')).toBeNull();
+    const errorAlert = el.shadowRoot?.querySelector('[data-proposal-action-error]');
+    expect(errorAlert).toBeTruthy();
+    expect(errorAlert?.textContent).toContain(
+      'target trigger changed since proposal was created; proposal marked stale'
+    );
+  });
+
+  it('shows action error and re-enables review buttons on non-409 decision-answer failure', async () => {
+    const p1 = makeProposal();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes('/api/v1/decisions/dec-row-1/answer') && init?.method === 'POST') {
+          return Promise.resolve(
+            jsonResponse(
+              {
+                error: {
+                  code: 'internal_error',
+                  message: 'hub database temporarily unavailable',
+                },
+              },
+              500
+            )
+          );
+        }
+        if (url.includes(`/rule-proposals/${encodeURIComponent(p1.id)}`)) {
+          return Promise.resolve(jsonResponse({ proposal: p1 }));
+        }
+        return Promise.resolve(jsonResponse({ proposals: [p1], totalCount: 1 }));
+      })
+    );
+
+    const el = document.createElement('scion-rule-proposal-list') as ScionRuleProposalList;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proposal-inspect-btn]')).toBeTruthy();
+    });
+    (el.shadowRoot?.querySelector('[data-proposal-inspect-btn]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proposal-approve-btn]')).toBeTruthy();
+    });
+    (el.shadowRoot?.querySelector('[data-proposal-approve-btn]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proposal-action-error]')).toBeTruthy();
+    });
+    expect(el.shadowRoot?.querySelector('[data-proposal-action-error]')?.textContent).toContain(
+      'hub database temporarily unavailable'
+    );
+    const approveBtn = el.shadowRoot?.querySelector('[data-proposal-approve-btn]') as HTMLElement;
+    const rejectBtn = el.shadowRoot?.querySelector('[data-proposal-reject-btn]') as HTMLElement;
+    expect(approveBtn.hasAttribute('disabled')).toBe(false);
+    expect(rejectBtn.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('renders error state with Retry on 500 from list endpoint without dispatching proposals-unavailable', async () => {
+    let attempts = 0;
+    const p1 = makeProposal();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => {
+        attempts++;
+        if (attempts === 1) {
+          return Promise.resolve(
+            jsonResponse({ error: { message: 'internal server error' } }, 500)
+          );
+        }
+        return Promise.resolve(jsonResponse({ proposals: [p1], totalCount: 1 }));
+      })
+    );
+
+    let unavailableCount = 0;
+    const el = document.createElement('scion-rule-proposal-list') as ScionRuleProposalList;
+    el.projectId = 'proj-1';
+    el.addEventListener('proposals-unavailable', () => {
+      unavailableCount++;
+    });
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('.error-state')).toBeTruthy();
+    });
+    expect(unavailableCount).toBe(0);
+    expect(el.shadowRoot?.querySelector('.error-details')?.textContent).toContain(
+      'internal server error'
+    );
+
+    const retryBtn = el.shadowRoot?.querySelector('.error-state sl-button') as HTMLElement;
+    expect(retryBtn).toBeTruthy();
+    retryBtn.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector(`[data-proposal-row="${p1.id}"]`)).toBeTruthy();
+    });
+    expect(unavailableCount).toBe(0);
   });
 
   it('shows caller-scope notice and hides review buttons for agent-mode callers', async () => {

@@ -339,13 +339,6 @@ export class ScionRuleProposalList extends LitElement {
     `,
   ];
 
-  override connectedCallback(): void {
-    super.connectedCallback();
-    if (this.projectId && this.active) {
-      void this.loadProposals(false);
-    }
-  }
-
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.listAbortController?.abort();
@@ -715,19 +708,21 @@ export class ScionRuleProposalList extends LitElement {
                         </div>
                       `
                     : nothing}
+                  ${this.actionError
+                    ? html`
+                        <div class="detail-section">
+                          <sl-alert variant="danger" open data-proposal-action-error>
+                            <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                            ${this.actionError}
+                          </sl-alert>
+                        </div>
+                      `
+                    : nothing}
                   ${canReview
                     ? html`
                         <div class="detail-section" data-proposal-review-section>
                           <div class="detail-title">Review</div>
                           <div class="review-box">
-                            ${this.actionError
-                              ? html`
-                                  <sl-alert variant="danger" open data-proposal-action-error>
-                                    <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                                    ${this.actionError}
-                                  </sl-alert>
-                                `
-                              : nothing}
                             <sl-input
                               label="Rejection reason (optional)"
                               size="small"

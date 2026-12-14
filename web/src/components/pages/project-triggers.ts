@@ -370,8 +370,12 @@ export class ScionPageProjectTriggers extends LitElement {
         `/api/v1/projects/${encodeURIComponent(this.projectId)}/rule-proposals?limit=1`
       );
       if (!this.isConnected) return;
-      if (!res.ok) {
+      if (res.status === 404 || res.status === 403) {
         this.setProposalsAvailable(false);
+        return;
+      }
+      if (!res.ok) {
+        this.setProposalsAvailable(true);
         return;
       }
       const data = (await res.json()) as { proposals?: unknown } | null;
@@ -379,7 +383,7 @@ export class ScionPageProjectTriggers extends LitElement {
       this.setProposalsAvailable(Array.isArray(data?.proposals));
     } catch {
       if (!this.isConnected) return;
-      this.setProposalsAvailable(false);
+      this.setProposalsAvailable(true);
     }
   }
 

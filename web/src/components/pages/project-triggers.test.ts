@@ -1477,4 +1477,47 @@ describe('scion-page-project-triggers', () => {
       expect(triggersFetchCount).toBeGreaterThan(beforeCount);
     });
   });
+
+  it('keeps the Proposals tab visible so errors surface when rule-proposals returns 500', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=proposals');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/rule-proposals')) {
+          return Promise.resolve(jsonResponse({ error: { message: 'database timeout' } }, 500));
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('sl-tab[panel="proposals"]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('scion-rule-proposal-list')).toBeTruthy();
+    });
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot?.querySelector('sl-tab-panel[name="proposals"]')?.hasAttribute('active')
+    ).toBe(true);
+  });
 });
