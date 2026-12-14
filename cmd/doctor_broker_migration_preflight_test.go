@@ -144,3 +144,32 @@ func TestBrokerMigrationReadinessPreflight_CleanAndLegacy(t *testing.T) {
 	assert.Contains(t, byCode[brokerMigrationPreflightCheckName+".legacy_project_annotations"].Message, "1 project(s) carry residual legacy profile annotations")
 	assert.Equal(t, []string{"profiles"}, byCode[brokerMigrationPreflightCheckName+".legacy_hub_settings"].Subjects)
 }
+
+func TestBrokerMigrationReadinessPreflight_NeverBlocksOnErrorsOrCancellation(t *testing.T) {
+	t.Run("closed ent client emits warn unavailable and zero blocking", func(t *testing.T) {
+		client := enttest.NewClient(t)
+		require.NoError(t, client.Close())
+
+		reg := preflight.NewRegistry()
+		reg.Register(brokerMigrationReadinessPreflightCheck(client))
+		rep := reg.RunAll(context.Background(), preflight.Env{})
+
+		assert.Zero(t, rep.Blocking)
+		assert.Equal(t, 1, rep.Warnings)
+		require.Len(t, rep.Findings, 1)
+		assert.Equal(t, brokerMigrationPreflightCheckName+".unavailable", rep.Findings[0].Code)
+		assert.Equal(t, preflight.SeverityWarn, rep.Findings[0].Severity)
+	})
+
+	t.Run("cancelled context emits warn unavailable and zero blocking", func(t *testing.T) {
+		client := enttest.NewClient(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		findings, err := brokerMigrationReadinessPreflightCheck(client).Run(ctx, preflight.Env{})
+		require.NoError(t, err)
+		require.Len(t, findings, 1)
+		assert.Equal(t, brokerMigrationPreflightCheckName+".unavailable", findings[0].Code)
+		assert.Equal(t, preflight.SeverityWarn, findings[0].Severity)
+	})
+}

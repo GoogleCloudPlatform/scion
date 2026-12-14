@@ -147,8 +147,7 @@ func TestEvaluateDoctorBrokerMigrationReadiness_HubFleetIssues(t *testing.T) {
 				},
 			},
 		},
-		hubLegacySections:  []string{"runtimes", "profiles"},
-		hubSettingsChecked: true,
+		hubLegacySections: []string{"runtimes", "profiles"},
 	}
 
 	res := evaluateDoctorBrokerMigrationReadiness(hostIn, hubIn)
@@ -243,4 +242,65 @@ func TestEvaluateDoctorBrokerMigrationReadiness_HubForbiddenDoesNotClaimZeroFlee
 	assert.Equal(t, "pass", res.Status)
 	assert.Contains(t, res.Message, "Hub fleet check incomplete: insufficient permissions")
 	assert.NotContains(t, res.Message, "0 legacy brokers")
+}
+
+func TestDoctorBrokerMigrationReadiness_HubServerConfigOutcomes(t *testing.T) {
+	migratedHost := brokerMigrationHostInput{
+		instances: []config.V1RuntimeBrokerInstanceConfig{
+			{Key: "docker-main", Name: "docker-main", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}},
+		},
+	}
+
+	newHub := func(t *testing.T, status int, body string) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/runtime-brokers":
+				_, _ = io.WriteString(w, `{"brokers":[{"id":"rb-1","name":"flat-1","status":"online","runtimeTarget":{"id":"rt-1","type":"docker"}}]}`)
+			case "/api/v1/agents":
+				_, _ = io.WriteString(w, `{"agents":[]}`)
+			case "/api/v1/projects":
+				_, _ = io.WriteString(w, `{"projects":[]}`)
+			case "/api/v1/admin/server-config":
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	t.Run("403 forbidden marks fleet check incomplete", func(t *testing.T) {
+		srv := newHub(t, http.StatusForbidden, `{"error":{"code":"forbidden","message":"admin required"}}`)
+		client := newDoctorTestClient(t, srv.URL)
+		inv := fetchDoctorHubInventory(client)
+		hubIn := collectDoctorBrokerMigrationHubInput(srv.URL, client, inv)
+		res := evaluateDoctorBrokerMigrationReadiness(migratedHost, hubIn)
+		assert.Equal(t, "pass", res.Status)
+		assert.Contains(t, res.Message, "Hub fleet check incomplete: insufficient permissions")
+		assert.NotContains(t, res.Message, "no residual legacy config")
+	})
+
+	t.Run("500 internal error warns", func(t *testing.T) {
+		srv := newHub(t, http.StatusInternalServerError, `{"error":{"code":"internal_error","message":"db unavailable"}}`)
+		client := newDoctorTestClient(t, srv.URL)
+		inv := fetchDoctorHubInventory(client)
+		hubIn := collectDoctorBrokerMigrationHubInput(srv.URL, client, inv)
+		res := evaluateDoctorBrokerMigrationReadiness(migratedHost, hubIn)
+		assert.Equal(t, "warn", res.Status)
+		assert.Contains(t, res.Message, "hub: could not read hub_settings")
+	})
+
+	t.Run("legacy runtimes section warns", func(t *testing.T) {
+		srv := newHub(t, http.StatusOK, `{"runtimes":{"docker":{"type":"docker"}}}`)
+		client := newDoctorTestClient(t, srv.URL)
+		inv := fetchDoctorHubInventory(client)
+		hubIn := collectDoctorBrokerMigrationHubInput(srv.URL, client, inv)
+		res := evaluateDoctorBrokerMigrationReadiness(migratedHost, hubIn)
+		assert.Equal(t, "warn", res.Status)
+		assert.Contains(t, res.Message, "legacy hub_settings section(s) present (runtimes)")
+	})
 }

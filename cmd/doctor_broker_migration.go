@@ -38,11 +38,12 @@ import (
 )
 
 const (
-	doctorBrokerMigrationCheckName    = "broker-migration-readiness"
-	brokerMigrationPreflightCheckName = "broker.migration_readiness"
-	brokerMigrationPreflightTimeout   = 30 * time.Second
-	doctorMigrationK8sFilesAbsentNote = "Kubernetes runtime entries detected: note that Kubernetes flat instances do not yet prove FilesAbsent on startup reconcile (ptone/scion#5778); verify K8s lifecycle parity before cutting over K8s brokers"
-	doctorMigrationDefaultRemediation = "Run 'scion runtime-broker convert --plan' on legacy broker hosts and drain unpinned agents via 'scion agent reincarnate --broker <target>'"
+	doctorBrokerMigrationCheckName       = "broker-migration-readiness"
+	brokerMigrationPreflightCheckName    = "broker.migration_readiness"
+	brokerMigrationPreflightTimeout      = 30 * time.Second
+	brokerMigrationPreflightQueryTimeout = 25 * time.Second
+	doctorMigrationK8sFilesAbsentNote    = "Kubernetes runtime entries detected: note that Kubernetes flat instances do not yet prove FilesAbsent on startup reconcile (ptone/scion#5778); verify K8s lifecycle parity before cutting over K8s brokers"
+	doctorMigrationDefaultRemediation    = "Run 'scion runtime-broker convert --plan' on legacy broker hosts and drain unpinned agents via 'scion agent reincarnate --broker <target>'"
 )
 
 // brokerMigrationHostInput captures host-local state for the
@@ -65,19 +66,19 @@ type brokerMigrationHostInput struct {
 // brokerMigrationHubInput captures Hub fleet state for the
 // broker-migration-readiness check.
 type brokerMigrationHubInput struct {
-	hubEP              string
-	connected          bool
-	brokers            []hubclient.RuntimeBroker
-	brokersTruncated   bool
-	brokersErr         error
-	agents             []hubclient.Agent
-	agentsTruncated    bool
-	agentsErr          error
-	projects           []hubclient.Project
-	projectsTruncated  bool
-	projectsErr        error
-	hubLegacySections  []string
-	hubSettingsChecked bool
+	hubEP             string
+	connected         bool
+	brokers           []hubclient.RuntimeBroker
+	brokersTruncated  bool
+	brokersErr        error
+	agents            []hubclient.Agent
+	agentsTruncated   bool
+	agentsErr         error
+	projects          []hubclient.Project
+	projectsTruncated bool
+	projectsErr       error
+	hubLegacySections []string
+	hubSettingsErr    error
 }
 
 // checkDoctorBrokerMigrationReadiness runs the host-side and (when connected
@@ -147,8 +148,10 @@ func collectDoctorBrokerMigrationHubInput(hubEP string, client hubclient.Client,
 		in.projects, in.projectsTruncated, in.projectsErr = listAllDoctorProjects(ctx, client)
 	}
 
-	if srvCfg, err := client.AdminSettings().GetServerConfig(ctx); err == nil && srvCfg != nil {
-		in.hubSettingsChecked = true
+	srvCfg, err := client.AdminSettings().GetServerConfig(ctx)
+	if err != nil {
+		in.hubSettingsErr = err
+	} else if srvCfg != nil {
 		for _, section := range []string{"runtimes", "profiles"} {
 			if raw, ok := srvCfg.Lookup(section); ok && isNonEmptyJSONObject(raw) {
 				in.hubLegacySections = append(in.hubLegacySections, section)
@@ -351,7 +354,13 @@ func evaluateDoctorBrokerMigrationReadiness(hostIn brokerMigrationHostInput, hub
 			}
 		}
 
-		if len(hubIn.hubLegacySections) > 0 {
+		if hubIn.hubSettingsErr != nil {
+			if isDoctorForbidden(hubIn.hubSettingsErr) {
+				hubPermissionLimited = true
+			} else {
+				warnings = append(warnings, fmt.Sprintf("hub: could not read hub_settings (%s)", doctorHubError(hubIn.hubEP, hubIn.hubSettingsErr)))
+			}
+		} else if len(hubIn.hubLegacySections) > 0 {
 			sort.Strings(hubIn.hubLegacySections)
 			warnings = append(warnings, fmt.Sprintf("hub: legacy hub_settings section(s) present (%s)", strings.Join(hubIn.hubLegacySections, ", ")))
 			addRemedy("Migrate hub_settings runtimes/profiles to per-instance server.broker.instances configuration")
@@ -413,7 +422,18 @@ func brokerMigrationReadinessPreflightCheck(q *ent.Client) preflight.Check {
 		Name:    brokerMigrationPreflightCheckName,
 		Timeout: brokerMigrationPreflightTimeout,
 		Run: func(ctx context.Context, _ preflight.Env) ([]preflight.Finding, error) {
-			return runBrokerMigrationReadinessPreflight(ctx, q)
+			queryCtx, cancel := context.WithTimeout(ctx, brokerMigrationPreflightQueryTimeout)
+			defer cancel()
+			findings, err := runBrokerMigrationReadinessPreflight(queryCtx, q)
+			if err != nil {
+				return []preflight.Finding{{
+					Code:        brokerMigrationPreflightCheckName + ".unavailable",
+					Severity:    preflight.SeverityWarn,
+					Message:     fmt.Sprintf("migration readiness preflight check could not complete: %v", err),
+					Remediation: "Run 'scion doctor' or inspect Hub database health before cutover",
+				}}, nil
+			}
+			return findings, nil
 		},
 	}
 }
@@ -431,7 +451,7 @@ func runBrokerMigrationReadinessPreflight(ctx context.Context, q *ent.Client) ([
 	if err != nil {
 		return nil, fmt.Errorf("querying runtime brokers: %w", err)
 	}
-	legacyBrokerIDs := make(map[string]struct{})
+	var legacyBrokerIDList []string
 	var legacySubjects []string
 	onlineLegacy, offlineLegacy := 0, 0
 	for _, b := range brokers {
@@ -439,7 +459,7 @@ func runBrokerMigrationReadinessPreflight(ctx context.Context, q *ent.Client) ([
 			continue
 		}
 		idStr := b.ID.String()
-		legacyBrokerIDs[idStr] = struct{}{}
+		legacyBrokerIDList = append(legacyBrokerIDList, idStr)
 		subj := b.Slug
 		if subj == "" {
 			subj = idStr
@@ -451,16 +471,16 @@ func runBrokerMigrationReadinessPreflight(ctx context.Context, q *ent.Client) ([
 			offlineLegacy++
 		}
 	}
-	if len(legacyBrokerIDs) > 0 {
+	if len(legacyBrokerIDList) > 0 {
 		sort.Strings(legacySubjects)
 		findings = append(findings, preflight.Finding{
 			Code:        brokerMigrationPreflightCheckName + ".legacy_brokers",
 			Severity:    preflight.SeverityWarn,
-			Message:     fmt.Sprintf("%d legacy Runtime Broker(s) remain without runtime_target_id (%d online, %d offline)", len(legacyBrokerIDs), onlineLegacy, offlineLegacy),
+			Message:     fmt.Sprintf("%d legacy Runtime Broker(s) remain without runtime_target_id (%d online, %d offline)", len(legacyBrokerIDList), onlineLegacy, offlineLegacy),
 			Remediation: "Run 'scion runtime-broker convert --plan' on each legacy Runtime Broker host",
 			Subjects:    legacySubjects,
 			Data: map[string]any{
-				"total":   len(legacyBrokerIDs),
+				"total":   len(legacyBrokerIDList),
 				"online":  onlineLegacy,
 				"offline": offlineLegacy,
 			},
@@ -468,25 +488,29 @@ func runBrokerMigrationReadinessPreflight(ctx context.Context, q *ent.Client) ([
 	}
 
 	// 2. Unpinned active agents still assigned to legacy brokers.
-	if len(legacyBrokerIDs) > 0 {
+	if len(legacyBrokerIDList) > 0 {
 		agents, err := q.Agent.Query().
-			Where(entagent.DeletedAtIsNil()).
-			Select(entagent.FieldSlug, entagent.FieldPhase, entagent.FieldRuntimeBrokerID, entagent.FieldPinnedRuntimeTargetID).
+			Where(
+				entagent.DeletedAtIsNil(),
+				entagent.RuntimeBrokerIDIn(legacyBrokerIDList...),
+				entagent.PhaseNotIn(
+					string(state.PhaseStopped),
+					string(state.PhaseSuspended),
+					string(state.PhaseError),
+					string(state.PhaseHalted),
+				),
+				entagent.Or(
+					entagent.PinnedRuntimeTargetIDIsNil(),
+					entagent.PinnedRuntimeTargetIDEQ(""),
+				),
+			).
+			Select(entagent.FieldSlug).
 			All(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("querying agents: %w", err)
 		}
-		var agentSubjects []string
+		agentSubjects := make([]string, 0, len(agents))
 		for _, a := range agents {
-			if a.PinnedRuntimeTargetID != nil && *a.PinnedRuntimeTargetID != "" {
-				continue
-			}
-			if _, onLegacy := legacyBrokerIDs[a.RuntimeBrokerID]; !onLegacy {
-				continue
-			}
-			if !isMigrationActivePhase(a.Phase) {
-				continue
-			}
 			agentSubjects = append(agentSubjects, a.Slug)
 		}
 		if len(agentSubjects) > 0 {
