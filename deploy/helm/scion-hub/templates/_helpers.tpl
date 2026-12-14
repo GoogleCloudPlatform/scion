@@ -2714,7 +2714,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, runtime.sharedDirStorageClass, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, conduit.internalTls.csi.enabled, conduit.internalTls.csi.secretProviderClassName, conduit.internalTls.csi.certSecret, conduit.internalTls.csi.keySecret, conduit.internalTls.csi.caSecret, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2857,6 +2857,7 @@ subpathRoot; change both together.
 */}}
 {{- $runtimeInline := .Values.runtime | default (dict) }}
 {{- if and (hasKey $runtimeInline "gke") (not (and (kindIs "bool" $runtimeInline.gke) $runtimeInline.gke)) }}{{- $inline = append $inline "runtime.gke" }}{{- end }}
+{{- if and (hasKey $runtimeInline "sharedDirStorageClass") (not (and (kindIs "string" $runtimeInline.sharedDirStorageClass) (eq $runtimeInline.sharedDirStorageClass ""))) }}{{- $inline = append $inline "runtime.sharedDirStorageClass" }}{{- end }}
 {{- $wsInline := .Values.workspaceStorage | default (dict) }}
 {{- $nfsInline := $wsInline.nfs | default (dict) }}
 {{- if $nfsInline.enabled }}{{- $inline = append $inline "workspaceStorage.nfs.enabled" }}{{- end }}
@@ -3937,12 +3938,85 @@ as no value at all.
 {{- end }}
 {{- $gke = .Values.runtime.gke }}
 {{- end }}
-{{- $doc = set $doc "profiles" (dict "default" (dict "runtime" "kubernetes")) }}
-{{- $doc = set $doc "runtimes" (dict "kubernetes" (dict
+{{- $sharedDirStorageClass := "" }}
+{{- if hasKey .Values.runtime "sharedDirStorageClass" }}
+{{- if not (kindIs "string" .Values.runtime.sharedDirStorageClass) }}
+{{- fail (printf "runtime.sharedDirStorageClass is %s; it must be a string." (include "scion-hub.diagValue" .Values.runtime.sharedDirStorageClass)) }}
+{{- end }}
+{{- $sharedDirStorageClass = .Values.runtime.sharedDirStorageClass }}
+{{- if ne $sharedDirStorageClass "" }}
+{{- include "scion-hub.assertNoCredential" (dict "value" $sharedDirStorageClass "source" "runtime.sharedDirStorageClass") }}
+{{- if or (gt (len $sharedDirStorageClass) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $sharedDirStorageClass)) }}
+{{- fail (printf "runtime.sharedDirStorageClass %q is not a valid Kubernetes StorageClass name (expected lowercase RFC 1123 subdomain)." $sharedDirStorageClass) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $k8sRuntime := dict
     "type" "kubernetes"
     "namespace" (include "scion-hub.agentNamespace" .)
     "gke" $gke
-    "list_all_namespaces" .Values.runtime.listAllNamespaces)) }}
+    "list_all_namespaces" .Values.runtime.listAllNamespaces }}
+{{- if $sharedDirStorageClass }}
+{{- $k8sRuntime = set $k8sRuntime "shared_dir_storage_class" $sharedDirStorageClass }}
+{{- end }}
+{{- $doc = set $doc "profiles" (dict "default" (dict "runtime" "kubernetes")) }}
+{{- $doc = set $doc "runtimes" (dict "kubernetes" $k8sRuntime) }}
+{{- /*
+Default project_defaults.default_scratchpad to false when the Kubernetes runtime
+has neither shared project storage (NFS / shared volume) nor a configured
+shared_dir_storage_class, unless config.extra sets project_defaults.default_scratchpad
+explicitly. Without RWX/NFS backing, a default scratchpad causes every agent launch
+in a fresh project to fail trying to claim a PVC with no StorageClass.
+*/}}
+{{- $hasExtraDefaultScratchpad := false }}
+{{- $extraSharedDirStorage := false }}
+{{- if kindIs "map" $extraRoot }}
+{{- $extraPD := index $extraRoot "project_defaults" }}
+{{- if and (kindIs "map" $extraPD) (or (hasKey $extraPD "default_scratchpad") (eq (len $extraPD) 0)) }}
+{{- $hasExtraDefaultScratchpad = true }}
+{{- end }}
+{{- $extraRuntimes := index $extraRoot "runtimes" }}
+{{- if kindIs "map" $extraRuntimes }}
+{{- $extraK8s := index $extraRuntimes "kubernetes" }}
+{{- if kindIs "map" $extraK8s }}
+{{- $extraK8sSC := index $extraK8s "shared_dir_storage_class" }}
+{{- if and (kindIs "string" $extraK8sSC) (ne (trim $extraK8sSC) "") }}
+{{- $extraSharedDirStorage = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $extraProfiles := index $extraRoot "profiles" }}
+{{- if kindIs "map" $extraProfiles }}
+{{- $extraDefaultProfile := index $extraProfiles "default" }}
+{{- if kindIs "map" $extraDefaultProfile }}
+{{- $extraProfSC := index $extraDefaultProfile "shared_dir_storage_class" }}
+{{- if and (kindIs "string" $extraProfSC) (ne (trim $extraProfSC) "") }}
+{{- $extraSharedDirStorage = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $extraServer := index $extraRoot "server" }}
+{{- if kindIs "map" $extraServer }}
+{{- $extraPS := index $extraServer "project_storage" }}
+{{- if kindIs "map" $extraPS }}
+{{- $extraPSBackend := lower (trim (toString (dig "backend" "" $extraPS))) }}
+{{- if has $extraPSBackend (list "nfs" "cloudrun-volume" "gke-shared-volume") }}
+{{- $extraSharedDirStorage = true }}
+{{- end }}
+{{- end }}
+{{- $extraSDS := index $extraServer "shared_dir_storage" }}
+{{- if and (kindIs "map" $extraSDS) (eq (lower (trim (toString (dig "backend" "" $extraSDS)))) "nfs") }}
+{{- $extraSharedDirStorage = true }}
+{{- end }}
+{{- $extraWS := index $extraServer "workspace_storage" }}
+{{- if and (kindIs "map" $extraWS) (eq (lower (trim (toString (dig "backend" "" $extraWS)))) "nfs") }}
+{{- $extraSharedDirStorage = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (not $nfsWs) (eq $sharedDirStorageClass "") (not $extraSharedDirStorage) (not $hasExtraDefaultScratchpad) }}
+{{- $doc = set $doc "project_defaults" (dict "default_scratchpad" false) }}
+{{- end }}
 
 {{- /* config.extra, deep-merged over the tree, so an unmodelled setting never
 forces a chart fork. Merged before the assertions run, not after. */}}

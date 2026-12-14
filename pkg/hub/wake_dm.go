@@ -528,6 +528,9 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 				// status and code, and only a known path-free message.
 				return nil, &AgentDMError{Code: code, Message: msg, HTTPStatus: status}
 			}
+			if status, code, msg, ok := brokerSharedDirStorageRefusal(err); ok {
+				return nil, &AgentDMError{Code: code, Message: msg, HTTPStatus: status}
+			}
 			return nil, &AgentDMError{
 				Code:       ErrCodeRuntimeError,
 				Message:    "Failed to wake agent: " + err.Error(),

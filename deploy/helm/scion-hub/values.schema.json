@@ -432,6 +432,12 @@
         "gke": {
           "type": "boolean",
           "description": "Rendered as runtimes.kubernetes.gke. Default true. config.extra may not override it; false is refused alongside config.existingSecret."
+        },
+        "sharedDirStorageClass": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(|[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$",
+          "description": "StorageClass for Kubernetes ReadWriteMany shared-directory PVCs. Rendered as runtimes.kubernetes.shared_dir_storage_class when non-empty. Must be empty or a valid lowercase RFC 1123 subdomain name. Refused alongside config.existingSecret."
         }
       }
     },

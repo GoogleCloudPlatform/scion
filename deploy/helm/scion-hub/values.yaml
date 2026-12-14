@@ -429,6 +429,16 @@ runtime:
   # runtimes.kubernetes.gke - set it here. Refused when set to false together
   # with config.existingSecret, where your own file must carry it.
   gke: true
+  # StorageClass for Kubernetes ReadWriteMany shared-directory PVCs (including
+  # the default scratchpad). Rendered as
+  # runtimes.kubernetes.shared_dir_storage_class in settings.yaml when
+  # non-empty. When neither workspaceStorage.nfs.enabled nor a
+  # shared_dir_storage_class is configured, the chart sets
+  # project_defaults.default_scratchpad: false so projects without RWX/NFS
+  # storage do not auto-attach an unprovisionable scratchpad PVC. config.extra
+  # may not override runtimes.kubernetes.shared_dir_storage_class when set here.
+  # Refused alongside config.existingSecret.
+  sharedDirStorageClass: ""
 
 agents:
   # REQUIRED when the chart renders settings.yaml. Registry prefix agent images
@@ -510,11 +520,12 @@ config:
   # storage.bucket, agents.imageRegistry, hub.adminEmails, a non-local
   # secrets.backend and the secrets.gcpsm values, the database name, user and
   # password, the OAuth web client credentials, auth.proxy.iap.audience, the
-  # three auth.transport values, runtime.gke set to anything but true, the
-  # workspaceStorage.nfs values, the conduit settings values and the relay
-  # settings values fail the render when set together with this
-  # (NOTES.txt prints the exact list). Your file carries runtimes.kubernetes.gke
-  # and any server.project_storage itself, and the chart mounts no share.
+  # three auth.transport values, runtime.gke set to anything but true,
+  # runtime.sharedDirStorageClass, the workspaceStorage.nfs values, the conduit
+  # settings values and the relay settings values fail the render when set
+  # together with this (NOTES.txt prints the exact list). Your file carries
+  # runtimes.kubernetes.gke, runtimes.kubernetes.shared_dir_storage_class and
+  # any server.project_storage itself, and the chart mounts no share.
   # auth.proxy.provider is not on either list: its only legal value is its
   # default, so there is nothing an operator could set that goes quiet.
   # auth.mode carries it instead - under proxy mode the chart writes

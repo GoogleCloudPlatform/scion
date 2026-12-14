@@ -217,6 +217,12 @@ const (
 	// slug still held by an unconfirmed delete, or a reservation that cannot
 	// be read, does not use this code.
 	BrokerErrCodeAgentSlugHeld = "agent_slug_held"
+
+	// BrokerErrCodeSharedDirStorageUnconfigured marks a Kubernetes create,
+	// start, or restart refused (422) because a declared shared directory
+	// requires a new PVC and neither shared project storage (NFS) nor
+	// shared_dir_storage_class is configured.
+	BrokerErrCodeSharedDirStorageUnconfigured = LaunchCodeSharedDirStorageUnconfigured
 )
 
 // ReloadUnconfirmedMessage is the caller-facing text for

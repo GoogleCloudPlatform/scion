@@ -454,3 +454,35 @@ func TestWrapHubError_ImageDigestRequiredPassThroughAndFallback(t *testing.T) {
 		assert.NotContains(t, text, "scion hub status")
 	})
 }
+
+func TestWrapHubError_SharedDirStorageUnconfigured(t *testing.T) {
+	label := launchCodeLabel(api.LaunchCodeSharedDirStorageUnconfigured)
+	t.Run("relayed_422", func(t *testing.T) {
+		apiErr := &apiclient.APIError{
+			StatusCode: http.StatusUnprocessableEntity,
+			Code:       api.LaunchCodeSharedDirStorageUnconfigured,
+			Message:    label,
+			RequestID:  "req-sd-422",
+		}
+		wrapped := wrapHubError(fmt.Errorf("failed to create agent via Hub: %w", apiErr))
+		require.Error(t, wrapped)
+		text := wrapped.Error()
+		assert.Contains(t, text, api.LaunchCodeSharedDirStorageUnconfigured)
+		assert.Contains(t, text, "shared_dir_storage_class")
+		assert.Contains(t, text, "default_scratchpad")
+		assert.Contains(t, text, "status: 422")
+	})
+	t.Run("502_fallback", func(t *testing.T) {
+		apiErr := &apiclient.APIError{
+			StatusCode: http.StatusBadGateway,
+			Code:       "runtime_error",
+			Message:    fmt.Sprintf("Failed to dispatch to runtime broker: runtime broker returned error 502 (%s)", api.LaunchCodeSharedDirStorageUnconfigured),
+			RequestID:  "req-sd-502",
+		}
+		wrapped := wrapHubError(fmt.Errorf("failed to create agent via Hub: %w", apiErr))
+		require.Error(t, wrapped)
+		text := wrapped.Error()
+		assert.Contains(t, text, label)
+		assert.Contains(t, text, "broker code: "+api.LaunchCodeSharedDirStorageUnconfigured)
+	})
+}

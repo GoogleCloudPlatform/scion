@@ -44,6 +44,8 @@ stringData:
     profiles:
       default:
         runtime: kubernetes
+    project_defaults:
+      default_scratchpad: false
     runtimes:
       kubernetes:
         gke: true
@@ -254,7 +256,7 @@ spec:
       annotations:
         scion.io/hub-id: "ci-session-existing"
         checksum/env-config: 5dea6cae7c1ea7088b56c4858aebeac9c610a872066bb3465184dbf939393912
-        checksum/settings: 8f8d77ed53130368a4a8b20cac88097f2c3836690434835f27c83782debaa866
+        checksum/settings: 6f57b4f8feee3f26068441444b23e6e67a7f50438374c980ca69356f0082b057
     spec:
       serviceAccountName: scion-scion-hub
       terminationGracePeriodSeconds: 45

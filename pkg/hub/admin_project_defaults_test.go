@@ -340,3 +340,63 @@ func TestHandleAdminProjectDefaults_RevisionAndExpectedRevision(t *testing.T) {
 		t.Fatalf("invalid expected_revision expected 400, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestHandleAdminProjectDefaults_K8sWithoutSharedDirStorage(t *testing.T) {
+	k8sBoot := koanfFromMap(t, map[string]any{
+		"active_profile": "default",
+		"profiles":       map[string]any{"default": map[string]any{"runtime": "kubernetes"}},
+		"runtimes":       map[string]any{"kubernetes": map[string]any{"type": "kubernetes"}},
+	})
+	ops := NewOperationalSettings(newFakeHubSettingStore(), k8sBoot, emptyKoanf())
+	if _, err := ops.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	srv := &Server{}
+	srv.operationalSettings.Store(ops)
+
+	// GET with no explicit DB row returns false on K8s without NFS/storageClass.
+	getRR := httptest.NewRecorder()
+	srv.handleAdminProjectDefaults(getRR, adminContext(httptest.NewRequest(http.MethodGet, "/api/v1/admin/project-defaults", nil)))
+	if getRR.Code != http.StatusOK {
+		t.Fatalf("GET expected 200, got %d: %s", getRR.Code, getRR.Body.String())
+	}
+	var got projectDefaultsResponse
+	if err := json.NewDecoder(getRR.Body).Decode(&got); err != nil {
+		t.Fatalf("decode GET: %v", err)
+	}
+	if got.DefaultScratchpad == nil || *got.DefaultScratchpad {
+		t.Fatalf("GET default_scratchpad = %v, want false", got.DefaultScratchpad)
+	}
+
+	// Explicit PUT true overrides the runtime-aware default.
+	putTrueReq := adminContext(httptest.NewRequest(http.MethodPut, "/api/v1/admin/project-defaults", bytes.NewBufferString(`{"default_scratchpad":true}`)))
+	putTrueReq.Header.Set("Content-Type", "application/json")
+	putTrueRR := httptest.NewRecorder()
+	srv.handleAdminProjectDefaults(putTrueRR, putTrueReq)
+	if putTrueRR.Code != http.StatusOK {
+		t.Fatalf("PUT true expected 200, got %d: %s", putTrueRR.Code, putTrueRR.Body.String())
+	}
+	var putTrueResp projectDefaultsResponse
+	if err := json.NewDecoder(putTrueRR.Body).Decode(&putTrueResp); err != nil {
+		t.Fatalf("decode PUT true: %v", err)
+	}
+	if putTrueResp.DefaultScratchpad == nil || !*putTrueResp.DefaultScratchpad {
+		t.Fatalf("PUT true resp default_scratchpad = %v, want true", putTrueResp.DefaultScratchpad)
+	}
+
+	// PUT {"default_scratchpad": null} clears the override and reverts to false.
+	putNullReq := adminContext(httptest.NewRequest(http.MethodPut, "/api/v1/admin/project-defaults", bytes.NewBufferString(`{"default_scratchpad":null}`)))
+	putNullReq.Header.Set("Content-Type", "application/json")
+	putNullRR := httptest.NewRecorder()
+	srv.handleAdminProjectDefaults(putNullRR, putNullReq)
+	if putNullRR.Code != http.StatusOK {
+		t.Fatalf("PUT null expected 200, got %d: %s", putNullRR.Code, putNullRR.Body.String())
+	}
+	var putNullResp projectDefaultsResponse
+	if err := json.NewDecoder(putNullRR.Body).Decode(&putNullResp); err != nil {
+		t.Fatalf("decode PUT null: %v", err)
+	}
+	if putNullResp.DefaultScratchpad == nil || *putNullResp.DefaultScratchpad {
+		t.Fatalf("PUT null resp default_scratchpad = %v, want false", putNullResp.DefaultScratchpad)
+	}
+}

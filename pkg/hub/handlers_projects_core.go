@@ -4153,10 +4153,23 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 		Labels                 map[string]*string `json:"labels,omitempty"`
 		Annotations            json.RawMessage    `json:"annotations,omitempty"`
 		DefaultRuntimeBrokerID string             `json:"defaultRuntimeBrokerId,omitempty"`
+		SharedDirs             json.RawMessage    `json:"sharedDirs,omitempty"`
+		SharedDirsSnake        json.RawMessage    `json:"shared_dirs,omitempty"`
 	}
 
 	if err := readJSON(r, &updates); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+
+	if len(updates.SharedDirs) > 0 || len(updates.SharedDirsSnake) > 0 {
+		field := "sharedDirs"
+		if len(updates.SharedDirs) == 0 {
+			field = "shared_dirs"
+		}
+		ValidationError(w,
+			"sharedDirs cannot be modified via project PATCH; use POST /api/v1/projects/{id}/shared-dirs or DELETE /api/v1/projects/{id}/shared-dirs/{name}",
+			map[string]interface{}{"field": field})
 		return
 	}
 

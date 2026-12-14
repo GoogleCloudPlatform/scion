@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=417   # 403 (prior) + 14 (external Conduit Relay / relay.enabled requires database.driver=postgres guards).
+EXPECTED_TOTAL=430   # 417 (prior) + 13 (runtime.sharedDirStorageClass + default_scratchpad default).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2566,6 +2566,115 @@ else
   failed=$((failed + 1))
 fi
 unset _s3_out _s3_fail _want S3 PG_S3
+
+echo "== runtime.sharedDirStorageClass and default_scratchpad =="
+reject "sharedDirStorageClass with config.existingSecret" "inline settings values (runtime.sharedDirStorageClass)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-owned --set-string runtime.sharedDirStorageClass=standard-rwx
+reject "sharedDirStorageClass false with config.existingSecret, schema skipped" "inline settings values (runtime.sharedDirStorageClass)" \
+  --skip-schema-validation --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-owned --set runtime.sharedDirStorageClass=false
+reject "sharedDirStorageClass invalid name, schema layer" "runtime.sharedDirStorageClass" \
+  --set-string runtime.sharedDirStorageClass=Bad_Name
+reject "sharedDirStorageClass invalid name, template layer" "not a valid Kubernetes StorageClass name" \
+  --skip-schema-validation --set-string runtime.sharedDirStorageClass=Bad_Name
+reject "sharedDirStorageClass non-string, template layer" 'runtime.sharedDirStorageClass is "123"; it must be a string' \
+  --skip-schema-validation --set runtime.sharedDirStorageClass=123
+reject "config.extra overriding runtimes.kubernetes.shared_dir_storage_class when runtime.sharedDirStorageClass set" \
+  "config.extra overwrites runtimes.kubernetes.shared_dir_storage_class" \
+  --set-string runtime.sharedDirStorageClass=standard-rwx \
+  --set-string config.extra.runtimes.kubernetes.shared_dir_storage_class=other-rwx
+
+executed=$((executed + 1))
+_sd_def="$(render --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_sd_def" | grep -qE '^kind: Secret$'; then
+  echo "FAIL  default_scratchpad default shape: default render produced no settings Secret"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_sd_def" | grep -A1 -E '^    project_defaults:$' | grep -qE '^      default_scratchpad: false$' \
+  && ! printf '%s\n' "$_sd_def" | grep -qF 'shared_dir_storage_class:'; then
+  echo "ok    default K8s render without NFS or sharedDirStorageClass sets project_defaults.default_scratchpad: false"
+else
+  echo "FAIL  default K8s render without NFS or sharedDirStorageClass did not set default_scratchpad: false"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_sd_sc="$(render --set-string runtime.sharedDirStorageClass=standard-rwx --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_sd_sc" | grep -qE '^kind: Secret$'; then
+  echo "FAIL  runtime.sharedDirStorageClass shape: render produced no settings Secret"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_sd_sc" | grep -A5 -E '^      kubernetes:$' | grep -qE '^        shared_dir_storage_class: standard-rwx$' \
+  && ! printf '%s\n' "$_sd_sc" | grep -qF 'default_scratchpad:'; then
+  echo "ok    runtime.sharedDirStorageClass renders runtimes.kubernetes.shared_dir_storage_class and omits default_scratchpad: false"
+else
+  echo "FAIL  runtime.sharedDirStorageClass did not render shared_dir_storage_class or still emitted default_scratchpad"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_sd_nfs="$(render --set workspaceStorage.nfs.enabled=true --set-string workspaceStorage.nfs.server=10.0.0.1 \
+  --set-string workspaceStorage.nfs.export=/vol --set-string workspaceStorage.nfs.shareId=s1 \
+  --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_sd_nfs" | grep -qE '^kind: Secret$'; then
+  echo "FAIL  NFS default_scratchpad shape: render produced no settings Secret"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_sd_nfs" | grep -qE '^        backend: nfs$' \
+  && ! printf '%s\n' "$_sd_nfs" | grep -qF 'default_scratchpad:'; then
+  echo "ok    workspaceStorage.nfs.enabled omits project_defaults.default_scratchpad: false"
+else
+  echo "FAIL  workspaceStorage.nfs.enabled unexpectedly emitted default_scratchpad or dropped nfs backend"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_sd_extra_rt="$(render --set-string config.extra.runtimes.kubernetes.shared_dir_storage_class=extra-rwx --show-only templates/secret-settings.yaml)"
+_sd_extra_prof="$(render --set-string config.extra.profiles.default.shared_dir_storage_class=extra-rwx --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_sd_extra_rt" | grep -qE '^kind: Secret$' || ! printf '%s\n' "$_sd_extra_prof" | grep -qE '^kind: Secret$'; then
+  echo "FAIL  config.extra shared_dir_storage_class shape: a render produced no settings Secret"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_sd_extra_rt" | grep -qE '^        shared_dir_storage_class: extra-rwx$' \
+  && ! printf '%s\n' "$_sd_extra_rt" | grep -qF 'default_scratchpad:' \
+  && printf '%s\n' "$_sd_extra_prof" | grep -qE '^        shared_dir_storage_class: extra-rwx$' \
+  && ! printf '%s\n' "$_sd_extra_prof" | grep -qF 'default_scratchpad:'; then
+  echo "ok    config.extra shared_dir_storage_class (runtime or profile) omits default_scratchpad: false"
+else
+  echo "FAIL  config.extra shared_dir_storage_class still emitted default_scratchpad or dropped class"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_sd_override="$(render --set config.extra.project_defaults.default_scratchpad=true --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_sd_override" | grep -qE '^kind: Secret$'; then
+  echo "FAIL  config.extra.project_defaults.default_scratchpad=true shape: render produced no settings Secret"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_sd_override" | grep -A1 -E '^    project_defaults:$' | grep -qE '^      default_scratchpad: true$'; then
+  echo "ok    config.extra.project_defaults.default_scratchpad=true overrides cleanly without collision"
+else
+  echo "FAIL  config.extra.project_defaults.default_scratchpad=true did not render default_scratchpad: true"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_sd_empty_pd="$(render --set-json 'config.extra={"project_defaults":{}}' --show-only templates/secret-settings.yaml)"
+if printf '%s\n' "$_sd_empty_pd" | grep -qE '^kind: Secret$'; then
+  echo "ok    config.extra.project_defaults={} renders without collision"
+else
+  echo "FAIL  config.extra.project_defaults={} failed to render: ${_sd_empty_pd}"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_sd_false_sc="$(render --set config.extra.runtimes.kubernetes.shared_dir_storage_class=false --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_sd_false_sc" | grep -qE '^kind: Secret$'; then
+  echo "FAIL  config.extra non-string shared_dir_storage_class shape: render produced no settings Secret"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_sd_false_sc" | grep -A1 -E '^    project_defaults:$' | grep -qE '^      default_scratchpad: false$'; then
+  echo "ok    non-string config.extra shared_dir_storage_class does not suppress default_scratchpad: false"
+else
+  echo "FAIL  non-string config.extra shared_dir_storage_class suppressed default_scratchpad: false"
+  failed=$((failed + 1))
+fi
+unset _sd_def _sd_sc _sd_nfs _sd_extra_rt _sd_extra_prof _sd_override _sd_empty_pd _sd_false_sc
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"
