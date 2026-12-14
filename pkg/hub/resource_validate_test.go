@@ -37,7 +37,7 @@ func moveTemplateToLegacyLayout(t *testing.T, srv *Server, s store.Store, tmpl *
 	legacy := *tmpl
 	legacy.Layout = ""
 	legacy.StoragePath = storage.TemplateStoragePath(srv.HubID(), tmpl.Scope, tmpl.ScopeID, tmpl.Slug)
-	legacy.StorageURI = storage.StorageURIForPath(tmpl.StorageBucket, legacy.StoragePath)
+	legacy.StorageURI = storage.StorageURIForPath(storageProviderOf(srv.GetStorage()), tmpl.StorageBucket, legacy.StoragePath)
 	if err := s.UpdateTemplateContent(ctx, &legacy, expected); err != nil {
 		t.Fatalf("move template to legacy layout: %v", err)
 	}

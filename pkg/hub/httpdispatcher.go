@@ -1114,12 +1114,12 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	if agent.AppliedConfig != nil && agent.AppliedConfig.WorkspaceStoragePath != "" {
 		req.WorkspaceStoragePath = agent.AppliedConfig.WorkspaceStoragePath
 		req.WorkspaceStorageBucket = agent.AppliedConfig.WorkspaceStorageBucket
-		// A GCS hub serves the broker-self workspace download, so the
-		// broker fetches per-file signed URLs from it and needs no storage
+		// A remote object-storage hub serves the broker-self workspace download,
+		// so the broker fetches per-file signed URLs from it and needs no storage
 		// credential of its own. The URLs are never in this request: the
 		// broker asks for them when it downloads. The bucket is still sent
 		// for brokers that predate the field.
-		if d.workspaceStorageIsGCS() {
+		if d.workspaceStorageSupportsSignedURLs() {
 			req.WorkspaceDownloadMode = api.WorkspaceDownloadModeSignedURLs
 		}
 	}

@@ -236,7 +236,7 @@ func (s *Server) createUserTemplate(w http.ResponseWriter, r *http.Request) {
 	stor := s.GetStorage()
 	if stor != nil {
 		template.StorageBucket = stor.Bucket()
-		template.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+		template.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 	}
 
 	if err := s.store.CreateTemplate(ctx, template); err != nil {

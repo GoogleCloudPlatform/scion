@@ -871,7 +871,7 @@ func TestStorageMigration_TemplateLayouts(t *testing.T) {
 
 	got := getTemplate(t, s, legacy.ID)
 	wantPath := storage.ResourceStoragePath("mig-hub", storage.ResourceKindTemplate, store.TemplateScopeGlobal, "", "mig-legacy")
-	if got.StoragePath != wantPath || got.StorageURI != storage.ResourceStorageURI("mig-hub", stor.Bucket(), storage.ResourceKindTemplate, store.TemplateScopeGlobal, "", "mig-legacy") {
+	if got.StoragePath != wantPath || got.StorageURI != storage.ResourceStorageURI(storageProviderOf(stor), "mig-hub", stor.Bucket(), storage.ResourceKindTemplate, store.TemplateScopeGlobal, "", "mig-legacy") {
 		t.Errorf("legacy row path %q uri %q, want %q", got.StoragePath, got.StorageURI, wantPath)
 	}
 	if got.Layout != "" || got.ContentHash != legacy.ContentHash || !reflect.DeepEqual(got.Files, legacy.Files) {

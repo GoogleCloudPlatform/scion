@@ -87,37 +87,47 @@ func TestTemplateStoragePath(t *testing.T) {
 
 func TestTemplateStorageURI(t *testing.T) {
 	bucket := "my-bucket"
-	uri := TemplateStorageURI("", bucket, "project", "project-123", "my-template")
+	uri := TemplateStorageURI(ProviderGCS, "", bucket, "project", "project-123", "my-template")
 	want := "gs://my-bucket/templates/groves/project-123/my-template/"
 	if uri != want {
 		t.Errorf("TemplateStorageURI() = %q, want %q", uri, want)
 	}
 
-	uri = TemplateStorageURI("my-hub", bucket, "project", "project-123", "my-template")
+	uri = TemplateStorageURI(ProviderGCS, "my-hub", bucket, "project", "project-123", "my-template")
 	want = "gs://my-bucket/hubs/my-hub/templates/groves/project-123/my-template/"
 	if uri != want {
 		t.Errorf("TemplateStorageURI(hub-scoped) = %q, want %q", uri, want)
+	}
+
+	uri = TemplateStorageURI(ProviderS3, "my-hub", bucket, "project", "project-123", "my-template")
+	want = "s3://my-bucket/hubs/my-hub/templates/groves/project-123/my-template/"
+	if uri != want {
+		t.Errorf("TemplateStorageURI(s3) = %q, want %q", uri, want)
 	}
 }
 
 func TestStorageURIForPath(t *testing.T) {
 	tests := []struct {
-		name string
-		path string
-		want string
+		name     string
+		provider Provider
+		path     string
+		want     string
 	}{
-		{"plain path", "templates/global/my-template", "gs://my-bucket/templates/global/my-template/"},
-		{"one trailing slash", "templates/global/my-template/", "gs://my-bucket/templates/global/my-template/"},
-		{"multiple trailing slashes", "templates/global/my-template///", "gs://my-bucket/templates/global/my-template/"},
+		{"plain path gcs", ProviderGCS, "templates/global/my-template", "gs://my-bucket/templates/global/my-template/"},
+		{"plain path s3", ProviderS3, "templates/global/my-template", "s3://my-bucket/templates/global/my-template/"},
+		{"plain path local", ProviderLocal, "templates/global/my-template", "file://my-bucket/templates/global/my-template/"},
+		{"plain path azure", ProviderAzure, "templates/global/my-template", "az://my-bucket/templates/global/my-template/"},
+		{"one trailing slash", ProviderGCS, "templates/global/my-template/", "gs://my-bucket/templates/global/my-template/"},
+		{"multiple trailing slashes", ProviderGCS, "templates/global/my-template///", "gs://my-bucket/templates/global/my-template/"},
 		// No caller produces an empty or all-slash path; these rows pin current behaviour.
-		{"empty path", "", "gs://my-bucket//"},
-		{"all-slash path", "///", "gs://my-bucket//"},
+		{"empty path", ProviderGCS, "", "gs://my-bucket//"},
+		{"all-slash path", ProviderGCS, "///", "gs://my-bucket//"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := StorageURIForPath("my-bucket", tt.path); got != tt.want {
-				t.Errorf("StorageURIForPath(%q) = %q, want %q", tt.path, got, tt.want)
+			if got := StorageURIForPath(tt.provider, "my-bucket", tt.path); got != tt.want {
+				t.Errorf("StorageURIForPath(%q, %q) = %q, want %q", tt.provider, tt.path, got, tt.want)
 			}
 		})
 	}
@@ -126,7 +136,7 @@ func TestStorageURIForPath(t *testing.T) {
 	// trailing slash on the slug, so the trim must be a no-op for it: normal
 	// inputs keep producing exactly the same URI as before.
 	t.Run("ResourceStorageURI unchanged for normal inputs", func(t *testing.T) {
-		got := ResourceStorageURI("", "my-bucket", ResourceKindTemplate, "project", "grove-123", "my-template")
+		got := ResourceStorageURI(ProviderGCS, "", "my-bucket", ResourceKindTemplate, "project", "grove-123", "my-template")
 		want := "gs://my-bucket/templates/groves/grove-123/my-template/"
 		if got != want {
 			t.Errorf("ResourceStorageURI() = %q, want %q", got, want)
@@ -191,13 +201,19 @@ func TestResourceStoragePathWrappers(t *testing.T) {
 				ResourceStoragePath(hubID, ResourceKindHarnessConfig, c.scope, c.scopeID, c.slug); got != want {
 				t.Errorf("HarnessConfigStoragePath(%q,%q,%q,%q) = %q, want %q", hubID, c.scope, c.scopeID, c.slug, got, want)
 			}
-			if got, want := TemplateStorageURI(hubID, bucket, c.scope, c.scopeID, c.slug),
-				ResourceStorageURI(hubID, bucket, ResourceKindTemplate, c.scope, c.scopeID, c.slug); got != want {
-				t.Errorf("TemplateStorageURI = %q, want %q", got, want)
-			}
-			if got, want := HarnessConfigStorageURI(hubID, bucket, c.scope, c.scopeID, c.slug),
-				ResourceStorageURI(hubID, bucket, ResourceKindHarnessConfig, c.scope, c.scopeID, c.slug); got != want {
-				t.Errorf("HarnessConfigStorageURI = %q, want %q", got, want)
+			for _, prov := range []Provider{ProviderGCS, ProviderS3, ProviderLocal, ProviderAzure} {
+				if got, want := TemplateStorageURI(prov, hubID, bucket, c.scope, c.scopeID, c.slug),
+					ResourceStorageURI(prov, hubID, bucket, ResourceKindTemplate, c.scope, c.scopeID, c.slug); got != want {
+					t.Errorf("TemplateStorageURI(%q) = %q, want %q", prov, got, want)
+				}
+				if got, want := SkillStorageURI(prov, hubID, bucket, c.scope, c.scopeID, c.slug),
+					ResourceStorageURI(prov, hubID, bucket, ResourceKindSkill, c.scope, c.scopeID, c.slug); got != want {
+					t.Errorf("SkillStorageURI(%q) = %q, want %q", prov, got, want)
+				}
+				if got, want := HarnessConfigStorageURI(prov, hubID, bucket, c.scope, c.scopeID, c.slug),
+					ResourceStorageURI(prov, hubID, bucket, ResourceKindHarnessConfig, c.scope, c.scopeID, c.slug); got != want {
+					t.Errorf("HarnessConfigStorageURI(%q) = %q, want %q", prov, got, want)
+				}
 			}
 		}
 	}
@@ -245,6 +261,7 @@ func TestWorkspaceStoragePath(t *testing.T) {
 func TestWorkspaceStorageURI(t *testing.T) {
 	tests := []struct {
 		name      string
+		provider  Provider
 		hubID     string
 		bucket    string
 		projectID string
@@ -252,32 +269,60 @@ func TestWorkspaceStorageURI(t *testing.T) {
 		want      string
 	}{
 		{
-			name:      "basic URI",
+			name:      "basic URI gcs",
+			provider:  ProviderGCS,
 			bucket:    "scion-hub-dev",
 			projectID: "project-abc",
 			agentID:   "agent-123",
 			want:      "gs://scion-hub-dev/workspaces/project-abc/agent-123/",
 		},
 		{
-			name:      "production bucket",
+			name:      "production bucket gcs",
+			provider:  ProviderGCS,
 			bucket:    "scion-hub-prod",
 			projectID: "project-xyz",
 			agentID:   "agent-456",
 			want:      "gs://scion-hub-prod/workspaces/project-xyz/agent-456/",
 		},
 		{
-			name:      "hub-scoped URI",
+			name:      "hub-scoped URI gcs",
+			provider:  ProviderGCS,
 			hubID:     "my-hub",
 			bucket:    "scion-hub-dev",
 			projectID: "project-abc",
 			agentID:   "agent-123",
 			want:      "gs://scion-hub-dev/hubs/my-hub/workspaces/project-abc/agent-123/",
 		},
+		{
+			name:      "s3 URI",
+			provider:  ProviderS3,
+			hubID:     "my-hub",
+			bucket:    "scion-hub-s3",
+			projectID: "project-abc",
+			agentID:   "agent-123",
+			want:      "s3://scion-hub-s3/hubs/my-hub/workspaces/project-abc/agent-123/",
+		},
+		{
+			name:      "local URI",
+			provider:  ProviderLocal,
+			bucket:    "local",
+			projectID: "project-abc",
+			agentID:   "agent-123",
+			want:      "file://local/workspaces/project-abc/agent-123/",
+		},
+		{
+			name:      "azure URI",
+			provider:  ProviderAzure,
+			bucket:    "scion-az",
+			projectID: "project-abc",
+			agentID:   "agent-123",
+			want:      "az://scion-az/workspaces/project-abc/agent-123/",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := WorkspaceStorageURI(tt.hubID, tt.bucket, tt.projectID, tt.agentID)
+			got := WorkspaceStorageURI(tt.provider, tt.hubID, tt.bucket, tt.projectID, tt.agentID)
 			if got != tt.want {
 				t.Errorf("WorkspaceStorageURI() = %q, want %q", got, tt.want)
 			}

@@ -795,7 +795,7 @@ func (s *Server) createSkill(w http.ResponseWriter, r *http.Request) {
 	stor := s.GetStorage()
 	if stor != nil {
 		skill.StorageBucket = stor.Bucket()
-		skill.StorageURI = storage.SkillStorageURI(s.HubID(), stor.Bucket(), skill.Scope, skill.ScopeID, skill.Slug)
+		skill.StorageURI = storage.SkillStorageURI(storageProviderOf(stor), s.HubID(), stor.Bucket(), skill.Scope, skill.ScopeID, skill.Slug)
 	}
 
 	if err := s.store.CreateSkill(ctx, skill); err != nil {

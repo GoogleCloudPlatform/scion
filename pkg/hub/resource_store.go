@@ -462,7 +462,7 @@ func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeI
 			Status:        resourceStatusPending,
 			StoragePath:   storagePath,
 			StorageBucket: stor.Bucket(),
-			StorageURI:    storage.ResourceStorageURI(rs.hubID, stor.Bucket(), kind, scope, scopeID, slug),
+			StorageURI:    storage.ResourceStorageURI(storageProviderOf(stor), rs.hubID, stor.Bucket(), kind, scope, scopeID, slug),
 			SourceURL:     sourceURL,
 			SourceCommit:  rs.sourceCommit,
 		}
@@ -595,7 +595,7 @@ func (p *templatePersistence) Create(ctx context.Context, rec *ResourceRecord, _
 	// storage path (ptone/scion#4221).
 	t.Layout = store.TemplateLayoutBlobs
 	t.StoragePath = p.s.templateBlobStoragePath(t)
-	t.StorageURI = storage.StorageURIForPath(rec.StorageBucket, t.StoragePath)
+	t.StorageURI = storage.StorageURIForPath(storageProviderOf(p.s.GetStorage()), rec.StorageBucket, t.StoragePath)
 	rec.StoragePath = t.StoragePath
 	rec.StorageURI = t.StorageURI
 	// For user-scoped templates imported via the resource pipeline, set
@@ -1004,7 +1004,7 @@ func (p *harnessConfigPersistence) Create(ctx context.Context, rec *ResourceReco
 	// storage path (ptone/scion#4219).
 	hc.Layout = store.HarnessConfigLayoutBlobs
 	hc.StoragePath = p.s.harnessConfigBlobStoragePath(hc)
-	hc.StorageURI = storage.StorageURIForPath(rec.StorageBucket, hc.StoragePath)
+	hc.StorageURI = storage.StorageURIForPath(storageProviderOf(p.s.GetStorage()), rec.StorageBucket, hc.StoragePath)
 	rec.StoragePath = hc.StoragePath
 	rec.StorageURI = hc.StorageURI
 	rec.Layout = hc.Layout

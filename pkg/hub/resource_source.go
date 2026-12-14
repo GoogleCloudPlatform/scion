@@ -384,7 +384,7 @@ func (rs *ResourceStore) bootstrapSourceCreate(
 		Status:        resourceStatusPending,
 		StoragePath:   storagePath,
 		StorageBucket: stor.Bucket(),
-		StorageURI:    storage.ResourceStorageURI(rs.hubID, stor.Bucket(), kind, meta.Scope, meta.ScopeID, slug),
+		StorageURI:    storage.ResourceStorageURI(storageProviderOf(stor), rs.hubID, stor.Bucket(), kind, meta.Scope, meta.ScopeID, slug),
 		SourceURL:     meta.SourceURL,
 	}
 	if err := p.Create(ctx, rec, cd); err != nil {

@@ -435,9 +435,9 @@ func moveWorkspaceBundleable(in moveEligibilityInput) (passMsg, failMsg string) 
 }
 
 // isMoveBundleStorageSupported reports whether stor is configured and uses a
-// provider that issues HTTP(S) signed URLs usable by remote brokers (today: GCS).
+// provider that issues HTTP(S) signed URLs usable by remote brokers (GCS or S3).
 func isMoveBundleStorageSupported(stor storage.Storage) bool {
-	return stor != nil && stor.Provider() == storage.ProviderGCS
+	return storage.SupportsRemoteSignedURLs(stor)
 }
 
 // moveBundleStorageCheck returns "" when stor supports move-bundle signed

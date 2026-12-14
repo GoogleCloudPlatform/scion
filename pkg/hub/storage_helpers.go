@@ -40,6 +40,15 @@ import (
 
 var legacyFallbackWarned sync.Map
 
+// storageProviderOf returns stor's provider, defaulting to ProviderLocal when
+// stor is nil.
+func storageProviderOf(stor storage.Storage) storage.Provider {
+	if stor == nil {
+		return storage.ProviderLocal
+	}
+	return stor.Provider()
+}
+
 // fileUploadConcurrency bounds how many of a resource's files upload at once
 // (Phase 4). Storage backends (GCS / local FS) are safe for concurrent uploads
 // to distinct object paths, so this is the only cap; a small bound keeps a

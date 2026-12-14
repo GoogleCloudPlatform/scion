@@ -691,7 +691,7 @@ func (s *Server) cloneProjectHarnessConfigs(ctx context.Context, srcProjectID st
 
 		if stor != nil {
 			newHC.StorageBucket = stor.Bucket()
-			newHC.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+			newHC.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 		}
 
 		// Create the row through the commit path, which copies each file
@@ -789,7 +789,7 @@ func (s *Server) cloneProjectTemplates(ctx context.Context, srcProjectID string,
 
 		if stor != nil {
 			newTmpl.StorageBucket = stor.Bucket()
-			newTmpl.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
+			newTmpl.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 		}
 
 		// Create the template through the commit path, which copies each

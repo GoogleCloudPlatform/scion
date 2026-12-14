@@ -550,7 +550,7 @@ func (s *Server) buildTrajectoryDownloadLink(
 	expiresAt := now.Add(ttl)
 	disposition := fmt.Sprintf("attachment; filename=%q", trajectoryDownloadFilename(seg, kind))
 
-	if stor.Provider() == storage.ProviderGCS {
+	if storage.SupportsRemoteSignedURLs(stor) {
 		signed, err := stor.GenerateSignedURL(ctx, objectPath, storage.SignedURLOptions{
 			Method:                     http.MethodGet,
 			Expires:                    ttl,
@@ -570,8 +570,8 @@ func (s *Server) buildTrajectoryDownloadLink(
 				ContentType: contentType,
 			}, nil
 		}
-		slog.WarnContext(ctx, "trajectory segment download: GCS signed GET unavailable; falling back to Hub-proxied HMAC URL",
-			"agent_id", seg.AgentID, "segment_id", seg.ID, "kind", kind, "error", err)
+		slog.WarnContext(ctx, "trajectory segment download: object storage signed GET unavailable; falling back to Hub-proxied HMAC URL",
+			"provider", stor.Provider(), "agent_id", seg.AgentID, "segment_id", seg.ID, "kind", kind, "error", err)
 	}
 
 	sigQuery, err := s.signTrajectoryDownloadURL(seg.AgentID, seg.ID, kind, objectPath, expiresAt)

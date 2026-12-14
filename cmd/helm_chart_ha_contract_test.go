@@ -94,7 +94,7 @@ func gateSupplier(t *testing.T, audience string) supplier {
 		case strings.Contains(msg, "server.database.url"):
 			cfg.Database.URL = "postgres://probe/db"
 			return `server.database.url="postgres://probe/db"`, true
-		case strings.Contains(msg, "server.storage.provider=gcs"):
+		case strings.Contains(msg, "server.storage.provider=gcs or s3"):
 			cfg.Storage.Provider = "gcs"
 			cfg.Storage.Bucket = "probe-bucket"
 			return `server.storage.provider="gcs" + bucket`, true
