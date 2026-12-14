@@ -42,8 +42,8 @@ import (
 // --- refusals ------------------------------------------------------------
 
 // experimentDisabledRefusal is the 412 experiment_disabled refusal naming
-// experiment: experiments.FlatRuntimeBrokers, or the experiment of a flat
-// target type that has one of its own (flatTargetTypeCheck).
+// experiment, such as the experiment of a flat target type that has one of its
+// own (flatTargetTypeCheck).
 func experimentDisabledRefusal(experiment string) *RuntimeTargetRefusal {
 	what := "flat Runtime Brokers are"
 	if experiment == experiments.FlatCloudRunTarget {
@@ -63,10 +63,10 @@ const flatCloudRunTargetType = "cloudrun"
 
 // flatTargetTypeCheck is the one check of a flat runtime target type, shared
 // by the R1 gate and the create gate (through flatTargetTypeRefusal) so they
-// cannot drift. It returns the experiment the type needs in addition to
-// experiments.FlatRuntimeBrokers ("" for docker, kubernetes and any other
-// type), and canonical=false for a type that is cloudrun after trimming
-// surrounding whitespace and ignoring case but is not exactly "cloudrun".
+// cannot drift. It returns the experiment the type needs ("" for docker,
+// kubernetes and any other type), and canonical=false for a type that is
+// cloudrun after trimming surrounding whitespace and ignoring case but is not
+// exactly "cloudrun".
 // Such a type is not the cloudrun type: it is refused whatever the Cloud Run
 // experiment's state (flatTargetTypeNotCanonicalRefusal), so stored rows
 // stay canonical and descriptor comparisons stay exact.
@@ -107,11 +107,10 @@ func flatTargetTypeNotCanonicalRefusal(targetType string) *RuntimeTargetRefusal 
 }
 
 // flatTargetTypeRefusal returns the refusal for a new flat registration, or
-// an agent create, on a runtime target of targetType, after the
-// experiments.FlatRuntimeBrokers check: 422 runtime_target_type_unsupported
-// for a non-canonical cloudrun spelling, whatever the Cloud Run experiment's
-// state; otherwise experiment_disabled (412) when the type's own experiment
-// is off; nil when neither applies.
+// an agent create, on a runtime target of targetType: 422
+// runtime_target_type_unsupported for a non-canonical cloudrun spelling,
+// whatever the Cloud Run experiment's state; otherwise experiment_disabled
+// (412) when the type's own experiment is off; nil when neither applies.
 func (s *Server) flatTargetTypeRefusal(targetType string) *RuntimeTargetRefusal {
 	exp, canonical := flatTargetTypeCheck(targetType)
 	if !canonical {
@@ -328,13 +327,9 @@ func (s *Server) registerFlatRuntimeBroker(ctx context.Context, reg flatRegistra
 	}
 
 	if current == nil {
-		// R1: a new flat registration needs the experiment. Then a
-		// non-canonical cloudrun spelling is refused (422), and a new row
-		// whose target type has an experiment of its own (cloudrun) needs
-		// that one too (412).
-		if !s.experimentEnabled(experiments.FlatRuntimeBrokers) {
-			return nil, false, experimentDisabledRefusal(experiments.FlatRuntimeBrokers)
-		}
+		// R1: a non-canonical cloudrun spelling is refused (422), and a new row
+		// whose target type has an experiment of its own (cloudrun) needs that
+		// experiment enabled (412).
 		if refusal := s.flatTargetTypeRefusal(reg.Target.Type); refusal != nil {
 			return nil, false, refusal
 		}
@@ -646,21 +641,15 @@ func (s *Server) flatCreatePlacement(ctx context.Context, broker *store.RuntimeB
 		if expectedRuntimeTargetID == "" {
 			return store.PinnedPlacement{}, nil
 		}
-		if !s.experimentEnabled(experiments.FlatRuntimeBrokers) {
-			return store.PinnedPlacement{}, experimentDisabledRefusal(experiments.FlatRuntimeBrokers)
-		}
 		brokerID := ""
 		if broker != nil {
 			brokerID = broker.ID
 		}
 		return store.PinnedPlacement{}, runtimeTargetMismatchRefusal(api.CheckExpectedRuntimeTarget(brokerID, "", expectedRuntimeTargetID))
 	}
-	if !s.experimentEnabled(experiments.FlatRuntimeBrokers) {
-		return store.PinnedPlacement{}, experimentDisabledRefusal(experiments.FlatRuntimeBrokers)
-	}
-	// Next, before the expected target and the profile: a stored
-	// non-canonical cloudrun spelling is refused (422) and never pinned, and
-	// the stored target type's own experiment (cloudrun) gives the 412.
+	// Before the expected target and the profile: a stored non-canonical
+	// cloudrun spelling is refused (422) and never pinned, and the stored
+	// target type's own experiment (cloudrun) gives the 412.
 	if refusal := s.flatTargetTypeRefusal(broker.RuntimeTarget.Type); refusal != nil {
 		return store.PinnedPlacement{}, refusal
 	}
@@ -1183,16 +1172,13 @@ func (s *Server) MarkEmbeddedFlatRuntimeBrokerOffline(ctx context.Context, broke
 
 // brokerDefaultSA returns the project's per-broker default GCP service account
 // ID (ProjectSettings.DefaultGCPIdentityServiceAccountIDByBroker) for an agent
-// targeting runtimeBrokerID. It applies only when experiments.FlatRuntimeBrokers
-// is enabled, the agent is not a hub-direct managed agent, and the target
-// Runtime Broker exists and is flat. Stale entries for deleted (ErrNotFound) or
-// non-flat brokers are ignored at read ("", nil); transient store errors are
-// returned so callers fail closed rather than falling through to a broader default.
+// targeting runtimeBrokerID. It applies when the agent is not a hub-direct
+// managed agent and the target Runtime Broker exists and is flat. Stale entries
+// for deleted (ErrNotFound) or non-flat brokers are ignored at read ("", nil);
+// transient store errors are returned so callers fail closed rather than
+// falling through to a broader default.
 func (s *Server) brokerDefaultSA(ctx context.Context, agent *store.Agent, runtimeBrokerID string, project *store.Project) (string, error) {
 	if agent == nil || project == nil || runtimeBrokerID == "" {
-		return "", nil
-	}
-	if !s.experimentEnabled(experiments.FlatRuntimeBrokers) {
 		return "", nil
 	}
 	if managedAgentCreateFrom(ctx) || isManagedAgentRuntime(agent.Runtime) {

@@ -21,7 +21,6 @@
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
-import { FLAT_BROKERS_FLAG, setFeatureFlag } from '../../utils/feature-flags.js';
 import type { ScionPageProjectSettings } from './project-settings.js';
 
 const PROFILE_F = 'defaultGCPIdentityServiceAccountIDByProfile';
@@ -201,7 +200,6 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
   afterEach(() => {
     element?.remove();
     element = null;
-    setFeatureFlag(FLAT_BROKERS_FLAG, false);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -388,7 +386,6 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
   });
 
   it('shows mapping status badge and detail link on flat Runtime Broker effective rows', async () => {
-    setFeatureFlag(FLAT_BROKERS_FLAG, true);
     const statusRequests: string[] = [];
     element = await mount(
       {

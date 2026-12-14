@@ -585,7 +585,7 @@ func assertMoveVerdictFailedCheck(t *testing.T, v MoveVerdict, checkName string)
 // ============================================================================
 
 func TestFlatMove_LegacyToFlat_ExportEndToEnd(t *testing.T) {
-	e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+	e := newFlatMoveEnv(t, nil, false)
 	src := e.addLegacyBroker(t, "legacy-src", true, moveFixtureStorage(), nil)
 	dst := e.addFlatBroker(t, "flat-k8s-dst", "kubernetes", true, moveFixtureStorage(), nil)
 
@@ -672,7 +672,7 @@ func TestFlatMove_LegacyToFlat_LiveRollbackRestoresUnpinned(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+			e := newFlatMoveEnv(t, nil, false)
 			src := e.addLegacyBroker(t, "legacy-src", true, moveFixtureStorage(), nil)
 			dst := e.addFlatBroker(t, "flat-k8s-dst", "kubernetes", true, moveFixtureStorage(), nil)
 
@@ -717,7 +717,7 @@ func TestFlatMove_LegacyToFlat_LiveRollbackRestoresUnpinned(t *testing.T) {
 
 func TestFlatMove_LegacyToFlat_SoftDeletedRollbackRestoresUnpinned(t *testing.T) {
 	ctx := context.Background()
-	e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+	e := newFlatMoveEnv(t, nil, false)
 	src := e.addLegacyBroker(t, "legacy-src", true, moveFixtureStorage(), nil)
 	dst := e.addFlatBroker(t, "flat-k8s-dst", "kubernetes", true, moveFixtureStorage(), nil)
 
@@ -786,7 +786,7 @@ func TestFlatMove_LegacyToFlat_StaleSweepRestoresUnpinned(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+			e := newFlatMoveEnv(t, nil, false)
 			src := e.addLegacyBroker(t, "legacy-src", true, moveFixtureStorage(), nil)
 			dst := e.addFlatBroker(t, "flat-k8s-dst", "kubernetes", true, moveFixtureStorage(), nil)
 
@@ -855,7 +855,6 @@ func TestFlatMove_TransferModeLadder_ClonePerAgentOnDockerAndCloudRun(t *testing
 		for _, srcKind := range []string{"flat", "legacy"} {
 			t.Run(srcKind+"_to_flat_"+dstType, func(t *testing.T) {
 				e := newFlatMoveEnv(t, map[string]bool{
-					experiments.FlatRuntimeBrokers: true,
 					experiments.FlatCloudRunTarget: true,
 					experiments.AgentMoveBundle:    false,
 				}, true)
@@ -887,7 +886,6 @@ func TestFlatMove_TransferModeLadder_ClonePerAgentOnDockerAndCloudRun(t *testing
 
 				// 2. Bundle experiment enabled (force off): falls through export -> bundle.
 				setExperimentOverrides(t, e.srv, map[string]bool{
-					experiments.FlatRuntimeBrokers: true,
 					experiments.FlatCloudRunTarget: true,
 					experiments.AgentMoveBundle:    true,
 				})
@@ -906,7 +904,6 @@ func TestFlatMove_TransferModeLadder_ClonePerAgentOnDockerAndCloudRun(t *testing
 
 				// 3. Bundle experiment off + ForceMove: falls through to recreate.
 				setExperimentOverrides(t, e.srv, map[string]bool{
-					experiments.FlatRuntimeBrokers: true,
 					experiments.FlatCloudRunTarget: true,
 					experiments.AgentMoveBundle:    false,
 				})
@@ -932,8 +929,7 @@ func TestFlatMove_BundleMode_FlatToFlatAndLegacyToFlatEndToEnd(t *testing.T) {
 	for _, srcKind := range []string{"flat", "legacy"} {
 		t.Run(srcKind+"_to_flat_docker", func(t *testing.T) {
 			e := newFlatMoveEnv(t, map[string]bool{
-				experiments.FlatRuntimeBrokers: true,
-				experiments.AgentMoveBundle:    true,
+				experiments.AgentMoveBundle: true,
 			}, true)
 
 			var src *store.RuntimeBroker
@@ -1006,8 +1002,7 @@ func TestFlatMove_BundleImportFailure_Rollback(t *testing.T) {
 	for _, srcKind := range []string{"flat", "legacy"} {
 		t.Run(srcKind+"_to_flat_bundle_import_fail", func(t *testing.T) {
 			e := newFlatMoveEnv(t, map[string]bool{
-				experiments.FlatRuntimeBrokers: true,
-				experiments.AgentMoveBundle:    true,
+				experiments.AgentMoveBundle: true,
 			}, true)
 
 			var src *store.RuntimeBroker
@@ -1067,8 +1062,7 @@ func TestFlatMove_RecreateMode_FlatToFlatAndLegacyToFlatEndToEnd(t *testing.T) {
 	for _, srcKind := range []string{"flat", "legacy"} {
 		t.Run(srcKind+"_to_flat_docker_recreate", func(t *testing.T) {
 			e := newFlatMoveEnv(t, map[string]bool{
-				experiments.FlatRuntimeBrokers: true,
-				experiments.AgentMoveBundle:    false,
+				experiments.AgentMoveBundle: false,
 			}, false)
 
 			var src *store.RuntimeBroker
@@ -1129,7 +1123,6 @@ func TestFlatMove_CloudRun_GateIdentityAndNativeCloudRunLifecycle(t *testing.T) 
 	ctx := context.Background()
 
 	e := newFlatMoveEnv(t, map[string]bool{
-		experiments.FlatRuntimeBrokers: true,
 		experiments.FlatCloudRunTarget: false,
 	}, false)
 	checker := store.NewFakeCallerPermissionChecker().DenyTarget(crHostSA1, "caller lacks actAs on Cloud Run host SA").AllowTarget(crHostSA2)
@@ -1180,7 +1173,6 @@ func TestFlatMove_CloudRun_GateIdentityAndNativeCloudRunLifecycle(t *testing.T) 
 
 	// Enable hub.flat_cloudrun_target.
 	setExperimentOverrides(t, e.srv, map[string]bool{
-		experiments.FlatRuntimeBrokers: true,
 		experiments.FlatCloudRunTarget: true,
 	})
 
@@ -1313,7 +1305,7 @@ func TestFlatMove_CloudRun_GateIdentityAndNativeCloudRunLifecycle(t *testing.T) 
 
 func TestFlatMove_UnlinkedFlatTarget_AuthzPrecedenceAndDefensiveLinkRefusal(t *testing.T) {
 	ctx := context.Background()
-	e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+	e := newFlatMoveEnv(t, nil, false)
 	src := e.addFlatBroker(t, "flat-src", "kubernetes", true, moveFixtureStorage(), nil)
 	unlinkedDst := e.addFlatBroker(t, "flat-unlinked-dst", "kubernetes", false, moveFixtureStorage(), nil)
 
@@ -1379,7 +1371,6 @@ func TestFlatMove_UnlinkedFlatTarget_AuthzPrecedenceAndDefensiveLinkRefusal(t *t
 
 	expDoc, err := json.Marshal(map[string]any{
 		"overrides": map[string]bool{
-			experiments.FlatRuntimeBrokers:  true,
 			experiments.AdminManagedBrokers: true,
 		},
 	})
@@ -1423,17 +1414,13 @@ func TestFlatMove_UnlinkedFlatTarget_AuthzPrecedenceAndDefensiveLinkRefusal(t *t
 
 func TestFlatMove_Refusals_FlatToLegacy_ExperimentOff_NonCanonicalType_StaleAndUnpinned(t *testing.T) {
 	ctx := context.Background()
-	e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+	e := newFlatMoveEnv(t, nil, false)
 	flatSrc := e.addFlatBroker(t, "flat-src", "kubernetes", true, moveFixtureStorage(), nil)
 	flatDst := e.addFlatBroker(t, "flat-dst", "kubernetes", true, moveFixtureStorage(), nil)
 	legacyBroker := e.addLegacyBroker(t, "legacy-broker", true, moveFixtureStorage(), nil)
 	nonCanonDst := e.addFlatBroker(t, "flat-noncanon", "CloudRun", true, moveFixtureStorage(), nil)
 
 	pinnedAgent := e.addAgent(t, "pinned-agent", flatSrc, "kubernetes", true, nil)
-	legacyAgent := e.addAgent(t, "legacy-agent", legacyBroker, "kubernetes", false, func(ag *store.Agent) {
-		ag.AppliedConfig.Profile = "k8s"
-		ag.AppliedConfig.CreateInputs.Profile = "k8s"
-	})
 
 	// 1. Flat -> legacy refused with 409 runtime_target_move_unsupported, non-waivable by --force.
 	for _, force := range []bool{false, true} {
@@ -1486,32 +1473,11 @@ func TestFlatMove_Refusals_FlatToLegacy_ExperimentOff_NonCanonicalType_StaleAndU
 		assertVerdictFailedAt(t, verdict, moveCheckRuntimeTarget)
 	}
 	assert.Empty(t, e.client.snapshotProvisions(), "no side effects on stale/unpinned refusal")
-
-	// 5. hub.flat_runtime_brokers off -> 412 experiment_disabled for BOTH flat -> flat and legacy -> flat.
-	setExperimentOverrides(t, e.srv, map[string]bool{experiments.FlatRuntimeBrokers: false})
-	for _, tc := range []struct {
-		name  string
-		agent *store.Agent
-	}{
-		{name: "flat_to_flat", agent: pinnedAgent},
-		{name: "legacy_to_flat", agent: legacyAgent},
-	} {
-		rec = doRequest(t, e.srv, http.MethodPost, "/api/v1/agents/"+tc.agent.ID+"/reincarnate", ReincarnateAgentRequest{
-			DryRun:       true,
-			TargetBroker: flatDst.ID,
-		})
-		require.Equal(t, http.StatusPreconditionFailed, rec.Code, "%s body=%s", tc.name, rec.Body.String())
-		code, _, verdict = decodeMoveRefusal(t, rec)
-		assert.Equal(t, ErrCodeExperimentDisabled, code)
-		assertVerdictFailedAt(t, verdict, moveCheckRuntimeTarget)
-		details := decodeFlatAPIError(t, rec).Details
-		assert.Equal(t, experiments.FlatRuntimeBrokers, details["experiment"])
-	}
 }
 
 func TestFlatMove_SelfMove_LinkedVsUnlinkedFlatBroker(t *testing.T) {
 	ctx := context.Background()
-	e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+	e := newFlatMoveEnv(t, nil, false)
 	src := e.addFlatBroker(t, "flat-self-src", "kubernetes", true, moveFixtureStorage(), nil)
 	linkedDst := e.addFlatBroker(t, "flat-self-linked", "kubernetes", true, moveFixtureStorage(), nil)
 	unlinkedDst := e.addFlatBroker(t, "flat-self-unlinked", "kubernetes", false, moveFixtureStorage(), nil)
@@ -1571,7 +1537,7 @@ func TestFlatMove_FlatToFlat_RollbackSoftDeleteAndStaleSweep(t *testing.T) {
 	t.Run("live_rollback_provision_and_start_failure", func(t *testing.T) {
 		for _, failStage := range []string{"provision", "start"} {
 			t.Run(failStage, func(t *testing.T) {
-				e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+				e := newFlatMoveEnv(t, nil, false)
 				src := e.addFlatBroker(t, "f2f-src", "kubernetes", true, moveFixtureStorage(), nil)
 				dst := e.addFlatBroker(t, "f2f-dst", "kubernetes", true, moveFixtureStorage(), nil)
 				a := e.addAgent(t, "f2f-rb-"+failStage, src, "kubernetes", true, nil)
@@ -1608,7 +1574,7 @@ func TestFlatMove_FlatToFlat_RollbackSoftDeleteAndStaleSweep(t *testing.T) {
 
 	t.Run("soft_deleted_rollback_restores_src_pin", func(t *testing.T) {
 		ctx := context.Background()
-		e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+		e := newFlatMoveEnv(t, nil, false)
 		src := e.addFlatBroker(t, "f2f-sd-src", "kubernetes", true, moveFixtureStorage(), nil)
 		dst := e.addFlatBroker(t, "f2f-sd-dst", "kubernetes", true, moveFixtureStorage(), nil)
 		a := e.addAgent(t, "f2f-softdel", src, "kubernetes", true, nil)
@@ -1656,7 +1622,7 @@ func TestFlatMove_FlatToFlat_RollbackSoftDeleteAndStaleSweep(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				ctx := context.Background()
-				e := newFlatMoveEnv(t, map[string]bool{experiments.FlatRuntimeBrokers: true}, false)
+				e := newFlatMoveEnv(t, nil, false)
 				src := e.addFlatBroker(t, "f2f-sw-src", "kubernetes", true, moveFixtureStorage(), nil)
 				dst := e.addFlatBroker(t, "f2f-sw-dst", "kubernetes", true, moveFixtureStorage(), nil)
 				a := e.addAgent(t, "f2f-sweep-"+name, src, "kubernetes", true, nil)

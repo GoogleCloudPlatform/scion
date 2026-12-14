@@ -16,12 +16,11 @@
 
 /**
  * The read-only conversion plan section of a legacy Runtime Broker's page.
- * It is shown, and fetched, only with hub.flat_runtime_brokers on and only
- * for a legacy broker; it handles the never-reported, not-legacy and
- * route-off answers; findings show fixed texts and key paths, never a
- * message; hidden agents and projects are counts only; a split group lists
- * only published fields that differ, else a fixed text; every string is
- * text; and there are no action controls.
+ * It is shown, and fetched, only for a legacy broker; it handles the
+ * never-reported, not-legacy and route-off answers; findings show fixed texts
+ * and key paths, never a message; hidden agents and projects are counts only;
+ * a split group lists only published fields that differ, else a fixed text;
+ * every string is text; and there are no action controls.
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
@@ -30,7 +29,6 @@ vi.mock('../../utils/toast.js', () => ({ showToast: vi.fn() }));
 
 import type { RuntimeBroker, RuntimeTargetPresentation } from '../../shared/types.js';
 import type { ConversionPlanResponse } from '../../shared/conversion-plan.js';
-import { FLAT_BROKERS_FLAG } from '../../utils/feature-flags.js';
 import { FLAT_K8S, LEGACY, jsonResponse, settle } from './__fixtures__/broker-area.js';
 
 type Section = HTMLElement & { broker: RuntimeBroker | null; updateComplete: Promise<boolean> };
@@ -114,10 +112,6 @@ let planBody: unknown = response();
 let fetchMock: ReturnType<typeof vi.fn>;
 const mounted: HTMLElement[] = [];
 
-function setFlag(on: boolean): void {
-  window.__SCION_FEATURES__ = { ...(window.__SCION_FEATURES__ ?? {}), [FLAT_BROKERS_FLAG]: on };
-}
-
 async function mount(b: RuntimeBroker): Promise<Section> {
   const el = document.createElement('scion-broker-area-conversion-plan') as Section;
   el.broker = b;
@@ -141,7 +135,6 @@ describe('scion-broker-area-conversion-plan', () => {
   }, 60_000);
 
   beforeEach(() => {
-    setFlag(true);
     planStatus = 200;
     planBody = response();
     fetchMock = vi.fn((url: string) => {
@@ -154,14 +147,6 @@ describe('scion-broker-area-conversion-plan', () => {
   afterEach(() => {
     while (mounted.length) mounted.pop()!.remove();
     vi.unstubAllGlobals();
-    setFlag(false);
-  });
-
-  it('experiment off: renders nothing and makes no request', async () => {
-    setFlag(false);
-    const el = await mount(LEGACY);
-    expect(el.shadowRoot!.querySelector('.plan-section')).toBeNull();
-    expect(planCalls()).toHaveLength(0);
   });
 
   it('flat broker: renders nothing and makes no request', async () => {
@@ -297,7 +282,8 @@ describe('scion-broker-area-conversion-plan', () => {
     expect(t).toContain('The limit is split across the proposed instances');
     expect(t).toContain('proposed_instance_keys');
     expect(t).toContain('1 finished agents are not listed');
-    expect(t).toContain('Agents cannot move onto a flat Runtime Broker today');
+    expect(t).toContain('Move active agents onto another flat Runtime Broker with');
+    expect(t).toContain('scion reincarnate --broker');
     expect(t).toContain('scion runtime-broker convert --plan');
     const link = el.shadowRoot!.querySelector('.bound-agents a') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/agents/ag%201');

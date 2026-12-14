@@ -46,7 +46,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerregistration"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
@@ -321,7 +320,7 @@ func colocatedTestHost(t *testing.T, hubSrv *hub.Server, globalDir string, insts
 func TestFlatHost_RegisteredEndpointIsPrefixedAndStable(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
-	srv := flatTestHub(t, s, true)
+	srv := flatTestHub(t, s)
 	globalDir := t.TempDir()
 	a := config.V1RuntimeBrokerInstanceConfig{Key: "docker-a", Name: "a", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}}
 	b := config.V1RuntimeBrokerInstanceConfig{Key: "docker-b", Name: "b", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"}}
@@ -448,13 +447,10 @@ func TestFlatHost_HubTransportReachesPrefixedInstance(t *testing.T) {
 func strconvItoa(n int) string { return fmt.Sprintf("%d", n) }
 
 // flatAuthTestHub is a Hub with broker HMAC authentication (the default
-// config) and hub.flat_runtime_brokers on.
+// config).
 func flatAuthTestHub(t *testing.T, s store.Store) *hub.Server {
 	t.Helper()
 	ctx := context.Background()
-	_, err := s.UpsertHubSetting(ctx, "experiments",
-		json.RawMessage(fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.FlatRuntimeBrokers)), "test", -1, "managed")
-	require.NoError(t, err)
 	hubCfg := hub.DefaultServerConfig()
 	hubCfg.DisableCloudLogQuery = true
 	require.True(t, hubCfg.BrokerAuthConfig.Enabled, "the default Hub config signs broker requests")
@@ -894,9 +890,6 @@ func TestColocatedFlatActivation_SecretNotLogged(t *testing.T) {
 func TestColocatedFlatActivation_NoAuthServiceRefused(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
-	_, err := s.UpsertHubSetting(ctx, "experiments",
-		json.RawMessage(fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.FlatRuntimeBrokers)), "test", -1, "managed")
-	require.NoError(t, err)
 	srv, err := hub.New(hub.ServerConfig{}, s) // broker authentication off
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })

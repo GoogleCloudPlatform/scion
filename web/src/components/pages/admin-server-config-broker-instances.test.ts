@@ -16,11 +16,7 @@
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import type { ScionPageAdminServerConfig } from './admin-server-config.js';
-import {
-  FLAT_BROKERS_FLAG,
-  resetServerFlagStateForTests,
-  setFeatureFlag,
-} from '../../utils/feature-flags.js';
+import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
 import {
   registrySchemaResponse,
   unknownPayloadKeys,
@@ -269,26 +265,7 @@ describe('scion-page-admin-server-config — server.broker.instances (ptone/scio
     return cfg;
   }
 
-  it('hides server.broker.instances when FLAT_BROKERS_FLAG is off and no instances are stored', async () => {
-    setFeatureFlag(FLAT_BROKERS_FLAG, false);
-    element = await mountConfig(
-      makeConfigWithoutInstances({ settings_tier: 'db', layer0_editable: true })
-    );
-
-    expect(element.shadowRoot?.querySelector('[data-broker-instances-section]')).toBeNull();
-  });
-
-  it('renders server.broker.instances when FLAT_BROKERS_FLAG is off if stored instances exist', async () => {
-    setFeatureFlag(FLAT_BROKERS_FLAG, false);
-    element = await mountConfig(makeConfig({ settings_tier: 'db', layer0_editable: true }));
-
-    const section = element.shadowRoot?.querySelector('[data-broker-instances-section]');
-    expect(section).not.toBeNull();
-    expect(section?.querySelectorAll('[data-broker-instance-card]').length).toBe(2);
-  });
-
-  it('renders server.broker.instances when FLAT_BROKERS_FLAG is on even with no stored instances', async () => {
-    setFeatureFlag(FLAT_BROKERS_FLAG, true);
+  it('renders server.broker.instances even with no stored instances', async () => {
     element = await mountConfig(
       makeConfigWithoutInstances({ settings_tier: 'db', layer0_editable: true })
     );

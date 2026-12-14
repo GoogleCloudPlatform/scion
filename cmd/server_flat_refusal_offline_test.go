@@ -36,7 +36,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerhost"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
@@ -48,9 +47,6 @@ const refusalTestDevToken = "scion_dev_refusal_test_token"
 func flatUserAPITestHub(t *testing.T, s store.Store, enableBrokerAuth bool) *hub.Server {
 	t.Helper()
 	ctx := context.Background()
-	_, err := s.UpsertHubSetting(ctx, "experiments",
-		json.RawMessage(fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.FlatRuntimeBrokers)), "test", -1, "managed")
-	require.NoError(t, err)
 	hubCfg := hub.DefaultServerConfig()
 	hubCfg.DisableCloudLogQuery = true
 	hubCfg.DevAuthToken = refusalTestDevToken

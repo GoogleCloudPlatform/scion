@@ -43,12 +43,10 @@ import (
 // with 412 experiment_disabled naming it. Docker and Kubernetes targets do
 // not need it, and an existing cloudrun row still re-registers.
 
-// setFlatExperiments stores explicit overrides for hub.flat_runtime_brokers
-// and hub.flat_cloudrun_target.
-func setFlatExperiments(t *testing.T, srv *Server, flatOn, cloudRunOn bool) {
+// setFlatExperiments stores an explicit override for hub.flat_cloudrun_target.
+func setFlatExperiments(t *testing.T, srv *Server, _ bool, cloudRunOn bool) {
 	t.Helper()
 	setExperimentOverrides(t, srv, map[string]bool{
-		experiments.FlatRuntimeBrokers: flatOn,
 		experiments.FlatCloudRunTarget: cloudRunOn,
 	})
 }
@@ -115,27 +113,6 @@ func TestRegisterFlat_CloudRunExperimentOff(t *testing.T) {
 			_, err := f.s.GetRuntimeBroker(ctx, id)
 			assert.ErrorIs(t, err, store.ErrNotFound, "spelling %d: no row created", i)
 		}
-	})
-
-	t.Run("parent experiment off is reported first", func(t *testing.T) {
-		f := newFlatRegFixture(t, false)
-		setFlatExperiments(t, f.srv, false, false)
-		rec := f.register(t, f.operator, CreateBrokerRegistrationRequest{BrokerID: tid("cr-parent-off"), Name: "cr-parent-off", RuntimeTarget: cloudRunTargetFor("parent-off")})
-		d := requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-		assert.Equal(t, experiments.FlatRuntimeBrokers, d["experiment"])
-
-		// The Cloud Run experiment alone does not enable flat registration.
-		setFlatExperiments(t, f.srv, false, true)
-		rec = f.register(t, f.operator, CreateBrokerRegistrationRequest{BrokerID: tid("cr-parent-off-2"), Name: "cr-parent-off-2", RuntimeTarget: cloudRunTargetFor("parent-off-2")})
-		d = requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-		assert.Equal(t, experiments.FlatRuntimeBrokers, d["experiment"])
-
-		// A non-canonical spelling gets the parent 412 first too, not the 422.
-		target := cloudRunTargetFor("parent-off-3")
-		target.Type = "CloudRun"
-		rec = f.register(t, f.operator, CreateBrokerRegistrationRequest{BrokerID: tid("cr-parent-off-3"), Name: "cr-parent-off-3", RuntimeTarget: target})
-		d = requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-		assert.Equal(t, experiments.FlatRuntimeBrokers, d["experiment"])
 	})
 
 	t.Run("docker and kubernetes register with it off", func(t *testing.T) {
@@ -225,20 +202,6 @@ func TestRegisterFlat_CloudRunExperimentOff(t *testing.T) {
 			_, err = f.s.GetRuntimeBroker(ctx, id)
 			assert.ErrorIs(t, err, store.ErrNotFound, "experiment %t: no row created", cloudRunOn)
 		}
-
-		// With flat registration off, the parent 412 comes before the 422.
-		setFlatExperiments(t, f.srv, false, true)
-		id := tid("cr-embedded-noncanon-parent-off")
-		target := cloudRunTargetFor("embedded-noncanon-parent-off")
-		target.Type = "CloudRun"
-		_, err := registerEmbeddedFlatForTest(t, f.srv, id, "cr-embedded-noncanon-parent-off", target)
-		var refusal *RuntimeTargetRefusal
-		require.True(t, errors.As(err, &refusal), "a refusal, got %v", err)
-		assert.Equal(t, ErrCodeExperimentDisabled, refusal.Code)
-		assert.Equal(t, http.StatusPreconditionFailed, refusal.Status)
-		assert.Equal(t, experiments.FlatRuntimeBrokers, refusal.Details["experiment"])
-		_, err = f.s.GetRuntimeBroker(ctx, id)
-		assert.ErrorIs(t, err, store.ErrNotFound, "no row created")
 	})
 
 	t.Run("experiment on: a new cloudrun row registers", func(t *testing.T) {
@@ -325,20 +288,6 @@ func TestCreateAgent_FlatCloudRunExperimentOff(t *testing.T) {
 		delete(body, "expectedRuntimeTargetId")
 		requireAPIError(t, f.create(t, body), http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
 		f.noAgentWritten(t, "cr-prec")
-	})
-
-	t.Run("parent experiment off is reported first", func(t *testing.T) {
-		for i, typ := range []string{"cloudrun", "CloudRun"} {
-			t.Run(fmt.Sprintf("spelling-%d", i), func(t *testing.T) {
-				f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
-				cr := f.addFlatCloudRunBroker(t, typ)
-				setFlatExperiments(t, f.srv, false, true)
-				rec := f.create(t, map[string]interface{}{"name": "cr-parent", "runtimeBrokerId": cr.ID, "task": "t"})
-				d := requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeExperimentDisabled)
-				assert.Equal(t, experiments.FlatRuntimeBrokers, d["experiment"])
-				f.noAgentWritten(t, "cr-parent")
-			})
-		}
 	})
 
 	t.Run("docker flat create succeeds with it off", func(t *testing.T) {

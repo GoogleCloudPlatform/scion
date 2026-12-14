@@ -611,7 +611,6 @@ func TestReRegistered_JoinOnOneReplica_HeartbeatOnAnother(t *testing.T) {
 // registration path).
 func TestReRegistered_EmbeddedFlat_RestoresRunningAgents(t *testing.T) {
 	srv, s := testServer(t)
-	setFlatExperiment(t, srv, true)
 	ctx := context.Background()
 	id := uuid.NewString()
 	target := &api.RuntimeTargetDescriptor{ID: tid("rt-flat-rereg"), Type: "docker", DisplayName: "Docker"}

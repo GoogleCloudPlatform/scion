@@ -15,9 +15,7 @@
  */
 
 /**
- * Styles shared by the Brokers area pages (broker UI Option A, slice A1).
- * Copied from the existing broker detail page, which stays unchanged while
- * the hub.flat_runtime_brokers experiment is off.
+ * Styles shared by the Brokers area pages (broker UI Option A).
  */
 
 import { css } from 'lit';

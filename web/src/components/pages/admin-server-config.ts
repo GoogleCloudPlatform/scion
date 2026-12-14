@@ -113,7 +113,6 @@ import {
   trajectoryCaptureEnabled,
   CUSTOM_DEFAULT_USER_ROLE_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
-  FLAT_BROKERS_FLAG,
   isFeatureEnabled,
 } from '../../utils/feature-flags.js';
 
@@ -9074,13 +9073,6 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   /** @internal */
   renderBrokerInstancesSection() {
-    if (
-      !isFeatureEnabled(FLAT_BROKERS_FLAG) &&
-      this.brokerInstances.length === 0 &&
-      this.loadedBrokerInstances.length === 0
-    ) {
-      return nothing;
-    }
     const readOnlyReason = this.readOnlyReason('server.broker.instances');
     const readOnly = readOnlyReason !== null;
     return html`

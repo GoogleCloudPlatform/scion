@@ -49,7 +49,7 @@ type bearerMatrixExclusion struct {
 // every Pin declared.
 var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 	{OperationID: "broker.read", Method: "GET", Pattern: "/api/v1/runtime-brokers/{id}/conversion-plan"}: {
-		Reason: "the route answers 404 while the hub.flat_runtime_brokers experiment is off, as in this fixture, and for a Runtime Broker that never reported a conversion plan, so the admitting token cannot reach a target here. The dedicated test enables the experiment, stores a plan from the broker's heartbeat and drives the route with a broker:read token and a token without it",
+		Reason: "the route answers 404 for a Runtime Broker that never reported a conversion plan, so the admitting token cannot reach a target here. The dedicated test stores a plan from the broker's heartbeat and drives the route with a broker:read token and a token without it",
 		Pin:    "TestConversionPlanGet_ScopedTokens",
 	},
 	{OperationID: "inbox.conversation.delete", Method: "DELETE", Pattern: "/api/v1/conversations/{id}"}: {

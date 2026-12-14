@@ -25,7 +25,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -40,7 +39,6 @@ import (
 // is kept in every case.
 const (
 	conversionPlanIgnoredOmitted       = "omitted"
-	conversionPlanIgnoredExperimentOff = "experiment_off"
 	conversionPlanIgnoredSchemaVersion = "unknown_schema_version"
 	conversionPlanIgnoredFlatRow       = "flat_row"
 	conversionPlanDroppedOverCap       = "over_cap"
@@ -92,9 +90,9 @@ func (s *Server) RegisterConversionPlanMetrics(mp metric.MeterProvider) error {
 func (s *Server) ApplyConversionPlan(ctx context.Context, brokerID string, raw json.RawMessage, now time.Time) (ConversionPlanResult, error) {
 	// An ignored plan is logged at Debug: a legacy Runtime Broker sends its
 	// plan on every heartbeat whatever the Hub's experiment state, so an
-	// experiment-off Hub (the default) or an unknown schema version would
-	// otherwise log a line per broker per heartbeat. A dropped plan (over a
-	// cap, or not decodable) is a Warn and is counted.
+	// An unknown schema version would otherwise log a line per broker per
+	// heartbeat. A dropped plan (over a cap, or not decodable) is a Warn and
+	// is counted.
 	ignore := func(reason string) (ConversionPlanResult, error) {
 		if reason != conversionPlanIgnoredOmitted {
 			s.agentLifecycleLog.Debug("conversion plan not stored", "broker_id", brokerID, "reason", reason)
@@ -108,9 +106,6 @@ func (s *Server) ApplyConversionPlan(ctx context.Context, brokerID string, raw j
 	}
 	if len(raw) == 0 || string(raw) == "null" {
 		return ignore(conversionPlanIgnoredOmitted)
-	}
-	if !s.experimentEnabled(experiments.FlatRuntimeBrokers) {
-		return ignore(conversionPlanIgnoredExperimentOff)
 	}
 	if err := api.CheckConversionPlanCaps(raw); err != nil {
 		if errors.Is(err, api.ErrConversionPlanOverCap) {

@@ -15,17 +15,9 @@
  */
 
 /**
- * Broker routes (broker UI Option A, slice A1).
+ * Broker routes (broker UI Option A).
  *
- * The router (`main.ts` resolveRoute) delegates the two broker paths here,
- * so the whole flag decision is one pure, testable function:
- *
- * - experiment hub.flat_runtime_brokers off: the existing pages, with
- *   exactly the tags and loaders they had before;
- * - on: the Brokers area pages.
- *
- * Paths are unchanged either way. The flag only selects what renders;
- * every hub check is server-side.
+ * The router (`main.ts` resolveRoute) delegates the two broker paths here.
  */
 
 /** Same shape as the router's route entries. */
@@ -41,21 +33,7 @@ export const BROKERS_LIST_ROUTE = /^\/brokers$/;
 /** `/brokers/{id}` */
 export const BROKER_DETAIL_ROUTE = /^\/brokers\/[^/]+$/;
 
-/** The existing pages (flag off). */
-export const LEGACY_BROKER_ROUTES: readonly BrokerRouteConfig[] = [
-  {
-    pattern: BROKERS_LIST_ROUTE,
-    tag: 'scion-page-brokers',
-    load: () => import('../components/pages/brokers.js'),
-  },
-  {
-    pattern: BROKER_DETAIL_ROUTE,
-    tag: 'scion-page-broker-detail',
-    load: () => import('../components/pages/broker-detail.js'),
-  },
-];
-
-/** The Brokers area pages (flag on). */
+/** The Brokers area pages. */
 export const AREA_BROKER_ROUTES: readonly BrokerRouteConfig[] = [
   {
     pattern: BROKERS_LIST_ROUTE,
@@ -71,9 +49,7 @@ export const AREA_BROKER_ROUTES: readonly BrokerRouteConfig[] = [
 
 /**
  * The route for a broker path, or null when `path` is not a broker path.
- * `enabled` is the value of the hub.flat_runtime_brokers experiment.
  */
-export function resolveBrokerRoute(path: string, enabled: boolean): BrokerRouteConfig | null {
-  const routes = enabled ? AREA_BROKER_ROUTES : LEGACY_BROKER_ROUTES;
-  return routes.find((r) => r.pattern.test(path)) ?? null;
+export function resolveBrokerRoute(path: string): BrokerRouteConfig | null {
+  return AREA_BROKER_ROUTES.find((r) => r.pattern.test(path)) ?? null;
 }

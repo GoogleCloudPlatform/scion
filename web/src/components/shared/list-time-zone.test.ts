@@ -32,7 +32,6 @@ await import('./token-list.js');
 await import('./project-template-list.js');
 await import('./pre-start-hook-list.js');
 await import('./project-github-card.js');
-await import('../pages/broker-detail.js');
 await import('../pages/project-detail.js');
 await import('../pages/home.js');
 
@@ -68,13 +67,13 @@ describe('list and detail times in the display zone (tz-refactor task 19)', () =
 
   it('detail pages show created/updated as a labelled 24-hour time', () => {
     setPreferredTimeZone('Asia/Tokyo');
-    for (const tag of ['scion-page-broker-detail', 'scion-page-project-detail']) {
-      expect(element(tag).formatDate(MIDNIGHT_TOKYO), tag).toBe('Oct 2, 2026, 00:00 (Asia/Tokyo)');
-    }
+    expect(element('scion-page-project-detail').formatDate(MIDNIGHT_TOKYO)).toBe(
+      'Oct 2, 2026, 00:00 (Asia/Tokyo)'
+    );
   });
 
   it('follows the browser zone when the preference is Auto', () => {
-    expect(element('scion-page-broker-detail').formatDate(MIDNIGHT_TOKYO)).toBe(
+    expect(element('scion-page-project-detail').formatDate(MIDNIGHT_TOKYO)).toBe(
       'Oct 1, 2026, 15:00 (UTC)'
     );
   });

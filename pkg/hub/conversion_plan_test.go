@@ -272,16 +272,12 @@ func TestConversionPlanHeartbeat_OnlyBrokerSelfStores(t *testing.T) {
 	})
 }
 
-func TestConversionPlanHeartbeat_FlatRowAndExperimentOffNotStored(t *testing.T) {
+func TestConversionPlanHeartbeat_FlatRowNotStored(t *testing.T) {
 	f := newConversionPlanFixture(t, true)
 	sendAsBroker(t, f.srv, f.flat.ID, planBeat(samplePlan("flat")))
 	b, err := f.s.GetRuntimeBroker(context.Background(), f.flat.ID)
 	require.NoError(t, err)
 	assert.Nil(t, b.ConversionPlanPresentation, "a flat row never stores a plan")
-
-	off := newConversionPlanFixture(t, false)
-	sendAsBroker(t, off.srv, off.legacy.ID, planBeat(samplePlan("off")))
-	assert.Nil(t, off.stored(t), "experiment off: not stored")
 }
 
 func TestConversionPlanGet_Errors(t *testing.T) {
@@ -296,14 +292,6 @@ func TestConversionPlanGet_Errors(t *testing.T) {
 	t.Run("unknown broker", func(t *testing.T) {
 		rec := doRequest(t, f.srv, http.MethodGet, "/api/v1/runtime-brokers/"+tid("no-such-broker")+"/conversion-plan", nil)
 		assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	})
-	t.Run("experiment off", func(t *testing.T) {
-		sendAsBroker(t, f.srv, f.legacy.ID, planBeat(samplePlan("a")))
-		setFlatExperiment(t, f.srv, false)
-		t.Cleanup(func() { setFlatExperiment(t, f.srv, true) })
-		rec := f.get(t)
-		assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-		assert.NotContains(t, rec.Body.String(), "docker-a")
 	})
 }
 
@@ -552,12 +540,6 @@ func TestConversionPlanHeartbeat_IgnoredPlanLogsNoInfo(t *testing.T) {
 		}
 		assert.Contains(t, logs, "reason="+reason)
 	}
-	off := newConversionPlanFixture(t, false)
-	off.logs.Reset()
-	sendAsBroker(t, off.srv, off.legacy.ID, planBeat(samplePlan("a")))
-	sendAsBroker(t, off.srv, off.legacy.ID, planBeat(samplePlan("a")))
-	assertNoInfo(t, off.logs.String(), conversionPlanIgnoredExperimentOff)
-
 	on := newConversionPlanFixture(t, true)
 	p := samplePlan("v")
 	p.SchemaVersion = api.ConversionPlanPresentationSchemaVersion + 1

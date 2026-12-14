@@ -26,7 +26,6 @@ import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import { createInternals, formField, formRoot } from './__fixtures__/agent-create-internals.js';
 import { KUBERNETES_BLOCK_HINT } from '../../shared/gcp-identity-state.js';
 import { invalidatePublicSettings } from '../../client/server-feature-flags.js';
-import { FEATURE_FLAGS_CHANGED_EVENT, FLAT_BROKERS_FLAG } from '../../utils/feature-flags.js';
 
 interface ProfileFixture {
   name: string;
@@ -722,17 +721,8 @@ describe('Create Agent: flat broker per-broker default GCP identity (ptone/scion
     kubernetesOnly: false,
   };
 
-  function setFlatBrokers(on: boolean): void {
-    window.__SCION_FEATURES__ = {
-      ...(window.__SCION_FEATURES__ ?? {}),
-      [FLAT_BROKERS_FLAG]: on,
-    };
-    window.dispatchEvent(new Event(FEATURE_FLAGS_CHANGED_EVENT));
-  }
-
   for (const projMode of ['', 'block', 'passthrough', 'assign']) {
     it(`shows per-broker SA and origin label, beats project "${projMode || 'unset'}" default, and omits gcp_identity when untouched`, async () => {
-      setFlatBrokers(true);
       serviceAccounts = [verifiedServiceAccount, brokerServiceAccount];
       projectDefaultMode = projMode;
       projectBrokerDefaults = { 'flat-cr-1': 'sa-broker' };
@@ -760,22 +750,7 @@ describe('Create Agent: flat broker per-broker default GCP identity (ptone/scion
     });
   }
 
-  it('ignores per-broker default when hub.flat_runtime_brokers is off', async () => {
-    setFlatBrokers(false);
-    serviceAccounts = [verifiedServiceAccount, brokerServiceAccount];
-    projectDefaultMode = 'block';
-    projectBrokerDefaults = { 'flat-cr-1': 'sa-broker' };
-
-    const c = await mount();
-    await selectTarget(c, flatCloudRunTarget);
-
-    expect(gcpIdentitySelect(c).value).toBe('block');
-    expect(gcpIdentityHint(c)).not.toContain('sa-broker@example.iam.gserviceaccount.com');
-    expect(await submit(c)).not.toHaveProperty('gcp_identity');
-  });
-
-  it('ignores per-broker default on a legacy profile-based broker even when hub.flat_runtime_brokers is on', async () => {
-    setFlatBrokers(true);
+  it('ignores per-broker default on a legacy profile-based broker', async () => {
     serviceAccounts = [verifiedServiceAccount, brokerServiceAccount];
     projectDefaultMode = 'passthrough';
     projectBrokerDefaults = { 'broker-docker': 'sa-broker' };

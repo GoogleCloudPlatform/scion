@@ -15,10 +15,9 @@
  */
 
 /**
- * Brokers area list page (broker UI Option A, slice A1).
+ * Brokers area list page (broker UI Option A).
  *
- * Rendered for /brokers while the hub.flat_runtime_brokers experiment is on
- * (client/broker-routes.ts); the existing brokers page renders otherwise.
+ * Rendered for /brokers (client/broker-routes.ts).
  * Columns: Name (with a marker for brokers hosted by this server), Kind,
  * Runtime target, Connection, Health (users holding hub.health.read only),
  * Version (against the hub's, ptone/scion#5972), Agents / Cap. Filter chips:
@@ -58,6 +57,7 @@ import {
   renderHubVersionNote,
 } from '../shared/broker-version.js';
 import {
+  brokerApprovalTooltip,
   brokerPolicyStyles,
   canManageBrokerApproval,
   renderAdminManagedBadge,
@@ -301,19 +301,22 @@ export class ScionPageBrokersArea extends LitElement {
   private renderApprovalButton(broker: RuntimeBroker): TemplateResult | typeof nothing {
     if (!canManageBrokerApproval(broker)) return nothing;
     const busy = this.approvalBusyIds.has(broker.id);
+    const adminManaged = Boolean(broker.adminManaged);
     return html`
-      <sl-button
-        size="small"
-        variant=${broker.adminManaged ? 'default' : 'primary'}
-        outline
-        data-testid="broker-approval-action"
-        ?loading=${busy}
-        ?disabled=${busy}
-        @click=${(e: Event) => this.handleToggleApproval(e, broker)}
-      >
-        <sl-icon slot="prefix" name=${broker.adminManaged ? 'shield-x' : 'shield-check'}></sl-icon>
-        ${broker.adminManaged ? 'Revoke' : 'Approve'}
-      </sl-button>
+      <sl-tooltip content=${brokerApprovalTooltip(adminManaged)} hoist>
+        <sl-button
+          size="small"
+          variant=${adminManaged ? 'default' : 'primary'}
+          outline
+          data-testid="broker-approval-action"
+          ?loading=${busy}
+          ?disabled=${busy}
+          @click=${(e: Event) => this.handleToggleApproval(e, broker)}
+        >
+          <sl-icon slot="prefix" name=${adminManaged ? 'shield-x' : 'shield-check'}></sl-icon>
+          ${adminManaged ? 'Revoke' : 'Approve'}
+        </sl-button>
+      </sl-tooltip>
     `;
   }
 

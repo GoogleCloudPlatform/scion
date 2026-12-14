@@ -156,21 +156,10 @@ describe('GcpIdentityState', () => {
       defaultGCPIdentityServiceAccountIDByProfile: { large: 'sa-proj' },
     });
 
-    // With flat_runtime_brokers off, project default stays applied.
+    // With flat-1 selected, per-broker default outranks project default.
     g.setTarget(false, '', {
       brokerId: 'flat-1',
       brokerLabel: 'Cloud Run US',
-      flatBrokersEnabled: false,
-    });
-    expect(g.pickerBlank).toBe(false);
-    expect(g.gcpMetadataMode).toBe('assign');
-    expect(g.gcpServiceAccountId).toBe('sa-proj');
-
-    // With flat_runtime_brokers on and flat-1 selected, per-broker default outranks project default.
-    g.setTarget(false, '', {
-      brokerId: 'flat-1',
-      brokerLabel: 'Cloud Run US',
-      flatBrokersEnabled: true,
     });
     expect(g.pickerBlank).toBe(true);
     expect(g.toRequest()).toBeUndefined();
@@ -184,7 +173,6 @@ describe('GcpIdentityState', () => {
     g.setTarget(false, '', {
       brokerId: 'flat-2',
       brokerLabel: 'Docker Flat',
-      flatBrokersEnabled: true,
     });
     expect(g.pickerBlank).toBe(false);
     expect(g.hint).not.toContain('per-profile default');

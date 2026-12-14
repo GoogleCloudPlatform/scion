@@ -881,7 +881,6 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 		BundleExperimentEnabled:   s.experimentEnabled(experiments.AgentMoveBundle),
 		BundleStorageError:        moveBundleStorageCheck(s.GetStorage()),
 		ProjectID:                 project.ID,
-		FlatRuntimeBrokersEnabled: s.experimentEnabled(experiments.FlatRuntimeBrokers),
 		FlatCloudRunTargetEnabled: s.experimentEnabled(experiments.FlatCloudRunTarget),
 	}
 	if workspaceModeErr != "" {

@@ -353,25 +353,32 @@ func TestDefaultOnFlagsConsistency_DetectsMissingEntry(t *testing.T) {
 	}
 }
 
-func TestFlatRuntimeBrokersExperimentRegistered(t *testing.T) {
-	e, ok := Default().Lookup(FlatRuntimeBrokers)
-	if !ok {
-		t.Fatalf("%s is not registered", FlatRuntimeBrokers)
+func TestFlatRuntimeBrokersExperiment_Retired(t *testing.T) {
+	reg := Default()
+	const name = "hub.flat_runtime_brokers"
+	if _, ok := reg.Lookup(name); ok {
+		t.Fatalf("%s should no longer be in active registry", name)
 	}
-	if FlatRuntimeBrokers != "hub.flat_runtime_brokers" {
-		t.Fatalf("frozen name changed: %q", FlatRuntimeBrokers)
+	if !reg.IsRetired(name) {
+		t.Fatalf("%s should be in retired registry", name)
 	}
-	if !e.Default {
-		t.Fatal("flat Runtime Brokers must default to on")
+	// Existing hub_settings rows carrying a persisted override for the retired
+	// name must resolve safely without erroring.
+	if got := reg.Resolve(name, map[string]bool{name: true}, false); got {
+		t.Fatalf("Resolve(%q, {true}) = true, want false", name)
 	}
-	// LayerServer gates every hub check. LayerWeb was added only so the
-	// browser can read the flag and switch to the Brokers area (delivery
-	// lead ruling, 2026-10-20): it is presentation only.
-	if !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
-		t.Fatalf("must be a server- and web-layer experiment, got %v", e.Layers)
+	valid, unknown, err := ValidateSeedOverrides(reg, map[string]bool{
+		name:               true,
+		FlatCloudRunTarget: true,
+	})
+	if err != nil {
+		t.Fatalf("ValidateSeedOverrides with persisted retired key failed: %v", err)
 	}
-	if e.Title == "" || e.Description == "" || e.Issue != "ptone/scion#2926" || e.Owner == "" || e.Stage != StageAlpha {
-		t.Fatalf("incomplete registration: %+v", e)
+	if len(valid) != 1 || !valid[FlatCloudRunTarget] {
+		t.Fatalf("valid = %v, want only %s", valid, FlatCloudRunTarget)
+	}
+	if len(unknown) != 1 || unknown[0] != name {
+		t.Fatalf("unknown = %v, want [%s]", unknown, name)
 	}
 }
 

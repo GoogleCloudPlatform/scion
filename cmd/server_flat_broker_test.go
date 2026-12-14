@@ -19,7 +19,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,21 +32,16 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// flatTestHub returns a Hub server over s with hub.flat_runtime_brokers set
-// as requested. Broker HMAC authentication is on, as in production, so a
-// co-located activation gets its replaced secret.
-func flatTestHub(t *testing.T, s store.Store, experimentOn bool) *hub.Server {
+// flatTestHub returns a Hub server over s with broker HMAC authentication on,
+// as in production, so a co-located activation gets its replaced secret.
+func flatTestHub(t *testing.T, s store.Store) *hub.Server {
 	t.Helper()
 	ctx := context.Background()
-	_, err := s.UpsertHubSetting(ctx, "experiments",
-		json.RawMessage(fmt.Sprintf(`{"overrides":{%q:%t}}`, experiments.FlatRuntimeBrokers, experimentOn)), "test", -1, "managed")
-	require.NoError(t, err)
 	srv, err := hub.New(hub.ServerConfig{BrokerAuthConfig: hub.DefaultBrokerAuthConfig()}, s)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
@@ -75,7 +69,7 @@ func fakeDockerProbe(daemonID string, err error) func(context.Context, string) (
 func TestPrepareFlatInstance_RegistersBoundRow(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
-	srv := flatTestHub(t, s, true)
+	srv := flatTestHub(t, s)
 	globalDir := t.TempDir()
 
 	prep, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), flatTestInstance(), nil, globalDir,
@@ -109,19 +103,9 @@ func TestPrepareFlatInstance_RefusalsAreNotActivated(t *testing.T) {
 	ctx := context.Background()
 	opts := hub.EmbeddedFlatRegistrationOptions{Endpoint: "http://localhost:9800"}
 
-	t.Run("experiment off at first boot", func(t *testing.T) {
-		s := newTestStore(t)
-		srv := flatTestHub(t, s, false)
-		_, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), flatTestInstance(), nil, t.TempDir(), opts, fakeDockerProbe("daemon-1", nil))
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), hub.ErrCodeExperimentDisabled)
-		_, legacyErr := s.GetLegacyRuntimeBrokerByName(ctx, "example-docker")
-		assert.ErrorIs(t, legacyErr, store.ErrNotFound, "no legacy fallback row")
-	})
-
 	t.Run("unidentified docker daemon", func(t *testing.T) {
 		s := newTestStore(t)
-		srv := flatTestHub(t, s, true)
+		srv := flatTestHub(t, s)
 		globalDir := t.TempDir()
 		_, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), flatTestInstance(), nil, globalDir, opts,
 			fakeDockerProbe("", fmt.Errorf("%w: no daemon", brokeridentity.ErrExecutionScopeUnidentified)))
@@ -132,7 +116,7 @@ func TestPrepareFlatInstance_RefusalsAreNotActivated(t *testing.T) {
 
 	t.Run("docker daemon changed", func(t *testing.T) {
 		s := newTestStore(t)
-		srv := flatTestHub(t, s, true)
+		srv := flatTestHub(t, s)
 		globalDir := t.TempDir()
 		first, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), flatTestInstance(), nil, globalDir, opts, fakeDockerProbe("daemon-1", nil))
 		require.NoError(t, err)
@@ -145,7 +129,7 @@ func TestPrepareFlatInstance_RefusalsAreNotActivated(t *testing.T) {
 
 	t.Run("identity collides with a legacy ID", func(t *testing.T) {
 		s := newTestStore(t)
-		srv := flatTestHub(t, s, true)
+		srv := flatTestHub(t, s)
 		globalDir := t.TempDir()
 		first, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), flatTestInstance(), nil, globalDir, opts, fakeDockerProbe("daemon-1", nil))
 		require.NoError(t, err)
@@ -155,7 +139,7 @@ func TestPrepareFlatInstance_RefusalsAreNotActivated(t *testing.T) {
 
 	t.Run("non-docker target", func(t *testing.T) {
 		s := newTestStore(t)
-		srv := flatTestHub(t, s, true)
+		srv := flatTestHub(t, s)
 		inst := flatTestInstance()
 		inst.RuntimeTarget.Type = "kubernetes"
 		_, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), inst, nil, t.TempDir(), opts, fakeDockerProbe("daemon-1", nil))
@@ -218,7 +202,7 @@ func TestFlatRollback_LegacyRecoveryDoesNotAdoptFlatRow(t *testing.T) {
 	globalDir := filepath.Join(home, ".scion")
 	require.NoError(t, os.MkdirAll(globalDir, 0o755))
 	s := newTestStore(t)
-	srv := flatTestHub(t, s, true)
+	srv := flatTestHub(t, s)
 	opts := hub.EmbeddedFlatRegistrationOptions{Endpoint: "http://localhost:9800"}
 
 	// 1. Flat boot: the flat row is labelled as the embedded Runtime Broker.

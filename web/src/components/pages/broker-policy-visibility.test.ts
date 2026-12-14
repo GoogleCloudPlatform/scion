@@ -89,8 +89,6 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
   let element: (HTMLElement & { updateComplete: Promise<boolean> }) | null = null;
 
   beforeAll(async () => {
-    await import('./brokers.js');
-    await import('./broker-detail.js');
     await import('./brokers-area.js');
     await import('./broker-area-detail.js');
     await import('./project-settings.js');
@@ -111,7 +109,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
     vi.unstubAllGlobals();
   });
 
-  describe('scion-page-brokers', () => {
+  describe('scion-page-brokers-area', () => {
     it('hides badges, policy-blocked tag, and approve/revoke action when experiment is off', async () => {
       setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, false);
       const brokers = [
@@ -133,7 +131,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
         vi.fn(() => Promise.resolve(jsonResponse({ brokers })))
       );
 
-      element = document.createElement('scion-page-brokers') as HTMLElement & {
+      element = document.createElement('scion-page-brokers-area') as HTMLElement & {
         updateComplete: Promise<boolean>;
       };
       document.body.appendChild(element);
@@ -183,7 +181,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
         })
       );
 
-      element = document.createElement('scion-page-brokers') as HTMLElement & {
+      element = document.createElement('scion-page-brokers-area') as HTMLElement & {
         updateComplete: Promise<boolean>;
       };
       document.body.appendChild(element);
@@ -209,6 +207,9 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
       expect(buttons?.length).toBe(1);
       expect(buttons?.[0]?.textContent?.trim()).toContain('Approve');
       expect(buttons?.[0]?.closest('a')).toBeNull();
+      expect(buttons?.[0]?.closest('sl-tooltip')?.getAttribute('content')).toContain(
+        'admin-managed'
+      );
 
       // Click Approve -> sends PATCH {"adminManaged": true} and updates UI.
       (buttons![0] as HTMLElement).click();
@@ -227,6 +228,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
         '[data-testid="broker-approval-action"]'
       ) as HTMLElement;
       expect(revokeBtn?.textContent?.trim()).toContain('Revoke');
+      expect(revokeBtn?.closest('sl-tooltip')?.getAttribute('content')).toContain('Revoke');
       revokeBtn.click();
       await flush(element);
 
@@ -271,7 +273,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
         })
       );
 
-      element = document.createElement('scion-page-brokers') as HTMLElement & {
+      element = document.createElement('scion-page-brokers-area') as HTMLElement & {
         updateComplete: Promise<boolean>;
       };
       document.body.appendChild(element);
@@ -293,7 +295,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
     });
   });
 
-  describe('scion-page-broker-detail', () => {
+  describe('scion-page-broker-area-detail', () => {
     it('shows badges and Approve action for hub-admin (manage cap, non-super-admin role) and calls PATCH', async () => {
       setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, true);
       const broker = makeBroker({
@@ -328,7 +330,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
         })
       );
 
-      element = document.createElement('scion-page-broker-detail') as HTMLElement & {
+      element = document.createElement('scion-page-broker-area-detail') as HTMLElement & {
         brokerId?: string;
         pageData?: unknown;
         updateComplete: Promise<boolean>;
@@ -348,6 +350,9 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
       ) as HTMLElement | null;
       expect(btn).not.toBeNull();
       expect(btn?.textContent?.trim()).toContain('Approve');
+      const approveTooltip = btn?.closest('sl-tooltip');
+      expect(approveTooltip).not.toBeNull();
+      expect(approveTooltip?.getAttribute('content')).toContain('admin-managed');
 
       btn!.click();
       await flush(element);
@@ -357,6 +362,11 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
         element.shadowRoot?.querySelector('[data-testid="admin-managed-badge"]')?.textContent
       ).toContain('Admin-managed');
       expect(element.shadowRoot?.querySelector('[data-testid="policy-blocked-tag"]')).toBeNull();
+      const revokeBtn = element.shadowRoot?.querySelector(
+        '[data-testid="broker-approval-action"]'
+      ) as HTMLElement | null;
+      expect(revokeBtn?.textContent?.trim()).toContain('Revoke');
+      expect(revokeBtn?.closest('sl-tooltip')?.getAttribute('content')).toContain('Revoke');
     });
   });
 

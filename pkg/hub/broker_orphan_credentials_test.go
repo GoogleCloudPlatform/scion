@@ -265,7 +265,6 @@ func TestBrokerRegistration_SuppliedIDClearsOrphanCredential(t *testing.T) {
 // does not inherit a credential left for that ID.
 func TestFlatRegistration_ClearsOrphanCredential(t *testing.T) {
 	srv, s := testServer(t)
-	setFlatExperiment(t, srv, true)
 	id := uuid.NewString()
 	hash := seedOrphanFor(t, s, id)
 	target := api.RuntimeTargetDescriptor{ID: uuid.NewString(), Type: "docker", DisplayName: "Local Docker"}

@@ -88,38 +88,6 @@ const BOUNDARY = {
 
 const cases: Array<[string, PageCase]> = [
   [
-    'broker',
-    {
-      module: './broker-detail.js',
-      tag: 'scion-page-broker-detail',
-      state: {
-        loading: false,
-        pageData: { path: '/brokers/b-1', user: { id: 'u', role: 'admin' } },
-        adminStatus: { isAdmin: true, isSuperAdmin: true, permissions: [] },
-        broker: {
-          id: 'b-1',
-          name: LONG_NAME,
-          status: 'online',
-          version: '1.2.3',
-          labels: { 'scion.io/broker-type': 'hosted' },
-          ...CAPS,
-        },
-      },
-      method: 'render',
-      icon: 'sl-icon.[hdd-rack]',
-      crumbs: [
-        ['Brokers', '/brokers'],
-        [LONG_NAME, undefined],
-      ],
-      badges: ['span', 'scion-status-badge'],
-      meta: ['header-subtitle'],
-      noActions: {
-        pageData: { path: '/brokers/b-1', user: { id: 'u', role: 'member' } },
-        adminStatus: { isAdmin: false, isSuperAdmin: false, permissions: [] },
-      },
-    },
-  ],
-  [
     'skill',
     {
       module: './skill-detail.js',
@@ -649,14 +617,6 @@ describe.each([
  * shared scion-breadcrumb.
  */
 describe.each<[string, string, string, string, string, CrumbTuple[]]>([
-  [
-    'broker',
-    './broker-detail.js',
-    'scion-page-broker-detail',
-    '/brokers',
-    'Brokers',
-    [['Brokers', '/brokers']],
-  ],
   [
     'skill',
     './skill-detail.js',

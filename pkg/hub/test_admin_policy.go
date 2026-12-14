@@ -445,7 +445,6 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.CloudRunEphemeralAgents:              testAdminPolicyDeny,
 	experiments.BrokerLayoutRepair:                   testAdminPolicyDeny,
 	experiments.K8sWorkloadIdentitySetup:             testAdminPolicyDeny,
-	experiments.FlatRuntimeBrokers:                   testAdminPolicyDeny,
 	experiments.FlatCloudRunTarget:                   testAdminPolicyDeny,
 	"hub.conduit":                                    testAdminPolicyDeny,
 	experiments.ConduitDeliver:                       testAdminPolicyDeny,

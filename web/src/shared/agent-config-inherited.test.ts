@@ -224,11 +224,10 @@ describe('resolveInheritedGCPIdentity ladder (ptone/scion#8185)', () => {
     { id: 'sa-hub', email: 'hub-sa@example.iam.gserviceaccount.com', displayName: '' },
   ];
 
-  it('resolves per-broker default for a flat broker when hub.flat_runtime_brokers is on, beating project block/assign and hub defaults', async () => {
+  it('resolves per-broker default for a flat broker, beating project block/assign and hub defaults', async () => {
     const { resolveInheritedGCPIdentity } = await import('./agent-config-inherited.js');
     for (const projectMode of ['block', 'passthrough', 'assign']) {
       const Sources = {
-        flatBrokersEnabled: true,
         broker: { id: 'flat-cr-1', name: 'Cloud Run US', flat: true },
         gcpServiceAccounts: accounts,
         projectSettings: {
@@ -255,30 +254,9 @@ describe('resolveInheritedGCPIdentity ladder (ptone/scion#8185)', () => {
     }
   });
 
-  it('ignores per-broker default when hub.flat_runtime_brokers is off', async () => {
-    const { resolveInheritedGCPIdentity } = await import('./agent-config-inherited.js');
-    const sources = {
-      flatBrokersEnabled: false,
-      broker: { id: 'flat-cr-1', name: 'Cloud Run US', flat: true },
-      gcpServiceAccounts: accounts,
-      projectSettings: {
-        defaultGCPIdentityMode: 'block',
-        defaultGCPIdentityServiceAccountIDByBroker: { 'flat-cr-1': 'sa-broker' },
-      },
-    };
-    expect(resolveInheritedGCPIdentity(sources)).toEqual({
-      rung: 'project',
-      mode: 'block',
-      value: 'Block',
-      source: FROM_PROJECT,
-    });
-    expect(resolveInheritedPlaceholders(sources).gcp_identity).toBeUndefined();
-  });
-
   it('ignores per-broker default on a legacy profile-based broker and uses per-profile default instead', async () => {
     const { resolveInheritedGCPIdentity } = await import('./agent-config-inherited.js');
     const sources = {
-      flatBrokersEnabled: true,
       broker: { id: 'legacy-1', name: 'Legacy Broker', flat: false },
       profile: 'k8s-prod',
       gcpServiceAccounts: accounts,
@@ -301,7 +279,6 @@ describe('resolveInheritedGCPIdentity ladder (ptone/scion#8185)', () => {
     const { resolveInheritedGCPIdentity } = await import('./agent-config-inherited.js');
     expect(
       resolveInheritedGCPIdentity({
-        flatBrokersEnabled: true,
         broker: { id: 'flat-other', name: 'Other Flat', flat: true },
         gcpServiceAccounts: accounts,
         projectSettings: {
@@ -321,7 +298,6 @@ describe('resolveInheritedGCPIdentity ladder (ptone/scion#8185)', () => {
 
     expect(
       resolveInheritedGCPIdentity({
-        flatBrokersEnabled: true,
         broker: { id: 'flat-other', name: 'Other Flat', flat: true },
         gcpServiceAccounts: accounts,
         projectSettings: {

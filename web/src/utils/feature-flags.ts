@@ -59,7 +59,6 @@ const DEFAULT_ON_FLAGS = new Set([
   'hub.decision_retention',
   'hub.effective_permissions',
   'hub.exec_schedules',
-  'hub.flat_runtime_brokers',
   'hub.system_one',
   'hub.user_delete_force_cascade',
   'hub.view_as_member',
@@ -496,14 +495,6 @@ export const EXEC_SCHEDULES_FLAG = 'hub.exec_schedules';
 export function execSchedulesEnabled(): boolean {
   return isFeatureEnabled(EXEC_SCHEDULES_FLAG);
 }
-
-/**
- * Brokers area (broker UI Option A, slice A1): with the registered
- * experiment hub.flat_runtime_brokers on, /brokers and /brokers/{id} render
- * the new Brokers area; with it off, the existing pages. Presentation only:
- * every hub check is server-side. Default ON.
- */
-export const FLAT_BROKERS_FLAG = 'hub.flat_runtime_brokers';
 
 /**
  * GitHub App events as triggers (hub.github_triggers, ptone/scion#836):

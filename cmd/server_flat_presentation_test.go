@@ -38,7 +38,7 @@ import (
 func TestFlatColocatedPresenter_PublishesPresentationOnTick(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
-	srv := flatTestHub(t, s, true)
+	srv := flatTestHub(t, s)
 	inst := flatTestInstance()
 	prep, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), inst, nil, t.TempDir(),
 		hub.EmbeddedFlatRegistrationOptions{Endpoint: "http://localhost:9800"}, fakeDockerProbe("daemon-1", nil))
@@ -70,26 +70,9 @@ func TestFlatColocatedPresenter_PublishesPresentationOnTick(t *testing.T) {
 	assert.Equal(t, int64(2), *row.PresentationSeq)
 }
 
-// With the experiment off, the co-located loop publishes nothing.
-func TestFlatColocatedPresenter_ExperimentOffWritesNothing(t *testing.T) {
-	ctx := context.Background()
-	s := newTestStore(t)
-	on := flatTestHub(t, s, true)
-	inst := flatTestInstance()
-	prep, err := prepareFlatInstance(ctx, on, runtime.NewDockerRuntime(), inst, nil, t.TempDir(),
-		hub.EmbeddedFlatRegistrationOptions{Endpoint: "http://localhost:9800"}, fakeDockerProbe("daemon-1", nil))
-	require.NoError(t, err)
-
-	off := flatTestHub(t, s, false)
-	res, err := newFlatColocatedPresenter(off, prep.identity.RuntimeBrokerID, prep.identity.RuntimeTarget.ID, inst, 1_000).publish(ctx, time.Now())
-	require.NoError(t, err)
-	assert.Equal(t, "experiment_off", res.Ignored)
-	row, err := s.GetRuntimeBroker(ctx, prep.identity.RuntimeBrokerID)
-	require.NoError(t, err)
-	assert.Nil(t, row.RuntimeTargetPresentation)
-	assert.Nil(t, row.PresentationEpoch)
-
-	assert.Nil(t, newFlatColocatedPresenter(nil, "b", "t", inst, 1), "no Hub, no presenter")
+// With no Hub, no co-located presenter is built.
+func TestFlatColocatedPresenter_NilHubReturnsNil(t *testing.T) {
+	assert.Nil(t, newFlatColocatedPresenter(nil, "b", "t", flatTestInstance(), 1), "no Hub, no presenter")
 }
 
 // fixedControlChannel is a control channel state that never changes.
@@ -103,7 +86,7 @@ func (c fixedControlChannel) IsControlChannelConnected() bool { return bool(c) }
 func TestFlatColocatedHeartbeat_LoopPublishesPresentation(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
-	srv := flatTestHub(t, s, true)
+	srv := flatTestHub(t, s)
 	inst := flatTestInstance()
 	prep, err := prepareFlatInstance(ctx, srv, runtime.NewDockerRuntime(), inst, nil, t.TempDir(),
 		hub.EmbeddedFlatRegistrationOptions{Endpoint: "http://localhost:9800"}, fakeDockerProbe("daemon-1", nil))

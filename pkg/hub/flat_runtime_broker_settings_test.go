@@ -26,18 +26,10 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 )
 
 // P1.1 Hub-side tests of the flat Runtime Broker contract that run for real
 // (.design/flat-runtime-brokers-contract.md section 15, groups A and D).
-
-func TestFlatRuntimeBrokersExperiment_DefaultOnInHub(t *testing.T) {
-	srv := &Server{experiments: experiments.Default()}
-	if !srv.experimentEnabled(experiments.FlatRuntimeBrokers) {
-		t.Fatal("hub.flat_runtime_brokers must be on without an override")
-	}
-}
 
 func TestFlatRuntimeBrokerErrorCodes_FrozenValues(t *testing.T) {
 	want := map[string]string{
