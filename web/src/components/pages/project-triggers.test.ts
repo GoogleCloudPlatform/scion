@@ -1259,4 +1259,76 @@ describe('scion-page-project-triggers', () => {
     await memberEl.updateComplete;
     memberEl.remove();
   });
+
+  it('passes loaded triggers to scion-trigger-event-list and switches to rules tab on inspect-trigger', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    window.history.replaceState({}, '', '/projects/proj-1/triggers?tab=events');
+
+    const loadedTrigger = {
+      id: 'tr-1',
+      projectId: 'proj-1',
+      name: 'Deploy watcher',
+      source: { kind: 'webhook', id: 'ep-1' },
+      match: { rules: [] },
+      subject: {},
+      status: 'active',
+      revision: 3,
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-20T09:00:00Z',
+      updatedAt: '2026-11-20T09:00:00Z',
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/projects/proj-1/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [loadedTrigger], totalCount: 1 }));
+        }
+        if (url.includes('/projects/proj-1/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/projects/proj-1/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [], totalCount: 0 }));
+        }
+        if (url.includes('/projects/proj-1/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/projects/proj-1/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/projects/proj-1')) {
+          return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha', slug: 'alpha' }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const evList = el.shadowRoot?.querySelector('scion-trigger-event-list') as
+        | (HTMLElement & { triggers?: Array<{ id: string }> })
+        | null;
+      expect(evList?.triggers?.map((t) => t.id)).toEqual(['tr-1']);
+    });
+
+    const evList = el.shadowRoot?.querySelector('scion-trigger-event-list') as HTMLElement;
+    evList.dispatchEvent(
+      new CustomEvent('inspect-trigger', {
+        detail: { triggerId: 'tr-1' },
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      })
+    );
+    await el.updateComplete;
+
+    expect(new URLSearchParams(window.location.search).get('tab')).toBe('rules');
+    const rulesPanel = el.shadowRoot?.querySelector('sl-tab-panel[name="rules"]');
+    expect(rulesPanel?.hasAttribute('active')).toBe(true);
+    el.remove();
+  });
 });
