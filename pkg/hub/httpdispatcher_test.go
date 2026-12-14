@@ -2619,6 +2619,11 @@ func TestBuildCreateRequest_GoldenPayload(t *testing.T) {
 
 	// RequestID is api.NewUUID() on every call; normalize before comparing.
 	req.RequestID = "REQUEST_ID"
+	// HubVersion varies with VCS build stamping; assert and normalize.
+	if req.HubVersion != hubBuildToken() {
+		t.Errorf("HubVersion = %q, want %q", req.HubVersion, hubBuildToken())
+	}
+	req.HubVersion = "HUB_VERSION"
 
 	got, err := json.MarshalIndent(req, "", "  ")
 	if err != nil {
@@ -2661,7 +2666,12 @@ func TestBuildCreateRequest_GoldenPayload(t *testing.T) {
       "read_only": true
     }
   ],
-  "workspaceMode": "worktree-per-agent"
+  "workspaceMode": "worktree-per-agent",
+  "hubVersion": "HUB_VERSION",
+  "hubCapabilities": [
+    "env_classifications",
+    "git_token_remote"
+  ]
 }`
 
 	if strings.TrimSpace(string(got)) != strings.TrimSpace(want) {
