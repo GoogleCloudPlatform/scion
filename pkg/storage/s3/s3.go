@@ -17,19 +17,20 @@
 package s3
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -41,10 +42,16 @@ import (
 )
 
 const (
-	defaultSignedURLExpiry = 15 * time.Minute
-	maxSignedURLExpiry     = 7 * 24 * time.Hour
-	defaultCustomRegion    = "us-east-1"
-	maxS3BatchKeys         = 1000
+	defaultSignedURLExpiry         = 15 * time.Minute
+	maxSignedURLExpiry             = 7 * 24 * time.Hour
+	defaultCustomRegion            = "us-east-1"
+	maxS3BatchKeys                 = 1000
+	defaultSpoolMemThreshold int64 = 4 << 20 // 4 MiB
+)
+
+var (
+	uploadSpoolMemThreshold = defaultSpoolMemThreshold
+	uploadSpoolTempDir      = ""
 )
 
 // S3Storage implements storage.Storage using an S3-compatible object store.
@@ -339,34 +346,100 @@ func (s *S3Storage) GenerateSignedURL(ctx context.Context, objectPath string, op
 	return result, nil
 }
 
-type countingReader struct {
-	r io.Reader
-	n int64
-}
-
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += int64(n)
-	return n, err
-}
-
-type countingReadSeeker struct {
-	rs io.ReadSeeker
-	n  int64
-}
-
-func (c *countingReadSeeker) Read(p []byte) (int, error) {
-	n, err := c.rs.Read(p)
-	c.n += int64(n)
-	return n, err
-}
-
-func (c *countingReadSeeker) Seek(offset int64, whence int) (int64, error) {
-	pos, err := c.rs.Seek(offset, whence)
-	if err == nil && offset == 0 && whence == io.SeekStart {
-		c.n = 0
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	buf := make([]byte, 32*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			nw, writeErr := dst.Write(buf[:n])
+			total += int64(nw)
+			if writeErr != nil {
+				return total, writeErr
+			}
+			if nw != n {
+				return total, io.ErrShortWrite
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return total, nil
+			}
+			return total, readErr
+		}
 	}
-	return pos, err
+}
+
+// prepareUploadBody ensures PutObject always receives an io.ReadSeeker with an
+// exact Content-Length. Seekable readers are measured in place without
+// buffering; non-seekable readers are spooled in memory up to
+// uploadSpoolMemThreshold and spilled to a private temporary file beyond that.
+func prepareUploadBody(ctx context.Context, r io.Reader) (io.ReadSeeker, int64, func(), error) {
+	if rs, ok := r.(io.ReadSeeker); ok {
+		cur, err := rs.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return nil, 0, nil, fmt.Errorf("s3 upload: determine current offset: %w", err)
+		}
+		end, err := rs.Seek(0, io.SeekEnd)
+		if err != nil {
+			return nil, 0, nil, fmt.Errorf("s3 upload: determine body length: %w", err)
+		}
+		if _, err := rs.Seek(cur, io.SeekStart); err != nil {
+			return nil, 0, nil, fmt.Errorf("s3 upload: restore body offset: %w", err)
+		}
+		size := end - cur
+		if size < 0 {
+			size = 0
+		}
+		return rs, size, func() {}, nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, 0, nil, err
+	}
+
+	threshold := uploadSpoolMemThreshold
+	if threshold < 0 {
+		threshold = 0
+	}
+
+	var buf bytes.Buffer
+	nMem, err := copyWithContext(ctx, &buf, io.LimitReader(r, threshold+1))
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("s3 upload: buffer body: %w", err)
+	}
+	if nMem <= threshold {
+		data := buf.Bytes()
+		return bytes.NewReader(data), int64(len(data)), func() {}, nil
+	}
+
+	f, err := os.CreateTemp(uploadSpoolTempDir, "scion-s3-upload-*")
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("s3 upload: create spool file: %w", err)
+	}
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}
+
+	n1, err := copyWithContext(ctx, f, &buf)
+	if err != nil {
+		cleanup()
+		return nil, 0, nil, fmt.Errorf("s3 upload: write spool file: %w", err)
+	}
+	n2, err := copyWithContext(ctx, f, r)
+	if err != nil {
+		cleanup()
+		return nil, 0, nil, fmt.Errorf("s3 upload: spill body to spool file: %w", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, 0, nil, fmt.Errorf("s3 upload: rewind spool file: %w", err)
+	}
+	return f, n1 + n2, cleanup, nil
 }
 
 // Upload uploads data to the specified path.
@@ -376,9 +449,17 @@ func (s *S3Storage) Upload(ctx context.Context, objectPath string, reader io.Rea
 		return nil, err
 	}
 
+	body, size, cleanup, err := prepareUploadBody(ctx, reader)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
 	input := &s3.PutObjectInput{
-		Bucket: aws.String(s.bucket),
-		Key:    aws.String(key),
+		Bucket:        aws.String(s.bucket),
+		Key:           aws.String(key),
+		Body:          body,
+		ContentLength: aws.Int64(size),
 	}
 	if opts.ContentType != "" {
 		input.ContentType = aws.String(opts.ContentType)
@@ -406,18 +487,6 @@ func (s *S3Storage) Upload(ctx context.Context, objectPath string, reader io.Rea
 		})
 	}
 
-	var bytesRead func() int64
-	if rs, ok := reader.(io.ReadSeeker); ok {
-		crs := &countingReadSeeker{rs: rs}
-		input.Body = crs
-		bytesRead = func() int64 { return crs.n }
-	} else {
-		cr := &countingReader{r: reader}
-		input.Body = cr
-		bytesRead = func() int64 { return cr.n }
-		optFns = append(optFns, s3.WithAPIOptions(v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware))
-	}
-
 	out, err := s.client.PutObject(ctx, input, optFns...)
 	if err != nil {
 		return nil, mapS3Error("upload object", err)
@@ -425,7 +494,7 @@ func (s *S3Storage) Upload(ctx context.Context, objectPath string, reader io.Rea
 
 	return &storage.Object{
 		Name:        key,
-		Size:        bytesRead(),
+		Size:        size,
 		ContentType: opts.ContentType,
 		ETag:        aws.ToString(out.ETag),
 		Updated:     time.Now().UTC(),

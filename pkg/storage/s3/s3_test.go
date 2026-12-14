@@ -367,6 +367,114 @@ func TestS3Storage_CoreCRUDAndStreaming(t *testing.T) {
 	}
 }
 
+func TestS3Storage_UploadNonSeekableSpoolAndSpill(t *testing.T) {
+	srv := newFakeS3Server("test-bucket")
+	defer srv.close()
+	stor := newTestS3Storage(t, srv)
+	ctx := context.Background()
+
+	// Isolate temp-file spill directory and use a small threshold so both paths
+	// are exercised cleanly without large allocations.
+	origThreshold := uploadSpoolMemThreshold
+	origTempDir := uploadSpoolTempDir
+	tmpDir := t.TempDir()
+	uploadSpoolMemThreshold = 64
+	uploadSpoolTempDir = tmpDir
+	t.Cleanup(func() {
+		uploadSpoolMemThreshold = origThreshold
+		uploadSpoolTempDir = origTempDir
+	})
+
+	t.Run("in-memory spool for struct{io.Reader} payload <= threshold", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("a"), 64)
+		obj, err := stor.Upload(ctx, "spool/in-mem.bin", struct{ io.Reader }{bytes.NewReader(payload)}, storage.UploadOptions{
+			ContentType: "application/octet-stream",
+		})
+		if err != nil {
+			t.Fatalf("Upload(in-mem) failed: %v", err)
+		}
+		if obj.Size != int64(len(payload)) {
+			t.Fatalf("Size = %d, want %d", obj.Size, len(payload))
+		}
+		rc, dlObj, err := stor.Download(ctx, "spool/in-mem.bin")
+		if err != nil {
+			t.Fatalf("Download(in-mem) failed: %v", err)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if !bytes.Equal(got, payload) || dlObj.Size != int64(len(payload)) {
+			t.Fatalf("downloaded mismatch: len=%d obj.Size=%d", len(got), dlObj.Size)
+		}
+		entries, err := os.ReadDir(tmpDir)
+		if err != nil {
+			t.Fatalf("ReadDir(%s): %v", tmpDir, err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("unexpected temp files created for in-memory payload: %v", entries)
+		}
+	})
+
+	t.Run("temp-file spill for io.Pipe payload > threshold with zero leaks", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("0123456789abcdef"), 16) // 256 bytes > 64-byte threshold
+		pr, pw := io.Pipe()
+		go func() {
+			_, _ = pw.Write(payload)
+			_ = pw.Close()
+		}()
+		obj, err := stor.Upload(ctx, "spool/spilled.bin", pr, storage.UploadOptions{
+			ContentType: "application/octet-stream",
+			Idempotent:  true,
+		})
+		if err != nil {
+			t.Fatalf("Upload(spilled) failed: %v", err)
+		}
+		if obj.Size != int64(len(payload)) {
+			t.Fatalf("Size = %d, want %d", obj.Size, len(payload))
+		}
+		rc, dlObj, err := stor.Download(ctx, "spool/spilled.bin")
+		if err != nil {
+			t.Fatalf("Download(spilled) failed: %v", err)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if !bytes.Equal(got, payload) || dlObj.Size != int64(len(payload)) {
+			t.Fatalf("downloaded mismatch: len=%d obj.Size=%d", len(got), dlObj.Size)
+		}
+		entries, err := os.ReadDir(tmpDir)
+		if err != nil {
+			t.Fatalf("ReadDir(%s): %v", tmpDir, err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("temp file leaked after Upload returned: %v", entries)
+		}
+	})
+
+	t.Run("partially-read io.ReadSeeker uploads exact remaining bytes", func(t *testing.T) {
+		rs := strings.NewReader("prefix-REMAINDER")
+		if _, err := rs.Seek(7, io.SeekStart); err != nil {
+			t.Fatalf("Seek: %v", err)
+		}
+		obj, err := stor.Upload(ctx, "spool/partial-seek.txt", rs, storage.UploadOptions{
+			ContentType: "text/plain",
+		})
+		if err != nil {
+			t.Fatalf("Upload(partial-seek) failed: %v", err)
+		}
+		if obj.Size != 9 {
+			t.Fatalf("Size = %d, want 9", obj.Size)
+		}
+		rc, _, err := stor.Download(ctx, "spool/partial-seek.txt")
+		if err != nil {
+			t.Fatalf("Download: %v", err)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(got) != "REMAINDER" {
+			t.Fatalf("got %q, want %q", string(got), "REMAINDER")
+		}
+	})
+}
+
 func TestS3Storage_UploadIfGenerationMatch(t *testing.T) {
 	srv := newFakeS3Server("test-bucket")
 	defer srv.close()

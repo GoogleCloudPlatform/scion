@@ -156,6 +156,13 @@ func (f *fakeS3Server) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeS3Server) handlePutObject(w http.ResponseWriter, r *http.Request, key string) {
+	// Real AWS S3 rejects unknown-length chunked PUTs that omit both
+	// Content-Length and x-amz-decoded-content-length with 501 NotImplemented.
+	if r.ContentLength < 0 && r.Header.Get("X-Amz-Decoded-Content-Length") == "" {
+		writeS3Error(w, http.StatusNotImplemented, "NotImplemented", "A header you provided implies functionality that is not implemented")
+		return
+	}
+
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeS3Error(w, http.StatusInternalServerError, "InternalError", err.Error())
