@@ -727,6 +727,7 @@ func TestServerPreflight_ReportAndExitCodes(t *testing.T) {
 			preflight.BrokerRetiredMarkersCheckName,
 			serverStartupConfigCheckName,
 			preflight.Layer1ServerEnvCheckName,
+			preflight.NotificationSecretsCheckName,
 			preflight.ProfilesCheckName,
 			preflight.TransportProxyCheckName,
 		}, rep.Checks)

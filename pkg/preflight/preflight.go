@@ -128,6 +128,7 @@ func NewRegistry() *Registry { return &Registry{checks: map[string]Check{}} }
 // to.
 func NewDefaultRegistry() *Registry {
 	r := NewSettingsRegistry()
+	r.Register(NotificationSecretsCheck())
 	r.Register(ProfilesCheck())
 	return r
 }

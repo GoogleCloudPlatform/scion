@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -3285,4 +3286,49 @@ func (o *OperationalSettings) DecisionRetention() opsettings.DecisionRetentionCo
 		return opsettings.DefaultDecisionRetentionConfig()
 	}
 	return cfg
+}
+
+// MigrateNotificationChannelSecrets runs the idempotent, fail-closed startup
+// migration of hub_settings["notifications"] into the Hub secret store and
+// refreshes ops when the row changed so the subsequent ApplySnapshot sees the
+// migrated channel IDs and SecretVersions.
+func MigrateNotificationChannelSecrets(ctx context.Context, ops *OperationalSettings, srv *Server, log *slog.Logger) error {
+	if ops == nil || srv == nil {
+		return nil
+	}
+	hs := notifsecrets.HubSecretStore{
+		Backend:       srv.secretBackend,
+		Store:         srv.store,
+		HubID:         srv.hubID,
+		Cipher:        srv.cipher,
+		OpenHubSecret: srv.openHubSecret,
+	}
+	migrated, err := notifsecrets.MigrateStoredChannels(ctx, ops.store, hs, log)
+	if err != nil {
+		return err
+	}
+	if migrated {
+		if _, err := ops.Refresh(ctx); err != nil {
+			return fmt.Errorf("refreshing operational settings after notification secret migration: %w", err)
+		}
+	}
+	return nil
+}
+
+// ExtractNotificationChannelSeed extracts sensitive notification channel
+// parameters from a bootstrap settings document into srv's Hub secret store,
+// returning the stripped document with deterministic channel IDs and
+// SecretVersions populated.
+func ExtractNotificationChannelSeed(ctx context.Context, srv *Server, bootstrapDoc json.RawMessage, existingValue json.RawMessage, log *slog.Logger) (json.RawMessage, error) {
+	if srv == nil {
+		return bootstrapDoc, nil
+	}
+	hs := notifsecrets.HubSecretStore{
+		Backend:       srv.secretBackend,
+		Store:         srv.store,
+		HubID:         srv.hubID,
+		Cipher:        srv.cipher,
+		OpenHubSecret: srv.openHubSecret,
+	}
+	return notifsecrets.ExtractSeedDoc(ctx, hs, bootstrapDoc, existingValue, log)
 }

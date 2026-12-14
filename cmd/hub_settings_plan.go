@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"gopkg.in/yaml.v3"
 )
@@ -619,6 +620,14 @@ func maskSensitiveSettings(v interface{}) interface{} {
 func maskSettingsAt(v interface{}, path []string, masked bool) interface{} {
 	switch t := v.(type) {
 	case map[string]interface{}:
+		// Notification channel objects use selective per-channel-type masking
+		// (matching pkg/hub maskSensitiveFields): non-secret params (such as
+		// slack.channel or email.host) and channel metadata (id, type) stay
+		// readable, while sensitive and unknown params fail closed to
+		// settingsMaskedValue.
+		if !masked && strings.Join(path, ".") == "server.notification_channels" {
+			return maskNotificationChannelMap(t)
+		}
 		out := make(map[string]interface{}, len(t))
 		for k, e := range t {
 			p := append(append([]string(nil), path...), k)
@@ -646,12 +655,39 @@ func maskSettingsAt(v interface{}, path []string, masked bool) interface{} {
 	}
 }
 
+func maskNotificationChannelMap(ch map[string]interface{}) map[string]interface{} {
+	chType, _ := ch["type"].(string)
+	out := make(map[string]interface{}, len(ch))
+	for k, e := range ch {
+		if k != "params" {
+			p := []string{"server", "notification_channels", k}
+			out[k] = maskSettingsAt(e, p, settingsSensitiveName(k))
+			continue
+		}
+		paramsMap, ok := e.(map[string]interface{})
+		if !ok {
+			// Non-map params value: fail closed and mask.
+			out[k] = maskSettingsAt(e, []string{"server", "notification_channels", "params"}, true)
+			continue
+		}
+		maskedParams := make(map[string]interface{}, len(paramsMap))
+		for pk, pv := range paramsMap {
+			p := []string{"server", "notification_channels", "params", pk}
+			sensitive := config.IsSensitiveNotificationParam(chType, pk) || settingsSensitiveName(pk)
+			maskedParams[pk] = maskSettingsAt(pv, p, sensitive)
+		}
+		out[k] = maskedParams
+	}
+	return out
+}
+
 // settingsHubMaskedPaths are the body paths whose values the Hub masks on
 // GET by position rather than name (pkg/hub maskSensitiveFields): the
-// database URL (a DSN can carry a password), telemetry.cloud.headers, and the
-// params of each notification channel (server.notification_channels[*]
-// .params; list positions are not part of the path). Every other field the
-// Hub masks has a secret-looking name.
+// database URL (a DSN can carry a password), telemetry.cloud.headers, and
+// sensitive params of each notification channel (server.notification_channels[*]
+// .params, selectively masked via maskNotificationChannelMap; list positions
+// are not part of the path). Every other field the Hub masks has a
+// secret-looking name.
 var settingsHubMaskedPaths = map[string]bool{
 	"server.database.url":                 true,
 	"telemetry.cloud.headers":             true,
