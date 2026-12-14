@@ -305,6 +305,78 @@ func TestManagerShutdown_SelfManagedTracking(t *testing.T) {
 	mgr.mu.RUnlock()
 }
 
+func TestDiscoverPlugins_SkipsDisabledAndSuppressesAutoDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.Default()
+
+	brokerDir := filepath.Join(dir, "broker")
+	require.NoError(t, os.MkdirAll(brokerDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(brokerDir, "scion-plugin-telegram"), []byte("#!/bin/sh\n"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(brokerDir, "scion-plugin-discord"), []byte("#!/bin/sh\n"), 0755))
+
+	cfg := PluginsConfig{
+		Broker: map[string]PluginEntry{
+			"telegram": {
+				ConfigFile: "/etc/scion/telegram.yaml",
+				Disabled:   true,
+			},
+			"discord": {
+				ConfigFile: "/etc/scion/discord.yaml",
+			},
+		},
+	}
+
+	discovered := DiscoverPlugins(cfg, dir, logger)
+	require.Len(t, discovered, 1)
+	assert.Equal(t, "discord", discovered[0].Name)
+}
+
+type closeTrackingGRPCClient struct {
+	stubGRPCClient
+	closed bool
+}
+
+func (c *closeTrackingGRPCClient) Close() error {
+	c.closed = true
+	return nil
+}
+
+func TestManager_UnloadPlugin_GRPCAndIdempotent(t *testing.T) {
+	mgr := NewManager(slog.Default())
+	adapter := &closeTrackingGRPCClient{}
+	mgr.NewGRPCBrokerAdapter = func(_ PluginEntry, _ *slog.Logger) (GRPCBrokerClient, error) {
+		return adapter, nil
+	}
+
+	// Disabled gRPC plugin is skipped by LoadAll.
+	err := mgr.LoadAll(PluginsConfig{
+		Broker: map[string]PluginEntry{
+			"slack": {Mode: "grpc", Address: "localhost:9090", Disabled: true},
+		},
+	}, t.TempDir())
+	require.NoError(t, err)
+	assert.False(t, mgr.HasPlugin(PluginTypeBroker, "slack"))
+
+	// Load an enabled gRPC plugin, then unload it.
+	err = mgr.LoadOne(PluginTypeBroker, "slack", PluginEntry{Mode: "grpc", Address: "localhost:9090"}, "")
+	require.NoError(t, err)
+	assert.True(t, mgr.HasPlugin(PluginTypeBroker, "slack"))
+
+	// Seed a supervision entry to confirm UnloadPlugin clears it.
+	mgr.supervisedLoaded(PluginTypeBroker + ":slack")
+	_, supOk := mgr.BrokerSupervision("slack")
+	assert.True(t, supOk)
+
+	require.NoError(t, mgr.UnloadPlugin(PluginTypeBroker, "slack"))
+	assert.False(t, mgr.HasPlugin(PluginTypeBroker, "slack"))
+	assert.True(t, adapter.closed, "UnloadPlugin should close gRPC adapter")
+	_, supOk = mgr.BrokerSupervision("slack")
+	assert.False(t, supOk, "UnloadPlugin should remove plugin from supervisor")
+
+	// Unloading again is idempotent.
+	require.NoError(t, mgr.UnloadPlugin(PluginTypeBroker, "slack"))
+}
+
 type infoStubGRPCClient struct {
 	stubGRPCClient
 	info *PluginInfo

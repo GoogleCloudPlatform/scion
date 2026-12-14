@@ -752,12 +752,14 @@ var hubOperations = []OperationSpec{
 	{
 		ID:          "hub.integrations.update",
 		Domain:      "hub",
-		Description: "Update an integration's settings and restart an integration. The route guard checks hub.integrations.read, so a token needs hub_integrations:read and hub_integrations:update. A config update that sets secrets or any settings key outside the configuration set requires an interactive session",
+		Description: "Update an integration's settings, restart, disable, or enable an integration. The route guard checks hub.integrations.read, so a token needs hub_integrations:read and hub_integrations:update. A config update that sets secrets or any settings key outside the configuration set requires an interactive session",
 		EntryPoints: []EntryPoint{
 			// handleAdminIntegrationByName (handlers_integrations.go)
 			// checks hub.integrations.update for every write.
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/integrations/{name}/config", Method: "PUT"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/integrations/{name}/restart", Method: "POST"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/integrations/{name}/disable", Method: "POST"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/integrations/{name}/enable", Method: "POST"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},

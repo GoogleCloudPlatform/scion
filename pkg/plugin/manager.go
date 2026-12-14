@@ -168,6 +168,9 @@ func (m *Manager) LoadAll(cfg PluginsConfig, pluginsDir string) error {
 
 	// Handle gRPC mode entries before standard discovery.
 	for name, entry := range cfg.Broker {
+		if entry.Disabled {
+			continue
+		}
 		if entry.ResolvedDeploymentMode() == DeploymentModeHA {
 			if err := m.loadGRPCPlugin(PluginTypeBroker, name, entry); err != nil {
 				m.logger.Error("Failed to load gRPC plugin",
@@ -217,6 +220,9 @@ func (m *Manager) LoadOne(pluginType, name string, entry PluginEntry, pluginsDir
 			return fmt.Errorf("plugin %s/%s: %w", pluginType, name, err)
 		}
 	}
+	lock := m.restartLock(pluginType + ":" + name)
+	lock.Lock()
+	defer lock.Unlock()
 	if pluginsDir != "" {
 		m.mu.Lock()
 		m.pluginsDir = pluginsDir
@@ -1272,6 +1278,48 @@ func (m *Manager) InstallPlugin(name, repoPath, pluginsDir, configFile string) e
 	}
 
 	return m.LoadOne(PluginTypeBroker, name, PluginEntry{ConfigFile: configFile}, pluginsDir)
+}
+
+// UnloadPlugin stops a single loaded plugin (or disconnects a self-managed or
+// gRPC adapter) and removes it from the manager and supervisor without
+// deleting its on-disk configuration. It is idempotent if the plugin is not
+// currently loaded.
+func (m *Manager) UnloadPlugin(pluginType, name string) error {
+	key := pluginType + ":" + name
+	lock := m.restartLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// Remove from supervision first so teardown is never treated as a crash
+	// that triggers an automatic respawn.
+	m.sup.mu.Lock()
+	delete(m.sup.plugins, key)
+	m.sup.mu.Unlock()
+
+	m.mu.Lock()
+	client, hasClient := m.clients[key]
+	raw := m.dispensed[key]
+	self := m.selfManaged[key]
+	adapter, hasGRPC := m.grpcAdapters[key]
+
+	delete(m.clients, key)
+	delete(m.dispensed, key)
+	delete(m.selfManaged, key)
+	delete(m.grpcAdapters, key)
+	delete(m.configs, key)
+	delete(m.configFiles, key)
+	delete(m.pluginEntries, key)
+	m.mu.Unlock()
+
+	if hasClient {
+		m.discardClient(key, client, raw, self, true)
+	}
+	if hasGRPC {
+		if err := adapter.Close(); err != nil {
+			m.logger.Warn("Error closing gRPC plugin adapter during unload", "plugin", key, "error", err)
+		}
+	}
+	return nil
 }
 
 // BeginShutdown records that the owner has started shutting down, before

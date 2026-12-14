@@ -3845,6 +3845,10 @@
           "type": "string",
           "enum": ["native", "discord", "slack", "telegram", "gchat", "teams"],
           "description": "Optional conversation surface this broker plugin binds to (overrides name-based mapping for custom-named instances such as slack-eu)."
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "When true, the plugin is kept configured but not started or wired into the event bus until re-enabled."
         }
       },
       "additionalProperties": false

@@ -1982,6 +1982,11 @@ type V1PluginEntry struct {
 	// instance before falling back to name-based mapping, allowing custom-named
 	// instances (such as "slack-eu") to bind to their surface.
 	Surface string `json:"surface,omitempty" yaml:"surface,omitempty" koanf:"surface"`
+
+	// Disabled marks the plugin as administratively disabled. When true, the
+	// Hub keeps the plugin's configuration and secrets intact but does not
+	// start or wire the plugin into the event bus until re-enabled.
+	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty" koanf:"disabled"`
 }
 
 // V1TestIdentitiesConfig is server.hub.test_identities in the versioned

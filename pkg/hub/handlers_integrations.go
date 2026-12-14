@@ -108,6 +108,7 @@ type IntegrationManager interface {
 	UpdatePlugin(name string, repoPath string) (plugin.UpdateResult, error)
 	InstallPlugin(name, repoPath, pluginsDir, configFile string) error
 	LoadOne(pluginType, name string, entry plugin.PluginEntry, pluginsDir string) error
+	UnloadPlugin(pluginType, name string) error
 	GetBroker(name string) (eventbus.EventBus, error)
 	GetGRPCBrokerAdapter(name string) plugin.GRPCBrokerClient
 }
@@ -120,6 +121,7 @@ type IntegrationSummary struct {
 	Platform       string             `json:"platform"`
 	SelfManaged    bool               `json:"self_managed"`
 	DeploymentMode string             `json:"deployment_mode"`
+	Disabled       bool               `json:"disabled,omitempty"`
 	HasSecrets     map[string]bool    `json:"has_secrets"`
 	Status         *IntegrationStatus `json:"status,omitempty"`
 }
@@ -130,6 +132,7 @@ type IntegrationDetail struct {
 	Platform       string             `json:"platform"`
 	SelfManaged    bool               `json:"self_managed"`
 	DeploymentMode string             `json:"deployment_mode"`
+	Disabled       bool               `json:"disabled,omitempty"`
 	Settings       map[string]string  `json:"settings"`
 	HasSecrets     map[string]bool    `json:"has_secrets"`
 	Status         *IntegrationStatus `json:"status,omitempty"`
@@ -221,6 +224,18 @@ func lookupKnownPlugin(name string) *KnownPlugin {
 // pluginBuildMu guards concurrent build operations per plugin name.
 var pluginBuildMu sync.Map
 
+// integrationLifecycleMu serializes runtime lifecycle operations (disable,
+// enable, restart, config update) per integration name so settings.yaml,
+// pluginManager state, and FanOutEventBus spokes stay consistent.
+var integrationLifecycleMu sync.Map
+
+func lockIntegrationLifecycle(name string) func() {
+	mu, _ := integrationLifecycleMu.LoadOrStore(name, &sync.Mutex{})
+	m := mu.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
+
 // --- Route dispatchers ---
 
 // handleAdminIntegrations dispatches GET /api/v1/admin/integrations.
@@ -235,7 +250,7 @@ func (s *Server) handleAdminIntegrations(w http.ResponseWriter, r *http.Request)
 }
 
 // handleAdminIntegrationByName dispatches requests under
-// /api/v1/admin/integrations/{name}[/config|/restart|/health|/update|/install].
+// /api/v1/admin/integrations/{name}[/config|/restart|/disable|/enable|/health|/update|/install].
 // Authorization: route guard checks hub.integrations.read for every method.
 // Write operations (PUT/POST/DELETE) require hub.integrations.update via
 // inline Decide. Install and starting an update build and install code on
@@ -301,6 +316,26 @@ func (s *Server) handleAdminIntegrationByName(w http.ResponseWriter, r *http.Req
 			return
 		}
 		s.handleRestartIntegration(w, r, name)
+	case "disable":
+		if actionSub != "" {
+			NotFound(w, "integration endpoint")
+			return
+		}
+		if r.Method != http.MethodPost {
+			MethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		handleDisableIntegration(s, w, r, name)
+	case "enable":
+		if actionSub != "" {
+			NotFound(w, "integration endpoint")
+			return
+		}
+		if r.Method != http.MethodPost {
+			MethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		handleEnableIntegration(s, w, r, name)
 	case "health":
 		if r.Method != http.MethodGet {
 			MethodNotAllowed(w, http.MethodGet)
@@ -367,16 +402,32 @@ func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) 
 		summaries = append(summaries, summary)
 	}
 
-	// Union-merge installed-but-unconfigured plugins from settings.yaml.
-	// When LoadOne fails (e.g. bot_token missing at first install), the plugin
-	// is never in mgr.clients and won't appear above — but it IS in
-	// settings.yaml and should still be listed so the user can configure it.
+	// Union-merge installed-but-unloaded plugins from settings.yaml
+	// (either disabled by an admin, or freshly installed where LoadOne
+	// failed because required fields like bot_token were missing).
 	globalDir, err := config.GetGlobalDir()
 	if err == nil {
 		if vs, err := config.LoadSingleFileVersioned(globalDir); err == nil {
 			if vs.Server != nil && vs.Server.Plugins != nil {
-				for name := range vs.Server.Plugins.Broker {
+				for name, entry := range vs.Server.Plugins.Broker {
 					if seen[name] {
+						continue
+					}
+					if entry.Disabled {
+						pe := plugin.PluginEntry{SelfManaged: entry.SelfManaged, Mode: entry.Mode}
+						summaries = append(summaries, IntegrationSummary{
+							Name:           name,
+							Platform:       resolvePlatform(name),
+							SelfManaged:    entry.SelfManaged,
+							DeploymentMode: string(pe.ResolvedDeploymentMode()),
+							Disabled:       true,
+							Status: &IntegrationStatus{
+								Connected: false,
+								Health:    "disabled",
+								Message:   "Integration is disabled",
+							},
+							HasSecrets: s.checkIntegrationSecrets(r.Context(), name),
+						})
 						continue
 					}
 					summaries = append(summaries, IntegrationSummary{
@@ -402,18 +453,33 @@ func (s *Server) handleGetIntegration(w http.ResponseWriter, r *http.Request, na
 	s.mu.RUnlock()
 
 	if mgr == nil || !mgr.HasPlugin("broker", name) {
-		// Fallback: plugin may be in settings.yaml but not loaded (e.g. bot_token
-		// was missing at startup so LoadOne failed). Return a stub detail so the
-		// UI can show the configuration form instead of an error toast.
-		if installedPluginSettingsEntry(name) != nil {
-			writeJSON(w, http.StatusOK, IntegrationDetail{
-				Name:     name,
-				Platform: resolvePlatform(name),
-				Settings: map[string]string{},
-				Status: &IntegrationStatus{
+		// Fallback: plugin may be in settings.yaml but not loaded (either
+		// disabled by an admin, or freshly installed before required fields
+		// like bot_token were configured). Return its preserved configuration
+		// so the UI can display and edit it.
+		if entry := installedPluginSettingsEntry(name); entry != nil {
+			pe := plugin.PluginEntry{SelfManaged: entry.SelfManaged, Mode: entry.Mode}
+			cfg := resolveIntegrationSettingsForEntry(s, r.Context(), name, entry)
+			status := &IntegrationStatus{
+				Connected: false,
+				Message:   "Plugin installed — configure required fields to activate",
+			}
+			if entry.Disabled {
+				status = &IntegrationStatus{
 					Connected: false,
-					Message:   "Plugin installed — configure required fields to activate",
-				},
+					Health:    "disabled",
+					Message:   "Integration is disabled",
+				}
+			}
+			writeJSON(w, http.StatusOK, IntegrationDetail{
+				Name:           name,
+				Platform:       resolvePlatform(name),
+				SelfManaged:    entry.SelfManaged,
+				DeploymentMode: string(pe.ResolvedDeploymentMode()),
+				Disabled:       entry.Disabled,
+				Settings:       filterSensitiveConfig(name, cfg),
+				HasSecrets:     s.checkIntegrationSecrets(r.Context(), name),
+				Status:         status,
 			})
 			return
 		}
@@ -488,10 +554,19 @@ func (s *Server) handleUpdateIntegrationConfig(w http.ResponseWriter, r *http.Re
 	mgr := s.pluginManager
 	s.mu.RUnlock()
 
+	// handleUpdateIntegrationConfig fast-path existence check before taking the
+	// per-integration lifecycle lock (avoiding unbounded map entries for unknown
+	// names); re-checked under the lock.
 	if mgr == nil {
 		NotFound(w, "integration")
 		return
 	}
+	if !mgr.HasPlugin("broker", name) && installedPluginSettingsEntry(name) == nil {
+		NotFound(w, "integration")
+		return
+	}
+
+	defer lockIntegrationLifecycle(name)()
 
 	loaded := mgr.HasPlugin("broker", name)
 	var settingsEntry *config.V1PluginEntry
@@ -670,10 +745,13 @@ func (s *Server) handleUpdateIntegrationConfig(w http.ResponseWriter, r *http.Re
 	}
 
 	// Ensure the plugin is listed in message_broker.types on disk so it
-	// survives future restarts/rebuilds that re-read settings.yaml.
-	if err := config.AddPluginToMessageBrokerTypes(name); err != nil {
-		slog.Warn("Failed to ensure plugin in message_broker.types", "plugin", name, "error", err)
-		// Non-fatal — continue with the config update.
+	// survives future restarts/rebuilds that re-read settings.yaml (skip while
+	// disabled so editing a disabled integration's config does not re-add it).
+	if loaded || settingsEntry == nil || !settingsEntry.Disabled {
+		if err := config.AddPluginToMessageBrokerTypes(name); err != nil {
+			slog.Warn("Failed to ensure plugin in message_broker.types", "plugin", name, "error", err)
+			// Non-fatal — continue with the config update.
+		}
 	}
 
 	// Reconfigure the running integration with updated config.
@@ -688,10 +766,10 @@ func (s *Server) handleUpdateIntegrationConfig(w http.ResponseWriter, r *http.Re
 				return
 			}
 			// The plugin may have been installed mid-session and never wired
-			// into the FanOut at startup. Ensure it has a spoke now.
-			s.ensureBrokerSpoke(mgr, name)
+			// into the FanOut at startup. Reconcile spoke state against settings.yaml.
+			_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeEnsure)
 		}
-	} else {
+	} else if !settingsEntry.Disabled {
 		// The plugin was installed but never loaded (required fields were
 		// missing at install/startup). Now that config and secrets are saved,
 		// try to activate it. Failure is non-fatal: the config is persisted,
@@ -701,11 +779,13 @@ func (s *Server) handleUpdateIntegrationConfig(w http.ResponseWriter, r *http.Re
 			slog.Warn("Config saved but plugin activation failed (likely still missing required fields)",
 				"plugin", name, "error", err)
 		} else {
-			if err := s.refreshBrokerSpoke(mgr, name); err != nil { // also logged inside
+			if err := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeRefresh); err != nil { // also logged inside
 				activationWarnings = append(activationWarnings, fmt.Sprintf("plugin %q activated, but its message routing was not fully restored: %v", name, err))
 			}
 			slog.Info("Plugin activated after config update", "plugin", name)
 		}
+	} else {
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeNone)
 	}
 
 	resp := map[string]interface{}{"status": "ok"}
@@ -720,7 +800,19 @@ func (s *Server) handleRestartIntegration(w http.ResponseWriter, r *http.Request
 	mgr := s.pluginManager
 	s.mu.RUnlock()
 
-	if mgr == nil || !mgr.HasPlugin("broker", name) {
+	if mgr == nil || (!mgr.HasPlugin("broker", name) && installedPluginSettingsEntry(name) == nil) {
+		NotFound(w, "integration")
+		return
+	}
+
+	defer lockIntegrationLifecycle(name)()
+
+	if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeNone)
+		BadRequest(w, "integration is disabled; enable it before restarting")
+		return
+	}
+	if !mgr.HasPlugin("broker", name) {
 		NotFound(w, "integration")
 		return
 	}
@@ -752,9 +844,9 @@ func (s *Server) handleRestartIntegration(w http.ResponseWriter, r *http.Request
 
 	// Replace the FanOut spoke with a fresh RPC connection to the restarted
 	// plugin process. The old spoke wraps a dead connection from the killed
-	// process. refreshBrokerSpoke replaces an existing spoke or adds a new
-	// one if none existed (e.g. first install before a full hub restart).
-	refreshErr := s.refreshBrokerSpoke(mgr, name) // also logged inside
+	// process. reconcileIntegrationRuntimeLocked replaces an existing spoke or
+	// adds a new one if enabled (or tears down if disabled).
+	refreshErr := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeRefresh) // also logged inside
 
 	// Post-restart validation: check that the plugin is wired into the FanOut.
 	warnings := s.validateIntegrationWiring(name)
@@ -802,6 +894,14 @@ func (s *Server) handleIntegrationHealth(w http.ResponseWriter, r *http.Request,
 	s.mu.RUnlock()
 
 	if mgr == nil || !mgr.HasPlugin("broker", name) {
+		if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+			writeJSON(w, http.StatusOK, &IntegrationStatus{
+				Connected: false,
+				Health:    "disabled",
+				Message:   "Integration is disabled",
+			})
+			return
+		}
 		NotFound(w, "integration")
 		return
 	}
@@ -820,6 +920,10 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request,
 	s.mu.RUnlock()
 
 	if mgr == nil || !mgr.HasPlugin("broker", name) {
+		if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+			BadRequest(w, "integration is disabled; enable it before updating")
+			return
+		}
 		NotFound(w, "integration")
 		return
 	}
@@ -881,10 +985,6 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if err := s.reconfigureIntegration(r.Context(), mgr, name); err != nil {
-		slog.Warn("Plugin rebuilt but reconfigure failed", "plugin", name, "error", err)
-	}
-
 	resp := map[string]interface{}{"status": "ok"}
 	var warnings []string
 	if updateRes.Relocated {
@@ -897,8 +997,16 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request,
 			name, filepath.Dir(updateRes.PreviousPath), updateRes.BinaryPath, updateRes.PreviousPath,
 		))
 	}
-	if err := s.refreshBrokerSpoke(mgr, name); err != nil { // also logged inside
-		warnings = append(warnings, fmt.Sprintf("plugin %q updated, but its message routing was not fully restored: %v", name, err))
+	unlock := lockIntegrationLifecycle(name)
+	if entry := installedPluginSettingsEntry(name); entry == nil || !entry.Disabled {
+		if err := s.reconfigureIntegration(r.Context(), mgr, name); err != nil {
+			slog.Warn("Plugin rebuilt but reconfigure failed", "plugin", name, "error", err)
+		}
+	}
+	reconcileErr := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeRefresh)
+	unlock()
+	if reconcileErr != nil { // also logged inside
+		warnings = append(warnings, fmt.Sprintf("plugin %q updated, but its message routing was not fully restored: %v", name, reconcileErr))
 	}
 	if len(warnings) > 0 {
 		resp["warnings"] = warnings
@@ -923,7 +1031,9 @@ func (s *Server) handleInstallIntegration(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if mgr.HasPlugin("broker", name) {
+	defer lockIntegrationLifecycle(name)()
+
+	if mgr.HasPlugin("broker", name) || installedPluginSettingsEntry(name) != nil {
 		BadRequest(w, "integration is already installed")
 		return
 	}
@@ -1047,7 +1157,7 @@ func (s *Server) handleInstallIntegration(w http.ResponseWriter, r *http.Request
 
 	// Wire the newly installed plugin into the FanOut so it receives
 	// Subscribe() calls (and can start its gateway).
-	s.ensureBrokerSpoke(mgr, name)
+	_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeEnsure)
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -1145,7 +1255,7 @@ func (s *Server) handleInstallSelfManaged(w http.ResponseWriter, r *http.Request
 		if err := s.reconfigureIntegration(r.Context(), mgr, name); err != nil {
 			slog.Warn("Self-managed plugin reconfigure failed after LoadOne", "plugin", name, "error", err)
 		}
-		s.ensureBrokerSpoke(mgr, name)
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeEnsure)
 	}
 
 	// 5. Return setup instructions.
@@ -1617,9 +1727,16 @@ func (s *Server) registerBrokerSupervision(m IntegrationManager) {
 		return
 	}
 	w.SetBrokerConfigProvider(func(ctx context.Context, name string) (map[string]string, error) {
+		if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+			return nil, errIntegrationDisabled
+		}
 		return s.resolveIntegrationMergedConfigChecked(ctx, m, name)
 	})
 	w.OnBrokerRestart(func(name string) error {
+		if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+			removeBrokerSpoke(s, name)
+			return nil
+		}
 		return s.refreshBrokerSpoke(m, name)
 	})
 }
@@ -2165,6 +2282,265 @@ func (s *Server) refreshBrokerSpoke(mgr IntegrationManager, name string) error {
 	}
 	slog.Info("Replaced broker spoke after plugin restart", "plugin", name)
 	return nil
+}
+
+// removeBrokerSpoke removes the named plugin's spoke from the FanOut event bus
+// if present. A missing spoke is ignored so teardown is idempotent.
+func removeBrokerSpoke(s *Server, name string) {
+	proxy := s.GetMessageBrokerProxy()
+	if proxy == nil {
+		return
+	}
+	fanout, ok := proxy.bus.(*eventbus.FanOutEventBus)
+	if !ok {
+		return
+	}
+	if err := fanout.RemoveSpoke(name); err != nil && !errors.Is(err, eventbus.ErrSpokeNotFound) {
+		slog.Warn("Failed to remove broker spoke", "plugin", name, "error", err)
+	}
+}
+
+// hasBrokerSpoke reports whether the Hub's message broker is a FanOutEventBus
+// and whether it currently holds a spoke for name.
+func hasBrokerSpoke(s *Server, name string) (bool, bool) {
+	proxy := s.GetMessageBrokerProxy()
+	if proxy == nil {
+		return false, false
+	}
+	fanout, ok := proxy.bus.(*eventbus.FanOutEventBus)
+	if !ok {
+		return false, false
+	}
+	return true, fanout.HasSpoke(name)
+}
+
+// resolveIntegrationSettingsForEntry loads persisted settings for an unloaded
+// plugin entry (e.g. disabled or awaiting initial secrets) without modifying
+// any state.
+func resolveIntegrationSettingsForEntry(s *Server, ctx context.Context, name string, entry *config.V1PluginEntry) map[string]string {
+	if entry == nil {
+		return map[string]string{}
+	}
+	pe := plugin.PluginEntry{SelfManaged: entry.SelfManaged, Mode: entry.Mode}
+	if pe.ResolvedDeploymentMode() == plugin.DeploymentModeHA {
+		if s.entClient != nil {
+			provider := pgprovider.NewPostgresConfigProvider(s.entClient, name)
+			if settings, err := provider.Load(ctx); err == nil && settings != nil {
+				return settings
+			}
+		}
+		if entry.Config != nil {
+			return maps.Clone(entry.Config)
+		}
+		return map[string]string{}
+	}
+	if entry.ConfigFile != "" || len(entry.Config) > 0 {
+		if settings, err := config.ResolvePluginConfig(entry.ConfigFile, entry.Config); err == nil && settings != nil {
+			return settings
+		}
+	}
+	return map[string]string{}
+}
+
+type integrationSpokeAction int
+
+const (
+	integrationSpokeNone integrationSpokeAction = iota
+	integrationSpokeEnsure
+	integrationSpokeRefresh
+)
+
+var errIntegrationDisabled = errors.New("integration is disabled")
+
+// reconcileIntegrationRuntimeLocked aligns the running plugin process and its
+// FanOutEventBus spoke with the persisted disabled flag in settings.yaml.
+// Callers must hold lockIntegrationLifecycle(name).
+//
+// When settings.yaml marks the integration disabled, it removes any spoke,
+// unloads the plugin (which serializes on the manager's per-plugin restart
+// lock and removes supervisor tracking), and removes any spoke a second time
+// so a concurrent supervisor restart hook that ran before UnloadPlugin
+// acquired the restart lock cannot leave a dead spoke behind.
+func reconcileIntegrationRuntimeLocked(s *Server, mgr IntegrationManager, name string, action integrationSpokeAction) error {
+	if entry := installedPluginSettingsEntry(name); entry != nil && entry.Disabled {
+		removeBrokerSpoke(s, name)
+		err := mgr.UnloadPlugin(plugin.PluginTypeBroker, name)
+		removeBrokerSpoke(s, name)
+		return err
+	}
+	switch action {
+	case integrationSpokeEnsure:
+		s.ensureBrokerSpoke(mgr, name)
+	case integrationSpokeRefresh:
+		return s.refreshBrokerSpoke(mgr, name)
+	}
+	return nil
+}
+
+// handleDisableIntegration handles POST /api/v1/admin/integrations/{name}/disable.
+// It persists disabled: true in settings.yaml (preserving the plugin's config
+// file and secrets), removes its FanOut spoke, and stops/unloads the plugin
+// process without requiring a Hub restart.
+func handleDisableIntegration(s *Server, w http.ResponseWriter, r *http.Request, name string) {
+	s.mu.RLock()
+	mgr := s.pluginManager
+	s.mu.RUnlock()
+
+	if mgr == nil || (!mgr.HasPlugin(plugin.PluginTypeBroker, name) && installedPluginSettingsEntry(name) == nil) {
+		NotFound(w, "integration")
+		return
+	}
+
+	defer lockIntegrationLifecycle(name)()
+
+	loaded := mgr.HasPlugin(plugin.PluginTypeBroker, name)
+	entry := installedPluginSettingsEntry(name)
+	if !loaded && entry == nil {
+		NotFound(w, "integration")
+		return
+	}
+
+	// Already disabled and unloaded — reconcile any stray spoke and return idempotently.
+	if !loaded && entry != nil && entry.Disabled {
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeNone)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":   "ok",
+			"disabled": true,
+		})
+		return
+	}
+
+	// If the plugin was loaded without a settings.yaml entry (e.g.
+	// auto-discovered from pluginsDir) and has a config_file, record that
+	// config_file first so re-enabling can restore it.
+	if entry == nil {
+		if configFile := mgr.GetPluginConfigFile(plugin.PluginTypeBroker, name); configFile != "" {
+			if err := config.AddPluginToSettings(name, configFile); err != nil {
+				slog.Error("Failed to persist plugin config_file before disable", "plugin", name, "error", err)
+				InternalError(w)
+				return
+			}
+		}
+	}
+
+	// Persist disabled state before tearing down the live process so a disk
+	// error leaves the running integration untouched.
+	if err := config.SetPluginDisabled(name, true); err != nil {
+		slog.Error("Failed to persist disabled state for integration", "plugin", name, "error", err)
+		InternalError(w)
+		return
+	}
+
+	if err := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeNone); err != nil {
+		slog.Error("Failed to unload integration during disable", "plugin", name, "error", err)
+		InternalError(w)
+		return
+	}
+
+	slog.Info("Disabled integration at runtime", "plugin", name)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status":   "ok",
+		"disabled": true,
+	})
+}
+
+// handleEnableIntegration handles POST /api/v1/admin/integrations/{name}/enable.
+// It clears disabled in settings.yaml, starts/loads the plugin using its
+// preserved configuration and secrets, and wires its FanOut spoke without
+// requiring a Hub restart. On startup or spoke-wiring failure it rolls back
+// to the disabled state.
+func handleEnableIntegration(s *Server, w http.ResponseWriter, r *http.Request, name string) {
+	s.mu.RLock()
+	mgr := s.pluginManager
+	s.mu.RUnlock()
+
+	if mgr == nil || (!mgr.HasPlugin(plugin.PluginTypeBroker, name) && installedPluginSettingsEntry(name) == nil) {
+		NotFound(w, "integration")
+		return
+	}
+
+	defer lockIntegrationLifecycle(name)()
+
+	loaded := mgr.HasPlugin(plugin.PluginTypeBroker, name)
+	entry := installedPluginSettingsEntry(name)
+	if !loaded && entry == nil {
+		NotFound(w, "integration")
+		return
+	}
+
+	// Already enabled and running — ensure spoke is wired and return idempotently.
+	if loaded && (entry == nil || !entry.Disabled) {
+		_ = reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeEnsure)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":   "ok",
+			"disabled": false,
+		})
+		return
+	}
+
+	wasDisabled := entry != nil && entry.Disabled
+	if err := config.SetPluginDisabled(name, false); err != nil {
+		slog.Error("Failed to clear disabled state for integration", "plugin", name, "error", err)
+		InternalError(w)
+		return
+	}
+
+	if err := config.AddPluginToMessageBrokerTypes(name); err != nil {
+		slog.Warn("Failed to ensure plugin in message_broker.types", "plugin", name, "error", err)
+	}
+
+	rollback := func() {
+		if wasDisabled {
+			if rbErr := config.SetPluginDisabled(name, true); rbErr != nil {
+				slog.Error("Failed to roll back disabled state for integration", "plugin", name, "error", rbErr)
+			}
+		}
+		removeBrokerSpoke(s, name)
+		_ = mgr.UnloadPlugin(plugin.PluginTypeBroker, name)
+		removeBrokerSpoke(s, name)
+	}
+
+	if !loaded {
+		// Re-read entry after clearing disabled so activateInstalledIntegration
+		// sees the up-to-date settings entry.
+		enableEntry := installedPluginSettingsEntry(name)
+		if enableEntry == nil {
+			enableEntry = entry
+		}
+		if err := s.activateInstalledIntegration(r.Context(), mgr, name, enableEntry); err != nil {
+			slog.Error("Failed to start integration during enable; rolling back", "plugin", name, "error", err)
+			rollback()
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to enable integration — check server logs for details", nil)
+			return
+		}
+	}
+
+	refreshErr := reconcileIntegrationRuntimeLocked(s, mgr, name, integrationSpokeRefresh)
+	if refreshErr != nil {
+		if hasFanOut, wired := hasBrokerSpoke(s, name); hasFanOut && !wired {
+			slog.Error("Failed to wire broker spoke during enable; rolling back", "plugin", name, "error", refreshErr)
+			rollback()
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to wire integration into event bus — check server logs for details", nil)
+			return
+		}
+	}
+
+	warnings := s.validateIntegrationWiring(name)
+	if refreshErr != nil {
+		warnings = append(warnings, fmt.Sprintf("plugin %q enabled, but its message routing was not fully restored: %v", name, refreshErr))
+	}
+
+	slog.Info("Enabled integration at runtime", "plugin", name)
+	resp := map[string]interface{}{
+		"status":   "ok",
+		"disabled": false,
+	}
+	if len(warnings) > 0 {
+		resp["warnings"] = warnings
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // requirePostgres is a feature gate for Mode 3 (HA) endpoints that require

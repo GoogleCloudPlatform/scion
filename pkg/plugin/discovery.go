@@ -61,7 +61,13 @@ func DiscoverPlugins(cfg PluginsConfig, pluginsDir string, logger *slog.Logger) 
 	var discovered []DiscoveredPlugin
 
 	// 1. From settings configuration
+	configuredNames := make(map[string]bool, len(cfg.Broker))
 	for name, entry := range cfg.Broker {
+		configuredNames[PluginTypeBroker+":"+name] = true
+		if entry.Disabled {
+			logger.Info("Skipping disabled plugin", "type", PluginTypeBroker, "name", name)
+			continue
+		}
 		if entry.ConfigFile != "" {
 			if entry.Config == nil {
 				entry.Config = make(map[string]string)
@@ -97,7 +103,6 @@ func DiscoverPlugins(cfg PluginsConfig, pluginsDir string, logger *slog.Logger) 
 	}
 
 	// 2. Scan filesystem for plugins not already in settings
-	configuredNames := make(map[string]bool)
 	for _, d := range discovered {
 		configuredNames[d.Type+":"+d.Name] = true
 	}

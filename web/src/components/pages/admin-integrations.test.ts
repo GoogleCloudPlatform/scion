@@ -1671,3 +1671,117 @@ describe('Teams and Slack db_path plugin defaults (ptone/scion#5561)', () => {
     expect(input.getAttribute('placeholder')).toBe('slack.db');
   });
 });
+
+describe('Admin integrations — runtime disable and enable', () => {
+  let element: ScionAdminIntegrationsChat | null = null;
+
+  beforeAll(async () => {
+    await import('./admin-integrations-chat.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    vi.restoreAllMocks();
+  });
+
+  it('disables a running integration and switches actions to Enable with Disabled badge', async () => {
+    let disabled = false;
+    const calls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const path = new URL(url, 'http://localhost').pathname;
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${path}`);
+
+        if (method === 'POST' && path === '/api/v1/admin/integrations/telegram/disable') {
+          disabled = true;
+          return Promise.resolve(
+            new Response(JSON.stringify({ status: 'ok', disabled: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (method === 'POST' && path === '/api/v1/admin/integrations/telegram/enable') {
+          disabled = false;
+          return Promise.resolve(
+            new Response(JSON.stringify({ status: 'ok', disabled: false }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (path === '/api/v1/admin/integrations/telegram') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                name: 'telegram',
+                platform: 'telegram',
+                self_managed: false,
+                deployment_mode: 'plugin',
+                disabled,
+                settings: { inbound_mode: 'polling' },
+                has_secrets: { bot_token: true },
+                status: disabled
+                  ? { connected: false, health: 'disabled', message: 'Integration is disabled' }
+                  : { connected: true, health: 'healthy', version: '0.1.0' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement(
+      'scion-admin-integrations-chat'
+    ) as ScionAdminIntegrationsChat;
+    el.integrationName = 'telegram';
+    document.body.appendChild(el);
+    element = el;
+
+    const findButton = (label: string): HTMLElement | undefined =>
+      Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find(
+        (b) => b.textContent?.trim() === label
+      ) as HTMLElement | undefined;
+
+    await vi.waitFor(() => {
+      expect(findButton('Disable')).toBeDefined();
+    });
+    expect(findButton('Restart')).toBeDefined();
+    expect(findButton('Enable')).toBeUndefined();
+
+    // Click Disable.
+    findButton('Disable')!.click();
+    await vi.waitFor(() => {
+      expect(findButton('Enable')).toBeDefined();
+    });
+    expect(calls).toContain('POST /api/v1/admin/integrations/telegram/disable');
+    expect(findButton('Restart')).toBeUndefined();
+    expect(findButton('Disable')).toBeUndefined();
+    expect(findButton('Save Configuration')).toBeDefined();
+    expect(el.shadowRoot?.textContent ?? '').toContain('Disabled');
+    expect(el.shadowRoot?.textContent ?? '').toContain('Integration disabled');
+
+    // Click Enable.
+    findButton('Enable')!.click();
+    await vi.waitFor(() => {
+      expect(findButton('Disable')).toBeDefined();
+    });
+    expect(calls).toContain('POST /api/v1/admin/integrations/telegram/enable');
+    expect(findButton('Restart')).toBeDefined();
+    expect(el.shadowRoot?.textContent ?? '').toContain('Connected');
+    expect(el.shadowRoot?.textContent ?? '').toContain('Integration enabled');
+  });
+});

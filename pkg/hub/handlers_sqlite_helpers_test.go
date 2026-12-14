@@ -3420,6 +3420,8 @@ type mockIntegrationManager struct {
 	loadOneCalls       []string
 	loadOneEntries     []plugin.PluginEntry
 	loadOneErr         error
+	unloadCalls        []string
+	unloadErr          error
 	brokers            map[string]eventbus.EventBus // name → bus (for GetBroker)
 }
 
@@ -6456,6 +6458,17 @@ func (m *mockIntegrationManager) LoadOne(pluginType, name string, entry plugin.P
 	}
 	if pluginType == "broker" {
 		m.plugins[name] = entry.Config
+	}
+	return nil
+}
+
+func (m *mockIntegrationManager) UnloadPlugin(pluginType, name string) error {
+	m.unloadCalls = append(m.unloadCalls, name)
+	if m.unloadErr != nil {
+		return m.unloadErr
+	}
+	if pluginType == "broker" {
+		delete(m.plugins, name)
 	}
 	return nil
 }

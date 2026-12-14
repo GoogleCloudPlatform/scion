@@ -411,7 +411,7 @@
 - [hub.settings.update](#hubsettingsupdate) — Set the user-defined hub injected skills; system entries are preserved
 - [hub.validate.execute](#hubvalidateexecute) — Validate resource definitions against schema
 - [hub.integrations.read](#hubintegrationsread) — Read integration configurations, the available-integrations list, integration health and integration update status
-- [hub.integrations.update](#hubintegrationsupdate) — Update an integration's settings and restart an integration. The route guard checks hub.integrations.read, so a token needs hub_integrations:read and hub_integrations:update. A config update that sets secrets or any settings key outside the configuration set requires an interactive session
+- [hub.integrations.update](#hubintegrationsupdate) — Update an integration's settings, restart, disable, or enable an integration. The route guard checks hub.integrations.read, so a token needs hub_integrations:read and hub_integrations:update. A config update that sets secrets or any settings key outside the configuration set requires an interactive session
 - [hub.integrations.install](#hubintegrationsinstall) — Install an integration and start an integration update; both build and install code on the hub host, so an interactive session only
 - [hub.teamsmanifest.read](#hubteamsmanifestread) — Read Teams integration manifest
 - [hub.metrics.read](#hubmetricsread) — Read metrics dashboard data
@@ -15798,7 +15798,7 @@
 
 **Domain:** hub
 
-**Description:** Update an integration's settings and restart an integration. The route guard checks hub.integrations.read, so a token needs hub_integrations:read and hub_integrations:update. A config update that sets secrets or any settings key outside the configuration set requires an interactive session
+**Description:** Update an integration's settings, restart, disable, or enable an integration. The route guard checks hub.integrations.read, so a token needs hub_integrations:read and hub_integrations:update. A config update that sets secrets or any settings key outside the configuration set requires an interactive session
 
 ### Entry Points
 
@@ -15806,6 +15806,8 @@
 |------|--------|---------|
 | http_route | PUT | `/api/v1/admin/integrations/{name}/config` |
 | http_route | POST | `/api/v1/admin/integrations/{name}/restart` |
+| http_route | POST | `/api/v1/admin/integrations/{name}/disable` |
+| http_route | POST | `/api/v1/admin/integrations/{name}/enable` |
 
 **Principals:** `user`
 

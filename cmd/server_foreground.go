@@ -986,7 +986,10 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 				for _, t := range vs.Server.MessageBroker.Types {
 					typesSet[t] = true
 				}
-				for name := range vs.Server.Plugins.Broker {
+				for name, entry := range vs.Server.Plugins.Broker {
+					if entry.Disabled {
+						continue
+					}
 					if !typesSet[name] {
 						vs.Server.MessageBroker.Types = append(vs.Server.MessageBroker.Types, name)
 						if err := config.AddPluginToMessageBrokerTypes(name); err != nil {
@@ -1005,7 +1008,10 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 				for _, t := range vs.Server.MessageBroker.Types {
 					typesSet[t] = true
 				}
-				for name := range vs.Server.Plugins.Broker {
+				for name, entry := range vs.Server.Plugins.Broker {
+					if entry.Disabled {
+						continue
+					}
 					if !typesSet[name] {
 						log.Printf("WARNING: Broker plugin %q is loaded but not listed in message_broker.types — it will NOT participate in message routing", name)
 					}
@@ -5972,6 +5978,7 @@ func initPluginManager(ctx context.Context, secretBackend secret.SecretBackend, 
 			AuthType:      entry.AuthType,
 			AuthAudience:  entry.AuthAudience,
 			Surface:       entry.Surface,
+			Disabled:      entry.Disabled,
 		}
 	}
 

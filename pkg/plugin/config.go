@@ -125,6 +125,10 @@ type PluginEntry struct {
 	// When set, channel→surface resolution uses this value for this plugin
 	// instance before falling back to name-based mapping.
 	Surface string `json:"surface,omitempty" yaml:"surface,omitempty" koanf:"surface"`
+
+	// Disabled marks the plugin as administratively disabled so LoadAll and
+	// DiscoverPlugins skip starting it while preserving its configuration.
+	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty" koanf:"disabled"`
 }
 
 // ResolvedDeploymentMode returns the deployment mode for this entry,

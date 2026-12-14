@@ -355,5 +355,6 @@ func (*noopPluginManager) UpdatePlugin(_, _ string) (plugin.UpdateResult, error)
 }
 func (*noopPluginManager) InstallPlugin(_, _, _, _ string) error                     { return nil }
 func (*noopPluginManager) LoadOne(_, _ string, _ plugin.PluginEntry, _ string) error { return nil }
+func (*noopPluginManager) UnloadPlugin(_, _ string) error                            { return nil }
 func (*noopPluginManager) GetBroker(_ string) (eventbus.EventBus, error)             { return nil, nil }
 func (*noopPluginManager) GetGRPCBrokerAdapter(_ string) plugin.GRPCBrokerClient     { return nil }
