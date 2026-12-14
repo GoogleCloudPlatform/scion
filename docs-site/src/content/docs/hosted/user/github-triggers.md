@@ -304,6 +304,8 @@ Scion enforces loop protection at both ingress and drain time:
 1. **At webhook ingress:** Before creating a `trigger_events` row, the Hub drops deliveries where `sender.type == "Bot"` and `sender.login == "<app-slug>[bot]"` (case-insensitive), or where an object-creating action's created object carries `performed_via_github_app.id == <app-id>`.
 2. **At drain time:** Before firing `dispatch_agent` or `github.comment`, the dispatcher re-checks `performed_via_app_id == <app-id>` (refused with `github own app event`) and, for `Bot` senders, checks `<app-slug>[bot]`. If the App's bot login is unknown (for example `GET /app` failed and `server.github_app.app_slug` is unset), `Bot`-sender fires fail closed (`github app identity unknown`) until the App identity is resolved.
 
+In practice, `git push` and `gh` actions performed by a Scion agent using the Hub's GitHub App installation token (the default `sciontool credential-helper`) emit GitHub webhooks—such as `push` and `pull_request.synchronize`—attributed to `<app-slug>[bot]` and are dropped at webhook ingress **before** any `trigger_events` row is created. Because this drop happens at ingress, it applies to **every** trigger action type, including passive `message` triggers (the `message` action exemption below is drain-time only). To have an agent's push fire triggers, push with a user credential (for example a PAT or `gh auth`) or react to a different, non-self event.
+
 ### `message` action exemption
 
 Pre-fire replay and loop guards apply to `dispatch_agent` and `github.comment`, **not** to passive `message` triggers. A `message` trigger is therefore exempt from both the 24-hour stale-event refusal and the drain-time own-App / unknown-App-identity refusal.
