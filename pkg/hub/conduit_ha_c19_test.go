@@ -249,14 +249,152 @@ func TestConduitHA_C19_FunctionalSmoke(t *testing.T) {
 	assert.Greater(t, env.HubB.InternalRPCHops()-hopsBeforeB, int64(0),
 		"cross-node relay hops to Hub B must be exercised")
 
-	// Every persisted message row must have reached a terminal state (delivered)
-	// in real Postgres.
-	require.NotEmpty(t, msgIDs)
-	for _, id := range msgIDs {
-		m, err := env.HubB.Store.GetMessage(ctx, id)
-		require.NoError(t, err, "message %s", id)
-		assert.Equal(t, store.MessageDispatchDelivered, m.DispatchState, "message %s must reach terminal delivered state", id)
+	// Every persisted message row must reach terminal delivered state in real
+	// Postgres; poll briefly in case a row is still transitioning from
+	// dispatched/delivering to delivered right after the load finishes.
+	msgMu.Lock()
+	ids := append([]string(nil), msgIDs...)
+	msgMu.Unlock()
+	require.NotEmpty(t, ids)
+	require.NoError(t, waitMessagesDelivered(ctx, env.HubB.Store.GetMessage, ids, 5*time.Second, 25*time.Millisecond))
+}
+
+// waitMessagesDelivered polls getMessage until every message ID in ids reaches
+// store.MessageDispatchDelivered or timeout expires. Non-terminal states
+// (pending, dispatched, delivering, awaiting_session) are re-polled; any other
+// state (for example failed or partial) fails immediately.
+func waitMessagesDelivered(
+	ctx context.Context,
+	getMessage func(context.Context, string) (*store.Message, error),
+	ids []string,
+	timeout, interval time.Duration,
+) error {
+	if interval <= 0 {
+		interval = 10 * time.Millisecond
 	}
+	remaining := append([]string(nil), ids...)
+	deadline := time.Now().Add(timeout)
+
+	for {
+		var pending []string
+		var pendingDesc []string
+		for _, id := range remaining {
+			m, err := getMessage(ctx, id)
+			if err != nil {
+				return fmt.Errorf("get message %s: %w", id, err)
+			}
+			if m == nil {
+				return fmt.Errorf("message %s not found", id)
+			}
+			switch m.DispatchState {
+			case store.MessageDispatchDelivered:
+				continue
+			case store.MessageDispatchPending,
+				store.MessageDispatchDispatched,
+				store.MessageDispatchDelivering,
+				store.MessageDispatchAwaitingSession:
+				pending = append(pending, id)
+				if len(pendingDesc) < 20 {
+					pendingDesc = append(pendingDesc, fmt.Sprintf("%s=%s", id, m.DispatchState))
+				}
+			default:
+				return fmt.Errorf("message %s reached unexpected state %q (want %q)", id, m.DispatchState, store.MessageDispatchDelivered)
+			}
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		remaining = pending
+
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			extra := ""
+			if len(remaining) > len(pendingDesc) {
+				extra = fmt.Sprintf(" (+%d more)", len(remaining)-len(pendingDesc))
+			}
+			return fmt.Errorf("%d/%d message(s) did not reach %q within %s: %s%s",
+				len(remaining), len(ids), store.MessageDispatchDelivered, timeout, strings.Join(pendingDesc, ", "), extra)
+		}
+
+		wait := interval
+		if rem < wait {
+			wait = rem
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func TestWaitMessagesDelivered(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("transitions_from_dispatched_to_delivered", func(t *testing.T) {
+		var readsA, readsB atomic.Int32
+		get := func(_ context.Context, id string) (*store.Message, error) {
+			switch id {
+			case "msg-a":
+				readsA.Add(1)
+				return &store.Message{ID: id, DispatchState: store.MessageDispatchDelivered}, nil
+			case "msg-b":
+				switch readsB.Add(1) {
+				case 1:
+					return &store.Message{ID: id, DispatchState: store.MessageDispatchDispatched}, nil
+				case 2:
+					return &store.Message{ID: id, DispatchState: store.MessageDispatchDelivering}, nil
+				default:
+					return &store.Message{ID: id, DispatchState: store.MessageDispatchDelivered}, nil
+				}
+			default:
+				return nil, fmt.Errorf("unexpected id %s", id)
+			}
+		}
+
+		err := waitMessagesDelivered(ctx, get, []string{"msg-a", "msg-b"}, time.Second, 5*time.Millisecond)
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), readsA.Load(), "already-delivered row should not be re-polled")
+		assert.Equal(t, int32(3), readsB.Load(), "in-flight row should be polled until delivered")
+	})
+
+	t.Run("fails_promptly_on_unexpected_terminal_state", func(t *testing.T) {
+		for _, badState := range []string{store.MessageDispatchFailed, store.MessageDispatchPartial} {
+			t.Run(badState, func(t *testing.T) {
+				start := time.Now()
+				get := func(_ context.Context, id string) (*store.Message, error) {
+					return &store.Message{ID: id, DispatchState: badState}, nil
+				}
+				err := waitMessagesDelivered(ctx, get, []string{"msg-bad"}, 5*time.Second, 10*time.Millisecond)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "msg-bad")
+				assert.Contains(t, err.Error(), badState)
+				assert.Less(t, time.Since(start), time.Second, "unexpected terminal state must fail promptly")
+			})
+		}
+	})
+
+	t.Run("fails_on_timeout_reporting_non_terminal_rows", func(t *testing.T) {
+		get := func(_ context.Context, id string) (*store.Message, error) {
+			return &store.Message{ID: id, DispatchState: store.MessageDispatchDispatched}, nil
+		}
+		err := waitMessagesDelivered(ctx, get, []string{"msg-stuck"}, 40*time.Millisecond, 10*time.Millisecond)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "1/1 message(s) did not reach")
+		assert.Contains(t, err.Error(), "msg-stuck=dispatched")
+	})
+
+	t.Run("fails_promptly_on_fetch_error", func(t *testing.T) {
+		get := func(_ context.Context, _ string) (*store.Message, error) {
+			return nil, fmt.Errorf("db connection lost")
+		}
+		err := waitMessagesDelivered(ctx, get, []string{"msg-err"}, time.Second, 10*time.Millisecond)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "msg-err")
+		assert.Contains(t, err.Error(), "db connection lost")
+	})
 }
 
 // TestConduitHA_C19_LiveCLI exercises hack/conduit-c19 (c19cli.RunArgs)
