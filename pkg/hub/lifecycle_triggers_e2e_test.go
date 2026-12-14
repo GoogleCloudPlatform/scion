@@ -953,7 +953,7 @@ func TestLifecycleTriggers_E2E_PresetsCompileAndFire(t *testing.T) {
 		return len(evs) == 7
 	}, 5*time.Second, 25*time.Millisecond)
 
-	evalOne := func(ev *store.TriggerEvent, tr *store.Trigger) trigger.CandidateOutcome {
+	evalOne := func(ev *store.TriggerEvent, tr *store.Trigger) string {
 		t.Helper()
 		res, eErr := trigger.Evaluate(ctx, trigger.EvalInput{
 			Event:       trigger.FireEventFromStored(ev, nil),
