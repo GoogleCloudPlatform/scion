@@ -2574,6 +2574,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	}
 	resolvedAgent = agent
 	messaging.RecordStep(ctx, "agent_loaded")
+	if agent.IsDockerCheck() {
+		Conflict(w, "Docker checks do not accept messages")
+		return
+	}
 
 	// A chat reference (surface and external_ref) resolves a conversation
 	// whose default agent is set to the recipient, so the recipient must be

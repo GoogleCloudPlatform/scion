@@ -24,14 +24,15 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
 
-func TestDockerCheckTemplateAndHarness(t *testing.T) {
+func TestDockerCheckConfigAndHarness(t *testing.T) {
 	const image, duration = "fixture", "1.25s"
-	c := api.ScionConfig{Image: image, MaxDuration: duration, AgentInstructions: "agents.md"}
+	c := api.ScionConfig{Image: image, MaxDuration: duration}
 	h := config.HarnessConfigEntry{Harness: "pi"}
-	if !dockerCheckTemplate(&c, image, duration) || !dockerCheckHarness(h, image) {
-		t.Fatal("minimal template or harness refused")
+	if !c.IsDockerCheckConfig() || (*api.ScionConfig)(nil).IsDockerCheckConfig() || !dockerCheckHarness(h, image) {
+		t.Fatal("unexpected inline config or harness decision")
 	}
 	for _, mutate := range []func(*api.ScionConfig){
 		func(c *api.ScionConfig) { c.User = "other" },
@@ -45,8 +46,8 @@ func TestDockerCheckTemplateAndHarness(t *testing.T) {
 	} {
 		bad := c
 		mutate(&bad)
-		if dockerCheckTemplate(&bad, image, duration) {
-			t.Fatal("unexpected template setting accepted")
+		if bad.IsDockerCheckConfig() {
+			t.Fatal("unexpected inline setting accepted")
 		}
 	}
 	for _, mutate := range []func(*config.HarnessConfigEntry){
@@ -61,6 +62,63 @@ func TestDockerCheckTemplateAndHarness(t *testing.T) {
 			t.Fatal("unexpected harness setting accepted")
 		}
 	}
+}
+
+func TestDockerCheckPinnedHarness(t *testing.T) {
+	const body = "harness: pi\n"
+	pin := transfer.ComputeContentHashV2([]transfer.FileInfo{{Path: "config.yaml", Hash: transfer.HashBytes([]byte(body))}})
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func(path string) {
+		t.Helper()
+		if _, _, err := config.LoadDockerCheckHarness(path, pin); err == nil {
+			t.Fatal("accepted unpinned directory")
+		}
+	}
+	for _, data := range []string{body, "harness: pi\r\n"} {
+		write(data)
+		hc, rev, err := config.LoadDockerCheckHarness(dir, pin)
+		if err != nil || hc.Config.Harness != "pi" || rev == "" || rev != config.ComputeHarnessConfigRevision(dir) {
+			t.Fatalf("wrong harness or revision: %v", err)
+		}
+	}
+	write("harness: other\n")
+	reject(dir)
+	write(body)
+	for _, extra := range []string{".git", "README.md", "sidecar.yaml"} {
+		path := filepath.Join(dir, extra)
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		reject(dir)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := t.TempDir()
+	alias := filepath.Join(other, "config.yaml")
+	if err := os.Link(file, alias); err != nil {
+		t.Fatal(err)
+	}
+	reject(dir)
+	reject(other)
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, alias); err != nil {
+		t.Fatal(err)
+	}
+	reject(other)
+	if err := os.Symlink(alias, filepath.Join(dir, "extra")); err != nil {
+		t.Fatal(err)
+	}
+	reject(dir)
 }
 
 func TestDockerCheckOperatorProfile(t *testing.T) {
@@ -115,7 +173,7 @@ func TestDockerCheckMalformedSettings(t *testing.T) {
 
 func TestDockerCheckLaunchPolicy(t *testing.T) {
 	image := "sha256:" + strings.Repeat("a", 64)
-	hash := "sha256:" + strings.Repeat("b", 64)
+	hash := transfer.ComputeContentHashV2([]transfer.FileInfo{{Path: "config.yaml", Hash: transfer.HashBytes([]byte("harness: pi\n"))}})
 	refusalGlobalHome(t, `schema_version: "1"
 active_profile: checks
 runtimes:
@@ -156,8 +214,31 @@ agent_policy:
 			t.Fatalf("image policy: %v", err)
 		}
 	}
+	if opts.InlineConfig.MaxDuration != "2m" {
+		t.Fatal("limits mutated the dispatch")
+	}
 	if entries, err := os.ReadDir(project); err != nil || len(entries) != 0 {
 		t.Fatal("refused launch modified the project")
+	}
+	// A broken project template must be irrelevant, including when the
+	// project selects it as its default. The operator's policy still wins.
+	opts.ProjectPath = filepath.Join(project, ".scion")
+	if err := os.Mkdir(opts.ProjectPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opts.ProjectPath, "settings.yaml"), []byte("schema_version: \"1\"\ndefault_template: missing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := mgr.Start(t.Context(), opts)
+	var policy *AgentPolicyError
+	if !errors.As(err, &policy) || policy.Field != "image" {
+		t.Fatalf("project template affected check: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(hc, "config.yaml"), []byte("harness: other\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "incompatible Docker check harness-config") {
+		t.Fatalf("changed harness: %v", err)
 	}
 }
 

@@ -27,6 +27,14 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
+func TestDockerCheckMissingLabels(t *testing.T) {
+	cfg := RunConfig{Image: "sha256:" + strings.Repeat("a", 64), RunDeadline: time.Now().Add(time.Minute)}
+	_, err := (&DockerRuntime{}).RunDockerCheck(t.Context(), cfg)
+	if err == nil || !strings.Contains(err.Error(), "incomplete local Docker check") {
+		t.Fatalf("missing labels accepted: %v", err)
+	}
+}
+
 // The fake only implements the CLI operations a check is allowed. In
 // particular, an inspect failure must not fall through to docker run.
 func TestDockerCheckLifecycle(t *testing.T) {

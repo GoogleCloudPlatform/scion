@@ -715,6 +715,9 @@ func (c *ScionConfig) ParseMaxDuration() (time.Duration, error) {
 // sides of the dispatch reject new inline fields until explicitly reviewed.
 // The caller also verifies the image ID against its own trust boundary.
 func (c *ScionConfig) IsDockerCheckConfig() bool {
+	if c == nil {
+		return false
+	}
 	d, err := c.ParseMaxDuration()
 	return err == nil && d >= time.Second && c.Image != "" && reflect.DeepEqual(*c, ScionConfig{Image: c.Image, MaxDuration: c.MaxDuration})
 }

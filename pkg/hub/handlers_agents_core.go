@@ -2370,6 +2370,12 @@ func (s *Server) createAgentInProject(
 		if !s.authorize(w, r, projectResource(project), ActionUpdate) {
 			return
 		}
+		if req.Template != "" && req.Template != "default" {
+			ValidationError(w, "Docker checks cannot use templates", nil)
+			return
+		}
+		// Clients may send the default placeholder. No template is used.
+		req.Template = ""
 		if req.GCPIdentity == nil {
 			req.GCPIdentity = &GCPIdentityAssignment{MetadataMode: store.GCPMetadataModeBlock}
 		}
@@ -2767,7 +2773,7 @@ func (s *Server) createAgentInProject(
 
 	// Apply project-level default template if no template specified in request
 	templateFromProjectDefault := false
-	if req.Template == "" && project != nil && project.Annotations != nil {
+	if !req.DockerCheck && req.Template == "" && project != nil && project.Annotations != nil {
 		if dt := project.Annotations[projectSettingDefaultTemplate]; dt != "" {
 			req.Template = dt
 			templateFromProjectDefault = true
@@ -2781,7 +2787,7 @@ func (s *Server) createAgentInProject(
 	// §3.2.4). The scheduler-dispatch path in server.go carries the identical
 	// rung; design §5.2 risk (d) is the two paths diverging again.
 	templateFromHubDefault := false
-	if req.Template == "" {
+	if !req.DockerCheck && req.Template == "" {
 		if d := s.hubAgentDefaults(); d.DefaultTemplate != "" {
 			req.Template = d.DefaultTemplate
 			templateFromHubDefault = true
@@ -2795,7 +2801,7 @@ func (s *Server) createAgentInProject(
 	// Like templateFromHubDefault, a missing "default" template degrades
 	// (warn + continue with no template) rather than failing the create.
 	templateFromImplicitDefault := false
-	if req.Template == "" {
+	if !req.DockerCheck && req.Template == "" {
 		req.Template = "default"
 		templateFromImplicitDefault = true
 	}
@@ -5887,6 +5893,10 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 	if !s.authorize(w, r, agentResource(agent), ActionUpdate) {
 		return
 	}
+	if agent.IsDockerCheck() {
+		Conflict(w, "Docker checks cannot be edited")
+		return
+	}
 	if agent.IsUnderCaptureHold() {
 		deleteInProgressRefusal(agent.ID).write(w)
 		return
@@ -6984,8 +6994,8 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 	// Default deleteFiles and removeBranch to true for full cleanup.
 	// Callers can explicitly set them to "false" to preserve files/branches.
 	params := agentDeleteParams{
-		deleteFiles:  query.Get("deleteFiles") != "false",
-		removeBranch: query.Get("removeBranch") != "false",
+		deleteFiles:  !agent.IsDockerCheck() && query.Get("deleteFiles") != "false",
+		removeBranch: !agent.IsDockerCheck() && query.Get("removeBranch") != "false",
 		force:        query.Get("force") == "true",
 		requestedBy:  identity.ID(),
 	}
@@ -7546,6 +7556,10 @@ func (s *Server) handleAgentExec(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 
+	if agent.IsDockerCheck() {
+		Conflict(w, "Docker checks do not support exec")
+		return
+	}
 	// Managed agents: return formatted interaction state instead of exec.
 	if isManagedAgentRuntime(agent.Runtime) {
 		output, err := formatManagedAgentLook(ctx, agent)
@@ -7848,6 +7862,10 @@ func (s *Server) handleAgentResetAuth(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
+	if agent.IsDockerCheck() {
+		Conflict(w, errDockerCheckCredentials.Error())
+		return
+	}
 	disp := s.GetDispatcher()
 	if disp == nil {
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,

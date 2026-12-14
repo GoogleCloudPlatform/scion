@@ -1100,7 +1100,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 			return nil, errors.New("Docker checks require readonly access without workspace, metadata or additional files")
 		}
 		req.Config = &RemoteAgentConfig{
-			DockerCheck: true, AgentRole: ac.AgentRole, Profile: ac.Profile, Image: ac.Image, Template: agent.Template, TemplateID: ac.TemplateID, TemplateHash: ac.TemplateHash,
+			DockerCheck: true, AgentRole: ac.AgentRole, Profile: ac.Profile, Image: ac.Image,
 			HarnessConfig: ac.HarnessConfig, HarnessConfigID: ac.HarnessConfigID, HarnessConfigHash: ac.HarnessConfigHash,
 			GCPIdentity:      &RemoteGCPIdentityConfig{MetadataMode: store.GCPMetadataModeBlock},
 			HubAgentDefaults: withDispatchLimitCeilings(remoteHubAgentDefaults(d.hubAgentDefaults(), nil, d.dispatchExperiments(), nil), d.agentLimitCeilings()),
@@ -1950,7 +1950,7 @@ func applyBrokerAgentConfig(agent *store.Agent, info *RemoteAgentInfo) {
 // Check the derived configuration before committing the create and again at
 // dispatch, where the Hub also checks the current project and request files.
 func validDockerCheckLaunch(ac *store.AgentAppliedConfig) bool {
-	return ac != nil && ac.DockerCheck && ac.InlineConfig != nil && ac.InlineConfig.Image == ac.Image &&
+	return ac != nil && ac.DockerCheck && ac.InlineConfig.IsDockerCheckConfig() && ac.InlineConfig.Image == ac.Image &&
 		ac.AgentRole == string(AgentRoleReadOnly) && !ac.NoAuth && !ac.Attach && ac.Task == "" &&
 		ac.HarnessConfigID != "" && transfer.IsContentHash(ac.HarnessConfigHash) &&
 		ac.Workspace == "" && ac.Branch == "" && ac.WorkspaceStoragePath == "" &&
@@ -5375,6 +5375,9 @@ func dispatchPriorStatus(agent *store.Agent) *api.PriorStatus {
 // restarting it. It generates a new token and sends it to the broker's reset-auth
 // endpoint, which writes it into the container and signals the agent process.
 func (d *HTTPAgentDispatcher) DispatchAgentResetAuth(ctx context.Context, agent *store.Agent) error {
+	if agent.IsDockerCheck() {
+		return errDockerCheckCredentials
+	}
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return err
 	}
@@ -5462,7 +5465,11 @@ func (d *HTTPAgentDispatcher) DispatchAgentDelete(ctx context.Context, agent *st
 	// filesystem so it can find a file-only agent (container gone) there.
 	// The broker checks the path's project identity before using it.
 	// Best-effort: delete proceeds without a project path on lookup failure.
-	if info, _ := d.resolveDispatchProjectInfo(ctx, agent); info.projectPath != "" {
+	if agent.IsDockerCheck() {
+		// A check never owns files. Even if its container is gone, a retry
+		// must never turn into a file-only delete in the linked project.
+		deleteFiles, removeBranch, softDelete = false, false, false
+	} else if info, _ := d.resolveDispatchProjectInfo(ctx, agent); info.projectPath != "" {
 		ctx = withDeleteProjectPath(ctx, info.projectPath)
 	}
 
@@ -5604,6 +5611,9 @@ func (d *HTTPAgentDispatcher) SetAttachmentIssuer(i AttachmentIssuer) {
 
 // DispatchAgentMessage sends a message to an agent on the runtime broker.
 func (d *HTTPAgentDispatcher) DispatchAgentMessage(ctx context.Context, agent *store.Agent, message string, interrupt bool, structuredMsg *messages.StructuredMessage) error {
+	if agent.IsDockerCheck() {
+		return errors.New("Docker checks do not accept messages")
+	}
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return err
 	}
@@ -5933,6 +5943,9 @@ func (d *HTTPAgentDispatcher) DispatchAgentLogs(ctx context.Context, agent *stor
 
 // DispatchAgentExec executes a command in an agent on the runtime broker.
 func (d *HTTPAgentDispatcher) DispatchAgentExec(ctx context.Context, agent *store.Agent, command []string, timeout int) (string, int, error) {
+	if agent.IsDockerCheck() {
+		return "", 0, errors.New("Docker checks do not support exec")
+	}
 	if err := requireRuntimeBrokerAssigned(agent); err != nil {
 		return "", 0, err
 	}

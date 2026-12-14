@@ -1368,7 +1368,11 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	}
 
 	// --- Template hydration ---
-	if in.Prehydrated.TemplateDone {
+	if check != nil {
+		// "default" is an inert client placeholder. Do not load a template
+		// from the project, the Hub or a remote source.
+		opts.Template, templateSlug = "", ""
+	} else if in.Prehydrated.TemplateDone {
 		if in.Prehydrated.TemplatePath != "" {
 			opts.Template = in.Prehydrated.TemplatePath
 		}
@@ -1437,7 +1441,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// Same template and harness-config resolution as Provision, side-effect
 	// free. Only a policy refusal is acted on here; any other resolution
 	// error is left to Provision/Start, which report it as before.
-	if in.PolicyPreflight {
+	if in.PolicyPreflight && check == nil {
 		if err := agent.PreflightResolve(ctx, opts); err != nil {
 			if _, refused := harnessPolicyRefusalFrom(err); refused {
 				span.SetStatus(codes.Error, err.Error())

@@ -96,6 +96,46 @@ func TestDockerCheckHasNoInteractiveEndpoints(t *testing.T) {
 	}
 }
 
+func TestDockerCheckDeleteRuntimeOnly(t *testing.T) {
+	for _, duplicate := range []bool{false, true} {
+		s, mgr, _, _, _, _, _, project, _, _ := newMultiRuntimeSameNameFixture(t)
+		check := mgr.agents[0]
+		check.RunID = "run"
+		check.Labels[runtime.LabelDockerCheck] = "instance"
+		check.Labels[api.LabelAgentID] = "check-id"
+		plain := check
+		plain.Labels = map[string]string{"scion.name": "dev", "scion.project_id": "proj-a"}
+		if duplicate {
+			mgr.agents = []api.AgentInfo{plain, check}
+		} else {
+			check.ProjectPath = ""
+			mgr.agents = []api.AgentInfo{check}
+		}
+		// Include both a real project hint and the ordinary destructive
+		// defaults. A check has no files, even on a capture-enabled project.
+		url := "/api/v1/agents/dev?projectId=proj-a&agentId=check-id&deleteFiles=true&removeBranch=true&softDelete=true&captureHold=true&projectPath=" + project
+		for _, run := range []string{"run-old", "run"} {
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodDelete, url+"&runId="+run, nil))
+			if run != "run" {
+				assertDeleteRunMismatch(t, w, "run")
+				require.Zero(t, mgr.DeleteCalls())
+				continue
+			}
+			require.Equal(t, http.StatusNoContent, w.Code)
+			require.Equal(t, 1, mgr.DeleteCalls())
+			require.Equal(t, "cid-def-a", mgr.LastDeleteContainerID())
+			require.Empty(t, mgr.LastDeleteProjectPath())
+			require.False(t, mgr.LastDeleteFiles())
+			mgr.mu.Lock()
+			branch := mgr.lastDeleteRemoveBranch
+			mgr.mu.Unlock()
+			require.False(t, branch)
+			require.DirExists(t, config.GetAgentHomePath(project, "dev"))
+		}
+	}
+}
+
 func TestDockerCheckWorkspace(t *testing.T) {
 	cfg := testServerConfig()
 	cfg.WorktreeBase = t.TempDir()
@@ -184,18 +224,24 @@ profiles:
     docker_check: {image_id: pinned, harness_config_hash: pinned}
 `)
 	srv, _, project, _ := newSyncStartTestServer(t)
-	srv.config.ForceRuntime = "docker"
-	for _, failure := range []error{nil, os.ErrPermission} {
-		srv.loadSettings = func(string) (*config.VersionedSettings, []string, error) { return nil, nil, failure }
-		for _, tc := range []struct {
-			profile string
-			block   bool
-		}{{"local", false}, {"checks", true}, {"", true}} {
-			res, err := srv.resolveManagerForOptsStrict(api.StartOptions{ProjectPath: project, Profile: tc.profile}, profileCreate)
-			require.NoError(t, err)
-			require.Equal(t, tc.block, res.checkProfile, "profile %q with failure %v", tc.profile, failure)
-			_, refusal := srv.dockerCheckStart(startContextInputs{}, res)
-			require.Equal(t, tc.block, refusal != nil)
+	for _, forced := range []string{"docker", ""} {
+		srv.config.ForceRuntime = forced
+		mode := profileLenient
+		if forced != "" {
+			mode = profileCreate
+		}
+		for _, failure := range []error{nil, os.ErrPermission} {
+			srv.loadSettings = func(string) (*config.VersionedSettings, []string, error) { return nil, nil, failure }
+			for _, tc := range []struct {
+				profile string
+				block   bool
+			}{{"local", false}, {"checks", true}, {"", true}} {
+				res, err := srv.resolveManagerForOptsStrict(api.StartOptions{ProjectPath: project, Profile: tc.profile}, mode)
+				require.NoError(t, err)
+				require.Equal(t, tc.block, res.checkProfile, "profile %q with failure %v", tc.profile, failure)
+				_, refusal := srv.dockerCheckStart(startContextInputs{}, res)
+				require.Equal(t, tc.block, refusal != nil)
+			}
 		}
 	}
 }
@@ -437,6 +483,11 @@ profiles:
 		{"remote", func(_ *startContextInputs, r *runtimeResolution) { r.Runtime = &runtime.DockerRuntime{Host: "remote"} }},
 		{"other image", func(i *startContextInputs, _ *runtimeResolution) { i.Config.Image = hash; i.InlineConfig.Image = hash }},
 		{"other harness", func(i *startContextInputs, _ *runtimeResolution) { i.Config.HarnessConfigHash = image }},
+		{"missing inline config", func(i *startContextInputs, _ *runtimeResolution) { i.InlineConfig = nil }},
+		{"template", func(i *startContextInputs, _ *runtimeResolution) { i.Config.Template = "other" }},
+		{"template hash", func(i *startContextInputs, _ *runtimeResolution) { i.Config.TemplateHash = hash }},
+		{"template ID", func(i *startContextInputs, _ *runtimeResolution) { i.Config.TemplateID = uuid.NewString() }},
+		{"staged template", func(i *startContextInputs, _ *runtimeResolution) { i.Prehydrated.TemplatePath = "other" }},
 		{"subsecond", func(i *startContextInputs, _ *runtimeResolution) { i.InlineConfig.MaxDuration = "999ms" }},
 		{"no run", func(i *startContextInputs, _ *runtimeResolution) { i.RunID = "" }},
 		{"restart", func(i *startContextInputs, _ *runtimeResolution) { i.Operation = "restart" }},

@@ -181,9 +181,9 @@ A project administrator can launch one fixed executable on a workstation's embed
 
 Use local Hub storage, local project storage and Docker as the workstation broker's primary runtime. The broker refuses auxiliary and forced runtime placement because deadline recovery requires Docker at startup. Use a project with per-agent workspaces, no shared directories and no pre-start hooks.
 
-Supply a reviewed, shell-free image that runs `/check` directly as UID and GID 1000. Load it into the daemon first. Docker must report no inherited environment, labels, volumes or extra arguments. The operator is responsible for the image contents, including which tools the executable can use. Scion checks the image ID and launch settings.
+Supply a reviewed, shell-free image that runs `/check` directly as UID and GID 1000. Load it into the daemon first. Docker must report no inherited environment, labels, volumes or extra arguments. The executable must stay running through the second inspection. A process that exits first fails admission. The operator is responsible for the image contents, including which tools the executable can use. Scion checks the image ID and launch settings.
 
-Sync a minimal harness-config to the project. For example, use a `config.yaml` that contains only `harness: pi`. Record its Hub content hash and the local Docker image ID, each in `sha256:<64 lowercase hex digits>` form.
+Sync a harness-config directory containing exactly one regular file, `config.yaml`, to the project. For example, use `harness: pi`. Links, sidecars and extra files are refused. Record its Hub content hash and the local Docker image ID, each in `sha256:<64 lowercase hex digits>` form.
 
 Reserve a dedicated profile in the operator's global `settings.yaml`. Replace both placeholders. If the Hub manages profiles in its database, its profile settings take precedence. Project settings cannot grant or remove the check designation. Ordinary agents cannot use a dedicated profile, even when the experiment is off.
 
@@ -203,7 +203,7 @@ Enable [`broker.docker_check`](/scion/reference/experiments/#server-experiments-
 
 Send an authenticated `POST /api/v1/projects/{projectId}/agents` to the workstation Hub. Supply a fresh agent name, the embedded broker ID, the synced harness-config name and the pinned image ID. Set `max_duration` to at least one second. The same minimum applies after operator limits. Allow enough time for container creation and inspection.
 
-Use the bundled default template or an empty template. The broker ignores the default `agents.md` reference. The check receives no instructions file. Custom prompts, models, plugins, skills, credentials and telemetry settings are incompatible with checks. Omit the container user or set it to `1000:1000`.
+Omit `template` or send `default` as a placeholder. Checks skip template resolution, project defaults and Hub startup hooks. A project with an active pre-start hook cannot launch checks. Checks accept no custom prompts, models, plugins, skills, credentials or telemetry settings. The container user is fixed at `1000:1000`.
 
 ```json
 {
@@ -222,9 +222,9 @@ The broker verifies the synced harness-config against the operator's hash before
 
 Use `GET /api/v1/agents/{agentId}` with project administrator access. Compare `effectiveConfig.dockerCheck` fields `runId`, `containerId`, `imageId`, `harnessConfigHash` and `runDeadline` with the expected attempt. A missing or mismatched identity leaves the launch unconfirmed. This record describes the inspected launch. It cannot prove current liveness, delivery or completion. The logs endpoint returns HTTP 501 with `runtime_logs_unsupported`.
 
-Each check is single-use. The Hub refuses start, restart, suspend, restore and reincarnation. It rejects all agent status reports for checks, including heartbeats and SSH host keys. A create request that collides with a check name returns HTTP 409. A stopped run loses its identity.
+Each check is single-use. The Hub refuses start, restart, suspend, restore and reincarnation. It refuses edits, credential resets, scope reissues, delegated access, port forwarding, messages, terminal access and exec. It rejects all agent status reports for checks, including heartbeats and SSH host keys. A create request that collides with a check name returns HTTP 409. A stopped run loses its identity.
 
-Stop the run with `POST /api/v1/agents/{agentId}/stop` or delete it with `DELETE /api/v1/agents/{agentId}`. The broker schedules a stop at the deadline and recovers deadlines from Docker labels on startup. A broker outage can delay the stop. Create a fresh check for another attempt.
+Stop the run with `POST /api/v1/agents/{agentId}/stop` or delete it with `DELETE /api/v1/agents/{agentId}`. Deletion only removes the runtime entry. Checks own no workspace, branch or home to harvest or delete. The broker schedules a stop at the deadline and recovers deadlines from Docker labels on startup. A broker outage can delay the stop. Create a fresh check for another attempt.
 
 ## Running Many Agents on Linux
 

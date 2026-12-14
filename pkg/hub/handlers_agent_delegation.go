@@ -290,7 +290,7 @@ func (s *Server) handleCreateAgentDelegation(w http.ResponseWriter, r *http.Requ
 		refuse(http.StatusConflict, errCodeAgentNotEligible, "agent is not eligible for delegation", nil)
 		return
 	}
-	if isAgentPhaseSuspended(agent) || len(agent.Ancestry) == 0 || agent.ProjectID == "" {
+	if agent.IsDockerCheck() || isAgentPhaseSuspended(agent) || len(agent.Ancestry) == 0 || agent.ProjectID == "" {
 		refuse(http.StatusConflict, errCodeAgentNotEligible, "agent is not eligible for delegation", nil)
 		return
 	}
@@ -604,7 +604,7 @@ func (s *Server) handleExchangeAgentDelegation(w http.ResponseWriter, r *http.Re
 		refuse(http.StatusForbidden, errCodeGrantAgentChanged, "the agent no longer matches the grant")
 		return
 	}
-	if isAgentPhaseSuspended(agent) || agent.ProjectID != grant.AgentProjectID ||
+	if agent.IsDockerCheck() || isAgentPhaseSuspended(agent) || agent.ProjectID != grant.AgentProjectID ||
 		agent.Generation != grant.AgentGeneration || reincarnationInFlight(agent) {
 		refuse(http.StatusForbidden, errCodeGrantAgentChanged, "the agent no longer matches the grant")
 		return

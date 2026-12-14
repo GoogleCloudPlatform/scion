@@ -356,10 +356,9 @@ func (s *Server) admitAndDispatchAgentKeys(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Runtime support: a managed backend never has a runtime-broker keys
-	// route to dispatch to. Never downgraded to a message-based fallback
-	// (AK-28).
-	if isManagedAgentRuntime(target.Runtime) {
+	// Neither a managed backend nor a check accepts keys. No message
+	// fallback (AK-28).
+	if target.IsDockerCheck() || isManagedAgentRuntime(target.Runtime) {
 		deny(agentkeys.OutcomeKeysUnsupported, 0)
 		return
 	}

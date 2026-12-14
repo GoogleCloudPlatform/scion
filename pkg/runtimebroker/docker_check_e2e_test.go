@@ -149,6 +149,7 @@ profiles:
 	require.NoError(t, st.CreateRuntimeBroker(ctx, br))
 	p := &store.Project{ID: uuid.NewString(), Name: "fixture", Slug: "fixture", OwnerID: hub.DevUserID, DefaultRuntimeBrokerID: br.ID,
 		Labels: map[string]string{store.LabelWorkspaceMode: string(store.SharingModeEmptyPerAgent)}}
+	p.Annotations = map[string]string{"scion.io/default-template": "unavailable"}
 	require.NoError(t, st.CreateProject(ctx, p))
 	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{ProjectID: p.ID, BrokerID: br.ID, BrokerName: br.Name, Status: store.BrokerStatusOnline}))
 	require.NoError(t, st.CreateHarnessConfig(ctx, hc))
@@ -193,6 +194,31 @@ profiles:
 	require.NotNil(t, running.EffectiveConfig.DockerCheck)
 	require.Equal(t, id, running.EffectiveConfig.DockerCheck.ContainerID)
 	require.Equal(t, a.RunID, running.EffectiveConfig.DockerCheck.RunID)
+	require.Empty(t, a.Template)
+	require.Empty(t, a.AppliedConfig.TemplateID)
+	require.Empty(t, a.AppliedConfig.Model)
+	require.Empty(t, a.AppliedConfig.Env)
+	require.False(t, a.AppliedConfig.NoAuth)
+	require.True(t, a.AppliedConfig.InlineConfig.IsDockerCheckConfig())
+	for _, route := range []string{path, "projects/" + p.ID + "/agents/" + a.Slug} {
+		for _, tc := range []struct {
+			method, suffix string
+			body           any
+		}{
+			{http.MethodPatch, "", map[string]string{"name": "replacement"}},
+			{http.MethodPost, "/reset-auth", nil},
+			{http.MethodPost, "/exec", map[string]any{"command": []string{"unused"}}},
+			{http.MethodPost, "/message", map[string]string{"message": "fixture"}},
+		} {
+			resp := do(tc.method, route+tc.suffix, tc.body, http.StatusConflict)
+			require.Contains(t, string(resp), "Docker checks")
+		}
+	}
+	do(http.MethodGet, path+"/pty", nil, http.StatusConflict)
+	do(http.MethodPost, path+"/reset-auth", map[string]bool{"reissue_scopes": true}, http.StatusConflict)
+	do(http.MethodPost, path+"/ports", map[string]int{"port": 8181}, http.StatusForbidden)
+	require.Contains(t, string(do(http.MethodPost, path+"/keys", map[string]string{"keys": "fixture"}, http.StatusUnprocessableEntity)), "keys_unsupported")
+	require.Contains(t, string(do(http.MethodGet, path+"/logs", nil, http.StatusNotImplemented)), "runtime_logs_unsupported")
 	workspace := path + "/workspace"
 	require.Contains(t, string(do(http.MethodGet, workspace, nil, http.StatusConflict)), "Docker checks")
 	files := []transfer.FileInfo{{Path: "data"}}

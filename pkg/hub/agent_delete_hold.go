@@ -69,6 +69,9 @@ func captureHoldFrom(ctx context.Context) bool {
 //   - the project's effective capture policy is "full";
 //   - the delete is not an authorized force.
 func (s *Server) shouldCaptureHold(ctx context.Context, agent *store.Agent, force bool) bool {
+	if agent.IsDockerCheck() {
+		return false // No workspace or home to harvest.
+	}
 	if force || agent == nil || agent.ProjectID == "" {
 		return false
 	}

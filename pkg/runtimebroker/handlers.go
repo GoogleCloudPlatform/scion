@@ -3507,6 +3507,13 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 		Conflict(w, "Failed to delete agent: "+err.Error())
 		return
 	}
+	if target.dockerCheck {
+		if purgeRetained || moveReincarnationID != "" || localOnly || target.containerID == "" {
+			Conflict(w, "Docker checks have no agent files")
+			return
+		}
+		deleteFiles, removeBranch, softDelete = false, false, false
+	}
 	projectPath := target.projectPath
 	agentProjectID := target.projectID
 
@@ -3633,7 +3640,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	var filesOwnerRun, inFlightRun string
 	var filesOwnerErr error
 	if runID != "" && isSingleCleanPathElement(target.name) {
-		if projectPath != "" || projectID == "" {
+		if !target.dockerCheck && (projectPath != "" || projectID == "") {
 			hubProjectID := projectID
 			if hubProjectID == "" {
 				hubProjectID = agentProjectID
@@ -8856,6 +8863,11 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 	// decode error is logged instead of being swallowed: resolution falls
 	// back to the broker's default runtime either way, but a malformed
 	// settings file should leave a trace.
+	fallback := func() runtimeResolution {
+		res := defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback)
+		res.checkProfile = checkProfileOnFallback(opts.Profile)
+		return res
+	}
 	projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
 	vs, _, err := s.loadRuntimeSettings(projectDir)
 	if err != nil && strict {
@@ -8878,9 +8890,9 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 					errSavedProfileUnresolved, opts.Name, opts.Profile))
 		}
 		if mode == profileCreate && opts.Profile != "" {
-			return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), s.missingSettingsProfileError(opts, projectDir, err)
+			return fallback(), s.missingSettingsProfileError(opts, projectDir, err)
 		}
-		return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), nil
+		return fallback(), nil
 	}
 
 	// ResolveRuntime("") uses vs.ActiveProfile as the fallback. The
@@ -8905,7 +8917,7 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 		// and reconcile paths) are unaffected (ptone/scion#3906). Saved and
 		// provisioned profiles keep the strict handling below.
 		if perr := s.lenientProfileError(opts, mode, projectDir, vs, err); perr != nil {
-			return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), perr
+			return fallback(), perr
 		}
 		if strict {
 			// ResolveRuntime's errors name only the profile and runtime
@@ -8914,7 +8926,7 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 				fmt.Errorf("%w: agent %q: %w", errSavedProfileUnresolved, opts.Name, err))
 		}
 		// Profile or its runtime not found in settings; use default
-		return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), nil
+		return fallback(), nil
 	}
 
 	// The selection profile and the runtimes entry it names, from the same
@@ -9072,18 +9084,7 @@ func (s *Server) resolveForcedManagerForOpts(
 		vs, _, err = s.loadRuntimeSettings(projectDir)
 	}
 	if err != nil || vs == nil {
-		// A forced runtime may fall back to its manager, but it cannot
-		// erase operator reservations. A broken project could implicitly
-		// select any reserved profile.
-		operator, _, loadErr := config.LoadGlobalSettingsWithOverlay()
-		switch {
-		case loadErr != nil || operator == nil:
-			forcedFallback.checkProfile = !config.DockerCheckProfilesAbsent()
-		case opts.Profile == "":
-			forcedFallback.checkProfile = config.HasDockerCheckProfile(operator.Profiles)
-		default:
-			forcedFallback.checkProfile = operator.Profiles[opts.Profile].DockerCheck != nil
-		}
+		forcedFallback.checkProfile = checkProfileOnFallback(opts.Profile)
 		return forcedFallback, nil
 	}
 	profile := opts.Profile
@@ -10110,6 +10111,7 @@ type deleteTarget struct {
 	agentID     string // the entry's agent_id label; empty for file-only or unlabelled entries
 	harness     string // resolved harness/harness_config hint from runtime entry, if present
 	image       string // the entry's image; empty for a file-only entry
+	dockerCheck bool
 	projectPath string
 	projectID   string
 }
@@ -10194,7 +10196,7 @@ func (s *Server) collectAgentCandidates(ctx context.Context, managers []agent.Ma
 	var listErr error
 	collect := func(filter map[string]string, accept func(api.AgentInfo) bool) []agentCandidate {
 		var out []agentCandidate
-		seen := map[string]bool{}
+		seen := map[string]int{}
 		for _, mgr := range managers {
 			if mgr == nil {
 				continue
@@ -10216,10 +10218,15 @@ func (s *Server) collectAgentCandidates(ctx context.Context, managers []agent.Ma
 				if key == "" {
 					key = "path:" + a.ProjectPath + "|" + a.Name
 				}
-				if seen[key] {
+				if idx, ok := seen[key]; ok {
+					// As for interactive lookups, a partial view of the same
+					// container cannot hide its check label on deletion.
+					if a.Labels[scionrt.LabelDockerCheck] != "" && out[idx].entry.Labels[scionrt.LabelDockerCheck] == "" {
+						out[idx] = agentCandidate{mgr: mgr, entry: a}
+					}
 					continue
 				}
-				seen[key] = true
+				seen[key] = len(out)
 				out = append(out, agentCandidate{mgr: mgr, entry: a})
 			}
 		}
@@ -10368,6 +10375,13 @@ func (s *Server) resolveDeleteTarget(ctx context.Context, id, projectID, runID, 
 		}
 		if t.projectID == "" {
 			t.projectID = m.entry.Project
+		}
+		if m.entry.Labels[scionrt.LabelDockerCheck] != "" {
+			// A check only owns its labelled runtime entry. Never follow a
+			// project path hint or fall back to a same-named agent directory.
+			t.dockerCheck = true
+			t.projectPath = ""
+			return t, nil
 		}
 		if t.projectPath != "" && !s.trustedDeleteProjectPath(t.projectPath, projectID, projectPathHint) {
 			// The path comes from a runtime label/annotation, which may be

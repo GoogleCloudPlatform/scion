@@ -136,7 +136,7 @@ func (s *Server) purgeExpiredAgents(ctx context.Context, cutoff time.Time) (int,
 func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff time.Time) retainedPurgeOutcome {
 	log := s.agentLifecycleLog.With("agent_id", a.ID, "agent", a.Slug, "project_id", a.ProjectID,
 		"broker_id", a.RuntimeBrokerID, "deleted_at", a.DeletedAt)
-	if a.RuntimeBrokerID == "" {
+	if a.IsDockerCheck() || a.RuntimeBrokerID == "" {
 		return retainedPurgeRemove
 	}
 	// A row with no run ID predates run IDs. A purge of it could not be

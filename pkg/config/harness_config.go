@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"gopkg.in/yaml.v3"
 )
 
@@ -684,6 +685,54 @@ func mapEmbedFileToHomePath(homeDir, configDir, fileName string) string {
 	}
 }
 
+// LoadDockerCheckHarness accepts only a single, pinned config.yaml. Use
+// one bounded read through the anchored directory for the Hub hash, the
+// local revision and validation. Never follow sidecars or re-open by path.
+func LoadDockerCheckHarness(dirPath, pin string) (*HarnessConfigDir, string, error) {
+	const name = "config.yaml"
+	invalid := errors.New("Docker check requires a single pinned config.yaml")
+	root, err := scionfs.Open(dirPath, scionfs.Options{
+		Policy: scionfs.PolicyProjectReadOnly, MaxReadBytes: maxHarnessConfigFileBytes,
+	})
+	if err != nil {
+		return nil, "", invalid
+	}
+	defer root.Close()
+	entries, err := root.ReadDir(".")
+	if err != nil || len(entries) != 1 || entries[0].Name() != name || !entries[0].Type().IsRegular() {
+		return nil, "", invalid
+	}
+	f, info, err := root.OpenRead(name)
+	if err != nil {
+		return nil, "", invalid
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxHarnessConfigFileBytes+1))
+	if err != nil || len(data) > maxHarnessConfigFileBytes {
+		return nil, "", invalid
+	}
+	file := transfer.FileInfo{Path: name, Mode: transfer.FormatMode(info.Mode()), Hash: transfer.HashBytes(transfer.NormalizeFileContent(data))}
+	if transfer.ComputeContentHashV2([]transfer.FileInfo{file}) != pin {
+		return nil, "", invalid
+	}
+	entry, err := parseValidatedHarnessConfig(data)
+	if err != nil {
+		return nil, "", invalid
+	}
+	slug, err := harnessConfigDirName(entry, filepath.Base(dirPath))
+	if err != nil {
+		return nil, "", invalid
+	}
+	sum := sha256.Sum256(data)
+	revision := harnessRevision([]harnessFileHash{{name, hex.EncodeToString(sum[:])}})
+	return &HarnessConfigDir{Name: slug, Path: dirPath, Config: entry}, revision, nil
+}
+
+type harnessFileHash struct {
+	Path string
+	Hash string
+}
+
 // ComputeHarnessConfigRevision returns a content hash uniquely identifying
 // the on-disk state of a harness-config directory. The hash combines the
 // SHA-256 of every file under dirPath (sorted by relative path) so two dirs
@@ -715,11 +764,7 @@ func ComputeHarnessConfigRevision(dirPath string) string {
 	if err != nil || len(files) == 0 {
 		return ""
 	}
-	type fileHash struct {
-		Path string
-		Hash string
-	}
-	var hashes []fileHash
+	var hashes []harnessFileHash
 	skipBasenames := map[string]bool{
 		"cloudbuild.yaml": true,
 		"README.md":       true,
@@ -752,7 +797,7 @@ func ComputeHarnessConfigRevision(dirPath string) string {
 		if _, copyErr := io.Copy(h, f); copyErr != nil {
 			return nil
 		}
-		hashes = append(hashes, fileHash{
+		hashes = append(hashes, harnessFileHash{
 			Path: filepath.ToSlash(rel),
 			Hash: hex.EncodeToString(h.Sum(nil)),
 		})
@@ -764,6 +809,10 @@ func ComputeHarnessConfigRevision(dirPath string) string {
 	if len(hashes) == 0 {
 		return ""
 	}
+	return harnessRevision(hashes)
+}
+
+func harnessRevision(hashes []harnessFileHash) string {
 	sort.Slice(hashes, func(i, j int) bool { return hashes[i].Path < hashes[j].Path })
 	combined := sha256.New()
 	for _, fh := range hashes {

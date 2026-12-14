@@ -129,11 +129,23 @@ func (s *Server) admitDockerCheck(r *http.Request, req *CreateAgentRequest, proj
 }
 
 func verifyDockerCheckHarness(path, pin string) *startContextError {
-	hash, err := hubCompatibleContentHash(path)
-	if err != nil || hash != pin {
+	if _, _, err := config.LoadDockerCheckHarness(path, pin); err != nil {
 		return &startContextError{Status: http.StatusBadRequest, Message: "Docker check harness-config did not match its operator pin"}
 	}
 	return nil
+}
+
+// A fallback manager cannot discard an operator reservation. When project
+// settings are unavailable, the implicit selection could be any check profile.
+func checkProfileOnFallback(profile string) bool {
+	operator, _, err := config.LoadGlobalSettingsWithOverlay()
+	if err != nil || operator == nil {
+		return !config.DockerCheckProfilesAbsent()
+	}
+	if profile == "" {
+		return config.HasDockerCheckProfile(operator.Profiles)
+	}
+	return operator.Profiles[profile].DockerCheck != nil
 }
 
 // Repeat admission against the resolved runtime and current operator pins.
@@ -161,6 +173,10 @@ func (s *Server) validateDockerCheck(in startContextInputs, vs *config.Versioned
 	c := in.Config
 	refuse := func(message string) *startContextError {
 		return &startContextError{Status: http.StatusBadRequest, Message: message}
+	}
+	if (c.Template != "" && c.Template != "default") || c.TemplateID != "" || c.TemplateHash != "" ||
+		in.TemplateName != "" || in.TemplateHash != "" || in.Prehydrated.TemplatePath != "" {
+		return refuse("Docker checks cannot use templates")
 	}
 	if c.Profile == "" {
 		return refuse("Docker checks require a dedicated profile")

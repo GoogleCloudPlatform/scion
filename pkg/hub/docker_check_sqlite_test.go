@@ -44,6 +44,21 @@ func TestDockerCheckSingleUse(t *testing.T) {
 	before, err := st.GetAgent(ctx, agent.ID)
 	require.NoError(t, err)
 	require.True(t, before.IsDockerCheck())
+	_, err = srv.AuthorizeAgentToken(ctx, before)
+	require.ErrorIs(t, err, errDockerCheckCredentials)
+	_, err = authorizeAgentTokenAt(ctx, nil, st, before, "")
+	require.ErrorIs(t, err, errDockerCheckCredentials)
+	_, err = srv.runScopeReissue(ctx, before, reissueOperator{}, false, "")
+	require.ErrorIs(t, err, errDockerCheckCredentials)
+	dispatcher := NewHTTPAgentDispatcher(st, false, nil)
+	require.ErrorIs(t, dispatcher.DispatchAgentResetAuth(ctx, before), errDockerCheckCredentials)
+	require.ErrorContains(t, dispatcher.DispatchAgentMessage(ctx, before, "fixture", false, nil), "Docker checks")
+	_, _, err = dispatcher.DispatchAgentExec(ctx, before, []string{"unused"}, 0)
+	require.ErrorContains(t, err, "Docker checks")
+	// There is no container to look up in this fixture.
+	logs := requestAsIdentity(t, srv, owner, http.MethodGet, "/api/v1/agents/"+agent.ID+"/logs", nil)
+	require.Equal(t, http.StatusNotImplemented, logs.Code)
+	require.Contains(t, logs.Body.String(), brokerCodeRuntimeLogsUnsupported)
 	for _, action := range []string{api.AgentActionStart, api.AgentActionRestart, api.AgentActionReincarnate} {
 		rec := requestAsIdentity(t, srv, owner, http.MethodPost, "/api/v1/agents/"+agent.ID+"/"+action, struct{}{})
 		require.Equal(t, http.StatusConflict, rec.Code, action)
@@ -87,6 +102,8 @@ func TestDockerCheckSingleUse(t *testing.T) {
 	softDeleteForTest(t, srv, agent.ID)
 	deleted := mustGetAgent(t, st, agent.ID)
 	require.False(t, deleted.DeletedAt.IsZero())
+	require.Equal(t, retainedPurgeRemove, srv.settleRetainedFiles(ctx, deleted, time.Now()))
+	require.False(t, srv.shouldCaptureHold(ctx, deleted, false))
 	rec = restoreForTest(t, srv, agent.ID)
 	require.Equal(t, http.StatusConflict, rec.Code)
 	require.Contains(t, rec.Body.String(), "single-use")
@@ -244,6 +261,13 @@ func TestDockerCheckCreateAdmission(t *testing.T) {
 	}
 	check(tid("missing"), owner, http.StatusNotFound, "Project")
 	check(project.ID, NewAuthenticatedUser(tid("reader"), "reader@example.com", "Reader", "member", "cli"), http.StatusForbidden, "")
+	req.Template = "custom"
+	check(project.ID, owner, http.StatusBadRequest, "cannot use templates")
+	req.Template = "default"
+	pin := req.Config
+	req.Config = nil
+	check(project.ID, owner, http.StatusBadRequest, "pinned image")
+	req.Config = pin
 	check(project.ID, owner, http.StatusBadRequest, "per-agent workspaces")
 	project.Labels = map[string]string{store.LabelWorkspaceMode: string(store.SharingModeEmptyPerAgent)}
 	require.NoError(t, st.UpdateProject(t.Context(), project))

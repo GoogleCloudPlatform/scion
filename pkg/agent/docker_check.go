@@ -53,14 +53,6 @@ func dockerCheckProfile(ctx context.Context, settings *config.VersionedSettings,
 	return pins, nil
 }
 
-// Only the fixed user and the bundled template's inert instructions filename
-// can accompany the image and duration. No instructions file is opened.
-func dockerCheckTemplate(c *api.ScionConfig, image, duration string) bool {
-	return c != nil && (c.User == "" || c.User == "1000:1000") &&
-		(c.AgentInstructions == "" || c.AgentInstructions == "agents.md") &&
-		reflect.DeepEqual(*c, api.ScionConfig{Image: image, MaxDuration: duration, User: c.User, AgentInstructions: c.AgentInstructions})
-}
-
 func dockerCheckHarness(h config.HarnessConfigEntry, image string) bool {
 	return h.Harness != "" && h.Harness != config.ShellHarnessConfigName &&
 		(h.Image == "" || h.Image == image) && (h.User == "" || h.User == "1000:1000") &&
@@ -72,7 +64,7 @@ func dockerCheckHarness(h config.HarnessConfigEntry, image string) bool {
 func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptions) (*api.AgentInfo, error) {
 	docker, ok := m.Runtime.(*runtime.DockerRuntime)
 	check := opts.DockerCheck
-	if !ok || !opts.BrokerMode || opts.HostedMode || !opts.FreshProvision || opts.Resume || opts.Detached == nil || !*opts.Detached ||
+	if !ok || check == nil || (opts.Template != "" && opts.Template != "default") || opts.TemplateContentHash != "" || !opts.BrokerMode || opts.HostedMode || !opts.FreshProvision || opts.Resume || opts.Detached == nil || !*opts.Detached ||
 		check.AgentID == "" || check.BrokerID == "" || opts.RunID == "" || opts.HubProjectID == "" || opts.Profile == "" ||
 		opts.HarnessConfigPath == "" || opts.HarnessConfigContentHash != check.HarnessConfigHash || !opts.InlineConfig.IsDockerCheckConfig() || opts.InlineConfig.Image != opts.Image ||
 		opts.Workspace != "" || opts.SharedWorkspace || opts.Task != "" || opts.GitSSH != nil || opts.HostCredentialFiles ||
@@ -80,26 +72,26 @@ func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptio
 		return nil, errors.New("incompatible Docker check launch")
 	}
 
-	// Keep template/harness admission, operator ceilings and image policy. Do
-	// not execute the resolved harness's interactive provisioning pipeline.
-	resolved, _, profile, settings, err := preflightResolveDetails(ctx, opts)
-	if err != nil {
-		return nil, err
+	// Resolve only the pinned file and the operator's profile. The normal
+	// template pipeline can consult project defaults and fetch remote files.
+	settings, _, err := config.LoadGlobalSettingsWithOverlayFor(ctx)
+	if err != nil || settings == nil {
+		return nil, errors.New("Docker check operator settings unavailable")
 	}
-	hc := resolved.HarnessConfigDir
-	pins, err := dockerCheckProfile(ctx, settings, profile)
-	if err != nil || pins == nil || pins.ImageID != opts.Image || pins.HarnessConfigHash != check.HarnessConfigHash {
+	profile := opts.Profile
+	p := settings.Profiles[profile]
+	if p.DockerCheck == nil || p.DockerCheck.ImageID != opts.Image || p.DockerCheck.HarnessConfigHash != check.HarnessConfigHash || p.DefaultHarnessConfig != opts.HarnessConfig {
 		return nil, errors.New("Docker check profile changed during resolution")
 	}
-	if profile != opts.Profile || hc == nil || hc.Path != opts.HarnessConfigPath || resolved.HarnessConfigName != opts.HarnessConfig ||
-		!dockerCheckHarness(hc.Config, opts.Image) {
+	hc, revision, err := config.LoadDockerCheckHarness(opts.HarnessConfigPath, check.HarnessConfigHash)
+	if err != nil || !dockerCheckHarness(hc.Config, opts.Image) {
 		return nil, errors.New("incompatible Docker check harness-config")
 	}
-	c := resolved.Config
-	if !dockerCheckTemplate(c, opts.Image, opts.InlineConfig.MaxDuration) {
-		return nil, errors.New("incompatible Docker check template")
+	if err := CheckHarnessConfigPolicy(ctx, opts.HarnessConfig, hc.Config); err != nil {
+		return nil, err
 	}
-	clamped := applyDefaultLimits(ctx, c, settings)
+	c := *opts.InlineConfig
+	clamped := applyDefaultLimits(ctx, &c, settings)
 	d, err := c.ParseMaxDuration()
 	if err != nil || d < time.Second {
 		return nil, errors.New("Docker check requires max_duration of at least one second")
@@ -129,7 +121,6 @@ func (m *AgentManager) startDockerCheck(ctx context.Context, opts api.StartOptio
 	if cfg.Image != opts.Image {
 		return nil, errors.New("Docker check must use the pinned image")
 	}
-	revision := config.ComputeHarnessConfigRevision(hc.Path)
 	id, err := docker.RunDockerCheck(ctx, cfg)
 	if err != nil {
 		return nil, err
