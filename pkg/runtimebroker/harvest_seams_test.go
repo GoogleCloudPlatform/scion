@@ -1314,12 +1314,7 @@ func TestHarvest_LinkedProjectWithDifferingLocalProjectIDRuns(t *testing.T) {
 	localProjID := api.NewUUID()
 	agentUUID := api.NewUUID()
 
-	projDir, _, _, sessPath := setupHarvestTestAgentHome(t, slug, hubProjID)
-	// Overwrite local .scion/project-id with a distinct local UUID (as kept on
-	// first link for linked git projects).
-	if err := os.WriteFile(filepath.Join(projDir, "project-id"), []byte(localProjID+"\n"), 0o600); err != nil {
-		t.Fatalf("write differing local project-id: %v", err)
-	}
+	projDir, _, _, sessPath := setupHarvestTestAgentHome(t, slug, localProjID)
 
 	fakeHub := &seamFakeHub{}
 	rt := &readableMockRuntime{

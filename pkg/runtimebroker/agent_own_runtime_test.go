@@ -1386,3 +1386,63 @@ func TestStopAgent_RunScopedLegacyPod_SameRuleAsDelete(t *testing.T) {
 		}
 	})
 }
+
+// TestEnsureAgentOwnRuntime_SharedWorkspaceLinkedProject_UsesExternalNotInProject
+// verifies that existing-agent Hub operations without SharedWorkspace (delete,
+// stop, status, logs, exec, terminal attach) resolve image-provenance.json
+// from the broker-owned external directory for a shared-workspace linked-project
+// agent and never fall back to a container-planted in-project file.
+func TestEnsureAgentOwnRuntime_SharedWorkspaceLinkedProject_UsesExternalNotInProject(t *testing.T) {
+	setupSharedLinked := func(t *testing.T, extProfile, plantedInProjectProfile string) *ownRTFixture {
+		t.Helper()
+		f := newOwnRTFixtureWith(t, ownRTOptions{linked: true, withPod: true})
+		inProjectDir := filepath.Join(f.projectDir, "agents", ownRTAgent)
+		if err := os.RemoveAll(inProjectDir); err != nil {
+			t.Fatal(err)
+		}
+		extDir, err := config.AgentDirForProject(f.projectDir, ownRTAgent, true, ownRTProjectID)
+		if err != nil {
+			t.Fatalf("AgentDirForProject: %v", err)
+		}
+		if err := os.MkdirAll(extDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(extDir, "scion-agent.json"), []byte(`{"harness_config":"default"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if extProfile != "" {
+			if err := os.WriteFile(filepath.Join(extDir, "image-provenance.json"), []byte(`{"version":1,"profile":"`+extProfile+`"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if plantedInProjectProfile != "" {
+			if err := os.MkdirAll(inProjectDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(inProjectDir, "image-provenance.json"), []byte(`{"version":1,"profile":"`+plantedInProjectProfile+`"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return f
+	}
+
+	t.Run("resolves external provenance and ignores planted in-project file", func(t *testing.T) {
+		f := setupSharedLinked(t, "agents", "base")
+		ctx := f.srv.ensureAgentOwnRuntime(context.Background(), ownRTAgent, ownRTProjectID, f.projectDir)
+		own := agentOwnRuntimeFrom(ctx)
+		if own == nil {
+			t.Fatal("ensureAgentOwnRuntime returned no own runtime; want external profile \"agents\"")
+		}
+		if own.profile != "agents" {
+			t.Fatalf("own.profile = %q, want %q (must not read planted in-project file)", own.profile, "agents")
+		}
+	})
+
+	t.Run("does not fall back to planted in-project file when external provenance is absent", func(t *testing.T) {
+		f := setupSharedLinked(t, "", "agents")
+		ctx := f.srv.ensureAgentOwnRuntime(context.Background(), ownRTAgent, ownRTProjectID, f.projectDir)
+		if own := agentOwnRuntimeFrom(ctx); own != nil {
+			t.Fatalf("ensureAgentOwnRuntime resolved profile %q from planted in-project file; want nil", own.profile)
+		}
+	})
+}

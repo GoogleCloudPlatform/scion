@@ -163,19 +163,6 @@ func TestStart_BrokerRestartOfStoppedAgentKeepsRecordedCredential(t *testing.T) 
 	}
 }
 
-// Outside broker mode the check does not run (scope: broker start path).
-func TestStart_LocalModeDoesNotFailFast(t *testing.T) {
-	e, _ := newClaudeRestartEnv(t)
-	runs := 0
-	opts := api.StartOptions{Name: "ff-local", ProjectPath: e.scion, HarnessConfig: "claude", HarnessAuth: "api-key"}
-	if _, err := failfastManager(&runs, "docker").Start(context.Background(), opts); err != nil {
-		t.Fatalf("local Start: %v", err)
-	}
-	if runs != 1 {
-		t.Errorf("container ran %d times, want 1", runs)
-	}
-}
-
 // An explicit env-only auth type with none of its keys staged fails the
 // broker start before any container is created, on any runtime.
 func TestStart_BrokerFailsFastWhenEnvOnlyAuthTypeUnsatisfied(t *testing.T) {

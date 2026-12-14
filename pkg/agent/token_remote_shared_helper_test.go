@@ -62,10 +62,11 @@ func provisionSharedAgentGitconfig(t *testing.T, ctx context.Context) string {
 // project's recorded git remote: without one there is no helper at all
 // (fail closed), and an unusable remote gets none either.
 func TestProvisionAgent_SharedWorkspaceHelperNeedsTokenRemote(t *testing.T) {
+	base := api.ContextWithHubProjectID(api.ContextWithSharedWorkspace(context.Background()), "test-proj-id")
 	for name, ctx := range map[string]context.Context{
-		"no token remote":       api.ContextWithSharedWorkspace(context.Background()),
-		"empty token remote":    api.ContextWithGitTokenRemote(api.ContextWithSharedWorkspace(context.Background()), ""),
-		"remote without a repo": api.ContextWithGitTokenRemote(api.ContextWithSharedWorkspace(context.Background()), "github.com"),
+		"no token remote":       base,
+		"empty token remote":    api.ContextWithGitTokenRemote(base, ""),
+		"remote without a repo": api.ContextWithGitTokenRemote(base, "github.com"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if content := provisionSharedAgentGitconfig(t, ctx); strings.Contains(content, "credential") {

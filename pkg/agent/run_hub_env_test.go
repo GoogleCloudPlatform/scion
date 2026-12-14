@@ -16,9 +16,7 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,7 +37,7 @@ func TestBuildAgentEnv_HubEnvVarsSurviveMerge(t *testing.T) {
 		"SCION_AGENT_NAME":   "test-agent",
 	}
 
-	env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil, false)
+	env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil)
 
 	envMap := make(map[string]string)
 	for _, e := range env {
@@ -131,9 +129,10 @@ profiles:
 	mgr := NewManager(mockRT)
 
 	_, err := mgr.Start(context.Background(), api.StartOptions{
-		Name:        "test-agent",
-		ProjectPath: projectScionDir,
-		NoAuth:      true,
+		Name:           "test-agent",
+		ProjectPath:    projectScionDir,
+		HubIssuedToken: "hub-issued-test-token",
+		NoAuth:         true,
 	})
 	if err != nil {
 		t.Fatalf("Start failed: %v", err)
@@ -159,9 +158,13 @@ profiles:
 		t.Error("expected SCION_AUTH_TOKEN to NOT be in container env (should be in token file)")
 	}
 
-	// The host dev token is not written to the agent's token file.
-	if _, err := os.Stat(filepath.Join(capturedConfig.HomeDir, ".scion", "scion-token")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("agent token file: stat err = %v, want not exist (the host dev token never reaches an agent)", err)
+	// The agent's token file holds the hub-issued token, never the host dev token.
+	data, err := os.ReadFile(filepath.Join(capturedConfig.HomeDir, ".scion", "scion-token"))
+	if err != nil {
+		t.Fatalf("read agent token file: %v", err)
+	}
+	if string(data) != "hub-issued-test-token" {
+		t.Errorf("agent token file = %q, want %q", string(data), "hub-issued-test-token")
 	}
 }
 
@@ -222,9 +225,10 @@ profiles:
 	mgr := NewManager(mockRT)
 
 	_, err := mgr.Start(context.Background(), api.StartOptions{
-		Name:        "test-agent",
-		ProjectPath: projectScionDir,
-		NoAuth:      true,
+		Name:           "test-agent",
+		ProjectPath:    projectScionDir,
+		HubIssuedToken: "hub-issued-test-token",
+		NoAuth:         true,
 		Env: map[string]string{
 			"SCION_HUB_ENDPOINT": "https://broker-dispatch:9810",
 		},
@@ -282,7 +286,7 @@ func TestBuildAgentEnv_EnvKeyScionHubEndpointOverride(t *testing.T) {
 			}
 		}
 
-		env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil, false)
+		env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil)
 
 		envMap := make(map[string]string)
 		for _, e := range env {
@@ -330,7 +334,7 @@ func TestBuildAgentEnv_EnvKeyScionHubEndpointOverride(t *testing.T) {
 			}
 		}
 
-		env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil, false)
+		env, _, _, _ := buildAgentEnv(scionCfg, extraEnv, nil)
 
 		envMap := make(map[string]string)
 		for _, e := range env {
@@ -487,52 +491,6 @@ profiles:
 			t.Error("expected SCION_HUB_ENDPOINT to NOT be set when hub.enabled=false, even with agent hub.endpoint")
 		}
 	})
-
-	t.Run("template env section hub endpoint suppressed when hub disabled", func(t *testing.T) {
-		// Agent scion-agent.json has env.SCION_HUB_ENDPOINT but project says hub.enabled=false
-		agentDir := filepath.Join(projectScionDir, "agents", "hub-disabled-env")
-		_ = os.MkdirAll(filepath.Join(agentDir, "home"), 0755)
-		_ = os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{
-			"harness": "gemini",
-			"env": {
-				"SCION_HUB_ENDPOINT": "https://host.docker.internal:8080"
-			}
-		}`), 0644)
-
-		var capturedConfig runtime.RunConfig
-		mockRT := &runtime.MockRuntime{
-			ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
-				return []api.AgentInfo{}, nil
-			},
-			RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
-				capturedConfig = cfg
-				return "mock-id", nil
-			},
-		}
-
-		mgr := NewManager(mockRT)
-
-		_, err := mgr.Start(context.Background(), api.StartOptions{
-			Name:        "hub-disabled-env",
-			ProjectPath: projectScionDir,
-			NoAuth:      true,
-		})
-		if err != nil {
-			t.Fatalf("Start failed: %v", err)
-		}
-
-		envMap := make(map[string]string)
-		for _, e := range capturedConfig.Env {
-			parts := strings.SplitN(e, "=", 2)
-			if len(parts) == 2 {
-				envMap[parts[0]] = parts[1]
-			}
-		}
-
-		if _, exists := envMap["SCION_HUB_ENDPOINT"]; exists {
-			t.Error("expected SCION_HUB_ENDPOINT to NOT be set when hub.enabled=false, even with env section override")
-		}
-	})
 }
 
 func TestStartScionConfigEnvHubEndpointOverridesAll(t *testing.T) {
@@ -615,9 +573,10 @@ profiles:
 	mgr := NewManager(mockRT)
 
 	_, err := mgr.Start(context.Background(), api.StartOptions{
-		Name:        "hub-env-test",
-		ProjectPath: projectScionDir,
-		NoAuth:      true,
+		Name:           "hub-env-test",
+		ProjectPath:    projectScionDir,
+		HubIssuedToken: "hub-issued-test-token",
+		NoAuth:         true,
 	})
 	if err != nil {
 		t.Fatalf("Start failed: %v", err)
@@ -874,76 +833,6 @@ func TestStartTrustedHubEndpoint(t *testing.T) {
 		}
 		if capturedConfig.TrustedHubEndpoint != "" {
 			t.Errorf("TrustedHubEndpoint = %q, want \"\" — a tenant-controllable opts.Env value must never feed egress trust", capturedConfig.TrustedHubEndpoint)
-		}
-	})
-
-	// Non-broker mode (BrokerMode: false — a local CLI start, not a
-	// broker-dispatched one): trustedHubEndpoint falls back to
-	// callerHubEndpoint (opts.Env, captured before any override),
-	// then projectSettingsHubEndpoint (the project's own settings.yaml
-	// hub.endpoint — an operator-controlled file). Neither of these two
-	// non-broker cases was exercised anywhere before this test: every
-	// other case above sets BrokerMode: true.
-	t.Run("non-broker mode: caller-supplied env hub endpoint is trusted", func(t *testing.T) {
-		projectScionDir := setupTrustedHubEndpointTestProject(t, "agent-6", agentLevelHubEndpoint, templateEnvHubEndpoint)
-		const callerHubEndpoint = "https://caller-hub:9810"
-		var capturedConfig runtime.RunConfig
-		mockRT := &runtime.MockRuntime{
-			ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
-				return []api.AgentInfo{}, nil
-			},
-			RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
-				capturedConfig = cfg
-				return "mock-id", nil
-			},
-		}
-		mgr := NewManager(mockRT)
-		_, err := mgr.Start(context.Background(), api.StartOptions{
-			Name:        "agent-6",
-			ProjectPath: projectScionDir,
-			BrokerMode:  false,
-			NoAuth:      true,
-			Env:         map[string]string{"SCION_HUB_ENDPOINT": callerHubEndpoint},
-		})
-		if err != nil {
-			t.Fatalf("Start failed: %v", err)
-		}
-		if capturedConfig.TrustedHubEndpoint != callerHubEndpoint {
-			t.Errorf("TrustedHubEndpoint = %q, want %q (the caller-supplied opts.Env value, agent-level config and template env must never win)", capturedConfig.TrustedHubEndpoint, callerHubEndpoint)
-		}
-	})
-
-	t.Run("non-broker mode: falls back to project settings hub endpoint when the caller supplies none", func(t *testing.T) {
-		// Neither an agent-level hub.endpoint nor a template env override:
-		// either would set opts.Env["SCION_HUB_ENDPOINT"] itself (run.go's
-		// earlier agent-level-hub-config branch), which would skip the
-		// project-settings branch entirely (its own guard is "only if
-		// opts.Env[\"SCION_HUB_ENDPOINT\"] isn't already set") before
-		// trustedHubEndpoint's fallback is ever reached.
-		projectScionDir := setupTrustedHubEndpointTestProject(t, "agent-7", "", "")
-		const projectSettingsHubEndpoint = "https://project-settings:9810" // set by setupTrustedHubEndpointTestProject's settings.yaml fixture.
-		var capturedConfig runtime.RunConfig
-		mockRT := &runtime.MockRuntime{
-			ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
-				return []api.AgentInfo{}, nil
-			},
-			RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
-				capturedConfig = cfg
-				return "mock-id", nil
-			},
-		}
-		mgr := NewManager(mockRT)
-		_, err := mgr.Start(context.Background(), api.StartOptions{
-			Name:        "agent-7",
-			ProjectPath: projectScionDir,
-			BrokerMode:  false,
-			NoAuth:      true,
-		})
-		if err != nil {
-			t.Fatalf("Start failed: %v", err)
-		}
-		if capturedConfig.TrustedHubEndpoint != projectSettingsHubEndpoint {
-			t.Errorf("TrustedHubEndpoint = %q, want %q (project settings' own hub.endpoint, with no caller-supplied value present)", capturedConfig.TrustedHubEndpoint, projectSettingsHubEndpoint)
 		}
 	})
 }

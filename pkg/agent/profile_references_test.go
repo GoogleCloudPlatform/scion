@@ -157,7 +157,7 @@ func TestBuildProfileReferencesDetailed_SharedWorkspaceProvenance(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	agentDir, _, err := AgentStateDir(projectDir, "sh", true, "p-shared", true)
+	agentDir, _, err := AgentStateDir(projectDir, "sh", true, "p-shared")
 	if err != nil {
 		t.Fatal(err)
 	}

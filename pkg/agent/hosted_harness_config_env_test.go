@@ -105,10 +105,16 @@ func TestHostedHarnessConfigEnv_ProjectTier(t *testing.T) {
 					t.Fatalf("workstation preflight: %v", preErr)
 				}
 				if tc.value == "" {
-					// Empty bundle value never copies the broker host value;
-					// in non-broker mode an unsatisfied required env var fails start.
-					if startErr == nil || !strings.Contains(startErr.Error(), tc.key) {
-						t.Fatalf("workstation empty passthrough: start err = %v, want missing-value error for %s", startErr, tc.key)
+					// Empty bundle value never copies the broker host value and
+					// is omitted with a warning rather than failing start.
+					if startErr != nil {
+						t.Fatalf("workstation empty passthrough: start err = %v, want nil", startErr)
+					}
+					if len(runs) != 1 {
+						t.Fatalf("expected one container run, got %d", len(runs))
+					}
+					if v, ok := runEnvValue(runs[0], tc.key); ok {
+						t.Errorf("workstation empty passthrough leaked %s=%q into container env", tc.key, v)
 					}
 					return
 				}

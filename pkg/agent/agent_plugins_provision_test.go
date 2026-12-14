@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 )
 
 const agentPluginsTestManifest = `{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "acme.tools", "version": "1.0.0"}`
@@ -41,43 +42,16 @@ func (e *policyTestEnv) pluginTemplate(t *testing.T) {
 	})
 }
 
-// enableLocalAgentPlugins adds local_experiments: [hub.agent_plugins] to the
-// machine settings.
-func (e *policyTestEnv) enableLocalAgentPlugins(t *testing.T) {
-	t.Helper()
-	path := filepath.Join(filepath.Dir(e.root), ".scion", "settings.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	if len(data) == 0 {
-		data = []byte("schema_version: \"1\"\n")
-	}
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		data = append(data, '\n')
-	}
-	data = append(data, "local_experiments:\n  - hub.agent_plugins\n"...)
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+// agentPluginsHubCtx returns a context with hub.agent_plugins enabled in HubAgentDefaults.
+func agentPluginsHubCtx() context.Context {
+	return api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{
+		Experiments: []string{experiments.AgentPlugins},
+	})
 }
 
-func (e *policyTestEnv) disableLocalAgentPlugins(t *testing.T) {
+func provisionWithWarnings(t *testing.T, ctx context.Context, e *policyTestEnv, name, hc string) []string {
 	t.Helper()
-	path := filepath.Join(filepath.Dir(e.root), ".scion", "settings.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := strings.Replace(string(data), "local_experiments:\n  - hub.agent_plugins\n", "", 1)
-	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func provisionWithWarnings(t *testing.T, e *policyTestEnv, name, hc string) []string {
-	t.Helper()
-	ctx, c := withTemplateEnvWarnings(context.Background())
+	ctx, c := withTemplateEnvWarnings(ctx)
 	if _, _, _, err := ProvisionAgent(ctx, name, "plug", "", hc, e.scion, "", "", "", ""); err != nil {
 		t.Fatalf("ProvisionAgent: %v", err)
 	}
@@ -98,9 +72,8 @@ func TestProvisionAgent_AgentPluginsGateOnStagesAndRecords(t *testing.T) {
 	e := newPolicyTestEnv(t)
 	e.projectHC(t, "hc-plugins", policyTestScriptedPlugins)
 	e.pluginTemplate(t)
-	e.enableLocalAgentPlugins(t)
 
-	ws := provisionWithWarnings(t, e, "plugged", "hc-plugins")
+	ws := provisionWithWarnings(t, agentPluginsHubCtx(), e, "plugged", "hc-plugins")
 	if got := agentPluginWarnings(ws); len(got) != 0 {
 		t.Errorf("unexpected warnings: %v", got)
 	}
@@ -122,7 +95,7 @@ func TestProvisionAgent_AgentPluginsGateOnStagesAndRecords(t *testing.T) {
 
 	// A start with the experiment on restores the tree; the manifest names
 	// the index.
-	if _, err := policyTestManager(nil).Start(context.Background(), api.StartOptions{Name: "plugged", ProjectPath: e.scion, HarnessConfig: "hc-plugins", NoAuth: true}); err != nil {
+	if _, err := policyTestManager(nil).Start(agentPluginsHubCtx(), api.StartOptions{Name: "plugged", ProjectPath: e.scion, HarnessConfig: "hc-plugins", NoAuth: true}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(inputs, "plugins/acme.tools/skills/deploy/SKILL.md")); err != nil {
@@ -135,7 +108,6 @@ func TestProvisionAgent_AgentPluginsGateOnStagesAndRecords(t *testing.T) {
 
 	// Turning the experiment off: the next start restores no plugins and
 	// says so.
-	e.disableLocalAgentPlugins(t)
 	info, err := policyTestManager(nil).Start(context.Background(), api.StartOptions{Name: "plugged", ProjectPath: e.scion, HarnessConfig: "hc-plugins", NoAuth: true})
 	if err != nil {
 		t.Fatalf("Start (off): %v", err)
@@ -159,7 +131,7 @@ func TestProvisionAgent_AgentPluginsGateOff(t *testing.T) {
 	e.projectHC(t, "hc-plugins", policyTestScriptedPlugins)
 	e.pluginTemplate(t)
 
-	ws := provisionWithWarnings(t, e, "unplugged", "hc-plugins")
+	ws := provisionWithWarnings(t, context.Background(), e, "unplugged", "hc-plugins")
 	want := "agent_plugins: ignored: experiment hub.agent_plugins is off"
 	if !slices.Contains(ws, want) {
 		t.Errorf("warnings = %v, want %q", ws, want)
@@ -178,13 +150,12 @@ func TestProvisionAgent_AgentPluginsUnsupportedHarnessStagesAndWarns(t *testing.
 	e.projectHC(t, "hc-scripted", policyTestScripted)
 	e.projectHC(t, "hc-no", policyTestScripted+"capabilities:\n  agent_plugins: { support: \"no\", reason: \"test harness\" }\n")
 	e.pluginTemplate(t)
-	e.enableLocalAgentPlugins(t)
 
-	ws := agentPluginWarnings(provisionWithWarnings(t, e, "old-hc", "hc-scripted"))
+	ws := agentPluginWarnings(provisionWithWarnings(t, agentPluginsHubCtx(), e, "old-hc", "hc-scripted"))
 	if len(ws) != 1 || !strings.Contains(ws[0], `harness-config "hc-scripted" predates Agent Plugins support`) {
 		t.Errorf("absent capability: warnings = %v", ws)
 	}
-	ws = agentPluginWarnings(provisionWithWarnings(t, e, "no-hc", "hc-no"))
+	ws = agentPluginWarnings(provisionWithWarnings(t, agentPluginsHubCtx(), e, "no-hc", "hc-no"))
 	if len(ws) != 1 || ws[0] != `agent_plugins: harness "hc-no" does not support Agent Plugins; plugins staged but not installed (test harness)` {
 		t.Errorf("capability no: warnings = %v", ws)
 	}
@@ -200,8 +171,7 @@ func TestProvisionAgent_AgentPluginsRequiredFailureFailsProvision(t *testing.T) 
 	e := newPolicyTestEnv(t)
 	e.projectHC(t, "hc-plugins", policyTestScriptedPlugins)
 	e.template(t, "plug", "agent_plugins:\n  - path: plugins/missing\n")
-	e.enableLocalAgentPlugins(t)
-	_, _, _, err := ProvisionAgent(context.Background(), "broken", "plug", "", "hc-plugins", e.scion, "", "", "", "")
+	_, _, _, err := ProvisionAgent(agentPluginsHubCtx(), "broken", "plug", "", "hc-plugins", e.scion, "", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), `agent plugins: template plug: plugin dir "plugins/missing" not found or is a symlink`) {
 		t.Fatalf("err = %v", err)
 	}
@@ -224,10 +194,9 @@ func TestStart_AgentPluginsHarnessSwitchWarns(t *testing.T) {
 	e.projectHC(t, "hc-plugins", policyTestScriptedPlugins)
 	e.projectHC(t, "hc-scripted", policyTestScripted)
 	e.pluginTemplate(t)
-	e.enableLocalAgentPlugins(t)
-	provisionWithWarnings(t, e, "switch", "hc-plugins")
+	provisionWithWarnings(t, agentPluginsHubCtx(), e, "switch", "hc-plugins")
 
-	info, err := policyTestManager(nil).Start(context.Background(), api.StartOptions{Name: "switch", ProjectPath: e.scion, HarnessConfig: "hc-scripted", NoAuth: true})
+	info, err := policyTestManager(nil).Start(agentPluginsHubCtx(), api.StartOptions{Name: "switch", ProjectPath: e.scion, HarnessConfig: "hc-scripted", NoAuth: true})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -247,18 +216,17 @@ func TestProvisionAgent_InlineOnlyAgentPluginsWarn(t *testing.T) {
 	e := newPolicyTestEnv(t)
 	e.projectHC(t, "hc-plugins", policyTestScriptedPlugins)
 	inline := &api.ScionConfig{AgentPlugins: []api.AgentPluginReference{{Path: "plugins/x"}}}
-	provision := func(name string) []string {
-		ctx, c := withTemplateEnvWarnings(context.Background())
+	provision := func(ctx context.Context, name string) []string {
+		ctx, c := withTemplateEnvWarnings(ctx)
 		if _, _, _, err := ProvisionAgent(ctx, name, "", "", "hc-plugins", e.scion, "", "", "", "", inline); err != nil {
 			t.Fatalf("ProvisionAgent: %v", err)
 		}
 		return agentPluginWarnings(c.Warnings())
 	}
-	if got := provision("inline-off"); !slices.Equal(got, []string{"agent_plugins: ignored: experiment hub.agent_plugins is off"}) {
+	if got := provision(context.Background(), "inline-off"); !slices.Equal(got, []string{"agent_plugins: ignored: experiment hub.agent_plugins is off"}) {
 		t.Errorf("gate off: warnings = %v", got)
 	}
-	e.enableLocalAgentPlugins(t)
-	if got := provision("inline-on"); !slices.Equal(got, []string{`agent_plugins: entry "plugins/x" ignored: only template-relative paths are supported`}) {
+	if got := provision(agentPluginsHubCtx(), "inline-on"); !slices.Equal(got, []string{`agent_plugins: entry "plugins/x" ignored: only template-relative paths are supported`}) {
 		t.Errorf("gate on: warnings = %v", got)
 	}
 }

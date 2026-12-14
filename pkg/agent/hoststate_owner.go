@@ -15,14 +15,12 @@
 package agent
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -188,9 +186,9 @@ func isRealDir(path string) bool {
 //     sharedProjectHostStateRoot.
 //   - <root>/.scion is a directory and the agent is a shared-workspace
 //     agent (t.SharedWorkspace, or E/.scion/agents/<name>/scion-agent.json
-//     is a regular file, checked with Stat as effectiveSharedWorkspace
-//     does): the root is E, never the project's own .scion/agents. No E,
-//     or an E that is not a real directory, is refused.
+//     is a regular file for callers such as delete/list that do not receive
+//     SharedWorkspace from the Hub): the root is E, never the project's own
+//     .scion/agents. No E, or an E that is not a real directory, is refused.
 //   - <root>/.scion is a directory otherwise: the root is the project
 //     root. A project-id file inside .scion is not read.
 //
@@ -345,34 +343,6 @@ func recordRunOwnerInAgentDir(t RunOwnerTarget, agentDir, runID string) error {
 	return writeRunOwner(root, t.AgentName, runID)
 }
 
-// recordLegacyRunOwnerInAgentDir is recordRunOwnerInAgentDir for the
-// transitional legacy copy (migrateLegacyRunOwner): it records runID only
-// when HostStateFile records no run, checked and written under one
-// UpdateHostState, so a run recorded meanwhile is never replaced by the
-// older legacy one. It reports whether HostStateFile records a run
-// afterwards.
-func recordLegacyRunOwnerInAgentDir(t RunOwnerTarget, agentDir, runID string) (bool, error) {
-	root, err := agentDirRunOwnerRoot(t, agentDir, runID)
-	if err != nil {
-		return false, err
-	}
-	err = UpdateHostState(root, t.AgentName, func(hs *HostState) error {
-		if hs.RunID != "" {
-			return errHostStateRunRecorded
-		}
-		hs.RunID = runID
-		return nil
-	})
-	if errors.Is(err, errHostStateRunRecorded) {
-		return true, nil
-	}
-	return err == nil, err
-}
-
-// errHostStateRunRecorded stops recordLegacyRunOwnerInAgentDir's update,
-// writing nothing, when HostStateFile already records a run.
-var errHostStateRunRecorded = errors.New("host state already records a run")
-
 // agentDirRunOwnerRoot checks runID and returns t's trusted root when its
 // agent dir is agentDir (errRunOwnerDirMismatch otherwise).
 func agentDirRunOwnerRoot(t RunOwnerTarget, agentDir, runID string) (string, error) {
@@ -409,9 +379,6 @@ func writeRunOwner(root, agentName, runID string) error {
 // recorded value that is not a valid run ID. Callers keep the files then.
 // A recorded value is data, not proof: it can only name the run the files
 // belong to, and a caller deletes only for the run it is acting on.
-//
-// When HostStateFile records no run, the transitional fallback
-// legacyAgentInfoRunID is returned (see there).
 func RecordedRunOwner(t RunOwnerTarget) (string, error) {
 	root, err := HostStateRootFor(t)
 	if err != nil {
@@ -427,60 +394,5 @@ func RecordedRunOwner(t RunOwnerTarget) (string, error) {
 		}
 		return hs.RunID, nil
 	}
-	return legacyAgentInfoRunID(t.ProjectPath, t.AgentName), nil
-}
-
-// maxLegacyAgentInfoSize caps the legacyAgentInfoRunID read.
-const maxLegacyAgentInfoSize = 64 << 10
-
-// legacyAgentInfoRunID is transitional (ptone/scion#4771): it returns the
-// runId that agent-info.json in the agent home recorded before the record
-// moved to HostStateFile, so agents provisioned or started before the move
-// keep their ptone/scion#2675 protection. It can be removed once such
-// agents have restarted.
-//
-// It is read only when HostStateFile records no run. Nothing writes a new
-// value: migrateLegacyRunOwner copies it into HostStateFile (from
-// ProvisionAgent without a run, and from updateSavedAgentInfo), and both
-// drop it from agent-info.json only once HostStateFile records a run,
-// keeping it as read otherwise, so a host rewrite of agent-info.json does
-// not end the protection. Callers compare
-// it with the run they act on, so it can only keep files (a different run)
-// or change nothing (the same run): a missing, symlinked, unreadable,
-// oversized or invalid value gives "", as a missing record did before, and
-// so does a home the host cannot read.
-func legacyAgentInfoRunID(projectPath, agentName string) string {
-	projectDir, err := config.GetResolvedProjectDir(projectPath)
-	if err != nil {
-		return ""
-	}
-	// Read confined to the agent home (agenthome.ReadFileAt).
-	data, err := agenthome.ReadFileAt(config.GetAgentHomePath(projectDir, agentName), agenthome.AgentInfoFile, maxLegacyAgentInfoSize)
-	if err != nil {
-		return ""
-	}
-	var info struct {
-		RunID string `json:"runId"`
-	}
-	if json.Unmarshal(data, &info) != nil || info.RunID == "" || runtime.ValidateRunID(info.RunID) != nil {
-		return ""
-	}
-	return info.RunID
-}
-
-// migrateLegacyRunOwner is transitional (ptone/scion#4771): when
-// agent-info.json still carries a valid legacy runId
-// (legacyAgentInfoRunID), it hands it to record, which records it in
-// HostStateFile only when HostStateFile records no run
-// (recordLegacyRunOwnerInAgentDir) and reports whether HostStateFile
-// records a run afterwards. migrateLegacyRunOwner returns that, and the
-// legacy value it found ("" when there is none or it is invalid). The
-// value keeps the meaning it had: it can only keep files for another run.
-func migrateLegacyRunOwner(t RunOwnerTarget, record func(runID string) (bool, error)) (recorded bool, legacy string, err error) {
-	legacy = legacyAgentInfoRunID(t.ProjectPath, t.AgentName)
-	if legacy == "" {
-		return false, "", nil
-	}
-	recorded, err = record(legacy)
-	return recorded, legacy, err
+	return "", nil
 }

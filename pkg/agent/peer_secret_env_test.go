@@ -50,18 +50,16 @@ func TestPeerSecretNeverReachesAnAgent(t *testing.T) {
 				"PEER_MIXED":      "prefix-${" + name + "}-suffix",
 				"${" + name + "}": "key-expansion",
 			}}
-			for _, brokerMode := range []bool{false, true} {
-				env, warnings, _, _ := buildAgentEnv(cfg, nil, nil, brokerMode)
-				for _, e := range append(append([]string(nil), env...), warnings...) {
-					if strings.Contains(e, peerSecret) {
-						t.Errorf("brokerMode=%v: the peer secret value reached the agent: %q", brokerMode, strings.SplitN(e, "=", 2)[0])
-					}
+			env, warnings, _, _ := buildAgentEnv(cfg, nil, nil)
+			for _, e := range append(append([]string(nil), env...), warnings...) {
+				if strings.Contains(e, peerSecret) {
+					t.Errorf("the peer secret value reached the agent: %q", strings.SplitN(e, "=", 2)[0])
 				}
-				got := envToMap(env)
-				for _, absent := range append([]string{"PEER_BRACED", "PEER_BARE"}, peerSecretEnvNames...) {
-					if v, ok := got[absent]; ok && v != "" {
-						t.Errorf("brokerMode=%v: %s is set in the agent env", brokerMode, absent)
-					}
+			}
+			got := envToMap(env)
+			for _, absent := range append([]string{"PEER_BRACED", "PEER_BARE"}, peerSecretEnvNames...) {
+				if v, ok := got[absent]; ok && v != "" {
+					t.Errorf("%s is set in the agent env", absent)
 				}
 			}
 

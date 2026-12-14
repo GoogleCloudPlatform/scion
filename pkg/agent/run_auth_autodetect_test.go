@@ -246,36 +246,6 @@ func TestAutoDetectAuthSelectedType_NilAuthMetaNoOp(t *testing.T) {
 	}
 }
 
-// TestAutoDetectAuthSelectedType_LocalModeNoOp is the R1 regression guard:
-// in local/workstation mode (BrokerMode: false), this function must not make
-// a binding decision from opts.Env/opts.ResolvedSecrets alone. Those only
-// reflect what the broker pre-resolved; local mode's GatherAuthWithEnv
-// separately discovers host env vars (os.Getenv) and host credential files
-// (e.g. ~/.claude/.credentials.json, the local ADC file) that never pass
-// through opts at all, and ResolveAuth / provision.py's own ordering already
-// handles that case correctly. The identity signal is also broker-only by
-// construction, so it has nothing to contribute locally.
-func TestAutoDetectAuthSelectedType_LocalModeNoOp(t *testing.T) {
-	auth := &api.AuthConfig{}
-	opts := &api.StartOptions{
-		BrokerMode: false,
-		Env: map[string]string{
-			// Would resolve to vertex-ai via identity in broker mode.
-			"SCION_METADATA_MODE": "passthrough",
-		},
-		ResolvedSecrets: []api.ResolvedSecret{
-			// Would resolve to vertex-ai via file secret in broker mode.
-			{Name: "gcloud-adc", Type: "file", Target: "/home/scion/.config/gcloud/application_default_credentials.json"},
-		},
-	}
-
-	autoDetectAuthSelectedType(auth, antigravityLikeAuthMeta(), opts)
-
-	if auth.SelectedType != "" {
-		t.Errorf("SelectedType = %q, want %q (local mode must defer to GatherAuthWithEnv's own host discovery, not opts alone)", auth.SelectedType, "")
-	}
-}
-
 // TestAutoDetectAuthSelectedType_Seam_ResolveAuthForwardsSelectedType is the
 // R2 Start()-wiring test: it exercises the actual seam Start() relies on —
 // autoDetectAuthSelectedType's result flowing into

@@ -211,7 +211,7 @@ func TestStart_RefusedStorageCreatesNothing(t *testing.T) {
 
 	// The pinned agent: an unaffected profile, but its record pins nfs
 	// while the layout is local.
-	agentDir, _, err := AgentStateDir(projectDir, "agent-2", false, "", true)
+	agentDir, _, err := AgentStateDir(projectDir, "agent-2", false, "")
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(agentDir, 0o755))
 	recPath := writeSharedDirRecord(t, agentDir, legacySharedDirStorageRecordFile, `{"backend":"nfs"}`)

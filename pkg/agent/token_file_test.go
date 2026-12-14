@@ -365,10 +365,11 @@ func newTokenFileFixture(t *testing.T) *tokenFileFixture {
 		},
 	})
 	fx.opts = api.StartOptions{
-		Name:        "test-agent",
-		ProjectPath: projectScionDir,
-		Env:         fx.env,
-		NoAuth:      true,
+		Name:           "test-agent",
+		ProjectPath:    projectScionDir,
+		Env:            fx.env,
+		HubIssuedToken: tokenFileSentinel,
+		NoAuth:         true,
 	}
 	return fx
 }

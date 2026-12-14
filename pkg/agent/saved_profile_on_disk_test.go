@@ -88,7 +88,7 @@ func TestSavedProfileOnDisk(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		agentDir, _, err := AgentStateDir(projectDir, "a5", false, "", true)
+		agentDir, _, err := AgentStateDir(projectDir, "a5", false, "")
 		if err != nil {
 			t.Fatal(err)
 		}

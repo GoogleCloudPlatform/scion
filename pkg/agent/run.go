@@ -144,24 +144,6 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	ctx = m.withWorkspaceLock(ctx)
 	ctx = runtime.WithLaunchProgress(ctx, opts.Progress)
 	startEntry := time.Now()
-	// callerHubEndpoint is opts.Env's SCION_HUB_ENDPOINT exactly as the
-	// caller passed it in — captured before anything below ever writes to
-	// opts.Env, so it can never reflect the agent-level Hub config or
-	// template env overrides applied further down, both of which a creator
-	// controls (inline req.Config.Hub, template hub.endpoint via
-	// MergeScionConfig). Outside broker mode this (falling back to project
-	// settings) is the one source Substrate's egress allowlist trusts; see
-	// the trustedHubEndpoint computation below. In BrokerMode, egress trust
-	// comes from opts.TrustedHubEndpoint instead — the runtime broker's own
-	// operator-derived resolution, set separately from opts.Env so a
-	// creator-controlled ResolvedEnv/Config.Env value can never reach it —
-	// not from this variable, which in BrokerMode still only feeds the
-	// agent's own delivered hub endpoint, never egress trust.
-	var callerHubEndpoint string
-	if opts.Env != nil {
-		callerHubEndpoint = opts.Env["SCION_HUB_ENDPOINT"]
-	}
-
 	// Resolve project name early so we can scope the container lookup below.
 	ownWorkspace := opts.GitClone != nil || isEmptyPerAgentStart(opts) || opts.SharedWorkspace
 	projectDir, err := resolveExplicitProjectDir(opts.ProjectPath, opts.Workspace, ownWorkspace)
@@ -214,10 +196,9 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	}
 	// Fail on an unusable image provenance record before any side effect
 	// (the container cleanup below, prompt.md), reading the same agent dir
-	// GetAgent will use (AgentStateDir, including its effective
-	// shared-workspace detection). The record is read again, from that same
-	// dir, where image selection uses it.
-	preDir, _, dirErr := AgentStateDir(projectDir, opts.Name, opts.SharedWorkspace, opts.HubProjectID, opts.BrokerMode || opts.HubProjectID != "")
+	// GetAgent will use (AgentStateDir). The record is read again, from that
+	// same dir, where image selection uses it.
+	preDir, _, dirErr := AgentStateDir(projectDir, opts.Name, opts.SharedWorkspace, opts.HubProjectID)
 	if dirErr != nil {
 		preDir = ""
 	}
@@ -356,9 +337,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			"agent", opts.Name, "run_id", opts.RunID, "error", listErr)
 	}
 
-	if opts.BrokerMode {
-		ctx = api.ContextWithBrokerMode(ctx)
-	}
+	ctx = api.ContextWithBrokerMode(ctx)
 	if opts.GitClone != nil {
 		// Presence only: clone_depth is applied to opts.GitClone below, so
 		// do not read Depth from the ctx copy.
@@ -437,9 +416,6 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	}
 
 	if opts.Resume && reprovisioned {
-		if !opts.BrokerMode {
-			return nil, fmt.Errorf("cannot resume agent '%s': agent does not exist. Use 'scion start' to create a new agent", opts.Name)
-		}
 		if keptNativelySuspended {
 			// A natively suspended actor (e.g. Substrate) checkpoints its guest
 			// memory and durable workspace inside the runtime backend rather
@@ -1615,22 +1591,19 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	var auth api.AuthConfig
 	var resolvedAuth *api.ResolvedAuth
 	if !opts.NoAuth {
-		auth = harness.GatherAuthWithEnv(authEnvOverlay, !opts.BrokerMode, authMeta)
-		if opts.BrokerMode {
-			home, _ := os.UserHomeDir()
-			if injected := injectHostCredentialFiles(&opts, authMeta, home); len(injected) > 0 {
-				slog.Info("Injected host credential files as file secrets", "agent", opts.Name, "secrets", injected)
-			}
-			harness.OverlayFileSecrets(&auth, opts.ResolvedSecrets, authMeta)
+		auth = harness.GatherAuthWithEnv(authEnvOverlay, false, authMeta)
+		home, _ := os.UserHomeDir()
+		if injected := injectHostCredentialFiles(&opts, authMeta, home); len(injected) > 0 {
+			slog.Info("Injected host credential files as file secrets", "agent", opts.Name, "secrets", injected)
 		}
-		util.Debugf("auth: gathered credentials — selectedType=%q, hasADC=%t, cloudProject=%q, gcpMetadataMode=%q, envVarCount=%d, fileCount=%d, brokerMode=%t",
+		harness.OverlayFileSecrets(&auth, opts.ResolvedSecrets, authMeta)
+		util.Debugf("auth: gathered credentials — selectedType=%q, hasADC=%t, cloudProject=%q, gcpMetadataMode=%q, envVarCount=%d, fileCount=%d",
 			auth.SelectedType,
 			auth.GoogleAppCredentials != "",
 			auth.GoogleCloudProject,
 			auth.GCPMetadataMode,
 			len(auth.EnvVars),
 			len(auth.Files),
-			opts.BrokerMode,
 		)
 		harness.OverlaySettings(&auth, h, agentDir)
 		// Apply CLI harness auth override (--harness-auth) before resolution.
@@ -1670,19 +1643,17 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		// does not leak into resolvedForSecretFilter.
 		resolvedForSecretFilter := *resolved
 		resolvedForSecretFilter.Files = append([]api.FileMapping(nil), resolved.Files...)
-		if opts.BrokerMode {
-			// File content projection is handled by writeFileSecrets() from
-			// ResolvedSecrets at container launch (via SCION_STAGED_SECRETS),
-			// not by applyResolvedAuth from local paths. Clear SourcePath so
-			// stageFileSecretFiles won't try to read host files, but preserve
-			// ContainerPath so it can populate file_secret_files in
-			// auth-candidates.json.
-			for i := range resolved.Files {
-				resolved.Files[i].SourcePath = ""
-			}
+		// File content projection is handled by writeFileSecrets() from
+		// ResolvedSecrets at container launch (via SCION_STAGED_SECRETS),
+		// not by applyResolvedAuth from local paths. Clear SourcePath so
+		// stageFileSecretFiles won't try to read host files, but preserve
+		// ContainerPath so it can populate file_secret_files in
+		// auth-candidates.json.
+		for i := range resolved.Files {
+			resolved.Files[i].SourcePath = ""
 		}
 		util.Debugf("auth: resolved — method=%q, envVarKeys=%v, files=%d", resolved.Method, sortedEnvVarKeys(resolved.EnvVars), len(resolved.Files))
-		if err := harness.ValidateAuth(resolved, opts.BrokerMode); err != nil {
+		if err := harness.ValidateAuth(resolved, true); err != nil {
 			if canFallbackToNoAuth(opts.HarnessAuth, noAuthConfig) {
 				util.Debugf("auth: validation failed, falling back to no-auth mode: %v", err)
 				opts.NoAuth = true
@@ -1713,11 +1684,9 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 				// the in-container provisioner exits 1 in the pre-start hook
 				// with a far less useful error. Only env-only auth types can
 				// be rejected; see harness.CheckStagedAuth.
-				if opts.BrokerMode {
-					in := harness.AuthCheckInputs{AgentHome: agentHome, Env: opts.Env}
-					if err := cs.CheckStagedAuth(in); err != nil {
-						return nil, err
-					}
+				in := harness.AuthCheckInputs{AgentHome: agentHome, Env: opts.Env}
+				if err := cs.CheckStagedAuth(in); err != nil {
+					return nil, err
 				}
 			}
 			util.Debugf("auth: applied harness-specific settings for %q", harnessName)
@@ -1940,51 +1909,29 @@ authDone:
 	}
 
 	// If hub endpoint not yet set from agent config or caller's opts.Env,
-	// check project settings so locally-started agents in hub-connected
-	// projects also get hub connectivity. projectSettingsHubEndpoint
-	// records this specific source's own resolved value (see
-	// trustedHubEndpoint below): this branch only ever runs when neither
-	// callerHubEndpoint nor the agent-level Hub config above set it, so
-	// project settings — an operator-controlled file, not a creator input —
-	// is the only source that can land here.
-	var projectSettingsHubEndpoint string
+	// check project settings so agents in hub-connected projects also get
+	// hub connectivity.
 	if _, hubSet := opts.Env["SCION_HUB_ENDPOINT"]; !hubSet {
 		if projectSettings, err := config.LoadSettings(projectDir); err == nil {
 			if projectSettings.IsHubEnabled() {
 				if ep := projectSettings.GetHubEndpoint(); ep != "" {
 					opts.Env["SCION_HUB_ENDPOINT"] = ep
 					opts.Env["SCION_HUB_URL"] = ep
-					projectSettingsHubEndpoint = ep
 				}
 			}
 		}
 	}
 	// trustedHubEndpoint is Substrate's egress allowlist's one trusted hub
-	// source (RunConfig.TrustedHubEndpoint, see its own doc comment): in
-	// broker mode, opts.TrustedHubEndpoint ONLY — the runtime broker's own
+	// source (RunConfig.TrustedHubEndpoint, see its own doc comment):
+	// opts.TrustedHubEndpoint ONLY — the runtime broker's own
 	// operator-derived resolution (request HubEndpoint, hub connection
 	// endpoint, or broker config HubEndpoint; never ResolvedEnv/Config.Env,
 	// which a creator can set — see
 	// api.StartOptions.TrustedHubEndpoint's own doc comment), a field set
 	// separately from opts.Env so a creator-controlled env value can never
 	// reach it even when every operator tier is empty; if empty, no hub host
-	// is trusted at all (fail closed; see substrateEgressHostnames). Outside
-	// broker mode, callerHubEndpoint (opts.Env, captured at the top of Start
-	// before any override could touch it), falling back to
-	// projectSettingsHubEndpoint (an operator-controlled file). The
-	// agent-level Hub config and template env overrides — both
-	// creator-controlled, applied above and below — never feed this value:
-	// they can still redirect the agent's own hub calls, but must never
-	// widen what the actor's egress allowlist may reach.
-	var trustedHubEndpoint string
-	if opts.BrokerMode {
-		trustedHubEndpoint = opts.TrustedHubEndpoint
-	} else {
-		trustedHubEndpoint = callerHubEndpoint
-		if trustedHubEndpoint == "" {
-			trustedHubEndpoint = projectSettingsHubEndpoint
-		}
-	}
+	// is trusted at all (fail closed; see substrateEgressHostnames).
+	trustedHubEndpoint := opts.TrustedHubEndpoint
 
 	// Explicit SCION_HUB_ENDPOINT in scion config env section takes
 	// final priority. This allows templates to specify a container-
@@ -1997,41 +1944,23 @@ authDone:
 		}
 	}
 
-	// When hub is explicitly disabled, strip hub env vars from both
-	// opts.Env and the scion config env section to prevent leakage
-	// through buildAgentEnv (which processes scionCfg.Env independently).
-	// In broker mode, never strip hub env vars — the broker handler is
-	// authoritative about hub connectivity and the project settings on the
-	// broker host may not accurately reflect the hub-connected state.
-	if hubDisabled && !opts.BrokerMode {
-		delete(opts.Env, "SCION_HUB_ENDPOINT")
-		delete(opts.Env, "SCION_HUB_URL")
-		if finalScionCfg != nil && finalScionCfg.Env != nil {
-			delete(finalScionCfg.Env, "SCION_HUB_ENDPOINT")
-			delete(finalScionCfg.Env, "SCION_HUB_URL")
-		}
-	}
-
 	// The only hub credential an agent ever gets is the token the hub issued
 	// for it, written to the token file below. No other token is substituted,
-	// this process's own included. In broker mode that token is
-	// opts.HubIssuedToken, which only the runtime broker sets: a
-	// SCION_AUTH_TOKEN in opts.Env (from the request's config env or the
-	// broker's harness-config env) is not hub-issued, so it is dropped here
-	// and buildAgentEnv drops one from the agent config env. A hub-dispatched
-	// agent without a hub-issued token could neither report to the hub nor
-	// call it, so its start fails (below, after any earlier token file is
-	// removed) with ErrNoHubToken.
-	if opts.BrokerMode {
-		if _, ok := opts.Env["SCION_AUTH_TOKEN"]; ok {
-			delete(opts.Env, "SCION_AUTH_TOKEN")
-			slog.Warn("agent start: a SCION_AUTH_TOKEN the hub did not issue is ignored",
-				"agent_id", agentID, "name", opts.Name)
-			warnings = append(warnings, ignoredAuthTokenWarning)
-		}
-		if opts.HubIssuedToken != "" {
-			opts.Env["SCION_AUTH_TOKEN"] = opts.HubIssuedToken
-		}
+	// this process's own included. That token is opts.HubIssuedToken, which
+	// only the runtime broker sets: a SCION_AUTH_TOKEN in opts.Env (from the
+	// request's config env or the broker's harness-config env) is not
+	// hub-issued, so it is dropped here and buildAgentEnv drops one from the
+	// agent config env. A hub-dispatched agent without a hub-issued token
+	// could neither report to the hub nor call it, so its start fails (below,
+	// after any earlier token file is removed) with ErrNoHubToken.
+	if _, ok := opts.Env["SCION_AUTH_TOKEN"]; ok {
+		delete(opts.Env, "SCION_AUTH_TOKEN")
+		slog.Warn("agent start: a SCION_AUTH_TOKEN the hub did not issue is ignored",
+			"agent_id", agentID, "name", opts.Name)
+		warnings = append(warnings, ignoredAuthTokenWarning)
+	}
+	if opts.HubIssuedToken != "" {
+		opts.Env["SCION_AUTH_TOKEN"] = opts.HubIssuedToken
 	}
 	missingHubToken := hubDispatchedWithoutToken(opts)
 
@@ -2210,7 +2139,6 @@ authDone:
 		callerEnv,
 		inlineEnv,
 		api.HubAgentDefaultsFromContext(ctx).DefaultEnv(),
-		opts.BrokerMode,
 		opts.GitHubTokenInstallationOnly,
 	)
 	if hcDirUnresolved && finalScionCfg != nil && len(finalScionCfg.Env) > 0 {
@@ -2221,16 +2149,11 @@ authDone:
 	warnings = append(warnings, hubOnlyEnvWarnings...)
 	if len(missingEnvKeys) > 0 {
 		sort.Strings(missingEnvKeys)
-		if opts.BrokerMode {
-			// In broker mode, empty env vars are passthrough markers that the
-			// hub didn't resolve (e.g., profile-level keys irrelevant to the
-			// selected harness). Warn but don't block agent start.
-			envWarnings = append(envWarnings, fmt.Sprintf("Warning: %d environment variable(s) have no value and will be omitted: %s",
-				len(missingEnvKeys), strings.Join(missingEnvKeys, ", ")))
-		} else {
-			return nil, fmt.Errorf("cannot start agent: %d required environment variable(s) have no value: %s",
-				len(missingEnvKeys), strings.Join(missingEnvKeys, ", "))
-		}
+		// Empty env vars are passthrough markers that the hub didn't resolve
+		// (e.g., profile-level keys irrelevant to the selected harness). Warn
+		// but don't block agent start.
+		envWarnings = append(envWarnings, fmt.Sprintf("Warning: %d environment variable(s) have no value and will be omitted: %s",
+			len(missingEnvKeys), strings.Join(missingEnvKeys, ", ")))
 	}
 	warnings = append(warnings, envWarnings...)
 
@@ -3088,7 +3011,7 @@ authDone:
 	// of its own env assembly, after auth env, harness env, telemetry env
 	// and env-type secrets too; suppressedFallbackKeys (above) keeps it
 	// out of auth.
-	templateFallbackEnv, templateEnvFallbackWarnings := templateEnvFallback(templateEnv, opts.BrokerMode, opts.Name)
+	templateFallbackEnv, templateEnvFallbackWarnings := templateEnvFallback(templateEnv, opts.Name)
 	warnings = append(warnings, templateEnvFallbackWarnings...)
 	if opts.GitHubTokenInstallationOnly && len(templateFallbackEnv) > 0 {
 		for _, k := range sortedKeys(templateFallbackEnv) {
@@ -3488,7 +3411,7 @@ authDone:
 		HomeStorageBackend: homeStorageBackend,
 		HomeStorage:        homeStorage,
 		HomeResetID:        homeResetID,
-		BrokerMode:         opts.BrokerMode,
+		BrokerMode:         true,
 		NoAuth:             noAuthActive,
 		NoAuthMessage: func() string {
 			if opts.NoAuth && noAuthConfig != nil && noAuthConfig.Behavior == "drop-to-shell" {
@@ -4964,18 +4887,18 @@ func containerName(projectName, agentName string) string {
 // (opts.Env, which carries the hub's resolved env for a broker-mode start)
 // into the container environment. extraEnv wins on conflict.
 //
-// With brokerMode set, hub-only keys (see IsHubOnlyEnvKey) are skipped while
-// iterating the config layer, matched on the post-expansion key, and each
-// skipped value is returned in dropped. scionCfg itself is never modified.
-// An empty hub-only key in extraEnv is omitted without being reported as
-// missing: for those keys empty means "unset", never "required".
+// Hub-only keys (see IsHubOnlyEnvKey) are skipped while iterating the config
+// layer, matched on the post-expansion key, and each skipped value is returned
+// in dropped. scionCfg itself is never modified. An empty hub-only key in
+// extraEnv is omitted without being reported as missing: for those keys empty
+// means "unset", never "required".
 //
 // defaultEnv is the lowest tier, below both layers (it carries the Hub's
 // defaults, see api.HubAgentDefaults.DefaultEnv). Each entry is applied only
 // when the key is absent from the merged env or has an empty value, i.e. when
 // no layer would otherwise put it in the container.
-func buildAgentEnv(scionCfg *api.ScionConfig, extraEnv map[string]string, defaultEnv map[string]string, brokerMode bool) (env []string, warnings []string, missingKeys []string, dropped []droppedBrokerEnv) {
-	tracked, warnings, missingKeys, dropped := buildTrackedAgentEnv(nil, scionCfg, extraEnv, nil, extraEnv, nil, defaultEnv, brokerMode, false)
+func buildAgentEnv(scionCfg *api.ScionConfig, extraEnv map[string]string, defaultEnv map[string]string) (env []string, warnings []string, missingKeys []string, dropped []droppedBrokerEnv) {
+	tracked, warnings, missingKeys, dropped := buildTrackedAgentEnv(nil, scionCfg, extraEnv, nil, extraEnv, nil, defaultEnv, false)
 	return tracked.Slice(), warnings, missingKeys, dropped
 }
 
@@ -4988,8 +4911,8 @@ func buildAgentEnv(scionCfg *api.ScionConfig, extraEnv map[string]string, defaul
 //	bundleEnv < scionCfg.Env < extraEnv < defaultEnv (fills absent/empty only)
 //
 // Retained for direct unit tests that inspect the slice and origin map.
-func buildAgentEnvWithBundle(rawBundleEnv map[string]string, scionCfg *api.ScionConfig, extraEnv map[string]string, defaultEnv map[string]string, brokerMode bool) (env []string, warnings []string, missingKeys []string, dropped []droppedBrokerEnv, provenance map[string]envOrigin) {
-	tracked, warnings, missingKeys, dropped := buildTrackedAgentEnv(rawBundleEnv, scionCfg, extraEnv, nil, extraEnv, nil, defaultEnv, brokerMode, false)
+func buildAgentEnvWithBundle(rawBundleEnv map[string]string, scionCfg *api.ScionConfig, extraEnv map[string]string, defaultEnv map[string]string) (env []string, warnings []string, missingKeys []string, dropped []droppedBrokerEnv, provenance map[string]envOrigin) {
+	tracked, warnings, missingKeys, dropped := buildTrackedAgentEnv(rawBundleEnv, scionCfg, extraEnv, nil, extraEnv, nil, defaultEnv, false)
 	provenance = make(map[string]envOrigin, len(tracked.entries))
 	for k, ent := range tracked.entries {
 		provenance[k] = ent.origin
@@ -5019,7 +4942,6 @@ func buildTrackedAgentEnv(
 	callerEnv map[string]string,
 	inlineEnv map[string]string,
 	defaultEnv map[string]string,
-	brokerMode bool,
 	githubTokenInstallationOnly bool,
 ) (env *trackedAgentEnv, warnings []string, missingKeys []string, dropped []droppedBrokerEnv) {
 	combined := make(map[string]string)
@@ -5043,11 +4965,11 @@ func buildTrackedAgentEnv(
 		warnings = append(warnings, bundleWarnings...)
 		for _, k := range sortedKeys(bundleEntries) {
 			v := bundleEntries[k]
-			if skipBrokerLocalEnvKey(brokerMode, k) {
+			if IsHubOnlyEnvKey(k) {
 				dropped = append(dropped, droppedBrokerEnv{Key: k, Value: v, Layer: envLayerConfig})
 				continue
 			}
-			if brokerMode && k == "SCION_AUTH_TOKEN" {
+			if k == "SCION_AUTH_TOKEN" {
 				warnings = append(warnings, ignoredAuthTokenWarning)
 				continue
 			}
@@ -5078,7 +5000,7 @@ func buildTrackedAgentEnv(
 				warnings = append(warnings, fmt.Sprintf("Warning: ignoring %s: reserved for container lifecycle initialization", expandedKey))
 				continue
 			}
-			if skipBrokerLocalEnvKey(brokerMode, expandedKey) {
+			if IsHubOnlyEnvKey(expandedKey) {
 				// Checked before the host passthrough below, so an empty
 				// marker never pulls in the broker host's value.
 				dropped = append(dropped, droppedBrokerEnv{Key: expandedKey, Value: expandedValue, Layer: envLayerConfig})
@@ -5104,7 +5026,7 @@ func buildTrackedAgentEnv(
 					expandedValue = hostVal
 				}
 			}
-			if brokerMode && expandedKey == "SCION_AUTH_TOKEN" {
+			if expandedKey == "SCION_AUTH_TOKEN" {
 				// Not hub-issued: a hub-dispatched agent's hub token comes
 				// only from the hub (StartOptions.HubIssuedToken).
 				warnings = append(warnings, ignoredAuthTokenWarning)
@@ -5138,7 +5060,7 @@ func buildTrackedAgentEnv(
 	// HARNESS_HINT_AUTO_EXPOSE_PORTS) that is already set, skip the lower-tier
 	// hub default so it does not shadow the harness hint in container readers.
 	for k, v := range defaultEnv {
-		if brokerMode && k == "SCION_AUTH_TOKEN" {
+		if k == "SCION_AUTH_TOKEN" {
 			continue
 		}
 		if githubTokenInstallationOnly && api.IsBlockedInstallationGitHubEnvKey(k) {
@@ -5155,7 +5077,7 @@ func buildTrackedAgentEnv(
 
 	tracked := newTrackedAgentEnv()
 	for k, v := range combined {
-		if v == "" && skipBrokerLocalEnvKey(brokerMode, k) {
+		if v == "" && IsHubOnlyEnvKey(k) {
 			continue
 		}
 		if v == "" {
@@ -5186,11 +5108,10 @@ var ErrNoHubToken = errors.New("the hub issued no agent token for this start; " 
 	"check the hub's agent token service (see the hub log)")
 
 // hubDispatchedWithoutToken reports whether opts is a hub-dispatched start
-// (broker mode, with SCION_HUB_ENDPOINT or SCION_HUB_URL set) with no
-// hub-issued token (opts.HubIssuedToken).
+// (with SCION_HUB_ENDPOINT or SCION_HUB_URL set) with no hub-issued token
+// (opts.HubIssuedToken).
 func hubDispatchedWithoutToken(opts api.StartOptions) bool {
-	return opts.BrokerMode &&
-		(opts.Env["SCION_HUB_ENDPOINT"] != "" || opts.Env["SCION_HUB_URL"] != "") &&
+	return (opts.Env["SCION_HUB_ENDPOINT"] != "" || opts.Env["SCION_HUB_URL"] != "") &&
 		opts.HubIssuedToken == ""
 }
 
@@ -5395,7 +5316,7 @@ func resolveAuthEnvOverlayWithPolicy(opts *api.StartOptions, settings *config.Ve
 			nonHubOnly := make(map[string]string, len(hcEntry.Env))
 			var droppedReserved []string
 			for k, v := range hcEntry.Env {
-				if skipBrokerLocalEnvKey(opts.BrokerMode, k) {
+				if IsHubOnlyEnvKey(k) {
 					dropped = append(dropped, droppedBrokerEnv{Key: k, Value: v, Layer: envLayerHarnessConfigEntry})
 					continue
 				}
@@ -5527,21 +5448,6 @@ func isNoAuthSelection(harnessAuth string, cfg *api.ScionConfig) bool {
 // sets it for assign, block, and passthrough alike).
 func autoDetectAuthSelectedType(auth *api.AuthConfig, authMeta *config.HarnessAuthMetadata, opts *api.StartOptions) {
 	if auth.SelectedType != "" || authMeta == nil {
-		return
-	}
-	// Skip in local/workstation mode: the GCP-identity signal
-	// (SCION_METADATA_MODE) and opts.Env / opts.ResolvedSecrets only reflect
-	// what the *broker* pre-resolved. GatherAuthWithEnv(authEnvOverlay,
-	// localSources=true, authMeta) separately discovers host env vars via
-	// os.Getenv and host credential files (e.g. ~/.claude/.credentials.json,
-	// the local ADC file) that never pass through opts.Env/opts.ResolvedSecrets
-	// at all — this function has no visibility into them. Deciding from opts
-	// alone in local mode would bind to a narrower view of the world than
-	// ResolveAuth/provision.py actually have, and could override a real host
-	// credential this function simply cannot see. SCION_METADATA_MODE is also
-	// broker-only by construction (pkg/runtimebroker/start_context.go), so
-	// the identity leg has nothing to contribute locally anyway.
-	if !opts.BrokerMode {
 		return
 	}
 
@@ -6218,7 +6124,7 @@ func persistableAgentConfig(cfg *api.ScionConfig, agentTelemetry *api.TelemetryC
 // where local mode reads host credentials through GatherAuthWithEnv instead.
 // It returns the names of the secrets it added.
 func injectHostCredentialFiles(opts *api.StartOptions, authMeta *config.HarnessAuthMetadata, home string) []string {
-	if !opts.BrokerMode || !opts.HostCredentialFiles {
+	if !opts.HostCredentialFiles {
 		return nil
 	}
 	var injected []string
@@ -6283,11 +6189,10 @@ func hostCredentialSecretPresent(secrets []api.ResolvedSecret, name, suffix stri
 }
 
 // checkSubstrateSourceTagExperiment enforces the Hub's hub.substrate_snapshots
-// gate in broker mode for any effective source_tag regardless of whether it
-// came from inline agent config, a template, or profile/runtime settings.
-// Solo/local CLI runs (not broker mode) are unaffected.
+// gate for any effective source_tag regardless of whether it came from inline
+// agent config, a template, or profile/runtime settings.
 func checkSubstrateSourceTagExperiment(ctx context.Context, effectiveSourceTag string) error {
-	if effectiveSourceTag == "" || !api.IsBrokerModeFromContext(ctx) {
+	if effectiveSourceTag == "" {
 		return nil
 	}
 	if !api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.SubstrateSnapshots) {

@@ -273,6 +273,8 @@ profiles:
 		ProjectPath:     projectScionDir,
 		NoAuth:          true,
 		SharedWorkspace: true, // non-git shared-plain: no GitClone at all
+		FreshProvision:  true,
+		HubProjectID:    "proj-456",
 		Env: map[string]string{
 			"SCION_AGENT_ID":   "agent-789",
 			"SCION_PROJECT_ID": "proj-456",

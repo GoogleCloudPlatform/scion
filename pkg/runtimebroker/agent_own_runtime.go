@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -164,7 +165,22 @@ func (s *Server) ensureAgentOwnRuntime(ctx context.Context, id, projectID, proje
 	if projectDir == "" {
 		return ctx
 	}
-	profile, ok, err := agent.ProvisionedProfile(projectDir, id, false, projectID, false)
+	// Existing-agent Hub requests (delete, stop, status, logs, exec, terminal
+	// attach) do not carry SharedWorkspace. For a shared-workspace agent in a
+	// linked git project, state lives in the broker-owned external directory
+	// rather than <repo>/.scion/agents/<id> (which is container-mounted).
+	// Probe the external directory first via scionfs-confined ReadAgentConfigFile;
+	// if it holds scion-agent.json (or fails with a non-NotExist refusal), never
+	// fall back to the in-workspace directory.
+	sharedWorkspace := false
+	if extDir, _, extErr := agent.AgentStateDir(projectDir, id, true, projectID); extErr == nil {
+		if _, cfgErr := agent.ReadAgentConfigFile(extDir); cfgErr == nil {
+			sharedWorkspace = true
+		} else if !errors.Is(cfgErr, fs.ErrNotExist) {
+			return ctx
+		}
+	}
+	profile, ok, err := agent.ProvisionedProfile(projectDir, id, sharedWorkspace, projectID, false)
 	if err != nil || !ok || profile == "" {
 		return ctx
 	}

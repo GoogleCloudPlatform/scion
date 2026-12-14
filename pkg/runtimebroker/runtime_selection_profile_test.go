@@ -623,12 +623,11 @@ runtimes:
 	}
 }
 
-// TestRuntimeSelectionOpts_ExternalStateWithoutSharedFlag pins final-broker
-// #1: a request that does not carry sharedWorkspace for an agent whose state
-// is stored in the external (Hub-project-ID) agents root classifies with that
-// external record, the same directory GetAgent resolves, not with the
-// in-project dir.
-func TestRuntimeSelectionOpts_ExternalStateWithoutSharedFlag(t *testing.T) {
+// TestRuntimeSelectionOpts_ExternalStateRequiresSharedFlag verifies that
+// runtime selection uses the Hub-supplied SharedWorkspace flag to locate the
+// external (Hub-project-ID) record and does not infer shared-workspace mode
+// from the presence of an external scion-agent.json.
+func TestRuntimeSelectionOpts_ExternalStateRequiresSharedFlag(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dotScion := filepath.Join(t.TempDir(), "proj", ".scion")
 	if err := os.MkdirAll(dotScion, 0755); err != nil {
@@ -648,12 +647,22 @@ func TestRuntimeSelectionOpts_ExternalStateWithoutSharedFlag(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(extDir, "image-provenance.json"), []byte(`{"version": 1, "profile": "prov"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	opts := api.StartOptions{Name: name, ProjectPath: dotScion, Profile: "saved", HubProjectID: sharedHubProjectID}
+	// With SharedWorkspace=true from the Hub, the external provenance record is used.
+	opts := api.StartOptions{Name: name, ProjectPath: dotScion, Profile: "saved", HubProjectID: sharedHubProjectID, SharedWorkspace: true}
 	runtimeOpts, _, err := runtimeSelectionOpts(opts, name, true, func() (string, error) { return "saved", nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if runtimeOpts.Profile != "prov" {
-		t.Fatalf("runtime-selection profile = %q, want the external record's prov", runtimeOpts.Profile)
+		t.Fatalf("with SharedWorkspace=true: runtime-selection profile = %q, want prov", runtimeOpts.Profile)
+	}
+	// Without SharedWorkspace=true, the external file does not override workspace mode.
+	opts.SharedWorkspace = false
+	runtimeOpts, _, err = runtimeSelectionOpts(opts, name, true, func() (string, error) { return "saved", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtimeOpts.Profile != "saved" {
+		t.Fatalf("with SharedWorkspace=false: runtime-selection profile = %q, want saved", runtimeOpts.Profile)
 	}
 }

@@ -84,8 +84,8 @@ func setupHubRootProject(t *testing.T, markerID, hubID, agentName string) hubRoo
 		t.Fatalf("write agent-info.json: %v", err)
 	}
 
-	// The state dir is the one lookup resolves for this agent.
-	got, shared, err := agentStateDir(scionDir, agentName, false, hubID, true)
+	// The state dir is the one lookup resolves for this shared-workspace agent.
+	got, shared, err := agentStateDir(scionDir, agentName, true, hubID)
 	if err != nil || !shared || got != stateDir {
 		t.Fatalf("agentStateDir = %q, %v, %v; want %q, true, nil", got, shared, err, stateDir)
 	}

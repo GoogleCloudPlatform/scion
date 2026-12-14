@@ -177,7 +177,7 @@ func TestProfileReferences_HubAndPreflightInputsAgree(t *testing.T) {
 	sharedDir, err := config.GetResolvedProjectDir(sharedPath)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(config.GetAgentHomePath(sharedDir, "shared-unreadable"), "agent-info.json"), []byte("{not json"), 0o644))
-	stateDir, _, err := agent.AgentStateDir(sharedDir, "shared-unreadable", true, ids["agree-shared"], true)
+	stateDir, _, err := agent.AgentStateDir(sharedDir, "shared-unreadable", true, ids["agree-shared"])
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(stateDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(stateDir, config.ImageProvenanceFileName), []byte(`{"version":1,"profile":"shprov"}`), 0o600))

@@ -792,32 +792,6 @@ func TestStart_K8sResume_MissingState_EmptyPerAgent_NilEnv_Reprovisions(t *testi
 	}
 }
 
-func TestStart_K8sResume_LocalCLI_MissingState_FailsWithCLIError(t *testing.T) {
-	projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-cli-missing", false, false, "schema_version: \"1\"\n")
-	mgr := newNamedMockManager("kubernetes", nil)
-
-	_, err := mgr.Start(context.Background(), api.StartOptions{
-		Name:              "k8s-cli-missing",
-		ProjectPath:       projectScionDir,
-		Template:          "dev-tpl",
-		Image:             "scion-test:latest",
-		HarnessConfig:     "gemini-cli",
-		HarnessConfigPath: hcDir,
-		BrokerMode:        false,
-		NoAuth:            true,
-		Resume:            true,
-	})
-	if err == nil {
-		t.Fatal("expected local CLI resume on Kubernetes with missing agentDir to fail, got nil")
-	}
-	if !strings.Contains(err.Error(), "agent does not exist. Use 'scion start' to create a new agent") {
-		t.Errorf("err = %q, want local CLI agent-does-not-exist error", err.Error())
-	}
-	if errors.Is(err, config.ErrAgentStateDirUnavailable) {
-		t.Errorf("err = %v, must not wrap ErrAgentStateDirUnavailable for local CLI refusal", err)
-	}
-}
-
 func TestStart_K8sResume_IntactState_EmptyPerAgent_WithoutNFS_TruthfulNotice(t *testing.T) {
 	projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-empty-intact", true, true, "schema_version: \"1\"\n")
 	var got runtime.RunConfig

@@ -346,7 +346,7 @@ func TestHostStateRootFor_Layouts(t *testing.T) {
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: "bad id!", SharedWorkspace: true}, ""
 		}},
 		{"shared workspace found from a symlinked external scion-agent.json", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
-			// Stat, as effectiveSharedWorkspace checks it.
+			// Stat checks whether the target is a regular file.
 			p := l.realProject(t, l.src, "shared")
 			ext := l.external("shared", ownerHubID)
 			agentDir := filepath.Join(ext, config.DotScion, "agents", ownerAgent)
@@ -382,12 +382,14 @@ func TestHostStateRootFor_Layouts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			agentDir, _, err := agentStateDir(projectDir, ownerAgent, target.SharedWorkspace, target.HubProjectID, target.HubProjectID != "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if wantDir := filepath.Join(got, config.DotScion, "agents", ownerAgent); !sameDir(agentDir, wantDir) {
-				t.Errorf("agentStateDir = %s, want the record's dir %s", agentDir, wantDir)
+			if target.SharedWorkspace {
+				agentDir, _, err := agentStateDir(projectDir, ownerAgent, target.SharedWorkspace, target.HubProjectID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if wantDir := filepath.Join(got, config.DotScion, "agents", ownerAgent); !sameDir(agentDir, wantDir) {
+					t.Errorf("agentStateDir = %s, want the record's dir %s", agentDir, wantDir)
+				}
 			}
 		})
 	}
@@ -615,86 +617,35 @@ func TestRecordedRunOwner_PlantedHostStateFile(t *testing.T) {
 	}
 }
 
-// The transitional legacy fallback: with no run in the host state file,
-// the runId of the agent-info.json in the home is returned (a caller keeps
-// the files when it names another run); once the host state file records a
-// run, the legacy value is ignored. A symlinked, oversized or invalid
-// legacy value is none.
-func TestRecordedRunOwner_LegacyAgentInfoRunID(t *testing.T) {
-	setup := func(t *testing.T) (RunOwnerTarget, string) {
-		l := newOwnerLayout(t)
-		p := l.realProject(t, l.src, "repo")
-		info := filepath.Join(config.GetAgentHomePath(filepath.Join(p, config.DotScion), ownerAgent), "agent-info.json")
-		return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent}, info
-	}
+// RecordedRunOwner reads only HostStateFile and ignores any runId written
+// to container-writable agent-info.json.
+func TestRecordedRunOwner_IgnoresAgentInfoRunID(t *testing.T) {
+	l := newOwnerLayout(t)
+	p := l.realProject(t, l.src, "repo")
+	projectDir := filepath.Join(p, config.DotScion)
+	info := filepath.Join(config.GetAgentHomePath(projectDir, ownerAgent), "agent-info.json")
+	writeOwnerFile(t, info, `{"name":"dev","phase":"running","runId":"container-forged-run"}`)
 
-	t.Run("used when the host state file has no run", func(t *testing.T) {
-		target, info := setup(t)
-		writeOwnerFile(t, info, `{"name":"dev","runId":"run-old"}`)
-		if got, err := RecordedRunOwner(target); err != nil || got != "run-old" {
-			t.Fatalf("RecordedRunOwner = %q, %v; want the legacy run-old", got, err)
-		}
-	})
-	t.Run("ignored once the host state file records a run", func(t *testing.T) {
-		target, info := setup(t)
-		writeOwnerFile(t, info, `{"name":"dev","runId":"run-old"}`)
-		if err := RecordRunOwner(target, "run-new"); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := RecordedRunOwner(target); err != nil || got != "run-new" {
-			t.Fatalf("RecordedRunOwner = %q, %v; want run-new", got, err)
-		}
-		if got := agentInfoRunID(t, info); got != "run-old" {
-			t.Errorf("RecordRunOwner changed agent-info.json runId to %q", got)
-		}
-	})
-	t.Run("symlinked agent-info.json is none", func(t *testing.T) {
-		target, info := setup(t)
-		other := filepath.Join(filepath.Dir(info), "elsewhere.json")
-		writeOwnerFile(t, other, `{"runId":"run-old"}`)
-		if err := os.Symlink(other, info); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := RecordedRunOwner(target); err != nil || got != "" {
-			t.Fatalf("RecordedRunOwner = %q, %v; want none", got, err)
-		}
-	})
-	t.Run("invalid legacy run ID is none", func(t *testing.T) {
-		target, info := setup(t)
-		writeOwnerFile(t, info, `{"runId":"a,b"}`)
-		if got, err := RecordedRunOwner(target); err != nil || got != "" {
-			t.Fatalf("RecordedRunOwner = %q, %v; want none", got, err)
-		}
-	})
-	t.Run("oversized agent-info.json is none", func(t *testing.T) {
-		target, info := setup(t)
-		big := make([]byte, maxLegacyAgentInfoSize+1)
-		for i := range big {
-			big[i] = ' '
-		}
-		writeOwnerFile(t, info, `{"runId":"run-old"}`+string(big))
-		if got, err := RecordedRunOwner(target); err != nil || got != "" {
-			t.Fatalf("RecordedRunOwner = %q, %v; want none", got, err)
-		}
-	})
+	target := RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent}
+	got, err := RecordedRunOwner(target)
+	if err != nil {
+		t.Fatalf("RecordedRunOwner: %v", err)
+	}
+	if got != "" {
+		t.Fatalf("RecordedRunOwner = %q, want \"\" (must not fall back to agent-info.json)", got)
+	}
 }
 
-// updateSavedAgentInfo copies a runId an older broker left in
-// agent-info.json into the host state file before it drops it, never
-// replacing a run the host state file already records; where it cannot
-// copy it (the record's dir is not the agent's own state dir), the value
-// stays in agent-info.json for the fallback read. An invalid value is
-// dropped.
-func TestUpdateSavedAgentInfo_LegacyRunID(t *testing.T) {
+// updateSavedAgentInfo always clears any runId in agent-info.json without
+// copying it into HostStateFile.
+func TestUpdateSavedAgentInfo_ClearsRunID(t *testing.T) {
 	for _, tc := range []struct {
 		name, legacy, hostRun string
-		scionAgentJSON        bool
-		wantHost, wantInfo    string
+		wantHost              string
 	}{
-		{"copied, then dropped", "run-old", "", true, "run-old", ""},
-		{"host state run kept, legacy dropped", "run-old", "run-new", true, "run-new", ""},
-		{"no agent state dir: kept", "run-old", "", false, "", "run-old"},
-		{"invalid: dropped", "a,b", "", true, "", ""},
+		{"no host state run: cleared, not copied", "run-old", "", ""},
+		{"host state run kept, agent-info runId cleared", "run-old", "run-new", "run-new"},
+		{"invalid runId: cleared", "a,b", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -702,9 +653,7 @@ func TestUpdateSavedAgentInfo_LegacyRunID(t *testing.T) {
 			projectDir := filepath.Join(t.TempDir(), config.DotScion)
 			agentDir := filepath.Join(projectDir, "agents", ownerAgent)
 			mkdirOwnerDirs(t, agentDir)
-			if tc.scionAgentJSON {
-				writeOwnerFile(t, filepath.Join(agentDir, "scion-agent.json"), "{}")
-			}
+			writeOwnerFile(t, filepath.Join(agentDir, "scion-agent.json"), "{}")
 			if tc.hostRun != "" {
 				writeHostStateRun(t, projectDir, ownerAgent, tc.hostRun)
 			}
@@ -716,39 +665,10 @@ func TestUpdateSavedAgentInfo_LegacyRunID(t *testing.T) {
 			if got := hostStateRun(t, projectDir, ownerAgent); got != tc.wantHost {
 				t.Errorf("host state run = %q, want %q", got, tc.wantHost)
 			}
-			if got := agentInfoRunID(t, info); got != tc.wantInfo {
-				t.Errorf("agent-info.json runId = %q, want %q", got, tc.wantInfo)
+			if got := agentInfoRunID(t, info); got != "" {
+				t.Errorf("agent-info.json runId = %q, want \"\"", got)
 			}
 		})
-	}
-}
-
-// The legacy copy never replaces a run the host state file records, even
-// when it is handed one after its caller's own read: the check and the
-// write are one update.
-func TestRecordLegacyRunOwnerInAgentDir_KeepsRecordedRun(t *testing.T) {
-	l := newOwnerLayout(t)
-	p := l.realProject(t, l.src, "repo")
-	target := RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent}
-	agentDir := filepath.Join(p, config.DotScion, "agents", ownerAgent)
-
-	recorded, err := recordLegacyRunOwnerInAgentDir(target, agentDir, "run-old")
-	if err != nil || !recorded {
-		t.Fatalf("copy into an empty host state = %v, %v; want recorded", recorded, err)
-	}
-	if got := hostStateRunFor(t, target); got != "run-old" {
-		t.Fatalf("host state run = %q, want run-old", got)
-	}
-	writeHostStateRun(t, p, ownerAgent, "run-new")
-	recorded, err = recordLegacyRunOwnerInAgentDir(target, agentDir, "run-old")
-	if err != nil || !recorded {
-		t.Fatalf("copy over a recorded run = %v, %v; want recorded (unchanged)", recorded, err)
-	}
-	if got := hostStateRunFor(t, target); got != "run-new" {
-		t.Errorf("host state run = %q, want run-new kept", got)
-	}
-	if _, err := recordLegacyRunOwnerInAgentDir(target, filepath.Join(l.src, "elsewhere"), "run-old"); !errors.Is(err, errRunOwnerDirMismatch) {
-		t.Errorf("copy for another agent dir = %v, want errRunOwnerDirMismatch", err)
 	}
 }
 

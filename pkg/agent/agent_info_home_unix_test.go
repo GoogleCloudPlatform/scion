@@ -273,30 +273,6 @@ func TestRetainedAgentInfoMarked_LinkAndFIFORefused(t *testing.T) {
 	})
 }
 
-func TestLegacyAgentInfoRunID_LinkAndFIFORefused(t *testing.T) {
-	f := newAgentInfoFixture(t)
-	f.writeOutsideInfo(t, `{"name":"x","runId":"outside-run-1"}`)
-	f.plantLink(t)
-	if got := legacyAgentInfoRunID(f.projectDir, f.agentName); got != "" {
-		t.Fatalf("link: legacyAgentInfoRunID = %q; want \"\" (outside file not read)", got)
-	}
-	f.checkConfined(t)
-	f.plantFIFO(t)
-	within(t, "legacyAgentInfoRunID", func() {
-		if got := legacyAgentInfoRunID(f.projectDir, f.agentName); got != "" {
-			t.Errorf("FIFO: legacyAgentInfoRunID = %q", got)
-		}
-	})
-	// Control: the same content as a regular file in the home is read.
-	_ = os.Remove(f.infoPath)
-	if err := os.WriteFile(f.infoPath, []byte(`{"name":"x","runId":"outside-run-1"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := legacyAgentInfoRunID(f.projectDir, f.agentName); got != "outside-run-1" {
-		t.Fatalf("regular file: legacyAgentInfoRunID = %q; want outside-run-1", got)
-	}
-}
-
 func TestUpdateAgentConfig_AgentInfoFIFODoesNotBlock(t *testing.T) {
 	f := newAgentInfoFixture(t)
 	f.plantFIFO(t)

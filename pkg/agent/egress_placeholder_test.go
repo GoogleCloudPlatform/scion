@@ -632,7 +632,7 @@ func TestEgressPlaceholderAuth_RestartPreservesRecordedNonPlaceholderCredentials
 	}
 	cs.SetRecordedSecrets(restored)
 
-	opts := api.StartOptions{Name: "agent-oauth-restart", BrokerMode: false}
+	opts := api.StartOptions{Name: "agent-oauth-restart", BrokerMode: true}
 	authEnvOverlay := buildAuthEnvOverlay(opts.Env, opts.ResolvedSecrets)
 	sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, placeholders)
 	auth := api.AuthConfig{}

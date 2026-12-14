@@ -49,26 +49,15 @@ func sharedModeCtx() context.Context {
 // decision; the broker subcase pins the clear refusal and checks that the
 // worktree and its uncommitted work are left in place.
 func TestGetAgent_WorktreeAgentResumedAfterProjectSwitchedToShared(t *testing.T) {
-	t.Run("local", func(t *testing.T) {
-		scionDir, worktree, work := provisionWorktreeAgentWithWork(t)
+	scionDir, _, work := provisionWorktreeAgentWithWork(t)
 
-		_, _, _, cfg, err := GetAgent(sharedModeCtx(), "mode-switch-agent", "", "", "", scionDir, "", "", "", "")
-		if err != nil {
-			t.Fatalf("GetAgent after the project switched to shared: %v", err)
-		}
-		assertWorkspaceSourceAndWork(t, cfg, worktree, work)
-	})
-	t.Run("broker", func(t *testing.T) {
-		scionDir, _, work := provisionWorktreeAgentWithWork(t)
-
-		_, _, _, _, err := GetAgent(api.ContextWithBrokerMode(sharedModeCtx()), "mode-switch-agent", "", "", "", scionDir, "", "", "", "")
-		if !errors.Is(err, config.ErrAgentStateDirUnavailable) || !strings.Contains(err.Error(), "re-create the agent") {
-			t.Fatalf("expected the broker-side state-dir refusal, got: %v", err)
-		}
-		if data, err := os.ReadFile(work); err != nil || string(data) != "agent work" {
-			t.Errorf("uncommitted work in the existing worktree was not kept: %q, %v", data, err)
-		}
-	})
+	_, _, _, _, err := GetAgent(sharedModeCtx(), "mode-switch-agent", "", "", "", scionDir, "", "", "", "")
+	if !errors.Is(err, config.ErrAgentStateDirUnavailable) || !strings.Contains(err.Error(), "re-create the agent") {
+		t.Fatalf("expected the broker-side state-dir refusal, got: %v", err)
+	}
+	if data, err := os.ReadFile(work); err != nil || string(data) != "agent work" {
+		t.Errorf("uncommitted work in the existing worktree was not kept: %q, %v", data, err)
+	}
 }
 
 // provisionWorktreeAgentWithWork provisions mode-switch-agent in
@@ -91,25 +80,6 @@ func provisionWorktreeAgentWithWork(t *testing.T) (scionDir, worktree, work stri
 		t.Fatal(err)
 	}
 	return scionDir, worktree, work
-}
-
-// assertWorkspaceSourceAndWork checks that cfg mounts worktree as
-// /workspace and that the uncommitted file in it is unchanged.
-func assertWorkspaceSourceAndWork(t *testing.T, cfg *api.ScionConfig, worktree, work string) {
-	t.Helper()
-	wantSource, _ := filepath.EvalSymlinks(worktree)
-	var gotSource string
-	for _, v := range cfg.Volumes {
-		if v.Target == "/workspace" {
-			gotSource, _ = filepath.EvalSymlinks(v.Source)
-		}
-	}
-	if gotSource != wantSource {
-		t.Errorf("/workspace source = %q, want the agent's existing worktree %q", gotSource, wantSource)
-	}
-	if data, err := os.ReadFile(work); err != nil || string(data) != "agent work" {
-		t.Errorf("uncommitted work in the existing worktree was not kept: %q, %v", data, err)
-	}
 }
 
 // TestProvisionAgent_SharedModeWithoutWorktree_ClearError checks the guard

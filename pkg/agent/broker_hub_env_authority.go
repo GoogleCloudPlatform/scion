@@ -44,12 +44,6 @@ func IsHubOnlyEnvKey(key string) bool {
 	return config.IsHubOnlyEnvKey(key)
 }
 
-// skipBrokerLocalEnvKey reports whether key must be skipped from broker-local layers
-// for a start in the given mode.
-func skipBrokerLocalEnvKey(brokerMode bool, key string) bool {
-	return brokerMode && IsHubOnlyEnvKey(key)
-}
-
 // droppedBrokerEnv records a broker-local value that was skipped because only
 // the hub may supply its key.
 type droppedBrokerEnv struct {
