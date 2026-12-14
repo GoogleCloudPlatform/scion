@@ -283,7 +283,7 @@ describe('scion-broker-area-conversion-plan', () => {
     expect(t).toContain('proposed_instance_keys');
     expect(t).toContain('1 finished agents are not listed');
     expect(t).toContain('Move active agents onto another flat Runtime Broker with');
-    expect(t).toContain('scion agent reincarnate --broker');
+    expect(t).toContain('scion reincarnate --broker');
     expect(t).toContain('scion runtime-broker convert --plan');
     const link = el.shadowRoot!.querySelector('.bound-agents a') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/agents/ag%201');

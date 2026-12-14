@@ -381,8 +381,7 @@ export class ScionBrokerAreaConversionPlan extends LitElement {
         : nothing}
       <p class="plan-note">
         Move active agents onto another flat Runtime Broker with
-        <code>scion agent reincarnate --broker</code> (or finish/recreate them) before the host
-        switches.
+        <code>scion reincarnate --broker</code> (or finish/recreate them) before the host switches.
       </p>
       ${projects.length > 0
         ? html`
