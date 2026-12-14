@@ -409,6 +409,23 @@ func (s *clearOnUpdateStore) UpdateRuntimeBroker(ctx context.Context, b *store.R
 	return err
 }
 
+func (s *clearOnUpdateStore) PatchRuntimeBroker(ctx context.Context, id string, patch store.RuntimeBrokerFieldUpdate) error {
+	if err := s.Store.PatchRuntimeBroker(ctx, id, patch); err != nil {
+		return err
+	}
+	if !s.fault.Active() {
+		return nil
+	}
+	var err error
+	s.once.Do(func() {
+		if _, err = s.Store.SetRuntimeBrokerGCPHost(ctx, id, "", ""); err != nil {
+			return
+		}
+		_, err = s.Store.SetRuntimeBrokerGCPHostSource(ctx, id, "")
+	})
+	return err
+}
+
 // TestReregistration_FillOfUnsetRow_ChecksActAs: on an existing row whose
 // host pair is unset and not set through the update API, a re-registration
 // that requests a pair writes it, so it needs actAs. A denial is a 403 that
