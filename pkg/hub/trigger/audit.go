@@ -49,6 +49,8 @@ type ReceiptAuditRecord struct {
 	PayloadBytes int
 	Result       string // "queued" | "duplicate"
 	RemoteIP     string
+	Test         bool
+	TestBy       string
 }
 
 // Closed-set reason classes for webhook signature verification failures
@@ -159,6 +161,12 @@ func (s *SlogAuditSink) RecordReceipt(ctx context.Context, rec ReceiptAuditRecor
 		slog.Int("payload_bytes", rec.PayloadBytes),
 		slog.String("result", rec.Result),
 		slog.String("remote_ip", rec.RemoteIP),
+	}
+	if rec.Test {
+		attrs = append(attrs, slog.Bool("test", true))
+		if rec.TestBy != "" {
+			attrs = append(attrs, slog.String("test_by", rec.TestBy))
+		}
 	}
 	if reqID := logging.RequestIDFromContext(ctx); reqID != "" {
 		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))

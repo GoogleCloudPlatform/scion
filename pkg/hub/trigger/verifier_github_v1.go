@@ -15,6 +15,9 @@
 package trigger
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 
@@ -27,6 +30,15 @@ const (
 	HeaderGitHubEvent        = "X-GitHub-Event"
 	HeaderGitHubDelivery     = "X-GitHub-Delivery"
 )
+
+// SignGitHubV1 formats a valid X-Hub-Signature-256 header value ("sha256=<hex>")
+// for the given secret and raw request body (Stage 2 §7.2;
+// test-events-and-simulate-design §3.4).
+func SignGitHubV1(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
 
 // GitHubV1Verifier verifies generic GitHub repository webhook deliveries using
 // X-Hub-Signature-256 ("sha256=<hex>"), reusing githubapp.VerifyWebhookSignature

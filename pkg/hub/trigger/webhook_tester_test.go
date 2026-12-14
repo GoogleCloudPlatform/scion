@@ -101,6 +101,9 @@ func TestWebhookTester_SamplesAndSynthesize(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.ep.Status == "" {
+				tc.ep.Status = store.WebhookEndpointStatusActive
+			}
 			inst := source.Instance{
 				ProjectID: tc.ep.ProjectID,
 				Kind:      store.TriggerSourceKindWebhook,
@@ -108,7 +111,12 @@ func TestWebhookTester_SamplesAndSynthesize(t *testing.T) {
 				Name:      tc.ep.Name,
 				Config:    tc.ep,
 			}
-			assert.False(t, tester.Live(inst), "Live must be false in P10-B")
+			assert.True(t, tester.Live(inst), "Live must be true for active webhook endpoints")
+			disabledEp := *tc.ep
+			disabledEp.Status = store.WebhookEndpointStatusDisabled
+			disabledInst := inst
+			disabledInst.Config = &disabledEp
+			assert.False(t, tester.Live(disabledInst), "Live must be false for disabled webhook endpoints")
 
 			samples, err := tester.Samples(ctx, inst)
 			require.NoError(t, err)
@@ -231,6 +239,7 @@ func TestMergeSyntheticAttributes_StripsLiveAndReservedHubKeys(t *testing.T) {
 		true, // populate payload_ref
 		time.Now().UTC(),
 		func() string { return "660e8400-e29b-41d4-a716-446655440000" },
+		&TestMark{By: "user:tester"},
 	)
 	require.True(t, attrOK)
 	require.NotEmpty(t, liveEv.Attributes)

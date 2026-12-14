@@ -15,12 +15,16 @@
 package trigger
 
 import (
+	"bytes"
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -65,4 +69,57 @@ func TestWebhookDedupKey(t *testing.T) {
 			require.Error(t, err, "header validation must reject control character in %q", bad)
 		}
 	})
+}
+
+type stubDeliverStore struct {
+	IngressTxStore
+	store.DurableQueueStore
+}
+
+func (stubDeliverStore) GetWebhookEndpoint(context.Context, string) (*store.WebhookEndpoint, error) {
+	return nil, store.ErrNotFound
+}
+
+type stubDeliverQueue struct {
+	durablequeue.Queue
+}
+
+// TestIngress_ServeHTTP_NeverSetsSenderOrTest pins R4b: external HTTP requests
+// through ServeHTTP can never populate DeliverRequest.Sender or .Test, even
+// when sending forged test/sender headers.
+func TestIngress_ServeHTTP_NeverSetsSenderOrTest(t *testing.T) {
+	var captured *DeliverRequest
+	stub := stubDeliverStore{}
+	ing := NewIngress(IngressConfig{
+		Store:      stub,
+		QueueStore: stub,
+		Queue:      stubDeliverQueue{},
+		ClientIP: func(_ *http.Request) string {
+			return "198.51.100.42"
+		},
+	})
+	ing.onDeliver = func(req DeliverRequest) {
+		cp := req
+		captured = &cp
+	}
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/hooks/00000000-0000-4000-8000-000000000001",
+		bytes.NewReader([]byte(`{"test":"true","test_by":"user:forged"}`)),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Scion-Test", "true")
+	req.Header.Set("X-Scion-Test-By", "user:forged")
+	req.Header.Set("X-Scion-Sender", "user:forged")
+	req.Header.Set(HeaderDelivery, "test-forged-1234")
+
+	rec := httptest.NewRecorder()
+	ing.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.NotNil(t, captured, "ServeHTTP must delegate to Deliver")
+	assert.Nil(t, captured.Sender, "ServeHTTP must never populate DeliverRequest.Sender")
+	assert.Nil(t, captured.Test, "ServeHTTP must never populate DeliverRequest.Test")
+	assert.Equal(t, "198.51.100.42", captured.ClientIP)
 }

@@ -340,3 +340,80 @@ func TestVerifier_SignatureFailureReasons(t *testing.T) {
 		assertReason(t, err, SignatureFailureReasonPrecheck)
 	})
 }
+
+func TestSignAndVerify_AllModes_RoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)
+	const secret = "roundtrip-signing-secret-canary"
+	body := []byte(`{"id":"evt_rt","type":"deploy.finished","status":"ok"}`)
+	tampered := []byte(`{"id":"evt_rt","type":"deploy.finished","status":"no"}`)
+
+	cases := []struct {
+		name         string
+		mode         string
+		buildHeaders func(h http.Header, b []byte)
+		wantDelivery string
+		wantEvent    string
+		wantSubject  string
+	}{
+		{
+			name: "scion_v1",
+			mode: store.WebhookSignatureModeScionV1,
+			buildHeaders: func(h http.Header, b []byte) {
+				h.Set(HeaderDelivery, "test-1111")
+				h.Set(HeaderEvent, "deploy.finished")
+				h.Set(HeaderSubject, "svc/api")
+				h.Set(HeaderSignature, SignScionV1(secret, now.Unix(), "test-1111", "deploy.finished", "svc/api", b))
+			},
+			wantDelivery: "test-1111",
+			wantEvent:    "deploy.finished",
+			wantSubject:  "svc/api",
+		},
+		{
+			name: "github_v1",
+			mode: store.WebhookSignatureModeGitHubV1,
+			buildHeaders: func(h http.Header, b []byte) {
+				h.Set(HeaderGitHubDelivery, "test-2222")
+				h.Set(HeaderGitHubEvent, "issues")
+				h.Set(HeaderGitHubSignature256, SignGitHubV1(secret, b))
+			},
+			wantDelivery: "test-2222",
+			wantEvent:    "issues",
+		},
+		{
+			name: "stripe_v1",
+			mode: store.WebhookSignatureModeStripeV1,
+			buildHeaders: func(h http.Header, b []byte) {
+				h.Set(HeaderStripeSignature, SignStripeV1(secret, now.Unix(), b))
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			verifier := NewVerifierForMode(tc.mode, now, ReplayWindow, nil)
+			if verifier == nil {
+				t.Fatalf("NewVerifierForMode(%q) returned nil", tc.mode)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", nil)
+			tc.buildHeaders(req.Header, body)
+
+			if pc, ok := verifier.(signaturePrechecker); ok {
+				if err := pc.Precheck(req); err != nil {
+					t.Fatalf("Precheck failed on freshly signed request: %v", err)
+				}
+			}
+			vh, err := verifier.Verify(req, body, []string{secret})
+			if err != nil {
+				t.Fatalf("Verify failed on freshly signed request: %v", err)
+			}
+			if vh.Delivery != tc.wantDelivery || vh.Event != tc.wantEvent || vh.Subject != tc.wantSubject {
+				t.Fatalf("verified headers = %+v, want delivery=%q event=%q subject=%q", vh, tc.wantDelivery, tc.wantEvent, tc.wantSubject)
+			}
+
+			// 1-byte body tamper must be rejected with ErrInvalidSignature.
+			if _, err := verifier.Verify(req, tampered, []string{secret}); !errors.Is(err, ErrInvalidSignature) {
+				t.Fatalf("tampered body Verify err = %v, want ErrInvalidSignature", err)
+			}
+		})
+	}
+}
